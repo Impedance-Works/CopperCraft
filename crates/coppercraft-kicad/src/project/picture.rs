@@ -1,7 +1,7 @@
 //! Pictures on a sheet, which KiCad keeps in its file as text.
 
 use super::board::Cx;
-use super::graphic::{Frame, filled};
+use super::graphic::{Frame, cell_areas};
 use super::layers::names;
 use super::schematic::Sx;
 use crate::import::{child_text, num, p2};
@@ -170,7 +170,7 @@ impl Cx<'_> {
         let point = at.map_or((0.0, 0.0), |a| (num(a, 0), num(a, 1)));
         let angle = at.map_or(0.0, |a| num(a, 2));
         let layer = frame.layer(layer);
-        filled(&grid, (width, height), frame.local(point), angle).into_iter().map(|polygon| {
+        cell_areas(&grid, (width, height), frame.local(point), angle).into_iter().map(|polygon| {
             self.item(uuid, BoardKind::Region { layer, polygon, kind: RegionKind::Copper }, None)
         }).collect()
     }

@@ -133,7 +133,7 @@ fn curve(n: &Node, at: &impl Fn(Xy) -> Point) -> Vec<Edge> {
 }
 
 /// The filled rectangles of a grid of cells, merged down equal runs, in the board's coordinates.
-pub(super) fn filled(grid: &[Vec<bool>], (width, height): (i64, i64), centre: Point, angle: f64) -> Vec<Polygon> {
+pub(super) fn cell_areas(grid: &[Vec<bool>], (width, height): (i64, i64), centre: Point, angle: f64) -> Vec<Polygon> {
     let rows = grid.len();
     let cols = grid.iter().map(Vec::len).max().unwrap_or(0);
     if rows == 0 || cols == 0 || width <= 0 || height <= 0 {

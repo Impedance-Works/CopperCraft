@@ -151,6 +151,7 @@ mod outputs;
 mod cover;
 mod cross;
 mod live_route;
+mod route_keys;
 mod help;
 mod report;
 mod home;
@@ -1269,7 +1270,7 @@ pub(crate) fn starts_at_home() -> bool {
 
 /// The line under the name on the Home page.
 pub(crate) fn home_version_line() -> String {
-    format!("Schematic capture and PCB design  ·  Version {}", crate::version_label())
+    format!("Schematic capture and PCB design  ·  Version {}", crate::version::label())
 }
 
 /// One line for Messages from a command's JSON result.

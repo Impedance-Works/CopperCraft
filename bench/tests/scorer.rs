@@ -70,6 +70,16 @@ fn the_scorer_takes_points_off() {
     let sc = score(&wrong, &project);
     assert_eq!(sc.nets_matched, sc.nets_total - 2, "{}", sc.json());
     assert!(sc.net_misses[0]["found"].to_string().contains(':'), "{}", sc.json());
+    assert!(!sc.net_misses[0]["found"].to_string().contains("missing"), "{}", sc.json());
+    let mut session = coppercraft_engine::session();
+    session.run("project.open", serde_json::json!({"path": &project})).unwrap();
+    let netlist = coppercraft_connect::netlist(&session.project);
+    for pin in sc.net_misses[0]["pins"].as_array().unwrap() {
+        let pin = pin.as_str().unwrap();
+        let (designator, number) = pin.split_once('.').unwrap();
+        let net = netlist.net_of(designator, number).unwrap_or_else(|| panic!("{pin} is on no board net: {}", sc.json()));
+        assert!(sc.net_misses[0]["found"].to_string().contains(&format!("{pin}: {net}")), "{}", sc.json());
+    }
     std::fs::remove_dir_all(&dir).ok();
 
     // Nothing saved: zero, with the reason.

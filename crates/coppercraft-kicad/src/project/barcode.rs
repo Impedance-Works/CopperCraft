@@ -1,7 +1,7 @@
 //! Barcodes on a KiCad board: their code as filled areas on the layer they are on, and their text.
 
 use super::board::Cx;
-use super::graphic::{Frame, filled};
+use super::graphic::{Frame, cell_areas};
 use super::layers::names;
 use super::text::yes;
 use crate::import::{child_text, num};
@@ -188,7 +188,7 @@ impl Cx<'_> {
         let grid = symbols(kind, &text);
         let centre = frame.local(point);
         let layer = frame.layer(layer);
-        let mut out: Vec<Item> = filled(&grid, (width, height), centre, angle).into_iter().map(|polygon| {
+        let mut out: Vec<Item> = cell_areas(&grid, (width, height), centre, angle).into_iter().map(|polygon| {
             self.item(uuid, Kind::Region { layer, polygon, kind: RegionKind::Copper }, None)
         }).collect();
         let height_of_text = mm(child_text(n, "text_height").and_then(|t| t.parse().ok()).unwrap_or(1.27));

@@ -70,7 +70,7 @@ crosses itself, and repours nothing: finish with `pcb.pour.repour` for the `stal
 Board Options: `pcb.board.options {"board": 0, "origin": ["5mm", "5mm"], "grid": "0.5mm", "units": "mm"}` sets the
 user origin the app measures from (Edit > Origin > Set; `"origin": null` resets it), the snap grid and the units.
 Free pads (test points, wire pads): `pcb.place.pad {"board": 0, "at": [...], "size": ["1.6mm", "1.6mm"], "hole": "0.8mm", "net": "GND"}`
-(no `hole` puts an SMD pad on `layer`, top by default). A row, grid or circle of free pads in one step:
+(no `hole`, or a hole of 0, puts an SMD pad on `layer`, top by default). A row, grid or circle of free pads in one step:
 `pcb.place.pad_array {"board": 0, "at": ["5mm", "5mm"], "count": 4, "pitch": ["2.54mm", "0mm"], "rows": 2,
 "row_pitch": ["0mm", "2.54mm"], "size": [...], "hole": "1mm", "prefix": "TP", "net": "GND"}` (or `"radius": "5mm"`
 with `at` as the centre, `from`/`step` in degrees and `turn`); names number on from the last `TP<n>` unless `first`
@@ -122,7 +122,7 @@ Or put them all in the same spot: `edit.align.position_component_text {"board": 
 
 Put a placed part on the bottom side (mirrored, pads on bottom copper, silk on the bottom silkscreen layer) with
 `pcb.flip {"items": [{"in": "board", "board": 0, "id": 40}]}`; run it again to bring it back to the top.
-`pcb.place.fill` draws a copper rectangle; `pcb.place.keepout {"board": 0, "a": .., "b": ..}` marks an area copper must
+`pcb.place.fill` draws a copper rectangle; `pcb.place.keepout {"board": 0, "a": .., "b": ..}` (a `net` lets that net's own copper in; leave `net` out to keep all copper off) marks an area copper must
 stay out of (pours flow around it; pcb.drc reports `keep_out` for anything else inside).
 A track, arc, fill or copper region drawn on the `keepout` layer keeps copper away by the Clearance rule's distance too:
 `keep_out` then gives the distance, for pours as well. Pours and the router keep that distance. Only a shape that keeps out

@@ -185,11 +185,14 @@ impl Session {
 
     /// After a discard: nothing is unsaved when the project is what its files hold again.
     pub fn settle_dirty(&mut self) {
-        let Some(saved) = self.document_baseline.as_ref().map(|b| &b.project).filter(|_| self.path.is_some()) else { return };
+        if self.path.is_none() {
+            return;
+        }
+        let Ok(saved) = self.saved_project() else { return };
         let mut now = self.project.clone();
         // What a save does not take from here, or leaves out when no document has it.
         (now.stamp, now.templates, now.left, now.next_id) = (saved.stamp.clone(), saved.templates.clone(), saved.left.clone(), saved.next_id);
         (now.models, now.images) = (saved.models.clone(), saved.images.clone());
-        self.dirty = now != *saved || !self.edited_parts().is_empty();
+        self.dirty = now != saved || !self.edited_parts().is_empty();
     }
 }
