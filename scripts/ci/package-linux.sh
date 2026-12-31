@@ -14,9 +14,11 @@ for size in 16 24 32 48 64 128 256; do
     "$package/usr/share/icons/hicolor/${size}x$size/apps/coppercraft.png"
 done
 mkdir -p "$package/usr/share/applications" "$package/DEBIAN"
+name=CopperCraft
+if [ -n "${BETA_DATE:-}" ]; then name="CopperCraft Beta"; fi
 cat > "$package/usr/share/applications/coppercraft.desktop" <<DESKTOP
 [Desktop Entry]
-Name=CopperCraft
+Name=$name
 Type=Application
 Exec=coppercraft %f
 Icon=coppercraft

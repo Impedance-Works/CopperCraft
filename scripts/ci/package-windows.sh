@@ -27,6 +27,8 @@ large, *small = [Image.open(f"apps/coppercraft/assets/brand/png/logo-{s}.png") f
 large.save(sys.argv[1], format="ICO", sizes=[(s, s) for s in sizes], append_images=small)
 PYTHON
 python3 scripts/third_party.py "$work/licences" x86_64-pc-windows-gnu
-makensis -V2 "-DLICENCES=$work/licences" "-DNAME=CopperCraft" "-DVERSION=$COPPERCRAFT_VERSION" "-DBINARIES=$binaries" "-DOUTPUT=$installer" "-DICON=$icon" \
+name=CopperCraft
+if [ -n "${BETA_DATE:-}" ]; then name="CopperCraft Beta"; fi
+makensis -V2 "-DLICENCES=$work/licences" "-DNAME=$name" "-DVERSION=$COPPERCRAFT_VERSION" "-DBINARIES=$binaries" "-DOUTPUT=$installer" "-DICON=$icon" \
   packaging/windows/coppercraft.nsi
 x86_64-w64-mingw32-objdump -f "$installer" | grep -F 'file format pei-'
