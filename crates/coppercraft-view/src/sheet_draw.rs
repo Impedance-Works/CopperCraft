@@ -305,30 +305,13 @@ pub(super) fn sheet_items(
             sch::Kind::Wire { points, style } => {
                 let w = colors.as_ref().and_then(|c| c[idx]).map_or(w, |c| xf.stroke(254_000, 1.0, c));
                 let w = if style.is_default() { w } else { xf.stroke(style.width_nm(254_000), 1.0, style.color.map_or(w.color, rgb)) };
-                let mut line: Vec<Pos2> = points.iter().map(|q| xf.p(*q)).collect();
-                if w.width >= 2.0 && line.len() > 1 {
-                    // Strokes end flat, which leaves a notch where one meets a pin or another wire
-                    // at a corner: run a straight one on by half its width, and round a slanted one.
-                    let last = points.len() - 1;
-                    for (end, next) in [(0, 1), (last, last - 1)] {
-                        if !cache.wire_joints.contains(&points[end]) {
-                            continue;
-                        }
-                        let d = xf.p(points[end]) - xf.p(points[next]);
-                        if points[end].x == points[next].x || points[end].y == points[next].y {
-                            line[end] += d.normalized() * w.width * 0.5;
-                        } else {
-                            p.circle_filled(line[end], w.width * 0.5, w.color);
-                        }
-                    }
-                }
-                p.add(Shape::line(line, w));
+                sheet_line(p, points.iter().map(|q| xf.p(*q)), false, w);
             }
             sch::Kind::Bus { points, style } => {
-                p.add(Shape::line(points.iter().map(|q| xf.p(*q)).collect(), xf.stroke(style.width_nm(look::BUS_W), 2.0, style.color.map_or(rgb(WIRE), rgb))));
+                sheet_line(p, points.iter().map(|q| xf.p(*q)), false, xf.stroke(style.width_nm(look::BUS_W), 2.0, style.color.map_or(rgb(WIRE), rgb)));
             }
             sch::Kind::BusEntry { a, b } => {
-                p.line_segment([xf.p(*a), xf.p(*b)], w);
+                sheet_line(p, [xf.p(*a), xf.p(*b)], false, w);
             }
             sch::Kind::Junction { at } => {
                 let colour = if highlight_ids.is_none() { cache.junction_colours.get(at).copied() } else { None };
@@ -348,7 +331,7 @@ pub(super) fn sheet_items(
                 }
             }
             sch::Kind::SignalHarness { points, name } => {
-                p.add(Shape::line(points.iter().map(|q| xf.p(*q)).collect(), xf.stroke(look::HARNESS_W, 3.5, rgb(HARNESS))));
+                sheet_line(p, points.iter().map(|q| xf.p(*q)), false, xf.stroke(look::HARNESS_W, 3.5, rgb(HARNESS)));
                 if let Some(q) = points.first() {
                     text(p, xf, *q, name, look::TEXT_H, Align2::LEFT_BOTTOM, 0.0, rgb(HARNESS));
                 }
@@ -392,22 +375,85 @@ pub(super) fn sheet_items(
     view
 }
 
+/// Whether a line of a sheet object is rounded at its ends and corners: it is wide enough on
+/// screen to show it, and solid. Ink that can be seen through (a highlight, a paste preview) is
+/// left flat, where rounding would show as darker dots.
+fn rounds(p: &egui::Painter, s: Stroke) -> bool {
+    s.width >= 3.0 && s.color.is_opaque() && p.opacity() >= 1.0
+}
+
+fn round_at(p: &egui::Painter, at: Pos2, s: Stroke) {
+    p.circle_filled(at, s.width * 0.5, s.color);
+}
+
+/// Whether a line through `pts` this wide is all outside the view, mitres included.
+fn unseen(p: &egui::Painter, pts: &[Pos2], s: Stroke) -> bool {
+    !p.clip_rect().expand(2.0 * s.width).intersects(egui::Rect::from_points(pts))
+}
+
+/// A line of a sheet object (wire, symbol, power port or drawing), in screen points. egui ends a
+/// line flat and mitres its corners, which leaves notches where lines meet and long spikes at
+/// sharp corners; here both ends and every marked corner are round.
+pub(super) fn sheet_line(p: &egui::Painter, pts: impl IntoIterator<Item = Pos2>, closed: bool, s: Stroke) {
+    let pts: Vec<Pos2> = pts.into_iter().collect();
+    if unseen(p, &pts, s) {
+        return;
+    }
+    let round = rounds(p, s);
+    // Most wires: one segment, with no corner to look for.
+    if !closed && pts.len() == 2 {
+        if round {
+            round_at(p, pts[0], s);
+            round_at(p, pts[1], s);
+        }
+        p.add(Shape::line(pts, s));
+        return;
+    }
+    // The cosine of about 25 degrees: a gentler corner, as along an arc, mitres cleanly.
+    let (runs, looped) = pieces(pts, closed, if round { 0.9 } else { SHARP });
+    if looped {
+        p.extend(runs.into_iter().map(|run| Shape::closed_line(run, s)));
+        return;
+    }
+    if round && let Some(&end) = runs.last().and_then(|run| run.last()) {
+        round_at(p, end, s);
+    }
+    for run in runs {
+        if round {
+            round_at(p, run[0], s);
+        }
+        p.add(Shape::line(run, s));
+    }
+}
+
+/// A pin from the body at `a` to its connection point `b`, round at the connection point only:
+/// the other end lies on the body's outline.
+pub(super) fn pin_line(p: &egui::Painter, a: Pos2, b: Pos2, s: Stroke) {
+    if unseen(p, &[a, b], s) {
+        return;
+    }
+    p.line_segment([a, b], s);
+    if rounds(p, s) {
+        round_at(p, b, s);
+    }
+}
+
 /// A drawing shape placed on a sheet: blue outline, pale fill only when `filled` (a symbol's
 /// shapes use the body colours instead, see [`shape`]). `=Name` text shows that one of `params`.
 fn sheet_shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape, params: &[coppercraft_model::Param]) {
     let line = |w: Coord| xf.stroke(w, 1.0, rgb(DRAWING));
+    let open = |pts: &[Point], w: Coord| sheet_line(p, pts.iter().map(|q| xf.p(*q)), false, line(w));
     let ring = |pts: Vec<Point>, w: Coord, filled: bool| {
-        let pts: Vec<Pos2> = pts.into_iter().map(|q| xf.p(q)).collect();
         if filled {
-            p.add(Shape::convex_polygon(pts.clone(), rgb(DRAWING_FILL), Stroke::NONE));
+            fill_ring(p, xf, &pts, rgb(DRAWING_FILL));
         }
-        p.add(Shape::closed_line(pts, line(w)));
+        sheet_line(p, pts.into_iter().map(|q| xf.p(q)), true, line(w));
     };
     match s {
-        sch::Shape::Line { a, b, width } => drop(p.line_segment([xf.p(*a), xf.p(*b)], line(*width))),
-        sch::Shape::Polyline { points, width } => drop(p.add(Shape::line(points.iter().map(|q| xf.p(*q)).collect(), line(*width)))),
-        sch::Shape::Bezier { points, width } => drop(p.add(Shape::line(sch::bezier(points).into_iter().map(|q| xf.p(q)).collect(), line(*width)))),
-        sch::Shape::Arc { arc, width } => drop(p.add(Shape::line(arc.flatten(25_400).into_iter().map(|q| xf.p(q)).collect(), line(*width)))),
+        sch::Shape::Line { a, b, width } => open(&[*a, *b], *width),
+        sch::Shape::Polyline { points, width } => open(points, *width),
+        sch::Shape::Bezier { points, width } => open(&sch::bezier(points), *width),
+        sch::Shape::Arc { arc, width } => open(&arc.flatten(25_400), *width),
         sch::Shape::Polygon { points, width, filled } => ring(points.clone(), *width, *filled),
         sch::Shape::Rect { a, b, width, filled } => ring(vec![*a, coppercraft_model::geom::pt(b.x, a.y), *b, coppercraft_model::geom::pt(a.x, b.y)], *width, *filled),
         sch::Shape::RoundRect { a, b, radius, width, filled } => ring(sch::round_rect(*a, *b, *radius), *width, *filled),
@@ -574,17 +620,17 @@ pub(super) fn shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape, style: sch::Styl
     let edge = |w: Coord| xf.stroke(w, 1.0, rgb(BODY_LINE));
     match s {
         sch::Shape::Line { a, b, width } => {
-            p.line_segment([xf.p(f(*a)), xf.p(f(*b))], line(*width));
+            sheet_line(p, [xf.p(f(*a)), xf.p(f(*b))], false, line(*width));
         }
         sch::Shape::Polyline { points, width } | sch::Shape::Bezier { points, width } => {
-            p.add(Shape::line(points.iter().map(|q| xf.p(f(*q))).collect(), line(*width)));
+            sheet_line(p, points.iter().map(|q| xf.p(f(*q))), false, line(*width));
         }
         sch::Shape::Polygon { points, width, filled } => {
             let ring: Vec<Point> = points.iter().map(|q| f(*q)).collect();
             if !style.hollow {
                 fill_ring(p, xf, &ring, if *filled { rgb(SYMBOL_LINE) } else { fill_rgb(style.fill.unwrap_or(BODY_FILL)) });
             }
-            p.add(Shape::closed_line(ring.iter().map(|q| xf.p(*q)).collect(), line(*width)));
+            sheet_line(p, ring.iter().map(|q| xf.p(*q)), true, line(*width));
         }
         sch::Shape::Rect { a, b, width, filled } | sch::Shape::RoundRect { a, b, width, filled, .. } => {
             let pts = [*a, coppercraft_model::geom::pt(b.x, a.y), *b, coppercraft_model::geom::pt(a.x, b.y)].map(|q| xf.p(f(q)));
@@ -592,7 +638,7 @@ pub(super) fn shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape, style: sch::Styl
             p.add(Shape::convex_polygon(pts.to_vec(), body, edge(*width)));
         }
         sch::Shape::Arc { arc, width } => {
-            p.add(Shape::line(arc.flatten(25_400).into_iter().map(|q| xf.p(f(q))).collect(), line(*width)));
+            sheet_line(p, arc.flatten(25_400).into_iter().map(|q| xf.p(f(q))), false, line(*width));
         }
         sch::Shape::Ellipse { centre, radius, width, filled } => {
             let pts: Vec<Pos2> = (0..32).map(|i| {
@@ -611,30 +657,6 @@ pub(super) fn shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape, style: sch::Styl
     }
 }
 
-/// Exact shared endpoints of open blue symbol strokes. Separate strokes can meet without
-/// belonging to the same polyline, and an open switch contact must keep its original gap.
-pub(super) fn symbol_stroke_joins(symbol: &sch::Symbol) -> Vec<(Point, Coord)> {
-    let mut ends: std::collections::HashMap<Point, (usize, Coord)> = Default::default();
-    for shape in &symbol.shapes {
-        let (first, last, width) = match shape {
-            sch::Shape::Line { a, b, width } => (a, b, *width),
-            sch::Shape::Polyline { points, width } | sch::Shape::Bezier { points, width }
-                if points.len() >= 2 => (&points[0], &points[points.len() - 1], *width),
-            _ => continue,
-        };
-        if first == last {
-            continue;
-        }
-        for end in [first, last] {
-            ends.entry(*end).and_modify(|(count, w)| {
-                *count += 1;
-                *w = (*w).min(width);
-            }).or_insert((1, width));
-        }
-    }
-    ends.into_iter().filter_map(|(at, (count, width))| (count > 1).then_some((at, width))).collect()
-}
-
 /// `pins` is the sheet's system font, which pin names and numbers are drawn in.
 pub(super) fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component, labels: (sch::LabelPlace, Option<sch::LabelPlace>), pins: &sch::Font) {
     let f = |q: Point| c.placement.apply(q);
@@ -644,16 +666,10 @@ pub(super) fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component, labels: 
             shape(p, xf, s, c.symbol.style(i), &f, c.placement.rotation, &c.designator);
         }
     }
-    if xf.len(look::LINE_W) >= 2.0 {
-        for (at, width) in symbol_stroke_joins(&c.symbol) {
-            let stroke = xf.stroke(width, 1.0, rgb(SYMBOL_LINE));
-            p.circle_filled(xf.p(f(at)), stroke.width * 0.5, stroke.color);
-        }
-    }
     let hidden_too = SHOW_HIDDEN_PINS.load(std::sync::atomic::Ordering::Relaxed);
     for pin in c.symbol.pins.iter().filter(|pin| (!pin.hidden || hidden_too) && (pin.part == 0 || pin.part == c.part)) {
         let (a, b) = (f(pin.at), f(pin.hot()));
-        p.line_segment([xf.p(a), xf.p(b)], xf.stroke(look::LINE_W, 1.0, rgb(PIN)));
+        pin_line(p, xf.p(a), xf.p(b), xf.stroke(look::LINE_W, 1.0, rgb(PIN)));
         if !pin.hide_number && SHOW_PIN_NUMBERS.load(std::sync::atomic::Ordering::Relaxed) {
             pin_number(p, xf, pin, a, b, pins);
         }
@@ -694,7 +710,7 @@ fn power_port_in(p: &egui::Painter, xf: &Xf, pp: &sch::PowerPort, ink: Color32) 
     let s = xf.stroke(look::LINE_W, 1.0, ink);
     let l = look::power_port(pp);
     for [a, b] in &l.lines {
-        p.line_segment([xf.p(*a), xf.p(*b)], s);
+        sheet_line(p, [xf.p(*a), xf.p(*b)], false, s);
     }
     if let Some((c, r)) = l.ring {
         p.circle_stroke(xf.p(c), xf.len(r), s);

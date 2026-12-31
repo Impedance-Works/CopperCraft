@@ -542,7 +542,7 @@ impl Shell {
             "part.close" => {
                 self.closed_part_tabs.retain(|(id, _)| id != &part.id);
                 self.pe_run("part.close", json!({}));
-                self.active = self.docs.iter().position(|d| d.page.design().is_some()).unwrap_or(0);
+                self.active = self.docs.iter().position(|d| d.sheet().or(d.board()).is_some()).unwrap_or(0);
             }
             c => return self.pe_clip_command(c, &part, symbol),
         }
