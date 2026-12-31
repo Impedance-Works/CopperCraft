@@ -704,7 +704,12 @@ fn an_altium_plane_made_a_signal_layer_has_no_copper_in_its_voids() {
 #[test]
 fn corpus_planes_come_back() {
     let mut wrong = vec![];
-    for (n, src) in coppercraft_altium::corpus_files(&["PcbDoc"]).into_iter().enumerate() {
+    let files = coppercraft_altium::corpus_files(&["PcbDoc"]);
+    if files.is_empty() {
+        coppercraft_skips::skip("corpus_planes_come_back", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for (n, src) in files.into_iter().enumerate() {
         let p = import(&src).unwrap().project;
         let (_, _, back) = there_and_back(&format!("corpus{n}"), &p);
         let (_, _, twice) = there_and_back(&format!("corpus{n}-twice"), &back);

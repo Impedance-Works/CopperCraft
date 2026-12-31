@@ -580,7 +580,11 @@ mod tests {
     fn a_pcblib_holds_the_board_settings_that_altiums_own_do() {
         let (files, _) = render_library(&[coppercraft_parts::generate::chip("R", "0603").unwrap(), coppercraft_parts::multi::dual_opamp()], &Models::new(), "L").unwrap();
         check_layout(&Compound::from_bytes(&files[1].1).unwrap());
-        for f in coppercraft_altium::corpus_files(&["PcbLib"]) {
+        let corpus = coppercraft_altium::corpus_files(&["PcbLib"]);
+        if corpus.is_empty() {
+            coppercraft_skips::skip("a_pcblib_holds_the_board_settings_that_altiums_own_do", "COPPERCRAFT_CORPUS");
+        }
+        for f in corpus {
             if std::fs::metadata(&f).unwrap().len() > 0 {
                 check_layout(&Compound::read(&f).unwrap());
             }

@@ -132,7 +132,12 @@ fn original(dir: &std::path::Path, file: &str) -> std::path::PathBuf {
 /// the track it was.
 #[test]
 fn corpus_numbers_name_the_same_tracks_after_a_delete() {
-    for prj in coppercraft_altium::corpus_files(&["PrjPcb"]) {
+    let files = coppercraft_altium::corpus_files(&["PrjPcb"]);
+    if files.is_empty() {
+        coppercraft_skips::skip("corpus_numbers_name_the_same_tracks_after_a_delete", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for prj in files {
         let mut p = import(&prj).unwrap().project;
         let Some(b) = p.boards.first_mut() else { continue };
         let read = |files: &[(String, Vec<u8>)], file: &str| PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(file)).unwrap().1).unwrap();

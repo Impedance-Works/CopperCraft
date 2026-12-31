@@ -128,7 +128,12 @@ fn a_deleted_region_is_gone_from_both_places() {
 /// The free regions of real boards: every third moved, every third reshaped, every third deleted.
 #[test]
 fn real_regions_are_edited_and_deleted() {
-    for f in coppercraft_altium::corpus_files(&["PcbDoc"]) {
+    let files = coppercraft_altium::corpus_files(&["PcbDoc"]);
+    if files.is_empty() {
+        coppercraft_skips::skip("real_regions_are_edited_and_deleted", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for f in files {
         let d = PcbDoc::read(&f).unwrap();
         let mut p = import(&f).unwrap().project;
         let (mut n, mut gone) = ([0; 3], vec![]);
