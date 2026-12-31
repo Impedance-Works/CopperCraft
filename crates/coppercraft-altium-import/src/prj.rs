@@ -153,7 +153,9 @@ impl Prj {
             p.params.retain(|q| !q.name.eq_ignore_ascii_case(name));
             p.params.insert(0, Param { name: name.into(), value: "1".into() });
         }
-        if let Some(format) = [self.design(FORMAT_PARAM), self.annotate("PhysicalNamingFormat")].into_iter().flatten().map(str::trim).find(|f| !f.is_empty() && *f != DEFAULT_FORMAT) {
+        // [Annotate] counts only where [Design] says nothing: a stated default is a format too.
+        let stated = [self.design(FORMAT_PARAM), self.annotate("PhysicalNamingFormat")].into_iter().flatten().map(str::trim).find(|f| !f.is_empty());
+        if let Some(format) = stated.filter(|f| *f != DEFAULT_FORMAT) {
             p.params.retain(|q| !q.name.eq_ignore_ascii_case(FORMAT_PARAM));
             p.params.insert(0, Param { name: FORMAT_PARAM.into(), value: format.into() });
         }
@@ -374,8 +376,10 @@ mod tests {
         assert_eq!(read(b"[Annotate]\r\nPhysicalNamingFormat=$Component$ChannelAlpha\r\n").as_deref(), Some("$Component$ChannelAlpha"));
         let usual = b"[Annotate]\r\nPhysicalNamingFormat=$Component_$RoomName\r\n";
         assert_eq!(read(usual), None);
-        let both = b"[Design]\r\nChannelDesignatorFormatString=$Component_$RoomName\r\n[Annotate]\r\nPhysicalNamingFormat=$Component$ChannelAlpha\r\n";
-        assert_eq!(read(both).as_deref(), Some("$Component$ChannelAlpha"));
+        let usual_design = b"[Design]\r\nChannelDesignatorFormatString=$Component_$RoomName\r\n[Annotate]\r\nPhysicalNamingFormat=$Component$ChannelAlpha\r\n";
+        assert_eq!(read(usual_design), None);
+        let other_design = b"[Design]\r\nChannelDesignatorFormatString=$Component$ChannelAlpha\r\n[Annotate]\r\nPhysicalNamingFormat=$Component_$RoomName\r\n";
+        assert_eq!(read(other_design).as_deref(), Some("$Component$ChannelAlpha"));
     }
 
     #[test]
