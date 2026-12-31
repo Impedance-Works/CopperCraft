@@ -310,6 +310,13 @@ pub struct ProjectLib {
     mine: Vec<String>,
 }
 
+impl ProjectLib {
+    /// The library file's text, as it is written beside the project.
+    pub fn text(&self) -> String {
+        coppercraft_parts::cclib::text_with(&self.contents.parts, &self.contents.footprints)
+    }
+}
+
 impl Session {
     /// A session on `project` that runs the commands of `registry`. coppercraft-engine's `session()`
     /// and `session_with(project)` give one with every command.
