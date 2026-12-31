@@ -36,10 +36,6 @@ impl Model {
     pub fn embedded(&self) -> bool {
         self.0.get_bool("EMBED").unwrap_or(false)
     }
-
-    pub fn rotation(&self) -> (f64, f64, f64) {
-        (self.0.get_f64("ROTX").unwrap_or(0.0), self.0.get_f64("ROTY").unwrap_or(0.0), self.0.get_f64("ROTZ").unwrap_or(0.0))
-    }
 }
 
 /// Decompress a zlib stream (RFC 1950 wrapper around RFC 1951 deflate). `None` on corrupt data,
@@ -243,6 +239,5 @@ mod tests {
         let m = Model(PropRecord::from_pairs(&[("ID", "{X}"), ("NAME", "a.step"), ("EMBED", "TRUE"), ("ROTX", "90.000")]));
         assert_eq!(m.id().as_deref(), Some("{X}"));
         assert!(m.embedded());
-        assert_eq!(m.rotation(), (90.0, 0.0, 0.0));
     }
 }

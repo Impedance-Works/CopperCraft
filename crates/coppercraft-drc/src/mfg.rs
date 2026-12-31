@@ -48,7 +48,7 @@ fn boxes(shapes: &[&Shape]) -> Vec<Rect> {
 }
 
 /// The largest length `key` of any rule of `kind`, so a sweep can skip pairs further apart.
-fn widest(rules: &[Rule], kind: &RuleKind, key: &str) -> Coord {
+pub(crate) fn widest(rules: &[Rule], kind: &RuleKind, key: &str) -> Coord {
     of_kind(rules, kind).iter().filter_map(|r| r.length(key)).map(|l| l.0).max().unwrap_or(0).max(0)
 }
 

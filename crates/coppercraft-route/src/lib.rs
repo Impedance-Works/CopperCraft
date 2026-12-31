@@ -50,6 +50,7 @@ pub use join::{Tie, Ties, join_duplicates};
 pub use live_pair::{InteractivePair, PairNumbers, PairProposal, PairStart, SteerOptions};
 pub use pair_find::Hop;
 pub use pairck::pair_geometry;
+pub use search::dedup;
 pub use push::{Dragged, ends, new_clash, push_aside};
 pub use room::{ARC_TOLERANCE, Room, extent};
 pub use pair::{Pair, PairEnd, PairOptions, PairRoute, PairRules, Skew, pair_end, pair_rules, pair_width_limits, pairs, route_pair, skew};

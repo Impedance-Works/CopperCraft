@@ -2,7 +2,7 @@
 //! files only.
 
 use coppercraft_altium::ole::Compound;
-use coppercraft_altium::pcb::{PcbDoc, Primitive, PropRecord, build};
+use coppercraft_altium::pcb::{PcbDoc, Primitive, PropRecord, build, units_to_nm};
 use coppercraft_altium_import::{Imported, board_read_otherwise, import, writeback};
 use coppercraft_model::Project;
 use coppercraft_model::geom::{Point, pt};
@@ -11,8 +11,7 @@ use std::path::{Path, PathBuf};
 
 /// Units of the file (1/10000 mil) as nanometres, rounded as the import does.
 fn nm(x: i32, y: i32) -> Point {
-    let v = |u: i32| (f64::from(u) * 2.54).round() as i64;
-    pt(v(x), v(y))
+    pt(units_to_nm(x), units_to_nm(y))
 }
 
 fn dir(name: &str) -> PathBuf {
