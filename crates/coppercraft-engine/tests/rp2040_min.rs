@@ -3,6 +3,7 @@
 //! clean, no check blocks the release and the fab zip opens. The crystal and its load caps are the
 //! ones Raspberry Pi's "Hardware design with RP2040" uses (ABM8-272-T3 with 15 pF and 1k).
 
+use super::support::walk;
 use coppercraft_model::pcb::Kind;
 use coppercraft_outjob::PnpSettings;
 use serde_json::{Value, json};
@@ -25,12 +26,18 @@ fn rp2040_min_example_is_clean_and_exports() {
     let drc = s.run("pcb.drc", json!({"board": 0})).unwrap();
     assert_eq!(drc["violations"].as_array().map(|v| v.len()), Some(0), "{drc:#}");
 
+    let erc = s.run("sch.erc", json!({})).unwrap();
+    assert_eq!(erc["errors"], 0, "{erc:#}");
+    assert!(!erc["violations"].as_array().unwrap().iter().any(|v| v["kind"] == "pin_conflict" || v["kind"] == "power_without_source"), "{erc:#}");
+
     let r = s.run("design.check", json!({"board": 0})).unwrap();
     let failing: Vec<(&str, bool)> = r["checks"].as_array().unwrap().iter().filter(|c| c["ok"] == false).map(|c| (c["name"].as_str().unwrap(), c["blocking"] == true)).collect();
     let blocking: Vec<&str> = failing.iter().filter(|f| f.1).map(|f| f.0).collect();
     assert_eq!(blocking, [""; 0], "{r:#}");
     let unrouted = r["checks"].as_array().unwrap().iter().find(|c| c["name"] == "unrouted").unwrap();
     assert_eq!(unrouted["count"], 0, "{unrouted:#}");
+    let designators = r["checks"].as_array().unwrap().iter().find(|c| c["name"] == "designators").unwrap();
+    assert_eq!(designators["ok"], true, "{designators:#}");
 
     // The measured 270 is for a footprint with pin 1 at the top of the left side, counter-clockwise.
     let b = &s.project.boards[0];
@@ -83,13 +90,4 @@ fn rp2040_hierarchy_example_is_clean_and_ready() {
     assert_eq!(r["ready"], true, "{r:#}");
     let unrouted = r["checks"].as_array().unwrap().iter().find(|c| c["name"] == "unrouted").unwrap();
     assert_eq!(unrouted["count"], 0, "{unrouted:#}");
-}
-
-fn walk(d: &std::path::Path) -> Vec<std::path::PathBuf> {
-    let mut v = vec![];
-    for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
-        let p = e.path();
-        if p.is_dir() { v.extend(walk(&p)) } else { v.push(p) }
-    }
-    v
 }

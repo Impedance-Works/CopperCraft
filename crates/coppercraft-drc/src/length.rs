@@ -109,6 +109,24 @@ impl Path<'_> {
         }
     }
 
+    /// Where this straight track crosses another between both their ends.
+    fn crossing(&self, other: &Path) -> Option<Point> {
+        let pcb::Kind::Track { a, b, .. } = self.kind else { return None };
+        let pcb::Kind::Track { a: c, b: d, .. } = other.kind else { return None };
+        let (r, s, q) = (*b - *a, *d - *c, *c - *a);
+        let den = r.cross(s);
+        if den == 0 {
+            return None;
+        }
+        let (t, u) = (q.cross(s) as f64 / den as f64, q.cross(r) as f64 / den as f64);
+        if !(0.0..1.0).contains(&t) || !(0.0..1.0).contains(&u) {
+            return None;
+        }
+        let p = pt(a.x + (r.x as f64 * t).round() as Coord, a.y + (r.y as f64 * t).round() as Coord);
+        let interior = |path: &Path| path.along(p).is_some_and(|(t, _)| (MEET..path.len - MEET).contains(&t));
+        (interior(self) && interior(other)).then_some(p)
+    }
+
     /// Where a straight path leaves the circle around `c`, once: its other end is inside.
     fn leaves(&self, c: Point, radius: f64) -> Option<Point> {
         let pcb::Kind::Track { a, b, .. } = self.kind else { return None };
@@ -276,7 +294,35 @@ impl<'a> Net<'a> {
             let pcb::Kind::Pad(p) = &i.kind else { continue };
             n.pad(p, place, copper, &heights, &mut index);
         }
+        n.crossings();
         n
+    }
+
+    /// A node where two straight tracks cross between their ends. Neither track's end lands there,
+    /// so the paths are only joined at the crossing this adds.
+    fn crossings(&mut self) {
+        let mut order: Vec<usize> = (0..self.paths.len()).collect();
+        order.sort_by_key(|&k| self.paths[k].bbox().min.x);
+        let mut seen: HashSet<(usize, Point)> = HashSet::new();
+        let mut pts = vec![];
+        for (n, &i) in order.iter().enumerate() {
+            let layer = self.nodes[self.paths[i].ends.0].layer;
+            let right = self.paths[i].bbox().max.x;
+            for &j in &order[n + 1..] {
+                if self.paths[j].bbox().min.x > right {
+                    break;
+                }
+                if self.nodes[self.paths[j].ends.0].layer != layer {
+                    continue;
+                }
+                if let Some(at) = self.paths[i].crossing(&self.paths[j]) && seen.insert((layer, at)) {
+                    pts.push((at, layer, self.paths[i].half.min(self.paths[j].half)));
+                }
+            }
+        }
+        for (at, layer, reach) in pts {
+            self.nodes.push(Node { at, layer, reach });
+        }
     }
 
     /// A pad, with everything that ends on it joined straight to its centre.
@@ -554,6 +600,7 @@ pub(crate) mod tests {
                 slow_pad(&mut n, p, place, &copper, &heights);
             }
         }
+        n.crossings();
         steps(&n)
     }
 
@@ -777,6 +824,11 @@ pub(crate) mod tests {
         let mut b = board(vec![pad(0.0, 0.0, TOP), pad(10.0, 0.0, TOP), track(0, (0.0, 0.0), (10.0, 0.0)), via(4.0)]);
         b.stack = two_layers();
         assert_eq!(net_length(&b, N), mm(10.0));
+    }
+
+    #[test]
+    fn tracks_that_cross_mid_span_join_at_the_crossing() {
+        assert_eq!(length(vec![pad(0.0, 0.0, TOP), pad(5.0, 5.0, TOP), track(0, (0.0, 0.0), (10.0, 0.0)), track(0, (5.0, -5.0), (5.0, 5.0))]), 10.0);
     }
 
     #[test]

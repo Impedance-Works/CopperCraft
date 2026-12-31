@@ -2,9 +2,10 @@
 //! Altium's Projects panel does, and setting a placed footprint's properties, as its Properties
 //! panel does.
 
+use super::sheets::set_param;
 use super::{Len, board_mut};
 use crate::{Command, Error, Result, params};
-use coppercraft_model::{Id, Param, file, pcb, sch};
+use coppercraft_model::{Id, file, pcb, sch};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -267,7 +268,7 @@ fn set_component(s: &mut crate::Session, a: &ComponentSet, fp: Option<pcb::Footp
         c.designator = d.to_string();
     }
     if let Some(text) = &a.comment {
-        set_param(&mut c.params, "Comment", text);
+        set_param(&mut c.params, "Comment", text.clone());
     }
     if let Some(l) = a.locked {
         c.locked = l;
@@ -415,13 +416,6 @@ fn carry_pad_nets(old: &pcb::Footprint, fp: &mut pcb::Footprint) {
                 p.net = n;
             }
         }
-    }
-}
-
-fn set_param(ps: &mut Vec<Param>, name: &str, value: &str) {
-    match ps.iter_mut().find(|p| p.name.eq_ignore_ascii_case(name)) {
-        Some(p) => p.value = value.to_string(),
-        None => ps.push(Param { name: name.into(), value: value.into() }),
     }
 }
 

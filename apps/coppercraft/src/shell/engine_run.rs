@@ -176,6 +176,10 @@ impl Shell {
             Ok(v) => {
                 if save {
                     self.save_succeeded();
+                    if let Some(note) = v["note"].as_str() {
+                        self.notice = note.into();
+                        self.messages.note(msgs::Sev::Info, msgs::Kind::General, "", note.to_string()).source = "Save".into();
+                    }
                     // A copy is not the project that is open, so it stays off the Home list.
                     if id != "project.save_copy" && let Some(path) = v["path"].as_str() {
                         self.home_keep(std::path::Path::new(path));

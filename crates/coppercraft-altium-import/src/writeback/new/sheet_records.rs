@@ -528,7 +528,7 @@ pub(super) fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file:
             }
             // Written to a stream of their own below; a name becomes a net label on the harness.
             Kind::HarnessConnector(_) => continue,
-            Kind::SignalHarness { points, name } => {
+            Kind::SignalHarness { points, name, .. } => {
                 let Some(l) = harness::label(points, name) else { continue };
                 w.net_label(&l, None)
             }

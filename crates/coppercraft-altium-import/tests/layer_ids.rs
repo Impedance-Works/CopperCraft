@@ -173,7 +173,7 @@ fn drawn() -> Vec<Item> {
         kinds.push(Kind::Track { layer, a: pt(0, y), b: pt(MM, y), width: 200_000 });
         kinds.push(Kind::Arc { layer, arc: Arc { centre: pt(4 * MM, y), radius: MM, start: 0.0, sweep: 90.0 }, width: 200_000 });
         kinds.push(Kind::Fill { layer, a: pt(8 * MM, y), b: pt(9 * MM, y + MM), angle: 0.0 });
-        kinds.push(Kind::Text(Text { layer, at: pt(12 * MM, y), text: "New".into(), height: MM, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None }));
+        kinds.push(Kind::Text(Text { layer, at: pt(12 * MM, y), text: "New".into(), height: MM, width: None, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None }));
         if layer != Layer::KeepOut {
             kinds.push(Kind::Region { layer, polygon: square(pt(20 * MM, y), MM), kind: RegionKind::Copper });
         }
@@ -372,6 +372,8 @@ fn swaps_a_pair(from: u8, to: u8) {
         let (files, _) = render(q, &src).unwrap();
         assert!(files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1 == std::fs::read(&src).unwrap(), "byte for byte the same");
     }
+    old.boards[0].components[0].placement.mirror = true;
+    assert_eq!(part_layers(&written(&old, &src)), all(from, 1), "flipped by the usual pair");
 }
 
 /// On every real board: the same edits, and every record names one layer after them.

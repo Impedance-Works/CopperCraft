@@ -1,13 +1,13 @@
 use super::*;
 use std::io::Read;
 
-fn led_project() -> coppercraft_model::Project {
+pub(super) fn led_project() -> coppercraft_model::Project {
     let mut s = coppercraft_engine::session();
     s.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
     s.project
 }
 
-fn scratch(name: &str) -> std::path::PathBuf {
+pub(super) fn scratch(name: &str) -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("coppercraft-outjob-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     d
@@ -194,7 +194,8 @@ fn gerber_layer_filter_and_mil_units() {
     let rep = run(&job, &p, 0, &root, None).unwrap();
     assert_eq!(rep.outputs[0].files.len(), 1);
     let pnp = std::fs::read_to_string(root.join("a/pnp.csv")).unwrap();
-    assert!(pnp.contains("1000.0000") || pnp.contains("157.4803"), "{pnp}");
+    assert!(pnp.contains("\"Units used: mil\"") && pnp.contains("\"Center-X(mil)\",\"Center-Y(mil)\""), "{pnp}");
+    assert!(pnp.contains("\"157.4803mil\""), "{pnp}");
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -221,14 +222,23 @@ fn an_output_builds_its_own_variant_over_the_jobs() {
 
 #[test]
 fn bom_warns_about_missing_mpn() {
-    let p = led_project();
+    let mut p = led_project();
     let root = scratch("mpn");
+    for c in &mut p.boards[0].components {
+        if c.designator == "C1" {
+            c.params.retain(|q| q.name != "MPN");
+        }
+    }
+    for i in &mut p.sheets[0].items {
+        if let coppercraft_model::sch::Kind::Component(c) = &mut i.kind && c.designator == "C1" {
+            c.params.retain(|q| q.name != "MPN");
+        }
+    }
     let job = OutJob::default_fab(&p.name);
     let rep = run(&job, &p, 0, &root, Some("Assembly")).unwrap();
-    // Not asserting on the library's MPNs, only that warnings are well formed.
-    for w in rep.warnings() {
-        assert!(!w.is_empty());
-    }
+    let warnings: Vec<&str> = rep.warnings().collect();
+    assert!(warnings.iter().all(|w| !w.is_empty()), "{warnings:?}");
+    assert!(warnings.iter().any(|w| *w == "no MPN: C1"), "{warnings:?}");
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -975,14 +985,10 @@ fn each_board_of_a_project_gets_its_own_output_folders() {
     second.name = "Second".into();
     p.boards.push(second.into());
     let (a, b) = (folder(&p, 0), folder(&p, 1));
-    assert_eq!(a, format!("{alone}-{}", clean_name(&p.boards[0].name)));
+    assert_eq!(a, format!("{alone}-LED_Board"));
     assert_eq!(b, format!("{alone}-Second"));
     p.boards[1].name = p.boards[0].name.clone();
     assert_ne!(folder(&p, 0), folder(&p, 1));
-}
-
-fn clean_name(s: &str) -> String {
-    s.chars().map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect()
 }
 
 #[test]
@@ -1142,11 +1148,12 @@ fn ipc2581_follows_the_mask_and_paste_of_the_jobs_gerbers() {
 #[test]
 fn an_unknown_gerber_layer_is_refused_with_the_names() {
     let g = |layers: &[&str], exclude: &[&str]| vec![vec![("G", Kind::Gerber(GerberSettings { layers: layers.iter().map(|l| l.to_string()).collect(), exclude: exclude.iter().map(|l| l.to_string()).collect(), ..Default::default() }))]];
+    let refused_root = scratch("unknown");
     for (layers, exclude, bad) in [(&["F_Cu", "Top Layer"][..], &[][..], "Top Layer"), (&[], &["F_Pastes"], "F_Pastes"), (&["In0_Cu"], &[], "In0_Cu"), (&["Mechanical_9"], &[], "Mechanical_9")] {
         let err = run_outputs("unknown", g(layers, exclude), None).unwrap_err().to_string();
         assert!(err.contains(bad) && err.contains("Edge_Cuts") && err.contains("V_Score"), "{err}");
+        assert!(!refused_root.join("a").exists(), "{bad}");
     }
-    assert!(!scratch("unknown").join("a").exists());
     let (root, report) = run_outputs("unknown", g(&["f_cu", "In1_Cu"], &["Mechanical_1"]), None).unwrap();
     let o = &report.outputs[0];
     assert!(o.files.len() == 1 && o.files[0].ends_with("-F_Cu.gbr"), "{:?}", o.files);

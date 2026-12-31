@@ -26,7 +26,7 @@ fn history<R>(f: impl FnOnce(&mut (Vec<Step>, Vec<Step>)) -> R) -> R {
 }
 
 /// The job file `job` names: relative paths are taken from the project folder.
-fn job_path(s: &crate::Session, job: &Path) -> PathBuf {
+pub(super) fn job_path(s: &crate::Session, job: &Path) -> PathBuf {
     match s.path.as_deref() {
         Some(p) if job.is_relative() => project_dir(p).join(job),
         _ => job.to_path_buf(),
@@ -34,16 +34,13 @@ fn job_path(s: &crate::Session, job: &Path) -> PathBuf {
 }
 
 /// Read and parse a job file.
-fn read(path: &Path) -> Result<OutJob, Error> {
+pub(super) fn read(path: &Path) -> Result<OutJob, Error> {
     let text = std::fs::read_to_string(path).map_err(|e| Error::Refused(format!("could not read {}: {e} (add one with project.add_template)", path.display())))?;
     OutJob::parse(&text).map_err(|e| Error::Refused(format!("{}: {e}", path.display())))
 }
 
-/// Read the job at `job` (relative to the project folder) and find `output` in it: "Container/Output"
-/// or a name only one container has. Returns the file, the job and the output's place.
-fn open(s: &crate::Session, job: &Path, output: &str) -> Result<(PathBuf, OutJob, usize, usize), Error> {
-    let path = job_path(s, job);
-    let job = read(&path)?;
+/// Find `output` in `job`: "Container/Output" or a name only one container has.
+pub(super) fn find_output(path: &Path, job: &OutJob, output: &str) -> Result<(usize, usize), Error> {
     let want = output.trim();
     let (c_want, o_want) = want.split_once('/').map_or((None, want), |(c, o)| (Some(c.trim()), o.trim()));
     let found: Vec<(usize, usize)> = job.containers.iter().enumerate().flat_map(|(ci, c)| c.outputs.iter().enumerate().map(move |(oi, o)| (ci, oi, c, o)))
@@ -51,10 +48,19 @@ fn open(s: &crate::Session, job: &Path, output: &str) -> Result<(PathBuf, OutJob
         .map(|(ci, oi, _, _)| (ci, oi)).collect();
     let names = || job.containers.iter().flat_map(|c| c.outputs.iter().map(move |o| format!("{}/{}", c.name, o.name))).collect::<Vec<_>>().join(", ");
     match found[..] {
-        [(ci, oi)] => Ok((path, job, ci, oi)),
+        [(ci, oi)] => Ok((ci, oi)),
         [] => Err(Error::Refused(format!("{} has no output {want}: use one of {}", path.display(), names()))),
         _ => Err(Error::Refused(format!("more than one container has {want}: name it as Container/Output, one of {}", names()))),
     }
+}
+
+/// Read the job at `job` (relative to the project folder) and find `output` in it: "Container/Output"
+/// or a name only one container has. Returns the file, the job and the output's place.
+fn open(s: &crate::Session, job: &Path, output: &str) -> Result<(PathBuf, OutJob, usize, usize), Error> {
+    let path = job_path(s, job);
+    let job = read(&path)?;
+    let (ci, oi) = find_output(&path, &job, output)?;
+    Ok((path, job, ci, oi))
 }
 
 /// Write the job and record the edit for `outjob.undo`.
@@ -91,7 +97,6 @@ cmd!(OUTJOB_SETUP, "outjob.setup", "Output Setup", "Find the settings of the Ger
         if id != "gerber" && id != "nc_drill" {
             return Err(Error::Refused(format!("outjob.setup handles gerber and nc_drill, not {}", a.kind)));
         }
-        let kind = Kind::from_id(&id).ok_or_else(|| Error::Refused(format!("no output kind {id}")))?;
         let path = match a.job {
             Some(j) => job_path(s, &j),
             None => {
@@ -109,7 +114,7 @@ cmd!(OUTJOB_SETUP, "outjob.setup", "Output Setup", "Find the settings of the Ger
             (OUTJOB_ADD.run)(s, json!({"job": path, "kind": id}))?;
         }
         let job = read(&path)?;
-        let (ci, oi) = job.containers.iter().enumerate().flat_map(|(ci, c)| c.outputs.iter().enumerate().map(move |(oi, o)| (ci, oi, o))).find(|(_, _, o)| o.kind.id() == kind.id()).map(|(ci, oi, _)| (ci, oi)).ok_or_else(|| Error::Refused(format!("{} has no {id} output", path.display())))?;
+        let (ci, oi) = job.containers.iter().enumerate().flat_map(|(ci, c)| c.outputs.iter().enumerate().map(move |(oi, o)| (ci, oi, o))).find(|(_, _, o)| o.kind.id() == id).map(|(ci, oi, _)| (ci, oi)).ok_or_else(|| Error::Refused(format!("{} has no {id} output", path.display())))?;
         let settings = serde_json::to_value(&job.containers[ci].outputs[oi].kind).ok().map(|v| v["settings"].clone()).unwrap_or(Value::Null);
         Ok(json!({"job": path, "output": full_name(&job, ci, oi), "kind": id, "settings": settings}))
     });
@@ -129,9 +134,7 @@ cmd!(OUTJOB_ADD, "outjob.output.add", "Add Output", "Add an output to an Export 
         }
         let group = kind.category();
         let ci = match &a.container {
-            Some(want) => job.containers.iter().position(|c| c.name.eq_ignore_ascii_case(want.trim())).ok_or_else(|| {
-                Error::Refused(format!("{} has no container {want}: use one of {}", path.display(), job.containers.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ")))
-            })?,
+            Some(want) => find_container(&path, &job, want)?,
             None => match job.containers.iter().position(|c| c.outputs.iter().any(|o| o.kind.category() == group)) {
                 Some(ci) => ci,
                 None => {
@@ -204,7 +207,10 @@ cmd!(OUTJOB_MOVE, "outjob.output.move", "Move Output", "Move an output up or dow
         let message = match to.cmp(&oi) {
             std::cmp::Ordering::Less => format!("Moved {} up", job.containers[ci].outputs[to].name),
             std::cmp::Ordering::Greater => format!("Moved {} down", job.containers[ci].outputs[to].name),
-            std::cmp::Ordering::Equal => format!("{} is already at the {} of {}", job.containers[ci].outputs[to].name, if to == 0 { "top" } else { "bottom" }, job.containers[ci].name),
+            std::cmp::Ordering::Equal => {
+                let at = if to == 0 { "at the top" } else if to + 1 == job.containers[ci].outputs.len() { "at the bottom" } else { "in the middle" };
+                format!("{} is already {at} of {}", job.containers[ci].outputs[to].name, job.containers[ci].name)
+            }
         };
         Ok(json!({"job": path, "output": full, "index": to, "message": message}))
     });
@@ -402,7 +408,7 @@ fn step(s: &crate::Session, job: &Path, undo: bool) -> Result<Value, Error> {
     let found = history(|(u, r)| {
         let from = if undo { &mut *u } else { &mut *r };
         let i = from.iter().rposition(|x| x.0 == path)?;
-        Some(from.remove(i))
+        Some(from[i].clone())
     });
     let word = if undo { "undo" } else { "redo" };
     let Some((p, before, after, what)) = found else {
@@ -417,7 +423,13 @@ fn step(s: &crate::Session, job: &Path, undo: bool) -> Result<Value, Error> {
     let mut out = json!({"job": p});
     out[word] = json!(what);
     out["message"] = json!(format!("{} \"{what}\"", if undo { "Undid" } else { "Redid" }));
-    history(|(u, r)| if undo { r.push((p, before, after, what)) } else { u.push((p, before, after, what)) });
+    history(|(u, r)| {
+        let (from, to) = if undo { (&mut *u, &mut *r) } else { (&mut *r, &mut *u) };
+        if let Some(i) = from.iter().rposition(|x| x.0 == p && x.1 == before && x.2 == after) {
+            from.remove(i);
+        }
+        to.push((p, before, after, what));
+    });
     Ok(out)
 }
 
@@ -671,6 +683,47 @@ mod tests {
         assert_eq!(names(&dir), ["Design Rules Check", "Electrical Rules Check", "Design Check", "Order check"]);
         while s.run("outjob.undo", json!({"job": "JLCPCB.ccoutjob"})).is_ok() {}
         assert_eq!(std::fs::read_to_string(dir.join("JLCPCB.ccoutjob")).unwrap(), start);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn moving_by_zero_says_where_the_output_already_is() {
+        let (dir, mut s) = project("move-zero");
+        for (output, want) in [
+            ("Validation/Design Rules Check", "Design Rules Check is already at the top of Validation"),
+            ("Validation/Electrical Rules Check", "Electrical Rules Check is already in the middle of Validation"),
+            ("Validation/Design Check", "Design Check is already at the bottom of Validation"),
+        ] {
+            let r = s.run("outjob.output.move", json!({"job": "JLCPCB.ccoutjob", "output": output, "by": 0})).unwrap();
+            assert_eq!(r["message"], want, "{r}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn an_undo_or_redo_refused_for_an_outside_change_keeps_its_history() {
+        let (dir, mut s) = project("undo-outside");
+        let file = dir.join("JLCPCB.ccoutjob");
+        let before = std::fs::read_to_string(&file).unwrap();
+        let output = "Validation/Electrical Rules Check";
+        let r = s.run("outjob.output.enable", json!({"job": "JLCPCB.ccoutjob", "output": output, "enabled": false})).unwrap();
+        assert_eq!(r["enabled"], false, "{r}");
+        let after = std::fs::read_to_string(&file).unwrap();
+        assert_ne!(before, after);
+        std::fs::write(&file, format!("{after}\n")).unwrap();
+        let e = s.run("outjob.undo", json!({"job": "JLCPCB.ccoutjob"})).unwrap_err().to_string();
+        assert!(e.contains("changed outside CopperCraft"), "{e}");
+        std::fs::write(&file, &after).unwrap();
+        let r = s.run("outjob.undo", json!({"job": "JLCPCB.ccoutjob"})).unwrap();
+        assert_eq!(r["undo"], format!("Disable {output}"), "{r}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        std::fs::write(&file, format!("{before}\n")).unwrap();
+        let e = s.run("outjob.redo", json!({"job": "JLCPCB.ccoutjob"})).unwrap_err().to_string();
+        assert!(e.contains("changed outside CopperCraft"), "{e}");
+        std::fs::write(&file, &before).unwrap();
+        let r = s.run("outjob.redo", json!({"job": "JLCPCB.ccoutjob"})).unwrap();
+        assert_eq!(r["redo"], format!("Disable {output}"), "{r}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), after);
         std::fs::remove_dir_all(&dir).ok();
     }
 

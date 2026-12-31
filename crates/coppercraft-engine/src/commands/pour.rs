@@ -23,7 +23,7 @@ pub fn all() -> Vec<&'static Command> {
 struct SettingsArg {
     clearance: Option<Len>,
     edge_clearance: Option<Len>,
-    /// "relief" (thermal spokes), "direct" or "none".
+    /// "relief" (thermal spokes), "relief45" (spokes at 45 degrees), "direct", "none" or "rule" for the board's rule.
     connect: Option<String>,
     spokes: Option<u8>,
     spoke_width: Option<Len>,
@@ -93,6 +93,32 @@ pub(super) fn touch(b: &mut pcb::Board, ids: Vec<Id>, refill: bool) -> Result<To
     let set = Settings::from_board(b);
     coppercraft_pour::repour_many(b, &ids, &set).map_err(|e| Error::Refused(format!("could not repour the pours this changes: {e}")))?;
     Ok(Touched { repoured: said, shrunk: shrunk_pours(b, &ids, &before), ..Default::default() })
+}
+
+/// Refill the pours `ids`, those the change from `was` put out of date, and any later pours a refill
+/// puts out of date in turn. One that stays out of date however often it is filled is named so.
+fn refill_since(b: &mut pcb::Board, was: &pcb::Board, ids: Vec<Id>) -> Result<Touched> {
+    let before = areas(b);
+    let mut done = ids.clone();
+    let mut next = ids;
+    next.extend(coppercraft_pour::stale_since(b, was));
+    // Each round settles at least one more pour of a layer, so more rounds than pours gain nothing.
+    for _ in 0..=before.len() {
+        next.sort_unstable();
+        next.dedup();
+        touch(b, next.clone(), true)?;
+        done.extend(&next);
+        let more = coppercraft_pour::stale_since(b, was);
+        if more.is_empty() || more == next {
+            next = more;
+            break;
+        }
+        next = more;
+    }
+    done.sort_unstable();
+    done.dedup();
+    let shrunk = shrunk_pours(b, &done, &before);
+    Ok(Touched { repoured: done.iter().map(|i| i.0).collect(), stale: next.iter().map(|i| i.0).collect(), shrunk })
 }
 
 /// After an edit, the internal planes whose splits it changed follow them, as in Altium, also
@@ -334,6 +360,7 @@ cmd!(PCB_POUR_SET, "pcb.pour.set", "Pour Properties", "Change pour `id`, or seve
         for id in &ids {
             pour_mut(b, *id)?;
         }
+        let was = if refill { Some(b.clone()) } else { None };
         if let Some(n) = a.order {
             coppercraft_pour::set_orders(b, &ids.iter().map(|i| (Id(*i), n)).collect::<Vec<_>>());
         }
@@ -357,8 +384,11 @@ cmd!(PCB_POUR_SET, "pcb.pour.set", "Pour Properties", "Change pour `id`, or seve
             p.layer = layer.unwrap_or(p.layer);
             (p.remove_islands, p.settings) = (islands, settings);
         }
-        let out_of_date = if refill { ids.iter().map(|i| Id(*i)).collect() } else { coppercraft_pour::stale(b) };
-        let done = touch(b, out_of_date, refill)?;
+        let done = if let Some(was) = &was {
+            refill_since(b, was, ids.iter().map(|i| Id(*i)).collect())?
+        } else {
+            touch(b, coppercraft_pour::stale(b), false)?
+        };
         let mut pours = summaries(b, &ids.iter().map(|i| Id(*i)).collect::<Vec<_>>());
         let mut said = if ids.len() == 1 { pours.remove(0) } else { json!({"pours": pours}) };
         said["stale_pours"] = json!(done.stale);
@@ -979,5 +1009,33 @@ mod tests {
         let r = s.run("pcb.pour.set", json!({"board": 0, "id": whole, "points": square(20, 2, 24, 18)})).unwrap();
         let item = r["shrunk"].as_array().unwrap().iter().find(|p| p["id"] == whole).unwrap();
         assert!(item["after_mm2"].as_f64().unwrap() < item["before_mm2"].as_f64().unwrap() / 2.0, "{r}");
+    }
+
+    #[test]
+    fn setting_a_pour_refills_the_later_pours_it_puts_out_of_date() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["30mm", "20mm"]})).unwrap();
+        let pour = |s: &mut crate::Session, net: &str, x0: &str, x1: &str| s.run("pcb.pour.add", json!({"board": 0, "net": net, "layer": "top", "points": [[x0, "2mm"], [x1, "2mm"], [x1, "18mm"], [x0, "18mm"]], "settings": {"remove_islands": false}})).unwrap()["id"].as_u64().unwrap();
+        let g = pour(&mut s, "GND", "2mm", "20mm");
+        let v = pour(&mut s, "VIN", "10mm", "28mm");
+        s.run("pcb.pour.repour", json!({"board": 0})).unwrap();
+        let r = s.run("pcb.pour.set", json!({"board": 0, "id": v, "net": "GND"})).unwrap();
+        assert_eq!(r["stale_pours"], json!([]), "{r}");
+        as_repoured(&s, "a changed net refills the pours after it");
+        s.run("pcb.pour.set", json!({"board": 0, "id": v, "net": "VIN"})).unwrap();
+        as_repoured(&s, "back to VIN");
+        // A changed outline refills VIN first; the GND pour after it is only out of date once that fill exists.
+        let r = s.run("pcb.pour.set", json!({"board": 0, "id": v, "points": [["12mm", "4mm"], ["26mm", "4mm"], ["26mm", "16mm"], ["12mm", "16mm"]]})).unwrap();
+        assert_eq!(r["stale_pours"], json!([]), "{r}");
+        as_repoured(&s, "a changed outline refills the pours after it");
+        // In the app the edit waits and names every pour it puts out of date.
+        s.refill_pours = false;
+        let r = s.run("pcb.pour.set", json!({"board": 0, "id": v, "net": "GND"})).unwrap();
+        let mut said: Vec<u64> = serde_json::from_value(r["stale_pours"].clone()).unwrap();
+        said.sort_unstable();
+        let mut want = vec![g, v];
+        want.sort_unstable();
+        assert_eq!(said, want, "{r}");
     }
 }

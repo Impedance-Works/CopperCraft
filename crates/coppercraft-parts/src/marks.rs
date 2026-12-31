@@ -170,6 +170,7 @@ fn logo_footprint(name: &str, description: &str, logo_height: Coord, text_height
             at,
             text: text.into(),
             height: text_height,
+            width: None,
             stroke,
             angle: 0.0,
             mirror: false,

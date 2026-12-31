@@ -253,7 +253,7 @@ impl Names {
 /// The part as its library has it, or the reason it cannot be sent as it is.
 fn chosen(s: &Session, id: &str) -> Result<(Part, Option<String>)> {
     super::footprint::needs_part(id)?;
-    let open = s.editing.iter().find(|p| p.id == id);
+    let open = s.editing.iter().find(|p| p.id.eq_ignore_ascii_case(id));
     let Some(p) = s.library.get(id).or(open) else {
         return Err(refuse(format!("no library part `{id}`; library.search finds the ids")));
     };
@@ -571,5 +571,26 @@ fn send(s: &Session, a: &Ask, pin: &LibraryPin) -> Result<(Plan, String)> {
         Err(Pushed::Moved) => Err(none(format!("someone else added to library {} at the same moment; check again (library.contribute.check) and look at what is sent now", pin.name))),
         Err(Pushed::Refused(e)) => Err(none(format!("cannot push to {} on {} ({e}); check that you may write to it, or give `branch` a new name if that branch only takes reviewed changes", p.branch, pin.name))),
         Err(Pushed::Unknown(e)) => Err(refuse(format!("library {} stopped answering while the parts were sent ({e}). It cannot be told whether they arrived; check again when it answers (library.contribute.check says whether it has them)", pin.name))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_open_part_is_found_whatever_the_case_of_its_id() {
+        let mut s = crate::session();
+        let mut open = s.library.get("RES-0603").unwrap().clone();
+        open.description = "edited".into();
+        s.editing.push(open);
+        let (_, unsaved) = chosen(&s, "res-0603").unwrap();
+        assert!(unsaved.as_deref().is_some_and(|w| w.contains("part.save")), "an open edit is not sent as saved");
+        let mut fresh = s.library.get("RES-0603").unwrap().clone();
+        fresh.id = "NEW".into();
+        fresh.description = "new".into();
+        s.editing.push(fresh);
+        let (p, unsaved) = chosen(&s, "new").unwrap();
+        assert_eq!((p.id.as_str(), p.description.as_str(), unsaved.is_some()), ("NEW", "new", true));
     }
 }
