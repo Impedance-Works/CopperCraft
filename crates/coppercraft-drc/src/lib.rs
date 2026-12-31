@@ -980,7 +980,7 @@ impl<'a> Ctx<'a> {
             Some(ids) => self.objs.iter().filter(|o| matches!(&o.key, ItemRef::Item(id) if ids.contains(id))).count(),
             None => 0,
         };
-        let mut done = 0;
+        let mut done = 0usize;
         for o in &self.objs {
             if only.is_some_and(|ids| !matches!(&o.key, ItemRef::Item(id) if ids.contains(id))) || seen.contains(&o.key) {
                 continue;

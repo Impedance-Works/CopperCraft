@@ -302,7 +302,7 @@ fn dense_teardrops_match_the_expected_set_with_blocked_ones_and_undo_restores_th
     let items: Vec<coppercraft_model::pcb::Item> = s.project.boards[0].items.iter().map(|i| (**i).clone()).collect();
     let (gnd, nets) = {
         let b = &s.project.boards[0];
-        (b.net("GND").unwrap(), (0..20).map(|n| b.net(&format!("N{n}")).unwrap()).collect())
+        (b.net("GND").unwrap(), (0..20).map(|n| b.net(&format!("N{n}")).unwrap()).collect::<Vec<_>>())
     };
     let pad = items.iter().find(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Pad(_))).unwrap().clone();
     let via = items.iter().find(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Via(_))).unwrap().clone();
@@ -343,7 +343,7 @@ fn dense_teardrops_match_the_expected_set_with_blocked_ones_and_undo_restores_th
                 b.x = x + mm(5.0); b.y = y;
             }
             s.project.boards[0].items.push(i.into());
-            let blocked_here = idx.is_multiple_of(5);
+            let blocked_here = idx % 5 == 0;
             if blocked_here {
                 blocked += 1;
                 let mut i = pad.clone();
