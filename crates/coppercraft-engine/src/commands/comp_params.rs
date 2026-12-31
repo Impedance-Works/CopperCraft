@@ -750,4 +750,19 @@ mod tests {
         assert!(coppercraft_model::param(&part(&s).params, "").is_none());
     }
 
+    #[test]
+    fn padded_and_unnamed_names_match_through_set_param() {
+        let mut s = session();
+        s.run("sch.set_param", json!({"designator": "R1", "name": " Tolerance ", "value": "1%"})).unwrap();
+        s.run("sch.parameters.apply", json!({"changes": [{"designator": "R1", "name": " Tolerance ", "value": "2%"}]})).unwrap();
+        assert_eq!(coppercraft_model::param(&part(&s).params, " Tolerance "), Some("2%"));
+        assert!(coppercraft_model::param(&part(&s).params, "Tolerance").is_none());
+        if let coppercraft_model::sch::Kind::Component(c) = &mut s.project.sheets[0].items[0].kind {
+            c.params.push(coppercraft_model::Param { name: String::new(), value: "old".into() });
+        }
+        s.run("sch.set_param", json!({"designator": "R1", "name": "  ", "value": "new"})).unwrap();
+        assert_eq!(coppercraft_model::param(&part(&s).params, ""), Some("new"));
+        assert_eq!(part(&s).params.iter().filter(|p| p.name.trim().is_empty()).count(), 1);
+    }
+
 }

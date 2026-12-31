@@ -986,11 +986,16 @@ pub(crate) fn set_sch_param(s: &mut Session, sheet: usize, id: u64, name: &str, 
     }
     let item = s.project.sheets.get(sheet).ok_or_else(|| Error::Refused(format!("no sheet {sheet}")))?.items.iter().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id} on sheet {sheet}")))?;
     let sch::Kind::Component(c) = &item.kind else { return Err(Error::Refused("not a component".into())) };
-    if name.trim().is_empty() && !c.params.iter().any(|p| p.name.trim().is_empty()) {
+    let (lib, des, multi) = (c.lib_ref.clone(), c.designator.clone(), c.part_count > 1);
+    let trimmed = name.trim();
+    let stored = c.params.iter().find(|p| p.name.eq_ignore_ascii_case(name))
+        .or_else(|| c.params.iter().find(|p| !trimmed.is_empty() && p.name.trim().eq_ignore_ascii_case(trimmed)))
+        .or_else(|| if trimmed.is_empty() { c.params.iter().find(|p| p.name.trim().is_empty()) } else { None })
+        .map(|p| p.name.clone());
+    if trimmed.is_empty() && stored.is_none() {
         return Err(Error::Refused("the parameter needs a `name` (e.g. Value or MPN)".into()));
     }
-    let (lib, des, multi) = (c.lib_ref.clone(), c.designator.clone(), c.part_count > 1);
-    let name = sheets::canonical(name);
+    let name = stored.unwrap_or_else(|| sheets::canonical(name));
     let hit = |it: &sch::Item| it.id == Id(id) || (multi && matches!(&it.kind, sch::Kind::Component(u) if u.designator == des && u.lib_ref == lib && u.part_count > 1));
     edit_sch_items(s, hit, |it| {
         if let sch::Kind::Component(u) = &mut it.kind {
