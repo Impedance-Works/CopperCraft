@@ -31,7 +31,7 @@ of the last 10 imports in its own data folder; without that copy `here` is null 
 A track, arc, fill or region that Altium marks as a keepout is a keepout region here, never copper, and goes back to Altium as a keepout.
 One that keeps out only some kinds of object in Altium, such as pads, does so in `pcb.drc` too; pours and the router stay out of every keepout, and `warnings` counts these. A project imported by an older
 CopperCraft still has them as copper: import it again.
-It also names parts with a special Altium type (such as No BOM), which come in as Standard: set each one with `sch.set_property` (`type`).
+It reads Altium's part types, and names parts whose type number it does not know, which come in as Standard: set each one with `sch.set_property` (`type`).
 Vias and pads keep the sides Altium leaves bare of solder mask, and go back the same. A solder mask rule with Tented on covers the vias that follow it; pads, and vias with a mask setting of their own, keep theirs, and the import says so. A via made here is covered (tented) on both sides.
 Regions and fills that Altium leaves bare of mask, or puts paste on, come in with an area on the solder mask or paste layer beside them. It is an object of its own:
 moving, turning, mirroring or copying the copper takes it along (edit.move, pcb.drag, edit.rotate, edit.mirror, edit.copy, edit.duplicate), but edit.delete and edit.align do not, so list both there. Deleting it covers the copper in Altium too; a change to its shape is not written back.
