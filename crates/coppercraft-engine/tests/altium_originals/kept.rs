@@ -176,3 +176,33 @@ fn an_export_folder_is_written_again_without_the_originals() {
     run(&mut s, "sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["7000mil", "1000mil"], "designator": "R11"}));
     run(&mut s, "export.altium", json!({"dir": to}));
 }
+
+/// `overwrite` writes over originals that were changed, after a copy of each file it replaces, the
+/// unchanged ones too. Without a copy nothing is written.
+#[test]
+fn what_overwrite_replaces_is_copied_first() {
+    let b = Bench::new("overwrite-backup");
+    copy(&b.at("v1"), &b.at("1/alt"));
+    b.import("1/alt/L.PrjPcb", "1/cc");
+    let mut s = b.open("1/cc");
+    edit(&mut s);
+    b.rename("1/alt", "1/moved");
+    let to = b.at("1/moved");
+    let mut project = std::fs::read(to.join("L.PrjPcb")).unwrap();
+    project.extend_from_slice(b"\r\n[Mine]\r\nKept=1\r\n");
+    std::fs::write(to.join("L.PrjPcb"), &project).unwrap();
+    let sheet = std::fs::read(to.join("Main.SchDoc")).unwrap();
+    // No copy can be made: a file is where the folder of them would be.
+    std::fs::create_dir_all(b.at("store")).unwrap();
+    std::fs::write(b.at("store/altium-backups"), "in the way").unwrap();
+    let was = all(&to);
+    let e = s.run("export.altium", json!({"dir": to, "overwrite": true})).unwrap_err().to_string();
+    assert!(e.starts_with("nothing was written") && e.contains("backup"), "{e}");
+    assert!(all(&to) == was);
+    std::fs::remove_file(b.at("store/altium-backups")).unwrap();
+    let r = run(&mut s, "export.altium", json!({"dir": to, "overwrite": true}));
+    let backup = PathBuf::from(r["backup"].as_str().unwrap());
+    assert!(backup.starts_with(b.at("store/altium-backups")), "{r}");
+    assert_eq!(std::fs::read(backup.join("L.PrjPcb")).unwrap(), project);
+    assert_eq!(std::fs::read(backup.join("Main.SchDoc")).unwrap(), sheet);
+}

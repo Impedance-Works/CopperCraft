@@ -33,6 +33,8 @@ pub struct AltiumLink {
 
 /// The folder of the same store that holds what saves into KiCad files replaced. It is not tidied.
 pub const KICAD_BACKUPS: &str = "kicad-backups";
+/// The folder in the store of the files an Altium export replaced, kept like those of KiCad.
+pub const ALTIUM_BACKUPS: &str = "altium-backups";
 
 /// How many imports [`AltiumLink::keep`] keeps the files of, and how many bytes they may take
 /// together. A copy in use may pass both: see [`IN_USE`].
@@ -90,7 +92,7 @@ fn size(dir: &Path) -> u64 {
 
 /// Remove the copies in `store` used longest ago, down to [`KEPT`] and `bytes`, but none that is in use.
 fn tidy(store: &Path, bytes: u64, now: SystemTime) {
-    let mut all: Vec<_> = std::fs::read_dir(store).into_iter().flatten().flatten().filter(|e| e.path().is_dir() && e.file_name() != KICAD_BACKUPS).map(|e| (e.metadata().and_then(|m| m.modified()).unwrap_or(now), e.path())).collect();
+    let mut all: Vec<_> = std::fs::read_dir(store).into_iter().flatten().flatten().filter(|e| e.path().is_dir() && e.file_name() != KICAD_BACKUPS && e.file_name() != ALTIUM_BACKUPS).map(|e| (e.metadata().and_then(|m| m.modified()).unwrap_or(now), e.path())).collect();
     all.sort();
     let mut total = 0;
     for (n, (used, dir)) in all.iter().rev().enumerate() {
@@ -384,6 +386,11 @@ mod tests {
         assert_eq!(count(), KEPT);
         tidy(&store, 3 * one, later(2));
         assert!((2..=3).contains(&count()) && first.kept(&store).is_some());
+        // Backups are not copies: they stay.
+        let backups = store.join(ALTIUM_BACKUPS);
+        std::fs::create_dir_all(&backups).unwrap();
+        tidy(&store, 0, later(2));
+        assert!(backups.is_dir());
         let link = new(KEPT + 9);
 
         // One that cannot be written says why.
