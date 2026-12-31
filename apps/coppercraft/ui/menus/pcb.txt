@@ -86,7 +86,6 @@ Edit
   Cut                                           edit.cut
   Copy                                          edit.copy
   Copy as Text                                  edit.copy_as_text
-  Smart Paste...                                edit.smart_paste
   Paste                                         edit.paste
   Paste Array...                                edit.paste_array
   Duplicate                                     edit.duplicate

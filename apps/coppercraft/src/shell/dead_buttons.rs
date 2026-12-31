@@ -142,18 +142,23 @@ fn an_active_bar_tool_is_built_or_has_the_id_of_its_menu_item() {
     }
 }
 
-/// A board's menu has Smart Paste too, but only a sheet's works so far.
+/// Smart Paste is a sheet tool: a board's menus, help and keys leave it out.
 #[test]
-fn smart_paste_is_soon_on_a_board_and_works_on_a_sheet() {
-    for (kind, soon_here) in [(DocKind::Schematic, false), (DocKind::Pcb, true)] {
+fn smart_paste_is_offered_on_a_sheet_and_not_on_a_board() {
+    let ui = Ui::load();
+    assert!(commands(&ui.sch_menus).contains(&"edit.smart_paste"));
+    assert!(!commands(&ui.pcb_menus).contains(&"edit.smart_paste"));
+    for kind in [DocKind::Schematic, DocKind::Pcb] {
+        let sheet = kind == DocKind::Schematic;
         let mut s = shell(kind);
-        assert_eq!(soon::is_built_in("edit.smart_paste", s.context()), !soon_here);
         let listed = s.help_topics("smart paste").iter().any(|t| t.command == "edit.smart_paste");
-        assert_eq!(listed, !soon_here, "help lists what works here");
-        s.dispatch("edit.smart_paste");
-        let said: Vec<&str> = s.messages.items.iter().map(|m| m.text.as_str()).collect();
-        assert_eq!(said.iter().any(|m| m.starts_with("Smart Paste") && m.ends_with("is coming soon")), soon_here, "{said:?}");
-        assert!(!said.contains(&"command: edit.smart_paste"));
+        assert_eq!(listed, sheet, "help lists what the menus offer on {kind:?}");
+        assert_eq!(s.keys.shortcut("edit.smart_paste", s.context()).is_some(), sheet, "a shortcut on {kind:?}");
+        if sheet {
+            s.dispatch("edit.smart_paste");
+            let said: Vec<&str> = s.messages.items.iter().map(|m| m.text.as_str()).collect();
+            assert!(!said.iter().any(|m| m.ends_with("is coming soon")) && !said.contains(&"command: edit.smart_paste"), "{said:?}");
+        }
     }
 }
 

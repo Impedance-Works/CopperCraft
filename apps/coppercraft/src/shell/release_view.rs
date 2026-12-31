@@ -138,7 +138,7 @@ fn an_unbuilt_command_is_silent_in_a_release() {
     let said = |s: &mut Shell| {
         on(s, DocKind::Pcb);
         let (before, open) = (s.messages.len(), s.dock_requests.len());
-        for c in ["edit.select.board", "edit.smart_paste", "view.panel.snippets"] {
+        for c in ["edit.select.board", "pcb.design.xsignals.create_xsignals", "view.panel.snippets"] {
             s.dispatch(c);
         }
         (s.messages.len() - before, s.dock_requests.len() - open)

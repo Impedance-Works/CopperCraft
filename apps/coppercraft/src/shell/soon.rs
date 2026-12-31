@@ -597,9 +597,6 @@ pub const BUILT: &[&str] = &[
     "app.export.kicad",
 ];
 
-/// Built for a sheet only: a board's menu has these too, still as Soon.
-const SHEET_ONLY: &[&str] = &["edit.smart_paste"];
-
 pub fn is_built(command: &str) -> bool {
     BUILT.contains(&command)
 }
@@ -610,8 +607,8 @@ pub fn works(command: &str, context: Context) -> bool {
 }
 
 /// Whether `command` is built in the editor `context` stands for.
-pub fn is_built_in(command: &str, context: Context) -> bool {
-    is_built(command) && !(context == Context::Pcb && SHEET_ONLY.contains(&command))
+pub fn is_built_in(command: &str, _context: Context) -> bool {
+    is_built(command)
 }
 
 /// One menu row: optional icon, label, shortcut, and a Soon pill when the command is not built.
