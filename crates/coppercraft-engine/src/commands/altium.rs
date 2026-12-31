@@ -84,9 +84,18 @@ cmd!(EXPORT_ALTIUM, "export.altium", "Altium Project", "Write the design back as
             coppercraft_altium_import::writeback::keep_out(files, &dir, &kept)?;
             // A file that holds what it will hold is not written.
             let replaced = |(rel, bytes): &&(String, Vec<u8>)| !std::fs::read(dir.join(rel)).is_ok_and(|b| b == *bytes);
+            // A file that is itself a link to an original, after the folders: those name themselves.
+            if (source.is_none() || copied || !OVER_ORIGINALS) && altium_kept::holds_originals(s.project.altium.as_ref(), source.as_deref(), &dir) {
+                return Err(coppercraft_altium_import::Error::Kept(dir.clone()).into());
+            }
+            let newer = altium_kept::newer(s, source.as_deref(), &dir, files);
+            if !newer.is_empty() && !a.overwrite {
+                return Err(Refusal::Newer(Error::Refused(format!("nothing was written: {} holds Altium files that are neither as this design was imported from nor as an export wrote them ({}), so work done on them in Altium would be lost. Give another `dir`; or pass \"overwrite\": true to write over them", dir.display(), newer.join(", ")))));
+            }
             // Of originals that were not found, a file that holds what was imported is taken for one
-            // of them, unless it is still the very file an export wrote.
-            if let Some(link) = &unfound {
+            // of them, unless it is still the very file an export wrote. Where some were changed
+            // since, `overwrite` has said to write over what is there.
+            if let Some(link) = unfound.as_ref().filter(|_| newer.is_empty()) {
                 let mut made = s.altium_originals.as_deref().map(crate::altium_exports::made).unwrap_or_default();
                 made.extend_from_slice(&s.altium_made);
                 let original = |(rel, _): &(String, Vec<u8>)| {
@@ -97,16 +106,8 @@ cmd!(EXPORT_ALTIUM, "export.altium", "Altium Project", "Write the design back as
                     return Err(coppercraft_altium_import::Error::Kept(dir.clone()).into());
                 }
             }
-            // A file that is itself a link to an original, after the folders: those name themselves.
-            if (source.is_none() || copied || !OVER_ORIGINALS) && altium_kept::holds_originals(s.project.altium.as_ref(), source.as_deref(), &dir) {
-                return Err(coppercraft_altium_import::Error::Kept(dir.clone()).into());
-            }
-            let newer = if a.overwrite { vec![] } else { altium_kept::newer(s, source.as_deref(), &dir, files) };
-            if newer.is_empty() {
-                written.extend(files.iter().filter(replaced).map(|f| f.0.clone()));
-                return Ok(());
-            }
-            Err(Refusal::Newer(Error::Refused(format!("nothing was written: {} holds Altium files that are neither as this design was imported from nor as an export wrote them ({}), so work done on them in Altium would be lost. Give another `dir`; or pass \"overwrite\": true to write over them", dir.display(), newer.join(", ")))))
+            written.extend(files.iter().filter(replaced).map(|f| f.0.clone()));
+            Ok(())
         };
         let r = match &source {
             Some(source) => coppercraft_altium_import::writeback::export_unless(&coppercraft_model::panel::with_text(&s.project, false), &alternates, source, &dir, keep_work),
