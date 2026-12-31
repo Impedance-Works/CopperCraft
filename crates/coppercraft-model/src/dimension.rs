@@ -513,7 +513,7 @@ impl Dimension {
         let stroke = (self.text_height / 8).max(mm(0.1).min(width));
         let mut out: Vec<Kind> = lines.into_iter().map(|(a, b)| Kind::Track { layer, a, b, width }).collect();
         out.extend(arcs.into_iter().map(|arc| Kind::Arc { layer, arc, width }));
-        out.extend(labels.into_iter().map(|((at, angle), text)| Kind::Text(Text { layer, at, text, height: self.text_height, stroke, angle, mirror: false, font: Default::default(), text_box: None })));
+        out.extend(labels.into_iter().map(|((at, angle), text)| Kind::Text(Text { layer, at, text, height: self.text_height, width: None, stroke, angle, mirror: false, font: Default::default(), text_box: None })));
         out
     }
 

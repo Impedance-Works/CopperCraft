@@ -2,7 +2,7 @@
 //! with DRC exactly (the interactive router).
 
 use super::*;
-use crate::keepout::{Kept, keeps_out, net_of};
+use crate::keepout::{Kept, keeps_out, kept_out, net_of};
 pub use crate::drills::Drill;
 pub use crate::SLACK;
 pub use crate::geom::{Geo as Shape, distance, distance_within};
@@ -65,9 +65,18 @@ pub struct KeepOut {
     pub layers: Vec<usize>,
     pub shape: Shape,
     pub key: ItemRef,
-    /// The net of a line, whose own copper it lets in; none for a region.
+    /// The net of a keepout, whose own copper it lets in.
     pub net: Option<NetId>,
     pub keep: Keep,
+    /// The kinds of object it keeps out; none for all of them.
+    pub only: Option<Vec<pcb::KeptOut>>,
+}
+
+impl KeepOut {
+    /// Whether this keepout takes the kind of object `info` is for.
+    pub fn keeps_out(&self, info: &Info) -> bool {
+        self.only.as_ref().is_none_or(|kinds| kinds.contains(&kept_out(info)))
+    }
 }
 
 /// How far copper keeps from a [`KeepOut`].
@@ -91,22 +100,25 @@ fn keepouts(cx: &mut Ctx) -> Vec<KeepOut> {
     let mut add = |item: &Item, comp: Option<&Component>| {
         let place = comp.map_or(Place::FREE, Place::of);
         let key = || comp.map_or(ItemRef::Item(item.id), |c| ItemRef::Part { designator: c.designator.clone(), id: item.id });
-        let (layers, ring, keep) = match keeps_out(item, place, &cx.copper) {
-            Some((on, Kept::Area(ring))) => (on, ring, Keep::Out),
-            Some((_, Kept::Line(_))) if board.keepout_kinds.iter().any(|k| k.id == item.id) => return,
+        let only = board.keepout_kinds.iter().find(|k| k.id == item.id).map(|k| k.kinds.clone());
+        let (layers, rings, keep, net) = match keeps_out(item, place, &cx.copper) {
+            Some((on, Kept::Area(area))) => {
+                let rings = std::iter::once(area.outline).chain(area.holes).collect::<Vec<_>>();
+                (on, rings, Keep::Out, net_of(item))
+            }
             Some((on, Kept::Line(geos))) => {
                 cx.infos.push(cx.info(item, comp));
                 let keep = Keep::Line(cx.infos.len() - 1);
-                out.extend(geos.into_iter().map(|shape| KeepOut { layers: on.clone(), shape, key: key(), net: net_of(item), keep }));
+                out.extend(geos.into_iter().map(|shape| KeepOut { layers: on.clone(), shape, key: key(), net: net_of(item), keep, only: only.clone() }));
                 return;
             }
             None => {
                 let pcb::Kind::Region { polygon, kind: RegionKind::BoardCutout, .. } = &item.kind else { return };
-                (all.clone(), polygon.outline.iter().map(|p| place.p(*p)).collect(), Keep::Cutout)
+                (all.clone(), vec![polygon.outline.iter().map(|p| place.p(*p)).collect()], Keep::Cutout, None)
             }
         };
-        if !layers.is_empty() && ring.len() >= 3 {
-            out.push(KeepOut { layers, shape: Shape::polygon(vec![ring]), key: key(), net: None, keep });
+        if !layers.is_empty() && rings.first().is_some_and(|r| r.len() >= 3) {
+            out.push(KeepOut { layers, shape: Shape::polygon(rings), key: key(), net, keep, only });
         }
     };
     for item in &board.items {

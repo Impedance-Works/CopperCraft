@@ -63,8 +63,8 @@ pub const BOARD_EXT: &str = "ccpcb";
 /// The newest formats of a project, a sheet and a board. A file has the lowest number that keeps
 /// all it holds: see [`format`].
 pub const PROJECT_FORMAT: &str = "ccprj 3";
-pub const SHEET_FORMAT: &str = "ccsch 3";
-pub const BOARD_FORMAT: &str = "ccpcb 5";
+pub const SHEET_FORMAT: &str = "ccsch 4";
+pub const BOARD_FORMAT: &str = "ccpcb 6";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -327,7 +327,7 @@ fn merged_sheet_text(sheet: &sch::Sheet, was: &Was) -> Result<String, Error> {
     for item in items {
         doc.line("item", &item)?;
     }
-    Ok(format::for_fonts(doc.0, SHEET_FORMAT))
+    Ok(format::for_fonts(doc.0, format::of_sheet(sheet).max("ccsch 3")))
 }
 
 fn board_text(board: &pcb::Board) -> Result<String, Error> {

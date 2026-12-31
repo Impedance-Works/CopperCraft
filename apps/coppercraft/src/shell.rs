@@ -1279,6 +1279,19 @@ fn short(v: &serde_json::Value) -> String {
 }
 
 #[cfg(test)]
+mod tab_kind_tests {
+    use super::*;
+
+    #[test]
+    fn a_report_tab_shows_no_sheet_or_board() {
+        for kind in [DocKind::Schematic, DocKind::Pcb] {
+            let doc = Doc::new(DocKey::Erc, "Report".into(), kind, Page::Report(0));
+            assert_eq!((doc.sheet(), doc.board()), (None, None), "{kind:?}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod sheet_cache_tests {
     use super::*;
 

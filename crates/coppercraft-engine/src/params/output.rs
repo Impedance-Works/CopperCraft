@@ -175,8 +175,8 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("file", Kind::Text, false, "Library file in a folder library; default the library's own."),
         ] }),
         "library.import.kicad" => Some(const { &[
-            p("symbols", Kind::Any, true, "Path or list of paths of .kicad_sym files or folders of them."),
-            p("footprints", Kind::Any, false, "Path or list of paths of .pretty footprint folders."),
+            p("symbols", Kind::Any, true, "Path or list of paths of .kicad_sym files or folders of them; files over 1 GB are refused before reading."),
+            p("footprints", Kind::Any, false, "Path or list of paths of .pretty footprint folders; files over 1 GB are refused before reading."),
             p("out", Kind::Text, false, "Library file to add the parts to; default the project's own library."),
             p("only", Kind::Any, false, "List of symbol names to import; default all."),
             p("footprint", Kind::Text, false, "Footprint name for symbols that name none; default the symbol's own."),

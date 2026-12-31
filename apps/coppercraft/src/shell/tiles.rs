@@ -214,11 +214,11 @@ impl Shell {
             fit(doc, project, rect, rect, how);
         }
         doc.drawn = Some((rect, docking::uncovered().map_or(rect, |f| f.intersect(rect))));
-        let (xf, kind, page) = (doc.xf(rect), doc.kind, doc.page);
+        let (xf, kind, sheet, board) = (doc.xf(rect), doc.kind, doc.sheet(), doc.board());
         let pane = self.tiles.panes.entry(doc.key.clone()).or_default();
         match kind {
             DocKind::Schematic if design => {
-                let Some(si) = doc.sheet() else { return };
+                let Some(si) = sheet else { return };
                 let Some(sheet) = project.sheets.get(si) else { return };
                 sheet_ground(&p, rect, doc, project);
                 pane.sheet.update(Self::sheet_cache_key(self.session.edits, si, sheet, None), project, si, committed, self.rep.marks.built());
@@ -231,7 +231,7 @@ impl Shell {
                 self.sheet_marks_draw(&p, &xf, si, None);
             }
             DocKind::Pcb if design => {
-                let Some(bi) = doc.board() else { return };
+                let Some(bi) = board else { return };
                 let Some(board) = project.boards.get(bi) else { return };
                 board_ground(&p, rect, doc);
                 if self.plan.is_on(bi) {
@@ -278,7 +278,7 @@ impl Shell {
                 return;
             }
         }
-        let Some(index) = page.design() else { return };
+        let Some(index) = sheet.or(board) else { return };
         self.variant_marks(&p, &xf, kind, index);
     }
 

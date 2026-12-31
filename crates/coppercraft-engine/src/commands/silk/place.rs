@@ -47,6 +47,7 @@ pub(super) fn turned(c: &Component, t: &Text, extra: f64, height: Coord, thinnes
     t.angle = (if pl.mirror { 180.0 + pl.rotation - extra } else { extra - pl.rotation }).rem_euclid(360.0);
     if height < t.height {
         t.stroke = t.stroke.min((t.stroke * height / t.height).max(2 * thinnest));
+        t.width = t.width.map(|w| (w * height / t.height).max(1));
         t.height = height;
     }
     let hull = space::text_hull(&t, Place::of(c))?;
@@ -66,6 +67,11 @@ fn round(about: Rect, w: Coord, h: Coord, gap: Coord) -> Vec<Rect> {
         out.extend([at(right, c.y - h / 2 + dy), at(right, c.y - h / 2 - dy), at(left, c.y - h / 2 + dy), at(left, c.y - h / 2 - dy)]);
     }
     out
+}
+
+/// The usual spots beside a part for a text `w` by `h`, nearest first.
+pub(super) fn beside(about: Rect, w: Coord, h: Coord) -> impl Iterator<Item = Rect> {
+    (0..=STEPS[1]).flat_map(move |step| round(about, w, h, GAP + step * STEP))
 }
 
 /// One way to write a label's text: as it was, upright or turned, at one of the sizes.
