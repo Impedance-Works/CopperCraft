@@ -54,6 +54,8 @@ jobs:
             echo "::error::The tag v$version is already on another commit, $tagged. Raise the version in Cargo.toml, or delete that tag, then run this again."
             exit 1
           fi
+          # The text of the release's page. Without it nothing is built.
+          if [ "$new" = true ]; then python3 scripts/ci/release_page.py "$version" "$RUNNER_TEMP/notes.md"; fi
           # Installed copies take a build only when its number is higher than theirs, a beta's too.
           build=$(python3 scripts/ci/build_number.py)
           printf '%s\n' "version=$version" "build=$build" "time=$(date -u +%H%M)" "channel=$channel" "new=$new" >>"$GITHUB_OUTPUT"
@@ -137,6 +139,10 @@ jobs:
       group: release-publish
       cancel-in-progress: false
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release
@@ -153,8 +159,9 @@ jobs:
             echo "::notice::v$VERSION is already released."
             exit 0
           fi
+          python3 scripts/ci/release_page.py "$VERSION" "$RUNNER_TEMP/notes.md"
           gh release create "v$VERSION" dist/* --target "$GITHUB_SHA" --latest \
-            --title "CopperCraft $VERSION (alpha)" --notes "CopperCraft $VERSION (alpha) for macOS, Windows and Linux."
+            --title "CopperCraft $VERSION (alpha)" --notes-file "$RUNNER_TEMP/notes.md"
 
   # AI apps find the server here. The registry checks that this workflow belongs to the account in the
   # server's name, so it needs no key. It holds addresses only: the files are the ones just released.
