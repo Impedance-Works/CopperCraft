@@ -43,6 +43,8 @@ use coppercraft_model::geom::{Coord, Point, Rect};
 use coppercraft_model::geom::pt;
 use coppercraft_model::outline as shape;
 use coppercraft_model::sch_look as look;
+use coppercraft_model::harness_look::{self, Mark};
+use coppercraft_connect::harness_view;
 use coppercraft_model::{Id, part_text, pcb, sch};
 use coppercraft_render::sch_palette::*;
 use egui::{Align2, Color32, FontId, Pos2, Shape, Stroke, pos2, vec2};
@@ -392,6 +394,8 @@ pub struct SheetCache {
     junction_colours: std::collections::HashMap<Point, Color32>,
     /// Where each item draws, or `None` for one that is always drawn.
     boxes: Vec<Option<coppercraft_model::geom::Rect>>,
+    /// The colour and signal directions of each harness connector.
+    harness: std::collections::HashMap<Id, harness_view::Connector>,
     /// The parts the active variant gives other values, drawn in place of the items at those
     /// indexes, and the text it changes.
     built: std::collections::HashMap<usize, coppercraft_model::Shared<sch::Item>>,
@@ -447,6 +451,7 @@ impl SheetCache {
             junction_colours(sheet, &self.junctions, colors)
         });
         self.boxes = sheet.items.iter().map(|i| sheet_cull_box(i)).collect();
+        self.harness = harness_view::connectors(shown);
         (self.built, self.changed) = drawn.map(|d| (d.sheet.items.into_iter().enumerate().filter(|(k, i)| *i != sheet.items[*k]).collect(), d.changed)).unwrap_or_default();
         true
     }
@@ -468,6 +473,7 @@ impl SheetGhost {
             junctions: sch::junction_points(&sheet),
             bare_pin_lines: coppercraft_model::contact::bare_pin_lines(&sheet),
             boxes: vec![None; sheet.items.len()],
+            harness: harness_view::connectors(&sheet),
             ..Default::default()
         };
         Self { sheet, cache }

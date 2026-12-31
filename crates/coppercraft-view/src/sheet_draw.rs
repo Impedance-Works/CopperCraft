@@ -296,7 +296,8 @@ pub(super) fn sheet_items(
     let view: coppercraft_model::geom::Rect = [xf.world(clip.left_top()), xf.world(clip.right_bottom())].into_iter().collect();
     let colors = if highlight_ids.is_none() { cache.colors.as_ref() } else { None };
     no_erc_items(p, xf, cache, sheet, &view, highlight_ids);
-    for (idx, item) in sheet.items.iter().enumerate() {
+    for idx in harness_look::draw_order(&sheet.items) {
+        let item = &sheet.items[idx];
         if !sheet_item_visible(cache, item, idx, &view, highlight_ids) || matches!(item.kind, sch::Kind::NoErc { .. }) {
             continue;
         }
@@ -330,13 +331,14 @@ pub(super) fn sheet_items(
                     sheet_entry(p, xf, s, e, false);
                 }
             }
-            sch::Kind::SignalHarness { points, name } => {
-                sheet_line(p, points.iter().map(|q| xf.p(*q)), false, xf.stroke(look::HARNESS_W, 3.5, rgb(HARNESS)));
+            sch::Kind::SignalHarness { points, name, width } => {
+                let line = xf.stroke(width.map_or(look::HARNESS_W, sch::LineWidth::nm), 2.0, rgb(item.style.color.unwrap_or(HARNESS)));
+                sheet_line(p, points.iter().map(|q| xf.p(*q)), false, line);
                 if let Some(q) = points.first() {
-                    text(p, xf, *q, name, look::TEXT_H, Align2::LEFT_BOTTOM, 0.0, rgb(HARNESS));
+                    text(p, xf, *q, name, look::TEXT_H, Align2::LEFT_BOTTOM, 0.0, rgb(HARNESS_TEXT));
                 }
             }
-            sch::Kind::HarnessConnector(c) => harness_connector(p, xf, c),
+            sch::Kind::HarnessConnector(c) => harness_connector(p, xf, c, cache.harness.get(&item.id), &sheet.system_font),
             sch::Kind::Text(t) => free_text(p, xf, t, &coppercraft_model::params::special(&t.text, &[&sheet.params]), rgb(item.style.color.unwrap_or(DESIGNATOR))),
             sch::Kind::Shape(s) => sheet_shape(p, xf, s, &sheet.params),
             sch::Kind::Component(c) => component(p, xf, c, cache.labels.get(idx).cloned().flatten().unwrap_or_else(|| sch::component_labels(c)), &sheet.system_font),
@@ -370,6 +372,11 @@ pub(super) fn sheet_items(
                 let r = egui::Rect::from_two_pos(xf.p(*a), xf.p(*b));
                 p.rect(r, 0.0, Color32::from_rgba_unmultiplied(0xB0, 0xB0, 0xB0, 60), Stroke::new(1.0 + glow_px(), rgb(0x808080)), egui::StrokeKind::Middle);
             }
+        }
+    }
+    for item in &sheet.items {
+        if let sch::Kind::HarnessConnector(c) = &item.kind && highlight_ids.is_none_or(|ids| ids.contains(&item.id.0)) {
+            harness_marks(p, xf, cache, c, item.id);
         }
     }
     view
@@ -565,37 +572,42 @@ fn parameter_set(p: &egui::Painter, xf: &Xf, ps: &sch::ParameterSet, font: &sch:
     }
 }
 
-/// A harness connector: a pale box with the type above it, each entry as a small flag on the
-/// entry edge with its name inside, and a square where the signal harness leaves.
-fn harness_connector(p: &egui::Painter, xf: &Xf, c: &sch::HarnessConnector) {
-    use coppercraft_connect::harness::{entry_point, entry_side, exit_point};
-    let line = Stroke::new(1.0 + glow_px(), rgb(HARNESS));
-    let r = egui::Rect::from_two_pos(xf.p(c.at), xf.p(c.at + coppercraft_model::geom::pt(c.size.x, -c.size.y)));
-    p.rect(r, 0.0, fill_rgb(HARNESS_FILL), line, egui::StrokeKind::Middle);
-    text(p, xf, c.at, &c.type_name, look::TEXT_H, Align2::LEFT_BOTTOM, 0.0, rgb(HARNESS));
-    let inward = match entry_side(c) {
-        sch::Side::Left => (1.0, 0.0),
-        sch::Side::Right => (-1.0, 0.0),
-        sch::Side::Top => (0.0, -1.0),
-        sch::Side::Bottom => (0.0, 1.0),
-    };
-    for e in &c.entries {
-        let at = entry_point(c, e);
-        let (w, h) = (xf.len(1_016_000), xf.len(1_016_000));
-        let a = xf.p(at);
-        let flag = egui::Rect::from_center_size(a + vec2(inward.0 * w, -inward.1 * h) * 0.5, vec2(w, h));
-        p.rect(flag, 0.0, rgb(HARNESS), line, egui::StrokeKind::Middle);
-        let anchor = match entry_side(c) {
-            sch::Side::Left => Align2::LEFT_CENTER,
-            sch::Side::Right => Align2::RIGHT_CENTER,
-            sch::Side::Top => Align2::CENTER_TOP,
-            sch::Side::Bottom => Align2::CENTER_BOTTOM,
-        };
-        text(p, xf, at + coppercraft_model::geom::pt((inward.0 * 1_524_000.0) as Coord, (inward.1 * 1_524_000.0) as Coord), &e.name, look::TEXT_H, anchor, 0.0, rgb(HARNESS));
+/// A harness connector: a curly brace from the harness to the signal names, with a tick at each
+/// entry. The box it takes up shows only while it is lit (hovered or selected).
+fn harness_connector(p: &egui::Painter, xf: &Xf, c: &sch::HarnessConnector, info: Option<&harness_view::Connector>, font: &sch::Font) {
+    let drawing = harness_look::connector(c, font);
+    let colour = rgb(info.and_then(|i| i.color).unwrap_or(HARNESS));
+    sheet_line(p, drawing.brace.iter().map(|q| xf.p(*q)), false, xf.stroke(harness_look::BRACE_W, 1.5, colour));
+    for tick in drawing.ticks {
+        p.line_segment(tick.map(|q| xf.p(q)), xf.stroke(look::LINE_W, 1.0, rgb(WIRE)));
     }
-    let ex = xf.p(exit_point(c));
-    let s = xf.len(1_270_000).max(3.0);
-    p.rect_filled(egui::Rect::from_center_size(ex, vec2(s, s)), 0.0, rgb(HARNESS));
+    for name in drawing.names {
+        name_in(p, xf, &font.face, name, rgb(HARNESS_SIGNAL));
+    }
+    name_in(p, xf, &font.face, drawing.title, rgb(HARNESS_TEXT));
+    if glow_px() > 0.0 {
+        let r = egui::Rect::from_two_pos(xf.p(c.at), xf.p(c.at + coppercraft_model::geom::pt(c.size.x, -c.size.y)));
+        p.rect_stroke(r, 0.0, Stroke::new(1.0, rgb(HARNESS_SIGNAL)), egui::StrokeKind::Middle);
+    }
+}
+
+/// The direction marks of the harness entries, over the wires they sit on.
+fn harness_marks(p: &egui::Painter, xf: &Xf, cache: &SheetCache, c: &sch::HarnessConnector, id: Id) {
+    use coppercraft_connect::harness::{entry_point, entry_side};
+    let info = cache.harness.get(&id);
+    for (k, e) in c.entries.iter().enumerate() {
+        let flow = info.map(|i| i.flow(k)).unwrap_or_default();
+        match harness_look::mark(entry_point(c, e), entry_side(c), flow) {
+            Mark::Arrows(arrows) => {
+                for a in arrows {
+                    p.add(Shape::convex_polygon(a.map(|q| xf.p(q)).to_vec(), rgb(WIRE), Stroke::NONE));
+                }
+            }
+            Mark::Ring(at, r) => {
+                p.circle(xf.p(at), xf.len(r).max(2.0), Color32::WHITE, xf.stroke(harness_look::RING_W, 1.0, rgb(WIRE)));
+            }
+        }
+    }
 }
 
 pub(super) fn anchor(j: sch::Justify) -> Align2 {

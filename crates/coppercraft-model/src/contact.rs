@@ -45,6 +45,11 @@ pub fn harness_entry_point(c: &HarnessConnector, e: &HarnessEntry) -> Point {
     on_edge(c.at, c.size, harness_entry_side(c), e.offset)
 }
 
+/// Where the signal harness leaves the connector: on its exit edge, the middle unless `exit` says.
+pub fn harness_exit_point(c: &HarnessConnector) -> Point {
+    on_edge(c.at, c.size, c.side, c.exit.unwrap_or(match c.side { Side::Left | Side::Right => c.size.y / 2, Side::Top | Side::Bottom => c.size.x / 2 }))
+}
+
 /// The point `offset` down (or along) a side of the box with its top left at `at`.
 pub fn on_edge(at: Point, size: Point, side: Side, offset: i64) -> Point {
     match side {
