@@ -158,7 +158,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         ] }),
         "library.create_part" => Some(const { &[
             p("mpn", Kind::Text, true, "Manufacturer part number."),
-            p("id", Kind::Text, false, "Part id; default made from the manufacturer part number."),
+            p("id", Kind::Text, false, "Part id without slashes or quotes; default made from the manufacturer part number."),
             p("manufacturer", Kind::Text, false, "Manufacturer name; default empty."),
             p("description", Kind::Text, false, "Description of the part; default empty."),
             p("value", Kind::Text, false, "Value parameter; default empty."),

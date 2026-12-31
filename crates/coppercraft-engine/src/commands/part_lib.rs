@@ -43,9 +43,7 @@ fn forget(s: &mut Session, id: &str) {
 }
 
 fn check_free(s: &Session, id: &str) -> Result<()> {
-    if id.is_empty() || id.contains(['/', '\\', '"']) || is_footprint(id) {
-        return Err(Error::Refused("give the part a name without slashes or quotes (or a `footprint:` in front), such as \"MY-SENSOR\"".into()));
-    }
+    super::part::check_id(id)?;
     if s.library.get(id).is_some() || s.editing.iter().any(|p| p.id.eq_ignore_ascii_case(id)) {
         return Err(Error::Refused(format!("a part `{id}` already exists; choose another name")));
     }
@@ -60,7 +58,7 @@ fn placed(s: &Session, id: &str) -> Vec<String> {
     v
 }
 
-cmd!(PART_RENAME, "part.rename", "Rename Component", "Rename a part to `to`, in its library and in the editor if it is open. The components placed from it on the schematic follow (`placed`), so they stay linked. Edits not saved yet stay unsaved. The library file is written at once, so undo does not rename it back: rename it again. Built-in parts cannot be renamed; copy one with part.copy.", edits: true,
+cmd!(PART_RENAME, "part.rename", "Rename Component", "Rename a part to `to` (its own name is allowed), in its library and in the editor if it is open. The components placed from it on the schematic follow (`placed`), so they stay linked. Edits not saved yet stay unsaved. The library file is written at once, so undo does not rename it back: rename it again. Built-in parts cannot be renamed; copy one with part.copy.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "to": "RES-0603-HAND"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -73,7 +71,7 @@ cmd!(PART_RENAME, "part.rename", "Rename Component", "Rename a part to `to`, in 
             None => part::open_part(s, a.part.trim())?.id.clone(),
         };
         // Only the case may change on the same name.
-        if to == old || !to.eq_ignore_ascii_case(&old) { check_free(s, &to)? }
+        if to.eq_ignore_ascii_case(&old) { super::part::check_id(&to)? } else { check_free(s, &to)? }
         if let Some((_, path)) = &kept {
             super::libs::pinned_write_destination(s, path)?;
             let mut c = read(path)?;
@@ -124,7 +122,10 @@ cmd!(PART_COPY, "part.copy", "Copy Component", "Open a copy of a part under a ne
             .ok_or_else(|| Error::Refused(format!("no part `{id}` in the library (try library.search)")))?;
         let to = match a.to.as_deref().map(str::trim) {
             Some(to) => { check_free(s, to)?; to.to_string() }
-            None => (1..).map(|n| format!("{}_{n}", from.id)).find(|n| check_free(s, n).is_ok() || n.contains(['/', '\\', '"'])).unwrap_or_default().replace(['/', '\\', '"'], "-"),
+            None => {
+                let base = from.id.replace(['/', '\\', '"'], "-");
+                (1..).map(|n| format!("{base}_{n}")).find(|n| check_free(s, n).is_ok()).unwrap_or_default()
+            }
         };
         if let Some(file) = s.part_files.get(&from.id).cloned().or_else(|| s.pinned.get(&from.id).map(|(_, f)| f.clone())) {
             s.record_part_file(&to, &file);

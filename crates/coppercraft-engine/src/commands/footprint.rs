@@ -678,8 +678,8 @@ cmd!(PART_FOOTPRINT_COPY, "part.footprint.copy", "Make a Copy for This Part Only
         let name = match a.name.as_deref().map(str::trim) {
             Some(n) => { check_free(s, n)?; n.to_string() }
             None => {
-                let first = format!("{old}-{id}");
-                std::iter::once(first.clone()).chain((2..).map(|k| format!("{first}-{k}"))).find(|n| check_free(s, n).is_ok() || check_name(n).is_err()).expect("a free name").replace(['~', '"'], "-")
+                let base = format!("{old}-{id}").replace(['/', '\\', '~', '"'], "-");
+                std::iter::once(base.clone()).chain((2..).map(|k| format!("{base}-{k}"))).find(|n| check_free(s, n).is_ok()).expect("a free name")
             }
         };
         let drawn = if a.edits {

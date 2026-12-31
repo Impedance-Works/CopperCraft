@@ -6,7 +6,6 @@ use coppercraft_engine_core::footprints::same_file;
 use coppercraft_model::Param;
 use coppercraft_parts::make::{self, PinSpec, Recipe};
 use serde::Deserialize;
-use serde::de::IgnoredAny;
 use serde_json::{Value, json};
 
 pub fn all() -> Vec<&'static Command> {
@@ -53,12 +52,12 @@ struct CreatePart {
     #[serde(default)]
     footprint: Option<FootprintArg>,
     /// Where the part goes, read by library.create_part itself.
-    #[serde(default, rename = "replace")]
-    _replace: Option<IgnoredAny>,
-    #[serde(default, rename = "library")]
-    _library: Option<IgnoredAny>,
-    #[serde(default, rename = "file")]
-    _file: Option<IgnoredAny>,
+    #[serde(default)]
+    replace: Option<bool>,
+    #[serde(default)]
+    library: Option<String>,
+    #[serde(default)]
+    file: Option<String>,
 }
 
 /// The names of `pins` or `pins_csv` are missing: a symbol of bare numbers cannot be wired safely.
@@ -130,29 +129,40 @@ pub(super) fn build_part_on(s: &Session, a: &Value, drawn: Option<coppercraft_mo
     Ok((part, guessed))
 }
 
-cmd!(LIB_CREATE_PART, "library.create_part", "Make Part", "Make a part that is not in the library (an MCU, a connector, any IC) and add it to the project's library (<project>.cclib beside the .ccprj), where library.search and sch.place.part find it. Give the pins as a table (`pins`, or `pins_csv` pasted from the datasheet) and the footprint as a generator (`{\"generator\": \"soic\", \"pins\": 8}`; soic, tssop, sot23, chip, pin_header, jst_ph, qfn, dfn, qfp) or the id of a library part to copy it from. With the datasheet's package numbers, give `{\"ipc\": kind, \"dims\": {...}, \"density\": \"B\"}` instead: the IPC-7351B equations of part.footprint.generate (chip, soic, tssop, msop, sot23, sot223, qfn, dfn, qfp, header, bga; ranges as [min, max] in mm), or usbc with the numbers of a USB-C receptacle's land drawing as drawn; osccc and sodfl take a crystal's or flat-lead diode's recommended land as drawn. With `library` (a pinned library's name, and `file` for one that pins a folder) the part goes into that library's checkout instead, ready for library.commit to share it. A pin name can carry an overbar: `~{CS}`, `~CS`, `C\\S\\` or `/C/S`. Refused when pin numbers and pad names differ; the error lists which. When the id is also in the other library, the project's own copy wins and `warnings` names the clash. Save the project first.", edits: false, effect: Files,
+cmd!(LIB_CREATE_PART, "library.create_part", "Make Part", "Make a part that is not in the library (an MCU, a connector, any IC) and add it to the project's library (<project>.cclib beside the .ccprj), where library.search and sch.place.part find it. Give the pins as a table (`pins`, or `pins_csv` pasted from the datasheet) and the footprint as a generator (`{\"generator\": \"soic\", \"pins\": 8}`; soic, tssop, sot23, chip, pin_header, jst_ph, qfn, dfn, qfp) or the id of a library part to copy it from. With the datasheet's package numbers, give `{\"ipc\": kind, \"dims\": {...}, \"density\": \"B\"}` instead: the IPC-7351B equations of part.footprint.generate (chip, soic, tssop, msop, sot23, sot223, qfn, dfn, qfp, header, bga; ranges as [min, max] in mm), or usbc with the numbers of a USB-C receptacle's land drawing as drawn; osccc and sodfl take a crystal's or flat-lead diode's recommended land as drawn. With `library` (a pinned library's name, and `file` for one that pins a folder) the part goes into that library's checkout instead, ready for library.commit to share it. A pin name can carry an overbar: `~{CS}`, `~CS`, `C\\S\\` or `/C/S`. Refused when pin numbers and pad names differ; the error lists which. When the id is also in the other library, the project's own copy wins and `warnings` names the clash. A part `id` has no slashes or quotes. Save the project first.", edits: false, effect: Files,
     example: json!({"mpn": "ATTINY85-20SU", "manufacturer": "Microchip", "description": "8-bit AVR MCU, 8 KB flash, SOIC-8", "prefix": "U", "datasheet": "https://ww1.microchip.com/downloads/en/DeviceDoc/ATtiny25-45-85-DataSheet-DS40002196G.pdf",
         "pins": [{"number": "1", "name": "PB5", "type": "bidir"}, {"number": "2", "name": "PB3", "type": "bidir"}, {"number": "3", "name": "PB4", "type": "bidir"}, {"number": "4", "name": "GND", "type": "power_in"},
                  {"number": "5", "name": "PB0", "type": "bidir"}, {"number": "6", "name": "PB1", "type": "bidir"}, {"number": "7", "name": "PB2", "type": "bidir"}, {"number": "8", "name": "VCC", "type": "power_in"}],
         "footprint": {"generator": "soic", "pins": 8}}),
     run: |s, v| {
-        let replace = v.get("replace").and_then(Value::as_bool).unwrap_or(false);
+        let opts: CreatePart = params("library.create_part", v.clone())?;
+        let replace = opts.replace.unwrap_or(false);
         let (mut part, guessed) = build_part(s, &v)?;
+        super::part::check_id(&part.id)?;
         // Into a pinned library's checkout (shared with library.commit), or the project's own library.
-        let pinned = match v.get("library").and_then(Value::as_str).filter(|l| !l.is_empty()) {
-            Some(name) => Some(super::libs::target_file(s, name, v.get("file").and_then(Value::as_str))?),
+        let pinned = match opts.library.as_deref().filter(|l| !l.is_empty()) {
+            Some(name) => Some(super::libs::target_file(s, name, opts.file.as_deref())?),
             None => None,
         };
         let lib = match &pinned {
             Some((_, f)) => f.clone(),
             None => project_lib(s)?,
         };
-        if pinned.is_some() {
-            if !replace && let Some((from, _)) = s.pinned.get(&part.id) {
-                return Err(Error::Refused(format!("library `{from}` already has a part `{}`; send \"replace\": true to overwrite it, or give another `id`", part.id)));
+        // Ids that differ only in capitals are one part: `get` finds either.
+        let in_pinned = s.pinned.iter().find(|(k, _)| k.eq_ignore_ascii_case(&part.id)).map(|(k, (from, _))| (k.clone(), from.clone()));
+        let in_project = s.project_parts.iter().find(|p| p.eq_ignore_ascii_case(&part.id)).cloned();
+        if let Some((name, _)) = &pinned {
+            if !replace && let Some((id, from)) = &in_pinned {
+                return Err(Error::Refused(format!("library `{from}` already has a part `{id}`; send \"replace\": true to overwrite it, or give another `id`")));
             }
-        } else if s.project_parts.contains(&part.id) && !replace {
-            return Err(Error::Refused(format!("the project already has a part `{}`; send \"replace\": true to overwrite it, or give another `id`", part.id)));
+            if let Some(id) = &in_project {
+                return Err(Error::Refused(format!("the project's own library has a part `{id}`, which would hide the one in `{name}`; give this one another `id`")));
+            }
+        } else if !replace && let Some(id) = &in_project {
+            return Err(Error::Refused(format!("the project already has a part `{id}`; send \"replace\": true to overwrite it, or give another `id`")));
+        }
+        if let Some(id) = in_project.as_ref().or(in_pinned.as_ref().map(|(id, _)| id)) {
+            part.id = id.clone(); // replaced under the name it has
         }
         let linked_before = if pinned.is_none() {
             s.pinned.get(&part.id).and_then(|(name, _)| Some((name.clone(), s.library.get(&part.id)?.clone())))
@@ -401,7 +411,7 @@ cmd!(LIB_IMPORT_ALTIUM, "library.import.altium", "Import Altium Library", "Turn 
             "next": "library.search {\"query\": ...} finds them; sch.place.part {\"part\": id}. They are Unverified until library.verify."}))
     });
 
-cmd!(PART_CREATE, "part.create", "Pair Symbol and Footprint", "Bind one KiCad symbol to one footprint you choose and add the part to `out` (a .cclib; default the project's library). `symbol` is `\"/path/Device.kicad_sym:R\"` (file, colon, symbol name) or the id of a library part to take the symbol from; `footprint` is a `.kicad_mod` file or the id of a library part to take the footprint from. Refused, naming the pins, when a symbol pin has no pad. The part comes in Unverified; `warnings` lists what was left out of the KiCad files. A KiCad file over 1 GB is refused before it is read, naming the file, its size and the limit. `mpn`, `id`, `manufacturer`, `description` are optional.", edits: false, effect: Files,
+cmd!(PART_CREATE, "part.create", "Pair Symbol and Footprint", "Bind one KiCad symbol to one footprint you choose and add the part to `out` (a .cclib; default the project's library). `symbol` is `\"/path/Device.kicad_sym:R\"` (file, colon, symbol name) or the id of a library part to take the symbol from; `footprint` is a `.kicad_mod` file or the id of a library part to take the footprint from. Refused, naming the pins, when a symbol pin has no pad. The part comes in Unverified; `warnings` lists what was left out of the KiCad files. A KiCad file over 1 GB is refused before it is read, naming the file, its size and the limit. `mpn`, `id` (without slashes or quotes), `manufacturer`, `description` are optional.", edits: false, effect: Files,
     example: json!({"symbol": "/path/to/Device.kicad_sym:R", "footprint": "/path/to/Resistor_SMD.pretty/R_0603_1608Metric.kicad_mod", "id": "R-0603-IMPORT", "mpn": "RC0603FR-0710KL"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -458,7 +468,11 @@ cmd!(PART_CREATE, "part.create", "Pair Symbol and Footprint", "Bind one KiCad sy
                 part
             }
         };
-        if let Some(id) = a.id { part.id = id; }
+        if let Some(id) = a.id {
+            let id = id.trim().to_string();
+            super::part::check_id(&id)?;
+            part.id = id;
+        }
         if let Some(m) = a.mpn { part.mpn = m; }
         if let Some(m) = a.manufacturer { part.manufacturer = m; }
         if let Some(d) = a.description { part.description = d; }
@@ -469,7 +483,7 @@ cmd!(PART_CREATE, "part.create", "Pair Symbol and Footprint", "Bind one KiCad sy
         Ok(json!({"id": id, "out": file, "warnings": warnings, "next": "sch.place.part {\"part\": id}; library.verify after checking it against the datasheet"}))
     });
 
-cmd!(LIB_IMPORT_PINS, "library.import_pins", "Import Pin Table", "Parse a pin table pasted from a datasheet (lines of `number, name, type, side`, separated by commas, tabs or semicolons; type and side are optional) into the `pins` list library.create_part takes. Types: in, out, bidir, power_in, power_out, passive, nc. A missing type is guessed from the name and listed in `guessed`.", edits: false, effect: Reads,
+cmd!(LIB_IMPORT_PINS, "library.import_pins", "Import Pin Table", "Parse a pin table pasted from a datasheet (lines of `number, name, type, side`, separated by commas, tabs or semicolons; type and side are optional) into the `pins` list library.create_part takes. Types: in, out, bidir, power_in, power_out, passive, nc. A missing type is guessed from the name and listed in `guessed`; an empty or repeated pin number is refused.", edits: false, effect: Reads,
     example: json!({"csv": "1, PB5, bidir\n2, PB3, bidir\n3, PB4, bidir\n4, GND, power_in\n5, PB0, bidir\n6, PB1, bidir\n7, PB2, bidir\n8, VCC, power_in"}),
     run: |_, v| {
         #[derive(Deserialize)]

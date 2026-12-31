@@ -49,7 +49,7 @@ pub(super) fn check_pin(pin: &LibraryPin) -> Result<()> {
         ("name", &pin.name)
     } else if !usable_path(&pin.path) {
         ("path", &pin.path)
-    } else if !pin.rev.chars().all(|c| c.is_ascii_hexdigit()) {
+    } else if pin.rev.is_empty() || !pin.rev.chars().all(|c| c.is_ascii_hexdigit()) {
         ("commit", &pin.rev)
     } else {
         return Ok(());
@@ -146,6 +146,10 @@ fn fetched(s: &Session, name: &str, approve: &str) -> Result<(LibraryPin, PathBu
     check_pin(&pin)?;
     super::contribute::agreed(s, &pin, Some(approve), "run this again")?;
     let dir = ensure_checkout(&s.cache, &pin.name, &pin.url)?;
+    if git(Some(&dir), &["rev-parse", "--verify", "--quiet", &format!("{}^{{commit}}", pin.rev)]).is_err() {
+        let short = &pin.rev[..pin.rev.len().min(10)];
+        return Err(refuse(format!("library `{}` is pinned to commit {short}, which is not in {} (its history was rewritten or the cache is new); take it off the project with library.remove {{\"name\": \"{}\"}} and add it again with library.add to pin a commit that is there", pin.name, shown(&pin.url), pin.name)));
+    }
     Ok((pin, dir))
 }
 
@@ -247,11 +251,19 @@ pub(crate) fn target_file(s: &Session, name: &str, file: Option<&str>) -> Result
 }
 
 /// The files of a pinned library as they are on disk in its checkout, each with what it holds.
-fn files_now(dir: &Path, path: &str) -> Vec<(PathBuf, coppercraft_parts::cclib::Contents)> {
+fn files_now(dir: &Path, path: &str) -> Result<Vec<(PathBuf, coppercraft_parts::cclib::Contents)>> {
     let at = dir.join(path);
     let files = if is_folder(path) { git(Some(dir), &["ls-files", "--others", "--cached", "--exclude-standard", "--", path]).unwrap_or_default().lines().filter(|l| l.ends_with(".cclib")).map(|l| dir.join(l)).collect() } else { vec![at] };
-    files.into_iter().filter(|f| check_local_file(dir, f).is_ok())
-        .filter_map(|f| coppercraft_parts::cclib::read(&f).ok().map(|c| (f, c))).collect()
+    let mut out = vec![];
+    for f in files {
+        check_local_file(dir, &f)?;
+        match coppercraft_parts::cclib::read(&f) {
+            Ok(c) => out.push((f, c)),
+            Err(coppercraft_parts::Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(refuse(format!("`{}` is not a readable .cclib: {e}; fix or restore it, then commit again", f.strip_prefix(dir).unwrap_or(&f).display()))),
+        }
+    }
+    Ok(out)
 }
 
 cmd!(LIB_ADD, "library.add", "Add Library", "Add a parts library to the project, so its parts show in the Projects and Components panels and stay after save and reopen. A library file on this computer needs only `path` (a .cclib file; `name` is optional, taken from the file name): its parts are read where the file is, and `part.save` of one of them writes back into it. For a library shared in git give `url` (a git address or a local path) and `path` (the .cclib file inside it, a folder whose .cclib files all load such as \"passives\", or \".\" for every .cclib in the repository). It is cloned, or fetched, with system git into the cache shared by every project, checked out at `rev` (a commit, tag or branch; default the repository's latest) and pinned by commit in the project file. Its parts then show in library.search and sch.place.part. Refused when a part has the id of a different part already in the project; `use_library: true` adds it anyway and lists the clash in `warnings`: the project library wins over a linked one for the same id, so its copy is used (a part placed from this library records that and keeps following it). Refused with the fix when git cannot reach the url, the revision does not exist, or the file is not in the repository. Parts you place are copied into the project's own library on save, so the project opens without the cache.", edits: true, effect: Files,
@@ -371,7 +383,7 @@ cmd!(LIB_UPDATE, "library.update", "Update Library", "Move a pinned library to a
         if target == pin.rev {
             return Ok(json!({"name": pin.name, "rev": pin.rev, "up_to_date": true}));
         }
-        let (old, new) = (file_at(&dir, &pin.rev, &pin.path).unwrap_or_default(), file_at(&dir, &target, &pin.path)?);
+        let (old, new) = (file_at(&dir, &pin.rev, &pin.path)?, file_at(&dir, &target, &pin.path)?);
         let (mut changed, mut added, mut removed) = (vec![], vec![], vec![]);
         for n in &new {
             match old.iter().find(|o| o.id == n.id) {
@@ -444,14 +456,14 @@ fn changed_library_paths(dir: &Path, pin: &LibraryPin) -> Result<BTreeSet<String
     Ok(tracked.split('\0').chain(untracked.split('\0')).filter(|path| !is_folder(path)).map(str::to_string).collect())
 }
 
-cmd!(LIB_COMMIT, "library.commit", "Commit Library", "Share the parts you made or edited in a pinned library (library.create_part with `library`, or part.save of one of its parts): commits its .cclib files and the 3D models they name in the checkout with `message` (default lists the parts), pushes the commit to the repository's branch (`branch`, default its default branch) and moves the project's pin to it, so every project that updates the library gets the parts. `models` lists the model files in the commit; `models_missing` those that are not there, are no STEP file or lie outside the checkout, so others will not have them. Refused, changing nothing, when there is nothing to commit, when the repository has newer commits than the pin (library.update with apply first; your edits stay), or when git cannot push. An address that was not added or agreed to on this computer is refused before anything is contacted, as in library.update: when the user says yes to it, give exactly that address as `approve_address`.", edits: true, effect: Files,
+cmd!(LIB_COMMIT, "library.commit", "Commit Library", "Share the parts you made or edited in a pinned library (library.create_part with `library`, or part.save of one of its parts): commits its .cclib files and the 3D models they name in the checkout with `message` (default lists the parts), pushes the commit to the repository's branch (`branch`, default its default branch) and moves the project's pin to it, so every project that updates the library gets the parts. `models` lists the model files in the commit; `models_missing` those that are not there, are no STEP file or lie outside the checkout, so others will not have them. Refused, changing nothing, when there is nothing to commit, when a library file cannot be read, when the repository has newer commits than the pin (library.update with apply first; your edits stay), or when git cannot push. An address that was not added or agreed to on this computer is refused before anything is contacted, as in library.update: when the user says yes to it, give exactly that address as `approve_address`.", edits: true, effect: Files,
     example: json!({"name": "team-parts", "message": "Add USB2514B-I/M2"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { name: String, #[serde(default)] message: Option<String>, #[serde(default)] branch: Option<String>, #[serde(default)] approve_address: String }
         let a: A = params("library.commit", v)?;
         let (pin, dir) = fetched(s, &a.name, &a.approve_address)?;
-        let mut now = files_now(&dir, &pin.path);
+        let mut now = files_now(&dir, &pin.path)?;
         let models = models::Named::of(&dir, &mut now);
         let changed_models = models.changed(&dir)?;
         let mut files = changed_library_paths(&dir, &pin)?;
@@ -462,7 +474,7 @@ cmd!(LIB_COMMIT, "library.commit", "Commit Library", "Share the parts you made o
         for file in &files {
             check_local_file(&dir, &dir.join(file))?;
         }
-        let (old, new) = (file_at(&dir, &pin.rev, &pin.path).unwrap_or_default(), now.into_iter().flat_map(|(_, c)| c.parts).collect::<Vec<_>>());
+        let (old, new) = (file_at(&dir, &pin.rev, &pin.path)?, now.into_iter().flat_map(|(_, c)| c.parts).collect::<Vec<_>>());
         let mut changed: Vec<String> = new.iter().filter(|n| old.iter().find(|o| o.id == n.id).is_none_or(|o| o != *n)).map(|n| n.id.clone()).collect();
         let removed: Vec<String> = old.iter().filter(|o| !new.iter().any(|n| n.id == o.id)).map(|o| o.id.clone()).collect();
         let branch = match a.branch.filter(|b| !b.is_empty()) {
@@ -1133,6 +1145,74 @@ mod tests {
         let ids: Vec<String> = coppercraft_parts::cclib::load(&lib).unwrap().into_iter().map(|p| p.id).collect();
         assert!(ids.contains(&"OUR-HEADER".to_string()) && !ids.contains(&next.id));
         assert_eq!(s.part_source("OUR-HEADER"), "std-copy");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_pin_with_no_commit_is_refused_before_anything_is_fetched() {
+        let (root, _) = remote("empty-pin");
+        let mut s = crate::session();
+        s.cache = root.join("cache");
+        s.run("library.add", json!({"name": "team", "url": root.join("team.git"), "path": "parts.cclib"})).unwrap();
+        s.project.libraries[0].rev.clear();
+        std::fs::remove_dir_all(&s.cache).unwrap();
+        let e = s.run("library.update", json!({"name": "team"})).unwrap_err().to_string();
+        assert!(e.contains("cannot be used") && e.contains("commit") && e.contains("library.remove"), "{e}");
+        assert!(!s.cache.exists(), "refused before the cache is touched");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_pin_whose_commit_is_gone_is_refused_instead_of_showing_every_part_as_new() {
+        let (root, work) = remote("gone-pin");
+        let url = root.join("team.git").to_string_lossy().to_string();
+        let mut s = crate::session();
+        s.cache = root.join("cache");
+        s.run("library.add", json!({"name": "team", "url": url, "path": "parts.cclib"})).unwrap();
+        let rev1 = s.project.libraries[0].rev.clone();
+        sh(&work, &["commit", "-q", "--amend", "-am", "rewritten"]);
+        sh(&work, &["push", "-q", "--force", "origin", "HEAD:main"]);
+        sh(&root.join("team.git"), &["gc", "-q", "--prune=now"]);
+        std::fs::remove_dir_all(&s.cache).unwrap();
+        for command in ["library.update", "library.commit"] {
+            let e = s.run(command, json!({"name": "team"})).unwrap_err().to_string();
+            assert!(e.contains(&rev1[..10]) && e.contains("library.remove") && e.contains("library.add"), "{command}: {e}");
+        }
+        assert_eq!(s.project.libraries[0].rev, rev1, "a refused command leaves the pin");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn an_unreadable_library_file_is_refused_instead_of_committing_every_part_as_removed() {
+        let (root, _) = remote("corrupt");
+        let url = root.join("team.git").to_string_lossy().to_string();
+        let mut s = crate::session();
+        s.cache = root.join("cache");
+        s.run("library.add", json!({"name": "team", "url": url, "path": "parts.cclib"})).unwrap();
+        let rev = s.project.libraries[0].rev.clone();
+        let tip = git_out(&root.join("team.git"), &["rev-parse", "main"]);
+        std::fs::write(s.cache.join("team/parts.cclib"), "{\"format\":\"cclib 1\"}\n<<<<<<< HEAD\n").unwrap();
+        let e = s.run("library.commit", json!({"name": "team"})).unwrap_err().to_string();
+        assert!(e.contains("parts.cclib") && e.contains("not a readable .cclib") && e.contains("commit again"), "{e}");
+        assert_eq!(s.project.libraries[0].rev, rev, "a refused commit leaves the pin");
+        assert_eq!(git_out(&root.join("team.git"), &["rev-parse", "main"]), tip, "nothing was pushed");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn an_update_whose_old_pin_has_no_library_file_refuses() {
+        let (root, work) = remote("missing-old");
+        let url = root.join("team.git").to_string_lossy().to_string();
+        let mut s = crate::session();
+        s.cache = root.join("cache");
+        s.run("library.add", json!({"name": "team", "url": url, "path": "parts.cclib"})).unwrap();
+        let old_rev = s.project.libraries[0].rev.clone();
+        sh(&work, &["rm", "-q", "parts.cclib"]);
+        sh(&work, &["commit", "-q", "-m", "remove library"]);
+        sh(&work, &["push", "-q", "origin", "HEAD:main"]);
+        s.project.libraries[0].rev = git_out(&work, &["rev-parse", "HEAD"]);
+        let e = s.run("library.update", json!({"name": "team", "rev": old_rev})).unwrap_err().to_string();
+        assert!(e.contains("no `parts.cclib`"), "{e}");
         std::fs::remove_dir_all(root).ok();
     }
 }

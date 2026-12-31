@@ -104,7 +104,7 @@ pub fn parse_pin_table(text: &str) -> Result<(Vec<PinSpec>, Vec<String>), String
             continue;
         }
         let cols: Vec<&str> = if line.contains([',', '\t', ';']) { line.split([',', '\t', ';']).map(str::trim).collect() } else { line.split_whitespace().collect() };
-        if cols.len() < 2 {
+        if cols.len() < 2 || cols[0].is_empty() {
             return Err(format!("line {}: `{line}` needs at least a pin number and a name (number, name, type)", i + 1));
         }
         if out.is_empty() && matches!(cols[0].to_ascii_lowercase().as_str(), "pin" | "number" | "no" | "no." | "#" | "pin number" | "pin#" | "pad") {
@@ -131,6 +131,9 @@ pub fn parse_pin_table(text: &str) -> Result<(Vec<PinSpec>, Vec<String>), String
     }
     if out.is_empty() {
         return Err("the pin table is empty; paste lines like `1, VCC, power_in`".into());
+    }
+    if let Some(n) = out.iter().enumerate().find_map(|(i, p)| out[..i].iter().any(|q| q.number == p.number).then_some(&p.number)) {
+        return Err(format!("pin number {n} appears twice in the pin table; each row needs its own number"));
     }
     Ok((out, guessed))
 }
