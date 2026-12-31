@@ -988,3 +988,19 @@ fn undoing_a_deleted_part_symbol_and_track_puts_their_kicad_text_back() {
     assert!(board_now.contains(&track_raw), "the track lost KiCad's own text: {board_now}");
     assert!(sheet_now.contains(&symbol_raw), "the symbol lost KiCad's own text: {sheet_now}");
 }
+
+#[test]
+fn undoing_a_title_that_was_not_there_leaves_no_empty_title() {
+    let (_dir, from, store) = bench();
+    let sheet = from.with_extension("kicad_sch");
+    let before = std::fs::read(&sheet).unwrap();
+    let (mut s, _) = import(&from, &store);
+    s.run("sch.sheet.set", json!({"sheet": 0, "title": "Mine"})).unwrap();
+    let r = save_kicad(&mut s).unwrap();
+    assert_eq!(r["written"], json!(["small.kicad_sch"]), "{r}");
+    let with_title = std::fs::read_to_string(&sheet).unwrap();
+    assert!(with_title.contains("(title \"Mine\")"), "{with_title}");
+    step(&mut s, true);
+    save_twice(&mut s, &from, "undo title");
+    assert_eq!(std::fs::read(&sheet).unwrap(), before, "the undo left a title block behind");
+}
