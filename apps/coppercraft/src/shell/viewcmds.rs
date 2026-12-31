@@ -261,6 +261,7 @@ impl Shell {
                         yes: "Revert",
                         run: ("vcs.discard", json!({})),
                         reload: None,
+                        other: None,
                     });
                 }
             }

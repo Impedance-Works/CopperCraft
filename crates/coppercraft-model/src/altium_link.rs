@@ -41,6 +41,8 @@ pub const KEPT_BYTES: u64 = 500_000_000;
 /// A copy used this short a time ago is not removed: another copy of the app may have its design
 /// open. The app says every ten minutes that the copy of its design is in use.
 const IN_USE: Duration = Duration::from_secs(3600);
+/// What a copy holds besides the files: the last exports, which a copy made again keeps.
+pub const EXPORTS: &str = "exports.json";
 
 /// What no longer is as it was at the import, by path from the imported file's folder.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -221,24 +223,34 @@ impl AltiumLink {
     /// once the copy is there and is what was imported; the error says why it could not be made.
     /// The last ones used are kept: [`KEPT`] of them, in [`KEPT_BYTES`].
     pub fn keep(&self, store: &Path) -> std::io::Result<bool> {
+        let from = self.path.with_file_name("");
+        self.keep_from(store, self.lost.is_none(), |f, _| std::fs::read(from.join(self.place(f))))
+    }
+
+    /// [`AltiumLink::keep`] with the bytes of each file from `read`, given its name and its hash.
+    /// Without `may` nothing is read, and only a copy that is there already counts.
+    pub fn keep_from(&self, store: &Path, may: bool, read: impl Fn(&str, &str) -> std::io::Result<Vec<u8>>) -> std::io::Result<bool> {
         if self.kept(store).is_some() {
             self.used(store);
             return Ok(true);
         }
-        let Some(from) = self.path.parent().filter(|_| !self.files.is_empty() && self.lost.is_none()) else { return Ok(false) };
+        if self.files.is_empty() || !may {
+            return Ok(false);
+        }
         let Some(main) = self.main() else {
             return Err(std::io::Error::other("the Altium project names a document by its full path, on another disk"));
         };
         // Made beside its place and then put there, as another copy of the app can be at the same.
         let (dir, new) = (self.folder(store), store.join(format!("{}.{}", self.key(), std::process::id())));
-        let copy = |f: &str| {
-            let to = new.join(&main).with_file_name("").join(f);
+        let copy = |(f, hash): (&String, &String)| {
+            let to = new.join(&main).with_file_name("").join(self.place(f));
             // The system goes up through folders that are there.
-            std::fs::create_dir_all(to.parent().unwrap_or(&new)).and_then(|()| std::fs::copy(from.join(f), to))
+            std::fs::create_dir_all(to.parent().unwrap_or(&new)).and_then(|()| std::fs::write(to, read(f, hash)?))
         };
-        let copied = self.files.keys().try_for_each(|f| copy(self.place(f)).map(drop));
+        let copied = self.files.iter().try_for_each(copy);
         let whole = copied.is_ok() && self.whole(&new.join(&main));
         if whole {
+            let _ = std::fs::rename(dir.join(EXPORTS), new.join(EXPORTS));
             let _ = std::fs::remove_dir_all(&dir);
             let _ = std::fs::rename(&new, &dir);
         }
@@ -267,8 +279,24 @@ impl AltiumLink {
 
     /// The copy [`AltiumLink::keep`] made in `store`, if it is there and whole.
     pub fn kept(&self, store: &Path) -> Option<PathBuf> {
-        let file = self.folder(store).join(self.main()?);
+        let file = self.copy_place(store)?;
         self.whole(&file).then_some(file)
+    }
+
+    /// Where the imported file is in its copy in `store`, whether or not there is one.
+    pub fn copy_place(&self, store: &Path) -> Option<PathBuf> {
+        Some(self.folder(store).join(self.main()?))
+    }
+
+    /// The bytes of the file `name` of the design whose imported file is at `main`, when they are
+    /// what was imported.
+    pub fn read(&self, main: &Path, name: &str) -> Option<Vec<u8>> {
+        std::fs::read(main.with_file_name("").join(self.place(name))).ok().filter(|b| self.is(name, b))
+    }
+
+    /// Whether `bytes` are what the file `name` held at the import.
+    pub fn is(&self, name: &str, bytes: &[u8]) -> bool {
+        self.files.get(name).is_some_and(|h| *h == fingerprint(bytes))
     }
 
     /// The document of the import that `source` is, when it is one rather than the imported file:

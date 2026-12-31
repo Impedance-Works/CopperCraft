@@ -8,6 +8,8 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("dir", Kind::Text, true, "Folder to write the Altium files into."),
             p("source", Kind::Text, false, "Original Altium project or document to start from; default the file the design was imported from."),
             p("new_files", Kind::Yes, false, "Write new files from this design alone; default false."),
+            p("from_copy", Kind::Yes, false, "Write from the kept copy of the originals, without what was changed in Altium since; default false."),
+            p("overwrite", Kind::Yes, false, "Write over Altium files in `dir` that were changed since; default false."),
         ] }),
         "library.export.altium" => Some(const { &[
             p("dir", Kind::Text, true, "Folder to write the Altium library into."),
