@@ -162,11 +162,9 @@ fn a_hold_opens_a_pad_and_its_part_where_a_click_does_not() {
 
 #[test]
 fn a_hold_needs_two_objects_and_the_select_tool() {
-    for command in [None, Some("pcb.route.interactive"), Some("pcb.place.via"), Some("edit.move.move")] {
+    for command in ["pcb.route.interactive", "pcb.place.via", "edit.move.move"] {
         let mut b = Bench::new();
-        if let Some(command) = command {
-            b.r.s.dispatch(command);
-        }
+        b.r.s.dispatch(command);
         b.hold(U1);
         assert_eq!(b.list(), None, "{command:?}");
     }

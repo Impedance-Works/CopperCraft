@@ -632,7 +632,7 @@ about = "Selecting something on a large board takes less than half the time it d
 [[release.item]]
 title = "Choose between things on top of each other"
 topic = "Board and fabrication"
-about = "Click and hold, or click the same spot again, on the board and a list with small pictures shows everything under the pointer."
+about = "Click the same spot again on the board and a list with small pictures shows everything under the pointer."
 
 [[release.item]]
 title = "See what an update will change"
