@@ -10,7 +10,7 @@ use common::*;
 #[test]
 fn symbol_orientation_matches_the_model() {
     let Some(cli) = kicad_cli() else {
-        eprintln!("kicad-cli not found, skipping");
+        coppercraft_skips::skip("symbol_orientation_matches_the_model", "kicad-cli");
         return;
     };
     let mut sym = resistor_symbol();

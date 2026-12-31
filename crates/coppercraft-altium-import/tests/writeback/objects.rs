@@ -7,7 +7,10 @@ use super::*;
 #[test]
 fn corpus_new_track_gets_a_unique_id() {
     use coppercraft_altium::pcb::Primitive;
-    let Some(prj) = coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().next() else { return };
+    let Some(prj) = coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().next() else {
+        coppercraft_skips::skip("corpus_new_track_gets_a_unique_id", "COPPERCRAFT_CORPUS");
+        return;
+    };
     let mut imp = coppercraft_altium_import::import(&prj).unwrap();
     let bi = imp.project.boards.iter().position(|b| b.items.iter().any(|i| matches!(i.kind, Kind::Track { .. }) && i.origin.is_some())).expect("a board with tracks");
     let file = imp.project.boards[bi].file.clone();
@@ -41,7 +44,10 @@ fn corpus_new_track_gets_a_unique_id() {
 #[test]
 fn corpus_pad_and_text_edits_round_trip() {
     use coppercraft_model::pcb::PadShape;
-    let Some(prj) = coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().next() else { return };
+    let Some(prj) = coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().next() else {
+        coppercraft_skips::skip("corpus_pad_and_text_edits_round_trip", "COPPERCRAFT_CORPUS");
+        return;
+    };
     let mut imp = coppercraft_altium_import::import(&prj).unwrap();
     let bi = imp.project.boards.iter().position(|b| b.components.iter().any(|c| c.footprint.items.iter().any(|i| matches!(i.kind, Kind::Pad(_))))).expect("a board with components");
     let file = imp.project.boards[bi].file.clone();
@@ -111,7 +117,10 @@ fn corpus_pad_and_text_edits_round_trip() {
 #[test]
 fn corpus_designator_rename_and_text_string_round_trip() {
     use coppercraft_altium::pcb::Primitive;
-    let Some(prj) = coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().next() else { return };
+    let Some(prj) = coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().next() else {
+        coppercraft_skips::skip("corpus_designator_rename_and_text_string_round_trip", "COPPERCRAFT_CORPUS");
+        return;
+    };
     let mut imp = coppercraft_altium_import::import(&prj).unwrap();
     let bi = imp.project.boards.iter().position(|b| b.components.iter().any(|c| c.footprint.items.iter().any(|i| matches!(i.kind, Kind::Pad(_))))).expect("a board with components");
     let file = imp.project.boards[bi].file.clone();
@@ -187,9 +196,15 @@ fn corpus_through_hole_stacks_follow_the_side() {
     // Shape bytes as Altium stores them.
     const ROUND: u8 = 1;
     const RECT: u8 = 2;
-    let Some(prj) = coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().next() else { return };
+    let Some(prj) = coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().next() else {
+        coppercraft_skips::skip("corpus_through_hole_stacks_follow_the_side", "COPPERCRAFT_CORPUS");
+        return;
+    };
     let imp = coppercraft_altium_import::import(&prj).unwrap();
-    let Some(b) = imp.project.boards.iter().find(|b| b.components.iter().any(|c| c.footprint.items.iter().any(|i| matches!(i.kind, Kind::Pad(_))))) else { return };
+    let Some(b) = imp.project.boards.iter().find(|b| b.components.iter().any(|c| c.footprint.items.iter().any(|i| matches!(i.kind, Kind::Pad(_))))) else {
+        coppercraft_skips::skip("corpus_through_hole_stacks_follow_the_side", "a corpus board with a part having a pad");
+        return;
+    };
     let file = b.file.clone();
     let bytes = std::fs::read(original(&prj, &file)).unwrap();
     let mut doc = PcbDoc::from_bytes(&bytes).unwrap();
@@ -197,7 +212,7 @@ fn corpus_through_hole_stacks_follow_the_side() {
     let plain = |p: &Pad| p.layer() == AL::MultiLayer && p.hole() > 0 && p.component().is_some() && p.prim().sub(5).get(532) != Some(&9);
     let picks: Vec<(usize, bool)> = [true, false].into_iter().filter_map(|bottom| (0..doc.pads().len()).find(|&i| plain(&doc.pads()[i]) && on_bottom(&doc, doc.pads()[i].component().unwrap()) == bottom).map(|i| (i, bottom))).collect();
     if picks.is_empty() {
-        println!("through-hole stacks: no part with a through-hole pad on this board, skipped");
+        coppercraft_skips::skip("corpus_through_hole_stacks_follow_the_side", "a corpus board with a through-hole pad");
         return;
     }
     // A rectangular top and a larger round bottom, as Altium stores them (board sides).
@@ -266,7 +281,10 @@ fn corpus_through_hole_stacks_follow_the_side() {
 fn corpus_pour_edits_round_trip() {
     use coppercraft_altium::pcb::Primitive;
     use coppercraft_model::pcb::{NetId, Pour};
-    let Some(prj) = coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().next() else { return };
+    let Some(prj) = coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().next() else {
+        coppercraft_skips::skip("corpus_pour_edits_round_trip", "COPPERCRAFT_CORPUS");
+        return;
+    };
     let src = coppercraft_altium_import::import(&prj).unwrap();
     let pours = |b: &coppercraft_model::pcb::Board| -> Vec<(usize, u32)> {
         b.items.iter().enumerate().filter_map(|(k, it)| match (&it.kind, &it.origin) {
@@ -274,7 +292,10 @@ fn corpus_pour_edits_round_trip() {
             _ => None,
         }).collect()
     };
-    let Some(bi) = src.project.boards.iter().position(|b| !pours(b).is_empty()) else { return };
+    let Some(bi) = src.project.boards.iter().position(|b| !pours(b).is_empty()) else {
+        coppercraft_skips::skip("corpus_pour_edits_round_trip", "a corpus board with a pour");
+        return;
+    };
     let file = src.project.boards[bi].file.clone();
     let bytes = std::fs::read(original(&prj, &file)).unwrap();
     let doc = PcbDoc::from_bytes(&bytes).unwrap();
@@ -342,7 +363,10 @@ fn corpus_pour_edits_round_trip() {
 fn corpus_sheet_edits_round_trip() {
     use coppercraft_altium::sch::SchDoc;
     use coppercraft_model::sch::Kind as S;
-    let Some(prj) = coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().next() else { return };
+    let Some(prj) = coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().next() else {
+        coppercraft_skips::skip("corpus_sheet_edits_round_trip", "COPPERCRAFT_CORPUS");
+        return;
+    };
     let src_dir = prj.parent().unwrap().to_path_buf();
     let mut imp = coppercraft_altium_import::import(&prj).unwrap();
     let read = |bytes: &[u8]| SchDoc::from_compound(Compound::from_bytes(bytes).unwrap()).unwrap();

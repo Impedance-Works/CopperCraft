@@ -32,15 +32,15 @@ use crate::project::{Age, BOARD, Fingerprints, Format, Given, SCHEMATIC, VARIANT
 use crate::sexpr::Doc;
 use crate::util::read_text;
 use compare::Report;
-use coppercraft_model::Project;
 use coppercraft_model::pcb::{Board, Component};
+use coppercraft_model::{KicadRemoved, Origin, Project};
 use item::Log;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub use extra::{Entry, Extra, Taken, native_rules, settings_of};
 pub use keep::{kept_fingerprints, manifest, pack, pack_if_changed, unpack};
-pub use over::{Over, save_over, save_over_with_sidecar};
+pub use over::{Options, Over, save_over, save_over_with_options, save_over_with_sidecar};
 pub use told::{Group, Unwritten, grouped};
 pub use written::Written;
 
@@ -80,6 +80,79 @@ pub struct Saved {
     pub taken_out: Vec<String>,
     /// The KiCad objects that things of the design are now: tell the design once the files are in place.
     pub written: Written,
+    /// The raw text of the objects this save took out of the board and sheet files, by file and uuid.
+    pub removed_nodes: KicadRemoved,
+}
+
+/// The top-level nodes of `text` with an id, by that id.
+fn nodes(text: &str) -> Result<BTreeMap<String, String>, String> {
+    let doc = Doc::parse(text)?;
+    Ok(doc.root().lists().filter_map(|n| Some((n.value("uuid")?.into_owned(), n.raw().to_string()))).collect())
+}
+
+/// What `text` has that `new` has not, by id, added to `out`.
+fn removed_between(text: &str, new: &str, out: &mut BTreeMap<String, String>) -> Result<(), String> {
+    let old = nodes(text)?;
+    let now = nodes(new)?;
+    for (uuid, raw) in old {
+        if !now.contains_key(&uuid) {
+            out.insert(uuid, raw);
+        }
+    }
+    Ok(())
+}
+
+/// `root` and `path` as the fingerprints name a file of the project.
+fn key_of(root: &Path, path: &Path) -> String {
+    let (root, path) = (crate::project::plain(root), crate::project::plain(path));
+    path.strip_prefix(&root).unwrap_or(&path).to_string_lossy().replace('\\', "/")
+}
+
+/// The KiCad ids that objects of `project` have as origins in `file`.
+fn origins_in(project: &Project, file: &str) -> HashSet<String> {
+    let stream = |o: &Option<Origin>| o.as_ref().filter(|o| o.is_kicad() && o.file.replace('\\', "/") == file).map(|o| o.stream.clone());
+    let mut out = HashSet::new();
+    for b in &project.boards {
+        out.extend(b.items.iter().filter_map(|i| stream(&i.origin)));
+        for c in &b.components {
+            out.extend(stream(&c.origin));
+            out.extend(c.footprint.items.iter().filter_map(|i| stream(&i.origin)));
+        }
+    }
+    for s in &project.sheets {
+        out.extend(s.items.iter().filter_map(|i| stream(&i.origin)));
+    }
+    out
+}
+
+/// `text` with the kept nodes of `file` put back when objects of `project` have their ids again and
+/// the file no longer has them. None when nothing is put back.
+fn put_back(text: &str, file: &str, project: &Project, kept: &KicadRemoved) -> Result<Option<String>, String> {
+    let Some(held) = kept.get(file) else { return Ok(None) };
+    let has = nodes(text)?;
+    let origins = origins_in(project, file);
+    let add: Vec<&str> = held.iter().filter(|(u, _)| origins.contains(*u) && !has.contains_key(*u)).map(|(_, r)| r.as_str()).collect();
+    if add.is_empty() {
+        return Ok(None);
+    }
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let doc = Doc::parse(text)?;
+    let at = doc.root().range().end - 1;
+    // Put the nodes on their own lines before the closing bracket of the file.
+    let start = text[..at].rfind('\n').map_or(at, |n| n + 1);
+    let start = if text[start..at].trim().is_empty() { start } else { at };
+    let mut out = String::with_capacity(text.len() + add.iter().map(|r| r.len() + 2).sum::<usize>());
+    out.push_str(&text[..start]);
+    if !out.ends_with('\n') {
+        out.push_str(newline);
+    }
+    for raw in add {
+        out.push('\t');
+        out.push_str(raw);
+        out.push_str(newline);
+    }
+    out.push_str(&text[start..]);
+    Ok(Some(out))
 }
 
 /// Save `project` into a copy of the KiCad project `source`, which it was imported from, in the new
@@ -87,6 +160,12 @@ pub struct Saved {
 /// what the import gave as [`crate::project::Imported::read`]: files that differ from it are refused, as the
 /// work done in KiCad since would be lost.
 pub fn save_into(project: &Project, source: &Path, read: &Fingerprints, dir: &Path) -> Result<Saved, String> {
+    save_into_kept(project, source, read, dir, &KicadRemoved::new())
+}
+
+/// [`save_into`], with the raw text of the objects earlier saves took out (`kept`), so that undo can
+/// put them back exactly as they were before the ordinary comparison.
+pub fn save_into_kept(project: &Project, source: &Path, read: &Fingerprints, dir: &Path, kept: &KicadRemoved) -> Result<Saved, String> {
     let (pcb, pro, dru) = project_files(source)?;
     let root = std::path::absolute(&pcb).ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
     let dir = files::target(&root, dir)?;
@@ -97,21 +176,44 @@ pub fn save_into(project: &Project, source: &Path, read: &Fingerprints, dir: &Pa
     // Read once: the text that is changed has to be the one the reference is made from.
     let text = if pcb.exists() { Some(read_text(&pcb)?) } else { None };
     let (settings, custom) = (read_if_there(&pro)?, read_if_there(&dru)?);
-    let was = import_with(source, Given { board: text.as_deref(), settings: settings.as_deref(), rules: custom.as_deref(), ..Given::default() }).map_err(|e| format!("nothing was written: {e}"))?;
+    let mut was = import_with(source, Given { board: text.as_deref(), settings: settings.as_deref(), rules: custom.as_deref(), ..Given::default() }).map_err(|e| format!("nothing was written: {e}"))?;
     if was.read != *read {
         let only = |a: &Fingerprints, keep: &dyn Fn(&str, &str) -> bool| a.iter().filter(|(f, h)| keep(f, h)).map(|(f, _)| f.clone()).collect::<Vec<_>>();
         let changed = only(&was.read, &|f, h| read.get(f).is_some_and(|o| o != h));
         let (new, gone) = (only(&was.read, &|f, _| !read.contains_key(f)), only(read, &|f, _| !was.read.contains_key(f)));
         return Err(done_since(&changed, &gone, &new));
     }
+    let file = pcb.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    // The files as they are on disk: the report and the check that a file was written compare with these.
+    let disk_sheets: BTreeMap<PathBuf, String> = was.sheets.iter().map(|s| (s.path.clone(), s.text.to_string())).collect();
+    let mut ref_text = text.clone();
+    let mut put: HashMap<PathBuf, String> = HashMap::new();
+    if let Some(t) = &ref_text
+        && let Some(new) = put_back(t, &file, project, kept)?
+    {
+        ref_text = Some(new);
+    }
+    for s in &was.sheets {
+        if let Some(new) = put_back(&s.text, &key_of(&root, &s.path), project, kept)? {
+            put.insert(s.path.clone(), new);
+        }
+    }
+    if !put.is_empty() || ref_text != text {
+        was = import_with(source, Given { board: ref_text.as_deref(), settings: settings.as_deref(), rules: custom.as_deref(), sheets: put }).map_err(|e| format!("nothing was written: {e}"))?;
+    }
     // The files are what a save from here left, so they can have what is not here any more, and the other way round.
     let ours = project.kicad.as_ref().is_some_and(|l| l.written);
     // What the import command did to the design is no edit.
     let project = &*restore::design(project, &was.project);
     let (mut out, mut log) = (Saved::default(), Log::default());
-    let file = pcb.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let name = pcb.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-    let mut sheets = sheet::save(&was, project, (&name, &root), text.as_deref(), ours)?;
+    let mut sheets = sheet::save(&was, project, (&name, &root), ref_text.as_deref(), ours)?;
+    // A sheet whose kept nodes were put back is written even when the reference and the save agree.
+    for s in &was.sheets {
+        if !sheets.texts.iter().any(|(p, _)| p == &s.path) && disk_sheets.get(&s.path).is_some_and(|old| old.as_str() != s.text.as_ref()) {
+            sheets.texts.push((s.path.clone(), s.text.to_string()));
+        }
+    }
     for (path, _) in &sheets.texts {
         if let Some(old) = was.sheets.iter().find(|s| s.path == *path) {
             may_change(&path.file_name().unwrap_or_default().to_string_lossy(), &old.text, &SCHEMATIC)?;
@@ -120,16 +222,16 @@ pub fn save_into(project: &Project, source: &Path, read: &Fingerprints, dir: &Pa
     let boards = (was.project.boards.first(), project.boards.first());
     let mut set = Settings { old: rules::Files { pro: settings, dru: custom, setup: [0.0; 3] }, ..Settings::default() };
     let mut new = None;
-    if let (Some(a), Some(b), Some(text)) = (boards.0, boards.1, &text) {
+    if let (Some(a), Some(b), Some(disk_text), Some(ref_text)) = (boards.0, boards.1, &text, &ref_text) {
         let (off, now_off) = (not_fitted(&was.project), not_fitted(project));
         let fitted = |now: bool, c: &Component| !(if now { &now_off } else { &off }).contains(&c.designator);
         let path = |c: &Component| sheets.paths.get(&c.designator).cloned();
-        set.write(text, a, b, &was.net_names, &mut log)?;
+        set.write(ref_text, a, b, &was.net_names, &mut log)?;
         let saved = hurt("kicad_pcb", board::save(&set.base, a, b, &was.net_names, &board::Extra { fitted: &fitted, path: &path }, &mut log)?);
         stack::astray(&saved)?;
-        if saved != *text || set.new != set.old {
-            may_change(&file, text, &BOARD)?;
-            new = Some(saved).filter(|s| s != text);
+        if saved != *disk_text || set.new != set.old {
+            may_change(&file, disk_text, &BOARD)?;
+            new = Some(saved).filter(|s| s != disk_text);
         }
     }
     let again = if new.is_some() || set.new != set.old || !sheets.texts.is_empty() {
@@ -172,6 +274,15 @@ pub fn save_into(project: &Project, source: &Path, read: &Fingerprints, dir: &Pa
     out.warnings = log.warnings;
     out.warnings.append(&mut r.warnings);
     out.warnings.append(&mut sheets.log.warnings);
+    let mut removed = KicadRemoved::new();
+    if let (Some(old), Some(new)) = (&ref_text, new.as_deref().or(ref_text.as_deref())) {
+        removed_between(old, new, removed.entry(file.clone()).or_default())?;
+    }
+    for s in &was.sheets {
+        let key = key_of(&root, &s.path);
+        let new = sheets.texts.iter().find(|(p, _)| p == &s.path).map(|(_, t)| t.as_str()).unwrap_or(s.text.as_ref());
+        removed_between(&s.text, new, removed.entry(key).or_default())?;
+    }
     let mut changed: Vec<(PathBuf, Vec<u8>)> = new
         .into_iter()
         .map(|text| (root.join(&file), text.into_bytes()))
@@ -200,6 +311,7 @@ pub fn save_into(project: &Project, source: &Path, read: &Fingerprints, dir: &Pa
         }
     }
     files::Copy { root: &root, files: &files, changed: &changed, gone: &gone }.write(&dir, &mut out)?;
+    out.removed_nodes = removed;
     Ok(out)
 }
 

@@ -139,7 +139,16 @@ fn kept_lines_are_those_of_a_ratsnest_from_nothing() {
                     let (ids, before) = (some_ids(&mut r, &b), b.clone());
                     for k in 0..5 {
                         let d = if k == 2 { pt(0, 0) } else { pt(mm(r.below(9) as f64 * 0.5 - 2.0), mm(r.below(9) as f64 * 0.5 - 2.0)) };
-                        let now = shifted(&before, &ids, d);
+                        let mut now = shifted(&before, &ids, d);
+                        // A preview also takes away and puts in copper of its own, as a drag
+                        // that shortens one track and corners another does.
+                        if k == 1 || k == 3 {
+                            now.items.retain(|i| !ids.contains(&i.id) || i.id.0 % 2 == 0);
+                        }
+                        if k == 3 {
+                            let at = r.below(now.items.len() + 1);
+                            now.items.insert(at, item(&mut r, 90_000).into());
+                        }
                         check(&mut live, &now, Some(&before), &format!("turn {turn}, drag step {k}"));
                         if k == 4 && r.below(2) == 0 {
                             b = now;
@@ -161,6 +170,44 @@ fn kept_lines_are_those_of_a_ratsnest_from_nothing() {
     }
     // The test proves nothing unless the partial way ran and there were lines to get wrong.
     assert!(partial > steps / 2 && lines > steps, "{partial} partial of {steps} steps, {lines} lines");
+}
+
+/// How far, whether the second track is gone, whether there is a corner, and whether a second moves.
+type Step = (f64, bool, bool, bool);
+
+#[test]
+fn a_drag_joins_the_still_copper_up_once_for_each_thing_that_starts_to_move() {
+    let mut r = Rng(7);
+    let net = Some(NetId(0));
+    let mut before = start(&mut r);
+    let track = |id: u64, a: f64| Item { id: Id(id), origin: None, net, kind: pcb::Kind::Track { layer: Layer::Copper(0), a: pt(mm(a), 0), b: pt(mm(a + 1.0), 0), width: mm(0.2) } };
+    // Two tracks to move, with still copper of the same net before, between and after them.
+    for (at, id) in [(0, 1), (10, 2), (20, 3), (30, 4), (before.items.len(), 5)] {
+        before.items.insert(at, track(id, id as f64).into());
+    }
+    let step = |dx: f64, gone: bool, corner: bool, second: bool| {
+        let mut ids = HashSet::from([Id(2)]);
+        ids.extend(second.then_some(Id(4)));
+        let mut b = shifted(&before, &ids, pt(mm(dx), 0));
+        b.items.retain(|i| !(gone && i.id == Id(2)));
+        if corner {
+            b.items.insert(1, track(6, dx).into());
+        }
+        b
+    };
+    let mut live = LiveRats::default();
+    live.update(&before, None);
+    let run = |live: &mut LiveRats, steps: &[Step]| {
+        for &(dx, gone, corner, second) in steps {
+            let now = step(dx, gone, corner, second);
+            assert_eq!(live.update(&now, Some(&before)), &ratsnest_in_drag(&now, &before)[..], "{dx} {gone} {corner} {second}");
+        }
+        live.built
+    };
+    // The first step, then a corner and a second track that have not moved before.
+    assert_eq!(run(&mut live, &[(0.5, false, false, false), (1.0, false, true, false), (1.5, false, true, true)]), 3);
+    // Going back and forth takes them out and puts them back.
+    assert_eq!(run(&mut live, &[(2.0, false, false, false), (2.5, true, false, false), (3.0, true, true, true), (3.5, false, false, true), (4.0, false, true, false)]), 3);
 }
 
 #[test]

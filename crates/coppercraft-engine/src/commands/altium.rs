@@ -552,7 +552,10 @@ mod tests {
     #[test]
     fn a_track_moved_in_the_app_changes_only_its_altium_record() {
         use coppercraft_model::pcb::Kind;
-        let Some(prj) = coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().next() else { return };
+        let Some(prj) = coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().next() else {
+            coppercraft_skips::skip("a_track_moved_in_the_app_changes_only_its_altium_record", "COPPERCRAFT_CORPUS");
+            return;
+        };
         let src = prj.parent().unwrap().to_path_buf();
         for cmd in ["edit.move", "pcb.drag"] {
             let mut s = crate::session();
@@ -583,7 +586,10 @@ mod tests {
     #[test]
     fn a_component_renamed_and_moved_in_the_app_round_trips() {
         use coppercraft_model::pcb::Kind;
-        let Some(prj) = coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().next() else { return };
+        let Some(prj) = coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().next() else {
+            coppercraft_skips::skip("a_component_renamed_and_moved_in_the_app_round_trips", "COPPERCRAFT_CORPUS");
+            return;
+        };
         let mut s = crate::session();
         s.run("project.import_altium", json!({"path": prj})).unwrap();
         let board = s.project.boards.iter().position(|b| b.components.iter().any(|c| c.footprint.items.iter().any(|i| matches!(i.kind, Kind::Pad(_))))).expect("a board with components");

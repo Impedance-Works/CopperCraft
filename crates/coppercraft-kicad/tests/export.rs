@@ -314,7 +314,7 @@ fn nets_have(nets: &[(String, Vec<(String, String)>)], suffix: &str, nodes: &[(&
 #[test]
 fn kicad_cli_loads_the_project() {
     let Some(cli) = kicad_cli() else {
-        eprintln!("kicad-cli not found, skipping");
+        coppercraft_skips::skip("kicad_cli_loads_the_project", "kicad-cli");
         return;
     };
     let dir = temp_dir("cli");
@@ -350,7 +350,7 @@ fn kicad_cli_loads_the_project() {
 #[test]
 fn hierarchy_connects_sheet_entries_to_ports() {
     let Some(cli) = kicad_cli() else {
-        eprintln!("kicad-cli not found, skipping");
+        coppercraft_skips::skip("hierarchy_connects_sheet_entries_to_ports", "kicad-cli");
         return;
     };
     let mut top = Sheet { id: Id(1), name: "Top".into(), file: "Top.SchDoc".into(), size: pt(mm(297.0), mm(210.0)), items: vec![], params: vec![], template: String::new(), ..Default::default() };
@@ -571,6 +571,10 @@ fn rules_are_written_so_that_the_same_one_wins_in_kicad() {
     let tie = gap("Tie", 2, "InNet('SIG')", "0.3mm");
     let all = |priority| gap("Everywhere", priority, "All", "0.1mm");
     let dir = temp_dir("order");
+    let cli = kicad_cli();
+    if cli.is_none() {
+        coppercraft_skips::skip("rules_are_written_so_that_the_same_one_wins_in_kicad", "kicad-cli");
+    }
     for (rules, want, too_close) in [
         (vec![near.clone(), far.clone(), tie.clone(), all(3)], vec!["Tie", "Far", "Near"], false),
         (vec![all(3), tie.clone(), far.clone(), near.clone()], vec!["Far", "Tie", "Near"], false),
@@ -589,8 +593,8 @@ fn rules_are_written_so_that_the_same_one_wins_in_kicad() {
         ];
         let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
         assert_eq!(rule_names(files.rules.as_ref().unwrap()), want);
-        if let Some(cli) = kicad_cli() {
-            let types = drc_types(&cli, &files.boards[0], &dir);
+        if let Some(cli) = &cli {
+            let types = drc_types(cli, &files.boards[0], &dir);
             assert_eq!(types.iter().any(|t| t == "clearance"), too_close, "{want:?}: {types:?}");
         }
     }
@@ -607,6 +611,10 @@ fn footprint_cutouts_and_keepouts_reach_kicad() {
         kind: pcb::Kind::Region { layer: if kind == pcb::RegionKind::BoardCutout { Layer::MultiLayer } else { Layer::Copper(0) }, polygon: Polygon::new(vec![pt(mm(x), mm(-4.0)), pt(mm(x + 1.0), mm(-4.0)), pt(mm(x + 1.0), mm(-3.0)), pt(mm(x), mm(-3.0))]), kind },
     };
     let dir = temp_dir("fpcutout");
+    let cli = kicad_cli();
+    if cli.is_none() {
+        coppercraft_skips::skip("footprint_cutouts_and_keepouts_reach_kicad", "kicad-cli");
+    }
     for part in [0, 1] {
         let mut p = project();
         let b = &mut p.boards[0];
@@ -624,8 +632,8 @@ fn footprint_cutouts_and_keepouts_reach_kicad() {
             assert_eq!((text.matches("(keepout").count(), text.matches("(fp_poly").count()), (2, 1));
             let lib = files.footprints.iter().map(|f| std::fs::read_to_string(f).unwrap()).find(|t| t.contains("(keepout")).expect("a library footprint with the areas");
             assert_eq!((lib.matches("(keepout").count(), lib.matches("\"Edge.Cuts\"").count()), (2, 1));
-            let Some(cli) = kicad_cli() else { continue };
-            let types = drc_types(&cli, &files.boards[0], &dir);
+            let Some(cli) = &cli else { continue };
+            let types = drc_types(cli, &files.boards[0], &dir);
             assert_eq!(types.iter().any(|t| t == "items_not_allowed"), hits, "part {part}, tracks at {tracks:?}: {types:?}");
             assert!(!types.iter().any(|t| t == "invalid_outline" || t == "lib_footprint_mismatch"), "part {part}: {types:?}");
         }
@@ -724,7 +732,7 @@ fn pictures_left_out_are_named_by_sheet() {
 #[test]
 fn kicad_plots_silkscreen_text_where_our_gerbers_do() {
     let Some(cli) = kicad_cli() else {
-        eprintln!("kicad-cli not found, skipping");
+        coppercraft_skips::skip("kicad_plots_silkscreen_text_where_our_gerbers_do", "kicad-cli");
         return;
     };
     const H: f64 = 2.0;
