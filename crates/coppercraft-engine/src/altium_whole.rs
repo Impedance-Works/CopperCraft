@@ -14,9 +14,18 @@ use std::path::{Path, PathBuf};
 
 type Files = BTreeMap<String, String>;
 
+/// The length of a [`stamp`].
+const STAMP: usize = 64;
+
 fn place(dir: &Path, files: &Files) -> PathBuf {
     let all: String = files.iter().map(|(f, h)| format!("{f}\n{h}\n")).collect();
     dir.join(format!("export-{}.z", &sha256_hex(all.as_bytes())[..16]))
+}
+
+/// What goes before `packed` in its file: a hash of it and of the version of CopperCraft that made
+/// it, so that one kept by this version is known to be whole without unpacking it.
+fn stamp(packed: &[u8]) -> String {
+    sha256_hex(&[env!("CARGO_PKG_VERSION").as_bytes(), packed].concat())
 }
 
 /// The id in `p` of each object of `there`, the files an export of it just wrote.
@@ -52,7 +61,8 @@ pub(crate) fn keep(dir: &Path, files: &Files, p: &Project, mut there: Project, m
     // The models are in the design here, by the same ids.
     (there.models, there.altium) = Default::default();
     let text = serde_json::to_vec(&(ours, there)).map_err(|e| e.to_string())?;
-    write_atomic(&place(dir, files), &pack(&text)).map_err(|e| e.to_string())
+    let packed = pack(&text);
+    write_atomic(&place(dir, files), &[stamp(&packed).as_bytes(), &packed].concat()).map_err(|e| e.to_string())
 }
 
 /// Remove what is kept in `dir` of other exports than those of `files`.
@@ -66,7 +76,7 @@ pub(crate) fn only<'a>(dir: &Path, files: impl Iterator<Item = &'a Files>) {
 
 /// What [`keep`] kept of the export that wrote `files`, with new ids from `next` for what is not here.
 pub(crate) fn read(dir: &Path, files: &Files, next: &mut u64) -> Option<Project> {
-    let (ours, mut p): (Vec<u64>, Project) = serde_json::from_slice(&unpack(&std::fs::read(place(dir, files)).ok()?)?).ok()?;
+    let (ours, mut p): (Vec<u64>, Project) = serde_json::from_slice(&unpack(std::fs::read(place(dir, files)).ok()?.get(STAMP..)?)?).ok()?;
     *next = ours.iter().map(|i| i.saturating_add(1)).fold(*next, u64::max);
     renumber(&mut p, &mut ours.into_iter().map(|i| (i, i)).collect(), next);
     p.altium = Some(AltiumLink { files: files.clone(), ..Default::default() });
@@ -75,7 +85,9 @@ pub(crate) fn read(dir: &Path, files: &Files, next: &mut u64) -> Option<Project>
 
 /// The file that [`keep`] made of the export that wrote `files`, when it is gone or damaged.
 pub(crate) fn damaged(dir: &Path, files: &Files) -> Option<PathBuf> {
-    read(dir, files, &mut 1).is_none().then(|| place(dir, files))
+    let file = place(dir, files);
+    let stamped = std::fs::read(&file).is_ok_and(|b| b.split_at_checked(STAMP).is_some_and(|(s, packed)| s == stamp(packed).as_bytes()));
+    (!stamped && read(dir, files, &mut 1).is_none()).then_some(file)
 }
 
 /// The document of `p` with this id.
@@ -100,4 +112,35 @@ pub(crate) fn seen_in(base: &Project, whole: &Project, theirs: &Project) -> Hash
         let certain = 2 * there > new.len();
         (!old.contains(&true) && (there > 0 || !old.is_empty())).then_some((i, certain))
     }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_kept_export_is_checked_by_its_stamp_and_unpacked_only_when_that_is_not_right() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-whole-stamp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let files = Files::from([("A.PcbDoc".to_string(), "1".to_string())]);
+        assert!(damaged(&dir, &files).is_some(), "it is not there");
+        keep(&dir, &files, &Project::default(), Project::default(), 1).unwrap();
+        let good = std::fs::read(place(&dir, &files)).unwrap();
+        let says = |bytes: &[u8]| {
+            std::fs::write(place(&dir, &files), bytes).unwrap();
+            (damaged(&dir, &files).is_some(), read(&dir, &files, &mut 1).is_none())
+        };
+        assert_eq!(says(&good), (false, false));
+        // One changed byte of what is packed, half of it, and nothing.
+        let mut bad = good.clone();
+        *bad.last_mut().unwrap() ^= 1;
+        for b in [&bad[..], &good[..good.len() / 2], &[]] {
+            assert_eq!(says(b), (true, true));
+        }
+        // Kept by another version: it is read, and is whole when it can be.
+        assert_eq!(says(&[&[b'0'; STAMP][..], &good[STAMP..]].concat()), (false, false));
+        // What has the stamp is not unpacked to be checked: this cannot be.
+        assert_eq!(says(&[stamp(b"no").as_bytes(), b"no"].concat()), (false, true));
+        _ = std::fs::remove_dir_all(dir);
+    }
 }
