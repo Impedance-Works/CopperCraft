@@ -1165,16 +1165,19 @@ mod joints {
 
     #[test]
     fn a_symbol_arrow_line_turns_without_a_spike() {
-        let points = vec![mil(0, 0), mil(120, 0), mil(0, 12)];
+        let points = vec![mil(0, 0), mil(120, 0), mil(120, 120)];
         let bounds = egui::Rect::from_points(&points.iter().map(|q| xf().p(*q)).collect::<Vec<_>>()).expand(W);
         let polyline = sch::Shape::Polyline { points, width: 10 * MIL };
         let symbol = sch::Symbol { shapes: vec![polyline.clone()], ..Default::default() };
+        let [at, from, to] = [mil(120, 0), mil(0, 0), mil(120, 120)].map(|q| xf().p(q));
+        let out = -((from - at).normalized() + (to - at).normalized()).normalized();
         for (what, shapes) in [
             ("on the sheet", drawn(vec![sch::Kind::Shape(polyline)], false)),
             ("in a symbol", scene(|p| symbol_ghost(p, &xf(), &symbol, &Default::default(), false))),
         ] {
-            let out: Vec<Pos2> = triangles(&shapes).into_iter().flatten().filter(|q| !bounds.contains(*q)).collect();
-            assert!(out.is_empty(), "{what}: ink at {out:?}, outside {bounds:?}");
+            let stray: Vec<Pos2> = triangles(&shapes).into_iter().flatten().filter(|q| !bounds.contains(*q)).collect();
+            assert!(stray.is_empty(), "{what}: ink at {stray:?}, outside {bounds:?}");
+            assert!(!inked(&shapes, at + out * 0.65 * W), "{what}: a mitered spike past the corner");
         }
     }
 
@@ -1234,7 +1237,7 @@ mod joints {
     fn empty_and_collapsed_lines_draw_nothing_or_a_dot() {
         let stroke = Stroke::new(W, Color32::BLACK);
         let at = Pos2::new(900.0, 900.0);
-        let draw = |pts: Vec<Pos2>, closed: bool| scene(|p| crate::sheet_draw::sheet_line(p, pts, closed, stroke));
+        let draw = |pts: Vec<Pos2>, closed: bool| scene(|p| crate::sheet_draw::sheet_line(p, pts.iter().copied(), closed, stroke));
         assert!(draw(vec![], false).is_empty(), "no points, open");
         assert!(draw(vec![], true).is_empty(), "no points, closed");
         assert!(inked(&draw(vec![at], false), at), "one point leaves a round dot");
