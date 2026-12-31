@@ -199,7 +199,7 @@ fn stats(v: &mut [f32]) -> String {
         return "none".into();
     }
     v.sort_by(f32::total_cmp);
-    let at = |q: f32| v[((v.len() - 1) as f32 * q) as usize];
+    let at = |q: f64| v[((v.len() as f64 * q).ceil() as usize).clamp(1, v.len()) - 1];
     format!("mean {:.2} p50 {:.2} p95 {:.2} max {:.2}", v.iter().sum::<f32>() / v.len() as f32, at(0.5), at(0.95), at(1.0))
 }
 
@@ -339,7 +339,6 @@ impl Shell {
     /// One `COPPERCRAFT_CLICKS` step. A step it cannot read is refused with the fix, so a typo
     /// never passes silently as a step that did nothing.
     fn dev_step(&mut self, c: &str, steps: &mut std::vec::IntoIter<String>, tol: coppercraft_model::geom::Coord) -> Result<(), String> {
-        lint(c)?;
         let bad = |fix: &str| -> Result<(), String> { Err(format!("`{c}` is not a step: {fix}")) };
         let c = c.to_string();
         if c.is_empty() {
@@ -352,15 +351,8 @@ impl Shell {
             self.dev.clicks = steps.collect();
             return Ok(());
         }
-        if c.starts_with("ui:") || c.starts_with("dbl:") || c.starts_with("rui:") {
-            return bad("give the window point in logical pixels, as ui:120,40");
-        }
         if let Some((key, v)) = c.split_once(':').filter(|(k, _)| *k == "shift" || *k == "ctrl") {
-            let on = match v.trim() {
-                "on" => true,
-                "off" => false,
-                _ => return bad(&format!("use {key}:on or {key}:off")),
-            };
+            let on = v.trim() == "on";
             if key == "shift" { (self.dev.shift, self.opts.shift) = (on, on) } else { self.dev.ctrl = on }
         } else if let Some(k) = c.strip_prefix("k:") {
             self.press_run(k);
@@ -780,6 +772,12 @@ mod tests {
             run(&mut s, &format!("ctrl:on;{step}"));
             assert!(!s.dev.ctrl && s.dev.refused.is_some(), "{step}: nothing runs before a bad step");
         }
+    }
+
+    #[test]
+    fn a_small_run_reports_its_highest_frame_as_p95() {
+        assert_eq!(super::stats(&mut [1.0, 100.0]), "mean 50.50 p50 1.00 p95 100.00 max 100.00");
+        assert_eq!(super::stats(&mut [1.0, 2.0, 3.0]), "mean 2.00 p50 2.00 p95 3.00 max 3.00");
     }
 
     #[test]

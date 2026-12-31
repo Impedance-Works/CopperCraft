@@ -263,14 +263,14 @@ impl Find {
 
 impl Shell {
     pub(super) fn pn_filter(&mut self, ui: &mut Ui) {
-        match self.pn_board() {
+        match self.board_index() {
             Some(bi) => self.pn_find_objects(ui, BOARD, bi),
             None => empty(ui, "", "Open a PCB document to find objects on it.", |_| {}),
         }
     }
 
     pub(super) fn pn_sch_filter(&mut self, ui: &mut Ui) {
-        match self.pn_sheet() {
+        match self.sheet_index() {
             Some(si) => self.pn_find_objects(ui, SHEET, si),
             None => empty(ui, "", "Open a schematic document to find objects on it.", |_| {}),
         }

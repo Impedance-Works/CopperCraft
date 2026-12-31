@@ -93,6 +93,7 @@ impl Shell {
         let sel_id = egui::Id::unique(("impedance_profile", bi));
         let mut sel: usize = ui.data(|d| d.get_temp(sel_id)).unwrap_or(0).min(b.impedance.len().saturating_sub(1));
         let mut ops: Vec<(&'static str, Value)> = vec![];
+        let mut adding = false;
         let cells = &mut self.pn.cells;
         ui.horizontal_wrapped(|ui| {
             ui.weak("Profiles");
@@ -106,10 +107,12 @@ impl Shell {
             if ui.button("+ Single Ended").on_hover_text("Add a 50 ohm single-ended profile").clicked() {
                 ops.push(("pcb.impedance.profile", json!({"board": bi, "name": imp::fresh_name(&b.impedance, "50R"), "target": 50})));
                 sel = b.impedance.len();
+                adding = true;
             }
             if ui.button("+ Differential").on_hover_text("Add a 90 ohm differential pair profile (USB)").clicked() {
                 ops.push(("pcb.impedance.profile", json!({"board": bi, "name": imp::fresh_name(&b.impedance, "90R Diff"), "target": 90, "differential": true})));
                 sel = b.impedance.len();
+                adding = true;
             }
             if let Some(p) = b.impedance.get(sel)
                 && ui.button("Delete").on_hover_text(format!("Remove profile {}", p.name)).clicked()
@@ -118,6 +121,11 @@ impl Shell {
                 sel = sel.saturating_sub(1);
             }
         });
+        if adding {
+            ui.data_mut(|d| d.insert_temp(sel_id, sel));
+            self.engine_each(ops);
+            return;
+        }
         let Some(p) = b.impedance.get(sel) else {
             note(ui, width, egui::RichText::new("This board has no impedance profiles saved in it. Add one, and Width or Differential Pairs Routing rules can take their widths from it.").weak());
             if !suggest.is_empty() {
@@ -322,5 +330,26 @@ mod tests {
             // The hint has a line of its own and fits on it.
             assert!(start == "(a length" || r.height() > 20.0, "{start} did not wrap");
         }
+    }
+
+    fn frame(s: &mut Shell, ctx: &egui::Context, events: Vec<egui::Event>) -> Vec<(String, Rect)> {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(700.0, 900.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| s.pn_impedance(ui, 0));
+        out.textures_delta.clear();
+        crate::shell::popout::fake::text(&out.shapes)
+    }
+
+    #[test]
+    fn adding_a_profile_does_not_flash_the_no_profiles_message() {
+        let ctx = egui::Context::default();
+        let mut s = Shell::new(&ctx, None);
+        s.session.run("pcb.impedance.profile", json!({"board": 0, "name": "50R", "target": 50})).unwrap();
+        let shown = frame(&mut s, &ctx, vec![]);
+        let at = shown.iter().find(|(t, _)| t == "+ Single Ended").expect("the add button").1.center();
+        for events in crate::shell::popout::fake::click(at) {
+            let shown = frame(&mut s, &ctx, events);
+            assert!(shown.iter().all(|(t, _)| !t.starts_with("This board has no impedance profiles")), "{shown:?}");
+        }
+        assert_eq!(s.session.project.boards[0].impedance.len(), 2);
     }
 }
