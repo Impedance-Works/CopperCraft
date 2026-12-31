@@ -3,14 +3,9 @@
 //! Wire cuts a net in two.
 
 use coppercraft_engine::Session;
-use serde_json::{Value, json};
+use serde_json::json;
 
-/// The pins ("R1.1") on the net that has `pin`.
-fn net_of(s: &mut Session, pin: &str) -> Vec<String> {
-    let nl = s.run("design.netlist", json!({})).unwrap();
-    let pins = |n: &Value| n["pins"].as_array().unwrap().iter().map(|p| format!("{}.{}", p["designator"].as_str().unwrap(), p["pin"].as_str().unwrap())).collect::<Vec<_>>();
-    nl["nets"].as_array().unwrap().iter().map(pins).find(|ps| ps.iter().any(|p| p == pin)).unwrap_or_default()
-}
+use super::sheet_sync::{listed_net, net_of};
 
 /// Main holds R2, the Child sheet holds R1 wired to a port SIG.
 fn two_sheets() -> Session {
@@ -27,7 +22,7 @@ fn two_sheets() -> Session {
 #[test]
 fn a_sheet_symbol_joins_its_sheet_in_the_netlist() {
     let mut s = two_sheets();
-    assert!(!net_of(&mut s, "R1.1").contains(&"R2.1".to_string()), "nothing joins the sheets yet");
+    assert!(listed_net(&mut s, "R1.1").is_none_or(|n| !n.contains(&"R2.1".to_string())), "nothing joins the sheets yet");
     let r = s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["3000mil", "3000mil"], "child_sheet": "Child"})).unwrap();
     assert_eq!(r["entries"], 1);
     // SIG is an unspecified port, so its entry is on the left, 200 mil down from the top.
@@ -100,7 +95,7 @@ fn break_wire_cuts_a_net_in_two() {
     let mid = json!([(a.x + b.x) / 2, (a.y + b.y) / 2]);
     let r = s.run("edit.break_wire", json!({"sheet": 0, "at": mid, "gap": "100mil"})).unwrap();
     assert_eq!(r["ids"].as_array().unwrap().len(), 2, "{r}");
-    assert!(!net_of(&mut s, "R1.2").contains(&"R2.1".to_string()), "the gap splits the net");
+    assert!(listed_net(&mut s, "R1.2").is_none_or(|n| !n.contains(&"R2.1".to_string())), "the gap splits the net");
     let e = s.run("edit.break_wire", json!({"sheet": 0, "at": ["9000mil", "9000mil"]})).unwrap_err().to_string();
     assert!(e.contains("no wire"), "{e}");
 }
