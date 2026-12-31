@@ -76,11 +76,23 @@ impl Sides {
         [(there, self.moved.iter().cloned().chain(theirs).collect()), rows(&said(&self.quiet), &said(&self.ours))]
     }
 
-    /// Those of the rows of `mine`, the changes made here, that tell of something removed.
+    /// Those of the rows of `mine`, the changes made here, that tell of something removed that the
+    /// next export removes in Altium's files too.
     pub(crate) fn removed(&self, mine: &[Change]) -> Vec<String> {
         let said = |p| altium_names::said(p, &self.called);
-        lines(&said(&self.quiet), &said(&self.ours), mine.iter().filter(|c| c.change == ChangeKind::Removed && (c.id.is_some() || c.object == "net")))
+        let left = left_there(&self.quiet);
+        let goes = |c: &Change| c.id.map_or(["net", "rule"].contains(&c.object), |id| !left.contains(&id));
+        lines(&said(&self.quiet), &said(&self.ours), mine.iter().filter(|c| c.change == ChangeKind::Removed && goes(c)))
     }
+}
+
+/// The objects of `p` that an export leaves in Altium's files, with a warning, when they are deleted
+/// here: dimensions, pours, compile masks, and the harness objects and blankets a sheet has in a stream of their own.
+fn left_there(p: &Project) -> HashSet<Id> {
+    let boards = p.boards.iter().flat_map(|b| &b.items).filter(|i| matches!(i.kind, pcb::Kind::Dimension(_) | pcb::Kind::Pour(_))).map(|i| i.id);
+    let apart = |i: &sch::Item| matches!(i.kind, sch::Kind::CompileMask { .. }) || i.origin.as_ref().is_some_and(|o| o.stream != "FileHeader");
+    let sheets = p.sheets.iter().flat_map(|s| s.items.iter()).filter(|i| apart(i)).map(|i| i.id);
+    boards.chain(sheets).collect()
 }
 
 /// Both sets of changes in one design, and what could not be: changed on both sides.

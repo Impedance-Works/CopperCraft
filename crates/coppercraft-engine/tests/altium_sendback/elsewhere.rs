@@ -161,3 +161,29 @@ fn an_older_version_of_the_project_says_what_the_next_export_removes() {
     assert!(rows.iter().all(|h| !h.contains("removed") || h.ends_with("in Altium too)")), "{r:#}");
     _ = std::fs::remove_dir_all(dir);
 }
+
+/// Save refuses two projects in one folder, but a folder can come with them. Each puts only its own
+/// exports there, and knows only those as its own.
+#[test]
+fn two_projects_that_came_in_one_folder_keep_their_own_exports() {
+    let (mut s, dir) = begun("other-two-in-one");
+    save(&mut s, &dir);
+    // By hand: they share their sheets.
+    std::fs::copy(dir.join("one/S.ccprj"), dir.join("one/T.ccprj")).unwrap();
+    let mut other = opened_at(&dir, "one/T.ccprj");
+    run(&mut other, "project.find_altium", json!({"source": dir.join("altium/S.PrjPcb")}));
+    super::label(&mut other, 0, 500, 7000, "SECOND");
+    super::label(&mut s, 0, 500, 6000, "MINE");
+    save(&mut s, &dir);
+    send(&mut s, &dir);
+    save(&mut s, &dir);
+    in_altium(&dir, |d| revalue(d, "R1", "25M"));
+    // MINE is Altium's for the other project, and not something deleted in it.
+    run(&mut other, RELOAD, json!({"keep": true}));
+    assert_eq!((count(&other, "MINE"), count(&other, "SECOND"), value(&other, "R1").as_str()), (1, 1, "25M"));
+    let mut s = opened_at(&dir, "one/S.ccprj");
+    run(&mut s, RELOAD, json!({"keep": true}));
+    assert_eq!((count(&s, "MINE"), count(&s, "SECOND"), value(&s, "R1").as_str()), (1, 0, "25M"));
+    no_id_twice(&s, "two in one folder");
+    _ = std::fs::remove_dir_all(dir);
+}

@@ -697,9 +697,76 @@ fn an_edit_of_a_dimension_is_named_and_kept() {
         assert!(said.contains("dimension"), "{edit}: {said}");
         assert_eq!(ys(&opened(&dir)), [10, 20, 30], "{edit}");
         super::rounds::in_altium(&dir, |d| super::rounds::relabel(d, was, now));
+        let r = run(&mut s, "project.altium_changes", json!({}))["here"].to_string();
+        assert!(!r.contains("the next export removes it"), "{edit}: {r}");
         let r = run(&mut s, RELOAD, json!({"keep": true}));
         assert_eq!(ys(&s), want, "{edit}: {r}");
         assert!(super::rounds::labels(&s).contains(&now.into()));
     }
     _ = std::fs::remove_dir_all(dir);
+}
+
+/// Each kind of object, deleted here: the list before a load says that the next export removes it in
+/// Altium when the export does, and only then.
+#[test]
+fn what_the_next_export_removes_is_said_of_that_alone() {
+    use coppercraft_vcs::{pcb_object, sch_object};
+    let (mut s, dir) = drawn("removed-kinds");
+    let (a, b) = (["1000mil", "7000mil"], ["2000mil", "6500mil"]);
+    for (id, v) in [
+        ("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["2mm", "30mm"], ["9mm", "30mm"]], "width": "0.3mm"})),
+        ("pcb.place.via", json!({"board": 0, "at": ["12mm", "30mm"], "diameter": "0.6mm", "hole": "0.3mm"})),
+        ("pcb.place.arc", json!({"board": 0, "centre": ["16mm", "30mm"], "radius": "2mm", "start": 0, "end": 180, "layer": "top_silk", "width": "0.2mm"})),
+        ("pcb.place.pad", json!({"board": 0, "at": ["22mm", "30mm"], "name": "TP1", "size": ["1.6mm", "1.6mm"], "hole": "0.8mm", "shape": "round"})),
+        ("pcb.place.fill", json!({"board": 0, "a": ["26mm", "29mm"], "b": ["29mm", "31mm"], "layer": "top"})),
+        ("pcb.place.region", json!({"board": 0, "kind": "copper", "layer": "top", "points": [["32mm", "29mm"], ["35mm", "29mm"], ["35mm", "31mm"]]})),
+        ("pcb.place.text", json!({"board": 0, "at": ["38mm", "30mm"], "text": "REV A", "layer": "top_silk", "height": "1mm"})),
+        ("pcb.pour.add", json!({"board": 0, "layer": "bottom", "net": "CLK", "points": [[0, 0], ["25mm", 0], ["25mm", "15mm"]]})),
+        ("pcb.place.dimension", json!({"board": 0, "a": ["5mm", "35mm"], "b": ["25mm", "35mm"]})),
+        ("rules.set", json!({"board": 0, "kind": "Clearance", "name": "Mine", "scope1": "InNet('CLK')", "scope2": "All", "values": {"GAP": "0.3mm"}})),
+        ("sch.place.text", json!({"sheet": 0, "at": a, "text": "WORDS"})),
+        ("sch.place.drawing_tools.note", json!({"sheet": 0, "a": a, "b": b, "text": "A note"})),
+        ("sch.place.drawing_tools.text_frame", json!({"sheet": 0, "a": a, "b": b, "text": "A frame"})),
+        ("sch.place.drawing_tools.rectangle", json!({"sheet": 0, "a": a, "b": b})),
+        ("sch.place.directives.parameter_set", json!({"sheet": 0, "at": a, "params": {"ClassName": "Power"}})),
+        ("sch.place.directives.compile_mask", json!({"sheet": 0, "a": a, "b": b})),
+        ("sch.place.directives.blanket", json!({"sheet": 0, "a": a, "b": b, "class": "Fast", "name": "Fast"})),
+        ("sch.place.harness_connector", json!({"sheet": 0, "at": ["6000mil", "7000mil"], "side": "right", "type": "SPI", "entries": ["SCK", "MOSI"]})),
+        ("sch.place.signal_harness", json!({"sheet": 0, "name": "SPI0", "points": [["7000mil", "7000mil"], ["8000mil", "7000mil"]]})),
+        ("sch.place.bus", json!({"sheet": 0, "points": [["6000mil", "6000mil"], ["7000mil", "6000mil"]]})),
+        ("sch.place.port", json!({"sheet": 0, "at": ["6000mil", "5500mil"], "name": "SIG", "io": "bidirectional"})),
+    ] {
+        run(&mut s, id, v);
+    }
+    imported(&mut s, &dir);
+    let kinds = |s: &Session| {
+        let mut all: std::collections::BTreeMap<&str, Vec<(bool, Id)>> = Default::default();
+        s.project.boards[0].items.iter().for_each(|i| all.entry(pcb_object(&i.kind)).or_default().push((true, i.id)));
+        s.project.sheets[0].items.iter().for_each(|i| all.entry(sch_object(&i.kind)).or_default().push((false, i.id)));
+        all
+    };
+    let rules = |s: &Session| s.project.boards[0].rules.len();
+    let (mut goes, mut stays) = (vec![], vec![]);
+    let all: Vec<&str> = kinds(&opened(&dir)).into_keys().filter(|k| *k != "component" && *k != "sheet_symbol").chain(["rule"]).collect();
+    for (k, kind) in all.into_iter().enumerate() {
+        let mut s = opened(&dir);
+        let count = |s: &Session| if kind == "rule" { rules(s) } else { kinds(s).get(kind).map_or(0, Vec::len) };
+        let was = count(&s);
+        if kind == "rule" {
+            s.project.boards[0].rules.retain(|r| r.name() != "Mine");
+        } else {
+            let (on_board, id) = *kinds(&s)[kind].last().unwrap();
+            if on_board { s.project.boards[0].items.retain(|i| i.id != id) } else { s.project.sheets[0].items.retain(|i| i.id != id) }
+        }
+        in_altium(&dir, |d| revalue(d, "R1", &format!("{}M", k + 20)));
+        let r = run(&mut s, "project.altium_changes", json!({}))["here"].clone();
+        let said = r.as_array().unwrap().iter().filter_map(Value::as_str).any(|h| h.contains("removed") && h.ends_with("(the next export removes it in Altium too)"));
+        run(&mut s, RELOAD, json!({"keep": true}));
+        let warnings = send(&mut s, &dir);
+        assert_eq!(said, count(&opened(&dir)) < was, "{kind}: {r}, {warnings}");
+        // What stays there is said with the export too.
+        assert!(said || warnings.contains("still in the"), "{kind}: {warnings}");
+        if said { goes.push(kind) } else { stays.push(kind) }
+    }
+    assert_eq!(stays, ["compile_mask", "dimension", "harness_connector", "pour", "signal_harness"], "and these go: {goes:?}");
 }
