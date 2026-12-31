@@ -209,13 +209,13 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("name", Kind::Text, false, "Library name; default taken from the file name."),
             p("url", Kind::Text, false, "Git address or local path of a repository; default a local file."),
             p("rev", Kind::Text, false, "Commit, tag or branch to use; default the repository's latest."),
-            p("use_library", Kind::Yes, false, "Use this library's copy when a part id clashes; default false."),
+            p("use_library", Kind::Yes, false, "Add despite a part id clash; the project copy wins and warnings names it; default false."),
         ] }),
         "library.update" => Some(const { &[
             p("name", Kind::Text, true, "Name of the pinned library to update."),
             p("rev", Kind::Text, false, "Commit, tag or branch to move to; default the repository's latest."),
             p("apply", Kind::Yes, false, "Check out the new commit and move the pin; default false."),
-            p("use_library", Kind::Yes, false, "Use this library's copy when a part id clashes; default false."),
+            p("use_library", Kind::Yes, false, "Apply despite a part id clash; the project copy wins and warnings names it; default false."),
             p("approve_address", Kind::Text, false, "Library address the user agreed to; default none."),
         ] }),
         "library.remove" => Some(const { &[

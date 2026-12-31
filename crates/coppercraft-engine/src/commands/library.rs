@@ -130,7 +130,7 @@ pub(super) fn build_part_on(s: &Session, a: &Value, drawn: Option<coppercraft_mo
     Ok((part, guessed))
 }
 
-cmd!(LIB_CREATE_PART, "library.create_part", "Make Part", "Make a part that is not in the library (an MCU, a connector, any IC) and add it to the project's library (<project>.cclib beside the .ccprj), where library.search and sch.place.part find it. Give the pins as a table (`pins`, or `pins_csv` pasted from the datasheet) and the footprint as a generator (`{\"generator\": \"soic\", \"pins\": 8}`; soic, tssop, sot23, chip, pin_header, jst_ph, qfn, dfn, qfp) or the id of a library part to copy it from. With the datasheet's package numbers, give `{\"ipc\": kind, \"dims\": {...}, \"density\": \"B\"}` instead: the IPC-7351B equations of part.footprint.generate (chip, soic, tssop, msop, sot23, sot223, qfn, dfn, qfp, header, bga; ranges as [min, max] in mm), or usbc with the numbers of a USB-C receptacle's land drawing as drawn; osccc and sodfl take a crystal's or flat-lead diode's recommended land as drawn. With `library` (a pinned library's name, and `file` for one that pins a folder) the part goes into that library's checkout instead, ready for library.commit to share it. A pin name can carry an overbar: `~{CS}`, `~CS`, `C\\S\\` or `/C/S`. Refused when pin numbers and pad names differ; the error lists which. Save the project first.", edits: false, effect: Files,
+cmd!(LIB_CREATE_PART, "library.create_part", "Make Part", "Make a part that is not in the library (an MCU, a connector, any IC) and add it to the project's library (<project>.cclib beside the .ccprj), where library.search and sch.place.part find it. Give the pins as a table (`pins`, or `pins_csv` pasted from the datasheet) and the footprint as a generator (`{\"generator\": \"soic\", \"pins\": 8}`; soic, tssop, sot23, chip, pin_header, jst_ph, qfn, dfn, qfp) or the id of a library part to copy it from. With the datasheet's package numbers, give `{\"ipc\": kind, \"dims\": {...}, \"density\": \"B\"}` instead: the IPC-7351B equations of part.footprint.generate (chip, soic, tssop, msop, sot23, sot223, qfn, dfn, qfp, header, bga; ranges as [min, max] in mm), or usbc with the numbers of a USB-C receptacle's land drawing as drawn; osccc and sodfl take a crystal's or flat-lead diode's recommended land as drawn. With `library` (a pinned library's name, and `file` for one that pins a folder) the part goes into that library's checkout instead, ready for library.commit to share it. A pin name can carry an overbar: `~{CS}`, `~CS`, `C\\S\\` or `/C/S`. Refused when pin numbers and pad names differ; the error lists which. When the id is also in the other library, the project's own copy wins and `warnings` names the clash. Save the project first.", edits: false, effect: Files,
     example: json!({"mpn": "ATTINY85-20SU", "manufacturer": "Microchip", "description": "8-bit AVR MCU, 8 KB flash, SOIC-8", "prefix": "U", "datasheet": "https://ww1.microchip.com/downloads/en/DeviceDoc/ATtiny25-45-85-DataSheet-DS40002196G.pdf",
         "pins": [{"number": "1", "name": "PB5", "type": "bidir"}, {"number": "2", "name": "PB3", "type": "bidir"}, {"number": "3", "name": "PB4", "type": "bidir"}, {"number": "4", "name": "GND", "type": "power_in"},
                  {"number": "5", "name": "PB0", "type": "bidir"}, {"number": "6", "name": "PB1", "type": "bidir"}, {"number": "7", "name": "PB2", "type": "bidir"}, {"number": "8", "name": "VCC", "type": "power_in"}],
@@ -147,19 +147,18 @@ cmd!(LIB_CREATE_PART, "library.create_part", "Make Part", "Make a part that is n
             Some((_, f)) => f.clone(),
             None => project_lib(s)?,
         };
-        if let Some((name, _)) = &pinned {
+        if pinned.is_some() {
             if !replace && let Some((from, _)) = s.pinned.get(&part.id) {
                 return Err(Error::Refused(format!("library `{from}` already has a part `{}`; send \"replace\": true to overwrite it, or give another `id`", part.id)));
-            }
-            if s.project_parts.contains(&part.id) {
-                return Err(Error::Refused(format!("the project's own library has a part `{}`, which would hide the one in `{name}`; give this one another `id`", part.id)));
             }
         } else if s.project_parts.contains(&part.id) && !replace {
             return Err(Error::Refused(format!("the project already has a part `{}`; send \"replace\": true to overwrite it, or give another `id`", part.id)));
         }
-        if pinned.is_none() && !s.project_parts.contains(&part.id) && let Some((from, _)) = s.pinned.get(&part.id) {
-            return Err(Error::Refused(format!("library `{from}` already has a part `{}`, which would hide one in the project's library; give this one another `id`", part.id)));
-        }
+        let linked_before = if pinned.is_none() {
+            s.pinned.get(&part.id).and_then(|(name, _)| Some((name.clone(), s.library.get(&part.id)?.clone())))
+        } else {
+            None
+        };
         if let Some(b) = coppercraft_parts::builtin().iter().find(|b| b.id.eq_ignore_ascii_case(&part.id) || (!part.mpn.is_empty() && b.mpn.eq_ignore_ascii_case(&part.mpn))) {
             return Err(Error::Refused(format!("the library already has `{}` (MPN {}); place that part with sch.place.part, or give this one another `id` and `mpn`", b.id, b.mpn)));
         }
@@ -171,10 +170,19 @@ cmd!(LIB_CREATE_PART, "library.create_part", "Make Part", "Make a part that is n
             s.load_project_parts();
             let mut result = result;
             result["library"] = json!(name);
+            result["warnings"] = json!(s.tell_clashes(false));
             result["share"] = json!(format!("library.commit {{\"name\": \"{name}\"}} commits and pushes it and moves the pin"));
             return Ok(result);
         }
+        let clash = linked_before.filter(|(_, q)| *q != part).map(|(name, _)| name);
+        let id = part.id.clone();
         s.add_project_part(part);
+        s.mark_from_project(&id);
+        let mut result = result;
+        if let Some(name) = clash {
+            s.add_clash(&name, &id);
+            result["warnings"] = json!(s.tell_clashes(false));
+        }
         Ok(result)
     });
 
@@ -514,7 +522,9 @@ fn store_trust(s: &mut Session, mut part: coppercraft_parts::Part) -> Result<Val
         }
     }
     let out = json!({"id": part.id, "status": part.trust().label(), "verified": part.verified, "datasheet": part.datasheet, "datasheet_rev": part.datasheet_rev, "updated_instances": designators});
+    let id = part.id.clone();
     s.add_project_part(part);
+    s.mark_from_project(&id);
     super::variants::refresh_trust(s);
     Ok(out)
 }
@@ -627,7 +637,9 @@ cmd!(LIB_UPDATE_FROM, "library.update_from", "Update From Library", "Bring the p
         if a.apply && !copy.is_empty() {
             super::carry::merge(s, &own, &mut copy)?;
             for p in copy {
+                let id = p.id.clone();
                 s.add_project_part(p);
+                s.mark_from_project(&id);
             }
         }
         Ok(json!({"library": file, "changed": changed, "new": new, "same": same.len(), "applied": a.apply, "copied": if a.apply { copied } else { vec![] },
@@ -1070,5 +1082,60 @@ mod tests {
         let e = s.run("part.create", json!({"symbol": "NOPE", "footprint": "RES-0603"})).unwrap_err().to_string();
         assert!(e.contains("library.search"), "{e}");
         std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_placed_project_part_survives_a_linked_library_gaining_its_id() {
+        let d = dir("placed-clash");
+        let mut s = crate::session();
+        let file = d.join("p.ccprj");
+        s.run("project.save", json!({"path": file})).unwrap();
+        s.run("library.create_part", attiny()).unwrap();
+        let mine = s.library.get("ATTINY85-20SU").unwrap().clone();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "ATTINY85-20SU", "at": ["4000mil", "3000mil"], "designator": "U1"})).unwrap();
+        s.run("project.save", json!({})).unwrap();
+        // An older file has no source library on its parts; loading and saving leaves it as it is.
+        let sheet = d.join("Main.ccsch");
+        let text = std::fs::read_to_string(&sheet).unwrap();
+        let at = text.find(",\"attrs\":{").expect("the component has attributes");
+        let end = at + text[at..].find("}}").unwrap() + 1;
+        let old = format!("{}{}", &text[..at], &text[end..]);
+        std::fs::write(&sheet, &old).unwrap();
+        let bytes = || [file.clone(), sheet.clone(), d.join("p.cclib")].map(|f| std::fs::read(f).unwrap());
+        let before = bytes();
+        let mut older = crate::session();
+        older.run("project.open", json!({"path": file})).unwrap();
+        older.run("project.save", json!({})).unwrap();
+        assert_eq!(bytes(), before, "a project with no clash is saved as it was");
+        let mut s = older;
+
+        // The linked library later gets a different part under the same id.
+        let mut theirs = mine.clone();
+        theirs.id = "ATTINY85-20SU".into();
+        theirs.description = "THEIRS".into();
+        theirs.mpn = "THEIR-MPN".into();
+        let team = d.join("team.cclib");
+        coppercraft_parts::cclib::save(&team, &[theirs]).unwrap();
+        let r = s.run("library.add", json!({"path": team, "use_library": true})).unwrap();
+        assert_eq!(s.library.get("ATTINY85-20SU").unwrap().description, mine.description);
+        assert_eq!(s.part_source("ATTINY85-20SU"), "Project");
+        assert!(r["warnings"].to_string().contains("ATTINY85-20SU") && r["warnings"].to_string().contains("team"), "{r}");
+        let r = s.run("project.save", json!({})).unwrap();
+        assert_eq!(r["warnings"], json!([]), "said once, not on every save");
+        let mut again = crate::session();
+        let r = again.run("project.open", json!({"path": file})).unwrap();
+        assert!(r["warnings"].to_string().contains("clash with library `team`"), "{r}");
+        let r = again.run("project.save", json!({})).unwrap();
+        assert_eq!(r["warnings"], json!([]));
+        let saved = coppercraft_parts::cclib::load(&d.join("p.cclib")).unwrap();
+        assert_eq!(saved.iter().find(|p| p.id == "ATTINY85-20SU").unwrap().description, mine.description);
+
+        let mut again = crate::session();
+        let opened = again.run("project.open", json!({"path": file})).unwrap();
+        assert!(opened["warnings"].to_string().contains("ATTINY85-20SU"), "{opened}");
+        assert_eq!(again.library.get("ATTINY85-20SU").unwrap().description, mine.description);
+        assert_eq!(again.part_source("ATTINY85-20SU"), "Project");
+        assert_eq!(again.project.sch_components().next().unwrap().1.lib_ref, "ATTINY85-20SU");
     }
 }
