@@ -10,6 +10,7 @@ mod kicad_watch;
 mod annotation;
 mod project_options;
 mod sheet_marks;
+mod stages;
 mod component_links;
 mod component_mgmt;
 mod bom_doc;

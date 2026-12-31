@@ -1,7 +1,7 @@
 """route_boards.py: says whether this test run routes the whole example boards again.
 
-A merge request does not: its router checks are the small cases in crates/coppercraft-route. Every other run of
-full-tests.sh does (nightly, a Full run before a release, a developer running the script). Prints "all" or "none"
+A pull request does not: its router checks are the small cases in crates/coppercraft-route. Every other run of
+full-tests.sh does (the push to staging after a merge, or a developer running the script). Prints "all" or "none"
 for COPPERCRAFT_ROUTE_BOARDS, and says which in the log and the job summary.
 """
 import os, sys
@@ -10,8 +10,8 @@ import os, sys
 def decide(event):
     """("all" or "none", why), from GITHUB_EVENT_NAME."""
     if event.startswith("pull_request"):
-        return "none", "this is a merge request"
-    return "all", f"{event or 'a run by hand'} is not a merge request"
+        return "none", "this is a pull request"
+    return "all", f"{event or 'a run by hand'} is not a pull request"
 
 
 if __name__ == "__main__":
