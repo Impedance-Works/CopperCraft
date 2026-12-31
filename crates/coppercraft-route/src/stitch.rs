@@ -585,7 +585,7 @@ pub fn teardrops_gone(board: &Board, gone: &HashSet<Id>) -> Vec<Id> {
 /// that a track or arc ends on or passes over on its own net, or that sits in a pad of its net
 /// (thermal vias), is not one.
 pub fn stitching_vias(board: &Board, net: Option<NetId>) -> Vec<Id> {
-    let mut ends: Vec<(Point, Coord)> = vec![];
+    let mut ends: Vec<(Option<NetId>, Point, Coord)> = vec![];
     let mut runs: Vec<(NetId, Point, Point, Coord)> = vec![];
     for i in &board.items {
         let (points, width) = match &i.kind {
@@ -593,7 +593,7 @@ pub fn stitching_vias(board: &Board, net: Option<NetId>) -> Vec<Id> {
             pcb::Kind::Arc { arc, width, .. } => (arc.flatten(10_000), *width),
             _ => continue,
         };
-        ends.extend(points.first().into_iter().chain(points.last()).map(|p| (*p, width)));
+        ends.extend(points.first().into_iter().chain(points.last()).map(|p| (i.net, *p, width)));
         if let Some(net) = i.net {
             runs.extend(points.windows(2).map(|s| (net, s[0], s[1], width)));
         }
@@ -605,7 +605,7 @@ pub fn stitching_vias(board: &Board, net: Option<NetId>) -> Vec<Id> {
             return None;
         }
         let reach = |w: Coord| (v.diameter + w) as f64 / 2.0;
-        let used = ends.iter().any(|(p, w)| p.distance(v.at) <= reach(*w))
+        let used = ends.iter().any(|(n, p, w)| i.net == *n && p.distance(v.at) <= reach(*w))
             || runs.iter().any(|(n, a, b, w)| i.net == Some(*n) && distance_to_segment(v.at, *a, *b) <= reach(*w))
             || pads.iter().any(|p| i.net == Some(p.net) && p.contains(v.at));
         (!used).then_some(i.id)
@@ -633,6 +633,24 @@ mod tests {
         // From the far side of the via to 0.6 mm past its edge, and as wide as the via.
         assert!((r.min.x + 300_000).abs() < 2_000 && (r.max.x - 900_000).abs() < 2_000, "{r:?}");
         assert!((r.max.y - 300_000).abs() < 2_000 && (r.min.y + 300_000).abs() < 2_000, "{r:?}");
+    }
+
+    #[test]
+    fn a_track_of_another_net_does_not_hide_a_stitching_via() {
+        let via = Id(1);
+        let board = Board {
+            nets: vec![pcb::Net { name: "GND".into() }, pcb::Net { name: "VCC".into() }],
+            items: vec![
+                pcb::Item { id: via, origin: None, net: Some(NetId(0)), kind: pcb::Kind::Via(pcb::Via { at: pt(0, 0), diameter: 600_000, hole: 300_000, from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }) }.into(),
+                pcb::Item { id: Id(2), origin: None, net: Some(NetId(1)), kind: pcb::Kind::Track { layer: Layer::Copper(0), a: pt(200_000, 0), b: pt(5_000_000, 0), width: 250_000 } }.into(),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(stitching_vias(&board, Some(NetId(0))), vec![via]);
+        // A track of the via's own net ending on it makes it a routed via, not a stitching one.
+        let mut own = board.clone();
+        own.items[1].net = Some(NetId(0));
+        assert!(stitching_vias(&own, Some(NetId(0))).is_empty());
     }
 
     #[test]
