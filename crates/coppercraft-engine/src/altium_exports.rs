@@ -27,6 +27,7 @@ pub(crate) const KEPT: usize = 20;
 /// and how many of them.
 const WRITTEN: &str = "written.json";
 const WRITTEN_KEPT: usize = 5000;
+const MADE: &str = "made.json";
 /// A record beside a project may come from anyone: how large one may be unpacked, how large all of
 /// them together, and how many are read. What is over is left out, which only means that an object
 /// moved in Altium may be asked about there.
@@ -198,6 +199,23 @@ pub fn remember_written(store: &Path, dir: &Path, files: &[String]) {
     all.drain(..all.len().saturating_sub(WRITTEN_KEPT));
     if let Ok(text) = serde_json::to_vec(&all) {
         let _ = coppercraft_model::file::write_atomic(&store.join(WRITTEN), &text);
+    }
+}
+
+/// The folders exports made, as remembered in `store`.
+pub fn made(store: &Path) -> Vec<PathBuf> {
+    std::fs::read(store.join(MADE)).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default()
+}
+
+/// Remember that an export wrote into `dir` when it held none of the design's Altium files.
+/// Where that fails, a later export there may be refused.
+pub fn remember_made(store: &Path, dir: PathBuf) {
+    let mut all = made(store);
+    all.retain(|d| *d != dir);
+    all.push(dir);
+    all.drain(..all.len().saturating_sub(COUNT_MAX));
+    if let Ok(text) = serde_json::to_vec(&all) {
+        let _ = coppercraft_model::file::write_atomic(&store.join(MADE), &text);
     }
 }
 

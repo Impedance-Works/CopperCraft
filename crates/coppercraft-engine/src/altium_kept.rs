@@ -247,7 +247,10 @@ pub fn start(s: &mut Session, given: Option<PathBuf>, from_copy: bool) -> crate:
             source.display()
         ));
     }
-    if moved != link {
+    // While files are where they were, or may be, these are a copy, and not to be taken for them.
+    let mains = link.mains();
+    let copy = !mains.contains(&moved.path) && mains.iter().any(|p| p.exists());
+    if moved != link && !copy {
         s.project.altium = Some(moved);
         s.dirty = true;
     }

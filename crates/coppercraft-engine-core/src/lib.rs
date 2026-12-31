@@ -244,6 +244,9 @@ pub struct Session {
     /// The project folder whose copies of the Altium files were looked through, and the files whose
     /// copy was good there: a save reads each of those once.
     pub altium_copies: Option<(std::path::PathBuf, std::collections::BTreeMap<String, String>)>,
+    /// Folders an export wrote into that held no Altium files of the design before: what is there
+    /// is not the originals.
+    pub altium_made: Vec<std::path::PathBuf>,
     /// The autosave project.open told of, while it is neither recovered nor discarded.
     pub waiting: Option<Waiting>,
     /// Moves a file to the Trash; tests use a folder of their own instead of the system's.
@@ -313,7 +316,7 @@ impl Session {
     /// and `session_with(project)` give one with every command.
     pub fn with(project: Project, registry: Vec<&'static Command>, hooks: Hooks) -> Session {
         options::learn(registry.iter().map(|c| ((c.example)(), c.help)));
-        let mut s = Session { project, document_baseline: None, document_baseline_unreadable: false, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), ids_saved: 0, way: None, selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, editing_now: false, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), moved_models: vec![], same_files: Default::default(), told: None, kicad_removed: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, watches_pours: false, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()), altium_originals: None, altium_copies: None, waiting: None, trash: hooks.trash };
+        let mut s = Session { project, document_baseline: None, document_baseline_unreadable: false, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), ids_saved: 0, way: None, selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, editing_now: false, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), moved_models: vec![], same_files: Default::default(), told: None, kicad_removed: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, watches_pours: false, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()), altium_originals: None, altium_copies: None, altium_made: vec![], waiting: None, trash: hooks.trash };
         s.refresh_stamp();
         s
     }

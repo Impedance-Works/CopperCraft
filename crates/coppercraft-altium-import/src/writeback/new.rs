@@ -18,18 +18,19 @@ use coppercraft_model::geom::{Placement, Point, to_mm};
 use coppercraft_model::pcb::{Board, Component as PcbComponent, Edge, Item, Kind as PcbKind, Layer, Rule, RuleKind, StackKind, StackLayer};
 use coppercraft_model::sch::{Component, Justify, Kind, LabelRoom, PinType, PortIo, PowerStyle, Shape, Sheet, Side, Style};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use sheet_records::{Face, Frame, HEADER, LINE, R, W, from_top, ink, quarter, sheet_doc};
 pub(super) use sheet_records::justification;
 
 /// Write `project` as new Altium files into `dir`: `<name>.PrjPcb`, its SchDocs and PcbDocs.
 pub fn export_new(project: &Project, dir: &Path) -> Result<Report, Error> {
-    export_new_with(project, &[], dir)
+    export_new_with(project, &[], dir, &BTreeSet::new())
 }
 
-/// [`export_new`] with the library's `parts`, for the symbols of the alternates that variants fit.
-pub fn export_new_with(project: &Project, parts: &[coppercraft_parts::Part], dir: &Path) -> Result<Report, Error> {
-    export_new_unless(project, parts, dir, |_| Ok(()))
+/// [`export_new`] with the library's `parts`, for the symbols of the alternates that variants fit,
+/// and the folders it writes nothing in (`kept`, links followed).
+pub fn export_new_with(project: &Project, parts: &[coppercraft_parts::Part], dir: &Path, kept: &BTreeSet<PathBuf>) -> Result<Report, Error> {
+    export_new_unless(project, parts, dir, |files| super::keep_out(files, dir, kept))
 }
 
 /// [`export_new_with`], unless `refuse`, which sees every file before one is written, says no.

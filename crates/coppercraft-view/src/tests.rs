@@ -117,22 +117,6 @@ fn default_schematic_text_scales_within_a_raster_bucket() {
     }).drop_without_applying_deltas();
 }
 
-#[test]
-fn only_shared_symbol_endpoints_receive_joins() {
-    let pt = coppercraft_model::geom::pt;
-    let line = |a, b| sch::Shape::Line { a, b, width: 10 };
-    let symbol = sch::Symbol {
-        pins: vec![],
-        shapes: vec![
-            line(pt(0, 0), pt(50, 0)),
-            line(pt(50, 0), pt(100, 50)),
-            line(pt(110, 0), pt(150, 0)),
-        ],
-        ..Default::default()
-    };
-    assert_eq!(symbol_stroke_joins(&symbol), vec![(pt(50, 0), 10)]);
-}
-
 fn wire(id: u64, a: Point, b: Point) -> sch::Item {
     sch::Item { id: coppercraft_model::Id(id), origin: None, style: Default::default(), kind: sch::Kind::Wire { points: vec![a, b], style: Default::default() } }
 }
@@ -1054,5 +1038,120 @@ fn seen_kind_matches_render_placed_for_every_footprint_primitive() {
         // `Place::text` fills special strings and `placed_text` does not; this text is plain, so
         // `special = false` leaves both as typed.
         assert_eq!(seen, placed[i], "item {i}");
+    }
+}
+
+/// The joints of sheet lines, at a zoom where a 10 mil line is 20 pixels wide.
+mod joints {
+    use super::*;
+
+    const MIL: Coord = 25_400;
+    const W: f32 = 20.0;
+
+    fn xf() -> Xf {
+        Xf { screen: Pos2::new(1000.0, 1000.0), centre: Pos2::new(0.0, 0.0), zoom: 2.0 }
+    }
+
+    fn mil(x: Coord, y: Coord) -> Point {
+        pt(x * MIL, y * MIL)
+    }
+
+    fn item(id: u64, kind: sch::Kind) -> sch::Item {
+        sch::Item { id: coppercraft_model::Id(id), origin: None, style: Default::default(), kind }
+    }
+
+    fn drawn(kinds: Vec<sch::Kind>, faint: bool) -> Vec<Shape> {
+        let sheet = sheet_of(kinds.into_iter().zip(1..).map(|(k, id)| item(id, k)).collect());
+        let project = coppercraft_model::Project { sheets: vec![sheet.clone().into()], ..Default::default() };
+        let mut cache = SheetCache::default();
+        cache.update(0, &project, 0, None, None);
+        scene(|p| {
+            let mut p = p.clone();
+            if faint {
+                p.multiply_opacity(0.6);
+            }
+            sheet_cached(&p, &xf(), &cache, &sheet);
+        })
+    }
+
+    /// The corners of every triangle painted for `shapes`.
+    fn triangles(shapes: &[Shape]) -> Vec<[Pos2; 3]> {
+        let options = egui::epaint::TessellationOptions { feathering: false, ..Default::default() };
+        let mut t = egui::epaint::Tessellator::new(1.0, options, [1, 1], vec![]);
+        let mut mesh = egui::Mesh::default();
+        shapes.iter().for_each(|s| t.tessellate_shape(s.clone(), &mut mesh));
+        mesh.indices.chunks_exact(3).map(|c| [0, 1, 2].map(|i| mesh.vertices[c[i] as usize].pos)).collect()
+    }
+
+    fn inked(shapes: &[Shape], q: Pos2) -> bool {
+        triangles(shapes).iter().any(|t| {
+            let side = |a: Pos2, b: Pos2| (b.x - a.x) * (q.y - a.y) - (b.y - a.y) * (q.x - a.x);
+            let s = [side(t[0], t[1]), side(t[1], t[2]), side(t[2], t[0])];
+            s.iter().all(|v| *v >= 0.0) || s.iter().all(|v| *v <= 0.0)
+        })
+    }
+
+    fn ground() -> sch::PowerPort {
+        sch::PowerPort { at: Point::ZERO, net: "GND".into(), style: sch::PowerStyle::SignalGround, angle: 270.0, ..Default::default() }
+    }
+
+    fn line(a: Point, b: Point) -> sch::Kind {
+        sch::Kind::Shape(sch::Shape::Line { a, b, width: 10 * MIL })
+    }
+
+    #[test]
+    fn the_corners_of_a_ground_triangle_are_filled() {
+        let lines = look::power_port(&ground()).lines;
+        let shapes = drawn(vec![sch::Kind::PowerPort(ground())], false);
+        let mut corners = 0;
+        for (i, a) in lines.iter().enumerate() {
+            for b in &lines[i + 1..] {
+                for (at, from) in [(a[0], a[1]), (a[1], a[0])] {
+                    let Some(to) = [(b[0], b[1]), (b[1], b[0])].into_iter().find_map(|(x, y)| (x == at).then_some(y)) else { continue };
+                    let [at, from, to] = [at, from, to].map(|q| xf().p(q));
+                    let out = -((from - at).normalized() + (to - at).normalized()).normalized();
+                    assert!(inked(&shapes, at + out * 0.4 * W), "corner at {at:?}");
+                    corners += 1;
+                }
+            }
+        }
+        assert_eq!(corners, 3);
+    }
+
+    #[test]
+    fn a_wire_meeting_a_power_port_at_a_right_angle_fills_the_outer_corner() {
+        let wire = sch::Kind::Wire { points: vec![Point::ZERO, mil(300, 0)], style: Default::default() };
+        let shapes = drawn(vec![sch::Kind::PowerPort(ground()), wire], false);
+        assert!(inked(&shapes, xf().p(Point::ZERO) + vec2(-0.3 * W, -0.3 * W)));
+    }
+
+    #[test]
+    fn two_arcs_that_meet_have_no_gap() {
+        let arc = |start| sch::Kind::Shape(sch::Shape::Arc { arc: coppercraft_model::geom::Arc { centre: Point::ZERO, radius: 30 * MIL, start, sweep: 90.0 }, width: 10 * MIL });
+        let shapes = drawn(vec![arc(0.0), arc(90.0)], false);
+        assert!(inked(&shapes, xf().p(mil(0, 30)) + vec2(0.0, -0.45 * W)));
+    }
+
+    #[test]
+    fn a_needle_sharp_filled_polygon_stays_by_its_points() {
+        let points = vec![mil(-130, 70), mil(-55, 83), mil(-55, 95), mil(-18, 83), mil(20, 83), mil(2, 78), mil(20, 70), mil(-18, 76), mil(-55, 55), mil(-55, 70)];
+        let bounds = egui::Rect::from_points(&points.iter().map(|q| xf().p(*q)).collect::<Vec<_>>()).expand(W);
+        let polygon = sch::Shape::Polygon { points, width: 10 * MIL, filled: true };
+        let symbol = sch::Symbol { shapes: vec![polygon.clone()], ..Default::default() };
+        for (what, shapes) in [
+            ("on the sheet", drawn(vec![sch::Kind::Shape(polygon)], false)),
+            ("in a symbol", scene(|p| symbol_ghost(p, &xf(), &symbol, &Default::default(), false))),
+        ] {
+            let out: Vec<Pos2> = triangles(&shapes).into_iter().flatten().filter(|q| !bounds.contains(*q)).collect();
+            assert!(out.is_empty(), "{what}: ink at {out:?}, outside {bounds:?}");
+        }
+    }
+
+    #[test]
+    fn a_gap_in_a_drawing_stays_open_and_faint_ink_has_no_dots() {
+        let kinds = || vec![line(mil(-200, 0), mil(-20, 0)), line(mil(20, 0), mil(200, 0))];
+        assert!(!inked(&drawn(kinds(), false), xf().p(Point::ZERO)));
+        let discs = |faint| drawn(kinds(), faint).iter().filter(|s| matches!(s, Shape::Circle(_))).count();
+        assert_eq!((discs(false), discs(true)), (4, 0));
     }
 }

@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 mod place;
-pub use place::{Lost, document, document_names, free_name, outside, plain_symbols};
+pub use place::{Lost, document, document_names, folders, free_name, outside, plain_symbols};
 pub(crate) use place::{full, local, name, read, shared};
 
 /// Where the originals are, and what they held at the import: export.altium patches them record by

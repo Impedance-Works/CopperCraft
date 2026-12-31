@@ -617,7 +617,10 @@ fn ago(t: u64) -> String {
         s if s < 90 => "a minute ago".into(),
         s if s < 90 * 60 => format!("{} minutes ago", s / 60),
         s if s < 36 * 3600 => format!("{} hours ago", s / 3600),
-        s => format!("{} days ago", s / 86400),
+        s => match s / 86400 {
+            1 => "1 day ago".into(),
+            d => format!("{d} days ago"),
+        },
     }
 }
 
@@ -1350,5 +1353,15 @@ mod tests {
                 assert!(commands.contains(&ViewportCommand::Close));
             }
         }
+    }
+
+    #[test]
+    fn ago_uses_singular_for_one_day_and_plural_for_many() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        assert_eq!(super::ago(now - 40 * 3600), "1 day ago");
+        assert_eq!(super::ago(now - 72 * 3600), "3 days ago");
     }
 }

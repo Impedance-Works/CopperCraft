@@ -132,12 +132,13 @@ fn io(path: &Path) -> impl Fn(std::io::Error) -> Error + '_ {
 /// `.PrjPcb` with its documents, or one `.PcbDoc`/`.SchDoc`). Files whose design was not edited
 /// are copied unchanged byte for byte. Refuses to write over `source`.
 pub fn export(project: &Project, source: &Path, dir: &Path) -> Result<Report, Error> {
-    export_with(project, &[], source, dir)
+    export_with(project, &[], source, dir, &BTreeSet::new())
 }
 
-/// [`export`] with the library's `parts`, for the symbols of the alternates that variants fit.
-pub fn export_with(project: &Project, parts: &[coppercraft_parts::Part], source: &Path, dir: &Path) -> Result<Report, Error> {
-    export_unless(project, parts, source, dir, |_| Ok(()))
+/// [`export`] with the library's `parts`, for the symbols of the alternates that variants fit, and
+/// the folders it writes nothing in (`kept`, links followed).
+pub fn export_with(project: &Project, parts: &[coppercraft_parts::Part], source: &Path, dir: &Path, kept: &BTreeSet<PathBuf>) -> Result<Report, Error> {
+    export_unless(project, parts, source, dir, |files| keep_out(files, dir, kept))
 }
 
 /// [`export_with`], unless `refuse`, which sees every file before one is written, says no.
@@ -150,6 +151,13 @@ pub fn export_unless<E: From<Error>>(project: &Project, parts: &[coppercraft_par
     refuse(&files)?;
     put_files(&files, dir)?;
     Ok(report)
+}
+
+/// Refuse when one of `files` below `dir` goes into a folder of `kept`, also through a link.
+pub fn keep_out(files: &[(String, Vec<u8>)], dir: &Path, kept: &BTreeSet<PathBuf>) -> Result<(), Error> {
+    let folders = files.iter().filter_map(|(rel, _)| dir.join(rel).parent().map(Path::to_path_buf));
+    let found = folders.into_iter().find(|f| f.canonicalize().is_ok_and(|f| kept.contains(&f)));
+    found.map_or(Ok(()), |f| Err(Error::Kept(f)))
 }
 
 /// Write `files` below `dir`: each beside its place first, and once all are written each is renamed
