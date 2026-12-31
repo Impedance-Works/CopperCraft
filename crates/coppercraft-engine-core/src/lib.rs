@@ -497,7 +497,7 @@ impl Session {
         let mut linked = false;
         let mut other = false;
         for (_, c) in self.project.sch_components() {
-            if !(c.lib_ref.eq_ignore_ascii_case(id) || footprints::chosen_id(&*c).is_some_and(|f| f.eq_ignore_ascii_case(id))) {
+            if !(c.lib_ref.eq_ignore_ascii_case(id) || footprints::chosen_id(c).is_some_and(|f| f.eq_ignore_ascii_case(id))) {
                 continue;
             }
             if !c.attrs.library.is_empty() && c.attrs.library.eq_ignore_ascii_case(name) {
