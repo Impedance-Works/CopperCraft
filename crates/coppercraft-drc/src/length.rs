@@ -567,7 +567,7 @@ fn via_ps(board: &Board, copper: &Copper, heights: &[f64], a: usize, b: usize) -
         }
     }
     if thick <= 0.0 {
-        return Err("no dielectric between the layer and its reference".into());
+        return Err(format!("the layer stack has no dielectric between {} and {} (Layer Stack Manager, or pcb.stackup)", copper.0[a].word(), copper.0[b].word()));
     }
     let height = (heights[a] - heights[b]).abs() / 1e6;
     Ok(height * (time / thick) / C)
