@@ -196,12 +196,9 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
                 pcb::Kind::Text(_) if net.is_some() => {
                     return Err(Error::Refused(format!("item {id} is text, which has no net: remove it from the items, or set a property other than net")));
                 }
-<<<<<<< HEAD
                 pcb::Kind::Dimension(_) if net.is_some() => {
                     return Err(Error::Refused(format!("item {id} is a dimension, which has no net: remove it from the items, or set a property other than net")));
                 }
-=======
->>>>>>> public/staging
                 _ => {}
             }
             if let Some(n) = net {
