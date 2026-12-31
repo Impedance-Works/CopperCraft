@@ -25,6 +25,7 @@ mod board_planning;
 mod body_clearance;
 mod bom_rows;
 mod channels;
+mod check_stale_pours;
 mod choose_footprint;
 mod cm5_placement;
 mod component_classes;
