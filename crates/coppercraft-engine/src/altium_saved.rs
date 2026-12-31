@@ -179,8 +179,13 @@ impl Saved {
         base.sheets.retain(|s| !gone.contains(&s.id));
         base.boards.retain(|b| !gone.contains(&b.id));
         let after = ids(base);
-        // With a part that is back comes what the file said of it, and one that Altium's file only
-        // has the name of is that part again.
+        self.variants_back(base, &before, &after);
+        before.difference(&after).copied().collect()
+    }
+
+    /// With a part that is back in `base` comes what the file said of it, and one that Altium's file
+    /// only has the name of is that part again.
+    fn variants_back(&self, base: &mut Project, before: &HashSet<u64>, after: &HashSet<u64>) {
         let id = |r: &PartRef| match r {
             PartRef::Part { part, .. } => part.rsplit('/').next()?.split(':').next()?.parse().ok(),
             PartRef::BoardPart { board_part, .. } => Some(board_part.0),
@@ -203,7 +208,6 @@ impl Saved {
             v.not_fitted.extend(not);
             v.overrides.extend(set);
         }
-        before.difference(&after).copied().collect()
     }
 }
 
@@ -289,7 +293,7 @@ fn by_number(lists: [&Vec<Value>; 3]) -> Option<[Vec<(u64, &Value)>; 3]> {
 
 fn put(e: &Value, s: &Value, b: &Value) -> Value {
     // What Altium's file does not hold is not in it for the design that was saved either.
-    if e == s || *b == Value::from(0) && e.is_number() && e != b {
+    if e == s || b.as_i64() == Some(0) && e.is_number() && e != b {
         return b.clone();
     }
     if let (Value::Object(x), Value::Object(y), Value::Object(z)) = (e, s, b) {
