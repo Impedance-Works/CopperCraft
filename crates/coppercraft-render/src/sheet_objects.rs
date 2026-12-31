@@ -174,7 +174,7 @@ pub(super) fn text_frame(v: &mut View, f: &sch::TextFrame) {
 
 /// A blanket: its dashed outline in the item's colour, the triangle at the top left and the
 /// directive as an "i" circle on a stem with its name beside it, as Altium prints them.
-pub(super) fn blanket(v: &mut View, bl: &sch::Blanket, thin: f32, font: &sch::Font) {
+pub(super) fn blanket(v: &mut View, bl: &sch::Blanket, thin: f32, font: &sch::Font, value: Option<&str>) {
     let tint = v.tint;
     let colour = tint.color.unwrap_or(BLANKET_LINE);
     let edge = v.len(look::BLANKET_W).max(v.px(1.0));
@@ -191,8 +191,12 @@ pub(super) fn blanket(v: &mut View, bl: &sch::Blanket, thin: f32, font: &sch::Fo
     let w = v.len(10 * 25_400).max(v.px(1.0));
     if bl.is_diff_pair() {
         let w = v.len(look::DIFF_PAIR_W).max(v.px(1.0));
-        for line in look::diff_pair(l.stem[0], bl.tag.map_or(90.0, |t| t.1)) {
+        let angle = bl.tag.map_or(90.0, |t| t.1);
+        for line in look::diff_pair_with(l.stem[0], angle, value) {
             v.polyline(&line, w, colour, 255, false);
+        }
+        if let Some(text) = value.filter(|_| v.len(look::DIFF_PAIR_TEXT_H) >= v.px(3.0)) {
+            v.text_in(&look::diff_pair_font(), text, look::diff_pair_text_at(l.stem[0], angle), look::DIFF_PAIR_TEXT_H, angle, (0.5, 0.5), thin, colour);
         }
         return;
     }
@@ -207,12 +211,15 @@ pub(super) fn blanket(v: &mut View, bl: &sch::Blanket, thin: f32, font: &sch::Fo
 
 /// A parameter set: the "i" circle on a stem, its name and its visible parameters, in the
 /// sheet's system font; a differential pair directive is just its symbol.
-pub(super) fn parameter_set(v: &mut View, p: &sch::ParameterSet, thin: f32, font: &sch::Font) {
+pub(super) fn parameter_set(v: &mut View, p: &sch::ParameterSet, thin: f32, font: &sch::Font, value: Option<&str>) {
     let w = v.len(10 * 25_400).max(v.px(1.0));
     if p.is_diff_pair() {
         let w = v.len(look::DIFF_PAIR_W).max(v.px(1.0));
-        for l in look::diff_pair(p.at, p.angle) {
+        for l in look::diff_pair_with(p.at, p.angle, value) {
             v.polyline(&l, w, DIRECTIVE, 255, false);
+        }
+        if let Some(text) = value.filter(|_| v.len(look::DIFF_PAIR_TEXT_H) >= v.px(3.0)) {
+            v.text_in(&look::diff_pair_font(), text, look::diff_pair_text_at(p.at, p.angle), look::DIFF_PAIR_TEXT_H, p.angle, (0.5, 0.5), thin, DIRECTIVE);
         }
         return;
     }

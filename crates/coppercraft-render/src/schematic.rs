@@ -124,6 +124,21 @@ pub fn sheet_extent(sheet: &sch::Sheet) -> Rect {
     r
 }
 
+/// The impedance value of every differential pair mark on sheet `i`, by item id.
+pub fn sheet_diff_pair_values(project: &coppercraft_model::Project, i: usize) -> std::collections::HashMap<u64, String> {
+    let Some(sheet) = project.sheets.get(i) else { return Default::default() };
+    let any = sheet.items.iter().any(|item| match &item.kind {
+        sch::Kind::ParameterSet(p) => p.is_diff_pair(),
+        sch::Kind::Blanket(b) => b.is_diff_pair(),
+        _ => false,
+    });
+    if !any {
+        return Default::default();
+    }
+    let netlist = coppercraft_connect::netlist(project);
+    coppercraft_connect::directives::diff_pair_values(project, &netlist, i)
+}
+
 /// Sheet `i` of `project` as a PNG, pictures and port cross references included.
 pub fn sheet_png(project: &coppercraft_model::Project, i: usize, size: u32) -> Result<Vec<u8>, String> {
     let sheet = project.sheets.get(i).ok_or_else(|| format!("no sheet {i}"))?;
@@ -136,7 +151,8 @@ pub fn sheet_png(project: &coppercraft_model::Project, i: usize, size: u32) -> R
     let mut pm = png_view(extent, size, coppercraft_model::frame::paper_color(sheet)).ok_or("picture too large")?;
     let (w, h) = (pm.width() as f32, pm.height() as f32);
     let mut v = View::fit(&mut pm, extent, (MARGIN_PX, MARGIN_PX, w - 2.0 * MARGIN_PX, h - 2.0 * MARGIN_PX), true, false).with_images(images);
-    draw_sheet(&mut v, sheet);
+    let values = sheet_diff_pair_values(project, i);
+    draw_sheet_with(&mut v, sheet, &values);
     draw_port_xrefs(&mut v, project, i);
     encode(&pm)
 }
@@ -167,6 +183,12 @@ fn pdf_layer(k: &sch::Kind) -> &'static str {
 
 /// Everything on a sheet, in Altium's default schematic colours (the paper is the caller's).
 pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
+    let values: std::collections::HashMap<u64, String> = sheet.items.iter().filter_map(|i| Some((i.id.0, look::direct_impedance(i)?))).collect();
+    draw_sheet_with(v, sheet, &values);
+}
+
+/// [`draw_sheet`] with the impedance values of differential pair marks, by item id.
+pub fn draw_sheet_with(v: &mut View, sheet: &sch::Sheet, diff_pairs: &std::collections::HashMap<u64, String>) {
     v.box_bottom = true;
     let thin = v.len(THIN).max(v.px(1.0));
     let room = sch::LabelRoom::new(sheet);
@@ -180,7 +202,7 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
             sch::Kind::Shape(s) => sheet_shape(v, s, &sheet.params),
             sch::Kind::TextFrame(f) => text_frame(v, f),
             sch::Kind::Image(m) => image(v, m, thin),
-            sch::Kind::Blanket(bl) => blanket(v, bl, thin, &sheet.system_font),
+            sch::Kind::Blanket(bl) => blanket(v, bl, thin, &sheet.system_font, diff_pairs.get(&item.id.0).map(String::as_str)),
             sch::Kind::CompileMask { a, b } => {
                 let r = [*a, pt(b.x, a.y), *b, pt(a.x, b.y)];
                 v.fill(&[&r], MASK, 60);
@@ -264,7 +286,7 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
                 }
             }
             sch::Kind::Text(t) => v.text_in(&t.font, &coppercraft_model::params::special(&t.text, &[&sheet.params]), t.at, look::text_height(t.size), t.angle, anchor(t.justify), thin, DESIGNATOR),
-            sch::Kind::ParameterSet(p) => parameter_set(v, p, thin, &sheet.system_font),
+            sch::Kind::ParameterSet(p) => parameter_set(v, p, thin, &sheet.system_font, diff_pairs.get(&item.id.0).map(String::as_str)),
             sch::Kind::Component(_) | sch::Kind::Shape(_) | sch::Kind::TextFrame(_) | sch::Kind::CompileMask { .. } | sch::Kind::Blanket(_) | sch::Kind::Image(_) => {}
         }
     }

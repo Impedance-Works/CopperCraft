@@ -160,7 +160,8 @@ fn schematic_pages(project: &Project, date: &str, settings: crate::SchematicPdfS
             // Fitted to what is drawn, not the whole sheet, so small sheets stay readable.
             let extent = extent.inflate(5_080_000);
             let mut v = View::fit(&mut p, extent, area, false, false).with_images(&project.images);
-            coppercraft_render::draw_sheet(&mut v, sheet);
+            let values = coppercraft_render::sheet_diff_pair_values(project, i);
+            coppercraft_render::draw_sheet_with(&mut v, sheet, &values);
             coppercraft_render::draw_port_xrefs(&mut v, project, i);
             aff = Some(Aff::of(&v));
         }

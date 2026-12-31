@@ -319,7 +319,10 @@ pub(super) fn sheet_items(
             sch::Kind::Component(c) => component(p, xf, c, cache.labels.get(idx).cloned().flatten().unwrap_or_else(|| sch::component_labels(c)), &sheet.system_font),
             sch::Kind::TextFrame(f) => text_frame(p, xf, f),
             sch::Kind::Image(m) => picture(p, xf, m),
-            sch::Kind::ParameterSet(ps) => parameter_set(p, xf, ps, &sheet.system_font),
+            sch::Kind::ParameterSet(ps) => {
+                let owned = if cache.diff_pairs.contains_key(&item.id.0) { None } else { look::direct_impedance(item) };
+                parameter_set(p, xf, ps, &sheet.system_font, cache.diff_pairs.get(&item.id.0).map(String::as_str).or(owned.as_deref()));
+            }
             sch::Kind::Blanket(bl) => {
                 // Altium's look: a fine dashed outline in the blanket's own colour, a triangle at
                 // the top left, and the directive as an "i" circle on a stem with its name beside it.
@@ -329,12 +332,19 @@ pub(super) fn sheet_items(
                 let mut ring: Vec<_> = bl.points.iter().map(|q| xf.p(*q)).collect();
                 ring.extend(ring.first().copied());
                 p.extend(Shape::dashed_line(&ring, Stroke::new(w, c), dash, dash));
-                if let Some(m) = super::find::blanket_flag(bl) {
+                let owned = if cache.diff_pairs.contains_key(&item.id.0) { None } else { look::direct_impedance(item) };
+                let value = cache.diff_pairs.get(&item.id.0).map(String::as_str).or(owned.as_deref());
+                if let Some(m) = super::find::blanket_flag(bl, value) {
                     p.add(Shape::closed_line(m.triangle.iter().map(|q| xf.p(*q)).collect(), Stroke::new(1.0, c.gamma_multiply(0.8))));
                     if bl.is_diff_pair() {
                         let s = xf.stroke(look::DIFF_PAIR_W, 1.0, c);
                         for line in &m.lines {
                             sheet_line(p, line.iter().map(|q| xf.p(*q)), false, s);
+                        }
+                        if let Some((at, angle)) = m.diff_pair
+                            && let Some(text) = value.filter(|_| xf.len(look::DIFF_PAIR_TEXT_H) >= 3.0)
+                        {
+                            text_in(p, xf, &look::diff_pair_font(), look::diff_pair_text_at(at, angle), text, look::DIFF_PAIR_TEXT_H, Align2::CENTER_CENTER, angle, c);
                         }
                     } else {
                         for line in &m.lines {
@@ -528,11 +538,15 @@ pub(super) fn underline(p: &egui::Painter, xf: &Xf, f: &sch::TextFrame, line: &s
 }
 
 /// A parameter set: the "i" circle on a stem, its name and visible parameters (as printed).
-fn parameter_set(p: &egui::Painter, xf: &Xf, ps: &sch::ParameterSet, font: &sch::Font) {
+fn parameter_set(p: &egui::Painter, xf: &Xf, ps: &sch::ParameterSet, font: &sch::Font, value: Option<&str>) {
     if ps.is_diff_pair() {
-        let s = xf.stroke(look::DIFF_PAIR_W, 1.0, rgb(DIRECTIVE));
-        for l in look::diff_pair(ps.at, ps.angle) {
+        let ink = rgb(DIRECTIVE);
+        let s = xf.stroke(look::DIFF_PAIR_W, 1.0, ink);
+        for l in look::diff_pair_with(ps.at, ps.angle, value) {
             sheet_line(p, l.iter().map(|q| xf.p(*q)), false, s);
+        }
+        if let Some(text) = value.filter(|_| xf.len(look::DIFF_PAIR_TEXT_H) >= 3.0) {
+            text_in(p, xf, &look::diff_pair_font(), look::diff_pair_text_at(ps.at, ps.angle), text, look::DIFF_PAIR_TEXT_H, Align2::CENTER_CENTER, ps.angle, ink);
         }
         return;
     }

@@ -202,16 +202,55 @@ pub fn power_port(pp: &PowerPort) -> PowerLook {
 
 /// A differential pair mark's line width: 8 mil, drawn like a thin sheet line.
 pub const DIFF_PAIR_W: Coord = 8 * 25_400;
+/// The value inside a differential pair mark: about 47 mil, in a bold sans face.
+pub const DIFF_PAIR_TEXT_H: Coord = 47 * 25_400;
+/// The width of the open middle of the mark, between the two bends: 122 mil.
+const DIFF_PAIR_MID: Coord = 122 * 25_400;
+/// The bold sans face of a differential pair mark's value.
+pub fn diff_pair_font() -> crate::pcb::TextFont {
+    crate::pcb::TextFont::TrueType { family: "Liberation Sans".into(), bold: true, italic: false }
+}
+
+/// The impedance value written on a directive or blanket itself, if it has one.
+pub fn direct_impedance(item: &crate::sch::Item) -> Option<String> {
+    match &item.kind {
+        crate::sch::Kind::ParameterSet(p) if p.is_diff_pair() => crate::impedance::param_label(&p.params),
+        crate::sch::Kind::Blanket(b) if b.is_diff_pair() => crate::impedance::param_label(&b.params),
+        _ => None,
+    }
+}
 
 /// The differential pair directive at `at` on its wire, turned by `angle`: two lines that start
-/// together and swell apart and close again, the slanted stem part of the lower one.
-pub fn diff_pair(at: Point, angle: f64) -> [Vec<Point>; 2] {
+/// together and swell apart and close again, the slanted stem part of the lower one. With no
+/// value it is the short mark; with a value the longer mark opens its middle to hold it.
+pub fn diff_pair_with(at: Point, angle: f64, value: Option<&str>) -> [Vec<Point>; 2] {
     const MIL: f64 = 25_400.0;
     let (sn, cs) = angle.to_radians().sin_cos();
     let p = |x: f64, y: f64| Point { x: at.x + ((x * cs - y * sn) * MIL).round() as Coord, y: at.y + ((x * sn + y * cs) * MIL).round() as Coord };
-    let lower = vec![p(0.0, 0.0), p(30.0, 39.0), p(88.0, 39.0), p(104.0, 23.0), p(150.0, 23.0), p(166.0, 39.0), p(224.0, 39.0)];
-    let upper = vec![p(30.0, 61.0), p(88.0, 61.0), p(104.0, 77.0), p(150.0, 77.0), p(166.0, 61.0), p(224.0, 61.0)];
+    let Some(value) = value else {
+        let lower = vec![p(0.0, 0.0), p(30.0, 39.0), p(88.0, 39.0), p(104.0, 23.0), p(150.0, 23.0), p(166.0, 39.0), p(224.0, 39.0)];
+        let upper = vec![p(30.0, 61.0), p(88.0, 61.0), p(104.0, 77.0), p(150.0, 77.0), p(166.0, 61.0), p(224.0, 61.0)];
+        return [lower, upper];
+    };
+    // Keep the text at its 47 mil size; if it is wider than the middle, open the middle evenly.
+    let wide = (crate::sch::text_ems(value) * crate::sch::EM * DIFF_PAIR_TEXT_H as f64 * 1.12).ceil() as Coord;
+    let extra = (wide - DIFF_PAIR_MID).max(0) as f64 / 2.0 / MIL;
+    let (l, r) = (78.0 - extra, 200.0 + extra);
+    let lower = vec![p(0.0, 0.0), p(30.0, 39.0), p(62.0, 39.0), p(l, 23.0), p(r, 23.0), p(216.0, 39.0), p(248.0, 39.0)];
+    let upper = vec![p(30.0, 61.0), p(62.0, 61.0), p(l, 77.0), p(r, 77.0), p(216.0, 61.0), p(248.0, 61.0)];
     [lower, upper]
+}
+
+/// The differential pair directive at `at` with no value: the plain mark.
+pub fn diff_pair(at: Point, angle: f64) -> [Vec<Point>; 2] {
+    diff_pair_with(at, angle, None)
+}
+
+/// Where a differential pair mark's value is centred, turned with the mark.
+pub fn diff_pair_text_at(at: Point, angle: f64) -> Point {
+    const MIL: f64 = 25_400.0;
+    let (sn, cs) = angle.to_radians().sin_cos();
+    Point { x: at.x + ((139.0 * cs - 50.0 * sn) * MIL).round() as Coord, y: at.y + ((139.0 * sn + 50.0 * cs) * MIL).round() as Coord }
 }
 
 /// A blanket's marks beside its dashed outline: the small triangle at the top left and the
@@ -259,11 +298,33 @@ pub fn directive(at: Point, angle: f64) -> DirectiveLook {
     DirectiveLook { stem: [at, along(stem)], circle: (along(stem + r), (r * MIL) as Coord), label: along(stem + 2.0 * r + 40.0), anchor }
 }
 
-/// The box a parameter set directive covers as drawn: the pair mark's lines, or the "i" stem,
-/// ring and its name and parameters, whichever way it is turned.
-pub fn parameter_set_box(p: &crate::sch::ParameterSet) -> Rect {
+/// The box a blanket covers as drawn: its outline, flag and, for a differential pair, the mark
+/// with `value` in it.
+pub fn blanket_box(b: &crate::sch::Blanket, value: Option<&str>) -> Rect {
+    let mut r = b.bbox();
+    let Some(l) = blanket(b) else { return r };
+    r = r.union(l.triangle.iter().copied().collect());
+    if b.name.is_empty() && b.tag.is_none() {
+        return r;
+    }
+    if b.is_diff_pair() {
+        let angle = b.tag.map_or(90.0, |t| t.1);
+        return r.union(diff_pair_with(l.stem[0], angle, value).iter().flatten().copied().collect());
+    }
+    r = r.union(l.stem.iter().copied().collect());
+    r = r.union(Rect::new(l.circle.0, l.circle.0).inflate(l.circle.1));
+    if !b.name.is_empty() {
+        let place = LabelPlace { text: b.name.clone(), at: l.label, anchor: l.anchor, size: TEXT_H, angle: 0.0, flipped: false };
+        r = r.union(crate::sch::label_rect(&place));
+    }
+    r
+}
+
+/// The box a parameter set directive covers as drawn: the pair mark's lines (with `value`), or the
+/// "i" stem, ring and its name and parameters, whichever way it is turned.
+pub fn parameter_set_box_with(p: &crate::sch::ParameterSet, value: Option<&str>) -> Rect {
     if p.is_diff_pair() {
-        return diff_pair(p.at, p.angle).iter().flatten().copied().collect();
+        return diff_pair_with(p.at, p.angle, value).iter().flatten().copied().collect();
     }
     let l = directive(p.at, p.angle);
     let mut r: Rect = l.stem.iter().copied().collect();
@@ -277,6 +338,12 @@ pub fn parameter_set_box(p: &crate::sch::ParameterSet) -> Rect {
         at = at - Point { x: 0, y: h };
     }
     r
+}
+
+/// [`parameter_set_box_with`] using the value in the directive's own `Impedance`, if one is set.
+pub fn parameter_set_box(p: &crate::sch::ParameterSet) -> Rect {
+    let value = crate::impedance::param_label(&p.params);
+    parameter_set_box_with(p, value.as_deref())
 }
 
 #[cfg(test)]
@@ -326,6 +393,31 @@ mod tests {
         let [lower90, upper90] = diff_pair(Point::ZERO, 90.0);
         assert_eq!(lower90[0], Point::ZERO);
         assert!(upper90[5].y > upper90[0].y && upper90[3].x < upper90[0].x);
+    }
+
+    #[test]
+    fn a_diff_pair_value_opens_the_mark_and_stretches_for_a_longer_one() {
+        let mil = |x: i64, y: i64| Point { x: x * 25_400, y: y * 25_400 };
+        let plain = diff_pair(Point::ZERO, 0.0);
+        assert_eq!(plain[0][6].x, mil(224, 0).x);
+        let [lower, upper] = diff_pair_with(Point::ZERO, 0.0, Some("100Ω"));
+        assert_eq!(lower[0], Point::ZERO);
+        assert_eq!(lower[6].x, mil(248, 0).x);
+        assert_eq!(upper[5].x, mil(248, 0).x);
+        assert_eq!(lower[3].x, mil(78, 0).x);
+        assert_eq!(lower[4].x, mil(200, 0).x);
+        let boxed: Rect = lower.iter().chain(&upper).copied().collect();
+        assert!(boxed.contains(mil(240, 39)) && boxed.contains(mil(139, 50)));
+        // A value wider than the middle pushes its ends apart; the outer points and text size stay.
+        let [long, _] = diff_pair_with(Point::ZERO, 0.0, Some("1000.5Ω"));
+        assert!(long[3].x < mil(78, 0).x && long[4].x > mil(200, 0).x);
+        assert_eq!(long[6].x, mil(248, 0).x);
+        // The click box of a directive with an Impedance covers the longer mark, and no value keeps the short one.
+        let p = crate::sch::ParameterSet { at: Point::ZERO, angle: 0.0, name: "DIFFPAIR".into(), params: vec![crate::Param { name: "Impedance".into(), value: "100R".into() }], ..Default::default() };
+        assert!(parameter_set_box(&p).contains(mil(240, 39)));
+        let mut q = p.clone();
+        q.params.clear();
+        assert!(!parameter_set_box(&q).contains(mil(240, 39)));
     }
 
     #[test]

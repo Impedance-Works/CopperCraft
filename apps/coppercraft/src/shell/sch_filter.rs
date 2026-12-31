@@ -52,6 +52,11 @@ pub fn pick(s: &sch::Sheet, q: Point, tol: Coord, f: u16) -> Option<u64> {
     view::pick_sheet_where(s, q, tol, &|i| f == ALL || on(f, object_of(&i.kind)))
 }
 
+/// [`pick`] with the sheet cache's differential pair mark values.
+pub fn pick_cached(s: &sch::Sheet, q: Point, tol: Coord, f: u16, cache: &view::SheetCache) -> Option<u64> {
+    view::pick_sheet_where_cached(s, q, tol, &|i| f == ALL || on(f, object_of(&i.kind)), cache)
+}
+
 /// Keep the ids of `ids` that the filter `f` lets through.
 pub fn retain(s: &sch::Sheet, ids: &mut Vec<u64>, f: u16) {
     if f != ALL {

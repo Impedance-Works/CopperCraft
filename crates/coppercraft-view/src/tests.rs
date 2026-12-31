@@ -274,6 +274,54 @@ fn a_differential_pair_directive_is_picked_on_its_mark_at_every_angle() {
 }
 
 #[test]
+fn a_differential_pair_value_is_cached_and_its_click_box_follows_the_rule_and_the_mark() {
+    let mil = 25_400;
+    let sheet = sheet_of(vec![
+        wire(1, pt(0, 0), pt(2000 * mil, 0)),
+        label(2, pt(0, 0), "D_P"),
+        net_pin(3, pt(0, 0), "R1"),
+        sch::Item { id: coppercraft_model::Id(4), origin: None, style: Default::default(), kind: sch::Kind::ParameterSet(sch::ParameterSet { at: pt(500 * mil, 0), angle: 0.0, name: "DIFFPAIR".into(), ..Default::default() }) },
+    ]);
+    let rule = |target: &str, priority: i64| {
+        let mut r = pcb::Rule::new(pcb::RuleKind::DiffPairsRouting, &format!("pair {priority}"), priority);
+        r.set_scope1("InDifferentialPair('D')");
+        r.set("IMPEDANCEPROFILE", target);
+        r
+    };
+    let board = |rules: Vec<pcb::Rule>| pcb::Board {
+        nets: vec![pcb::Net { name: "D_P".into() }, pcb::Net { name: "D_N".into() }],
+        pairs: vec![pcb::DiffPair { name: "D".into(), positive: "D_P".into(), negative: "D_N".into() }],
+        rules,
+        impedance: vec![
+            coppercraft_model::impedance::ImpedanceProfile { name: "90R".into(), differential: true, target: 90.0, ..Default::default() },
+            coppercraft_model::impedance::ImpedanceProfile { name: "100R".into(), differential: true, target: 100.0, ..Default::default() },
+        ],
+        ..Default::default()
+    };
+    let mut project = coppercraft_model::Project { sheets: vec![sheet.clone().into()], boards: vec![board(vec![rule("90R", 1)]).into()], ..Default::default() };
+    let mut cache = SheetCache::default();
+    assert!(cache.update(7, &project, 0, None, None));
+    assert_eq!(cache.diff_pair_values().get(&4).map(String::as_str), Some("90Ω"));
+    // The longer mark reaches 248 mil from its anchor; the unvalued click box stops at 224.
+    let loner = pt(500 * mil + 240 * mil, 39 * mil);
+    assert_eq!(pick_sheet(&sheet, loner, 0), None);
+    assert_eq!(pick_sheet_cached(&sheet, loner, 0, &cache), Some(4));
+    // The same key rebuilds when the board's rules change.
+    assert!(!cache.update(7, &project, 0, None, None));
+    project.boards[0].rules = vec![rule("100R", 1)];
+    assert!(cache.update(7, &project, 0, None, None));
+    assert_eq!(cache.diff_pair_values().get(&4).map(String::as_str), Some("100Ω"));
+    // Two rules that agree still show one value; two that differ give the plain mark.
+    project.boards[0].rules.push(rule("100R", 2));
+    assert!(cache.update(7, &project, 0, None, None));
+    assert_eq!(cache.diff_pair_values().get(&4).map(String::as_str), Some("100Ω"));
+    project.boards[0].rules.push(rule("90R", 3));
+    assert!(cache.update(7, &project, 0, None, None));
+    assert_eq!(cache.diff_pair_values().get(&4), None);
+    assert_eq!(pick_sheet_cached(&sheet, loner, 0, &cache), None);
+}
+
+#[test]
 fn a_directive_is_picked_over_a_blanket_under_it() {
     let mil = 25_400;
     let at = pt(1000 * mil, 1000 * mil);

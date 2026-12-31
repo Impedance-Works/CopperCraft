@@ -133,7 +133,7 @@ fn component_box(c: &sch::Component) -> Rect {
     r
 }
 
-fn sheet_geo(item: &sch::Item) -> Geo {
+fn sheet_geo(item: &sch::Item, value: Option<&str>) -> Geo {
     let at = |q: Point, d: Coord| Geo::Boxed(Rect::new(q, q).inflate(d));
     let path = item.kind.path().map(|points| Geo::Path(points, 0));
     match &item.kind {
@@ -152,8 +152,8 @@ fn sheet_geo(item: &sch::Item) -> Geo {
             Rect::new(lo, hi)
         }),
         sch::Kind::Image(sch::Image { a, b, .. }) | sch::Kind::CompileMask { a, b } => Geo::Boxed(Rect::new(*a, *b)),
-        sch::Kind::Blanket(b) => Geo::Boxed(b.bbox()),
-        sch::Kind::ParameterSet(p) => Geo::Boxed(sch_look::parameter_set_box(p)),
+        sch::Kind::Blanket(b) => Geo::Boxed(sch_look::blanket_box(b, value)),
+        sch::Kind::ParameterSet(p) => Geo::Boxed(sch_look::parameter_set_box_with(p, value)),
     }
 }
 
@@ -161,7 +161,17 @@ fn sheet_geo(item: &sch::Item) -> Geo {
 /// under everything of its own.
 fn geos(s: &Session, doc: Doc) -> Vec<(Sel, Geo)> {
     match doc {
-        Doc::Sheet(sheet) => s.project.sheets.get(sheet).map(|sh| sh.items.iter().map(|i| (Sel::Sheet { sheet, id: i.id.0 }, sheet_geo(i))).collect()).unwrap_or_default(),
+        Doc::Sheet(sheet) => {
+            let Some(sh) = s.project.sheets.get(sheet) else { return vec![] };
+            let marks = sh.items.iter().any(|i| matches!(&i.kind, sch::Kind::ParameterSet(p) if p.is_diff_pair()) || matches!(&i.kind, sch::Kind::Blanket(b) if b.is_diff_pair()));
+            let values = if marks {
+                let netlist = coppercraft_connect::netlist(&s.project);
+                coppercraft_connect::directives::diff_pair_values(&s.project, &netlist, sheet)
+            } else {
+                Default::default()
+            };
+            sh.items.iter().map(|i| (Sel::Sheet { sheet, id: i.id.0 }, sheet_geo(i, values.get(&i.id.0).map(String::as_str)))).collect()
+        }
         Doc::Board(board) => {
             let Some(b) = s.project.boards.get(board) else { return vec![] };
             let array = |a: &pcb::EmbeddedBoard| (Sel::Board { board, id: a.id.0 }, Geo::Boards(coppercraft_model::panel::outlines(&s.project, a)));
