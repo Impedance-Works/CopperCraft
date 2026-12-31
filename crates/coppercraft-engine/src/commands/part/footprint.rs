@@ -32,7 +32,7 @@ cmd!(PART_PAD_ARRAY, "part.pad.array", "Place Pad Array", "Add a row (or grid) o
             1
         }
         let a: A = params("part.pad.array", v)?;
-        if a.count == 0 || a.rows == 0 || a.count * a.rows > 1000 {
+        if a.count == 0 || a.rows == 0 || a.count.checked_mul(a.rows).is_none_or(|n| n > 1000) {
             return Err(Error::Refused("give `count` (and `rows`) from 1 up to 1000 pads in all".into()));
         }
         if a.rows > 1 && a.row_pitch.is_none() {
@@ -192,9 +192,6 @@ cmd!(PART_GRAPHIC_ADD, "part.graphic.add", "Place Footprint Graphic", "Draw on a
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { part: String, shape: String, a: Option<P>, b: Option<P>, centre: Option<P>, radius: Option<Len>, #[serde(default)] start: f64, #[serde(default = "full")] end: f64, width: Option<Len>, layer: Option<String>, #[serde(default)] points: Vec<P>, at: Option<P>, text: Option<String>, height: Option<Len>, #[serde(default)] angle: f64 }
-        fn full() -> f64 {
-            360.0
-        }
         let a: A = params("part.graphic.add", v)?;
         let shape = a.shape.to_ascii_lowercase().replace([' ', '-'], "_");
         let solid = matches!(shape.as_str(), "fill" | "region" | "solid_region" | "keepout");
@@ -204,21 +201,17 @@ cmd!(PART_GRAPHIC_ADD, "part.graphic.add", "Place Footprint Graphic", "Draw on a
             (l, _) => fp_layer(l.as_deref().unwrap_or("silk"))?,
         };
         let width = a.width.map_or(if layer == pcb::Layer::COURTYARD { 50_000 } else { 150_000 }, |w| w.0);
-        let ends = || match (a.a, a.b) {
-            (Some(x), Some(y)) if x.pt() != y.pt() => Ok((x.pt(), y.pt())),
-            _ => Err(Error::Refused(format!("a {} needs two different points `a` and `b`", a.shape))),
-        };
         let kinds: Vec<pcb::Kind> = match shape.as_str() {
             "line" | "polyline" if a.points.len() >= 2 => {
                 let pts: Vec<Point> = a.points.iter().map(|p| p.pt()).collect();
                 pts.windows(2).filter(|w| w[0] != w[1]).map(|w| pcb::Kind::Track { layer, a: w[0], b: w[1], width }).collect()
             }
             "line" => {
-                let (x, y) = ends()?;
+                let (x, y) = ends(a.a, a.b, &a.shape)?;
                 vec![pcb::Kind::Track { layer, a: x, b: y, width }]
             }
             "rect" | "rectangle" => {
-                let (x, y) = ends()?;
+                let (x, y) = ends(a.a, a.b, &a.shape)?;
                 let c = [x, pt(y.x, x.y), y, pt(x.x, y.y)];
                 (0..4).map(|k| pcb::Kind::Track { layer, a: c[k], b: c[(k + 1) % 4], width }).collect()
             }
@@ -237,10 +230,10 @@ cmd!(PART_GRAPHIC_ADD, "part.graphic.add", "Place Footprint Graphic", "Draw on a
                     return Err(Error::Refused("text `height` must be more than 0, such as \"1mm\"".into()));
                 }
                 let stroke = a.width.map_or((height / 7).max(mm(0.1)), |w| w.0);
-                vec![pcb::Kind::Text(pcb::Text { layer, at, text, height, stroke, angle: a.angle.rem_euclid(360.0), mirror: layer == pcb::Layer::BottomOverlay, font: Default::default(), text_box: None })]
+                vec![pcb::Kind::Text(pcb::Text { layer, at, text, height, width: None, stroke, angle: a.angle.rem_euclid(360.0), mirror: layer == pcb::Layer::BottomOverlay, font: Default::default(), text_box: None })]
             }
             "fill" => {
-                let (x, y) = ends()?;
+                let (x, y) = ends(a.a, a.b, &a.shape)?;
                 if x.x == y.x || x.y == y.y {
                     return Err(Error::Refused("a fill needs an area: corners `a` and `b` must differ both ways".into()));
                 }

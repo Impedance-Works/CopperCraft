@@ -2,9 +2,9 @@
 //! arcs and circles, slots, text frames, rooms, converting selected primitives into regions,
 //! board cutouts and polygons, and shelving polygon pours.
 
-use super::board::{LayerArg, layer, net_id};
+use super::board::{LayerArg, layer, net_id, text_width};
 use super::convert::picked;
-use super::{Len, P, board_mut};
+use super::{Len, P, board_mut, board_ref};
 use crate::{Command, Error, Result, Sel, Session, params};
 use coppercraft_model::geom::{Arc, Coord, Point, Polygon, Rect, mm, pt};
 use coppercraft_model::{Id, pcb, rooms};
@@ -18,14 +18,15 @@ pub fn all() -> Vec<&'static Command> {
     ]
 }
 
-fn board_ref(s: &Session, i: usize) -> Result<&pcb::Board> {
-    s.project.boards.get(i).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {i} (the project has {})", s.project.boards.len())))
+/// The first default room name not yet used by a rule on the board.
+fn default_room_name(b: &pcb::Board) -> String {
+    (1u32..).map(|n| format!("Room{n}")).find(|n| b.rules.iter().all(|r| r.name() != n.as_str())).unwrap_or_default()
 }
 
 // ---- arcs
 
 /// Put an arc of track (or drawing) on a board; the checks of pcb.place.arc.
-fn put_arc(s: &mut Session, board: usize, layer_arg: Option<LayerArg>, arc: Arc, width: Option<Len>, net: Option<String>) -> Result<Value> {
+pub(super) fn put_arc(s: &mut Session, board: usize, layer_arg: Option<LayerArg>, arc: Arc, width: Option<Len>, net: Option<String>) -> Result<Value> {
     if arc.radius <= 0 {
         return Err(Error::Refused("an arc needs a radius above zero".into()));
     }
@@ -186,19 +187,10 @@ cmd!(PLACE_SLOT, "pcb.place.slot", "Slot", "Place a routed slot: an elongated ho
             name: "SL".into(), at: a.at.pt(), angle: a.angle.rem_euclid(360.0), layer: pcb::Layer::MultiLayer, shape: pcb::PadShape::Round, size: pt(len + ring, w + ring),
             bottom: None, mid: None, expansion: Default::default(), hole: Some(pcb::Hole { diameter: w, slot: Some(len), plated: a.plated }), net: None,
         });
-        let out = super::board::push(s, a.board, a.net, kind)?;
-        let b = board_mut(s, a.board)?;
-        if let Some(it) = b.items.last_mut().map(|it| &mut **it) && let pcb::Kind::Pad(p) = &mut it.kind {
-            p.net = it.net;
-        }
-        Ok(out)
+        super::board::push(s, a.board, a.net, kind)
     });
 
 // ---- text frame
-
-fn text_width(text: &str, height: Coord) -> Coord {
-    coppercraft_gerber::font::strokes(text, height, false).iter().flat_map(|(p, q)| [p.x, q.x]).max().unwrap_or(0)
-}
 
 cmd!(TEXT_FRAME, "pcb.place.text_frame", "Text Frame", "Place `text` inside the rectangle from `a` to `b`, wrapped at the words so each line fits (one text item per line, top to bottom) and, unless `frame` is false, with a border drawn around it (not on copper). `layer` is any that takes text, top_silk by default. Refused if the text does not fit: make the frame bigger or the text smaller.", edits: true,
     example: json!({"board": 0, "a": ["2mm", "2mm"], "b": ["32mm", "10mm"], "text": "Rev A. Do not power without the heatsink fitted.", "layer": "top_silk", "height": "1mm"}),
@@ -225,11 +217,11 @@ cmd!(TEXT_FRAME, "pcb.place.text_frame", "Text Frame", "Place `text` inside the 
         for para in a.text.lines() {
             let mut cur = String::new();
             for word in para.split_whitespace() {
-                if text_width(word, height) > inner {
+                if text_width(word, &Default::default(), height, height) > inner {
                     return Err(Error::Refused(format!("the word `{word}` is wider than the frame: widen the frame or use a smaller `height`")));
                 }
                 let cand = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
-                if cur.is_empty() || text_width(&cand, height) <= inner {
+                if cur.is_empty() || text_width(&cand, &Default::default(), height, height) <= inner {
                     cur = cand;
                 } else {
                     lines.push(std::mem::replace(&mut cur, word.to_string()));
@@ -248,9 +240,9 @@ cmd!(TEXT_FRAME, "pcb.place.text_frame", "Text Frame", "Place `text` inside the 
         let mut ids = vec![];
         for (k, line) in lines.iter().enumerate() {
             let y = r.max.y - margin - height - k as Coord * pitch;
-            let at = if mirror { pt(r.min.x + margin + text_width(line, height), y) } else { pt(r.min.x + margin, y) };
+            let at = if mirror { pt(r.min.x + margin + text_width(line, &Default::default(), height, height), y) } else { pt(r.min.x + margin, y) };
             let id = s.project.new_id();
-            board_mut(s, a.board)?.items.push(pcb::Item { id, origin: None, net: None, kind: pcb::Kind::Text(pcb::Text { layer: l, at, text: line.clone(), height, stroke, angle: 0.0, mirror, font: Default::default(), text_box: None }) }.into());
+            board_mut(s, a.board)?.items.push(pcb::Item { id, origin: None, net: None, kind: pcb::Kind::Text(pcb::Text { layer: l, at, text: line.clone(), height, width: None, stroke, angle: 0.0, mirror, font: Default::default(), text_box: None }) }.into());
             ids.push(id.0);
         }
         if a.frame.unwrap_or(true) && !l.is_copper() {
@@ -285,7 +277,7 @@ cmd!(PLACE_ROOM, "pcb.place.room", "Room", "Place a placement room: a named area
             Some(x) => return Err(Error::Refused(format!("side `{x}` is not top or bottom"))),
         };
         let b = board_mut(s, a.board)?;
-        let name = a.name.unwrap_or_else(|| format!("Room{}", rooms::rooms(b).len() + 1));
+        let name = a.name.unwrap_or_else(|| default_room_name(b));
         // The designators as the board spells them, so the scope reads like the board.
         let mut parts = vec![];
         for d in &a.parts {
@@ -420,10 +412,6 @@ cmd!(CONVERT_POLYGON, "pcb.tools.convert.create_polygon_from_selected_primitives
 
 // ---- polygon pours
 
-fn pour_item_ids(b: &pcb::Board) -> Vec<Id> {
-    coppercraft_pour::pour_ids(b)
-}
-
 cmd!(REPOUR_MODIFIED, "pcb.tools.polygon_pours.repour_modified", "Repour Modified", "Repour only the polygon pours whose fill no longer matches the copper around them (pcb.drc lists them as stale), leaving the others as they are.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
@@ -431,7 +419,7 @@ cmd!(REPOUR_MODIFIED, "pcb.tools.polygon_pours.repour_modified", "Repour Modifie
         struct A { #[serde(default)] board: usize }
         let a: A = params("pcb.tools.polygon_pours.repour_modified", v)?;
         let b = board_mut(s, a.board)?;
-        let (ids, set) = (pour_item_ids(b), coppercraft_pour::Settings::from_board(b));
+        let (ids, set) = (coppercraft_pour::pour_ids(b), coppercraft_pour::Settings::from_board(b));
         // A refilled pour is new copper for the pours after it, so each is judged when its turn comes.
         let done = coppercraft_pour::repour_changed(b, &ids, &set).map_err(|e| Error::Refused(e.to_string()))?;
         Ok(json!({"repoured": done.iter().map(|i| i.0).collect::<Vec<_>>()}))
@@ -487,7 +475,7 @@ cmd!(SHELVE_ALL, "pcb.tools.polygon_pours.shelve_all_polygons", "Shelve All Poly
         struct A { #[serde(default)] board: usize }
         let a: A = params("pcb.tools.polygon_pours.shelve_all_polygons", v)?;
         let b = board_mut(s, a.board)?;
-        let all: Vec<u64> = pour_item_ids(b).iter().map(|i| i.0).collect();
+        let all: Vec<u64> = coppercraft_pour::pour_ids(b).iter().map(|i| i.0).collect();
         let done = shelve(b, &all);
         s.selection.retain(|x| !matches!(x, Sel::Board { board, id } if *board == a.board && done.contains(id)));
         Ok(json!({"shelved": done}))
@@ -669,6 +657,15 @@ mod tests {
         assert!(s.run("pcb.place.room", json!({"name": "Power", "a": [0, 0], "b": ["1mm", "1mm"]})).is_err());
         s.undo();
         assert_eq!(rooms::rooms(&s.project.boards[0]).len(), 1);
+    }
+
+    #[test]
+    fn a_default_room_name_skips_names_already_taken() {
+        let mut s = board();
+        assert_eq!(s.run("pcb.place.room", json!({"name": "Room2", "a": ["2mm", "2mm"], "b": ["20mm", "15mm"]})).unwrap()["name"], "Room2");
+        assert_eq!(s.run("pcb.place.room", json!({"a": ["2mm", "2mm"], "b": ["20mm", "15mm"]})).unwrap()["name"], "Room1");
+        assert_eq!(s.run("pcb.place.room", json!({"a": ["2mm", "2mm"], "b": ["20mm", "15mm"]})).unwrap()["name"], "Room3");
+        assert_eq!(rooms::rooms(&s.project.boards[0]).len(), 3);
     }
 
     /// Four tracks making a 10 x 5 mm rectangle on `layer` (0 = top copper, or a silk layer).

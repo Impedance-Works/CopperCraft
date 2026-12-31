@@ -332,7 +332,7 @@ fn package(name: &str, c: &Component) -> String {
 /// One line of the bill of materials: the components it covers and what they are.
 struct BomLine {
     oem: String,
-    refs: Vec<(String, bool, bool)>,
+    refs: Vec<(usize, bool, bool)>,
     pins: usize,
     category: &'static str,
     chars: Vec<(String, String)>,
@@ -367,7 +367,7 @@ pub fn write_with(project: &Project, bi: usize, variant: Option<&str>, when: &st
     let c = coppercraft_gerber::collect(board, opts);
 
     // Packages, one per distinct footprint, then the components placed from them.
-    let mut pkg_of: BTreeMap<String, String> = BTreeMap::new();
+    let mut pkg_of: Vec<String> = vec![];
     let mut by_key: BTreeMap<(String, String), String> = BTreeMap::new();
     let mut pkg_names = Names::default();
     let mut pkg_xml = vec![];
@@ -382,13 +382,15 @@ pub fn write_with(project: &Project, bi: usize, variant: Option<&str>, when: &st
                 n
             }
         };
-        pkg_of.insert(comp.designator.clone(), name);
+        pkg_of.push(name);
     }
     // Bill of materials, grouped by value, MPN and footprint.
     let mut lines: Vec<BomLine> = vec![];
     let mut index: BTreeMap<(String, String, String), usize> = BTreeMap::new();
-    let mut part_of: BTreeMap<String, String> = BTreeMap::new();
+    let mut part_of: Vec<String> = vec![String::new(); board.components.len()];
+    let mut listed: Vec<bool> = vec![true; board.components.len()];
     for (comp, row) in board.components.iter().zip(rows.by_index()) {
+        let ci = row.index;
         let get = |n: &str| param(&row.params, n).unwrap_or("").trim().to_string();
         let (value, mpn) = (get("Value"), get("MPN"));
         let key = (value.clone(), mpn.clone(), comp.footprint.name.clone());
@@ -406,24 +408,24 @@ pub fn write_with(project: &Project, bi: usize, variant: Option<&str>, when: &st
             lines.push(BomLine { oem, refs: vec![], pins: pads, category: if wired { "ELECTRICAL" } else { "MECHANICAL" }, chars, mpn: mpn.clone(), maker: get("Manufacturer") });
             lines.len() - 1
         });
-        lines[i].refs.push((comp.designator.clone(), row.fitted, comp.bottom()));
-        part_of.insert(comp.designator.clone(), lines[i].oem.clone());
+        lines[i].refs.push((ci, row.fitted, comp.bottom()));
+        part_of[ci] = lines[i].oem.clone();
+        listed[ci] = row.in_bom;
     }
     // OEM numbers must differ between lines: a repeat (same MPN, different footprint) gets a suffix.
     let mut seen = Names::default();
     for l in &mut lines {
         let o = seen.take(&l.oem);
         if o != l.oem {
-            for (d, _, _) in &l.refs {
-                part_of.insert(d.clone(), o.clone());
+            for (ci, _, _) in &l.refs {
+                part_of[*ci] = o.clone();
             }
             l.oem = o;
         }
     }
     // A part whose Type keeps it out of the BOM stays on the board, with its part name.
-    let listed: std::collections::HashMap<&str, bool> = rows.lines.iter().map(|l| (l.designator.as_str(), l.in_bom)).collect();
     for l in &mut lines {
-        l.refs.retain(|(d, _, _)| listed.get(d.as_str()).copied().unwrap_or(true));
+        l.refs.retain(|(ci, _, _)| listed.get(*ci).copied().unwrap_or(true));
     }
     lines.retain(|l| !l.refs.is_empty());
     let makers: Vec<String> = {
@@ -466,9 +468,9 @@ pub fn write_with(project: &Project, bi: usize, variant: Option<&str>, when: &st
         let _ = writeln!(o, "<Bom name=\"{bom_name}\"><BomHeader assembly=\"{step}\" revision=\"{}\"><StepRef name=\"{step}\"/></BomHeader>", esc(rev));
         for l in &lines {
             let _ = write!(o, "<BomItem OEMDesignNumberRef=\"{}\" quantity=\"{}\" pinCount=\"{}\" category=\"{}\">", esc(&l.oem), l.refs.len(), l.pins, l.category);
-            for (d, fit, bot) in &l.refs {
-                let pkg = qname(&pkg_of[d]);
-                let _ = write!(o, "<RefDes name=\"{}\" packageRef=\"{pkg}\" populate=\"{fit}\" layerRef=\"{}\"/>", qname(d), esc(if *bot { &bottom } else { &top }));
+            for (ci, fit, bot) in &l.refs {
+                let pkg = qname(&pkg_of[*ci]);
+                let _ = write!(o, "<RefDes name=\"{}\" packageRef=\"{pkg}\" populate=\"{fit}\" layerRef=\"{}\"/>", qname(&board.components[*ci].designator), esc(if *bot { &bottom } else { &top }));
             }
             let _ = write!(o, "<Characteristics category=\"{}\">", l.category);
             for (n, v) in &l.chars {
@@ -551,7 +553,7 @@ pub fn write_with(project: &Project, bi: usize, variant: Option<&str>, when: &st
         o.push_str(p);
         o.push('\n');
     }
-    for comp in &board.components {
+    for (ci, comp) in board.components.iter().enumerate() {
         let th = comp.footprint.items.iter().any(|i| matches!(&i.kind, Kind::Pad(p) if p.hole.is_some()));
         // IPC-2581 mirrors about the Y axis before it rotates.
         let pl = comp.placement.xf();
@@ -559,8 +561,8 @@ pub fn write_with(project: &Project, bi: usize, variant: Option<&str>, when: &st
             o,
             "<Component refDes=\"{}\" packageRef=\"{}\" part=\"{}\" layerRef=\"{}\" mountType=\"{}\">",
             qname(&comp.designator),
-            qname(&pkg_of[&comp.designator]),
-            esc(&part_of[&comp.designator]),
+            qname(&pkg_of[ci]),
+            esc(&part_of[ci]),
             esc(if comp.bottom() { &bottom } else { &top }),
             if th { "THMT" } else { "SMT" }
         );
@@ -701,8 +703,59 @@ pub fn write_with(project: &Project, bi: usize, variant: Option<&str>, when: &st
     Ok(x)
 }
 
+/// The UTC date and time of Unix time `secs`, as `YYYY-MM-DDTHH:MM:SS`.
+fn utc(secs: u64) -> String {
+    format!("{}T{:02}:{:02}:{:02}", coppercraft_model::date::date_of(secs as i64), secs % 86400 / 3600, secs % 3600 / 60, secs % 60)
+}
+
 /// The current UTC time as `YYYY-MM-DDTHH:MM:SS`.
 pub fn now() -> String {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) % 86400;
-    format!("{}T{:02}:{:02}:{:02}", crate::today(), secs / 3600, secs / 60 % 60, secs % 60)
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    utc(secs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_timestamp_uses_the_utc_date_for_the_utc_time() {
+        assert_eq!(utc(1_798_156_800), "2026-12-25T00:00:00");
+        assert_eq!(utc(1_798_156_800 + 86_399), "2026-12-25T23:59:59");
+        assert_eq!(utc(1_798_156_800 + 86_400), "2026-12-26T00:00:00");
+    }
+
+    #[test]
+    fn repeated_designators_keep_their_own_package_and_part() {
+        use coppercraft_geom::{BoardPlacement, Placement, mm, pt};
+        use coppercraft_model::pcb::{Edge, Footprint};
+        let r = [pt(0, 0), pt(mm(20.0), 0), pt(mm(20.0), mm(20.0)), pt(0, mm(20.0))];
+        let outline = (0..4).map(|i| Edge::Line { a: r[i], b: r[(i + 1) % 4] }).collect();
+        let part = |id, name: &str, value: &str, mpn: &str| Component {
+            id: coppercraft_model::Id(id),
+            origin: None,
+            designator: "R1".into(),
+            placement: BoardPlacement::from_xf(Placement { at: pt(0, 0), rotation: 0.0, mirror: false }),
+            footprint: Footprint { name: name.into(), ..Default::default() },
+            params: vec![
+                coppercraft_model::Param { name: "Value".into(), value: value.into() },
+                coppercraft_model::Param { name: "MPN".into(), value: mpn.into() },
+            ],
+            unique_id: String::new(),
+            locked: false,
+            part: String::new(),
+        };
+        let board = Board { name: "B".into(), outline, components: vec![part(1, "0603", "10k", "A").into(), part(2, "0805", "1k", "B").into()], ..Default::default() };
+        let mut project = Project::new("P");
+        project.boards.push(board.into());
+        let xml = write(&project, 0, None, "2026-12-25T00:00:00", &mut vec![]).unwrap();
+        for s in [
+            "<Component refDes=\"R1\" packageRef=\"0603\" part=\"A\"",
+            "<Component refDes=\"R1\" packageRef=\"0805\" part=\"B\"",
+            "<RefDes name=\"R1\" packageRef=\"0603\"",
+            "<RefDes name=\"R1\" packageRef=\"0805\"",
+        ] {
+            assert_eq!(xml.matches(s).count(), 1, "{s} in {xml}");
+        }
+    }
 }

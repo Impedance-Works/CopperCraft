@@ -1,6 +1,7 @@
 //! Every example that ends with a board is ready to order: ERC and DRC find nothing, nothing is
 //! unrouted and design.check says ready. rp2040-min, rp2040-hierarchy, usb-4layer and usb-hub have
-//! their own tests (rp2040_min.rs, usb_4layer.rs, usb_hub.rs); the two small boards are checked here.
+//! their own tests (rp2040_min.rs, usb_4layer.rs, usb_hub.rs); the two small boards are checked here,
+//! and every script under examples/ runs to its last step.
 
 use serde_json::{Value, json};
 
@@ -24,6 +25,50 @@ fn the_small_example_boards_are_clean_and_ready() {
         assert_eq!(r["ready"], true, "{name}: {r:#}");
         let unrouted = r["checks"].as_array().unwrap().iter().find(|c| c["name"] == "unrouted").unwrap();
         assert_eq!(unrouted["count"], 0, "{name}: {unrouted:#}");
+    }
+}
+
+fn example_scripts(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            example_scripts(&path, out);
+        } else if path.extension().is_some_and(|e| e == "json") {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn every_example_script_runs_to_the_end() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let mut scripts = vec![];
+    example_scripts(&root, &mut scripts);
+    scripts.sort();
+    assert!(!scripts.is_empty(), "no example scripts in {}", root.display());
+    for path in scripts {
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let script: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let Some(steps) = script.as_array() else { continue };
+        if !steps.iter().all(|s| s["command"].is_string()) {
+            continue;
+        }
+        let key = path.strip_prefix(&root).unwrap_or(path.as_path()).to_string_lossy().replace(['/', '\\', '.'], "_");
+        let dir = std::env::temp_dir().join(format!("coppercraft-example-{key}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut steps = steps.clone();
+        for c in steps.iter_mut().filter(|c| c["command"] == "project.save") {
+            if let Some(params) = c["params"].as_object_mut() {
+                params.insert("path".into(), json!(dir.join("design.ccprj")));
+            } else {
+                c["params"] = json!({"path": dir.join("design.ccprj")});
+            }
+        }
+        let mut s = coppercraft_engine::session();
+        let results = s.run_script(&Value::Array(steps.clone())).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let found = coppercraft_engine::script_checks(&Value::Array(steps), &results);
+        assert!(!found.iter().any(coppercraft_engine::check_fails), "{}: {found:?}", path.display());
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
 

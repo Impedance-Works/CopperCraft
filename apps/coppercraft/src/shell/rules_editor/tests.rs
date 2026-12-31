@@ -183,6 +183,20 @@ fn a_length_that_cannot_be_read_and_a_name_used_twice_are_refused() {
 }
 
 #[test]
+fn a_length_too_large_for_a_number_is_refused() {
+    let mut ui = Ui::new();
+    let at = ui.text().iter().find(|t| t.0 == "Minimum Clearance").unwrap().1;
+    let value = Rect::from_center_size(at.center() + vec2(200.0, 0.0), vec2(4.0, 4.0));
+    for text in ["1e400", "1e300"] {
+        ui.retype(value, text);
+        ui.click("OK");
+        let why = format!("`{text}` is not a length");
+        assert!(ui.shell.rules_ed.open && ui.text().iter().any(|t| t.0.starts_with(why.as_str())), "{text}: {:?}", ui.shell.rules_ed.status);
+    }
+    assert_eq!(ui.gap("Clearance"), 150_000);
+}
+
+#[test]
 fn a_scope_is_chosen_or_typed_and_a_picked_net_goes_in() {
     let mut ui = Ui::new();
     let all = ui.at("All", PANE).center();
@@ -282,11 +296,15 @@ fn every_kind_is_in_the_tree_and_opens() {
             assert!(ui.shows("Constraints"), "{k}");
         }
     }
-    assert!(!ui.shell.rules_ed.bufs.values().any(|b| read_len(b, true).is_none()));
     // The values of a kind with no form are edited by key.
     let value = ui.at("1mil", PANE);
     ui.retype(value, "2mil");
     assert_eq!(ui.draft("Odd").get("SOMEKEY"), Some("2mil"));
+    // The length box of a rule shows its stored value in the dialog's units.
+    let i = ui.shell.rules_ed.draft.iter().position(|r| r.name() == "Clearance").unwrap();
+    ui.shell.rules_ed.select(Sel::Rule(i));
+    assert!(ui.shows("Minimum Clearance"));
+    ui.at("0.15", PANE);
 }
 
 #[test]
@@ -340,6 +358,23 @@ fn changing_a_via_width_leaves_the_common_and_other_widths() {
     assert_eq!(rule.get("RELIEFCONDUCTORWIDTH"), Some("4mil"));
     assert_eq!(rule.get("THPAD.RELIEFCONDUCTORWIDTH"), Some("8mil"));
     assert_eq!(rule.get("SMDPAD.RELIEFCONDUCTORWIDTH"), Some("12mil"));
+}
+
+#[test]
+fn changing_a_width_says_it_replaced_a_layer_width_it_does_not_show() {
+    let mut ui = Ui::new();
+    let mut rule = Rule::new(RuleKind::Width, "Widths", 1);
+    rule.set("PREFEREDWIDTH", "0.25mm");
+    rule.set("TOPLAYER_PREFWIDTH", "0.5mm");
+    ui.open_rule(rule);
+    let value = ui.at("0.25", PANE);
+    ui.retype(value, "0.3");
+    ui.click("Apply");
+    let rule = ui.rule("Widths").unwrap();
+    let width = rule.length("PREFEREDWIDTH").unwrap().0;
+    assert!((width - 300_000).abs() <= 1, "{width}");
+    assert_eq!(rule.length("TOPLAYER_PREFWIDTH").unwrap().0, width);
+    assert!(ui.shell.messages.items.iter().any(|m| m.text.contains("TOPLAYER_PREFWIDTH 0.5mm") && m.text.contains("Undo")), "{:?}", ui.shell.messages.items.iter().map(|m| &m.text).collect::<Vec<_>>());
 }
 
 #[test]
@@ -416,6 +451,15 @@ fn import_and_export_apply_first() {
     let log = dialog::take_log();
     let file = log.iter().find_map(|l| l.split(" -> ").nth(1)).expect("a file was asked for");
     assert!(std::fs::read_to_string(file).unwrap().contains("sent out"));
+    let i = ui.shell.rules_ed.draft.iter().position(|r| r.name() == "Clearance").unwrap();
+    ui.shell.rules_ed.draft[i].set_comment("pending");
     ui.click("Import");
     assert!(dialog::take_log().iter().any(|l| l.contains("open dialog")), "it asks for a file");
+    let path = std::env::temp_dir().join(format!("coppercraft-import-{}.ccrules", std::process::id()));
+    let mut rule = Rule::new(RuleKind::Clearance, "Imported", 3);
+    rule.set("GAP", "0.3mm");
+    std::fs::write(&path, format!("{}\n{}\n", r#"{"format":"ccrules 1"}"#, serde_json::to_string(&rule).unwrap())).unwrap();
+    ui.shell.rules_import(0, &path);
+    assert_eq!(ui.rule("Clearance").unwrap().comment(), "pending", "the pending edit is applied before importing");
+    assert_eq!(ui.rule("Imported").unwrap().length("GAP").unwrap().0, 300_000);
 }

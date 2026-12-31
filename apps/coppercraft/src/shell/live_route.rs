@@ -21,9 +21,9 @@ pub(super) const CORNER_IDS: [(Corner, &str); 5] = [(Corner::D45, "45"), (Corner
 
 /// A route in progress.
 pub struct Live {
-    r: InteractiveRoute,
+    pub(super) r: InteractiveRoute,
     board: usize,
-    from: Point,
+    pub(super) from: Point,
     /// The copper layer it started on.
     layer: u8,
     /// The width and via (diameter, hole) chosen before it started; None follows the rules.
@@ -35,7 +35,7 @@ pub struct Live {
     flip0: bool,
     /// Each kept click ([x, y]), layer change ("via:<n>"), flip or new size ("width:..."), replayed
     /// by the engine on finish.
-    stops: Vec<Value>,
+    pub(super) stops: Vec<Value>,
     prop: Proposal,
     cursor: Option<Point>,
 }
@@ -175,6 +175,10 @@ impl Shell {
             return;
         };
         let prop = l.r.move_to(at);
+        let on = l.r.layer();
+        // Copper under the click on other layers only is passed by: the track is not joined to it.
+        let under = copper.is_some() && !self.copper_reaches(at, on);
+        let Some(l) = &mut self.live else { return };
         let b = &self.session.project.boards[board];
         // Ending on copper of another net would short them: refuse, and say how.
         if let (Some(Some(there)), Some(here)) = (&copper, prop.net.and_then(|n| b.net_name(n))) && there != here {
@@ -185,7 +189,11 @@ impl Shell {
         l.stops.push(json!([prop.end.x, prop.end.y]));
         l.prop = l.r.proposal();
         if copper.is_some() && prop.reached {
-            self.live_finish();
+            if under {
+                self.messages.push("what you clicked is on another layer: change layer (* or +) to reach it".into());
+            } else {
+                self.live_finish();
+            }
         }
     }
 

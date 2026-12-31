@@ -59,10 +59,9 @@ impl Search {
         }
     }
 
-    fn body(&mut self, at: Point, half: Coord, name: &str) {
-        let d = self.raw.distance(at);
-        if d <= half as f64 {
-            offer(&mut self.body, d, at, name, "centre");
+    fn body(&mut self, at: Point, inside: bool, name: &str) {
+        if inside {
+            offer(&mut self.body, self.raw.distance(at), at, name, "centre");
         }
     }
 
@@ -116,21 +115,19 @@ impl Search {
     fn pad(&mut self, pad: &pcb::Pad, name: &str) {
         let half = pad.size.x.max(pad.size.y) / 2;
         self.point(pad.at, name, "centre");
-        self.body(pad.at, half, name);
+        let ring = coppercraft_render::pad_outline(pad.at, pad.angle, pad.shape, pad.size);
+        self.body(pad.at, coppercraft_model::outline::contains(&ring, self.raw), name);
         if self.raw.distance(pad.at) > half as f64 * 1.5 + self.reach {
             return;
         }
         if pad.shape == pcb::PadShape::Round && pad.size.x == pad.size.y {
             self.circle(pad.at, half, name, "edge");
+        } else if matches!(pad.shape, pcb::PadShape::Rect | pcb::PadShape::Octagon) {
+            self.run(&ring, true, name);
         } else {
-            let ring = coppercraft_render::pad_outline(pad.at, pad.angle, pad.shape, pad.size);
-            if matches!(pad.shape, pcb::PadShape::Rect | pcb::PadShape::Octagon) {
-                self.run(&ring, true, name);
-            } else {
-                // Rounded outlines have no corners to speak of, only edges.
-                for (i, a) in ring.iter().enumerate() {
-                    self.segment(*a, ring[(i + 1) % ring.len()], name, "edge");
-                }
+            // Rounded outlines have no corners to speak of, only edges.
+            for (i, a) in ring.iter().enumerate() {
+                self.segment(*a, ring[(i + 1) % ring.len()], name, "edge");
             }
         }
         let Some(hole) = &pad.hole else { return };
@@ -155,7 +152,7 @@ impl Search {
             pcb::Kind::Pad(pad) if wants("Pads") && seen(pad.layer) => self.pad(pad, &pad_name(pad)),
             pcb::Kind::Via(v) if wants("Vias") && seen(pcb::Layer::MultiLayer) => {
                 self.point(v.at, "Via", "centre");
-                self.body(v.at, v.diameter / 2, "Via");
+                self.body(v.at, self.raw.distance(v.at) <= (v.diameter / 2) as f64, "Via");
                 self.circle(v.at, v.diameter / 2, "Via", "edge");
                 self.circle(v.at, v.hole / 2, "Via", "hole edge");
             }
@@ -280,6 +277,18 @@ mod tests {
         let h = find(&b, pt(pad.at.x, pad.at.y + pad.size.y / 2 + 40_000), 0, &o, None, &|_| true).unwrap();
         assert_eq!((h.at.y, h.what), (pad.at.y + pad.size.y / 2, format!("{name} edge")));
         assert_eq!(hit(&b, 15 * MM, 15 * MM, &o), None, "bare board");
+    }
+
+    #[test]
+    fn an_elongated_pad_body_does_not_reach_past_its_short_side() {
+        let mut s = coppercraft_engine::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": ["0mm", "0mm"], "b": ["20mm", "20mm"]})).unwrap();
+        s.run("pcb.place.pad", json!({"board": 0, "at": ["10mm", "10mm"], "size": ["4mm", "1mm"], "shape": "rect"})).unwrap();
+        let b = (*s.project.boards[0]).clone();
+        let o = options();
+        assert_eq!(hit(&b, 10 * MM, 11 * MM, &o), None, "0.5 mm above a 1 mm tall pad is outside it");
+        assert_eq!(hit(&b, 10 * MM + 1 * MM, 10 * MM, &o), Some((pt(10 * MM, 10 * MM), "Pad 1 centre".into())), "a point inside it still snaps to its centre");
     }
 
     #[test]

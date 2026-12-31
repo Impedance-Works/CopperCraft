@@ -4,31 +4,11 @@ use super::*;
 
 // ---- picking, for the select tool and the snaps of the placing tools
 
-/// Distance from `q` to the segment a-b, in nm.
-pub fn seg_dist(q: Point, a: Point, b: Point) -> f64 {
-    let (ab, aq) = (b - a, q - a);
-    let len2 = ab.dot(ab) as f64;
-    if len2 == 0.0 {
-        return q.distance(a);
-    }
-    let t = (aq.dot(ab) as f64 / len2).clamp(0.0, 1.0);
-    let foot = Point { x: a.x + (ab.x as f64 * t) as Coord, y: a.y + (ab.y as f64 * t) as Coord };
-    q.distance(foot)
-}
+pub use coppercraft_model::geom::distance_to_segment as seg_dist;
 
 /// A component's body, pins and their wire ends, as drawn. Its origin counts only when it draws nothing.
 pub fn component_box(c: &sch::Component) -> coppercraft_model::geom::Rect {
-    let mut r = coppercraft_model::geom::Rect::EMPTY;
-    for pin in c.symbol.pins.iter().filter(|pin| !pin.hidden && (pin.part == 0 || pin.part == c.part)) {
-        r.add(c.placement.apply(pin.at));
-        r.add(c.placement.apply(pin.hot()));
-    }
-    for sh in &c.symbol.shapes {
-        let own = sh.bbox();
-        r.add(c.placement.apply(own.min));
-        r.add(c.placement.apply(own.max));
-    }
-    if r.is_empty() { coppercraft_model::geom::Rect::new(c.placement.at, c.placement.at) } else { r }
+    coppercraft_model::sch::component_box(c)
 }
 
 /// Where a blanket draws its flag at the edge: its lines, the "i" circle and the place its name
@@ -176,7 +156,7 @@ pub fn part_item(b: &pcb::Board, id: u64, item: u64) -> Option<(&pcb::Component,
 /// One primitive of the part `c`, as [`part_item`] gives it.
 pub fn part_item_of(b: &pcb::Board, c: &pcb::Component, item: u64) -> Option<pcb::Kind> {
     let i = c.footprint.items.iter().find(|i| i.id.0 == item)?;
-    let mut k = placed_kind(c, &i.kind, b.flip(), true);
+    let mut k = seen_kind(c, &i.kind, b.flip(), true);
     if let pcb::Kind::Pad(p) = &mut k {
         p.net = p.net.or(i.net);
     }
@@ -274,19 +254,6 @@ pub fn pick_sheet_where(sheet: &sch::Sheet, q: Point, tol: Coord, allow: &dyn Fn
     sheet.items.iter().rev().filter(|i| sch_shown(&i.kind) && allow(i) && hit(i)).min_by_key(|i| rank(&i.kind)).map(|i| i.id.0)
 }
 
-/// Where a wire's end meets a pin's or another wire's.
-pub(super) fn wire_joints(sheet: &sch::Sheet) -> std::collections::HashSet<Point> {
-    let (mut joints, mut ends) = (std::collections::HashSet::new(), std::collections::HashSet::new());
-    for i in &sheet.items {
-        match &i.kind {
-            sch::Kind::Component(c) => joints.extend(c.symbol.pins.iter().filter(|pin| !pin.hidden && (pin.part == 0 || pin.part == c.part)).map(|pin| c.placement.apply(pin.hot()))),
-            sch::Kind::Wire { points, .. } => joints.extend([points.first(), points.last()].into_iter().flatten().filter(|q| !ends.insert(**q))),
-            _ => {}
-        }
-    }
-    joints
-}
-
 /// Every pad on a board, of the items and parts `of` lets through and on a layer `on` does: centre,
 /// half its larger side, and net.
 pub fn pads(b: &pcb::Board, of: &dyn Fn(Id) -> bool, on: &dyn Fn(pcb::Layer) -> bool) -> Vec<(Point, Coord, Option<pcb::NetId>)> {
@@ -343,8 +310,8 @@ pub fn sch_label_at(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<String> 
         let name = label_owner(c);
         if hit(&part_text::drawn_font(c, part_text::DESIGNATOR_TEXT, system), &d) {
             Some(format!("D:{name}"))
-        } else if let Some(v) = v.filter(|v| hit(&part_text::drawn_font(c, part_text::COMMENT_TEXT, system), v)) {
-            Some(format!("C:{name}")).filter(|_| !v.text.is_empty())
+        } else if v.is_some_and(|v| hit(&part_text::drawn_font(c, part_text::COMMENT_TEXT, system), &v)) {
+            Some(format!("C:{name}"))
         } else {
             // A shown parameter: `P:<item id>|<parameter>`.
             coppercraft_model::params::component_params(c).into_iter().find(|(_, l)| hit(system, l)).map(|(n, _)| format!("P:{}|{n}", i.id.0))
@@ -392,27 +359,7 @@ pub fn owners_box(b: &pcb::Board, ids: &std::collections::HashSet<Owner>) -> Opt
 
 /// The box round `k`.
 pub fn kind_box(k: &pcb::Kind) -> coppercraft_model::geom::Rect {
-    match k {
-        pcb::Kind::Track { a, b, width, .. } => coppercraft_model::geom::Rect::new(*a, *b).inflate(width / 2),
-        pcb::Kind::Arc { arc, width, .. } => arc.bbox().inflate(width / 2),
-        pcb::Kind::Via(v) => coppercraft_model::geom::Rect::new(v.at, v.at).inflate(v.diameter / 2),
-        pcb::Kind::Pad(p) => coppercraft_model::geom::Rect::new(p.at, p.at).inflate(p.size.x.max(p.size.y) / 2),
-        pcb::Kind::Fill { a, b, angle, .. } => shape::fill_ring(*a, *b, *angle).into_iter().collect(),
-        pcb::Kind::Text(t) => text_box(t),
-        pcb::Kind::Region { polygon, .. } => polygon.bbox(),
-        pcb::Kind::Pour(p) => p.outline.iter().copied().collect(),
-        pcb::Kind::Dimension(d) => d.bbox(),
-    }
+    coppercraft_model::outline::kind_box(k, &text_box)
 }
 
-/// Whether `q` is inside the closed polygon `pts` (even-odd rule).
-pub fn inside(pts: &[Point], q: Point) -> bool {
-    let mut odd = false;
-    for (i, a) in pts.iter().enumerate() {
-        let b = pts[(i + 1) % pts.len()];
-        if (a.y > q.y) != (b.y > q.y) && (q.x as f64) < a.x as f64 + (q.y - a.y) as f64 * (b.x - a.x) as f64 / (b.y - a.y) as f64 {
-            odd = !odd;
-        }
-    }
-    odd
-}
+pub use coppercraft_model::outline::contains as inside;

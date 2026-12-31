@@ -18,21 +18,28 @@ use coppercraft_model::geom::{Placement, Point, to_mm};
 use coppercraft_model::pcb::{Board, Component as PcbComponent, Edge, Item, Kind as PcbKind, Layer, Rule, RuleKind, StackKind, StackLayer};
 use coppercraft_model::sch::{Component, Justify, Kind, LabelRoom, PinType, PortIo, PowerStyle, Shape, Sheet, Side, Style};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use sheet_records::{Face, Frame, HEADER, LINE, R, W, from_top, ink, quarter, sheet_doc};
 pub(super) use sheet_records::justification;
 
 /// Write `project` as new Altium files into `dir`: `<name>.PrjPcb`, its SchDocs and PcbDocs.
 pub fn export_new(project: &Project, dir: &Path) -> Result<Report, Error> {
-    export_new_with(project, &[], dir)
+    export_new_with(project, &[], dir, &BTreeSet::new())
 }
 
-/// [`export_new`] with the library's `parts`, for the symbols of the alternates that variants fit.
-pub fn export_new_with(project: &Project, parts: &[coppercraft_parts::Part], dir: &Path) -> Result<Report, Error> {
+/// [`export_new`] with the library's `parts`, for the symbols of the alternates that variants fit,
+/// and the folders it writes nothing in (`kept`, links followed).
+pub fn export_new_with(project: &Project, parts: &[coppercraft_parts::Part], dir: &Path, kept: &BTreeSet<PathBuf>) -> Result<Report, Error> {
+    export_new_unless(project, parts, dir, |files| super::keep_out(files, dir, kept))
+}
+
+/// [`export_new_with`], unless `refuse`, which sees every file before one is written, says no.
+pub fn export_new_unless<E: From<Error>>(project: &Project, parts: &[coppercraft_parts::Part], dir: &Path, refuse: impl FnOnce(&[(String, Vec<u8>)]) -> Result<(), E>) -> Result<Report, E> {
     let (files, report) = render_new_with(project, parts)?;
+    refuse(&files)?;
     // Written from scratch, a file holds only what CopperCraft models: never over an existing one.
     if let Some(to) = files.iter().map(|(rel, _)| dir.join(rel)).find(|to| to.symlink_metadata().is_ok()) {
-        return Err(Error::Read { path: to.display().to_string(), msg: "already exists (nothing was written); choose an empty folder, or pass `source` with the original Altium project so its files are used as the base".into() });
+        return Err(Error::Read { path: to.display().to_string(), msg: "already exists (nothing was written); choose an empty folder, or pass `source` with the original Altium project so its files are used as the base".into() }.into());
     }
     super::put_files(&files, dir)?;
     Ok(report)
@@ -250,10 +257,11 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, lib_ref
     classes(b, &mut doc, file);
     rules(b, &nb.rules, &mut doc, file, report);
     report.planes.extend(planes.to_fill(b, &nb, &doc, file));
-    dimensions::write(&mut nb, &mut doc, file, report);
+    let dims = dimensions::take(&mut nb, &doc, file, report);
     // Compared before a plane becomes a signal layer, which its pours were not poured on.
     let known = Known { stale: coppercraft_pour::stale(b).into_iter().collect(), negative: true, ..Known::forget(&mut nb) };
     write_board(&nb, &known, &[], None, &mut doc, file, report);
+    dimensions::add(dims, &mut doc, report);
     planes.finish(&mut doc, &known, file, report);
     if let Some(r) = doc.board_records_mut().first_mut() {
         super::stack_v8::write(r, b);

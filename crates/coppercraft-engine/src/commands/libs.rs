@@ -49,7 +49,7 @@ pub(super) fn check_pin(pin: &LibraryPin) -> Result<()> {
         ("name", &pin.name)
     } else if !usable_path(&pin.path) {
         ("path", &pin.path)
-    } else if !pin.rev.chars().all(|c| c.is_ascii_hexdigit()) {
+    } else if pin.rev.is_empty() || !pin.rev.chars().all(|c| c.is_ascii_hexdigit()) {
         ("commit", &pin.rev)
     } else {
         return Ok(());
@@ -146,6 +146,10 @@ fn fetched(s: &Session, name: &str, approve: &str) -> Result<(LibraryPin, PathBu
     check_pin(&pin)?;
     super::contribute::agreed(s, &pin, Some(approve), "run this again")?;
     let dir = ensure_checkout(&s.cache, &pin.name, &pin.url)?;
+    if git(Some(&dir), &["rev-parse", "--verify", "--quiet", &format!("{}^{{commit}}", pin.rev)]).is_err() {
+        let short = &pin.rev[..pin.rev.len().min(10)];
+        return Err(refuse(format!("library `{}` is pinned to commit {short}, which is not in {} (its history was rewritten or the cache is new); take it off the project with library.remove {{\"name\": \"{}\"}} and add it again with library.add to pin a commit that is there", pin.name, shown(&pin.url), pin.name)));
+    }
     Ok((pin, dir))
 }
 
@@ -247,14 +251,22 @@ pub(crate) fn target_file(s: &Session, name: &str, file: Option<&str>) -> Result
 }
 
 /// The files of a pinned library as they are on disk in its checkout, each with what it holds.
-fn files_now(dir: &Path, path: &str) -> Vec<(PathBuf, coppercraft_parts::cclib::Contents)> {
+fn files_now(dir: &Path, path: &str) -> Result<Vec<(PathBuf, coppercraft_parts::cclib::Contents)>> {
     let at = dir.join(path);
     let files = if is_folder(path) { git(Some(dir), &["ls-files", "--others", "--cached", "--exclude-standard", "--", path]).unwrap_or_default().lines().filter(|l| l.ends_with(".cclib")).map(|l| dir.join(l)).collect() } else { vec![at] };
-    files.into_iter().filter(|f| check_local_file(dir, f).is_ok())
-        .filter_map(|f| coppercraft_parts::cclib::read(&f).ok().map(|c| (f, c))).collect()
+    let mut out = vec![];
+    for f in files {
+        check_local_file(dir, &f)?;
+        match coppercraft_parts::cclib::read(&f) {
+            Ok(c) => out.push((f, c)),
+            Err(coppercraft_parts::Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(refuse(format!("`{}` is not a readable .cclib: {e}; fix or restore it, then commit again", f.strip_prefix(dir).unwrap_or(&f).display()))),
+        }
+    }
+    Ok(out)
 }
 
-cmd!(LIB_ADD, "library.add", "Add Library", "Add a parts library to the project, so its parts show in the Projects and Components panels and stay after save and reopen. A library file on this computer needs only `path` (a .cclib file; `name` is optional, taken from the file name): its parts are read where the file is, and `part.save` of one of them writes back into it. For a library shared in git give `url` (a git address or a local path) and `path` (the .cclib file inside it, a folder whose .cclib files all load such as \"passives\", or \".\" for every .cclib in the repository). It is cloned, or fetched, with system git into the cache shared by every project, checked out at `rev` (a commit, tag or branch; default the repository's latest) and pinned by commit in the project file. Its parts then show in library.search and sch.place.part. Refused when a part has the id of a different part already in the project; `use_library: true` adds it anyway, and the project's own copy of that id is then replaced on the next save if a placed part uses it. Refused with the fix when git cannot reach the url, the revision does not exist, or the file is not in the repository. Parts you place are copied into the project's own library on save, so the project opens without the cache.", edits: true, effect: Files,
+cmd!(LIB_ADD, "library.add", "Add Library", "Add a parts library to the project, so its parts show in the Projects and Components panels and stay after save and reopen. A library file on this computer needs only `path` (a .cclib file; `name` is optional, taken from the file name): its parts are read where the file is, and `part.save` of one of them writes back into it. For a library shared in git give `url` (a git address or a local path) and `path` (the .cclib file inside it, a folder whose .cclib files all load such as \"passives\", or \".\" for every .cclib in the repository). It is cloned, or fetched, with system git into the cache shared by every project, checked out at `rev` (a commit, tag or branch; default the repository's latest) and pinned by commit in the project file. Its parts then show in library.search and sch.place.part. Refused when a part has the id of a different part already in the project; `use_library: true` adds it anyway and lists the clash in `warnings`: the project library wins over a linked one for the same id, so its copy is used (a part placed from this library records that and keeps following it). Refused with the fix when git cannot reach the url, the revision does not exist, or the file is not in the repository. Parts you place are copied into the project's own library on save, so the project opens without the cache.", edits: true, effect: Files,
     example: json!({"name": "team-parts", "url": "https://git.example.com/team/parts.git", "path": "parts.cclib"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -282,7 +294,7 @@ cmd!(LIB_ADD, "library.add", "Add Library", "Add a parts library to the project,
         super::contribute::added(s, &pin);
         s.project.libraries.push(pin);
         s.load_project_parts();
-        Ok(json!({"name": a.name, "rev": rev, "parts": parts.len(), "checkout": dir, "next": "library.search finds its parts; sch.place.part places them"}))
+        Ok(json!({"name": a.name, "rev": rev, "parts": parts.len(), "checkout": dir, "warnings": s.tell_clashes(false), "next": "library.search finds its parts; sch.place.part places them"}))
     });
 
 /// The library file a local entry (no url) names, against the project's folder.
@@ -299,7 +311,7 @@ pub(super) fn is_added_file(s: &Session, file: &Path) -> bool {
 }
 
 /// Parts are found by id alone, so a library whose part has the id of a different part already in
-/// the project would hide it (or be hidden): name them instead of adding it.
+/// the project is named instead of silently hiding the linked copy: the project's own copy wins.
 fn check_clashes(s: &Session, parts: &[coppercraft_parts::Part], what: &str) -> Result<()> {
     // A built-in counts only when a library of the project holds it too.
     let loaded = |id: &str| s.library.parts.iter().enumerate().rev().find(|(i, q)| q.id.eq_ignore_ascii_case(id) && (*i >= s.library.base || s.pinned.contains_key(&q.id)));
@@ -312,7 +324,7 @@ fn check_clashes(s: &Session, parts: &[coppercraft_parts::Part], what: &str) -> 
     if clashes.is_empty() {
         return Ok(());
     }
-    Err(refuse(format!("{what}: nothing was added or changed, because the project already has a different part with the same id: {}. Give one of each pair another id (part.open with \"as\", or rename it in that library), or send \"use_library\": true to use this library's copy: the project's own copy of an id a placed part uses is then replaced on the next save", clashes.join(", "))))
+    Err(refuse(format!("{what}: nothing was added or changed, because the project already has a different part with the same id: {}. Give one of each pair another id (part.open with \"as\", or rename it in that library), or send \"use_library\": true to add it anyway: the project library wins, so its copy is used and the clash is listed in warnings (a part placed from this library keeps following it)", clashes.join(", "))))
 }
 
 /// List a .cclib file on this computer as one of the project's libraries.
@@ -357,10 +369,10 @@ fn add_local(s: &mut Session, name: &str, path: &str, use_library: bool) -> Resu
     let stored = inside.unwrap_or_else(|| file.to_string_lossy().to_string());
     s.project.libraries.push(LibraryPin { name: name.clone(), url: String::new(), rev: String::new(), path: stored });
     s.load_project_parts();
-    Ok(json!({"name": name, "path": file, "parts": parts.len(), "ids": parts.iter().take(100).map(|p| &p.id).collect::<Vec<_>>(), "next": "library.search finds its parts; sch.place.part places them; save the project to keep the library listed"}))
+    Ok(json!({"name": name, "path": file, "parts": parts.len(), "ids": parts.iter().take(100).map(|p| &p.id).collect::<Vec<_>>(), "warnings": s.tell_clashes(false), "next": "library.search finds its parts; sch.place.part places them; save the project to keep the library listed"}))
 }
 
-cmd!(LIB_UPDATE, "library.update", "Update Library", "Move a pinned library to a newer commit (`rev`: a commit, tag or branch; default the repository's latest). Without `apply` it fetches and shows what would change: `changed` parts (what differs: symbol, footprint, fields, verification), `new`, `removed`, and which of them `used_by_design` places. With `apply: true` it checks that commit out and moves the pin. Components already placed keep the copy they have. It refuses a commit that brings a part id the project already uses for a different part; `use_library: true` takes the library's copy, which replaces the project's own when a placed part uses it, on the next save. The address comes from the project, so one that was not added or agreed to on this computer is refused before anything is contacted: show it to the user, and when they say yes give exactly that address as `approve_address`. It is then remembered on this computer.", edits: true, effect: Files,
+cmd!(LIB_UPDATE, "library.update", "Update Library", "Move a pinned library to a newer commit (`rev`: a commit, tag or branch; default the repository's latest). Without `apply` it fetches and shows what would change: `changed` parts (what differs: symbol, footprint, fields, verification), `new`, `removed`, and which of them `used_by_design` places. With `apply: true` it checks that commit out and moves the pin. Components already placed keep the copy they have, except those placed from this library, which follow it. It refuses a commit that brings a part id the project already uses for a different part; `use_library: true` adds it anyway and lists the clash in `warnings`: the project library wins over a linked one for the same id, so its copy is used. The address comes from the project, so one that was not added or agreed to on this computer is refused before anything is contacted: show it to the user, and when they say yes give exactly that address as `approve_address`. It is then remembered on this computer.", edits: true, effect: Files,
     example: json!({"name": "team-parts"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -371,7 +383,7 @@ cmd!(LIB_UPDATE, "library.update", "Update Library", "Move a pinned library to a
         if target == pin.rev {
             return Ok(json!({"name": pin.name, "rev": pin.rev, "up_to_date": true}));
         }
-        let (old, new) = (file_at(&dir, &pin.rev, &pin.path).unwrap_or_default(), file_at(&dir, &target, &pin.path)?);
+        let (old, new) = (file_at(&dir, &pin.rev, &pin.path)?, file_at(&dir, &target, &pin.path)?);
         let (mut changed, mut added, mut removed) = (vec![], vec![], vec![]);
         for n in &new {
             match old.iter().find(|o| o.id == n.id) {
@@ -390,13 +402,14 @@ cmd!(LIB_UPDATE, "library.update", "Update Library", "Move a pinned library to a
                 let arriving: Vec<_> = new.iter().filter(|n| added.contains(&n.id)).cloned().collect();
                 check_clashes(s, &arriving, &pin.name)?;
             }
+            s.record_library_source(&pin.name);
             checkout(&dir, &target)?;
             if let Some(l) = s.project.libraries.iter_mut().find(|l| l.name == pin.name) {
                 l.rev = target.clone();
             }
             s.load_project_parts();
         }
-        Ok(json!({"name": pin.name, "from": pin.rev, "to": target, "changed": changed, "new": added, "removed": removed, "used_by_design": used_by_design, "applied": a.apply,
+        Ok(json!({"name": pin.name, "from": pin.rev, "to": target, "changed": changed, "new": added, "removed": removed, "used_by_design": used_by_design, "applied": a.apply, "warnings": s.tell_clashes(false),
             "next": if a.apply { "parts placed from now on use the new commit" } else { "run again with \"apply\": true to move the pin" }}))
     });
 
@@ -425,6 +438,7 @@ cmd!(LIB_REMOVE, "library.remove", "Remove Library", "Take a library (git or a l
             super::footprint::add_to(s, &own, chosen)?;
         }
         s.project.libraries.retain(|l| l.name != pin.name);
+        s.forget_library_source(&pin.name);
         s.load_project_parts();
         // Not listed: an id where the project's own, different part stayed in place.
         let kept: Vec<String> = used.iter().filter(|p| s.library.get(&p.id).is_none_or(|q| q == *p)).map(|p| p.id.clone()).collect();
@@ -449,7 +463,7 @@ cmd!(LIB_COMMIT, "library.commit", "Commit Library", "Share the parts you made o
         struct A { name: String, #[serde(default)] message: Option<String>, #[serde(default)] branch: Option<String>, #[serde(default)] approve_address: String }
         let a: A = params("library.commit", v)?;
         let (pin, dir) = fetched(s, &a.name, &a.approve_address)?;
-        let mut now = files_now(&dir, &pin.path);
+        let mut now = files_now(&dir, &pin.path)?;
         let models = models::Named::of(&dir, &mut now);
         let changed_models = models.changed(&dir)?;
         let mut files = changed_library_paths(&dir, &pin)?;
@@ -460,7 +474,7 @@ cmd!(LIB_COMMIT, "library.commit", "Commit Library", "Share the parts you made o
         for file in &files {
             check_local_file(&dir, &dir.join(file))?;
         }
-        let (old, new) = (file_at(&dir, &pin.rev, &pin.path).unwrap_or_default(), now.into_iter().flat_map(|(_, c)| c.parts).collect::<Vec<_>>());
+        let (old, new) = (file_at(&dir, &pin.rev, &pin.path)?, now.into_iter().flat_map(|(_, c)| c.parts).collect::<Vec<_>>());
         let mut changed: Vec<String> = new.iter().filter(|n| old.iter().find(|o| o.id == n.id).is_none_or(|o| o != *n)).map(|n| n.id.clone()).collect();
         let removed: Vec<String> = old.iter().filter(|o| !new.iter().any(|n| n.id == o.id)).map(|o| o.id.clone()).collect();
         let branch = match a.branch.filter(|b| !b.is_empty()) {
@@ -574,9 +588,10 @@ mod tests {
         assert!(s.project.libraries.iter().all(|l| !l.path.ends_with("team.cclib")));
         assert!(s.run("part.new", json!({"id": "component_1", "prefix": "U"})).is_err());
 
-        // Asked for, the library's copy is used; saving keeps the project's own part on disk.
-        s.run("library.add", json!({"path": team, "use_library": true})).unwrap();
-        assert_eq!(s.library.get("Component_1").unwrap().mpn, "THEIRS");
+        // Asked for, the library is added; the project's own copy wins and the clash is reported.
+        let r = s.run("library.add", json!({"path": team, "use_library": true})).unwrap();
+        assert_eq!(s.library.get("Component_1").unwrap().mpn, "MINE");
+        assert!(r["warnings"].to_string().contains("Component_1") && r["warnings"].to_string().contains("team"), "{r}");
         s.run("project.save", json!({"path": file})).unwrap();
         let mpn = |f: &std::path::Path| coppercraft_parts::cclib::load(f).unwrap().iter().map(|p| p.mpn.clone()).collect::<Vec<_>>();
         assert_eq!((mpn(&own), mpn(&team)), (vec!["MINE".to_string()], vec!["THEIRS".to_string()]));
@@ -827,6 +842,47 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
+    #[test]
+    fn a_part_of_an_older_project_follows_its_library_to_a_new_commit() {
+        let (root, work) = remote("older");
+        let url = root.join("team.git").to_string_lossy().to_string();
+        let proj = root.join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        let mut s = crate::session();
+        s.cache = root.join("cache");
+        s.run("project.save", json!({"path": proj.join("p.ccprj")})).unwrap();
+        s.run("library.add", json!({"name": "team", "url": url, "path": "parts.cclib"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "TEAM-R1", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        // An older project has no record of the library its parts came from.
+        for i in s.project.sheets.iter_mut().flat_map(|sheet| sheet.items.iter_mut()) {
+            if let coppercraft_model::sch::Kind::Component(c) = &mut i.kind {
+                c.attrs.library = Default::default();
+            }
+        }
+        s.run("project.save", json!({})).unwrap();
+
+        let mut parts = coppercraft_parts::cclib::load(&work.join("parts.cclib")).unwrap();
+        parts[0].mpn = "R-ONE-B".into();
+        coppercraft_parts::cclib::save(&work.join("parts.cclib"), &parts).unwrap();
+        sh(&work, &["commit", "-q", "-am", "second"]);
+        sh(&work, &["push", "-q", "origin", "HEAD:main"]);
+
+        let mut t = crate::session();
+        t.cache = s.cache.clone();
+        t.run("project.open", json!({"path": proj.join("p.ccprj")})).unwrap();
+        t.run("library.update", json!({"name": "team", "apply": true})).unwrap();
+        assert_eq!(t.library.get("TEAM-R1").unwrap().mpn, "R-ONE-B", "the update reaches the placed part");
+        assert!(t.library_clashes.is_empty(), "{:?}", t.library_clashes);
+        t.run("project.save", json!({})).unwrap();
+        let mut u = crate::session();
+        u.cache = s.cache.clone();
+        u.run("project.open", json!({"path": proj.join("p.ccprj")})).unwrap();
+        assert_eq!(u.library.get("TEAM-R1").unwrap().mpn, "R-ONE-B");
+        assert!(u.library_clashes.is_empty(), "{:?}", u.library_clashes);
+        std::fs::remove_dir_all(root).ok();
+    }
+
     fn soic8(mpn: &str) -> serde_json::Value {
         json!({"mpn": mpn, "manufacturer": "Test", "description": "SOIC-8 test part", "prefix": "U", "pins_csv": "1,A\n2,B\n3,C\n4,GND,power_in\n5,E\n6,F\n7,G\n8,VCC,power_in",
             "footprint": {"ipc": "soic", "dims": {"pins": 8}}})
@@ -1004,6 +1060,58 @@ mod tests {
         let error = s.run("library.create_part", part).unwrap_err().to_string();
         assert!(error.contains("outside the path pinned by team"), "{error}");
         assert!(!checkout.join("sibling/new.cclib").exists());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_pin_with_no_commit_is_refused_before_anything_is_fetched() {
+        let (root, _) = remote("empty-pin");
+        let mut s = crate::session();
+        s.cache = root.join("cache");
+        s.run("library.add", json!({"name": "team", "url": root.join("team.git"), "path": "parts.cclib"})).unwrap();
+        s.project.libraries[0].rev.clear();
+        std::fs::remove_dir_all(&s.cache).unwrap();
+        let e = s.run("library.update", json!({"name": "team"})).unwrap_err().to_string();
+        assert!(e.contains("cannot be used") && e.contains("commit") && e.contains("library.remove"), "{e}");
+        assert!(!s.cache.exists(), "refused before the cache is touched");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_pin_whose_commit_is_gone_is_refused_instead_of_showing_every_part_as_new() {
+        let (root, work) = remote("gone-pin");
+        let url = root.join("team.git").to_string_lossy().to_string();
+        let mut s = crate::session();
+        s.cache = root.join("cache");
+        s.run("library.add", json!({"name": "team", "url": url, "path": "parts.cclib"})).unwrap();
+        let rev1 = s.project.libraries[0].rev.clone();
+        sh(&work, &["commit", "-q", "--amend", "-am", "rewritten"]);
+        sh(&work, &["push", "-q", "--force", "origin", "HEAD:main"]);
+        // A clone of a folder on this computer copies old commits too, until they are cleaned up.
+        sh(&root.join("team.git"), &["gc", "-q", "--prune=now"]);
+        std::fs::remove_dir_all(&s.cache).unwrap();
+        for command in ["library.update", "library.commit"] {
+            let e = s.run(command, json!({"name": "team"})).unwrap_err().to_string();
+            assert!(e.contains(&rev1[..10]) && e.contains("library.remove") && e.contains("library.add"), "{command}: {e}");
+        }
+        assert_eq!(s.project.libraries[0].rev, rev1, "a refused command leaves the pin");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn an_unreadable_library_file_is_refused_instead_of_committing_every_part_as_removed() {
+        let (root, _) = remote("corrupt");
+        let url = root.join("team.git").to_string_lossy().to_string();
+        let mut s = crate::session();
+        s.cache = root.join("cache");
+        s.run("library.add", json!({"name": "team", "url": url, "path": "parts.cclib"})).unwrap();
+        let rev = s.project.libraries[0].rev.clone();
+        let tip = git_out(&root.join("team.git"), &["rev-parse", "main"]);
+        std::fs::write(s.cache.join("team/parts.cclib"), "{\"format\":\"cclib 1\"}\n<<<<<<< HEAD\n").unwrap();
+        let e = s.run("library.commit", json!({"name": "team"})).unwrap_err().to_string();
+        assert!(e.contains("parts.cclib") && e.contains("not a readable .cclib") && e.contains("commit again"), "{e}");
+        assert_eq!(s.project.libraries[0].rev, rev, "a refused commit leaves the pin");
+        assert_eq!(git_out(&root.join("team.git"), &["rev-parse", "main"]), tip, "nothing was pushed");
         std::fs::remove_dir_all(root).ok();
     }
 

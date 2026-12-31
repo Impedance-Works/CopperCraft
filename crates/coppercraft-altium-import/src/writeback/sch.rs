@@ -485,7 +485,7 @@ fn part_data(r: &mut Record, a: &Component, b: &Component, new: bool) -> Vec<&'s
 /// they now are. Returns what could not be written, and whether the part is where `b` has it.
 pub(super) fn component(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &Component, b: &Component, ends: &Ends) -> (Vec<&'static str>, bool) {
     let mut left = part_data(&mut doc.objects_mut()[i], a, b, false);
-    let same = coppercraft_model::sch::PartAttrs { design_item_id: b.attrs.design_item_id.clone(), kind: b.attrs.kind, ..a.attrs.clone() };
+    let same = coppercraft_model::sch::PartAttrs { design_item_id: b.attrs.design_item_id.clone(), kind: b.attrs.kind, library: b.attrs.library.clone(), ..a.attrs.clone() };
     if same != b.attrs {
         left.push("part locks (unlock them, or edit the SchDoc in Altium)");
     }
@@ -760,7 +760,7 @@ fn is_pin_id(r: &Record) -> bool {
 }
 
 /// Every unique id in the file, those of pins too.
-fn unique_ids(doc: &SchDoc) -> BTreeSet<String> {
+pub(super) fn unique_ids(doc: &SchDoc) -> BTreeSet<String> {
     doc.header.records.iter().chain(doc.additional.iter().flat_map(|a| &a.records)).flat_map(|r| [r.get_str("UNIQUEID"), r.get_str("TEXT").filter(|_| is_pin_id(r))]).flatten().collect()
 }
 
@@ -1050,6 +1050,15 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
     let mut stuck: BTreeMap<&str, usize> = BTreeMap::new();
     let mut kept = BTreeSet::new();
     let mut ids = unique_ids(doc);
+    ids.extend(whole.ids().iter().cloned());
+    // A new part keeps the id it has here, unless an object of a file has it.
+    for it in sheet.items.iter().filter(|i| i.origin.is_none()) {
+        if let Kind::Component(c) = &it.kind
+            && !whole.has(&super::altium_id(&c.unique_id))
+        {
+            ids.remove(&super::altium_id(&c.unique_id));
+        }
+    }
     let new_system = reference.system_font != sheet.system_font;
     let settings = super::settings::write(doc, &reference, sheet, &mut ids, &mut kept);
     report.warnings.extend(settings.warnings);
@@ -1150,9 +1159,11 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
             *stuck.entry(what).or_default() += 1;
         }
     }
+    // With the new ones, for the sheets written after this one.
+    whole.uses(unique_ids(doc));
     if !alone.is_empty() {
         let snapshot = doc.header.records.clone();
-        match whole.append(sheet, &alone, doc, &mut ids, report) {
+        match whole.append(sheet, &alone, doc, report) {
             Ok(n) => {
                 added += n;
                 report.warnings.extend(bar_warning(file, alone.iter().map(|&n| &*sheet.items[n])));

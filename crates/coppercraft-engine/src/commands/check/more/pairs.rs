@@ -27,10 +27,7 @@ pub(super) fn check(c: &Ctx, out: &mut Vec<ErcViolation>) {
     // One net in two pairs: the board can route it with only one partner.
     for (i, s) in sides.iter().enumerate() {
         if let Some(first) = sides[..i].iter().find(|o| o.of.net == s.of.net && o.pair != s.pair) {
-            report(out, "diff_pair_multiple", s.of.spot, format!("net {} is in two differential pairs, {} and {}", s.of.net, first.pair, s.pair), "a net is one side of one pair: delete one of its two directives (edit.delete)");
-            if let Some(v) = out.last_mut() {
-                v.items.push(first.of.spot.item());
-            }
+            report(out, "diff_pair_multiple", s.of.spot, format!("net {} is in two differential pairs, {} and {}", s.of.net, first.pair, s.pair), "a net is one side of one pair: delete one of its two directives (edit.delete)").items.push(first.of.spot.item());
         }
     }
 }

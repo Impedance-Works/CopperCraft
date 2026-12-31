@@ -314,18 +314,30 @@ impl Section {
     }
 }
 
-/// `file` with its variants `was` turned into `now`, and what could not be written. Variants are
-/// matched by name, and one that is left over on both sides and does the same was renamed.
-pub fn patch(file: &[u8], was: &[Built], now: &[Built]) -> (Vec<u8>, Vec<String>) {
-    if was == now {
-        return (file.to_vec(), vec![]);
-    }
+/// For each variant of `now`, the one of `was` it came from: the one with its name, or one left
+/// over on both sides that does the same and so was renamed.
+fn renamed_from(was: &[Built], now: &[Built]) -> Vec<Option<usize>> {
     let mut from: Vec<Option<usize>> = now.iter().map(|n| was.iter().position(|w| w.name == n.name)).collect();
     for (k, n) in now.iter().enumerate() {
         if from[k].is_none() {
             from[k] = (0..was.len()).find(|w| !from.contains(&Some(*w)) && !n.parts.is_empty() && was[*w].parts == n.parts);
         }
     }
+    // Variants that change nothing all look the same, so one was renamed only if no other could be meant.
+    let gone: Vec<usize> = (0..was.len()).filter(|w| !from.contains(&Some(*w)) && was[*w].parts.is_empty()).collect();
+    let new: Vec<usize> = (0..now.len()).filter(|k| from[*k].is_none() && now[*k].parts.is_empty()).collect();
+    if let ([w], [k]) = (&gone[..], &new[..]) {
+        from[*k] = Some(*w);
+    }
+    from
+}
+
+/// `file` with its variants `was` turned into `now`, and what could not be written.
+pub fn patch(file: &[u8], was: &[Built], now: &[Built]) -> (Vec<u8>, Vec<String>) {
+    if was == now {
+        return (file.to_vec(), vec![]);
+    }
+    let from = renamed_from(was, now);
     let mut left = vec![];
     // An older file is not UTF-8: each byte stands for itself there and back.
     let utf8 = std::str::from_utf8(file);
@@ -430,4 +442,33 @@ pub fn patch(file: &[u8], was: &[Built], now: &[Built]) -> (Vec<u8>, Vec<String>
 /// What to say of the variants that were written: what a line cannot hold.
 pub fn warning(file: &str, left: &[String]) -> Option<String> {
     (!left.is_empty()).then(|| format!("{file}: {} not written, as the .PrjPcb has no line that can hold it: set it in Altium under Project > Variants if you need it", left.join(", ")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_renamed_empty_variant_keeps_its_section_and_output_names() {
+        let file = b"[Design]\r\nVersion=1.0\r\n\r\n[ProjectVariant1]\r\nUniqueID=ABC\r\nDescription=Full\r\nAllowFabrication=0\r\nParameterCount=0\r\nVariationCount=0\r\nParamVariationCount=0\r\n\r\n[OutputGroup1]\r\nOutputVariantName1=Full\r\n";
+        let was = [Built { name: "Full".into(), parts: BTreeMap::new() }];
+        let now = [Built { name: "Production".into(), parts: BTreeMap::new() }];
+        let (out, left) = patch(file, &was, &now);
+        assert!(left.is_empty(), "{left:?}");
+        let text = String::from_utf8(out).expect("UTF-8");
+        assert!(text.contains("UniqueID=ABC"), "{text}");
+        assert!(text.contains("Description=Production"), "{text}");
+        assert!(text.contains("OutputVariantName1=Production"), "{text}");
+        assert!(!text.contains("OutputVariantName1=Full"), "{text}");
+    }
+
+    #[test]
+    fn empty_variants_that_could_be_mixed_up_are_not_taken_as_renamed() {
+        let file = b"[Design]\r\nVersion=1.0\r\n\r\n[ProjectVariant1]\r\nUniqueID=ABC\r\nDescription=One\r\n\r\n[ProjectVariant2]\r\nUniqueID=DEF\r\nDescription=Two\r\n\r\n";
+        let empty = |name: &str| Built { name: name.into(), parts: BTreeMap::new() };
+        let (out, _) = patch(file, &[empty("One"), empty("Two")], &[empty("Three")]);
+        let text = String::from_utf8(out).expect("UTF-8");
+        assert!(text.contains("Description=Three"), "{text}");
+        assert!(!text.contains("UniqueID=ABC") && !text.contains("UniqueID=DEF"), "{text}");
+    }
 }

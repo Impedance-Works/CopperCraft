@@ -50,8 +50,6 @@ pub(super) fn draw<'a>(s: &'a mut Session, id: &str) -> Result<&'a mut Part> {
     edit(s, id)
 }
 
-/// Every pin of every unit (the one symbol of an ordinary part).
-
 /// Run `f` on unit `unit` (from 1; 1 for an ordinary part) of an open part's symbol. `symbol` is
 /// kept equal to the first unit, as the .cclib format and placing expect.
 pub(super) fn on_unit<T>(p: &mut Part, unit: Option<u32>, f: impl FnOnce(&mut sch::Symbol) -> Result<T>) -> Result<T> {
@@ -87,19 +85,7 @@ fn side_angle(side: &str) -> Result<f64> {
 }
 
 fn pin_type(t: &str) -> Result<sch::PinType> {
-    use sch::PinType::*;
-    Ok(match t.to_ascii_lowercase().replace([' ', '-'], "_").as_str() {
-        "in" | "input" => Input,
-        "out" | "output" => Output,
-        "bidir" | "io" | "inout" => Io,
-        "power" | "power_in" | "pwr" => Power,
-        "power_out" | "power_output" => PowerOutput,
-        "passive" | "nc" | "" => Passive,
-        "open_collector" | "oc" => OpenCollector,
-        "open_emitter" | "oe" => OpenEmitter,
-        "hiz" | "hi_z" | "tristate" => HiZ,
-        t => return Err(Error::Refused(format!("`{t}` is not a pin type (use in, out, bidir, power, power_out, passive, open_collector, open_emitter or hiz)"))),
-    })
+    coppercraft_parts::pintable::pin_type(t).map_err(Error::Refused)
 }
 
 fn pad_shape(s: &str) -> Result<pcb::PadShape> {
@@ -126,6 +112,19 @@ pub(super) fn fp_layer(l: &str) -> Result<pcb::Layer> {
     })
 }
 
+/// The full turn, the default end angle of an arc or circle.
+pub(super) fn full() -> f64 {
+    360.0
+}
+
+/// Two different points `a` and `b` for a shape named `what`.
+pub(super) fn ends(a: Option<P>, b: Option<P>, what: &str) -> Result<(Point, Point)> {
+    match (a, b) {
+        (Some(x), Some(y)) if x.pt() != y.pt() => Ok((x.pt(), y.pt())),
+        _ => Err(Error::Refused(format!("a {what} needs two different points `a` and `b`"))),
+    }
+}
+
 pub(super) fn next_item_id(f: &pcb::Footprint) -> u64 {
     f.items.iter().map(|i| i.id.0).max().unwrap_or(0) + 1
 }
@@ -133,11 +132,11 @@ pub(super) fn next_item_id(f: &pcb::Footprint) -> u64 {
 /// Pins with no pad of the same number and named pads with no pin, and the warning that names
 /// them (None when they match, or when the part has no pads yet).
 fn pin_pad_mismatch(p: &Part) -> (Vec<String>, Vec<String>, Option<String>) {
-    let pins: std::collections::BTreeSet<&str> = p.pins().map(|x| x.number.as_str()).collect();
-    let names: std::collections::BTreeSet<&str> = pads(&p.footprint).map(|x| x.name.as_str()).filter(|n| !n.is_empty()).collect();
+    let has_pads = !p.footprint.pad_names().is_empty();
+    let (pins, names) = p.footprint.unpaired(p.pins().map(|x| x.number.as_str()));
     let order = |v: &mut Vec<String>| v.sort_by_key(|n| (n.parse::<u64>().unwrap_or(u64::MAX), n.clone()));
-    let mut no_pad: Vec<String> = pins.iter().filter(|n| !names.contains(*n)).map(|n| n.to_string()).collect();
-    let mut no_pin: Vec<String> = names.iter().filter(|n| !pins.contains(*n)).map(|n| n.to_string()).collect();
+    let mut no_pad: Vec<String> = pins.into_iter().map(str::to_string).collect();
+    let mut no_pin: Vec<String> = names.into_iter().map(str::to_string).collect();
     order(&mut no_pad);
     order(&mut no_pin);
     let mut said = vec![];
@@ -147,7 +146,7 @@ fn pin_pad_mismatch(p: &Part) -> (Vec<String>, Vec<String>, Option<String>) {
     if !no_pin.is_empty() {
         said.push(format!("pads with no pin: {} (they stay unconnected; renumber the pin or the pad so they match)", no_pin.join(", ")));
     }
-    let warning = (!said.is_empty() && !names.is_empty()).then(|| said.join("; "));
+    let warning = (!said.is_empty() && has_pads).then(|| said.join("; "));
     (no_pad, no_pin, warning)
 }
 
@@ -604,7 +603,9 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
                     q.models_mut().for_each(|m| if let Some(now) = moved.paths.get(m) { m.clone_from(now) });
                     coppercraft_parts::whole_paths(dir, q.models_mut());
                 }
+                let id = q.id.clone();
                 s.add_project_part(q);
+                s.mark_from_project(&id);
             }
             s.set_project_footprints(&path);
         }

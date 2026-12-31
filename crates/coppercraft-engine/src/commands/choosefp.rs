@@ -1,10 +1,11 @@
 //! Choosing an existing footprint for a part open in the editor, or for a placed component.
 //! The footprint is always copied from a library part or a `.kicad_mod` file, never drawn here.
 
-pub(crate) use coppercraft_engine_core::footprints::chosen_id;
+pub use coppercraft_engine_core::footprints::chosen_id;
 use coppercraft_engine_core::footprints::{CHOICE, CHOICE_NAME};
+use super::sheets::set_param;
 use crate::{Command, Error, Result, Session, params};
-use coppercraft_model::{Param, pcb, sch};
+use coppercraft_model::{pcb, sch};
 use coppercraft_parts::{Part, Trust};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -20,11 +21,6 @@ pub fn pairing<'a>(pins: impl IntoIterator<Item = &'a str>, fp: &'a pcb::Footpri
     let (pins, pads) = fp.unpaired(pins);
     let own = |names: Vec<&str>| names.into_iter().map(str::to_string).collect();
     (own(pins), own(pads))
-}
-
-/// The id of the library part (or `footprint:NAME`) whose footprint was chosen for a placed component.
-pub fn chosen_part(c: &sch::Component) -> Option<&str> {
-    chosen_id(c)
 }
 
 /// The pin numbers of every unit of placed component `designator`.
@@ -129,7 +125,7 @@ pub(super) fn same_pads(a: &pcb::Footprint, b: &pcb::Footprint) -> bool {
 /// What footprint `c` has when alternate part `alt` has another, or one of that name with other pads.
 pub(super) fn another_land(s: &Session, c: &sch::Component, alt: &Part) -> Option<String> {
     let named = c.footprints.first().map_or("", |f| f.trim());
-    if !named.is_empty() && named != alt.footprint.name {
+    if !named.is_empty() && !named.eq_ignore_ascii_case(&alt.footprint.name) {
         return Some(named.to_string());
     }
     land(s, c).filter(|p| !same_pads(&p.footprint, &alt.footprint)).map(|p| format!("the {} with other pads", p.footprint.name))
@@ -174,8 +170,8 @@ pub(super) fn rename(c: &mut sch::Component, old: &str, to: &str) -> bool {
         (*f, hit) = (to.to_string(), true);
     }
     if let Some(id) = chosen.filter(|_| hit) {
-        set_param(&mut c.params, CHOICE_NAME, to);
-        if super::footprint::is_footprint(&id) { set_param(&mut c.params, CHOICE, &super::footprint::id_of(to)) }
+        set_param(&mut c.params, CHOICE_NAME, to.to_string());
+        if super::footprint::is_footprint(&id) { set_param(&mut c.params, CHOICE, super::footprint::id_of(to)) }
     }
     hit
 }
@@ -184,7 +180,7 @@ pub(super) fn rename(c: &mut sch::Component, old: &str, to: &str) -> bool {
 /// footprint it was given. Whether it named the old one.
 pub(super) fn rename_part(c: &mut sch::Component, old: &str, to: &str) -> bool {
     let chosen = chosen_id(c).is_some_and(|id| id.eq_ignore_ascii_case(old));
-    if chosen { set_param(&mut c.params, CHOICE, to) }
+    if chosen { set_param(&mut c.params, CHOICE, to.to_string()) }
     let placed = c.lib_ref.eq_ignore_ascii_case(old);
     if placed { c.lib_ref = to.to_string() }
     if c.attrs.design_item_id.eq_ignore_ascii_case(old) { c.attrs.design_item_id = to.to_string() }
@@ -196,13 +192,6 @@ pub(super) fn forget(c: &mut sch::Component) {
     c.params.retain(|p| p.name != CHOICE && p.name != CHOICE_NAME);
 }
 
-fn set_param(ps: &mut Vec<Param>, name: &str, value: &str) {
-    match ps.iter_mut().find(|p| p.name.eq_ignore_ascii_case(name)) {
-        Some(p) => p.value = value.to_string(),
-        None => ps.push(Param { name: name.into(), value: value.into() }),
-    }
-}
-
 /// Record on a placed component that it now has `new`'s footprint, and what that does to its
 /// trust: a footprint other than the one its own part was made with is Unverified.
 pub(super) fn record(c: &mut sch::Component, new: &Part, own: Option<&Part>) {
@@ -210,9 +199,9 @@ pub(super) fn record(c: &mut sch::Component, new: &Part, own: Option<&Part>) {
         Some(own) if same_land(&own.footprint, &new.footprint) => own.trust(),
         _ => Trust::Unverified,
     };
-    set_param(&mut c.params, CHOICE, &new.id);
-    set_param(&mut c.params, CHOICE_NAME, &new.footprint.name);
-    set_param(&mut c.params, "Verified", trust.label());
+    set_param(&mut c.params, CHOICE, new.id.clone());
+    set_param(&mut c.params, CHOICE_NAME, new.footprint.name.clone());
+    set_param(&mut c.params, "Verified", trust.label().to_string());
 }
 
 /// The library part to take a footprint from: a part id, or a footprint name.
@@ -241,7 +230,7 @@ fn use_closed(s: &mut Session, id: &str, v: Value) -> Result<Value> {
     Ok(out)
 }
 
-cmd!(PART_FOOTPRINT_USE, "part.footprint.use", "Choose Footprint", "Link a part to an existing footprint: `from` is a library part id, a footprint name (refused, naming the parts, when footprints with different pads have it; `library`, as footprint.list gives it, says which is meant), a `.kicad_mod` file, or \"\" for no footprint. Its real pads and drawing are taken. The answer names pins with no pad, pads with no pin, and what of a `.kicad_mod` file has no equivalent here. The part becomes Unverified. A part open in the editor is changed there, so save it with part.save; one that is not open is saved in its library at once, and `path` says where.", edits: true, effect: Files,
+cmd!(PART_FOOTPRINT_USE, "part.footprint.use", "Choose Footprint", "Link a part to an existing footprint: `from` is a library part id, a footprint name (refused, naming the parts, when footprints with different pads have it; `library`, as footprint.list gives it, says which is meant), a `.kicad_mod` file, or \"\" for no footprint. Its real pads and drawing are taken. The answer names pins with no pad, pads with no pin, and what of a `.kicad_mod` file has no equivalent here. A `.kicad_mod` file over 1 GB is refused before it is read, naming the file, its size and the limit. The part becomes Unverified. A part open in the editor is changed there, so save it with part.save; one that is not open is saved in its library at once, and `path` says where.", edits: true, effect: Files,
     example: json!({"part": "RES-0603-WIDE", "from": "RES-0805"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -370,5 +359,17 @@ mod tests {
         let r = s.run("pcb.update_from_schematic", json!({})).unwrap();
         assert!(pin_warnings(&r).is_empty(), "{r}");
         assert_eq!(pad_net(&s, "A4B9").as_deref(), Some("VBUS"));
+    }
+
+    #[test]
+    fn an_alternate_footprint_name_is_compared_without_case() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        let placed = s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [0, 0], "designator": "R1"})).unwrap();
+        let id = placed["id"].as_u64().unwrap();
+        s.run("sch.set_property", json!({"sheet": 0, "id": id, "name": "footprint", "value": "r_0603_1608metric"})).unwrap();
+        s.run("project.variant.add", json!({"name": "Lite"})).unwrap();
+        let r = s.run("project.variant.alternate", json!({"variant": "Lite", "designator": "R1", "part": "RES-0603"})).unwrap();
+        assert!(!r.to_string().contains("has footprint"), "{r}");
     }
 }

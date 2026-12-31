@@ -14,16 +14,26 @@ pub(super) fn is_library(text: &str) -> bool {
     text.lines().find(|l| !l.trim().is_empty()).is_some_and(|l| l.contains("\"format\":\"cclib "))
 }
 
-/// Merge two libraries changed from `base`, which is empty where both sides added theirs. One that
-/// cannot be read is a conflict, whatever is preferred.
+/// Merge two libraries changed from `base`, which is empty where both sides added theirs. A side
+/// with no text is a deleted library. One that cannot be read is a conflict, whatever is preferred.
 pub(super) fn merge(base: &str, ours: &str, theirs: &str, prefer: Option<&str>) -> Merged {
     let empty = format!("{{\"format\":\"{FORMAT}\"}}\n");
-    let read = |text: &str, whose: &str| parse_all(text).map_err(|e| format!("{whose} library cannot be read ({e}): take a version of the file that opens, or mend it, and merge again"));
-    let base = if base.trim().is_empty() { empty.as_str() } else { base };
+    let read = |text: &str, whose: &str| {
+        let text = if text.trim().is_empty() { empty.as_str() } else { text };
+        parse_all(text).map_err(|e| format!("{whose} library cannot be read ({e}): take a version of the file that opens, or mend it, and merge again"))
+    };
     let (o, a, b) = match (read(base, "the common"), read(ours, "our"), read(theirs, "their")) {
         (Ok(o), Ok(a), Ok(b)) => (o, a, b),
         (Err(e), ..) | (_, Err(e), _) | (.., Err(e)) => return unread(ours, theirs, e),
     };
+    let deleted = |text: &str| text.trim().is_empty();
+    if !deleted(base) && deleted(ours) != deleted(theirs) && let Some(side) = prefer {
+        let survivor = if deleted(ours) { &b } else { &a };
+        if *survivor != o {
+            let picked = if side == "theirs" { &b } else { &a };
+            return Merged { text: text_with(&picked.parts, &picked.footprints), conflicts: vec![], ids: vec![] };
+        }
+    }
     let mut conflicts = vec![];
     let (po, pa, pb) = (parts(&o), parts(&a), parts(&b));
     let (mut all, mut disputed) = (vec![], BTreeSet::new());
@@ -132,4 +142,33 @@ fn marked(text: &str, disputed: &BTreeSet<String>) -> String {
         mark(ours.as_ref(), theirs.as_ref(), &mut out);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use coppercraft_parts::builtin;
+    use coppercraft_parts::cclib::to_text;
+
+    fn part(id: &str) -> Part {
+        builtin().into_iter().find(|p| p.id == id).unwrap()
+    }
+
+    #[test]
+    fn a_library_deleted_on_one_side_merges_its_parts() {
+        let have = [part("CAP-0603"), part("RES-0603")];
+        let base = to_text(&have);
+        let changed = to_text(&[have[0].clone(), Part { description: "ours".into(), ..have[1].clone() }]);
+        assert_eq!(merge(&base, &changed, "", None).conflicts, ["part RES-0603 was changed on our side and deleted on theirs"]);
+        assert_eq!(merge(&base, "", &changed, None).conflicts, ["part RES-0603 was deleted on our side and changed on theirs"]);
+        let m = merge(&base, &base, "", None);
+        assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+        assert!(parse_all(&m.text).unwrap().parts.is_empty());
+        let m = merge(&base, &changed, "", Some("ours"));
+        assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+        assert_eq!(parse_all(&m.text).unwrap().parts[1].description, "ours");
+        let m = merge(&base, &changed, "", Some("theirs"));
+        assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+        assert!(parse_all(&m.text).unwrap().parts.is_empty());
+    }
 }

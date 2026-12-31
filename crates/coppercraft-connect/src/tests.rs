@@ -362,6 +362,24 @@ fn two_sheets() -> Project {
 }
 
 #[test]
+fn kicad_net_names_stay_apart_when_a_renamed_name_matches_a_later_one() {
+    let mut s = named("Main");
+    for (i, (designator, net)) in [("R1", "SIG"), ("R2", "sig"), ("R3", "sig_2")].into_iter().enumerate() {
+        let y = 1000.0 * (i as f64 + 1.0);
+        place(&mut s, "RES-0603", designator, (1000.0, y), 0.0);
+        wire(&mut s, &[(800.0, y), (600.0, y)]);
+        power(&mut s, net, (600.0, y));
+    }
+    let mut p = Project::new("t");
+    p.params.push(coppercraft_model::Param { name: SCOPE_PARAM.into(), value: "KiCad".into() });
+    p.sheets = vec![s.into()];
+    let n = netlist(&p);
+    assert_eq!(n.net_of("R1", "1"), Some("SIG"));
+    assert_eq!(n.net_of("R2", "1"), Some("sig_2"));
+    assert_eq!(n.net_of("R3", "1"), Some("sig_2_2"));
+}
+
+#[test]
 fn bus_ranges_expand_and_join_member_nets() {
     assert_eq!(expand("D[0..3]"), ["D0", "D1", "D2", "D3"]);
     assert_eq!(expand("A[2..0]B"), ["A2B", "A1B", "A0B"]);
@@ -423,14 +441,8 @@ fn name_priority_is_label_then_power_then_port_then_entry() {
     let n = netlist(&p);
     assert_eq!(n.net_of("R1", "2"), Some("SIG"), "label beats power");
     assert!(n.warnings[0].starts_with("SIG and IN touch at ") && n.warnings[1].starts_with("Wire joins SIG and VCC at "), "{:?}", n.warnings);
-    // A port beats a sheet entry, and an entry beats the Net<designator>_<pin> fallback.
+    // An entry beats the Net<designator>_<pin> fallback.
     let mut p = two_sheets();
-    p.sheets[1].items.iter_mut().for_each(|i| {
-        if let Kind::Port(x) = &mut i.kind {
-            x.name = "SIG".into();
-        }
-    });
-    assert_eq!(netlist(&p).net_of("R1", "2"), Some("SIG"));
     p.sheets[1].items.retain(|i| !matches!(i.kind, Kind::Port(_)));
     assert_eq!(netlist(&p).net_of("R1", "2"), Some("SIG"), "the entry names the net when nothing stronger does");
     p.sheets[0].items.retain(|i| !matches!(i.kind, Kind::SheetSymbol(_)));

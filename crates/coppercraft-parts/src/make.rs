@@ -1,8 +1,9 @@
 //! Making a part that is not in the library: a pin table becomes a symbol, a generator name
 //! becomes a footprint, and the two are checked against each other.
 
-use crate::generate::{Side, footprint_for, ic_symbol};
-use crate::{Part, pin_type_name};
+use crate::generate::{Side, ic_symbol};
+use crate::pintable::is_ground;
+use crate::Part;
 use coppercraft_model::pcb::{Footprint, Kind};
 use coppercraft_model::sch::{PinType, Symbol};
 use coppercraft_model::{Param, geom::mil};
@@ -66,13 +67,6 @@ impl Kind2 {
     }
 }
 
-fn is_ground(name: &str) -> bool {
-    let n = name.to_ascii_uppercase();
-    ["GND", "VSS", "AGND", "DGND", "PGND", "EP", "PAD", "THERMAL"].iter().any(|g| n == *g || n.starts_with(g) && n[g.len()..].chars().all(|c| !c.is_alphabetic()))
-        || n.starts_with("GND")
-        || n.starts_with("VSS")
-}
-
 fn is_supply(name: &str) -> bool {
     let n = name.to_ascii_uppercase();
     ["VCC", "VDD", "VIN", "VBUS", "VBAT", "AVCC", "AVDD", "VDDA", "V+", "VREF", "3V3", "5V", "VCCA", "VIO"].iter().any(|g| n.starts_with(g))
@@ -92,6 +86,40 @@ pub fn guess_kind(name: &str) -> Kind2 {
     }
 }
 
+/// Split a pin table row at commas, tabs or semicolons (or spaces when it has none), keeping a
+/// separator inside quotes in its field and dropping the quotes. A doubled quote is one quote.
+/// None when a quote is never closed.
+fn split_row(line: &str, spaced: bool) -> Option<Vec<String>> {
+    let mut cols = vec![];
+    let mut cur = String::new();
+    let mut quoted = false;
+    let mut it = line.chars().peekable();
+    while let Some(c) = it.next() {
+        // A quote counts only where it starts a cell, so an inch mark in a name stays.
+        if c == '"' && (quoted || cur.trim().is_empty()) {
+            if quoted && it.peek() == Some(&'"') {
+                cur.push('"');
+                it.next();
+            } else {
+                quoted = !quoted;
+            }
+        } else if !quoted && (if spaced { c.is_whitespace() } else { matches!(c, ',' | '\t' | ';') }) {
+            let t = cur.trim();
+            if !spaced || !t.is_empty() {
+                cols.push(t.to_string());
+            }
+            cur.clear();
+        } else {
+            cur.push(c);
+        }
+    }
+    let t = cur.trim();
+    if !spaced || !t.is_empty() || cols.is_empty() {
+        cols.push(t.to_string());
+    }
+    (!quoted).then_some(cols)
+}
+
 /// Parse a pasted pin table: `number, name, type, side` per line, separated by commas, tabs or
 /// semicolons. A header line is skipped. The type may be left out (it is then guessed from the
 /// name, and the second return value lists the pin numbers that were guessed).
@@ -103,7 +131,14 @@ pub fn parse_pin_table(text: &str) -> Result<(Vec<PinSpec>, Vec<String>), String
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let cols: Vec<&str> = if line.contains([',', '\t', ';']) { line.split([',', '\t', ';']).map(str::trim).collect() } else { line.split_whitespace().collect() };
+        let open = || format!("line {}: `{line}` has a quote that is not closed", i + 1);
+        let mut cols = split_row(line, false).ok_or_else(open)?;
+        if cols.len() < 2 {
+            let spaced = split_row(line, true).ok_or_else(open)?;
+            if spaced.len() > cols.len() {
+                cols = spaced;
+            }
+        }
         if cols.len() < 2 {
             return Err(format!("line {}: `{line}` needs at least a pin number and a name (number, name, type)", i + 1));
         }
@@ -114,7 +149,7 @@ pub fn parse_pin_table(text: &str) -> Result<(Vec<PinSpec>, Vec<String>), String
             Some(t) => Kind2::parse(t).ok_or_else(|| format!("line {}: type `{t}` is not one of in, out, bidir, power_in, power_out, passive, nc", i + 1))?,
             None => {
                 guessed.push(cols[0].to_string());
-                guess_kind(cols[1])
+                guess_kind(&cols[1])
             }
         };
         let side = match cols.get(3).filter(|c| !c.is_empty()) {
@@ -289,15 +324,6 @@ pub fn make_part(mut r: Recipe) -> Result<Part, String> {
     Ok(Part { id, mpn: r.mpn, manufacturer: r.manufacturer, description: r.description, prefix, params, symbol, footprint: r.footprint, datasheet: ds, ..Default::default() })
 }
 
-/// A footprint from a generator, with the error text ready to show.
-pub fn generated(generator: &str, params: &serde_json::Value) -> Result<Footprint, String> {
-    footprint_for(generator, params)
-}
-
-pub fn kind_name(p: PinType) -> &'static str {
-    pin_type_name(p)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -309,6 +335,27 @@ mod tests {
         assert_eq!(p[0].kind, Kind2::PowerIn);
         assert_eq!(g, vec!["1", "3"]);
         assert!(parse_pin_table("1, A, wobble").unwrap_err().contains("line 1"));
+    }
+
+    #[test]
+    fn quoted_pin_names_lose_quotes_and_keep_commas() {
+        let (p, _) = parse_pin_table("1,\"VCC\",power_in\n2,\"IN+, filtered\",in").unwrap();
+        assert_eq!(p[0].name, "VCC");
+        assert_eq!(p[1].name, "IN+, filtered");
+        let (w, _) = parse_pin_table("1 \"VCC\" power_in\n2 \"A B\" in").unwrap();
+        assert_eq!((w[0].name.as_str(), w[1].name.as_str()), ("VCC", "A B"));
+        let (inch, _) = parse_pin_table("1,3\" sense,in\n2,A,in").unwrap();
+        assert_eq!((inch[0].name.as_str(), inch[0].kind), ("3\" sense", Kind2::In));
+        assert!(parse_pin_table("1,\"VCC,power_in").unwrap_err().contains("quote that is not closed"));
+    }
+
+    #[test]
+    fn negative_supplies_and_ground_names_are_guessed_as_power() {
+        for name in ["VEE", "V-", "0V", "AGND", "THERMAL", "GND", "VSS", "EP", "PAD", "GROUND"] {
+            assert_eq!(guess_kind(name), Kind2::PowerIn, "{name}");
+        }
+        let (p, _) = parse_pin_table("1, VEE\n2, V-\n3, 0V").unwrap();
+        assert!(p.iter().all(|r| r.kind == Kind2::PowerIn));
     }
 
     #[test]

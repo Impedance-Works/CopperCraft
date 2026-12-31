@@ -12,6 +12,8 @@ zone connection are rules for a pad class (`PadClearance_…`, `PadConnect_…`)
 In the app, File > Save on a project opened from KiCad files asks once for each project whether to save into those files or make a CopperCraft project; opening the KiCad files again asks again. Nothing is written before the answer. Cancel or Esc writes nothing and the next Save asks again. Save As and exports do not answer that question: Save As writes a CopperCraft project where you pick and leaves the KiCad files alone. Export > KiCad Project writes where it is told and lists the folder and files first: a new or empty folder gets a copy from the KiCad originals or the kept copies, while the KiCad files' own folder is overwritten without a backup (the button then says Overwrite and Export); File > Save to KiCad Files is the explicit save into the originals after a backup. File > Convert to CopperCraft... opens the Convert window for a project imported from KiCad or Altium that has no `.ccprj` yet (also from the offer in the Projects panel, even after it is hidden); nothing is written until Convert, which writes the new `.ccprj` and its documents in a new or empty folder, leaving the original files untouched. If the imported project's files cannot be found, Messages says so and asks to open the imported project from its folder again; nothing is written.
 `project.compare_kicad {"a": "design", "b": "kicad"}` lists every object and field that differs between two KiCad projects (`same: true` when none does), with nothing written: use it to show what an export or an edit in KiCad changed.
 
+A KiCad project, schematic, board or rules file over 1 GB is refused before it is read, naming the file, its size and the limit; open it in KiCad and remove what you do not need, or split it into smaller files, then import again.
+
 ## Altium
 
 Starting from an Altium design: `project.import_altium {"path": "design.PrjPcb"}` (or one .SchDoc/.PcbDoc) loads it
@@ -28,7 +30,7 @@ of the last 10 imports in its own data folder; without that copy `here` is null 
 A track, arc, fill or region that Altium marks as a keepout is a keepout region here, never copper, and goes back to Altium as a keepout.
 One that keeps out only some kinds of object in Altium, such as pads, does so in `pcb.drc` too; pours and the router stay out of every keepout, and `warnings` counts these. A project imported by an older
 CopperCraft still has them as copper: import it again.
-It also names parts with a special Altium type (such as No BOM), which come in as Standard: set each one with `sch.set_property` (`type`).
+It reads Altium's part types, and names parts whose type number it does not know, which come in as Standard: set each one with `sch.set_property` (`type`).
 Vias and pads keep the sides Altium leaves bare of solder mask, and go back the same. A solder mask rule with Tented on covers the vias that follow it; pads, and vias with a mask setting of their own, keep theirs, and the import says so. A via made here is covered (tented) on both sides.
 Regions and fills that Altium leaves bare of mask, or puts paste on, come in with an area on the solder mask or paste layer beside them. It is an object of its own:
 moving, turning, mirroring or copying the copper takes it along (edit.move, pcb.drag, edit.rotate, edit.mirror, edit.copy, edit.duplicate), but edit.delete and edit.align do not, so list both there. Deleting it covers the copper in Altium too; a change to its shape is not written back.

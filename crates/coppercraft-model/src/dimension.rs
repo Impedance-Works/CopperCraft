@@ -94,6 +94,7 @@ pub enum DimUnit {
     Mm,
     Mil,
     In,
+    Cm,
 }
 
 impl DimUnit {
@@ -102,6 +103,7 @@ impl DimUnit {
             DimUnit::Mm => "mm",
             DimUnit::Mil => "mil",
             DimUnit::In => "in",
+            DimUnit::Cm => "cm",
         }
     }
 
@@ -110,6 +112,7 @@ impl DimUnit {
             "mm" => Some(DimUnit::Mm),
             "mil" | "mils" | "th" => Some(DimUnit::Mil),
             "in" | "inch" | "inches" => Some(DimUnit::In),
+            "cm" => Some(DimUnit::Cm),
             _ => None,
         }
     }
@@ -119,6 +122,7 @@ impl DimUnit {
             DimUnit::Mm => 1e6,
             DimUnit::Mil => 25_400.0,
             DimUnit::In => 25_400_000.0,
+            DimUnit::Cm => 1e7,
         }
     }
 }
@@ -417,13 +421,7 @@ impl Dimension {
             }
             DimKind::Radial => vec![dist(p[0], p[1])],
             DimKind::Diameter => vec![2.0 * dist(p[0], p[1])],
-            DimKind::Baseline => {
-                let u = self.dir();
-                let mut v: Vec<f64> = p[1..].iter().map(|q| dot(*q - p[0], u).abs()).collect();
-                v.sort_by(f64::total_cmp);
-                v
-            }
-            DimKind::Datum => {
+            DimKind::Baseline | DimKind::Datum => {
                 let u = self.dir();
                 let mut v: Vec<f64> = p[1..].iter().map(|q| dot(*q - p[0], u).abs()).collect();
                 v.sort_by(f64::total_cmp);
@@ -513,7 +511,7 @@ impl Dimension {
         let stroke = (self.text_height / 8).max(mm(0.1).min(width));
         let mut out: Vec<Kind> = lines.into_iter().map(|(a, b)| Kind::Track { layer, a, b, width }).collect();
         out.extend(arcs.into_iter().map(|arc| Kind::Arc { layer, arc, width }));
-        out.extend(labels.into_iter().map(|((at, angle), text)| Kind::Text(Text { layer, at, text, height: self.text_height, stroke, angle, mirror: false, font: Default::default(), text_box: None })));
+        out.extend(labels.into_iter().map(|((at, angle), text)| Kind::Text(Text { layer, at, text, height: self.text_height, width: None, stroke, angle, mirror: false, font: Default::default(), text_box: None })));
         out
     }
 
@@ -634,9 +632,7 @@ impl Dimension {
             DimKind::Ordinate => {
                 let u = self.dir();
                 let (origin, n) = (p[0], (-u.1, u.0));
-                // The leaders run across the measuring direction, out past every point.
-                let furthest = p.iter().map(|q| dot(*q - origin, n)).fold(0.0_f64, f64::max);
-                let offset = if self.offset != 0 { self.offset as f64 } else { furthest + mm(3.0) as f64 };
+                let offset = self.ordinate_offset();
                 let out = if offset < 0.0 { (-n.0, -n.1) } else { n };
                 let gap = mm(0.5) as f64;
                 let (mut lines, mut out_labels) = (vec![], vec![]);
@@ -688,8 +684,22 @@ impl Dimension {
         r
     }
 
+    /// How far an Ordinate dimension's common line is from its origin, across the measuring
+    /// direction: where it was put, else 3 mm past the furthest point.
+    fn ordinate_offset(&self) -> f64 {
+        if self.offset != 0 {
+            return self.offset as f64;
+        }
+        let (u, origin) = (self.dir(), self.anchor());
+        self.points.iter().map(|q| dot(*q - origin, (-u.1, u.0))).fold(0.0_f64, f64::max) + mm(3.0) as f64
+    }
+
     /// Move, turn or flip it as `pl` moves points (mirror about the y axis, turn, then shift).
     pub fn transform(&mut self, pl: &Placement) {
+        if pl.mirror && self.kind == DimKind::Ordinate {
+            // The place worked out for the line is on one side only: keep it before the flip.
+            self.offset = self.ordinate_offset().round() as Coord;
+        }
         for q in self.points.iter_mut().chain(self.label_at.iter_mut()) {
             *q = pl.apply(*q);
         }
@@ -844,10 +854,26 @@ mod tests {
     }
 
     #[test]
+    fn a_mirrored_ordinate_keeps_its_common_line_beyond_the_points() {
+        let mut o = Dimension::new(DimKind::Ordinate, Layer::Mechanical(1), vec![pt(0, 0), pt(mm(5.0), mm(3.0)), pt(mm(20.0), mm(8.0))]);
+        o.transform(&Placement { at: pt(0, 0), rotation: 0.0, mirror: true });
+        assert_eq!(o.labels(), vec!["0", "5.00 mm", "20.00 mm"]);
+        let k = o.shapes();
+        let t = tracks(&k);
+        assert_eq!((t.len(), texts(&k).len()), (3, 3));
+        assert!(t.iter().all(|(_, b)| b.y == mm(11.0)), "{t:?}");
+        // Points all on the origin line: the common line stays where it was drawn too.
+        let mut flat = Dimension::new(DimKind::Ordinate, Layer::Mechanical(1), vec![pt(0, 0), pt(mm(10.0), 0), pt(mm(20.0), 0)]);
+        flat.transform(&Placement { at: pt(0, 0), rotation: 0.0, mirror: true });
+        let k = flat.shapes();
+        assert!(tracks(&k).iter().all(|(_, b)| b.y == mm(3.0)), "{k:?}");
+    }
+
+    #[test]
     fn moving_turning_and_flipping_keep_the_measurement() {
         let mut d = Dimension::new(DimKind::Linear, Layer::Mechanical(1), vec![pt(0, 0), pt(mm(10.0), 0)]);
         let before = d.bbox();
-        d.shift(pt(mm(5.0), mm(1.0)));
+        d.transform(&Placement { at: pt(mm(5.0), mm(1.0)), rotation: 0.0, mirror: false });
         assert_eq!(d.bbox().min, before.min + pt(mm(5.0), mm(1.0)));
         d.transform(&Placement { at: pt(0, 0), rotation: 90.0, mirror: false });
         assert_eq!((d.angle.round(), d.label()), (90.0, "10.00 mm".to_string()));
