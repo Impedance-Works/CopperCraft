@@ -479,8 +479,17 @@ fn clear(dir: &Path, goes: impl Fn(&str) -> bool) {
     }
 }
 
+/// The projects the lists on disk name now: Recent, then the pins.
+fn listed(data: &Path) -> Vec<PathBuf> {
+    let text = |name: &str| std::fs::read_to_string(data.join(name)).unwrap_or_default();
+    text("recent.txt").lines().filter_map(|l| l.split_once('\t').map(|(_, p)| PathBuf::from(p)))
+        .chain(text("pinned.txt").lines().filter(|l| !l.is_empty()).map(PathBuf::from))
+        .collect()
+}
+
 fn work(dir: &Path, queue: &Receiver<Job>, tx: &Sender<News>, drawn: &AtomicUsize, making: &Making) {
     let hash = |path: &Path| file(dir, path).file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let data = dir.parent().unwrap_or(dir);
     for job in queue {
         match job {
             // The project was only opened.
@@ -517,9 +526,15 @@ fn work(dir: &Path, queue: &Receiver<Job>, tx: &Sender<News>, drawn: &AtomicUsiz
                 };
                 let _ = tx.send(News::Staged(staging, ended != Some(Ended::Unsaved)));
             }
-            Job::Remove(path) => clear(dir, |h| h == hash(&path)),
+            Job::Remove(path) => {
+                if !listed(data).contains(&path) {
+                    clear(dir, |h| h == hash(&path));
+                }
+            }
             Job::Keep(kept) => {
-                let kept: Vec<String> = kept.iter().map(|p| hash(p)).collect();
+                let mut paths = kept;
+                paths.extend(listed(data));
+                let kept: Vec<String> = paths.iter().map(|p| hash(p)).collect();
                 clear(dir, |h| !kept.iter().any(|k| k == h));
             }
             #[cfg(test)]
