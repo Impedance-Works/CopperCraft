@@ -433,9 +433,6 @@ impl Shell {
     pub(super) fn v3_canvas(&mut self, ui: &mut Ui, wheel_over_panel: bool) -> bool {
         let Some(view) = self.v3_view() else { return false };
         let mut s = st();
-        if !s.on.contains_key(&view) {
-            return false;
-        }
         let timing_enabled = timing();
         // Timing runs: rebuild every 30th frame as an edit would, and select another part and
         // pick at the centre every 10th, as a click does.
@@ -643,7 +640,7 @@ impl Shell {
         let Some(v) = s.on.get_mut(&view) else { return false };
         let Some(cam) = v.cam.as_ref() else { return false };
         let rough = moving || v.roll.is_some() || device_moving || (!wheel_over_panel && ui.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO));
-        let draw = Draw { b3: &b3, cam, rev: v.rev, lit: &lit, bodies, rough, wait: timing, time: timing, reselect };
+        let draw = Draw { b3: &b3, cam, rev: v.rev, lit: &lit, bodies, rough, time: timing, reselect };
         let (path, _) = v.picture.paint(ui, rect, rs, &draw);
         let busy = if stale { Some("Updating 3D view…") } else { (b3.loading > 0).then_some("Loading component models…") };
         if let Some(text) = busy {

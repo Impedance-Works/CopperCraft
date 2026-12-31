@@ -107,7 +107,7 @@ impl Shell {
 
     /// The pairs of the Differential Pairs Editor, as the Object Class Explorer lists them.
     fn pair_classes(&mut self, ui: &mut Ui) {
-        let Some(bi) = self.pn_board() else {
+        let Some(bi) = self.board_index() else {
             ui.weak("Open a PCB document");
             return;
         };
@@ -123,7 +123,7 @@ impl Shell {
 
     /// Make, rename and delete net classes and move nets in and out of them.
     fn pn_classes(&mut self, ui: &mut Ui) {
-        let Some(bi) = self.pn_board() else {
+        let Some(bi) = self.board_index() else {
             ui.weak("Open a PCB document");
             return;
         };
@@ -240,7 +240,7 @@ mod tests {
         s.dispatch("pcb.layer_stack");
         assert_eq!(s.docs.len(), before + 1, "a second D,K shows the same tab");
         let tab = s.active;
-        s.dt_close_for_test(tab);
+        s.st_close(tab);
         assert_eq!(s.docs.len(), before, "closing the tab leaves the board");
         assert!(!s.open_panels.iter().any(|p| p.contains("layer_stack")), "no docked stack panel");
         assert!(!crate::shell::outline::Ui::load().panels.iter().any(|p| p.label == "Layer Stack Manager"));

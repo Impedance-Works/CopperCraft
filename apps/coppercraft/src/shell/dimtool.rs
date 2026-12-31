@@ -11,7 +11,7 @@ use super::tool_rows;
 use super::Shell;
 use super::tools::{Click, Tool};
 use crate::view;
-use coppercraft_model::geom::{Point, to_mm};
+use coppercraft_model::geom::Point;
 use coppercraft_model::pcb;
 use egui::{Color32, Stroke};
 use serde_json::json;
@@ -234,7 +234,7 @@ impl Shell {
             }
             (Kind::Angular, [c, a, b]) => {
                 let radius = ((at - *c).x as f64).hypot((at - *c).y as f64).round() as i64;
-                self.engine("pcb.place.dimension.angular_dimension", json!({"board": board, "center": p(c), "a": p(a), "b": p(b), "radius": radius, "layer": layer, "precision": precision.min(2)}));
+                self.engine("pcb.place.dimension.angular_dimension", json!({"board": board, "center": p(c), "a": p(a), "b": p(b), "radius": radius, "layer": layer, "precision": precision}));
                 self.tool = Tool::Dimension { points: vec![] };
             }
             (Kind::Center, [c]) => {
@@ -304,7 +304,7 @@ impl Shell {
                     let r = dist(*c, at);
                     let pts: Vec<_> = (0..=48).map(|i| sa + sweep * i as f64 / 48.0).map(|t| xf.p(*c + coppercraft_model::geom::pt((r * t.cos()) as i64, (r * t.sin()) as i64))).collect();
                     p.add(egui::Shape::line(pts, st));
-                    p.text(xf.p(at) + egui::vec2(10.0, -14.0), egui::Align2::LEFT_BOTTOM, format!("{:.1} deg", sweep.to_degrees()), font, col);
+                    p.text(xf.p(at) + egui::vec2(10.0, -14.0), egui::Align2::LEFT_BOTTOM, format!("{:.*} deg", self.dimtool.precision, sweep.to_degrees()), font, col);
                 }
                 return true;
             }
@@ -331,14 +331,11 @@ impl Shell {
             _ => {}
         }
         match points.as_slice() {
-            [] => {
-                p.circle_stroke(xf.p(at), 4.0, st);
-            }
             [a] => {
                 p.line_segment([xf.p(*a), xf.p(at)], st);
                 let u = along(self.dimtool.dir, *a, at);
                 let l = ((at - *a).x as f64 * u.0 + (at - *a).y as f64 * u.1).abs();
-                p.text(xf.p(at) + egui::vec2(10.0, -14.0), egui::Align2::LEFT_BOTTOM, format!("{:.2} mm", to_mm(l as i64)), font, col);
+                p.text(xf.p(at) + egui::vec2(10.0, -14.0), egui::Align2::LEFT_BOTTOM, format!("{:.*} {}", self.dimtool.precision, self.dim_value(l), self.dimtool.unit), font, col);
             }
             [a, b] => {
                 let u = along(self.dimtool.dir, *a, *b);
@@ -449,10 +446,81 @@ impl Shell {
             "vertical" => self.dimtool.dir = Dir::Vertical,
             "aligned" => self.dimtool.dir = Dir::Aligned,
             "auto" => self.dimtool.dir = Dir::Auto,
+            "mm" => self.dimtool.unit = "mm",
             "mil" => self.dimtool.unit = "mil",
             "in" => self.dimtool.unit = "in",
-            _ => self.dimtool.unit = "mm",
+            _ => return false,
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use coppercraft_model::geom::pt;
+
+    fn preview_texts(shell: &Shell, at: Point) -> Vec<String> {
+        let ctx = egui::Context::default();
+        let xf = crate::view::Xf { screen: egui::pos2(100.0, 100.0), centre: egui::Pos2::ZERO, zoom: 0.1 };
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            shell.dim_draw(ui.painter(), &xf, at);
+        });
+        out.textures_delta.clear();
+        out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t.galley.text().to_string()) } else { None }).collect()
+    }
+
+    #[test]
+    fn the_one_point_preview_follows_the_unit_and_decimals() {
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.tool = Tool::Dimension { points: vec![pt(0, 0)] };
+        shell.dimtool.dir = Dir::Horizontal;
+        shell.dimtool.unit = "mil";
+        shell.dimtool.precision = 2;
+        let texts = preview_texts(&shell, pt(25_400_000, 0));
+        assert!(texts.iter().any(|t| t == "1000.00 mil"), "{texts:?}");
+    }
+
+    #[test]
+    fn a_misspelt_dim_hook_is_refused_and_leaves_the_unit_alone() {
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.dimtool.unit = "mil";
+        assert!(shell.dim_dev("dim:mm"));
+        assert_eq!(shell.dimtool.unit, "mm");
+        shell.dimtool.unit = "mil";
+        assert!(!shell.dim_dev("dim:horizntal"));
+        assert_eq!(shell.dimtool.unit, "mil");
+        assert!(!shell.dim_dev("dim:whatever"));
+        assert_eq!(shell.dimtool.unit, "mil");
+    }
+
+    #[test]
+    fn an_angular_dimension_previews_with_the_chosen_decimals() {
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.dimtool.kind = Kind::Angular;
+        shell.dimtool.precision = 4;
+        let (c, a, b) = (pt(0, 0), pt(10_000_000, 0), pt(0, 10_000_000));
+        shell.tool = Tool::Dimension { points: vec![c, a, b] };
+        let texts = preview_texts(&shell, pt(7_000_000, 7_000_000));
+        assert!(texts.iter().any(|t| t == "90.0000 deg"), "{texts:?}");
+    }
+
+    #[test]
+    fn an_angular_dimension_keeps_the_chosen_precision() {
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.session.run("pcb.board.add", json!({"name": "PCB1"})).unwrap();
+        shell.rebuild_docs();
+        shell.active = shell.docs.iter().position(|d| d.board().is_some()).unwrap();
+        shell.dimtool.kind = Kind::Angular;
+        shell.dimtool.precision = 4;
+        let (c, a, b, at) = (pt(0, 0), pt(10_000_000, 0), pt(0, 10_000_000), pt(7_000_000, 7_000_000));
+        shell.tool = Tool::Dimension { points: vec![c, a, b] };
+        assert!(shell.dim_click(at, Click::Left));
+        let dim = shell.session.project.boards[0].items.iter().find_map(|i| match &i.kind {
+            coppercraft_model::pcb::Kind::Dimension(d) => Some(d),
+            _ => None,
+        }).expect("the dimension is placed");
+        assert_eq!((dim.precision, dim.label()), (4, "90.0000 deg".to_string()));
     }
 }

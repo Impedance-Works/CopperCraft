@@ -39,6 +39,8 @@ pub struct Eco {
     name: String,
     /// The design the list was made from.
     seen: Seen,
+    /// The design a refresh was last started for, so a cancelled one does not start again at once.
+    tried: Seen,
 }
 
 /// Edits, undos and projects opened, as the session counts them.
@@ -227,6 +229,7 @@ impl Shell {
         let sheets = self.eco_sheets(&names);
         let e = &mut self.eco;
         e.seen = seen(&self.session);
+        e.tried = e.seen;
         e.subtitle = if e.back { format!("{board} to Schematic") } else { format!("Schematic to {board}") };
         let Checked { changes, result, good } = match found {
             Ok(found) => found,
@@ -256,7 +259,8 @@ impl Shell {
 
     /// The change order for placed parts and their library, from `update_symbols::preview`.
     pub(super) fn eco_show_library(&mut self, found: update_symbols::Found) {
-        self.eco = Eco { open: true, subtitle: "Libraries to Schematic".into(), seen: seen(&self.session), ..Eco::default() };
+        let now = seen(&self.session);
+        self.eco = Eco { open: true, subtitle: "Libraries to Schematic".into(), seen: now, tried: now, ..Eco::default() };
         match found {
             Ok((lines, notes, library)) => self.eco_take_library(lines, notes, library),
             Err(e) => self.eco.error = Some(e),
@@ -281,6 +285,7 @@ impl Shell {
         }
         let e = &mut self.eco;
         (e.list, e.notes, e.library, e.error, e.seen) = (list, notes.into_iter().map(Note::new).collect(), Some(library), None, seen(&self.session));
+        e.tried = e.seen;
         e.set(&[], true);
     }
 
@@ -292,7 +297,7 @@ impl Shell {
             return;
         }
         // The design was changed behind the list, or by one of its own buttons.
-        if !self.eco.done && self.eco.library.is_none() && self.eco.seen != seen(&self.session) && !self.job_running() {
+        if !self.eco.done && self.eco.library.is_none() && self.eco.tried != seen(&self.session) && !self.job_running() {
             self.eco_again();
         }
         let act = view::show(&mut self.eco, ctx);
@@ -327,7 +332,7 @@ impl Shell {
 
     /// List the changes again for the design as it is now.
     fn eco_again(&mut self) {
-        self.eco.seen = seen(&self.session);
+        self.eco.tried = seen(&self.session);
         self.eco_preview(self.eco.board, self.eco.back, |shell, found| shell.eco_take(found.map(|(changes, result)| Checked { changes, result, good: HashSet::new() })));
     }
 
@@ -456,4 +461,40 @@ impl Eco {
 fn part_of(object: &str) -> &str {
     let first = object.split(' ').next().unwrap_or(object);
     first.split('.').next().unwrap_or(first)
+}
+
+#[cfg(test)]
+mod refresh_tests {
+    use super::*;
+
+    fn shell_with_change() -> Shell {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.session.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s.session.run("sch.set_param", json!({"designator": "R1", "name": "Value", "value": "10k"})).unwrap();
+        s.session.run("pcb.board.add", json!({"name": "PCB1"})).unwrap();
+        s.session.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+        s.session.run("sch.set_param", json!({"designator": "R1", "name": "Value", "value": "47k"})).unwrap();
+        s.open_eco(0);
+        assert_eq!(s.eco.list.rows.len(), 1);
+        s
+    }
+
+    #[test]
+    fn a_cancelled_refresh_does_not_mark_the_old_list_as_current() {
+        let mut s = shell_with_change();
+        s.session.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["3000mil", "1000mil"], "designator": "R2"})).unwrap();
+        s.jobs.wait_not_at_all();
+        s.eco_again();
+        assert_eq!(s.eco.tried, seen(&s.session));
+        s.job_cancel();
+        assert_eq!(s.eco.list.rows.len(), 1, "the cancelled refresh kept the old list");
+        let now = seen(&s.session);
+        assert_ne!(s.eco.seen, now, "the old list is not the design as it is now");
+        assert_eq!(s.eco.tried, now, "a cancelled refresh does not start again at once");
+        s.eco_execute();
+        assert!(!s.eco.done);
+        assert!(s.eco.notes[0].text().contains("nothing was executed"), "{:?}", s.eco.notes.iter().map(Note::text).collect::<Vec<_>>());
+        assert!(s.session.project.boards[0].components.iter().all(|c| c.designator != "R2"));
+        s.job_cancel();
+    }
 }
