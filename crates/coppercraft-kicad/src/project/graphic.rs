@@ -16,8 +16,6 @@ type Xy = (f64, f64);
 pub(super) struct Frame {
     pub place: BoardPlacement,
     pub flip: Flip,
-    /// A part's, not the board's own.
-    pub part: bool,
 }
 
 impl Frame {

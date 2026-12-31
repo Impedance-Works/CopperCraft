@@ -203,7 +203,7 @@ fn a_board_is_not_held_to_limits_kicad_does_not_set() {
 }
 
 #[test]
-fn parts_keep_their_side_and_a_text_upside_down_is_told() {
+fn parts_keep_their_side_and_text_keeps_its_direction() {
     let part = "(footprint \"lib:X\" (layer \"B.Cu\") (uuid \"00000000-0000-4000-9000-000000000001\") (at 10 5 90) (property \"Reference\" \"R1\" (at 0 0 90) (layer \"B.SilkS\") (uuid \"00000000-0000-4000-9000-000000000002\") (effects (font (size 1 1)) (justify mirror))) (attr smd dnp) (pad \"1\" smd rect (at 2 0 90) (size 1 2) (layers \"B.Cu\" \"B.Mask\") (net \"A\") (uuid \"00000000-0000-4000-9000-000000000003\")))";
     let text = "(gr_text \"UP\" (at 5 5 180) (layer \"F.SilkS\") (uuid \"00000000-0000-4000-8000-000000000009\") (effects (font (size 1 1) (thickness 0.15))))";
     let r = one(&format!("{part}{text}"));
@@ -214,8 +214,19 @@ fn parts_keep_their_side_and_a_text_upside_down_is_told() {
     let pad = c.footprint.items.iter().find_map(|i| if let Kind::Pad(p) = &i.kind { Some(p) } else { None }).unwrap();
     // Two along the part's X, turned a quarter: up the page.
     assert_eq!((place.p(pad.at), pad.layer), (pt(10_000_000, -3_000_000), Layer::Copper(0)));
-    assert!(warned(&r, "upside down"), "{:?}", r.warnings);
+    let texts: Vec<_> = b.items.iter().filter_map(|i| if let Kind::Text(t) = &i.kind { Some(t.clone()) } else { None }).collect();
+    assert!(texts.len() == 1 && texts[0].text == "UP" && texts[0].angle == 180.0, "{texts:?}");
+    assert!(!warned(&r, "upside down"), "{:?}", r.warnings);
     assert_eq!(r.project.variants.iter().map(|v| v.not_fitted.len()).sum::<usize>(), 1);
+}
+
+#[test]
+fn a_part_text_keeps_its_direction() {
+    let part = r#"(footprint "lib:X" (layer "F.Cu") (uuid "00000000-0000-4000-9000-000000000001") (at 10 5) (fp_text user "SIDE" (at 0 1 180) (layer "F.SilkS") (uuid "00000000-0000-4000-9000-000000000002") (effects (font (size 1 1) (thickness 0.15)) (justify left))) (pad "1" smd rect (at 0 0) (size 1 2) (layers "F.Cu" "F.Mask") (net "A") (uuid "00000000-0000-4000-9000-000000000003")))"#;
+    let r = one(part);
+    let t = r.project.boards[0].components[0].footprint.items.iter().find_map(|i| if let Kind::Text(t) = &i.kind { Some(t.clone()) } else { None }).unwrap();
+    assert_eq!((t.text.as_str(), t.angle), ("SIDE", 180.0));
+    assert!(!warned(&r, "upside down"), "{:?}", r.warnings);
 }
 
 #[test]

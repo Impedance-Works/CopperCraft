@@ -119,12 +119,6 @@ impl Cx<'_> {
         resolved(text, |v| self.part_vars.get(v).or_else(|| self.vars.get(v)).cloned(), &mut self.notes, who)
     }
 
-    pub(super) fn note_upside_down(&mut self, s: &Style, angle: f64, who: &str) {
-        if matches!((if s.mirror { -angle } else { angle }).rem_euclid(360.0).round() as i64, 91..=270) {
-            self.notes.note("a text that KiCad prints upside down is turned in its place to read, as all texts here are", who);
-        }
-    }
-
     /// The items of one text: a line of text each. `special` is what our text says when it is a
     /// field of the part.
     pub fn text(&mut self, n: &Node, text: &str, special: Option<&str>, frame: &Frame, uuid: &str, who: &str) -> Vec<Item> {
@@ -151,14 +145,7 @@ impl Cx<'_> {
             self.notes.fab("a knockout text is drawn as plain text", who);
         }
         let at = n.find("at");
-        let mut angle = at.map_or(0.0, |a| num(a, 2)).rem_euclid(360.0);
-        let upside_down = angle > 90.0 && angle <= 270.0;
-        if upside_down && frame.part && !yes(n, "unlocked") {
-            // KiCad keeps the texts of parts readable, turned about their point.
-            angle = (angle + 180.0).rem_euclid(360.0);
-        } else {
-            self.note_upside_down(&s, angle, who);
-        }
+        let angle = at.map_or(0.0, |a| num(a, 2)).rem_euclid(360.0);
         let point = at.map_or((0.0, 0.0), |a| (num(a, 0), num(a, 1)));
         if special.is_none()
             && let Some(shapes) = drawn_letters(n, &text, layer, &s)

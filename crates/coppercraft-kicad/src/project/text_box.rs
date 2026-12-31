@@ -48,7 +48,6 @@ impl Cx<'_> {
             let [from, to] = [(0.0, 0.0), (1000.0, 0.0)].map(|p| frame.place.apply(frame.local(p)));
             let part = ((to.y - from.y) as f64).atan2((to.x - from.x) as f64).to_degrees();
             let angle = (((part + n.find("angle").map_or(0.0, |a| num(a, 0))) * 1000.0).round() / 1000.0).rem_euclid(360.0);
-            self.note_upside_down(&s, angle, who);
             // The box as the text lies in it.
             let area = {
                 let [a, b, c, d] = local.map(|p| frame.place.apply(p).rotated(-angle));
