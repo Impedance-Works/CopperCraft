@@ -389,6 +389,18 @@ fn region_polygon(r: &ap::Region) -> Polygon {
     Polygon { outline: ring(&r.outline(false)), holes: r.holes(false).unwrap_or_default().iter().map(|h| ring(h)).filter(|h| h.len() > 2).collect() }
 }
 
+/// What Altium poured for polygon `i` where the import keeps no fill: its hatch lines, at their
+/// widths, and its shape based regions (their arcs as chords). Only for telling whether it is out
+/// of date.
+pub(crate) fn unread_copper(d: &PcbDoc, i: usize) -> Vec<Polygon> {
+    let mine = |q: Option<u16>| q.map(usize::from) == Some(i);
+    let tracks = d.tracks().iter().filter(|t| mine(t.polygon())).map(|t| Kind::Track { layer: Layer::Copper(0), a: p(t.x1(), t.y1()), b: p(t.x2(), t.y2()), width: nm(t.width()) });
+    let arcs = d.arcs().iter().filter(|a| mine(a.polygon())).map(|a| Kind::Arc { layer: Layer::Copper(0), arc: Arc::from_angles(p(a.cx(), a.cy()), nm(a.radius()), a.start_angle(), a.end_angle()), width: nm(a.width()) });
+    let lines = tracks.chain(arcs).filter_map(|k| coppercraft_model::outline::item_rings(&k, 0)).flatten();
+    let shapes = d.shape_regions().iter().filter(|r| mine(r.polygon())).map(|r| ring(&r.outline(true)));
+    lines.chain(shapes).filter(|r| r.len() >= 3).map(Polygon::new).collect()
+}
+
 /// The farthest a corner may be from the origin: 10 m, in nm.
 const FARTHEST: f64 = 10_000_000_000.0;
 
