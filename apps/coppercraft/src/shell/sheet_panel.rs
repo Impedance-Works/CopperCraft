@@ -30,6 +30,9 @@ const CHIPS: [(usize, &str); OBJECTS.len()] = [(0, "Parts"), (1, "Wires"), (2, "
 
 const TEMPLATE: &str = "From template";
 
+/// How high the Notes box grows before it scrolls: about eight lines.
+const NOTES_HIGH: f32 = 150.0;
+
 /// The commands the panel asked for this frame.
 type Run = Vec<(&'static str, Value)>;
 
@@ -104,7 +107,7 @@ impl<'a> Sheet<'a> {
         let in_title_block = |p: &Param| {
             let mut one = Fields::default();
             one.set(&p.name, "");
-            TITLE_BLOCK.iter().any(|(_, field, _)| one.get(field).is_some())
+            TITLE_BLOCK.iter().any(|(_, field, _)| one.get(field).is_some()) || frame::in_list(&p.name, "note")
         };
         self.sheet.params.iter().filter(|p| !in_title_block(p)).collect()
     }
@@ -134,6 +137,22 @@ impl<'a> Sheet<'a> {
                 self.title_box(ui, 3, all - rev - 10.0, run);
             });
         }
+    }
+
+    /// This sheet's drawing notes, one a line; empty, it shows the project's.
+    fn notes(&self, ui: &mut Ui, run: &mut Run) {
+        let own = self.own.notes().join("\n");
+        let inherited = self.shown.notes().join("\n");
+        let hint = if inherited.is_empty() { "One note per line" } else { &inherited };
+        rows::row(ui, "Notes", "Drawn in this sheet's title block, one note per line", |ui| {
+            if let Some(text) = rows::lines_field(ui, (self.index, "notes"), Shown { value: &own, hint, unit: "" }, NOTES_HIGH) {
+                let notes: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+                // Blank lines alone are not a change, and would still be an undo step.
+                if notes.join("\n") != own {
+                    self.set(run, "notes", json!(notes));
+                }
+            }
+        });
     }
 
     fn paper(&self, ui: &mut Ui, run: &mut Run) {
@@ -331,7 +350,10 @@ impl Shell {
                     folds.details_shut = false;
                 }
             } else {
-                rows::section(ui, |ui| s.title_block(ui, run));
+                rows::section(ui, |ui| {
+                    s.title_block(ui, run);
+                    s.notes(ui, run);
+                });
                 rows::section(ui, |ui| s.paper(ui, run));
                 rows::section(ui, |ui| s.shared(ui, run));
             }
@@ -473,6 +495,81 @@ mod tests {
         seen.sort();
         assert_eq!(seen, (0..OBJECTS.len()).collect::<Vec<_>>());
         assert_eq!((picks(sch_filter::ALL), picks(0), picks(0b101)), ("Everything".to_string(), "Nothing".to_string(), "2 of 12".to_string()));
+    }
+
+    /// One frame of the panel, with the keyboard first put in the field called `focus`.
+    fn typed(ctx: &egui::Context, shell: &mut Shell, focus: Option<&str>, events: Vec<egui::Event>) {
+        let index = shell.sheet_index().unwrap();
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 1400.0))), events, focused: true, ..Default::default() };
+        let mut frame = ctx.run_ui(input, |ui| {
+            if let Some(name) = focus {
+                rows::focus_field(ui, (index, name));
+            }
+            shell.sheet_panel(ui);
+        });
+        frame.textures_delta.clear();
+    }
+
+    fn key(key: egui::Key) -> egui::Event {
+        egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }
+    }
+
+    /// Type `lines` over what the Notes box holds, then `leave` it.
+    fn write_notes(ctx: &egui::Context, shell: &mut Shell, lines: &[&str], leave: Option<egui::Event>) {
+        typed(ctx, shell, Some("notes"), vec![]);
+        let all = egui::Modifiers::COMMAND;
+        let mut events = vec![egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: all }, key(egui::Key::Backspace)];
+        for (i, line) in lines.iter().enumerate() {
+            if i > 0 {
+                events.push(key(egui::Key::Enter));
+            }
+            events.push(egui::Event::Text((*line).into()));
+        }
+        typed(ctx, shell, None, events);
+        match leave {
+            Some(event) => typed(ctx, shell, None, vec![event]),
+            None => typed(ctx, shell, Some("title"), vec![]),
+        }
+        typed(ctx, shell, None, vec![]);
+    }
+
+    fn own_notes(shell: &Shell) -> Vec<(String, String)> {
+        let sheet = &shell.session.project.sheets[shell.sheet_index().unwrap()];
+        sheet.params.iter().filter(|p| frame::in_list(&p.name, "note")).map(|p| (p.name.clone(), p.value.clone())).collect()
+    }
+
+    #[test]
+    fn typed_notes_are_one_undo_step_and_clearing_them_brings_back_the_projects() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.engine("sch.sheet.add", json!({"name": "Power"}));
+        let key_ = shell.doc_key(crate::shell::DocKind::Schematic, crate::shell::Page::Design(shell.session.project.sheets.len() - 1)).unwrap();
+        shell.docs = vec![super::super::Doc::new(key_, "Power".into(), crate::shell::DocKind::Schematic, crate::shell::Page::Design(shell.session.project.sheets.len() - 1))];
+        shell.active = 0;
+        shell.engine("sch.sheet.template.apply", json!({"notes": ["For every sheet", "And this"]}));
+        let steps = |shell: &Shell| shell.session.history().0.len();
+        let before = steps(&shell);
+        let note = |n: usize, v: &str| (format!("Note{n}"), v.to_string());
+
+        write_notes(&ctx, &mut shell, &["First", "", "Second"], None);
+        assert_eq!(own_notes(&shell), [note(1, "First"), note(2, "Second")]);
+        assert_eq!(steps(&shell), before + 1);
+        let index = shell.sheet_index().unwrap();
+        assert_eq!(Fields::of(&shell.session.project, index).notes(), ["First", "Second"], "none of the project's");
+        assert!(Sheet::of(&shell.session.project, index, false).unwrap().params().is_empty(), "not listed again as parameters");
+        shell.engine("edit.undo", json!({}));
+        assert!(own_notes(&shell).is_empty(), "one undo takes both lines back");
+
+        write_notes(&ctx, &mut shell, &["Dropped"], Some(key(egui::Key::Escape)));
+        assert!(own_notes(&shell).is_empty(), "Esc drops what was typed");
+        let before = steps(&shell);
+        write_notes(&ctx, &mut shell, &["", ""], None);
+        assert_eq!(steps(&shell), before, "blank lines alone change nothing");
+
+        write_notes(&ctx, &mut shell, &["Only here"], None);
+        write_notes(&ctx, &mut shell, &[], None);
+        assert!(own_notes(&shell).is_empty());
+        assert_eq!(Fields::of(&shell.session.project, index).notes(), ["For every sheet", "And this"]);
     }
 
     #[test]
