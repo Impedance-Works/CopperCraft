@@ -42,7 +42,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("source", Kind::Text, true, "Path to the .PrjPcb, .SchDoc or .PcbDoc file, or the folder it is in."),
         ] }),
         "project.reload_altium" => Some(const { &[
-            p("keep", Kind::Yes, false, "Keep the changes made here; needed when something was changed here."),
+            p("keep", Kind::Yes, false, "Keep the changes made here; needed when something was changed here. When a sheet made here may be one Altium has in another place, true keeps it beside Altium's."),
             p("from_export", Kind::Yes, false, "Whether Altium's files come from the last export.altium; only needed when project.altium_changes asks."),
         ] }),
         "inspect.pins" => Some(const { &[

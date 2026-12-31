@@ -178,8 +178,9 @@ impl Wrote {
 
 /// Give each document made here under the name of an imported one the name that an export wrote it
 /// under, `Top_2`, where `there` has it. With no `wrote`, `there` is what an export just wrote.
-/// Refused, naming both, when it cannot be told whether the one there is it.
-pub(crate) fn as_exported(p: &mut Project, there: &Project, wrote: Option<&Wrote>) -> Result<(), String> {
+/// Refused, naming both, when it cannot be told whether the one there is it. With `mine`, it is
+/// taken as another document, whose id is returned.
+pub(crate) fn as_exported(p: &mut Project, there: &Project, wrote: Option<&Wrote>, mine: bool) -> Result<Vec<Id>, String> {
     let (here, found) = (docs(p), docs(there));
     let count = p.sheets.len();
     let made = |k: usize| if k < count { p.sheets[k].imported == 0 } else { p.boards[k - count].imported == 0 };
@@ -189,7 +190,7 @@ pub(crate) fn as_exported(p: &mut Project, there: &Project, wrote: Option<&Wrote
         stem(file).strip_prefix(&format!("{}_", stem(name))).is_some_and(|n| n.parse::<u32>().is_ok())
     };
     let imported = |f: &str| here.iter().enumerate().any(|(i, o)| !made(i) && o.name.eq_ignore_ascii_case(f));
-    let mut to: Vec<(usize, usize)> = vec![];
+    let (mut to, mut aside): (Vec<(usize, usize)>, Vec<Id>) = (vec![], vec![]);
     for (k, a) in here.iter().enumerate().filter(|(k, a)| made(*k) && imported(&a.name)) {
         let mut unsure = None;
         for (j, b) in found.iter().enumerate() {
@@ -202,12 +203,17 @@ pub(crate) fn as_exported(p: &mut Project, there: &Project, wrote: Option<&Wrote
                     unsure = None;
                     break;
                 }
-                Ours::Unsure => unsure = Some(b),
+                Ours::Unsure => unsure = Some(j),
                 Ours::No => {}
             }
         }
-        if let Some(b) = unsure {
-            return Err(format!("{} made here was exported as {}, and it is not clear whether the {} in Altium is that one or another: if it is another, give it another file name in Altium", a.name, b.path, b.path));
+        match unsure {
+            Some(j) if !mine => {
+                let b = &found[j];
+                return Err(format!("{} made here was exported as {}, and it is not clear whether the {} in Altium is that one or another: if it is another, give it another file name in Altium", a.name, b.path, b.path));
+            }
+            Some(_) => aside.push(id(k)),
+            None => {}
         }
     }
     for (k, j) in to {
@@ -219,7 +225,7 @@ pub(crate) fn as_exported(p: &mut Project, there: &Project, wrote: Option<&Wrote
             (b.name, b.file) = (t.name.clone(), t.file.clone());
         }
     }
-    Ok(())
+    Ok(aside)
 }
 
 /// Have `p`, the changes of both sides in one design, name the top sheet that the design here has,
@@ -234,12 +240,12 @@ pub(crate) fn keep_top(p: &mut Project, base: &Project, ours: &Project, theirs: 
 
 /// Why a document made here cannot be told from one of its file name that Altium has in a folder,
 /// or has where an imported one was called that until `to`.
-pub(crate) fn made_twice(ours: &Project, theirs: &Project, to: &Names, wrote: &Wrote, sheets: &[(usize, usize)], boards: &[(usize, usize)]) -> Option<String> {
+pub(crate) fn made_twice(ours: &Project, theirs: &Project, to: &Names, wrote: &Wrote, sheets: &[(usize, usize)], boards: &[(usize, usize)], aside: &[Id]) -> Option<String> {
     let (here, there) = (docs(ours), docs(theirs));
     let id = |i: usize| ours.sheets.get(i).map_or_else(|| ours.boards[i - ours.sheets.len()].id, |s| s.id);
     let sheet = sheets.iter().filter(|p| ours.sheets[p.0].imported == 0).copied();
     let board = boards.iter().filter(|p| ours.boards[p.0].imported == 0).map(|(i, j)| (ours.sheets.len() + i, theirs.sheets.len() + j));
-    sheet.chain(board).map(|(i, j)| (id(i), &here[i], &there[j])).find(|(id, a, b)| (b.path.contains('/') && plain_path(&a.name) != plain_path(&b.path) || to.contains_key(&a.name.to_lowercase())) && wrote.has(*id, a, b) != Ours::Yes).map(|(_, a, b)| {
+    sheet.chain(board).map(|(i, j)| (id(i), &here[i], &there[j])).find(|(id, a, b)| !aside.contains(id) && (b.path.contains('/') && plain_path(&a.name) != plain_path(&b.path) || to.contains_key(&a.name.to_lowercase())) && wrote.has(*id, a, b) != Ours::Yes).map(|(_, a, b)| {
         format!("{} was made here, and Altium has another document of that name, {}: give one of them another name", if a.name.is_empty() { base_name(&b.path) } else { &a.name }, b.path)
     })
 }

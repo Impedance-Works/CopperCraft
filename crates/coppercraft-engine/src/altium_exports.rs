@@ -72,7 +72,7 @@ pub fn remember(p: &Project, link: &AltiumLink, store: &Path, main: &Path) -> Re
     }
     let mut there = import(main).map_err(|e| e.to_string())?.project;
     let mut p = p.clone();
-    as_exported(&mut p, &there, None)?;
+    as_exported(&mut p, &there, None, false)?;
     let p = &p;
     let mut ids: HashMap<u64, u64> = HashMap::new();
     ids.extend(sheet_pairs(&known, &there).into_iter().map(|(i, j)| (there.sheets[j].id.0, known.sheets[i].id.0)));
@@ -182,10 +182,17 @@ fn shapes(p: &Project) -> Vec<(Id, String)> {
 /// was given. `same` gives each object of `theirs` its id in `base`. `from` says whether `theirs`
 /// comes from the last export, for when that cannot be told. The ids of the objects for which it
 /// must be told are returned, each with the id of the like of it in `theirs`: exported, not where
-/// they were, and one like them is elsewhere.
-pub fn start_from(all: &[Export], from: Option<bool>, ours: &Project, base: &mut Project, theirs: &Project, same: impl Fn(&Project) -> HashMap<u64, u64>, next: &mut u64) -> (HashMap<u64, u64>, Vec<(Id, Id)>) {
+/// they were, and one like them is elsewhere. Documents with an id in `aside` are not taken as
+/// written by the export.
+pub fn start_from(all: &[Export], from: Option<bool>, ours: &Project, base: &mut Project, theirs: &Project, same: impl Fn(&Project) -> HashMap<u64, u64>, next: &mut u64, aside: &[Id]) -> (HashMap<u64, u64>, Vec<(Id, Id)>) {
     let mut ids = same(base);
-    let Some(read) = all.iter().map(|e| e.project(next)).collect::<Option<Vec<Project>>>().filter(|r| !r.is_empty()) else { return (ids, vec![]) };
+    let Some(mut read) = all.iter().map(|e| e.project(next)).collect::<Option<Vec<Project>>>().filter(|r| !r.is_empty()) else { return (ids, vec![]) };
+    if !aside.is_empty() {
+        for p in &mut read {
+            p.sheets.retain(|s| !aside.contains(&s.id));
+            p.boards.retain(|b| !aside.contains(&b.id));
+        }
+    }
     let last = all.len() - 1;
     // What of an export is just where it was put.
     let found = |e: &Project, base: &Project, ids: &HashMap<u64, u64>| {

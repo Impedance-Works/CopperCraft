@@ -42,20 +42,28 @@ pub struct Look {
 }
 
 impl Look {
-    fn at(p: &Project, link: &AltiumLink, store: Option<&Path>, from_export: Option<bool>) -> crate::Result<Look> {
+    fn at(p: &Project, link: &AltiumLink, store: Option<&Path>, from_export: Option<bool>, mine: bool) -> crate::Result<Look> {
         let refused = |e: coppercraft_altium_import::Error| Error::Refused(format!("could not read the Altium files at {}: {e}. If Altium is still saving, try again in a moment", link.path.display()));
         let now = import(&link.path).map_err(refused)?;
         let base = match store.and_then(|s| link.kept(s)) {
             Some(file) => import(&file).inspect(|_| if let Some(s) = store { link.used(s) }).map_err(|e| format!("the copy of the files as they were imported could not be read ({e})")).and_then(|i| i.read_otherwise(p).map_or(Ok(i.project), Err)),
             None => Err("CopperCraft has no copy of the files as they were imported".to_string()),
         };
-        let sides = base.and_then(|base| line_up(p, base, now.project.clone(), &store.map(|s| exports(link, s)).unwrap_or_default(), from_export)).and_then(|s| {
-            let [(there, theirs), (mine, here)] = s.rows();
-            let mut both = together(&s, &mine, &there)?;
-            keep_top(&mut both.project, &s.base, &s.ours, &s.theirs);
-            Ok((s, both, theirs, here))
-        });
-        Ok(match sides {
+        let exports = store.map(|s| exports(link, s)).unwrap_or_default();
+        let sides = |mine: bool| {
+            base.clone().and_then(|base| line_up(p, base, now.project.clone(), &exports, from_export, mine)).and_then(|s| {
+                let [(there, theirs), (here_rows, here)] = s.rows();
+                let mut both = together(&s, &here_rows, &there)?;
+                keep_top(&mut both.project, &s.base, &s.ours, &s.theirs);
+                Ok((s, both, theirs, here))
+            })
+        };
+        let outcome = match sides(mine) {
+            Ok(v) => Ok(v),
+            Err(why) if !mine => sides(true).or(Err(why)),
+            Err(why) => Err(why),
+        };
+        Ok(match outcome {
             Ok((s, both, theirs, here)) => Look { sides: Some((s, both)), now, theirs, here: Some(here), why: None },
             Err(why) => Look { sides: None, now, theirs: vec![], here: None, why: Some(why) },
         })
@@ -118,7 +126,7 @@ fn changed(p: &Project) -> crate::Result<(AltiumLink, Vec<String>)> {
 /// The Altium files as they are now, in the ids of `p` where that can be worked out: what a
 /// comparison with `p` starts from.
 pub fn altium_now(p: &Project, store: Option<&Path>) -> crate::Result<Project> {
-    let look = Look::at(p, &changed(p)?.0, store, None)?;
+    let look = Look::at(p, &changed(p)?.0, store, None, false)?;
     Ok(look.sides.map_or(look.now.project, |(s, _)| s.theirs))
 }
 
@@ -155,7 +163,7 @@ fn changes(s: &Session) -> crate::Result<Value> {
         Ok(f) if f.is_empty() => return Ok(json!({"state": "same", "path": link.path, "asks": [], "warnings": Vec::from_iter(keep_originals(s))})),
         Ok(f) => f,
     };
-    let look = Look::at(&s.project, link, s.altium_originals.as_deref(), None)?;
+    let look = Look::at(&s.project, link, s.altium_originals.as_deref(), None, false)?;
     let next = match &look.here {
         Some(h) if h.is_empty() => "project.reload_altium {} loads Altium's version; nothing was changed here",
         _ if look.can_keep() => "project.reload_altium {\"keep\": true} loads Altium's version and keeps the changes here; {\"keep\": false} drops them",
@@ -202,14 +210,14 @@ cmd!(PROJECT_FIND_ALTIUM, "project.find_altium", "Find Altium Originals", "Say w
         Ok(found)
     });
 
-cmd!(PROJECT_RELOAD_ALTIUM, "project.reload_altium", "Load Changes From Altium", "Load the Altium files this design was imported from again, after they were changed in Altium. `keep`: true keeps the changes made here since the import and adds Altium's to them; it is refused, naming each one, when something was changed in both. `keep`: false drops the changes made here. It can be left out when nothing was changed here. `from_export` is only needed when this command asks for it: whether Altium's files come from the last export.altium, so that a via made here and found elsewhere there was moved and is not a second one. project.altium_changes lists all of it first. One undo takes the load back. The Altium files are only read. Run design.check afterwards: two sets of changes that do not touch the same object can still break a rule together.", edits: true, effect: Edits,
+cmd!(PROJECT_RELOAD_ALTIUM, "project.reload_altium", "Load Changes From Altium", "Load the Altium files this design was imported from again, after they were changed in Altium. `keep`: true keeps the changes made here since the import and adds Altium's to them; it is refused, naming each one, when something was changed in both. When a sheet made here may be one Altium has in another place, `keep`: true keeps the sheet made here beside Altium's. It can be left out when nothing was changed here. `from_export` is only needed when this command asks for it: whether Altium's files come from the last export.altium, so that a via made here and found elsewhere there was moved and is not a second one. project.altium_changes lists all of it first. One undo takes the load back. The Altium files are only read. Run design.check afterwards: two sets of changes that do not touch the same object can still break a rule together.", edits: true, effect: Edits,
     example: json!({"keep": true}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { #[serde(default)] keep: Option<bool>, #[serde(default)] from_export: Option<bool> }
         let a: A = params("project.reload_altium", v)?;
         let (link, files) = changed(&s.project)?;
-        let look = Look::at(&s.project, &link, s.altium_originals.as_deref(), a.from_export)?;
+        let look = Look::at(&s.project, &link, s.altium_originals.as_deref(), a.from_export, false)?;
         let untouched = look.here.as_ref().is_some_and(Vec::is_empty);
         match a.keep {
             None if !untouched => {
