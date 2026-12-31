@@ -769,10 +769,10 @@ fn cancelling_during_a_fix_all_rule_check_restores_the_board() {
     let cancelling = |s: &mut Session, params: Value, stop_on: &str| {
         let heard = Arc::new(Mutex::new(vec![]));
         let to = heard.clone();
-        let stop_on = stop_on.to_string();
+        let want = stop_on.to_string();
         let stop: progress::Sink = Arc::new(move |step, done, total| {
             to.lock().unwrap().push((step.to_string(), done, total));
-            !step.contains(&stop_on)
+            !step.contains(&want)
         });
         let e = progress::watch(stop, || s.run("pcb.tuning.apply", params)).unwrap_err().to_string();
         assert!(e.contains("cancelled"), "{e}");
