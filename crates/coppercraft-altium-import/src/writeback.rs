@@ -765,7 +765,8 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
         warn(report, format!("{count} keep the shape the Altium file has on the bottom, which is not the one here: {names}. An older CopperCraft read a rounded bottom wrong, so if this board was imported by one, import it again before making fab files. If you changed the bottom here, change it in Altium too"));
     }
     for (stream, n) in skipped {
-        warn(report, format!("{n} edited {stream} objects are not written back yet (pad slots are not)"));
+        let why = if stream == "Dimensions6" { "dimensions are not: change them in Altium" } else { "pad slots are not" };
+        warn(report, format!("{n} edited {stream} objects are not written back yet ({why})"));
     }
     // Before the deletions, while the records are where the import found them.
     let (unflagged, unsure) = write_pad_flags(board, &reference, doc, &cv, &cur, &old, report);

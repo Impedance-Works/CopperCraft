@@ -149,14 +149,14 @@ fn corpus_numbers_name_the_same_tracks_after_a_delete() {
     }
 }
 
-/// Dimensions are not read, and the import says so once, with how many are on which layer.
+/// The dimensions that cannot be read are said once, by kind and layer.
 #[test]
-fn dimensions_left_out_are_said_by_layer() {
-    let said = |name: &str, layers: &[&str]| {
+fn dimensions_left_out_are_said_by_kind_and_layer() {
+    let said = |name: &str, records: &[(&str, &str)]| {
         let mut c = PcbDoc::from_bytes(&board()).unwrap().to_compound();
-        let data = layers.iter().flat_map(|l| {
-            let mut raw = PropRec::<2>::from_pairs(&[("LAYER", *l), ("DIMENSIONKIND", "1")]).raw().to_vec();
-            raw[0] = 1;
+        let data = records.iter().flat_map(|(kind, layer)| {
+            let mut raw = PropRec::<2>::from_pairs(&[("LAYER", *layer), ("DIMENSIONKIND", *kind)]).raw().to_vec();
+            raw[0] = kind.parse().unwrap();
             raw
         });
         c.streams.iter_mut().find(|s| s.path == "/Dimensions6/Data").unwrap().data = data.collect();
@@ -165,11 +165,11 @@ fn dimensions_left_out_are_said_by_layer() {
         let warnings = import(&src).unwrap().warnings;
         std::fs::remove_file(&src).ok();
         let kept = "An Altium export that starts from the Altium originals, into another folder, keeps ";
-        assert!(warnings.iter().filter(|w| w.contains("dimension")).all(|w| w.ends_with(&format!("{kept}{}", if layers.len() == 1 { "it" } else { "them" }))), "{warnings:?}");
-        warnings.into_iter().filter(|w| w.contains("dimension")).map(|w| w.split_once(": ").unwrap().1.split_once(" not imported").unwrap().0.to_string()).collect::<Vec<_>>()
+        assert!(warnings.iter().filter(|w| w.contains("dimension")).all(|w| w.ends_with(&format!("{kept}{}", if records.len() == 1 { "it" } else { "them" }))), "{warnings:?}");
+        warnings.into_iter().filter(|w| w.contains("dimension")).map(|w| w.split_once(": ").unwrap().1.split_once(", so Gerbers").unwrap().0.to_string()).collect::<Vec<_>>()
     };
     assert_eq!(said("none", &[]), [""; 0]);
-    assert_eq!(said("one", &["MECHANICAL5"]), ["1 dimension on Mechanical 5 was"]);
-    assert_eq!(said("two", &["MECHANICAL5"; 2]), ["2 dimensions on Mechanical 5 were"]);
-    assert_eq!(said("layers", &["MECHANICAL15", "MECHANICAL1", "MECHANICAL1"]), ["2 dimensions on Mechanical 1, 1 on Mechanical 15 were"]);
+    assert_eq!(said("one", &[("2", "MECHANICAL5")]), ["1 dimension was not imported (1 angular, on Mechanical 5)"]);
+    assert_eq!(said("two", &[("7", "MECHANICAL5"); 2]), ["2 dimensions were not imported (2 center, on Mechanical 5)"]);
+    assert_eq!(said("kinds", &[("5", "MECHANICAL15"), ("8", "MECHANICAL1")]), ["2 dimensions were not imported (1 datum, on Mechanical 15; 1 kind 8, on Mechanical 1)"]);
 }

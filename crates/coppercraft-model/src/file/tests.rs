@@ -495,6 +495,20 @@ fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
 }
 
 #[test]
+fn a_dimension_in_centimetres_needs_the_newest_board_number() {
+    let board = |unit| {
+        let mut d = crate::dimension::Dimension::new(crate::dimension::DimKind::Linear, pcb::Layer::Mechanical(1), vec![]);
+        d.unit = unit;
+        let item = pcb::Item { id: Id(2), origin: None, net: None, kind: pcb::Kind::Dimension(d) };
+        board_text(&pcb::Board { id: Id(1), name: "B".into(), file: "B.ccpcb".into(), items: vec![item.into()], ..Default::default() }).unwrap()
+    };
+    let text = board(crate::dimension::DimUnit::Cm);
+    assert_eq!(tag(&text), "ccpcb 6");
+    assert_eq!(board_text(&parse_board(&text, "b").unwrap()).unwrap(), text);
+    assert_eq!(tag(&board(crate::dimension::DimUnit::Mm)), "ccpcb 1");
+}
+
+#[test]
 fn a_via_closed_inside_a_footprint_needs_the_newest_board_number() {
     let board = |protection| {
         let mut c = component(2, "U1", 0);
@@ -855,8 +869,8 @@ fn pad_and_polygon_classes_are_one_stable_line_each() {
     // A file written before the number changed still opens; one from a later version is refused.
     let old = parse_board(&text.replacen("ccpcb 2", "ccpcb 1", 1), "board.ccpcb").unwrap();
     assert_eq!(board_text(&old).unwrap(), text);
-    let e = parse_board(&text.replacen("ccpcb 2", "ccpcb 6", 1), "board.ccpcb").unwrap_err().to_string();
-    assert!(e.contains("newer CopperCraft") && e.contains("`ccpcb 6`") && e.contains("`ccpcb 5`"), "{e}");
+    let e = parse_board(&text.replacen("ccpcb 2", "ccpcb 7", 1), "board.ccpcb").unwrap_err().to_string();
+    assert!(e.contains("newer CopperCraft") && e.contains("`ccpcb 7`") && e.contains("`ccpcb 6`"), "{e}");
 }
 
 /// A pad stays in its class only when it is still the same pad: same item id and geometry. A

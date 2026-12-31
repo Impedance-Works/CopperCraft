@@ -9,6 +9,7 @@
 //! that, and to a new number after.
 
 use super::{BOARD_FORMAT, PROJECT_FORMAT, SHEET_FORMAT};
+use crate::dimension::DimUnit;
 use crate::{Project, pcb, sch};
 
 /// `ccprj 2`: the font new text starts with.
@@ -48,9 +49,15 @@ pub(super) fn of_sheet(s: &sch::Sheet) -> &'static str {
 /// `ccpcb 4`: tracks with settings of their own in the Altium file, how a via is closed up (IPC-4761), in a footprint too, and the fonts of [`for_fonts`].
 ///
 /// `ccpcb 5`: length tuning patterns.
+///
+/// `ccpcb 6`: a dimension in centimetres.
 pub(super) fn of_board(b: &pcb::Board) -> &'static str {
-    if !b.tunings.is_empty() {
+    let cm = |i: &pcb::Item| matches!(&i.kind, pcb::Kind::Dimension(d) if d.unit == DimUnit::Cm);
+    if b.items.iter().chain(&b.shelved).any(|i| cm(i)) || b.components.iter().any(|c| c.footprint.items.iter().any(cm)) {
         return BOARD_FORMAT;
+    }
+    if !b.tunings.is_empty() {
+        return "ccpcb 5";
     }
     let closed = |i: &pcb::Item| matches!(&i.kind, pcb::Kind::Via(v) if v.mask.protection.is_some());
     if !b.own_settings.is_empty() || b.items.iter().chain(&b.shelved).any(|i| closed(i)) || b.components.iter().any(|c| c.footprint.items.iter().any(closed)) {

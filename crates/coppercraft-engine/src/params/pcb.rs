@@ -73,7 +73,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("step", Kind::Length, false, "Spacing between dimensions; default keep it."),
             p("label_at", Kind::Any, false, "Point [x, y] for the label, or null to clear it; default keep it."),
             p("layer", Kind::Layer, false, "Layer for the dimension; default keep the current layer."),
-            p("unit", Kind::Text, false, "Unit: mm, mil or in; default keep the current unit."),
+            p("unit", Kind::Text, false, "Unit: mm, cm, mil or in; default keep the current unit."),
             p("precision", Kind::Whole, false, "Decimals to show, 0 to 6; default keep it."),
             p("format", Kind::Text, false, "Number format: plain, unit or brackets; default keep it."),
             p("prefix", Kind::Text, false, "Text before the value; default keep it."),
