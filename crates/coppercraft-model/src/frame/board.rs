@@ -187,7 +187,7 @@ impl Fields {
     /// should at the length it has now.
     pub fn board_text(&self, t: &Text, frac: f64) -> Text {
         let text = self.fill_board(&t.text);
-        let back = (crate::stroke_font::width_spaced(&text, t.height, t.font.altium_spacing()) as f64 * frac).round() as Coord;
+        let back = (crate::stroke_font::width_sized(&text, t.height, t.wide(), t.font.altium_spacing()) as f64 * frac).round() as Coord;
         let at: Point = t.at + pt(if t.mirror { back } else { -back }, 0).rotated(t.angle);
         Text { at, text, ..t.clone() }
     }
@@ -226,7 +226,7 @@ mod tests {
     fn a_text_filled_in_alone_is_the_boards() {
         let text = |id: u64, at: Point, along: Option<panel::Along>| Item {
             id: crate::Id(id), net: None, origin: along.map(|a| panel::strip_origin("JLCPCB", true, a)),
-            kind: Kind::Text(Text { layer: Layer::TopOverlay, at, text: "N {Board}".into(), height: 1_000_000, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None }),
+            kind: Kind::Text(Text { layer: Layer::TopOverlay, at, text: "N {Board}".into(), height: 1_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None }),
         };
         let mut p = Project::new("P");
         let items = vec![text(1, pt(0, 0), None), text(2, pt(50_000_000, 0), Some(panel::Along::Right))];

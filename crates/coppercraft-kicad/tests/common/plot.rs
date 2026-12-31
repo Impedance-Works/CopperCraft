@@ -3,47 +3,22 @@
 use super::common::{out_text, run};
 use super::raster::{Raster, differences, layers, raster};
 use coppercraft_kicad::project::import_project;
-use coppercraft_kicad::sexpr::Node;
 use coppercraft_model::geom::{Point, Polygon, Rect, distance_to_segment, pt};
 use coppercraft_model::pcb::{Board, Edge, Kind, Layer, RuleKind};
 use coppercraft_shapes::Place;
-use std::collections::HashMap;
 use std::path::Path;
 
-/// How many times wider than high KiCad sets the letters of each text in an outline font. Our texts
-/// have a height and no width, so ours are not wider for it.
-fn wide_texts(n: &Node, out: &mut HashMap<String, f64>) {
-    let text = match n.head() {
-        Some("gr_text") => n.arg(0),
-        Some("fp_text" | "property") => n.arg(1),
-        _ => None,
-    };
-    let size = n.find("effects").and_then(|e| e.find("font")).filter(|f| f.find("face").is_some()).and_then(|f| f.find("size"));
-    let num = |s: &Node, i| s.arg(i).and_then(|v| v.parse::<f64>().ok());
-    if let (Some(text), Some(Some(high)), Some(Some(wide))) = (text, size.map(|s| num(s, 0)), size.map(|s| num(s, 1))) {
-        for line in text.split('\n') {
-            let most = out.entry(line.to_string()).or_insert(1.0);
-            *most = most.max(wide / high);
-        }
-    }
-    if let Node::List(all) = n {
-        all.iter().for_each(|c| wide_texts(c, out));
-    }
-}
-
 /// The boxes of the texts on each layer that is plotted, with room for KiCad's letters, whose shapes
-/// and widths are not ours, and for those `wide_texts` finds, what KiCad's size adds along the text.
-/// Where texts stand has a test of its own.
-fn texts(board: &Board, wide: &HashMap<String, f64>) -> Vec<(Layer, Polygon)> {
+/// are not ours. Where texts stand has a test of its own.
+fn texts(board: &Board) -> Vec<(Layer, Polygon)> {
     let free = board.items.iter().map(|i| (&**i, Place::FREE));
     let parts = board.components.iter().flat_map(|c| c.footprint.items.iter().map(move |i| (i, Place::of(c))));
     free.chain(parts).filter_map(|(i, place)| {
         let Kind::Text(t) = &i.kind else { return None };
         let layer = if place.mirror() { t.layer.other_side(board.flip()) } else { t.layer };
         let t = place.text(t);
-        let w = coppercraft_model::stroke_font::width(&t.text, t.height);
-        let more = (w as f64 * (wide.get(&t.text).unwrap_or(&1.0) - 1.0)) as i64;
-        let (x0, x1) = (-t.height - w / 2 - more, w + w / 2 + t.height + more);
+        let w = coppercraft_model::stroke_font::width_sized(&t.text, t.height, t.wide(), false);
+        let (x0, x1) = (-t.height - w / 2, w + w / 2 + t.height);
         let side = if t.mirror { -1 } else { 1 };
         let ring = [(x0, -t.height), (x1, -t.height), (x1, 2 * t.height), (x0, 2 * t.height)];
         Some((layer, Polygon::new(ring.iter().map(|(x, y)| t.at + pt(side * x, *y).rotated(t.angle)).collect())))
@@ -187,9 +162,7 @@ pub fn plotted_apart(cli: &Path, board: &Path, design: Option<&Board>, dir: &Pat
             *width = (*width).max(100_000);
         }
     }
-    let mut wide = HashMap::new();
-    wide_texts(&coppercraft_kicad::sexpr::parse(&std::fs::read_to_string(board).unwrap()).unwrap(), &mut wide);
-    let letters = texts(design, &wide);
+    let letters = texts(design);
     let mut out = vec![];
     for (what, (n, some)) in [("holes we lack", missing(&drilled, &drills)), ("holes KiCad lacks", missing(&drills, &drilled))] {
         out.push(Apart { what: format!("{what} of {}", drilled.len()), n, some, at: vec![] });

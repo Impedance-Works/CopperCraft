@@ -117,7 +117,7 @@ mod tests {
     fn the_designator_is_drawn_whole_or_not_at_all() {
         let mut s = footprint_tab();
         let mut shown = |y: Coord| {
-            let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(-500_000, y), text: ".Designator".into(), height: 500_000, stroke: 100_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+            let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(-500_000, y), text: ".Designator".into(), height: 500_000, width: None, stroke: 100_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
             s.session.editing[0].footprint.items = vec![pcb::Item { id: Id(1), origin: None, net: None, kind: pcb::Kind::Text(t) }];
             source(&s).board.components[0].footprint.items.len()
         };

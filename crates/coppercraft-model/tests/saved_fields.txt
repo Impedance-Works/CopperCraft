@@ -787,6 +787,7 @@ pcb::Text.mirror:bool
 pcb::Text.stroke:Coord
 pcb::Text.text:String
 pcb::Text.text_box:Option<TextBox> skip_serializing_if=Option::is_none
+pcb::Text.width:Option<Coord> skip_serializing_if=Option::is_none
 sch::Item.id:Id
 sch::Item.kind:Kind
 sch::Item.origin:Option<Origin> skip_serializing_if=Option::is_none

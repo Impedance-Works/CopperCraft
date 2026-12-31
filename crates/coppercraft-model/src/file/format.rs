@@ -47,9 +47,10 @@ pub(super) fn of_sheet(s: &sch::Sheet) -> &'static str {
 ///
 /// `ccpcb 4`: tracks with settings of their own in the Altium file, how a via is closed up (IPC-4761), in a footprint too, and the fonts of [`for_fonts`].
 ///
-/// `ccpcb 5`: length tuning patterns.
+/// `ccpcb 5`: length tuning patterns, and board text with a width of its own.
 pub(super) fn of_board(b: &pcb::Board) -> &'static str {
-    if !b.tunings.is_empty() {
+    let wide = |i: &pcb::Item| matches!(&i.kind, pcb::Kind::Text(t) if t.width.is_some());
+    if !b.tunings.is_empty() || b.items.iter().chain(&b.shelved).any(wide) || b.components.iter().any(|c| c.footprint.items.iter().any(wide)) {
         return BOARD_FORMAT;
     }
     let closed = |i: &pcb::Item| matches!(&i.kind, pcb::Kind::Via(v) if v.mask.protection.is_some());

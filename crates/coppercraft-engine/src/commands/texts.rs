@@ -76,6 +76,7 @@ pub(super) fn reset(b: &mut pcb::Board, id: Id, comment: bool) -> crate::Result<
 /// What `pcb.text.set` changes.
 struct Change {
     height: Option<Len>,
+    width: Option<Len>,
     stroke: Option<Len>,
     layer: Option<pcb::Layer>,
     rotation: Option<f64>,
@@ -97,6 +98,7 @@ impl Change {
         if let Some(h) = self.height {
             (t.height, t.stroke) = (h.0, default_stroke(h.0));
         }
+        if let Some(w) = self.width { t.width = (w.0 != t.height).then_some(w.0) }
         if let Some(w) = self.stroke { t.stroke = w.0 }
         if let Some(r) = self.rotation {
             t.angle = (if pl.mirror { pl.rotation - r } else { r - pl.rotation }).rem_euclid(360.0);
@@ -117,16 +119,16 @@ impl Change {
     }
 }
 
-cmd!(PCB_TEXT_SET, "pcb.text.set", "Edit Strings", "Change the properties of `items`, or the selection, together: free board strings and the designators and comments of parts (`{\"in\": \"part\", ...}`). Give any of `height` (the stroke follows it), `stroke`, `layer`, `rotation` in degrees as seen on the board, `x`, `y`, and `font` (`stroke` or a TrueType family) with `bold` and `italic`; what is left out stays as it is. Placing or turning a part's text turns its `autoposition` off, so automatic placement leaves it alone; `autoposition: true` puts it back beside its part. Only the silkscreen copy of a designator or comment has it, not one on a fab layer.", edits: true,
+cmd!(PCB_TEXT_SET, "pcb.text.set", "Edit Strings", "Change the properties of `items`, or the selection, together: free board strings and the designators and comments of parts (`{\"in\": \"part\", ...}`). Give any of `height` (the stroke follows it), `width` (how wide each letter is; default the height), `stroke`, `layer`, `rotation` in degrees as seen on the board, `x`, `y`, and `font` (`stroke` or a TrueType family) with `bold` and `italic`; what is left out stays as it is. Placing or turning a part's text turns its `autoposition` off, so automatic placement leaves it alone; `autoposition: true` puts it back beside its part. Only the silkscreen copy of a designator or comment has it, not one on a fab layer.", edits: true,
     example: json!({"items": [{"in": "part", "board": 0, "id": 12, "item": 3}, {"in": "board", "board": 0, "id": 40}], "height": "1mm", "stroke": "0.15mm", "layer": "top_silk", "rotation": 90}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { items: Option<Vec<Sel>>, height: Option<Len>, stroke: Option<Len>, layer: Option<LayerArg>, rotation: Option<f64>, x: Option<Len>, y: Option<Len>, font: Option<String>, bold: Option<bool>, italic: Option<bool>, autoposition: Option<bool> }
+        struct A { items: Option<Vec<Sel>>, height: Option<Len>, width: Option<Len>, stroke: Option<Len>, layer: Option<LayerArg>, rotation: Option<f64>, x: Option<Len>, y: Option<Len>, font: Option<String>, bold: Option<bool>, italic: Option<bool>, autoposition: Option<bool> }
         let a: A = params("pcb.text.set", v)?;
-        if let Some((name, _)) = [("height", a.height), ("stroke", a.stroke)].iter().find(|x| x.1.is_some_and(|l| l.0 <= 0)) {
+        if let Some((name, _)) = [("height", a.height), ("width", a.width), ("stroke", a.stroke)].iter().find(|x| x.1.is_some_and(|l| l.0 <= 0)) {
             return Err(Error::Refused(format!("the text {name} must be more than 0 (1mm high with a 0.15mm stroke prints well)")));
         }
-        let mut c = Change { height: a.height, stroke: a.stroke, layer: None, rotation: a.rotation, x: a.x, y: a.y, font: a.font, bold: a.bold, italic: a.italic };
+        let mut c = Change { height: a.height, width: a.width, stroke: a.stroke, layer: None, rotation: a.rotation, x: a.x, y: a.y, font: a.font, bold: a.bold, italic: a.italic };
         if a.autoposition == Some(true) && c.places() {
             return Err(Error::Refused("Autoposition chooses the place and rotation: leave out `autoposition`, or `x`, `y` and `rotation`".into()));
         }

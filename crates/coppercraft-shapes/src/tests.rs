@@ -253,7 +253,7 @@ fn the_list_has_drawn_objects_by_role_and_gives_only_the_layers_asked_for() {
     let square = Polygon::new(vec![pt(0, 0), pt(9, 0), pt(9, 9), pt(0, 9)]);
     let region = |layer, kind| Kind::Region { layer, polygon: square.clone(), kind };
     let track = |layer| Kind::Track { layer, a: pt(0, 0), b: pt(5, 0), width: 100 };
-    let text = |layer| Kind::Text(Text { layer, at: pt(0, 0), text: "A".into(), height: 1_000_000, stroke: 100_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None });
+    let text = |layer| Kind::Text(Text { layer, at: pt(0, 0), text: "A".into(), height: 1_000_000, width: None, stroke: 100_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None });
     let kinds = vec![
         track(FOUR[1]), track(Layer::KeepOut), track(Layer::TopOverlay), region(FOUR[0], RegionKind::Cutout), region(FOUR[0], RegionKind::KeepOut),
         region(FOUR[0], RegionKind::BoardCutout), region(Layer::KeepOut, RegionKind::Copper), text(FOUR[3]), text(Layer::KeepOut), region(Layer::MultiLayer, RegionKind::Copper),

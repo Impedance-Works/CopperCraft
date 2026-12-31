@@ -143,7 +143,7 @@ pub(super) fn differences(a: &Kind, b: &Kind) -> Vec<String> {
             }
             if turned && !field {
                 let middle = |t: &Text| {
-                    let w = coppercraft_model::stroke_font::width(&t.text, t.height);
+                    let w = coppercraft_model::stroke_font::width_sized(&t.text, t.height, t.wide(), false);
                     t.at + Point { x: if t.mirror { -w } else { w } / 2, y: t.height / 2 }.rotated(t.angle)
                 };
                 let (p, q) = (middle(t), middle(u));
@@ -176,7 +176,7 @@ pub(super) fn stays(a: &Kind, b: &Kind, says: [&str; 2], slack: f64) -> bool {
     let (Kind::Text(t), Kind::Text(u)) = (a, b) else { return false };
     // Its start, middle and end, half way up.
     let along = |t: &Text, words: &str| {
-        let w = coppercraft_model::stroke_font::width(words, t.height);
+        let w = coppercraft_model::stroke_font::width_sized(words, t.height, t.wide(), false);
         [0, w / 2, w].map(|x| t.at + Point { x: if t.mirror { -x } else { x }, y: t.height / 2 }.rotated(t.angle))
     };
     let (p, mut q) = (along(t, says[0]), along(u, says[1]));

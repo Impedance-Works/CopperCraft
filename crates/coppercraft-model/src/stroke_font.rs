@@ -181,10 +181,15 @@ pub fn strokes(text: &str, height: Coord, mirror: bool) -> Vec<(Point, Point)> {
 ///
 /// [`TextFont::altium_spacing`]: crate::pcb::TextFont::altium_spacing
 pub fn strokes_spaced(text: &str, height: Coord, mirror: bool, altium: bool) -> Vec<(Point, Point)> {
-    let s = height as f64 / HEIGHT;
+    strokes_sized(text, height, height, mirror, altium)
+}
+
+/// [`strokes_spaced`] with each character `width` wide, for text set wider or narrower than it is high.
+pub fn strokes_sized(text: &str, height: Coord, width: Coord, mirror: bool, altium: bool) -> Vec<(Point, Point)> {
+    let (sx, sy) = (width as f64 / HEIGHT, height as f64 / HEIGHT);
     let mut out = Vec::new();
     layout(text, altium, |line| {
-        let pts: Vec<Point> = line.iter().map(|&(x, y)| pt(if mirror { -x * s } else { x * s }.round() as Coord, (y * s).round() as Coord)).collect();
+        let pts: Vec<Point> = line.iter().map(|&(x, y)| pt(if mirror { -x * sx } else { x * sx }.round() as Coord, (y * sy).round() as Coord)).collect();
         if pts.len() == 1 {
             out.push((pts[0], pts[0]));
         }
@@ -201,7 +206,12 @@ pub fn width(text: &str, height: Coord) -> Coord {
 
 /// [`width`] at Altium's spacing when `altium`.
 pub fn width_spaced(text: &str, height: Coord, altium: bool) -> Coord {
-    (layout(text, altium, |_| {}) * height as f64 / HEIGHT).round() as Coord
+    width_sized(text, height, height, altium)
+}
+
+/// [`width_spaced`] with each character `width` wide.
+pub fn width_sized(text: &str, height: Coord, width: Coord, altium: bool) -> Coord {
+    (layout(text, altium, |_| {}) * width as f64 / HEIGHT).round() as Coord
 }
 
 /// How far `text` reaches below its baseline: a third of its height with a letter such as `g`,

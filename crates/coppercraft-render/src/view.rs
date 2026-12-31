@@ -110,10 +110,21 @@ impl<'a> View<'a> {
     /// centre).
     #[allow(clippy::too_many_arguments)]
     pub fn text(&mut self, text: &str, at: Point, height: Coord, angle: f64, mirror: bool, anchor: (f64, f64), width: f32, rgb: u32) {
+        self.text_sized(text, at, height, height, angle, mirror, anchor, width, rgb);
+    }
+
+    /// [`text`](Self::text) with each character `wide` wide, for condensed or stretched board text.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_sized(&mut self, text: &str, at: Point, height: Coord, wide: Coord, angle: f64, mirror: bool, anchor: (f64, f64), width: f32, rgb: u32) {
         if text.is_empty() {
             return;
         }
         let rgb = self.tint.color.unwrap_or(rgb);
+        if wide != height {
+            let segs = text_segments_sized(text, at, (height as f64 * sch::CAP * sch::EM).round() as Coord, (wide as f64 * sch::CAP * sch::EM).round() as Coord, angle, mirror, anchor);
+            self.segments(&segs, width, rgb);
+            return;
+        }
         let at = self.raised(&coppercraft_model::pcb::TextFont::Stroke, at, height, angle, anchor);
         // Upright text on a page that is not seen from below goes in the font, readable as Altium
         // keeps it (turned half round when it would read upside down). `sy` only says whether the
@@ -229,7 +240,12 @@ pub fn upside_down(angle: f64) -> bool {
 /// The stroke-font segments of `text` in document space: anchored, turned 180 degrees about its
 /// own centre when it would read upside down, then rotated by `angle` about `at`.
 pub fn text_segments(text: &str, at: Point, height: Coord, angle: f64, mirror: bool, anchor: (f64, f64)) -> Vec<(Point, Point)> {
-    let strokes = coppercraft_shapes::font::strokes(text, height, mirror);
+    text_segments_sized(text, at, height, height, angle, mirror, anchor)
+}
+
+/// [`text_segments`] with each character `wide` wide.
+pub fn text_segments_sized(text: &str, at: Point, height: Coord, wide: Coord, angle: f64, mirror: bool, anchor: (f64, f64)) -> Vec<(Point, Point)> {
+    let strokes = coppercraft_shapes::font::strokes_sized(text, height, wide, mirror);
     let r: Rect = strokes.iter().flat_map(|(a, b)| [*a, *b]).collect();
     if r.is_empty() {
         return vec![];

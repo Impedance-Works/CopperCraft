@@ -160,7 +160,7 @@ pub fn footprint_box(c: &pcb::Component) -> Rect {
 
 /// The corners of a board text's box. Outline fonts are taken as one text height a character.
 fn text_corners(t: &pcb::Text) -> [Point; 4] {
-    let wide = if t.font.is_stroke() { coppercraft_model::stroke_font::width_spaced(&t.text, t.height, t.font.altium_spacing()) as f64 } else { t.height as f64 * t.text.chars().count() as f64 };
+    let wide = if t.font.is_stroke() { coppercraft_model::stroke_font::width_sized(&t.text, t.height, t.wide(), t.font.altium_spacing()) as f64 } else { t.wide() as f64 * t.text.chars().count() as f64 };
     let len = wide * if t.mirror { -1.0 } else { 1.0 };
     let (s, c) = t.angle.to_radians().sin_cos();
     let along = coppercraft_model::geom::pt((len * c).round() as i64, (len * s).round() as i64);
@@ -375,7 +375,7 @@ mod tests {
 
     #[test]
     fn board_extent_without_an_outline_holds_its_free_text() {
-        let text = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(5_000_000, 2_000_000), text: "NOTE".into(), height: 1_000_000, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+        let text = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(5_000_000, 2_000_000), text: "NOTE".into(), height: 1_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
         let item = pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind: pcb::Kind::Text(text.clone()) };
         let board = pcb::Board { items: vec![item].into_iter().map(Into::into).collect(), ..Default::default() };
         let extent = board_extent(&board);

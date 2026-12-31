@@ -249,6 +249,7 @@ fn kind_rows(k: &Kind, net: Option<NetId>, one: bool, editable: bool, last: u8, 
             }
             f.add(G, "Layer", "layer", Ed::From(Of::Print), V::Layer(t.layer));
             f.len("Text Height", "height", t.height);
+            f.len("Text Width", "width", t.wide());
             f.len("Stroke Width", "stroke", t.stroke);
             f.add(G, "Font", "font", Ed::Font("Stroke"), V::Word(json!(t.font).to_string()));
             f.at("Location", ["Location X", "Location Y"], ["x", "y"], t.at);

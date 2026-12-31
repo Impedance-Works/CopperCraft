@@ -593,7 +593,7 @@ mod tests {
     fn a_designator_on_a_mechanical_layer_stays_beside_the_one_on_the_overlay() {
         use coppercraft_model::pcb::{Item, Kind, Layer, Text};
         let mut part = coppercraft_parts::generate::chip("R", "0603").unwrap();
-        let text = Text { layer: Layer::Mechanical(15), at: Point::ZERO, text: ".designator".into(), height: 1_000_000, stroke: 100_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+        let text = Text { layer: Layer::Mechanical(15), at: Point::ZERO, text: ".designator".into(), height: 1_000_000, width: None, stroke: 100_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
         part.footprint.items.insert(0, Item { id: Id(0), origin: None, net: None, kind: Kind::Text(text) });
         let dir = std::env::temp_dir().join(format!("cc-libexport-labels-{}", std::process::id()));
         export_library(&[part], &Models::new(), "L", &dir).unwrap();

@@ -68,9 +68,9 @@ pub(crate) fn ordered(a: &ItemRef, b: &ItemRef) -> (ItemRef, ItemRef) {
 pub fn text_box(t: &Text, xf: Place) -> Option<Vec<Point>> {
     let t = &xf.words(t);
     let r: Rect = match &t.font {
-        coppercraft_model::pcb::TextFont::Stroke | coppercraft_model::pcb::TextFont::StrokeAltium => font::strokes_spaced(&t.text, t.height, t.mirror, t.font.altium_spacing()).iter().flat_map(|(a, b)| [*a, *b]).collect(),
+        coppercraft_model::pcb::TextFont::Stroke | coppercraft_model::pcb::TextFont::StrokeAltium => font::strokes_sized(&t.text, t.height, t.wide(), t.mirror, t.font.altium_spacing()).iter().flat_map(|(a, b)| [*a, *b]).collect(),
         coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => {
-            shapes::ttf::outlines(&t.text, family, *bold, *italic, t.height, t.mirror).iter().flat_map(|p| p.outline.iter().copied()).collect()
+            shapes::ttf::outlines_sized(&t.text, family, *bold, *italic, t.height, t.wide(), t.mirror).iter().flat_map(|p| p.outline.iter().copied()).collect()
         }
     };
     if r.is_empty() {
@@ -415,7 +415,7 @@ mod tests {
     #[test]
     fn silk_text_and_mask_layer_openings_count_for_silk_to_mask() {
         let mut b = Board::default();
-        let text = Text { layer: Layer::TopOverlay, at: pt(mm(-1.0), mm(-0.2)), text: "R1".into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+        let text = Text { layer: Layer::TopOverlay, at: pt(mm(-1.0), mm(-0.2)), text: "R1".into(), height: mm(1.0), width: None, stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default(), text_box: None };
         b.components.push(part("R1", pt(0, 0), vec![pad("1", pt(0, 0), mm(1.0), None), item(2, None, pcb::Kind::Text(text))]).into());
         assert_eq!(kinds(&b), vec![Kind::SilkToSolderMask]);
         b.components[0].footprint.items.truncate(1);
