@@ -285,7 +285,7 @@ impl Shell {
 
     /// Keys that act on what is being placed, dragged or routed, before their usual meaning.
     pub(super) fn tool_key(&mut self, command: &str) -> bool {
-        if self.pair_key(command) {
+        if self.pair_key(command) || self.route_key(command) {
             return true;
         }
         let board = self.board_index();
@@ -294,7 +294,7 @@ impl Shell {
             let to = match which {
                 "next_layer" => Some((at + 1) % n),
                 "previous_layer" | "previous_signal_layer" => Some((at + n - 1) % n),
-                _ => self.layers.iter().position(|l| l.name.to_lowercase().replace(' ', "_") == which),
+                _ => self.outer_layer_tab(which),
             };
             if let Some(i) = to {
                 self.active_layer = i;
