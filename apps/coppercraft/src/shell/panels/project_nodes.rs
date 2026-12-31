@@ -212,11 +212,10 @@ pub(super) fn tree(p: &Project, f: &Facts) -> Vec<Node> {
 /// The files in the project's folder that have no row of their own above, in their folders.
 fn other_files(t: &mut Tree, p: &Project, f: &Facts) {
     let Some(dir) = f.dir else { return };
-    let there: HashSet<PathBuf> = f.folder.iter().filter(|e| !e.dir).map(|e| e.path.clone()).collect();
     let names = [&f.names.project].into_iter().chain(&f.names.sheets).chain(&f.names.boards).map(|n| dir.join(n));
     let mut own: HashSet<PathBuf> = names.chain(f.jobs.iter().cloned()).chain(f.libs.iter().filter_map(|l| l.path.clone())).collect();
-    let models = model_rows(p, dir, &there);
-    let pictures = picture_rows(p, dir, &there);
+    let models = model_rows(p, dir);
+    let pictures = picture_rows(p, dir);
     own.extend(models.iter().map(|(_, path)| path.clone()).chain(pictures.iter().map(|(_, path)| path.clone())));
     asset_folder(t, "models", "3D Models", &dir.join("models"), models);
     asset_folder(t, "pictures", "Pictures", &dir.join("images"), pictures);
@@ -255,10 +254,10 @@ fn model_label(name: &str, hash: &str) -> String {
 }
 
 /// The project's models that are on disk, sorted by name and numbered where names clash.
-fn model_rows(p: &Project, dir: &Path, there: &HashSet<PathBuf>) -> Vec<(String, PathBuf)> {
+fn model_rows(p: &Project, dir: &Path) -> Vec<(String, PathBuf)> {
     let mut found: Vec<(String, PathBuf)> = p.models.iter().filter_map(|m| {
         let path = dir.join(file::model_path(m));
-        there.contains(&path).then(|| (model_label(&m.name, m.sha256()), path))
+        path.is_file().then(|| (model_label(&m.name, m.sha256()), path))
     }).collect();
     found.sort_by_cached_key(|(name, _)| name.to_lowercase());
     let all: HashSet<String> = found.iter().map(|(name, _)| name.to_lowercase()).collect();
@@ -284,12 +283,12 @@ fn model_rows(p: &Project, dir: &Path, there: &HashSet<PathBuf>) -> Vec<(String,
 }
 
 /// The project's pictures that are on disk, by their short content code.
-fn picture_rows(p: &Project, dir: &Path, there: &HashSet<PathBuf>) -> Vec<(String, PathBuf)> {
+fn picture_rows(p: &Project, dir: &Path) -> Vec<(String, PathBuf)> {
     let used: BTreeSet<&str> = p.sheets.iter().flat_map(|s| &s.items).filter_map(|i| if let sch::Kind::Image(m) = &i.kind { Some(m.hash.as_str()) } else { None }).collect();
     used.into_iter()
         .filter_map(|hash| {
             let path = dir.join(file::image_path(hash));
-            there.contains(&path).then(|| (short_code(hash), path))
+            path.is_file().then(|| (short_code(hash), path))
         })
         .collect()
 }
