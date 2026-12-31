@@ -245,7 +245,7 @@ pub fn text_segments(text: &str, at: Point, height: Coord, angle: f64, mirror: b
 
 /// [`text_segments`] with each character `wide` wide.
 pub fn text_segments_sized(text: &str, at: Point, height: Coord, wide: Coord, angle: f64, mirror: bool, anchor: (f64, f64)) -> Vec<(Point, Point)> {
-    let strokes = coppercraft_shapes::font::strokes_sized(text, height, wide, mirror);
+    let strokes = coppercraft_shapes::font::strokes_sized(text, height, wide, mirror, false);
     let r: Rect = strokes.iter().flat_map(|(a, b)| [*a, *b]).collect();
     if r.is_empty() {
         return vec![];

@@ -67,7 +67,7 @@ fn a_body_with_no_model_is_on_the_middle_of_its_outline() {
 #[test]
 fn a_text_has_the_fixed_values_altium_writes() {
     let mut b = board();
-    b.items.push(item(1, Kind::Text(Text { layer: Layer::TopOverlay, at: pt(0, 0), text: "A".into(), height: MIL * 50, stroke: MIL * 5, angle: 0.0, mirror: false, font: Default::default(), text_box: None })).into());
+    b.items.push(item(1, Kind::Text(Text { layer: Layer::TopOverlay, at: pt(0, 0), text: "A".into(), height: MIL * 50, width: None, stroke: MIL * 5, angle: 0.0, mirror: false, font: Default::default(), text_box: None })).into());
     let (doc, _) = written(b, vec![]);
     let m = doc.texts()[0].prim().sub(0).to_vec();
     let long = |at: usize| i32::from_le_bytes(m[at..at + 4].try_into().unwrap());
