@@ -118,8 +118,9 @@ cmd!(SELECT_NET_BY_LAYER, "pcb.tools.select_net_by_layer", "Select Net By Layer"
         Ok(json!({"net": name, "layer": label, "ids": ids}))
     });
 
-/// Per net: total routed length and its share on each layer, tracks, arcs and vias.
-fn length_rows(b: &pcb::Board, only: &[String]) -> Vec<Value> {
+/// Per net: total routed length and its share on each layer, tracks, arcs and vias, and the
+/// estimated time through them.
+fn length_rows(b: &pcb::Board, only: &[String]) -> std::result::Result<Vec<Value>, String> {
     #[derive(Default)]
     struct Row {
         total: f64,
@@ -149,15 +150,16 @@ fn length_rows(b: &pcb::Board, only: &[String]) -> Vec<Value> {
         r.total += len;
         *r.layers.entry(l).or_default() += len;
     }
-    let mut out: Vec<(f64, Value)> = b.nets.iter().zip(rows).filter(|(n, r)| (only.is_empty() || only.contains(&n.name)) && (r.total > 0.0 || r.vias > 0)).map(|(n, r)| {
+    let mut out: Vec<(f64, Value)> = b.nets.iter().zip(rows).enumerate().filter(|(_, (n, r))| (only.is_empty() || only.contains(&n.name)) && (r.total > 0.0 || r.vias > 0)).map(|(i, (n, r))| {
+        let delay = coppercraft_drc::net_delays(b, [pcb::NetId(i as u32)])?[0].ps;
         let layers: serde_json::Map<String, Value> = r.layers.iter().map(|(l, x)| (layer_label(b, *l), json!(mm(*x)))).collect();
-        (r.total, json!({"net": n.name, "length_mm": mm(r.total), "layers": layers, "tracks": r.tracks, "arcs": r.arcs, "vias": r.vias}))
-    }).collect();
+        Ok((r.total, json!({"net": n.name, "length_mm": mm(r.total), "delay_ps": (delay * 1e3).round() / 1e3, "layers": layers, "tracks": r.tracks, "arcs": r.arcs, "vias": r.vias})))
+    }).collect::<std::result::Result<Vec<_>, String>>()?;
     out.sort_by(|x, y| y.0.total_cmp(&x.0));
-    out.into_iter().map(|(_, v)| v).collect()
+    Ok(out.into_iter().map(|(_, v)| v).collect())
 }
 
-cmd!(NET_LENGTH_REPORT, "pcb.tools.net_length_report", "Net Length Report", "A table of routed length per net, longest first: the total in mm, how much of it runs on each layer, and its tracks, arcs and vias. Only nets with routing are listed; give `nets` to list some of them. The length adds up every track and arc. Length and Matched Lengths rules measure something else: the shortest way along the copper from pad to pad, via heights included, so loops and loose ends count here but not there.", edits: false, effect: Reads,
+cmd!(NET_LENGTH_REPORT, "pcb.tools.net_length_report", "Net Length Report", "A table of routed length per net, longest first: the total in mm, how much of it runs on each layer, and its tracks, arcs and vias, with `delay_ps`, the estimated signal time in picoseconds. Only nets with routing are listed; give `nets` to list some of them. The length adds up every track and arc. Length and Matched Lengths rules measure something else: the shortest way along the copper from pad to pad, via heights included, so loops and loose ends count here but not there. The time counts tracks at the speed of their layer and width and vias through the dielectrics between their layers, an estimate that ignores a via's own capacitance; a dielectric without a Dk stops the report with the fix.", edits: false, effect: Reads,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -167,7 +169,7 @@ cmd!(NET_LENGTH_REPORT, "pcb.tools.net_length_report", "Net Length Report", "A t
         if let Some(n) = a.nets.iter().find(|n| b.net(n).is_none()) {
             return Err(Error::Refused(format!("no net {n} on the board (net names are case sensitive)")));
         }
-        let rows = length_rows(b, &a.nets);
+        let rows = length_rows(b, &a.nets).map_err(Error::Refused)?;
         Ok(json!({"board": a.board, "routed_nets": rows.len(), "nets": rows}))
     });
 
@@ -312,7 +314,7 @@ mod tests {
         let vbus = nets.iter().find(|n| n["net"] == "VBUS").unwrap();
         let total = vbus["length_mm"].as_f64().unwrap();
         let parts: f64 = vbus["layers"].as_object().unwrap().values().map(|x| x.as_f64().unwrap()).sum();
-        assert!((total - parts).abs() < 0.01 && vbus["vias"] == 2, "{vbus}");
+        assert!((total - parts).abs() < 0.01 && vbus["vias"] == 2 && vbus["delay_ps"].as_f64().is_some_and(|x| x > 0.0), "{vbus}");
         // Longest first.
         assert!(nets.windows(2).all(|w| w[0]["length_mm"].as_f64() >= w[1]["length_mm"].as_f64()));
         assert!(s.run("pcb.tools.net_length_report", json!({"nets": ["NOPE"]})).is_err());
