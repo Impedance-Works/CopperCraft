@@ -1,9 +1,9 @@
-"""Checks what is about to be published for installed copies: every address in feed.xml is one that the
-download address serves, and names a file in <dist> with that size.
+"""Checks what is about to be published for installed copies: every address in feed.xml and in Packages is one
+that the download address serves, and names a file in <dist> with that size.
 
   DOWNLOADS_ADDRESS=https://... check_feed.py <dist> <tag>
 """
-import os, re, sys
+import hashlib, os, re, sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -19,6 +19,17 @@ def check(dist, tag, address):
     wrong = []
     prefix = f"releases/download/{tag}/github/"
 
+    def file_at(path, size, where):
+        name = path.removeprefix(prefix)
+        if not path.startswith(prefix) or not NAME.fullmatch(name):
+            wrong.append(f"{where} names {path}, which the download address does not serve from this release")
+        elif not (dist / name).is_file():
+            wrong.append(f"{where} names {name}, which is not in {dist}")
+        elif str((dist / name).stat().st_size) != size:
+            wrong.append(f"{where} gives another size for {name}")
+        else:
+            return dist / name
+
     items = ET.parse(dist / "feed.xml").getroot().findall("channel/item")
     systems = []
     for item in items:
@@ -27,14 +38,7 @@ def check(dist, tag, address):
         if not url.startswith(f"{address}/"):
             wrong.append(f"feed.xml names {url}, which is not at {address}")
             continue
-        path = url.removeprefix(f"{address}/")
-        name = path.removeprefix(prefix)
-        if not path.startswith(prefix) or not NAME.fullmatch(name):
-            wrong.append(f"feed.xml names {path}, which the download address does not serve from this release")
-        elif not (dist / name).is_file():
-            wrong.append(f"feed.xml names {name}, which is not in {dist}")
-        elif str((dist / name).stat().st_size) != package.get("length"):
-            wrong.append(f"feed.xml gives another size for {name}")
+        file_at(url.removeprefix(f"{address}/"), package.get("length"), "feed.xml")
         systems.append(package.get(f"{SPARKLE}os"))
         build = item.findtext(f"{SPARKLE}version")
         if int(build.split(".")[0]) < FIRST_BUILD:
@@ -42,6 +46,17 @@ def check(dist, tag, address):
     if sorted(systems) != ["linux", "macos", "windows"]:
         wrong.append(f"feed.xml must name one package for each system, and names {sorted(systems)}")
 
+    lists = [name for name in ("Packages", "InRelease") if (dist / name).is_file()]
+    if len(lists) == 1:
+        wrong.append(f"apt needs both Packages and InRelease, and only {lists[0]} is there")
+    if "Packages" in lists:
+        fields = dict(re.findall(r"^(Filename|Size|SHA256): (.+)$", (dist / "Packages").read_text(), re.M))
+        deb = file_at(fields.get("Filename", ""), fields.get("Size"), "Packages")
+        if deb and hashlib.sha256(deb.read_bytes()).hexdigest() != fields.get("SHA256"):
+            wrong.append(f"Packages gives another checksum for {deb.name}")
+        listed = f" {hashlib.sha256((dist / 'Packages').read_bytes()).hexdigest()} "
+        if "InRelease" in lists and listed not in (dist / "InRelease").read_text():
+            wrong.append("InRelease signs another Packages")
     return wrong
 
 

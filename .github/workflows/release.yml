@@ -101,6 +101,13 @@ jobs:
           fi
           bash scripts/ci/sign_feed.sh dist
 
+      # Linux copies update with apt, which has a list and a key of its own.
+      - name: Sign the apt list
+        env:
+          DOWNLOADS_APT_SIGNING_KEY: ${{ secrets.DOWNLOADS_APT_SIGNING_KEY }}
+          TAG: v${{ needs.version.outputs.version }}
+        run: python3 scripts/ci/apt_repository.py dist "$TAG" main
+
       - name: Check the addresses, add the other files
         env:
           TAG: v${{ needs.version.outputs.version }}
