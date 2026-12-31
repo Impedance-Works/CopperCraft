@@ -199,3 +199,14 @@ fn commands_on_the_led_board_keep_the_ratsnest_right() {
     s.run("pcb.pour.repour", json!({"board": 0})).unwrap();
     check(&mut live, &board(&s), None, "repour");
 }
+
+#[test]
+fn the_rest_of_a_board_is_all_but_its_parts_and_copper() {
+    let a = start(&mut Rng(1));
+    let mut b = a.clone();
+    b.items.pop();
+    b.components.pop();
+    assert!(a.same_but_parts(&b));
+    b.shelved.push(a.items[0].clone());
+    assert!(!a.same_but_parts(&b));
+}

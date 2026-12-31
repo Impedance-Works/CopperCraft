@@ -1,9 +1,10 @@
 //! The primitives of a board, taken from the cache of the board before it where nothing changed:
 //! a drag step then cuts no pour or text into triangles again. The model shares an object between
 //! two boards until an edit writes to it, so one that was not touched is known at once.
+//! Where the two boards have the same objects, only what changed is put into the cache.
 
-use super::{Prim, Tess, board_draw, layer_of};
-use coppercraft_model::{Id, pcb};
+use super::{BoardCache, Prim, Tess, board_draw, budget, cut, entry, layer_of, paint_group};
+use coppercraft_model::{Id, Shared, pcb};
 use std::collections::HashMap;
 
 /// A primitive's triangles when they are already known: `None` when they are still to be cut.
@@ -70,6 +71,82 @@ pub(super) fn primitives(old: Old, b: &pcb::Board, special: bool) -> (Vec<Prim>,
         }
     }
     out
+}
+
+impl BoardCache {
+    /// Puts only what changed into the cache, when `b` has the objects it was built from in the
+    /// same order, as at each step of a drag. False leaves the cache as it was, to be built again.
+    pub(super) fn patch(&mut self, b: &pcb::Board, special: bool) -> bool {
+        let Some(changed) = self.changes(b, special) else { return false };
+        for (i, prim) in changed {
+            let (old, tess) = (&self.prims[i].1, &mut self.tess[i]);
+            let was = entry(i, old, tess.as_ref());
+            let load = budget::load(old, tess.as_ref());
+            if *old != prim.1 {
+                *tess = cut(&prim.1);
+            }
+            let now = entry(i, &prim.1, tess.as_ref());
+            self.load = self.load - load + budget::load(&prim.1, tess.as_ref());
+            self.across[i] = now.as_ref().map_or(0, |n| n.1);
+            if let Some((was, _)) = was {
+                self.tree.remove(&was);
+            }
+            if let Some((now, _)) = now {
+                self.tree.insert(now);
+            }
+            self.prims[i] = prim;
+        }
+        self.free.get_mut().clear();
+        if let Some((from, _)) = &mut self.source {
+            if from.same_but_parts(b) {
+                from.items.iter_mut().zip(&b.items).filter(|(o, n)| !Shared::same(o, n)).for_each(|(o, n)| o.clone_from(n));
+                from.components.iter_mut().zip(&b.components).filter(|(o, n)| !Shared::same(o, n)).for_each(|(o, n)| o.clone_from(n));
+            } else {
+                from.clone_from(b);
+            }
+        }
+        self.shape_up(b);
+        true
+    }
+
+    /// The primitives `b` draws otherwise, by their places; `None` when the places, the layers or
+    /// the order of painting differ, or when so much changed that building again is quicker.
+    fn changes(&self, b: &pcb::Board, special: bool) -> Option<Vec<(usize, Prim)>> {
+        let (from, was) = self.source.as_ref()?;
+        let flip = b.flip();
+        if *was != special || from.flip() != flip || from.items.len() != b.items.len() || from.components.len() != b.components.len() {
+            return None;
+        }
+        let mut out = vec![];
+        for (i, (o, n)) in from.items.iter().zip(&b.items).enumerate().filter(|(_, (o, n))| !Shared::same(o, n)) {
+            if o.id != n.id {
+                return None;
+            }
+            out.push((i, (layer_of(&n.kind), n.kind.clone(), n.net)));
+        }
+        let tables = coppercraft_gerber::table::board_kinds(b);
+        let parts: usize = b.components.iter().map(|c| c.footprint.items.len()).sum();
+        if b.items.len() + tables.len() + parts != self.prims.len() {
+            return None;
+        }
+        let mut at = b.items.len();
+        for kind in tables {
+            out.push((at, (layer_of(&kind), kind, None)));
+            at += 1;
+        }
+        for (o, n) in from.components.iter().zip(&b.components) {
+            if !Shared::same(o, n) {
+                if o.id != n.id || !o.footprint.items.iter().map(|i| i.id).eq(n.footprint.items.iter().map(|i| i.id)) {
+                    return None;
+                }
+                out.extend(n.footprint.items.iter().enumerate().map(|(k, i)| (at + k, board_draw::part_prim(n, i, flip, special))));
+            }
+            at += n.footprint.items.len();
+        }
+        out.retain(|(i, prim)| *prim != self.prims[*i]);
+        let painted_alike = |(i, prim): &(usize, Prim)| self.prims[*i].0 == prim.0 && paint_group(&self.prims[*i].1) == paint_group(&prim.1);
+        (out.len() <= self.prims.len() / 4 + 64 && out.iter().all(painted_alike)).then_some(out)
+    }
 }
 
 #[cfg(test)]
