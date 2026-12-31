@@ -6,6 +6,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
     match id {
         "project.save_kicad" => Some(const { &[
             p("source", Kind::Text, false, "The KiCad project (.kicad_pro) the design came from; default the one it was imported from."),
+            p("even_if_open", Kind::Yes, false, "Write a file KiCad has open (a lock file is beside it) anyway; default false."),
         ] }),
         "project.new" => Some(const { &[
             p("name", Kind::Text, true, "Project name."),

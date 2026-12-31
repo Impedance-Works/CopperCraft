@@ -197,6 +197,7 @@ impl Shell {
                 }
                 match id {
                     "project.recover" => self.show_recovered(&v),
+                    "project.save_kicad" => self.kicad_saved(&v),
                     "export.altium" | "export.kicad" | "export.gerbers" | "export.nc_drill" | "export.pick_and_place" | "export.netlist" | "export.ipc2581" | "export.step" => self.transfer_warnings("Exported", title, &v),
                     "library.import.kicad" | "library.import.altium" => self.transfer_warnings("Imported", title, &v),
                     "project.reload_altium" => self.altium_warnings(v["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str().map(str::to_string))),
