@@ -11,7 +11,7 @@ pub(crate) fn object_id(stream: &str) -> &'static str {
         "Pads6" => "Pad",
         "Fills6" => "Fill",
         "Texts6" => "Text",
-        "Regions6" => "Region",
+        "Regions6" | "ShapeBasedRegions6" => "Region",
         "ComponentBodies6" => "ComponentBody",
         "Components6" => "Component",
         _ => "",

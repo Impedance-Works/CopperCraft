@@ -105,6 +105,7 @@ pub(crate) fn flagged(doc: &PcbDoc, stream: &str, i: usize) -> bool {
         "Arcs6" => doc.arcs().get(i).is_some_and(Primitive::is_keepout),
         "Fills6" => doc.fills().get(i).is_some_and(Primitive::is_keepout),
         "Regions6" => doc.regions().get(i).is_some_and(Primitive::is_keepout),
+        "ShapeBasedRegions6" => doc.shape_regions().get(i).is_some_and(Primitive::is_keepout),
         _ => false,
     }
 }
@@ -139,6 +140,7 @@ pub(crate) fn kinds(doc: &PcbDoc, b: &Board) -> Vec<KeepOutKinds> {
             "Arcs6" => only(doc.arcs().get(i)?, ARC),
             "Fills6" => only(doc.fills().get(i)?, FILL),
             "Regions6" => region(doc.regions().get(i)?),
+            "ShapeBasedRegions6" => region(doc.shape_regions().get(i)?),
             _ => None,
         };
         Some(KeepOutKinds { id: it.id, kinds: kinds? })

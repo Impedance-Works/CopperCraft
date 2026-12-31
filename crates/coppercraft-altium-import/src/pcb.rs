@@ -342,7 +342,7 @@ pub(crate) fn is_cutout(r: &ap::Region) -> bool {
 /// The Regions6 records of the board's cutouts, in the order the import has them.
 pub(crate) fn cutouts(d: &PcbDoc) -> Vec<usize> {
     let pours = d.polygons().len();
-    d.regions().iter().enumerate().filter(|(_, r)| is_cutout(r) && r.polygon().is_none_or(|p| usize::from(p) >= pours) && region_polygon(r).outline.len() >= 3).map(|(i, _)| i).collect()
+    d.regions().iter().enumerate().filter(|(_, r)| is_cutout(r) && r.polygon().is_none_or(|p| usize::from(p) >= pours) && region_polygon(r, false).outline.len() >= 3).map(|(i, _)| i).collect()
 }
 
 /// An edge chain as points, arcs flattened to 1 um.
@@ -385,8 +385,80 @@ pub(crate) fn polygon_codes(name: &str) -> String {
     name.encode_utf16().map(|c| c.to_string()).collect::<Vec<_>>().join(",")
 }
 
-fn region_polygon(r: &ap::Region) -> Polygon {
-    Polygon { outline: ring(&r.outline(false)), holes: r.holes(false).unwrap_or_default().iter().map(|h| ring(h)).filter(|h| h.len() > 2).collect() }
+fn region_polygon(r: &ap::Region, shape_based: bool) -> Polygon {
+    if shape_based {
+        let mut outline = shape_ring(r);
+        if outline.len() > 1 && outline.first() == outline.last() {
+            outline.pop();
+        }
+        Polygon { outline, holes: r.holes(true).unwrap_or_default().iter().map(|h| ring(h)).filter(|h| h.len() > 2).collect() }
+    } else {
+        Polygon { outline: ring(&r.outline(false)), holes: r.holes(false).unwrap_or_default().iter().map(|h| ring(h)).filter(|h| h.len() > 2).collect() }
+    }
+}
+
+/// The outline of a ShapeBasedRegions6 record, its arcs flattened to 10 degree chords in nm.
+fn shape_ring(r: &ap::Region) -> Vec<Point> {
+    let sv = r.shape_outline();
+    let n = sv.len().saturating_sub(1);
+    let at = |x: f64, y: f64| pt(ap::units::units_f_to_nm(x).round() as Coord, ap::units::units_f_to_nm(y).round() as Coord);
+    let mut out = vec![];
+    for (i, v) in sv.iter().take(n).enumerate() {
+        out.push(at(f64::from(v.x), f64::from(v.y)));
+        if !v.is_round || v.radius <= 0 {
+            continue;
+        }
+        let next = sv[(i + 1) % n];
+        let (cx, cy, rad) = (f64::from(v.cx), f64::from(v.cy), f64::from(v.radius));
+        let angle = |x: f64, y: f64| (y - cy).atan2(x - cx).to_degrees();
+        let (from, to) = (angle(f64::from(v.x), f64::from(v.y)), angle(f64::from(next.x), f64::from(next.y)));
+        let ccw = (from - v.start_angle).rem_euclid(360.0).min((v.start_angle - from).rem_euclid(360.0)) <= (from - v.end_angle).rem_euclid(360.0).min((v.end_angle - from).rem_euclid(360.0));
+        let sweep = if ccw { (to - from).rem_euclid(360.0) } else { -(from - to).rem_euclid(360.0) };
+        let sweep = if sweep == 0.0 && v.x == next.x && v.y == next.y { if ccw { 360.0 } else { -360.0 } } else { sweep };
+        let steps = (sweep.abs() / 10.0).ceil().max(1.0) as usize;
+        for k in 1..steps {
+            let t = (from + sweep * k as f64 / steps as f64).to_radians();
+            out.push(at(cx + rad * t.cos(), cy + rad * t.sin()));
+        }
+    }
+    out.dedup();
+    out
+}
+
+/// Every region record, from Regions6 and from ShapeBasedRegions6 those that have no Regions6 twin.
+fn region_records<'a>(d: &'a PcbDoc) -> Vec<(&'a ap::Region, bool, &'static str, usize)> {
+    let (regions, shapes) = (d.regions(), d.shape_regions());
+    let mut used = vec![false; shapes.len()];
+    for r in regions {
+        let Some(at) = r.start(false) else { continue };
+        let like = |s: &ap::Region| {
+            s.start(true).is_some_and(|v| (v.x - at.x).abs() < 20.0 && (v.y - at.y).abs() < 20.0)
+                && (s.component(), s.polygon(), s.layer_id(), s.kind()) == (r.component(), r.polygon(), r.layer_id(), r.kind())
+                && is_cutout(s) == is_cutout(r)
+        };
+        if let Some((k, _)) = shapes.iter().enumerate().find(|(k, s)| !used[*k] && like(s)) {
+            used[k] = true;
+        }
+    }
+    let mut out: Vec<_> = regions.iter().enumerate().map(|(i, r)| (r, false, "Regions6", i)).collect();
+    out.extend(shapes.iter().enumerate().filter(|(k, _)| !used[*k]).map(|(k, r)| (r, true, "ShapeBasedRegions6", k)));
+    out
+}
+
+/// The area a stroke primitive covers, its width counted as half on each side.
+fn stroke_polygon(kind: &Kind) -> Option<Polygon> {
+    let mut rings = coppercraft_model::outline::item_rings(kind, 0)?.into_iter().filter(|r| r.len() >= 3);
+    let outline = rings.next()?;
+    Some(Polygon { outline, holes: rings.collect() })
+}
+
+/// Keep the area of a primitive that belongs to polygon `pi`, as part of its hatched copper.
+fn add_hatch(hatch: &mut BTreeMap<u16, Vec<(Layer, Polygon)>>, pi: u16, layer: Layer, kind: &Kind) {
+    if layer.is_copper()
+        && let Some(poly) = stroke_polygon(kind)
+    {
+        hatch.entry(pi).or_default().push((layer, poly));
+    }
 }
 
 /// The farthest a corner may be from the origin: 10 m, in nm.
@@ -791,6 +863,10 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         _ => l,
     };
     let kept = |kind: Kind, flagged: bool| crate::keepout::read(kind, flagged && rev >= crate::keepout::KEEPOUT_REV);
+    // The copper of a hatched polygon is its hatching tracks and arcs, with their widths.
+    let mut hatch: BTreeMap<u16, Vec<(Layer, Polygon)>> = BTreeMap::new();
+    let any_hatch = d.polygons().iter().any(|p| p.get("HATCHSTYLE").is_some_and(|h| !h.eq_ignore_ascii_case("Solid")));
+    let mut loose_strokes: BTreeMap<Layer, Vec<Polygon>> = BTreeMap::new();
 
     for (i, t) in d.tracks().iter().enumerate() {
         let comp = owner(t.component(), n);
@@ -800,14 +876,32 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
             None => (a, bb),
         };
         let layer = side(comp, cx.of(t));
-        put(&mut b, project, comp, "Tracks6", i, net(t.net()), kept(Kind::Track { layer, a, b: bb, width: nm(t.width()) }, t.is_keepout()));
+        let raw = Kind::Track { layer, a, b: bb, width: nm(t.width()) };
+        if let Some(pi) = t.polygon() {
+            add_hatch(&mut hatch, pi, layer, &raw);
+        } else if any_hatch
+            && layer.is_copper()
+            && let Some(poly) = stroke_polygon(&raw)
+        {
+            loose_strokes.entry(layer).or_default().push(poly);
+        }
+        put(&mut b, project, comp, "Tracks6", i, net(t.net()), kept(raw, t.is_keepout()));
     }
     for (i, t) in d.arcs().iter().enumerate() {
         let comp = owner(t.component(), n);
         let arc = Arc::from_angles(p(t.cx(), t.cy()), nm(t.radius()), t.start_angle(), t.end_angle());
         let arc = comp.map_or(arc, |c| frames[c].arc(arc));
         let layer = side(comp, cx.of(t));
-        put(&mut b, project, comp, "Arcs6", i, net(t.net()), kept(Kind::Arc { layer, arc, width: nm(t.width()) }, t.is_keepout()));
+        let raw = Kind::Arc { layer, arc, width: nm(t.width()) };
+        if let Some(pi) = t.polygon() {
+            add_hatch(&mut hatch, pi, layer, &raw);
+        } else if any_hatch
+            && layer.is_copper()
+            && let Some(poly) = stroke_polygon(&raw)
+        {
+            loose_strokes.entry(layer).or_default().push(poly);
+        }
+        put(&mut b, project, comp, "Arcs6", i, net(t.net()), kept(raw, t.is_keepout()));
     }
     for (i, v) in d.vias().iter().enumerate() {
         let comp = owner(v.component(), n);
@@ -919,8 +1013,8 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
     let on: Vec<Option<Layer>> = polys.iter().map(|pr| pr.get("LAYER").and_then(|l| AL::from_v7_name(&l)).map(|l| cx.layer(l)).filter(|l| l.is_copper())).collect();
     let mut fills: Vec<Vec<Polygon>> = vec![vec![]; polys.len()];
     let mut kept = vec![false; polys.len()];
-    for (i, r) in d.regions().iter().enumerate() {
-        let poly = region_polygon(r);
+    for (r, shape_based, stream, idx) in region_records(d) {
+        let poly = region_polygon(r, shape_based);
         if poly.outline.len() < 3 {
             continue;
         }
@@ -951,7 +1045,7 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
             None => poly,
         };
         let layer = side(comp, layer);
-        put(&mut b, project, comp, "Regions6", i, net(r.net()), Kind::Region { layer, polygon: poly, kind });
+        put(&mut b, project, comp, stream, idx, net(r.net()), Kind::Region { layer, polygon: poly, kind });
     }
     b.keepout_kinds = crate::keepout::kinds(d, &b);
     b.own_settings = crate::mask::own_settings(d, &b);
@@ -968,6 +1062,18 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         let netid = pr.get_i64("NET").and_then(|v| u32::try_from(v).ok()).filter(|&v| (v as usize) < b.nets.len()).map(NetId);
         let outline = edge_points(&outline_edges(pr));
         let shelved = pr.get_bool("SHELVED") == Some(true);
+        let fill: Vec<Polygon> = if shelved {
+            vec![]
+        } else if !fill.is_empty() {
+            fill
+        } else if let Some(v) = u16::try_from(i).ok().and_then(|k| hatch.get(&k)).filter(|v| !v.is_empty()) {
+            v.iter().filter(|(l, _)| *l == layer).map(|(_, p)| p.clone()).collect()
+        } else if pr.get("HATCHSTYLE").is_some_and(|h| !h.eq_ignore_ascii_case("Solid")) {
+            let ring = Polygon::new(outline.clone());
+            loose_strokes.get(&layer).map_or_else(Vec::new, |v| v.iter().filter(|p| p.outline.iter().any(|q| coppercraft_model::outline::near(&ring.outline, *q, 1))).cloned().collect())
+        } else {
+            vec![]
+        };
         let pour = Pour {
             name,
             layer,
@@ -976,7 +1082,7 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
             order: pour_order(pr, i),
             remove_islands: pr.get_bool("REMOVEDEAD").unwrap_or(true),
             settings: if rev >= ISLANDS_REV { PourSettings { remove_dead: netid.is_none() && pr.get_bool("REMOVEDEAD") == Some(true), min_island: smallest_island(pr), ..pour_settings(pr) } } else { pour_settings(pr) },
-            fill: if shelved { Default::default() } else { fill.into() },
+            fill: fill.into(),
             poured: 0,
         };
         warnings.extend(pour_not_kept(pr).map(|w| format!("{file}: polygon {} {w}", pour.name)));
@@ -1187,7 +1293,7 @@ fn warn_plane(d: &PcbDoc, b: &Board, file: &str, k: u8, layer: Layer, name: &str
     let on = netid.map_or_else(|| "no net".to_string(), |n| format!("net {}", net(n)));
     // No file with these was seen, so a region that could be a piece of a split is warned about.
     // The import has made the plane's regions voids by now: their nets are read from the file.
-    let others: std::collections::BTreeSet<&str> = d.regions().iter().filter(|r| r.polygon().is_none() && r.v7_layer().unwrap_or(r.layer()) == AL::Plane(k)).filter_map(|r| r.net().map(|n| NetId(n.into())).filter(|&n| Some(n) != netid).map(net)).collect();
+    let others: std::collections::BTreeSet<&str> = d.regions().iter().chain(d.shape_regions()).filter(|r| r.polygon().is_none() && r.v7_layer().unwrap_or(r.layer()) == AL::Plane(k)).filter_map(|r| r.net().map(|n| NetId(n.into())).filter(|&n| Some(n) != netid).map(net)).collect();
     if !others.is_empty() {
         let others = others.into_iter().collect::<Vec<_>>().join(", ");
         warnings.push(format!("{file}: plane {name} ({on}) has region(s) on net {others}: this may be a split plane, which is not imported properly. They were imported as voids, as Altium reads a plane as negative, so anything meant to connect to {others} there is unconnected; do not make fab files from this board before checking that layer"));

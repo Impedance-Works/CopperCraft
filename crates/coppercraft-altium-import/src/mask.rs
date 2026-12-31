@@ -132,7 +132,7 @@ fn records(d: &PcbDoc) -> &[ap::PropRecord] {
 /// The primitive stream and index record `r` is about.
 fn target(r: &ap::PropRecord) -> Option<(&'static str, u32)> {
     let of = r.get("PRIMITIVEOBJECTID")?;
-    let stream = ["Regions6", "Fills6", "Tracks6", "Arcs6"].into_iter().find(|s| crate::writeback::object_id(s).eq_ignore_ascii_case(&of))?;
+    let stream = ["Regions6", "ShapeBasedRegions6", "Fills6", "Tracks6", "Arcs6"].into_iter().find(|s| crate::writeback::object_id(s).eq_ignore_ascii_case(&of))?;
     Some((stream, r.get_i64("PRIMITIVEINDEX")?.try_into().ok()?))
 }
 
