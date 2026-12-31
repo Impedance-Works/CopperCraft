@@ -315,18 +315,22 @@ cmd!(PCB_DRAG, "pcb.drag", "Drag", "Move `items` (or the selection) by dx, dy ke
             _ => Check::All,
         };
         let mut out = drag_board(s, &items, d, a.pair, check)?;
-        let (mut pushed, mut straight) = (0, 0);
+        let (mut pushed, mut straight, mut later) = (0, 0, 0);
         for (b, was) in &before {
             if mode == coppercraft_route::Mode::Shove {
                 // Tracks that stretch with a part may cross: a part is often put down before it is routed.
                 let apart = items.iter().any(|i| matches!(i, Sel::Board { board, id } if board == b && was.items.iter().any(|t| t.id == Id(*id))));
                 pushed += super::drag_push::push_changed(s, *b, was, d, apart, out["bumps"].is_number() || out["round_corners"] == true)?;
             } else if reroutes && components.contains(b) {
-                straight += around::reroute(s, *b, was, &items, mode)?;
+                let left = around::reroute(s, *b, was, &items, mode)?;
+                (straight, later) = (straight + left.straight, later + left.later);
             }
         }
         if straight > 0 {
             out["note"] = json!(format!("{straight} track(s) found no way round and go straight to the part: run pcb.drc, or move what is in the way"));
+        }
+        if later > 0 {
+            out["note"] = json!(format!("{later} track(s) are routed round other copper when you drop"));
         }
         if !before.is_empty() && mode == coppercraft_route::Mode::Shove {
             out["pushed"] = json!(pushed);

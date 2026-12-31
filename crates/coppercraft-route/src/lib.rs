@@ -28,6 +28,7 @@ mod push;
 mod room;
 mod search;
 mod shove;
+mod stretched;
 mod skew_sites;
 mod stitch;
 mod tune;
@@ -44,6 +45,7 @@ mod pair_via_tests;
 #[cfg(test)]
 mod pair_work_tests;
 
+pub use stretched::Stretched;
 pub use coppercraft_drc::ItemRef;
 pub use gate::{Checked, check_pair, check_route};
 pub use join::{Tie, Ties, join_duplicates};

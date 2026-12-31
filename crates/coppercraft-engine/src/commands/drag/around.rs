@@ -4,12 +4,37 @@
 
 use super::super::board_mut;
 use crate::{Error, Result, Sel, Session};
+use coppercraft_model::Id;
+use coppercraft_model::geom::Point;
 use coppercraft_model::pcb;
-use coppercraft_route::{InteractiveRoute, Mode, Options, Start};
+use coppercraft_route::{InteractiveRoute, Mode, Options, Start, Stretched};
+
+/// How many tracks a preview routes; with more they show straight until the drop.
+const PREVIEW_ROUTED: usize = 3;
+
+/// A track the drag stretched: it runs from the end that stayed to the end that moved.
+#[derive(Clone, Copy)]
+struct Task {
+    id: Id,
+    net: Option<pcb::NetId>,
+    layer: pcb::Layer,
+    width: i64,
+    from: Point,
+    to: Point,
+    was: (Point, Point),
+}
+
+/// What [`reroute`] left straight.
+pub(super) struct Rerouted {
+    /// Tracks that found no way round.
+    pub straight: usize,
+    /// Tracks a preview leaves for the drop to route.
+    pub later: usize,
+}
 
 /// Re-route the tracks `was` had that a dragged part stretched, for `mode`. `was` is the board
-/// before the drag. Returns how many tracks found no way round and were left as stretched.
-pub(super) fn reroute(s: &mut Session, board: usize, was: &pcb::Board, items: &[Sel], mode: Mode) -> Result<usize> {
+/// before the drag. A stretched track that is clear of other copper is left alone.
+pub(super) fn reroute(s: &mut Session, board: usize, was: &pcb::Board, items: &[Sel], mode: Mode) -> Result<Rerouted> {
     let mut straight = 0;
     let now = s.project.boards.get(board).ok_or_else(|| Error::Refused(format!("no board {board}")))?;
     let tasks: Vec<_> = was.items.iter().filter_map(|old| {
@@ -26,12 +51,39 @@ pub(super) fn reroute(s: &mut Session, board: usize, was: &pcb::Board, items: &[
             return None;
         }
         let (from, to) = if a != oa && b == ob { (b, a) } else { (a, b) };
-        Some((old.id, old.net, layer, width, from, to))
+        Some(Task { id: old.id, net: old.net, layer, width, from, to, was: (oa, ob) })
     }).collect();
-    for (id, net, layer, width, from, to) in tasks {
-        // The stretched track comes out while the new way is found, and goes back if there is none.
-        let Some(at) = s.project.boards.get(board).and_then(|b| b.items.iter().position(|i| i.id == id)) else { continue };
-        let held = board_mut(s, board)?.items.remove(at);
+    // Most stretched tracks are clear of everything and stay as they are: one look at the copper
+    // round all of them finds the others, which alone are worth routing.
+    let ids: Vec<_> = tasks.iter().map(|t| t.id).collect();
+    let mut near = Stretched::new(&s.project.boards[board], &ids);
+    let mut bad = vec![];
+    for t in tasks {
+        if near.clean(t.id, t.was) {
+            near.keep(t.id, t.was);
+        } else {
+            bad.push(t);
+        }
+    }
+    // Every routed track reads the whole board again, too slow for more than a few at each move.
+    if bad.len() > PREVIEW_ROUTED && !s.is_editing() && mode != Mode::Stop {
+        return Ok(Rerouted { straight: 0, later: bad.len() });
+    }
+    // All of them come out first, so that none is in the way of another where it is not staying.
+    let mut held = vec![];
+    for t in &bad {
+        let b = board_mut(s, board)?;
+        if let Some(at) = b.items.iter().position(|i| i.id == t.id) {
+            held.push((t, b.items.remove(at)));
+        }
+    }
+    for (t, item) in held {
+        let Task { id, net, layer, width, from, to, .. } = *t;
+        let back = |s: &mut Session, near: &mut Stretched, item: coppercraft_model::Shared<pcb::Item>| -> Result<()> {
+            near.lay(id, std::iter::once(&*item));
+            board_mut(s, board)?.items.push(item);
+            Ok(())
+        };
         let opts = Options { mode, net, width: Some(width), ..Default::default() };
         let mut r = match InteractiveRoute::start(&s.project.boards[board], Start::Point(from), Some(layer), opts) {
             Ok(r) => r,
@@ -39,7 +91,7 @@ pub(super) fn reroute(s: &mut Session, board: usize, was: &pcb::Board, items: &[
                 if mode == Mode::Stop {
                     return Err(Error::Refused(format!("the track following the dragged part cannot be routed ({e}): drag less far, or use walkaround")));
                 }
-                board_mut(s, board)?.items.insert(at, held);
+                back(s, &mut near, item)?;
                 straight += 1;
                 continue;
             }
@@ -51,19 +103,20 @@ pub(super) fn reroute(s: &mut Session, board: usize, was: &pcb::Board, items: &[
                 let by = if names.is_empty() { "the board edge or a keepout".to_string() } else { names.join(", ") };
                 return Err(Error::Refused(format!("the track following the dragged part is blocked by {by}: move it first, drag less far, or use walkaround")));
             }
-            board_mut(s, board)?.items.insert(at, held);
+            back(s, &mut near, item)?;
             straight += 1;
             continue;
         }
         let changes = r.commit();
         let n = changes.ids_needed();
         if n == 0 {
-            board_mut(s, board)?.items.insert(at, held);
+            back(s, &mut near, item)?;
             continue;
         }
         let new: Vec<_> = (1..n).map(|_| s.project.new_id()).collect();
-        let mut ids = [id].into_iter().chain(new);
-        changes.apply(board_mut(s, board)?, &mut ids);
+        let used: Vec<_> = [id].into_iter().chain(new).collect();
+        changes.apply(board_mut(s, board)?, &mut used.iter().copied());
+        near.lay(id, s.project.boards[board].items.iter().filter(|i| used.contains(&i.id)).map(|i| &**i));
     }
-    Ok(straight)
+    Ok(Rerouted { straight, later: 0 })
 }

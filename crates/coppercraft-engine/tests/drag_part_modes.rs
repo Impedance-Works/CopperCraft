@@ -158,3 +158,71 @@ fn walkaround_with_no_way_round_leaves_the_track_straight_and_says_so() {
     assert!(r["note"].as_str().is_some_and(|n| n.contains("no way round")), "{r}");
     assert_eq!(r["moved"], json!(1));
 }
+
+#[test]
+fn walkaround_leaves_a_stretched_track_that_is_clear_as_one_straight_track() {
+    let (mut s, r1, obstacle) = board();
+    s.project.boards[0].items.retain(|i| i.id.0 != obstacle);
+    let r = s.run("pcb.drag", args(r1, "walkaround")).unwrap();
+    assert!(r["note"].is_null(), "{r}");
+    assert_eq!(net_tracks(&s, 0), [[p(5.0, 6.0), p(15.0, 10.0)]]);
+}
+
+/// R1 has a pad on A and one on B, 2 mm apart. Dragged 10 mm down, the two straight tracks to
+/// their fixed far ends would cross: one stays straight and the other goes round it.
+#[test]
+fn walkaround_keeps_two_stretched_tracks_of_a_part_from_crossing() {
+    let (mut s, r1, obstacle) = board();
+    s.project.boards[0].items.clear();
+    s.project.boards[0].components.clear();
+    assert!(r1 != obstacle);
+    let r1 = part(&mut s, "R1", p(5.0, 8.0), 0);
+    let mut two = (*s.project.boards[0].components[0]).clone();
+    let mut second = two.footprint.items[0].clone();
+    second.id = s.project.new_id();
+    second.net = Some(NetId(1));
+    if let pcb::Kind::Pad(pad) = &mut second.kind {
+        (pad.name, pad.at, pad.net) = ("2".into(), p(2.0, 0.0), Some(NetId(1)));
+    }
+    two.footprint.items.push(second);
+    s.project.boards[0].components[0] = two.into();
+    part(&mut s, "R2", p(10.0, 2.0), 0);
+    part(&mut s, "R3", p(10.0, 14.0), 1);
+    track(&mut s, 0, p(5.0, 8.0), p(10.0, 2.0));
+    track(&mut s, 1, p(7.0, 8.0), p(10.0, 14.0));
+    assert_eq!(faults(&s), 0, "the fixture starts clean");
+    let params = json!({"items": [{"in": "board", "board": 0, "id": r1}], "dx": 0, "dy": "-10mm", "mode": "walkaround"});
+    let shown = s.preview("pcb.drag", params.clone()).unwrap();
+    let r = s.run("pcb.drag", params).unwrap();
+    assert!(r["note"].is_null(), "{r}");
+    assert!(shown.boards == s.project.boards, "the preview and the committed drag are the same board");
+    assert_eq!(faults(&s), 0, "the two stretched tracks were left crossing or too close");
+    assert!(coppercraft_drc::ratsnest(&s.project.boards[0]).is_empty(), "both tracks stay connected");
+    let straight = [net_tracks(&s, 0) == [[p(5.0, -2.0), p(10.0, 2.0)]], net_tracks(&s, 1) == [[p(7.0, -2.0), p(10.0, 14.0)]]];
+    assert_eq!(straight.iter().filter(|s| **s).count(), 1, "one track stays straight and one goes round: {:?} {:?}", net_tracks(&s, 0), net_tracks(&s, 1));
+}
+
+/// More tracks in the way than a preview routes: they show straight, and the drop routes them.
+#[test]
+fn a_preview_with_many_tracks_to_route_leaves_them_for_the_drop() {
+    let mut s = coppercraft_engine::session();
+    s.run("pcb.board.add", json!({"name": "T"})).unwrap();
+    s.run("pcb.outline.rect", json!({"a": ["-5mm", "-5mm"], "b": ["45mm", "20mm"]})).unwrap();
+    let b = &mut s.project.boards[0];
+    b.nets = ["A", "B"].iter().map(|n| pcb::Net { name: (*n).into() }).collect();
+    b.rules = RuleSet::starter().rules;
+    let mut items = vec![];
+    for x in [0.0, 8.0, 16.0, 24.0] {
+        items.push(json!({"in": "board", "board": 0, "id": part(&mut s, "R", p(x, 10.0), 0)}));
+        part(&mut s, "F", p(x + 4.0, 10.0), 0);
+        track(&mut s, 0, p(x, 10.0), p(x + 4.0, 10.0));
+        track(&mut s, 1, p(x + 1.0, 7.0), p(x + 1.0, 8.6));
+    }
+    let params = json!({"items": items, "dx": 0, "dy": "-4mm", "mode": "walkaround"});
+    let (shown, note) = s.preview_with_result("pcb.drag", params.clone()).unwrap();
+    assert!(note["note"].as_str().is_some_and(|n| n.contains("when you drop")), "{note}");
+    assert_eq!(shown.boards[0].items.iter().filter(|i| i.net == Some(NetId(0))).count(), 4, "the preview shows them straight");
+    let r = s.run("pcb.drag", params).unwrap();
+    assert!(r["note"].is_null(), "{r}");
+    assert_eq!(faults(&s), 0, "the drop routes them");
+}
