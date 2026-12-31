@@ -45,7 +45,7 @@ width it solves to on the current layer, and switching layers mid-route takes th
 ("D") or `nets` (["D+", "D-"]), or give the pads, positive first (`"from": ["J1.A6", "J1.A7"]`). Route the pair
 first, before other tracks crowd it; `through` points steer it. Several pairs (a hub's ports) go in one
 `pcb.route.diff_pairs_all {"routes": [{"from": "J1", "to": "U1"}, {"from": "J2", "to": "U1"}]}`: each entry takes
-auto_route.pair's params, and a pair blocked by one routed before it is moved to the front and the lot routed again
+`pcb.route.auto_route.pair`'s params, and a pair blocked by one routed before it is moved to the front and the lot routed again
 (`order` in the result). When two parts are too close for both tracks to leave their pads, the refusal says so:
 move a part further away. Pairs whose nets are not named that way go in
 the Differential Pairs Editor: `pcb.diff_pair.set {"board": 0, "name": "CLK", "positive": "CLK_A", "negative": "CLK_B"}`
