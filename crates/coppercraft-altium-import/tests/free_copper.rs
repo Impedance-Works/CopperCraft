@@ -1,5 +1,5 @@
 //! Copper, cutouts and drawings that belong to no part are in a file written without an Altium
-//! original, and so is the copper of a pour (#943). Hand-made boards only.
+//! original, and so is the copper of a pour (#943). Hand-made boards, and the corpus when there is one.
 
 use coppercraft_altium::pcb::{PcbDoc, Primitive};
 use coppercraft_altium_import::writeback::{Report, export_new, render_new};
@@ -147,14 +147,26 @@ fn original(dir: &std::path::Path, file: &str) -> std::path::PathBuf {
 /// On real boards: how many shapes of each kind there are, before and after.
 #[test]
 fn corpus_shapes_are_all_written() {
+    use coppercraft_altium::pcb::Region;
     use std::collections::BTreeMap;
     type Counts = BTreeMap<String, [usize; 2]>;
-    fn count<T: Primitive>(out: &mut Counts, at: usize, what: &str, of: &[T], kind: impl Fn(&T) -> i64) {
+    fn keepout<P: Primitive>(p: &P) -> bool {
+        p.is_keepout() || p.layer_id() == 56
+    }
+    fn region_kind(r: &Region) -> i64 {
+        if r.kind() == Some(1) && r.props().get_bool("ISBOARDCUTOUT") != Some(true) { 1 } else { 0 }
+    }
+    fn region_keepout(r: &Region) -> bool {
+        keepout(r) || r.props().get_bool("ISKEEPOUT") == Some(true)
+    }
+    fn count<T: Primitive>(out: &mut Counts, at: usize, what: &str, of: &[T], kind: impl Fn(&T) -> i64, keepout: impl Fn(&T) -> bool) {
         for p in of {
-            let owner = if p.polygon().is_some() { "pour" } else if p.component().is_some() { "part" } else { "free" };
+            // A filled polygon off the copper comes back as a plain shape, no longer a pour's copper.
+            let copper = matches!(p.layer_id(), 1..=32 | 39..=54 | 74);
+            let owner = if p.polygon().is_some() && copper { "pour" } else if p.component().is_some() { "part" } else { "free" };
             // What cuts a plane is told apart from copper.
             let plane = if (39..55).contains(&p.layer_id()) { " on a plane" } else { "" };
-            out.entry(format!("{what} {owner} kind {}{}{plane}", kind(p), if p.is_keepout() { " keepout" } else { "" })).or_default()[at] += 1;
+            out.entry(format!("{what} {owner} kind {}{}{plane}", kind(p), if keepout(p) { " keepout" } else { "" })).or_default()[at] += 1;
         }
     }
     let files = coppercraft_altium::corpus_files(&["PrjPcb"]);
@@ -170,15 +182,22 @@ fn corpus_shapes_are_all_written() {
             let now = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(&b.file)).unwrap().1).unwrap();
             let mut out = Counts::new();
             for (at, d) in [(0, &was), (1, &now)] {
-                count(&mut out, at, "region", d.regions(), |r| r.kind().unwrap_or(0));
-                count(&mut out, at, "shape region", d.shape_regions(), |r| r.kind().unwrap_or(0));
-                count(&mut out, at, "track", d.tracks(), |_| 0);
-                count(&mut out, at, "arc", d.arcs(), |_| 0);
-                count(&mut out, at, "fill", d.fills(), |_| 0);
+                count(&mut out, at, "region", d.regions(), region_kind, region_keepout);
+                count(&mut out, at, "shape region", d.shape_regions(), region_kind, region_keepout);
+                count(&mut out, at, "track", d.tracks(), |_| 0, keepout);
+                count(&mut out, at, "arc", d.arcs(), |_| 0, keepout);
+                count(&mut out, at, "fill", d.fills(), |_| 0, keepout);
             }
+            let mut wrong = vec![];
             for (k, [a, b]) in &out {
-                println!("  {}{k}: {a} and {b}", if a == b { "" } else { "DIFF " });
+                let differs = a != b;
+                println!("  {}{k}: {a} and {b}", if differs { "DIFF " } else { "" });
+                if differs && !k.ends_with(" on a plane") && !k.starts_with("shape region ") {
+                    wrong.push(format!("{k}: {a} and {b}"));
+                }
             }
+            assert!(wrong.is_empty(), "shapes changed outside planes: {}", wrong.join(", "));
+            assert_eq!(now.regions().len(), now.shape_regions().len(), "Regions6 and ShapeBasedRegions6 differ");
         }
     }
 }

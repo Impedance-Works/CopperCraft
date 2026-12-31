@@ -586,6 +586,9 @@ impl Shell {
                 if copper.is_none() && self.live.is_none() && self.layers[self.active_layer].id.is_copper() {
                     self.messages.push("No copper here: starting a free track on no net (start on a pad, via or track to route a net)".into());
                 }
+                // A click beside the pad the route starts on snaps back onto it, which would end
+                // the route before it began: take that as a click where the cursor is.
+                let copper = copper.filter(|_| self.live.as_ref().is_none_or(|l| !l.stops.is_empty() || snapped != l.from));
                 self.live_click(if copper.is_some() { snapped } else { at }, copper);
             }
             // On a board the part's footprint goes on alone (designator R? and so on).

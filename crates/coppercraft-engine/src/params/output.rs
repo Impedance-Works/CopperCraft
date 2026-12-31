@@ -8,6 +8,8 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("dir", Kind::Text, true, "Folder to write the Altium files into."),
             p("source", Kind::Text, false, "Original Altium project or document to start from; default the file the design was imported from."),
             p("new_files", Kind::Yes, false, "Write new files from this design alone; default false."),
+            p("from_copy", Kind::Yes, false, "Write from the kept copy of the originals, without what was changed in Altium since; default false."),
+            p("overwrite", Kind::Yes, false, "Write over Altium files in `dir` that were changed since; default false."),
         ] }),
         "library.export.altium" => Some(const { &[
             p("dir", Kind::Text, true, "Folder to write the Altium library into."),
@@ -173,8 +175,8 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("file", Kind::Text, false, "Library file in a folder library; default the library's own."),
         ] }),
         "library.import.kicad" => Some(const { &[
-            p("symbols", Kind::Any, true, "Path or list of paths of .kicad_sym files or folders of them."),
-            p("footprints", Kind::Any, false, "Path or list of paths of .pretty footprint folders."),
+            p("symbols", Kind::Any, true, "Path or list of paths of .kicad_sym files or folders of them; files over 1 GB are refused before reading."),
+            p("footprints", Kind::Any, false, "Path or list of paths of .pretty footprint folders; files over 1 GB are refused before reading."),
             p("out", Kind::Text, false, "Library file to add the parts to; default the project's own library."),
             p("only", Kind::Any, false, "List of symbol names to import; default all."),
             p("footprint", Kind::Text, false, "Footprint name for symbols that name none; default the symbol's own."),

@@ -764,7 +764,7 @@ mod tests {
         assert!(s.messages.last().unwrap().contains("every part"), "{:?}", s.messages.last());
         assert_eq!(widths(&s), old, "nothing changes before Update");
         // Tools > Update From PCB Libraries before that says why nothing changed, on a row of its own.
-        let id = s.docs.iter().position(|d| d.kind == DocKind::Pcb && d.page.design().is_some()).expect("the board");
+        let id = s.docs.iter().position(|d| d.board().is_some()).expect("the board");
         let part_tab = std::mem::replace(&mut s.active, id);
         s.dispatch("pcb.tools.update_from_pcb_libraries");
         assert!(["R1, R2 still use", "RES-0603-EDIT"].iter().all(|w| s.messages.last().unwrap().contains(w)), "{:?}", s.messages.last());

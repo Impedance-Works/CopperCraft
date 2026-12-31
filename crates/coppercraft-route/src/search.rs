@@ -209,7 +209,7 @@ fn join(legs: &[Vec<Point>], s: Point) -> Vec<Point> {
 }
 
 /// Drop repeated points and straight-through corners.
-pub(crate) fn dedup(mut p: Vec<Point>) -> Vec<Point> {
+pub fn dedup(mut p: Vec<Point>) -> Vec<Point> {
     p.dedup();
     let mut out: Vec<Point> = Vec::with_capacity(p.len());
     for q in p {

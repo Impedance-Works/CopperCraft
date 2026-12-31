@@ -253,19 +253,7 @@ pub fn symbol_overlaps(sheet: &Sheet) -> Vec<Collision> {
             Kind::PowerPort(p) => drawn.push((Drawn::Port, i, inner(power_box(p)), format!("the symbol of power port {}", p.net), p.at)),
             Kind::Port(p) => drawn.push((Drawn::Port, i, inner(port_box(p)), format!("port {}", p.name), p.at)),
             Kind::Component(c) => {
-                let mut body = Rect::EMPTY;
-                for s in &c.symbol.shapes {
-                    let pts: Vec<Point> = match s {
-                        Shape::Line { a, b, .. } | Shape::Rect { a, b, .. } | Shape::RoundRect { a, b, .. } => vec![*a, *b],
-                        Shape::Polyline { points, .. } | Shape::Polygon { points, .. } | Shape::Bezier { points, .. } => points.clone(),
-                        Shape::Ellipse { centre, radius, .. } => vec![*centre - *radius, *centre + *radius],
-                        Shape::Arc { arc, .. } => { let b = arc.bbox(); vec![b.min, b.max] }
-                        Shape::Text(_) => continue,
-                    };
-                    for q in pts {
-                        body.add(c.placement.apply(q));
-                    }
-                }
+                let body = body_box(c);
                 let name = part_designator(c);
                 if !body.is_empty() {
                     drawn.push((Drawn::Body, i, inner(body), format!("the body of {name}"), c.placement.at));

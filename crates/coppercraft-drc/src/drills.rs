@@ -25,11 +25,6 @@ pub(crate) struct TooClose<'a> {
     pub at: Point,
 }
 
-/// The largest gap any HoleToHoleClearance rule asks for: holes further apart need no look.
-pub(crate) fn reach(rules: &[Rule]) -> Coord {
-    of_kind(rules, &RuleKind::HoleToHoleClearance).iter().filter_map(|r| r.length("GAP")).map(|l| l.0).max().unwrap_or(0).max(0)
-}
-
 /// How holes `a` and `b` break HoleToHoleClearance, if they do. Vias whose layer spans do not
 /// overlap are drilled separately and never do.
 pub(crate) fn too_close<'a>(rules: &'a [Rule], a: &Drill, b: &Drill) -> Option<TooClose<'a>> {
@@ -82,7 +77,7 @@ impl Ctx<'_> {
         let holes = self.drills();
         let boxes: Vec<Rect> = holes.iter().map(|h| h.geo.bbox).collect();
         let mut found = vec![];
-        mfg::near_pairs(&boxes, reach(self.rules), |i, j| {
+        mfg::near_pairs(&boxes, mfg::widest(self.rules, &RuleKind::HoleToHoleClearance, "GAP"), |i, j| {
             let (a, b) = (&holes[i], &holes[j]);
             if a.key == b.key {
                 return;

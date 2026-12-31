@@ -26,9 +26,11 @@ Categories=Development;Electronics;
 Terminal=false
 DESKTOP
 libc=$(getconf GNU_LIBC_VERSION | awk '{print $2}')
+number=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
 cat > "$package/DEBIAN/control" <<CONTROL
 Package: coppercraft
 Version: $COPPERCRAFT_BUILD
+CopperCraft-Version: $number
 Architecture: amd64
 Maintainer: CopperCraft contributors
 Depends: libc6 (>= $libc), libgcc-s1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libudev1, libvulkan1, poppler-utils, curl

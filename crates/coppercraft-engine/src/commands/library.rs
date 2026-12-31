@@ -147,12 +147,21 @@ cmd!(LIB_CREATE_PART, "library.create_part", "Make Part", "Make a part that is n
             Some((_, f)) => f.clone(),
             None => project_lib(s)?,
         };
-        if pinned.is_some() {
-            if !replace && let Some((from, _)) = s.pinned.get(&part.id) {
-                return Err(Error::Refused(format!("library `{from}` already has a part `{}`; send \"replace\": true to overwrite it, or give another `id`", part.id)));
+        // Ids that differ only in capitals are one part: `get` finds either.
+        let in_pinned = s.pinned.iter().find(|(k, _)| k.eq_ignore_ascii_case(&part.id)).map(|(k, (from, _))| (k.clone(), from.clone()));
+        let in_project = s.project_parts.iter().find(|p| p.eq_ignore_ascii_case(&part.id)).cloned();
+        if let Some((name, _)) = &pinned {
+            if !replace && let Some((id, from)) = &in_pinned {
+                return Err(Error::Refused(format!("library `{from}` already has a part `{id}`; send \"replace\": true to overwrite it, or give another `id`")));
             }
-        } else if s.project_parts.contains(&part.id) && !replace {
-            return Err(Error::Refused(format!("the project already has a part `{}`; send \"replace\": true to overwrite it, or give another `id`", part.id)));
+            if let Some(id) = &in_project {
+                return Err(Error::Refused(format!("the project's own library has a part `{id}`, which would hide the one in `{name}`; give this one another `id`")));
+            }
+        } else if !replace && let Some(id) = &in_project {
+            return Err(Error::Refused(format!("the project already has a part `{id}`; send \"replace\": true to overwrite it, or give another `id`")));
+        }
+        if let Some(id) = in_project.or(in_pinned.map(|(id, _)| id)) {
+            part.id = id; // replaced under the name it has
         }
         let linked_before = if pinned.is_none() {
             s.pinned.get(&part.id).and_then(|(name, _)| Some((name.clone(), s.library.get(&part.id)?.clone())))
@@ -206,6 +215,22 @@ pub(super) fn store_import(s: &mut Session, out: Option<&str>, mut parts: Vec<co
     Ok(file)
 }
 
+/// Whether two paths name the same file, even when the file has not been written yet.
+fn same_library_path(a: &std::path::Path, b: &std::path::Path) -> bool {
+    if same_file(a, b) {
+        return true;
+    }
+    let near = |p: &std::path::Path| {
+        let full = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+        let dir = full.parent().filter(|d| !d.as_os_str().is_empty()).map(std::path::Path::to_path_buf);
+        match dir.as_deref().and_then(|d| d.canonicalize().ok()) {
+            Some(dir) => dir.join(full.file_name().unwrap_or_default()),
+            None => full,
+        }
+    };
+    near(a) == near(b)
+}
+
 /// The library file an import writes (`out`, or the project's own), and whether that is the
 /// project's own.
 fn import_file(s: &mut Session, out: Option<&str>) -> Result<(std::path::PathBuf, bool)> {
@@ -216,7 +241,7 @@ fn import_file(s: &mut Session, out: Option<&str>) -> Result<(std::path::PathBuf
             if f.extension().is_none_or(|e| e != coppercraft_parts::cclib::EXT) {
                 return Err(Error::Refused(format!("`out` is one library file ending in .cclib, not {o}; for example \"KiCad-Device.cclib\"")));
             }
-            let same = own.as_ref() == Some(&f);
+            let same = own.as_ref().is_some_and(|own| same_library_path(own, &f));
             (f, same)
         }
         None => (project_lib(s)?, true),
@@ -306,7 +331,7 @@ fn entries(dir: &std::path::Path, ext: &str) -> Vec<std::path::PathBuf> {
     v
 }
 
-cmd!(LIB_IMPORT_KICAD, "library.import.kicad", "Import KiCad Library", "Turn KiCad symbol libraries (`symbols`: a `.kicad_sym` file, a list of them, or a folder of them such as KiCad's SharedSupport/symbols) and footprint libraries (`footprints`: `.pretty` folders, or a folder of them such as SharedSupport/footprints) into parts, added to the library file `out` (a .cclib; default: the project's own library, where library.search finds them). Each symbol is paired with the footprint named in its Footprint property; for symbols that name none (Device:R) pass `footprint`, such as \"R_0603_1608Metric\". Multi-unit symbols, pin types, graphics, every pad shape (roundrect and custom too), courtyard, silk, fab and the 3D model reference come across. `only` limits it to named symbols. Parts come in Unverified with their source recorded; check them against the datasheet before library.verify. Power symbols and symbols with no usable footprint are listed in `skipped` with the reason. `warnings` names each part and what of its KiCad files has no equivalent here (the first 100; `warnings_count` is how many there are). To bind one symbol to one chosen footprint use part.create.", edits: false, effect: Files,
+cmd!(LIB_IMPORT_KICAD, "library.import.kicad", "Import KiCad Library", "Turn KiCad symbol libraries (`symbols`: a `.kicad_sym` file, a list of them, or a folder of them such as KiCad's SharedSupport/symbols) and footprint libraries (`footprints`: `.pretty` folders, or a folder of them such as SharedSupport/footprints) into parts, added to the library file `out` (a .cclib; default: the project's own library, where library.search finds them). Each symbol is paired with the footprint named in its Footprint property; for symbols that name none (Device:R) pass `footprint`, such as \"R_0603_1608Metric\". Multi-unit symbols, pin types, graphics, every pad shape (roundrect and custom too), courtyard, silk, fab and the 3D model reference come across. `only` limits it to named symbols. Parts come in Unverified with their source recorded; check them against the datasheet before library.verify. Power symbols and symbols with no usable footprint are listed in `skipped` with the reason. `warnings` names each part and what of its KiCad files has no equivalent here (the first 100; `warnings_count` is how many there are). A symbol or footprint file over 1 GB is refused before it is read, naming the file, its size and the limit. To bind one symbol to one chosen footprint use part.create.", edits: false, effect: Files,
     example: json!({"symbols": "/path/to/Device.kicad_sym", "footprints": ["/path/to/Resistor_SMD.pretty"], "only": ["R"], "footprint": "R_0603_1608Metric"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -401,7 +426,7 @@ cmd!(LIB_IMPORT_ALTIUM, "library.import.altium", "Import Altium Library", "Turn 
             "next": "library.search {\"query\": ...} finds them; sch.place.part {\"part\": id}. They are Unverified until library.verify."}))
     });
 
-cmd!(PART_CREATE, "part.create", "Pair Symbol and Footprint", "Bind one KiCad symbol to one footprint you choose and add the part to `out` (a .cclib; default the project's library). `symbol` is `\"/path/Device.kicad_sym:R\"` (file, colon, symbol name) or the id of a library part to take the symbol from; `footprint` is a `.kicad_mod` file or the id of a library part to take the footprint from. Refused, naming the pins, when a symbol pin has no pad. The part comes in Unverified; `warnings` lists what was left out of the KiCad files. `mpn`, `id`, `manufacturer`, `description` are optional.", edits: false, effect: Files,
+cmd!(PART_CREATE, "part.create", "Pair Symbol and Footprint", "Bind one KiCad symbol to one footprint you choose and add the part to `out` (a .cclib; default the project's library). `symbol` is `\"/path/Device.kicad_sym:R\"` (file, colon, symbol name) or the id of a library part to take the symbol from; `footprint` is a `.kicad_mod` file or the id of a library part to take the footprint from. Refused, naming the pins, when a symbol pin has no pad. The part comes in Unverified; `warnings` lists what was left out of the KiCad files. A KiCad file over 1 GB is refused before it is read, naming the file, its size and the limit. `mpn`, `id`, `manufacturer`, `description` are optional.", edits: false, effect: Files,
     example: json!({"symbol": "/path/to/Device.kicad_sym:R", "footprint": "/path/to/Resistor_SMD.pretty/R_0603_1608Metric.kicad_mod", "id": "R-0603-IMPORT", "mpn": "RC0603FR-0710KL"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -433,7 +458,8 @@ cmd!(PART_CREATE, "part.create", "Pair Symbol and Footprint", "Bind one KiCad sy
                 let from = |id: &str, what: &str| s.library.get(id).cloned().ok_or_else(|| Error::Refused(format!("no part `{id}` in the library to take the {what} from (library.search finds ids), and it is not a `file.kicad_sym:Name` or a .kicad_mod file")));
                 let mut part = match sym_file {
                     Some((f, n)) => {
-                        let (all, _) = coppercraft_kicad::import::parse_symbols(&std::fs::read_to_string(f).map_err(|e| Error::Refused(format!("{f}: {e}")))?, "x").map_err(|e| Error::Refused(format!("{f}: {e}")))?;
+                        let text = coppercraft_kicad::read_text(std::path::Path::new(f)).map_err(Error::Refused)?;
+                        let (all, _) = coppercraft_kicad::import::parse_symbols(&text, "x").map_err(|e| Error::Refused(format!("{f}: {e}")))?;
                         let imp = all.into_iter().find(|(i, _)| i.part.source.rsplit(':').next() == Some(n)).ok_or_else(|| Error::Refused(format!("no symbol `{n}` in {f}")))?.0;
                         warnings.extend(imp.warnings);
                         imp.part
@@ -468,7 +494,7 @@ cmd!(PART_CREATE, "part.create", "Pair Symbol and Footprint", "Bind one KiCad sy
         Ok(json!({"id": id, "out": file, "warnings": warnings, "next": "sch.place.part {\"part\": id}; library.verify after checking it against the datasheet"}))
     });
 
-cmd!(LIB_IMPORT_PINS, "library.import_pins", "Import Pin Table", "Parse a pin table pasted from a datasheet (lines of `number, name, type, side`, separated by commas, tabs or semicolons; type and side are optional) into the `pins` list library.create_part takes. Types: in, out, bidir, power_in, power_out, passive, nc. A missing type is guessed from the name and listed in `guessed`.", edits: false, effect: Reads,
+cmd!(LIB_IMPORT_PINS, "library.import_pins", "Import Pin Table", "Parse a pin table pasted from a datasheet (lines of `number, name, type, side`, separated by commas, tabs or semicolons; type and side are optional) into the `pins` list library.create_part takes. Types: in, out, bidir, power_in, power_out, passive, nc. A missing type is guessed from the name and listed in `guessed`. Quotes around a cell are dropped, and a separator inside quotes stays in the cell.", edits: false, effect: Reads,
     example: json!({"csv": "1, PB5, bidir\n2, PB3, bidir\n3, PB4, bidir\n4, GND, power_in\n5, PB0, bidir\n6, PB1, bidir\n7, PB2, bidir\n8, VCC, power_in"}),
     run: |_, v| {
         #[derive(Deserialize)]
@@ -727,14 +753,16 @@ mod tests {
         let small = s.run("library.search", json!({"category": "Resistor", "limit": 2})).unwrap();
         assert_eq!(small.as_array().unwrap().len(), 2);
         let pkg = s.run("library.search", json!({"package": "0603", "limit": 200})).unwrap();
-        assert!(pkg.as_array().unwrap().iter().all(|p| p["package"].as_str().unwrap().contains("0603")));
+        let pkg = pkg.as_array().unwrap();
+        assert!(!pkg.is_empty() && pkg.iter().all(|p| p["package"].as_str().unwrap().contains("0603")));
         let none = s.run("library.search", json!({"trust": "verified"})).unwrap();
         assert!(none.as_array().unwrap().is_empty(), "nothing built in is verified");
         assert!(s.run("library.search", json!({"trust": "maybe"})).unwrap_err().to_string().contains("reference-checked"));
         let with = s.run("library.search", json!({"query": "stm32", "pins": true})).unwrap();
         assert!(with[0]["pins"].is_array());
         let no_mpn = s.run("library.search", json!({"has_mpn": false, "limit": 500})).unwrap();
-        assert!(no_mpn.as_array().unwrap().iter().all(|p| p["mpn"] == ""));
+        let no_mpn = no_mpn.as_array().unwrap();
+        assert!(!no_mpn.is_empty() && no_mpn.iter().all(|p| p["mpn"] == ""));
     }
 
     #[test]
@@ -981,6 +1009,8 @@ mod tests {
         s.run("sch.place.wire", json!({"sheet": 0, "points": [[h.0, h.1 - 1_000_000], [h.0, h.1 + 1_000_000]]})).unwrap();
         s.run("sch.place.power_port", json!({"sheet": 0, "at": [h.0, h.1 + 1_000_000], "net": "OVER"})).unwrap();
         assert_eq!(coppercraft_connect::netlist(&s.project).net_of("U1", "3"), Some("OVER"));
+        let erc = s.run("sch.erc", json!({})).unwrap().to_string();
+        assert!(erc.contains("wire_over_pin") && erc.contains("U1.3"), "{erc}");
         // Nothing clean to do: refuse with a hint.
         let e = s.run("sch.connect", json!({"from": "U1.1", "to": "U1.1"})).unwrap_err().to_string();
         assert!(e.contains("same point"), "{e}");
@@ -1019,6 +1049,22 @@ mod tests {
         assert_eq!(part.source, "imported from KiCad Fix:R");
         let e = s.run("library.import.kicad", json!({"symbols": dir.join("missing.kicad_sym")})).unwrap_err().to_string();
         assert!(e.contains("no symbol library"), "{e}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn kicad_symbol_files_over_the_limit_are_refused_before_reading() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-import-large-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let symbols = dir.join("Big.kicad_sym");
+        let file = std::fs::File::create(&symbols).unwrap();
+        file.set_len((1u64 << 30) + 1).unwrap();
+        drop(file);
+        let mut s = crate::session();
+        let e = s.run("library.import.kicad", json!({"symbols": symbols, "out": dir.join("x.cclib")})).unwrap_err().to_string();
+        assert!(e.contains("Big.kicad_sym") && e.contains("limit") && e.contains("import again"), "{e}");
+        let e = s.run("part.create", json!({"symbol": format!("{}:R", symbols.display()), "footprint": "RES-0603"})).unwrap_err().to_string();
+        assert!(e.contains("Big.kicad_sym") && e.contains("limit") && e.contains("import again"), "{e}");
         std::fs::remove_dir_all(dir).ok();
     }
 
@@ -1120,5 +1166,53 @@ mod tests {
         assert_eq!(again.library.get("ATTINY85-20SU").unwrap().description, mine.description);
         assert_eq!(again.part_source("ATTINY85-20SU"), "Project");
         assert_eq!(again.project.sch_components().next().unwrap().1.lib_ref, "ATTINY85-20SU");
+    }
+
+    #[test]
+    fn an_import_with_another_spelling_of_the_project_library_reloads_the_session() {
+        let root = dir("import-own");
+        let (syms, fps) = (root.join("symbols"), root.join("footprints/Fix.pretty"));
+        std::fs::create_dir_all(&syms).unwrap();
+        std::fs::create_dir_all(&fps).unwrap();
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(syms.join("Fix.kicad_sym"), SYM).unwrap();
+        std::fs::write(fps.join("RES2.kicad_mod"), MOD).unwrap();
+        let mut s = crate::session();
+        s.run("project.save", json!({"path": root.join("p.ccprj")})).unwrap();
+        let symbol = format!("{}:R", syms.join("Fix.kicad_sym").display());
+        let footprint = fps.join("RES2.kicad_mod");
+        let r = s.run("part.create", json!({"symbol": symbol, "footprint": footprint, "id": "SECOND", "out": root.join("sub/../p.cclib")})).unwrap();
+        assert!(s.library.get("SECOND").is_some(), "{r}");
+        assert_eq!(s.run("library.search", json!({"query": "SECOND"})).unwrap().as_array().unwrap().len(), 1);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn part_ids_that_differ_only_in_case_do_not_duplicate_a_pinned_or_project_part() {
+        let d = dir("case-id");
+        let mut s = crate::session();
+        s.run("project.save", json!({"path": d.join("c.ccprj")})).unwrap();
+        let mut pinned = s.library.get("RES-0603").unwrap().clone();
+        pinned.id = "TEAM-R1".into();
+        s.library.add([pinned]);
+        s.pinned.insert("TEAM-R1".into(), ("team".into(), d.join("team.cclib")));
+        let mut made = ap2112();
+        made["id"] = json!("team-r1");
+        // A part of the project's own wins over a linked one, under the id that one has.
+        assert_eq!(s.run("library.create_part", made).unwrap()["id"], "TEAM-R1");
+        let mut first = ap2112();
+        first["id"] = json!("TEAM-R2");
+        first["mpn"] = json!("TEST-LDO-CASE-A");
+        s.run("library.create_part", first).unwrap();
+        let mut second = ap2112();
+        second["id"] = json!("team-r2");
+        second["mpn"] = json!("TEST-LDO-CASE-B");
+        let e = s.run("library.create_part", second.clone()).unwrap_err().to_string();
+        assert!(e.contains("already has a part `TEAM-R2`"), "{e}");
+        second["replace"] = json!(true);
+        assert_eq!(s.run("library.create_part", second).unwrap()["id"], "TEAM-R2");
+        let kept = coppercraft_parts::cclib::load(&d.join("c.cclib")).unwrap();
+        assert_eq!(kept.iter().filter(|p| p.id.eq_ignore_ascii_case("team-r2")).count(), 1);
+        std::fs::remove_dir_all(d).ok();
     }
 }

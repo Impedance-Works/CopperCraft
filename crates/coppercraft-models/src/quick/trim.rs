@@ -1,12 +1,11 @@
 //! A face's outline carried over to its surface's (u, v), and the part inside it meshed.
 
 use super::curve::{slack, turn};
+use super::solid::Read;
 use super::surface::{Surface, Uv};
 use super::vec::{Frame, V, add, cross, dist, dot, len, lerp, mul, sub, unit};
 use std::collections::HashMap;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
-
-type Read<T> = Result<T, &'static str>;
 
 /// The triangles of a body so far.
 #[derive(Default, Clone)]

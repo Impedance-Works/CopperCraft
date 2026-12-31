@@ -52,7 +52,7 @@ fn a_designator_is_grabbed_where_it_is_drawn() {
     let w = coppercraft_model::stroke_font::width_spaced("R12", H, false);
     // Degrees and side of the part, then which way its text runs and which way is up.
     for (rotation, bottom, along, up) in [(0.0, false, (1, 0), (0, 1)), (90.0, false, (0, 1), (-1, 0)), (180.0, false, (-1, 0), (0, -1)), (0.0, true, (1, 0), (0, -1))] {
-        let text = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: ".Designator".into(), height: H, stroke: H / 10, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+        let text = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: ".Designator".into(), height: H, width: None, stroke: H / 10, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
         let item = pcb::Item { id: coppercraft_model::Id(2), origin: None, net: None, kind: pcb::Kind::Text(text) };
         let at = pt(10 * H, 10 * H);
         let part = pcb::Component { part: Default::default(), id: coppercraft_model::Id(1), origin: None, designator: "R12".into(), placement: BoardPlacement { at, rotation, mirror: bottom }, footprint: pcb::Footprint { items: vec![item], ..Default::default() }, params: vec![], unique_id: String::new(), locked: false };
@@ -287,6 +287,98 @@ fn net_label_box_marks_the_connection_point() {
         let r = shapes.iter().find_map(|s| if let Shape::Rect(r) = s { Some(r.rect) } else { None }).expect("a box");
         assert!((r.center() - xf.p(off[0])).length() < 0.6 && (r.width() - 7.0).abs() < 0.01);
     }
+}
+
+#[test]
+fn net_labels_on_bare_pins_get_a_line_under_the_name() {
+    let at = pt(0, 0);
+    let xf = Xf { screen: Pos2::new(500.0, 500.0), centre: Pos2::ZERO, zoom: 1.0 };
+    let faces = [pcb::TextFont::Stroke, pcb::TextFont::TrueType { family: "Liberation Sans".into(), bold: false, italic: false }];
+    let same = |p: Pos2, q: Pos2, a: Point, b: Point| ((p - xf.p(a)).length() < 0.01 && (q - xf.p(b)).length() < 0.01) || ((p - xf.p(b)).length() < 0.01 && (q - xf.p(a)).length() < 0.01);
+    for face in faces {
+        for angle in [0.0, 90.0, 180.0, 270.0] {
+            for justify in [sch::Justify::BottomLeft, sch::Justify::BottomRight] {
+                let l = sch::Label { at, text: "NET".into(), angle, size: 0, justify, font: face.clone() };
+                let sheet = sheet_of(vec![
+                    net_pin(1, at, "R1"),
+                    sch::Item { id: Id(2), origin: None, style: Default::default(), kind: sch::Kind::NetLabel(l.clone()) },
+                ]);
+                let lines = coppercraft_model::contact::bare_pin_lines(&sheet);
+                let [a, b] = lines.get(&Id(2)).copied().unwrap_or_else(|| panic!("no line for {angle} {justify:?} {face:?}"));
+                let (drawn, anchor) = l.readable();
+                let w = (sch::text_ems("NET") * sch::EM * l.height() as f64) as i64;
+                let dir = pt(1, 0).rotated(drawn);
+                let want = if anchor.0 == 0.0 { [l.at, l.at + dir * w] } else { [l.at - dir * w, l.at] };
+                assert_eq!([a, b], want, "{angle} {justify:?} {face:?}");
+                let project = coppercraft_model::Project { sheets: vec![sheet.clone().into()], ..Default::default() };
+                let mut cache = SheetCache::default();
+                cache.update(0, &project, 0, None, None);
+                let shapes = scene(|p| sheet_cached(p, &xf, &cache, &sheet));
+                // The default font is egui's on the canvas, so there the line is as long as the drawn name.
+                let [a, b] = if face.is_stroke() {
+                    let drawn = shapes.iter().find_map(|s| match s { Shape::Text(t) if t.galley.text() == "NET" => Some(t.galley.size().x), _ => None }).expect("the name");
+                    let h = l.height();
+                    l.underline_of((f64::from(drawn / xf.len(h)) * h as f64) as i64).unwrap()
+                } else {
+                    [a, b]
+                };
+                let stroke = shapes.iter().find_map(|s| match s {
+                    Shape::LineSegment { points, stroke } if same(points[0], points[1], a, b) => Some(stroke.clone()),
+                    _ => None,
+                }).unwrap_or_else(|| panic!("no canvas line for {angle} {justify:?} {face:?}"));
+                assert_eq!(stroke.color, rgb(NET_LABEL));
+                assert!(stroke.width < xf.len(254_000), "the line is thinner than a wire");
+            }
+        }
+    }
+}
+
+#[test]
+fn only_bare_pins_under_a_net_label_get_the_line() {
+    let mil = 25_400;
+    let at = pt(0, 0);
+    let with = |justify| sch::Item {
+        id: Id(2), origin: None, style: Default::default(),
+        kind: sch::Kind::NetLabel(sch::Label { at, text: "NET".into(), angle: 0.0, size: 0, justify, font: Default::default() }),
+    };
+    let wired = sheet_of(vec![net_pin(1, at, "R1"), wire(2, at, pt(100 * mil, 0)), with(sch::Justify::BottomLeft)]);
+    assert!(coppercraft_model::contact::bare_pin_lines(&wired).is_empty(), "a wire touches the pin");
+    let on_wire = sheet_of(vec![wire(1, pt(-100 * mil, 0), pt(100 * mil, 0)), with(sch::Justify::BottomLeft)]);
+    assert!(coppercraft_model::contact::bare_pin_lines(&on_wire).is_empty(), "the label is on a wire away from any pin");
+    let xf = Xf { screen: Pos2::new(500.0, 500.0), centre: Pos2::ZERO, zoom: 1.0 };
+    let canvas_underlines = |sheet: &sch::Sheet| {
+        let project = coppercraft_model::Project { sheets: vec![sheet.clone().into()], ..Default::default() };
+        let mut cache = SheetCache::default();
+        cache.update(0, &project, 0, None, None);
+        scene(|p| sheet_cached(p, &xf, &cache, sheet)).iter().filter(|s| matches!(s, Shape::LineSegment { stroke, .. } if stroke.color == rgb(NET_LABEL) && stroke.width < xf.len(254_000))).count()
+    };
+    assert_eq!(canvas_underlines(&wired), 0, "a wired pin draws no line");
+    assert_eq!(canvas_underlines(&on_wire), 0, "a label on a wire draws no line");
+    for justify in [sch::Justify::MiddleLeft, sch::Justify::MiddleCentre, sch::Justify::MiddleRight, sch::Justify::TopLeft, sch::Justify::TopCentre, sch::Justify::TopRight] {
+        let sheet = sheet_of(vec![net_pin(1, at, "R1"), with(justify)]);
+        assert!(coppercraft_model::contact::bare_pin_lines(&sheet).is_empty(), "{justify:?} gets no line");
+    }
+    let bare = sheet_of(vec![net_pin(1, at, "R1"), with(sch::Justify::BottomLeft)]);
+    assert!(coppercraft_model::contact::bare_pin_lines(&bare).contains_key(&Id(2)), "a bare pin gets a line");
+    assert_eq!(canvas_underlines(&bare), 1, "a bare pin draws the line");
+}
+
+#[test]
+fn a_no_erc_cross_sits_under_the_net_name_at_its_pin() {
+    let at = pt(0, 0);
+    let xf = Xf { screen: Pos2::new(500.0, 500.0), centre: Pos2::ZERO, zoom: 1.0 };
+    let sheet = sheet_of(vec![
+        net_pin(1, at, "R1"),
+        label(2, at, "NET"),
+        sch::Item { id: Id(3), origin: None, style: Default::default(), kind: sch::Kind::NoErc { at, violation: None } },
+    ]);
+    let project = coppercraft_model::Project { sheets: vec![sheet.clone().into()], ..Default::default() };
+    let mut cache = SheetCache::default();
+    cache.update(0, &project, 0, None, None);
+    let shapes = scene(|p| sheet_cached(p, &xf, &cache, &sheet));
+    let cross = shapes.iter().position(|s| matches!(s, Shape::LineSegment { stroke, .. } if stroke.color == Color32::RED)).expect("the cross");
+    let word = shapes.iter().position(|s| matches!(s, Shape::Text(t) if t.galley.text() == "NET")).expect("the name");
+    assert!(cross < word, "the name draws over the cross: {cross} then {word}");
 }
 
 #[test]
@@ -647,7 +739,7 @@ fn a_rotated_part_is_outlined_by_its_own_pads_not_an_axis_aligned_box() {
     assert_eq!(pick_board(&board, pt(fb.min.x, fb.max.y), 50_000), None);
     assert_eq!(pick_board(&board, c.placement.at, 50_000), Some(5));
     // A turned text outlines as its turned box.
-    let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "R203".into(), height: mm, stroke: mm / 10, angle: 23.0, mirror: false, font: Default::default(), text_box: None };
+    let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "R203".into(), height: mm, width: None, stroke: mm / 10, angle: 23.0, mirror: false, font: Default::default(), text_box: None };
     let r = text_ring(&t);
     let d = r[1] - r[0];
     assert!((((d.y as f64).atan2(d.x as f64).to_degrees()) - 23.0).abs() < 0.01, "{r:?}");
@@ -722,7 +814,7 @@ fn pcb_labels_follow_copper_visibility_and_paint_order() {
 fn cached_picking_obeys_the_filter_and_tracks_edits() {
     let text = pcb::Text {
         layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "TEST".into(),
-        height: 1_000_000, stroke: 100_000, angle: 30.0, mirror: false, font: Default::default(), text_box: None,
+        height: 1_000_000, width: None, stroke: 100_000, angle: 30.0, mirror: false, font: Default::default(), text_box: None,
     };
     let mut board = pcb::Board {
         items: vec![pcb::Item { id: coppercraft_model::Id(11), origin: None, net: None, kind: pcb::Kind::Text(text) }.into()],
@@ -945,7 +1037,7 @@ fn the_text_hit_box_is_the_gerber_extent() {
     // Free text at several angles, mirrored or not: the app's hit and selection box is the
     // stroke extent the Gerber plots, grown by half the stroke, never the old centred guess.
     for (angle, mirror) in [(0.0, false), (90.0, false), (180.0, false), (270.0, true), (30.0, true)] {
-        let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(5_000_000, 2_000_000), text: "R12".into(), height: 1_000_000, stroke: 150_000, angle, mirror, font: Default::default(), text_box: None };
+        let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(5_000_000, 2_000_000), text: "R12".into(), height: 1_000_000, width: None, stroke: 150_000, angle, mirror, font: Default::default(), text_box: None };
         let g: coppercraft_model::geom::Rect = coppercraft_gerber::font::board_text(&t).into_iter().flat_map(|(a, b)| [a, b]).collect();
         let want = g.inflate(75_001);
         assert_eq!(text_box(&t), want, "{angle} {mirror}");
@@ -953,7 +1045,7 @@ fn the_text_hit_box_is_the_gerber_extent() {
         let b = pcb::Board { items: vec![pcb::Item { id: coppercraft_model::Id(7), origin: None, net: None, kind: pcb::Kind::Text(t) }].into_iter().map(Into::into).collect(), ..Default::default() };
         assert_eq!(board_item_box(&b, 7), Some(want));
     }
-    let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "R12".into(), height: 600_000, stroke: 0, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+    let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "R12".into(), height: 600_000, width: None, stroke: 0, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
     // It starts at the anchor and is one glyph height tall; three glyphs run past two cells.
     let r = text_box(&t);
     assert_eq!((r.min, r.max.y), (pt(-1, -1), 600_001));
@@ -1021,7 +1113,7 @@ fn seen_kind_matches_render_placed_for_every_footprint_primitive() {
             size: pt(mm, mm / 2), bottom: Some((pcb::PadShape::Round, pt(mm / 2, mm))), mid: None,
             expansion: Default::default(), hole: None, net: None,
         }),
-        pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(mm, mm), text: "TOP".into(), height: mm / 2, stroke: mm / 20, angle: 10.0, mirror: false, font: Default::default(), text_box: None }),
+        pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(mm, mm), text: "TOP".into(), height: mm / 2, width: None, stroke: mm / 20, angle: 10.0, mirror: false, font: Default::default(), text_box: None }),
         pcb::Kind::Via(pcb::Via { at: pt(mm, -mm), diameter: mm / 2, hole: mm / 4, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1), mask: Default::default() }),
     ];
     let items = kinds.into_iter().enumerate().map(|(n, kind)| pcb::Item { id: coppercraft_model::Id(n as u64 + 1), origin: None, net: None, kind }).collect();

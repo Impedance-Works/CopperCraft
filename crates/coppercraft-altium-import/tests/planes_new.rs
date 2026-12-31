@@ -387,6 +387,7 @@ fn a_plane_made_here_is_a_plane_unless_copper_is_drawn_on_it() {
 
     // Its vias join it directly, as they do here, by a rule before the others.
     assert!(said.iter().any(|w| w.contains("PlaneConnect_Vias")), "{said:?}");
+    assert_eq!(doc.vias().len(), 4, "{said:?}");
     assert!(doc.vias().iter().all(|v| v.main()[31] == 2));
     let rule = back.boards[0].rules.iter().find(|r| r.name() == "PlaneConnect_Vias").unwrap();
     assert_eq!((rule.scope1(), rule.priority(), rule.get("PLANECONNECTSTYLE")), ("IsVia", 1, Some("Direct")));
