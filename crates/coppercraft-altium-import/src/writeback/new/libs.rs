@@ -5,7 +5,7 @@
 //! component record and its children (no OwnerIndex on direct children, pins as binary records),
 //! each footprint a storage whose `Data` holds its name and its primitives with no component.
 
-use super::{BTreeMap, BTreeSet, Component, Frame, LabelRoom, PinType, Placement, R, Report, T, W, board_doc, quarter};
+use super::{BTreeMap, BTreeSet, Component, Face, Frame, LabelRoom, PinType, Placement, R, Report, T, W, board_doc, quarter};
 use crate::Error;
 use coppercraft_altium::ole::{Compound, Stream};
 use coppercraft_altium::pcb::record::Record as _;
@@ -21,13 +21,13 @@ impl W {
     /// The pins and graphics of one part (`unit`) of component record `me`, which has more than one
     /// when `multi`: a pin that every part shares is then part 0's.
     /// A pin's Connect To net is the parameter a sheet keeps under the pin.
-    pub(super) fn unit(&mut self, me: usize, symbol: &Symbol, unit: u32, multi: bool, f: &Frame) {
-        for p in &symbol.pins {
+    pub(super) fn unit(&mut self, me: usize, symbol: &Symbol, unit: u32, multi: bool, f: &Frame, seed: &str) {
+        for (k, p) in symbol.pins.iter().enumerate() {
             let electrical = [PinType::Input, PinType::Io, PinType::Output, PinType::OpenCollector, PinType::Passive, PinType::HiZ, PinType::OpenEmitter, PinType::Power].iter().position(|&t| t == if p.electrical == PinType::PowerOutput { PinType::Power } else { p.electrical }).unwrap_or(4); // Altium has no Power Output
             let conglom = quarter(f.angle(p.angle)) | if p.hidden { 4 } else { 0 } | if p.hide_name { 0 } else { 8 } | if p.hide_number { 0 } else { 16 };
             let part = if p.part == 0 && !multi { unit } else { p.part };
             let (at, length) = self.ends.pin(f.p(p.at), f.p(p.hot()), super::super::ends::way(conglom));
-            let mut r = R::new(T::Pin).owner(Some((me, part))).int("ELECTRICAL", electrical as i64).s("PINCONGLOMERATE", conglom).steps("PINLENGTH", length).steps("LOCATION.X", at.0).steps("LOCATION.Y", at.1).text("NAME", &p.name).text("DESIGNATOR", &p.number);
+            let mut r = R::new(T::Pin).owner(Some((me, part))).s("FORMALTYPE", 1).int("ELECTRICAL", electrical as i64).s("PINCONGLOMERATE", conglom).steps("PINLENGTH", length).steps("LOCATION.X", at.0).steps("LOCATION.Y", at.1).text("NAME", &p.name).text("DESIGNATOR", &p.number);
             for (size, conglom, id) in [(p.number_size, "PINDESIGNATOR_POSITIONCONGLOMERATE", "DESIGNATOR_CUSTOMFONTID"), (p.name_size, "PINNAME_POSITIONCONGLOMERATE", "NAME_CUSTOMFONTID")] {
                 if size > 0 {
                     let font = self.font(size);
@@ -36,12 +36,17 @@ impl W {
             }
             // OWNERINDEX counts objects, which start after the header record.
             let pin = self.push(r.done()) - 1;
+            if !self.library {
+                let seed = format!("{seed}/unit {unit}/pin {k}");
+                let (own, id) = (self.unique("", &seed), self.unique("", &format!("{seed}/id")));
+                self.push(R::new(T::Parameter).s("OWNERINDEX", pin).s("OWNERPARTID", -1).steps("LOCATION.X", at.0).steps("LOCATION.Y", at.1).s("COLOR", 8_388_608).s("FONTID", 1).flag("ISHIDDEN", true).s("TEXT", own).s("NAME", "PinUniqueId").s("UNIQUEID", id).done());
+            }
             if let Some(net) = &p.hidden_net {
                 self.push(R::new(T::Parameter).s("OWNERINDEX", pin).s("OWNERPARTID", -1).s("COLOR", 8_388_608).s("FONTID", 1).text("TEXT", net).text("NAME", crate::sch::HIDDEN_NET).done());
             }
         }
-        for s in &symbol.shapes {
-            self.shape(s, f, Some((me, unit)));
+        for (k, s) in symbol.shapes.iter().enumerate() {
+            self.shape(s, &symbol.style(k), f, Some((me, unit)));
         }
     }
 }
@@ -160,7 +165,7 @@ fn binary_pin(r: &Record) -> Option<Record> {
 /// `places` is where the units of a part go in the frame of its symbol, by part and unit: a unit
 /// that is not in it stays as it is drawn.
 pub(super) fn schlib(parts: &[Part], places: &super::fit::Places, file: &str, report: &mut Report) -> coppercraft_altium::Result<Vec<u8>> {
-    let mut w = W { recs: vec![], fonts: vec![(10, "Times New Roman".into(), false, false, false)], ids: BTreeSet::new(), skipped: BTreeMap::new(), links: Default::default(), pictures: vec![], named: BTreeMap::new(), ends: Default::default() };
+    let mut w = W { recs: vec![], fonts: vec![Face::plain(10)], ids: BTreeSet::new(), skipped: BTreeMap::new(), links: Default::default(), pictures: vec![], named: BTreeMap::new(), ends: Default::default(), library: true };
     let room = LabelRoom::new(&Default::default());
     let mut c = Compound::default();
     let mut taken: BTreeSet<String> = ["FILEHEADER", "SECTIONKEYS", "STORAGE"].map(String::from).into();
@@ -193,7 +198,7 @@ pub(super) fn schlib(parts: &[Part], places: &super::fit::Places, file: &str, re
         };
         w.component(Id::default(), &comp, &room, &format!("{file}/{}", p.id));
         for u in 2..=units {
-            w.unit(0, &symbol(u), u, true, &Frame(place(u)));
+            w.unit(0, &symbol(u), u, true, &Frame(place(u)), "");
         }
         for pin in (1..=units).flat_map(|u| p.unit(u).pins) {
             sized += usize::from(pin.number_size > 0 || pin.name_size > 0);
@@ -244,15 +249,11 @@ pub(super) fn schlib(parts: &[Part], places: &super::fit::Places, file: &str, re
     for (what, n) in std::mem::take(&mut w.skipped) {
         report.warnings.push(format!("{file}: {n} {what} not written (Altium files from scratch do not carry these yet)"));
     }
-    let mut h = R(vec![("HEADER".into(), b"Protel for Windows - Schematic Library Editor Binary File Version 5.0".to_vec())])
+    let h = R(vec![("HEADER".into(), b"Protel for Windows - Schematic Library Editor Binary File Version 5.0".to_vec())])
         .s("WEIGHT", weight + 1)
         .s("MINORVERSION", 9)
-        .s("UNIQUEID", super::letters(file, 0))
-        .s("FONTIDCOUNT", w.fonts.len());
-    for (i, (pts, name, bold, italic, underline)) in w.fonts.iter().enumerate() {
-        h = h.s(&format!("SIZE{}", i + 1), pts).s(&format!("FONTNAME{}", i + 1), name).flag(&format!("BOLD{}", i + 1), *bold).flag(&format!("ITALIC{}", i + 1), *italic).flag(&format!("UNDERLINE{}", i + 1), *underline);
-    }
-    let mut h = h
+        .s("UNIQUEID", super::letters(file, 0));
+    let mut h = w.font_table(h)
         .s("USEMBCS", "T")
         .s("ISBOC", "T")
         .s("SHEETSTYLE", 9)

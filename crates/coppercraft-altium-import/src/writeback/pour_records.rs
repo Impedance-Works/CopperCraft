@@ -367,6 +367,7 @@ pub(super) fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>
         ("USERROUTED", "TRUE".into()),
         ("KEEPOUT", "FALSE".into()),
         ("UNIONINDEX", "0".into()),
+        ("PRIMITIVELOCK", "TRUE".into()),
         ("POLYGONTYPE", "Polygon".into()),
         ("POUROVER", "TRUE".into()),
         // Of no net all copper is dead: Altium would drop what is kept here.
