@@ -10,6 +10,10 @@ fn board_item_outline(b: &pcb::Board, id: u64, min_r: Coord) -> Option<Vec<Vec<P
 }
 use coppercraft_model::geom::pt;
 
+/// Held by each test that draws a sheet through its cache: one of them turns the net colours on for
+/// the whole process, which rebuilds the cache of any other.
+static NET_COLOURS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Two windows drawn in turn, as the sheet and the board on two screens: each keeps its text.
 #[test]
 fn text_is_laid_out_once_with_two_windows() {
@@ -175,6 +179,7 @@ fn symbol_ellipse_uses_the_body_outline_color() {
 
 #[test]
 fn every_net_name_on_a_sheet_draws_its_overbar() {
+    let _held = NET_COLOURS.lock();
     let xf = Xf { screen: Pos2::new(400.0, 400.0), centre: Pos2::new(400.0, 400.0), zoom: 1.0 };
     let at = pt(5_080_000, 5_080_000);
     // The words drawn, and how many shapes went with them.
@@ -205,6 +210,7 @@ fn every_net_name_on_a_sheet_draws_its_overbar() {
 /// line and the next one, with clear space on both sides.
 #[test]
 fn text_on_pins_100_mil_apart_fits_between_them() {
+    let _held = NET_COLOURS.lock();
     let mil = 25_400;
     let xf = Xf { screen: Pos2::new(1000.0, 1000.0), centre: Pos2::new(0.0, 0.0), zoom: 1.0 };
     // The lowest and highest ink of `kind`'s text, in mil above the origin.
@@ -262,6 +268,7 @@ fn a_blanket_is_picked_by_its_flag_and_inside() {
 
 #[test]
 fn net_label_box_marks_the_connection_point() {
+    let _held = NET_COLOURS.lock();
     let mil = 25_400;
     let mut items = vec![wire(1, pt(0, 0), pt(1000 * mil, 0))];
     for (k, angle) in [0.0, 90.0, 180.0, 270.0].into_iter().enumerate() {
@@ -348,6 +355,7 @@ fn net_color_override_colours_only_the_named_net() {
 
 #[test]
 fn show_net_colors_recolours_wires_and_their_junctions() {
+    let _held = NET_COLOURS.lock();
     let mil = 25_400;
     let sheet = sheet_of(vec![
         wire(1, pt(0, 0), pt(1000 * mil, 0)),
@@ -884,6 +892,7 @@ fn the_board_cache_culls_to_the_view_and_rebuilds_on_a_new_key() {
 
 #[test]
 fn the_sheet_cache_rebuilds_on_a_new_key_and_boxes_cover_what_is_drawn() {
+    let _held = NET_COLOURS.lock();
     let wire = |id: u64, x: i64| sch::Item { id: coppercraft_model::Id(id), origin: None, style: Default::default(), kind: sch::Kind::Wire { points: vec![pt(x, 0), pt(x + 10_000_000, 0)], style: Default::default() } };
     let tee = sch::Item { id: coppercraft_model::Id(3), origin: None, style: Default::default(), kind: sch::Kind::Wire { points: vec![pt(5_000_000, 0), pt(5_000_000, 5_000_000)], style: Default::default() } };
     let mut project = coppercraft_model::Project {
@@ -970,6 +979,7 @@ fn the_text_hit_box_is_the_gerber_extent() {
 /// A title block drawn on the sheet shows its values, as the exports do (#888).
 #[test]
 fn sheet_text_shows_the_parameter_it_names() {
+    let _held = NET_COLOURS.lock();
     let xf = Xf { screen: Pos2::new(200.0, 200.0), centre: Pos2::ZERO, zoom: 1.0 };
     let t = sch::Text { at: pt(0, 0), text: "=project_title".into(), size: 10, angle: 0.0, justify: Default::default(), font: Default::default() };
     for kind in [sch::Kind::Text(t.clone()), sch::Kind::Shape(sch::Shape::Text(t))] {
