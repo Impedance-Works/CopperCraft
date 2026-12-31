@@ -56,8 +56,8 @@ moved or turned onto the wires (`moved`), or short wires are drawn (`wires_added
 keep its net, the command names each one and changes nothing. When the new part numbers its pins otherwise, say
 which takes over: `"pins": {"1": "3", "3": "1"}` (old number to new; read the datasheet, do not guess). A warning says when a
 pin name, such as K, is on another number of the new part. `"connections": "leave"` swaps the part where it stands and leaves
-the wires to you: read `pins_off_wire` and `pins_new_contacts`. New pins (`pins_added`) are yours to wire.
-Then run `pcb.update_from_schematic`,
+the wires to you: read `pins_off_wire` and `pins_new_contacts`. New pins (`pins_added`) are yours to wire. What
+described the old part (resistance, tolerance) is emptied and listed. Then run `pcb.update_from_schematic`,
 which swaps the footprint (`swapped_footprints`). Your own parameters stay; order numbers and datasheet are
 the new part's (`warnings` names a kept parameter such as `Mfr Part` or `Vendor Code` that may still be the old
 part's). Each board is swapped once; a footprint you then choose on the board stays. Also read Update PCB's

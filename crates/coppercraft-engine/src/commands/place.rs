@@ -25,8 +25,9 @@ fn place(s: &mut Session, board: usize, part: &str, placement: BoardPlacement, d
     let part = s.library.get(part).cloned().ok_or_else(|| Error::Refused(format!("no part `{part}` in the library (try library.search)")))?;
     let designator = designator.unwrap_or_else(|| format!("{}?", part.prefix));
     let id = s.project.new_id();
-    let b = board_mut(s, board)?;
     let mut fp = part.footprint.clone();
+    s.project.own_items(&mut fp);
+    let b = board_mut(s, board)?;
     super::stackup::onto_board(&mut fp, b)?;
     coppercraft_parts::label::name_texts(&mut fp, &designator, &placement.xf());
     let mut params = part.params.clone();

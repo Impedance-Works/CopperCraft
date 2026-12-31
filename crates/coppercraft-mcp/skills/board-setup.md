@@ -57,5 +57,10 @@ all of that kind. What `needs` a change left out is left out too (a new part's p
 `left_out` lists them all, and the next update offers them again.
 A net the schematic does not have goes from the board once no pad, copper, class, pair or rule uses it
 (`nets_removed`, `remove_net` in `changes`), so draw a net on the schematic before you add its copper.
+The board of an imported Altium design keeps Altium's names for its nets, as long as the schematic
+still gives the net that name too (another label, `SPI0.SCK` for a harness signal, other capital
+letters), and unnumbered parts Altium left off its board stay off. So an update with no edits lists
+only what already differed between the Altium files. A design imported by an older version has to be
+imported again for that.
 It refuses while a part is still `R?` or two parts have one designator, naming them: run
 `sch.tools.annotation.reset_duplicate_schematic_designators {}`, then `sch.tools.annotate {}`.

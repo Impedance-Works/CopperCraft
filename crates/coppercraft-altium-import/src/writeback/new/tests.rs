@@ -210,11 +210,11 @@ fn an_untouched_part_writes_back_and_only_a_changed_type_or_lock_is_refused() {
     // Moved, attributes as imported: written.
     let mut moved = part();
     moved.placement = Placement { at: moved.placement.at + pt(2_540_000, 0), ..moved.placement };
-    assert_eq!(super::super::sch::component(&mut doc, &kids, at, &was, &moved, &Ends::default()), (vec![], true));
+    assert_eq!(super::super::sch::component(&mut doc, &kids, at, &was, &moved, &mut Default::default(), &Ends::default()), (vec![], true));
     // Lock changed by the user: refused, naming what could not be written.
     let mut locked = part();
     locked.attrs.locked = true;
-    let (left, there) = super::super::sch::component(&mut doc, &kids, at, &was, &locked, &Ends::default());
+    let (left, there) = super::super::sch::component(&mut doc, &kids, at, &was, &locked, &mut Default::default(), &Ends::default());
     assert!(there && left.len() == 1 && left[0].contains("lock"), "{left:?}");
 }
 

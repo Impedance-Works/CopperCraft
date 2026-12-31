@@ -2,6 +2,7 @@
 //! say nothing or two things.
 
 use super::{Ctx, Spot, View, directives, loc, report};
+use crate::commands::blanket;
 use crate::commands::check::ErcViolation;
 use coppercraft_model::contact::CONTACT_REACH;
 use coppercraft_model::geom::{Point, to_mm};
@@ -22,6 +23,11 @@ pub(super) fn check(c: &Ctx, v: &View, out: &mut Vec<ErcViolation>) {
                 report(out, "floating_power_object", v.spot(item, x.at), format!("{} connects nothing: it is not on a wire or a pin end", on(format!("power port {}", x.net), x.at)), "move it onto the wire or pin end it powers (edit.move), or delete it (edit.delete)");
             }
             sch::Kind::Wire { points, .. } => wire_ends(v, item, points, out),
+            sch::Kind::Blanket(_) => {
+                if let Some((at, what)) = blanket::on_no_net(c.drawing, c.netlist, v.si, item) {
+                    report(out, "floating_directive", v.spot(item, at), what, blanket::COVER);
+                }
+            }
             sch::Kind::ParameterSet(set) => directive(c, v, item, set, out),
             _ => {}
         }
@@ -59,7 +65,7 @@ fn directive(c: &Ctx, v: &View, item: &sch::Item, set: &sch::ParameterSet, out: 
         if nets.is_empty() {
             report(out, "floating_directive", spot, format!("{on} is on a bus that names no nets, so its parameters go nowhere"), "give the bus a net label with a range, such as D[0..7], for the nets it holds (sch.place.net_label)");
         }
-    } else if !on_net && !crate::commands::blanket::on_blanket_edge(c.drawing, v.si, set.at) {
+    } else if !on_net && !blanket::on_blanket_edge(c.drawing, v.si, set.at) {
         report(out, "floating_directive", spot, format!("{on} touches no net, so its parameters go nowhere"), "move its tip onto a wire that reaches a pin, a bus or a blanket's edge (edit.move), or delete it (edit.delete)");
     }
 }

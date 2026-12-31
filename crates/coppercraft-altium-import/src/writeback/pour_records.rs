@@ -349,15 +349,20 @@ pub(super) fn as_written(kind: &Kind) -> std::borrow::Cow<'_, Kind> {
 }
 
 /// Append a new pour as a Polygons6 record, with its copper. `stale` is whether that no longer
-/// suits the board, and none for a shelved pour.
-pub(super) fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>, stale: Option<bool>, file: &str, report: &mut Report) {
+/// suits the board, and none for a shelved pour. False when it was not written, as a warning then says.
+pub(super) fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>, stale: Option<bool>, file: &str, report: &mut Report) -> bool {
     let warn = |report: &mut Report, msg: &str| report.warnings.push(format!("{file}: new polygon {} {msg}", p.name));
     let Some(layer) = cv.layer(p.layer).map(|l| AL::from_id(l as u8)).and_then(v7_name) else {
-        return warn(report, &format!("was not written: layer {:?} has no Altium signal layer in this file", p.layer));
+        warn(report, &format!("was not written: layer {:?} has no Altium signal layer in this file", p.layer));
+        return false;
     };
-    let Some(net) = cv.net(net) else { return warn(report, "is on a net the file does not have and was not written") };
+    let Some(net) = cv.net(net) else {
+        warn(report, "is on a net the file does not have and was not written");
+        return false;
+    };
     if p.outline.len() < 3 {
-        return warn(report, "has fewer than three corners and was not written");
+        warn(report, "has fewer than three corners and was not written");
+        return false;
     }
     let tf = |b: bool| if b { "TRUE" } else { "FALSE" };
     let mut kv: Vec<(String, String)> = [
@@ -391,7 +396,7 @@ pub(super) fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>
     corners(&p.outline, &mut kv);
     doc.polygons_mut().push(PropRecord::from_pairs(&kv));
     *report.added.entry("Polygons6".into()).or_default() += 1;
-    let Some(stale) = stale else { return };
+    let Some(stale) = stale else { return true };
     copper::add_fill(doc, cv, p.layer, &p.fill);
     *report.added.entry("Regions6".into()).or_default() += p.fill.len();
     if stale && p.fill.is_empty() {
@@ -399,6 +404,7 @@ pub(super) fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>
     } else if stale {
         warn(report, "has copper that is out of date, written as it is: repour it here and export again, or in Altium (Tools > Polygon Pours > Repour All), before making outputs");
     }
+    true
 }
 
 /// The corners of a polygon record. Altium repeats the first one at the end.

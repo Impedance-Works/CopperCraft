@@ -13,7 +13,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 /// A line for everything that differs from `a` to `b` and that no line of `said` is about.
 pub fn rest(a: &Project, b: &Project, said: &[Change]) -> Vec<Change> {
     let mut out = Rest { said: said.iter().filter_map(|c| c.id).collect(), docs: said.iter().map(|c| (c.doc, c.object)).collect(), out: vec![] };
-    let bare = |p: &Project| Project { sheets: vec![], boards: vec![], models: Default::default(), next_id: 0, altium: None, ..p.clone() };
+    let bare = |p: &Project| Project { sheets: vec![], boards: vec![], models: Default::default(), next_id: 0, altium: None, net_names: vec![], ..p.clone() };
     out.fields("project", None, "the project", &fields(&bare(a)), &fields(&bare(b)));
     out.objects("project", None, &a.models, &b.models, |m| (m.id, "model", format!("3D model {}", m.name)), |x, y| x == y);
     for (x, y) in both(&a.sheets, &b.sheets, |s| s.id) {
@@ -330,6 +330,8 @@ mod tests {
             variants: vec![StoredVariant { name: "V".into(), ..Default::default() }],
             libraries: vec![LibraryPin { name: "L".into(), url: String::new(), rev: String::new(), path: String::new() }],
             harness_types: vec![sch::HarnessType { name: "H".into(), signals: vec![] }],
+            // Never made here: an import works them out from the names on its sheets and board.
+            net_names: vec![Default::default()],
             models: vec![Model::new(Id(40), "M".into(), vec![])].into(),
             // These eight are not in the `.ccprj`: a load keeps ours, and a picture shown on a
             // sheet is told of by the object that shows it.
@@ -346,6 +348,6 @@ mod tests {
             kicad: Some(Default::default()),
             font: pcb::TextFont::StrokeAltium,
         };
-        assert_eq!(unsaid(&Project::default(), &full, &["next_id", "altium"], |p| p), [""; 0]);
+        assert_eq!(unsaid(&Project::default(), &full, &["next_id", "altium", "net_names"], |p| p), [""; 0]);
     }
 }

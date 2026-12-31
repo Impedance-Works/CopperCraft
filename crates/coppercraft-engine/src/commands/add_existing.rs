@@ -125,6 +125,11 @@ pub fn merge(p: &mut Project, mut inc: Project) -> usize {
             a.child.clone_from(&files[i]);
         }
     }
+    for n in inc.net_names {
+        if !p.net_names.iter().any(|x| x.sheets == n.sheets) {
+            p.net_names.push(n);
+        }
+    }
     for h in inc.harness_types {
         if !p.harness_types.iter().any(|t| t.name == h.name) {
             p.harness_types.push(h);

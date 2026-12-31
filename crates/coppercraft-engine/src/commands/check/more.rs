@@ -76,7 +76,7 @@ pub(super) fn on(points: &[Point], at: Point) -> bool {
     points.windows(2).any(|w| distance_to_segment(at, w[0], w[1]) < 1.0)
 }
 
-pub(super) fn loc(p: Point) -> String {
+pub(in crate::commands) fn loc(p: Point) -> String {
     format!("({:.2}mm, {:.2}mm)", to_mm(p.x), to_mm(p.y))
 }
 

@@ -16,6 +16,7 @@ mod markers;
 pub(super) use markers::rules as marker_rules;
 mod more;
 mod options;
+pub(super) use more::loc;
 pub use more::{NO_ERC_RULES, erc_with_suppressed, title};
 
 pub fn all() -> Vec<&'static Command> {
@@ -711,7 +712,7 @@ pub(super) fn design_check(s: &Session, board: usize, variant: Option<&str>, lim
 
     // Advice that does not block.
     checks.push(check("acute_angles", false, coppercraft_drc::acute_angles(b).iter().map(|x| json!({"message": x.message, "at": x.at})).collect(), "reroute each listed corner so the tracks meet at 90 degrees or more (two 45-degree bends); acid traps can over-etch"));
-    checks.push(check("erc_warnings", false, warns.iter().map(|x| json!(x.message)).collect(), ""));
+    checks.push(check("erc_warnings", false, warns.iter().map(|x| json!(format!("{}: {}", x.message, x.fix))).collect(), "run sch.erc for item ids"));
     let unverified: Vec<Value> = b.components.iter().filter(|c| c.footprint.name.to_ascii_lowercase().contains("verify") || c.footprint.description.to_ascii_lowercase().contains("verify")).map(|c| json!(format!("{}: footprint {} is drawn from memory; check it against the datasheet before ordering", c.designator, c.footprint.name))).collect();
     // Parts nobody checked against a datasheet (AGENTS.md rule 6), one line per library part
     // and status: one part's components differ when a footprint was chosen for some of them.

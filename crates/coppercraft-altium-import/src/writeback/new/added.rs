@@ -1,6 +1,7 @@
 //! What a design has that the Altium files it came from do not: whole sheets and boards, and
 //! objects unlike any that is already on their sheet. They are written as in a new project.
 
+use super::sheet_records::{BODY, LINE};
 use super::{Links, Project, Report, board_doc, file_for, harness, links, sheet_doc};
 use crate::Error;
 use crate::writeback::{board_of, sheet_of};
@@ -11,7 +12,7 @@ use coppercraft_connect::top;
 use coppercraft_model::Id;
 use coppercraft_model::pcb::{Board, Kind as ItemKind, Layer, NetId, Pour, PourConnect, PourSettings, RuleKind};
 use coppercraft_model::rules::{of_kind, values::Joins};
-use coppercraft_model::sch::{Item, Kind, Sheet};
+use coppercraft_model::sch::{Component, Item, Kind, Sheet, Style};
 use coppercraft_pour::{Settings, polygon_connection};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,12 +35,22 @@ pub(super) fn sheet(project: &Project, si: usize, file: &str, renamed: &BTreeMap
     }
     let bytes = sheet_doc(sheet, &project.images, file, renamed, links, report).map_err(|e| Error::Read { path: file.into(), msg: e.to_string() })?;
     report.warnings.extend(crate::writeback::sch::sheet_warnings(file, sheet));
+    check(sheet, &bytes, file, &project.images, report)?;
     report.warnings.extend(crate::writeback::sch::bar_warning(file, sheet.items.iter().map(|i| &**i)));
     let mut out = vec![(file.to_string(), bytes)];
     if let Some(text) = harness::definitions(project, sheet) {
         out.push((format!("{}.Harness", file.rsplit_once('.').map_or(file, |f| f.0)), text.into_bytes()));
     }
     Ok(out)
+}
+
+/// Read a new sheet again: all that [`fits`] in it is there, and the pictures the project has.
+fn check(sheet: &Sheet, bytes: &[u8], file: &str, images: &BTreeMap<String, Vec<u8>>, report: &mut Report) -> Result<(), Error> {
+    let doc = Compound::from_bytes(bytes).and_then(SchDoc::from_compound).map_err(|e| Error::Read { path: file.into(), msg: e.to_string() })?;
+    let now = crate::sheet(&mut Project::new(""), &doc, file, &mut vec![]);
+    let left = sheet.items.iter().filter(|i| !fits(i) || matches!(&i.kind, Kind::Image(m) if !images.contains_key(&m.hash))).map(|i| i.id).collect();
+    crate::writeback::net::sheet(sheet, &now, |_| None, &left, report);
+    Ok(())
 }
 
 /// The name of `p`, or its net and layer where it has none, and those of its own settings that the rules of `board` do not give too; None without any. A
@@ -212,14 +223,22 @@ impl<'a> Added<'a> {
         self.boards.iter().map(|(&k, file)| Ok((file.clone(), board(self.project, &self.project.boards[k], file, &self.links, report)?))).collect()
     }
 
-    /// Append `items` of `sheet` to `doc`, the file it came from, whose unique ids are `ids`.
-    pub fn append(&mut self, sheet: &Sheet, items: &[usize], doc: &mut SchDoc, ids: &mut BTreeSet<String>, report: &mut Report) -> Result<usize, String> {
+    /// Append `items` of `sheet` to `doc`, the file it came from, whose unique ids are `ids`. A part
+    /// keeps its own when it is one of `own`.
+    pub fn append(&mut self, sheet: &Sheet, items: &[usize], own: &BTreeSet<usize>, doc: &mut SchDoc, ids: &mut BTreeSet<String>, report: &mut Report) -> Result<usize, String> {
         let si = self.project.sheets.iter().position(|s| s.id == sheet.id).unwrap_or(usize::MAX);
         self.prepare();
         let of = self.flow.as_ref().map(|f| carried(f, si)).unwrap_or_default();
         self.links.carried = of.iter().filter_map(|((n, k), t)| Some(((items.iter().position(|i| i == n)?, *k), t.clone()))).collect();
         self.links.ids = std::mem::take(ids);
-        let alone = Sheet { items: items.iter().map(|&i| sheet.items[i].clone()).collect(), params: vec![], ..sheet.clone() };
+        let one = |&i: &usize| {
+            let mut it = sheet.items[i].clone();
+            if let Kind::Component(c) = &it.kind && !c.unique_id.is_empty() && !own.contains(&i) && let Kind::Component(c) = &mut it.kind {
+                c.unique_id.clear();
+            }
+            it
+        };
+        let alone = Sheet { items: items.iter().map(one).collect(), params: vec![], ..sheet.clone() };
         let bytes = sheet_doc(&alone, &self.project.images, &sheet.file, &self.renamed, &mut self.links, report).map_err(|e| e.to_string())?;
         *ids = std::mem::take(&mut self.links.ids);
         let new = Compound::from_bytes(&bytes).and_then(SchDoc::from_compound).map_err(|e| e.to_string())?;
@@ -261,10 +280,18 @@ pub(super) fn harnesses(project: &Project) -> Harnesses {
 }
 
 /// Whether an object can be written to a sheet that has none like it: harnesses go in a stream of
-/// their own, and a waiver of one check has no place in the file.
+/// their own, and a waiver of one check has no place in the file. Nor has the lock of a part, which is
+/// left out.
 pub(in crate::writeback) fn fits(it: &Item) -> bool {
     if let Kind::Component(c) = &it.kind {
-        return !c.attrs.locked && crate::part_type::field(c.attrs.kind).is_ok();
+        return crate::part_type::field(c.attrs.kind).is_ok();
     }
     !matches!(it.kind, Kind::HarnessConnector(_) | Kind::SignalHarness { .. } | Kind::NoErc { violation: Some(_), .. })
+}
+
+/// The colours of the symbol of a part written this way: every shape gets the usual ones.
+pub(in crate::writeback) fn own_colours(c: &Component) -> Vec<&'static str> {
+    let [line, body] = [LINE, BODY].map(|c| crate::sch::rgb(c.into()));
+    let usual = |s: &Style| s.color.is_none_or(|c| c == line) && s.fill.is_none_or(|c| [line, body].contains(&c)) && s.dash.is_solid();
+    if c.symbol.styles.iter().all(usual) { vec![] } else { vec!["the colours and line styles of its symbol"] }
 }

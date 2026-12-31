@@ -6,9 +6,10 @@
 //! record has no id of its own on a board, so the three are first given one set of ids: the base
 //! to ours by the record each object came from, theirs to the base by what the objects are.
 
-use crate::altium_exports::{Export, start_from};
+use crate::altium_exports::{Drawn, Export, Start, start_from};
 use crate::altium_rest::rest;
-use crate::altium_names;
+use crate::{altium_names, altium_net};
+use crate::altium_heads::heads;
 use crate::altium_twins;
 use crate::commands::add_existing::{each_id, each_reference};
 use coppercraft_pour::{adopt, inner_first, pour_ids};
@@ -21,14 +22,15 @@ use coppercraft_model::impedance::BASIS;
 use coppercraft_model::pcb::{self, Board, NetId};
 use coppercraft_model::rules::Rule;
 use coppercraft_model::sch::{self, Sheet};
-use coppercraft_model::variant::{PartRef, map_key};
+use coppercraft_model::variant::{PartRef, StoredVariant, map_key};
 use coppercraft_model::{Id, Model, Origin, Project, Shared};
 use coppercraft_vcs::{Change, ChangeKind, diff, merge::merge_prefer};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-/// An object made here that may be one Altium's files have in another place.
+/// An object made here that may be one Altium's files have in another place, or a document there
+/// that may come from an export.
 pub struct Ask {
     /// Its id here.
     pub id: Id,
@@ -38,6 +40,8 @@ pub struct Ask {
     pub here: String,
     /// Where the like of it is in Altium's files, as text; empty when not known.
     pub there: String,
+    /// It is a document: `here` and `there` are empty.
+    pub document: bool,
 }
 
 /// The three designs, one object having one id in all of them.
@@ -48,8 +52,15 @@ pub struct Sides {
     /// The base with each object as it is in `ours` where only the trip through Altium's files
     /// changed it: what differs from this was changed here.
     pub quiet: Project,
-    /// Objects made here that may be ones Altium's files have in another place.
+    /// Objects made here that may be ones Altium's files have in another place, and documents there
+    /// that seem to come from the last export.
     pub asks: Vec<Ask>,
+    /// The other documents changed in Altium that may come from an export or not: it only matters
+    /// when something was changed on both sides.
+    pub unsure: Vec<Ask>,
+    /// The parts drawn by the export that `theirs` comes from, as they were here. The base has them
+    /// as that export wrote them.
+    pub drawn: Drawn,
     /// What to call a document whose name another has too.
     called: HashMap<Id, String>,
     /// The documents that are in another folder now.
@@ -287,22 +298,24 @@ pub(crate) fn renumber(p: &mut Project, ids: &mut HashMap<u64, u64>, next: &mut 
 }
 
 /// Where each object of a design came from; a body, which has no id, by its component and place.
+/// The sheets and the boards are apart, so that an id both have cannot give one the other's record.
 #[derive(Default)]
 struct Origins {
-    objects: HashMap<Id, Option<Origin>>,
+    sheets: HashMap<Id, Option<Origin>>,
+    boards: HashMap<Id, Option<Origin>>,
     bodies: HashMap<Id, Vec<Option<Origin>>>,
 }
 
 impl Origins {
     fn of(p: &Project) -> Origins {
         let mut out = Origins::default();
-        out.objects.extend(p.sheets.iter().flat_map(|s| &s.items).map(|i| (i.id, i.origin.clone())));
+        out.sheets.extend(p.sheets.iter().flat_map(|s| &s.items).map(|i| (i.id, i.origin.clone())));
         for b in &p.boards {
-            out.objects.extend(b.items.iter().chain(&b.shelved).map(|i| (i.id, i.origin.clone())));
-            out.objects.extend(b.tunings.iter().map(|t| (t.id, t.origin.clone())));
+            out.boards.extend(b.items.iter().chain(&b.shelved).map(|i| (i.id, i.origin.clone())));
+            out.boards.extend(b.tunings.iter().map(|t| (t.id, t.origin.clone())));
             for c in &b.components {
-                out.objects.insert(c.id, c.origin.clone());
-                out.objects.extend(c.footprint.items.iter().map(|i| (i.id, i.origin.clone())));
+                out.boards.insert(c.id, c.origin.clone());
+                out.boards.extend(c.footprint.items.iter().map(|i| (i.id, i.origin.clone())));
                 out.bodies.insert(c.id, c.footprint.bodies.iter().map(|b| b.origin.clone()).collect());
             }
         }
@@ -311,8 +324,9 @@ impl Origins {
 
     /// Point the objects of `p` at the records they are now.
     fn give(&self, p: &mut Project) {
-        let now = |id: Id| self.objects.get(&id).cloned().flatten();
+        let now = |id: Id| self.sheets.get(&id).cloned().flatten();
         p.sheets.iter_mut().flat_map(|s| s.items.iter_mut()).for_each(|i| i.origin = now(i.id));
+        let now = |id: Id| self.boards.get(&id).cloned().flatten();
         for b in &mut p.boards {
             let b = &mut **b;
             b.items.iter_mut().chain(b.shelved.iter_mut()).for_each(|i| i.origin = now(i.id));
@@ -370,7 +384,7 @@ fn one_rule_order(b: &mut Shared<Board>, like: &Board) {
 
 /// Put what is on the second of two nets of one name on the first, as saving and opening does: a
 /// board file names the net of each object. An Altium board can have two such nets.
-fn one_net_a_name(b: &mut Board) {
+pub(crate) fn one_net_a_name(b: &mut Board) {
     let first: Vec<Option<NetId>> = b.nets.iter().map(|n| b.net(&n.name)).collect();
     if first.iter().enumerate().any(|(k, n)| n.is_some_and(|n| n.0 as usize != k)) {
         b.each_net(|n| *n = n.and_then(|n| first.get(n.0 as usize).copied().flatten().or(Some(n))));
@@ -518,42 +532,9 @@ fn unread_classes(ours: &mut Project, base: &Project) {
 
 /// Where an object is in `p`.
 fn position(p: &Project, id: Id) -> Option<Point> {
-    for b in &p.boards {
-        if let Some(i) = b.items.iter().chain(&b.shelved).find(|i| i.id == id) {
-            return match &i.kind {
-                pcb::Kind::Track { a, .. } | pcb::Kind::Fill { a, .. } => Some(*a),
-                pcb::Kind::Arc { arc, .. } => Some(arc.centre),
-                pcb::Kind::Via(v) => Some(v.at),
-                pcb::Kind::Pad(p) => Some(p.at),
-                pcb::Kind::Region { polygon, .. } => polygon.outline.first().copied(),
-                pcb::Kind::Text(t) => Some(t.at),
-                pcb::Kind::Pour(p) => p.outline.first().copied(),
-                pcb::Kind::Dimension(d) => Some(d.anchor()),
-            };
-        }
-    }
-    for s in &p.sheets {
-        if let Some(i) = s.items.iter().find(|i| i.id == id) {
-            return match &i.kind {
-                sch::Kind::Component(c) => Some(c.placement.at),
-                sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => points.first().copied(),
-                sch::Kind::BusEntry { a, .. } | sch::Kind::CompileMask { a, .. } => Some(*a),
-                sch::Kind::Junction { at } | sch::Kind::NoErc { at, .. } => Some(*at),
-                sch::Kind::NetLabel(l) => Some(l.at),
-                sch::Kind::PowerPort(p) => Some(p.at),
-                sch::Kind::Port(p) => Some(p.at),
-                sch::Kind::SheetSymbol(s) => Some(s.at),
-                sch::Kind::HarnessConnector(c) => Some(c.at),
-                sch::Kind::Text(t) => Some(t.at),
-                sch::Kind::Shape(sh) => Some(sh.bbox().min),
-                sch::Kind::TextFrame(f) => Some(f.a),
-                sch::Kind::ParameterSet(p) => Some(p.at),
-                sch::Kind::Blanket(b) => b.points.first().copied(),
-                sch::Kind::Image(m) => Some(m.a),
-            };
-        }
-    }
-    None
+    let on_board = |b: &Shared<pcb::Board>| Some(b.items.iter().chain(&b.shelved).find(|i| i.id == id)?.kind.anchor());
+    let on_sheet = |s: &Shared<sch::Sheet>| Some(s.items.iter().find(|i| i.id == id)?.kind.anchor());
+    p.boards.iter().find_map(on_board).or_else(|| p.sheets.iter().find_map(on_sheet))?
 }
 
 fn capital(s: &str) -> String {
@@ -562,7 +543,7 @@ fn capital(s: &str) -> String {
 }
 
 /// What an object of `p` is in words: "Via on GND".
-fn object_words(p: &Project, id: Id) -> String {
+pub(crate) fn object_words(p: &Project, id: Id) -> String {
     for b in &p.boards {
         if let Some(i) = b.items.iter().chain(&b.shelved).find(|i| i.id == id) {
             let kind = capital(coppercraft_vcs::pcb_object(&i.kind));
@@ -638,7 +619,7 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     }
     let mut ids = same_ids(&ours, &base, true);
     renumber(&mut base, &mut ids, &mut next);
-    let (mut ids, raw_asks) = start_from(&exports, from_export, &ours, &mut base, &theirs, |base| same_ids(base, &theirs, false), &mut next);
+    let Start { mut ids, asks, drawn, unsure } = start_from(&exports, from_export, &ours, &mut base, &theirs, |base| same_ids(base, &theirs, false), &mut next);
     give_heights(&mut ours, &base);
     give_boxes(&mut ours, &base);
     give_islands(&mut ours, &base, &islands);
@@ -646,12 +627,18 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     give_tunings(&mut ours, &base, &tuned);
     unread_classes(&mut ours, &base);
     altium_twins::find(&ours, &base, &theirs, &mut ids);
-    let asks: Vec<Ask> = raw_asks.into_iter().map(|(here, there)| Ask {
+    let asks: Vec<Ask> = asks.into_iter().map(|(here, there)| Ask {
         id: here,
         object: object_words(&ours, here),
         here: position(&ours, here).map(coppercraft_vcs::place_text).unwrap_or_default(),
         there: position(&theirs, there).map(coppercraft_vcs::place_text).unwrap_or_default(),
+        document: false,
     }).collect();
+    let documents: Vec<(Id, String)> = theirs.sheets.iter().map(|s| (s.id, format!("sheet {}", s.name))).chain(theirs.boards.iter().map(|b| (b.id, format!("board {}", b.name)))).chain([(Id(0), "the project file".to_string())]).collect();
+    let document = |j: usize| Ask { id: documents[j].0, object: documents[j].1.clone(), here: String::new(), there: String::new(), document: true };
+    let (likely, unsure): (Vec<_>, Vec<_>) = unsure.into_iter().partition(|u| u.1);
+    let asks = asks.into_iter().chain(likely.into_iter().map(|u| document(u.0))).collect();
+    let unsure = unsure.into_iter().map(|u| document(u.0)).collect();
     renumber(&mut theirs, &mut ids, &mut next);
     let origins = Origins::of(&theirs);
     origins.give(&mut base);
@@ -677,10 +664,42 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     }
     let quiet = altium_twins::quiet(&base, &ours);
     let called = altium_names::called([&base, &ours, &theirs], &theirs);
-    Ok(Sides { base, ours, theirs, quiet, asks, called, moved })
+    Ok(Sides { base, ours, theirs, quiet, asks, unsure, drawn, called, moved })
 }
 
 // ---------------------------------------------------------------- both together
+
+/// What variant `v` says of the parts that every one of `all` has. Of the others it can say
+/// nothing, and what a part was called when it was said is no matter.
+pub(crate) fn variant_says(v: &StoredVariant, all: &[&Project]) -> BTreeSet<String> {
+    let on_sheet = |p: &Project, id: Id| p.sheets.iter().flat_map(|s| &s.items).any(|i| i.id == id && matches!(i.kind, sch::Kind::Component(_)));
+    let on_board = |p: &Project, id: Id| p.boards.iter().flat_map(|b| &b.components).any(|c| c.id == id);
+    let key = |r: &PartRef| match r {
+        PartRef::Part { part, .. } => part.rsplit('/').next()?.split(':').next()?.parse().ok().filter(|i| all.iter().all(|p| on_sheet(p, Id(*i)))).map(|_| part.clone()),
+        PartRef::BoardPart { board_part, .. } => all.iter().all(|p| on_board(p, *board_part)).then(|| format!("board {}", board_part.0)),
+        PartRef::Name { .. } => None,
+        PartRef::Legacy(name) => Some(format!("name {name}")),
+    };
+    let set = v.overrides.iter().filter_map(|(r, x)| Some(format!("{} {} = {}", key(r)?, x.name, x.value)));
+    v.not_fitted.iter().filter_map(|r| Some(format!("{} not fitted", key(r)?))).chain(set).collect()
+}
+
+/// The variants of both sides. Which one is shown is not in Altium's files.
+fn variants([b, o, t]: [&Project; 3], clashes: &mut Vec<String>) -> Vec<StoredVariant> {
+    #[derive(Clone)]
+    struct Said(StoredVariant, BTreeSet<String>);
+    impl PartialEq for Said {
+        fn eq(&self, other: &Said) -> bool {
+            self.1 == other.1
+        }
+    }
+    let of = |p: &Project| p.variants.iter().map(|v| Said(v.clone(), variant_says(v, &[p]))).collect::<Vec<_>>();
+    let mut out: Vec<StoredVariant> = named(&of(b), &of(o), &of(t), "variant", |v| v.0.name.clone(), clashes).into_iter().map(|v| v.0).collect();
+    let shown = |p: &Project| p.variants.iter().find(|v| v.active).map(|v| v.name.clone());
+    let shown = if shown(o) == shown(b) { shown(t) } else { shown(o) };
+    out.iter_mut().for_each(|v| v.active = Some(&v.name) == shown.as_ref());
+    out
+}
 
 /// Merge two lists of named things changed from `base`.
 fn named<T: Clone + PartialEq>(base: &[T], ours: &[T], theirs: &[T], what: &str, name: impl Fn(&T) -> String, clashes: &mut Vec<String>) -> Vec<T> {
@@ -785,10 +804,10 @@ pub fn together(s: &Sides, here: &[Change], there: &[Change]) -> Result<Both, St
         p.name.clone_from(&t.name);
     }
     p.params = named(&b.params, &o.params, &t.params, "project parameter", |x| x.name.clone(), &mut clashes);
-    p.variants = named(&b.variants, &o.variants, &t.variants, "variant", |x| x.name.clone(), &mut clashes);
-    let first = p.variants.iter().position(|v| v.active);
-    p.variants.iter_mut().enumerate().for_each(|(i, v)| v.active = Some(i) == first);
+    p.variants = variants([b, o, t], &mut clashes);
     p.harness_types = named(&b.harness_types, &o.harness_types, &t.harness_types, "harness type", |x| x.name.clone(), &mut clashes);
+    // Read from the board's file, so what is there now counts.
+    p.net_names.clone_from(&t.net_names);
     let have: HashSet<Id> = o.models.iter().map(|m| m.id).collect();
     let more: Vec<Model> = t.models.iter().filter(|m| !have.contains(&m.id)).cloned().collect();
     if !more.is_empty() {
@@ -805,9 +824,12 @@ pub fn together(s: &Sides, here: &[Change], there: &[Change]) -> Result<Both, St
             Err(Some(why)) => clashes.push(why),
             Err(None) => {
                 let [Some(sb), Some(so), Some(st)] = d else { continue };
-                let text = |s: &Sheet| write_sheet(&by_id(s)).map_err(err);
+                let before = clashes.len();
+                let bare = |s: &Sheet| Sheet { items: vec![], ..s.clone() };
+                let head = heads([&bare(sb), &bare(so), &bare(st)], &format!("sheet {name}"), &["items", "imported"], &mut clashes)?;
+                let text = |s: &Sheet| write_sheet(&by_id(&Sheet { items: s.items.clone(), ..head.clone() })).map_err(err);
                 let m = merge_prefer(&text(sb)?, &text(so)?, &text(st)?, None);
-                if m.conflicts.is_empty() {
+                if m.conflicts.is_empty() && clashes.len() == before {
                     let mut new = read_sheet(&m.text).map_err(err)?;
                     let mut place: HashMap<Id, usize> = HashMap::new();
                     so.items.iter().chain(&st.items).enumerate().for_each(|(k, i)| { place.entry(i.id).or_insert(k); });
@@ -818,6 +840,7 @@ pub fn together(s: &Sides, here: &[Change], there: &[Change]) -> Result<Both, St
             }
         }
     }
+    altium_twins::as_in_the_files(&mut p, s);
     p.boards.clear();
     for d in documents([&b.boards, &o.boards, &t.boards], |d| d.id) {
         let name = d.iter().flatten().next().map_or("", |x| s.called.get(&x.id).unwrap_or(&x.name));
@@ -833,11 +856,15 @@ pub fn together(s: &Sides, here: &[Change], there: &[Change]) -> Result<Both, St
                     clashes.extend(whole);
                     continue;
                 }
-                let (mut so, mut st) = ((**bo).clone(), (**bt).clone());
+                let before = clashes.len();
+                let bare = |b: &Board| Board { id: b.id, name: b.name.clone(), file: b.file.clone(), schematic_constraints: b.schematic_constraints.clone(), imported: b.imported, stackup: b.stackup.clone(), layer_pairs: b.layer_pairs.clone(), not_held: b.not_held.clone(), ..Default::default() };
+                let head = heads([&bare(bb), &bare(bo), &bare(bt)], &format!("board {name}"), &["nets", "imported"], &mut clashes)?;
+                let with = |b: &Board| Board { name: head.name.clone(), file: head.file.clone(), schematic_constraints: head.schematic_constraints.clone(), imported: head.imported, stackup: head.stackup.clone(), layer_pairs: head.layer_pairs.clone(), not_held: head.not_held.clone(), ..b.clone() };
+                let (bb, mut so, mut st) = (&with(bb), with(bo), with(bt));
                 settle_fills(bb, &mut so, bt);
                 settle_fills(bb, &mut st, &so);
                 let m = merge_prefer(&write_board(bb).map_err(err)?, &write_board(&so).map_err(err)?, &write_board(&st).map_err(err)?, None);
-                if m.conflicts.is_empty() {
+                if m.conflicts.is_empty() && clashes.len() == before {
                     let mut new = read_board(&m.text).map_err(err)?;
                     // The merge forgets which schematic part a new part is, as branches can use one
                     // id for two. Here they cannot.
@@ -864,13 +891,19 @@ pub fn together(s: &Sides, here: &[Change], there: &[Change]) -> Result<Both, St
             d.imported = n;
         }
     }
-    if !s.asks.is_empty() {
-        let what: BTreeSet<String> = s.asks.iter().map(|a| twin(&a.id)).collect();
-        clashes.push(format!("{} made here went to Altium's files with an export and may have been moved there: {}", if s.asks.len() == 1 { "one object" } else { "objects" }, what.into_iter().collect::<Vec<_>>().join(", ")));
+    for a in s.asks.iter().filter(|a| a.document) {
+        clashes.push(format!("{} may come from the last export and was changed after it: some of what that export changed is there, and some is not", a.object));
+    }
+    let moved: BTreeSet<String> = s.asks.iter().filter(|a| !a.document).map(|a| twin(&a.id)).collect();
+    if !moved.is_empty() {
+        clashes.push(format!("{} made here went to Altium's files with an export and may have been moved there: {}", if moved.len() == 1 { "one object" } else { "objects" }, moved.into_iter().collect::<Vec<_>>().join(", ")));
     }
     p.altium.clone_from(&t.altium);
     let mut seen = HashSet::new();
     clashes.retain(|c| seen.insert(c.clone()));
+    if clashes.is_empty() {
+        altium_net::check(s, &p)?;
+    }
     Ok(Both { project: p, clashes })
 }
 

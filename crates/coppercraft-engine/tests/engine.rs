@@ -14,6 +14,7 @@ mod altium_from_scratch;
 mod altium_originals;
 mod altium_plane_gaps;
 mod altium_public_library;
+mod altium_sendback;
 mod altium_sheet_unit;
 mod altium_usb_hub;
 mod altium_writeback_warnings;

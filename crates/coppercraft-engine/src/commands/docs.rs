@@ -220,6 +220,10 @@ fn set_component(s: &mut crate::Session, a: &ComponentSet, fp: Option<pcb::Footp
             None
         };
     }
+    let mut fp = fp;
+    if let Some(fp) = &mut fp {
+        s.project.own_items(fp);
+    }
     let b = board_mut(s, a.board)?;
     if let Some(d) = drawn.filter(|_| b.components.iter().any(|c| c.designator == a.designator)) {
         return Err(Error::Refused(format!("{} is one channel of {d}, so it cannot have a name of its own: rename {d} on the sheet (sch.set_param), then run Update PCB", a.designator)));
@@ -239,7 +243,6 @@ fn set_component(s: &mut crate::Session, a: &ComponentSet, fp: Option<pcb::Footp
             return Err(Error::Refused(why));
         }
     }
-    let mut fp = fp;
     if let Some(fp) = &mut fp {
         super::stackup::onto_board(fp, b)?;
     }

@@ -314,9 +314,11 @@ fn a_track_that_stretches_over_a_dragged_via_goes_round_it() {
 #[test]
 fn a_nudged_pair_keeps_its_clearance() {
     let mut s = four();
-    let net = |s: &Session, id| s.project.boards[0].items.iter().find(|i| i.id == Id(id)).and_then(|i| s.project.boards[0].net_name(i.net?).map(str::to_string));
-    assert_eq!([47, 54].map(|i| net(&s, i).unwrap()), ["USB_D+", "USB_D-"]);
-    group(&mut s, &[47, 54], (-50_000, 0), "shove").unwrap();
+    let b = &s.project.boards[0];
+    let tracks = [13_750_000, 13_250_000].map(|x| b.items.iter().find(|i| matches!(i.kind, Kind::Track { a, .. } if a == pt(x, 7_707_000))).unwrap());
+    assert_eq!(tracks.map(|i| b.net_name(i.net.unwrap()).unwrap()), ["USB_D+", "USB_D-"]);
+    let ids = tracks.map(|i| i.id.0);
+    group(&mut s, &ids, (-50_000, 0), "shove").unwrap();
     assert!(faults(&s).is_empty(), "{:?}", faults(&s));
 }
 

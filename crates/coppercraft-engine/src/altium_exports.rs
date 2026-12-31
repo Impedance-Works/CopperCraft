@@ -3,22 +3,29 @@
 //! where the export had put it. The new objects of the last exports are kept beside the copy of
 //! the files the design was imported from, as an import reads them, with their ids here.
 
-use crate::altium_merge::{board_pairs, renumber, sheet_pairs};
+use crate::altium_merge::{board_pairs, one_net_a_name, renumber, sheet_pairs};
 use crate::altium_names::{Names, as_exported, rename};
-use crate::altium_twins::find;
+use crate::altium_twins::{find, same_item};
+use crate::altium_whole;
+use crate::Session;
 use crate::commands::add_existing::each_id;
-use coppercraft_altium_import::import;
+use coppercraft_altium_import::{import, on_grid, writeback::is_replaced};
 use coppercraft_model::file::{read_board, read_sheet, write_board, write_sheet};
-use coppercraft_model::pcb::{Kind, NetId};
-use coppercraft_model::{AltiumLink, Id, Project, sch};
+use coppercraft_model::geom::Point;
+use coppercraft_model::pcb::{Board, COMPONENT_HEIGHT, Component, Kind, NetId};
+use coppercraft_model::{AltiumLink, Id, Param, Project, Shared, param, sch};
 use coppercraft_vcs::{pcb_object, sch_object};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-/// How many exports of one import are remembered.
+/// Parts an export drew, by id, as they were here then.
+pub type Drawn = HashMap<Id, sch::Component>;
+
+/// How many exports of one design are remembered, and how many of all the designs of one import.
 const KEPT: usize = 5;
+const KEPT_OF_ALL: usize = 4 * KEPT;
 
 /// One export.
 #[derive(Clone, Serialize, Deserialize)]
@@ -32,6 +39,29 @@ pub struct Export {
     /// The documents, with only what was new in them.
     sheets: Vec<String>,
     boards: Vec<String>,
+    /// The parts it drew, as they were here: new ones, and those put in the place of another.
+    #[serde(default)]
+    drawn: Vec<Value>,
+    /// The designs it is of, as [`holder`] names them: two copies of one import share its folder.
+    /// Empty when an older CopperCraft remembered it, which did not say.
+    #[serde(default)]
+    by: BTreeSet<String>,
+    /// Where the whole of it is kept, and what its documents are called now.
+    #[serde(skip)]
+    dir: PathBuf,
+    #[serde(skip)]
+    names: Names,
+}
+
+/// What a comparison with Altium's files starts from. See [`start_from`].
+pub struct Start {
+    /// The id in the base of each object of Altium's files.
+    pub ids: HashMap<u64, u64>,
+    pub asks: Vec<(Id, Id)>,
+    pub drawn: Drawn,
+    /// The documents changed in Altium that may come from an export or not, by their place in its
+    /// files, the boards after the sheets and then the project file. True when something says that it comes from the last.
+    pub unsure: Vec<(usize, bool)>,
 }
 
 fn file(link: &AltiumLink, store: &Path) -> PathBuf {
@@ -47,6 +77,7 @@ fn save(link: &AltiumLink, store: &Path, all: &[Export]) -> Result<(), String> {
 /// where Altium's are is marked: what Altium saves there later comes from it.
 pub fn exports(link: &AltiumLink, store: &Path) -> Vec<Export> {
     let mut all: Vec<Export> = std::fs::read(file(link, store)).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
+    all.iter_mut().for_each(|e| e.dir = link.folder(store));
     let there = |e: &Export| AltiumLink { files: e.files.clone(), ..link.clone() }.differs(&link.path).is_empty();
     if let Some(e) = all.iter_mut().rev().find(|e| there(e)).filter(|e| !e.taken) {
         e.taken = true;
@@ -56,46 +87,104 @@ pub fn exports(link: &AltiumLink, store: &Path) -> Vec<Export> {
     all
 }
 
-/// Remember what is new in `p` and is in the Altium files at `main`, which an export just wrote.
-pub fn remember(p: &Project, link: &AltiumLink, store: &Path, main: &Path) -> Result<(), String> {
+/// Which design a session has open: its file, or what no other has while it was not saved.
+pub fn holder(s: &Session) -> String {
+    match &s.path {
+        Some(p) => holder_at(p),
+        None => format!("{}#{}", s.unsaved_autosave.display(), s.project_replacement()),
+    }
+}
+
+fn holder_at(path: &Path) -> String {
+    let file = coppercraft_model::file::locate(path).unwrap_or_else(|_| path.into());
+    file.canonicalize().unwrap_or(file).to_string_lossy().into_owned()
+}
+
+/// The design of `was` is saved as `path` now: its exports are of that file too, and those of a
+/// design that was there before are not.
+pub fn saved_as(link: &AltiumLink, store: &Path, was: &str, path: &Path) -> Result<(), String> {
+    let now = holder_at(path);
+    let mut all = exports(link, store);
+    let mut changed = false;
+    for e in all.iter_mut().filter(|e| !e.by.is_empty() && was != now) {
+        changed |= if e.by.contains(was) { e.by.insert(now.clone()) } else { e.by.remove(&now) };
+        if e.by.is_empty() {
+            // Not empty, which would make it everyone's.
+            e.by.insert(String::new());
+        }
+    }
+    if changed { save(link, store, &all) } else { Ok(()) }
+}
+
+/// The exports that `p`, the design `who`, can come back from, its own last. Of one that another
+/// copy of the design sent, only what `p` has too is known here: what else that copy sent comes in
+/// as made in Altium, and was not deleted here.
+pub fn exports_of(p: &Project, who: &str, link: &AltiumLink, store: &Path) -> Vec<Export> {
+    let (own, others): (Vec<_>, Vec<_>) = exports(link, store).into_iter().partition(|e| e.held_by(who));
+    others.into_iter().filter_map(|e| e.shared_with(p)).chain(own).collect()
+}
+
+/// Remember what is in the Altium files at `main`, which an export of `p`, the design `who`,
+/// just wrote: whole, and what of it is new.
+pub fn remember(p: &Project, who: &str, link: &AltiumLink, store: &Path, main: &Path) -> Result<(), String> {
     let mut known = p.clone();
     known.sheets.retain(|s| s.imported > 0);
     known.boards.retain(|b| b.imported > 0);
-    known.sheets.iter_mut().for_each(|s| s.items.retain(|i| i.origin.is_some()));
+    known.sheets.iter_mut().for_each(|s| s.items.retain(|i| i.origin.is_some() && !drawn_again(i)));
     for b in &mut known.boards {
         b.items.retain(|i| i.origin.is_some());
         b.shelved.retain(|i| i.origin.is_some());
         b.components.retain(|c| c.origin.is_some());
     }
-    if known.sheets == p.sheets && known.boards == p.boards || link.kept(store).is_none() {
+    let as_it_was = || AltiumLink { path: main.into(), ..link.clone() }.differs(main).is_empty();
+    if link.kept(store).is_none() || known.sheets == p.sheets && known.boards == p.boards && as_it_was() {
         return Ok(());
     }
     let mut there = import(main).map_err(|e| e.to_string())?.project;
     let mut p = p.clone();
     as_exported(&mut p, &there, None)?;
     let p = &p;
+    let mut next = p.next_id.max(1);
+    each_id(&mut p.clone(), &mut |i| next = next.max(i.0 + 1));
+    let files = there.altium.take().map(|l| l.files).unwrap_or_default();
+    let dir = link.folder(store);
+    altium_whole::keep(&dir, &files, p, there.clone(), next)?;
     let mut ids: HashMap<u64, u64> = HashMap::new();
     ids.extend(sheet_pairs(&known, &there).into_iter().map(|(i, j)| (there.sheets[j].id.0, known.sheets[i].id.0)));
     ids.extend(board_pairs(&known, &there).into_iter().map(|(i, j)| (there.boards[j].id.0, known.boards[i].id.0)));
     find(p, &known, &there, &mut ids);
     let ours: Vec<u64> = ids.values().copied().collect();
+    let new = |i: &&Shared<sch::Item>| matches!(i.kind, sch::Kind::Component(_)) && (i.origin.is_none() || drawn_again(i));
+    let drawn = p.sheets.iter().flat_map(|s| &s.items).filter(new).map(|i| serde_json::to_value(i).map_err(|e| e.to_string())).collect::<Result<_, _>>()?;
     only(&mut there, |i| ids.contains_key(&i.0));
-    let mut next = p.next_id.max(1);
-    each_id(&mut p.clone(), &mut |i| next = next.max(i.0 + 1));
     renumber(&mut there, &mut ids, &mut next);
     let text = |e: coppercraft_model::file::Error| e.to_string();
+    let mut all = exports(link, store);
+    let mut by: BTreeSet<String> = all.iter().filter(|e| e.files == files && e.by.contains(who)).flat_map(|e| e.by.clone()).collect();
+    by.insert(who.into());
     let export = Export {
-        files: there.altium.take().map(|l| l.files).unwrap_or_default(),
+        files,
         taken: false,
         ours,
         sheets: there.sheets.iter().map(|s| write_sheet(s).map_err(text)).collect::<Result<_, _>>()?,
         boards: there.boards.iter().map(|b| write_board(b).map_err(text)).collect::<Result<_, _>>()?,
+        drawn,
+        by,
+        dir: dir.clone(),
+        names: Names::new(),
     };
-    let mut all = exports(link, store);
     all.retain(|e| e.files != export.files);
     all.push(export);
-    all.drain(..all.len().saturating_sub(KEPT));
+    let mut own = all.iter().filter(|e| e.held_by(who)).count();
+    all.retain(|e| !e.held_by(who) || { own -= 1; own < KEPT });
+    all.drain(..all.len().saturating_sub(KEPT_OF_ALL));
+    altium_whole::only(&dir, all.iter().map(|e| &e.files));
     save(link, store, &all)
+}
+
+/// Whether an export draws the part anew, as it was put in the place of another here.
+fn drawn_again(i: &sch::Item) -> bool {
+    matches!(&i.kind, sch::Kind::Component(c) if is_replaced(c))
 }
 
 /// Leave in `p` only the documents and objects for which `keep` holds.
@@ -115,6 +204,28 @@ fn only(p: &mut Project, keep: impl Fn(Id) -> bool) {
 }
 
 impl Export {
+    fn held_by(&self, who: &str) -> bool {
+        self.by.is_empty() || self.by.contains(who)
+    }
+
+    /// Only what `p` has as this export sent it, by id, kind and place. None when there is nothing.
+    fn shared_with(&self, p: &Project) -> Option<Export> {
+        let (mut sent, _) = self.wrote()?;
+        let docs = |p: &Project| p.sheets.iter().map(|s| (s.id, s.file.clone())).chain(p.boards.iter().map(|b| (b.id, b.file.clone()))).collect::<HashSet<_>>();
+        let here: HashSet<(Id, String)> = placed(p);
+        let mut keep: HashSet<Id> = placed(&sent).intersection(&here).map(|x| x.0).collect();
+        if keep.is_empty() {
+            return None;
+        }
+        keep.extend(docs(&sent).intersection(&docs(p)).map(|x| x.0));
+        only(&mut sent, |i| keep.contains(&i));
+        let sheets = sent.sheets.iter().map(|s| write_sheet(s).ok()).collect::<Option<_>>()?;
+        let boards = sent.boards.iter().map(|b| write_board(b).ok()).collect::<Option<_>>()?;
+        let drawn = self.drawn.iter().filter(|v| serde_json::from_value::<sch::Item>((*v).clone()).is_ok_and(|i| keep.contains(&i.id))).cloned().collect();
+        // Its folder has the whole of it, with edits that `p` does not have: not to start from.
+        Some(Export { ours: self.ours.iter().copied().filter(|i| keep.contains(&Id(*i))).collect(), sheets, boards, drawn, dir: PathBuf::new(), ..self.clone() })
+    }
+
     /// The documents it wrote, with only what was new in them, and whether they were seen where
     /// Altium's are.
     pub(crate) fn wrote(&self) -> Option<(Project, bool)> {
@@ -125,7 +236,7 @@ impl Export {
 
     /// With its documents under other names.
     pub(crate) fn renamed(&self, to: &Names) -> Export {
-        let mut out = self.clone();
+        let mut out = Export { names: to.clone(), ..self.clone() };
         // One that cannot be read is left as it is, for `project` to say so.
         if let Some((mut p, _)) = self.wrote().filter(|_| !to.is_empty()) {
             rename(&mut p, to);
@@ -136,8 +247,18 @@ impl Export {
         out
     }
 
-    /// What was new, as a design. Its other ids are new ones from `next`.
-    fn project(&self, next: &mut u64) -> Option<Project> {
+    /// All it wrote, as a design with our ids. None when an older CopperCraft remembered it.
+    fn whole(&self, ours: &Project, next: &mut u64) -> Option<Project> {
+        let mut p = altium_whole::read(&self.dir, &self.files, next)?;
+        rename(&mut p, &self.names);
+        items_of_parts(&mut p, ours, next);
+        coppercraft_connect::variants::load(&mut p);
+        p.boards.iter_mut().for_each(|b| one_net_a_name(b));
+        Some(p)
+    }
+
+    /// What was new, as a design with the ids of `ours`. Its other ids are new ones from `next`.
+    fn project(&self, ours: &Project, next: &mut u64) -> Option<Project> {
         let mut p = Project::default();
         for s in &self.sheets {
             p.sheets.push(read_sheet(s).ok()?.into());
@@ -147,7 +268,32 @@ impl Export {
         }
         *next = self.ours.iter().map(|i| i + 1).fold(*next, u64::max);
         renumber(&mut p, &mut self.ours.iter().map(|i| (*i, *i)).collect(), next);
+        items_of_parts(&mut p, ours, next);
         Some(p)
+    }
+}
+
+/// Give what is in the footprints of `p` the ids it has in `ours`, where need be by its place in its part. A
+/// footprint placed by an older CopperCraft had the ids of its library, which are other things too:
+/// what is not in `ours` gets a new one when something else has its id.
+fn items_of_parts(p: &mut Project, ours: &Project, next: &mut u64) {
+    let mut taken = HashSet::new();
+    each_id(&mut ours.clone(), &mut |i| { taken.insert(*i); });
+    p.sheets.iter().flat_map(|s| &s.items).for_each(|i| { taken.insert(i.id); });
+    p.boards.iter().flat_map(|b| b.items.iter().chain(&b.shelved).map(|i| i.id).chain(b.components.iter().map(|c| c.id))).for_each(|i| { taken.insert(i); });
+    let here: HashMap<Id, &Shared<Component>> = ours.boards.iter().flat_map(|b| &b.components).map(|c| (c.id, c)).collect();
+    let kinds = |c: &Component| c.footprint.items.iter().map(|i| pcb_object(&i.kind)).collect::<Vec<_>>();
+    for c in p.boards.iter_mut().flat_map(|b| b.components.iter_mut()) {
+        let like = here.get(&c.id);
+        let own: HashSet<Id> = like.iter().flat_map(|o| &o.footprint.items).map(|i| i.id).collect();
+        let by_place = like.filter(|o| kinds(o) == kinds(c) && !c.footprint.items.iter().all(|i| own.contains(&i.id)));
+        for (k, i) in c.footprint.items.iter_mut().enumerate() {
+            if let Some(o) = by_place {
+                i.id = o.footprint.items[k].id;
+            } else if !own.contains(&i.id) && !taken.insert(i.id) {
+                (i.id, *next) = (Id(*next), *next + 1);
+            }
+        }
     }
 }
 
@@ -178,14 +324,57 @@ fn shapes(p: &Project) -> Vec<(Id, String)> {
     out
 }
 
-/// Add the new objects of the export that `theirs` comes from to `base`, which then has what Altium
-/// was given. `same` gives each object of `theirs` its id in `base`. `from` says whether `theirs`
-/// comes from the last export, for when that cannot be told. The ids of the objects for which it
-/// must be told are returned, each with the id of the like of it in `theirs`: exported, not where
-/// they were, and one like them is elsewhere.
-pub fn start_from(all: &[Export], from: Option<bool>, ours: &Project, base: &mut Project, theirs: &Project, same: impl Fn(&Project) -> HashMap<u64, u64>, next: &mut u64) -> (HashMap<u64, u64>, Vec<(Id, Id)>) {
+/// The objects of a design, each with where it is: its document, by its id in `ids`, and its place there.
+fn spots(p: &Project, ids: &HashMap<u64, u64>) -> Vec<(Id, String)> {
+    let spot = |doc: Id, kind: &str, at: Option<Point>| at.map(|at| format!("{kind} in {} at {} {}", ids.get(&doc.0).unwrap_or(&doc.0), on_grid(at.x), on_grid(at.y)));
+    let sheets = p.sheets.iter().flat_map(|s| s.items.iter().map(move |i| (s.id, i))).filter(|(_, i)| !matches!(i.kind, sch::Kind::Component(_)));
+    let boards = p.boards.iter().flat_map(|b| b.items.iter().chain(&b.shelved).map(move |i| (b.id, i)));
+    let sheets = sheets.filter_map(|(d, i)| Some((i.id, spot(d, sch_object(&i.kind), i.kind.anchor())?)));
+    sheets.chain(boards.filter_map(|(d, i)| Some((i.id, spot(d, pcb_object(&i.kind), i.kind.anchor())?)))).collect()
+}
+
+/// [`spots`], and the parts with what they are called.
+fn placed(p: &Project) -> HashSet<(Id, String)> {
+    let mut out: HashSet<_> = spots(p, &HashMap::new()).into_iter().collect();
+    let at = |doc: Id, what: &str, at: Point| format!("{what} in {} at {} {}", doc.0, on_grid(at.x), on_grid(at.y));
+    for s in &p.sheets {
+        out.extend(s.items.iter().filter_map(|i| if let sch::Kind::Component(c) = &i.kind { Some((i.id, at(s.id, &c.designator, c.placement.at))) } else { None }));
+    }
+    for b in &p.boards {
+        out.extend(b.components.iter().map(|c| (c.id, at(b.id, &c.designator, c.placement.at))));
+    }
+    out
+}
+
+/// The objects that are still here of `sent`, the last export, and not `known` to be in Altium's
+/// files, each with a new one there that it may be: one like it elsewhere, or another in its place.
+fn alike(ours: &Project, sent: &Project, theirs: &Project, ids: &HashMap<u64, u64>, known: impl Fn(Id) -> bool) -> Vec<(Id, Id)> {
+    let mut here = HashSet::new();
+    each_id(&mut ours.clone(), &mut |i| { here.insert(*i); });
+    let mut asks: Vec<(Id, Id)> = vec![];
+    for [sent, theirs] in [[shapes(sent), shapes(theirs)], [spots(sent, ids), spots(theirs, ids)]] {
+        let mut new: HashMap<String, Vec<Id>> = HashMap::new();
+        for (i, s) in theirs.into_iter().filter(|(i, _)| !ids.contains_key(&i.0)) {
+            new.entry(s).or_default().push(i);
+        }
+        for (i, s) in sent {
+            if here.contains(&i) && !known(i) && !asks.iter().any(|a| a.0 == i) && let Some(like) = new.get_mut(&s) {
+                // Each gets one of its own, as long as there are enough.
+                asks.push((i, if like.len() > 1 { like.remove(0) } else { like[0] }));
+            }
+        }
+    }
+    asks
+}
+
+/// Make `base` what Altium was given, by the export that `theirs` comes from: each document that
+/// certainly does is as that export wrote it, and any other gets its new objects. `same` gives each
+/// object of `theirs` its id in `base`. `from` says whether `theirs` comes from the last export,
+/// for when that cannot be told. The `asks` are the objects for which it must be told, each with
+/// the id of what it may be in `theirs`, as [`alike`] has it. `drawn` are the parts that export drew, as they were here.
+pub fn start_from(all: &[Export], from: Option<bool>, ours: &Project, base: &mut Project, theirs: &Project, same: impl Fn(&Project) -> HashMap<u64, u64>, next: &mut u64) -> Start {
     let mut ids = same(base);
-    let Some(read) = all.iter().map(|e| e.project(next)).collect::<Option<Vec<Project>>>().filter(|r| !r.is_empty()) else { return (ids, vec![]) };
+    let Some(read) = all.iter().map(|e| e.project(ours, next)).collect::<Option<Vec<Project>>>().filter(|r| !r.is_empty()) else { return Start { ids, asks: vec![], drawn: Drawn::new(), unsure: vec![] } };
     let last = all.len() - 1;
     // What of an export is just where it was put.
     let found = |e: &Project, base: &Project, ids: &HashMap<u64, u64>| {
@@ -204,37 +393,180 @@ pub fn start_from(all: &[Export], from: Option<bool>, ours: &Project, base: &mut
         let old: HashSet<u64> = all[..k].iter().flat_map(|e| &e.ours).copied().chain(ids.values().copied()).collect();
         found(&read[k], base, &ids).values().any(|i| !old.contains(i))
     };
-    let given = match from {
-        Some(true) => Some(last),
-        _ => (0..if from.is_some() { last } else { all.len() }).rev().find(|k| all[*k].taken || files(*k) || objects(*k)),
-    };
-    if let Some(k) = given {
-        let was = base.clone();
-        add(&read[k], ours, base);
-        ids = found(&read[k], &was, &same(base));
+    let (mut given, mut likely) = (None, HashSet::new());
+    let range = if from.is_some() { last } else { all.len() };
+    for k in if from == Some(true) { last..all.len() } else { 0..range }.rev() {
+        let whole = all[k].whole(ours, next);
+        let seen = whole.as_ref().map(|w| altium_whole::seen_in(base, w, theirs)).unwrap_or_default();
+        if k == last {
+            likely = seen.keys().copied().collect();
+        }
+        let seen: HashSet<Id> = seen.into_iter().filter(|s| s.1).map(|s| s.0).collect();
+        if from == Some(true) || all[k].taken || files(k) || !seen.is_empty() || objects(k) {
+            given = Some((k, whole, seen));
+            break;
+        }
     }
+    let put = Put { ours, theirs, link: ours.altium.as_ref().map(|l| &l.files) };
+    let mut drawn = Drawn::new();
+    let mut sure = HashSet::new();
+    if let Some((k, whole, seen)) = &given {
+        let was = base.clone();
+        let items = all[*k].drawn.iter().filter_map(|v| serde_json::from_value::<sch::Item>(v.clone()).ok());
+        drawn = items.filter_map(|i| if let sch::Kind::Component(c) = i.kind { Some((i.id, c)) } else { None }).collect();
+        let mut new = read[*k].clone();
+        put.only_there(&mut new, &all[*k]);
+        add(&new, ours, base, &mut drawn);
+        if let Some(w) = whole {
+            sure = put.whole(base, w, &all[*k], seen, from == Some(true));
+        }
+        ids = found(&new, &was, &same(base));
+    }
+    let likely = put.places(&read[last], |id| likely.contains(&id));
+    let unsure = put.edited().filter(|j| from.is_none() && !sure.contains(j)).map(|j| (j, likely.contains(&j))).collect();
+    let given = given.map(|g| g.0);
     let mut asks = vec![];
     if from.is_none() && given != Some(last) {
         let told: HashSet<u64> = given.map(|k| all[k].ours.iter().copied().collect()).unwrap_or_default();
         let there: HashSet<u64> = found(&read[last], base, &ids).values().copied().collect();
-        let mut here = HashSet::new();
-        each_id(&mut ours.clone(), &mut |i| { here.insert(i.0); });
-        let mut new: HashMap<String, Vec<Id>> = HashMap::new();
-        for (i, s) in shapes(theirs).into_iter().filter(|(i, _)| !ids.contains_key(&i.0)) {
-            new.entry(s).or_default().push(i);
+        asks = alike(ours, &read[last], theirs, &ids, |i| told.contains(&i.0) || there.contains(&i.0));
+    }
+    Start { ids, asks, drawn, unsure }
+}
+
+/// Which documents of an export are in Altium's files.
+struct Put<'a> {
+    ours: &'a Project,
+    theirs: &'a Project,
+    /// The files as they were imported.
+    link: Option<&'a BTreeMap<String, String>>,
+}
+
+impl Put<'_> {
+    /// The hash of the document of Altium's called `file`, or of its project file.
+    fn hash(&self, file: Option<&str>) -> Option<&String> {
+        let link = self.theirs.altium.as_ref()?;
+        let main = || link.path.file_name().and_then(|n| n.to_str());
+        link.files.get(file.map_or_else(main, |f| self.theirs.altium_key(f))?)
+    }
+
+    /// Whether that file is not as it was imported.
+    fn is_new(&self, file: Option<&str>) -> bool {
+        self.hash(file).is_none_or(|h| !self.link.is_some_and(|l| l.values().any(|x| x == h)))
+    }
+
+    /// The places of the documents that are not as they were imported: the boards after the sheets,
+    /// and then the project file.
+    fn edited(&self) -> impl Iterator<Item = usize> {
+        let files = self.theirs.sheets.iter().map(|s| &s.file).chain(self.theirs.boards.iter().map(|b| &b.file));
+        files.map(|f| Some(f.as_str())).chain([None]).enumerate().filter(|(_, f)| self.is_new(*f)).map(|(j, _)| j)
+    }
+
+    /// The places of the documents of `p` for which `is` holds, as [`Self::edited`] has them.
+    fn places(&self, p: &Project, is: impl Fn(Id) -> bool) -> HashSet<usize> {
+        let sheets = sheet_pairs(p, self.theirs).into_iter().filter(|x| is(p.sheets[x.0].id)).map(|x| x.1);
+        sheets.chain(board_pairs(p, self.theirs).into_iter().filter(|x| is(p.boards[x.0].id)).map(|x| self.theirs.sheets.len() + x.1)).collect()
+    }
+
+    /// Leave in `new`, of the export `e`, the documents that can have been put with Altium's: not
+    /// one that is there as it was imported, and none that is not there though the project file is
+    /// as it was.
+    fn only_there(&self, new: &mut Project, e: &Export) {
+        let wrote = |f: Option<&str>| self.hash(f).is_some_and(|h| e.files.values().any(|x| x == h));
+        let there = |f: Option<&str>| self.is_new(f) || wrote(f);
+        let listed = there(None);
+        let (s, b): (HashMap<_, _>, HashMap<_, _>) = (sheet_pairs(new, self.theirs).into_iter().collect(), board_pairs(new, self.theirs).into_iter().collect());
+        let known = |id: Id| self.ours.sheets.iter().any(|s| s.id == id && s.imported > 0) || self.ours.boards.iter().any(|b| b.id == id && b.imported > 0);
+        let mut n = 0..;
+        new.sheets.retain(|x| n.next().and_then(|k| s.get(&k)).map_or(listed || known(x.id), |j| there(Some(&self.theirs.sheets[*j].file))));
+        let mut n = 0..;
+        new.boards.retain(|x| n.next().and_then(|k| b.get(&k)).map_or(listed || known(x.id), |j| there(Some(&self.theirs.boards[*j].file))));
+    }
+
+    /// Put each document of `w`, all that the export `e` wrote, in `base` that one of Altium's
+    /// certainly comes from: `seen` in it, or by its file. `all` says that every one does. Returns
+    /// their places, as [`Self::edited`] has them.
+    fn whole(&self, base: &mut Project, w: &Project, e: &Export, seen: &HashSet<Id>, all: bool) -> HashSet<usize> {
+        let sure = |f: Option<&str>, id: Id| self.is_new(f) && (all || e.taken || seen.contains(&id) || self.hash(f).is_some_and(|h| e.files.values().any(|x| x == h)));
+        let mut out = HashSet::new();
+        for (i, j) in sheet_pairs(w, self.theirs) {
+            let (s, t) = (&w.sheets[i], &self.theirs.sheets[j]);
+            if sure(Some(&t.file), s.id) && s.imported == t.imported {
+                match base.sheets.iter_mut().find(|b| b.id == s.id) {
+                    Some(b) => *b = s.clone(),
+                    None => base.sheets.push(s.clone()),
+                }
+                out.insert(j);
+            }
         }
-        for (i, s) in shapes(&read[last]) {
-            if here.contains(&i.0) && !told.contains(&i.0) && !there.contains(&i.0) && let Some(like) = new.get_mut(&s) {
-                // Each gets one of its own, as long as there are enough.
-                asks.push((i, if like.len() > 1 { like.remove(0) } else { like[0] }));
+        let sheets = self.theirs.sheets.iter().enumerate().filter(|(j, _)| out.contains(j)).map(|(_, t)| &t.file);
+        let sheets: HashSet<&String> = sheets.collect();
+        let sheets: HashSet<String> = w.sheets.iter().filter(|s| sheets.contains(&s.file)).flat_map(|s| &s.items).map(|i| i.id.0.to_string()).collect();
+        for (i, j) in board_pairs(w, self.theirs) {
+            let (s, t) = (&w.boards[i], &self.theirs.boards[j]);
+            let was = base.boards.iter().find(|b| b.id == s.id).cloned();
+            if sure(Some(&t.file), s.id) && s.imported == t.imported {
+                match base.boards.iter_mut().find(|b| b.id == s.id) {
+                    Some(b) => *b = s.clone(),
+                    None => base.boards.push(s.clone()),
+                }
+                out.insert(self.theirs.sheets.len() + j);
+            } else if let Some(b) = base.boards.iter_mut().find(|b| b.id == s.id) {
+                // The part of a sheet that is used several times is at the end of a path.
+                from_sheets(b, s, |part| part.rsplit('/').next().is_some_and(|i| sheets.contains(i)));
+            }
+            if let (Some(was), Some(b)) = (was, base.boards.iter_mut().find(|b| b.id == s.id)) {
+                self.not_updated(b, &was);
+            }
+        }
+        if sure(None, Id(0)) {
+            (base.name, base.params, base.variants, base.harness_types) = (w.name.clone(), w.params.clone(), w.variants.clone(), w.harness_types.clone());
+            out.insert(self.theirs.sheets.len() + self.theirs.boards.len());
+        }
+        out
+    }
+
+    /// A value changed on a sheet and sent before the board here was updated from it: the board has
+    /// the one that `was` in the base, so that is the one to start from, and not a change made here.
+    fn not_updated(&self, b: &mut Board, was: &Board) {
+        let Some(ours) = self.ours.boards.iter().find(|o| o.id == b.id) else { return };
+        let on_sheets: HashMap<String, &Vec<Param>> = self.ours.sheets.iter().flat_map(|s| &s.items).filter_map(|i| if let sch::Kind::Component(c) = &i.kind { Some((i.id.0.to_string(), &c.params)) } else { None }).collect();
+        for c in &mut b.components {
+            let (Some(o), Some(was)) = (ours.components.iter().find(|x| x.id == c.id), was.components.iter().find(|x| x.id == c.id)) else { continue };
+            let Some(sheet) = o.part.rsplit('/').next().and_then(|i| on_sheets.get(i)) else { continue };
+            let names: BTreeSet<&String> = was.params.iter().chain(&c.params).chain(*sheet).map(|p| &p.name).filter(|n| *n != COMPONENT_HEIGHT && *n != "Comment").collect();
+            let here = |n: &str| param(&o.params, n);
+            let behind: Vec<String> = names.into_iter().filter(|n| here(n) == param(&was.params, n) && here(n) != param(sheet, n) && here(n) != param(&c.params, n)).cloned().collect();
+            for n in behind {
+                let at = c.params.iter().position(|p| p.name == n);
+                match (at, was.params.iter().find(|p| p.name == n)) {
+                    (Some(k), Some(p)) => c.params[k] = p.clone(),
+                    (Some(k), None) => _ = c.params.remove(k),
+                    (None, Some(p)) => c.params.push(p.clone()),
+                    (None, None) => {}
+                }
             }
         }
     }
-    (ids, asks)
+}
+
+/// Give the parts of `b`, from a board file that is as it was, what the board `w` has of the sheets
+/// sent with it: a PcbDoc holds only a part's comment and height. `sent` says which parts were.
+fn from_sheets(b: &mut Board, w: &Board, sent: impl Fn(&str) -> bool) {
+    let own = |p: &&Param| p.name == COMPONENT_HEIGHT || p.name == "Comment";
+    for c in &mut b.components {
+        let Some(new) = w.components.iter().find(|x| x.id == c.id && sent(&x.part)) else { continue };
+        let params: Vec<Param> = c.params.iter().filter(own).chain(new.params.iter().filter(|p| !own(p))).cloned().collect();
+        if c.params != params {
+            c.params = params;
+        }
+    }
 }
 
 /// Put what is in `e` into `base`. One whose id is another kind of thing in `ours` was undone here.
-fn add(e: &Project, ours: &Project, base: &mut Project) {
+/// A part that was put in the place of another takes its place there too, unless the file still has
+/// the other: then it is not one of `drawn`.
+fn add(e: &Project, ours: &Project, base: &mut Project, drawn: &mut Drawn) {
     let mut kinds: HashMap<Id, &'static str> = ours.sheets.iter().flat_map(|s| &s.items).map(|i| (i.id, sch_object(&i.kind))).collect();
     for b in &ours.boards {
         kinds.extend(b.items.iter().chain(&b.shelved).map(|i| (i.id, pcb_object(&i.kind))));
@@ -243,7 +575,16 @@ fn add(e: &Project, ours: &Project, base: &mut Project) {
     let same = |i: Id, kind: &str| kinds.get(&i).is_none_or(|k| *k == kind);
     for s in &e.sheets {
         match base.sheets.iter_mut().find(|b| b.id == s.id) {
-            Some(b) => b.items.extend(s.items.iter().filter(|i| same(i.id, sch_object(&i.kind))).cloned()),
+            Some(b) => {
+                let at: HashMap<Id, usize> = b.items.iter().enumerate().map(|(k, i)| (i.id, k)).collect();
+                for i in s.items.iter().filter(|i| same(i.id, sch_object(&i.kind))) {
+                    match at.get(&i.id) {
+                        None => b.items.push(i.clone()),
+                        Some(k) if same_item(&b.items[*k], i, &[]) => { drawn.remove(&i.id); }
+                        Some(k) => b.items[*k] = i.clone(),
+                    }
+                }
+            }
             None => base.sheets.push(s.clone()),
         }
     }

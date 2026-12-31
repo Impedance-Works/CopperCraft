@@ -14,9 +14,15 @@ use crate::{Project, pcb, sch};
 /// `ccprj 2`: the font new text starts with.
 ///
 /// `ccprj 3`: the KiCad files it came from, and which of its 3D models are theirs.
+///
+/// `ccprj 4`: what an imported board calls the nets that CopperCraft names otherwise. Older versions
+/// refuse that line anyway; the number makes them say that a newer version is needed.
 pub(super) fn of_project(p: &Project) -> &'static str {
-    if p.kicad.is_some() || p.models.iter().any(|m| m.kicad.is_some()) {
+    if !p.net_names.is_empty() {
         return PROJECT_FORMAT;
+    }
+    if p.kicad.is_some() || p.models.iter().any(|m| m.kicad.is_some()) {
+        return "ccprj 3";
     }
     if p.font.is_default() { "ccprj 1" } else { "ccprj 2" }
 }

@@ -14,7 +14,7 @@ use crate::{Strength, child_sheet, on};
 use coppercraft_model::geom::{Point, pt};
 use coppercraft_model::sch::{HarnessConnector, Kind, Side};
 use coppercraft_model::{Id, Project};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub use coppercraft_model::contact::{harness_entry_point as entry_point, harness_entry_side as entry_side};
 
@@ -66,6 +66,8 @@ pub struct Harnesses {
     pub issues: Vec<Issue>,
     /// The (sheet, group) of each harness that a port takes off its sheet.
     pub(crate) leaving: HashSet<(usize, usize)>,
+    /// What each group is called, and on which sheet: by its own lines, labels, ports and sheet entries.
+    pub(crate) names: HashMap<usize, BTreeSet<(String, usize)>>,
 }
 
 struct U(Vec<usize>);
@@ -121,7 +123,7 @@ pub fn analyse(project: &Project, hier: bool) -> Harnesses {
 /// A port or entry on a harness, the sheet below the entry, and its node.
 type Held = ((usize, usize, usize), Option<usize>, usize);
 
-pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports: bool) -> Harnesses {
+pub(crate) fn analyse_scoped<'a>(project: &'a Project, local_labels: bool, global_ports: bool) -> Harnesses {
     let mut u = U(vec![]);
     let mut keys: HashMap<String, usize> = HashMap::new();
     let mut key = |u: &mut U, k: String| *keys.entry(k).or_insert_with(|| u.add());
@@ -130,6 +132,7 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
     let mut held: Vec<Held> = vec![];
     let mut called: Vec<HashMap<String, Vec<usize>>> = vec![]; // the harnesses of each name on each sheet
     let mut dotted: Vec<(usize, usize, &str)> = vec![]; // net labels that may name a signal of one
+    let mut spelled: Vec<(usize, &str, usize)> = vec![]; // (node, name, sheet)
     let mut out = Harnesses::default();
 
     for (si, sheet) in project.sheets.iter().enumerate() {
@@ -143,6 +146,7 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
                         let k = key(&mut u, label_key(si, name));
                         u.join(n, k);
                         named.entry(fold(name)).or_default().push(n);
+                        spelled.push((n, name, si));
                     }
                     lines.push((n, ii, points));
                 }
@@ -172,11 +176,13 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
         }
         // Names carried by labels, ports and sheet entries sitting on a harness.
         for (ii, item) in sheet.items.iter().enumerate() {
-            let mut carry = |at: &[Point], keys_: Vec<String>, name: Option<&str>, entry: Option<(usize, Option<usize>)>, u: &mut U| {
+            let mut carry = |at: &[Point], keys_: Vec<String>, name: &'a str, entry: Option<(usize, Option<usize>)>, u: &mut U| {
                 for l in &lines {
                     if at.iter().any(|p| touch(*p, l)) {
                         held.extend(entry.map(|(e, below)| ((si, ii, e), below, l.0)));
-                        if let Some(name) = name {
+                        spelled.push((l.0, name, si));
+                        // A sheet entry's name says nothing to the labels beside it.
+                        if entry.is_none_or(|(_, below)| below.is_none()) {
                             named.entry(fold(name)).or_default().push(l.0);
                         }
                         for k in &keys_ {
@@ -187,19 +193,19 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
                 }
             };
             match &item.kind {
-                Kind::NetLabel(l) if lines.iter().any(|h| touch(l.at, h)) => carry(&[l.at], vec![label_key(si, &l.text)], Some(&l.text), None, &mut u),
+                Kind::NetLabel(l) if lines.iter().any(|h| touch(l.at, h)) => carry(&[l.at], vec![label_key(si, &l.text)], &l.text, None, &mut u),
                 Kind::NetLabel(l) if l.text.contains('.') && crate::bus_range(&l.text).is_none() => dotted.push((si, ii, &l.text)),
                 Kind::Port(p) => {
                     let mut ks = vec![format!("P/{si}/{}", fold(&p.name))];
                     if global_ports {
                         ks.push(format!("PG/{}", fold(&p.name)));
                     }
-                    carry(&crate::port_ends(p), ks, Some(&p.name), Some((0, None)), &mut u)
+                    carry(&crate::port_ends(p), ks, &p.name, Some((0, None)), &mut u)
                 }
                 Kind::SheetSymbol(ss) => {
                     if let Some(child) = child_sheet(project, ss).filter(|&c| c != si) {
                         for (k, e) in ss.entries.iter().enumerate() {
-                            carry(&[crate::entry_point(ss, e)], vec![format!("P/{child}/{}", fold(&e.name))], None, Some((k, Some(child))), &mut u);
+                            carry(&[crate::entry_point(ss, e)], vec![format!("P/{child}/{}", fold(&e.name))], &e.name, Some((k, Some(child))), &mut u);
                         }
                     }
                 }
@@ -224,6 +230,7 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
                         Some(child) => {
                             let here: Vec<_> = ss.entries.iter().enumerate().filter(|(_, e)| crate::entry_point(ss, e).distance(ex) < 1.0).collect();
                             held.extend(here.iter().map(|(k, _)| ((si, ii, *k), Some(child), n)));
+                            spelled.extend(here.iter().map(|(_, e)| (n, e.name.as_str(), si)));
                             here.iter().map(|(_, e)| format!("P/{child}/{}", fold(&e.name))).collect()
                         }
                         None => continue,
@@ -236,6 +243,7 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
                 }
                 if let Kind::Port(p) = &item.kind {
                     named.entry(fold(&p.name)).or_default().push(n);
+                    spelled.push((n, &p.name, si));
                 }
             }
         }
@@ -267,6 +275,9 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
     }
 
     out.leaving = keys.iter().filter_map(|(k, n)| Some((k.strip_prefix("P/")?.split_once('/')?.0.parse().ok()?, u.find(*n)))).collect();
+    for (n, name, si) in spelled {
+        out.names.entry(u.find(n)).or_default().insert((name.to_string(), si));
+    }
     // Hierarchy: a port below a sheet entry is on the same harness as the entry (keys already
     // match by name). Group the connectors.
     let mut groups: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();

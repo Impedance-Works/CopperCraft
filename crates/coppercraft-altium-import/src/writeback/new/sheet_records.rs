@@ -89,9 +89,9 @@ fn anchor_justification((x, y): (f64, f64)) -> i64 {
     k(y) * 3 + k(x)
 }
 
-pub(super) const BODY: i64 = 11_599_871;
+pub(in crate::writeback) const BODY: i64 = 11_599_871;
 
-pub(super) const LINE: i64 = 128;
+pub(in crate::writeback) const LINE: i64 = 128;
 
 const BLUE: i64 = 8_388_608;
 
@@ -275,7 +275,8 @@ impl W {
         // comment drawn there is the Comment parameter, else the Value.
         let (auto_d, auto_k) = room.labels(c);
         let drawn = if coppercraft_model::param(&c.params, "Comment").is_some() { "Comment" } else { "Value" };
-        let shown = |name: &str| c.shown.as_ref().and_then(|l| l.iter().find(|t| t.name.eq_ignore_ascii_case(name)));
+        let list = super::super::shown::texts(c);
+        let shown = |name: &str| list.as_ref().and_then(|l| l.iter().find(|t| t.name.eq_ignore_ascii_case(name)));
         // Text placed or sized by hand is written as it draws, not as it was imported.
         let by_hand = |name: &str| {
             use coppercraft_model::part_text::{self, COMMENT_TEXT, DESIGNATOR_TEXT};
@@ -323,11 +324,31 @@ impl W {
         if !c.footprints.is_empty() {
             let list = self.push(R::new(T::ImplementationList).s("OWNERINDEX", me).done()) - 1;
             for (k, fp) in c.footprints.iter().enumerate() {
-                let r = R::new(T::Implementation).s("OWNERINDEX", list).text("MODELNAME", fp).s("MODELTYPE", "PCBLIB").s("DATAFILECOUNT", 1).text("MODELDATAFILEENTITY0", fp).s("MODELDATAFILEKIND0", "PCBLib").flag("ISCURRENT", k == 0);
-                self.push(r.done());
+                self.push(footprint_link(list, fp, k == 0).done());
             }
         }
     }
+}
+
+/// The link of part model list `list` to footprint `fp`.
+fn footprint_link(list: usize, fp: &str, current: bool) -> R {
+    R::new(T::Implementation).s("OWNERINDEX", list).text("MODELNAME", fp).s("MODELTYPE", "PCBLIB").s("DATAFILECOUNT", 1).text("MODELDATAFILEENTITY0", fp).s("MODELDATAFILEKIND0", "PCBLib").flag("ISCURRENT", current)
+}
+
+/// A model list for a part in a file that has none, and its link to footprint `fp`.
+pub(in crate::writeback) fn footprint_records(fp: &str) -> [Record; 2] {
+    [R::new(T::ImplementationList).s("OWNERINDEX", 0).done(), footprint_link(0, fp, true).done()]
+}
+
+/// A hidden parameter for the part with record `part`, without a name yet.
+pub(in crate::writeback) fn param_record(part: &Record) -> Record {
+    let mut r = R::new(T::Parameter).s("OWNERINDEX", 0).s("OWNERPARTID", -1).s("COLOR", BLUE).flag("ISHIDDEN", true).done();
+    for k in ["LOCATION.X", "LOCATION.X_FRAC", "LOCATION.Y", "LOCATION.Y_FRAC"] {
+        if let Some(v) = part.get(k) {
+            r.set(k, v.to_vec());
+        }
+    }
+    r
 }
 
 /// An object's own colour as Altium numbers it, else `usual`.
@@ -348,6 +369,8 @@ pub(super) fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file:
     // The header record, then the sheet record (object 0), filled in once the fonts are known.
     w.push(R(vec![]).done());
     w.push(R::new(T::Sheet).done());
+    // Parts keep their ids, so nothing drawn before them gets one of those.
+    w.ids.extend(sheet.items.iter().filter_map(|i| if let Kind::Component(c) = &i.kind { Some(&c.unique_id) } else { None }).filter(|id| !id.is_empty()).map(|id| altium_id(id)));
     let room = LabelRoom::new(sheet);
     for (n, it) in sheet.items.iter().enumerate() {
         let seed = format!("{file}/{n}");
