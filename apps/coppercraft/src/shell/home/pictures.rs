@@ -2,8 +2,8 @@
 //! flat bare board from straight above, or the first sheet, kept as a PNG in the app data folder,
 //! named by a hash of the project's path. Home reads those files on a thread of its own, and has
 //! the ones that are missing or older than their project made in the background too, one project
-//! at a time. While Home is shown each board also gets its big flat picture (`.jpg`) over the
-//! studio backdrop and its tracks (`-lit.png`), where light can run, made in one go (big.rs).
+//! at a time. While Home is shown each board also gets its big flat picture (`-big.jpg`) over
+//! the studio backdrop (big.rs).
 
 use coppercraft_model::Project;
 use coppercraft_render::bare::Colours;
@@ -338,13 +338,11 @@ fn big(at: &Path) -> Option<Big> {
 
 /// Where the big picture of `path` is kept.
 pub(super) fn stage_file(dir: &Path, path: &Path) -> PathBuf {
-    file(dir, path).with_extension("jpg")
+    beside(dir, path, "-big.jpg")
 }
 
-/// Where the tracks in the big picture of `path` are kept.
-pub(super) fn lit_file(dir: &Path, path: &Path) -> PathBuf {
-    beside(dir, path, "-lit.png")
-}
+/// What versions up to 0.2 called the big picture, its tracks and its tries.
+pub(super) const OLD: [&str; 4] = [".jpg", "-lit.png", ".jpg.tries", ".jpg.failed"];
 
 /// The file of `path` whose name ends in `end`.
 pub(super) fn beside(dir: &Path, path: &Path, end: &str) -> PathBuf {
@@ -429,7 +427,7 @@ fn note_try(at: &Path, of: Option<SystemTime>) -> std::io::Result<()> {
 fn ours(path: &Path) -> Option<&str> {
     let name = path.file_name()?.to_str()?;
     let (hash, end) = name.split_at_checked(16)?;
-    (hash.bytes().all(|b| b.is_ascii_hexdigit()) && ([".png", ".jpg", "-lit.png", ".png.tries", ".jpg.tries", ".png.failed", ".jpg.failed"].contains(&end) || (end.starts_with(['.', '-']) && end.ends_with(".part")))).then_some(hash)
+    (hash.bytes().all(|b| b.is_ascii_hexdigit()) && ([".png", "-big.jpg", ".png.tries", ".png.failed", "-big.jpg.failed"].contains(&end) || OLD.contains(&end) || (end.starts_with(['.', '-']) && end.ends_with(".part")))).then_some(hash)
 }
 
 /// How making a picture ended, when it did not fail.
@@ -479,8 +477,17 @@ fn clear(dir: &Path, goes: impl Fn(&str) -> bool) {
     }
 }
 
+/// The projects the lists on disk name now: Recent, then the pins.
+fn listed(data: &Path) -> Vec<PathBuf> {
+    let text = |name: &str| std::fs::read_to_string(data.join(name)).unwrap_or_default();
+    text("recent.txt").lines().filter_map(|l| l.split_once('\t').map(|(_, p)| PathBuf::from(p)))
+        .chain(text("pinned.txt").lines().filter(|l| !l.is_empty()).map(PathBuf::from))
+        .collect()
+}
+
 fn work(dir: &Path, queue: &Receiver<Job>, tx: &Sender<News>, drawn: &AtomicUsize, making: &Making) {
     let hash = |path: &Path| file(dir, path).file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let data = dir.parent().unwrap_or(dir);
     for job in queue {
         match job {
             // The project was only opened.
@@ -517,9 +524,15 @@ fn work(dir: &Path, queue: &Receiver<Job>, tx: &Sender<News>, drawn: &AtomicUsiz
                 };
                 let _ = tx.send(News::Staged(staging, ended != Some(Ended::Unsaved)));
             }
-            Job::Remove(path) => clear(dir, |h| h == hash(&path)),
+            Job::Remove(path) => {
+                if !listed(data).contains(&path) {
+                    clear(dir, |h| h == hash(&path));
+                }
+            }
             Job::Keep(kept) => {
-                let kept: Vec<String> = kept.iter().map(|p| hash(p)).collect();
+                let mut paths = kept;
+                paths.extend(listed(data));
+                let kept: Vec<String> = paths.iter().map(|p| hash(p)).collect();
                 clear(dir, |h| !kept.iter().any(|k| k == h));
             }
             #[cfg(test)]

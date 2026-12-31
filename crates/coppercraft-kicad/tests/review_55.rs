@@ -136,6 +136,8 @@ fn review_copper_of_another_net_on_a_pad_is_still_a_short() {
     eprintln!("ours: {:?}", ours(&p));
     if let Some(cli) = kicad_cli() {
         eprintln!("kicad: {:?}", drc(&cli, &p, "othernet"));
+    } else {
+        coppercraft_skips::skip("review_copper_of_another_net_on_a_pad_is_still_a_short", "kicad-cli");
     }
     assert_eq!(nets_of_pads(&p, "othernet").0, 0, "copper of net B is written as a pad of net A");
 }

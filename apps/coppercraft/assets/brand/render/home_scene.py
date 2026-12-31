@@ -1,5 +1,5 @@
 # Blender lights and renders the board home.py had meshed; 1 unit is 1 mm, the chip is U1.
-# blender -b --factory-startup --python home_scene.py -- <meshes> <font.ttf> <dir> new|lit|drop
+# blender -b --factory-startup --python home_scene.py -- <meshes> <font.ttf> <dir> new|drop
 import bpy, json, math, sys
 import numpy as np
 from bpy_extras.object_utils import world_to_camera_view
@@ -36,9 +36,6 @@ def part(rgb):
     return mat("part", col, .4)
 BOARD = {"Core": mat("core", (.42, .33, .16), .65), "Mask": mat("mask", (.002, .052, .23), .36, 0, .7), "CoveredCopper": mat("copper", (.02, .13, .36), .3, .3, .7),
          "Finish": mat("finish", (.96, .66, .27), .2, 1), "Plating": mat("plating", (.96, .66, .27), .25, 1), "Silk": mat("silk", (.86, .86, .84), .6)}
-if WHAT == "lit":
-    b = BOARD["CoveredCopper"].node_tree.nodes["Principled BSDF"].inputs
-    b["Emission Color"].default_value = (1, .33, .03, 1); b["Emission Strength"].default_value = 3
 
 # The board, its middle at the origin.
 root = bpy.data.objects.new("board", None); sc.collection.objects.link(root); parts = {}; colors = {}
@@ -101,7 +98,6 @@ for _ in range(3):
 cd.shift_x = (max(xs) + min(xs)) / 2 - FIT["x"]; cd.shift_y = ((max(ys) + min(ys)) / 2 - FIT["y"]) * SIZE[1] / SIZE[0]
 
 if not FILM:
-    bpy.context.view_layer.update(); chip = seen(root.matrix_world @ Vector(map(float, middle["U1"]))); json.dump([chip.x, 1 - chip.y], open(f"{D}/chip.json", "w"))
     sc.render.filepath = f"{D}/{WHAT}.png"; bpy.ops.render.render(write_still=True); sys.exit()
 # The film: the parts drop in from the chip outwards, connectors last, while the board turns.
 FRAMES, RATE, HOLD, SPREAD, FALL, LIFT, TURN = 108, 30, .35, 1.7, .95, 13, 14
