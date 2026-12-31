@@ -165,6 +165,50 @@ fn an_unchanged_value_only_part_keeps_the_file_it_came_from() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A part placed beside one from Altium that has no Comment gets one, though the record it could
+/// be copied from has none.
+#[test]
+fn a_part_added_beside_one_with_no_comment_gets_the_value_as_comment() {
+    let dir = folder("added-value");
+    let (mut p, src) = original(&dir.join("in"));
+    p.sheets[0].items.push(part(500, "R1").into());
+    let first = dir.join("first");
+    export(&p, &src, &first).unwrap();
+    let path = first.join("Top.SchDoc");
+    let mut doc = SchDoc::read(&path).unwrap();
+    let at = doc.objects().iter().position(|r| r.get_str("NAME").is_some_and(|n| n == "Comment")).unwrap();
+    doc.header.records.remove(at + 1);
+    for r in doc.objects_mut() {
+        if let Some(owner) = r.owner_index().filter(|&o| o > at) {
+            r.set("OWNERINDEX", (owner - 1).to_string());
+        }
+    }
+    doc.write(&path).unwrap();
+
+    let src = first.join("P.PrjPcb");
+    let mut p = import(&src).unwrap().project;
+    // A copy of R1, as copy and paste makes it, moved aside.
+    let copy = p.sheets[0].items.iter().find(|i| matches!(i.kind, Kind::Component(_))).unwrap();
+    let mut copy = (**copy).clone();
+    (copy.id, copy.origin) = (Id(1 << 31), None);
+    if let Kind::Component(c) = &mut copy.kind {
+        c.designator = "R2".into();
+        c.unique_id = String::new();
+        c.placement.at = pt(100 * MM, 100 * MM);
+    }
+    p.sheets[0].items.push(copy.into());
+    let to = dir.join("out");
+    export(&p, &src, &to).unwrap();
+    let back = import(&to.join("P.PrjPcb")).unwrap().project;
+    let comment = |d: &str| back.sheets[0].items.iter().find_map(|i| match &i.kind {
+        Kind::Component(c) if c.designator == d => Some(coppercraft_model::param(&c.params, "Comment").map(str::to_string)),
+        _ => None,
+    });
+    assert_eq!(comment("R1"), Some(None), "the part that was there is left as it was");
+    assert_eq!(comment("R2"), Some(Some("=Value".into())));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Each public project with a new sheet: its other files change only by the new sheet symbol.
 /// Only counts are printed.
 #[test]
