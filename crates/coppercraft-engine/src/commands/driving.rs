@@ -408,6 +408,7 @@ mod tests {
         let a = s.run("pcb.place.dimension.driving_dimension", json!({"board": 0, "part": "R1", "direction": "horizontal", "edge": "left"})).unwrap()["id"].as_u64().unwrap();
         let b = s.run("pcb.place.dimension.driving_dimension", json!({"board": 0, "part": "R1", "direction": "horizontal", "edge": "right"})).unwrap()["id"].as_u64().unwrap();
         // Both hold the part where it is now; moving it to satisfy a new value would break the other.
+        assert_eq!(s.run("pcb.dimension.list", json!({"board": 0})).unwrap()["problems"].as_u64(), Some(0));
         let e = s.run("pcb.dimension.set", json!({"board": 0, "id": a, "value": "12mm"})).unwrap_err().to_string();
         assert!(e.contains("cannot both hold") && e.contains("edit.delete") && e.contains(&b.to_string()), "{e}");
         assert_eq!(at(&s).0, mm(10.0), "nothing moved");

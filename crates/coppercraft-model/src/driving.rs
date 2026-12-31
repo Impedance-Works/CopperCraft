@@ -102,7 +102,7 @@ impl Dimension {
             if od.component != drive.component || od.axis != drive.axis || other.drive_broken(b).is_some() || other.points.len() < 2 {
                 continue;
             }
-            if (od.axis.coord(other.points[1]) - target).abs() > SAME || od.edge != drive.edge {
+            if (od.axis.coord(other.points[1]) - target).abs() > SAME {
                 return Some(format!(
                     "{} has another driving {} dimension (id {}) with its own value, so both cannot hold: delete one (edit.delete) or move the part by hand, then set the value again",
                     part.designator, drive.axis.name(), it.id.0
