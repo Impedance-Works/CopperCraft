@@ -277,13 +277,13 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("designators", Kind::Any, false, "List of designators to arrange; default the selection."),
             p("x", Kind::Length, false, "X of the bottom left corner; default the parts' left edge."),
             p("y", Kind::Length, false, "Y of the bottom left corner; default the parts' bottom edge."),
-            p("width", Kind::Length, false, "Width of the rectangle; default the width the parts cover now."),
-            p("height", Kind::Length, false, "Height of the rectangle; default the height the parts cover now."),
-            p("gap", Kind::Length, false, "Space between parts; default 2 mm."),
+            p("width", Kind::Length, false, "Width of the rectangle, above zero; default the width the parts cover now."),
+            p("height", Kind::Length, false, "Height of the rectangle, above zero; default the height the parts cover now."),
+            p("gap", Kind::Length, false, "Space between parts, not negative; default 2 mm."),
         ] }),
         "pcb.arrange.by_sheet" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),
-            p("gap", Kind::Length, false, "Space between parts; default 2 mm."),
+            p("gap", Kind::Length, false, "Space between parts, not negative; default 2 mm."),
         ] }),
         "pcb.set_net" => Some(const { &[
             p("items", Kind::Any, false, "List of items as [{in: \"board\"|\"part\", ...}]; default the selection."),
@@ -312,7 +312,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("mask", Kind::Choice(&["covered", "open_top", "open_bottom", "open"]), false, "Solder mask opening; default unchanged."),
             p("mask_expansion", Kind::Any, false, "Mask expansion as a length, or null for the board rules; default unchanged."),
             p("protection", Kind::Any, false, "IPC-4761 via type such as VII, or null for none; default unchanged."),
-            p("net", Kind::Any, false, "Net name, or null for no net; default unchanged."),
+            p("net", Kind::Any, false, "Net name, or null for no net, on copper kinds only; default unchanged."),
         ] }),
         "pcb.flip" => Some(const { &[
             p("items", Kind::Any, false, "List of items as [{in: \"board\"|\"part\", ...}]; default the selection."),

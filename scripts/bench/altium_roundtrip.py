@@ -4,12 +4,14 @@
     scripts/bench/altium_roundtrip.py [board ...] [--project X.PrjPcb ...] [--out DIR]
 
 Boards are the folders fetch.sh makes in $COPPERCRAFT_BENCH or ~/.cache/coppercraft-bench (read only), smallest
-first; default all. --project adds any other project. Each board takes both ways out:
+first; default all. --project adds any other project. Each board takes three ways out:
 
   patched  the same process exports with the original at hand, which is patched
-  scratch  a new process opens the saved project and exports it with the originals moved away and unreadable
+  copies   a new process opens the saved project and exports it with the originals moved away and unreadable, so
+           from the project's own copies: should lose what `patched` does and no more
+  scratch  the same, asked for new files, which start from nothing
 
-Both are compared with the original by the `compare` example of coppercraft-altium. --monkey PYTHON SCRIPT also runs
+All are compared with the original by the `compare` example of coppercraft-altium. --monkey PYTHON SCRIPT also runs
 another comparison program as `PYTHON -I SCRIPT original.PrjPcb export-folder out.json`, one that reads the files
 with altium_monkey (AGPL, so it is not in this repo and only ever a separate program), and shows where the two
 disagree. Exports go to a temporary folder and are removed; the summaries stay in --out.
@@ -49,10 +51,13 @@ def run(args, log, env=None, timeout=None):
 
 
 def exports(name, project, work, out, tools):
-    """Run both ways out. Returns {way: (folder, seconds, problem)}."""
+    """Run each way out. Returns {way: (folder, seconds, problem)}."""
     source, away, saved = work / "original", work / "away", work / "saved"
     shutil.copytree(project.parent, source, ignore=shutil.ignore_patterns(".git"), symlinks=False)
-    env = {**os.environ, "COPPERCRAFT_HOME": str(work / "home"), "COPPERCRAFT_NO_PROMPT": "1"}
+    # HOME too: COPPERCRAFT_HOME does not move the store of Altium copies, which would otherwise be the user's own.
+    base = {k: v for k, v in os.environ.items() if k != "XDG_DATA_HOME"}
+    home = lambda d: {**base, "HOME": str(d), "USERPROFILE": str(d), "APPDATA": str(d), "COPPERCRAFT_HOME": str(d), "COPPERCRAFT_NO_PROMPT": "1", "COPPERCRAFT_UPDATE_CHECK": "0"}
+    env = home(work / "home")
     copy = source / project.name
     ccprj = saved / f"{name}.ccprj"
     script = work / "patched.json"
@@ -64,18 +69,20 @@ def exports(name, project, work, out, tools):
     took, bad = run([tools.cli, "run", script, "--timing"], out / f"{name}.patched.log", env, tools.timeout)
     result = {"patched": (work / "patched", took, bad)}
     if not ccprj.is_file():
-        return {**result, "scratch": (work / "scratch", 0, "the import was not saved")}
+        return {**result, **{way: (work / way, 0, "the import was not saved") for way in ("copies", "scratch")}}
     # Nothing may read the originals now: gone from where they were, and unreadable where they are.
     source.rename(away)
     away.chmod(0)
     try:
         if copy.exists() or os.access(away, os.R_OK):
             raise SystemExit("the originals can still be read (running as root?), so this would prove nothing")
-        params = json.dumps({"dir": str(work / "scratch")})
-        took, bad = run([tools.cli, "do", "export.altium", params, "--open", ccprj], out / f"{name}.scratch.log", env, tools.timeout)
+        for way, new in (("copies", False), ("scratch", True)):
+            params = json.dumps({"dir": str(work / way), "new_files": new})
+            took, bad = run([tools.cli, "do", "export.altium", params, "--open", ccprj], out / f"{name}.{way}.log", home(work / f"home-{way}"), tools.timeout)
+            result[way] = (work / way, took, bad)
     finally:
         away.chmod(0o700)
-    return {**result, "scratch": (work / "scratch", took, bad)}
+    return result
 
 
 def second_opinion(name, way, project, folder, out, tools, ours):

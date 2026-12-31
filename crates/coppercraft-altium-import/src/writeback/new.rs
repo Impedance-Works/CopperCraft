@@ -30,11 +30,16 @@ pub fn export_new(project: &Project, dir: &Path) -> Result<Report, Error> {
 /// [`export_new`] with the library's `parts`, for the symbols of the alternates that variants fit,
 /// and the folders it writes nothing in (`kept`, links followed).
 pub fn export_new_with(project: &Project, parts: &[coppercraft_parts::Part], dir: &Path, kept: &BTreeSet<PathBuf>) -> Result<Report, Error> {
+    export_new_unless(project, parts, dir, |files| super::keep_out(files, dir, kept))
+}
+
+/// [`export_new_with`], unless `refuse`, which sees every file before one is written, says no.
+pub fn export_new_unless<E: From<Error>>(project: &Project, parts: &[coppercraft_parts::Part], dir: &Path, refuse: impl FnOnce(&[(String, Vec<u8>)]) -> Result<(), E>) -> Result<Report, E> {
     let (files, report) = render_new_with(project, parts)?;
-    super::keep_out(&files, dir, kept)?;
+    refuse(&files)?;
     // Written from scratch, a file holds only what CopperCraft models: never over an existing one.
     if let Some(to) = files.iter().map(|(rel, _)| dir.join(rel)).find(|to| to.symlink_metadata().is_ok()) {
-        return Err(Error::Read { path: to.display().to_string(), msg: "already exists (nothing was written); choose an empty folder, or pass `source` with the original Altium project so its files are used as the base".into() });
+        return Err(Error::Read { path: to.display().to_string(), msg: "already exists (nothing was written); choose an empty folder, or pass `source` with the original Altium project so its files are used as the base".into() }.into());
     }
     super::put_files(&files, dir)?;
     Ok(report)

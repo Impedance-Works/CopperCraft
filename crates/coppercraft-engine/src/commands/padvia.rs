@@ -103,10 +103,16 @@ fn shapes(k: &pcb::Kind, gap: Coord, out: &mut Vec<Contour>) {
     }
 }
 
-cmd!(OUTLINE, "pcb.tools.outline_selected_objects", "Outline Selected Objects", "Draw tracks around the outside of the selected objects (tracks, arcs, pads, vias, fills, regions and components' pads and outlines) on `layer` (the current layer in the app; default Mechanical 1), `width` wide (default 0.2mm) and `gap` away from them (default 0). Overlapping objects get one outline. Returns the new track `ids`.", edits: true,
+cmd!(OUTLINE, "pcb.tools.outline_selected_objects", "Outline Selected Objects", "Draw tracks around the outside of the selected objects (tracks, arcs, pads, vias, fills, regions and components' pads and outlines) on `layer` (the current layer in the app; default Mechanical 1), `width` wide (default 0.2mm, above zero) and `gap` away from them (default 0, not negative). Overlapping objects get one outline. Returns the new track `ids`.", edits: true,
     example: json!({"board": 0, "items": [12], "layer": "mechanical1", "width": "0.2mm"}),
     run: |s, v| {
         let a: A = params("pcb.tools.outline_selected_objects", v)?;
+        if a.width.is_some_and(|w| w.0 <= 0) {
+            return Err(Error::Refused("width must be more than 0 (for example \"0.2mm\")".into()));
+        }
+        if a.gap.is_some_and(|g| g.0 < 0) {
+            return Err(Error::Refused("gap cannot be negative: give a length such as \"0.2mm\", or leave it out".into()));
+        }
         let ids = picked(s, a.board, &a.items);
         let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let l = match &a.layer {
@@ -455,10 +461,13 @@ fn copper(b: &pcb::Board, v: &Value) -> Result<pcb::Layer> {
     Ok(l)
 }
 
-cmd!(VIA_STYLE, "pcb.tools.convert_via_style", "Convert Via Style", "Change the selected vias: the copper layers they run between (`from` and `to`; top to bottom is a through via, otherwise blind or buried), and their `diameter` and `hole`. Anything not given stays as it is.", edits: true,
+cmd!(VIA_STYLE, "pcb.tools.convert_via_style", "Convert Via Style", "Change the selected vias: the copper layers they run between (`from` and `to`; top to bottom is a through via, otherwise blind or buried), and their `diameter` and `hole` (both above zero, the hole smaller). Anything not given stays as it is.", edits: true,
     example: json!({"board": 0, "items": [12], "from": "top", "to": "bottom", "diameter": "0.6mm", "hole": "0.3mm"}),
     run: |s, v| {
         let a: A = params("pcb.tools.convert_via_style", v)?;
+        if a.diameter.is_some_and(|d| d.0 <= 0) || a.hole.is_some_and(|h| h.0 <= 0) {
+            return Err(Error::Refused("`diameter` and `hole` must be more than 0 (for example \"0.6mm\" and \"0.3mm\")".into()));
+        }
         let ids = vias(s, &a)?;
         if a.from.is_none() && a.to.is_none() && a.diameter.is_none() && a.hole.is_none() {
             return Err(Error::Refused("give what to change: `from`, `to`, `diameter` or `hole`".into()));

@@ -165,6 +165,12 @@ cmd!(EDIT_POSITION_TEXT, "edit.align.position_component_text", "Position Compone
         if dc.is_none() && cc.is_none() {
             return Err(Error::Refused("say where the text goes: `designator` and/or `comment`, for example \"top\"".into()));
         }
+        if a.gap.is_some_and(|g| g.0 < 0) {
+            return Err(Error::Refused("gap cannot be negative: give a length such as \"0.15mm\", or leave it out".into()));
+        }
+        if a.designators.as_ref().is_some_and(|d| d.is_empty()) {
+            return Err(Error::Refused("no parts named: give `designators`, or leave it out for every part".into()));
+        }
         let gap = a.gap.map_or(150_000, |g| g.0);
         let selected: Vec<u64> = s.selection.iter().filter_map(|x| if let Sel::Board { board, id } = x { (*board == a.board).then_some(*id) } else { None }).collect();
         let b = board_mut(s, a.board)?;
