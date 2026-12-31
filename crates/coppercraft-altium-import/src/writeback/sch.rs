@@ -259,7 +259,7 @@ impl Frame {
         let d = a - self.q as f64 * 90.0;
         if self.mirror { 180.0 - d } else { d }
     }
-    pub(super) fn to_sheet(&self, f: f64) -> f64 {
+    pub(super) fn sheet_angle(&self, f: f64) -> f64 {
         (if self.mirror { 180.0 - f } else { f }) + self.q as f64 * 90.0
     }
     fn swaps(&self) -> bool {
@@ -290,7 +290,7 @@ fn place_pin(r: &mut Record, to: impl Fn(Point) -> Point, turned: impl Fn(i64) -
 /// Re-place one record of a part (stored in sheet space) from part frame `o` to `n`.
 fn place(r: &mut Record, o: &Frame, n: &Frame, ends: &Ends) {
     let k = r.kind();
-    let t = |a: f64| n.to_sheet(o.to_frame(a));
+    let t = |a: f64| n.sheet_angle(o.to_frame(a));
     let tq = |q: i64| (t(q as f64 * 90.0) / 90.0).round().rem_euclid(4.0) as i64;
     if k == Some(T::Pin) {
         return place_pin(r, |p| n.apply(o.unapply(p)), tq, ends);
@@ -1387,7 +1387,7 @@ mod tests {
             let p = f.apply(pt(3, 1));
             assert_eq!(p, pl.apply(pt(3, 1)));
             assert_eq!(f.unapply(p), pt(3, 1));
-            assert!((norm(f.to_sheet(f.to_frame(30.0))) - 30.0).abs() < 1e-9);
+            assert!((norm(f.sheet_angle(f.to_frame(30.0))) - 30.0).abs() < 1e-9);
         }
     }
 

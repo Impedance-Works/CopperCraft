@@ -295,7 +295,7 @@ pub(in crate::writeback) fn fits(it: &Item) -> bool {
 
 /// The colours of the symbol of a part written this way: every shape gets the usual ones.
 pub(in crate::writeback) fn own_colours(c: &Component) -> Vec<&'static str> {
-    let [line, body] = [LINE, BODY].map(|c| crate::sch::rgb(c));
+    let [line, body] = [LINE, BODY].map(crate::sch::rgb);
     let usual = |s: &Style| s.color.is_none_or(|c| c == line) && s.fill.is_none_or(|c| [line, body].contains(&c)) && s.dash.is_solid();
     if c.symbol.styles.iter().all(usual) { vec![] } else { vec!["the colours and line styles of its symbol"] }
 }

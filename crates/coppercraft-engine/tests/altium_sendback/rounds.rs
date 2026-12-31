@@ -126,7 +126,8 @@ pub(super) fn change_part(s: &mut Session, d: &str, change: impl Fn(&mut sch::Co
 /// What an Altium file has no place for, or what no export writes there, is still an edit made here.
 #[test]
 fn a_reload_keeps_every_edit_made_here() {
-    let edits: [(&str, fn(&mut sch::Component)); 7] = [
+    type Change = fn(&mut sch::Component);
+    let edits: [(&str, Change); 7] = [
         ("locked", |c| c.attrs.locked = true),
         ("colour", |c| c.symbol.styles = vec![sch::Style { color: Some(0xff_0000), ..Default::default() }; c.symbol.shapes.len()]),
         ("fill", |c| c.symbol.styles = vec![sch::Style { fill: Some(0x00_ff00), ..Default::default() }; c.symbol.shapes.len()]),

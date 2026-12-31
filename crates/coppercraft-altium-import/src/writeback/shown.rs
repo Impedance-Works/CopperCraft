@@ -47,7 +47,7 @@ fn font(doc: &mut SchDoc, r: &Record, size: i64) -> Result<i64, &'static str> {
 /// Write on `r` how `now` differs from `was`; all of it for a text that was hidden.
 fn show(doc: &mut SchDoc, r: &mut Record, f: &Frame, was: Option<&ParamText>, now: &ParamText) -> Result<(), &'static str> {
     let differs = |same: fn(&ParamText, &ParamText) -> bool| was.is_none_or(|w| !same(w, now));
-    let turned = quarter(f.to_sheet(now.angle))?;
+    let turned = quarter(f.sheet_angle(now.angle))?;
     if differs(|a, b| a.size == b.size) {
         let id = font(doc, r, now.size)?;
         set_int(r, "FONTID", id);
