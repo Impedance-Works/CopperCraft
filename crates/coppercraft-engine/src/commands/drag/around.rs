@@ -29,11 +29,9 @@ pub(super) fn reroute(s: &mut Session, board: usize, was: &pcb::Board, items: &[
         Some((old.id, old.net, layer, width, from, to))
     }).collect();
     for (id, net, layer, width, from, to) in tasks {
-        if !s.project.boards.get(board).is_some_and(|b| b.items.iter().any(|i| i.id == id)) {
-            continue;
-        }
-        let before = (*s.project.boards[board]).clone();
-        board_mut(s, board)?.items.retain(|i| i.id != id);
+        // The stretched track comes out while the new way is found, and goes back if there is none.
+        let Some(at) = s.project.boards.get(board).and_then(|b| b.items.iter().position(|i| i.id == id)) else { continue };
+        let held = board_mut(s, board)?.items.remove(at);
         let opts = Options { mode, net, width: Some(width), ..Default::default() };
         let mut r = match InteractiveRoute::start(&s.project.boards[board], Start::Point(from), Some(layer), opts) {
             Ok(r) => r,
@@ -41,7 +39,7 @@ pub(super) fn reroute(s: &mut Session, board: usize, was: &pcb::Board, items: &[
                 if mode == Mode::Stop {
                     return Err(Error::Refused(format!("the track following the dragged part cannot be routed ({e}): drag less far, or use walkaround")));
                 }
-                *board_mut(s, board)? = before;
+                board_mut(s, board)?.items.insert(at, held);
                 straight += 1;
                 continue;
             }
@@ -53,14 +51,14 @@ pub(super) fn reroute(s: &mut Session, board: usize, was: &pcb::Board, items: &[
                 let by = if names.is_empty() { "the board edge or a keepout".to_string() } else { names.join(", ") };
                 return Err(Error::Refused(format!("the track following the dragged part is blocked by {by}: move it first, drag less far, or use walkaround")));
             }
-            *board_mut(s, board)? = before;
+            board_mut(s, board)?.items.insert(at, held);
             straight += 1;
             continue;
         }
         let changes = r.commit();
         let n = changes.ids_needed();
         if n == 0 {
-            *board_mut(s, board)? = before;
+            board_mut(s, board)?.items.insert(at, held);
             continue;
         }
         let new: Vec<_> = (1..n).map(|_| s.project.new_id()).collect();
