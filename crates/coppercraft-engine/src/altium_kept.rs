@@ -181,7 +181,10 @@ pub fn holds_originals(link: Option<&AltiumLink>, source: Option<&Path>, dir: &P
     });
     let theirs = |main: &Path, f: &str| {
         let file = main.with_file_name("").join(f);
-        folder_of(&file).is_some_and(|d| same(&d, dir)) || same(&file, &dir.join(f))
+        // A document outside the folder is never written by its path from there, so `..` out of
+        // `dir`, which may lead to it, does not count.
+        let below = Path::new(f).components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir));
+        folder_of(&file).is_some_and(|d| same(&d, dir)) || below && same(&file, &dir.join(f))
     };
     source.into_iter().chain(known).any(|main| {
         folder_of(main).is_some_and(|d| same(&d, dir)) || link.is_some_and(|l| l.files.keys().any(|f| theirs(main, l.place(f))))
