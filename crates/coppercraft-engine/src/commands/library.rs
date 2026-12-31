@@ -170,17 +170,18 @@ cmd!(LIB_CREATE_PART, "library.create_part", "Make Part", "Make a part that is n
             s.load_project_parts();
             let mut result = result;
             result["library"] = json!(name);
-            result["warnings"] = json!(s.library_clashes.clone());
+            result["warnings"] = json!(s.tell_clashes(false));
             result["share"] = json!(format!("library.commit {{\"name\": \"{name}\"}} commits and pushes it and moves the pin"));
             return Ok(result);
         }
-        let clash = linked_before.filter(|(_, q)| *q != part).map(|(name, _)| format!("clash with library `{name}`: it has `{}`, and the project library now has another part with that id; the project library wins, so its copy is used. Give one of them another id to clear the clash", part.id));
+        let clash = linked_before.filter(|(_, q)| *q != part).map(|(name, _)| name);
         let id = part.id.clone();
         s.add_project_part(part);
         s.mark_from_project(&id);
         let mut result = result;
-        if let Some(clash) = clash {
-            result["warnings"] = json!([clash]);
+        if let Some(name) = clash {
+            s.add_clash(&name, &id);
+            result["warnings"] = json!(s.tell_clashes(false));
         }
         Ok(result)
     });
@@ -1083,7 +1084,6 @@ mod tests {
         let at = text.find(",\"attrs\":{").expect("the component has attributes");
         let end = at + text[at..].find("}}").unwrap() + 1;
         let old = format!("{}{}", &text[..at], &text[end..]);
-        let old = old.replacen("\"format\":\"ccsch 3\"", "\"format\":\"ccsch 1\"", 1);
         std::fs::write(&sheet, &old).unwrap();
         let bytes = || [file.clone(), sheet.clone(), d.join("p.cclib")].map(|f| std::fs::read(f).unwrap());
         let before = bytes();
@@ -1104,7 +1104,13 @@ mod tests {
         assert_eq!(s.library.get("ATTINY85-20SU").unwrap().description, mine.description);
         assert_eq!(s.part_source("ATTINY85-20SU"), "Project");
         assert!(r["warnings"].to_string().contains("ATTINY85-20SU") && r["warnings"].to_string().contains("team"), "{r}");
-        s.run("project.save", json!({})).unwrap();
+        let r = s.run("project.save", json!({})).unwrap();
+        assert_eq!(r["warnings"], json!([]), "said once, not on every save");
+        let mut again = crate::session();
+        let r = again.run("project.open", json!({"path": file})).unwrap();
+        assert!(r["warnings"].to_string().contains("clash with library `team`"), "{r}");
+        let r = again.run("project.save", json!({})).unwrap();
+        assert_eq!(r["warnings"], json!([]));
         let saved = coppercraft_parts::cclib::load(&d.join("p.cclib")).unwrap();
         assert_eq!(saved.iter().find(|p| p.id == "ATTINY85-20SU").unwrap().description, mine.description);
 

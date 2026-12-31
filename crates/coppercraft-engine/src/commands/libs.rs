@@ -282,7 +282,7 @@ cmd!(LIB_ADD, "library.add", "Add Library", "Add a parts library to the project,
         super::contribute::added(s, &pin);
         s.project.libraries.push(pin);
         s.load_project_parts();
-        Ok(json!({"name": a.name, "rev": rev, "parts": parts.len(), "checkout": dir, "warnings": s.library_clashes.clone(), "next": "library.search finds its parts; sch.place.part places them"}))
+        Ok(json!({"name": a.name, "rev": rev, "parts": parts.len(), "checkout": dir, "warnings": s.tell_clashes(false), "next": "library.search finds its parts; sch.place.part places them"}))
     });
 
 /// The library file a local entry (no url) names, against the project's folder.
@@ -357,7 +357,7 @@ fn add_local(s: &mut Session, name: &str, path: &str, use_library: bool) -> Resu
     let stored = inside.unwrap_or_else(|| file.to_string_lossy().to_string());
     s.project.libraries.push(LibraryPin { name: name.clone(), url: String::new(), rev: String::new(), path: stored });
     s.load_project_parts();
-    Ok(json!({"name": name, "path": file, "parts": parts.len(), "ids": parts.iter().take(100).map(|p| &p.id).collect::<Vec<_>>(), "warnings": s.library_clashes.clone(), "next": "library.search finds its parts; sch.place.part places them; save the project to keep the library listed"}))
+    Ok(json!({"name": name, "path": file, "parts": parts.len(), "ids": parts.iter().take(100).map(|p| &p.id).collect::<Vec<_>>(), "warnings": s.tell_clashes(false), "next": "library.search finds its parts; sch.place.part places them; save the project to keep the library listed"}))
 }
 
 cmd!(LIB_UPDATE, "library.update", "Update Library", "Move a pinned library to a newer commit (`rev`: a commit, tag or branch; default the repository's latest). Without `apply` it fetches and shows what would change: `changed` parts (what differs: symbol, footprint, fields, verification), `new`, `removed`, and which of them `used_by_design` places. With `apply: true` it checks that commit out and moves the pin. Components already placed keep the copy they have, except those placed from this library, which follow it. It refuses a commit that brings a part id the project already uses for a different part; `use_library: true` adds it anyway and lists the clash in `warnings`: the project library wins over a linked one for the same id, so its copy is used. The address comes from the project, so one that was not added or agreed to on this computer is refused before anything is contacted: show it to the user, and when they say yes give exactly that address as `approve_address`. It is then remembered on this computer.", edits: true, effect: Files,
@@ -397,7 +397,7 @@ cmd!(LIB_UPDATE, "library.update", "Update Library", "Move a pinned library to a
             }
             s.load_project_parts();
         }
-        Ok(json!({"name": pin.name, "from": pin.rev, "to": target, "changed": changed, "new": added, "removed": removed, "used_by_design": used_by_design, "applied": a.apply, "warnings": s.library_clashes.clone(),
+        Ok(json!({"name": pin.name, "from": pin.rev, "to": target, "changed": changed, "new": added, "removed": removed, "used_by_design": used_by_design, "applied": a.apply, "warnings": s.tell_clashes(false),
             "next": if a.apply { "parts placed from now on use the new commit" } else { "run again with \"apply\": true to move the pin" }}))
     });
 

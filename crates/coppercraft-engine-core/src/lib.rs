@@ -194,6 +194,8 @@ pub struct Session {
     /// Parts the project's own library shares an id with in a linked library, where the project's
     /// copy wins, as sentences for `warnings`.
     pub library_clashes: Vec<String>,
+    /// The clashes that were there when `warnings` last named any.
+    told_clashes: Vec<String>,
     /// The parts this session has had from each project library file (id in lower case). Saving
     /// keeps every other part such a file holds: it was never loaded, so never deleted here.
     seen_parts: std::collections::HashSet<(std::path::PathBuf, String)>,
@@ -313,7 +315,7 @@ impl Session {
     /// and `session_with(project)` give one with every command.
     pub fn with(project: Project, registry: Vec<&'static Command>, hooks: Hooks) -> Session {
         options::learn(registry.iter().map(|c| ((c.example)(), c.help)));
-        let mut s = Session { project, document_baseline: None, document_baseline_unreadable: false, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), ids_saved: 0, way: None, selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, editing_now: false, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], library_clashes: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), moved_models: vec![], same_files: Default::default(), told: None, kicad_removed: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, watches_pours: false, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()), altium_originals: None, waiting: None, trash: hooks.trash };
+        let mut s = Session { project, document_baseline: None, document_baseline_unreadable: false, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), ids_saved: 0, way: None, selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, editing_now: false, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], library_clashes: vec![], told_clashes: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), moved_models: vec![], same_files: Default::default(), told: None, kicad_removed: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, watches_pours: false, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()), altium_originals: None, waiting: None, trash: hooks.trash };
         s.refresh_stamp();
         s
     }
@@ -456,6 +458,22 @@ impl Session {
             self.project_parts.push(part.id.clone());
         }
         self.library.parts.push(part);
+    }
+
+    /// The [`Session::library_clashes`] for a result's `warnings`: all of them, or with `new_only`
+    /// those not there when they were last given, so that every save does not repeat them.
+    pub fn tell_clashes(&mut self, new_only: bool) -> Vec<String> {
+        let out = self.library_clashes.iter().filter(|c| !new_only || !self.told_clashes.contains(c)).cloned().collect();
+        self.told_clashes.clone_from(&self.library_clashes);
+        out
+    }
+
+    /// Note a clash over part `id` with linked library `name`.
+    pub fn add_clash(&mut self, name: &str, id: &str) {
+        let clash = format!("clash with library `{name}`: it has `{id}`, and the project library has another part with that id; the project library wins, so its copy is used. Give one of them another id to clear the clash");
+        if !self.library_clashes.contains(&clash) {
+            self.library_clashes.push(clash);
+        }
     }
 
     /// Record that the components using part `id` (or its footprint) came from the project library.
@@ -613,7 +631,7 @@ impl Session {
         if linked && !other {
             return;
         }
-        self.library_clashes.push(format!("clash with library `{name}`: it has `{}`, and the project library has another part with that id; the project library wins, so its copy is used. Give one of them another id to clear the clash", p.id));
+        self.add_clash(&name, &p.id);
         self.seen_parts.insert(had);
         if builtin.contains(&p) {
             let base = self.library.base;
