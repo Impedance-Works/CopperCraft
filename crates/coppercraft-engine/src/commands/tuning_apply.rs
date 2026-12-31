@@ -16,6 +16,7 @@ use super::Len;
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::geom::{Coord, Point, pt};
 use coppercraft_model::pcb::{Board, NetId};
+use coppercraft_model::progress;
 use coppercraft_model::Id;
 use coppercraft_route::{IntraSuggestion, Pair, TuneOptions, group_limits, pattern::NEAR, suggest_intra};
 use serde::Deserialize;
@@ -437,6 +438,10 @@ fn fix_all(s: &mut Session, board: usize, pair: &Pair) -> Result<Vec<Value>> {
                 pair.name
             )));
         }
+        let step = format!("Fixing pair {} (round {} of {MAX_FIX_ALL_STEPS})", pair.name, out.len() + 1);
+        if !progress::report(&step, out.len(), MAX_FIX_ALL_STEPS) {
+            return Err(Error::Refused("cancelled".into()));
+        }
         let pick = fresh.iter().find(|s| actionable(s)).cloned().ok_or_else(|| no_room(pair, &fresh))?;
         out.push(apply_one(s, board, &pick)?);
     }
@@ -485,6 +490,9 @@ cmd!(PCB_TUNING_APPLY, "pcb.tuning.apply", "Apply Tuning Suggestion", "Apply a l
             let applied = fix_all(s, board, &pair)?;
             let patterns: Vec<u64> = applied.iter().flat_map(|x| x["patterns"].as_array().map(|a| a.iter().filter_map(Value::as_u64).collect::<Vec<_>>()).unwrap_or_default()).collect();
             return Ok(json!({"board": board, "mode": "intra", "pair": name, "all": true, "applied": applied, "patterns": patterns}));
+        }
+        if !progress::report(&format!("Applying the suggestion for pair {} (round 1 of 1)", pair.name), 0, 1) {
+            return Err(Error::Refused("cancelled".into()));
         }
         let fresh = suggestions(s, board, &pair)?;
         let pick = match id {
