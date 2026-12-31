@@ -34,7 +34,6 @@ impl Shell {
     /// The editor area of an Export Set tab. Returns false when the active tab is not one.
     pub(in crate::shell) fn oj_canvas(&mut self, ui: &mut Ui) -> bool {
         let Some(path) = self.oj_active() else { return false };
-        ui.ctx().request_repaint_after(super::POLL);
         let t = solidcraft_theme::Tokens::get();
         let full = ui.available_rect_before_wrap();
         ui.painter().rect_filled(full, 0.0, t.file_background);

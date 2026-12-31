@@ -197,7 +197,6 @@ impl Shell {
     /// them, or "Nothing selected". Never the schematic's Document Options.
     pub(in crate::shell) fn oj_props(&mut self, ui: &mut Ui) {
         let Some(path) = self.oj_active() else { return };
-        ui.ctx().request_repaint_after(super::POLL);
         let t = solidcraft_theme::Tokens::get();
         let job = self.oj.job(&path).ok();
         let sel = self.oj.selected.clone().filter(|(p, _)| *p == path).map(|(_, id)| id);

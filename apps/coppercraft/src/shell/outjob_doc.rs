@@ -88,8 +88,7 @@ enum Pending {
     Custom,
 }
 
-/// How often an Export Set file is looked at on disk when no command changed it: a few times a
-/// second, so an outside edit is picked up without reading the file on every redraw.
+/// How often, at most, a redraw looks at an Export Set file on disk when no command changed it.
 const POLL: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// What a file looked like when it was read: its modification time and length.
