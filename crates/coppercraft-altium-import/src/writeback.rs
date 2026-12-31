@@ -946,6 +946,8 @@ struct Fresh<'a> {
     /// The next free number in the wide string table.
     wide: u32,
     known: &'a copper::Known,
+    /// Whether the primitive being added is locked.
+    locked: bool,
 }
 
 impl<'a> Fresh<'a> {
@@ -954,7 +956,7 @@ impl<'a> Fresh<'a> {
         if let Some(ap::Data::Props(r)) = doc.streams.get("UniqueIDPrimitiveInformation") {
             ids.extend(r.items.iter().filter_map(|p| p.get("UNIQUEID")));
         }
-        Self { ids, entries: BTreeMap::new(), wide: doc.wide_strings().iter().map(|w| w.index() + 1).max().unwrap_or(0), known }
+        Self { ids, entries: BTreeMap::new(), wide: doc.wide_strings().iter().map(|w| w.index() + 1).max().unwrap_or(0), known, locked: false }
     }
 
     /// An unused unique id made from `seed`.
