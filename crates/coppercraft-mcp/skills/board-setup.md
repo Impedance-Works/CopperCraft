@@ -49,7 +49,7 @@ leaves the selection alone and returns every match in `items`; `"add": true` add
 
 **Update PCB.** `pcb.update_from_schematic {}` brings every component and net onto the board.
 New parts wait beside the board with their origins on a 0.5 mm grid (`"grid": "0.25mm"` for another).
-A designator that lies on another part or on pads after the update moves to a clear spot beside its own part, keeping its
+The designator of a new part that lies on another part or on pads after the update moves to a clear spot beside its own part, keeping its
 size and reading direction, unless it was placed by hand; one with no clear spot stays where it is.
 To see the change order first, add `"preview": true`: nothing is changed, and `changes` lists every change
 (`{"id": "change_comment:R1.Value", "kind": "change_comment", "object": "R1", "from": "10k", "to": "47k"}`),

@@ -306,10 +306,13 @@ cmd!(PCB_DRAG, "pcb.drag", "Drag", "Move `items` (or the selection) by dx, dy ke
             Some(coppercraft_route::Mode::Shove) => Check::Fixed,
             _ => Check::All,
         };
-        let part_boards: std::collections::BTreeSet<usize> = items.iter().filter_map(|sel| {
-            let Sel::Board { board, id } = *sel else { return None };
-            s.project.boards.get(*board)?.components.iter().any(|c| c.id == Id(*id)).then_some(*board)
-        }).collect();
+        let mut parts: std::collections::BTreeMap<usize, Vec<Id>> = Default::default();
+        for sel in &items {
+            let Sel::Board { board, id } = *sel else { continue };
+            if s.project.boards.get(board).is_some_and(|b| b.components.iter().any(|c| c.id == Id(id))) {
+                parts.entry(board).or_default().push(Id(id));
+            }
+        }
         let mut out = drag_board(s, &items, d, a.pair, check)?;
         let mut pushed = 0;
         for (b, was) in &before {
@@ -320,8 +323,8 @@ cmd!(PCB_DRAG, "pcb.drag", "Drag", "Move `items` (or the selection) by dx, dy ke
         if !before.is_empty() {
             out["pushed"] = json!(pushed);
         }
-        for board in part_boards {
-            super::silk::clear_crowded(board_mut(s, board)?, None);
+        for (board, moved) in parts {
+            super::silk::clear_crowded(board_mut(s, board)?, &moved);
         }
         Ok(out)
     });

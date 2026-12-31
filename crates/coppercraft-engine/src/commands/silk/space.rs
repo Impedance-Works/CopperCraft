@@ -109,7 +109,7 @@ struct Side {
 
 pub(super) struct Space {
     sides: [Side; 2],
-    outline: Vec<Point>,
+    pub(super) outline: Vec<Point>,
     /// The holes cut in the board, each with its box.
     holes: Vec<(Rect, Vec<Point>)>,
     /// Each part's body and courtyard; none for a part that has nothing to stand on the board, or

@@ -9,7 +9,7 @@ mod space;
 use super::board_mut;
 use crate::{Command, Error, Sel, params};
 use callout::{Callout, Found};
-use coppercraft_model::geom::{Coord, Rect, to_mm};
+use coppercraft_model::geom::{Coord, Rect, ring_contains, to_mm};
 use coppercraft_model::part_text::{self, silk_text};
 use coppercraft_model::pcb::{Board, Component, Kind, Layer, Text};
 use coppercraft_model::{Id, pcb};
@@ -79,44 +79,42 @@ fn labels(b: &Board, comments: bool) -> Vec<Label> {
     out
 }
 
-/// Move the designators that lie on another part or on pads to a clear spot beside their own
-/// part, as they are; one with no spot stays where it is. `only` limits it to some parts, and
-/// text placed by hand is left wherever it was put. Returns the parts whose text moved and its box.
-pub(super) fn clear_crowded(b: &mut Board, only: Option<&[Id]>) -> Vec<(usize, Rect)> {
+/// Move the designators of the parts `only` that lie on another part or on pads to a clear spot
+/// beside their own part, as they are; one with no spot stays where it is, and text placed by
+/// hand is left wherever it was put. A part off the board, as a new one waits, may use spots there.
+pub(super) fn clear_crowded(b: &mut Board, only: &[Id]) {
+    if only.is_empty() {
+        return;
+    }
     let labels = labels(b, false);
     let skip: HashSet<(usize, Id)> = labels.iter().map(|l| (l.part, b.components[l.part].footprint.items[l.item].id)).collect();
     let mut space = Space::of(b, &skip);
-    let mine: Vec<bool> = labels.iter().map(|l| {
+    let mine: Vec<usize> = (0..labels.len()).filter(|&n| {
+        let l = &labels[n];
         let c = &b.components[l.part];
-        !space.under(l.side, &l.hull, l.part).is_empty()
-            && !c.locked
-            && !part_text::by_hand(c, false)
-            && only.is_none_or(|o| o.contains(&c.id))
+        only.contains(&c.id) && !c.locked && !part_text::by_hand(c, false) && !space.under(l.side, &l.hull, l.part).is_empty()
     }).collect();
     for (n, l) in labels.iter().enumerate() {
         space.set_down(l.side, l.hull, l.part, n);
     }
-    let mut moved = vec![];
-    for n in (0..labels.len()).filter(|&n| mine[n]) {
+    let outline = std::mem::take(&mut space.outline);
+    for n in mine {
         let l = &labels[n];
         space.lift(n);
         let about = space.bodies[l.part].map_or(space.courtyards[l.part].bbox, |h| h.bbox);
+        let on_board = outline.len() < 3 || ring_contains(&outline, about.centre());
+        space.outline = if on_board { outline.clone() } else { vec![] };
         let found = beside(about, l.hull.bbox.width(), l.hull.bbox.height())
             .map(|r| l.hull.moved(r.min - l.hull.bbox.min))
             .find(|h| space.apart(l.side, h, 0, l.part) && space.open(l.side, h, l.part, false) && space.nearest(l.side, h, l.part));
-        let Some(hull) = found else {
-            space.set_down(l.side, l.hull, l.part, n);
-            continue;
-        };
+        space.set_down(l.side, found.unwrap_or(l.hull), l.part, n);
+        let Some(hull) = found else { continue };
         let c = &mut b.components[l.part];
         let pl = c.placement.xf();
         if let Kind::Text(t) = &mut c.footprint.items[l.item].kind {
             t.at = pl.unapply(pl.apply(t.at) + hull.bbox.min - l.hull.bbox.min);
         }
-        space.set_down(l.side, hull, l.part, n);
-        moved.push((l.part, hull.bbox));
     }
-    moved
 }
 
 /// Set the `stuck` ones of the labels `mine` in free space with a line to their parts. The ones with

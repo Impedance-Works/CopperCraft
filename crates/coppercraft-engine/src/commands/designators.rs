@@ -212,4 +212,25 @@ mod tests {
         assert_eq!(label(&s, "R1"), before);
         assert!(crowded(&s, "R1"));
     }
+
+    #[test]
+    fn dragging_one_part_leaves_another_parts_designator_alone() {
+        let mut s = two_parts();
+        set_label(&mut s, "R2", coppercraft_model::geom::pt(coppercraft_model::geom::mm(-0.5), coppercraft_model::geom::mm(-1.8)));
+        assert!(crowded(&s, "R2"));
+        let before = label(&s, "R2");
+        drag_part(&mut s, "R1", 50_000);
+        assert_eq!(label(&s, "R2"), before);
+    }
+
+    #[test]
+    fn a_new_part_waiting_off_the_board_has_its_designator_set_clear() {
+        let mut s = two_parts();
+        s.run("pcb.component.place", json!({"board": 0, "designator": "R1", "at": ["40mm", "10mm"]})).unwrap();
+        set_label(&mut s, "R1", coppercraft_model::geom::pt(coppercraft_model::geom::mm(-0.5), coppercraft_model::geom::mm(-0.5)));
+        assert!(crowded(&s, "R1"));
+        let id = s.project.boards[0].components.iter().find(|c| c.designator == "R1").unwrap().id;
+        super::silk::clear_crowded(&mut s.project.boards[0], &[id]);
+        assert!(!crowded(&s, "R1"));
+    }
 }
