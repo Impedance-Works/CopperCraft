@@ -16,7 +16,7 @@ route again), or because a pour of another net over it can take its copper at th
 holds a pour off that could then take copper from a pour of a third net. `"remove_loops": false` keeps both ways.
 To change layer, use `pcb.route.interactive {"from": "J1.1", "to_points": [["12mm", "8mm"], "via", "R1.1"]}`:
 it goes to each point or pad in turn, and `"via"` drops a via and carries on on the next signal layer down (`"via:top"` for a
-given layer). No route goes on an internal plane: give its net a pour there and drop vias to it. `mode` is walkaround, shove, stop or ignore; `corner` is "45", "arc45", "90", "arc90" or "any"
+given layer). No route goes on an internal plane: give its net a pour there and drop vias to it. `mode` is walkaround, shove, hug_push, stop or ignore; `corner` is "45", "arc45", "90", "arc90" or "any"
 (`arc_radius` sizes the arcs, default four track widths); a `"flip"` stop swaps the two legs of each later
 corner so the bend sits at the other end (as Space does while routing); `"width:0.3mm"` sets the track width
 from there on (to neck down into a fine pad) and `"via_size:0.6mm/0.3mm"` the diameter and hole of later vias;
@@ -30,7 +30,7 @@ there the same commands leave the fills alone and list the pours to repour in `s
 
 Fan out an IC's ground pads to a plane or the other side with `pcb.fanout {"net": "GND", "component": "U1"}`:
 a short stub and a via per SMD pad on the net, straight out from the part (`layer` picks where the via leads,
-`gap` the pad-to-via spacing). Pads with no room come back in `skipped` with the reason. Every via a command places
+`gap` the pad-to-via spacing, `width` the track width; `pads` picks pads, and `via_in_pad` puts the via in the pad with no stub). Pads with no room come back in `skipped` with the reason. Every via a command places
 by itself (fanout, stitching, a route's layer change) keeps the HoleToHoleClearance rule from all holes and slots,
 those of its own net too; a layer change on a plated hole of the net uses that hole and adds no via.
 
@@ -45,13 +45,13 @@ width it solves to on the current layer, and switching layers mid-route takes th
 ("D") or `nets` (["D+", "D-"]), or give the pads, positive first (`"from": ["J1.A6", "J1.A7"]`). Route the pair
 first, before other tracks crowd it; `through` points steer it. Several pairs (a hub's ports) go in one
 `pcb.route.diff_pairs_all {"routes": [{"from": "J1", "to": "U1"}, {"from": "J2", "to": "U1"}]}`: each entry takes
-auto_route.pair's params, and a pair blocked by one routed before it is moved to the front and the lot routed again
+`pcb.route.auto_route.pair`'s params, and a pair blocked by one routed before it is moved to the front and the lot routed again
 (`order` in the result). When two parts are too close for both tracks to leave their pads, the refusal says so:
 move a part further away. Pairs whose nets are not named that way go in
 the Differential Pairs Editor: `pcb.diff_pair.set {"board": 0, "name": "CLK", "positive": "CLK_A", "negative": "CLK_B"}`
 (`{"auto": true}` adds every named pair, `{}` lists them, `pcb.diff_pair.delete {"name": "CLK"}` removes one). The automatic pair stays on one layer, and is refused
 if it would have to cross (D+ left of D- at one end, right at the other): flip or rotate a part, or steer it with `pcb.route.diff_pair` and a via. Fine pitch
-parts (USB-C at 0.5 mm) need a smaller Clearance rule than the starter 10 mil, for example
+parts (USB-C at 0.5 mm) need a smaller DiffPairsRouting gap than the starter 10 mil (and a Clearance rule no wider), for example
 `rules.set {"name": "Clearance", "values": {"GAP": "0.15mm"}}` and a matching DiffPairsRouting gap. Each
 bend makes the outside track longer: the result gives both `lengths` and the `mismatch`. Add
 `rules.set {"name": "Pair skew", "kind": "MatchedLengths", "scope1": "InAnyDifferentialPair", "values": {"TOLERANCE": "0.15mm", "CHECKNETSINDIFFPAIR": "true"}}`
@@ -75,7 +75,7 @@ layer) and the width and gap of the new layer hold from there, a pad or part fin
 the other end and `"back"` takes the last corner or layer change back. The vias go where the pair is on its way to
 the point before them. Settings hold from the stop they stand at: `"width:0.2mm"`, `"gap:0.15mm"` (`"width:rule"`
 goes back), `"via_size:0.45mm/0.2mm"`, `"via_spacing:0.6mm"`, `"gather:1mm"` (how far from the pads the two come together),
-`"mode:hug_push"` (also walkaround, shove, stop, and ignore, which goes straight over other copper and names it in `blocked`),
+`"arc_radius:1mm"`, `"mode:hug_push"` (also walkaround, shove, stop, and ignore, which goes straight over other copper and names it in `blocked`),
 `"corner:arc45"`, `"ground_vias:on"`. `warnings` names the sizes you asked for that a rule does not allow. Check `impedance` against `target`,
 `mismatch` against `tolerance` and `apart` against `apart_limit` in the result (the unavoidable fan-in from pads to
 where the pair couples does not count as apart). To stop half way, end on a point: the
@@ -88,7 +88,7 @@ the far end changes sides at a pair of vias.
 To have the pair find its own way over the whole board, with vias where it needs them, put `"auto"` before the pad or
 part to finish on: `{"from": "J1", "to_points": ["auto", "U1"], "pair": "D"}`. Points, vias and settings before
 `"auto"` steer the first part yourself. `found` lists the stops it took: to change the way, send them again as
-`to_points` with `"partial": true` and one of them moved. Where the preferred width does not fit it goes on as thin as the rule allows (`"width:0.1mm"` in `found`), and where the usual vias do not fit it takes the smallest the rules allow (`"via_size:0.4mm/0.2mm"`). `thin` lists each stretch it laid thinner than the layer's usual width on its own, with `layer`, `width`, `length`, `from` and `to`. When there is no way it is refused and says where it got
+`to_points` with `"partial": true` and one of them moved. Where the preferred width does not fit it goes on as thin as the rule allows (`"width:0.1mm"` in `found`), and where the usual vias do not fit it takes the smallest the rules allow (`"via_size:0.45mm/0.2mm"`). `thin` lists each stretch it laid thinner than the layer's usual width on its own, with `layer`, `width`, `length`, `from` and `to`. When there is no way it is refused and says where it got
 stuck; put a point or a via past that place, or allow smaller sizes there. Lengths are not matched by it: look at `mismatch`.
 Without `to_points` but with `to`, `pcb.route.diff_pair` routes part to part by itself, as `pcb.route.auto_route.pair` does.
 
@@ -98,7 +98,7 @@ port to the same length), both nets go up to that group's longest net (or `{"net
 `amplitude` (bump height, default 4x the width, or 10x for a trombone) and `spacing` (gap between bumps, default 3x the width) are
 optional. It only adds length, keeps every bump inside clearance (and away from branches, pads, vias and the net's other copper) and refuses when there is not enough straight
 track to fit the length; then run design.check again to see `matched: true`. A `net` with no target is brought
-up to the longest net under its MatchedLengths rule (a net class works too), else to its pair partner. To place
+up to the longest net under its MatchedLengths rule (a net class works too), else to its pair partner; `target_from: "rules"` with a `target` leaves a net already on it alone. To place
 the bumps yourself, give a track: `{"item": 42, "from": [x, y], "to": [x, y], "side": "left"}` puts them on track
 42 only, starting at `from` and growing towards `to` (both default to the track's ends); then the result's
 `short` says how much is still missing, so tune the next track (it refuses only when no bump fits there).
@@ -156,7 +156,7 @@ recomputing the report after every edit, up to 64 edits (exactly 64 is allowed w
 blocking suggestion reason, a malformed suggestion report, a failed step or needing more edits refuses the whole Fix All with nothing changed;
 on success it is one undo step and the result has `all`, `rule`/`group`, `applied` and `patterns`. The result
 names `rule` (also `group`), `kind`, `pair`, `net`, `before`, `after`, `target` and `patterns`; a refused step
-changes nothing.
+changes nothing. Cancelling a running suggestion report, apply or Fix All stops it at the next report and leaves the board as it was.
 To change a pattern already placed, use `pcb.tuning.set` (the app's tuning tool does this when you click a
 placed pattern: keys 1/2 change its miter and 3/4 its space, comma and full stop its amplitude, Space its
 corners and S toggles Single Side on a Sawtooth; click or Enter keeps the change as one undo step, Esc cancels it).
