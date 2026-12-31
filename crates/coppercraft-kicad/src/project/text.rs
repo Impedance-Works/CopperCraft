@@ -116,30 +116,10 @@ fn drawn_letters(n: &Node, text: &str, layer: Layer, s: &Style) -> Option<Vec<Po
     (!knockout && !out.is_empty()).then_some(out)
 }
 
-/// Twice the middle of a text's local marks, for keeping its drawn place when its angle turns.
+/// [`coppercraft_shapes::font::twice_middle`] of a line set as `s` says.
 fn middle(text: &str, s: &Style) -> Point {
-    let (lo, hi) = {
-        let (mut lo, mut hi) = (pt(i64::MAX, i64::MAX), pt(i64::MIN, i64::MIN));
-        let mut put = |p: Point| {
-            lo = pt(lo.x.min(p.x), lo.y.min(p.y));
-            hi = pt(hi.x.max(p.x), hi.y.max(p.y));
-        };
-        if s.font.is_stroke() {
-            for (a, b) in stroke_font::strokes(text, s.height, s.mirror) {
-                put(a);
-                put(b);
-            }
-        } else {
-            let t = Text { layer: Layer::TopOverlay, at: Point::ZERO, text: text.into(), height: s.height, width: (s.width != s.height).then_some(s.width), stroke: s.stroke, angle: 0.0, mirror: s.mirror, font: s.font.clone(), text_box: None };
-            for p in coppercraft_shapes::font::board_outline(&t) {
-                for p in p.outline.iter().chain(p.holes.iter().flatten()) {
-                    put(*p);
-                }
-            }
-        }
-        (lo, hi)
-    };
-    if lo.x > hi.x { pt(stroke_font::width(text, s.height) * if s.mirror { -1 } else { 1 }, s.height) } else { pt(lo.x + hi.x, lo.y + hi.y) }
+    let t = Text { layer: Layer::TopOverlay, at: Point::ZERO, text: text.into(), height: s.height, width: (s.width != s.height).then_some(s.width), stroke: s.stroke, angle: 0.0, mirror: s.mirror, font: s.font.clone(), text_box: None };
+    coppercraft_shapes::font::twice_middle(&t)
 }
 
 impl Cx<'_> {

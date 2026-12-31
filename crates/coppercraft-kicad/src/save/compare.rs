@@ -179,11 +179,22 @@ pub(super) fn stays(a: &Kind, b: &Kind, says: [&str; 2], slack: f64) -> bool {
         let w = coppercraft_model::stroke_font::width_spaced(words, t.wide(), false);
         [0, w / 2, w].map(|x| t.at + Point { x: if t.mirror { -x } else { x }, y: t.height / 2 }.rotated(t.angle))
     };
-    let (p, mut q) = (along(t, says[0]), along(u, says[1]));
-    if ((t.angle - u.angle).rem_euclid(360.0) - 180.0).abs() < 0.001 {
-        q.reverse();
-    }
-    p.iter().zip(q).any(|(p, q)| p.distance(q) <= slack)
+    // The same text turned half round about the middle of its marks. A text that is drawn turned to
+    // read has its point where its words put it: turned, it is where KiCad has it whatever they say.
+    let turned = |t: &Text, words: &str| {
+        let mut t = Text { text: words.into(), ..t.clone() };
+        t.at = t.at + coppercraft_shapes::font::twice_middle(&t).rotated(t.angle);
+        t.angle = (t.angle + 180.0).rem_euclid(360.0);
+        t
+    };
+    let near = |t: &Text, u: &Text| {
+        let (p, mut q) = (along(t, says[0]), along(u, says[1]));
+        if ((t.angle - u.angle).rem_euclid(360.0) - 180.0).abs() < 0.001 {
+            q.reverse();
+        }
+        p.iter().zip(q).any(|(p, q)| p.distance(q) <= slack)
+    };
+    near(t, u) || near(&turned(t, says[0]), &turned(u, says[1]))
 }
 
 /// What the field text `it` of a part says.

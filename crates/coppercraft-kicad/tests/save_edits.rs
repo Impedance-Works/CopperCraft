@@ -607,3 +607,26 @@ fn nets_stay_what_they_are() {
     let text = c.check(&[TRACK], 0, &[]);
     assert!(text.contains("(net \"NEW\")"));
 }
+
+/// A part's text that KiCad turns to read has its point where its words put it here: new words,
+/// also the first ones of an empty value, are not taken for a text that was moved.
+#[test]
+fn new_words_in_a_turned_part_text_are_written() {
+    for (was, justify) in [("", ""), ("", "(justify left)"), ("1k", "(justify left)")] {
+        let dir = std::env::temp_dir().join(format!("coppercraft-kicad-turned-{}-{}{}", std::process::id(), was.len(), justify.len()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let from = dir.join("from");
+        std::fs::create_dir_all(&from).unwrap();
+        let text = |name: &str, value: &str, y: i32| format!("(property \"{name}\" \"{value}\" (at 0 {y} 180) (layer \"F.SilkS\") (uuid \"{name}\") (effects (font (size 1 1) (thickness 0.15)) {justify}))");
+        let board = format!("(kicad_pcb (version 20260206) (generator \"pcbnew\") (general (thickness 1.6)) (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (5 \"F.SilkS\" user) (25 \"Edge.Cuts\" user)) (footprint \"L:P\" (layer \"F.Cu\") (uuid \"f\") (at 10 10) {} {} (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (uuid \"p\"))))", text("Reference", "R1", -2), text("Value", was, 2));
+        std::fs::write(from.join("b.kicad_pcb"), board).unwrap();
+        std::fs::write(from.join("b.kicad_pro"), "{}").unwrap();
+        let mut i = import_project(&from.join("b.kicad_pro")).unwrap();
+        for c in &mut i.project.boards[0].components {
+            c.params.iter_mut().filter(|p| p.name == "Value").for_each(|p| p.value += "v");
+        }
+        let saved = save_into(&i.project, &from.join("b.kicad_pro"), &i.read, &dir.join("out")).unwrap();
+        assert!(saved.unwritten.is_empty(), "{was:?} {justify}: {:?}", saved.unwritten);
+        std::fs::remove_dir_all(dir).ok();
+    }
+}
