@@ -174,7 +174,12 @@ fn said(all: &[Record], r: &Record) -> Vec<(String, String)> {
 /// from before the harness was changed.
 #[test]
 fn corpus_harnesses_are_all_written() {
-    for (n, prj) in coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().enumerate() {
+    let files = coppercraft_altium::corpus_files(&["PrjPcb"]);
+    if files.is_empty() {
+        coppercraft_skips::skip("corpus_harnesses_are_all_written", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for (n, prj) in files.into_iter().enumerate() {
         let imp = import(&prj).unwrap();
         let (files, _) = render_new(&imp.project).unwrap();
         // Where the originals are: sheets may sit in folders below the project.

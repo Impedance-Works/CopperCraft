@@ -326,6 +326,7 @@ impl Shell {
                 yes: "Save",
                 run: (SAVE_FIRST, json!({})),
                 reload: None,
+                then: None,
             });
             return;
         }
@@ -390,7 +391,7 @@ impl Shell {
 
     /// Show a refusal in the Confirm popup style, as well as in Messages.
     fn oj_refused(&mut self, text: String) {
-        self.confirm(Confirm { title: "Could Not Add the Export Set", text, yes: "OK", run: ("", json!({})), reload: None });
+        self.confirm(Confirm { title: "Could Not Add the Export Set", text, yes: "OK", run: ("", json!({})), reload: None, then: None });
     }
 
     pub(super) fn oj_name_window(&mut self, ctx: &egui::Context) {

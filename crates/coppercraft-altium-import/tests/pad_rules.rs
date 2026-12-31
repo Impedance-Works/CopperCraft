@@ -109,7 +109,12 @@ const VIA: [(&str, usize, usize, usize); 7] = [("style", 31, 1, 59), ("width", 3
 #[test]
 fn corpus_pads_and_vias_keep_altiums_values() {
     use std::collections::BTreeMap;
-    for prj in coppercraft_altium::corpus_files(&["PrjPcb"]) {
+    let files = coppercraft_altium::corpus_files(&["PrjPcb"]);
+    if files.is_empty() {
+        coppercraft_skips::skip("corpus_pads_and_vias_keep_altiums_values", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for prj in files {
         let p = coppercraft_altium_import::import(&prj).unwrap().project;
         let (files, _) = render_new(&p).unwrap();
         for b in &p.boards {

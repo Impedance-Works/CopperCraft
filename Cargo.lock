@@ -870,6 +870,7 @@ name = "coppercraft-altium"
 version = "0.2.4"
 dependencies = [
  "cfb",
+ "coppercraft-skips",
  "serde_json",
  "thiserror 2.0.21",
 ]
@@ -1143,6 +1144,7 @@ dependencies = [
  "coppercraft-gerber",
  "coppercraft-model",
  "coppercraft-shapes",
+ "coppercraft-skips",
  "i_overlay",
  "rayon",
  "serde_json",

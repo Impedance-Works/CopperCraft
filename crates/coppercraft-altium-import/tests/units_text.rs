@@ -107,7 +107,12 @@ fn text_outside_ascii_survives() {
 /// Every real project: how many of the pins Altium keeps under its multi-unit parts are written.
 #[test]
 fn corpus_units_keep_their_pins() {
-    for (n, prj) in coppercraft_altium::corpus_files(&["PrjPcb"]).iter().enumerate() {
+    let files = coppercraft_altium::corpus_files(&["PrjPcb"]);
+    if files.is_empty() {
+        coppercraft_skips::skip("corpus_units_keep_their_pins", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for (n, prj) in files.iter().enumerate() {
         let Ok(imported) = coppercraft_altium_import::import(prj) else { continue };
         let mut p = imported.project;
         p.boards.clear();

@@ -21,6 +21,7 @@ use coppercraft_drc::world::{Shape, distance_within};
 use coppercraft_model::Id;
 use coppercraft_model::geom::{Coord, Point, pt};
 use coppercraft_model::pcb::{Board, Kind as PcbKind, Layer, NetId};
+use coppercraft_model::progress;
 use coppercraft_model::tuning::{Lane, Tuning};
 use coppercraft_route::group_limits;
 use coppercraft_route::pattern::NEAR;
@@ -625,6 +626,10 @@ fn fix_all_with_limit(s: &mut Session, board: usize, group: &str, max_edits: usi
                 return Err(Error::Refused(format!(
                     "fixing group {group} took more than {max_edits} edits without matching it: nothing was changed; tune it in smaller steps with pcb.route.tune_length or raise the tolerance"
                 )));
+            }
+            let step = format!("Fixing group {group} (round {} of {max_edits})", applied.len() + 1);
+            if !progress::report(&step, applied.len(), max_edits) {
+                return Err(Error::Refused("cancelled".into()));
             }
             let done = apply(s, board, &suggestion)?;
             patterns.extend(done.get("patterns").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64));

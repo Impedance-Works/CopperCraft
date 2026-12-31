@@ -7,7 +7,7 @@ import re, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-SAID = re.compile(r"\bskipping\b|[;,] skipped$|^skipped:|^SKIP |only our own file is checked", re.M)
+SAID = re.compile(r"\bskipping\b|[;,] skipped$|^skipped:|^SKIPPED |^SKIP |only our own file is checked", re.M)
 # Private design files are never in the repository. Most tests that need them return without a word.
 NEEDS_FILES = re.compile(r'\b(corpus|projects)\(\)|"COPPERCRAFT_CORPUS"')
 
