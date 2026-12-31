@@ -232,7 +232,7 @@ fn code39(text: &str) -> Vec<bool> {
     for (i, ch) in chars.iter().enumerate() {
         let pattern = CODE39[CODE39_CHARS.find(*ch).unwrap_or(43)];
         for (j, b) in pattern.chars().enumerate() {
-            let dark = j % 2 == 0;
+            let dark = j.is_multiple_of(2);
             for _ in 0..if b == '1' { 2 } else { 1 } {
                 bits.push(dark);
             }
@@ -279,16 +279,16 @@ fn matrix(text: &str, n: usize, finders: &[(usize, usize)], border: bool) -> Vec
         let last = n - 1;
         for (i, row) in grid.iter_mut().enumerate() {
             row[0] = true;
-            row[last] = i % 2 == 1 || i == last;
+            row[last] = !i.is_multiple_of(2) || i == last;
         }
         if let Some(bottom) = grid.last_mut() {
             for (i, cell) in bottom.iter_mut().enumerate() {
-                *cell = i % 2 == 0 || i == last;
+                *cell = i.is_multiple_of(2) || i == last;
             }
         }
         if let Some(top) = grid.first_mut() {
             for (i, cell) in top.iter_mut().enumerate() {
-                *cell = *cell || i % 2 == 1 || i == 0;
+                *cell = *cell || !i.is_multiple_of(2) || i == 0;
             }
         }
     }
