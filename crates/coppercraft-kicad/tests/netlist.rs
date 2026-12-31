@@ -800,7 +800,7 @@ fn renamed() -> Vec<(&'static str, Project, Vec<&'static str>)> {
         two(
             &|d| {
                 d.connector(150.0, 100.0, sch::Side::Right).connector(200.0, 100.0, sch::Side::Left);
-                d.add(item(d.next(), Kind::SignalHarness { points: vec![pt(mm(160.0), mm(90.0)), pt(mm(200.0), mm(90.0))], name: "SPI".into() }));
+                d.add(item(d.next(), Kind::SignalHarness { points: vec![pt(mm(160.0), mm(90.0)), pt(mm(200.0), mm(90.0))], name: "SPI".into(), width: None }));
                 d.r("R1", 100.0, 95.0).wire(&[(105.08, 95.0), (150.0, 95.0)]).r("R2", 100.0, 90.0).wire(&[(105.08, 90.0), (150.0, 90.0)]);
                 d.r("R3", 230.0, 95.0).wire(&[(210.0, 95.0), (224.92, 95.0)]).r("R4", 230.0, 90.0).wire(&[(210.0, 90.0), (224.92, 90.0)]);
                 if labelled {
@@ -817,7 +817,7 @@ fn renamed() -> Vec<(&'static str, Project, Vec<&'static str>)> {
         two(
             &|d| {
                 d.connector(150.0, 100.0, sch::Side::Right);
-                d.add(item(d.next(), Kind::SignalHarness { points: vec![pt(mm(160.0), mm(90.0)), pt(mm(180.0), mm(90.0))], name: "SPI".into() }));
+                d.add(item(d.next(), Kind::SignalHarness { points: vec![pt(mm(160.0), mm(90.0)), pt(mm(180.0), mm(90.0))], name: "SPI".into(), width: None }));
                 d.r("R1", 100.0, 95.0).wire(&[(105.08, 95.0), (150.0, 95.0)]).r("R2", 100.0, 90.0).wire(&[(105.08, 90.0), (150.0, 90.0)]);
                 d.r("R3", 230.0, 95.0).wire(&[(210.0, 95.0), (224.92, 95.0)]).label(215.0, 95.0, "SPI.SCK");
                 d.r("R4", 230.0, 90.0).wire(&[(210.0, 90.0), (224.92, 90.0)]).label(215.0, 90.0, "SPI.MOSI");
@@ -1062,7 +1062,7 @@ fn a_harness_label_avoids_an_expanded_bus_member() {
 fn a_harness_label_avoids_a_name_after_kicad_escaping() {
     let mut d = Draw::new(1, "A");
     d.connector(150.0, 100.0, sch::Side::Right).connector(200.0, 100.0, sch::Side::Left);
-    d.add(item(d.next(), Kind::SignalHarness { points: vec![pt(mm(160.0), mm(90.0)), pt(mm(200.0), mm(90.0))], name: "SPI".into() }));
+    d.add(item(d.next(), Kind::SignalHarness { points: vec![pt(mm(160.0), mm(90.0)), pt(mm(200.0), mm(90.0))], name: "SPI".into(), width: None }));
     d.r("R1", 100.0, 95.0).wire(&[(105.08, 95.0), (150.0, 95.0)]);
     d.r("R3", 230.0, 95.0).wire(&[(210.0, 95.0), (224.92, 95.0)]);
     for i in &mut d.0.items {
@@ -1097,7 +1097,7 @@ fn a_harness_label_avoids_a_name_after_kicad_escaping() {
 fn a_harness_label_suffix_avoids_a_name_after_kicad_escaping() {
     let mut d = Draw::new(1, "A");
     d.connector(150.0, 100.0, sch::Side::Right).connector(200.0, 100.0, sch::Side::Left);
-    d.add(item(d.next(), Kind::SignalHarness { points: vec![pt(mm(160.0), mm(90.0)), pt(mm(200.0), mm(90.0))], name: "SPI".into() }));
+    d.add(item(d.next(), Kind::SignalHarness { points: vec![pt(mm(160.0), mm(90.0)), pt(mm(200.0), mm(90.0))], name: "SPI".into(), width: None }));
     let harness = "NetR1_A{slash}\u{e000}B1";
     d.r("R1", 100.0, 95.0).wire(&[(105.08, 95.0), (150.0, 95.0)]).label(120.0, 95.0, harness);
     d.r("R3", 230.0, 95.0).wire(&[(210.0, 95.0), (224.92, 95.0)]);
@@ -1149,7 +1149,7 @@ fn a_harness_label_suffix_avoids_a_name_after_kicad_escaping() {
 fn a_harness_label_avoids_a_hierarchical_name_after_kicad_escaping() {
     let mut top = Draw::new(1, "A");
     top.connector(150.0, 100.0, sch::Side::Right).connector(200.0, 100.0, sch::Side::Left);
-    top.add(item(top.next(), Kind::SignalHarness { points: vec![pt(mm(160.0), mm(90.0)), pt(mm(200.0), mm(90.0))], name: "SPI".into() }));
+    top.add(item(top.next(), Kind::SignalHarness { points: vec![pt(mm(160.0), mm(90.0)), pt(mm(200.0), mm(90.0))], name: "SPI".into(), width: None }));
     top.r("R1", 100.0, 95.0).wire(&[(105.08, 95.0), (150.0, 95.0)]);
     top.r("R3", 230.0, 95.0).wire(&[(210.0, 95.0), (224.92, 95.0)]);
     for i in &mut top.0.items {
@@ -1195,7 +1195,7 @@ fn dotted_harness_signal_joins_in_compiler_and_survives_kicad_reimport() {
         if top_sck {
             top.label(120.0, 95.0, "SCK");
         }
-        top.add(item(top.next(), Kind::SignalHarness { points: vec![pt(mm(160.0), mm(90.0)), pt(mm(180.0), mm(90.0))], name: String::new() }));
+        top.add(item(top.next(), Kind::SignalHarness { points: vec![pt(mm(160.0), mm(90.0)), pt(mm(180.0), mm(90.0))], name: String::new(), width: None }));
         let symbol = sch::SheetSymbol {
             at: pt(mm(180.0), mm(110.0)),
             size: pt(mm(30.0), mm(20.0)),
@@ -1208,7 +1208,7 @@ fn dotted_harness_signal_joins_in_compiler_and_survives_kicad_reimport() {
         top.r("R3", 100.0, 60.0).wire(&[(90.0, 60.0), (94.92, 60.0)]).port(80.0, 60.0, "OTHER");
         let mut child = Draw::new(2, "Child");
         child.port(40.0, 110.0, "SPI0");
-        child.add(item(child.next(), Kind::SignalHarness { points: vec![pt(mm(50.0), mm(110.0)), pt(mm(100.0), mm(110.0))], name: String::new() }));
+        child.add(item(child.next(), Kind::SignalHarness { points: vec![pt(mm(50.0), mm(110.0)), pt(mm(100.0), mm(110.0))], name: String::new(), width: None }));
         child.connector(100.0, 120.0, sch::Side::Left);
         child.r("R2", 140.0, 80.0).wire(&[(120.0, 80.0), (134.92, 80.0)]).label(125.0, 80.0, "SPI0.SCK");
         child.r("R4", 140.0, 60.0).wire(&[(120.0, 60.0), (134.92, 60.0)]).port(110.0, 60.0, "OTHER");

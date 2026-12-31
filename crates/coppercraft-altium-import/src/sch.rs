@@ -661,6 +661,15 @@ fn attach_to_blankets(items: &mut Vec<coppercraft_model::Shared<Item>>) {
     });
 }
 
+/// The LINEWIDTH a new signal harness has (Medium).
+pub(crate) const HARNESS_WIDTH: i64 = 2;
+
+/// A signal harness's line width, recorded unless it is the usual one.
+fn harness_width(r: &Record) -> Option<coppercraft_model::sch::LineWidth> {
+    let w = int(r, "LINEWIDTH").clamp(0, 3);
+    (w != HARNESS_WIDTH).then(|| coppercraft_model::sch::LineWidth::ALL[w as usize])
+}
+
 /// The harness connectors (215, with entries 216 and a type name 217 below them) and signal
 /// harnesses (218, with an optional name in a 217 below) among `objs`, as (record index, item,
 /// and for connectors the harness type with its signals). An entry or type with no OWNERINDEX
@@ -684,7 +693,7 @@ fn harnesses(objs: &[Record]) -> Vec<(usize, Kind, Option<(String, Vec<String>)>
             }
             Some(T::SignalHarness) => {
                 let name = kids(i, T::HarnessType).map(|k| text(k, "TEXT")).next().unwrap_or_default();
-                out.push((i, Kind::SignalHarness { points: vertices(r), name }, None));
+                out.push((i, Kind::SignalHarness { points: vertices(r), name, width: harness_width(r) }, None));
             }
             _ => {}
         }
@@ -837,7 +846,7 @@ mod tests {
         assert_eq!(c.size, pt(mil(600.0), mil(400.0)));
         assert_eq!((c.entries[1].name.as_str(), c.entries[1].offset), ("MOSI", mil(150.0)));
         assert_eq!(h[0].2, Some(("SPI".to_string(), vec!["SCK".to_string(), "MOSI".to_string()])));
-        let Kind::SignalHarness { points, name } = &h[1].1 else { panic!("harness") };
+        let Kind::SignalHarness { points, name, .. } = &h[1].1 else { panic!("harness") };
         assert_eq!((points.len(), name.as_str()), (2, "SPI0"));
         assert_eq!(points[1], pt(mil(2200.0), mil(1800.0)));
     }

@@ -1,0 +1,146 @@
+//! What the drawing of a sheet's harness connectors needs from the rest of the sheet: the colour of
+//! the harness on each, and which way each signal goes. Only for drawing; nothing is stored.
+
+use crate::harness::{entry_point, exit_point};
+use crate::netlist;
+use coppercraft_model::contact::CONTACT_REACH;
+use coppercraft_model::harness_look::Flow;
+use coppercraft_model::sch::{Component, Item, Kind, Pin, PinType, PortIo, Sheet, Symbol};
+use coppercraft_model::{Id, Project, Shared};
+use std::collections::HashMap;
+
+/// A connector's colour (None: its harness has none, or no harness is on it) and its entries' flows.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Connector {
+    pub color: Option<u32>,
+    pub flows: Vec<Flow>,
+}
+
+impl Connector {
+    pub fn flow(&self, entry: usize) -> Flow {
+        self.flows.get(entry).copied().unwrap_or_default()
+    }
+}
+
+/// Stands for an entry in the netlist: no real part has this start to its designator.
+const MARKER: &str = "~entry";
+
+#[derive(Default, Clone, Copy)]
+struct Evidence {
+    /// An output pin or an Input port.
+    source: bool,
+    input_pin: bool,
+    out_port: bool,
+    two_way: bool,
+}
+
+impl Evidence {
+    fn pin(&mut self, t: PinType) {
+        match t {
+            PinType::Output | PinType::PowerOutput | PinType::OpenCollector | PinType::OpenEmitter | PinType::HiZ => self.source = true,
+            PinType::Input => self.input_pin = true,
+            PinType::Io => self.two_way = true,
+            PinType::Passive | PinType::Power => {}
+        }
+    }
+
+    fn port(&mut self, io: PortIo) {
+        match io {
+            PortIo::Input => self.source = true,
+            PortIo::Output => self.out_port = true,
+            PortIo::Bidirectional => self.two_way = true,
+            PortIo::Unspecified | PortIo::OffSheet => {}
+        }
+    }
+
+    fn flow(self) -> Flow {
+        match self {
+            // Something sends it here and a port says it leaves here: no telling.
+            Evidence { source: true, out_port: true, .. } => Flow::Unknown,
+            Evidence { source: true, .. } => Flow::In,
+            Evidence { two_way: true, .. } => Flow::Both,
+            Evidence { out_port: true, .. } | Evidence { input_pin: true, .. } => Flow::Out,
+            _ => Flow::Unknown,
+        }
+    }
+}
+
+/// Every harness connector of `sheet`, by item id.
+pub fn connectors(sheet: &Sheet) -> HashMap<Id, Connector> {
+    let mut out: HashMap<Id, Connector> = HashMap::new();
+    let mut entries: Vec<(Id, usize)> = vec![];
+    let mut items: Vec<Shared<Item>> = vec![];
+    for item in &sheet.items {
+        match &item.kind {
+            Kind::HarnessConnector(c) => {
+                out.insert(item.id, Connector { color: colour_at(sheet, exit_point(c)), flows: vec![Flow::Unknown; c.entries.len()] });
+                for (k, e) in c.entries.iter().enumerate() {
+                    items.push(marker(item.id, entries.len(), entry_point(c, e)));
+                    entries.push((item.id, k));
+                }
+            }
+            // Left out: a harness would join this sheet's entries to each other.
+            Kind::SignalHarness { .. } => {}
+            _ => items.push(item.clone()),
+        }
+    }
+    if entries.is_empty() {
+        return out;
+    }
+    let mut alone = sheet.clone();
+    alone.items = items;
+    let project = Project { sheets: vec![alone.into()], ..Default::default() };
+    let sheet_items = &project.sheets[0].items;
+    let pins: HashMap<(&str, &str), PinType> = sheet_items.iter().filter_map(|i| if let Kind::Component(c) = &i.kind { Some(c) } else { None })
+        .flat_map(|c| c.symbol.pins.iter().map(move |p| ((c.designator.as_str(), p.number.as_str()), p.electrical)))
+        .collect();
+    let nets = netlist(&project);
+    let mut ports: HashMap<&str, Vec<PortIo>> = HashMap::new();
+    for item in sheet_items {
+        if let Kind::Port(p) = &item.kind && let Some(net) = nets.items.get(&(0, item.id)) {
+            ports.entry(net).or_default().push(p.io);
+        }
+    }
+    for net in &nets.nets {
+        let mut seen = Evidence::default();
+        let mut here = vec![];
+        for pin in &net.pins {
+            match pin.designator.strip_prefix(MARKER).and_then(|n| n.parse::<usize>().ok()) {
+                Some(n) => here.push(n),
+                None => {
+                    if let Some(t) = pins.get(&(pin.designator.as_str(), pin.pin.as_str())) {
+                        seen.pin(*t);
+                    }
+                }
+            }
+        }
+        ports.get(net.name.as_str()).into_iter().flatten().for_each(|io| seen.port(*io));
+        for (id, k) in here.iter().filter_map(|&n| entries.get(n)) {
+            if let Some(c) = out.get_mut(id) {
+                c.flows[*k] = seen.flow();
+            }
+        }
+    }
+    out
+}
+
+/// A one-pin part with its connection at `at`, so that the netlist says what net the point is on.
+fn marker(connector: Id, n: usize, at: coppercraft_model::geom::Point) -> Shared<Item> {
+    let pin = Pin {
+        number: "1".into(), name: String::new(), at, length: 0, angle: 0.0, electrical: PinType::Passive,
+        hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0,
+        hidden_net: None, no_connect: false, own_name: None,
+    };
+    let part = Component {
+        designator: format!("{MARKER}{n}"), part: 1, part_count: 1, placement: Default::default(),
+        symbol: Symbol { pins: vec![pin], ..Default::default() }, lib_ref: String::new(), description: String::new(),
+        params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default(),
+    };
+    Item { id: connector, origin: None, style: Default::default(), kind: Kind::Component(part) }.into()
+}
+
+/// The colour of the signal harness on `p`.
+fn colour_at(sheet: &Sheet, p: coppercraft_model::geom::Point) -> Option<u32> {
+    let on = |line: &[coppercraft_model::geom::Point]| line.windows(2).any(|s| coppercraft_model::geom::distance_to_segment(p, s[0], s[1]) <= CONTACT_REACH);
+    sheet.items.iter().find(|i| matches!(&i.kind, Kind::SignalHarness { points, .. } if on(points)))?.style.color
+}

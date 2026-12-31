@@ -43,12 +43,12 @@ fn project() -> Project {
     for (k, side) in [Side::Right, Side::Left, Side::Top, Side::Bottom].into_iter().enumerate() {
         put(&mut child, None, connector(pt(10 * STEP, (20 + 10 * k as i64) * STEP), side, (k == 0).then_some(STEP)));
     }
-    put(&mut child, Some(0xFF_0000), Kind::SignalHarness { points: vec![pt(16 * STEP, 19 * STEP), pt(20 * STEP, 19 * STEP), pt(20 * STEP, 15 * STEP)], name: "MAIN".into() });
+    put(&mut child, Some(0xFF_0000), Kind::SignalHarness { points: vec![pt(16 * STEP, 19 * STEP), pt(20 * STEP, 19 * STEP), pt(20 * STEP, 15 * STEP)], name: "MAIN".into(), width: None });
     put(&mut child, None, Kind::Port(Port { name: "BUS".into(), at: pt(20 * STEP, 15 * STEP), width: 5 * STEP, height: STEP, ..Default::default() }));
     let mut top = Sheet { id: Id(1), name: "Top".into(), file: "Top.SchDoc".into(), ..Default::default() };
     let entries = vec![SheetEntry { name: "BUS".into(), side: Side::Right, offset: STEP, ..Default::default() }, SheetEntry { name: "EN".into(), side: Side::Right, offset: 3 * STEP, ..Default::default() }];
     put(&mut top, None, Kind::SheetSymbol(SheetSymbol { name: "U_Child".into(), file: "Child.SchDoc".into(), at: pt(10 * STEP, 20 * STEP), size: pt(10 * STEP, 8 * STEP), entries, ..Default::default() }));
-    put(&mut top, None, Kind::SignalHarness { points: vec![pt(20 * STEP, 19 * STEP), pt(25 * STEP, 19 * STEP)], name: String::new() });
+    put(&mut top, None, Kind::SignalHarness { points: vec![pt(20 * STEP, 19 * STEP), pt(25 * STEP, 19 * STEP)], name: String::new(), width: None });
     p.sheets = vec![top.into(), child.into()];
     p
 }

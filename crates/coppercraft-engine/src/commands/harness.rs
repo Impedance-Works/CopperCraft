@@ -108,7 +108,7 @@ cmd!(SCH_SIGNAL_HARNESS, "sch.place.signal_harness", "Signal Harness", "Draw a s
         if a.points.len() < 2 {
             return Err(Error::Refused("a signal harness needs two points".into()));
         }
-        push_sch(s, a.sheet, sch::Kind::SignalHarness { points: a.points.into_iter().map(P::pt).collect(), name: a.name })
+        push_sch(s, a.sheet, sch::Kind::SignalHarness { points: a.points.into_iter().map(P::pt).collect(), name: a.name, width: None })
     });
 
 #[cfg(test)]
