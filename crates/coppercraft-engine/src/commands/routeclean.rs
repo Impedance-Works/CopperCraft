@@ -68,11 +68,14 @@ fn width_pick(v: Option<&Value>) -> Result<WidthPick> {
     }
 }
 
+/// The minimum, preferred and maximum width.
+type Limits = (Coord, Coord, Coord);
+
 /// What the rules say widths are, looked up once for a whole retrace.
 struct Widths {
     w: World,
     pairs: Vec<coppercraft_route::Pair>,
-    limits: HashMap<(pcb::NetId, pcb::Layer), Option<(Coord, Coord, Coord)>>,
+    limits: HashMap<(pcb::NetId, pcb::Layer), Option<Limits>>,
 }
 
 fn retrace_width(b: &pcb::Board, widths: &mut Widths, item: &pcb::Item, pick: WidthPick) -> Option<Coord> {
