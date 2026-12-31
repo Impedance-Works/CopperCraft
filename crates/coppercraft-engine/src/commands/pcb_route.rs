@@ -73,9 +73,12 @@ pub(super) fn name_of(b: &pcb::Board, r: &ItemRef) -> String {
             Some(i) => {
                 let kind = match &i.kind {
                     k if keepout(k) => "keepout",
-                    pcb::Kind::Track { .. } | pcb::Kind::Arc { .. } => "track",
+                    pcb::Kind::Track { .. } => "track",
+                    pcb::Kind::Arc { .. } => "arc",
                     pcb::Kind::Via(_) => "via",
                     pcb::Kind::Pad(_) => "pad",
+                    pcb::Kind::Fill { .. } => "fill",
+                    pcb::Kind::Pour(_) => "pour",
                     pcb::Kind::Region { kind: pcb::RegionKind::BoardCutout, .. } => "board cutout",
                     _ => "copper",
                 };

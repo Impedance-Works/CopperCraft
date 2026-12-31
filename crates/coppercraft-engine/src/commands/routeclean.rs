@@ -1216,6 +1216,35 @@ mod tests {
     }
 
     #[test]
+    fn locked_copper_is_not_smoothed_retraced_or_looped_away() {
+        let mut s = board();
+        let ids = line(&mut s, json!([["5mm", "5mm"], ["10mm", "5mm"], ["15mm", "5mm"]]), "A");
+        s.run("pcb.lock", json!({"items": [json!({"in": "board", "board": 0, "id": ids[0]})]})).unwrap();
+        let r = s.run("pcb.route.glossing.gloss_all", json!({})).unwrap();
+        assert!(s.project.boards[0].items.iter().any(|i| i.id.0 == ids[0]), "{r}");
+        assert!(!r["removed"].as_array().unwrap().contains(&json!(ids[0])), "{r}");
+
+        let mut s = board();
+        let ids = line(&mut s, json!([["5mm", "5mm"], ["20mm", "5mm"]]), "A");
+        s.run("pcb.lock", json!({"items": [json!({"in": "board", "board": 0, "id": ids[0]})]})).unwrap();
+        let r = s.run("pcb.route.retrace_selected", json!({"items": ids})).unwrap();
+        assert_eq!(r["changed"], 0, "{r}");
+        let width = s.project.boards[0].items.iter().find_map(|i| if let pcb::Kind::Track { width, .. } = i.kind { Some(width) } else { None });
+        assert_eq!(width, Some(250_000), "{r}");
+
+        let mut s = board();
+        for (at, name) in [("5mm", "TP1"), ("25mm", "TP2")] {
+            s.run("pcb.place.pad", json!({"at": [at, "5mm"], "hole": "0.8mm", "name": name, "net": "N", "size": ["1.6mm", "1.6mm"]})).unwrap();
+        }
+        let old = line(&mut s, json!([["5mm", "5mm"], ["5mm", "15mm"], ["25mm", "15mm"], ["25mm", "5mm"]]), "N");
+        line(&mut s, json!([["5mm", "5mm"], ["25mm", "5mm"]]), "N");
+        s.run("pcb.lock", json!({"items": [json!({"in": "board", "board": 0, "id": old[0]})]})).unwrap();
+        let r = s.run("pcb.route.remove_loops", json!({})).unwrap();
+        assert!(s.project.boards[0].items.iter().any(|i| i.id.0 == old[0]), "{r}");
+        assert!(!r["removed"].as_array().unwrap().contains(&json!(old[0])), "{r}");
+    }
+
+    #[test]
     fn retrace_sets_the_rule_width() {
         let mut s = board();
         let ids = line(&mut s, json!([["5mm", "5mm"], ["20mm", "5mm"]]), "A");

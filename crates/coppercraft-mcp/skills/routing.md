@@ -5,11 +5,11 @@
 **Route.** `pcb.route {"from": "J1.1", "to": "R1.1"}` routes pad to pad on one layer with 45 degree corners,
 going around other copper at the clearance rules, through any `through` points. `width` defaults to the Width
 rule's preferred width (give `"width": "0.4mm"` for power). `"mode": "shove"` pushes other nets' tracks and vias
-aside instead (pads and the board edge never move; the result lists them in `moved`). If it cannot get there it
+aside instead (pads, locked copper and the board edge never move; the result lists what moved in `moved`). If it cannot get there it
 refuses, naming what is in the way: add a `through` point, try another `layer`, or shove. A `through` entry
 may be `"via"` (or `"via:bottom"`) to change layer on the way, and when the `to` pad is on the other side the
-route drops a via next to it by itself. Routing a connection again replaces the old way:
-the tracks and vias only it used go, and `replaced` lists them. Branches, connections by way of another pad,
+route drops a via next to it by itself. Routing a connection again replaces the old unlocked way:
+the unlocked tracks and vias only it used go, and `replaced` lists them; locked copper stays. Branches, connections by way of another pad,
 rings, meshes, stubs and vias in a pour or plane of the net stay. A net that would lose a connection keeps all
 its routing and is named in `kept_nets`; so does one that could because a pour of it is out of date (repour, then
 route again), or because a pour of another net over it can take its copper at the next repour, and one whose old way
@@ -20,7 +20,7 @@ given layer). No route goes on an internal plane: give its net a pour there and 
 (`arc_radius` sizes the arcs, default four track widths); a `"flip"` stop swaps the two legs of each later
 corner so the bend sits at the other end (as Space does while routing); `"width:0.3mm"` sets the track width
 from there on (to neck down into a fine pad) and `"via_size:0.6mm/0.3mm"` the diameter and hole of later vias;
-`"partial": true` keeps the route up to where it got stuck (see `reached` and `blocked`). Every committed route
+`"partial": true` keeps the route up to where it got stuck (see `reached` and `blocked`). Locked copper is never pushed or replaced. Every committed route
 leaves no clearance violations, and corners that are not needed are removed (your `through` and `to_points`
 corners are kept). Keepouts and board cutouts are obstacles; pours are not: a route cuts through a pour and
 the pours it crosses repour around it (listed in `repoured`). In the running app nothing repours unless asked:

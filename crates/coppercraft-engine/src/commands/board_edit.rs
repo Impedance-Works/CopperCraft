@@ -511,6 +511,18 @@ mod tests {
     }
 
     #[test]
+    fn unroute_leaves_locked_copper_and_says_how_many() {
+        let mut s = board();
+        let ids: Vec<u64> = s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["5mm", "5mm"], ["10mm", "5mm"], ["15mm", "5mm"]], "width": "0.25mm", "net": "A"})).unwrap()["ids"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap()).collect();
+        s.run("pcb.lock", json!({"items": [json!({"in": "board", "board": 0, "id": ids[0]})]})).unwrap();
+        let r = s.run("pcb.route.unroute", json!({"board": 0, "net": "A"})).unwrap();
+        assert_eq!((r["removed"].as_u64(), r["left_locked"].as_u64()), (Some(1), Some(1)), "{r}");
+        assert!(r["message"].as_str().is_some_and(|m| m.contains("1 locked")), "{r}");
+        let left: Vec<u64> = s.project.boards[0].items.iter().map(|i| i.id.0).collect();
+        assert!(left.contains(&ids[0]) && !left.contains(&ids[1]), "{left:?}");
+    }
+
+    #[test]
     fn arcs_options_shape_and_pairs() {
         let mut s = board();
         let r = s.run("pcb.place.arc", json!({"board": 0, "layer": "top_silk", "centre": ["10mm", "10mm"], "radius": "2mm", "start": 0, "end": 90, "width": "0.2mm"})).unwrap();

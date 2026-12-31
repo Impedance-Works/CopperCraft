@@ -38,7 +38,7 @@ with `sch.update_from_pcb {"board": 0}`: renamed designators, swapped footprints
 `preview` and `leave_out` as Update PCB does.
 Change tracks, arcs, vias, fills, pours and free pads with `pcb.items.set {"items": [{"in": "board", "board": 0, "id": 40}],
 "width": "0.5mm", "layer": "bottom", "diameter": "0.8mm", "hole": "0.4mm", "size": ["1mm", "1mm"], "net": "GND"}`
-(`items` defaults to the selection; `"net": null` clears the net). Each field goes to the items it fits.
+(`items` defaults to the selection; `"net": null` clears the net; `locked: true|false` locks or unlocks tracks, arcs, vias, fills and pours). Each field goes to the items it fits.
 Geometry too: tracks take `start`/`end`, arcs `centre`/`radius`/`start_angle`/`end_angle`, vias `at` and
 `from`/`to` copper layers, free pads `at`, `angle`, `name`, `shape`, `plated` and `layer` (pads without a hole).
 Vias and free pads also take `mask` (`covered`, `open_top`, `open_bottom` or `open`) and `mask_expansion`
@@ -80,7 +80,7 @@ Selecting for edit.move and friends: `pcb.select.all {"board": 0}` (or `"layer":
 {"board": 0, "net": "GND"}` (also lists the component pads on it), `pcb.jump.component {"board": 0, "designator": "U1"}`
 (selects it and gives where it is). Move the selection by an exact amount with `edit.move {"dx": "1mm", "dy": 0}`.
 Take routing up again with `pcb.route.unroute`: `{"board": 0, "net": "GND"}`, `{"component": "U1"}` (tracks joined
-to its pads), `{"item": 42}` (one connection, pad to pad through that track) or `{}` for all of it.
+to its pads), `{"item": 42}` (one connection, pad to pad through that track) or `{}` for all of it. Locked tracks, arcs and vias stay, and `left_locked` says how many it left.
 Mounting holes are board items, not parts: `pcb.place.hole {"board": 0, "at": ["3.5mm", "3.5mm"], "diameter": "3.2mm"}`
 (non-plated, in the NPTH drill file; `"plated": true, "net": "GND"` for a grounded one).
 

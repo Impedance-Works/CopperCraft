@@ -636,6 +636,40 @@ mod tests {
     }
 
     #[test]
+    fn locked_copper_objects_are_set_selected_and_refuse_moves() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        let track = s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[0, 0], ["5mm", 0]], "width": "0.25mm"})).unwrap()["ids"][0].as_u64().unwrap();
+        let via = s.run("pcb.place.via", json!({"board": 0, "at": ["6mm", 0], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap()["id"].as_u64().unwrap();
+        let arc = s.run("pcb.place.arc", json!({"board": 0, "layer": 0, "centre": ["10mm", "5mm"], "radius": "1mm", "start": 0, "end": 90, "width": "0.25mm"})).unwrap()["id"].as_u64().unwrap();
+        let fill = s.run("pcb.place.fill", json!({"board": 0, "layer": 0, "a": ["12mm", 0], "b": ["14mm", "2mm"]})).unwrap()["id"].as_u64().unwrap();
+        let pour = s.run("pcb.pour.add", json!({"board": 0, "layer": 0, "points": [["16mm", 0], ["20mm", 0], ["20mm", "4mm"], ["16mm", "4mm"]]})).unwrap()["id"].as_u64().unwrap();
+        let ids = [track, via, arc, fill, pour];
+        let items: Vec<Value> = ids.iter().map(|id| json!({"in": "board", "board": 0, "id": id})).collect();
+        let r = s.run("pcb.lock", json!({"items": items.clone()})).unwrap();
+        assert_eq!(r["items"].as_array().unwrap().len(), 5, "{r}");
+        for id in ids {
+            assert!(s.project.boards[0].is_locked(Id(id)), "{id} is not locked");
+        }
+        let sel = s.run("edit.select.all_locked", json!({"board": 0, "replace": true})).unwrap();
+        assert_eq!(sel["matched"], 5, "{sel}");
+        let before = s.project.boards[0].items.iter().find(|i| i.id == Id(track)).unwrap().kind.clone();
+        let e = s.run("edit.move", json!({"items": [items[0].clone()], "dx": "1mm", "dy": 0})).unwrap_err().to_string();
+        assert!(e.contains("is locked") && e.contains("pcb.unlock") && e.contains(&format!("track {track}")), "{e}");
+        assert_eq!(s.project.boards[0].items.iter().find(|i| i.id == Id(track)).unwrap().kind, before);
+        let e = s.run("pcb.drag", json!({"items": [items[1].clone()], "dx": "1mm", "dy": 0})).unwrap_err().to_string();
+        assert!(e.contains("is locked") && e.contains(&format!("via {via}")), "{e}");
+        let e = s.run("pcb.items.set", json!({"items": [items[2].clone()], "centre": ["11mm", "5mm"]})).unwrap_err().to_string();
+        assert!(e.contains("is locked") && e.contains("arc"), "{e}");
+        let e = s.run("pcb.pour.set", json!({"id": pour, "points": [["16mm", 0], ["21mm", 0], ["21mm", "4mm"], ["16mm", "4mm"]]})).unwrap_err().to_string();
+        assert!(e.contains("is locked") && e.contains("pour"), "{e}");
+        s.run("edit.select", json!({"items": [items[0].clone()]})).unwrap();
+        s.run("pcb.unlock", json!({})).unwrap();
+        assert!(!s.project.boards[0].is_locked(Id(track)));
+        s.run("edit.move", json!({"items": [items[0].clone()], "dx": "1mm", "dy": 0})).unwrap();
+    }
+
+    #[test]
     fn copy_paste_and_duplicate_make_fresh_objects() {
         let (mut s, ids) = sheet();
         s.run("edit.select", json!({"items": [ids[0]]})).unwrap();

@@ -51,7 +51,7 @@ fn re_route(s: &mut Session, v: Value, cmd: &str) -> Result<Value> {
     let mut pads = BTreeSet::new();
     for (k, (p, d)) in ps.iter().enumerate() {
         let (Some(_), Some(At::Pad(ci, ii))) = (p.pad, at.get(k).copied()) else { continue };
-        let touched = ps.iter().any(|(q, _)| matches!(q.sel, Some(Sel::Board { id, .. }) if run.contains(&id)) && q.touches(p));
+        let touched = ps.iter().any(|(q, _)| matches!(q.sel, Some(Sel::Board { id, .. }) if all.contains(&id)) && q.touches(p));
         if let (true, pcb::Kind::Pad(pd)) = (touched, &b.components[ci].footprint.items[ii].kind) {
             pads.insert(format!("{d}.{}", pd.name));
         }
@@ -70,9 +70,10 @@ fn re_route(s: &mut Session, v: Value, cmd: &str) -> Result<Value> {
     if let Some(m) = a.mode {
         p["mode"] = json!(m);
     }
+    let left_locked = all.len() - run.len();
     let mut r = s.run("pcb.route", p)?;
     r["removed"] = json!(run);
-    r["left_locked"] = json!(all.len() - run.len());
+    r["left_locked"] = json!(left_locked);
     r["from"] = json!(from);
     r["to"] = json!(to);
     Ok(r)

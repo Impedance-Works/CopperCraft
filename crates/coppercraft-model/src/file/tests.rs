@@ -1277,7 +1277,7 @@ fn locked_board_objects_are_a_line_each_and_only_then() {
     assert_eq!(back.locked, b.locked);
     assert_eq!(board_text(&back).unwrap(), text);
     // An old file with no locked lines reads as unlocked and saves the same.
-    assert_eq!(parse_board(&plain, "b").unwrap().locked, []);
+    assert!(parse_board(&plain, "b").unwrap().locked.is_empty());
 }
 
 #[test]
