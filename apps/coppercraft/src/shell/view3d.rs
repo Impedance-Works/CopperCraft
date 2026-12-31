@@ -234,12 +234,14 @@ impl Shell {
     }
 
     fn v3_view_of(&self, doc: usize) -> Option<View> {
-        let page = self.docs.get(doc).filter(|d| d.kind == DocKind::Pcb)?.page;
-        match page {
-            Page::Design(i) => Some(View::Board(i)),
-            Page::Part(i) => self.session.editing.get(i).map(|p| View::Footprint(p.id.clone())),
-            Page::Bom | Page::Stack(_) | Page::Report(_) | Page::Gerber(_) | Page::OutputJob(_) => None,
+        let d = self.docs.get(doc).filter(|d| d.kind == DocKind::Pcb)?;
+        if let Some(i) = d.board() {
+            return Some(View::Board(i));
         }
+        if let Page::Part(i) = d.page {
+            return self.session.editing.get(i).map(|p| View::Footprint(p.id.clone()));
+        }
+        None
     }
 
     /// The board a view draws: the project's own, or a temporary one holding the footprint.
