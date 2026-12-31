@@ -102,7 +102,7 @@ cmd!(GENERATE_NETLIST, "sch.design.generate_netlist", "Generate Netlist", "Make 
     });
 
 /// A library part for every distinct library reference on the sheets.
-fn sheet_parts(s: &Session) -> Vec<coppercraft_parts::Part> {
+pub(super) fn sheet_parts(s: &Session) -> Vec<coppercraft_parts::Part> {
     let mut out: Vec<coppercraft_parts::Part> = vec![];
     // KiCad has one symbol for every resistor: with several footprints it is a part for each. Other
     // sheets' parts keep the name the library updates look for.

@@ -121,7 +121,7 @@ cmd!(PROJECT_COMPARE_KICAD, "project.compare_kicad", "Compare KiCad Projects", "
         Ok(json!({"same": found.is_empty(), "count": found.len(), "changes": changes}))
     });
 
-cmd!(PROJECT_IMPORT_KICAD, "project.import_kicad", "Import KiCad Project", "Replace the open project with a KiCad 8, 9 or 10 project: give its .kicad_pro, .kicad_pcb, top .kicad_sch or its folder. The sheets come across with their hierarchy, repeated sheets (each use keeps its own designators), symbols and fields, labels, buses, drawings, pictures and variants, and the nets are those KiCad finds, with its names: the project is set to the KiCad net scope (sch.set_net_scope). From the board the layer stack, nets, net classes, design rules (from the .kicad_pro and .kicad_dru), footprints with their 3D models, tracks, arcs, vias, zones (kept as pours with their stored fill), drawings, text, dimensions and board outline come across; every object records the KiCad file and uuid it came from. The KiCad files are not changed. Save it with project.save; sch.design.make_schematic_library then puts its parts in the project's own library. Parts open in the editor are closed without saving; `parts_closed` lists them. A KiCad project, schematic, board or rules file over 1 GB is refused before it is read, naming the file, its size and the limit. `warnings` lists what differs from the KiCad project or was not imported: read it before ordering; `info` lists notes that need no action. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
+cmd!(PROJECT_IMPORT_KICAD, "project.import_kicad", "Import KiCad Project", "Replace the open project with a KiCad 8, 9 or 10 project: give its .kicad_pro, .kicad_pcb, top .kicad_sch or its folder. The sheets come across with their hierarchy, repeated sheets (each use keeps its own designators), symbols and fields, labels, buses, drawings, pictures and variants, and the nets are those KiCad finds, with its names: the project is set to the KiCad net scope (sch.set_net_scope). From the board the layer stack, nets, net classes, design rules (from the .kicad_pro and .kicad_dru), footprints with their 3D models, tracks, arcs, vias, zones (kept as pours with their stored fill), drawings, text, dimensions and board outline come across; every object records the KiCad file and uuid it came from. The project's own library is filled from the parts placed on the sheets and board (their symbols and footprints), leaving a part the library already has as it is. The KiCad files are not changed. Save it with project.save; sch.design.make_schematic_library then puts any parts added since then in the project's own library. Parts open in the editor are closed without saving; `parts_closed` lists them. A KiCad project, schematic, board or rules file over 1 GB is refused before it is read, naming the file, its size and the limit. `warnings` lists what differs from the KiCad project or was not imported: read it before ordering; `info` lists notes that need no action. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
     example: json!({"path": "/path/to/design.kicad_pro"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -158,7 +158,9 @@ cmd!(PROJECT_IMPORT_KICAD, "project.import_kicad", "Import KiCad Project", "Repl
             let more = if names.len() > 5 { ", ..." } else { "" };
             imp.warnings.push(format!("{} 3D models could not be read as STEP files, so 3D shows those parts without them: {}{more}", missing.len(), names[..names.len().min(5)].join(", ")));
         }
-        Ok(super::imported::show(s, imp.project, &imp.warnings, &imp.info))
+        let out = super::imported::show(s, imp.project, &imp.warnings, &imp.info);
+        super::imported::fill_library(s);
+        Ok(out)
     });
 
 cmd!(EXPORT_KICAD, "export.kicad", "KiCad Project", "Write the project into `dir` as a KiCad 10 project: .kicad_pro, schematics (a repeated sheet is one file with references for each channel; parts not fitted in the active variant are marked Do Not Populate), boards (with pours, nets, and every 3D model at its own offset, rotation and scale: the STEP files go in `<name>.3dshapes`, and standard chip footprints with none use KiCad's own), a footprint and symbol library, and a .kicad_dru for design rules. Each board after the first gets a .kicad_pro of its own for its net classes and rules, and libraries listed by a KiCad project already in `dir` stay listed. `unmapped_rules` lists design rules KiCad cannot express and `warnings` lists panels, which are written without the boards on them, and what it could not write (copper, mask, sheet pictures, a part not fitted in only some channels of a repeated sheet) and the nets KiCad will join or leave apart (signal harnesses, names used by more than one net, hidden pins), naming the parts and nets (nothing is dropped silently). Refused while a polygon pour is out of date (repour first). Refused when the Altium import could not hold a pad, via or hole of a board (pcb.drc lists them as import_loss), as the copper or holes would be wrong: start from the original Altium project, or give `export_anyway: true` to write them as they are, with those in `warnings`. A relative `dir` is taken from the project's folder (or the working folder when unsaved). `list` gives each file written with its size and whether it replaces one in `dir`, and with `preview: true` nothing is written and `dir` is not made. `removed` lists `.ccset` settings sidecars an earlier export wrote that this run no longer writes (with `preview: true`, they stay and `removed` lists what would go). A project imported from KiCad exports from its original files when they are unchanged or kept beside its `.ccprj`, keeping every file that was not edited byte for byte: then `kept_original` is true and `unwritten` lists what of the design they do not say.", edits: false, effect: Files,
@@ -490,6 +492,40 @@ mod tests {
         let mut again = crate::session();
         again.run("project.open", json!({"path": s.path})).unwrap();
         assert!(again.project.boards == s.project.boards && again.project.sheets == s.project.sheets);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// The project library is filled on import, so Update from Library has nothing to change.
+    #[test]
+    fn a_fresh_kicad_import_fills_the_library_and_updates_change_nothing() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-kicad-library-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let part = |r: &str, name: &str, x: i32, path: &str| format!(
+            "(footprint \"L:{name}\" (layer \"F.Cu\") (uuid \"f{r}\") (at {x} 10) (path \"{path}\") (property \"Reference\" \"{r}\" (at 0 0) (layer \"F.SilkS\") (uuid \"r{r}\")) (property \"Value\" \"1k\" (at 0 0) (layer \"F.Fab\") (uuid \"v{r}\"))"
+        );
+        let pad = |n: u8, x: f64, net: &str| format!("(pad \"{n}\" smd rect (at {x} 0) (size 0.5 0.5) (layers \"F.Cu\") (net \"{net}\") (uuid \"p{n}{x}{net}\"))");
+        let board = format!(
+            "(kicad_pcb (version 20260206) (generator \"pcbnew\") (general (thickness 1.6)) (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user))
+              {} {} {}) {} {} {}) {})",
+            part("R1", "R_0402", 5, "/sR1"), pad(1, -0.5, "VIN"), pad(2, 0.5, "MID"),
+            part("R2", "R_0603", 10, "/sR2"), pad(1, -0.8, "MID"), pad(2, 0.8, "VIN"),
+        );
+        std::fs::write(dir.join("Demo.kicad_pcb"), board).unwrap();
+        std::fs::write(dir.join("Demo.kicad_sch"), two_resistors()).unwrap();
+        std::fs::write(dir.join("Demo.kicad_pro"), "{}").unwrap();
+        let mut s = crate::session();
+        s.run("project.import_kicad", json!({"path": dir})).unwrap();
+        let mut ids = s.project_parts.clone();
+        ids.sort();
+        assert_eq!(ids, ["R-R_0402", "R-R_0603"], "the placed parts are in the project library");
+        let up = s.run("pcb.tools.update_from_library", json!({"designators": ["R1", "R2"]})).unwrap();
+        assert_eq!((&up["changes"], &up["missing"], &up["count"]), (&json!([]), &json!([]), &json!(0)), "{up}");
+        let sym = s.run("library.update_symbols", json!({})).unwrap();
+        assert_eq!((&sym["changes"], &sym["missing_parts"], &sym["count"]), (&json!([]), &json!([]), &json!(0)), "{sym}");
+        s.run("project.save", json!({"path": dir.join("ours/ours.ccprj")})).unwrap();
+        let saved = coppercraft_parts::cclib::load(&dir.join("ours/ours.cclib")).unwrap();
+        assert_eq!(saved.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["R-R_0402", "R-R_0603"]);
         std::fs::remove_dir_all(dir).ok();
     }
 
