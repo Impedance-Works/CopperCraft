@@ -56,6 +56,8 @@ struct Ctx<'a> {
     /// container, or of the whole job when it holds no Gerber or drill output.
     beside: Vec<(&'a str, &'a Kind)>,
     open: &'a OpenNets<'a>,
+    /// Where a temporary file for this container goes.
+    spool_in: &'a Path,
 }
 
 impl Ctx<'_> {
@@ -141,10 +143,55 @@ fn writes(kind: &Kind, name: &str) -> bool {
 /// the engine's checks): `None` for a kind it does not make.
 pub type Made<'a> = dyn Fn(&Kind, Option<&str>) -> Option<Vec<(String, Vec<u8>)>> + 'a;
 
+/// What a made file holds until its container is written.
+enum Content {
+    Bytes(Vec<u8>),
+    /// A file too big to hold in memory.
+    File(Spool),
+}
+
+/// A temporary file, removed when dropped.
+struct Spool(PathBuf);
+
+/// Where the temporary files of an output written under `folder` go: the folder, or the nearest
+/// one above it that is there, so that nothing is made before the outputs are and the file is on
+/// the same disk as they are. The system's temporary folder is not used: it is often in memory.
+fn spool_folder(folder: &Path) -> &Path {
+    folder.ancestors().find(|d| d.is_dir()).unwrap_or(Path::new("."))
+}
+
+impl Spool {
+    fn step(project: &Project, bi: usize, variant: Option<&str>, warnings: &mut Vec<String>, dir: &Path) -> Result<Spool> {
+        // The first name not taken, by this run or another in this process.
+        let mut number = 0;
+        let (spool, file) = loop {
+            let path = dir.join(format!(".coppercraft-spool-{}-{number}.step", std::process::id()));
+            match std::fs::File::create_new(&path) {
+                Ok(file) => break (Spool(path), file),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => number += 1,
+                Err(e) => return Err(e.into()),
+            }
+        };
+        let mut file = std::io::BufWriter::new(file);
+        let models = coppercraft_models::StepModels::new(project);
+        crate::step::write_to(project, bi, variant, &crate::ipc2581::now(), warnings, &models, &mut file).map_err(|e| match e {
+            crate::step::Failed::Write(e) => Error::from(e),
+            crate::step::Failed::Refused(why) => Error::Step(why),
+        })?;
+        Ok(spool)
+    }
+}
+
+impl Drop for Spool {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// Says which nets of a board are still open, if any: found by the caller, as `Made` is.
 pub type OpenNets<'a> = dyn Fn(&Board) -> Option<String> + 'a;
 
-fn generate(out: &Output, project: &Project, board_index: Option<usize>, variant: Option<&str>, ctx: &Ctx, warnings: &mut Vec<String>, made: &Made) -> Result<Vec<(String, Vec<u8>)>> {
+fn generate(out: &Output, project: &Project, board_index: Option<usize>, variant: Option<&str>, ctx: &Ctx, warnings: &mut Vec<String>, made: &Made) -> Result<Vec<(String, Content)>> {
     let bi = board_index.unwrap_or(0);
     let board = &project.boards[bi];
     if matches!(out.kind, Kind::Gerber(_) | Kind::NcDrill(_) | Kind::Ipc2581) {
@@ -194,14 +241,17 @@ fn generate(out: &Output, project: &Project, board_index: Option<usize>, variant
         Kind::AssemblyPdf => vec![(ctx.expand("{project}-Assembly.pdf"), crate::pdfs::assembly(project, bi, variant, &ctx.date, warnings).map_err(Error::Pdf)?)],
         Kind::FabDrawingPdf => vec![(ctx.expand("{project}-Fab-Drawing.pdf"), crate::pdfs::fab_drawing(project, bi, &ctx.date).map_err(Error::Pdf)?)],
         Kind::Ipc2581 => vec![(ctx.expand("{project}-IPC-2581C.xml"), crate::ipc2581::write_with(project, bi, variant, &crate::ipc2581::now(), &openings(&ctx.beside, warnings), warnings).map_err(Error::Ipc2581)?.into_bytes())],
-        Kind::Step => vec![(ctx.expand("{project}-3D.step"), crate::step::write(project, bi, variant, &crate::ipc2581::now(), warnings).map_err(Error::Step)?.into_bytes())],
+        Kind::Step => return Ok(vec![(ctx.expand("{project}-3D.step"), Content::File(Spool::step(project, bi, variant, warnings, ctx.spool_in)?))]),
         Kind::DrcReport | Kind::ErcReport | Kind::DesignCheck => match made(&out.kind, variant) {
             Some(files) => files,
             None => return Err(Error::Soon(format!("{} (check reports are made by the outjob.run command)", out.kind.id()))),
         },
         Kind::Unsupported { type_name } => return Err(Error::Soon(type_name.clone())),
         k => return Err(Error::Soon(k.id().into())),
-    })
+    }
+    .into_iter()
+    .map(|(name, bytes)| (name, Content::Bytes(bytes)))
+    .collect())
 }
 
 /// The enabled Gerber, drill and job file outputs of board `bi` in `containers` of a job run for
@@ -246,7 +296,7 @@ fn on_one_origin<'a>(o: &'a Output, board: &Board, gerbers: &[(&str, bool)], war
     Cow::Owned(Output { kind: Kind::PickAndPlace(crate::PnpSettings { absolute, ..s.clone() }), ..o.clone() })
 }
 
-type Generated<'a> = (&'a Output, Vec<(String, Vec<u8>)>, Option<&'a str>, Vec<String>);
+type Generated<'a> = (&'a Output, Vec<(String, Content)>, Option<&'a str>, Vec<String>);
 
 fn selected(c: &Container, o: &Output, only: Option<&str>) -> bool {
     o.enabled && only.is_none_or(|w| c.name.eq_ignore_ascii_case(w) || o.name.eq_ignore_ascii_case(w))
@@ -305,6 +355,14 @@ fn folder_of(c: &Container, ctx: &Ctx, board: Option<String>) -> PathBuf {
     rel
 }
 
+/// How a file of `size` bytes goes into a zip. An entry over 4 GB has to be marked large when it is
+/// started; only those are, so every other zip stays readable by tools without ZIP64. The mark
+/// comes a little early because packing can make a file slightly longer.
+fn zip_entry(size: u64) -> zip::write::SimpleFileOptions {
+    let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    options.large_file(size >= 0xFF00_0000)
+}
+
 /// Write what a container's outputs made to its folder or zip.
 fn write_container(c: &Container, folder: &Path, generated: Vec<Generated>) -> Result<Vec<OutputReport>> {
     let mut out = vec![];
@@ -327,7 +385,7 @@ fn write_container(c: &Container, folder: &Path, generated: Vec<Generated>) -> R
     let mut seen = std::collections::BTreeSet::new();
     for (o, files, variant, mut warnings) in generated {
         let mut names = vec![];
-        for (mut name, bytes) in files {
+        for (mut name, content) in files {
             // One output per variant is one file per variant: the second says which it is.
             if seen.contains(&name) && o.kind.follows_variant() {
                 let (stem, ext) = name.rsplit_once('.').unwrap_or((&name, ""));
@@ -339,11 +397,23 @@ fn write_container(c: &Container, folder: &Path, generated: Vec<Generated>) -> R
             }
             match zip.as_mut() {
                 Some(z) => {
-                    let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-                    z.start_file(name.as_str(), opts)?;
-                    z.write_all(&bytes)?;
+                    let size = match &content {
+                        Content::Bytes(bytes) => bytes.len() as u64,
+                        Content::File(spool) => std::fs::metadata(&spool.0)?.len(),
+                    };
+                    z.start_file(name.as_str(), zip_entry(size))?;
+                    match content {
+                        Content::Bytes(bytes) => z.write_all(&bytes)?,
+                        Content::File(spool) => {
+                            std::io::copy(&mut std::fs::File::open(&spool.0)?, z)?;
+                        }
+                    }
                 }
-                None => std::fs::write(folder.join(&name), &bytes)?,
+                None => match content {
+                    Content::Bytes(bytes) => std::fs::write(folder.join(&name), bytes)?,
+                    // Made on this disk, so moving it in takes no more room.
+                    Content::File(spool) => std::fs::rename(&spool.0, folder.join(&name))?,
+                },
             }
             names.push(name);
         }
@@ -412,7 +482,7 @@ pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &
     let active = project.active_variant().map(|v| v.name.as_str());
     let variant = job.builds(None, active);
     let drawn = Drawn::default();
-    let ctx = Ctx { project: &project.name, board: &board.name, variant: variant.unwrap_or(""), date: today(), drawn: &drawn, beside: vec![], open };
+    let ctx = Ctx { project: &project.name, board: &board.name, variant: variant.unwrap_or(""), date: today(), drawn: &drawn, beside: vec![], open, spool_in: Path::new("") };
     let mut report = Report::default();
     let (mut number, total) = (0usize.., job.containers.iter().flat_map(|c| c.outputs.iter().filter(move |o| selected(c, o, only))).count());
     for c in &job.containers {
@@ -421,6 +491,8 @@ pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &
             continue;
         }
         let folder = out_root.join(folder_of(c, &ctx, board_suffix(whole, board_index)));
+        // A zip is written beside the folder it is named after.
+        let spool_in = spool_folder(if c.zip { folder.parent().unwrap_or(&folder) } else { &folder });
         let mut generated: Vec<Generated> = vec![];
         for o in chosen {
             coppercraft_model::progress::report(&format!("Making {}", o.name), number.next().unwrap_or(0), total);
@@ -443,11 +515,21 @@ pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &
             if !beside.iter().any(|(_, k)| !matches!(k, Kind::GerberJob(_))) {
                 beside = whole_job.clone();
             }
-            let ctx = Ctx { variant: variant.unwrap_or(""), date: ctx.date.clone(), beside, ..ctx };
+            let ctx = Ctx { variant: variant.unwrap_or(""), date: ctx.date.clone(), beside, spool_in, ..ctx };
             let files = generate(&on_one_origin(o, &from.boards[bi], &origins(&whole_job), &mut warnings), from, (!boardless).then_some(bi), variant, &ctx, &mut warnings, made)?;
             generated.push((o, files, variant, warnings));
         }
         report.outputs.extend(write_container(c, &folder, generated)?);
     }
     Ok(report)
+}
+
+#[cfg(test)]
+mod zip_tests {
+    #[test]
+    fn only_a_file_near_4_gb_or_over_is_marked_large() {
+        let large = |size| format!("{:?}", super::zip_entry(size)).contains("large_file: true");
+        assert!(large(0xFF00_0000) && large(u64::from(u32::MAX) + 1) && large(5_700_655_029));
+        assert!(!large(0) && !large(0xFEFF_FFFF));
+    }
 }

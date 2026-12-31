@@ -103,7 +103,9 @@ fn off_at(s: &mut Session, board: usize) -> Vec<i64> {
     let mut warnings = vec![];
     let ipc = coppercraft_outjob::ipc2581::write(&s.project, board, Some("Lite"), "2026-12-23T00:00:00", &mut warnings).unwrap();
     let by_ipc = missing(&parts.iter().map(|p| p.0.clone()).filter(|d| !ipc.split("<RefDes ").skip(1).map(|r| &r[..r.find('>').unwrap_or(r.len())]).any(|r| r.starts_with(&format!("name=\"{d}\"")) && r.contains("populate=\"false\""))).collect());
-    let step = coppercraft_outjob::step::write(&s.project, board, Some("Lite"), "2026-12-23T00:00:00", &mut warnings).unwrap();
+    let (mut step, models) = (vec![], coppercraft_models::StepModels::new(&s.project));
+    coppercraft_outjob::step::write_to(&s.project, board, Some("Lite"), "2026-12-23T00:00:00", &mut warnings, &models, &mut step).unwrap();
+    let step = String::from_utf8(step).unwrap();
     let by_step = missing(&parts.iter().map(|p| p.0.clone()).filter(|d| step.contains(&format!("'{d}'"))).collect());
     let pdf = coppercraft_outjob::pdfs::assembly(&s.project, board, Some("Lite"), "2026-12-23", &mut warnings).unwrap();
     let by_pdf = missing(&tokens(&coppercraft_render::pdf::text(&pdf)));
