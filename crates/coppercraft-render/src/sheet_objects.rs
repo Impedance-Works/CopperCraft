@@ -205,7 +205,8 @@ pub(super) fn blanket(v: &mut View, bl: &sch::Blanket, thin: f32, font: &sch::Fo
 }
 
 /// A parameter set: the "i" circle on a stem, its name and its visible parameters, in the
-/// sheet's system font; a differential pair directive is just its symbol.
+/// sheet's system font; a differential pair directive is its symbol, with its parameters beside it
+/// when it has no name.
 pub(super) fn parameter_set(v: &mut View, p: &sch::ParameterSet, thin: f32, font: &sch::Font, value: Option<&str>) {
     let w = v.len(10 * 25_400).max(v.px(1.0));
     if p.is_diff_pair() {
@@ -216,18 +217,14 @@ pub(super) fn parameter_set(v: &mut View, p: &sch::ParameterSet, thin: f32, font
         if let Some(text) = value.filter(|_| v.len(look::DIFF_PAIR_TEXT_H) >= v.px(3.0)) {
             v.text_in(&look::diff_pair_font(), text, look::diff_pair_text_at(p.at, p.angle), look::DIFF_PAIR_TEXT_H, p.angle, (0.5, 0.5), thin, DIRECTIVE);
         }
-        return;
+    } else {
+        let l = look::directive(p.at, p.angle);
+        v.polyline(&l.stem, w, DIRECTIVE, 255, false);
+        v.ring(l.circle.0, l.circle.1, w, DIRECTIVE);
+        v.text_in(&font.face, "i", l.circle.0, font.height(), 0.0, (0.5, 0.5), thin, DIRECTIVE);
     }
-    let l = look::directive(p.at, p.angle);
-    let h = font.height();
-    v.polyline(&l.stem, w, DIRECTIVE, 255, false);
-    v.ring(l.circle.0, l.circle.1, w, DIRECTIVE);
-    v.text_in(&font.face, "i", l.circle.0, h, 0.0, (0.5, 0.5), thin, DIRECTIVE);
-    let shown = p.params.iter().filter(|q| !p.hidden.contains(&q.name)).map(|q| format!("{}={}", q.name, q.value));
-    let mut at = l.label;
-    for line in std::iter::once(p.name.clone()).filter(|n| !n.is_empty()).chain(shown) {
-        v.text_in(&font.face, &line, at, h, 0.0, l.anchor, thin, DIRECTIVE);
-        at = at - pt(0, h);
+    for l in look::parameter_set_lines(p, value, font.height(), true) {
+        v.text_in(&font.face, &l.text, l.at, l.size, 0.0, l.anchor, thin, DIRECTIVE);
     }
 }
 

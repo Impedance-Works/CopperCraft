@@ -576,19 +576,15 @@ fn parameter_set(p: &egui::Painter, xf: &Xf, ps: &sch::ParameterSet, font: &sch:
         if let Some(text) = value.filter(|_| xf.len(look::DIFF_PAIR_TEXT_H) >= 3.0) {
             text_in(p, xf, &look::diff_pair_font(), look::diff_pair_text_at(ps.at, ps.angle), text, look::DIFF_PAIR_TEXT_H, Align2::CENTER_CENTER, ps.angle, ink);
         }
-        return;
+    } else {
+        let l = look::directive(ps.at, ps.angle);
+        let s = Stroke::new(1.0 + glow_px(), rgb(DIRECTIVE));
+        p.line_segment(l.stem.map(|q| xf.p(q)), s);
+        p.circle_stroke(xf.p(l.circle.0), xf.len(l.circle.1), s);
+        text_in(p, xf, &font.face, l.circle.0, "i", font.height(), Align2::CENTER_CENTER, 0.0, rgb(DIRECTIVE));
     }
-    let l = look::directive(ps.at, ps.angle);
-    let h = font.height();
-    let s = Stroke::new(1.0 + glow_px(), rgb(DIRECTIVE));
-    p.line_segment(l.stem.map(|q| xf.p(q)), s);
-    p.circle_stroke(xf.p(l.circle.0), xf.len(l.circle.1), s);
-    text_in(p, xf, &font.face, l.circle.0, "i", h, Align2::CENTER_CENTER, 0.0, rgb(DIRECTIVE));
-    let shown = ps.params.iter().filter(|q| SHOW_PARAMETERS.load(std::sync::atomic::Ordering::Relaxed) && !ps.hidden.contains(&q.name)).map(|q| format!("{}={}", q.name, q.value));
-    let mut at = l.label;
-    for line in std::iter::once(ps.name.clone()).filter(|n| !n.is_empty()).chain(shown) {
-        text_in(p, xf, &font.face, at, &line, h, align(l.anchor), 0.0, rgb(DIRECTIVE));
-        at = at - coppercraft_model::geom::pt(0, h);
+    for l in look::parameter_set_lines(ps, value, font.height(), SHOW_PARAMETERS.load(std::sync::atomic::Ordering::Relaxed)) {
+        text_in(p, xf, &font.face, l.at, &l.text, l.size, align(l.anchor), 0.0, rgb(DIRECTIVE));
     }
 }
 

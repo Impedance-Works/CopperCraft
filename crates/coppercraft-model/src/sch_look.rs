@@ -201,9 +201,13 @@ pub fn power_port(pp: &PowerPort) -> PowerLook {
     PowerLook { lines, ring, label, anchor }
 }
 
+// The sizes of the differential pair mark, here and in [`diff_pair_with`], were chosen by eye to be
+// like Altium's mark and clear of a wire 100 mil away. They are not measured from a file or drawing.
+
 /// A differential pair mark's line width: 8 mil, drawn like a thin sheet line.
 pub const DIFF_PAIR_W: Coord = 8 * 25_400;
-/// The value inside a differential pair mark: about 47 mil, in a bold sans face.
+/// The value inside a differential pair mark, in a bold sans face, and what is written beside the
+/// mark: 47 mil, so that two lines are as high as the mark.
 pub const DIFF_PAIR_TEXT_H: Coord = 47 * 25_400;
 /// The width of the open middle of the mark, between the two bends: 122 mil.
 const DIFF_PAIR_MID: Coord = 122 * 25_400;
@@ -321,24 +325,46 @@ pub fn blanket_box(b: &crate::sch::Blanket, value: Option<&str>) -> Rect {
     r
 }
 
-/// The box a parameter set directive covers as drawn: the pair mark's lines (with `value`), or the
-/// "i" stem, ring and its name and parameters, whichever way it is turned.
-pub fn parameter_set_box_with(p: &crate::sch::ParameterSet, value: Option<&str>) -> Rect {
-    if p.is_diff_pair() {
-        return diff_pair_with(p.at, p.angle, value).iter().flatten().copied().collect();
-    }
-    let l = directive(p.at, p.angle);
-    let mut r: Rect = l.stem.iter().copied().collect();
-    r = r.union(Rect::new(l.circle.0, l.circle.0).inflate(l.circle.1));
-    let h = TEXT_H;
-    let mut at = l.label;
-    let shown = p.params.iter().filter(|q| !p.hidden.contains(&q.name)).map(|q| format!("{}={}", q.name, q.value));
-    for line in std::iter::once(p.name.clone()).filter(|n| !n.is_empty()).chain(shown) {
-        let place = LabelPlace { text: line, at, anchor: l.anchor, size: h, angle: 0.0, flipped: false };
-        r = r.union(crate::sch::label_rect(&place));
+/// What is written beside a parameter set directive in text of height `h`: its name, then with
+/// `params` those of its parameters that are not hidden. Beside a differential pair mark, with
+/// `value` in it, the lines are past its open end and off the wire, in the size of the value.
+pub fn parameter_set_lines(p: &crate::sch::ParameterSet, value: Option<&str>, h: Coord, params: bool) -> Vec<LabelPlace> {
+    const MIL: f64 = 25_400.0;
+    let pair = p.is_diff_pair();
+    let in_mark = pair && value.is_some() && crate::impedance::param_label(&p.params).as_deref() == value;
+    let twice = |n: &str| in_mark && n.eq_ignore_ascii_case("Impedance");
+    let shown = p.params.iter().filter(|q| params && !p.only_mark() && !p.hidden.contains(&q.name) && !twice(&q.name)).map(|q| format!("{}={}", q.name, q.value));
+    let lines: Vec<String> = std::iter::once(p.name.clone()).filter(|n| !n.is_empty() && !pair).chain(shown).collect();
+    let (mut at, anchor, h) = if pair {
+        let end = diff_pair_with(Point::ZERO, 0.0, value)[0].iter().map(|q| q.x).max().unwrap_or(0) as f64 + 14.0 * MIL;
+        let (sn, cs) = p.angle.to_radians().sin_cos();
+        let off = 6.0 * MIL;
+        let dir = (p.angle / 90.0).round().rem_euclid(4.0) as usize;
+        let anchor = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)][dir];
+        let first = if dir < 2 { DIFF_PAIR_TEXT_H * (lines.len() as Coord - 1).max(0) } else { 0 };
+        let at = p.at + Point { x: (end * cs - off * sn).round() as Coord, y: (end * sn + off * cs).round() as Coord + first };
+        (at, anchor, DIFF_PAIR_TEXT_H)
+    } else {
+        let l = directive(p.at, p.angle);
+        (l.label, l.anchor, h)
+    };
+    lines.into_iter().map(|text| {
+        let place = LabelPlace { text, at, anchor, size: h, angle: 0.0, flipped: false };
         at = at - Point { x: 0, y: h };
-    }
-    r
+        place
+    }).collect()
+}
+
+/// The box a parameter set directive covers as drawn: the pair mark's lines (with `value`), or the
+/// "i" stem and ring, and what is written beside it, whichever way it is turned.
+pub fn parameter_set_box_with(p: &crate::sch::ParameterSet, value: Option<&str>) -> Rect {
+    let mark: Rect = if p.is_diff_pair() {
+        diff_pair_with(p.at, p.angle, value).iter().flatten().copied().collect()
+    } else {
+        let l = directive(p.at, p.angle);
+        l.stem.iter().copied().collect::<Rect>().union(Rect::new(l.circle.0, l.circle.0).inflate(l.circle.1))
+    };
+    parameter_set_lines(p, value, TEXT_H, true).iter().fold(mark, |r, l| r.union(crate::sch::label_rect(l)))
 }
 
 /// [`parameter_set_box_with`] using the value in the directive's own `Impedance`, if one is set.

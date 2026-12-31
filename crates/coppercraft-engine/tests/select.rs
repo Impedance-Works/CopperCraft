@@ -185,10 +185,25 @@ fn a_differential_pair_marks_click_box_covers_its_longer_mark_with_a_value() {
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     s.run("sch.place.wire", json!({"sheet": 0, "points": [[at.x, at.y], [at.x + 1000 * mil, at.y]]})).unwrap();
     let id = id(s.run("sch.place.directives.parameter_set", json!({"sheet": 0, "at": [at.x, at.y], "name": "DIFFPAIR", "params": {"DifferentialPair": "USB", "Impedance": "100R diff"}})).unwrap());
-    // This point lies on the longer mark only: past the plain mark's 224 mil end.
+    // This point lies on the longer mark only: past the plain mark's 224 mil end by more than the
+    // tolerance.
     let loner = coppercraft_model::geom::pt(at.x + 240 * mil, at.y + 39 * mil);
-    s.run("edit.select.toggle_selection", json!({"sheet": 0, "at": [loner.x, loner.y]})).unwrap();
+    s.run("edit.select.toggle_selection", json!({"sheet": 0, "at": [loner.x, loner.y], "tolerance": "1mil"})).unwrap();
     assert_eq!(s.selection, vec![sel(id)]);
+}
+
+/// The directive as its command places it, which has no name.
+#[test]
+fn a_placed_differential_pair_directive_is_selected_on_its_mark() {
+    for polarity in ["positive", "negative"] {
+        let mut s = coppercraft_engine::session();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.wire", json!({"sheet": 0, "points": [["1000mil", "1000mil"], ["2000mil", "1000mil"]]})).unwrap();
+        let id = id(s.run("sch.place.directives.differential_pair", json!({"sheet": 0, "at": ["1000mil", "1000mil"], "name": "USB", "polarity": polarity})).unwrap());
+        // Over the ring of other directives.
+        s.run("edit.select.toggle_selection", json!({"sheet": 0, "at": ["1127mil", "1076mil"], "tolerance": "1mil"})).unwrap();
+        assert_eq!(s.selection, vec![sel(id)], "{polarity}");
+    }
 }
 
 #[test]
