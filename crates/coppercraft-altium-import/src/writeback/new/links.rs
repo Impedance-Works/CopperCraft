@@ -4,10 +4,10 @@
 //! of the last unit placed, as on every board from Altium that was looked at. A design that does not
 //! follow its sheet symbols has none in its paths: `\PART`.
 
-use super::{BTreeMap, BTreeSet, Report};
+use super::{BTreeMap, BTreeSet, Report, altium_id};
 use coppercraft_connect::{channels, top, variants};
 use coppercraft_model::pcb::{Board, Component};
-use coppercraft_model::sch::{Component as Part, Kind, Symbol};
+use coppercraft_model::sch::{Component as Part, Kind, Sheet, Symbol};
 use coppercraft_model::{Id, Project};
 
 /// What the sheets written so far called their parts and sheet symbols, and what the next one needs
@@ -19,7 +19,7 @@ pub(super) struct Links {
     /// The harness types the ports and sheet entries of the sheet being written carry, by item and
     /// entry.
     pub carried: BTreeMap<(usize, usize), String>,
-    /// Unique ids that are in use on the sheet being written.
+    /// Unique ids that are in use, on any sheet.
     pub ids: BTreeSet<String>,
     /// The drawing of each unit on the sheets, by [`unit_key`] and unit. Altium keeps every unit's
     /// pins under each placed one.
@@ -35,10 +35,19 @@ fn unit_key(c: &Part, designator: &str) -> UnitKey {
     (designator.into(), c.lib_ref.clone(), c.part_count)
 }
 
+/// The ids the parts of `sheet` have from Altium, which no new object may get.
+pub(super) fn native_ids(sheet: &Sheet) -> impl Iterator<Item = String> {
+    sheet.items.iter().filter_map(|it| match &it.kind {
+        Kind::Component(c) if !c.unique_id.is_empty() => Some(altium_id(&c.unique_id)),
+        _ => None,
+    })
+}
+
 impl Links {
     pub fn of(project: &Project) -> Links {
         let mut links = Links::default();
         links.draw_units(project);
+        links.ids = project.sheets.iter().flat_map(|s| native_ids(s)).collect();
         links
     }
 
