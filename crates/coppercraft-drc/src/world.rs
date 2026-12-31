@@ -92,7 +92,7 @@ pub enum Keep {
 }
 
 /// The keepouts and board cutouts of `cx`'s board. What the Clearance rules see of a line is added to
-/// `cx.infos`. A line for some kinds of object only is left out: nothing here knows of kinds.
+/// `cx.infos`.
 fn keepouts(cx: &mut Ctx) -> Vec<KeepOut> {
     let board = cx.board;
     let all: Vec<usize> = (0..cx.copper.count()).collect();
