@@ -134,6 +134,7 @@ const KICAD: &str = "/Applications/KiCad/KiCad.app/Contents/SharedSupport";
 fn kicad_standard_libraries_import() {
     let root = Path::new(KICAD);
     if !root.exists() {
+        coppercraft_skips::skip("kicad_standard_libraries_import", "KiCad's installed libraries");
         return;
     }
     let (fps, syms) = (root.join("footprints"), root.join("symbols"));
@@ -168,6 +169,7 @@ fn kicad_standard_libraries_import() {
 fn kicad_footprint_folders_pass_drc_alone() {
     let root = Path::new(KICAD).join("footprints");
     if !root.exists() {
+        coppercraft_skips::skip("kicad_footprint_folders_pass_drc_alone", "KiCad's installed libraries");
         return;
     }
     let (mut n, mut bad) = (0, vec![]);
@@ -196,6 +198,7 @@ fn kicad_footprint_folders_pass_drc_alone() {
 fn kicad_symbol_libraries_convert() {
     let root = Path::new(KICAD).join("symbols");
     if !root.exists() {
+        coppercraft_skips::skip("kicad_symbol_libraries_convert", "KiCad's installed libraries");
         return;
     }
     for lib in ["Device", "Amplifier_Operational", "MCU_Microchip_ATmega", "Connector_Generic", "Regulator_Linear", "74xx"] {

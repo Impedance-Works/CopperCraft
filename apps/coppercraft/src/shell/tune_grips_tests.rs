@@ -77,6 +77,16 @@ fn dragging_the_end_handle_shortens_the_run() {
 }
 
 #[test]
+fn the_end_handle_slides_out_onto_the_straight_track_beside_the_run() {
+    let (mut s, id) = shell("22mm", Some("0.5mm"));
+    let was = base(&s, id);
+    assert!(was.end.x < 18 * MM, "there is straight track past the run");
+    drag(&mut s, was.end, pt(19 * MM, was.end.y));
+    assert!(base(&s, id).end.x > was.end.x + MM / 2, "the run reaches further along the track");
+    assert_eq!(s.session.undo.len(), 1);
+}
+
+#[test]
 fn escape_during_a_drag_changes_nothing() {
     let (mut s, id) = shell("22mm", Some("0.5mm"));
     let before = (*s.session.project.boards[0]).clone();

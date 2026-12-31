@@ -330,6 +330,7 @@ fn examples_route_again_no_worse_than_the_baseline() {
     };
     writeln!(std::io::stderr(), "{said}").unwrap();
     if !all {
+        coppercraft_skips::skip("examples_route_again_no_worse_than_the_baseline", "COPPERCRAFT_ROUTE_BOARDS=all");
         return;
     }
     let mut now = BTreeMap::new();

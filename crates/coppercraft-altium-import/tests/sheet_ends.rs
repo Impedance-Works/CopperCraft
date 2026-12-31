@@ -369,7 +369,12 @@ fn projects() -> Vec<PathBuf> {
 #[test]
 fn real_sheets_keep_every_end_on_its_step() {
     let mut found = vec![];
-    for (n, f) in projects().into_iter().enumerate() {
+    let files = projects();
+    if files.is_empty() {
+        coppercraft_skips::skip("real_sheets_keep_every_end_on_its_step", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for (n, f) in files.into_iter().enumerate() {
         let was = import(&f).unwrap().project;
         let (files, _) = render_new(&was).unwrap();
         let mut moved = was.clone();

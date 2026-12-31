@@ -223,6 +223,10 @@ fn corpus_files_compare() {
     if coppercraft_altium::corpus_dir().is_some() {
         assert!(!files.is_empty(), "corpus folder exists but contains no documents");
     }
+    if files.is_empty() {
+        coppercraft_skips::skip("corpus_files_compare", "COPPERCRAFT_CORPUS");
+        return;
+    }
     let (mut records, mut unparsed) = (0, 0);
     for (n, path) in files.iter().enumerate() {
         let same = compare::document(path, path).unwrap();

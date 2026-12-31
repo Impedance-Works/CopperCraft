@@ -16,6 +16,7 @@ rayon = "1.12"
 
 [dev-dependencies]
 coppercraft-drc = { path = "../coppercraft-drc" }
+coppercraft-skips = { path = "../coppercraft-skips" }
 coppercraft-engine = { path = "../coppercraft-engine" }
 coppercraft-gerber = { path = "../coppercraft-gerber" }
 serde_json.workspace = true

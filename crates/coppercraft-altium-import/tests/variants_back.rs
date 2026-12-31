@@ -456,7 +456,12 @@ fn what_a_line_cannot_hold_is_named() {
 /// line more in each variant. Only counts are printed.
 #[test]
 fn corpus_variants_take_an_edit() {
-    for prj in coppercraft_altium::corpus_files(&["PrjPcb"]) {
+    let files = coppercraft_altium::corpus_files(&["PrjPcb"]);
+    if files.is_empty() {
+        coppercraft_skips::skip("corpus_variants_take_an_edit", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for prj in files {
         let mut p = import(&prj).unwrap().project;
         let bytes = std::fs::read(&prj).unwrap();
         assert!(render(&p, &prj).unwrap().0[0].1 == bytes, "an untouched project file changed");
@@ -701,7 +706,12 @@ fn an_alternate_without_a_pin_of_the_part_is_left_out() {
 /// every sheet, board and symbol that was there stays as it was. Only counts are printed.
 #[test]
 fn corpus_alternates_are_added() {
-    for prj in coppercraft_altium::corpus_files(&["PrjPcb"]) {
+    let files = coppercraft_altium::corpus_files(&["PrjPcb"]);
+    if files.is_empty() {
+        coppercraft_skips::skip("corpus_alternates_are_added", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for prj in files {
         let mut p = import(&prj).unwrap().project;
         // The alternate is drawn as the part is, but turned and moved: it always has a place.
         let on_grid = |c: &Component| c.symbol.pins.iter().flat_map(|q| [q.at, q.hot()]).all(|q| q.x % (10 * NM_PER_MIL) == 0 && q.y % (10 * NM_PER_MIL) == 0);

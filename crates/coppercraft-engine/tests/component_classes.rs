@@ -269,8 +269,13 @@ fn arrange_by_sheet_makes_the_class_its_rooms_use() {
 /// Altium named them.
 #[test]
 fn corpus_rooms_find_their_classes() {
+    let files = coppercraft_altium::corpus_files(&["PrjPcb"]);
+    if files.is_empty() {
+        coppercraft_skips::skip("corpus_rooms_find_their_classes", "COPPERCRAFT_CORPUS");
+        return;
+    }
     let (mut boards, mut classes, mut members, mut on_board, mut rooms, mut found, mut sheets, mut same_name, mut same_parts, mut refused) = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-    for prj in coppercraft_altium::corpus_files(&["PrjPcb"]) {
+    for prj in files {
         let mut s = coppercraft_engine::session();
         if s.run("project.import_altium", json!({"path": prj})).is_err() {
             continue;
