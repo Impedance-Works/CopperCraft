@@ -5,5 +5,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 scripts/ci/gate-tools.sh tests
 export PATH="$HOME/test-readers/bin:$PATH"
+# Whole example boards are routed again except for a pull request: route_boards.py says so in the log.
+COPPERCRAFT_ROUTE_BOARDS=$(python3 scripts/ci/route_boards.py)
+export COPPERCRAFT_ROUTE_BOARDS
 
 exec xvfb-run -a python3 scripts/ci/side_by_side.py --locked --workspace --no-fail-fast "$@"

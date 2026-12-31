@@ -1172,6 +1172,7 @@ dependencies = [
  "coppercraft-pour",
  "rstar",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

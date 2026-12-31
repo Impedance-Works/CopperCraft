@@ -30,6 +30,12 @@ def usage(err):
         mb = int(re.search(r"Maximum resident set size \(kbytes\): (\d+)", err).group(1)) / 1e3
     return secs, mb
 
+def counters(err):
+    """The CPU seconds and the instructions retired (macOS only) that /usr/bin/time -l wrote."""
+    cpu = re.search(r"([\d.]+) user\s+([\d.]+) sys", err)
+    done = re.search(r"(\d+)\s+instructions retired", err)
+    return {"cpu": float(cpu[1]) + float(cpu[2]) if cpu else 0.0, "instructions": int(done[1]) if done else 0}
+
 def timed(cmd):
     """Run cmd under /usr/bin/time; return (ok, seconds, peak MB, stdout); ok is None on a timeout."""
     full = [*TIME, *cmd]
