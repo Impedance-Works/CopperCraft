@@ -146,6 +146,20 @@ fn edit_delete_after_undoing_a_pour_restore_finds_the_selected_pour() {
 }
 
 #[test]
+fn edit_delete_refuses_a_deleted_union_member_again() {
+    let mut s = coppercraft_engine::session();
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    let r = s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[0, 0], ["1mm", 0], ["2mm", 0]], "width": "0.2mm"})).unwrap();
+    let ids = r["ids"].as_array().unwrap();
+    let (a, b) = (ids[0].as_u64().unwrap(), ids[1].as_u64().unwrap());
+    s.run("pcb.tools.convert.create_union_from_selected_objects", json!({"board": 0, "items": [a, b]})).unwrap();
+    s.run("edit.delete", json!({"items": [{"in": "board", "board": 0, "id": a}]})).unwrap();
+    assert_eq!(s.project.boards[0].unions.len(), 1, "the union stays");
+    let e = s.run("edit.delete", json!({"items": [{"in": "board", "board": 0, "id": a}]})).unwrap_err().to_string();
+    assert!(e.contains(&format!("no item {a}")), "{e}");
+}
+
+#[test]
 fn deleting_a_big_selection_checks_each_id_once() {
     use std::time::{Duration, Instant};
     let mut s = coppercraft_engine::session();

@@ -596,8 +596,6 @@ fn targets(s: &Session, t: Targets) -> Result<Vec<Sel>> {
                             .chain(b.components.iter().map(|c| c.id))
                             .chain(b.arrays.iter().map(|a| a.id))
                             .chain(b.shelved.iter().map(|i| i.id))
-                            .chain(b.unions.iter().flat_map(|u| u.members.iter().copied()))
-                            .chain(b.tunings.iter().flat_map(|t| t.members()))
                             .collect()
                     })
                 });
