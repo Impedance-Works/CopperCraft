@@ -252,7 +252,7 @@ impl State {
     /// Take the projects off the list whose temporary folder was cleaned away, unless pinned.
     fn forget_temporary(&mut self) {
         let is_gone = |home: &Self, p: &PathBuf| home.pictures.card(p).is_some_and(|c| c.missing == Some(pictures::NO_FOLDER)) && temporary(p);
-        if !self.recent.iter().any(|p| is_gone(self, p) && !self.pinned.contains(p)) {
+        if !self.recent.iter().any(|p| is_gone(self, p)) {
             return;
         }
         self.reload();
@@ -1250,7 +1250,7 @@ mod tests {
     }
 
     /// A pin set in another window stops this window taking a cleaned temporary project off the
-    /// list.
+    /// list; taking the pin off there lets it go.
     #[test]
     fn a_gone_temporary_project_pinned_elsewhere_stays() {
         let dir = scratch("gone-pin");
@@ -1283,6 +1283,12 @@ mod tests {
         assert_eq!(after.recent(), [project.clone()], "a pinned project from the other window was dropped");
         assert_eq!(after.pinned, [project.clone()]);
         assert!(picture.is_file(), "its picture went with it");
+        other.toggle_pin(&project);
+        stale.home.forget_temporary();
+        stale.home.pictures.settle();
+        let after = State::at(Some(data.clone()), true);
+        assert!(after.recent().is_empty() && after.pinned.is_empty(), "a project unpinned in the other window stayed");
+        assert!(!picture.is_file(), "its picture stayed after it was forgotten");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
