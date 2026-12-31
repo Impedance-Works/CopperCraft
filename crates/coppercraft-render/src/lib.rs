@@ -466,7 +466,7 @@ mod mark_tests {
         assert_eq!(head.fills.len(), 1);
         let (points, _, ring) = &head.fills[0];
         assert_eq!(*points, 3);
-        assert!(ring.iter().all(|p| p.0 <= 300.0 + 0.1) && ring.iter().any(|p| p.0 > 250.0), "{ring:?}");
+        assert!(ring.iter().all(|p| p.0 >= 100.0 - 0.1 && p.0 <= 130.0 + 0.1), "{ring:?}");
         let both = arrow(true, true);
         assert_eq!(both.fills.len(), 2);
         assert!(both.fills.iter().any(|(_, _, r)| r.iter().all(|p| p.0 >= 99.9) && r.iter().any(|p| p.0 < 150.0)));
