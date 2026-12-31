@@ -156,7 +156,7 @@ impl PadArray {
         let (prefix, first) = split_name(&self.name);
         let spots = layout(&self.params(0, Point::ZERO, mm)).map_err(|e| e.to_string())?;
         let layer = if hole.is_some() { pcb::Layer::MultiLayer } else { pcb::Layer::Copper(0) };
-        Ok((first.unwrap_or(next)..).zip(spots).map(|(n, (at, angle))| pcb::Pad { name: format!("{prefix}{n}"), at, angle, layer, shape, size, bottom: None, mid: None, expansion: Default::default(), hole: hole.clone(), net: None }).collect())
+        Ok((first.unwrap_or(next)..).zip(spots).map(|(n, (at, angle))| pcb::Pad { name: format!("{prefix}{n}"), at, angle, layer, shape, size, bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: hole.clone(), net: None }).collect())
     }
 
     /// pcb.place.pad_array's params with the first pad (or the centre) at `at`.

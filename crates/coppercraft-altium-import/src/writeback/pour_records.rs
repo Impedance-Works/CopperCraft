@@ -119,16 +119,20 @@ pub(super) fn blind_in_bottom_part(b: &Board) -> bool {
 }
 
 /// Read the pads of `reference` as import revision `rev` did: before [`crate::pcb::MID_REV`]
-/// without their own inner size, and before [`crate::pcb::LAYERS_REV`] without one from a size for
-/// each layer. So a board that never had it does not flatten the file's.
+/// without their own inner size, before [`crate::pcb::LAYERS_REV`] without one from a size for each
+/// layer, and before [`crate::pcb::MID_LAYERS_REV`] without one for each inner layer. So a board
+/// that never had them does not flatten the file's.
 pub(super) fn forget_mids(reference: &mut Board, doc: &PcbDoc, rev: u32) {
     let forget = |it: &mut Item, mirror: bool| {
         let layers = it.origin.as_ref().and_then(|o| doc.pads().get(o.index as usize)).is_some_and(|a| a.stack_mode() == 2);
-        if let Kind::Pad(p) = &mut it.kind
-            && (rev < crate::pcb::MID_REV || layers)
-        {
-            // Turning a bottom part's sides over kept the board's top size, which stood in for it.
-            p.mid = p.bottom.filter(|b| rev >= crate::pcb::MID_REV && mirror && *b != (p.shape, p.size));
+        if let Kind::Pad(p) = &mut it.kind {
+            if rev < crate::pcb::MID_LAYERS_REV {
+                p.mid_layers = None;
+            }
+            if rev < crate::pcb::MID_REV || (layers && rev < crate::pcb::LAYERS_REV) {
+                // Turning a bottom part's sides over kept the board's top size, which stood in for it.
+                p.mid = p.bottom.filter(|b| rev >= crate::pcb::MID_REV && mirror && *b != (p.shape, p.size));
+            }
         }
     };
     reference.items.iter_mut().for_each(|it| forget(it, false));
@@ -171,10 +175,65 @@ fn inner_unread(a: &ap::Pad, then: &Pad) -> bool {
     }
 }
 
-/// Write the inner layers of pad `i`, whose edit from `b` to `a` its middle fields
-/// cannot take: it has a size for each layer, or inner copper the project never read. False, with
-/// nothing done, for any other pad.
-pub(super) fn write_inner((doc, i): (&mut PcbDoc, usize), a: &Pad, b: &Pad, any: &mut bool, report: &mut Report, file: &str) -> bool {
+/// Set Mid-Layer `m` of `t` to `value`, with sizes swapped as the record's slot runs along Y.
+fn set_inner(t: &mut ap::Pad, m: u8, value: (PadShape, Point), turned: bool) -> bool {
+    let (shape, size) = value;
+    let (x, y) = if turned { (size.y, size.x) } else { (size.x, size.y) };
+    t.set_inner_layer(m, (ap::nm_to_units(x), ap::nm_to_units(y)), shape_code(shape) as u8, corner(shape) as u8)
+}
+
+/// Put every inner layer of new pad `t` from `p`: each inner layer of the board in `copper` gets
+/// its own, and the rest of Altium's 30 mid layers the pad's uniform inner shape.
+pub(super) fn write_all_inner(t: &mut ap::Pad, p: &Pad, copper: &[u8]) {
+    let turned = t.slot_along_y();
+    let fallback = p.mid.unwrap_or((p.shape, p.size));
+    for m in 1..=30u8 {
+        let id = m + 1;
+        let value = copper.iter().position(|&c| c == id).filter(|&k| k > 0 && k + 1 < copper.len()).map_or(fallback, |k| p.inner_at(k));
+        set_inner(t, m, value, turned);
+    }
+}
+
+/// Write the inner layers that differ between `b` and `a` for the board's inner layers in `copper`.
+fn write_layers(t: &mut ap::Pad, a: &Pad, b: &Pad, copper: &[u8]) -> Result<bool, ()> {
+    let turned = t.slot_along_y();
+    let mut wrote = false;
+    for (k, &id) in copper.iter().enumerate() {
+        if k == 0 || k + 1 >= copper.len() {
+            continue;
+        }
+        let Some(m) = id.checked_sub(1).filter(|m| (1..=30).contains(m)) else { continue };
+        if a.inner_at(k) != b.inner_at(k) {
+            if !set_inner(t, m, a.inner_at(k), turned) {
+                return Err(());
+            }
+            wrote = true;
+        }
+    }
+    Ok(wrote)
+}
+
+/// Write the inner layers of pad `i`, whose edit from `b` to `a` its middle fields cannot take:
+/// it has a size for each layer, or inner copper the project never read. False, with nothing
+/// done, for any other pad.
+pub(super) fn write_inner((doc, i): (&mut PcbDoc, usize), a: &Pad, b: &Pad, any: &mut bool, report: &mut Report, file: &str, (rev, copper): (u32, &[u8])) -> bool {
+    let layers = doc.pads()[i].stack_mode() == 2;
+    let listed = a.mid_layers.is_some() || b.mid_layers.is_some();
+    if listed || (rev >= crate::pcb::MID_LAYERS_REV && layers) {
+        let collapse = a.mid_layers.is_none() && b.mid_layers.is_some();
+        if listed && !collapse {
+            match write_layers(&mut doc.pads_mut()[i], a, b, copper) {
+                Ok(wrote) => *any |= wrote,
+                Err(()) => report.warnings.push(format!("{file}: the inner layer sizes of pad {} were not written back: its record has no room for them (make it a full stack in Altium, then edit it here)", a.name)),
+            }
+        } else if collapse || mid(a) != mid(b) {
+            let (shape, size) = mid(a);
+            let size = if doc.pads()[i].slot_along_y() { (size.y, size.x) } else { (size.x, size.y) };
+            doc.pads_mut()[i].set_inner_layers((ap::nm_to_units(size.0), ap::nm_to_units(size.1)), shape_code(shape) as u8, corner(shape) as u8);
+            *any = true;
+        }
+        return true;
+    }
     let first = crate::pcb::first_apart(doc, &doc.pads()[i]);
     let t = &mut doc.pads_mut()[i];
     let unread = inner_unread(t, b);

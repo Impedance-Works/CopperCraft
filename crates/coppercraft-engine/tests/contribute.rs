@@ -133,7 +133,7 @@ fn private_part(models: &Path) -> Part {
     };
     let pad = |id: u64, name: &str, x: f64| pcb::Item {
         id: Id(id), origin: origin.clone(), net: Some(pcb::NetId(3)),
-        kind: pcb::Kind::Pad(pcb::Pad { name: name.into(), at: pt(mm(x), 0), angle: 0.0, layer: pcb::Layer::Copper(1), shape: pcb::PadShape::Rect, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(pcb::NetId(3)) }),
+        kind: pcb::Kind::Pad(pcb::Pad { name: name.into(), at: pt(mm(x), 0), angle: 0.0, layer: pcb::Layer::Copper(1), shape: pcb::PadShape::Rect, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: Some(pcb::NetId(3)) }),
     };
     let body = pcb::Body { layer: pcb::Layer::Mechanical(13), height: mm(2.0), params: vec![param("Project", SECRET)], origin: origin.clone(), ..pcb::Body::for_model(vec![pt(0, 0), pt(mm(1.0), 0), pt(mm(1.0), mm(1.0))], None) };
     Part {

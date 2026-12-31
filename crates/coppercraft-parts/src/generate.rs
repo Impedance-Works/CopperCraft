@@ -426,7 +426,7 @@ pub fn jst_ph(pins: usize) -> Part {
             layer: Layer::MultiLayer,
             shape: if i == 0 { PadShape::Rect } else { PadShape::RoundRect(100) },
             size: pt(mm(1.2), mm(1.75)),
-            bottom: None, mid: None, expansion: Default::default(),
+            bottom: None, mid: None, mid_layers: None, expansion: Default::default(),
             hole: Some(Hole { diameter: mm(0.75), slot: None, plated: true }),
             net: None,
         }));

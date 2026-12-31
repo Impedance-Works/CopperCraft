@@ -1382,7 +1382,7 @@ fn pads_on_no_net_get_the_names_kicad_gives_them() {
     for (i, designator) in ["R1", "R2", "R3"].into_iter().enumerate() {
         let pad = |name: &str, x: f64| {
             let net = (name == "2" && i < 2).then_some(pcb::NetId(0));
-            let pad = pcb::Pad { name: name.into(), at: pt(mm(x), mm(0.0)), angle: 0.0, layer: pcb::Layer::Copper(0), shape: pcb::PadShape::Rect, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net };
+            let pad = pcb::Pad { name: name.into(), at: pt(mm(x), mm(0.0)), angle: 0.0, layer: pcb::Layer::Copper(0), shape: pcb::PadShape::Rect, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net };
             pcb::Item { id: Id(60 + u64::from(x > 0.0)), origin: None, net: None, kind: pcb::Kind::Pad(pad) }
         };
         let footprint = pcb::Footprint { name: "R".into(), description: String::new(), items: vec![pad("1", -1.0), pad("2", 1.0)], bodies: vec![] };
@@ -1421,7 +1421,7 @@ fn with_board(mut p: Project) -> Project {
     for (k, n) in nl.nets.iter().enumerate() {
         n.pins.iter().for_each(|x| parts.entry(x.designator.clone()).or_default().push((x.pin.clone(), k)));
     }
-    let pad = |name: &str, x: usize, net: usize| pcb::Item { id: Id(0), origin: None, net: (net != usize::MAX).then_some(NetId(net as u32)), kind: pcb::Kind::Pad(Pad { name: name.into(), at: pt(mm(2.0 * x as f64), 0), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None }) };
+    let pad = |name: &str, x: usize, net: usize| pcb::Item { id: Id(0), origin: None, net: (net != usize::MAX).then_some(NetId(net as u32)), kind: pcb::Kind::Pad(Pad { name: name.into(), at: pt(mm(2.0 * x as f64), 0), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: None }) };
     // Every part has both pads, as one symbol of a repeated sheet names one footprint for all of them.
     for pins in parts.values_mut() {
         for n in ["1", "2"] {

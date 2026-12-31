@@ -13,7 +13,7 @@ const MM: i64 = 1_000_000;
 fn land(name: &str, n: usize, long: f64) -> pcb::Footprint {
     let pad = |i: usize| pcb::Pad {
         name: (i + 1).to_string(), at: pt(if i < n / 2 { -3 * MM } else { 3 * MM }, -((i % n.div_ceil(2)) as i64) * MM), angle: 0.0, layer: pcb::Layer::Copper(0), shape: pcb::PadShape::Rect,
-        size: pt((long * 1e6) as i64, MM / 2), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None,
+        size: pt((long * 1e6) as i64, MM / 2), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: None,
     };
     let items = (0..n).map(|i| pcb::Item { id: Id(i as u64 + 1), origin: None, net: None, kind: pcb::Kind::Pad(pad(i)) }).collect();
     pcb::Footprint { name: name.into(), description: "Invented".into(), items, bodies: vec![] }

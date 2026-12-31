@@ -327,6 +327,7 @@ Pad.expansion:Expansion skip_serializing_if=Expansion::is_empty
 Pad.hole:Option<Hole>
 Pad.layer:Layer
 Pad.mid:Option<(PadShape,Point)> skip_serializing_if=Option::is_none
+Pad.mid_layers:Option<Vec<(PadShape,Point)>> skip_serializing_if=Option::is_none
 Pad.name:String
 Pad.net:Option<NetId>
 Pad.shape:PadShape

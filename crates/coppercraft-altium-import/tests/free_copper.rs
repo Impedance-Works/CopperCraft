@@ -106,7 +106,7 @@ fn drawings_on_the_keepout_layer_are_flagged_as_keepouts() {
 
 #[test]
 fn a_pour_has_its_copper() {
-    let pad = Pad { name: "1".into(), at: pt(10 * MM, 10 * MM), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(2 * MM, 2 * MM), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(1)) };
+    let pad = Pad { name: "1".into(), at: pt(10 * MM, 10 * MM), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(2 * MM, 2 * MM), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: Some(NetId(1)) };
     let pour = |name: &str, x, order| Kind::Pour(Pour { name: name.into(), layer: Layer::Copper(0), outline: square(x, 5, 12), net: Some(NetId(0)), order, remove_islands: false, settings: Default::default(), fill: Default::default(), poured: 0 });
     let mut b = board(vec![(Some(1), Kind::Pad(pad)), (Some(0), pour("Left", 5, 0)), (Some(0), pour("Right", 25, 1))]);
     let (_, r) = written(&project(b.clone()));

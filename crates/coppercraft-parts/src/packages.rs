@@ -9,7 +9,7 @@ use coppercraft_model::geom::mm as nm;
 use coppercraft_model::pcb::{self, Expansion, Footprint, Layer, Pad, PadShape};
 
 fn pad(name: &str, at: (f64, f64), size: (f64, f64), shape: PadShape, expansion: Expansion) -> pcb::Kind {
-    pcb::Kind::Pad(Pad { name: name.into(), at: mms(at.0, at.1), angle: 0.0, layer: Layer::Copper(0), shape, size: mms(size.0, size.1), bottom: None, mid: None, expansion, hole: None, net: None })
+    pcb::Kind::Pad(Pad { name: name.into(), at: mms(at.0, at.1), angle: 0.0, layer: Layer::Copper(0), shape, size: mms(size.0, size.1), bottom: None, mid: None, mid_layers: None, expansion, hole: None, net: None })
 }
 
 fn rect_pad(name: &str, at: (f64, f64), size: (f64, f64)) -> pcb::Kind {

@@ -123,8 +123,17 @@ pub fn board_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
         // A comparison gives the pours and tracks of an older import what was not read, and it the
         // tuning patterns.
         pcb::ISLANDS_REV | pcb::OWN_REV | TUNING_REV => None,
+        pcb::MID_LAYERS_REV => inner_layers(fresh),
         _ => Some(OTHERWISE.into()),
     })
+}
+
+/// Pads did not have a size on each inner layer before `MID_LAYERS_REV`.
+fn inner_layers(fresh: &Project) -> Option<String> {
+    use coppercraft_model::pcb::{Item, Kind};
+    let layered = |i: &Item| matches!(&i.kind, Kind::Pad(p) if p.mid_layers.is_some());
+    let b = fresh.boards.iter().find(|b| b.items.iter().chain(&b.shelved).any(|i| layered(i)) || b.components.iter().any(|c| c.footprint.items.iter().any(|i| layered(i))))?;
+    Some(format!("this design was imported by an older CopperCraft, which kept one inner size for every inner layer of the pads of {}; import it again", b.name))
 }
 
 /// Vias covered only by a solder mask rule were left open before `TENT_REV`.

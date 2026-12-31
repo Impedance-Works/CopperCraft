@@ -19,7 +19,7 @@ fn item(id: u64, net: Option<u32>, kind: Kind) -> Item {
 fn footprint(name: &str, pads: i64, id: u64) -> Footprint {
     let mut f = Footprint { name: name.into(), description: format!("{name} of {pads}"), ..Default::default() };
     for k in 0..pads {
-        let pad = Pad { name: (k + 1).to_string(), at: pt(k * MM, 0), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(MM / 2, MM / 2), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(0)) };
+        let pad = Pad { name: (k + 1).to_string(), at: pt(k * MM, 0), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(MM / 2, MM / 2), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: Some(NetId(0)) };
         f.items.push(item(id + k as u64, Some(0), Kind::Pad(pad)));
     }
     f.items.push(item(id + 50, None, Kind::Track { layer: Layer::TopOverlay, a: pt(0, MM), b: pt(pads * MM, MM), width: 150_000 }));

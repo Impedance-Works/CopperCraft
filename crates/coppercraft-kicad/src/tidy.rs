@@ -427,7 +427,7 @@ mod tests {
 
     fn pad(paste: Option<i64>) -> Pad {
         let expansion = Expansion { paste, ..Default::default() };
-        Pad { name: "1".into(), at: Point::ZERO, angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: at(1_000_000, 1_000_000), bottom: None, mid: None, expansion, hole: None, net: None }
+        Pad { name: "1".into(), at: Point::ZERO, angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: at(1_000_000, 1_000_000), bottom: None, mid: None, mid_layers: None, expansion, hole: None, net: None }
     }
 
     #[test]

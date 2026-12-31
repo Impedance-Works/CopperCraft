@@ -51,7 +51,7 @@ pub(super) fn usbc(d: &mut Dims) -> Result<Footprint, String> {
     }
     let hole = |diameter: f64, slot: Option<f64>, plated: bool| Some(Hole { diameter: nm(diameter), slot: slot.map(nm), plated });
     let mut pad = |name: &str, at: (f64, f64), size: (f64, f64), angle: f64, shape: PadShape, hole: Option<Hole>| {
-        it.add(pcb::Kind::Pad(Pad { name: name.into(), at: mms(at.0, at.1), angle, layer: Layer::MultiLayer, shape, size: mms(size.0, size.1), bottom: None, mid: None, expansion: Default::default(), hole, net: None }));
+        it.add(pcb::Kind::Pad(Pad { name: name.into(), at: mms(at.0, at.1), angle, layer: Layer::MultiLayer, shape, size: mms(size.0, size.1), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole, net: None }));
     };
     // The slots run along Y: the pad's length is turned 90 degrees, and its slot with it.
     for x in [-slot_x, slot_x] {

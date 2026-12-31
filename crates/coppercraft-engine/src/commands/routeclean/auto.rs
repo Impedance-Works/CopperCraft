@@ -213,8 +213,7 @@ pub(super) fn only_near(b: &mut pcb::Board, net: Option<pcb::NetId>, near: &Near
     let counts = |c: &pcb::Component, i: &pcb::Item| own(i.net) || match &i.kind {
         pcb::Kind::Pad(p) => own(p.net) || {
             // Its corners however it is turned, on any layer, and a hole wider than it.
-            let sizes = [Some(p.size), p.bottom.map(|s| s.1), p.mid.map(|s| s.1)];
-            let reach = sizes.into_iter().flatten().map(|s| s.x + s.y).max().unwrap_or(0) + p.hole.as_ref().map_or(0, |h| h.diameter + h.slot.unwrap_or(0));
+            let reach = p.sides().into_iter().map(|(_, s)| s.x + s.y).max().unwrap_or(0) + p.hole.as_ref().map_or(0, |h| h.diameter + h.slot.unwrap_or(0));
             let at = c.placement.apply(p.at);
             !near.touching(Rect::new(at, at).inflate(reach)).is_empty()
         },

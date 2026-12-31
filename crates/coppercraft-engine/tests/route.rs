@@ -16,7 +16,7 @@ pub fn p(x: f64, y: f64) -> Point {
 pub fn part(s: &mut Session, des: &str, at: Point, net: u32, size: f64, through: bool) {
     let (cid, pid) = (s.project.new_id(), s.project.new_id());
     let (layer, hole) = if through { (Layer::MultiLayer, Some(Hole { diameter: mm(size / 2.0), slot: None, plated: true })) } else { (Layer::Copper(0), None) };
-    let pad = Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer, shape: PadShape::Round, size: p(size, size), bottom: None, mid: None, expansion: Default::default(), hole, net: Some(NetId(net)) };
+    let pad = Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer, shape: PadShape::Round, size: p(size, size), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole, net: Some(NetId(net)) };
     let footprint = Footprint { name: "PAD".into(), description: String::new(), items: vec![Item { id: pid, origin: None, net: Some(NetId(net)), kind: Kind::Pad(pad) }], bodies: vec![] };
     let c = Component { part: Default::default(), id: cid, origin: None, designator: des.into(), placement: BoardPlacement { at, rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false };
     s.project.boards[0].components.push(c.into());
@@ -185,7 +185,7 @@ fn soic(s: &mut Session) {
     for n in 1..=8u32 {
         let (x, y) = if n <= 4 { (-1.905 + 1.27 * (n - 1) as f64, -2.7) } else { (1.905 - 1.27 * (n - 5) as f64, 2.7) };
         let net = if [2, 4, 7].contains(&n) { 1 } else { 0 };
-        let pad = Pad { name: n.to_string(), at: p(x, y), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: p(0.6, 1.5), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) };
+        let pad = Pad { name: n.to_string(), at: p(x, y), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: p(0.6, 1.5), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) };
         items.push(Item { id: s.project.new_id(), origin: None, net: Some(NetId(net)), kind: Kind::Pad(pad) });
     }
     let footprint = Footprint { name: "SOIC".into(), description: String::new(), items, bodies: vec![] };

@@ -368,6 +368,10 @@ pub struct Pad {
     /// Top-Middle-Bottom stack), when the pad has one; unset is the same as the top.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mid: Option<(PadShape, Point)>,
+    /// Different shape or size on each inner copper layer, top to bottom, when they differ; unset
+    /// uses `mid` on every inner layer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mid_layers: Option<Vec<(PadShape, Point)>>,
     /// Manual solder mask and paste expansions; unset follows the board rules.
     #[serde(default, skip_serializing_if = "Expansion::is_empty")]
     pub expansion: Expansion,
@@ -385,6 +389,7 @@ impl Pad {
             && self.size == other.size
             && self.bottom == other.bottom
             && self.mid == other.mid
+            && self.mid_layers == other.mid_layers
             && self.expansion == other.expansion
             && self.hole == other.hole
     }
@@ -398,6 +403,30 @@ impl Pad {
         std::mem::swap(&mut self.shape, &mut bottom.0);
         std::mem::swap(&mut self.size, &mut bottom.1);
         self.mid = (mid != (self.shape, self.size)).then_some(mid);
+    }
+
+    /// The shape and size on inner copper position `pos` (1 is the first inner layer after the
+    /// top), from `mid_layers` when it has one there, else `mid`, else the top.
+    pub fn inner_at(&self, pos: usize) -> (PadShape, Point) {
+        let own = pos.checked_sub(1).and_then(|k| self.mid_layers.as_ref()?.get(k).copied());
+        own.or(self.mid).unwrap_or((self.shape, self.size))
+    }
+
+    /// The shapes and sizes on the inner layers that differ from the top: each of `mid_layers`,
+    /// or `mid` alone when the pad has no per-layer list.
+    pub fn inner_sides(&self) -> Vec<(PadShape, Point)> {
+        match &self.mid_layers {
+            Some(v) if !v.is_empty() => v.clone(),
+            _ => self.mid.into_iter().collect(),
+        }
+    }
+
+    /// The shapes and sizes the pad has on its layers: top, inner layers and bottom.
+    pub fn sides(&self) -> Vec<(PadShape, Point)> {
+        let mut out = vec![(self.shape, self.size)];
+        out.extend(self.inner_sides());
+        out.extend(self.bottom);
+        out
     }
 }
 

@@ -396,7 +396,7 @@ mod tests {
     fn pad(name: &str, at: Point, size: Coord, hole: Option<Coord>) -> Item {
         let hole = hole.map(|d| Hole { diameter: d, slot: None, plated: true });
         let layer = if hole.is_some() { Layer::MultiLayer } else { Layer::Copper(0) };
-        item(1, None, pcb::Kind::Pad(Pad { name: name.into(), at, angle: 0.0, layer, shape: PadShape::Rect, size: pt(size, size), bottom: None, mid: None, expansion: Default::default(), hole, net: None }))
+        item(1, None, pcb::Kind::Pad(Pad { name: name.into(), at, angle: 0.0, layer, shape: PadShape::Rect, size: pt(size, size), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole, net: None }))
     }
 
     fn silk(id: u64, a: Point, b: Point) -> Item {

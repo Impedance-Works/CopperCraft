@@ -190,6 +190,7 @@ fn make_pad(name: String, at: Point, size: Point, shape: Option<&str>, hole: Opt
         size,
         bottom: None,
         mid: None,
+        mid_layers: None,
         expansion: Default::default(),
         hole: hole.map(|d| pcb::Hole { diameter: d, slot: None, plated: true }),
         net: None,
@@ -251,6 +252,9 @@ impl Stack {
         }
         // The inner layers and the bottom side: their own size and shape, or [0, 0] for the top's.
         let top = (pad.shape, pad.size);
+        if self.mid_size.is_some() || self.mid_shape.is_some() {
+            pad.mid_layers = None;
+        }
         for (what, size, shape, side) in [("inner layers", self.mid_size, &self.mid_shape, &mut pad.mid), ("bottom side", self.bottom_size, &self.bottom_shape, &mut pad.bottom)] {
             if size.is_none() && shape.is_none() {
                 continue;
@@ -271,6 +275,13 @@ impl Stack {
             for (what, key, side) in [("inner layers", "mid_size", pad.mid), ("bottom side", "bottom_size", pad.bottom)] {
                 if side.is_some_and(|(_, z)| h.diameter >= z.x.min(z.y)) {
                     return Err(Error::Refused(format!("pad {name}'s {what} must be bigger than its {:.2} mm hole both ways; give a larger `{key}`, or [0, 0] for the same as the top", h.diameter as f64 / 1e6)));
+                }
+            }
+            if let Some(layers) = &pad.mid_layers {
+                for (k, (_, z)) in layers.iter().enumerate() {
+                    if h.diameter >= z.x.min(z.y) {
+                        return Err(Error::Refused(format!("pad {name}'s inner layer {} must be bigger than its {:.2} mm hole both ways; give a larger `mid_size`, or [0, 0] for the same as the top", k + 1, h.diameter as f64 / 1e6)));
+                    }
                 }
             }
         }

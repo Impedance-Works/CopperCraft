@@ -17,7 +17,7 @@ fn on(net: u32, it: pcb::Item) -> pcb::Item {
     pcb::Item { net: Some(NetId(net)), ..it }
 }
 fn pad(name: &str, x: f64, y: f64, w: f64, h: f64) -> Pad {
-    Pad { name: name.into(), at: pt(mm(x), mm(y)), angle: 0.0, layer: TOP, shape: PadShape::Rect, size: pt(mm(w), mm(h)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None }
+    Pad { name: name.into(), at: pt(mm(x), mm(y)), angle: 0.0, layer: TOP, shape: PadShape::Rect, size: pt(mm(w), mm(h)), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: None }
 }
 fn sq(a: f64, b: f64) -> Vec<Point> {
     vec![pt(mm(a), mm(a)), pt(mm(b), mm(a)), pt(mm(b), mm(b)), pt(mm(a), mm(b))]

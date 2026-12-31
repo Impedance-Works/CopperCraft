@@ -65,7 +65,7 @@ fn part(s: &mut Session, designator: &str, x: f64, pads: &[(f64, f64)], drilled:
     let items = pads.iter().map(|p| {
         let hole = drilled.then_some(pcb::Hole { diameter: mm(0.5), slot: None, plated: true });
         let layer = if drilled { Layer::MultiLayer } else { Layer::Copper(0) };
-        let pad = pcb::Pad { name: "1".into(), at: pt(mm(p.0), mm(p.1)), angle: 0.0, layer, shape: pcb::PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole, net: None };
+        let pad = pcb::Pad { name: "1".into(), at: pt(mm(p.0), mm(p.1)), angle: 0.0, layer, shape: pcb::PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole, net: None };
         Item { id: s.project.new_id(), origin: None, net: None, kind: pcb::Kind::Pad(pad) }
     }).collect();
     let placement = BoardPlacement { at: pt(mm(x), mm(25.0)), rotation: 0.0, mirror: false };

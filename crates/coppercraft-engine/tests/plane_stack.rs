@@ -37,7 +37,7 @@ fn board() -> Session {
             let b = &mut s.project.boards[0];
             let net = b.nets.iter().position(|n| n.name == net).map(|i| coppercraft_model::pcb::NetId(i as u32));
             let hole = Hole { diameter: mm(0.8), slot: None, plated: true };
-            let pad = Pad { name: "1".into(), at: at((x, y)), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.5), mm(1.5)), bottom: None, mid: None, expansion: Default::default(), hole: Some(hole), net };
+            let pad = Pad { name: "1".into(), at: at((x, y)), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.5), mm(1.5)), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: Some(hole), net };
             b.items.push(Item { id, origin: None, net, kind: Kind::Pad(pad) }.into());
         }
     }

@@ -302,7 +302,7 @@ mod tests {
     use super::*;
 
     fn pad(name: &str, at: Point) -> Item {
-        let pad = Pad { name: name.into(), at, angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None };
+        let pad = Pad { name: name.into(), at, angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: None };
         Item { id: Id(1), origin: None, net: None, kind: pcb::Kind::Pad(pad) }
     }
 

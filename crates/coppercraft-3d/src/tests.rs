@@ -416,7 +416,7 @@ fn mask_openings_without_a_rule_are_those_of_the_gerbers() {
     b.rules.clear();
     let top = pcb::Layer::Copper(0);
     let kinds = [
-        pcb::Kind::Pad(pcb::Pad { name: "1".into(), at, angle: 0.0, layer: top, shape: pcb::PadShape::Round, size: coppercraft_model::geom::pt(1_000_000, 1_000_000), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None }),
+        pcb::Kind::Pad(pcb::Pad { name: "1".into(), at, angle: 0.0, layer: top, shape: pcb::PadShape::Round, size: coppercraft_model::geom::pt(1_000_000, 1_000_000), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: None }),
         pcb::Kind::Via(pcb::Via { at, diameter: 600_000, hole: 300_000, from: top, to: pcb::Layer::Copper(1), mask: pcb::ViaMask { open: pcb::Sides { top: true, bottom: false }, expansion: None, protection: None } }),
     ];
     for kind in kinds {
@@ -497,7 +497,7 @@ fn a_pad_with_a_hole_shows_copper_where_the_gerbers_have_it() {
             let shape = pcb::PadShape::Rect;
             let [size, under] = [top, bottom].map(|x| pt(mm(x), mm(x)));
             let hole = Some(pcb::Hole { diameter: mm(3.0), slot: None, plated });
-            let pad = pcb::Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer: pcb::Layer::MultiLayer, shape, size, bottom: Some((shape, under)), mid: None, expansion: Default::default(), hole, net: None };
+            let pad = pcb::Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer: pcb::Layer::MultiLayer, shape, size, bottom: Some((shape, under)), mid: None, mid_layers: None, expansion: Default::default(), hole, net: None };
             let items = vec![pcb::Item { id: coppercraft_model::Id(2), origin: None, net: None, kind: pcb::Kind::Pad(pad) }];
             let footprint = pcb::Footprint { name: "T".into(), description: String::new(), items, bodies: vec![] };
             let placement = BoardPlacement::from_xf(Placement { at: pt(mm(10.0), mm(10.0)), rotation: 0.0, mirror });

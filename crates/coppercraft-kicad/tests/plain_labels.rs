@@ -33,6 +33,7 @@ fn board(nets: &[&str]) -> Board {
             size: pt(mm(1.0), mm(1.0)),
             bottom: None,
             mid: None,
+            mid_layers: None,
             expansion: Default::default(),
             hole: None,
             net: Some(NetId(k as u32)),

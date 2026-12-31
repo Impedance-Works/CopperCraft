@@ -16,7 +16,7 @@ pub(crate) fn add(b: &mut Board, net: u32, kind: Kind) -> usize {
 }
 
 pub(crate) fn pad(b: &mut Board, net: u32, at: Point, layer: u8) {
-    add(b, net, Kind::Pad(Pad { name: "1".into(), at, angle: 0.0, layer: Layer::Copper(layer), shape: PadShape::Rect, size: pt(mm(0.6), mm(0.3)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) }));
+    add(b, net, Kind::Pad(Pad { name: "1".into(), at, angle: 0.0, layer: Layer::Copper(layer), shape: PadShape::Rect, size: pt(mm(0.6), mm(0.3)), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) }));
 }
 
 pub(crate) fn track(b: &mut Board, net: u32, a: Point, e: Point) {
@@ -332,7 +332,7 @@ fn vias_after_a_corner_are_reached_straight_on_and_the_clicks_again_give_the_sam
     let mut b = board();
     b.items.clear();
     for (net, y) in [(0, 10.25), (1, 9.75)] {
-        add(&mut b, net, Kind::Pad(Pad { name: "1".into(), at: p(3.0, y), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(1.0), mm(0.3)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) }));
+        add(&mut b, net, Kind::Pad(Pad { name: "1".into(), at: p(3.0, y), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(1.0), mm(0.3)), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) }));
     }
     let go = |steps: usize| {
         let mut r = InteractivePair::start(&b, &PairStart::At(p(3.0, 10.25)), None, SteerOptions { width: Some(273_500), ..Default::default() }).unwrap();
@@ -472,7 +472,7 @@ fn a_pair_turns_back_past_its_first_pads() {
     let mut b = board();
     b.items.clear();
     for (net, y) in [(0, 10.4), (1, 9.6)] {
-        let i = add(&mut b, net, Kind::Pad(Pad { name: "1".into(), at: p(3.0, y), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: p(1.0, 0.6), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) }));
+        let i = add(&mut b, net, Kind::Pad(Pad { name: "1".into(), at: p(3.0, y), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: p(1.0, 0.6), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) }));
         assert!(i < 2);
     }
     let (mut seen, mut stuck) = (0, vec![]);
@@ -500,7 +500,7 @@ fn a_pair_comes_round_from_a_way_out_away_from_the_cursor() {
     let mut b = board();
     b.items.clear();
     for (net, at) in [(0, p(14.8, 10.2)), (1, p(15.2, 9.8))] {
-        add(&mut b, net, Kind::Pad(Pad { name: "1".into(), at, angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: p(0.45, 0.45), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) }));
+        add(&mut b, net, Kind::Pad(Pad { name: "1".into(), at, angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: p(0.45, 0.45), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) }));
     }
     for r in b.rules.iter_mut().filter(|r| matches!(r.kind(), RuleKind::Clearance)) {
         r.set("GAP", "0.1mm");

@@ -173,9 +173,9 @@ fn clean_kind(k: &pcb::Kind) -> Option<pcb::Kind> {
         K::Arc { layer, arc, width } => K::Arc { layer: *layer, arc: *arc, width: *width },
         K::Via(pcb::Via { at, diameter, hole, from, to, mask }) => K::Via(pcb::Via { at: *at, diameter: *diameter, hole: *hole, from: *from, to: *to, mask: *mask }),
         K::Pad(p) => {
-            let pcb::Pad { name, at, angle, layer, shape, size, bottom, mid, expansion, hole, net: _ } = p;
+            let pcb::Pad { name, at, angle, layer, shape, size, bottom, mid, mid_layers, expansion, hole, net: _ } = p;
             let hole = hole.as_ref().map(|pcb::Hole { diameter, slot, plated }| pcb::Hole { diameter: *diameter, slot: *slot, plated: *plated });
-            K::Pad(pcb::Pad { name: name.clone(), at: *at, angle: *angle, layer: *layer, shape: *shape, size: *size, bottom: *bottom, mid: *mid, expansion: *expansion, hole, net: None })
+            K::Pad(pcb::Pad { name: name.clone(), at: *at, angle: *angle, layer: *layer, shape: *shape, size: *size, bottom: *bottom, mid: *mid, mid_layers: mid_layers.clone(), expansion: *expansion, hole, net: None })
         }
         K::Fill { layer, a, b, angle } => K::Fill { layer: *layer, a: *a, b: *b, angle: *angle },
         K::Region { layer, polygon, kind } => K::Region { layer: *layer, polygon: polygon.clone(), kind: *kind },

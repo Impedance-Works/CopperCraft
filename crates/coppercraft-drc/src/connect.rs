@@ -205,7 +205,7 @@ mod tests {
         let ring = vec![pt(mm(2.0), mm(2.0)), pt(mm(18.0), mm(2.0)), pt(mm(18.0), mm(18.0)), pt(mm(2.0), mm(18.0))];
         let pour = Pour { name: "A".into(), layer: Layer::Copper(0), outline: ring, net: Some(NetId(0)), order: 0, remove_islands: false, settings: Default::default(), fill: Default::default(), poured: 0 };
         b.items.push(Item { id: Id(1), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Pour(pour) }.into());
-        let pad = Pad { name: "1".into(), at: pt(mm(10.0), mm(10.0)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(0)) };
+        let pad = Pad { name: "1".into(), at: pt(mm(10.0), mm(10.0)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: Some(NetId(0)) };
         b.items.push(Item { id: Id(2), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Pad(pad) }.into());
         b
     }
@@ -348,7 +348,7 @@ mod tests {
         let mut items = vec![pad.into_inner()];
         for (k, (x, y)) in others.iter().enumerate() {
             let at = pt(mm(10.0 + x), mm(10.0 + y));
-            let pad = Pad { name: (k + 2).to_string(), at, angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(1)) };
+            let pad = Pad { name: (k + 2).to_string(), at, angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: Some(NetId(1)) };
             items.push(Item { id: Id(3 + k as u64), origin: None, net: Some(NetId(1)), kind: pcb::Kind::Pad(pad) });
         }
         b.components.push(pcb::Component { part: Default::default(),
@@ -375,7 +375,7 @@ mod tests {
         // The same pad belonging to another part is something the designer can move.
         let mut c = board();
         part(&mut c, &[]);
-        let other = Pad { name: "1".into(), at: pt(mm(11.4), mm(10.0)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(1)) };
+        let other = Pad { name: "1".into(), at: pt(mm(11.4), mm(10.0)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: Some(NetId(1)) };
         let mut second = (*c.components[0]).clone();
         second.id = Id(30);
         second.designator = "R1".into();

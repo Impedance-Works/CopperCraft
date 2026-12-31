@@ -19,7 +19,7 @@ fn pad(id: u64, name: &str, net: Option<NetId>, at: (f64, f64)) -> Item {
         id: Id(id),
         origin: None,
         net: None,
-        kind: pcb::Kind::Pad(Pad { name: name.into(), at: pt(mm(at.0), mm(at.1)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net }),
+        kind: pcb::Kind::Pad(Pad { name: name.into(), at: pt(mm(at.0), mm(at.1)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net }),
     }
 }
 
@@ -770,7 +770,7 @@ fn a_mask_sliver_has_the_area_between_its_pads() {
         id: Id(id),
         origin: None,
         net: None,
-        kind: pcb::Kind::Pad(Pad { name: name.into(), at: pt(mm(x), 0), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(0.3), mm(0.3)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None }),
+        kind: pcb::Kind::Pad(Pad { name: name.into(), at: pt(mm(x), 0), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(0.3), mm(0.3)), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: None }),
     };
     let footprint = pcb::Footprint { items: vec![pin(1, "1", 0.0), pin(2, "2", 0.5)], ..Default::default() };
     b.components = vec![Component { id: Id(10), origin: None, designator: "U1".into(), placement: Default::default(), footprint, params: vec![], unique_id: String::new(), locked: false, part: String::new() }].into_iter().map(Into::into).collect();

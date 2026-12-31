@@ -39,7 +39,12 @@ pub(super) fn fields(cv: &Conv, it: &Item, pl: Option<Placement>) -> Result<Vec<
             // The model's stacks are footprint sides; on a bottom part they land the other way up.
             let (fp_top, fp_bottom) = ((p.shape, p.size), p.bottom.unwrap_or((p.shape, p.size)));
             let ((ts, tz), (bs, bz)) = if pl.is_some_and(|pl| pl.mirror) { (fp_bottom, fp_top) } else { (fp_top, fp_bottom) };
-            let (ms, mz) = p.mid.unwrap_or(fp_top);
+            let (ms, mz) = if p.mid_layers.is_some() {
+                let main = cv.cx.copper.iter().position(|&id| id == 2).filter(|&k| k > 0 && k + 1 < cv.cx.copper.len());
+                main.map_or_else(|| p.mid_layers.as_ref().and_then(|v| v.first().copied()).or(p.mid).unwrap_or(fp_top), |k| p.inner_at(k))
+            } else {
+                p.mid.unwrap_or(fp_top)
+            };
             let hole = p.hole.as_ref();
             let tented = if pl.is_some_and(|pl| pl.mirror) { p.expansion.tented.swapped() } else { p.expansion.tented };
             vec![
@@ -88,9 +93,20 @@ pub(super) fn fields(cv: &Conv, it: &Item, pl: Option<Placement>) -> Result<Vec<
     })
 }
 
-/// Whether a pad's [`fields`] give the inner layers and the bottom the top's size and shape.
-pub(super) fn same_on_every_layer(f: &[f64]) -> bool {
-    f[5..8] == f[9..12] && f[5..8] == f[16..19] && f[8] == f[21] && f[8] == f[22]
+/// What Altium stack mode a pad needs: 0 one size on every layer, 1 top, middle and bottom, 2
+/// each inner layer its own. `mirror`: the part is on the bottom in the file.
+pub(super) fn stack_mode(p: &Pad, mirror: bool) -> u8 {
+    let top = (p.shape, p.size);
+    let bottom = p.bottom.unwrap_or(top);
+    let (board_top, board_bottom) = if mirror { (bottom, top) } else { (top, bottom) };
+    let own: Vec<(PadShape, Point)> = match &p.mid_layers {
+        Some(v) if !v.is_empty() => v.clone(),
+        _ => vec![p.mid.unwrap_or(top)],
+    };
+    if own.iter().any(|s| *s != own[0]) {
+        return 2;
+    }
+    if own[0] == board_top && board_bottom == board_top { 0 } else { 1 }
 }
 
 /// Altium's pad shape byte (rounded rectangles are 9 in the per-layer block).

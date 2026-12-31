@@ -99,7 +99,7 @@ mod tests {
     #[test]
     fn a_pad_with_its_own_net_is_copper_of_it() {
         let (mut b, net) = board();
-        let pad = pcb::Pad { name: "1".into(), at: pt(mm(9.0), mm(5.0)), angle: 0.0, layer: TOP, shape: pcb::PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(net) };
+        let pad = pcb::Pad { name: "1".into(), at: pt(mm(9.0), mm(5.0)), angle: 0.0, layer: TOP, shape: pcb::PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: Some(net) };
         b.items = vec![Item { id: Id(4), origin: None, net: None, kind: pcb::Kind::Pad(pad) }.into()];
         assert!(joins(&b, net, &[(pt(mm(9.0), mm(5.0)), TOP)]));
         assert!(!joins(&b, NetId(1), &[(pt(mm(9.0), mm(5.0)), TOP)]));

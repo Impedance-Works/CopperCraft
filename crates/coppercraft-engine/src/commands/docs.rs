@@ -530,7 +530,7 @@ mod reload_tests {
                 kind: pcb::Kind::Pad(pcb::Pad {
                     name: name.into(), at: pt(x, 0), angle: 0.0, layer: Layer::Copper(0),
                     shape: pcb::PadShape::Rect, size: pt(mm(1.0), mm(1.0)),
-                    bottom: None, mid: None, expansion: Default::default(), hole: None, net,
+                    bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net,
                 }),
             }).collect(),
             bodies: vec![],

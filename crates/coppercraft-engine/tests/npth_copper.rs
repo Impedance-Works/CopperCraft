@@ -28,7 +28,7 @@ fn session(sizes: [f64; 3], plated: bool, removed: &[u8]) -> Session {
     let [top, mid, bottom] = sizes.map(|x| pt(mm(x), mm(x)));
     let shape = PadShape::Rect;
     let hole = Some(Hole { diameter: mm(3.0), slot: None, plated });
-    let pad = Pad { name: "1".into(), at: AT, angle: 0.0, layer: Layer::MultiLayer, shape, size: top, bottom: Some((shape, bottom)), mid: Some((shape, mid)), expansion: Default::default(), hole, net: Some(PAD) };
+    let pad = Pad { name: "1".into(), at: AT, angle: 0.0, layer: Layer::MultiLayer, shape, size: top, bottom: Some((shape, bottom)), mid: Some((shape, mid)), mid_layers: None, expansion: Default::default(), hole, net: Some(PAD) };
     b.items = vec![Item { id, origin: None, net: Some(PAD), kind: Kind::Pad(pad) }.into()];
     if !removed.is_empty() {
         b.stripped = vec![Stripped { id, pad: None, layers: removed.iter().map(|l| Layer::Copper(*l)).collect() }];

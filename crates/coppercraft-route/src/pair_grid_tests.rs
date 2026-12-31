@@ -17,7 +17,7 @@ fn a_pair_leaves_from_under_a_ball_grid_array_on_vias_between_the_balls() {
             _ => 2,
         };
         let at = p(10.0 + f64::from(i), 6.0 + f64::from(j));
-        add(&mut b, net, Kind::Pad(Pad { name: "1".into(), at, angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(0.5), mm(0.5)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) }));
+        add(&mut b, net, Kind::Pad(Pad { name: "1".into(), at, angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(0.5), mm(0.5)), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) }));
     }
     for r in &mut b.rules {
         if matches!(r.kind(), RuleKind::Clearance) {
@@ -43,7 +43,7 @@ fn full_grid() -> Board {
     for (i, j) in (0..8).flat_map(|i| (0..8).map(move |j| (i, j))) {
         let net = if j == 3 && (i == 3 || i == 4) { i as u32 - 3 } else { 2 };
         let at = p(10.013 + f64::from(i), 6.027 + f64::from(j));
-        add(&mut b, net, Kind::Pad(Pad { name: "1".into(), at, angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(0.5), mm(0.5)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) }));
+        add(&mut b, net, Kind::Pad(Pad { name: "1".into(), at, angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(0.5), mm(0.5)), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) }));
         if net == 2 {
             add(&mut b, net, Kind::Via(coppercraft_model::pcb::Via { at: at + p(0.5, 0.5), diameter: mm(0.4), hole: mm(0.2), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }));
         }
@@ -85,7 +85,7 @@ fn vias_find_the_free_places_between_balls_on_the_layer_they_go_to() {
     b.items.retain(|i| !matches!(i.kind, Kind::Track { .. }));
     b.rules.push(coppercraft_model::rules::Rule::new(RuleKind::ViasUnderSmd, "ViasUnderSMD", 1));
     for (net, x) in [(0, 13.6), (1, 14.4)] {
-        add(&mut b, net, Kind::Pad(Pad { name: "1".into(), at: p(x, 2.0), angle: 0.0, layer: Layer::Copper(1), shape: PadShape::Rect, size: pt(mm(0.3), mm(0.6)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) }));
+        add(&mut b, net, Kind::Pad(Pad { name: "1".into(), at: p(x, 2.0), angle: 0.0, layer: Layer::Copper(1), shape: PadShape::Rect, size: pt(mm(0.3), mm(0.6)), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) }));
     }
     let size = SteerOptions { via: Some((mm(0.7), mm(0.2))), width: Some(mm(0.1)), gap: Some(mm(0.1)), ..Default::default() };
     let mut r = InteractivePair::start(&b, &PairStart::At(p(13.6, 2.0)), None, size).unwrap();

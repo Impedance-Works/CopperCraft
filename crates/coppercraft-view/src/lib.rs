@@ -592,6 +592,8 @@ pub enum PadSide {
     #[default]
     Top,
     Mid,
+    /// One inner copper position on the board, top is 0.
+    Inner(usize),
     Bottom,
 }
 
@@ -599,7 +601,13 @@ impl PadSide {
     pub fn of(b: &pcb::Board, active: Option<pcb::Layer>) -> Self {
         match (board_side(b, active), active) {
             (Some(true), _) => Self::Bottom,
-            (None, Some(pcb::Layer::Copper(_) | pcb::Layer::Plane(_))) => Self::Mid,
+            (None, Some(l @ (pcb::Layer::Copper(_) | pcb::Layer::Plane(_)))) => {
+                let layers = coppercraft_model::copper::layers(b);
+                match coppercraft_model::copper::position(&layers, l) {
+                    Some(pos) if pos > 0 && pos + 1 < layers.len() => Self::Inner(pos),
+                    _ => Self::Mid,
+                }
+            }
             _ => Self::Top,
         }
     }
@@ -607,9 +615,14 @@ impl PadSide {
     /// `k`, and when it is a pad with another shape or size on this side, with that.
     pub fn see(self, k: &pcb::Kind) -> std::borrow::Cow<'_, pcb::Kind> {
         let pcb::Kind::Pad(pad) = k else { return std::borrow::Cow::Borrowed(k) };
+        let top = (pad.shape, pad.size);
         let own = match self {
             Self::Top => None,
-            Self::Mid => pad.mid,
+            Self::Mid => pad.mid.or_else(|| pad.mid_layers.as_ref().and_then(|v| v.first().copied())),
+            Self::Inner(pos) => {
+                let own = pad.inner_at(pos);
+                (own != top).then_some(own)
+            }
             Self::Bottom => pad.bottom,
         };
         own.map_or(std::borrow::Cow::Borrowed(k), |(shape, size)| std::borrow::Cow::Owned(pcb::Kind::Pad(pcb::Pad { shape, size, ..pad.clone() })))

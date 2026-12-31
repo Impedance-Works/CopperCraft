@@ -70,13 +70,14 @@ pub(super) fn change(pad: &Pad, key: &str, v: &str) -> Value {
     let len = || with_unit(v, true);
     let number = || v.parse::<f64>().map_or_else(|_| json!(v), |n| json!(n));
     let side = |s: Option<(PadShape, coppercraft_model::geom::Point)>| s.map_or(pad.size, |s| s.1);
+    let inner = pad.mid.or_else(|| pad.mid_layers.as_ref().and_then(|v| v.first().copied()));
     match key {
         "x" => json!({"at": [len(), pad.at.y]}),
         "y" => json!({"at": [pad.at.x, len()]}),
         "w" => json!({"size": [len(), pad.size.y]}),
         "h" => json!({"size": [pad.size.x, len()]}),
-        "mid_w" => json!({"mid_size": [len(), side(pad.mid).y]}),
-        "mid_h" => json!({"mid_size": [side(pad.mid).x, len()]}),
+        "mid_w" => json!({"mid_size": [len(), side(inner).y]}),
+        "mid_h" => json!({"mid_size": [side(inner).x, len()]}),
         "bottom_w" => json!({"bottom_size": [len(), side(pad.bottom).y]}),
         "bottom_h" => json!({"bottom_size": [side(pad.bottom).x, len()]}),
         "hole" | "slot" => json!({key: len()}),
@@ -123,7 +124,7 @@ impl Shell {
             if let Some(on) = rows::toggle(ui, "Plated", "Copper lines the hole and joins the layers", hole.plated) {
                 set = Some(json!({"plated": on}));
             }
-            for (label, side, [w, h, size, key]) in [("Inner layers", pad.mid, ["mid_w", "mid_h", "mid_size", "mid_shape"]), ("Bottom side", pad.bottom, ["bottom_w", "bottom_h", "bottom_size", "bottom_shape"])] {
+            for (label, side, [w, h, size, key]) in [("Inner layers", inner, ["mid_w", "mid_h", "mid_size", "mid_shape"]), ("Bottom side", pad.bottom, ["bottom_w", "bottom_h", "bottom_size", "bottom_shape"])] {
                 shape(ui, label, (side.map(|s| s.0), Some("Same as top")), |k| set = Some(if k.is_empty() { json!({size: [0, 0]}) } else { json!({key: k}) }));
                 if let Some((_, z)) = side
                     && let Some((key, v)) = pair(ui, ("Size", "In mm"), &id, [(w, &mm_num(z.x), "W"), (h, &mm_num(z.y), "H")])

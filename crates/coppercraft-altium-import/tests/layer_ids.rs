@@ -178,7 +178,7 @@ fn drawn() -> Vec<Item> {
             kinds.push(Kind::Region { layer, polygon: square(pt(20 * MM, y), MM), kind: RegionKind::Copper });
         }
     }
-    let pad = |layer, x| Pad { name: "9".into(), at: pt(x, 50 * MM), angle: 0.0, layer, shape: PadShape::Round, size: pt(MM, MM), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None };
+    let pad = |layer, x| Pad { name: "9".into(), at: pt(x, 50 * MM), angle: 0.0, layer, shape: PadShape::Round, size: pt(MM, MM), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: None };
     kinds.extend([(Layer::Copper(0), 0), (Layer::Copper(3), 4 * MM)].map(|(l, x)| Kind::Pad(pad(l, x))));
     kinds.push(Kind::Via(Via { at: pt(8 * MM, 50 * MM), diameter: 600_000, hole: 300_000, from: Layer::Copper(0), to: Layer::Copper(3), mask: Default::default() }));
     kinds.into_iter().zip(900_000..).map(|(kind, id)| Item { id: Id(id), origin: None, net: None, kind }).collect()

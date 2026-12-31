@@ -184,7 +184,7 @@ cmd!(PLACE_SLOT, "pcb.place.slot", "Slot", "Place a routed slot: an elongated ho
         let ring = if a.plated { mm(1.0) } else { 0 };
         let kind = pcb::Kind::Pad(pcb::Pad {
             name: "SL".into(), at: a.at.pt(), angle: a.angle.rem_euclid(360.0), layer: pcb::Layer::MultiLayer, shape: pcb::PadShape::Round, size: pt(len + ring, w + ring),
-            bottom: None, mid: None, expansion: Default::default(), hole: Some(pcb::Hole { diameter: w, slot: Some(len), plated: a.plated }), net: None,
+            bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: Some(pcb::Hole { diameter: w, slot: Some(len), plated: a.plated }), net: None,
         });
         let out = super::board::push(s, a.board, a.net, kind)?;
         let b = board_mut(s, a.board)?;

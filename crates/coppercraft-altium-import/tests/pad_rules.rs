@@ -13,7 +13,7 @@ const MIL: i32 = 10_000;
 fn pad(id: u64, hole: Option<bool>, net: Option<NetId>, expansion: Expansion) -> Item {
     let hole = hole.map(|plated| Hole { diameter: 500_000, slot: None, plated });
     let layer = if hole.is_some() { Layer::MultiLayer } else { Layer::Copper(0) };
-    let p = Pad { name: id.to_string(), at: pt(0, 0), angle: 0.0, layer, shape: PadShape::Rect, size: pt(1_000_000, 1_000_000), bottom: None, mid: None, expansion, hole, net };
+    let p = Pad { name: id.to_string(), at: pt(0, 0), angle: 0.0, layer, shape: PadShape::Rect, size: pt(1_000_000, 1_000_000), bottom: None, mid: None, mid_layers: None, expansion, hole, net };
     Item { id: Id(id), origin: None, net, kind: Kind::Pad(p) }
 }
 

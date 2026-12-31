@@ -20,7 +20,7 @@ pub fn session() -> Session {
     b.rules = RuleSet::starter().rules;
     b.nets = vec![Net { name: "GND".into() }, Net { name: "SIG".into() }];
     let (cid, items) = (s.project.new_id(), [-1.5, 1.5].iter().enumerate().map(|(i, &x)| {
-        let pad = Pad { name: (i + 1).to_string(), at: p(x, 0.0), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: p(1.0, 1.0), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(1)) };
+        let pad = Pad { name: (i + 1).to_string(), at: p(x, 0.0), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: p(1.0, 1.0), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: Some(NetId(1)) };
         Item { id: s.project.new_id(), origin: None, net: Some(NetId(1)), kind: Kind::Pad(pad) }
     }).collect());
     let footprint = Footprint { name: "TWO".into(), description: String::new(), items, bodies: vec![] };

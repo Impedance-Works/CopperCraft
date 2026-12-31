@@ -31,7 +31,7 @@ fn diamond(x: f64, y: f64, r: f64) -> Vec<Point> {
 fn pad(id: u64, name: &str, net: Option<NetId>, x: f64, y: f64, ring: f64) -> pcb::Item {
     let hole = Some(Hole { diameter: mm(1.0), slot: None, plated: true });
     let size = mm(1.0 + 2.0 * ring);
-    item(id, None, Kind::Pad(Pad { name: name.into(), at: pt(mm(x), mm(y)), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(size, size), bottom: None, mid: None, expansion: Default::default(), hole, net }))
+    item(id, None, Kind::Pad(Pad { name: name.into(), at: pt(mm(x), mm(y)), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(size, size), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole, net }))
 }
 
 fn via(id: u64, net: Option<NetId>, x: f64, y: f64, from: Layer, to: Layer) -> pcb::Item {

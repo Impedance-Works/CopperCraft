@@ -47,7 +47,7 @@ pub fn extent(kind: &pcb::Kind) -> Option<Rect> {
         pcb::Kind::Via(v) => round(v.at, v.diameter),
         pcb::Kind::Pad(p) => {
             let hole = p.hole.as_ref().map_or(0, |h| h.diameter + h.slot.unwrap_or(0));
-            let size = [p.mid, p.bottom].into_iter().flatten().map(|(_, s)| s.x + s.y).fold(p.size.x + p.size.y, Coord::max);
+            let size = p.sides().into_iter().map(|(_, s)| s.x + s.y).fold(0, Coord::max);
             round(p.at, size + hole)
         }
         pcb::Kind::Region { polygon, .. } => polygon.outline.iter().map(|p| Rect::new(*p, *p)).reduce(Rect::union),

@@ -139,7 +139,7 @@ pub(super) fn place(f: &Fiducials, s: &Strips, r: &Rules, layers: &[Layer], warn
     }
     let index = f.chosen() | if s.level { 0 } else { UPRIGHT };
     let expansion = Expansion { mask: Some((mask - size) / 2), paste: Some(-size), tented: Default::default() };
-    let dot = |at: Point, layer: Layer| Kind::Pad(Pad { name: "Fiducial".into(), at, angle: 0.0, layer, shape: PadShape::Round, size: pt(size, size), bottom: None, mid: None, expansion, hole: None, net: None });
+    let dot = |at: Point, layer: Layer| Kind::Pad(Pad { name: "Fiducial".into(), at, angle: 0.0, layer, shape: PadShape::Round, size: pt(size, size), bottom: None, mid: None, mid_layers: None, expansion, hole: None, net: None });
     let kinds = spots.iter().flat_map(|p| layers.iter().map(|l| (dot(*p, *l), index))).collect();
     let fab = r.len("fiducial_inset");
     let advice = (inset != fab).then(|| format!("{} asks for fiducials {} mm from the panel edge on panels it assembles, and these are {} mm in. For that, set From edge to {} mm (fiducials.from_edge)", r.name, mm(fab), mm(inset), mm(fab)));

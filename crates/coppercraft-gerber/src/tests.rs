@@ -9,7 +9,7 @@ fn item(kind: Kind) -> Item {
 }
 
 fn pad(name: &str, at: Point, layer: Layer, shape: PadShape, size: Point, hole: Option<Hole>) -> Item {
-    item(Kind::Pad(Pad { name: name.into(), at, angle: 0.0, layer, shape, size, bottom: None, mid: None, expansion: Default::default(), hole, net: None }))
+    item(Kind::Pad(Pad { name: name.into(), at, angle: 0.0, layer, shape, size, bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole, net: None }))
 }
 
 fn comp(des: &str, placement: Placement, items: Vec<Item>) -> Component {

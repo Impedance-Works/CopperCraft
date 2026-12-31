@@ -90,7 +90,7 @@ fn a_rules_table_of_object_types_sets_the_gap_by_type() {
     rules[0].set("OBJECTCLEARANCES", "ClearanceObj_THPad-ClearanceObj_Poly:157480;ClearanceObj_Via-ClearanceObj_Poly:118110;ClearanceObj_Track-ClearanceObj_Hole:0");
     let (mut b, id) = board(rules);
     let via = Via { at: pt(mm(20.0), mm(7.5)), diameter: mm(0.6), hole: mm(0.3), from: TOP, to: Layer::Copper(1), mask: Default::default() };
-    let pad = |x: f64, hole| Kind::Pad(Pad { name: "1".into(), at: pt(mm(x), mm(7.5)), angle: 0.0, layer: if hole { Layer::MultiLayer } else { TOP }, shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: hole.then_some(coppercraft_model::pcb::Hole { diameter: mm(0.5), slot: None, plated: true }), net: None });
+    let pad = |x: f64, hole| Kind::Pad(Pad { name: "1".into(), at: pt(mm(x), mm(7.5)), angle: 0.0, layer: if hole { Layer::MultiLayer } else { TOP }, shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: hole.then_some(coppercraft_model::pcb::Hole { diameter: mm(0.5), slot: None, plated: true }), net: None });
     for (net, kind) in [(1, Kind::Via(via)), (2, pad(10.0, true)), (3, pad(30.0, false))] {
         let id = next_id(&b);
         b.items.push(Item { id, origin: None, net: Some(NetId(net)), kind }.into());

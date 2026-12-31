@@ -134,7 +134,7 @@ fn a_track_being_routed_lands_on_its_own_net_first() {
     let track = |layer: u8, y: Coord| pcb::Kind::Track { layer: pcb::Layer::Copper(layer), a: pt(30 * MM + OFF, y), b: pt(40 * MM + OFF, y), width: 250_000 };
     let middle = pt(20 * MM + OFF, 10 * MM + OFF);
     let corner = middle + pt(1_900_000, 400_000).rotated(30.0);
-    let pad = pcb::Pad { name: "1".into(), at: middle, angle: 30.0, layer: pcb::Layer::Copper(0), shape: pcb::PadShape::Rect, size: pt(4 * MM, MM), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(pcb::NetId(0)) };
+    let pad = pcb::Pad { name: "1".into(), at: middle, angle: 30.0, layer: pcb::Layer::Copper(0), shape: pcb::PadShape::Rect, size: pt(4 * MM, MM), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: Some(pcb::NetId(0)) };
     let b = &mut *s.session.project.boards[0];
     b.nets = ["A", "B"].map(|n| pcb::Net { name: n.into() }).to_vec();
     // The start is a via of A; B's via is nearer to the pad's corner than the pad's middle is.
@@ -305,7 +305,7 @@ const PAD: Point = Point { x: 20 * MM + OFF, y: 10 * MM + OFF };
 
 fn pad_at(at: Point, layer: pcb::Layer) -> pcb::Kind {
     let hole = (layer == pcb::Layer::MultiLayer).then_some(pcb::Hole { diameter: 500_000, slot: None, plated: true });
-    pcb::Kind::Pad(pcb::Pad { name: "1".into(), at, angle: 0.0, layer, shape: pcb::PadShape::Rect, size: pt(MM, MM), bottom: None, mid: None, expansion: Default::default(), hole, net: None })
+    pcb::Kind::Pad(pcb::Pad { name: "1".into(), at, angle: 0.0, layer, shape: pcb::PadShape::Rect, size: pt(MM, MM), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole, net: None })
 }
 
 fn via_at(at: Point, from: u8, to: u8) -> pcb::Kind {

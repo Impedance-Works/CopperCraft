@@ -276,7 +276,7 @@ fn usb_a_fp() -> (Footprint, Value) {
         it.add(tht(n, mms(x, 0.0), mm(1.5), mm(0.92), n == "1"));
     }
     for x in [-6.57, 6.57] {
-        it.add(pcb::Kind::Pad(Pad { name: "S1".into(), at: mms(x, -2.71), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: mms(3.0, 3.0), bottom: None, mid: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(2.3), slot: None, plated: true }), net: None }));
+        it.add(pcb::Kind::Pad(Pad { name: "S1".into(), at: mms(x, -2.71), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: mms(3.0, 3.0), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(2.3), slot: None, plated: true }), net: None }));
     }
     it.rect(-6.6, 1.5, 6.6, -12.5);
     let fp = it.finish("USB_A_Receptacle_THT_RightAngle", "USB-A receptacle, right angle, through hole; opening at the low Y edge");

@@ -635,7 +635,7 @@ fn a_selected_diagonal_track_is_outlined_as_a_capsule_not_its_box() {
 #[test]
 fn a_rotated_part_is_outlined_by_its_own_pads_not_an_axis_aligned_box() {
     let mm = 1_000_000;
-    let pad = |x: i64| pcb::Item { id: coppercraft_model::Id(0), origin: None, net: None, kind: pcb::Kind::Pad(pcb::Pad { name: "1".into(), at: pt(x, 0), angle: 0.0, layer: pcb::Layer::Copper(0), shape: pcb::PadShape::Rect, size: pt(mm * 8 / 10, mm * 6 / 10), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None }) };
+    let pad = |x: i64| pcb::Item { id: coppercraft_model::Id(0), origin: None, net: None, kind: pcb::Kind::Pad(pcb::Pad { name: "1".into(), at: pt(x, 0), angle: 0.0, layer: pcb::Layer::Copper(0), shape: pcb::PadShape::Rect, size: pt(mm * 8 / 10, mm * 6 / 10), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: None }) };
     let fp = pcb::Footprint { name: "0603".into(), items: vec![pad(-mm), pad(mm)], ..Default::default() };
     let placement = coppercraft_model::geom::BoardPlacement { at: pt(10 * mm, 10 * mm), rotation: 23.0, mirror: false };
     let c = pcb::Component { part: Default::default(), id: coppercraft_model::Id(5), origin: None, designator: "R203".into(), placement, footprint: fp, params: vec![], unique_id: "u".into(), locked: false };
@@ -696,7 +696,7 @@ fn pcb_labels_follow_copper_visibility_and_paint_order() {
             item(4, None, pcb::Kind::Fill { layer: pcb::Layer::TopSolder, a: pt(-mm, mm / 2), b: pt(mm, 3 * mm / 2), angle: 0.0 }),
             item(5, None, pcb::Kind::Pad(pcb::Pad {
                 name: "1".into(), at: pt(0, 0), angle: 0.0, layer: inner, shape: pcb::PadShape::Rect,
-                size: pt(2 * mm, mm), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None,
+                size: pt(2 * mm, mm), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: None,
             })),
         ],
         ..Default::default()
@@ -1024,7 +1024,7 @@ fn seen_kind_matches_render_placed_for_every_footprint_primitive() {
         pcb::Kind::Region { layer: pcb::Layer::Copper(0), polygon: coppercraft_model::geom::Polygon::new(vec![pt(0, 0), pt(mm, 0), pt(0, mm)]), kind: pcb::RegionKind::Copper },
         pcb::Kind::Pad(pcb::Pad {
             name: "1".into(), at: pt(0, 0), angle: 20.0, layer: pcb::Layer::Copper(0), shape: pcb::PadShape::Rect,
-            size: pt(mm, mm / 2), bottom: Some((pcb::PadShape::Round, pt(mm / 2, mm))), mid: None,
+            size: pt(mm, mm / 2), bottom: Some((pcb::PadShape::Round, pt(mm / 2, mm))), mid: None, mid_layers: None,
             expansion: Default::default(), hole: None, net: None,
         }),
         pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(mm, mm), text: "TOP".into(), height: mm / 2, stroke: mm / 20, angle: 10.0, mirror: false, font: Default::default(), text_box: None }),

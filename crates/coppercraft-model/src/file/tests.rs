@@ -32,7 +32,7 @@ fn component(id: u64, designator: &str, x: i64) -> pcb::Component {
                     layer: pcb::Layer::Copper(0),
                     shape: pcb::PadShape::RoundRect(25),
                     size: pt(mil(30.0), mil(35.0)),
-                    bottom: None, mid: None, expansion: Default::default(),
+                    bottom: None, mid: None, mid_layers: None, expansion: Default::default(),
                     hole: None,
                     net: Some(pcb::NetId(0)),
                 }),
@@ -855,8 +855,8 @@ fn pad_and_polygon_classes_are_one_stable_line_each() {
     // A file written before the number changed still opens; one from a later version is refused.
     let old = parse_board(&text.replacen("ccpcb 2", "ccpcb 1", 1), "board.ccpcb").unwrap();
     assert_eq!(board_text(&old).unwrap(), text);
-    let e = parse_board(&text.replacen("ccpcb 2", "ccpcb 6", 1), "board.ccpcb").unwrap_err().to_string();
-    assert!(e.contains("newer CopperCraft") && e.contains("`ccpcb 6`") && e.contains("`ccpcb 5`"), "{e}");
+    let e = parse_board(&text.replacen("ccpcb 2", "ccpcb 7", 1), "board.ccpcb").unwrap_err().to_string();
+    assert!(e.contains("newer CopperCraft") && e.contains("`ccpcb 7`") && e.contains("`ccpcb 6`"), "{e}");
 }
 
 /// A pad stays in its class only when it is still the same pad: same item id and geometry. A
@@ -866,7 +866,7 @@ fn pad_classes_follow_geometry_not_reused_item_ids() {
     let pad = |name: &str, x: i64| pcb::Pad {
         name: name.into(), at: pt(x, 0), angle: 0.0, layer: pcb::Layer::Copper(0),
         shape: pcb::PadShape::Rect, size: pt(1_000_000, 1_000_000),
-        bottom: None, mid: None, expansion: Default::default(), hole: None, net: None,
+        bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: None,
     };
     let with_pads = |id: u64, d: &str, pads: Vec<(u64, pcb::Pad)>| -> crate::Shared<pcb::Component> {
         let mut c = (*part(id, d)).clone();

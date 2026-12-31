@@ -248,7 +248,7 @@ cmd!(PLACE_PAD, "pcb.place.pad", "Pad", "Place a free pad (a test point, a mount
         let net = net_id(b, a.net);
         let shape = a.shape.pad();
         let n = b.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pad(_))).count() + 1;
-        let pad = pcb::Pad { name: a.name.unwrap_or_else(|| n.to_string()), at: a.at.pt(), angle: a.angle, layer: l, shape, size, bottom: None, mid: None, expansion: Default::default(), hole: a.hole.map(|h| pcb::Hole { diameter: h.0, slot: None, plated: true }), net };
+        let pad = pcb::Pad { name: a.name.unwrap_or_else(|| n.to_string()), at: a.at.pt(), angle: a.angle, layer: l, shape, size, bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: a.hole.map(|h| pcb::Hole { diameter: h.0, slot: None, plated: true }), net };
         b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Pad(pad) }.into());
         Ok(json!({"id": id.0}))
     });

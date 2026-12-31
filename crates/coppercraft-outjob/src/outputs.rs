@@ -605,7 +605,7 @@ mod order_number_tests {
     fn a_parts_centre_is_the_middle_of_its_pads_as_altium_writes_it() {
         use coppercraft_geom::{BoardPlacement, Placement, pt};
         use coppercraft_model::{Id, pcb};
-        let pad = |x, y, w| pcb::Item { id: Id(9), origin: None, net: None, kind: pcb::Kind::Pad(pcb::Pad { name: "1".into(), at: pt(x, y), angle: 0.0, layer: pcb::Layer::Copper(0), shape: pcb::PadShape::Rect, size: pt(w, 1_000_000), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None }) };
+        let pad = |x, y, w| pcb::Item { id: Id(9), origin: None, net: None, kind: pcb::Kind::Pad(pcb::Pad { name: "1".into(), at: pt(x, y), angle: 0.0, layer: pcb::Layer::Copper(0), shape: pcb::PadShape::Rect, size: pt(w, 1_000_000), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: None }) };
         let part = |mirror, items| pcb::Component {
             id: Id(1), origin: None, designator: "J1".into(),
             placement: BoardPlacement::from_xf(Placement { at: pt(10_000_000, 20_000_000), rotation: 30.0, mirror }),

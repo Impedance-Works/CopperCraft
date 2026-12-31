@@ -160,6 +160,51 @@ impl Pad {
         self.patch_size_shape(565, &[radius; 30]);
     }
 
+    /// Mid-Layer `m` (1..=30) of a pad with a size for each layer: its size, the plain shape code,
+    /// the real shape code from the block (9 for a rounded rectangle), and its corner radius.
+    /// None when `m` is out of range or the block is too short.
+    pub fn inner_layer(&self, m: u8) -> Option<(i32, i32, u8, u8, u8)> {
+        if !(1..=30).contains(&m) {
+            return None;
+        }
+        let raw = self.0.sub(5);
+        let s = self.size_and_shape()?;
+        let (x, y, code) = if m == 1 {
+            (self.mid_size_x(), self.mid_size_y(), self.mid_shape())
+        } else {
+            let k = usize::from(m - 2);
+            (s.size_x(k), s.size_y(k), s.shape(k))
+        };
+        let slot = usize::from(m);
+        let real = raw.get(532 + slot).copied().unwrap_or(0);
+        let radius = raw.get(564 + slot).copied().unwrap_or(0);
+        Some((x, y, code, real, radius))
+    }
+
+    /// Set Mid-Layer `m` (1..=30) of a pad with a size for each layer: its size, Altium shape code
+    /// (9 for a rounded rectangle) and corner radius. False when the block has no room for it.
+    pub fn set_inner_layer(&mut self, m: u8, (x, y): (i32, i32), shape: u8, radius: u8) -> bool {
+        if !(1..=30).contains(&m) {
+            return false;
+        }
+        let plain = if shape == shape::ROUNDED_RECT { shape::ROUND } else { shape };
+        let mut ok = true;
+        if m == 1 {
+            self.set_mid_size_x(x);
+            self.set_mid_size_y(y);
+            self.set_shapes(self.top_shape(), plain, self.bottom_shape());
+        } else {
+            let k = usize::from(m - 2);
+            ok &= self.patch_size_shape(4 * k, &x.to_le_bytes());
+            ok &= self.patch_size_shape(116 + 4 * k, &y.to_le_bytes());
+            ok &= self.patch_size_shape(232 + k, &[plain]);
+        }
+        let slot = usize::from(m);
+        ok &= self.patch_size_shape(532 + slot, &[shape]);
+        ok &= self.patch_size_shape(564 + slot, &[radius]);
+        ok
+    }
+
     /// How far the slot is turned from the pad's X axis, 0 up to 180 degrees, when the hole is a
     /// slot (longer than it is wide).
     pub fn slot_angle(&self) -> Option<f64> {

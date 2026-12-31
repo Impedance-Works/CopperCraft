@@ -188,7 +188,7 @@ impl Port {
         match kind {
             pcb::Kind::Via(v) => Some(Port { at: v.at, net, from: v.from, to: v.to, pad: None, reach: v.diameter / 2 }),
             pcb::Kind::Pad(p) => {
-                let size = [p.mid, p.bottom].into_iter().flatten().fold(p.size, |a, (_, b)| pt(b.x.max(a.x), b.y.max(a.y)));
+                let size = p.sides().into_iter().fold(p.size, |a, (_, b)| pt(b.x.max(a.x), b.y.max(a.y)));
                 Some(Port { at: p.at, net: p.net.or(net), from: p.layer, to: p.layer, pad: Some(p.clone()), reach: size.x.max(size.y) })
             }
             _ => None,
@@ -230,7 +230,10 @@ impl Port {
 fn in_pad(p: &pcb::Pad, layer: pcb::Layer, q: Point) -> bool {
     let top = (p.shape, p.size);
     if p.layer == pcb::Layer::MultiLayer && layer != pcb::Layer::Copper(0) {
-        [p.mid, p.bottom].into_iter().any(|s| in_shape(p, s.unwrap_or(top), q))
+        let mut inner = p.inner_sides();
+        inner.push(p.bottom.unwrap_or(top));
+        if inner.is_empty() { inner.push(top); }
+        inner.into_iter().any(|s| in_shape(p, s, q))
     } else {
         in_shape(p, top, q)
     }

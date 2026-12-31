@@ -17,7 +17,7 @@ fn line(layer: Layer, a: Point, b: Point) -> pcb::Item {
 }
 
 fn pad(layer: Layer, size: f64) -> Pad {
-    Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer, shape: PadShape::Rect, size: pt(mm(size), mm(size)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None }
+    Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer, shape: PadShape::Rect, size: pt(mm(size), mm(size)), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: None }
 }
 
 fn part(designator: &str, at: Point, items: Vec<pcb::Item>) -> pcb::Component {

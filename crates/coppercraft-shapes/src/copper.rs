@@ -88,8 +88,11 @@ impl Copper {
         let top = (pad.shape, pad.size);
         let (mid, bottom, mirror) = (pad.mid.unwrap_or(top), pad.bottom.unwrap_or(top), place.mirror());
         (0..n).map(move |p| {
-            let (shape, size) = if p + 1 == n && n > 1 { bottom } else if p > 0 { mid } else { top };
-            PadOn { at: if mirror { n - 1 - p } else { p }, shape, size, here: on.contains(&p) }
+            let at = if mirror { n - 1 - p } else { p };
+            // A per-layer list is in board order, the inner layer after the top first.
+            let own = if p > 0 && p + 1 < n { pad.mid_layers.as_ref().and_then(|v| v.get(at - 1).copied()) } else { None };
+            let (shape, size) = if p + 1 == n && n > 1 { bottom } else if p > 0 { own.unwrap_or(mid) } else { top };
+            PadOn { at, shape, size, here: on.contains(&p) }
         })
     }
 

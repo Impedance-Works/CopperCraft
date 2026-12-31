@@ -23,7 +23,7 @@ fn shell() -> Shell {
         let id = s.session.project.new_id();
         let items = [("1", -0.25, 0), ("2", 0.25, 1)].into_iter().map(|(name, y, net)| {
             let net = Some(NetId(net));
-            let pad = Pad { name: name.into(), at: p(0.0, y), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: p(1.0, 0.3), bottom: None, mid: None, expansion: Default::default(), hole: None, net };
+            let pad = Pad { name: name.into(), at: p(0.0, y), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: p(1.0, 0.3), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net };
             Item { id: s.session.project.new_id(), origin: None, net, kind: Kind::Pad(pad) }
         });
         let footprint = Footprint { name: des.into(), description: String::new(), items: items.collect(), bodies: vec![] };

@@ -23,7 +23,7 @@ pub(crate) fn part(s: &mut Session, des: &str, at: Point, size: (f64, f64), pads
     let items = pads
         .iter()
         .map(|(name, c, n)| {
-            let pad = Pad { name: (*name).into(), at: *c, angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: p(size.0, size.1), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(net(n)) };
+            let pad = Pad { name: (*name).into(), at: *c, angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: p(size.0, size.1), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: Some(net(n)) };
             Item { id: s.project.new_id(), origin: None, net: Some(net(n)), kind: Kind::Pad(pad) }
         })
         .collect();

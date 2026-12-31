@@ -217,9 +217,12 @@ fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, remove
             flagged = put_pad_flags(doc, cv, stream, n, &removed);
         }
         Kind::Pad(p) => {
+            let mode = stack_mode(p, pl.is_some_and(|pl| pl.mirror));
             let t = &mut doc.pads_mut()[n];
-            // Top, middle and bottom stack when the sides differ.
-            build::set_pad_mode(t, u8::from(!same_on_every_layer(&f)));
+            build::set_pad_mode(t, mode);
+            if mode == 2 {
+                write_all_inner(t, p, &cv.cx.copper);
+            }
             if let Some(slot) = p.hole.as_ref().and_then(|h| h.slot) {
                 build::set_pad_slot(t, ap::nm_to_units(slot), 0.0);
             }

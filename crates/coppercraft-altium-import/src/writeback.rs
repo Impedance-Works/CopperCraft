@@ -64,10 +64,10 @@ mod removing;
 
 pub use planes::NewPlanes;
 pub use new::{Models, export_library, export_new, export_new_with, render_library, render_new, render_new_with, there_and_back};
-use fields::{bars, corner, fields, fmt_float, fmt_mil, other_fields_differ, param, put, put_component, put_component_props, same_on_every_layer, set_bool, set_net, set_text_string, shape_code, special_text, true_type};
+use fields::{bars, corner, fields, fmt_float, fmt_mil, other_fields_differ, param, put, put_component, put_component_props, stack_mode, set_bool, set_net, set_text_string, shape_code, special_text, true_type};
 use carry::{carry, copper_keepouts, move_keepout, turn, v7_name};
 use carry::footprint_layer;
-use pour_records::{VERTEX_KEYS, add_pour, as_written, blind_in_bottom_part, corners, file_orders, forget_mids, own_bottom, pours_to_repour, vertex_no, voids, write_inner, write_orders, write_pour, write_shelf};
+use pour_records::{VERTEX_KEYS, add_pour, as_written, blind_in_bottom_part, corners, file_orders, forget_mids, own_bottom, pours_to_repour, vertex_no, voids, write_all_inner, write_inner, write_orders, write_pour, write_shelf};
 use adding::add_new;
 use removing::{close_up, delete, mid_ids, put_pad_flags, remove_at, removed_pads, warn_full_pads, write_pad_flags};
 pub(crate) use removing::object_id;
@@ -558,7 +558,7 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
     reference = read(doc);
     file_orders(board, &mut reference, doc, file);
     crate::params_from_schematic(sheets, &mut reference);
-    if board.imported < crate::pcb::LAYERS_REV {
+    if board.imported < crate::pcb::MID_LAYERS_REV {
         forget_mids(&mut reference, doc, board.imported);
     }
     classes::sync(board, &reference, doc, file, report);
@@ -692,9 +692,23 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
             }
         };
         let i = key.1 as usize;
+        let pad_mode = if stream == "Pads6" {
+            match (&it.kind, pl) {
+                (Kind::Pad(p), pl) => stack_mode(p, pl.is_some_and(|pl| pl.mirror)),
+                _ => 0,
+            }
+        } else {
+            0
+        };
         // A simple pad that gets a stack: the file's other layers may hold anything until then.
-        let restack = stream == "Pads6" && now != then && !same_on_every_layer(&now) && doc.pads()[i].stack_mode() == 0;
-        if stream == "Pads6" && [7, 11, 18].iter().any(|k| now[*k] == 9.0) && (restack || [7, 8, 11, 18, 21, 22].iter().any(|k| now[*k] != then[*k])) && doc.pads()[i].prim().sub(5).len() < 596 {
+        let restack = stream == "Pads6" && doc.pads()[i].stack_mode() == 0 && pad_mode > 0 && (now != then || pad_mode == 2);
+        let new_mode = if stream == "Pads6" {
+            let old = doc.pads()[i].stack_mode();
+            if restack { Some(pad_mode) } else if pad_mode == 2 && old < 2 { Some(2) } else { None }
+        } else {
+            None
+        };
+        if stream == "Pads6" && [7, 11, 18].iter().any(|k| now[*k] == 9.0) && (new_mode.is_some() || [7, 8, 11, 18, 21, 22].iter().any(|k| now[*k] != then[*k])) && doc.pads()[i].prim().sub(5).len() < 596 {
             warn(report, format!("Pads6 record {i} was not written back: this pad has no per-layer block to hold a rounded rectangle (make it rounded in Altium once, then edit it here)"));
             continue;
         }
@@ -730,7 +744,7 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
             }
         }
         // Most pads' inner layers are the record's middle fields (16 to 18); the others are written here.
-        let inner = if let (Kind::Pad(a), Kind::Pad(b)) = (&it.kind, &was.kind) { write_inner((doc, i), a, b, &mut any, report, file) } else { false };
+        let inner = if let (Kind::Pad(a), Kind::Pad(b)) = (&it.kind, &was.kind) { write_inner((doc, i), a, b, &mut any, report, file, (board.imported, &cv.cx.copper)) } else { false };
         // A via its rule covers has no flag for it: one opened here needs a mask of its own. A
         // board from before the rules were read was compared with the flags alone.
         if stream == "Vias6" && board.imported >= crate::pcb::TENT_REV && now[7..9] != then[7..9] {
@@ -753,9 +767,11 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
         if offset && (placed || doc.pads()[i].copper_offset().is_some()) && [0, 1, 2, 4, 12].iter().any(|k| now[*k] != then[*k]) {
             doc.pads_mut()[i].set_copper_at(now[0] as i32, now[1] as i32);
         }
-        // Altium reads the middle and bottom sizes only in a top, middle, bottom stack.
-        if restack {
-            ap::build::set_pad_mode(&mut doc.pads_mut()[i], 1);
+        // Altium reads the middle and bottom sizes only in a stack, and each inner layer's own only
+        // with a size for each layer.
+        if let Some(mode) = new_mode {
+            ap::build::set_pad_mode(&mut doc.pads_mut()[i], mode);
+            any = true;
         }
         if any {
             *report.changed.entry(stream.into()).or_default() += 1;

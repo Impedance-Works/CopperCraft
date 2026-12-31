@@ -6,7 +6,7 @@ use coppercraft_model::pcb::*;
 const FOUR: [Layer; 4] = [Layer::Copper(0), Layer::Copper(1), Layer::Copper(2), Layer::Copper(3)];
 
 fn pad(name: &str, layer: Layer, size: Point, hole: Option<Hole>) -> Pad {
-    Pad { name: name.into(), at: pt(1_000_000, 2_000_000), angle: 30.0, layer, shape: PadShape::Rect, size, bottom: None, mid: None, expansion: Default::default(), hole, net: None }
+    Pad { name: name.into(), at: pt(1_000_000, 2_000_000), angle: 30.0, layer, shape: PadShape::Rect, size, bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole, net: None }
 }
 
 fn item(id: u64, kind: Kind) -> Item {
@@ -79,6 +79,22 @@ fn inner_layers_take_the_pads_middle_size() {
     // On a two layer board there is no inner layer to use it.
     let two = Copper(FOUR[..2].to_vec());
     assert!(two.pad(&p, Place::FREE).all(|o| o.shape != PadShape::Round));
+}
+
+#[test]
+fn each_inner_layer_takes_its_own_size() {
+    let five: Vec<Layer> = (0..5).map(Layer::Copper).collect();
+    let copper = Copper(five);
+    let mut p = pad("1", Layer::MultiLayer, pt(900_000, 500_000), Some(Hole { diameter: 100_000, slot: None, plated: true }));
+    p.mid_layers = Some(vec![(PadShape::Round, pt(600_000, 600_000)), (PadShape::Rect, pt(400_000, 400_000)), (PadShape::Octagon, pt(200_000, 200_000))]);
+    let on: Vec<_> = copper.pad(&p, Place::FREE).map(|o| (o.at, o.shape, o.size)).collect();
+    assert_eq!(on, [
+        (0, PadShape::Rect, pt(900_000, 500_000)),
+        (1, PadShape::Round, pt(600_000, 600_000)),
+        (2, PadShape::Rect, pt(400_000, 400_000)),
+        (3, PadShape::Octagon, pt(200_000, 200_000)),
+        (4, PadShape::Rect, pt(900_000, 500_000)),
+    ]);
 }
 
 #[test]

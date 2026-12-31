@@ -14,7 +14,7 @@ fn a_pair_that_crosses_something_is_not_laid() {
     let p = |x: f64, y: f64| pt(mm(x), mm(y));
     let mut add = |id: u64, net: u32, kind: Kind| b.items.push(pcb::Item { id: Id(id), origin: None, net: Some(NetId(net)), kind }.into());
     for (id, net, x, y) in [(901, 0, 3.0, 10.4), (902, 1, 3.0, 9.6), (903, 0, 27.0, 10.4), (904, 1, 27.0, 9.6)] {
-        add(id, net, Kind::Pad(Pad { name: "1".into(), at: p(x, y), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(0.6), mm(0.3)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) }));
+        add(id, net, Kind::Pad(Pad { name: "1".into(), at: p(x, y), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(0.6), mm(0.3)), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) }));
     }
     let mut r = InteractivePair::start(&s.project.boards[0], &PairStart::At(p(3.0, 10.4)), None, SteerOptions::default()).unwrap();
     r.aim(p(27.0, 10.4));

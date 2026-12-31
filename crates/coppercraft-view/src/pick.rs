@@ -5,7 +5,7 @@ use super::{PadSide, board_side, layer_of, placed_kind, seen_kind, seg_dist, sha
 use coppercraft_model::geom::{Coord, Point, Rect, ring_area};
 use coppercraft_model::{Id, Shared};
 use coppercraft_model::flip::Flip;
-use coppercraft_model::pcb::{Board, Component, Item, Kind, Layer, NetId};
+use coppercraft_model::pcb::{Board, Component, Item, Kind, Layer, NetId, Pad};
 use std::collections::HashMap;
 
 /// The outlines that are expensive to build when picking on a dense board. Their geometry
@@ -55,8 +55,13 @@ impl Part {
         let texts = c.footprint.items.iter().filter(|i| matches!(i.kind, Kind::Text(_)));
         let texts = texts.filter_map(|i| if let Kind::Text(t) = placed_kind(c, &i.kind, flip, special) { (!t.text.trim().is_empty()).then(|| (i.id.0, Outline::new(text_ring(&t)))) } else { None });
         // A pad larger inside or at the bottom than on top is part of the body too.
-        let deep = c.footprint.items.iter().filter(|i| matches!(&i.kind, Kind::Pad(p) if p.bottom.is_some() || p.mid.is_some()));
-        let deep = deep.flat_map(|i| [PadSide::Mid, PadSide::Bottom].map(|s| s.see(&i.kind).into_owned())).filter_map(|k| shape::item_rings(&placed_kind(c, &k, flip, false), 0)).flatten();
+        let deep = c.footprint.items.iter().filter(|i| matches!(&i.kind, Kind::Pad(p) if p.bottom.is_some() || !p.inner_sides().is_empty()));
+        let deep = deep.flat_map(|i| {
+            let Kind::Pad(p) = &i.kind else { return vec![] };
+            let mut sides = p.inner_sides();
+            sides.extend(p.bottom);
+            sides.into_iter().map(|(shape, size)| Kind::Pad(Pad { shape, size, ..p.clone() })).collect::<Vec<_>>()
+        }).filter_map(|k| shape::item_rings(&placed_kind(c, &k, flip, false), 0)).flatten();
         let rings: Vec<_> = shape::component_rings(c, 0).into_iter().chain(deep).collect();
         Part { of: c.clone(), body: Outline::new(shape::hull(&rings)), texts: texts.collect() }
     }
@@ -300,7 +305,7 @@ fn reach(k: &Kind) -> Rect {
         Kind::Arc { arc, width, .. } => Rect::new(arc.centre, arc.centre).inflate(arc.radius + width / 2 + 2),
         Kind::Text(t) => text_ring(t).into_iter().collect(),
         // The largest of its copper, whichever side is worked on.
-        Kind::Pad(_) => [PadSide::Top, PadSide::Mid, PadSide::Bottom].iter().flat_map(|s| shape::item_rings(&s.see(k), 0).unwrap_or_default()).flatten().collect(),
+        Kind::Pad(p) => p.sides().into_iter().map(|(shape, size)| Kind::Pad(Pad { shape, size, ..p.clone() })).flat_map(|k| shape::item_rings(&k, 0).unwrap_or_default()).flatten().collect(),
         k => shape::item_rings(k, 0).unwrap_or_default().into_iter().flatten().collect(),
     }
 }
@@ -429,7 +434,7 @@ mod tests {
     /// its designator (2) and an outline (3) there.
     fn board() -> Board {
         let text = |text: &str| Kind::Text(Text { layer: Layer::TopOverlay, at: pt(-MM / 2, -MM / 2), text: text.into(), height: MM, stroke: MM / 10, angle: 0.0, mirror: false, font: Default::default(), text_box: None });
-        let pad = Kind::Pad(Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(MM / 2, MM / 2), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None });
+        let pad = Kind::Pad(Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(MM / 2, MM / 2), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: None });
         let line = Kind::Track { layer: Layer::TopOverlay, a: pt(-3 * MM, 0), b: pt(3 * MM, 0), width: MM / 10 };
         let edge = Kind::Track { layer: Layer::TopOverlay, a: pt(-3 * MM, 3 * MM), b: pt(3 * MM, 3 * MM), width: MM / 10 };
         let footprint = Footprint { items: vec![item(1, pad), item(2, text(".Designator")), item(3, line), item(4, edge)], ..Default::default() };
@@ -445,7 +450,7 @@ mod tests {
     fn a_pad_is_picked_by_the_size_it_has_on_the_active_layer() {
         let size = |mm: i64| (PadShape::Rect, pt(mm * MM, mm * MM));
         let hole = Some(coppercraft_model::pcb::Hole { diameter: MM / 2, slot: None, plated: true });
-        let pad = Kind::Pad(Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Rect, size: size(1).1, bottom: Some(size(4)), mid: Some(size(2)), expansion: Default::default(), hole, net: None });
+        let pad = Kind::Pad(Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Rect, size: size(1).1, bottom: Some(size(4)), mid: Some(size(2)), mid_layers: None, expansion: Default::default(), hole, net: None });
         let mut b = board();
         b.items = [item(30, pad.clone())].map(Into::into).into();
         let mut part = (*b.components[0]).clone();
@@ -480,7 +485,7 @@ mod tests {
                     0 => Kind::Track { layer, a: at, b: at + pt(r(4 * MM) - 2 * MM, r(4 * MM) - 2 * MM), width: MM / 5 },
                     1 => Kind::Arc { layer, arc: coppercraft_model::geom::Arc { centre: at, radius: MM + r(MM), start: r(360) as f64, sweep: r(700) as f64 - 350.0 }, width: MM / 5 },
                     2 => Kind::Via(Via { at, diameter: MM / 2, hole: MM / 4, from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }),
-                    _ => Kind::Pad(Pad { name: "1".into(), at, angle: r(360) as f64, layer, shape: [PadShape::Rect, PadShape::Round][r(2) as usize], size: pt(MM / 2 + r(MM), MM / 2 + r(MM)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None }),
+                    _ => Kind::Pad(Pad { name: "1".into(), at, angle: r(360) as f64, layer, shape: [PadShape::Rect, PadShape::Round][r(2) as usize], size: pt(MM / 2 + r(MM), MM / 2 + r(MM)), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: None }),
                 };
                 Item { net: Some(NetId(r(50) as u32)), ..item(1 + n as u64, kind) }
             }).collect()
@@ -615,7 +620,7 @@ mod tests {
         use coppercraft_model::geom::Arc;
         let mut b = board();
         let arc = |id, start, sweep| item(id, Kind::Arc { layer: Layer::Copper(0), arc: Arc { centre: pt(4 * MM, -2 * MM), radius: 3 * MM, start, sweep }, width: MM / 3 });
-        let pad = |id, shape, hole| Kind::Pad(Pad { name: "1".into(), at: pt(id * MM, 5 * MM), angle: 33.0, layer: Layer::Copper(0), shape, size: pt(2 * MM, MM), bottom: None, mid: None, expansion: Default::default(), hole, net: None });
+        let pad = |id, shape, hole| Kind::Pad(Pad { name: "1".into(), at: pt(id * MM, 5 * MM), angle: 33.0, layer: Layer::Copper(0), shape, size: pt(2 * MM, MM), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole, net: None });
         let text = Kind::Text(Text { layer: Layer::TopOverlay, at: pt(-6 * MM, -6 * MM), text: "ABC".into(), height: MM, stroke: MM / 10, angle: 40.0, mirror: true, font: Default::default(), text_box: None });
         let more = [
             arc(40, 20.0, 130.0), arc(41, 200.0, -75.0), arc(42, 0.0, 360.0),

@@ -123,6 +123,7 @@ fn net_board() -> (Shell, pcb::NetId, pcb::NetId) {
             size: pt(MM, MM),
             bottom: None,
             mid: None,
+            mid_layers: None,
             expansion: Default::default(),
             hole: None,
             net: Some(net),

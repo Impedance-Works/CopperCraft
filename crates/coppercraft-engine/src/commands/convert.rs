@@ -367,7 +367,7 @@ mod tests {
             let mut c = (*b.components[k]).clone();
             (c.placement.mirror, c.placement.rotation) = (mirror, rotation);
             let pad = |name: &str, x: f64, bottom| Kind::Pad(Pad {
-                name: name.into(), at: pt(mm(x), mm(3.0)), angle: 20.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom, mid: None,
+                name: name.into(), at: pt(mm(x), mm(3.0)), angle: 20.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom, mid: None, mid_layers: None,
                 expansion: Default::default(), hole: Some(Hole { diameter: mm(0.5), slot: None, plated: true }), net: None,
             });
             let text = Text { layer: Layer::TopOverlay, at: pt(mm(1.0), mm(-2.0)), text: "AB".into(), height: mm(1.0), stroke: mm(0.1), angle: 25.0, mirror: false, font: Default::default(), text_box: None };

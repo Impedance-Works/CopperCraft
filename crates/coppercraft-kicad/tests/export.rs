@@ -48,7 +48,7 @@ fn footprint() -> Footprint {
             layer: Layer::Copper(0),
             shape: PadShape::RoundRect(25),
             size: pt(mm(1.2), mm(1.4)),
-            bottom: None, mid: None, expansion: Default::default(),
+            bottom: None, mid: None, mid_layers: None, expansion: Default::default(),
             hole: None,
             net: Some(NetId(net)),
         }),
@@ -64,7 +64,7 @@ fn footprint() -> Footprint {
             layer: Layer::MultiLayer,
             shape: PadShape::Round,
             size: pt(mm(1.8), mm(1.8)),
-            bottom: None, mid: None, expansion: Default::default(),
+            bottom: None, mid: None, mid_layers: None, expansion: Default::default(),
             hole: Some(Hole { diameter: mm(0.9), slot: Some(mm(1.6)), plated: true }),
             net: None,
         }),
@@ -403,7 +403,7 @@ fn board_extras_reach_the_files() {
         id: Id(101),
         origin: None,
         net: None,
-        kind: pcb::Kind::Pad(Pad { name: "".into(), at: pt(mm(5.0), mm(5.0)), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(3.0), mm(3.0)), bottom: None, mid: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(3.0), slot: None, plated: false }), net: None }),
+        kind: pcb::Kind::Pad(Pad { name: "".into(), at: pt(mm(5.0), mm(5.0)), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(3.0), mm(3.0)), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(3.0), slot: None, plated: false }), net: None }),
     }.into());
     let dir = temp_dir("extras");
     let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();

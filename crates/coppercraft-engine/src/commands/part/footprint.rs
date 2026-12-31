@@ -120,7 +120,7 @@ fn changed(pad: &pcb::Pad, a: &PadChange) -> Result<pcb::Pad> {
         (h.slot, h.plated) = (old.slot.filter(|l| *l > h.diameter), old.plated);
     }
     new.expansion = pad.expansion;
-    (new.mid, new.bottom) = if new.hole.is_some() { (pad.mid, pad.bottom) } else { (None, None) };
+    (new.mid, new.mid_layers, new.bottom) = if new.hole.is_some() { (pad.mid, pad.mid_layers.clone(), pad.bottom) } else { (None, None, None) };
     new.net = pad.net;
     // A surface pad stays on its side of the board.
     if new.hole.is_none() && pad.hole.is_none() {

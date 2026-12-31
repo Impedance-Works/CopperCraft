@@ -38,7 +38,7 @@ impl Dice {
     fn pad(&mut self, at: Point) -> pcb::Pad {
         let through = self.one_in(3);
         let layer = if through { Layer::MultiLayer } else { self.layer() };
-        pcb::Pad { name: "1".into(), at, angle: 0.0, layer, shape: pcb::PadShape::Rect, size: pt(300_000 + self.below(3) as Coord * 200_000, 300_000), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NET) }
+        pcb::Pad { name: "1".into(), at, angle: 0.0, layer, shape: pcb::PadShape::Rect, size: pt(300_000 + self.below(3) as Coord * 200_000, 300_000), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: Some(NET) }
     }
 
     fn kind(&mut self, size: u64) -> Kind {

@@ -283,6 +283,7 @@ impl Cx<'_> {
             size: turn(size),
             bottom: bottom.map(|(s, z)| (s, turn(z))),
             mid: mid.map(|(s, z)| (s, turn(z))),
+            mid_layers: None,
             expansion: Expansion { mask, paste, tented },
             hole,
             net: r.net,

@@ -697,7 +697,7 @@ pub(crate) mod tests {
     }
 
     fn pad(x: f64, y: f64, layer: Layer) -> pcb::Kind {
-        pcb::Kind::Pad(Pad { name: "1".into(), at: pt(mm(x), mm(y)), angle: 0.0, layer, shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None })
+        pcb::Kind::Pad(Pad { name: "1".into(), at: pt(mm(x), mm(y)), angle: 0.0, layer, shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: None })
     }
 
     fn track(layer: u8, a: (f64, f64), b: (f64, f64)) -> pcb::Kind {

@@ -149,6 +149,7 @@ mod tests {
                     size: pt(4 * MM, 4 * MM),
                     bottom: None,
                     mid: None,
+                    mid_layers: None,
                     expansion: Default::default(),
                     hole: Some(pcb::Hole { diameter: MM, slot: None, plated: true }),
                     net: None,

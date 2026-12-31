@@ -230,7 +230,7 @@ mod tests {
     fn pad(id: u64, at: Point, size: Point) -> pcb::Item {
         item(id, pcb::Kind::Pad(pcb::Pad {
             name: String::new(), at, angle: 0.0, layer: pcb::Layer::Copper(0), shape: pcb::PadShape::Rect,
-            size, bottom: None, mid: None, expansion: Default::default(), hole: None, net: None,
+            size, bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: None,
         }))
     }
 

@@ -58,6 +58,7 @@ pub fn tb002_500_02() -> Part {
             size: pt(mm(2.6), mm(2.6)),
             bottom: None,
             mid: None,
+            mid_layers: None,
             expansion: Default::default(),
             hole: Some(Hole { diameter: mm(1.3), slot: None, plated: true }),
             net: None,

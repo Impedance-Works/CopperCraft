@@ -149,9 +149,8 @@ pub(crate) fn plain_bottom(a: &ap::Pad) -> PadShape {
     if as_top { shape(a.top_shape(), a.prim().sub(5), 0) } else { shape(a.bottom_shape(), &[], 0) }
 }
 
-/// The size and shape the pad has on every inner layer, where its stack gives them their own
-/// (mode 1, or 2 with a size for each layer). The error is a stack [`Pad::mid`] cannot hold: the
-/// inner layers differ, or the file does not give them all.
+/// The size and shape the pad has on every inner layer of a stack with one middle size (mode 1,
+/// or mode 2 whose layers agree as they were read before each could have its own).
 pub(crate) fn inner(a: &ap::Pad) -> Result<Option<(PadShape, Point)>, ()> {
     let raw = a.prim().sub(5);
     let size = |x: i32, y: i32| if a.slot_along_y() { p(y, x) } else { p(x, y) };
@@ -159,8 +158,7 @@ pub(crate) fn inner(a: &ap::Pad) -> Result<Option<(PadShape, Point)>, ()> {
     match a.stack_mode() {
         1 => Ok(Some((shape(a.mid_shape(), raw, 1), size(a.mid_size_x(), a.mid_size_y()))).filter(real)),
         2 => {
-            // Entry `k` is Mid-Layer `k + 2`'s, by Altium's number and not by place in the stack. Mid-Layer
-            // 1 is the record's own middle size, which [`uneven_pads`] looks at.
+            // Entry `k` is Mid-Layer `k + 2`'s, by Altium's number and not by place in the stack.
             let s = a.size_and_shape().ok_or(())?;
             let at = |k: usize| (shape(s.shape(k), raw, k + 1), size(s.size_x(k), s.size_y(k)));
             let first = at(0);
@@ -170,19 +168,66 @@ pub(crate) fn inner(a: &ap::Pad) -> Result<Option<(PadShape, Point)>, ()> {
     }
 }
 
-/// Says which through-hole pads have inner layers [`inner`] cannot give; `part` names component `c`.
-pub(crate) fn uneven_pads(d: &PcbDoc, file: &str, part: impl Fn(usize) -> String) -> Option<String> {
-    let copper = d.copper_layers();
-    // Nothing is lost on a board known to have no inner signal layer.
-    if copper.len() > 1 && !copper.iter().any(|l| (2..=31).contains(&l.id)) {
-        return None;
+/// The shape and size of Mid-Layer `m` (1..=30) when a pad has a size for each layer. None when
+/// the layer is not in the file or has no size.
+fn inner_mid(a: &ap::Pad, m: u8) -> Option<(PadShape, Point)> {
+    let (x, y, code, real, radius) = a.inner_layer(m)?;
+    let shape = if real == ap::pads::shape::ROUNDED_RECT {
+        PadShape::RoundRect(radius)
+    } else {
+        match code {
+            2 => PadShape::Rect,
+            3 => PadShape::Octagon,
+            9 => PadShape::RoundRect(if radius == 0 { 50 } else { radius }),
+            _ => PadShape::Round,
+        }
+    };
+    let size = if a.slot_along_y() { p(y, x) } else { p(x, y) };
+    (size.x > 0 && size.y > 0).then_some((shape, size))
+}
+
+/// What the pad has on each inner layer of a board with copper layer ids `copper` (top to bottom),
+/// in that order: None for a stack with one size on every layer, or an error when one inner layer
+/// has no size in the file.
+pub(crate) fn inner_layers(a: &ap::Pad, copper: &[u8]) -> Result<Option<Vec<(PadShape, Point)>>, ()> {
+    let inner: Vec<u8> = copper.iter().copied().skip(1).take(copper.len().saturating_sub(2)).collect();
+    let raw = a.prim().sub(5);
+    let size = |x: i32, y: i32| if a.slot_along_y() { p(y, x) } else { p(x, y) };
+    let real = |s: &(PadShape, Point)| s.1.x > 0 && s.1.y > 0;
+    match a.stack_mode() {
+        0 => Ok(None),
+        1 => {
+            let v = (shape(a.mid_shape(), raw, 1), size(a.mid_size_x(), a.mid_size_y()));
+            Ok(real(&v).then(|| vec![v; inner.len()]))
+        }
+        2 => {
+            let main = || {
+                let v = (shape(a.mid_shape(), raw, 1), size(a.mid_size_x(), a.mid_size_y()));
+                real(&v).then_some(v)
+            };
+            let mut out = Vec::with_capacity(inner.len());
+            for id in inner {
+                let v = match id.checked_sub(1).filter(|m| (1..=30).contains(m)) {
+                    Some(m) => inner_mid(a, m).ok_or(())?,
+                    None => main().ok_or(())?,
+                };
+                out.push(v);
+            }
+            Ok(Some(out))
+        }
+        _ => Ok(None),
     }
+}
+
+/// Says which through-hole pads have an inner layer whose size or shape is not in the file;
+/// `part` names component `c`.
+pub(crate) fn uneven_pads(d: &PcbDoc, file: &str, part: impl Fn(usize) -> String, copper: &[u8]) -> Option<String> {
     let n = d.components().len();
     let name = |a: &ap::Pad| owner(a.component(), n).map_or_else(|| format!("free pad {}", a.name()), |c| format!("{}.{}", part(c), a.name()));
-    let mut names: Vec<String> = d.pads().iter().filter(|a| a.layer() == AL::MultiLayer && (inner(a).is_err() || first_apart(d, a))).map(name).collect();
+    let mut names: Vec<String> = d.pads().iter().filter(|a| a.layer() == AL::MultiLayer && inner_layers(a, copper).is_err()).map(name).collect();
     names.dedup();
     let (count, names) = some_of(&names)?;
-    Some(format!("{file}: {count} with different sizes or shapes on the inner layers, or not all of them in the file: {names}. CopperCraft keeps one inner size for a pad, so the inner copper at these pads can be wrong here and in Gerbers, and can short to pours and tracks: do not make fab files from this board in CopperCraft yet"))
+    Some(format!("{file}: {count} with an inner layer whose size or shape is not in the file: {names}. The top size is used there, so the inner copper at these pads can be wrong here and in Gerbers, and can short to pours and tracks: do not make fab files from this board in CopperCraft yet"))
 }
 
 /// Whether pad `a` has another size or shape on Mid-Layer 1, on a board that has it, than on the layer
@@ -287,6 +332,21 @@ fn pad(cx: &Ctx, a: &ap::Pad, off: (i32, i32)) -> Pad {
         slot: ss.as_ref().filter(|s| s.hole_shape() == 2 && s.slot_size() > a.hole()).map(|s| nm(s.slot_size())),
         plated: a.plated(),
     });
+    let (mid, mid_layers) = match inner_layers(a, &cx.copper) {
+        Ok(Some(v)) if layer == Layer::MultiLayer => {
+            let first = v.first().copied().or_else(|| {
+                let s = if a.stack_mode() == 1 { Some((shape(a.mid_shape(), raw, 1), size(a.mid_size_x(), a.mid_size_y()))) } else { inner(a).ok().flatten() };
+                s.filter(|s| s.1.x > 0 && s.1.y > 0)
+            });
+            match first {
+                Some(first) if v.iter().all(|s| *s == first) => ((first != top).then_some(first), None),
+                Some(_) => (inner(a).ok().flatten().filter(|m| *m != top), Some(v)),
+                None => (None, None),
+            }
+        }
+        Err(()) if layer == Layer::MultiLayer => (inner(a).ok().flatten().filter(|m| *m != top), None),
+        _ => (None, None),
+    };
     Pad {
         name: a.name(),
         at: p(a.x() + off.0, a.y() + off.1),
@@ -295,7 +355,8 @@ fn pad(cx: &Ctx, a: &ap::Pad, off: (i32, i32)) -> Pad {
         shape: top.0,
         size: top.1,
         bottom: (layer == Layer::MultiLayer && bot != top).then_some(bot),
-        mid: inner(a).ok().flatten().filter(|m| layer == Layer::MultiLayer && *m != top),
+        mid,
+        mid_layers,
         expansion: Expansion { mask: manual(102, 90), paste: manual(101, 86), tented: Default::default() },
         hole,
         net: net(a.net()),
@@ -439,8 +500,10 @@ pub(crate) fn damaged(file: &str, d: &PcbDoc) -> Option<crate::Error> {
 /// part's side ([`coppercraft_model::pcb::VIA_REV`]); 8 reads keepouts on copper layers;
 /// 9 reads solder mask openings ([`MASK_REV`]); 10: see [`NAMES_REV`]; 11: see [`PART_NAMES_REV`];
 /// 12: see [`SPLIT_REV`], [`HIGH_REV`] and [`TENT_REV`]; 13: see [`PADS_REV`]; 14: see [`ISLANDS_REV`];
-/// 15: see [`OWN_REV`]; 16: see [`crate::TUNING_REV`].
-pub(crate) const BOARD_REV: u32 = crate::TUNING_REV;
+/// 15: see [`OWN_REV`]; 16: see [`crate::TUNING_REV`]; 17: see [`MID_LAYERS_REV`].
+pub(crate) const BOARD_REV: u32 = MID_LAYERS_REV;
+/// The [`BOARD_REV`] from which a pad has its own size on each inner layer.
+pub(crate) const MID_LAYERS_REV: u32 = crate::TUNING_REV + 1;
 /// The [`BOARD_REV`] from which a board says which tracks have settings of their own in the file;
 /// those in a union from [`crate::TUNING_REV`].
 pub const OWN_REV: u32 = ISLANDS_REV + 1;
@@ -841,7 +904,7 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         warnings.extend(crate::mask::not_kept(d).into_iter().map(|w| format!("{file}: {w}")));
     }
     let part = |c: usize| b.components[c].designator.clone();
-    b.not_held = uneven_pads(d, file, part).into_iter().chain(not_held(d, file, part)).collect();
+    b.not_held = uneven_pads(d, file, part, &cx.copper).into_iter().chain(not_held(d, file, part)).collect();
     warnings.extend(b.not_held.iter().cloned());
     let mut pins = BTreeMap::<(Id, Option<String>), Vec<Layer>>::new();
     for (i, a) in d.pads().iter().enumerate() {
@@ -1330,7 +1393,7 @@ mod tests {
         b.nets = vec![Net { name: "GND".into() }, Net { name: "SIG".into() }];
         let mut project = Project::default();
         for (at, n) in [(pt(mm(5.0), mm(5.0)), 0), (pt(mm(15.0), mm(15.0)), 1)] {
-            let pad = Pad { name: "1".into(), at, angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.6), mm(1.6)), bottom: None, mid: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(0.8), slot: None, plated: true }), net: Some(NetId(n)) };
+            let pad = Pad { name: "1".into(), at, angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.6), mm(1.6)), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(0.8), slot: None, plated: true }), net: Some(NetId(n)) };
             b.items.push(Item { id: id(&mut project), origin: None, net: Some(NetId(n)), kind: Kind::Pad(pad) }.into());
         }
         // A split line across the plane at y = 10mm.
@@ -1374,7 +1437,7 @@ mod tests {
             // Two SIG pads whose 0.2 mm clearances leave an 0.08 mm neck of plane between them (the
             // hole is the pad's size, so the anti-pad is the same whether it follows the pad or the hole).
             for y in [mm(8.0), mm(8.0) + mm(2.08)] {
-                let pad = Pad { name: "1".into(), at: pt(mm(10.0), y), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.6), mm(1.6)), bottom: None, mid: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(1.6), slot: None, plated: true }), net: Some(NetId(1)) };
+                let pad = Pad { name: "1".into(), at: pt(mm(10.0), y), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.6), mm(1.6)), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(1.6), slot: None, plated: true }), net: Some(NetId(1)) };
                 b.items.push(Item { id: id(&mut project), origin: None, net: Some(NetId(1)), kind: Kind::Pad(pad) }.into());
             }
             let settings = PourSettings { clearance: Some(mm(0.2)), edge_clearance: Some(mm(0.5)), min_width, ..Default::default() };

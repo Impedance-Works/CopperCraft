@@ -128,7 +128,7 @@ fn pad_changes(a: &Pad, b: &Pad) -> Vec<(&'static str, Option<String>, String)> 
         (Some(_), None) => add("hole", (None, "removed".into())),
         (None, None) => {}
     }
-    if (a.layer, a.bottom, a.mid, a.expansion) != (b.layer, b.bottom, b.mid, b.expansion) { add("layers, mask or paste", (None, "changed".into())) }
+    if (a.layer, a.bottom, a.mid, &a.mid_layers, a.expansion) != (b.layer, b.bottom, b.mid, &b.mid_layers, b.expansion) { add("layers, mask or paste", (None, "changed".into())) }
     out
 }
 

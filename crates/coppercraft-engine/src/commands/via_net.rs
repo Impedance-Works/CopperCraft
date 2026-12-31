@@ -78,7 +78,7 @@ mod tests {
     }
 
     fn simple_pad(shape: pcb::PadShape, size: (f64, f64), angle: f64, layer: pcb::Layer) -> pcb::Pad {
-        pcb::Pad { name: "1".into(), at: pt(0, 0), angle, layer, shape, size: pt(mm(size.0), mm(size.1)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(pcb::NetId(0)) }
+        pcb::Pad { name: "1".into(), at: pt(0, 0), angle, layer, shape, size: pt(mm(size.0), mm(size.1)), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: Some(pcb::NetId(0)) }
     }
 
     fn via_hits(b: &pcb::Board, x: f64, y: f64) -> bool {

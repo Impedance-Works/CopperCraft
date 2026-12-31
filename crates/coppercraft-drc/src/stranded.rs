@@ -104,7 +104,7 @@ mod tests {
         let outline = (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
         let sl = |&layer: &Layer| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind: if matches!(layer, Layer::Plane(_)) { StackKind::Plane } else { StackKind::Signal }, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
         let mut b = Board { outline, nets: vec![Net { name: "A".into() }, Net { name: "B".into() }], stack: LayerStack { layers: layers.iter().map(sl).collect() }, ..Default::default() };
-        let pad = Pad { name: "1".into(), at: pt(mm(10.0), mm(10.0)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(0)) };
+        let pad = Pad { name: "1".into(), at: pt(mm(10.0), mm(10.0)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: Some(NetId(0)) };
         put(&mut b, 1, 0, pcb::Kind::Pad(pad));
         b
     }
@@ -212,7 +212,7 @@ mod tests {
             pour(&mut b, 2, 0, Layer::Copper(2), square(2.0, 18.0));
             // A plated pad joins the pour to the net's pads.
             let hole = Some(Hole { diameter: mm(0.5), slot: None, plated: true });
-            put(&mut b, 3, 0, pcb::Kind::Pad(Pad { name: "2".into(), at: pt(mm(12.0), mm(12.0)), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole, net: Some(NetId(0)) }));
+            put(&mut b, 3, 0, pcb::Kind::Pad(Pad { name: "2".into(), at: pt(mm(12.0), mm(12.0)), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole, net: Some(NetId(0)) }));
             track(&mut b, 4, Layer::Copper(0), (10.0, 10.0), (12.0, 12.0));
             via(&mut b, 5, 5.0, 5.0, to);
             coppercraft_pour::repour_all(&mut b).unwrap();

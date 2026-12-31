@@ -200,7 +200,7 @@ cmd!(PCB_PLACE_HOLE, "pcb.place.hole", "Mounting Hole", "Place a mounting hole. 
         }
         let kind = pcb::Kind::Pad(pcb::Pad {
             name: "MH".into(), at: a.at.pt(), angle: 0.0, layer: pcb::Layer::MultiLayer, shape: pcb::PadShape::Round, size: pt(pad, pad),
-            bottom: None, mid: None, expansion: Default::default(), hole: Some(pcb::Hole { diameter: d, slot: None, plated: a.plated }), net: None,
+            bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: Some(pcb::Hole { diameter: d, slot: None, plated: a.plated }), net: None,
         });
         let out = push(s, a.board, a.net, kind)?;
         // Keep the pad's own net in step with the item's.

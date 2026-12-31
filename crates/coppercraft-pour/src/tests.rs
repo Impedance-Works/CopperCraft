@@ -389,7 +389,7 @@ fn every_edit_that_changes_a_fill_refills_it() {
     let ring = |c: [Point; 4]| (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect::<Vec<_>>();
     b.outline = ring(c);
     let square = |x: f64, y: f64| [pt(mm(x), mm(y)), pt(mm(x + 2.0), mm(y)), pt(mm(x + 2.0), mm(y + 2.0)), pt(mm(x), mm(y + 2.0))];
-    let through = |net| Kind::Pad(Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.6), mm(1.6)), bottom: None, mid: None, expansion: Default::default(), hole: Some(coppercraft_model::pcb::Hole { diameter: mm(0.8), slot: None, plated: true }), net: Some(net) });
+    let through = |net| Kind::Pad(Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.6), mm(1.6)), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: Some(coppercraft_model::pcb::Hole { diameter: mm(0.8), slot: None, plated: true }), net: Some(net) });
     let id = next_id(&b);
     // On GND inside the GND pours, so it has thermal reliefs.
     let footprint = Footprint { name: "F".into(), description: String::new(), items: vec![Item { id: Id(1), origin: None, net: Some(NetId(0)), kind: through(NetId(0)) }], bodies: vec![] };
@@ -890,7 +890,7 @@ fn a_plane_rule_joins_pads_and_vias_apart() {
         let id = add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(0, 0), pt(mm(10.0), mm(10.0)));
         add_via(&mut b, 7.0, 0);
         let hole = Some(coppercraft_model::pcb::Hole { diameter: mm(0.3), slot: None, plated: true });
-        let pad = Pad { name: "1".into(), at: pt(mm(3.0), mm(5.0)), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(0.6), mm(0.6)), bottom: None, mid: None, expansion: Default::default(), hole, net: Some(NetId(0)) };
+        let pad = Pad { name: "1".into(), at: pt(mm(3.0), mm(5.0)), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(0.6), mm(0.6)), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole, net: Some(NetId(0)) };
         let pad_id = next_id(&b);
         b.items.push(Item { id: pad_id, origin: None, net: Some(NetId(0)), kind: Kind::Pad(pad) }.into());
         let mut r = Rule::new(RuleKind::PlaneConnect, "PlaneConnect", 1);
@@ -945,7 +945,7 @@ fn a_polygon_rule_joins_through_hole_pads_smd_pads_and_vias_apart() {
         let mut b = plane_board();
         let id = add_pour(&mut b, Layer::Copper(0), Some(NetId(0)), pt(0, 0), pt(mm(12.0), mm(10.0)));
         for (x, layer, hole) in [(3.0, Layer::MultiLayer, Some(Hole { diameter: mm(0.3), slot: None, plated: true })), (6.0, Layer::Copper(0), None)] {
-            let pad = Pad { name: "1".into(), at: pt(mm(x), mm(5.0)), angle: 0.0, layer, shape: PadShape::Round, size: pt(mm(0.6), mm(0.6)), bottom: None, mid: None, expansion: Default::default(), hole, net: Some(NetId(0)) };
+            let pad = Pad { name: "1".into(), at: pt(mm(x), mm(5.0)), angle: 0.0, layer, shape: PadShape::Round, size: pt(mm(0.6), mm(0.6)), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole, net: Some(NetId(0)) };
             let id = next_id(&b);
             b.items.push(Item { id, origin: None, net: Some(NetId(0)), kind: Kind::Pad(pad) }.into());
         }

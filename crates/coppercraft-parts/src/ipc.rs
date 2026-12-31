@@ -644,6 +644,7 @@ fn exposed_pad(it: &mut Items, ep: (f64, f64), coverage: f64, name: &str) {
         size: mms(ep.0, ep.1),
         bottom: None,
         mid: None,
+        mid_layers: None,
         expansion: Expansion { mask: None, paste: Some(-nm(ep.0.max(ep.1))), tented: Default::default() },
         hole: None,
         net: None,

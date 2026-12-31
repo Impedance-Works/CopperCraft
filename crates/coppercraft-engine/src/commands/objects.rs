@@ -4,6 +4,7 @@
 use super::board::{LayerArg, layer};
 use super::{Len, P, Targets, board_mut, targets};
 use crate::{Command, Error, Sel, Session, params};
+use coppercraft_model::geom::Point;
 use coppercraft_model::{Id, param, pcb, sch};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -150,8 +151,9 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
                     if let Some(x) = a.angle { (p.angle, _) = (x.rem_euclid(360.0), hit("angle")); }
                     if let Some(x) = &a.name { (p.name, _) = (x.trim().to_string(), hit("name")); }
                     if let Some(x) = a.shape { (p.shape, _) = (x.pad(), hit("shape")); }
-                    let own = [("inner layer", p.mid), ("bottom", p.bottom)].into_iter().filter_map(|(what, s)| Some((what, s.filter(|s| *s != (p.shape, p.size))?)));
-                    for (what, (shape, z)) in own.filter(|_| a.size.is_some() || a.shape.is_some()) {
+                    let mut own: Vec<(&str, (pcb::PadShape, Point))> = p.inner_sides().into_iter().map(|s| ("inner layer", s)).collect();
+                    if let Some(s) = p.bottom { own.push(("bottom", s)); }
+                    for (what, (shape, z)) in own.into_iter().filter(|(_, s)| *s != (p.shape, p.size)).filter(|_| a.size.is_some() || a.shape.is_some()) {
                         warnings.push(format!("pad {id} ({}) has its own {what} shape, still {shape:?} {:.3} x {:.3} mm: only its top changed (for the same shape on every layer, delete it and place it again with pcb.place.pad)", p.name, z.x as f64 / 1e6, z.y as f64 / 1e6));
                     }
                     match &mut p.hole {

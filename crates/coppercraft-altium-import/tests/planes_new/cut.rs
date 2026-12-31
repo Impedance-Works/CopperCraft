@@ -14,7 +14,7 @@ fn of_net(id: u64, net: u32, kind: Kind) -> Item {
 fn drilled(id: u64, net: u32, at: At, size: i32, hole: i32, pad: bool) -> Item {
     let (at, d, h) = (pt(nm(at.0), nm(at.1)), nm(size), nm(hole));
     of_net(id, net, if pad {
-        Kind::Pad(Pad { name: "1".into(), at, angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(d, d), bottom: None, mid: None, expansion: Default::default(), hole: Some(Hole { diameter: h, slot: None, plated: true }), net: Some(NetId(net)) })
+        Kind::Pad(Pad { name: "1".into(), at, angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(d, d), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: Some(Hole { diameter: h, slot: None, plated: true }), net: Some(NetId(net)) })
     } else {
         Kind::Via(Via { at, diameter: d, hole: h, from: Layer::Copper(0), to: Layer::Copper(4), mask: Default::default() })
     })

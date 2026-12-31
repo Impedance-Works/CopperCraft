@@ -175,7 +175,8 @@ impl Found {
         let mut p = Project::new("harvest");
         let mut w = vec![];
         let b = board(&mut p, doc, file, &mut w);
-        self.warnings.extend(crate::pcb::uneven_pads(doc, file, |c| b.components[c].footprint.name.clone()));
+        let copper: Vec<u8> = doc.copper_layers().iter().map(|l| l.id).collect();
+        self.warnings.extend(crate::pcb::uneven_pads(doc, file, |c| b.components[c].footprint.name.clone(), &copper));
         self.warnings.extend(crate::pcb::not_held(doc, file, |c| b.components[c].footprint.name.clone()));
         for mut c in b.components.into_iter().map(|c| c.into_inner()) {
             for body in &mut c.footprint.bodies {

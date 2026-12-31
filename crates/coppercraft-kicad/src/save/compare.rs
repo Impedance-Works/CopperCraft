@@ -82,7 +82,7 @@ fn pads(p: &Pad, q: &Pad) -> Vec<String> {
             p.shape = PadShape::Round;
         }
         // A pad is the same turned half round, and a round one however it is turned.
-        let round = p.shape == PadShape::Round && p.size.x == p.size.y && p.bottom.is_none() && p.mid.is_none() && p.hole.as_ref().is_none_or(|h| h.slot.is_none());
+        let round = p.shape == PadShape::Round && p.size.x == p.size.y && p.bottom.is_none() && p.mid.is_none() && p.mid_layers.is_none() && p.hole.as_ref().is_none_or(|h| h.slot.is_none());
         p.angle = if round { 0.0 } else { p.angle.rem_euclid(180.0) };
         if p.angle > 179.999 {
             p.angle = 0.0;

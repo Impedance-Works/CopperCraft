@@ -29,7 +29,7 @@ fn item(r: &mut Rng, id: u64) -> Item {
             let through = r.below(3) == 0;
             let hole = through.then(|| Hole { diameter: mm(0.3), slot: None, plated: r.below(4) != 0 });
             let layer = if through { Layer::MultiLayer } else { layer };
-            pcb::Kind::Pad(Pad { name: "1".into(), at: a, angle: 0.0, layer, shape: PadShape::Round, size: pt(mm(0.6), mm(0.6)), bottom: None, mid: None, expansion: Default::default(), hole, net })
+            pcb::Kind::Pad(Pad { name: "1".into(), at: a, angle: 0.0, layer, shape: PadShape::Round, size: pt(mm(0.6), mm(0.6)), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole, net })
         }
         3..=5 => pcb::Kind::Track { layer, a, b: a + pt(mm(r.below(5) as f64 * 0.5 - 1.0), mm(r.below(5) as f64 * 0.5 - 1.0)), width: mm(0.2) },
         6 => pcb::Kind::Via(pcb::Via { at: a, diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }),

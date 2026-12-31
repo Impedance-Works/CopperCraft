@@ -15,7 +15,7 @@ use std::path::Path;
 fn joined() -> Footprint {
     let pad = |id: u64, name: &str, x: f64, net: u32| Item {
         id: Id(id), origin: None, net: None,
-        kind: Kind::Pad(Pad { name: name.into(), at: pt(mm(x), 0), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(0.6), mm(0.6)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) }),
+        kind: Kind::Pad(Pad { name: name.into(), at: pt(mm(x), 0), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(0.6), mm(0.6)), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) }),
     };
     let (x, y) = (mm(1.0), mm(0.2));
     let polygon = Polygon { outline: vec![pt(-x, -y), pt(x, -y), pt(x, y), pt(-x, y)], holes: vec![] };

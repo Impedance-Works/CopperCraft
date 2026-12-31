@@ -41,7 +41,7 @@ fn pad(k: usize, y: f64) -> pcb::Item {
     let (name, layer, hole, tented, ..) = PADS[k];
     let hole = hole.then(|| Hole { diameter: mm(0.5), slot: None, plated: true });
     let expansion = Expansion { tented, ..Default::default() };
-    item(Kind::Pad(Pad { name: name.into(), at: pt(mm(3.0 * k as f64), mm(y)), angle: 0.0, layer, shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion, hole, net: None }))
+    item(Kind::Pad(Pad { name: name.into(), at: pt(mm(3.0 * k as f64), mm(y)), angle: 0.0, layer, shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, mid_layers: None, expansion, hole, net: None }))
 }
 
 /// Six vias, and every pad of [`PADS`] in a part on the top, in one on the bottom and on its own.
@@ -316,7 +316,7 @@ fn a_pad_has_copper_on_the_layers_and_of_the_sizes_our_gerbers_have() {
         let pad = |(k, (sizes, plated, ..)): (usize, &Holed)| {
             let [top, mid, bottom] = sizes.map(|x| pt(mm(x), mm(x)));
             let (shape, hole) = (PadShape::Rect, Some(Hole { diameter: mm(3.0), slot: None, plated: *plated }));
-            let kind = Kind::Pad(Pad { name: k.to_string(), at: pt(mm(8.0 * k as f64), mm(y)), angle: 0.0, layer: Layer::MultiLayer, shape, size: top, bottom: Some((shape, bottom)), mid: Some((shape, mid)), expansion: Default::default(), hole, net: None });
+            let kind = Kind::Pad(Pad { name: k.to_string(), at: pt(mm(8.0 * k as f64), mm(y)), angle: 0.0, layer: Layer::MultiLayer, shape, size: top, bottom: Some((shape, bottom)), mid: Some((shape, mid)), mid_layers: None, expansion: Default::default(), hole, net: None });
             pcb::Item { id: Id(id + k as u64), ..item(kind) }
         };
         HOLED.iter().enumerate().map(pad).collect()

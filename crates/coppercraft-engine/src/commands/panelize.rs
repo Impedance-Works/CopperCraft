@@ -163,7 +163,7 @@ fn ring_edges(c: &Contour) -> Vec<Edge> {
 
 /// A hole with no copper: tooling holes and mouse bites.
 fn npth(at: Point, dia: Coord, name: &str) -> Kind {
-    Kind::Pad(Pad { name: name.into(), at, angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(dia, dia), bottom: None, mid: None, expansion: Default::default(), hole: Some(Hole { diameter: dia, slot: None, plated: false }), net: None })
+    Kind::Pad(Pad { name: name.into(), at, angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(dia, dia), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: Some(Hole { diameter: dia, slot: None, plated: false }), net: None })
 }
 
 /// Whether the child's outline is one axis-aligned rectangle (what a V-score can separate).
@@ -1135,7 +1135,7 @@ mod tests {
             id: coppercraft_model::Id(id),
             origin: None,
             net: None,
-            kind: Kind::Pad(Pad { name: "1".into(), at: pt(mm(10.0), mm(10.0)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(dia), mm(dia)), bottom: None, mid: None, expansion, hole: None, net: None }),
+            kind: Kind::Pad(Pad { name: "1".into(), at: pt(mm(10.0), mm(10.0)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(dia), mm(dia)), bottom: None, mid: None, mid_layers: None, expansion, hole: None, net: None }),
         };
         let rules = |b: &mut Board, mask: &str, paste: &str| {
             for (kind, v) in [(RuleKind::SolderMaskExpansion, mask), (RuleKind::PasteMaskExpansion, paste)] {

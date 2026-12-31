@@ -26,7 +26,7 @@ fn next_id(b: &Board) -> u64 {
 
 fn pad(b: &mut Board, net: u32, at: Point, size: f64) -> Id {
     let id = Id(next_id(b));
-    let kind = Kind::Pad(Pad { name: "1".into(), at, angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(size), mm(size)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) });
+    let kind = Kind::Pad(Pad { name: "1".into(), at, angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(size), mm(size)), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) });
     b.items.push(Item { id, origin: None, net: Some(NetId(net)), kind }.into());
     id
 }
@@ -602,7 +602,7 @@ fn a_via_that_holds_more_than_its_line_ends_is_not_shoved() {
         track(&mut b, 1, &[p(15.0, 14.0), p(15.0, 10.4)]);
         match what {
             // On the bottom, so only the via is in the head's way.
-            "a pad under it" => bottom(&mut b, Kind::Pad(Pad { name: "1".into(), at: p(15.0, 10.5), angle: 0.0, layer: Layer::Copper(1), shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(1)) })),
+            "a pad under it" => bottom(&mut b, Kind::Pad(Pad { name: "1".into(), at: p(15.0, 10.5), angle: 0.0, layer: Layer::Copper(1), shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: Some(NetId(1)) })),
             "an end off its centre" => bottom(&mut b, Kind::Track { layer: Layer::Copper(1), a: p(15.15, 10.5), b: p(18.0, 10.5), width: mm(0.25) }),
             "a fill under it" => bottom(&mut b, Kind::Fill { layer: Layer::Copper(1), a: p(14.5, 10.2), b: p(18.0, 12.0), angle: 0.0 }),
             _ => bottom(&mut b, Kind::Arc { layer: Layer::Copper(1), arc: coppercraft_geom::Arc { centre: p(17.0, 10.4), radius: mm(2.0), start: 180.0, sweep: -90.0 }, width: mm(0.25) }),
