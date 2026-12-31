@@ -102,19 +102,28 @@ impl<'a> Sheet<'a> {
         if self.sheet.template.is_empty() { frame::DEFAULT } else { &self.sheet.template }
     }
 
+    /// Whether this sheet's title block draws notes. Without a place for them there is no Notes
+    /// box, and any the sheet has are listed with its parameters.
+    fn draws_notes(&self) -> bool {
+        let choices = frame::templates(self.project);
+        frame::find(&choices, self.template()).or_else(|| frame::find(&choices, frame::DEFAULT)).is_some_and(|t| t.shows_notes())
+    }
+
     /// The sheet's parameters without those the title block rows show.
     fn params(&self) -> Vec<&Param> {
+        let notes = self.draws_notes();
         let in_title_block = |p: &Param| {
             let mut one = Fields::default();
             one.set(&p.name, "");
-            TITLE_BLOCK.iter().any(|(_, field, _)| one.get(field).is_some()) || frame::in_list(&p.name, "note")
+            TITLE_BLOCK.iter().any(|(_, field, _)| one.get(field).is_some()) || notes && frame::in_list(&p.name, "note")
         };
         self.sheet.params.iter().filter(|p| !in_title_block(p)).collect()
     }
 
     fn title_box(&self, ui: &mut Ui, i: usize, width: f32, run: &mut Run) {
         let (_, name, key) = TITLE_BLOCK[i];
-        let hint = match self.shown.get(name) {
+        // The revision shown may come from the revision history.
+        let hint = match self.shown.get(if key == "rev" { "CurrentRevision" } else { name }) {
             Some(h) if !h.is_empty() => h,
             _ if key == "number" => "Such as CC-0042",
             _ => "",
@@ -141,6 +150,9 @@ impl<'a> Sheet<'a> {
 
     /// This sheet's drawing notes, one a line; empty, it shows the project's.
     fn notes(&self, ui: &mut Ui, run: &mut Run) {
+        if !self.draws_notes() {
+            return;
+        }
         let own = self.own.notes().join("\n");
         let inherited = self.shown.notes().join("\n");
         let hint = if inherited.is_empty() { "One note per line" } else { &inherited };
@@ -570,6 +582,15 @@ mod tests {
         write_notes(&ctx, &mut shell, &[], None);
         assert!(own_notes(&shell).is_empty());
         assert_eq!(Fields::of(&shell.session.project, index).notes(), ["For every sheet", "And this"]);
+
+        // A template with no place for notes has no box, and lists what the sheet already has.
+        shell.engine("sch.sheet.set", json!({"sheet": index, "template": "Standard", "notes": ["Kept"]}));
+        let text = drawn(&mut shell, 320.0);
+        assert!(!text.iter().any(|t| t == "Notes"), "{text:?}");
+        let s = Sheet::of(&shell.session.project, index, false).unwrap();
+        assert_eq!(s.params().iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Note1"]);
+        shell.engine("sch.sheet.set", json!({"sheet": index, "template": "Column"}));
+        assert!(drawn(&mut shell, 320.0).iter().any(|t| t == "Notes"));
     }
 
     #[test]
