@@ -169,10 +169,6 @@ impl Shell {
         copper.map(|_| at)
     }
 
-    /// Where a click at `raw` starts a route: [`super::tools::route_start`], with the current layer
-    /// first when copper on it is under the click, and the layer to start on. That is the current
-    /// one where the copper found is on it, else the nearest signal layer the copper is on, shown
-    /// ones first. None leaves it to `route_start_layer`: no copper, or it goes through a plane.
     /// Whether the copper at `at` can be joined from `layer`. True where there is none to ask.
     pub(super) fn copper_reaches(&self, at: Point, layer: pcb::Layer) -> bool {
         let Some((index, b)) = self.board_index().and_then(|i| Some((i, self.session.project.boards.get(i)?))) else { return true };
@@ -187,6 +183,10 @@ impl Shell {
         joins || !any
     }
 
+    /// Where a click at `raw` starts a route: [`super::tools::route_start`], with the current layer
+    /// first when copper on it is under the click, and the layer to start on. That is the current
+    /// one where the copper found is on it, else the nearest signal layer the copper is on, shown
+    /// ones first. None leaves it to `route_start_layer`: no copper, or it goes through a plane.
     pub(super) fn route_from(&self, raw: Point, tol: Coord) -> Option<(Point, Option<Option<String>>, Option<pcb::Layer>)> {
         let index = self.board_index()?;
         let b = self.session.project.boards.get(index)?;

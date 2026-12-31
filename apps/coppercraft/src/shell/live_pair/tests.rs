@@ -458,3 +458,23 @@ fn press(s: &mut Shell, stroke: &str) {
     let command = s.press_text(stroke).unwrap_or_else(|| panic!("{stroke} is bound"));
     s.dispatch(&command);
 }
+
+#[test]
+fn redo_under_a_track_or_a_pair_brings_nothing_older_back() {
+    for pair in [false, true] {
+        let mut s = shell();
+        let older = copper(&s);
+        s.session.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["45mm", "35mm"], ["48mm", "35mm"]], "width": "0.25mm"})).unwrap();
+        s.dispatch("edit.undo");
+        if pair {
+            click(&mut s, 5.0, 20.25);
+        } else {
+            s.dispatch("pcb.route.interactive");
+            s.live_click(p(20.0, 30.0), None);
+        }
+        press(&mut s, "Ctrl+Y");
+        s.dispatch("edit.redo");
+        assert_eq!(copper(&s), older, "pair {pair}");
+        assert!(if pair { s.live_pair.is_some() } else { s.live.is_some() }, "pair {pair}");
+    }
+}
