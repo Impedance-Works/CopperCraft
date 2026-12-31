@@ -389,6 +389,8 @@ pub struct SheetCache {
     junctions: Vec<Point>,
     /// Where a wire end meets a pin or another wire's end, so its corner is drawn filled.
     wire_joints: std::collections::HashSet<Point>,
+    /// The lines under net labels on bare pins, by label id, worked out once per sheet.
+    bare_pin_lines: std::collections::HashMap<Id, [Point; 2]>,
     colors: Option<Vec<Option<Color32>>>,
     junction_colours: std::collections::HashMap<Point, Color32>,
     /// Where each item draws, or `None` for one that is always drawn.
@@ -433,6 +435,7 @@ impl SheetCache {
         self.labels = shown.items.iter().map(|i| if let sch::Kind::Component(c) = &i.kind { Some(room.labels(c)) } else { None }).collect();
         self.junctions = sch::junction_points(sheet);
         self.wire_joints = wire_joints(sheet);
+        self.bare_pin_lines = coppercraft_model::contact::bare_pin_lines(shown);
         self.colors = (auto || over_on).then(|| {
             let preview;
             let compiled = match compiled {
@@ -468,6 +471,7 @@ impl SheetGhost {
             labels: sheet.items.iter().map(|i| if let sch::Kind::Component(c) = &i.kind { Some(room.labels(c)) } else { None }).collect(),
             junctions: sch::junction_points(&sheet),
             wire_joints: wire_joints(&sheet),
+            bare_pin_lines: coppercraft_model::contact::bare_pin_lines(&sheet),
             boxes: vec![None; sheet.items.len()],
             ..Default::default()
         };

@@ -170,8 +170,9 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
     v.box_bottom = true;
     let thin = v.len(THIN).max(v.px(1.0));
     let room = sch::LabelRoom::new(sheet);
+    let bare_pin_lines = coppercraft_model::contact::bare_pin_lines(sheet);
     for item in &sheet.items {
-        if matches!(item.kind, sch::Kind::Component(_) | sch::Kind::Shape(_) | sch::Kind::TextFrame(_) | sch::Kind::Blanket(_) | sch::Kind::CompileMask { .. }) {
+        if matches!(item.kind, sch::Kind::Component(_) | sch::Kind::Shape(_) | sch::Kind::TextFrame(_) | sch::Kind::Blanket(_) | sch::Kind::CompileMask { .. } | sch::Kind::NoErc { .. }) {
             v.canvas.layer(Some(pdf_layer(&item.kind)));
         }
         v.tint = item_tint(item);
@@ -186,11 +187,20 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
                 v.fill(&[&r], MASK, 60);
                 v.polyline(&r, thin, MASK_LINE, 255, true);
             }
+            sch::Kind::NoErc { at, violation } => {
+                let d = 762_000;
+                v.polyline(&[*at - pt(d, d), *at + pt(d, d)], v.px(1.5), 0xFF0000, 255, false);
+                v.polyline(&[*at - pt(d, -d), *at + pt(d, -d)], v.px(1.5), 0xFF0000, 255, false);
+                if violation.is_some() {
+                    let corners = [*at + pt(-d, -d), *at + pt(-d, d), *at + pt(d, d), *at + pt(d, -d)];
+                    v.polyline(&corners, v.px(1.5), 0xFF0000, 255, true);
+                }
+            }
             _ => {}
         }
     }
     for item in &sheet.items {
-        if !matches!(item.kind, sch::Kind::Component(_) | sch::Kind::Shape(_) | sch::Kind::TextFrame(_) | sch::Kind::Blanket(_) | sch::Kind::CompileMask { .. }) {
+        if !matches!(item.kind, sch::Kind::Component(_) | sch::Kind::Shape(_) | sch::Kind::TextFrame(_) | sch::Kind::Blanket(_) | sch::Kind::CompileMask { .. } | sch::Kind::NoErc { .. }) {
             v.canvas.layer(Some(pdf_layer(&item.kind)));
         }
         v.tint = item_tint(item);
@@ -224,16 +234,11 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
             }
             sch::Kind::BusEntry { a, b } => v.polyline(&[*a, *b], thin, WIRE, 255, false),
             sch::Kind::Junction { at } => v.disc(*at, look::JUNCTION_R, v.px(2.5), WIRE, 255),
-            sch::Kind::NoErc { at, violation } => {
-                let d = 762_000;
-                v.polyline(&[*at - pt(d, d), *at + pt(d, d)], v.px(1.5), 0xFF0000, 255, false);
-                v.polyline(&[*at - pt(d, -d), *at + pt(d, -d)], v.px(1.5), 0xFF0000, 255, false);
-                if violation.is_some() {
-                    let corners = [*at + pt(-d, -d), *at + pt(-d, d), *at + pt(d, d), *at + pt(d, -d)];
-                    v.polyline(&corners, v.px(1.5), 0xFF0000, 255, true);
-                }
-            }
+            sch::Kind::NoErc { .. } => {}
             sch::Kind::NetLabel(l) => {
+                if let Some([a, b]) = bare_pin_lines.get(&item.id) {
+                    v.segments(&[(*a, *b)], v.len(THIN / 2).max(v.px(0.5)), NET_LABEL);
+                }
                 // Upright, just off the hot spot, where the canvas draws it and `Label::rect` hits it.
                 let (angle, anchor) = l.readable();
                 v.name_in(&l.font, sch::LabelPlace { text: l.text.clone(), at: l.box_bottom(), anchor, size: l.height(), angle, flipped: false }, thin, NET_LABEL);
