@@ -237,5 +237,12 @@ mod tests {
         assert_ne!(camera.distance, before.1);
         assert_ne!(camera.basis(), before.2);
         assert_eq!(current(&[Some((FULL_SCALE, now - STALE)); 6], now), [0.0; 6]);
+        for stale in 0..6 {
+            let mut reading = [Some((FULL_SCALE, now)); 6];
+            reading[stale] = Some((FULL_SCALE, now - STALE));
+            let axes = current(&reading, now);
+            assert_eq!(axes[stale], 0.0, "axis {stale} is stale");
+            assert!(axes.iter().enumerate().all(|(i, axis)| i == stale || (axis - 1.0).abs() < 1e-12), "axis {stale}: the others stay live");
+        }
     }
 }

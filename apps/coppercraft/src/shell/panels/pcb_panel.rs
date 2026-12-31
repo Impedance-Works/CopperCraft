@@ -140,7 +140,7 @@ pub(super) fn pick_chips(ui: &mut Ui, picks: &mut query::Picks) {
 
 impl Shell {
     pub(super) fn pn_pcb(&mut self, ui: &mut Ui) {
-        let Some(bi) = self.pn_board() else {
+        let Some(bi) = self.board_index() else {
             return empty(ui, "", "Open a PCB document to list its nets and parts.", |_| {});
         };
         self.pcb_choices(ui);

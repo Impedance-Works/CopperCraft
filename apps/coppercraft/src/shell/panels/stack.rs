@@ -5,7 +5,7 @@
 
 use crate::shell::prop_rows::{self, Shown};
 use super::stack_draw::{self as draw, oz};
-use super::{len_number, len_text, swatch};
+use super::{len_number, len_text, swatch, with_unit};
 use crate::shell::Shell;
 use crate::view;
 use coppercraft_model::geom::Coord;
@@ -38,12 +38,7 @@ struct Link {
     assumed: draw::Assumed,
 }
 
-/// A bare number typed into a length cell is in the current units, and one for copper in oz.
-fn typed_len(t: String, mm: bool) -> String {
-    let t = t.trim();
-    if t.parse::<f64>().is_ok() { format!("{t}{}", if mm { "mm" } else { "mil" }) } else { t.to_string() }
-}
-
+/// A bare number typed into a copper weight cell is in ounces.
 fn typed_oz(t: &str) -> String {
     let t = t.trim();
     if t.parse::<f64>().is_ok() { format!("{t}oz") } else { t.to_string() }
@@ -113,7 +108,7 @@ fn finished_field(ui: &mut Ui, rtl: bool, b: &pcb::Board, bi: usize, mm: bool, o
     let shown = len_number(b.thickness(), mm);
     let unit = if mm { "mm" } else { "mil" };
     if let Some(t) = length_field(ui, rtl, "Finished", ("stack", bi, "total"), 96.0, &shown, unit) {
-        ops.push(("pcb.stackup", json!({"board": bi, "thickness": typed_len(t, mm)})));
+        ops.push(("pcb.stackup", json!({"board": bi, "thickness": with_unit(&t, mm)})));
     }
 }
 
@@ -237,7 +232,7 @@ fn stack_row(ui: &mut Ui, b: &pcb::Board, bi: usize, i: usize, num: &str, color:
     let shown = if copper { oz_number(l.thickness) } else { len_number(l.thickness, mm) };
     let unit = if copper { "oz" } else if mm { "mm" } else { "mil" };
     if let Some(text) = prop_rows::field(ui, ("stack", bi, i, "thickness"), 84.0, Shown { value: &shown, hint: "", unit }) {
-        ops.push(set("thickness", (if copper { typed_oz(&text) } else { typed_len(text, mm) }).into()));
+        ops.push(set("thickness", (if copper { typed_oz(&text) } else { with_unit(&text, mm) }).into()));
     }
     if l.kind == StackKind::Dielectric {
         let shown = l.dielectric_constant.map(|d| format!("{d:.2}")).unwrap_or_default();

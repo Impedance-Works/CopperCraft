@@ -1,14 +1,20 @@
 //! Changing an output: its settings in Properties and the Configure and Rename windows.
 
 use super::*;
+use crate::shell::msgs;
 
 /// The fields of the Configure window for an output's settings (as `outjob.output.set` takes them).
-pub(super) fn fields(settings: &Value) -> Vec<(String, Field, Value)> {
+pub(super) fn fields(kind: &str, settings: &Value) -> Vec<(String, Field, Value)> {
     let list = |a: &[Value]| a.iter().map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string())).collect::<Vec<_>>().join(", ");
-    settings.as_object().into_iter().flatten().map(|(k, v)| {
+    let formats: &'static [&'static str] = if kind == "netlist" {
+        &["text", "protel2", "pads", "telesis", "ki_cad"]
+    } else {
+        &["csv", "xlsx", "pdf", "tsv", "html"]
+    };
+    let mut out: Vec<(String, Field, Value)> = settings.as_object().into_iter().flatten().map(|(k, v)| {
         let f = match (k.as_str(), v) {
             ("units", Value::String(s)) => Field::Choice(s.clone(), &["mm", "mil"]),
-            ("format", Value::String(s)) => Field::Choice(s.clone(), &["csv", "xlsx", "pdf", "tsv", "html"]),
+            ("format", Value::String(s)) => Field::Choice(s.clone(), formats),
             (_, Value::Bool(b)) => Field::Bool(*b),
             (_, Value::Number(n)) => Field::Num(n.as_f64().unwrap_or(0.0)),
             ("mechanical", Value::Null) => Field::Nums(String::new()),
@@ -18,7 +24,12 @@ pub(super) fn fields(settings: &Value) -> Vec<(String, Field, Value)> {
             (_, other) => Field::Text(other.to_string()),
         };
         (k.clone(), f, v.clone())
-    }).collect()
+    }).collect();
+    // A netlist's default format is left out of the file, so show it to offer the others.
+    if kind == "netlist" && !out.iter().any(|(k, _, _)| k == "format") {
+        out.push(("format".into(), Field::Choice("text".into(), formats), json!("text")));
+    }
+    out
 }
 
 /// The value a field sends to `outjob.output.set`.
@@ -28,9 +39,15 @@ fn field_value(f: &Field) -> Value {
         Field::Bool(b) => json!(b),
         Field::Num(n) => json!(n),
         Field::Text(s) | Field::Choice(s, _) => json!(s),
-        Field::Nums(s) => json!(parts(s).iter().filter_map(|x| x.parse::<i64>().ok()).collect::<Vec<_>>()),
+        Field::Nums(s) => json!(parts(s).iter().map(|x| x.parse::<i64>().map_or_else(|_| Value::String(x.clone()), |n| json!(n))).collect::<Vec<_>>()),
         Field::Words(s) => json!(parts(s)),
     }
+}
+
+/// Why numbers typed in a field cannot be sent, naming the entries to fix.
+fn nums_message(key: &str, bad: &[&str]) -> String {
+    let what = if bad.len() == 1 { format!("`{}` is not a whole number", bad[0]) } else { format!("`{}` are not whole numbers", bad.join("`, `")) };
+    format!("{}: {what}. Use numbers such as 1, 2", setting_label(key))
 }
 
 /// The settings that changed, for one `outjob.output.set`.
@@ -132,10 +149,7 @@ fn gerber_layers(board: &coppercraft_model::pcb::Board) -> Vec<String> {
     coppercraft_gerber::render(board, &coppercraft_gerber::Options::default())
         .into_iter()
         .filter(|(n, _)| n.ends_with(".gbr"))
-        .map(|(n, _)| {
-            let base = n.rsplit_once('.').map_or(n.as_str(), |x| x.0);
-            base.rsplit_once('-').map_or(base, |x| x.1).to_string()
-        })
+        .map(|(n, _)| coppercraft_outjob::layer_of(&n).to_string())
         .collect()
 }
 
@@ -204,6 +218,7 @@ impl Shell {
         let layers = self.oj_layers(board);
         let mut shown = false;
         let mut set: Option<(String, Value)> = None;
+        let mut bad: Option<String> = None;
         let mut enable: Option<bool> = None;
         if let (Some(job), Some(id)) = (&job, &sel) {
             for (c, o) in job.containers.iter().flat_map(|c| c.outputs.iter().map(move |o| (c, o))) {
@@ -215,7 +230,7 @@ impl Shell {
                 ui.label(RichText::new(format!("{}, in {}", kind_title(&o.kind), c.name)).color(t.text_dim));
                 ui.add_space(t.space_6);
                 let settings = serde_json::to_value(&o.kind).ok().map(|v| v["settings"].clone()).unwrap_or(Value::Null);
-                let list = fields(&settings);
+                let list = fields(o.kind.id(), &settings);
                 egui::Grid::new("oj-props").num_columns(2).show(ui, |ui| {
                     ui.label("Enabled");
                     let mut on = o.enabled;
@@ -226,7 +241,16 @@ impl Shell {
                     for (k, f, _) in &list {
                         ui.label(setting_label(k)).on_hover_text(k.as_str());
                         if let Some(v) = prop_edit(ui, id, k, f, &layers) {
-                            set = Some((k.clone(), v));
+                            let wrong = if matches!(f, Field::Nums(_)) {
+                                let bad: Vec<&str> = v.as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                                (!bad.is_empty()).then(|| nums_message(k, &bad))
+                            } else {
+                                None
+                            };
+                            match wrong {
+                                Some(why) => bad = Some(why),
+                                None => set = Some((k.clone(), v)),
+                            }
                         }
                         ui.end_row();
                     }
@@ -254,6 +278,9 @@ impl Shell {
                 let mut settings = serde_json::Map::new();
                 settings.insert(k, v);
                 self.engine("outjob.output.set", json!({"job": path, "output": id, "settings": settings}));
+            }
+            if let Some(why) = bad {
+                self.messages.note(msgs::Sev::Error, msgs::Kind::General, "", why).source = "Set Output Settings".into();
             }
         }
     }
@@ -320,10 +347,23 @@ impl Shell {
         if ok || shown.enter {
             let cfg = self.oj.config.take();
             if let Some(c) = cfg {
-                let settings = changed(&fields);
-                if !settings.is_empty() && self.engine("outjob.output.set", json!({"job": c.job, "output": c.output, "settings": settings})).is_none() {
-                    // Keep the window open so the setting can be fixed; Messages says what is wrong.
+                let bad = fields.iter().find_map(|(k, f, _)| match f {
+                    Field::Nums(s) => {
+                        let bad: Vec<&str> = s.split(',').map(str::trim).filter(|x| !x.is_empty() && x.parse::<i64>().is_err()).collect();
+                        (!bad.is_empty()).then(|| nums_message(k, &bad))
+                    }
+                    _ => None,
+                });
+                if let Some(why) = bad {
+                    // Keep the window open so the numbers can be fixed; Messages says what is wrong.
                     self.oj.config = Some(Config { fields, ..c });
+                    self.messages.note(msgs::Sev::Error, msgs::Kind::General, "", why).source = "Set Output Settings".into();
+                } else {
+                    let settings = changed(&fields);
+                    if !settings.is_empty() && self.engine("outjob.output.set", json!({"job": c.job, "output": c.output, "settings": settings})).is_none() {
+                        // Keep the window open so the setting can be fixed; Messages says what is wrong.
+                        self.oj.config = Some(Config { fields, ..c });
+                    }
                 }
             }
         } else if cancel || shown.close {
@@ -331,5 +371,35 @@ impl Shell {
         } else if let Some(c) = self.oj.config.as_mut() {
             c.fields = fields;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_netlist_offers_every_netlist_format_and_shows_the_default_one() {
+        let default = fields("netlist", &json!({"file": ""}));
+        let (_, field, was) = default.iter().find(|(k, _, _)| k == "format").expect("the format field is shown");
+        assert!(matches!(field, Field::Choice(s, _) if s.as_str() == "text"), "{field:?}");
+        assert_eq!(was, &json!("text"));
+        for format in coppercraft_outjob::NetlistFormat::ALL {
+            let name = serde_json::to_value(format).expect("a format name");
+            let name = name.as_str().expect("a string");
+            let list = fields("netlist", &json!({"file": "", "format": name}));
+            let (_, Field::Choice(_, choices), _) = list.iter().find(|(k, _, _)| k == "format").expect("the format field") else { panic!("not a choice") };
+            assert!(choices.contains(&name), "{name} is not in {choices:?}");
+        }
+    }
+
+    #[test]
+    fn an_unparsable_mechanical_layer_is_kept_and_reported() {
+        let f = vec![("mechanical".to_string(), Field::Nums("1, x".into()), json!([1]))];
+        let c = changed(&f);
+        assert_eq!(c.get("mechanical"), Some(&json!([1, "x"])));
+        let why = nums_message("mechanical", &["x"]);
+        assert!(why.starts_with("Mechanical layers: `x` is not a whole number"), "{why}");
+        assert!(why.contains("Use numbers such as 1, 2"), "{why}");
     }
 }

@@ -15,8 +15,18 @@ pub const ALL: u16 = sel_filter::all(OBJECTS.len());
 const ENTRIES: usize = 4;
 static FILTER: AtomicU16 = AtomicU16::new(ALL);
 
+#[cfg(test)]
+thread_local! {
+    /// One test's own filter: [`FILTER`] is shared with the tests that run beside it.
+    pub(super) static ONLY: std::cell::Cell<Option<u16>> = const { std::cell::Cell::new(None) };
+}
+
 /// The Selection Filter: bit `i` on means objects of `OBJECTS[i]` can be picked.
 pub fn filter() -> u16 {
+    #[cfg(test)]
+    if let Some(f) = ONLY.get() {
+        return f;
+    }
     FILTER.load(Relaxed)
 }
 
