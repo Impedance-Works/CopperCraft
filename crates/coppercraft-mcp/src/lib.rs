@@ -369,8 +369,11 @@ pub fn server(project: Option<&Path>, core_only: bool) -> Result<Server<Coppercr
     }
     let mut tools = CoppercraftTools::new(session);
     tools.core_only = core_only;
-    let info = Info { name: "coppercraft", title: "CopperCraft", version: coppercraft_update::version::label(), max_line: 32 << 20 };
-    Ok(Server::new(info, tools))
+    Ok(Server::new(info(), tools))
+}
+
+fn info() -> Info {
+    Info { name: "coppercraft", title: "CopperCraft", version: coppercraft_update::version::label(), max_line: 32 << 20 }
 }
 
 /// A server whose tools drive the open window (see [`attach`]); `port` and `token` as
@@ -379,8 +382,7 @@ pub fn server_attached(port: Option<u16>, token: Option<&str>, core_only: bool) 
     let mut tools = CoppercraftTools::new(coppercraft_engine::session());
     tools.attached = Some(attach::Attached::new(port, token)?);
     tools.core_only = core_only;
-    let info = Info { name: "coppercraft", title: "CopperCraft", version: coppercraft_update::version::label(), max_line: 32 << 20 };
-    Ok(Server::new(info, tools))
+    Ok(Server::new(info(), tools))
 }
 
 /// Serve MCP on stdin/stdout for the open window until the client closes the connection.
