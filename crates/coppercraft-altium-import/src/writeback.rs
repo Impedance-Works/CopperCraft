@@ -8,8 +8,8 @@
 //! Written back: tracks, arcs, vias, pads, fills and texts (position, size, layer, net, text
 //! string), component designators, comments, descriptions and locks, component moves, rotations
 //! and flips (Components6 plus every record the component owns, 3D bodies and regions included),
-//! pours (net, name, order, island removal, smallest island, a moved or reshaped outline; the fill stays as Altium
-//! poured it, so the report asks for a repour), deleted primitives, deleted components with all they
+//! pours (net, name, layer, order, island removal, smallest island, neck width, a moved or reshaped outline; the fill stays as Altium
+//! poured it, so the report asks for a repour), deleted primitives and pours, deleted components with all they
 //! own and components with another footprint (see `parts`), and new objects with fresh unique ids:
 //! tracks, arcs, vias, pads, fills, texts, pours, nets, and components with their footprint
 //! primitives, design rules and the values of the layer stack (see `setup`), the board outline and cutouts (see `outline`).
@@ -67,7 +67,7 @@ pub use new::{Models, export_library, export_new, export_new_with, render_librar
 use fields::{bars, corner, fields, fmt_float, fmt_mil, other_fields_differ, param, put, put_component, put_component_props, same_on_every_layer, set_bool, set_net, set_text_string, shape_code, special_text, true_type};
 use carry::{carry, copper_keepouts, move_keepout, turn, v7_name};
 use carry::footprint_layer;
-use pour_records::{VERTEX_KEYS, add_pour, as_written, blind_in_bottom_part, corners, file_orders, forget_mids, own_bottom, pours_to_repour, vertex_no, voids, write_inner, write_orders, write_pour, write_shelf};
+use pour_records::{VERTEX_KEYS, add_pour, as_written, blind_in_bottom_part, corners, delete_pours, file_orders, forget_mids, gone_pours, own_bottom, pours_to_repour, vertex_no, voids, write_inner, write_orders, write_pour, write_shelf};
 use adding::add_new;
 use removing::{close_up, delete, mid_ids, put_pad_flags, remove_at, removed_pads, warn_full_pads, write_pad_flags};
 pub(crate) use removing::object_id;
@@ -775,10 +775,11 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
     let lost: BTreeSet<u16> = refs.keys().filter(|k| !kept.contains(k)).map(|&k| k as u16).collect();
     let mut gone: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     let mut stuck: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut pours_gone: Vec<usize> = vec![];
     for (stream, i) in old.keys().filter(|k| !cur.contains_key(*k)) {
         let i = *i as usize;
         let owner = owner_of(doc, stream, i);
-        let ok = (STREAMS.contains(&stream.as_str()) || stream == "Regions6") && !(stream == "Texts6" && owner.is_some());
+        let ok = (STREAMS.contains(&stream.as_str()) || stream == "Regions6" || stream == "Polygons6") && !(stream == "Texts6" && owner.is_some());
         if owner.is_some_and(|c| lost.contains(&c) || swapped.contains(&c)) {
             continue; // With its part, below.
         }
@@ -786,7 +787,7 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
             crate::mask::close(doc, i);
             *report.deleted.entry(stream.clone()).or_default() += 1;
         } else if ok {
-            gone.entry(stream.as_str()).or_default().push(i);
+            if stream == "Polygons6" { pours_gone.push(i) } else { gone.entry(stream.as_str()).or_default().push(i) }
         } else {
             *stuck.entry(stream.as_str()).or_default() += 1;
         }
@@ -806,6 +807,8 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
         warn(report, format!("{n} {stream} objects deleted here are still in the Altium file (deleting these is not written back yet)"));
     }
     parts::remove(doc, &lost, &swapped, |stream, i| cur.contains_key(&(stream.to_string(), i)), &mut gone);
+    // A deleted pour goes with its fill regions.
+    gone_pours(doc, &pours_gone, &mut gone);
     for (stream, idx) in gone {
         *report.deleted.entry(stream.into()).or_default() += idx.len();
         delete(doc, stream, &idx);
@@ -824,6 +827,10 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
         if now.get(&(stream, i)) != Some(&was) {
             warn(report, format!("{stream} record {i} is a void in an internal plane, and moving or deleting it is not written back: the file keeps it as it was (change it in Altium)"));
         }
+    }
+    if !pours_gone.is_empty() {
+        *report.deleted.entry("Polygons6".into()).or_default() += pours_gone.len();
+        delete_pours(doc, &pours_gone);
     }
     let mut unflagged = unflagged;
     // Where each part is in the file now: `None` for a new one.

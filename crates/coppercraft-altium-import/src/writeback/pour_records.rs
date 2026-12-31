@@ -10,21 +10,27 @@ pub(super) fn vertex_no(key: &str, prefix: &str) -> Option<usize> {
 
 pub(super) const VERTEX_KEYS: [&str; 8] = ["VX", "VY", "KIND", "CX", "CY", "SA", "EA", "R"];
 
-/// Write an edited pour into its Polygons6 record `i`: net, name, island removal, smallest island
-/// and outline. Its place in the pour order is for [`write_orders`]. The fill stays as Altium
-/// poured it: it moves with a pour moved whole and takes a new net with it, and a warning asks for
-/// a repour in Altium whenever the outline or net changed. Returns whether anything was written.
+/// Write an edited pour into its Polygons6 record `i`: net, name, layer, island removal, smallest
+/// island, neck width and outline. Its place in the pour order is for [`write_orders`]. The fill
+/// stays as Altium poured it: it moves with a pour moved whole or to another layer and takes a new
+/// net with it, and a warning asks for a repour in Altium whenever the outline, net, layer or neck
+/// width changed. Returns whether anything was written.
 pub(super) fn write_pour(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, net): (&Pour, Option<NetId>), (was, was_net): (&Pour, Option<NetId>), file: &str, report: &mut Report) -> bool {
     let name = &now.name;
     let warn = |report: &mut Report, msg: String| report.warnings.push(format!("{file}: polygon {name} {msg}"));
     if i >= doc.polygons().len() {
         return false;
     }
-    if now.layer != was.layer {
-        warn(report, "moved to another layer, which is not written back yet (change its layer in Altium)".into());
-        return false;
-    }
-    if (PourSettings { min_island: was.settings.min_island, ..now.settings }) != was.settings {
+    let to_layer = if now.layer != was.layer {
+        let Some(layer) = cv.layer(now.layer).map(|l| AL::from_id(l as u8)).and_then(|l| v7_name(l).map(|name| (l, name))) else {
+            warn(report, "moved to a layer this file does not have, and stays where it was (change its layer in Altium)".into());
+            return false;
+        };
+        Some(layer)
+    } else {
+        None
+    };
+    if (PourSettings { min_island: was.settings.min_island, min_width: was.settings.min_width, ..now.settings }) != was.settings {
         warn(report, "has pour settings that are not written back yet (set them in Altium's polygon dialog)".into());
     }
     let (mut any, mut repour) = (false, None);
@@ -32,6 +38,11 @@ pub(super) fn write_pour(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, net): (&Po
     let mut shift = None;
     {
         let rec = &mut doc.polygons_mut()[i];
+        if let Some((_, layer)) = &to_layer {
+            rec.set("LAYER", layer);
+            any = true;
+            repour = Some("moved to another layer");
+        }
         if net != was_net {
             match cv.net(net) {
                 None => warn(report, "is on a net that is new here, which is not written back (add the net in Altium first)".into()),
@@ -61,6 +72,10 @@ pub(super) fn write_pour(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, net): (&Po
             rec.set("AREATHRESHOLD", &fmt_island(now.settings.min_island));
             any = true;
         }
+        if write_neck(rec, now.settings.min_width, was.settings.min_width) {
+            any = true;
+            repour.get_or_insert("has a new neck width");
+        }
         if now.outline != was.outline && now.outline.len() >= 3 && !was.outline.is_empty() {
             let n = rec.pairs().iter().filter_map(|(k, _)| vertex_no(k, "VX")).max().map_or(0, |m| m + 1);
             let arc = |rec: &PropRecord, k: usize| rec.get_i64(&format!("KIND{k}")) == Some(1);
@@ -87,6 +102,34 @@ pub(super) fn write_pour(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, net): (&Po
         }
         any |= repour.is_some();
     }
+    write_copper(doc, i, renet, shift, to_layer.as_ref().map(|(layer, name)| (*layer, name.as_str())), report);
+    if let Some(why) = repour {
+        warn(report, format!("{why}: repour it in Altium (Tools > Polygon Pours > Repour All) before making outputs"));
+    }
+    any
+}
+
+/// Write the neck width of a pour: `REMOVENECKS` off keeps them all, else the threshold is it.
+fn write_neck(rec: &mut PropRecord, now: Option<coppercraft_model::geom::Coord>, was: Option<coppercraft_model::geom::Coord>) -> bool {
+    if now == was {
+        return false;
+    }
+    match now {
+        Some(0) => set_bool(rec, "REMOVENECKS", false),
+        Some(w) => {
+            set_bool(rec, "REMOVENECKS", true);
+            rec.set("NECKWIDTHTHRESHOLD", &fmt_mil(ap::nm_to_units(w)));
+        }
+        None => {
+            rec.remove("REMOVENECKS");
+            rec.remove("NECKWIDTHTHRESHOLD");
+        }
+    }
+    true
+}
+
+/// Move or renet polygon `i`'s copper: its fill regions, and hatching tracks and arcs.
+fn write_copper(doc: &mut PcbDoc, i: usize, renet: Option<f64>, shift: Option<(f64, f64)>, layer: Option<(AL, &str)>, report: &mut Report) {
     let rigid_f = |x: f64, y: f64| shift.map_or((x, y), |(dx, dy)| (x + dx, y + dy));
     let same = |a: f64| a;
     let rigid = ap::Rigid { f: &rigid_f, angle: &same, mirrors: false };
@@ -94,22 +137,91 @@ pub(super) fn write_pour(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, net): (&Po
         let rs = if shape { doc.shape_regions_mut() } else { doc.regions_mut() };
         let mut n = 0;
         for r in rs.iter_mut().filter(|r| r.polygon() == Some(i as u16)) {
+            let mut moved = false;
             if let Some(v) = renet {
                 set_net(r, v);
+                moved = true;
             }
             if shift.is_some() {
                 r.transform(shape, &rigid);
+                moved = true;
             }
-            n += usize::from(renet.is_some() || shift.is_some());
+            if let Some((al, name)) = layer {
+                let mut props = r.props();
+                props.set("V7_LAYER", name);
+                r.set_props(&props);
+                r.set_layer_id(al.byte());
+                moved = true;
+            }
+            n += usize::from(moved);
         }
         if n > 0 {
             *report.changed.entry(s.into()).or_default() += n;
         }
     }
-    if let Some(why) = repour {
-        warn(report, format!("{why}: repour it in Altium (Tools > Polygon Pours > Repour All) before making outputs"));
+    if let Some((al, _)) = layer {
+        let mut n = 0;
+        for t in doc.tracks_mut().iter_mut().filter(|t| t.polygon() == Some(i as u16)) {
+            n += usize::from(t.set_layer(al));
+        }
+        if n > 0 {
+            *report.changed.entry("Tracks6".into()).or_default() += n;
+        }
+        let mut n = 0;
+        for a in doc.arcs_mut().iter_mut().filter(|a| a.polygon() == Some(i as u16)) {
+            n += usize::from(a.set_layer(al));
+        }
+        if n > 0 {
+            *report.changed.entry("Arcs6".into()).or_default() += n;
+        }
     }
-    any
+}
+
+/// Add the fill regions of the deleted polygons `pours` to `gone`, and sort out duplicates.
+pub(super) fn gone_pours(doc: &PcbDoc, pours: &[usize], gone: &mut BTreeMap<&str, Vec<usize>>) {
+    for &i in pours {
+        for r in doc.regions().iter().enumerate().filter(|(_, r)| r.polygon() == Some(i as u16)).map(|(k, _)| k) {
+            gone.entry("Regions6").or_default().push(r);
+        }
+        for r in doc.shape_regions().iter().enumerate().filter(|(_, r)| r.polygon() == Some(i as u16)).map(|(k, _)| k) {
+            gone.entry("ShapeBasedRegions6").or_default().push(r);
+        }
+    }
+    for idx in gone.values_mut() {
+        idx.sort_unstable();
+        idx.dedup();
+    }
+}
+
+/// Remove polygon records `idx` and point the remaining primitives at their new polygon numbers.
+/// Their fill regions were removed with the other deleted objects.
+pub(super) fn delete_pours(doc: &mut PcbDoc, idx: &[usize]) {
+    let gone: BTreeSet<usize> = idx.iter().copied().collect();
+    let map = |p: u16| -> Option<u16> {
+        let k = usize::from(p);
+        if gone.contains(&k) { None } else { Some((k - gone.range(..k).count()) as u16) }
+    };
+    fn follow<T: Primitive>(rs: &mut [T], map: &impl Fn(u16) -> Option<u16>) {
+        for r in rs {
+            if let Some(p) = r.polygon() {
+                let to = map(p).unwrap_or(0xFFFF);
+                if to != p {
+                    r.patch(5, &to.to_le_bytes());
+                }
+            }
+        }
+    }
+    follow(doc.tracks_mut(), &map);
+    follow(doc.arcs_mut(), &map);
+    follow(doc.vias_mut(), &map);
+    follow(doc.pads_mut(), &map);
+    follow(doc.fills_mut(), &map);
+    follow(doc.texts_mut(), &map);
+    follow(doc.regions_mut(), &map);
+    follow(doc.shape_regions_mut(), &map);
+    follow(doc.bodies_mut(), &map);
+    follow(doc.shape_bodies_mut(), &map);
+    delete(doc, "Polygons6", idx);
 }
 
 /// Whether a part on the bottom has a via that does not go right through.

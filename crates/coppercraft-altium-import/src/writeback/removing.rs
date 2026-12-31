@@ -12,6 +12,7 @@ pub(crate) fn object_id(stream: &str) -> &'static str {
         "Fills6" => "Fill",
         "Texts6" => "Text",
         "Regions6" => "Region",
+        "Polygons6" => "Polygon",
         "ComponentBodies6" => "ComponentBody",
         "Components6" => "Component",
         _ => "",
@@ -39,6 +40,7 @@ pub(super) fn delete(doc: &mut PcbDoc, stream: &str, idx: &[usize]) {
         "Texts6" => remove_at(doc.texts_mut(), &gone),
         "Regions6" => remove_at(doc.regions_mut(), &gone),
         "ShapeBasedRegions6" => remove_at(doc.shape_regions_mut(), &gone),
+        "Polygons6" => remove_at(doc.polygons_mut(), &gone),
         "ComponentBodies6" => remove_at(doc.bodies_mut(), &gone),
         "ShapeBasedComponentBodies6" => remove_at(doc.shape_bodies_mut(), &gone),
         "Components6" => {
