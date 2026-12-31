@@ -412,6 +412,11 @@ struct Before {
 /// Revalidate `suggestion` against the board as it is now, apply it with
 /// `pcb.route.tune_length` from the exact fresh range, and check the copper that resulted.
 pub(super) fn apply(s: &mut Session, board: usize, suggestion: &Value) -> Result<Value> {
+    apply_at(s, board, suggestion, None)
+}
+
+/// [`apply`], reporting its rule checks under `at` and stopping when the person cancels.
+pub(super) fn apply_at(s: &mut Session, board: usize, suggestion: &Value, at: Option<(&str, usize, usize)>) -> Result<Value> {
     let want = Want::parse(suggestion)?;
     let suggestion_value = s
         .run_within("pcb.tuning.suggest", json!({"board": board, "mode": "inter", "rule": want.rule.as_str()}))
@@ -453,6 +458,11 @@ pub(super) fn apply(s: &mut Session, board: usize, suggestion: &Value) -> Result
         } else {
             None
         };
+        if let Some((step, done, total)) = at
+            && !progress::report(&format!("{step}: checking design rules before tuning {}", fresh.net), done, total)
+        {
+            return Err(Error::Refused("cancelled".into()));
+        }
         let before = Before { pos, neg, tolerance, faults: faults(b) };
         (net_id, partner_id, before)
     };
@@ -487,6 +497,12 @@ pub(super) fn apply(s: &mut Session, board: usize, suggestion: &Value) -> Result
             )));
         }
     };
+    if let Some((step, done, total)) = at
+        && !progress::report(&format!("{step}: checking design rules after tuning {}", fresh.net), done, total)
+    {
+        s.project = snapshot;
+        return Err(Error::Refused("cancelled".into()));
+    }
     let result = finish(s, board, &want, &fresh, &tuned_result, &before, net_id, partner_id);
     if result.is_err() {
         s.project = snapshot;
@@ -631,7 +647,7 @@ fn fix_all_with_limit(s: &mut Session, board: usize, group: &str, max_edits: usi
             if !progress::report(&step, applied.len(), max_edits) {
                 return Err(Error::Refused("cancelled".into()));
             }
-            let done = apply(s, board, &suggestion)?;
+            let done = apply_at(s, board, &suggestion, Some((&step, applied.len(), max_edits)))?;
             patterns.extend(done.get("patterns").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64));
             applied.push(done);
         }

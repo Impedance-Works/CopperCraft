@@ -332,12 +332,15 @@ fn overshoots_target(after: Coord, target: Coord, tolerance: Coord) -> bool {
     after > target.saturating_add(tolerance)
 }
 
-fn apply_one(s: &mut Session, board: usize, fresh: &IntraSuggestion) -> Result<Value> {
+fn apply_one(s: &mut Session, board: usize, fresh: &IntraSuggestion, step: &str, done: usize, total: usize) -> Result<Value> {
     let track = fresh.track.ok_or_else(|| Error::Refused(format!("no track to lengthen for the suggestion on net {}: {}", fresh.net.0, fresh.reason.clone().unwrap_or_default())))?;
     let range = fresh.range.ok_or_else(|| Error::Refused(format!("the suggestion on track {} has no run range to tune", track.0)))?;
     let b = board_ref(s, board)?;
     let net_name = b.net_name(fresh.net).ok_or_else(|| Error::Refused(format!("no net {} on board {board}", fresh.net.0)))?.to_string();
     let before_len = coppercraft_drc::net_length(b, fresh.net);
+    if !progress::report(&format!("{step}: checking design rules before tuning {net_name}"), done, total) {
+        return Err(Error::Refused("cancelled".into()));
+    }
     let before_faults = faults(b);
     let target = fresh.target;
     let tolerance = own_tolerance(b, fresh.net);
@@ -394,6 +397,9 @@ fn apply_one(s: &mut Session, board: usize, fresh: &IntraSuggestion) -> Result<V
             return Err(Error::Refused(format!("tuning pattern {pid} is not on {net_name}; nothing was changed")));
         }
     }
+    if !progress::report(&format!("{step}: checking design rules after tuning {net_name}"), done, total) {
+        return Err(Error::Refused("cancelled".into()));
+    }
     let after_faults = faults(b);
     let added = new_faults(&before_faults, &after_faults);
     if !added.is_empty() {
@@ -443,7 +449,7 @@ fn fix_all(s: &mut Session, board: usize, pair: &Pair) -> Result<Vec<Value>> {
             return Err(Error::Refused("cancelled".into()));
         }
         let pick = fresh.iter().find(|s| actionable(s)).cloned().ok_or_else(|| no_room(pair, &fresh))?;
-        out.push(apply_one(s, board, &pick)?);
+        out.push(apply_one(s, board, &pick, &step, out.len(), MAX_FIX_ALL_STEPS)?);
     }
     let b = board_ref(s, board)?;
     let limits = group_limits(b);
@@ -477,7 +483,11 @@ cmd!(PCB_TUNING_APPLY, "pcb.tuning.apply", "Apply Tuning Suggestion", "Apply a l
                 return tuning_inter_apply::fix_all(s, a.board, &group);
             }
             let suggestion = a.inter_suggestion();
-            return tuning_inter_apply::apply(s, a.board, &suggestion);
+            let step = "Applying the inter-pair tuning suggestion (round 1 of 1)";
+            if !progress::report(step, 0, 1) {
+                return Err(Error::Refused("cancelled".into()));
+            }
+            return tuning_inter_apply::apply_at(s, a.board, &suggestion, Some((step, 0, 1)));
         }
         let id = a.identity()?;
         if id.is_some() && a.all {
@@ -491,7 +501,8 @@ cmd!(PCB_TUNING_APPLY, "pcb.tuning.apply", "Apply Tuning Suggestion", "Apply a l
             let patterns: Vec<u64> = applied.iter().flat_map(|x| x["patterns"].as_array().map(|a| a.iter().filter_map(Value::as_u64).collect::<Vec<_>>()).unwrap_or_default()).collect();
             return Ok(json!({"board": board, "mode": "intra", "pair": name, "all": true, "applied": applied, "patterns": patterns}));
         }
-        if !progress::report(&format!("Applying the suggestion for pair {} (round 1 of 1)", pair.name), 0, 1) {
+        let step = format!("Applying the suggestion for pair {} (round 1 of 1)", pair.name);
+        if !progress::report(&step, 0, 1) {
             return Err(Error::Refused("cancelled".into()));
         }
         let fresh = suggestions(s, board, &pair)?;
@@ -504,7 +515,7 @@ cmd!(PCB_TUNING_APPLY, "pcb.tuning.apply", "Apply Tuning Suggestion", "Apply a l
                 fresh.iter().find(|s| actionable(s)).cloned().ok_or_else(|| no_room(&pair, &fresh))?
             }
         };
-        let done = apply_one(s, board, &pick)?;
+        let done = apply_one(s, board, &pick, &step, 0, 1)?;
         let patterns: Vec<u64> = done["patterns"].as_array().map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
         Ok(json!({"board": board, "mode": "intra", "pair": name, "all": false, "applied": [done], "patterns": patterns}))
     });
