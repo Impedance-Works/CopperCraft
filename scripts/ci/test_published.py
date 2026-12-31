@@ -20,13 +20,13 @@ class Release(unittest.TestCase):
         for name in PACKAGES:
             (self.dist / name).write_bytes(name.encode())
 
-    def feed(self, build="11.0.3", folder=f"{ADDRESS}/releases/download/{TAG}/github"):
+    def feed(self, build="11.0.3", folder=f"{ADDRESS}/releases/download/{TAG}/github", packages=PACKAGES):
         plist = self.tmp / "Info.plist"
         plist.write_bytes(plistlib.dumps({"CFBundleDisplayName": "CopperCraft", "CFBundleIdentifier": "app.coppercraft",
                                           "CopperCraftBuildVersion": "2027.01.02.100003", "CFBundleVersion": build,
                                           "CFBundleShortVersionString": "0.3.0", "LSMinimumSystemVersion": "12.0"}))
         subprocess.run([sys.executable, str(ROOT / "scripts/sparkle-appcast.py"), str(plist), folder, str(self.dist / "feed.xml"),
-                        *(f"{self.dist / name}=signature" for name in PACKAGES)], check=True)
+                        *(f"{self.dist / name}=signature" for name in packages)], check=True)
 
     def check(self):
         return check_feed.check(self.dist, TAG, ADDRESS)
@@ -51,6 +51,17 @@ class CheckFeed(Release):
         self.assertIn("another size", self.check()[0])
         (self.dist / DEB).unlink()
         self.assertIn("not in", self.check()[0])
+
+    def test_a_mac_package_for_apple_silicon_only_is_not_offered_to_intel(self):
+        arm = "CopperCraft-0.3.0-macos-arm64.zip"
+        (self.dist / arm).write_bytes(arm.encode())
+        self.feed(packages=[arm, *PACKAGES[1:]])
+        self.assertEqual(self.check(), [])
+        feed = self.dist / "feed.xml"
+        limit = "<sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>"
+        self.assertEqual(feed.read_text().count(limit), 1)
+        feed.write_text(feed.read_text().replace(limit, ""))
+        self.assertIn("Intel", self.check()[0])
 
 
 if __name__ == "__main__":
