@@ -34,7 +34,7 @@ cmd!(EXPORT_XLSX, "reports.export_xlsx", "Export Bill of Materials to Excel", "W
         let bytes = if format == coppercraft_outjob::BomFormat::Xlsx {
             coppercraft_outjob::xlsx_workbook("Bill of Materials", &columns, &rows).map_err(|e| Error::Refused(format!("could not build the workbook: {e}")))?
         } else {
-            coppercraft_outjob::bom_text(columns.clone(), rows.clone(), format)
+            coppercraft_outjob::bom_text(columns, rows.clone(), format)
         };
         let path = match (&s.path, a.path.is_relative()) {
             (Some(p), true) => (if p.is_dir() { p.clone() } else { p.parent().map(|d| d.to_path_buf()).unwrap_or_default() }).join(&a.path),

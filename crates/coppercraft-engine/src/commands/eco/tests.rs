@@ -256,7 +256,7 @@ fn a_part_that_cannot_be_added_is_a_problem_and_the_rest_goes_on_without_it() {
     assert!(!has(&s, "R4"));
     run(&mut s, FORWARD, json!({"leave_out": ["add_component:R4"]}));
     assert!(!has(&s, "R4"));
-    assert!(preview(&mut s, FORWARD).iter().all(|c| c.object == "R4"));
+    assert_eq!(ids(&preview(&mut s, FORWARD)), ["add_component:R4"]);
 }
 
 #[test]
@@ -319,7 +319,9 @@ fn a_renamed_net_leaves_no_empty_net_behind() {
     // The other nets have new numbers: pads and copper are still on the right ones.
     assert_eq!((net(&s, "R1", "1"), net(&s, "R1", "2"), net(&s, "R2", "1"), net(&s, "R2", "2")), (Some("A"), Some("VCC"), Some("VCC"), Some("C")));
     let b = &s.project.boards[0];
-    assert!(b.items.iter().filter_map(|i| i.net).all(|n| b.net_name(n) == Some("VCC")));
+    let copper: Vec<_> = b.items.iter().filter_map(|i| i.net).collect();
+    assert!(!copper.is_empty(), "the routed copper stays on its net");
+    assert!(copper.iter().all(|&n| b.net_name(n) == Some("VCC")));
     assert!(preview(&mut s, FORWARD).is_empty());
 }
 

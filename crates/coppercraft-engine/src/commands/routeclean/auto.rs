@@ -390,13 +390,13 @@ fn closes(g: &Graph, joins: &[Vec<usize>], is_new: &[bool]) -> bool {
 /// The older vias that lead nowhere but to tracks: a pour or plane of the net may need the others.
 fn loose_vias(b: &pcb::Board, net: pcb::NetId, g: &Graph, fresh: &BTreeSet<Id>) -> BTreeSet<usize> {
     let held = holding(b, net);
-    let stay: BTreeSet<u64> = g.vias.iter().filter(|h| fresh.contains(&Id(h.id)) || held(h.at)).map(|h| h.node).collect();
+    let stay: BTreeSet<u64> = g.vias.iter().filter(|h| fresh.contains(&Id(h.id)) || held(h.at, h.radius)).map(|h| h.node).collect();
     g.via_nodes.iter().filter(|(v, _)| !stay.contains(v)).map(|(_, n)| *n).collect()
 }
 
-/// Whether a via of `net` at a place may be there for a pour, fill, region or plane of the net. A
-/// plane is on the nets of the pours on its layer; without one, its net is not known.
-pub(super) fn holding(b: &pcb::Board, net: pcb::NetId) -> impl Fn(Point) -> bool + '_ {
+/// Whether a via of `net` at a place, with its radius, may be there for a pour, fill, region or
+/// plane of the net. A plane is on the nets of the pours on its layer; without one, its net is not known.
+pub(super) fn holding(b: &pcb::Board, net: pcb::NetId) -> impl Fn(Point, Coord) -> bool + '_ {
     let layers = copper::layers(b);
     let pour = |i: &pcb::Item| if let pcb::Kind::Pour(p) = &i.kind { Some((p.layer, p.net.or(i.net)?)) } else { None };
     let poured: BTreeSet<usize> = b.items.iter().filter_map(|i| copper::position(&layers, pour(i)?.0)).collect();
@@ -406,9 +406,16 @@ pub(super) fn holding(b: &pcb::Board, net: pcb::NetId) -> impl Fn(Point) -> bool
         pcb::Kind::Fill { .. } | pcb::Kind::Region { .. } => i.net == Some(net),
         _ => false,
     }).map(|i| &i.kind).collect();
-    move |at| unknown || areas.iter().any(|k| match k {
+    // Copper that only meets the ring of the via joins it too.
+    let meets = |p: &Polygon, at: Point, radius: Coord| {
+        let edge = |ring: &Vec<Point>| (0..ring.len()).any(|i| distance_to_segment(at, ring[i], ring[(i + 1) % ring.len()]) <= radius as f64);
+        p.contains(at) || edge(&p.outline) || p.holes.iter().any(edge)
+    };
+    move |at, radius| unknown || areas.iter().any(|k| match k {
         pcb::Kind::Pour(p) => coppercraft_model::outline::contains(&p.outline, at),
-        _ => true,
+        pcb::Kind::Fill { a, b, angle, .. } => meets(&Polygon::new(coppercraft_model::outline::fill_ring(*a, *b, *angle)), at, radius),
+        pcb::Kind::Region { polygon, .. } => meets(polygon, at, radius),
+        _ => false,
     })
 }
 
@@ -776,6 +783,30 @@ mod tests {
         let r = route(&mut s, &new);
         assert_eq!(copper(&s), long(&new), "{r}");
         assert_eq!(unrouted(&mut s), 0);
+    }
+
+    #[test]
+    fn a_fill_or_region_keeps_only_the_vias_it_touches() {
+        for kind in ["fill", "region"] {
+            // Away from the vias, over both, and with its edge on their rings but not their middles.
+            for (covers, a) in [(false, ["1mm", "1mm", "3mm", "3mm"]), (true, ["17mm", "11mm", "19mm", "21mm"]), (true, ["18.1mm", "11mm", "19mm", "21mm"])] {
+                let mut s = board(&[[15000, 20000], [18000, 20000]]);
+                line(&mut s, 1, &[[18000, 20000], [18000, 12000]]);
+                line(&mut s, 0, &[[18000, 12000], [10000, 12000]]);
+                for at in [[18000, 20000], [18000, 12000]] {
+                    via(&mut s, at);
+                }
+                if kind == "fill" {
+                    s.run("pcb.place.fill", json!({"net": "N", "layer": "top", "a": [a[0], a[1]], "b": [a[2], a[3]]})).unwrap();
+                } else {
+                    s.run("pcb.place.region", json!({"net": "N", "layer": "top", "kind": "copper", "points": [[a[0], a[1]], [a[2], a[1]], [a[2], a[3]], [a[0], a[3]]]})).unwrap();
+                }
+                let r = route(&mut s, &HIGH);
+                let left = vias(&s);
+                assert_eq!(left, if covers { 2 } else { 0 }, "{kind} covers={covers}: {r}");
+                assert_eq!(unrouted(&mut s), 0, "{kind} covers={covers}: {r}");
+            }
+        }
     }
 
     #[test]

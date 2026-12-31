@@ -294,8 +294,10 @@ mod tests {
     fn the_parts_that_come_with_coppercraft_can_be_sent() {
         for p in coppercraft_parts::starter() {
             let c = clean(p, &mut Pool::default(), &|_| Err("no file".into()));
-            for (label, text) in texts(&lines(&c.part)) {
-                assert!(LABELS.iter().any(|l| label.starts_with(l.2)), "{}: {label}: {text}", p.id);
+            let found = texts(&lines(&c.part));
+            assert!(!found.is_empty(), "{}: no texts", p.id);
+            for (label, text) in found {
+                assert!(LABELS.iter().any(|l| label == l.2) || label.starts_with("parameter "), "{}: {label}: {text}", p.id);
                 assert_eq!(problem(&label, &text), None, "{}: {label}: {text}", p.id);
             }
         }

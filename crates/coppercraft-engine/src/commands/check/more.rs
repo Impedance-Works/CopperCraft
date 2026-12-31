@@ -66,9 +66,11 @@ impl Spot {
     }
 }
 
-/// Add a violation of `kind`.
-pub(super) fn report(out: &mut Vec<ErcViolation>, kind: &'static str, spot: Spot, message: String, fix: impl Into<String>) {
+/// Add a violation of `kind` and give it back for more items.
+pub(super) fn report<'a>(out: &'a mut Vec<ErcViolation>, kind: &'static str, spot: Spot, message: String, fix: impl Into<String>) -> &'a mut ErcViolation {
+    let n = out.len();
     out.push(ErcViolation { kind, message, fix: fix.into(), at: Some(spot.at), items: vec![spot.item()], ..Default::default() });
+    &mut out[n]
 }
 
 /// Whether `at` is on the line through `points`.
@@ -155,10 +157,7 @@ fn directives<'a>(c: &'a Ctx) -> Vec<Directive<'a>> {
 fn corners(c: &Ctx, out: &mut Vec<ErcViolation>) {
     for u in &c.netlist.unsure {
         let message = format!("a wire turns on the side of another wire on {} at {}, but the two do not join", c.p.sheets[u.sheet].name, loc(u.at));
-        report(out, "corner_on_wire", Spot { sheet: u.sheet, id: u.corner.0, at: u.at }, message, "to join them, put a junction there (sch.place.manual_junction) or end the wire there; to keep them apart, move the corner off the other wire (sch.wire.vertex)");
-        if let Some(v) = out.last_mut() {
-            v.items.push(SchRef { sheet: u.sheet, id: u.side.0, pin: None });
-        }
+        report(out, "corner_on_wire", Spot { sheet: u.sheet, id: u.corner.0, at: u.at }, message, "to join them, put a junction there (sch.place.manual_junction) or end the wire there; to keep them apart, move the corner off the other wire (sch.wire.vertex)").items.push(SchRef { sheet: u.sheet, id: u.side.0, pin: None });
     }
 }
 

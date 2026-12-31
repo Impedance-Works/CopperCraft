@@ -85,19 +85,21 @@ cmd!(BREAK_TRACK, "edit.move.break_track", "Break Track", "Break straight track 
         Ok(json!({"items": [a.item, new.0], "corner": [corner.x, corner.y]}))
     });
 
-cmd!(DRAG_TRACK_END, "edit.move.drag_track_end", "Drag Track End", "Move the track end nearest `at` (within `tolerance`, default 0.25 mm) to `to`. Every other track end at that same point on that layer moves with it, so the tracks stay joined (Edit > Move > Drag Track End).", edits: true,
+cmd!(DRAG_TRACK_END, "edit.move.drag_track_end", "Drag Track End", "Move the track end nearest `at` (within `tolerance`, default 0.25 mm) to `to`. Every other track end at that same point on that layer moves with it, so the tracks stay joined. Give `layer` to pick the layer when tracks on several layers share the point (Edit > Move > Drag Track End).", edits: true,
     example: json!({"board": 0, "at": ["10mm", "5mm"], "to": ["12mm", "5mm"]}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, at: P, to: P, tolerance: Option<Len> }
+        struct A { #[serde(default)] board: usize, at: P, to: P, tolerance: Option<Len>, layer: Option<super::board::LayerArg> }
         let a: A = params("edit.move.drag_track_end", v)?;
         let (q, to, tol) = (a.at.pt(), a.to.pt(), a.tolerance.map_or(250_000, |t| t.0) as f64);
         let b = board_mut(s, a.board)?;
+        let only = a.layer.as_ref().map(|l| super::board::layer(b, l)).transpose()?;
         let end = b
             .items
             .iter()
             .filter_map(|i| if let pcb::Kind::Track { layer, a, b, .. } = &i.kind { Some([(*a, *layer), (*b, *layer)]) } else { None })
             .flatten()
+            .filter(|(_, l)| only.is_none_or(|o| o == *l))
             .map(|(e, l)| (dist(e, q), e, l))
             .filter(|(d, ..)| *d <= tol)
             .min_by(|x, y| x.0.total_cmp(&y.0));
