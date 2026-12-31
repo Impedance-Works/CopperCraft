@@ -61,7 +61,6 @@ fn own_settings(board: &Board, p: &Pour, net: Option<NetId>) -> Option<String> {
         s.clearance.filter(|c| gap.map_or(*c != rules.clearance, |g| *c > g)).map(|c| mm("clearance", c)),
         s.edge_clearance.filter(|c| *c != rules.edge_clearance).map(|c| mm("clearance to the board edge", c)),
         s.min_width.filter(|w| *w != rules.min_width).map(|w| mm("smallest width", w)),
-        s.min_island.filter(|a| *a > 0).map(|a| format!("smallest island {} mm²", a as f64 / 1e12)),
         differs(s.pads, &[Joins::Pad, Joins::SmdPad]).then(|| "pad connection".into()),
         differs(s.vias, &[Joins::Via]).then(|| "via connection".into()),
     ].into_iter().flatten().collect();
@@ -229,13 +228,18 @@ impl<'a> Added<'a> {
             if let Some(o) = r.owner_index() {
                 r.set("OWNERINDEX", (o + base).to_string());
             }
-            if let Some(f) = r.get_i64("FONTID") {
-                r.set("FONTID", font(&new, f, doc)?.to_string());
+            for key in font_keys(&r) {
+                r.set(&key, font(&new, r.count(&key), doc)?.to_string());
             }
             doc.header.records.push(r);
         }
         Ok(new.objects().len() - 1)
     }
+}
+
+/// The fields of `r` that name a font: of its text, or of a pin's number and name.
+pub(super) fn font_keys(r: &Record) -> Vec<String> {
+    r.fields().iter().map(|f| f.0.clone()).filter(|k| k.to_ascii_uppercase().ends_with("FONTID")).collect()
 }
 
 /// The number in `to` of font `n` of `from`, added to the sheet's table when it has none like it.
