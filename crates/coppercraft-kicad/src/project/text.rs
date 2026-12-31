@@ -191,7 +191,7 @@ impl Cx<'_> {
         let local = if frame.place.mirror { turn - angle } else { angle - turn };
         let mut out = vec![];
         for (i, line) in lines.iter().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
-            let width = stroke_font::width_sized(shown.unwrap_or(line), s.height, s.width, false);
+            let width = stroke_font::width_spaced(shown.unwrap_or(line), s.width, false);
             let along = (-width * (s.across + 1) / 2 - s.across * indent) * if s.mirror { -1 } else { 1 };
             let at: Point = anchor + pt(along, base - pitch * i as i64).rotated(angle);
             let t = Text {

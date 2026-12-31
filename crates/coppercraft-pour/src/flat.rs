@@ -181,7 +181,7 @@ fn pad_geo(at: Point, angle: f64, shape: PadShape, size: Point) -> Option<Geo> {
 fn text_box(t: &Text, xf: Place) -> Vec<Geo> {
     let (lo, hi, s) = match &t.font {
         TextFont::Stroke | TextFont::StrokeAltium => {
-            let w = coppercraft_model::stroke_font::width_sized(&t.text, t.height, t.wide(), t.font.altium_spacing());
+            let w = coppercraft_model::stroke_font::width_spaced(&t.text, t.wide(), t.font.altium_spacing());
             let (x0, x1) = if t.mirror { (-w, 0) } else { (0, w) };
             // Strokes reach half their width past the glyph box.
             (pt(x0, -coppercraft_model::stroke_font::depth(&t.text, t.height)), pt(x1, t.height), t.stroke as f64 / 2.0)

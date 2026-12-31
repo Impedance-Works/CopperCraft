@@ -66,7 +66,7 @@ impl Cx<'_> {
                 0 => y0.midpoint(y1),
                 _ => y0,
             };
-            let lines = coppercraft_model::sch::wrap_by(&text, (x1 - x0).max(1), |l| stroke_font::width_sized(l, s.height, s.width, false));
+            let lines = coppercraft_model::sch::wrap_by(&text, (x1 - x0).max(1), |l| stroke_font::width_spaced(l, s.width, false));
             let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
             out = self.lines(&lines, &s, (pt(x, y).rotated(angle), angle), None, (frame, layer), uuid);
         }

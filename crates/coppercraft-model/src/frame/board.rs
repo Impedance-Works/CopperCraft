@@ -187,7 +187,7 @@ impl Fields {
     /// should at the length it has now.
     pub fn board_text(&self, t: &Text, frac: f64) -> Text {
         let text = self.fill_board(&t.text);
-        let back = (crate::stroke_font::width_sized(&text, t.height, t.wide(), t.font.altium_spacing()) as f64 * frac).round() as Coord;
+        let back = (crate::stroke_font::width_spaced(&text, t.wide(), t.font.altium_spacing()) as f64 * frac).round() as Coord;
         let at: Point = t.at + pt(if t.mirror { back } else { -back }, 0).rotated(t.angle);
         Text { at, text, ..t.clone() }
     }

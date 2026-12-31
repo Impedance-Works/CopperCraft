@@ -17,7 +17,7 @@ fn texts(board: &Board) -> Vec<(Layer, Polygon)> {
         let Kind::Text(t) = &i.kind else { return None };
         let layer = if place.mirror() { t.layer.other_side(board.flip()) } else { t.layer };
         let t = place.text(t);
-        let w = coppercraft_model::stroke_font::width_sized(&t.text, t.height, t.wide(), false);
+        let w = coppercraft_model::stroke_font::width_spaced(&t.text, t.wide(), false);
         let (x0, x1) = (-t.height - w / 2, w + w / 2 + t.height);
         let side = if t.mirror { -1 } else { 1 };
         let ring = [(x0, -t.height), (x1, -t.height), (x1, 2 * t.height), (x0, 2 * t.height)];

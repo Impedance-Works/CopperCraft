@@ -204,14 +204,10 @@ pub fn width(text: &str, height: Coord) -> Coord {
     width_spaced(text, height, false)
 }
 
-/// [`width`] at Altium's spacing when `altium`.
+/// [`width`] at Altium's spacing when `altium`. A text set wider or narrower than it is high
+/// reaches as far as one that high as its characters are wide, so pass that width.
 pub fn width_spaced(text: &str, height: Coord, altium: bool) -> Coord {
-    width_sized(text, height, height, altium)
-}
-
-/// [`width_spaced`] with each character `width` wide.
-pub fn width_sized(text: &str, height: Coord, width: Coord, altium: bool) -> Coord {
-    (layout(text, altium, |_| {}) * width as f64 / HEIGHT).round() as Coord
+    (layout(text, altium, |_| {}) * height as f64 / HEIGHT).round() as Coord
 }
 
 /// How far `text` reaches below its baseline: a third of its height with a letter such as `g`,

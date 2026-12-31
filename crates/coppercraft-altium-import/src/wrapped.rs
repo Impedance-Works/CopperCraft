@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 fn wraps(t: &Text) -> bool {
     let measure = |s: &str| match &t.font {
         TextFont::TrueType { family, bold, italic } => advance_sized(s, family, *bold, *italic, t.wide()),
-        font => coppercraft_model::stroke_font::width_sized(s, t.height, t.wide(), font.altium_spacing()),
+        font => coppercraft_model::stroke_font::width_spaced(s, t.wide(), font.altium_spacing()),
     };
     t.text_box.is_some_and(|b| b.width > 0 && wrap_by(t.text.trim(), b.width * 11 / 10, measure).len() > 1)
 }
