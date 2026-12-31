@@ -1,14 +1,25 @@
-//! The Net section of Properties for a wire, net label, port or power port: the net's class and
+//! The Net section of Properties for a wire, net label, port or power port: the net's classes and
 //! parameters with where each comes from, set through sch.tools.set_net_parameter.
 
-use crate::shell::Shell;
+use crate::shell::panel_rows::{self, Glyph};
 use crate::shell::prop_rows::{self as rows, Shown};
+use crate::shell::Shell;
 use coppercraft_engine::commands::{NetInfo, NetValue};
-use egui::Ui;
+use egui::{Align, CursorIcon, FontId, Frame, Id, Layout, Rect, Role, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 use serde_json::json;
+use solidcraft_theme::Tokens;
 
 /// The row being added: (is the net class, name, value).
 type Adding = Option<(bool, String, String)>;
+
+const ROW_H: f32 = 28.0;
+const GAP: f32 = 4.0;
+const ICON: f32 = 14.0;
+const CHEVRON: f32 = 16.0;
+const REMOVE: f32 = 18.0;
+/// How much of a row the right-hand source column may take, at most.
+const RIGHT_SHARE: f32 = 0.58;
+const SOURCE_SHARE: f32 = 0.45;
 
 /// A net parameter's label in Properties: short names for the two that are long.
 pub(super) fn value_label(name: &str) -> &str {
@@ -21,6 +32,10 @@ pub(super) fn value_label(name: &str) -> &str {
     }
 }
 
+fn is_class(v: &NetValue) -> bool {
+    v.name.eq_ignore_ascii_case("ClassName")
+}
+
 /// The note under value `n`, or none while the next value has the same source.
 pub(super) fn source_note(values: &[NetValue], n: usize) -> Option<String> {
     let v = values.get(n)?;
@@ -30,74 +45,334 @@ pub(super) fn source_note(values: &[NetValue], n: usize) -> Option<String> {
     Some(if v.fixed.is_some() { format!("{}, shared", v.source) } else { v.source.clone() })
 }
 
+/// The width a small note takes, so a row can give its right column the room it needs.
+fn note_width(ui: &Ui, text: &str) -> f32 {
+    ui.painter().layout_no_wrap(text.to_owned(), FontId::proportional(rows::note_size(ui)), Tokens::get().text_dim).size().x
+}
+
+/// A small dashed box, the sign of a blanket or shared directive.
+fn dashed_box(ui: &Ui, rect: Rect) {
+    let r = rect.shrink(1.0);
+    let pts = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+    ui.painter().extend(egui::Shape::dashed_line(&pts, Stroke::new(1.1, Tokens::get().text_dim), 2.5, 1.5));
+}
+
+/// A small x button at the right of a row. True when clicked.
+fn x_button(ui: &mut Ui, rect: Rect, id: Id, tip: &str) -> bool {
+    let t = Tokens::get();
+    let r = ui.interact(rect, id, Sense::click());
+    r.widget_info(|| WidgetInfo::labeled(Role::Button, true, tip));
+    let lit = r.hovered() || r.has_focus();
+    if lit {
+        ui.painter().rect_filled(rect, 4.0, t.hover);
+    }
+    let c = rect.center();
+    let ink = if lit { t.text } else { t.text_dim };
+    ui.painter().line_segment([c + vec2(-3.5, -3.5), c + vec2(3.5, 3.5)], Stroke::new(1.3, ink));
+    ui.painter().line_segment([c + vec2(3.5, -3.5), c + vec2(-3.5, 3.5)], Stroke::new(1.3, ink));
+    r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip).clicked()
+}
+
+/// A heading with a small + at the right. True when the + was clicked.
+fn heading_plus(ui: &mut Ui, title: &str, name: &str, tip: &str) -> bool {
+    let mut clicked = false;
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            clicked = panel_rows::tool(ui, Glyph::Plus, name, tip, true).clicked();
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| rows::heading(ui, title));
+        });
+    });
+    clicked
+}
+
+/// The right-hand source of a value shared with other nets: a dashed box, the sheet's name and a
+/// > that goes to it. True when the > was clicked.
+fn fixed_source(ui: &mut Ui, rect: Rect, id: Id, sheet: &str, reason: &str) -> bool {
+    let t = Tokens::get();
+    let small = FontId::proportional(rows::note_size(ui));
+    let chev_w = CHEVRON.min(rect.width());
+    let chev_rect = Rect::from_min_size(pos2(rect.right() - chev_w, rect.top()), vec2(chev_w, rect.height()));
+    let rest_w = (rect.width() - chev_w).max(0.0);
+    let icon_w = ICON.min(rest_w);
+    let icon_rect = Rect::from_min_size(pos2(rect.left(), rect.center().y - icon_w / 2.0), vec2(icon_w, icon_w));
+    let gap = if rest_w > icon_w + GAP { GAP } else { 0.0 };
+    let text_left = rect.left() + icon_w + gap;
+    let text_w = (rect.left() + rest_w - text_left).max(0.0);
+    if icon_w >= 6.0 {
+        dashed_box(ui, icon_rect);
+    }
+    let cut = text_w > 0.0 && rows::write_font(ui, rect, text_left, sheet, small, t.text_dim, text_w);
+    let tip = match (cut, reason.is_empty()) {
+        (true, false) => format!("{sheet}\n{reason}"),
+        (true, true) => sheet.to_string(),
+        (false, _) => reason.to_string(),
+    };
+    let src_rect = Rect::from_min_max(rect.min, pos2(chev_rect.left(), rect.bottom()));
+    if !tip.is_empty() {
+        ui.interact(src_rect, id.with("source"), Sense::hover()).on_hover_text(tip);
+    }
+    let r = ui.interact(chev_rect, id.with("jump"), Sense::click());
+    r.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Go to the blanket or directive this comes from"));
+    let lit = r.hovered() || r.has_focus();
+    if lit {
+        ui.painter().rect_filled(chev_rect, 4.0, t.hover);
+    }
+    rows::chevron(ui, chev_rect.center(), false, if lit { t.text } else { t.text_dim });
+    let r = r.on_hover_cursor(CursorIcon::PointingHand);
+    let r = if reason.is_empty() { r } else { r.on_hover_text(reason) };
+    r.clicked()
+}
+
+/// The right-hand side of the net's own class: "This net" and an x. True when the x was clicked.
+fn remove_source(ui: &mut Ui, rect: Rect, id: Id) -> bool {
+    let t = Tokens::get();
+    let w = REMOVE.min(rect.width());
+    let x_rect = Rect::from_min_size(pos2(rect.right() - w, rect.center().y - w / 2.0), vec2(w, w));
+    let text_w = (rect.right() - w - GAP - rect.left()).max(0.0);
+    let cut = text_w > 0.0 && rows::write_font(ui, rect, rect.left(), "This net", FontId::proportional(rows::note_size(ui)), t.text_dim, text_w);
+    if cut {
+        let src = Rect::from_min_max(rect.min, pos2(x_rect.left(), rect.bottom()));
+        ui.interact(src, id.with("this net"), Sense::hover()).on_hover_text("This net");
+    }
+    x_button(ui, x_rect, id.with("remove"), "Remove this net class from the net")
+}
+
+/// A small dim source text at the right of a row, cut with its full text on hover.
+fn text_source(ui: &mut Ui, rect: Rect, text: &str, id: Id) {
+    let cut = rows::write_font(ui, rect, rect.left(), text, FontId::proportional(rows::note_size(ui)), Tokens::get().text_dim, rect.width());
+    if cut {
+        ui.interact(rect, id.with("source"), Sense::hover()).on_hover_text(text);
+    }
+}
+
+/// A value's name, editable by clicking it. The new text once typing ends with a change.
+fn inline_field(ui: &mut Ui, id: Id, shown: &str, rect: Rect) -> Option<String> {
+    let id = rows::window_id(ui, id);
+    let edit = id.with("edit");
+    let mut text = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| shown.to_string());
+    let focused = ui.memory(|m| m.has_focus(edit));
+    let cut = ui.painter().layout_no_wrap(shown.to_owned(), FontId::proportional(rows::text_size(ui)), Tokens::get().text).size().x > rect.width();
+    let mut child = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
+    let r = child.add(rows::text_box(&child, &mut text, "", focused, false).frame(Frame::NONE).id(edit).min_size(rect.size()).desired_width(rect.width()));
+    let r = if cut { r.on_hover_text(shown) } else { r };
+    if r.lost_focus() {
+        ui.data_mut(|d| d.remove::<String>(id));
+        let typed = text.trim();
+        return (!typed.is_empty() && typed != shown.trim()).then(|| typed.to_string());
+    }
+    if r.has_focus() || r.changed() {
+        ui.data_mut(|d| d.insert_temp(id, text.clone()));
+    } else {
+        ui.data_mut(|d| d.remove::<String>(id));
+    }
+    None
+}
+
+/// What the rows of the Net section change: a value to set, a parameter to remove, or a source to go to.
+struct NetCtx<'a> {
+    sheet: usize,
+    item: u64,
+    base: Id,
+    sheets: &'a [String],
+    set: Option<(String, String)>,
+    remove: Option<String>,
+    jump: Option<(usize, u64)>,
+}
+
+impl NetCtx<'_> {
+    fn sheet_name(&self, sheet: usize) -> &str {
+        self.sheets.get(sheet).map_or("", String::as_str)
+    }
+}
+
+/// One class of the net: its name left, where it comes from right.
+fn class_row(ui: &mut Ui, index: usize, v: &NetValue, cx: &mut NetCtx) {
+    let t = Tokens::get();
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::hover());
+    if index % 2 == 1 {
+        ui.painter().rect_filled(rect, 4.0, t.text.gamma_multiply(0.04));
+    }
+    let sheet_name = cx.sheet_name(v.sheet).to_string();
+    let row_id = cx.base.with(("class", index, v.sheet, v.item, &v.name));
+    let max_right = (width * RIGHT_SHARE).min(width);
+    let right_w = match &v.fixed {
+        None => (note_width(ui, "This net") + GAP + REMOVE).min(max_right),
+        Some(_) => (ICON + GAP + note_width(ui, &sheet_name) + GAP + CHEVRON).min(max_right),
+    };
+    let right_start = rect.right() - right_w;
+    let left_w = (right_start - GAP - rect.left()).max(0.0);
+    let name_rect = Rect::from_min_max(rect.min, pos2(rect.left() + left_w, rect.bottom()));
+    let src_rect = Rect::from_min_max(pos2(right_start, rect.top()), rect.max);
+    match &v.fixed {
+        None => {
+            let edit = if left_w > 4.0 { inline_field(ui, row_id.with("name"), &v.value, name_rect) } else { None };
+            if remove_source(ui, src_rect, row_id) {
+                cx.remove = Some(v.name.clone());
+            } else if let Some(text) = edit {
+                cx.set = Some((v.name.clone(), text));
+            }
+        }
+        Some(why) => {
+            let cut = left_w > 0.0 && rows::write_font(ui, rect, rect.left(), &v.value, FontId::proportional(rows::text_size(ui)), t.text, left_w);
+            if left_w > 0.0 {
+                let tip = if cut { format!("{}\n{why}", v.value) } else { why.clone() };
+                ui.interact(name_rect, row_id.with("name"), Sense::hover()).on_hover_text(tip);
+            }
+            if fixed_source(ui, src_rect, row_id, &sheet_name, why) {
+                cx.jump = Some((v.sheet, v.item));
+            }
+        }
+    }
+}
+
+/// One parameter of the net: an editable value left and its source once at the right.
+fn param_row(ui: &mut Ui, index: usize, v: &NetValue, note: Option<&str>, cx: &mut NetCtx) {
+    let t = Tokens::get();
+    let under = ui.painter().add(egui::Shape::Noop);
+    let top = ui.cursor().top();
+    let row_id = cx.base.with(("param", index, v.sheet, v.item, &v.name));
+    let sheet_name = cx.sheet_name(v.sheet).to_string();
+    let field_key = format!("net:{}:{}:{}:{}", cx.sheet, cx.item, index, v.name);
+    rows::row(ui, value_label(&v.name), "", |ui| {
+        let avail = ui.available_width();
+        let (src_w, gap) = match (note, &v.fixed) {
+            (Some(_), Some(_)) => {
+                let w = (ICON + GAP + note_width(ui, &sheet_name) + GAP + CHEVRON).min(avail * SOURCE_SHARE).min(avail).max(0.0);
+                (w, if w > 0.0 && avail > w { GAP } else { 0.0 })
+            }
+            (Some(text), None) => {
+                let w = note_width(ui, text).min(avail * SOURCE_SHARE).min(avail).max(0.0);
+                (w, if w > 0.0 && avail > w { GAP } else { 0.0 })
+            }
+            _ => (0.0, 0.0),
+        };
+        let field_w = (avail - src_w - gap).max(0.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            match &v.fixed {
+                None => {
+                    if let Some(txt) = rows::field(ui, field_key.as_str(), field_w, Shown { value: &v.value, hint: "", unit: "" }) {
+                        cx.set = Some((v.name.clone(), txt));
+                    }
+                }
+                Some(why) => {
+                    let r = ui.allocate_ui_with_layout(vec2(field_w, rows::CONTROL), Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(&v.value).truncate())).inner;
+                    let _ = r.on_hover_text(why.as_str());
+                }
+            }
+            ui.add_space(gap);
+            match (note, &v.fixed) {
+                (Some(_), Some(why)) => {
+                    let (src_rect, _) = ui.allocate_exact_size(vec2(src_w, rows::CONTROL), Sense::hover());
+                    if fixed_source(ui, src_rect, row_id, &sheet_name, why) {
+                        cx.jump = Some((v.sheet, v.item));
+                    }
+                }
+                (Some(text), None) => {
+                    let (src_rect, _) = ui.allocate_exact_size(vec2(src_w, rows::CONTROL), Sense::hover());
+                    text_source(ui, src_rect, text, row_id);
+                }
+                _ => {}
+            }
+        });
+    });
+    if index % 2 == 1 {
+        let band = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top());
+        ui.painter().set(under, egui::Shape::rect_filled(band, 4.0, t.text.gamma_multiply(0.04)));
+    }
+}
+
+/// The form for adding a class (`name` "ClassName") or a parameter.
+fn add_form(ui: &mut Ui, adding: &mut Adding, focus: &Id, set: &mut Option<(String, String)>) {
+    let mut enter = false;
+    let mut finished = false;
+    {
+        let Some((class, name, value)) = adding.as_mut() else { return };
+        let mut field = |ui: &mut Ui, label: &str, text: &mut String| {
+            let r = rows::row(ui, label, "", |ui| rows::entry(ui, vec2(ui.available_width(), 34.0), text, "", false));
+            // The first field takes the keyboard when the row opens.
+            if ui.data_mut(|d| d.remove_temp::<bool>(*focus)).is_some() {
+                r.request_focus();
+            }
+            enter |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        };
+        if !*class {
+            field(ui, "Name", name);
+        }
+        field(ui, if *class { "Net Class" } else { "Value" }, value);
+        let (mut ok, mut cancel) = (enter, false);
+        ui.horizontal(|ui| {
+            ok |= rows::button(ui, "OK", 14.0).clicked();
+            cancel = rows::button(ui, "Cancel", 14.0).clicked();
+        });
+        if ok && !name.trim().is_empty() && !value.trim().is_empty() {
+            *set = Some((name.clone(), value.clone()));
+            finished = true;
+        } else if cancel {
+            finished = true;
+        }
+    }
+    if finished {
+        *adding = None;
+    }
+}
+
 impl Shell {
     pub(in crate::shell) fn pn_sch_net(&mut self, ui: &mut Ui, sheet: usize, id: u64, info: &NetInfo) {
         let slot = ui.make_persistent_id(("sch_net_add", sheet, id));
+        let base = ui.make_persistent_id(("sch_net_rows", sheet, id));
         let mut adding: Adding = ui.data(|d| d.get_temp(slot)).flatten();
         let focus = slot.with("focus");
-        let mut set: Option<(String, String)> = None;
+        let names: Vec<String> = self.session.project.sheets.iter().map(|s| s.name.clone()).collect();
+        let classes: Vec<usize> = info.values.iter().enumerate().filter(|(_, v)| is_class(v)).map(|(n, _)| n).collect();
+        let params: Vec<NetValue> = info.values.iter().filter(|v| !is_class(v)).cloned().collect();
+        let mut cx = NetCtx { sheet, item: id, base, sheets: &names, set: None, remove: None, jump: None };
         rows::section(ui, |ui| {
             rows::heading(ui, "Net");
             rows::row(ui, "Net Name", "", |ui| ui.label(&info.net));
-            if !matches!(adding, Some((true, ..))) && !info.values.iter().any(|v| v.name.eq_ignore_ascii_case("ClassName")) {
-                rows::row(ui, "Net Class", "", |ui| ui.weak("None"));
+            if heading_plus(ui, "Net classes", "Add net class", "Put this net in a PCB net class on the next Update PCB") {
+                adding = Some((true, "ClassName".into(), String::new()));
+                ui.data_mut(|d| d.insert_temp(focus, true));
             }
-            for (n, v) in info.values.iter().enumerate() {
-                rows::row(ui, value_label(&v.name), "", |ui| match &v.fixed {
-                    None => {
-                        if let Some(t) = rows::field(ui, format!("net:{sheet}:{id}:{n}:{}", v.name), ui.available_width(), Shown { value: &v.value, hint: "", unit: "" }) {
-                            set = Some((v.name.clone(), t));
-                        }
-                    }
-                    Some(why) => {
-                        ui.add_enabled(false, egui::Label::new(&v.value)).on_disabled_hover_text(why);
+            if !classes.is_empty() {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for (row, &n) in classes.iter().enumerate() {
+                        class_row(ui, row, &info.values[n], &mut cx);
                     }
                 });
-                if let Some(note) = source_note(&info.values, n) {
-                    rows::note(ui, &note);
-                }
+            } else if !matches!(&adding, Some((true, ..))) {
+                ui.label(rows::dim("None", rows::note_size(ui)));
             }
-            if let Some((class, name, value)) = &mut adding {
-                let mut enter = false;
-                let mut field = |ui: &mut Ui, label: &str, text: &mut String| {
-                    let r = rows::row(ui, label, "", |ui| rows::entry(ui, egui::vec2(ui.available_width(), 34.0), text, "", false));
-                    // The first field takes the keyboard when the row opens.
-                    if ui.data_mut(|d| d.remove_temp::<bool>(focus)).is_some() {
-                        r.request_focus();
-                    }
-                    enter |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                };
-                if !*class {
-                    field(ui, "Name", name);
-                }
-                field(ui, if *class { "Net Class" } else { "Value" }, value);
-                let (mut ok, mut cancel) = (enter, false);
-                ui.horizontal(|ui| {
-                    ok |= rows::button(ui, "OK", 14.0).clicked();
-                    cancel = rows::button(ui, "Cancel", 14.0).clicked();
-                });
-                if ok && !name.trim().is_empty() && !value.trim().is_empty() {
-                    set = Some((name.clone(), value.clone()));
-                    adding = None;
-                } else if cancel {
-                    adding = None;
-                }
-            } else {
-                ui.horizontal(|ui| {
-                    if rows::button(ui, "Add net class", 14.0).on_hover_text("Put this net in a PCB net class on the next Update PCB").clicked() {
-                        adding = Some((true, "ClassName".into(), String::new()));
-                        ui.data_mut(|d| d.insert_temp(focus, true));
-                    }
-                    if rows::button(ui, "Add parameter", 14.0).on_hover_text("Give this net a parameter").clicked() {
-                        adding = Some((false, String::new(), String::new()));
-                        ui.data_mut(|d| d.insert_temp(focus, true));
+            if matches!(&adding, Some((true, ..))) {
+                add_form(ui, &mut adding, &focus, &mut cx.set);
+            }
+            if heading_plus(ui, "Parameters", "Add parameter", "Give this net a parameter") {
+                adding = Some((false, String::new(), String::new()));
+                ui.data_mut(|d| d.insert_temp(focus, true));
+            }
+            if !params.is_empty() {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for (row, v) in params.iter().enumerate() {
+                        let note = source_note(&params, row);
+                        param_row(ui, row, v, note.as_deref(), &mut cx);
                     }
                 });
+            }
+            if matches!(&adding, Some((false, ..))) {
+                add_form(ui, &mut adding, &focus, &mut cx.set);
             }
         });
         ui.data_mut(|d| d.insert_temp(slot, adding));
+        let NetCtx { set, remove, jump, .. } = cx;
         if let Some((name, value)) = set {
             self.engine("sch.tools.set_net_parameter", json!({"sheet": sheet, "item": id, "name": name, "value": value}));
+        } else if let Some(name) = remove {
+            self.engine("sch.tools.set_net_parameter", json!({"sheet": sheet, "item": id, "name": name, "value": ""}));
+        } else if let Some((si, item)) = jump {
+            self.nav_go(si, vec![item], true, true);
         }
     }
 }
@@ -107,7 +382,7 @@ mod tests {
     use super::*;
 
     fn value(name: &str, source: &str, fixed: bool) -> NetValue {
-        NetValue { name: name.into(), value: "x".into(), source: source.into(), fixed: fixed.then(|| "shared with other nets".into()) }
+        NetValue { name: name.into(), value: "x".into(), source: source.into(), fixed: fixed.then(|| "shared with other nets".into()), sheet: 0, item: 0 }
     }
 
     #[test]
