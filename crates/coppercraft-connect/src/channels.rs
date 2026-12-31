@@ -23,9 +23,11 @@ pub const MAX_SHEETS: usize = 4096;
 pub struct Instance {
     /// The drawn sheet, as an index into the project's sheets.
     pub sheet: usize,
-    /// What its nets end in, and its designators unless `channel` names them: `.2`, `.1.2` when
-    /// nested, empty for a sheet used once.
+    /// What its designators end in, and its nets in a design made here: `.2`, `.1.2` when nested,
+    /// empty for a sheet used once.
     pub suffix: String,
+    /// What its nets end in on a board from Altium: `_<room>`, or empty for a sheet used once.
+    pub net_suffix: String,
     /// The channel, where the project's own format names its parts.
     pub channel: Option<Channel>,
     /// The sheet symbols that lead here from the top, by item id (`12/40:3` is channel 3 of the
@@ -302,11 +304,14 @@ struct Use {
     child: usize,
     number: i64,
     repeat: Option<Repeat>,
+    /// What Altium calls the room of this channel, when its sheet is used more than once.
+    room: Option<String>,
 }
 
 struct Node {
     sheet: usize,
     suffix: String,
+    net_suffix: String,
     channel: Option<Channel>,
     path: String,
     rank: Vec<i64>,
@@ -316,6 +321,7 @@ struct Node {
 struct Walk<'a> {
     project: &'a Project,
     format: Option<&'a str>,
+    altium: bool,
     uses: Vec<Vec<Use>>,
     count: Vec<usize>,
     nodes: Vec<Node>,
@@ -325,15 +331,18 @@ struct Walk<'a> {
 
 impl Walk<'_> {
     /// Compile `sheet` and what is below it; `None` when the design is too big.
-    fn go(&mut self, sheet: usize, suffix: &str, channel: Option<&Channel>, path: &str, rank: &[i64]) -> Option<usize> {
+    fn go(&mut self, sheet: usize, suffix: &str, net_suffix: &str, channel: Option<&Channel>, path: &str, rank: &[i64]) -> Option<usize> {
         if self.nodes.len() >= MAX_SHEETS {
             return None;
         }
         let me = self.nodes.len();
-        self.nodes.push(Node { sheet, suffix: suffix.to_string(), channel: channel.cloned(), path: path.to_string(), rank: rank.to_vec(), children: vec![] });
+        self.nodes.push(Node { sheet, suffix: suffix.to_string(), net_suffix: net_suffix.to_string(), channel: channel.cloned(), path: path.to_string(), rank: rank.to_vec(), children: vec![] });
         self.stack.push(sheet);
         for u in 0..self.uses[sheet].len() {
-            let Use { item, child, number, repeat } = self.uses[sheet][u];
+            let (item, child, number, repeat, room) = {
+                let u = &self.uses[sheet][u];
+                (u.item, u.child, u.number, u.repeat, u.room.clone())
+            };
             if self.stack.contains(&child) {
                 self.looped.insert((sheet, item));
                 continue;
@@ -346,11 +355,22 @@ impl Walk<'_> {
                 let one = self.format.filter(|_| suffix.is_empty()).zip(if let Kind::SheetSymbol(s) = &symbol.kind { Some(s) } else { None });
                 (format!("{suffix}.{number}"), one.map(|(format, s)| Channel { number, symbol: symbol_name(&s.name).into(), format: format.into() }))
             };
+            let next_net = if self.altium {
+                if self.count[child] < 2 {
+                    net_suffix.to_string()
+                } else if let Some(room) = room.as_deref().filter(|r| !r.is_empty()) {
+                    if net_suffix.is_empty() { format!("_{room}") } else { format!("{net_suffix}_{room}") }
+                } else {
+                    format!("_{number}")
+                }
+            } else {
+                suffix.clone()
+            };
             let id = symbol.id.0;
             let step = repeat.map_or_else(|| id.to_string(), |r| format!("{id}:{}", r.index));
             let path = if path.is_empty() { step } else { format!("{path}/{step}") };
             let next_rank: Vec<i64> = rank.iter().copied().chain([number]).collect();
-            let n = self.go(child, &suffix, channel.as_ref(), &path, &next_rank)?;
+            let n = self.go(child, &suffix, &next_net, channel.as_ref(), &path, &next_rank)?;
             self.nodes[me].children.push((item, repeat, n));
         }
         self.stack.pop();
@@ -437,7 +457,7 @@ pub fn expand(project: &Project) -> Design<'_> {
                     }
                     for index in first..=last {
                         taken.insert(index, (si, ii));
-                        uses[si].push(Use { item: ii, child, number: index, repeat: Some(Repeat { index, first, last }) });
+                        uses[si].push(Use { item: ii, child, number: index, repeat: Some(Repeat { index, first, last }), room: None });
                     }
                 }
             }
@@ -448,9 +468,37 @@ pub fn expand(project: &Project) -> Design<'_> {
                 next += 1;
             }
             taken.insert(next, (si, ii));
-            uses[si].push(Use { item: ii, child, number: next, repeat: None });
+            uses[si].push(Use { item: ii, child, number: next, repeat: None, room: None });
         }
         count[child] = taken.len();
+    }
+
+    // Altium names nets of a repeated channel after the channel's room: the sheet symbol's name,
+    // with the channel number when several symbols of a sheet have the same name.
+    if project.sheets_from_altium() {
+        let mut count: BTreeMap<(usize, String), usize> = BTreeMap::new();
+        for (si, list) in uses.iter().enumerate() {
+            for u in list {
+                if let Kind::SheetSymbol(ss) = &project.sheets[si].items[u.item].kind {
+                    let name = symbol_name(&ss.name);
+                    if !name.is_empty() {
+                        *count.entry((u.child, name.to_ascii_lowercase())).or_default() += 1;
+                    }
+                }
+            }
+        }
+        for (si, list) in uses.iter_mut().enumerate() {
+            for u in list.iter_mut() {
+                let name = match &project.sheets[si].items[u.item].kind {
+                    Kind::SheetSymbol(ss) => symbol_name(&ss.name).to_string(),
+                    _ => String::new(),
+                };
+                if !name.is_empty() {
+                    let many = count.get(&(u.child, name.to_ascii_lowercase())).copied().unwrap_or(0) > 1;
+                    u.room = Some(if many { format!("{name}{}", u.number) } else { name });
+                }
+            }
+        }
     }
 
     // Walk down from the sheets nothing opens; sheets only reachable round a loop come last.
@@ -460,14 +508,14 @@ pub fn expand(project: &Project) -> Design<'_> {
             opened[u.child] = true;
         }
     }
-    let mut w = Walk { project: &project, format, uses, count, nodes: vec![], stack: vec![], looped: BTreeSet::new() };
+    let mut w = Walk { project: &project, format, altium: project.sheets_from_altium(), uses, count, nodes: vec![], stack: vec![], looped: BTreeSet::new() };
     let mut seen = vec![false; project.sheets.len()];
     for top in (0..seen.len()).filter(|&s| !opened[s]).chain(0..seen.len()) {
         if seen[top] {
             continue;
         }
         let from = w.nodes.len();
-        if w.go(top, "", None, "", &[]).is_none() {
+        if w.go(top, "", "", None, "", &[]).is_none() {
             let (si, ii) = (0..seen.len()).flat_map(|si| w.uses[si].iter().map(move |u| (si, u.item))).next().unwrap_or_default();
             issue(si, ii, false, format!("the repeated sheets come to more than {MAX_SHEETS} sheets, so they are not repeated"), "use fewer channels, or shorter Repeat ranges");
             return plain(project, issues, &symbols);
@@ -496,7 +544,7 @@ pub fn expand(project: &Project) -> Design<'_> {
     // Each compiled sheet gets a file name of its own, which the symbols above it open.
     let file = |n: usize| format!("{}#{}", project.sheets[nodes[n].sheet].file, place[n]);
     for (n, node) in nodes.iter().enumerate() {
-        let mut instance = Instance { sheet: node.sheet, suffix: node.suffix.clone(), channel: node.channel.clone(), path: node.path.clone(), names: BTreeMap::new() };
+        let mut instance = Instance { sheet: node.sheet, suffix: node.suffix.clone(), net_suffix: node.net_suffix.clone(), channel: node.channel.clone(), path: node.path.clone(), names: BTreeMap::new() };
         for item in &project.sheets[node.sheet].items {
             if let Kind::Component(c) = &item.kind && let Some((name, _)) = own_name(c, &instance.key(item.id), place[n] == node.sheet) {
                 instance.names.insert(c.designator.clone(), name.to_string());

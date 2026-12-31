@@ -26,12 +26,14 @@ impl Uf {
 
 /// Names by strength, weakest first: a net label beats a power port beats a port beats a sheet
 /// entry, as in Altium with its naming options off ([`naming`] has those).
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) enum Strength {
     Entry,
     Port,
     Power,
     Label,
+    /// A net named by a signal harness: `HarnessName.EntryName` on a board from Altium.
+    Harness,
 }
 
 pub(crate) fn on(p: Point, a: Point, b: Point) -> bool {
@@ -69,6 +71,15 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
     let mut signals: HashMap<(usize, &str), &str> = HashMap::new(); // the signal each `HARNESS.SIGNAL` label on a sheet names
     let label_key = |si: usize, text: &str| if local_labels { format!("{si}/{}", fold(text)) } else { fold(text) };
     let mut naming = naming::Naming::new(project);
+    let from_altium = project.sheets_from_altium();
+    let mut harness_named: HashMap<usize, (String, usize)> = HashMap::new();
+    for (group, names) in &hz.names {
+        let mut list: Vec<naming::Name> = names.iter().map(|(si, s, n)| (*s, n.as_str(), *si)).collect();
+        naming.sort(&mut list);
+        if let Some(&(_, name, si)) = list.first() {
+            harness_named.insert(*group, (name.to_string(), si));
+        }
+    }
     let mut uf = Uf(vec![]);
     let mut pins: Vec<(usize, PinRef)> = vec![];
     let mut names: Vec<(usize, Strength, String, usize)> = vec![];
@@ -110,8 +121,13 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         for (ii, item) in sheet.items.iter().enumerate() {
             match &item.kind {
                 Kind::HarnessConnector(c) => {
+                    let named = hz.group_of.get(&(si, ii)).and_then(|g| harness_named.get(g)).map(|(h, s)| (h.as_str(), *s));
                     for e in &c.entries {
                         let n = uf.add();
+                        if let Some((harness, sheet)) = named.filter(|_| !e.name.is_empty()) {
+                            let strength = if from_altium { Strength::Harness } else { Strength::Entry };
+                            names.push((n, strength, format!("{harness}.{}", e.name), sheet));
+                        }
                         points.push((n, harness::entry_point(c, e), false));
                         harness_nodes.push((si, ii, e.name.clone(), n));
                     }
@@ -419,7 +435,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         naming.whole.extend(names.iter().filter(|x| out.contains(&(x.3, uf.find(x.0)))).map(|x| (x.3, fold(&x.2))));
     }
 
-    let suffix_of = |si: usize| design.instances.get(si).map_or("", |i| i.suffix.as_str());
+    let suffix_of = |si: usize| design.instances.get(si).map_or("", |i| i.net_suffix.as_str());
     // Group pins and names by root.
     type Group<'a> = (BTreeSet<PinRef>, Vec<(Strength, &'a str, usize)>);
     let mut groups: BTreeMap<usize, Group<'_>> = BTreeMap::new();
@@ -448,10 +464,12 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         let suffix = nm.iter().take_while(|x| (x.0, x.1) == (nm[0].0, nm[0].1)).map(|x| suffix_of(x.2).to_string()).reduce(|a, b| channels::common(&a, &b)).unwrap_or_default();
         nm.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
         let (name, sheet) = match nm.first() {
-            Some(&(_, n, si)) => {
+            Some(&(best, n, si)) => {
+                // A label that just repeats the entry of a harness names the same signal.
+                let entry = if best == Strength::Harness { n.split_once('.').map(|(_, e)| e) } else { None };
                 // Two different names from labels, power ports or ports are a conflict; a repeated
                 // sheet's port has to join nets of other names.
-                let others: BTreeMap<String, &str> = nm.iter().rev().filter(|x| x.0 > Strength::Entry && !same(x.1, n) && (x.0 != Strength::Port || suffix_of(x.2).is_empty())).map(|x| (fold(x.1), x.1)).collect();
+                let others: BTreeMap<String, &str> = nm.iter().rev().filter(|x| x.0 > Strength::Entry && !same(x.1, n) && !entry.is_some_and(|e| x.0 == Strength::Label && same(x.1, e)) && (x.0 != Strength::Port || suffix_of(x.2).is_empty())).map(|x| (fold(x.1), x.1)).collect();
                 let mut unplaced = vec![];
                 for other in others.into_values() {
                     let of = |name: &str| nodes[&root].iter().filter(|x| same(x.1, name)).map(|x| x.0).collect::<Vec<_>>();

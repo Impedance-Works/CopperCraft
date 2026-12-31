@@ -148,6 +148,28 @@ fn bad_repeats_say_what_is_wrong() {
 }
 
 #[test]
+fn altium_repeated_channel_nets_take_the_channel_name() {
+    let mut p = repeated(&[("A", &["SIG"]), ("B", &["SIG"])]);
+    p.sheets[1].imported = 1;
+    let n = netlist(&p);
+    assert_eq!((n.net_of("R2.1", "2"), n.net_of("R2.2", "2")), (Some("MID_A"), Some("MID_B")), "{:#?}", n.nets);
+    // The same drawing made here keeps its own names.
+    let n = netlist(&repeated(&[("A", &["SIG"]), ("B", &["SIG"])]));
+    assert_eq!((n.net_of("R2.1", "2"), n.net_of("R2.2", "2")), (Some("MID.1"), Some("MID.2")));
+    // A Repeat names rooms by its channel, and a pair's side stays at the end.
+    let mut p = repeated(&[("Repeat(Ch, 2, 3)", &["SIG"])]);
+    p.sheets[1].imported = 1;
+    let child = &mut *p.sheets[1];
+    if let Some(item) = child.items.last_mut()
+        && let Kind::NetLabel(l) = &mut item.kind
+    {
+        l.text = "CLK_P".into();
+    }
+    let n = netlist(&p);
+    assert_eq!((n.net_of("R2.2", "2"), n.net_of("R2.3", "2")), (Some("CLK_Ch2_P"), Some("CLK_Ch3_P")), "{:#?}", n.nets);
+}
+
+#[test]
 fn repeats_nest_and_loops_are_refused() {
     // Top has two Mid; Mid has two Child, whose part is R2.
     let mut p = repeated(&[("A", &[]), ("B", &[])]);
