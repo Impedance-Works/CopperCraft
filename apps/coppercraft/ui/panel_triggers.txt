@@ -1,5 +1,6 @@
 # Panels that come to the front by themselves (shell/autopanel.rs). They never take the
-# keyboard; only P,P and a click on its tab put it in the Components search.
+# keyboard; only P,P and a click on its tab put it in the Components search. They never cover the
+# Agents panel.
 # when    panel                    detail
 # tool: a placing, routing or tuning tool starts (detail: tools left out, by their status name).
 tool      view.panel.properties    except=Place Part,Copy Reference

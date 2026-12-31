@@ -77,6 +77,16 @@ impl Bench {
         p
     }
 
+    /// Press and hold still long enough to open the list.
+    fn hold(&mut self, q: Point) -> Pos2 {
+        let p = self.at(q);
+        self.r.button(p, true);
+        for _ in 0..12 {
+            self.r.frame(vec![]);
+        }
+        p
+    }
+
     fn list(&self) -> Option<Vec<Sel>> {
         self.r.s.opts.pick_list.as_ref().map(|l| l.rows.iter().map(|r| r.sel).collect())
     }
@@ -102,6 +112,68 @@ fn a_click_selects_the_best_object_at_once_and_offers_the_rest() {
     b.click(pt(26_000_000, 10_000_000));
     assert_eq!(b.selected().len(), 1);
     assert_eq!(b.list(), None);
+}
+
+#[test]
+fn pressing_and_holding_opens_the_list_and_releasing_keeps_it() {
+    let mut b = Bench::new();
+    let p = b.at(U1);
+    b.r.button(p, true);
+    assert_eq!(b.list(), None, "not at once");
+    for _ in 0..12 {
+        b.r.frame(vec![]);
+    }
+    assert_eq!(b.list().unwrap(), [b.track, b.text, b.part], "every object under the pointer");
+    assert_eq!(b.selected(), [b.track]);
+    b.r.button(p, false);
+    assert_eq!(b.list().unwrap(), [b.track, b.text, b.part], "releasing keeps the list");
+    assert_eq!(b.selected(), [b.track], "and chooses nothing else");
+    assert!(b.r.s.drag.is_none(), "and starts no move");
+    for _ in 0..20 {
+        b.r.frame(vec![]);
+    }
+    assert!(b.list().is_some());
+    assert_eq!(b.selected(), [b.track]);
+}
+
+#[test]
+fn a_drag_does_not_open_the_list() {
+    let mut b = Bench::new();
+    let p = b.at(U1);
+    b.r.button(p, true);
+    b.r.frame(vec![Event::PointerMoved(p + vec2(20.0, 0.0))]);
+    for _ in 0..12 {
+        b.r.frame(vec![]);
+    }
+    assert!(b.r.s.drag.is_some(), "it is a drag");
+    assert_eq!(b.list(), None, "a drag does not open the list");
+    b.r.button(p + vec2(20.0, 0.0), false);
+    assert_eq!(b.list(), None);
+}
+
+#[test]
+fn a_hold_opens_a_pad_and_its_part_where_a_click_does_not() {
+    let (mut b, pad, _, at) = pad_over_a_pour();
+    let p = b.hold(at);
+    assert_eq!((b.selected(), b.list()), (&[pad][..], Some(vec![pad, b.part])));
+    b.r.button(p, false);
+    assert_eq!((b.selected(), b.list()), (&[pad][..], Some(vec![pad, b.part])), "releasing keeps it");
+}
+
+#[test]
+fn a_hold_needs_two_objects_and_the_select_tool() {
+    for command in ["pcb.route.interactive", "pcb.place.via", "edit.move.move"] {
+        let mut b = Bench::new();
+        b.r.s.dispatch(command);
+        b.hold(U1);
+        assert_eq!(b.list(), None, "{command:?}");
+    }
+    let mut b = Bench::new();
+    b.hold(pt(26_000_000, 10_000_000));
+    assert_eq!(b.list(), None, "one object");
+    let mut b = Bench::new();
+    b.hold(pt(5_000_000, 30_000_000));
+    assert_eq!(b.list(), None, "no object");
 }
 
 #[test]
@@ -466,4 +538,93 @@ fn a_command_click_on_a_selected_pours_border_adds_a_corner_in_real_frames() {
     b.click(VIA);
     b.settle();
     assert_eq!((corners(&b), b.selected().contains(&b.via)), (5, true));
+}
+
+impl Bench {
+    /// Where component U1 is.
+    fn u1(&self) -> Point {
+        self.r.s.session.project.boards[self.board].components.iter().find(|c| c.designator == "U1").unwrap().placement.at
+    }
+
+    /// The first pad of U1: a pad and its part under one point.
+    fn pad(&self) -> Point {
+        let b = &self.r.s.session.project.boards[self.board];
+        let c = b.components.iter().find(|c| c.designator == "U1").unwrap();
+        let pad = c.footprint.items.iter().find(|i| matches!(i.kind, Kind::Pad(_))).unwrap().id.0;
+        let Some(Kind::Pad(p)) = view::part_item_of(b, c, pad) else { panic!("no pad") };
+        p.at
+    }
+
+    /// Move the held button `by` screen pixels right of `p`, in a few frames.
+    fn pull(&mut self, p: Pos2, by: f32) -> Pos2 {
+        for i in 1..=4 {
+            self.r.frame(vec![Event::PointerMoved(p + vec2(by * i as f32 / 4.0, 0.0))]);
+        }
+        p + vec2(by, 0.0)
+    }
+}
+
+#[test]
+fn pausing_on_something_and_then_dragging_still_moves_it() {
+    let mut b = Bench::new();
+    let (at, was) = (b.pad(), b.u1());
+    let p = b.hold(at);
+    assert!(b.list().is_some(), "the hold opened the list");
+    let to = b.pull(p, 100.0);
+    assert!(b.r.s.drag.is_some(), "a move is running");
+    assert_eq!(b.list(), None, "and the list is gone");
+    b.r.button(to, false);
+    let went = b.u1() - was;
+    let want = (100.0 / b.r.s.docs[b.r.s.active].zoom * view::NM_PER_MIL) as i64;
+    assert!((went.x - want).abs() <= 700_000 && went.y.abs() <= 700_000, "{went:?}, {want}");
+    assert_eq!(b.list(), None);
+}
+
+#[test]
+fn holding_over_part_of_a_selection_keeps_it_and_drags_the_whole_group() {
+    let mut b = Bench::new();
+    let group = [b.track, b.via];
+    b.r.s.session.run("edit.select", json!({"items": group})).unwrap();
+    let ends = |b: &Bench| {
+        let items = &b.r.s.session.project.boards[b.board].items;
+        group.map(|s| {
+            let Sel::Board { id, .. } = s else { unreachable!() };
+            match &items.iter().find(|i| i.id.0 == id).unwrap().kind {
+                Kind::Via(v) => v.at,
+                Kind::Track { a, .. } => *a,
+                other => panic!("{other:?}"),
+            }
+        })
+    };
+    let was = ends(&b);
+    let p = b.hold(U1);
+    assert!(b.list().is_some());
+    assert_eq!(b.selected(), group, "nothing was let go");
+    let to = b.pull(p, 100.0);
+    assert!(b.r.s.drag.is_some());
+    b.r.button(to, false);
+    let now = ends(&b);
+    assert_eq!(b.selected(), group);
+    assert!(now[0] != was[0] && now[1] != was[1], "{was:?} {now:?}");
+    assert_eq!(now[0] - was[0], now[1] - was[1], "both by the same distance");
+}
+
+#[test]
+fn releasing_a_hold_over_a_selected_region_adds_no_corner() {
+    let mut b = Bench::new();
+    let outline = [(8, 9), (12, 9), (12, 13), (8, 13)].map(|(x, y)| pt(x * 1_000_000, y * 1_000_000)).to_vec();
+    let kind = Kind::Region { layer: Layer::Copper(0), kind: pcb::RegionKind::Copper, polygon: coppercraft_model::geom::Polygon { outline: outline.clone(), holes: vec![] } };
+    b.r.s.session.project.boards[b.board].items.push(pcb::Item { id: coppercraft_model::Id(9001), origin: None, net: None, kind }.into());
+    b.r.s.session.edits += 1;
+    b.settle();
+    let region = Sel::Board { board: b.board, id: 9001 };
+    b.r.s.session.run("edit.select", json!({"items": [region]})).unwrap();
+    b.r.s.dev.ctrl = true;
+    // On the region's left border, where the track also runs.
+    let p = b.hold(pt(8_000_000, 10_000_000));
+    assert!(b.list().is_some(), "two things there");
+    b.r.button(p, false);
+    let items = &b.r.s.session.project.boards[b.board].items;
+    let Kind::Region { polygon, .. } = &items.iter().find(|i| i.id.0 == 9001).unwrap().kind else { panic!() };
+    assert_eq!(polygon.outline, outline);
 }
