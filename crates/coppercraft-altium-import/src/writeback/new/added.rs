@@ -247,13 +247,18 @@ impl<'a> Added<'a> {
             if let Some(o) = r.owner_index() {
                 r.set("OWNERINDEX", (o + base).to_string());
             }
-            if let Some(f) = r.get_i64("FONTID") {
-                r.set("FONTID", font(&new, f, doc)?.to_string());
+            for key in font_keys(&r) {
+                r.set(&key, font(&new, r.count(&key), doc)?.to_string());
             }
             doc.header.records.push(r);
         }
         Ok(new.objects().len() - 1)
     }
+}
+
+/// The fields of `r` that name a font: of its text, or of a pin's number and name.
+pub(super) fn font_keys(r: &Record) -> Vec<String> {
+    r.fields().iter().map(|f| f.0.clone()).filter(|k| k.to_ascii_uppercase().ends_with("FONTID")).collect()
 }
 
 /// The number in `to` of font `n` of `from`, added to the sheet's table when it has none like it.

@@ -8,6 +8,8 @@ use coppercraft_altium::sch::{Record, RecordType as T, SchDoc};
 use coppercraft_model::params::ParamText;
 use coppercraft_model::sch::Component;
 
+/// A part whose texts are at their usual places, where the file has them placed, or the other way.
+pub(super) const USUAL: &str = "which of its texts are shown, and where";
 const NOT_THERE: &str = "texts shown for parameters it does not store";
 
 fn text<'a>(all: &'a [ParamText], name: &str) -> Option<&'a ParamText> {
@@ -70,7 +72,7 @@ fn show(doc: &mut SchDoc, r: &mut Record, f: &Frame, was: Option<&ParamText>, no
 /// parameters it is to get are in `later`. Gives what could not be written.
 pub(super) fn write(doc: &mut SchDoc, i: usize, f: &Frame, a: &Component, b: &Component, later: &mut Later) -> Vec<&'static str> {
     let (Some(was), Some(now)) = (texts(a), texts(b)) else {
-        return if a.shown == b.shown { vec![] } else { vec!["which of its texts are shown, and where"] };
+        return if a.shown == b.shown { vec![] } else { vec![USUAL] };
     };
     let mut left = vec![];
     let kids: Vec<usize> = doc.children(i).filter(|k| !later.gone.contains(k)).collect();

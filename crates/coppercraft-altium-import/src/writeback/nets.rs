@@ -350,7 +350,7 @@ pub(super) fn apply(plan: &Plan, board: &Board, doc: &mut PcbDoc, file: &str, re
             }
             None => {
                 *report.added.entry("Nets6".into()).or_default() += 1;
-                PropRecord::from_pairs(&[("SELECTION", "FALSE"), ("LAYER", "TOP"), ("LOCKED", "FALSE"), ("POLYGONOUTLINE", "FALSE"), ("USERROUTED", "TRUE"), ("KEEPOUT", "FALSE"), ("UNIONINDEX", "0"), ("NAME", n.name.as_str()), ("VISIBLE", "TRUE")])
+                PropRecord::from_pairs(&[("SELECTION", "FALSE"), ("LAYER", "TOP"), ("LOCKED", "FALSE"), ("POLYGONOUTLINE", "FALSE"), ("USERROUTED", "TRUE"), ("KEEPOUT", "FALSE"), ("UNIONINDEX", "0"), ("PRIMITIVELOCK", "FALSE"), ("NAME", n.name.as_str()), ("VISIBLE", "TRUE")])
             }
         })
         .collect();

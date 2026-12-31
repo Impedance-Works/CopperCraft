@@ -37,3 +37,4 @@ Back to Altium: after `project.import_altium`, `export.altium {"dir": "altium-ou
  (`leave_out` the ids that were there before, if they are not yours to change), then `export.altium {"dir": "altium-out"}`. Read its
  `warnings`: copper is not repoured, and board parameters other than Comment and Description stay as Altium has them.
  A sheet or board made here under the name of an imported one is written under a free name (`Top_2.SchDoc`), and `warnings` says so.
+ New Altium boards also get the design's dimensions; one that is slanted, round or in inches, or a leader whose note has a space, is drawn as plain lines and text.

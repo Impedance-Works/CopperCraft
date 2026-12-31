@@ -74,7 +74,7 @@ impl Later {
             let r = &mut doc.objects_mut()[used];
             put_text(r, "MODELNAME", footprint)?;
             // The rest says where Altium had the old one from.
-            let [_, fresh] = new::footprint_records(footprint);
+            let [_, fresh, ..] = new::footprint_records(footprint);
             for key in r.fields().iter().map(|(k, _)| k.clone()).filter(|k| { let k = k.to_ascii_uppercase(); k.contains("DESCRIPTION") || k.contains("DATAFILE") || k.contains("LIBRARY") }).collect::<Vec<_>>() {
                 r.remove(&key);
             }
@@ -122,8 +122,9 @@ impl Later {
                     r.set("OWNERINDEX", (o + n).to_string());
                 }
             }
+            // Under the first, a list of models, is its link to a footprint, and the rest is under that.
             let own = records.into_iter().enumerate().map(|(k, mut r)| {
-                r.set("OWNERINDEX", if k == 0 { part } else { at }.to_string());
+                r.set("OWNERINDEX", [part, at, at + 1][k.min(2)].to_string());
                 r
             });
             // The stream's first record is its header, which is no object.
