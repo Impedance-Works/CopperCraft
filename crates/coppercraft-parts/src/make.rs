@@ -94,7 +94,8 @@ pub fn guess_kind(name: &str) -> Kind2 {
 
 /// Split a pin table row at commas, tabs or semicolons (or spaces when it has none), keeping a
 /// separator inside quotes in its field and dropping the quotes. A doubled quote is one quote.
-fn split_row(line: &str, spaced: bool) -> Vec<String> {
+/// None when a quote is never closed.
+fn split_row(line: &str, spaced: bool) -> Option<Vec<String>> {
     let mut cols = vec![];
     let mut cur = String::new();
     let mut quoted = false;
@@ -121,7 +122,7 @@ fn split_row(line: &str, spaced: bool) -> Vec<String> {
     if !spaced || !t.is_empty() || cols.is_empty() {
         cols.push(t.to_string());
     }
-    cols
+    (!quoted).then_some(cols)
 }
 
 /// Parse a pasted pin table: `number, name, type, side` per line, separated by commas, tabs or
@@ -135,9 +136,10 @@ pub fn parse_pin_table(text: &str) -> Result<(Vec<PinSpec>, Vec<String>), String
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let mut cols = split_row(line, false);
+        let open = || format!("line {}: `{line}` has a quote that is not closed", i + 1);
+        let mut cols = split_row(line, false).ok_or_else(open)?;
         if cols.len() < 2 {
-            let spaced = split_row(line, true);
+            let spaced = split_row(line, true).ok_or_else(open)?;
             if spaced.len() > cols.len() {
                 cols = spaced;
             }
@@ -356,6 +358,7 @@ mod tests {
         assert_eq!(p[1].name, "IN+, filtered");
         let (w, _) = parse_pin_table("1 \"VCC\" power_in\n2 \"A B\" in").unwrap();
         assert_eq!((w[0].name.as_str(), w[1].name.as_str()), ("VCC", "A B"));
+        assert!(parse_pin_table("1,\"VCC,power_in").unwrap_err().contains("quote that is not closed"));
     }
 
     #[test]
