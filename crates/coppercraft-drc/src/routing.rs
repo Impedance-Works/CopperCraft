@@ -148,7 +148,7 @@ pub fn acute_angles(board: &Board) -> Vec<Violation> {
         for (p, q) in [(a, b), (b, a)] {
             let (dx, dy) = ((q.x - p.x) as f64, (q.y - p.y) as f64);
             let len = dx.hypot(dy);
-            ends.entry((*l as u8, p.x, p.y, i.net)).or_default().push((i.id, dx / len, dy / len));
+            ends.entry((*l, p.x, p.y, i.net)).or_default().push((i.id, dx / len, dy / len));
         }
     }
     let mut keys: Vec<_> = ends.keys().copied().collect();
