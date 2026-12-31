@@ -264,10 +264,12 @@ fn a_harness_connector_is_picked_by_its_box() {
     assert_eq!(pick_sheet(&sheet, pt(1500 * mil, 1700 * mil), 0), Some(9));
     assert_eq!(pick_sheet(&sheet, bounds.centre(), 0), Some(9));
     assert_eq!(pick_sheet(&sheet, bounds.min - pt(mil, mil), 0), None);
-    // A signal harness at the exit is picked on its line, before the connector's box behind it.
+    // A signal harness at the exit is picked on its line, before the connector's box behind it,
+    // even when the connector is later in the list.
     let mut with_line = sheet.clone();
     let line = sch::Kind::SignalHarness { points: vec![pt(2000 * mil, 1700 * mil), pt(3000 * mil, 1700 * mil)], name: String::new(), width: None };
-    with_line.items.push(sch::Item { id: coppercraft_model::Id(10), origin: None, style: Default::default(), kind: line }.into());
+    with_line.items.insert(0, sch::Item { id: coppercraft_model::Id(10), origin: None, style: Default::default(), kind: line }.into());
+    assert_eq!(pick_sheet(&with_line, pt(2000 * mil, 1700 * mil), 0), Some(10), "on the line where it leaves the box");
     assert_eq!(pick_sheet(&with_line, pt(2100 * mil, 1700 * mil), 0), Some(10));
     assert_eq!(pick_sheet(&with_line, pt(1500 * mil, 1700 * mil), 0), Some(9));
 }
