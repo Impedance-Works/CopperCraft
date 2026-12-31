@@ -2,7 +2,7 @@
 
 ## KiCad
 
-Starting from a KiCad design: `project.import_kicad {"path": "design.kicad_pro"}` (or its .kicad_pcb, top .kicad_sch or folder; KiCad 8, 9 or 10) loads its
+A KiCad project, schematic, board or rules file over 1 GB is refused before it is read, naming the file, its size and the limit; open it in KiCad and remove what you do not need, or split it into smaller files, then import again. Starting from a KiCad design: `project.import_kicad {"path": "design.kicad_pro"}` (or its .kicad_pcb, top .kicad_sch or folder; KiCad 8, 9 or 10) loads its
 schematic and board as the open project, then `project.save {"path": "design.ccprj"}` (an imported project has no path yet, so give one). From a shell: `coppercraft-cli convert design.kicad_pro out/`. Its nets are KiCad's own, by
 KiCad's names: `/Power/EN` is the label EN on the sheet Power, and `Net-(R1-Pad2)` a net with no label. A sheet used twice keeps a designator for each use.
 `sch.design.make_schematic_library` puts the design's parts in its own library. `warnings` names each thing that differs from the KiCad project: tell the user about them,
