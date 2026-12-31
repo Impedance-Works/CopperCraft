@@ -2,9 +2,9 @@
 //! made in a folder apart first, its checks run there, and the originals are backed up before
 //! they are replaced.
 
-use super::{Saved, done_since, save_into};
+use super::{Saved, done_since, save_into_kept};
 use crate::project::{Fingerprints, files as project_files};
-use coppercraft_model::Project;
+use coppercraft_model::{KicadRemoved, Project};
 use coppercraft_model::altium_link::fingerprint;
 use coppercraft_model::date::today;
 use coppercraft_model::file;
@@ -203,7 +203,7 @@ fn still_the_same(root: &Path, before: &[(PathBuf, Option<String>)]) -> Result<(
     for (at, was) in before {
         let now = original(at)?.as_deref().map(fingerprint);
         if now.as_deref() != was.as_deref() {
-            changed.push(at.strip_prefix(root).unwrap_or(at).to_string_lossy().replace('\\', "/"));
+            changed.push(at.strip_prefix(root).unwrap_or(at.as_path()).to_string_lossy().replace('\\', "/"));
         }
     }
     if changed.is_empty() {
@@ -226,6 +226,37 @@ pub fn save_over(project: &Project, source: &Path, read: &Fingerprints, store: &
     save_over_with_sidecar(project, source, read, store, also, None)
 }
 
+/// The files of `writes` that KiCad has open, named by the lock file beside them.
+fn open_files(writes: &[(PathBuf, Option<Vec<u8>>)], root: &Path) -> Vec<String> {
+    let mut open: Vec<String> = writes.iter().filter(|(_, bytes)| bytes.is_some()).filter_map(|(at, _)| {
+        let name = at.file_name()?.to_string_lossy();
+        at.with_file_name(format!("~{name}.lck")).symlink_metadata().is_ok().then(|| at.strip_prefix(root).unwrap_or(at.as_path()).to_string_lossy().replace('\\', "/"))
+    }).collect();
+    open.sort();
+    open
+}
+
+/// The refusal when KiCad has files the save would write open.
+fn open_refusal(open: &[String]) -> String {
+    let locks: Vec<String> = open.iter().map(|f| format!("~{}.lck", f.rsplit('/').next().unwrap_or(f))).collect();
+    let locks = locks.join(", ");
+    if let [one] = open {
+        format!("nothing was written: KiCad has {one} open (its lock file {locks} is beside it); close it in KiCad and save again, or give even_if_open: true to write it anyway")
+    } else {
+        format!("nothing was written: KiCad has {} open (their lock files {locks} are beside them); close them in KiCad and save again, or give even_if_open: true to write them anyway", open.join(", "))
+    }
+}
+
+/// What else a save into KiCad files is told.
+pub struct Options<'a> {
+    /// The settings file beside the project and its fingerprint when the save read it.
+    pub sidecar: Option<(&'a str, Option<&'a str>)>,
+    /// Write even when KiCad has a file the save would write open (a `~<file>.lck` beside it).
+    pub even_if_open: bool,
+    /// The raw text of the objects earlier saves took out, to put back when the design has them again.
+    pub kept: &'a KicadRemoved,
+}
+
 /// [`save_over`], with `sidecar` the name of the settings file beside the project and its
 /// fingerprint when the save read it (None when there was none). A sidecar that was changed, added
 /// or deleted since is refused before the originals are backed up or written, so what is new in it
@@ -239,10 +270,16 @@ pub fn save_over(project: &Project, source: &Path, read: &Fingerprints, store: &
 /// it found, and checks the source and sidecar again after copying the originals; if any differs,
 /// it refuses before writing any of them, and names the backup if one was made.
 pub fn save_over_with_sidecar(project: &Project, source: &Path, read: &Fingerprints, store: &Path, also: &[(String, Option<Vec<u8>>)], sidecar: Option<(&str, Option<&str>)>) -> Result<Over, String> {
+    save_over_with_options(project, source, read, store, also, &Options { sidecar, even_if_open: false, kept: &KicadRemoved::new() })
+}
+
+/// [`save_over_with_sidecar`] with [`Options`]: whether KiCad may have the files open, and the raw
+/// text of the objects earlier saves took out.
+pub fn save_over_with_options(project: &Project, source: &Path, read: &Fingerprints, store: &Path, also: &[(String, Option<Vec<u8>>)], options: &Options) -> Result<Over, String> {
     let root = root_of(source)?;
-    same_sidecar(&root, sidecar)?;
+    same_sidecar(&root, options.sidecar)?;
     let temp = temp()?;
-    let saved = save_into(project, source, read, &temp.0)?;
+    let saved = save_into_kept(project, source, read, &temp.0, options.kept)?;
     let mut new: Vec<(String, Option<Vec<u8>>)> = vec![];
     for name in &saved.changed {
         if also.iter().any(|(listed, _)| listed == name) {
@@ -267,14 +304,20 @@ pub fn save_over_with_sidecar(project: &Project, source: &Path, read: &Fingerpri
     if writes.is_empty() {
         return Ok(Over { saved, backup: PathBuf::new(), files: vec![], removed: vec![] });
     }
+    if !options.even_if_open {
+        let open = open_files(&writes, &root);
+        if !open.is_empty() {
+            return Err(open_refusal(&open));
+        }
+    }
     same_source(&root, read)?;
-    same_sidecar(&root, sidecar)?;
+    same_sidecar(&root, options.sidecar)?;
     let backup = if originals.is_empty() { PathBuf::new() } else { backup(store, &originals)? };
-    if let Err(e) = same_source(&root, read).and_then(|()| same_sidecar(&root, sidecar)) {
+    if let Err(e) = same_source(&root, read).and_then(|()| same_sidecar(&root, options.sidecar)) {
         return Err(naming(e, &backup));
     }
     during();
-    if let Err(e) = same_sidecar(&root, sidecar).and_then(|()| still_the_same(&root, &before)) {
+    if let Err(e) = same_sidecar(&root, options.sidecar).and_then(|()| still_the_same(&root, &before)) {
         return Err(naming(e, &backup));
     }
     let files: Vec<PathBuf> = writes.iter().filter(|(_, bytes)| bytes.is_some()).map(|(at, _)| at.clone()).collect();

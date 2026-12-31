@@ -122,7 +122,10 @@ fn plain_part(c: &Corpus, fits: impl Fn(&Sheet) -> bool, not: &[T]) -> Option<(u
 #[test]
 fn corpus_part_turned_and_mirrored_round_trips() {
     for mirror in [false, true] {
-        let Some(mut c) = corpus() else { return };
+        let Some(mut c) = corpus() else {
+            coppercraft_skips::skip("corpus_part_turned_and_mirrored_round_trips", "COPPERCRAFT_CORPUS");
+            return;
+        };
         // A frame's text is read as hanging from the top of its box as it stands on the sheet, so
         // after a turn it hangs from another side of the same box.
         let (si, i, tree) = plain_part(&c, |_| true, &[T::EllipticalArc, T::TextFrame, T::Note]).expect("a part with text records");
@@ -150,10 +153,13 @@ fn corpus_part_turned_and_mirrored_round_trips() {
 
 #[test]
 fn corpus_objects_added_and_deleted_round_trip() {
-    let Some(mut c) = corpus() else { return };
+    let Some(mut c) = corpus() else {
+        coppercraft_skips::skip("corpus_objects_added_and_deleted_round_trip", "COPPERCRAFT_CORPUS");
+        return;
+    };
     let has = |sh: &Sheet, n: usize, f: fn(&S) -> bool| sh.items.iter().filter(|it| it.origin.is_some() && f(&it.kind)).count() >= n;
     let Some((si, part, tree)) = plain_part(&c, |sh| has(sh, 1, |k| matches!(k, S::NetLabel(_))) && has(sh, 2, |k| matches!(k, S::Wire { .. })), &[T::EllipticalArc]) else {
-        println!("sheet add/delete: no sheet with a plain part, a net label and two wires, skipped");
+        coppercraft_skips::skip("corpus_objects_added_and_deleted_round_trip", "a corpus sheet with a plain part, a net label and two wires");
         return;
     };
     let sh = &c.imp.project.sheets[si];
@@ -242,11 +248,14 @@ fn corpus_objects_added_and_deleted_round_trip() {
 
 #[test]
 fn corpus_sheet_symbol_edits_round_trip() {
-    let Some(mut c) = corpus() else { return };
+    let Some(mut c) = corpus() else {
+        coppercraft_skips::skip("corpus_sheet_symbol_edits_round_trip", "COPPERCRAFT_CORPUS");
+        return;
+    };
     let Some((si, i)) = c.imp.project.sheets.iter().enumerate().find_map(|(si, sh)| {
         sh.items.iter().position(|it| it.origin.is_some() && matches!(&it.kind, S::SheetSymbol(s) if !s.entries.is_empty())).map(|i| (si, i))
     }) else {
-        println!("sheet symbol edit: no sheet symbol with entries in the corpus, skipped");
+        coppercraft_skips::skip("corpus_sheet_symbol_edits_round_trip", "a corpus sheet symbol with entries");
         return;
     };
     let tree = owned(c.original(si).objects(), origin(&c.imp.project.sheets[si], i));

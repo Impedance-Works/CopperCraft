@@ -8,7 +8,7 @@
 //! Written back: tracks, arcs, vias, pads, fills and texts (position, size, layer, net, text
 //! string), component designators, comments, descriptions and locks, component moves, rotations
 //! and flips (Components6 plus every record the component owns, 3D bodies and regions included),
-//! pours (net, name, order, island removal, a moved or reshaped outline; the fill stays as Altium
+//! pours (net, name, order, island removal, smallest island, a moved or reshaped outline; the fill stays as Altium
 //! poured it, so the report asks for a repour), deleted primitives, deleted components with all they
 //! own and components with another footprint (see `parts`), and new objects with fresh unique ids:
 //! tracks, arcs, vias, pads, fills, texts, pours, nets, and components with their footprint
@@ -71,6 +71,11 @@ use pour_records::{VERTEX_KEYS, add_pour, as_written, blind_in_bottom_part, corn
 use adding::add_new;
 use removing::{close_up, delete, mid_ids, put_pad_flags, remove_at, removed_pads, warn_full_pads, write_pad_flags};
 pub(crate) use removing::object_id;
+
+/// Whether schematic part `c` has no comment of its own to write, but a value to show as one.
+fn needs_comment(c: &coppercraft_model::sch::Component) -> bool {
+    coppercraft_model::param(&c.params, "Comment").is_none_or(str::is_empty) && coppercraft_model::param(&c.params, "Value").is_some_and(|v| !v.is_empty())
+}
 
 /// What [`export`] wrote.
 #[derive(Debug, Clone, Default)]

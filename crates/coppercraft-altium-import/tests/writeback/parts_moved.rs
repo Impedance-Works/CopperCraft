@@ -28,9 +28,15 @@ pub(super) fn owned(doc: &PcbDoc) -> Vec<(&'static str, Vec<(Option<u16>, Vec<u8
 fn corpus_net_edits_round_trip() {
     use coppercraft_altium::pcb::Primitive;
     use coppercraft_model::pcb::NetId;
-    let Some(prj) = coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().next() else { return };
+    let Some(prj) = coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().next() else {
+        coppercraft_skips::skip("corpus_net_edits_round_trip", "COPPERCRAFT_CORPUS");
+        return;
+    };
     let mut p = coppercraft_altium_import::import(&prj).unwrap().project;
-    let Some(bi) = p.boards.iter().position(|b| b.nets.len() > 2) else { return };
+    let Some(bi) = p.boards.iter().position(|b| b.nets.len() > 2) else {
+        coppercraft_skips::skip("corpus_net_edits_round_trip", "a corpus board with more than two nets");
+        return;
+    };
     let b = &mut p.boards[bi];
     let file = b.file.clone();
     let was: Vec<String> = b.nets.iter().map(|n| n.name.clone()).collect();
@@ -84,7 +90,10 @@ fn corpus_net_edits_round_trip() {
 #[test]
 fn corpus_component_move_round_trips() {
     use coppercraft_altium::pcb::Primitive;
-    let Some(prj) = coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().next() else { return };
+    let Some(prj) = coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().next() else {
+        coppercraft_skips::skip("corpus_component_move_round_trips", "COPPERCRAFT_CORPUS");
+        return;
+    };
     let mut imp = coppercraft_altium_import::import(&prj).unwrap();
     let bi = imp.project.boards.iter().position(|b| b.components.iter().any(|c| c.footprint.items.iter().any(|i| matches!(i.kind, Kind::Pad(_))))).expect("a board with components");
     let file = imp.project.boards[bi].file.clone();
@@ -177,7 +186,10 @@ fn corpus_component_move_round_trips() {
 #[test]
 fn corpus_component_flip_round_trips() {
     use coppercraft_altium::pcb::Primitive;
-    let Some(prj) = coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().next() else { return };
+    let Some(prj) = coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().next() else {
+        coppercraft_skips::skip("corpus_component_flip_round_trips", "COPPERCRAFT_CORPUS");
+        return;
+    };
     let mut imp = coppercraft_altium_import::import(&prj).unwrap();
     let has_pads = |c: &coppercraft_model::pcb::Component| !c.placement.mirror && c.footprint.items.iter().any(|i| matches!(i.kind, Kind::Pad(_)));
     let bi = imp.project.boards.iter().position(|b| b.components.iter().any(|c| has_pads(c))).expect("a board with a top-side component");
@@ -262,7 +274,10 @@ fn corpus_component_flip_round_trips() {
 #[test]
 fn corpus_delete_round_trips() {
     use coppercraft_altium::pcb::Primitive;
-    let Some(prj) = coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().next() else { return };
+    let Some(prj) = coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().next() else {
+        coppercraft_skips::skip("corpus_delete_round_trips", "COPPERCRAFT_CORPUS");
+        return;
+    };
     let mut imp = coppercraft_altium_import::import(&prj).unwrap();
     let bi = imp.project.boards.iter().position(|b| b.components.iter().any(|c| c.footprint.items.iter().any(|i| matches!(i.kind, Kind::Pad(_))))).expect("a board with components");
     let file = imp.project.boards[bi].file.clone();

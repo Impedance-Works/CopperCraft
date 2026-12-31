@@ -65,7 +65,7 @@ fn lines_and_arcs_off_copper_are_still_there_after_kicad_opens_the_board() {
         assert!(o.status.success(), "{}", out_text(&o));
         assert_eq!(read(), want, "as KiCad opened it");
     } else {
-        eprintln!("kicad-cli not found, only our own file is checked");
+        coppercraft_skips::skip("lines_and_arcs_off_copper_are_still_there_after_kicad_opens_the_board", "kicad-cli");
     }
     assert_eq!(ours, want, "as we wrote it");
     std::fs::remove_dir_all(&dir).ok();
