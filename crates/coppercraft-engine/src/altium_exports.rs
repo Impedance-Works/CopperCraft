@@ -3,13 +3,13 @@
 //! where the export had put it. The new objects of the last exports are kept beside the copy of
 //! the files the design was imported from, as an import reads them, with their ids here.
 
-use crate::altium_merge::{board_pairs, renumber, sheet_pairs};
+use crate::altium_merge::{Obj, board_pairs, match_up, renumber, sheet_pairs};
 use crate::altium_names::{Names, as_exported, rename};
 use crate::altium_twins::find;
 use crate::commands::add_existing::each_id;
 use coppercraft_altium_import::import;
 use coppercraft_model::file::{read_board, read_sheet, write_board, write_sheet};
-use coppercraft_model::pcb::{Kind, NetId};
+use coppercraft_model::pcb::{Board, Kind, NetId};
 use coppercraft_model::{AltiumLink, Id, Project, sch};
 use coppercraft_vcs::{pcb_object, sch_object};
 use serde::{Deserialize, Serialize};
@@ -32,6 +32,11 @@ pub struct Export {
     /// The documents, with only what was new in them.
     sheets: Vec<String>,
     boards: Vec<String>,
+    /// The documents as the export left them, with the ids things have here.
+    #[serde(default)]
+    whole_sheets: Vec<String>,
+    #[serde(default)]
+    whole_boards: Vec<String>,
 }
 
 fn file(link: &AltiumLink, store: &Path) -> PathBuf {
@@ -67,10 +72,12 @@ pub fn remember(p: &Project, link: &AltiumLink, store: &Path, main: &Path) -> Re
         b.shelved.retain(|i| i.origin.is_some());
         b.components.retain(|c| c.origin.is_some());
     }
-    if known.sheets == p.sheets && known.boards == p.boards || link.kept(store).is_none() {
+    let as_it_was = || AltiumLink { path: main.into(), ..link.clone() }.differs(main).is_empty();
+    if link.kept(store).is_none() || known.sheets == p.sheets && known.boards == p.boards && as_it_was() {
         return Ok(());
     }
-    let mut there = import(main).map_err(|e| e.to_string())?.project;
+    let mut whole = import(main).map_err(|e| e.to_string())?.project;
+    let mut there = whole.clone();
     let mut p = p.clone();
     as_exported(&mut p, &there, None)?;
     let p = &p;
@@ -82,6 +89,10 @@ pub fn remember(p: &Project, link: &AltiumLink, store: &Path, main: &Path) -> Re
     only(&mut there, |i| ids.contains_key(&i.0));
     let mut next = p.next_id.max(1);
     each_id(&mut p.clone(), &mut |i| next = next.max(i.0 + 1));
+    let mut wnext = next;
+    let mut wids = ids_here(p, &whole);
+    renumber(&mut whole, &mut wids, &mut wnext);
+    (whole.models, whole.altium) = Default::default();
     renumber(&mut there, &mut ids, &mut next);
     let text = |e: coppercraft_model::file::Error| e.to_string();
     let export = Export {
@@ -90,12 +101,40 @@ pub fn remember(p: &Project, link: &AltiumLink, store: &Path, main: &Path) -> Re
         ours,
         sheets: there.sheets.iter().map(|s| write_sheet(s).map_err(text)).collect::<Result<_, _>>()?,
         boards: there.boards.iter().map(|b| write_board(b).map_err(text)).collect::<Result<_, _>>()?,
+        whole_sheets: whole.sheets.iter().map(|s| write_sheet(s).map_err(text)).collect::<Result<_, _>>()?,
+        whole_boards: whole.boards.iter().map(|b| write_board(b).map_err(text)).collect::<Result<_, _>>()?,
     };
     let mut all = exports(link, store);
     all.retain(|e| e.files != export.files);
     all.push(export);
     all.drain(..all.len().saturating_sub(KEPT));
     save(link, store, &all)
+}
+
+/// The id in `p` of each object of `there`, which an export of `p` just wrote, as far as it can
+/// be told by what it is and where.
+fn ids_here(p: &Project, there: &Project) -> HashMap<u64, u64> {
+    let mut ids = HashMap::new();
+    find(p, &Project::default(), there, &mut ids);
+    // What could not be written as it is here is found by what is beside it.
+    let used: HashSet<u64> = ids.values().copied().collect();
+    let mine = |i: Id, kind| Obj { id: i, key: Some(i.0).filter(|i| used.contains(i)).map(|i| i.to_string()), same: 0, kind };
+    let found = ids.clone();
+    let its = |i: Id, kind| Obj { id: i, key: found.get(&i.0).map(u64::to_string), same: 1, kind };
+    let all = |b: &Board, one: &dyn Fn(Id, &'static str) -> Obj| {
+        let items = b.items.iter().chain(&b.shelved).map(|i| one(i.id, pcb_object(&i.kind))).collect::<Vec<_>>();
+        [items, b.components.iter().map(|c| one(c.id, "component")).collect()]
+    };
+    for (i, j) in sheet_pairs(p, there) {
+        let of = |s: &sch::Sheet, one: &dyn Fn(Id, &'static str) -> Obj| s.items.iter().map(|i| one(i.id, sch_object(&i.kind))).collect::<Vec<_>>();
+        match_up(&of(&p.sheets[i], &mine), &of(&there.sheets[j], &its), true, &mut ids);
+    }
+    for (i, j) in board_pairs(p, there) {
+        for (a, b) in all(&p.boards[i], &mine).iter().zip(&all(&there.boards[j], &its)) {
+            match_up(a, b, true, &mut ids);
+        }
+    }
+    ids
 }
 
 /// Leave in `p` only the documents and objects for which `keep` holds.
@@ -123,6 +162,17 @@ impl Export {
         Some((Project { sheets, boards, altium: Some(AltiumLink { files: self.files.clone(), ..Default::default() }), ..Default::default() }, self.taken))
     }
 
+    /// The whole of it as the export wrote it, or None when an older CopperCraft kept only what
+    /// was new.
+    fn whole(&self) -> Option<Project> {
+        if self.whole_sheets.is_empty() && self.whole_boards.is_empty() {
+            return None;
+        }
+        let sheets = self.whole_sheets.iter().map(|s| Some(read_sheet(s).ok()?.into())).collect::<Option<_>>()?;
+        let boards = self.whole_boards.iter().map(|b| Some(read_board(b).ok()?.into())).collect::<Option<_>>()?;
+        Some(Project { sheets, boards, ..Default::default() })
+    }
+
     /// With its documents under other names.
     pub(crate) fn renamed(&self, to: &Names) -> Export {
         let mut out = self.clone();
@@ -131,6 +181,12 @@ impl Export {
             rename(&mut p, to);
             if let (Ok(sheets), Ok(boards)) = (p.sheets.iter().map(|s| write_sheet(s)).collect(), p.boards.iter().map(|b| write_board(b)).collect()) {
                 (out.sheets, out.boards) = (sheets, boards);
+            }
+        }
+        if let Some(mut p) = self.whole().filter(|_| !to.is_empty()) {
+            rename(&mut p, to);
+            if let (Ok(sheets), Ok(boards)) = (p.sheets.iter().map(|s| write_sheet(s)).collect(), p.boards.iter().map(|b| write_board(b)).collect()) {
+                (out.whole_sheets, out.whole_boards) = (sheets, boards);
             }
         }
         out
@@ -209,9 +265,34 @@ pub fn start_from(all: &[Export], from: Option<bool>, ours: &Project, base: &mut
         _ => (0..if from.is_some() { last } else { all.len() }).rev().find(|k| all[*k].taken || files(*k) || objects(*k)),
     };
     if let Some(k) = given {
-        let was = base.clone();
-        add(&read[k], ours, base);
-        ids = found(&read[k], &was, &same(base));
+        // When Altium's files are the export's, each document it changed starts from what it
+        // wrote: a part it could not redraw stays as the file has it, and only a change made
+        // here since the export is one here.
+        let whole = all[k].taken || files(k) || from == Some(true);
+        if let Some(w) = all[k].whole().filter(|_| whole) {
+            let changed = |file: &str| {
+                let Some(link) = ours.altium.as_ref() else { return true };
+                let Some(key) = ours.altium_key(file) else { return true };
+                all[k].files.get(key) != link.files.get(key)
+            };
+            for s in w.sheets.iter().filter(|s| changed(&s.file)) {
+                match base.sheets.iter_mut().find(|b| b.id == s.id) {
+                    Some(b) => *b = s.clone(),
+                    None => base.sheets.push(s.clone()),
+                }
+            }
+            for b in w.boards.iter().filter(|b| changed(&b.file)) {
+                match base.boards.iter_mut().find(|x| x.id == b.id) {
+                    Some(x) => *x = b.clone(),
+                    None => base.boards.push(b.clone()),
+                }
+            }
+            ids = same(base);
+        } else {
+            let was = base.clone();
+            add(&read[k], ours, base);
+            ids = found(&read[k], &was, &same(base));
+        }
     }
     let mut asks = vec![];
     if from.is_none() && given != Some(last) {

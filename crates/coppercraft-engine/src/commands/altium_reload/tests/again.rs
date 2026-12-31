@@ -294,3 +294,81 @@ fn an_older_import_gets_its_tuning_patterns() {
     assert_eq!((at(&s, "R2"), now.len(), &now[0].settings, &now[0].lanes[0].base), ((25, 10), 1, &own[0].settings, &own[0].lanes[0].base));
     assert!(now[0].lanes[0].members.iter().all(|m| s.project.boards[0].items.iter().any(|i| i.id == *m)));
 }
+
+/// A project with a child sheet, used twice by a Repeat symbol or once under a sheet symbol, in
+/// Altium files of its own.
+fn two_sheets(name: &str, repeated: bool) -> Bench {
+    let root = std::env::temp_dir().join(format!("coppercraft-altium-reload-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut s = crate::session();
+    s.run("project.new", json!({"name": "L"})).unwrap();
+    s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+    s.run("sch.sheet.add", json!({"name": "Child"})).unwrap();
+    s.run("sch.place.part", json!({"sheet": 1, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1", "value": "10k"})).unwrap();
+    if repeated {
+        s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["4000mil", "5000mil"], "name": "Repeat(Ch, 1, 2)", "file": "Child", "entries": []})).unwrap();
+    } else {
+        s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["4000mil", "5000mil"], "child_sheet": "Child"})).unwrap();
+    }
+    s.run("pcb.board.add", json!({"name": "Board"})).unwrap();
+    s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["60mm", "40mm"]})).unwrap();
+    s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+    let prj = root.join("altium/L.PrjPcb");
+    s.run("export.altium", json!({"dir": root.join("altium")})).unwrap();
+    Bench { root, prj }
+}
+
+fn value_of(s: &Session, designator: &str) -> Option<String> {
+    s.project.sheets.iter().flat_map(|sh| &sh.items).find_map(|i| match &i.kind {
+        Kind::Component(c) if c.designator == designator => c.params.iter().find(|p| p.name == "Value").map(|p| p.value.clone()),
+        _ => None,
+    })
+}
+
+/// A value changed on a sheet used twice, exported over the originals, loads back with it kept.
+#[test]
+fn a_value_on_a_sheet_used_twice_loads_after_export() {
+    let b = two_sheets("twice-value", true);
+    let mut s = b.open();
+    s.run("sch.set_param", json!({"designator": "R1", "name": "Value", "value": "22k"})).unwrap();
+    b.to_altium(&mut s, false);
+    let r = s.run("project.reload_altium", json!({"keep": true})).unwrap();
+    assert_eq!(value_of(&s, "R1").as_deref(), Some("22k"), "{r:#}");
+}
+
+/// A part added on a sheet used twice loads back after the export, also when it could not be
+/// copied from a part already there.
+#[test]
+fn a_part_added_to_a_sheet_used_twice_loads_after_export() {
+    let b = two_sheets("twice-part", true);
+    let mut s = b.open();
+    s.run("sch.place.part", json!({"sheet": 1, "part": "CAP-0603", "at": ["3000mil", "2000mil"], "designator": "C9", "value": "100n"})).unwrap();
+    b.to_altium(&mut s, false);
+    let r = s.run("project.reload_altium", json!({"keep": true})).unwrap();
+    let added = s.project.sheets.iter().any(|sh| sh.items.iter().any(|i| matches!(&i.kind, Kind::Component(c) if c.designator == "C9")));
+    assert!(added, "{r:#}");
+}
+
+/// A part put in the place of another, which the SchDoc keeps as the old one, still loads back
+/// replaced here: only CopperCraft changed it.
+#[test]
+fn a_part_that_could_not_be_redrawn_loads_after_export() {
+    let b = two_sheets("twice-replaced", true);
+    let mut s = b.open();
+    s.run("sch.component.replace", json!({"designator": "R1", "part": "CAP-0603", "connections": "leave"})).unwrap();
+    b.to_altium(&mut s, false);
+    let r = s.run("project.reload_altium", json!({"keep": true})).unwrap();
+    let replaced = s.project.sheets.iter().flat_map(|sh| &sh.items).any(|i| matches!(&i.kind, Kind::Component(c) if c.designator == "R1" && c.lib_ref == "CAP-0603"));
+    assert!(replaced, "{r:#}");
+}
+
+/// The same on a hierarchical design, where the top sheet opens the child once.
+#[test]
+fn a_value_on_a_hierarchical_sheet_loads_after_export() {
+    let b = two_sheets("hier-value", false);
+    let mut s = b.open();
+    s.run("sch.set_param", json!({"designator": "R1", "name": "Value", "value": "33k"})).unwrap();
+    b.to_altium(&mut s, false);
+    let r = s.run("project.reload_altium", json!({"keep": true})).unwrap();
+    assert_eq!(value_of(&s, "R1").as_deref(), Some("33k"), "{r:#}");
+}
