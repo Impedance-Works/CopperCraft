@@ -371,7 +371,7 @@ fn loops_in<'t>(g: &Graph, joins: &[Vec<usize>], may: &dyn Fn(usize) -> bool, st
             return true;
         }
         let mut parent: Vec<usize> = (0..g.nodes.len()).collect();
-        for (k, j) in joins.iter().enumerate().filter(|(k, _)| *k != e && !gone[*k]) {
+        for (_, j) in joins.iter().enumerate().filter(|(k, _)| *k != e && !gone[*k]) {
             for &n in &j[1..] {
                 let (ru, rv) = (find(&mut parent, j[0]), find(&mut parent, n));
                 parent[ru] = rv;
