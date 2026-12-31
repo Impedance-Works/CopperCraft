@@ -127,7 +127,7 @@ struct Read {
 impl Cx<'_> {
     fn read(&mut self, root: &Node) -> Read {
         let mut out = Read { parts: vec![], part_edges: vec![], edges: vec![], not_fitted: vec![], variants: BTreeMap::new(), fields: vec![], ends: Ends::new() };
-        let frame = Frame { place: Default::default(), flip: self.flip };
+        let frame = Frame { place: Default::default(), flip: self.flip, part: false };
         let Node::List(children) = root else { return out };
         let mut uuids: HashSet<&str> = HashSet::new();
         for (i, n) in children.iter().enumerate() {

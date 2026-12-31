@@ -250,7 +250,8 @@ fn code128(text: &str) -> Vec<bool> {
     codes.extend(text.bytes().map(|b| if (32..=126).contains(&b) { usize::from(b - 32) } else { 63 }));
     let sum: usize = codes.iter().enumerate().skip(1).map(|(i, c)| i * c).sum();
     codes.push((104 + sum) % 103);
-    let mut bits: Vec<bool> = codes.into_iter().flat_map(|c| CODE128[c].chars().map(|b| b == '1')).collect();
+    let mut bits: Vec<bool> = "11010010000".chars().map(|b| b == '1').collect();
+    bits.extend(codes.iter().skip(1).flat_map(|&c| CODE128[c].chars().map(|b| b == '1')));
     bits.extend("1100011101011".chars().map(|b| b == '1'));
     bits
 }

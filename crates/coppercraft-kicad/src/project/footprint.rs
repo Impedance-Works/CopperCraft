@@ -44,7 +44,7 @@ impl Cx<'_> {
         let bottom = child_text(n, "layer") == Some("B.Cu");
         let turn = n.find("at").map_or(0.0, |a| num(a, 2));
         let place = BoardPlacement { at: point(n, "at"), rotation: turn.rem_euclid(360.0), mirror: bottom };
-        let frame = Frame { place, flip: self.flip };
+        let frame = Frame { place, flip: self.flip, part: true };
         let uuid = child_text(n, "uuid").unwrap_or("").to_string();
         let lib = n.arg(0).unwrap_or("").to_string();
         let name = unescaped(lib.rsplit_once(':').map_or(lib.as_str(), |(_, n)| n));
