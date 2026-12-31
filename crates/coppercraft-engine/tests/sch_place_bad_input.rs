@@ -80,8 +80,11 @@ fn sheet_and_harness_entries_refuse_bad_input() {
     refused(&mut s, "sch.place.harness_connector", json!({"sheet": 0, "at": [0, 0], "type": "X", "entries": ["A", ""]}), "name");
     refused(&mut s, "sch.place.harness_connector", json!({"sheet": 0, "at": [0, 0], "type": "X", "entries": ["A", "a"]}), "two entries");
     refused(&mut s, "sch.place.harness_connector", json!({"sheet": 0, "at": [0, 0], "type": "X", "entries": ["A"], "size": [0, "100mil"]}), "size");
+    s.run("sch.harness.type", json!({"name": "DUP", "signals": ["A", "a"]})).unwrap();
+    refused(&mut s, "sch.place.harness_connector", json!({"sheet": 0, "at": [0, 0], "type": "DUP"}), "two entries");
     assert!(s.run("sch.place.harness_connector", json!({"sheet": 0, "at": [0, 0], "type": "X", "entries": ["A", "B"]})).is_ok());
-    refused(&mut s, "sch.place.harness_entry", json!({"sheet": 0, "id": a_id(&s), "name": "a", "offset": "400mil"}), "already has an entry");
+    let connector = a_id(&s);
+    refused(&mut s, "sch.place.harness_entry", json!({"sheet": 0, "id": connector, "name": "a", "offset": "400mil"}), "already has an entry");
 }
 
 fn a_id(s: &Session) -> u64 {
@@ -115,12 +118,36 @@ fn a_part_parameter_override_wins_over_the_library_datasheet() {
 }
 
 #[test]
+fn a_picture_height_rounds_to_nearest_and_refuses_too_tall() {
+    let mut s = sheet();
+    let dir = std::env::temp_dir().join(format!("coppercraft-sch-picture-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = |w: u32, h: u32| {
+        let mut v = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D, b'I', b'H', b'D', b'R'];
+        v.extend_from_slice(&w.to_be_bytes());
+        v.extend_from_slice(&h.to_be_bytes());
+        v
+    };
+    let wide = dir.join("3x2.png");
+    std::fs::write(&wide, png(3, 2)).unwrap();
+    let r = s.run("sch.place.drawing_tools.graphic", json!({"sheet": 0, "path": wide, "a": [0, 0], "width": "1mm"})).unwrap();
+    let item = s.project.sheets[0].items.iter().find(|i| i.id.0 == r["id"].as_u64().unwrap()).unwrap();
+    let coppercraft_model::sch::Kind::Image(m) = &item.kind else { panic!("not an image") };
+    assert_eq!(m.b.y - m.a.y, 666_667, "the height is rounded, not cut short");
+    let tall = dir.join("1x2.png");
+    std::fs::write(&tall, png(1, 2)).unwrap();
+    refused(&mut s, "sch.place.drawing_tools.graphic", json!({"sheet": 0, "path": tall, "a": [0, 0], "width": "100000000000nm"}), "too tall");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn adding_a_library_as_a_sheet_leaves_the_library_alone() {
     let dir = std::env::temp_dir().join(format!("coppercraft-sch-place-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("parts.cclib");
-    let mut seed = coppercraft_engine::session();
+    let seed = coppercraft_engine::session();
     let mut part = seed.library.get("RES-0603").unwrap().clone();
     part.id = "FROM-FILE".into();
     coppercraft_parts::cclib::save(&file, std::slice::from_ref(&part)).unwrap();

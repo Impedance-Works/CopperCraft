@@ -201,7 +201,7 @@ cmd!(GRAPHIC, "sch.place.drawing_tools.graphic", "Image", "Place a picture on a 
             Some(b) => corners("image", a.a, b)?.1,
             None => {
                 let width = a.width.map_or(mil(1968.5), |l| l.0);
-                let height = i128::from(width) * i128::from(h) / i128::from(w);
+                let height = (i128::from(width) * i128::from(h) + i128::from(w) / 2) / i128::from(w);
                 if height > 100_000_000_000 {
                     return Err(Error::Refused("the picture is too tall at that `width`; give a smaller `width` or opposite corner `b`".into()));
                 }

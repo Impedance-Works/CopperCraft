@@ -46,19 +46,17 @@ cmd!(SCH_HARNESS_CONNECTOR, "sch.place.harness_connector", "Harness Connector", 
         if let Some(p) = given_size && (p.x <= 0 || p.y <= 0) {
             return Err(Error::Refused("the connector's `size` must be more than 0 both ways".into()));
         }
-        let names = match a.entries {
-            Some(e) if !e.is_empty() => {
-                for (i, n) in e.iter().enumerate() {
-                    if n.trim().is_empty() { return Err(Error::Refused("each entry needs a name".into())); }
-                    if e[..i].iter().any(|x| x.eq_ignore_ascii_case(n)) { return Err(Error::Refused(format!("the connector has two entries named {n}"))); }
-                }
-                if !s.project.harness_types.iter().any(|t| t.name == a.type_name) {
-                    s.project.harness_types.push(sch::HarnessType { name: a.type_name.clone(), signals: e.clone() });
-                }
-                e
-            }
-            _ => s.project.harness_types.iter().find(|t| t.name == a.type_name).map(|t| t.signals.clone()).ok_or_else(|| Error::Refused(format!("no harness type `{}`: define it with sch.harness.type, or give `entries`", a.type_name)))?,
+        let (names, define) = match a.entries {
+            Some(e) if !e.is_empty() => (e, !s.project.harness_types.iter().any(|t| t.name == a.type_name)),
+            _ => (s.project.harness_types.iter().find(|t| t.name == a.type_name).map(|t| t.signals.clone()).ok_or_else(|| Error::Refused(format!("no harness type `{}`: define it with sch.harness.type, or give `entries`", a.type_name)))?, false),
         };
+        for (i, n) in names.iter().enumerate() {
+            if n.trim().is_empty() { return Err(Error::Refused("each entry needs a name".into())); }
+            if names[..i].iter().any(|x| x.eq_ignore_ascii_case(n)) { return Err(Error::Refused(format!("the connector has two entries named {n}"))); }
+        }
+        if define {
+            s.project.harness_types.push(sch::HarnessType { name: a.type_name.clone(), signals: names.clone() });
+        }
         let horizontal = matches!(a.side, sch::Side::Left | sch::Side::Right);
         let n = names.len() as f64;
         let size = given_size.unwrap_or_else(|| if horizontal { pt(mil(1000.0), mil(PITCH * (n + 1.0)).max(mil(400.0))) } else { pt(mil(PITCH * (n + 1.0)).max(mil(1000.0)), mil(600.0)) });
