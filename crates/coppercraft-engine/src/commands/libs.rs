@@ -390,6 +390,7 @@ cmd!(LIB_UPDATE, "library.update", "Update Library", "Move a pinned library to a
                 let arriving: Vec<_> = new.iter().filter(|n| added.contains(&n.id)).cloned().collect();
                 check_clashes(s, &arriving, &pin.name)?;
             }
+            s.record_library_source(&pin.name);
             checkout(&dir, &target)?;
             if let Some(l) = s.project.libraries.iter_mut().find(|l| l.name == pin.name) {
                 l.rev = target.clone();
@@ -582,55 +583,6 @@ mod tests {
         s.run("project.save", json!({"path": file})).unwrap();
         let mpn = |f: &std::path::Path| coppercraft_parts::cclib::load(f).unwrap().iter().map(|p| p.mpn.clone()).collect::<Vec<_>>();
         assert_eq!((mpn(&own), mpn(&team)), (vec!["MINE".to_string()], vec!["THEIRS".to_string()]));
-    }
-
-    #[test]
-    fn a_placed_project_part_survives_a_linked_library_gaining_its_id() {
-        let d = dir("placed-clash");
-        let mut s = crate::session();
-        let file = d.join("p.ccprj");
-        s.run("project.save", json!({"path": file})).unwrap();
-        s.run("library.create_part", attiny()).unwrap();
-        let mine = s.library.get("ATTINY85-20SU").unwrap().clone();
-        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
-        s.run("sch.place.part", json!({"sheet": 0, "part": "ATTINY85-20SU", "at": ["4000mil", "3000mil"], "designator": "U1"})).unwrap();
-        s.run("project.save", json!({})).unwrap();
-        // An older file has no source library on its parts; loading and saving leaves it as it is.
-        let sheet = d.join("Main.ccsch");
-        let text = std::fs::read_to_string(&sheet).unwrap();
-        let at = text.find(",\"attrs\":{").expect("the component has attributes");
-        let end = at + text[at..].find("}}").unwrap() + 1;
-        let old = format!("{}{}", &text[..at], &text[end..]);
-        let old = old.replacen("\"format\":\"ccsch 3\"", "\"format\":\"ccsch 1\"", 1);
-        std::fs::write(&sheet, &old).unwrap();
-        let bytes = || [file.clone(), sheet.clone(), d.join("p.cclib")].map(|f| std::fs::read(f).unwrap());
-        let before = bytes();
-        let mut older = crate::session();
-        older.run("project.open", json!({"path": file})).unwrap();
-        older.run("project.save", json!({})).unwrap();
-        assert_eq!(bytes(), before, "a project with no clash is saved as it was");
-
-        // The linked library later gets a different part under the same id.
-        let mut theirs = mine.clone();
-        theirs.id = "ATTINY85-20SU".into();
-        theirs.description = "THEIRS".into();
-        theirs.mpn = "THEIR-MPN".into();
-        let team = d.join("team.cclib");
-        coppercraft_parts::cclib::save(&team, &[theirs]).unwrap();
-        let r = s.run("library.add", json!({"path": team, "use_library": true})).unwrap();
-        assert_eq!(s.library.get("ATTINY85-20SU").unwrap().description, mine.description);
-        assert_eq!(s.part_source("ATTINY85-20SU"), "Project");
-        assert!(r["warnings"].to_string().contains("ATTINY85-20SU") && r["warnings"].to_string().contains("team"), "{r}");
-        s.run("project.save", json!({})).unwrap();
-        let saved = coppercraft_parts::cclib::load(&d.join("p.cclib")).unwrap();
-        assert_eq!(saved.iter().find(|p| p.id == "ATTINY85-20SU").unwrap().description, mine.description);
-
-        let mut again = crate::session();
-        let opened = again.run("project.open", json!({"path": file})).unwrap();
-        assert!(opened["warnings"].to_string().contains("ATTINY85-20SU"), "{opened}");
-        assert_eq!(again.library.get("ATTINY85-20SU").unwrap().description, mine.description);
-        assert_eq!(again.part_source("ATTINY85-20SU"), "Project");
-        assert_eq!(again.project.sch_components().next().unwrap().1.lib_ref, "ATTINY85-20SU");
     }
 
     #[test]
@@ -875,6 +827,47 @@ mod tests {
         assert!(s.library.get("TEAM-R3").is_none());
         let e = s.run("library.remove", json!({"name": "team"})).unwrap_err().to_string();
         assert!(e.contains("no pinned library"), "{e}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_part_of_an_older_project_follows_its_library_to_a_new_commit() {
+        let (root, work) = remote("older");
+        let url = root.join("team.git").to_string_lossy().to_string();
+        let proj = root.join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        let mut s = crate::session();
+        s.cache = root.join("cache");
+        s.run("project.save", json!({"path": proj.join("p.ccprj")})).unwrap();
+        s.run("library.add", json!({"name": "team", "url": url, "path": "parts.cclib"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "TEAM-R1", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        // An older project has no record of the library its parts came from.
+        for i in s.project.sheets.iter_mut().flat_map(|sheet| sheet.items.iter_mut()) {
+            if let coppercraft_model::sch::Kind::Component(c) = &mut i.kind {
+                c.attrs.library.clear();
+            }
+        }
+        s.run("project.save", json!({})).unwrap();
+
+        let mut parts = coppercraft_parts::cclib::load(&work.join("parts.cclib")).unwrap();
+        parts[0].mpn = "R-ONE-B".into();
+        coppercraft_parts::cclib::save(&work.join("parts.cclib"), &parts).unwrap();
+        sh(&work, &["commit", "-q", "-am", "second"]);
+        sh(&work, &["push", "-q", "origin", "HEAD:main"]);
+
+        let mut t = crate::session();
+        t.cache = s.cache.clone();
+        t.run("project.open", json!({"path": proj.join("p.ccprj")})).unwrap();
+        t.run("library.update", json!({"name": "team", "apply": true})).unwrap();
+        assert_eq!(t.library.get("TEAM-R1").unwrap().mpn, "R-ONE-B", "the update reaches the placed part");
+        assert!(t.library_clashes.is_empty(), "{:?}", t.library_clashes);
+        t.run("project.save", json!({})).unwrap();
+        let mut u = crate::session();
+        u.cache = s.cache.clone();
+        u.run("project.open", json!({"path": proj.join("p.ccprj")})).unwrap();
+        assert_eq!(u.library.get("TEAM-R1").unwrap().mpn, "R-ONE-B");
+        assert!(u.library_clashes.is_empty(), "{:?}", u.library_clashes);
         std::fs::remove_dir_all(root).ok();
     }
 

@@ -1065,4 +1065,54 @@ mod tests {
         assert!(e.contains("library.search"), "{e}");
         std::fs::remove_dir_all(root).ok();
     }
+
+    #[test]
+    fn a_placed_project_part_survives_a_linked_library_gaining_its_id() {
+        let d = dir("placed-clash");
+        let mut s = crate::session();
+        let file = d.join("p.ccprj");
+        s.run("project.save", json!({"path": file})).unwrap();
+        s.run("library.create_part", attiny()).unwrap();
+        let mine = s.library.get("ATTINY85-20SU").unwrap().clone();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "ATTINY85-20SU", "at": ["4000mil", "3000mil"], "designator": "U1"})).unwrap();
+        s.run("project.save", json!({})).unwrap();
+        // An older file has no source library on its parts; loading and saving leaves it as it is.
+        let sheet = d.join("Main.ccsch");
+        let text = std::fs::read_to_string(&sheet).unwrap();
+        let at = text.find(",\"attrs\":{").expect("the component has attributes");
+        let end = at + text[at..].find("}}").unwrap() + 1;
+        let old = format!("{}{}", &text[..at], &text[end..]);
+        let old = old.replacen("\"format\":\"ccsch 3\"", "\"format\":\"ccsch 1\"", 1);
+        std::fs::write(&sheet, &old).unwrap();
+        let bytes = || [file.clone(), sheet.clone(), d.join("p.cclib")].map(|f| std::fs::read(f).unwrap());
+        let before = bytes();
+        let mut older = crate::session();
+        older.run("project.open", json!({"path": file})).unwrap();
+        older.run("project.save", json!({})).unwrap();
+        assert_eq!(bytes(), before, "a project with no clash is saved as it was");
+        let mut s = older;
+
+        // The linked library later gets a different part under the same id.
+        let mut theirs = mine.clone();
+        theirs.id = "ATTINY85-20SU".into();
+        theirs.description = "THEIRS".into();
+        theirs.mpn = "THEIR-MPN".into();
+        let team = d.join("team.cclib");
+        coppercraft_parts::cclib::save(&team, &[theirs]).unwrap();
+        let r = s.run("library.add", json!({"path": team, "use_library": true})).unwrap();
+        assert_eq!(s.library.get("ATTINY85-20SU").unwrap().description, mine.description);
+        assert_eq!(s.part_source("ATTINY85-20SU"), "Project");
+        assert!(r["warnings"].to_string().contains("ATTINY85-20SU") && r["warnings"].to_string().contains("team"), "{r}");
+        s.run("project.save", json!({})).unwrap();
+        let saved = coppercraft_parts::cclib::load(&d.join("p.cclib")).unwrap();
+        assert_eq!(saved.iter().find(|p| p.id == "ATTINY85-20SU").unwrap().description, mine.description);
+
+        let mut again = crate::session();
+        let opened = again.run("project.open", json!({"path": file})).unwrap();
+        assert!(opened["warnings"].to_string().contains("ATTINY85-20SU"), "{opened}");
+        assert_eq!(again.library.get("ATTINY85-20SU").unwrap().description, mine.description);
+        assert_eq!(again.part_source("ATTINY85-20SU"), "Project");
+        assert_eq!(again.project.sch_components().next().unwrap().1.lib_ref, "ATTINY85-20SU");
+    }
 }

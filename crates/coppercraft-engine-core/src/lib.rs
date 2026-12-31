@@ -460,18 +460,33 @@ impl Session {
 
     /// Record that the components using part `id` (or its footprint) came from the project library.
     pub fn mark_from_project(&mut self, id: &str) {
-        for (_, c) in self.project.sheets.iter_mut().flat_map(|s| s.items.iter_mut()).filter_map(|i| match &mut i.kind { coppercraft_model::sch::Kind::Component(c) => Some(c), _ => None }) {
-            if (c.lib_ref.eq_ignore_ascii_case(id) || footprints::chosen_id(&*c).is_some_and(|f| f.eq_ignore_ascii_case(id))) && !c.attrs.library.eq_ignore_ascii_case("Project") {
-                c.attrs.library = "Project".into();
-            }
-        }
+        self.record_source("Project", |c| c.lib_ref.eq_ignore_ascii_case(id) || footprints::chosen_id(c).is_some_and(|f| f.eq_ignore_ascii_case(id)));
     }
 
     /// The components that came from linked library `name` now belong to the project library.
     pub fn forget_library_source(&mut self, name: &str) {
-        for c in self.project.sheets.iter_mut().flat_map(|s| s.items.iter_mut()).filter_map(|i| match &mut i.kind { coppercraft_model::sch::Kind::Component(c) => Some(c), _ => None }) {
-            if c.attrs.library.eq_ignore_ascii_case(name) {
-                c.attrs.library = "Project".into();
+        self.record_source("Project", |c| c.attrs.library.eq_ignore_ascii_case(name));
+    }
+
+    /// Record `name` on the components that have no library yet and use its parts now, as those
+    /// of an older project do: they then follow it when it moves to another commit.
+    pub fn record_library_source(&mut self, name: &str) {
+        let used: std::collections::HashSet<String> = self.pinned.iter().filter(|(_, (from, _))| from == name).map(|(id, _)| id.clone()).collect();
+        self.record_source(name, |c| c.attrs.library.is_empty() && used.contains(&c.lib_ref));
+    }
+
+    fn record_source(&mut self, source: &str, which: impl Fn(&coppercraft_model::sch::Component) -> bool) {
+        let wanted = |i: &coppercraft_model::sch::Item| matches!(&i.kind, coppercraft_model::sch::Kind::Component(c) if c.attrs.library != source && which(c));
+        for sheet in &mut self.project.sheets {
+            // Only what changes is touched: the rest stays shared with the undo history.
+            if !sheet.items.iter().any(|i| wanted(i)) {
+                continue;
+            }
+            for i in &mut sheet.items {
+                if wanted(i) && let coppercraft_model::sch::Kind::Component(c) = &mut i.kind {
+                    c.attrs.library = source.into();
+                    self.dirty = true;
+                }
             }
         }
     }
@@ -576,25 +591,30 @@ impl Session {
         }
     }
 
-    /// Take one part of `<project>.cclib` into the loaded library: a part identical to a built-in
-    /// stays the built-in; a part placed from a linked library keeps following it; every other part
-    /// wins over a linked one with the same id, and the clash is reported.
+    /// Take one part of `<project>.cclib` into the loaded library. A part identical to a built-in
+    /// stays the built-in, and one identical to a linked library's is used from there. A part
+    /// placed from a linked library keeps following it. Every other part wins over a linked one
+    /// with the same id, and the clash is reported.
     fn load_own_part(&mut self, own: &std::path::Path, p: coppercraft_parts::Part, builtin: &[coppercraft_parts::Part]) {
-        // Had from the file even when it is the built-in the program already holds.
-        self.seen_parts.insert((own.to_path_buf(), p.id.to_ascii_lowercase()));
+        // Had from the file even when it is the built-in the program already holds. One used
+        // from a linked library instead is not, so a save keeps it in the file.
+        let had = (own.to_path_buf(), p.id.to_ascii_lowercase());
         let Some(name) = self.pinned.get(&p.id).map(|(name, _)| name.clone()) else {
+            self.seen_parts.insert(had);
             if !builtin.contains(&p) {
                 self.add_project_part(p);
             }
             return;
         };
+        if self.library.get(&p.id) == Some(&p) {
+            return;
+        }
         let (linked, other) = self.library_usage(&p.id, &name);
         if linked && !other {
             return;
         }
-        if self.library.get(&p.id).is_some_and(|q| *q != p) {
-            self.library_clashes.push(format!("clash with library `{name}`: it has `{}`, and the project library has another part with that id; the project library wins, so its copy is used. Give one of them another id to clear the clash", p.id));
-        }
+        self.library_clashes.push(format!("clash with library `{name}`: it has `{}`, and the project library has another part with that id; the project library wins, so its copy is used. Give one of them another id to clear the clash", p.id));
+        self.seen_parts.insert(had);
         if builtin.contains(&p) {
             let base = self.library.base;
             let mut i = 0;
