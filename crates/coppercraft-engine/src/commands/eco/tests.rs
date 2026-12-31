@@ -446,7 +446,7 @@ fn the_silkscreen_gerber_has_the_text_of_the_comment() {
     set(&mut s, "Comment", "=Value");
     let id = s.project.new_id();
     let mut b = (*s.project.boards[0]).clone();
-    let text = pcb::Text { layer: pcb::Layer::TopOverlay, at: coppercraft_model::geom::pt(0, 2_000_000), text: ".Comment".into(), height: 1_000_000, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+    let text = pcb::Text { layer: pcb::Layer::TopOverlay, at: coppercraft_model::geom::pt(0, 2_000_000), text: ".Comment".into(), height: 1_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
     b.components[0].footprint.items.push(pcb::Item { id, origin: None, net: None, kind: pcb::Kind::Text(text) });
     s.project.boards[0] = b.into();
     run(&mut s, FORWARD, json!({}));

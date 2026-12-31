@@ -86,9 +86,9 @@ Mounting holes are board items, not parts: `pcb.place.hole {"board": 0, "at": ["
 
 ## Silkscreen text
 
-Silkscreen text: `pcb.place.text {"board": 0, "at": [...], "text": "REV {Rev}", "height": "1mm"}` (`{Rev}`, `{Date}` and the other values under Panels fill themselves in; `"layer": "bottom_silk"`
+Silkscreen text: `pcb.place.text {"board": 0, "at": [...], "text": "REV {Rev}", "height": "1mm"}` (`{Rev}`, `{Date}` and the other values under Panels fill themselves in; `"width"` sets how wide each letter is, default the height, for condensed or stretched text; `"layer": "bottom_silk"`
 is mirrored so it reads from below, and `at` is still its lower left corner as seen from the top; the stroke defaults to 15% of the height and at least 0.15 mm, which fabs print; any other single layer works too, such as `"mechanical1"`; `"top"`/`"bottom"` put it in copper, where it carries no net: pcb.drc checks its plotted shapes like any other copper
-and pours keep clear of its box); `pcb.set_text {"board": 0, "id": .., "text": ..}`.
+and pours keep clear of its box); `pcb.set_text {"board": 0, "id": .., "text": ..}` (also `height`, `width`, `layer`, `rotation`, `at`, `font`).
 Text is the single-line stroke font unless you give `"font": "Inter"`, `"JetBrains Mono"` or `"Liberation Sans"` (filled TrueType; Liberation Sans has Arial's widths,
 with `"bold"` / `"italic"`; its height is the whole letter cell, so capitals come out about 60% of it).
 `pcb.board.options {"text_font": "Inter"}` makes a font the board's default for new text.
@@ -98,7 +98,7 @@ One pad, line or text inside a placed part is `{"in": "part", "board": 0, "id": 
 in a selection. A pad or line there belongs to the footprint: change it in the library, then update the PCB.
 Its designator and comment move on their own (`edit.move`, `edit.rotate`), and `pcb.text.set {"items": [{"in": "part", "board": 0, "id": 12, "item": 3}],
 "height": "1mm", "stroke": "0.15mm", "layer": "top_silk", "rotation": 90}` changes many of them, and free strings, in one step
-(also `x`, `y`, `font`, `bold`, `italic`).
+(also `width`, how wide each letter is, `x`, `y`, `font`, `bold`, `italic`).
 After placing and routing, `pcb.silk.tidy {"board": 0}` puts every designator and comment where it can be read: off parts, pads, holes,
 other silkscreen, cutouts and the edge, and nearer its own part than any other. Text reads along its part (upwards beside a tall one), and
 matching parts in a row or column get theirs on the same side. Where there is no room it is turned, then made a little smaller (never under
