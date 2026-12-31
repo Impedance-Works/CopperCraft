@@ -77,6 +77,16 @@ impl Bench {
         p
     }
 
+    /// Press and hold still long enough to open the list.
+    fn hold(&mut self, q: Point) -> Pos2 {
+        let p = self.at(q);
+        self.r.button(p, true);
+        for _ in 0..12 {
+            self.r.frame(vec![]);
+        }
+        p
+    }
+
     fn list(&self) -> Option<Vec<Sel>> {
         self.r.s.opts.pick_list.as_ref().map(|l| l.rows.iter().map(|r| r.sel).collect())
     }
@@ -102,6 +112,70 @@ fn a_click_selects_the_best_object_at_once_and_offers_the_rest() {
     b.click(pt(26_000_000, 10_000_000));
     assert_eq!(b.selected().len(), 1);
     assert_eq!(b.list(), None);
+}
+
+#[test]
+fn pressing_and_holding_opens_the_list_and_releasing_keeps_it() {
+    let mut b = Bench::new();
+    let p = b.at(U1);
+    b.r.button(p, true);
+    assert_eq!(b.list(), None, "not at once");
+    for _ in 0..12 {
+        b.r.frame(vec![]);
+    }
+    assert_eq!(b.list().unwrap(), [b.track, b.text, b.part], "every object under the pointer");
+    assert_eq!(b.selected(), [b.track]);
+    b.r.button(p, false);
+    assert_eq!(b.list().unwrap(), [b.track, b.text, b.part], "releasing keeps the list");
+    assert_eq!(b.selected(), [b.track], "and chooses nothing else");
+    assert!(b.r.s.drag.is_none(), "and starts no move");
+    for _ in 0..20 {
+        b.r.frame(vec![]);
+    }
+    assert!(b.list().is_some());
+    assert_eq!(b.selected(), [b.track]);
+}
+
+#[test]
+fn a_drag_does_not_open_the_list() {
+    let mut b = Bench::new();
+    let p = b.at(U1);
+    b.r.button(p, true);
+    b.r.frame(vec![Event::PointerMoved(p + vec2(20.0, 0.0))]);
+    for _ in 0..12 {
+        b.r.frame(vec![]);
+    }
+    assert!(b.r.s.drag.is_some(), "it is a drag");
+    assert_eq!(b.list(), None, "a drag does not open the list");
+    b.r.button(p + vec2(20.0, 0.0), false);
+    assert_eq!(b.list(), None);
+}
+
+#[test]
+fn a_hold_opens_a_pad_and_its_part_where_a_click_does_not() {
+    let (mut b, pad, _, at) = pad_over_a_pour();
+    let p = b.hold(at);
+    assert_eq!((b.selected(), b.list()), (&[pad][..], Some(vec![pad, b.part])));
+    b.r.button(p, false);
+    assert_eq!((b.selected(), b.list()), (&[pad][..], Some(vec![pad, b.part])), "releasing keeps it");
+}
+
+#[test]
+fn a_hold_needs_two_objects_and_the_select_tool() {
+    for command in [None, Some("pcb.route.interactive"), Some("pcb.place.via"), Some("edit.move.move")] {
+        let mut b = Bench::new();
+        if let Some(command) = command {
+            b.r.s.dispatch(command);
+        }
+        b.hold(U1);
+        assert_eq!(b.list(), None, "{command:?}");
+    }
+    let mut b = Bench::new();
+    b.hold(pt(26_000_000, 10_000_000));
+    assert_eq!(b.list(), None, "one object");
+    let mut b = Bench::new();
+    b.hold(pt(5_000_000, 30_000_000));
+    assert_eq!(b.list(), None, "no object");
 }
 
 #[test]

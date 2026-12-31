@@ -1,9 +1,10 @@
 //! The list beside the pointer when a click on the board could mean several objects: a picture, a
 //! name and the layer of each. The click has already selected the best one, so the list never has to
 //! be answered, and an ordinary click on a pad or a part does not open it ([`Shell::pick_in_doubt`]);
-//! a second click in the same spot always does. A row under the pointer (or the arrow keys) lights
-//! up on the board; a click or Enter selects it; a click again in the same spot or Tab takes the
-//! next one; Esc or anything else done in the window closes it.
+//! a second click in the same spot, or holding the primary button still over two or more objects,
+//! always does. A row under the pointer (or the arrow keys) lights up on the board; a click or Enter
+//! selects it; a click again in the same spot or Tab takes the next one; Esc or anything else done
+//! in the window closes it.
 
 use super::{Shell, panels::arrays, tools::Tool};
 use crate::view;
@@ -20,6 +21,17 @@ const PAD: f32 = 6.0;
 const FOOT: f32 = 36.0;
 /// More rows than this scroll.
 const ROWS: usize = 8;
+/// How long the primary button must stay still, in seconds, before the list opens on a hold.
+const HOLD_TIME: f64 = 0.5;
+/// How far (screen pixels) the pointer may move and still count as held still.
+const HOLD_SLOP: f32 = 6.0;
+
+/// The press-and-hold that opens the list: where and when it began, and whether it already opened it.
+#[derive(Default)]
+pub struct Hold {
+    start: Option<(Pos2, Point, f64)>,
+    fired: bool,
+}
 
 struct Row {
     sel: Sel,
@@ -91,6 +103,64 @@ impl Shell {
         if let (Some(rows), Some(over)) = (rows, self.pick_list_over()) {
             self.opts.pick_list = Some(PickList { at, rows, chosen, row: chosen, by_pointer: false, reveal: true, kept, over });
         }
+    }
+
+    /// Open the list for the primary button held still over two or more objects. True while the
+    /// press belongs to a hold, so its click and drag do nothing.
+    pub(super) fn pick_list_hold(&mut self, resp: &egui::Response, xf: &view::Xf, raw: Option<Point>, tol: Coord) -> bool {
+        let ctx = &resp.ctx;
+        let (now, origin, pointer, since, down) = ctx.input(|i| (
+            i.time,
+            i.pointer.press_origin(),
+            i.pointer.latest_pos().or(i.pointer.interact_pos()),
+            i.pointer.press_start_time(),
+            i.pointer.primary_down(),
+        ));
+        if self.opts.hold.fired {
+            if !down {
+                self.opts.hold = Hold::default();
+            }
+            return true;
+        }
+        let live = self.tool == Tool::Select
+            && self.opts.carry == 0
+            && !self.opts.paused
+            && self.drag.is_none()
+            && self.opts.boxsel.is_none()
+            && self.board_index().is_some();
+        if !down || !live {
+            self.opts.hold.start = None;
+            return false;
+        }
+        if self.opts.hold.start.is_none() {
+            let (Some(origin), Some(began)) = (origin, since) else { return false };
+            if pointer.is_none() || !resp.is_pointer_button_down_on() || self.pick_list_live() {
+                return false;
+            }
+            let world = raw.unwrap_or_else(|| xf.world(origin));
+            self.opts.hold.start = Some((origin, world, began));
+        }
+        let Some((from, world, began)) = self.opts.hold.start else { return false };
+        if pointer.is_some_and(|p| from.distance(p) > HOLD_SLOP) {
+            self.opts.hold.start = None;
+            return false;
+        }
+        let left = HOLD_TIME - (now - began);
+        if left > 0.0 {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+            return false;
+        }
+        let all = self.choices_at(world, tol);
+        if all.len() < 2 {
+            self.opts.hold.start = None;
+            return false;
+        }
+        let first = all[0];
+        let _ = self.session.run("edit.select", json!({"items": [first]}));
+        self.opts.last_pick = Some((world, first));
+        self.pick_list_open(world, all, 0, vec![]);
+        self.opts.hold = Hold { start: None, fired: true };
+        true
     }
 
     /// Whether a first click on `all` leaves a real choice. The part that owns another of them is
