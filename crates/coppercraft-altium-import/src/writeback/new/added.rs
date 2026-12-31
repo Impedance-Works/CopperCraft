@@ -118,6 +118,9 @@ pub(in crate::writeback) struct Added<'a> {
     /// Whether the design follows its sheet symbols and its Altium files do not, or the other way
     /// round: every id path is then another one.
     turned: bool,
+    /// Unique ids of parts in the project file. It can have one of a part that is gone, which a
+    /// new part must not get: what a variant said of that one would be said of it.
+    pub said: BTreeSet<String>,
 }
 
 impl<'a> Added<'a> {
@@ -131,7 +134,7 @@ impl<'a> Added<'a> {
         let boards = project.boards.iter().enumerate().filter(|(k, b)| is_new(*k, &b.file, board_of(project, &b.file))).map(|(k, b)| (k, file_for(&b.file, &b.name, ".PcbDoc", "Board", &mut taken))).collect();
         // A sheet symbol with a shared name opens the one that is there.
         let renamed = sheets.iter().map(|(&k, f)| (project.sheets[k].file.to_ascii_lowercase(), f.clone())).filter(|(was, _)| !there.contains(was)).collect();
-        Added { project, sheets, boards, renamed, flow: None, links: Links::default(), turned: false }
+        Added { project, sheets, boards, renamed, flow: None, links: Links::default(), turned: false, said: BTreeSet::new() }
     }
 
     /// Write no new files: only one document is exported.
@@ -198,6 +201,7 @@ impl<'a> Added<'a> {
         let mut out = vec![];
         if !self.sheets.is_empty() {
             self.prepare();
+            self.links.ids.extend(self.said.iter().cloned());
         }
         for (&si, file) in &self.sheets {
             let Some(flow) = &self.flow else { break };

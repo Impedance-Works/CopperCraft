@@ -211,6 +211,7 @@ pub fn render_with(project: &Project, parts: &[coppercraft_parts::Part], source:
     let mut changed_params = vec![];
     // The variants as the .PrjPcb has them.
     let mut file_variants = None;
+    let mut said = BTreeSet::new();
     // The .PrjPcb with the net options and the check levels written into it.
     let mut project_file = None;
     let mut outside = Vec::new();
@@ -238,6 +239,7 @@ pub fn render_with(project: &Project, parts: &[coppercraft_parts::Part], source:
             }
             project_file = Some(patched);
             // The file names parts; the project says which they are now.
+            said = prj.named().iter().flat_map(|n| n.1.split('\\')).filter(|i| !i.is_empty()).map(str::to_string).collect();
             file_variants = Some((std::mem::take(&mut was.variants), prj.unique_ids()));
             for d in prj.documents() {
                 let slashed = d.replace('\\', "/");
@@ -325,6 +327,7 @@ pub fn render_with(project: &Project, parts: &[coppercraft_parts::Part], source:
     let whole = ext(source) == "prjpcb";
     let has: Vec<String> = if whole { names.clone() } else { project.sheets.iter().map(|s| s.file.clone()).chain(project.boards.iter().map(|b| b.file.clone())).collect() };
     let mut added = new::added::Added::new(project, &has);
+    added.said = said;
     if whole {
         report.warnings.extend(added.other_names());
     } else {

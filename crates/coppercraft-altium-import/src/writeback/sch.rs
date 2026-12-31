@@ -1130,6 +1130,7 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
     // A part on a board whose part on the sheets is gone still has that one's id: a new part must
     // not get it, or Altium would take the two for one.
     ids.extend(project.boards.iter().flat_map(|b| &b.components).flat_map(|c| c.unique_id.split('\\')).filter(|i| !i.is_empty()).map(str::to_string));
+    ids.extend(whole.said.iter().cloned());
     let new_system = reference.system_font != sheet.system_font;
     let mut pics = Pictures::default();
     let ends = Ends::new(sheet);

@@ -537,7 +537,10 @@ impl Trip {
             facts(&Project { sheets: p.sheets, boards: p.boards, ..Default::default() })
         });
         let there: BTreeSet<String> = there.into_iter().filter(|k| !only_renamed(&now, k) && !same_file.iter().any(|f| f.contains_key(k))).collect();
-        let both: Vec<_> = there.iter().filter(|k| here.contains(*k) && !only_renamed(&ours, k) && now.get(*k) != ours.get(*k) && !same(k)).collect();
+        // A text turned here in a way that the file cannot hold, and removed there: that is said.
+        let said = r.as_ref().map_or(String::new(), |r| r["loaded"].to_string());
+        let removed = |k: &str| k.starts_with("text on ") && !now.contains_key(k) && said.contains("\\\" removed from ");
+        let both: Vec<_> = there.iter().filter(|k| here.contains(*k) && !removed(k) && !only_renamed(&ours, k) && now.get(*k) != ours.get(*k) && !same(k)).collect();
         assert_eq!(both, Vec::<&String>::new(), "changed on both sides, and Altium's stands without a word");
         let mut want = ours.clone();
         for k in &there {
@@ -577,7 +580,16 @@ impl Trip {
         if !is.contains_key("project parameter NetIdentifierScope") && want.get("project parameter NetIdentifierScope") == Some(&scope) {
             want.remove("project parameter NetIdentifierScope");
         }
-        assert_eq!(told(&is, &want), "", "loaded again");
+        // A rule more or less on each side: the priorities are those of the two together.
+        let (mut said, all) = (is.clone(), |f: &Facts| f.keys().filter(|k| k.starts_with("rule ")).cloned().collect::<BTreeSet<_>>());
+        if all(&was) != all(&now) && all(&was) != all(&ours) {
+            for (_, v) in said.iter_mut().chain(&mut want).filter(|(k, _)| k.starts_with("rule ")) {
+                let mut words: Vec<String> = serde_json::from_str(v).unwrap();
+                words.retain(|w| !w.starts_with("PRIORITY="));
+                *v = json!(words).to_string();
+            }
+        }
+        assert_eq!(told(&said, &want), "", "loaded again");
         self.log.push("loaded again".into());
         if self.r.below(3) == 0 {
             run(&mut self.s, "edit.undo", json!({}));
@@ -661,7 +673,7 @@ fn trips(seeds: impl IntoIterator<Item = u64>, rounds: usize, update: bool, lost
 }
 
 /// Seeds that found a fault once, and some more.
-const FOUND: [u64; 39] = [31, 33, 44, 125, 138, 187, 191, 209, 213, 252, 253, 274, 287, 292, 309, 311, 312, 362, 377, 426, 427, 584, 613, 630, 794, 833, 912, 944, 1310, 1354, 1877, 2243, 2270, 3546, 4156, 4167, 4348, 4731, 5058];
+const FOUND: [u64; 40] = [31, 33, 44, 125, 138, 187, 191, 209, 213, 252, 253, 274, 287, 292, 309, 311, 312, 362, 377, 426, 427, 584, 613, 630, 794, 833, 912, 944, 1310, 1354, 1877, 2243, 2270, 3546, 4156, 4167, 4348, 4731, 5058, 6740];
 
 #[test]
 fn no_trip_loses_anything() {
@@ -671,11 +683,11 @@ fn no_trip_loses_anything() {
 /// The same when the board is not updated before the files are sent.
 #[test]
 fn no_trip_loses_anything_with_a_board_left_behind() {
-    trips((1..=8).chain([24, 169, 4411, 4519]), 4, false, false);
+    trips((1..=8).chain([24, 169, 4411, 4519, 5562]), 4, false, false);
 }
 
 /// Seeds of the next test that found a fault once.
-const LOST: [u64; 42] = [26, 54, 57, 72, 111, 159, 178, 182, 201, 221, 240, 264, 284, 298, 307, 312, 343, 383, 391, 462, 806, 1048, 1124, 1518, 1766, 1944, 2229, 2494, 2859, 2908, 3024, 3056, 3058, 3303, 3382, 3387, 3468, 3535, 3688, 4346, 5106, 5312];
+const LOST: [u64; 46] = [26, 54, 57, 72, 111, 159, 178, 182, 201, 221, 240, 264, 284, 298, 307, 312, 343, 383, 391, 462, 806, 1048, 1124, 1518, 1766, 1944, 2229, 2494, 2859, 2908, 3024, 3056, 3058, 3303, 3382, 3387, 3468, 3535, 3688, 4346, 5106, 5312, 6099, 6293, 6455, 6879];
 
 /// The same when every other time what was sent is not saved here: it is Altium's then.
 #[test]

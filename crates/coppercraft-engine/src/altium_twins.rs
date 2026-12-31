@@ -11,6 +11,7 @@ use coppercraft_connect::channels::LINK;
 use coppercraft_model::expansion::Expansions;
 use coppercraft_model::pcb::{self, Board};
 use coppercraft_model::sch::{self, Sheet};
+use coppercraft_model::variant::{PartRef, StoredVariant};
 use coppercraft_model::{Id, Param, Project, Shared, param};
 use coppercraft_vcs::{pcb_object, sch_object};
 use serde::Serialize;
@@ -529,11 +530,21 @@ pub fn quiet(base: &Project, ours: &Project) -> Project {
         let Some(o) = ours.boards.iter().find(|o| o.id == b.id) else { continue };
         for c in &mut b.components {
             if let Some(o) = o.components.iter().find(|o| o.id == c.id && o.part != c.part) && gone(&o.part) && gone(&c.part) {
+                called(&mut out.variants, &c.part, &o.part);
                 c.part.clone_from(&o.part);
             }
         }
     }
     out
+}
+
+/// What the variants say of the part `was` is said of `now`, which is the same part.
+fn called(variants: &mut [StoredVariant], was: &str, now: &str) {
+    for r in variants.iter_mut().flat_map(|v| v.not_fitted.iter_mut().chain(v.overrides.iter_mut().map(|(r, _)| r))) {
+        if let PartRef::Part { part, .. } = r && part == was {
+            *part = now.to_string();
+        }
+    }
 }
 
 /// Whether the way to a part goes through something that `p` has not on its sheets.
@@ -627,8 +638,10 @@ fn settled(base: &Project, ours: &Project, theirs: &Project, lock: bool) -> (Pro
         for b in &mut b.components {
             if let Some(o) = o.components.iter().find(|o| o.id == b.id && o.part != b.part) && gone(&o.part) && gone(&b.part) {
                 if let Some(t) = components.iter_mut().find(|t| t.id == b.id && t.part == b.part) {
+                    called(&mut theirs.variants, &t.part, &o.part);
                     t.part.clone_from(&o.part);
                 }
+                called(&mut base.variants, &b.part, &o.part);
                 b.part.clone_from(&o.part);
             }
         }

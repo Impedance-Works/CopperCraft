@@ -186,15 +186,18 @@ impl Saved {
             PartRef::BoardPart { board_part, .. } => Some(board_part.0),
             _ => None,
         };
+        // The way to a part that only the board has any more is still what the board says of it.
+        let on_board: Vec<(String, u64)> = base.boards.iter().flat_map(|b| &b.components).map(|c| (c.part.clone(), c.id.0)).collect();
+        let on_board = |r: &PartRef| on_board.iter().filter(|(p, _)| matches!(r, PartRef::Part { part, .. } if part == p)).map(|x| x.1).collect::<Vec<_>>();
         for v in &mut base.variants {
             let Some(was) = self.was.variants.iter().find(|w| w.name == v.name) else { continue };
-            let there: Vec<&PartRef> = was.not_fitted.iter().chain(was.overrides.iter().map(|o| &o.0)).filter(|r| id(r).is_some_and(|i| after.contains(&i))).collect();
+            let there: Vec<&PartRef> = was.not_fitted.iter().chain(was.overrides.iter().map(|o| &o.0)).filter(|r| id(r).is_some_and(|i| after.contains(&i)) || !on_board(r).is_empty()).collect();
             for r in v.not_fitted.iter_mut().chain(v.overrides.iter_mut().map(|o| &mut o.0)) {
                 if let PartRef::Name { name } = &*r && let Some(is) = there.iter().find(|x| x.was() == name) {
                     *r = (*is).clone();
                 }
             }
-            let back = |r: &PartRef| id(r).is_some_and(|i| after.contains(&i) && !before.contains(&i));
+            let back = |r: &PartRef| id(r).into_iter().chain(on_board(r)).any(|i| after.contains(&i) && !before.contains(&i));
             let not: Vec<_> = was.not_fitted.iter().filter(|r| back(r) && !v.not_fitted.contains(r)).cloned().collect();
             let set: Vec<_> = was.overrides.iter().filter(|o| back(&o.0) && !v.overrides.contains(o)).cloned().collect();
             v.not_fitted.extend(not);
@@ -286,8 +289,7 @@ fn by_number(lists: [&Vec<Value>; 3]) -> Option<[Vec<(u64, &Value)>; 3]> {
 
 fn put(e: &Value, s: &Value, b: &Value) -> Value {
     // What Altium's file does not hold is not in it for the design that was saved either.
-    let nothing = |v: &Value| v.is_null() || *v == Value::from(0) || *v == Value::from("") || *v == Value::from(false);
-    if e == s || nothing(b) && !nothing(e) {
+    if e == s || *b == Value::from(0) && e.is_number() && e != b {
         return b.clone();
     }
     if let (Value::Object(x), Value::Object(y), Value::Object(z)) = (e, s, b) {
@@ -296,7 +298,10 @@ fn put(e: &Value, s: &Value, b: &Value) -> Value {
         // Of a part that was put in the place of another, the file has nothing of the other but how
         // it is locked.
         let another = x.get("lib_ref") != y.get("lib_ref");
-        let one = |k: &String| if another && k != "attrs" { of(y, k) } else { put(&of(x, k), &of(y, k), &of(z, k)) };
+        // With no list a part shows two of its texts, and the file has a list of those.
+        let own = |k: &String| Some(z.get(k)?.as_array()?.iter().filter(|t| ["Designator", "Comment", "Value"].iter().any(|n| t["name"] == *n)).cloned().collect());
+        let listed = |k: &String| k == "shown" && of(y, k).is_null() && !of(x, k).is_null();
+        let one = |k: &String| if let Some(two) = own(k).filter(|_| listed(k)) { two } else if another && k != "attrs" { of(y, k) } else { put(&of(x, k), &of(y, k), &of(z, k)) };
         return keys.into_iter().map(|k| (k.clone(), one(k))).filter(|(k, v)| !v.is_null() || [y, z].iter().any(|m| m.get(k).is_some_and(Value::is_null))).collect();
     }
     if let (Value::Array(x), Value::Array(y), Value::Array(z)) = (e, s, b) {

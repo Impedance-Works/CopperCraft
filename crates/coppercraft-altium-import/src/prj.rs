@@ -109,7 +109,12 @@ impl Prj {
     /// The Altium unique id each variant's Variation lines give a designator, which finds the
     /// part whatever it is called now.
     pub fn unique_ids(&self) -> BTreeMap<String, String> {
-        let mut out = BTreeMap::new();
+        self.named().into_iter().collect()
+    }
+
+    /// Those of every line.
+    pub fn named(&self) -> Vec<(String, String)> {
+        let mut out = vec![];
         for (k, val) in self.sections("ProjectVariant").flatten() {
             if !k.starts_with("Variation") {
                 continue;
@@ -117,7 +122,7 @@ impl Prj {
             let fields: Vec<(&str, &str)> = val.split('|').filter_map(|f| f.split_once('=')).collect();
             let f = |name: &str| fields.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| *v);
             if let (Some(d), Some(u)) = (f("Designator"), f("UniqueId").filter(|u| !u.is_empty())) {
-                out.insert(d.to_string(), u.to_string());
+                out.push((d.to_string(), u.to_string()));
             }
         }
         out

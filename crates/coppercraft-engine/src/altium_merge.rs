@@ -21,7 +21,7 @@ use coppercraft_model::file::{read_board, read_sheet, write_board, write_sheet};
 use coppercraft_model::geom::Point;
 use coppercraft_model::impedance::BASIS;
 use coppercraft_model::pcb::{self, Board, NetId};
-use coppercraft_model::rules::Rule;
+use coppercraft_model::rules::{Rule, RuleKind};
 use coppercraft_model::sch::{self, Sheet};
 use coppercraft_model::variant::{PartRef, StoredVariant, map_key};
 use coppercraft_model::{Id, Model, Origin, Project, Shared};
@@ -348,6 +348,9 @@ impl Origins {
     }
 }
 
+/// The table of a Clearance rule's gaps by object type.
+const TABLE: &str = "OBJECTCLEARANCES";
+
 /// What Altium worked a rule's impedance sizes out for ([`BASIS`]) is a note of ours, which a design
 /// imported before it was kept has not. It goes with the sizes Altium has now, so all three get the
 /// one of `theirs`, or of the base for a rule that is gone there, and it is never a change. Nor is
@@ -373,6 +376,48 @@ fn trip_of_rules(base: &mut Project, ours: &mut Project, theirs: &Project) {
             }).collect();
             for (k, r) in filled {
                 b.rules[k] = r;
+            }
+            // The export gives a rule made here the empty table that Altium always writes.
+            for r in b.rules.iter_mut().filter(|r| r.get(TABLE).is_none() && twin(new, r).is_some_and(|t| t.get(TABLE) == Some(""))) {
+                r.set(TABLE, "");
+            }
+        }
+    }
+}
+
+/// A rule added or removed moves the priority of the others of its kind. When that happened on both
+/// sides, all three get the numbers that go with the order of both. Nothing is done when the sides
+/// have the same rules in two orders, and one of them is not the order of the base.
+fn one_priority([b, o, t]: [&mut Board; 3]) {
+    let of = |b: &Board, kind: &RuleKind| {
+        let mut all: Vec<&Rule> = b.rules.iter().filter(|r| r.kind() == *kind).collect();
+        all.sort_by_key(|r| r.priority());
+        all.iter().map(|r| r.name().to_string()).collect::<Vec<_>>()
+    };
+    let mut kinds: Vec<RuleKind> = vec![];
+    for r in &b.rules {
+        if !kinds.contains(&r.kind()) {
+            kinds.push(r.kind());
+        }
+    }
+    for kind in kinds {
+        let [was, here, there] = [&*b, &*o, &*t].map(|x| of(x, &kind));
+        let both = |x: &[String], y: &[String]| x.iter().filter(|n| y.contains(n)).cloned().collect::<Vec<_>>();
+        let twice = [&was, &here, &there].iter().any(|l| l.iter().collect::<HashSet<_>>().len() < l.len());
+        if was == here || was == there || twice || [(&was, &here), (&was, &there), (&here, &there)].iter().any(|(x, y)| both(x, y) != both(y, x)) {
+            continue;
+        }
+        // The new ones of this side come before the rule that they come before here.
+        let mut all: Vec<String> = there.iter().filter(|n| here.contains(n) || !was.contains(n)).cloned().collect();
+        for (k, n) in here.iter().enumerate().filter(|(_, n)| !there.contains(n) && !was.contains(n)) {
+            let at = here[k + 1..].iter().find_map(|m| all.iter().position(|a| a == m)).unwrap_or(all.len());
+            all.insert(at, n.clone());
+        }
+        for x in [&mut *b, &mut *o, &mut *t] {
+            for r in x.rules.iter_mut().filter(|r| r.kind() == kind) {
+                if let Some(k) = all.iter().position(|n| n == r.name()).map(|k| k as i64 + 1).filter(|k| *k != r.priority()) {
+                    r.set_priority(k);
+                }
             }
         }
     }
@@ -686,6 +731,12 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
             one_rule_order(b, like);
         }
     }
+    for b in &mut base.boards {
+        let [o, t] = [&mut ours, &mut theirs].map(|p| p.boards.iter_mut().find(|x| x.id == b.id));
+        if let (Some(o), Some(t)) = (o, t) {
+            one_priority([&mut **b, &mut **o, &mut **t]);
+        }
+    }
     // What the import knows nothing of is not a difference.
     for p in [&mut base, &mut theirs] {
         (p.libraries, p.logo, p.templates, p.stamp) = (ours.libraries.clone(), ours.logo.clone(), ours.templates.clone(), ours.stamp.clone());
@@ -704,9 +755,12 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
 pub(crate) fn variant_says(v: &StoredVariant, all: &[&Project]) -> BTreeSet<String> {
     let on_sheet = |p: &Project, id: Id| p.sheets.iter().flat_map(|s| &s.items).any(|i| i.id == id && matches!(i.kind, sch::Kind::Component(_)));
     let on_board = |p: &Project, id: Id| p.boards.iter().flat_map(|b| &b.components).any(|c| c.id == id);
+    let board = |id: Id| all.iter().all(|p| on_board(p, id)).then(|| format!("board {}", id.0));
     let key = |r: &PartRef| match r {
-        PartRef::Part { part, .. } => part.rsplit('/').next()?.split(':').next()?.parse().ok().filter(|i| all.iter().all(|p| on_sheet(p, Id(*i)))).map(|_| part.clone()),
-        PartRef::BoardPart { board_part, .. } => all.iter().all(|p| on_board(p, *board_part)).then(|| format!("board {}", board_part.0)),
+        PartRef::Part { part, .. } if part.rsplit('/').next()?.split(':').next()?.parse().is_ok_and(|i| all.iter().all(|p| on_sheet(p, Id(i)))) => Some(part.clone()),
+        // One that is gone from the sheets can still be on the board, and Altium's file means that one.
+        PartRef::Part { part, .. } => board(all.iter().flat_map(|p| &p.boards).flat_map(|b| &b.components).find(|c| c.part == *part)?.id),
+        PartRef::BoardPart { board_part, .. } => board(*board_part),
         PartRef::Name { .. } => None,
         PartRef::Legacy(name) => Some(format!("name {name}")),
     };
@@ -748,6 +802,18 @@ fn variants([b, o, t]: [&Project; 3], clashes: &mut Vec<String>) -> Vec<StoredVa
     let shown = if shown(o) == shown(b) { shown(t) } else { shown(o) };
     out.iter_mut().for_each(|v| v.active = Some(&v.name) == shown.as_ref());
     out
+}
+
+/// A part deleted from the sheets but not from the board is a part of the board alone in Altium's
+/// files, and so in `p`. What the variants of `ours` say of it goes on being said of that one.
+fn on_the_board(p: &mut Project, ours: &Project) {
+    let now: HashMap<Id, &str> = p.boards.iter().flat_map(|b| &b.components).map(|c| (c.id, c.part.as_str())).collect();
+    let alone: HashMap<&str, Id> = ours.boards.iter().flat_map(|b| &b.components).filter(|c| !c.part.is_empty() && now.get(&c.id) == Some(&"")).map(|c| (c.part.as_str(), c.id)).collect();
+    for r in p.variants.iter_mut().flat_map(|v| v.not_fitted.iter_mut().chain(v.overrides.iter_mut().map(|(r, _)| r))) {
+        if let PartRef::Part { part, was } = r && let Some(id) = alone.get(part.as_str()) {
+            *r = PartRef::BoardPart { board_part: *id, was: was.clone() };
+        }
+    }
 }
 
 /// Merge two lists of named things changed from `base`.
@@ -948,6 +1014,7 @@ pub fn together(s: &Sides, here: &[Change], there: &[Change]) -> Result<Both, St
     if !moved.is_empty() {
         clashes.push(format!("{} made here went to Altium's files with an export and may have been moved there: {}", if moved.len() == 1 { "one object" } else { "objects" }, moved.into_iter().collect::<Vec<_>>().join(", ")));
     }
+    on_the_board(&mut p, o);
     p.altium.clone_from(&t.altium);
     let mut seen = HashSet::new();
     clashes.retain(|c| seen.insert(c.clone()));

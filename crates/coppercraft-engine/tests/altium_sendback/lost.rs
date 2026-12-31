@@ -289,3 +289,17 @@ fn a_saved_value_that_the_file_does_not_hold_stays() {
     assert_eq!(s.project.boards[0].stack, was);
     _ = std::fs::remove_dir_all(dir);
 }
+
+/// The file's list of what a part shows is one of all its texts, so one that was sent for the first
+/// time comes with it, shown or not.
+#[test]
+fn a_new_parameter_of_a_part_is_shown_as_it_was_sent() {
+    for shown in [true, false] {
+        let (s, dir) = lost("shown-part", |s| res(s, 0, "X18", 2000, 8400), |s| _ = run(s, "sch.component.set_param", json!({"designator": "X18", "name": "Tolerance", "value": "23%", "visible": shown})));
+        loaded(s, &dir, |s, at| {
+            let p = part(s, "X18").unwrap();
+            assert_eq!(coppercraft_model::param(&p.params, "Tolerance"), Some("23%"), "{at}");
+            assert_eq!(p.shown.as_ref().is_some_and(|l| l.iter().any(|t| t.name == "Tolerance")), shown, "{at}: {:?}", p.shown);
+        });
+    }
+}
