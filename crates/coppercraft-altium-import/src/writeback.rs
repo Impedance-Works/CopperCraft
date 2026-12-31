@@ -63,7 +63,7 @@ mod adding;
 mod removing;
 
 pub use planes::NewPlanes;
-pub use new::{Models, export_library, export_new, export_new_with, render_library, render_new, render_new_with, there_and_back};
+pub use new::{Models, export_library, export_new, export_new_unless, export_new_with, render_library, render_new, render_new_with, there_and_back};
 use fields::{bars, corner, fields, fmt_float, fmt_mil, other_fields_differ, param, put, put_component, put_component_props, same_on_every_layer, set_bool, set_net, set_text_string, shape_code, special_text, true_type};
 use carry::{carry, copper_keepouts, move_keepout, turn, v7_name};
 use carry::footprint_layer;
@@ -132,11 +132,17 @@ pub fn export(project: &Project, source: &Path, dir: &Path) -> Result<Report, Er
 
 /// [`export`] with the library's `parts`, for the symbols of the alternates that variants fit.
 pub fn export_with(project: &Project, parts: &[coppercraft_parts::Part], source: &Path, dir: &Path) -> Result<Report, Error> {
+    export_unless(project, parts, source, dir, |_| Ok(()))
+}
+
+/// [`export_with`], unless `refuse`, which sees every file before one is written, says no.
+pub fn export_unless<E: From<Error>>(project: &Project, parts: &[coppercraft_parts::Part], source: &Path, dir: &Path, refuse: impl FnOnce(&[(String, Vec<u8>)]) -> Result<(), E>) -> Result<Report, E> {
     let src_dir = folder_of(source);
     if std::fs::canonicalize(dir).ok().is_some_and(|d| std::fs::canonicalize(src_dir).ok() == Some(d)) {
-        return Err(Error::Read { path: dir.display().to_string(), msg: "is the folder the Altium originals are in; choose another folder so the originals are kept".into() });
+        return Err(Error::Read { path: dir.display().to_string(), msg: "is the folder the Altium originals are in; choose another folder so the originals are kept".into() }.into());
     }
     let (files, report) = render_with(project, parts, source)?;
+    refuse(&files)?;
     put_files(&files, dir)?;
     Ok(report)
 }

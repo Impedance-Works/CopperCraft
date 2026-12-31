@@ -5,7 +5,7 @@ use coppercraft_altium::ole::Compound;
 use std::collections::BTreeMap;
 
 mod others;
-mod scratch;
+mod review;
 
 const FILES: [&str; 3] = ["L.PrjPcb", "Main.SchDoc", "Board.PcbDoc"];
 
@@ -662,7 +662,8 @@ fn the_first_copies_beside_a_project_are_told() {
     s.run("project.import_altium", json!({"path": b.prj})).unwrap();
     let r = s.run("project.save", json!({"path": b.cc().join("L.ccprj")})).unwrap();
     let note = r["note"].as_str().unwrap_or_default();
-    assert!(note.starts_with("Copies of the original Altium files are now kept in altium-originals (") && note.ends_with("B)"), "{r}");
+    assert!(note.starts_with("Copies of the original Altium files are now kept in altium-originals (") && note.contains("B): the sheets, boards, libraries"), "{r}");
+    assert!(note.contains("not its generated outputs") && note.contains("anyone you give the project to"), "{r}");
     assert_eq!(r["warnings"], json!([]), "{r}");
     let r = s.run("project.save", json!({})).unwrap();
     assert!(r.get("note").is_none(), "{r}");
@@ -733,8 +734,10 @@ fn a_design_with_a_sheet_outside_its_folder_keeps_no_copies() {
     std::fs::rename(b.altium(), b.root.join("away")).unwrap();
     let mut there = b.elsewhere(&file, "other");
     for (s, to) in [(&mut s, "here"), (&mut there, "there")] {
-        let r = export(s, &b.root.join(to), json!({})).unwrap();
-        assert!(r["started_from"] == "new files" && r["warnings"][0].as_str().unwrap().contains("from scratch"), "{to}: {r}");
+        let e = export(s, &b.root.join(to), json!({})).unwrap_err();
+        assert!(e.contains("project.find_altium") && e.contains("new_files"), "{to}: {e}");
+        let r = export(s, &b.root.join(to), json!({"new_files": true})).unwrap();
+        assert_eq!(r["started_from"], "new files", "{to}: {r}");
         let e = export(s, &b.root.join("no"), json!({"from_copy": true})).unwrap_err();
         assert!(e.contains("cannot be used"), "{e}");
         assert!(b.root.join(to).join("Main.SchDoc").is_file() && !b.root.join("no").exists());

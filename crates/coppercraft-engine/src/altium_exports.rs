@@ -8,7 +8,7 @@ use crate::altium_names::{Names, as_exported, rename};
 use crate::altium_twins::find;
 use crate::commands::add_existing::each_id;
 use coppercraft_altium_import::import;
-use coppercraft_altium_import::kept::{DIR, MAX_UNPACKED};
+use coppercraft_altium_import::kept::DIR;
 use coppercraft_model::altium_link::EXPORTS;
 use coppercraft_model::file::{read_board, read_sheet, write_board, write_sheet};
 use coppercraft_model::pcb::{Kind, NetId};
@@ -27,6 +27,12 @@ pub(crate) const KEPT: usize = 20;
 /// and how many of them.
 const WRITTEN: &str = "written.json";
 const WRITTEN_KEPT: usize = 5000;
+/// A record beside a project may come from anyone: how large one may be unpacked, how large all of
+/// them together, and how many are read. What is over is left out, which only means that an object
+/// moved in Altium may be asked about there.
+const RECORD_MAX: usize = 32 << 20;
+const ALL_MAX: usize = 128 << 20;
+const COUNT_MAX: usize = 100;
 
 /// One export.
 #[derive(Clone, Serialize, Deserialize)]
@@ -63,16 +69,21 @@ fn key(files: &BTreeMap<String, String>) -> String {
     AltiumLink { files: files.clone(), ..Default::default() }.folder(Path::new("")).to_string_lossy().into_owned()
 }
 
-/// The name beside a project of the export `e`, made from the state `of` of the Altium files.
+/// The name beside a project of the export `e`, made from the state `of` of the Altium files. What
+/// it holds is in the name, so that two people never make one file with different bytes.
 fn name(of: &str, e: &Export) -> String {
-    format!("export-{of}-{}.json.gz", key(&e.files))
+    let held = coppercraft_model::file::sha256_hex(&serde_json::to_vec(e).unwrap_or_default());
+    format!("export-{of}-{}-{}.json.gz", key(&e.files), &held[..16])
 }
 
-/// What the record at `file` holds, unpacked as far as a copy of the Altium files may be.
-fn record(file: &Path) -> Option<Export> {
+/// What the record at `file` holds. `left` is how much may still be unpacked.
+fn record(file: &Path, left: &mut usize) -> Option<Export> {
     let mut text = vec![];
     let packed = std::io::BufReader::new(std::fs::File::open(file).ok()?);
-    GzDecoder::new(packed).take(MAX_UNPACKED as u64).read_to_end(&mut text).ok()?;
+    let most = RECORD_MAX.min(*left);
+    let read = GzDecoder::new(packed).take(most as u64 + 1).read_to_end(&mut text);
+    *left = left.saturating_sub(text.len());
+    read.ok().filter(|_| text.len() <= most)?;
     serde_json::from_slice(&text).ok()
 }
 
@@ -87,14 +98,15 @@ fn packed(e: &Export) -> Option<Vec<u8>> {
 /// people, and the state each was made from: those of the states `wanted` takes, which the names
 /// tell before anything is read. Only files that are ours by name and by what they hold.
 fn beside(dir: &Path, wanted: impl Fn(&str) -> bool) -> Vec<(PathBuf, Export)> {
-    let mut all: Vec<_> = std::fs::read_dir(dir.join(DIR)).into_iter().flatten().flatten().filter_map(|f| {
-        let called = f.file_name().into_string().ok()?;
+    let mut names: Vec<String> = std::fs::read_dir(dir.join(DIR)).into_iter().flatten().flatten().filter_map(|f| f.file_name().into_string().ok()).filter(|n| n.strip_prefix("export-").and_then(|n| n.split('-').next()).is_some_and(&wanted)).collect();
+    names.sort();
+    let mut left = ALL_MAX;
+    names.into_iter().take(COUNT_MAX).filter_map(|called| {
+        let file = dir.join(DIR).join(&called);
+        let e = record(&file, &mut left)?;
         let of = called.strip_prefix("export-")?.split('-').next()?;
-        let e = wanted(of).then(|| record(&f.path())).flatten()?;
-        (called == name(of, &e)).then(|| (f.path(), e))
-    }).collect();
-    all.sort_by(|a, b| a.0.cmp(&b.0));
-    all
+        (called == name(of, &e)).then_some((file, e))
+    }).collect()
 }
 
 /// Leave the newest [`KEPT`] exports, the last one last.
@@ -102,6 +114,11 @@ fn beside(dir: &Path, wanted: impl Fn(&str) -> bool) -> Vec<(PathBuf, Export)> {
 fn newest(all: &mut Vec<Export>) {
     all.sort_by_key(|e| e.at);
     all.drain(..all.len().saturating_sub(KEPT));
+    let size = |e: &Export| e.sheets.iter().chain(&e.boards).map(String::len).sum::<usize>() + e.ours.len() * 8;
+    let mut total: usize = all.iter().map(size).sum();
+    while total > ALL_MAX && all.len() > 1 {
+        total -= size(&all.remove(0));
+    }
 }
 
 /// Take the exports beside the project in `dir` into `store`: others who have the project made
@@ -140,10 +157,13 @@ pub fn share(link: &AltiumLink, store: &Path, dir: &Path) {
     let all = merge(link, store, &there);
     for e in &all {
         let file = dir.join(DIR).join(name(&own, e));
-        let same = there.iter().any(|(path, old)| *path == file && (old.at, old.taken) == (e.at, e.taken));
         // What cannot be written there is asked about on the other computer.
-        if !same && let Some(bytes) = packed(e) {
-            let _ = coppercraft_model::file::write_atomic(&file, &bytes);
+        if there.iter().all(|(path, _)| *path != file) && let Some(bytes) = packed(e) && coppercraft_model::file::write_atomic(&file, &bytes).is_err() {
+            continue;
+        }
+        // The same export as it was before it was seen in Altium, or as another made it earlier.
+        for (path, _) in there.iter().filter(|(path, old)| *path != file && old.says_no_more_than(e)) {
+            let _ = std::fs::remove_file(path);
         }
     }
     if all.len() == KEPT {
@@ -235,7 +255,7 @@ pub fn remember(p: &Project, link: &AltiumLink, store: &Path, main: &Path) -> Re
     // After all that are known, also where a clock is behind.
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
     let export = Export {
-        at: all.iter().map(|e| e.at + 1).fold(now, u64::max),
+        at: all.iter().map(|e| e.at.saturating_add(1)).fold(now, u64::max),
         files: there.altium.take().map(|l| l.files).unwrap_or_default(),
         taken: false,
         ours,
@@ -265,6 +285,10 @@ fn only(p: &mut Project, keep: impl Fn(Id) -> bool) {
 }
 
 impl Export {
+    fn says_no_more_than(&self, other: &Export) -> bool {
+        (&self.files, &self.ours, &self.sheets, &self.boards) == (&other.files, &other.ours, &other.sheets, &other.boards) && self.at <= other.at && self.taken <= other.taken
+    }
+
     /// The documents it wrote, with only what was new in them, and whether they were seen where
     /// Altium's are.
     pub(crate) fn wrote(&self) -> Option<(Project, bool)> {
@@ -295,7 +319,7 @@ impl Export {
         for b in &self.boards {
             p.boards.push(read_board(b).ok()?.into());
         }
-        *next = self.ours.iter().map(|i| i + 1).fold(*next, u64::max);
+        *next = self.ours.iter().map(|i| i.saturating_add(1)).fold(*next, u64::max);
         renumber(&mut p, &mut self.ours.iter().map(|i| (*i, *i)).collect(), next);
         Some(p)
     }

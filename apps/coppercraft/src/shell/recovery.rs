@@ -179,7 +179,7 @@ impl Shell {
     /// An export refused as the Altium originals are not what was imported (`error`) can still
     /// start from the project's copies, or write new files: offer those.
     pub(super) fn ask_new_altium_files(&mut self, error: &str, mut params: Value) {
-        use coppercraft_engine::altium_kept::{NEW_FILES, UNUSABLE};
+        use coppercraft_engine::altium_kept::{NEW_FILES, NOT_THERE, UNUSABLE};
         if !error.contains(NEW_FILES) {
             return;
         }
@@ -195,8 +195,20 @@ impl Shell {
         };
         let other = (!tried && coppercraft_engine::altium_kept::has_copies(&self.session)).then(|| ("Use The Copies", with("from_copy")));
         let copies = if other.is_some() { "Use The Copies writes your edits into the project's copies of the files as they were imported, without what was changed in Altium since.\n\n" } else { "" };
+        if error.contains(NOT_THERE) {
+            return self.confirm(Confirm {
+                title: "The Altium Files Were Not Found",
+                text: "Nothing was exported. The Altium files this design was imported from were not found, and there is no copy of them.\n\nTo say where they are, close this, click Changed in the Projects panel and choose Find Originals.\n\nWrite New Files makes new Altium files from this design alone, without what only the originals held.".into(),
+                yes: "Write New Files",
+                run: ("export.altium", with("new_files")),
+                reload: None,
+                other: None,
+            });
+        }
         // Damaged or missing copies: nothing has changed, and they are not offered again.
         if let Some(why) = error.split_once(UNUSABLE).map(|(_, why)| why.split(". Get the folder").next().unwrap_or(why)) {
+            // What the reading of a file said is for Messages, which has the whole error.
+            let why = why.split_once(" (io: ").map_or_else(|| why.to_string(), |(a, b)| format!("{a}{}", b.split_once(')').map_or("", |x| x.1)));
             return self.confirm(Confirm {
                 title: "The Altium Copies Cannot Be Used",
                 text: format!("Nothing was exported. The project's copies of the original Altium files cannot be used{why}.\n\nGet the folder altium-originals of the project back from git or a backup, then export again.\n\nWrite New Files makes new Altium files from this design alone, without what only the originals held."),
@@ -677,6 +689,19 @@ mod tests {
         assert_eq!(s.asking(), Some("The Altium Copies Cannot Be Used"));
         let asked = s.rec.confirm.as_ref().map(|c| (c.run.clone(), c.other.is_some()));
         assert_eq!(asked, Some((("export.altium", serde_json::json!({"dir": dir.join("out"), "new_files": true})), false)));
+        let text = &s.rec.confirm.as_ref().unwrap().text;
+        assert!(text.contains("is damaged") && !text.contains("(io:"), "{text}");
+        assert!(s.messages.items.iter().any(|m| m.text.contains("(io:")), "Messages has all of it");
+    }
+
+    /// With the originals gone and no copy of them, the refused export says how to find them.
+    #[test]
+    fn an_export_without_originals_or_copies_offers_new_files() {
+        use coppercraft_engine::altium_kept::{NEW_FILES, NOT_THERE};
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.ask_new_altium_files(&format!("nothing was written: gone. {NOT_THERE} with project.find_altium, or pass {NEW_FILES}"), serde_json::json!({"dir": "out"}));
+        assert_eq!(s.asking(), Some("The Altium Files Were Not Found"));
+        assert_eq!(s.rec.confirm.as_ref().map(|c| c.run.clone()), Some(("export.altium", serde_json::json!({"dir": "out", "new_files": true}))));
     }
 
     /// Write New Files says in Messages what the import could not hold, which the new files have wrong too.

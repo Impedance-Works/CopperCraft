@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 pub const NEW_FILES: &str = "\"new_files\": true";
 /// How one starts to say that the project's copies are of no use.
 pub const UNUSABLE: &str = "the project's copy of the Altium files cannot be used";
+/// How one goes on to say that neither the originals nor a copy of them are there.
+pub const NOT_THERE: &str = "Say where the Altium files are now";
 
 /// The folder `file` is in: `.` for a name alone.
 fn folder_of(file: &Path) -> Option<PathBuf> {
@@ -61,7 +63,7 @@ pub fn told(file: &Path) -> Option<String> {
     let all = std::fs::read_dir(folder_of(file)?.join(DIR)).ok()?;
     let bytes: u64 = all.flatten().filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum();
     let size = if bytes < 1_000_000 { format!("{} kB", bytes.div_ceil(1000)) } else { format!("{:.1} MB", bytes as f64 / 1e6) };
-    Some(format!("Copies of the original Altium files are now kept in {DIR} ({size})"))
+    Some(format!("Copies of the original Altium files are now kept in {DIR} ({size}): the sheets, boards, libraries and other files the project lists, but not its generated outputs, and anyone you give the project to gets them too"))
 }
 
 /// After the project was written to `file`: put the exports made here beside its copies.
@@ -124,28 +126,28 @@ fn had_copies(s: &Session, link: &AltiumLink) -> bool {
     here(s).is_some_and(|(_, dir)| kept::begun(link, &dir)) || unpacked().is_some_and(|f| f.is_file())
 }
 
-/// The Altium files of the design, and the others its project lists, that an export from `source` into `dir` would write over and
-/// that are neither as they were imported nor as an export wrote them: someone may have worked on
-/// them there. One that cannot be read counts.
-pub fn newer(s: &Session, source: Option<&Path>, dir: &Path) -> Vec<String> {
-    let Some(link) = &s.project.altium else { return vec![] };
-    // One document of the design is written alone, straight into the folder.
-    let main = link.path.file_name();
-    let one = source.and_then(Path::file_name).filter(|n| Some(*n) != main && link.files.keys().any(|f| Path::new(f).file_name() == Some(n)));
-    let places = link.files.iter().filter(|(f, _)| !link.away.contains_key(*f)).filter_map(|(f, was)| match one {
-        None => Some((f, dir.join(f), was)),
-        Some(n) => (Path::new(f).file_name() == Some(n)).then(|| (f, dir.join(n), was)),
-    });
-    // Those are written as they are in the source, whatever they were at the import.
-    let others = source.map(|main| others::now(link, main)).unwrap_or_default();
-    let all = places.chain(others.iter().filter(|(_, is)| !is.is_empty()).map(|(f, is)| (f, dir.join(f), is)));
-    let there: Vec<_> = all.filter(|(_, file, _)| file.symlink_metadata().is_ok()).map(|(f, file, was)| (f, hash_of(&file), was)).filter(|(_, now, was)| now.as_ref() != Some(was)).collect();
+/// Of `files`, which an export from `source` (none for new files) is about to write into `dir`, those
+/// there that would lose something: neither as they are in the source or were at the import, nor what
+/// they will be, nor as any export wrote them. Someone may have worked on them there, or they may be another's. One that cannot be read
+/// counts.
+pub fn newer(s: &Session, source: Option<&Path>, dir: &Path, files: &[(String, Vec<u8>)]) -> Vec<String> {
+    let link = s.project.altium.as_ref();
+    let there: Vec<_> = files.iter().filter_map(|(rel, bytes)| {
+        let file = dir.join(rel);
+        file.symlink_metadata().ok()?;
+        let now = hash_of(&file);
+        let was = |h: &String| link.and_then(|l| l.files.get(rel)) == Some(h) || source.and_then(|main| hash_of(&main.with_file_name("").join(rel))).as_ref() == Some(h);
+        let same = std::fs::read(&file).is_ok_and(|b| b == *bytes) || now.as_ref().is_some_and(was);
+        (!same).then_some((rel, now))
+    }).collect();
     if there.is_empty() {
         return vec![];
     }
     let wanted: Vec<&String> = there.iter().filter_map(|t| t.1.as_ref()).collect();
+    let none = AltiumLink::default();
+    let link = link.unwrap_or(&none);
     let ours = written(link, s.altium_originals.as_deref(), here(s).map(|h| h.1).as_deref(), &wanted);
-    there.into_iter().filter(|(_, now, _)| now.as_ref().is_none_or(|h| !ours.contains(h))).map(|(f, ..)| f.clone()).collect()
+    there.into_iter().filter(|(_, now)| now.as_ref().is_none_or(|h| !ours.contains(h))).map(|(f, _)| f.clone()).collect()
 }
 
 /// Whether two paths are one file or folder, by whatever spelling or link.
@@ -230,7 +232,7 @@ pub fn start(s: &mut Session, given: Option<PathBuf>, from_copy: bool) -> crate:
             }
             Err(why) if gone => {
                 let first = link.lost.as_ref().map_or_else(|| format!("the Altium original {} is not there any more", link.path.display()), |l| l.why.clone());
-                return Ok(Start { said: vec![format!("{first}, and {why}. New files were written from scratch, without what only the original held: give `source`, where it is, to keep that")], ..Default::default() });
+                return refuse(format!("{first}, and {why}. {NOT_THERE} with project.find_altium {{\"source\": \"/path/to/it\"}} (or give `source`), or pass {NEW_FILES} to write new Altium files from this design alone, without what only the originals held"));
             }
             Err(_) => {}
         }
