@@ -15,11 +15,12 @@ const SPACE: &str = "\u{ff}";
 /// Around the text, within the box Altium gives it.
 const MARGIN: i64 = 6 * 25_400;
 
-/// Move the dimensions of `b` into `doc`, each as Altium's own or as plain shapes left in `b`.
-pub(super) fn write(b: &mut Board, doc: &mut PcbDoc, file: &str, report: &mut Report) {
+/// Take the dimensions out of `b`: the records of those written as Altium's own are returned, for
+/// [`add`], and the rest are left in `b` as plain shapes.
+pub(super) fn take(b: &mut Board, doc: &PcbDoc, file: &str, report: &mut Report) -> Vec<RuleRecord> {
     let is = |k: &Kind| matches!(k, Kind::Dimension(_));
     if !b.items.iter().any(|i| is(&i.kind)) && !b.components.iter().any(|c| c.footprint.items.iter().any(|i| is(&i.kind))) {
-        return;
+        return vec![];
     }
     let (mut records, mut drawn, mut shapes) = (vec![], 0, vec![]);
     let cv = Conv { cx: Ctx::new(file, doc, &[]), nets: 0 };
@@ -41,15 +42,22 @@ pub(super) fn write(b: &mut Board, doc: &mut PcbDoc, file: &str, report: &mut Re
         rest.extend(dims.iter().filter_map(|i| if let Kind::Dimension(d) = &i.kind { Some(plain(d)) } else { None }).flatten());
         c.footprint.items = rest;
     }
-    if !records.is_empty() {
-        *report.added.entry("Dimensions6".into()).or_default() += records.len();
-        if let Some(Data::Rules(all)) = doc.streams.get_mut("Dimensions6") {
-            all.items.extend(records);
-        }
-    }
     if drawn > 0 {
         let what = if drawn == 1 { "1 dimension is" } else { &format!("{drawn} dimensions are") };
         report.warnings.push(format!("{file}: {what} written as plain lines and text, which do not follow the board when it changes: check them after an edit in Altium, or place them again there with Place > Dimension"));
+    }
+    records
+}
+
+/// Put `records` in `doc`. Only after the rest of the board is written: it is compared with what
+/// `doc` holds, where they would count as dimensions deleted here.
+pub(super) fn add(records: Vec<RuleRecord>, doc: &mut PcbDoc, report: &mut Report) {
+    if records.is_empty() {
+        return;
+    }
+    *report.added.entry("Dimensions6".into()).or_default() += records.len();
+    if let Some(Data::Rules(all)) = doc.streams.get_mut("Dimensions6") {
+        all.items.extend(records);
     }
 }
 

@@ -3,7 +3,7 @@
 
 use coppercraft_altium::ole::{Compound, Stream};
 use coppercraft_altium::pcb::{Data, PcbDoc, PropRec, PropRecord, Record, build};
-use coppercraft_altium_import::{import, writeback::export};
+use coppercraft_altium_import::{import, writeback::{export, export_new}};
 use coppercraft_model::dimension::{DimKind, DimUnit, Dimension};
 use coppercraft_model::geom::pt;
 use coppercraft_model::pcb::{Kind, Layer};
@@ -124,5 +124,18 @@ fn the_records_stay_as_they_are_in_the_file_they_came_from() {
     let r = export(&p, &src, &dir.join("old")).unwrap();
     assert!(r.deleted.is_empty() && r.warnings.is_empty(), "{:?}", r.warnings);
     assert_eq!(stream(&dir.join("old/Board.PcbDoc")), was);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_new_file_from_an_imported_board_writes_them_once_and_says_nothing_was_deleted() {
+    let src = file("new-file", &[linear()]);
+    let dir = src.parent().unwrap().parent().unwrap().to_path_buf();
+    let p = import(&src).unwrap().project;
+
+    let r = export_new(&p, &dir.join("fresh")).unwrap();
+    assert!(r.warnings.iter().all(|w| !w.contains("still in the Altium file")), "{:?}", r.warnings);
+    let back = import(&dir.join("fresh/Board.PcbDoc")).unwrap().project;
+    assert_eq!(dimensions(&back).iter().map(Dimension::label).collect::<Vec<_>>(), ["25.00mm x 2"]);
     std::fs::remove_dir_all(&dir).ok();
 }
