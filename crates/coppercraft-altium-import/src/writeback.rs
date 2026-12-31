@@ -72,6 +72,11 @@ use adding::add_new;
 use removing::{close_up, delete, mid_ids, put_pad_flags, remove_at, removed_pads, warn_full_pads, write_pad_flags};
 pub(crate) use removing::object_id;
 
+/// Whether schematic part `c` has no comment of its own to write, but a value to show as one.
+fn needs_comment(c: &coppercraft_model::sch::Component) -> bool {
+    coppercraft_model::param(&c.params, "Comment").is_none_or(str::is_empty) && coppercraft_model::param(&c.params, "Value").is_some_and(|v| !v.is_empty())
+}
+
 /// What [`export`] wrote.
 #[derive(Debug, Clone, Default)]
 pub struct Report {

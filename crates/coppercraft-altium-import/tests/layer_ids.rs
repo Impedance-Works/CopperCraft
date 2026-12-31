@@ -377,7 +377,12 @@ fn swaps_a_pair(from: u8, to: u8) {
 /// On every real board: the same edits, and every record names one layer after them.
 #[test]
 fn corpus_records_are_on_one_layer_after_edits() {
-    for src in coppercraft_altium::corpus_files(&["PcbDoc"]) {
+    let files = coppercraft_altium::corpus_files(&["PcbDoc"]);
+    if files.is_empty() {
+        coppercraft_skips::skip("corpus_records_are_on_one_layer_after_edits", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for src in files {
         let orig = PcbDoc::read(&src).unwrap();
         let everywhere = agree(&orig);
         let mut p = import(&src).unwrap().project;

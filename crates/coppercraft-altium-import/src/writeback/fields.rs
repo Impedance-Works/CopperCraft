@@ -347,6 +347,10 @@ pub(super) fn param<'a>(c: &'a coppercraft_model::pcb::Component, name: &str) ->
     c.params.iter().find(|p| p.name.eq_ignore_ascii_case(name)).map(|p| p.value.as_str())
 }
 
+fn comment(c: &coppercraft_model::pcb::Component) -> Option<&str> {
+    super::part_texts::comment(c).or_else(|| param(c, "Comment"))
+}
+
 /// Altium separates the values of a record with `|`, so a part's texts cannot hold one.
 pub(super) fn bars(file: &str, c: &coppercraft_model::pcb::Component) -> Option<String> {
     let has = c.designator.contains('|') || c.footprint.name.contains('|') || param(c, "Description").is_some_and(|d| d.contains('|'));
@@ -377,7 +381,7 @@ pub(super) fn put_component_props(doc: &mut PcbDoc, i: usize, c: &coppercraft_mo
         }
         any = true;
     }
-    if let (Some(new), Some(old)) = (param(c, "Comment"), param(was, "Comment"))
+    if let (Some(new), Some(old)) = (comment(c), comment(was))
         && new != old
     {
         for t in texts(doc, false, old) {

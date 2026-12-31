@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""What somebody new sees on Home: the CopperCraft board, its lit tracks and the film of its parts dropping in.
+"""What somebody new sees on Home: the CopperCraft board and the film of its parts dropping in.
 
     python3 apps/coppercraft/assets/brand/render/home.py [new] [drop]
 
-Writes new.jpg and new-lit.png (`new`), and drop.mjpeg (`drop`), in assets/home; both without a name. The board is the
+Writes new.jpg (`new`), and drop.mjpeg (`drop`), in assets/home; both without a name. The board is the
 usb-hub example in blue with our logo where its title was. Needs Blender (made with 5.3 on an M1 Max; the film takes
 about ten minutes) and Pillow. home_scene.py lights and renders the meshes that the `studio` example of coppercraft-3d
 writes (built with cargo, or the one STUDIO names). The people's own boards look alike but are not rendered here: that
 is coppercraft_3d::studio.
 """
-import json, os, subprocess, sys, tempfile
+import os, subprocess, sys, tempfile
 from io import BytesIO
 from pathlib import Path
 
-from PIL import Image, ImageChops
+from PIL import Image
 
 HERE = Path(__file__).resolve().parent
 ROOT, HOME = HERE.parents[4], HERE.parents[1] / "home"
@@ -40,16 +40,7 @@ def jpeg(im, quality):
 
 def new(tmp):
     render(tmp, "new")
-    render(tmp, "lit")
-    plain, lit = (Image.open(tmp / f"{n}.png").convert("RGB") for n in ("new", "lit"))
-    (HOME / "new.jpg").write_bytes(jpeg(plain, 86))
-    # What the glow of the tracks added, without the noise between two renders.
-    glow = ImageChops.subtract(lit.getchannel("G"), plain.getchannel("G"), offset=-8)
-    glow = glow.resize((glow.width // 2, glow.height // 2), Image.Resampling.LANCZOS)
-    # The first two pixels say where the chip is (note_chip in src/shell/home/stage.rs).
-    for x, part in enumerate(json.loads((tmp / "chip.json").read_text())):
-        glow.putpixel((x, 0), round(part * 255))
-    glow.save(HOME / "new-lit.png", optimize=True)
+    (HOME / "new.jpg").write_bytes(jpeg(Image.open(tmp / "new.png").convert("RGB"), 86))
 
 
 def drop(tmp):

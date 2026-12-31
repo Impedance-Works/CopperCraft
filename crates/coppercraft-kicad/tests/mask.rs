@@ -262,7 +262,7 @@ fn plots_the_same(cli: &std::path::Path, p: &Project, layers: [&str; 4], counts:
 #[test]
 fn kicad_plots_the_openings_our_gerbers_have() {
     let Some(cli) = kicad_cli() else {
-        eprintln!("kicad-cli not found, skipping");
+        coppercraft_skips::skip("kicad_plots_the_openings_our_gerbers_have", "kicad-cli");
         return;
     };
     plots_the_same(&cli, &project(), OPENINGS, [14, 12, 8, 7]);
@@ -340,5 +340,7 @@ fn a_pad_has_copper_on_the_layers_and_of_the_sizes_our_gerbers_have() {
     if let Some(cli) = kicad_cli() {
         plots_the_same(&cli, &p, ["F_Cu", "In1_Cu", "In2_Cu", "B_Cu"], [12, 6, 9, 12]);
         plots_the_same(&cli, &p, OPENINGS, [21, 21, 0, 0]);
+    } else {
+        coppercraft_skips::skip("a_pad_has_copper_on_the_layers_and_of_the_sizes_our_gerbers_have", "kicad-cli");
     }
 }

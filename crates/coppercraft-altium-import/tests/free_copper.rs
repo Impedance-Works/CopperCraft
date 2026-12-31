@@ -157,7 +157,12 @@ fn corpus_shapes_are_all_written() {
             out.entry(format!("{what} {owner} kind {}{}{plane}", kind(p), if p.is_keepout() { " keepout" } else { "" })).or_default()[at] += 1;
         }
     }
-    for prj in coppercraft_altium::corpus_files(&["PrjPcb"]) {
+    let files = coppercraft_altium::corpus_files(&["PrjPcb"]);
+    if files.is_empty() {
+        coppercraft_skips::skip("corpus_shapes_are_all_written", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for prj in files {
         let p = coppercraft_altium_import::import(&prj).unwrap().project;
         let (files, _) = render_new(&p).unwrap();
         for b in &p.boards {

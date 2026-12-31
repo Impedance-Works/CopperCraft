@@ -53,6 +53,18 @@ impl Ctx<'_> {
     /// kinds of object only ([`Board::keepout_kinds`]) lets the others in. A pad no bigger than its
     /// hole has no copper to keep out.
     fn keepouts(&mut self, board: &Board) {
+        self.keepouts_some(board, None);
+    }
+
+    /// [`Ctx::keepouts`] for only the free items `ids` when given.
+    pub(crate) fn keepouts_some(&mut self, board: &Board, only: Option<&HashSet<Id>>) {
+        let changed: Option<HashSet<usize>> = only.map(|ids| self.objs.iter().enumerate().filter(|(_, o)| matches!(&o.key, ItemRef::Item(id) if ids.contains(id))).map(|(i, _)| i).collect());
+        if changed.as_ref().is_some_and(|s| s.is_empty()) {
+            return;
+        }
+        if only.is_some() {
+            let _ = coppercraft_model::progress::report("Checking keepouts", 0, 0);
+        }
         let some: HashMap<Id, &[KeptOut]> = board.keepout_kinds.iter().map(|k| (k.id, &k.kinds[..])).collect();
         let mut zones: Vec<Zone> = vec![];
         let mut add = |cx: &Self, item: &Item, xf: Place, comp: Option<&Component>| {
@@ -81,6 +93,9 @@ impl Ctx<'_> {
             let mut around: Vec<usize> = layers.iter().flat_map(|&l| geos.iter().map(move |g| (l, g.bbox.inflate(reach)))).flat_map(|(l, r)| copper.at(l, r)).collect();
             around.sort_unstable();
             around.dedup();
+            if let Some(ids) = &changed {
+                around.retain(|i| ids.contains(i));
+            }
             for o in around.into_iter().map(|i| &self.objs[i]) {
                 let info = &self.infos[o.info];
                 // A footprint's own keepout does not apply to its own copper.

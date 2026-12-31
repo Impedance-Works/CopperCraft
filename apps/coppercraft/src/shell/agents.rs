@@ -19,7 +19,7 @@ mod prose;
 mod tests;
 
 use context::Editor;
-use super::{Shell, control, prefs};
+use super::{Shell, control, docking::Request, prefs};
 use coppercraft_agent::client::{Client, Setup, State as Run};
 use coppercraft_agent::conversation::Item;
 use coppercraft_agent::gate::{self, Reach, Setting, Verdict};
@@ -300,7 +300,12 @@ impl Shell {
                 while checked.len() > 20 { checked.pop_front(); }
             });
         }
+        let asked = self.dock_requests.len();
         control::answer(&request, self.control_request(&request.method, &request.params, true));
+        // A panel its command shows does not cover the conversation.
+        for r in self.dock_requests.iter_mut().skip(asked) {
+            if let Request::Show(panel) = r { *r = Request::Offer(std::mem::take(panel)) }
+        }
         // The agent itself may have opened a project, with leave.
         if let Some(turn) = &mut self.agents.turn {
             turn.project = self.session.project_replacement();

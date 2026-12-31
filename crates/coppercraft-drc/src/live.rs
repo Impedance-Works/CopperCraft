@@ -17,6 +17,9 @@ pub struct LiveRats {
     drag: bool,
     moved: Option<HashSet<NetId>>,
     still: Option<Still>,
+    /// How often the copper that stays still has been joined up.
+    #[cfg(test)]
+    built: usize,
 }
 
 /// The copper of some nets that the objects of `moving` leave where it is, already joined up.
@@ -101,6 +104,19 @@ fn changed(a: &Board, b: &Board) -> Option<Changed> {
     (same && a.same_but_parts(b)).then_some(Changed { ids, nets })
 }
 
+/// The places on `b` ([`Patch::owner`]) of what is not in `left_out`, in order.
+fn places(b: &Board, left_out: &HashSet<Id>) -> Vec<usize> {
+    let sizes = b.items.iter().map(|i| (i.id, 1)).chain(b.components.iter().map(|c| (c.id, c.footprint.items.len())));
+    let (mut at, mut out) = (0, vec![]);
+    for (id, size) in sizes {
+        if !left_out.contains(&id) {
+            out.extend(at..at + size);
+        }
+        at += size;
+    }
+    out
+}
+
 /// The copper of `nets` that the items and parts `wanted` picks make, with which of its owners
 /// are holes that are not plated.
 fn copper(b: &Board, nets: &HashSet<NetId>, wanted: impl Fn(Id) -> bool) -> (Vec<Patch>, HashSet<usize>) {
@@ -152,13 +168,21 @@ impl Still {
         Still { board: b.clone(), nets, moving, copper, uf, near, unplated }
     }
 
-    /// Whether this still holds for `nets` of `b`: nothing but what was left out has changed,
-    /// and every object is in the place it was, which [`Patch::owner`] goes by.
-    fn holds(&self, b: &Board, nets: &HashSet<NetId>) -> bool {
-        nets.is_subset(&self.nets)
-            && placed_alike(&self.board.items, &b.items, |i| (i.id, 1))
-            && placed_alike(&self.board.components, &b.components, |c| (c.id, c.footprint.items.len()))
-            && changed(&self.board, b).is_some_and(|c| c.ids.is_subset(&self.moving))
+    /// Makes what is kept that of `b`, when it can be: it holds `nets`, and nothing but what was
+    /// left out has changed. What was left out may have come or gone, which moves the places
+    /// [`Patch::owner`] goes by.
+    fn follow(&mut self, b: &Board, nets: &HashSet<NetId>) -> bool {
+        if !(nets.is_subset(&self.nets) && changed(&self.board, b).is_some_and(|c| c.ids.is_subset(&self.moving))) {
+            return false;
+        }
+        if !(placed_alike(&self.board.items, &b.items, |i| (i.id, 1)) && placed_alike(&self.board.components, &b.components, |c| (c.id, c.footprint.items.len()))) {
+            let (old, new) = (places(&self.board, &self.moving), places(b, &self.moving));
+            let now = |place: usize| new[old.binary_search(&place).expect("the place of something that stays")];
+            self.copper.iter_mut().for_each(|c| c.owner = now(c.owner));
+            self.unplated = self.unplated.iter().map(|&o| now(o)).collect();
+        }
+        self.board = b.clone();
+        true
     }
 
     /// The lines of the nets on `b`. With `dragged`, the objects in it count as joined to the
@@ -270,8 +294,18 @@ impl LiveRats {
         nets.extend(dragged.iter().flat_map(|c| &c.nets));
         let moving = dragged.as_ref().map_or(&since_last.ids, |c| &c.ids);
         if !nets.is_empty() {
-            if !self.still.as_ref().is_some_and(|s| moving.is_subset(&s.moving) && s.holds(b, &nets)) {
-                self.still = Some(Still::new(b, nets.clone(), moving.clone()));
+            if !self.still.as_mut().is_some_and(|s| moving.is_subset(&s.moving) && s.follow(b, &nets)) {
+                // A preview changes now one of the things the drag touches, now another: what
+                // has moved once stays left out until the drag ends.
+                let mut left_out = moving.clone();
+                if let Some(s) = self.still.as_ref().filter(|_| self.drag && dragged.is_some()) {
+                    left_out.extend(&s.moving);
+                }
+                self.still = Some(Still::new(b, nets.clone(), left_out));
+                #[cfg(test)]
+                {
+                    self.built += 1;
+                }
             }
             let still = self.still.as_ref()?;
             // What is kept may cover more nets than changed: their lines come out again, the same.

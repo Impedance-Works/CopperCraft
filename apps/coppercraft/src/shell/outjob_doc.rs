@@ -88,6 +88,33 @@ enum Pending {
     Custom,
 }
 
+/// How often, at most, a redraw looks at an Export Set file on disk when no command changed it.
+const POLL: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// What a file looked like when it was read: its modification time and length.
+type Stamp = Option<(std::time::SystemTime, u64)>;
+
+fn stamp(path: &Path) -> Stamp {
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
+fn read_job(path: &Path) -> Result<OutJob, String> {
+    std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| OutJob::parse(&t).map_err(|e| e.to_string()))
+}
+
+/// An Export Set file as it was last read, and what it looked like then.
+struct OpenJob {
+    path: PathBuf,
+    stamp: Stamp,
+    checked: std::time::Instant,
+    job: Result<OutJob, String>,
+    /// A command changed the file: read it again on the next look.
+    stale: bool,
+    #[cfg(test)]
+    reads: usize,
+}
+
 /// The open Export Set tabs, by file, and what the last run wrote.
 #[derive(Default)]
 pub(super) struct State {
@@ -116,6 +143,8 @@ pub(super) struct State {
     runs: Vec<(PathBuf, String, u64, bool)>,
     /// The board's Gerber layer names (`F_Cu`), for (edit count, board).
     layers: Option<((u64, usize), Vec<String>)>,
+    /// The parsed Export Set files, read again only after they change.
+    jobs: Vec<OpenJob>,
 }
 
 /// The project's folder: beside its .ccprj (or the folder it was saved as).
@@ -161,7 +190,56 @@ impl State {
 
     /// Drop what was worked out from the project as it was.
     pub(super) fn forget(&mut self) {
-        (self.ready, self.checking, self.layers) = (None, None, None);
+        (self.ready, self.checking, self.layers, self.jobs) = (None, None, None, vec![]);
+    }
+
+    /// The Export Set in `path`, read from disk again only when a command changed it or its
+    /// modification time or length differs from when it was read. Outside changes are looked for
+    /// at most [`POLL`] apart.
+    fn job(&mut self, path: &Path) -> Result<OutJob, String> {
+        let now = std::time::Instant::now();
+        let Some(i) = self.jobs.iter().position(|o| o.path == path) else {
+            let job = read_job(path);
+            let stamp = stamp(path);
+            self.jobs.push(OpenJob { path: path.to_path_buf(), stamp, checked: now, job, stale: false, #[cfg(test)] reads: 1 });
+            return self.jobs.last().unwrap().job.clone();
+        };
+        let entry = &mut self.jobs[i];
+        if !entry.stale {
+            if now.duration_since(entry.checked) < POLL {
+                return entry.job.clone();
+            }
+            if stamp(path) == entry.stamp {
+                entry.checked = now;
+                return entry.job.clone();
+            }
+        }
+        let job = read_job(path);
+        entry.stamp = stamp(path);
+        entry.checked = now;
+        entry.job = job;
+        entry.stale = false;
+        #[cfg(test)]
+        {
+            entry.reads += 1;
+        }
+        entry.job.clone()
+    }
+
+    /// An Export Set file was changed by a command: read it again on the next look. When the path
+    /// is not one of the open files every cached file is dropped, since any of them could be it.
+    pub(super) fn jobs_changed(&mut self, path: Option<&Path>) {
+        let found = path.is_some_and(|p| self.jobs.iter().any(|o| o.path == p));
+        for o in &mut self.jobs {
+            if !found || path.is_some_and(|p| p == o.path) {
+                o.stale = true;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn reads(&self, path: &Path) -> usize {
+        self.jobs.iter().find(|o| o.path == path).map_or(0, |o| o.reads)
     }
 
     pub(super) fn oj_path(&self, page: Page) -> Option<PathBuf> {
@@ -200,7 +278,7 @@ impl Shell {
         let path = PathBuf::from(file.trim());
         self.open_outjob(path.clone());
         let Some(output) = output.map(str::trim) else { return };
-        let Some(job) = std::fs::read_to_string(&path).ok().and_then(|t| OutJob::parse(&t).ok()) else { return };
+        let Some(job) = self.oj.job(&path).ok() else { return };
         let found = job.containers.iter().flat_map(|c| c.outputs.iter().map(move |o| (c, o))).find(|(c, o)| format!("{}/{}", c.name, o.name) == output);
         if let Some((_, o)) = found {
             let settings = serde_json::to_value(&o.kind).ok().map(|v| v["settings"].clone()).unwrap_or(Value::Null);
@@ -248,6 +326,7 @@ impl Shell {
                 yes: "Save",
                 run: (SAVE_FIRST, json!({})),
                 reload: None,
+                then: None,
             });
             return;
         }
@@ -312,7 +391,7 @@ impl Shell {
 
     /// Show a refusal in the Confirm popup style, as well as in Messages.
     fn oj_refused(&mut self, text: String) {
-        self.confirm(Confirm { title: "Could Not Add the Export Set", text, yes: "OK", run: ("", json!({})), reload: None });
+        self.confirm(Confirm { title: "Could Not Add the Export Set", text, yes: "OK", run: ("", json!({})), reload: None, then: None });
     }
 
     pub(super) fn oj_name_window(&mut self, ctx: &egui::Context) {
@@ -427,7 +506,7 @@ impl Shell {
                 None => (wrote, true),
                 Some(_) => match only {
                     Some(o) => (vec![o.split('/').next().unwrap_or(o).to_string()], false),
-                    None => (std::fs::read_to_string(job).ok().and_then(|t| OutJob::parse(&t).ok()).map(|j| j.containers.into_iter().map(|c| c.name).collect()).unwrap_or_default(), false),
+                    None => (self.oj.job(job).map(|j| j.containers.into_iter().map(|c| c.name).collect()).unwrap_or_default(), false),
                 },
             };
             for n in names {
@@ -660,6 +739,56 @@ mod tests {
         assert_eq!(s.asking(), None, "an existing job is opened, not refused in a popup");
         assert_eq!(s.oj_active(), Some(job.clone()));
         assert_eq!(std::fs::read_to_string(&job).unwrap(), content);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Export Set page reads its file once until a command, undo, redo or an outside write
+    /// changes it, and then shows what the file now says.
+    #[test]
+    fn the_page_reads_its_file_again_only_after_it_changes() {
+        let ctx = egui::Context::default();
+        let mut s = Shell::new(&ctx, None);
+        let dir = std::env::temp_dir().join(format!("cc-outjob-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        s.engine_now("project.save", json!({"path": dir.join("P.ccprj")})).unwrap();
+        let dir = project_dir(s.session.path.as_deref()).expect("the project folder");
+        let job = dir.join("P.ccoutjob");
+        std::fs::write(&job, OutJob::default_fab("P").to_text()).unwrap();
+        s.open_outjob(job.clone());
+        let shown = |s: &mut Shell| {
+            crate::shell::bom_tests::painted(&ctx, egui::vec2(1280.0, 800.0), |ui| {
+                s.oj_canvas(ui);
+            }).into_iter().map(|t| t.0).collect::<Vec<_>>()
+        };
+        let texts = shown(&mut s);
+        assert!(texts.iter().any(|t| t.contains("Gerber")), "{texts:?}");
+        assert_eq!(s.oj.reads(&job), 1);
+        shown(&mut s);
+        assert_eq!(s.oj.reads(&job), 1, "the same unchanged file was read again");
+
+        s.engine("outjob.output.rename", json!({"job": &job, "output": "Fabrication/Gerber", "name": "Cache Test Gerber"}));
+        let texts = shown(&mut s);
+        assert!(texts.iter().any(|t| t.contains("Cache Test Gerber")), "an edit was not shown: {texts:?}");
+        assert_eq!(s.oj.reads(&job), 2);
+
+        s.dispatch("edit.undo");
+        let texts = shown(&mut s);
+        assert!(!texts.iter().any(|t| t.contains("Cache Test Gerber")), "an undo was not shown: {texts:?}");
+        assert_eq!(s.oj.reads(&job), 3);
+
+        s.dispatch("edit.redo");
+        let texts = shown(&mut s);
+        assert!(texts.iter().any(|t| t.contains("Cache Test Gerber")), "a redo was not shown: {texts:?}");
+        assert_eq!(s.oj.reads(&job), 4);
+
+        std::thread::sleep(super::POLL + std::time::Duration::from_millis(20));
+        let mut changed = OutJob::parse(&std::fs::read_to_string(&job).unwrap()).unwrap();
+        changed.name = "Outside Written".into();
+        std::fs::write(&job, changed.to_text()).unwrap();
+        let texts = shown(&mut s);
+        assert!(texts.iter().any(|t| t.contains("Outside Written")), "an outside write was not shown: {texts:?}");
+        assert_eq!(s.oj.reads(&job), 5);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

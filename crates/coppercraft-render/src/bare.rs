@@ -20,8 +20,6 @@ pub struct Bare {
     pub height: u32,
     /// Straight (not premultiplied) RGBA; clear outside the board and in its cutouts.
     pub rgba: Vec<u8>,
-    /// How much of each pixel is top copper under the mask, 0 to 255: where light can run.
-    pub tracks: Vec<u8>,
 }
 
 fn add_ring(pb: &mut PathBuilder, pts: &[Point], px: &Px) {
@@ -96,15 +94,12 @@ pub fn draw(board: &pcb::Board, colours: &Colours, width: u32, height: u32) -> O
     let under = if mean > 200 { mix(colours.mask, [0, 0, 0], 0.10) } else { mix(colours.mask, [255, 255, 255], 0.14) };
     let n = (w as usize) * (h as usize);
     let mut rgba = Vec::with_capacity(n * 4);
-    let mut tracks = Vec::with_capacity(n);
     let alpha = |pm: &Option<Pixmap>, i: usize| pm.as_ref().map_or(0.0, |p| f32::from(p.pixels()[i].alpha()) / 255.0);
     for (i, sp) in shape.pixels().iter().enumerate() {
-        let a_board = f32::from(sp.alpha()) / 255.0;
         let a_cu = alpha(&copper, i);
         let a_open = alpha(&openings, i);
         let a_silk = alpha(&silk, i);
         let a_hole = alpha(&holes, i);
-        tracks.push(((a_cu * (1.0 - a_open) * a_board * (1.0 - a_hole)) * 255.0).round().clamp(0.0, 255.0) as u8);
         if sp.alpha() == 0 {
             rgba.extend_from_slice(&[0, 0, 0, 0]);
             continue;
@@ -117,7 +112,7 @@ pub fn draw(board: &pcb::Board, colours: &Colours, width: u32, height: u32) -> O
         blend(&mut c, [18, 18, 20], a_hole);
         rgba.extend_from_slice(&[c[0].round().clamp(0.0, 255.0) as u8, c[1].round().clamp(0.0, 255.0) as u8, c[2].round().clamp(0.0, 255.0) as u8, sp.alpha()]);
     }
-    Some(Bare { width: w, height: h, rgba, tracks })
+    Some(Bare { width: w, height: h, rgba })
 }
 
 #[cfg(test)]
@@ -199,18 +194,16 @@ mod tests {
         assert_eq!(bare.rgba[corner * 4 + 3], 255);
         let cutout = pixel(&bare, 17, 5);
         assert_eq!(bare.rgba[cutout * 4 + 3], 0);
-        // Copper under the mask is lighter than the mask and shows in `tracks`, with nothing beside it.
+        // Copper under the mask is lighter than the mask, with nothing beside it.
         let track = pixel(&bare, 6, 3);
         let beside = pixel(&bare, 6, 1);
         let light = |c: [u8; 3]| c.map(u32::from).iter().sum::<u32>();
         assert!(light(rgb(&bare, track)) > light(c.mask));
-        assert!(bare.tracks[track] > 200);
-        assert_eq!(bare.tracks[beside], 0);
-        // The pad's ring is the finish, its hole dark, and no track runs under the opening.
+        assert_eq!(rgb(&bare, beside), c.mask);
+        // The pad's ring is the finish, its hole dark.
         let ring = pixel(&bare, 4, 7);
         let hole = pixel(&bare, 3, 7);
         assert_eq!(rgb(&bare, ring), c.finish);
-        assert_eq!(bare.tracks[ring], 0);
         assert_eq!(rgb(&bare, hole), [18, 18, 20]);
     }
 
@@ -237,6 +230,5 @@ mod tests {
         let other = draw(&moved, &c, 400, 400).expect("a picture");
         assert_eq!((plain.width, plain.height), (other.width, other.height));
         assert_eq!(plain.rgba, other.rgba);
-        assert_eq!(plain.tracks, other.tracks);
     }
 }

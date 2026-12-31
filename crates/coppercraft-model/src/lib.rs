@@ -38,7 +38,7 @@ pub mod tuning;
 pub mod variant;
 
 pub use altium_link::AltiumLink;
-pub use kicad_link::KicadLink;
+pub use kicad_link::{KicadLink, KicadRemoved};
 pub use order::ORDER_FIELDS;
 pub use shared::Shared;
 pub use variant::{PartRef, StoredVariant};

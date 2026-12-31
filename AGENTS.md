@@ -26,6 +26,7 @@ cargo clippy --workspace --all-targets
 - Something slow is found and fixed by the steps in [docs/performance.md](docs/performance.md), with `scripts/bench/perf.py`.
 - Look for an existing function before writing one, and share code instead of copying it.
 - Private design files never go into the repo. `COPPERCRAFT_CORPUS` points the tests at a folder of your own designs, and tests print only counts and pass/fail, never their contents.
+- A test that cannot run because the machine lacks a program, file or folder calls `coppercraft_skips::skip(test, lacks)`; `COPPERCRAFT_NO_SKIP=1` makes any skip fail.
 
 ## The rules that make CopperCraft agent-friendly
 
