@@ -528,6 +528,12 @@ mod tests {
         s.run("project.save", json!({"path": dir.join("ours/ours.ccprj")})).unwrap();
         let saved = coppercraft_parts::cclib::load(&dir.join("ours/ours.cclib")).unwrap();
         assert_eq!(saved.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["R-R_0402", "R-R_0603"]);
+        let mut again = crate::session();
+        again.run("project.open", json!({"path": dir.join("ours/ours.ccprj")})).unwrap();
+        let up = again.run("pcb.tools.update_from_library", json!({"designators": ["R1", "R2"]})).unwrap();
+        assert_eq!((&up["changes"], &up["missing"], &up["count"]), (&json!([]), &json!([]), &json!(0)), "{up}");
+        let sym = again.run("library.update_symbols", json!({})).unwrap();
+        assert_eq!((&sym["changes"], &sym["missing_parts"], &sym["count"]), (&json!([]), &json!([]), &json!(0)), "{sym}");
         std::fs::remove_dir_all(dir).ok();
     }
 

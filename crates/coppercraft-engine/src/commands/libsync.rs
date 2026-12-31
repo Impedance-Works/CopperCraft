@@ -40,6 +40,16 @@ pub(super) fn symbol_changes(old: &sch::Symbol, new: &sch::Symbol) -> Option<Val
     Some(json!({"pins_added": added, "pins_removed": removed, "pins_changed": changed, "graphics_changed": graphics}))
 }
 
+/// The library part a schematic component uses: its library reference, or the part made for its
+/// library reference and footprint together (a KiCad symbol placed with several footprints).
+fn part_of<'a>(s: &'a Session, c: &sch::Component) -> Option<&'a coppercraft_parts::Part> {
+    if let Some(p) = s.library.get(&c.lib_ref) {
+        return Some(p);
+    }
+    let fp = c.footprints.first()?;
+    s.library.get(&format!("{}-{fp}", c.lib_ref))
+}
+
 /// The silk, courtyard, copper shapes and text of a footprint, without nets. The designator and
 /// comment texts are left out: they are the component's, and move and rename with it.
 fn graphics(f: &pcb::Footprint, c: &pcb::Component) -> Vec<pcb::Kind> {
@@ -183,7 +193,7 @@ cmd!(UPDATE_SYMBOLS, "library.update_symbols", "Update Symbols From Libraries", 
             for (ii, it) in sh.items.iter().enumerate() {
                 let sch::Kind::Component(c) = &it.kind else { continue };
                 if a.designators.as_ref().is_some_and(|d| !d.contains(&c.designator)) { continue }
-                let Some(part) = s.library.get(&c.lib_ref) else {
+                let Some(part) = part_of(s, c) else {
                     if !missing.contains(&c.lib_ref) { missing.push(c.lib_ref.clone()) }
                     continue;
                 };
@@ -264,7 +274,7 @@ cmd!(WHERE_USED, "library.where_used", "Where Used", "List where a library part 
                     None => c.footprints.iter().any(|f| f.eq_ignore_ascii_case(&fp_name)),
                 };
                 if !hit { continue }
-                let current = s.library.get(&c.lib_ref).map(|p| symbol_changes(&c.symbol, &p.unit(c.part.max(1))).is_none() && c.part_count == p.unit_count());
+                let current = part_of(s, c).map(|p| symbol_changes(&c.symbol, &p.unit(c.part.max(1))).is_none() && c.part_count == p.unit_count());
                 sheets.push(json!({"designator": c.designator, "sheet": sh.name, "lib_ref": c.lib_ref, "symbol_current": current}));
                 designators.push((c.designator.clone(), c.unique_id.clone()));
             }
