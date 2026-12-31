@@ -90,6 +90,12 @@ cmd!(SCH_PLACE_PART, "sch.place.part", "Part", "Place a part from the library. T
         #[derive(Deserialize)]
         struct A { sheet: usize, part: String, at: P, #[serde(default)] rotation: f64, #[serde(default)] mirror: bool, designator: Option<String>, value: Option<String>, #[serde(default)] params: Vec<Param>, mpn: Option<String>, manufacturer: Option<String>, unit: Option<u32>, #[serde(default)] inline: bool }
         let a: A = params("sch.place.part", v)?;
+        if a.designator.as_deref().is_some_and(|d| d.trim().is_empty()) {
+            return Err(Error::Refused("a `designator` cannot be empty; leave it out for the part's prefix with \"?\"".into()));
+        }
+        if a.params.iter().any(|p| p.name.trim().is_empty()) {
+            return Err(Error::Refused("give each parameter in `params` a name, such as \"Tolerance\"".into()));
+        }
         let part = s.library.get(&a.part).cloned().ok_or_else(|| Error::Refused(format!("no part `{}` in the library (try library.search)", a.part)))?;
         let ps = schematic_part_params(&part, a.value, a.params, a.mpn, a.manufacturer);
         let designator = a.designator.unwrap_or(format!("{}?", part.prefix));
@@ -144,7 +150,7 @@ pub fn schematic_part_params(part: &coppercraft_parts::Part, value: Option<Strin
     if let Some(m) = mpn { set("MPN", m) }
     if let Some(m) = manufacturer { set("Manufacturer", m) }
     set("Verified", part.trust().label().into());
-    if !part.datasheet.is_empty() && !a_has_datasheet(part) { set("Datasheet", part.datasheet.clone()) }
+    if !part.datasheet.is_empty() && !has_datasheet(&ps) { set("Datasheet", part.datasheet.clone()) }
     let value = ps.iter().find(|p| p.name.eq_ignore_ascii_case("Value")).map(|p| p.value.as_str()).unwrap_or_default();
     if !ps.iter().any(|p| p.name.eq_ignore_ascii_case("MPN") && !p.value.is_empty()) && let Some((maker, mpn)) = coppercraft_parts::mpn::mpn_for(&part.id, value) {
         ps.push(Param { name: "MPN".into(), value: mpn });
@@ -1194,8 +1200,8 @@ mod tests {
 }
 
 
-fn a_has_datasheet(part: &coppercraft_parts::Part) -> bool {
-    part.params.iter().any(|p| p.name.eq_ignore_ascii_case("Datasheet") && !p.value.is_empty())
+fn has_datasheet(ps: &[Param]) -> bool {
+    ps.iter().any(|p| p.name.eq_ignore_ascii_case("Datasheet") && !p.value.is_empty())
 }
 
 #[cfg(test)]

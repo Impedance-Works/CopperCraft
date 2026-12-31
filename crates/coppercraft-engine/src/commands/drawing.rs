@@ -13,8 +13,12 @@ pub fn all() -> Vec<&'static Command> {
     vec![&LINE, &RECTANGLE, &ROUNDED_RECTANGLE, &ARC, &FULL_CIRCLE, &ELLIPSE, &POLYGON, &BEZIER, &TEXT_FRAME, &NOTE, &GRAPHIC, &PARAMETER_SET, &COMPILE_MASK]
 }
 
-fn width(w: Option<Len>) -> Coord {
-    w.map_or(mil(10.0), |l| l.0)
+fn width(w: Option<Len>) -> Result<Coord> {
+    let n = w.map_or(mil(10.0), |l| l.0);
+    if n <= 0 {
+        return Err(Error::Refused("a drawing's `width` must be more than 0, such as \"10mil\"".into()));
+    }
+    Ok(n)
 }
 
 fn shape(s: &mut Session, sheet: usize, sh: sch::Shape) -> Result<Value> {
@@ -37,7 +41,7 @@ cmd!(LINE, "sch.place.drawing_tools.line", "Line", "Draw a line on a sheet throu
         struct A { sheet: usize, points: Vec<P>, width: Option<Len> }
         let a: A = params("sch.place.drawing_tools.line", v)?;
         let pts: Vec<Point> = a.points.into_iter().map(P::pt).collect();
-        let w = width(a.width);
+        let w = width(a.width)?;
         match pts.as_slice() {
             [] | [_] => Err(Error::Refused("a line needs two or more `points`".into())),
             [p, q] => shape(s, a.sheet, sch::Shape::Line { a: *p, b: *q, width: w }),
@@ -52,7 +56,7 @@ cmd!(RECTANGLE, "sch.place.drawing_tools.rectangle", "Rectangle", "Draw a rectan
         struct A { sheet: usize, a: P, b: P, width: Option<Len>, #[serde(default)] filled: bool }
         let a: A = params("sch.place.drawing_tools.rectangle", v)?;
         let (p, q) = corners("rectangle", a.a, a.b)?;
-        shape(s, a.sheet, sch::Shape::Rect { a: p, b: q, width: width(a.width), filled: a.filled })
+        shape(s, a.sheet, sch::Shape::Rect { a: p, b: q, width: width(a.width)?, filled: a.filled })
     });
 
 cmd!(ROUNDED_RECTANGLE, "sch.place.drawing_tools.rounded_rectangle", "Rounded Rectangle", "Draw a rectangle with rounded corners from `a` to `b`. `radius` is the corner radius (default 100mil), `filled` paints it.", edits: true,
@@ -63,7 +67,10 @@ cmd!(ROUNDED_RECTANGLE, "sch.place.drawing_tools.rounded_rectangle", "Rounded Re
         let a: A = params("sch.place.drawing_tools.rounded_rectangle", v)?;
         let (p, q) = corners("rounded rectangle", a.a, a.b)?;
         let r = a.radius.map_or(mil(100.0), |l| l.0);
-        shape(s, a.sheet, sch::Shape::RoundRect { a: p, b: q, radius: pt(r, r), width: width(a.width), filled: a.filled })
+        if r < 0 {
+            return Err(Error::Refused("the rounded rectangle's `radius` cannot be negative; give 0 or a positive length such as \"100mil\"".into()));
+        }
+        shape(s, a.sheet, sch::Shape::RoundRect { a: p, b: q, radius: pt(r, r), width: width(a.width)?, filled: a.filled })
     });
 
 cmd!(ARC, "sch.place.drawing_tools.arc", "Arc", "Draw an arc around `centre` with `radius`, counter-clockwise from angle `start` to `end` in degrees (0 points right, 90 up).", edits: true,
@@ -75,7 +82,7 @@ cmd!(ARC, "sch.place.drawing_tools.arc", "Arc", "Draw an arc around `centre` wit
         if a.radius.0 <= 0 {
             return Err(Error::Refused("the arc's `radius` must be more than 0".into()));
         }
-        shape(s, a.sheet, sch::Shape::Arc { arc: Arc::from_angles(a.centre.pt(), a.radius.0, a.start, a.end), width: width(a.width) })
+        shape(s, a.sheet, sch::Shape::Arc { arc: Arc::from_angles(a.centre.pt(), a.radius.0, a.start, a.end), width: width(a.width)? })
     });
 
 cmd!(FULL_CIRCLE, "sch.place.drawing_tools.full_circle", "Full Circle", "Draw a circle around `centre` with `radius`. `filled` paints it.", edits: true,
@@ -87,7 +94,7 @@ cmd!(FULL_CIRCLE, "sch.place.drawing_tools.full_circle", "Full Circle", "Draw a 
         if a.radius.0 <= 0 {
             return Err(Error::Refused("the circle's `radius` must be more than 0".into()));
         }
-        shape(s, a.sheet, sch::Shape::Ellipse { centre: a.centre.pt(), radius: pt(a.radius.0, a.radius.0), width: width(a.width), filled: a.filled })
+        shape(s, a.sheet, sch::Shape::Ellipse { centre: a.centre.pt(), radius: pt(a.radius.0, a.radius.0), width: width(a.width)?, filled: a.filled })
     });
 
 cmd!(ELLIPSE, "sch.place.drawing_tools.ellipse", "Ellipse", "Draw an ellipse around `centre`; `radius` is [across, up] (or one length for a circle). `filled` paints it.", edits: true,
@@ -103,7 +110,7 @@ cmd!(ELLIPSE, "sch.place.drawing_tools.ellipse", "Ellipse", "Draw an ellipse aro
         if r.x <= 0 || r.y <= 0 {
             return Err(Error::Refused("both radii of the ellipse must be more than 0".into()));
         }
-        shape(s, a.sheet, sch::Shape::Ellipse { centre: a.centre.pt(), radius: r, width: width(a.width), filled: a.filled })
+        shape(s, a.sheet, sch::Shape::Ellipse { centre: a.centre.pt(), radius: r, width: width(a.width)?, filled: a.filled })
     });
 
 cmd!(POLYGON, "sch.place.drawing_tools.polygon", "Polygon", "Draw a closed shape through `points` (three or more corners; it closes itself). Filled pale blue unless `filled` is false.", edits: true,
@@ -115,7 +122,7 @@ cmd!(POLYGON, "sch.place.drawing_tools.polygon", "Polygon", "Draw a closed shape
         if a.points.len() < 3 {
             return Err(Error::Refused(format!("a polygon needs three or more `points` (got {})", a.points.len())));
         }
-        shape(s, a.sheet, sch::Shape::Polygon { points: a.points.into_iter().map(P::pt).collect(), width: width(a.width), filled: a.filled.unwrap_or(true) })
+        shape(s, a.sheet, sch::Shape::Polygon { points: a.points.into_iter().map(P::pt).collect(), width: width(a.width)?, filled: a.filled.unwrap_or(true) })
     });
 
 cmd!(BEZIER, "sch.place.drawing_tools.bezier", "Bezier", "Draw a smooth curve. `points` are the start, two control points that pull the curve towards them, and the end; add three more (two controls and an end) per extra segment, so 4, 7, 10... points.", edits: true,
@@ -128,7 +135,7 @@ cmd!(BEZIER, "sch.place.drawing_tools.bezier", "Bezier", "Draw a smooth curve. `
         if n < 4 || !(n - 1).is_multiple_of(3) {
             return Err(Error::Refused(format!("a Bezier takes 4, 7, 10... points (start, then two controls and an end per segment); got {n}")));
         }
-        shape(s, a.sheet, sch::Shape::Bezier { points: a.points.into_iter().map(P::pt).collect(), width: width(a.width) })
+        shape(s, a.sheet, sch::Shape::Bezier { points: a.points.into_iter().map(P::pt).collect(), width: width(a.width)? })
     });
 
 #[derive(Deserialize)]
@@ -153,6 +160,9 @@ fn frame(s: &mut Session, id: &str, v: Value, note: bool) -> Result<Value> {
     let a: FrameArgs = params(id, v)?;
     let (p, q) = corners(if note { "note" } else { "text frame" }, a.a, a.b)?;
     let size = a.size.map_or(coppercraft_model::sch_look::TEXT_H, |l| l.0);
+    if size <= 0 {
+        return Err(Error::Refused("the text `size` must be more than 0: give a positive length (the default is 1.8mm)".into()));
+    }
     let f = sch::TextFrame { a: p, b: q, text: a.text, size, border: a.border.unwrap_or(true), fill: a.fill, note, author: a.author, font: super::board::font_arg(&Default::default(), a.font.as_deref(), a.bold, a.italic)?, color: None, style: Default::default() };
     let lines = coppercraft_gerber::ttf::frame_lines(&f, (q.x - p.x).abs() - 2 * (size / 3));
     let fits = (((q.y - p.y).abs() - size / 3) / (size * 3 / 2)).max(0) as usize;
@@ -178,6 +188,9 @@ cmd!(GRAPHIC, "sch.place.drawing_tools.graphic", "Image", "Place a picture on a 
         #[derive(Deserialize)]
         struct A { sheet: usize, path: std::path::PathBuf, a: P, b: Option<P>, width: Option<Len>, keep_aspect: Option<bool>, #[serde(default)] border: bool }
         let a: A = params("sch.place.drawing_tools.graphic", v)?;
+        if a.width.is_some_and(|l| l.0 <= 0) {
+            return Err(Error::Refused("the picture's `width` must be more than 0, such as \"50mm\"".into()));
+        }
         let path = if a.path.is_relative() { s.path.as_deref().map(super::design::project_dir).unwrap_or_default().join(&a.path) } else { a.path };
         let bytes = std::fs::read(&path).map_err(|e| Error::Refused(format!("could not read {}: {e}", path.display())))?;
         let Some((w, h)) = super::frames::png_size(&bytes).filter(|&(w, h)| w > 0 && h > 0) else {
@@ -187,8 +200,12 @@ cmd!(GRAPHIC, "sch.place.drawing_tools.graphic", "Image", "Place a picture on a 
         let q = match a.b {
             Some(b) => corners("image", a.a, b)?.1,
             None => {
-                let width = a.width.map_or(mil(1968.5), |l| l.0).max(1);
-                p + pt(width, (width as f64 * f64::from(h) / f64::from(w)).round() as Coord)
+                let width = a.width.map_or(mil(1968.5), |l| l.0);
+                let height = i128::from(width) * i128::from(h) / i128::from(w);
+                if height > 100_000_000_000 {
+                    return Err(Error::Refused("the picture is too tall at that `width`; give a smaller `width` or opposite corner `b`".into()));
+                }
+                p + pt(width, height as Coord)
             }
         };
         let hash = s.project.add_image(bytes);
@@ -206,6 +223,9 @@ cmd!(PARAMETER_SET, "sch.place.directives.parameter_set", "Parameter Set", "Give
         let a: A = params("sch.place.directives.parameter_set", v)?;
         if a.params.is_empty() {
             return Err(Error::Refused("give the parameter set at least one parameter, e.g. \"params\": {\"ClassName\": \"Power\"}".into()));
+        }
+        if a.params.keys().any(|k| k.trim().is_empty()) {
+            return Err(Error::Refused("give each parameter in `params` a name, such as \"ClassName\"".into()));
         }
         let ps: Vec<Param> = a.params.into_iter().map(|(name, v)| Param { name, value: v.as_str().map_or_else(|| v.to_string(), str::to_string) }).collect();
         let mut set = sch::ParameterSet { at: a.at.pt(), angle: a.angle, name: a.name, params: ps, ..Default::default() };

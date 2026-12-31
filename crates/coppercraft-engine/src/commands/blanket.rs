@@ -43,6 +43,12 @@ cmd!(BLANKET, "sch.place.directives.blanket", "Blanket", "Place a blanket: a das
             }
             _ => return Err(Error::Refused("give the blanket corners `a` and `b`, or a polygon `points`".into())),
         };
+        if coppercraft_model::geom::ring_area(&points).abs() < 1.0 {
+            return Err(Error::Refused("the blanket has no area: give corners or `points` that are not in a line".into()));
+        }
+        if a.params.keys().any(|k| k.trim().is_empty()) {
+            return Err(Error::Refused("give each parameter in `params` a name, such as \"ClassName\"".into()));
+        }
         let mut ps: Vec<Param> = vec![];
         let mut put = |n: &str, val: String| ps.push(Param { name: n.into(), value: val });
         if let Some(c) = a.class.filter(|c| !c.trim().is_empty()) {

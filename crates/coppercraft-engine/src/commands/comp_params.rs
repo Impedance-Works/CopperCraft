@@ -313,8 +313,11 @@ cmd!(SCH_PLACE_PARAMETER, "sch.place.parameter", "Parameter", "Place a free para
         struct A { sheet: usize, at: P, name: String, value: Option<String>, size: Option<Len> }
         let a: A = params("sch.place.parameter", v)?;
         let name = a.name.trim().to_string();
-        if name.is_empty() || name.contains(' ') {
+        if name.is_empty() || name.chars().any(char::is_whitespace) {
             return Err(Error::Refused(format!("`{name}` is not a parameter name (one word, like Approved or PartNumber)")));
+        }
+        if a.size.is_some_and(|z| z.0 <= 0) {
+            return Err(Error::Refused("the text `size` must be more than 0, such as \"1.8mm\"".into()));
         }
         let sheet = sheet_mut(s, a.sheet)?;
         match a.value {
@@ -324,7 +327,7 @@ cmd!(SCH_PLACE_PARAMETER, "sch.place.parameter", "Parameter", "Place a free para
             }
             None => {}
         }
-        let size = a.size.map_or(TEXT_H, |z| z.0).max(1);
+        let size = a.size.map_or(TEXT_H, |z| z.0);
         let r = push_sch(s, a.sheet, sch::Kind::Text(sch::Text { at: a.at.pt(), text: format!("={name}"), size, angle: 0.0, justify: Justify::BottomLeft, font: Default::default() }))?;
         Ok(json!({"id": r["id"], "name": name}))
     });

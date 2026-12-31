@@ -21,6 +21,9 @@ cmd!(OFF_SHEET_CONNECTOR, "sch.place.off_sheet_connector", "Off Sheet Connector"
         if a.name.trim().is_empty() {
             return Err(Error::Refused("an off sheet connector needs a `name`; connectors with the same name join".into()));
         }
+        if a.width.is_some_and(|l| l.0 <= 0) {
+            return Err(Error::Refused("the connector's `width` must be more than 0, such as \"600mil\"".into()));
+        }
         let width = a.width.map_or_else(|| sch::Port::fit_width(&a.name).max(mil(600.0)), |l| l.0);
         push_sch(s, a.sheet, sch::Kind::Port(sch::Port { at: a.at.pt(), name: a.name, io: sch::PortIo::OffSheet, width, height: mil(100.0), vertical: a.vertical, ..Default::default() }))
     });
@@ -35,11 +38,20 @@ cmd!(ELLIPTICAL_ARC, "sch.place.drawing_tools.elliptical_arc", "Elliptical Arc",
         if rx <= 0 || ry <= 0 {
             return Err(Error::Refused("`radius` is [rx, ry], both above zero".into()));
         }
-        let end = a.end.unwrap_or(a.start + 90.0);
-        let mut sweep = end - a.start;
-        if sweep <= 0.0 { sweep += 360.0 }
-        let points = ellipse_bezier(a.centre.pt(), rx, ry, a.start, sweep);
-        push_sch(s, a.sheet, sch::Kind::Shape(sch::Shape::Bezier { points, width: a.width.map_or(mil(10.0), |l| l.0) }))
+        let width = a.width.map_or(mil(10.0), |l| l.0);
+        if width <= 0 {
+            return Err(Error::Refused("the arc's `width` must be more than 0, such as \"10mil\"".into()));
+        }
+        let start = a.start.rem_euclid(360.0);
+        let sweep = match a.end {
+            None => 90.0,
+            Some(end) => {
+                let s = (end.rem_euclid(360.0) - start).rem_euclid(360.0);
+                if s <= 1e-6 || 360.0 - s <= 1e-6 { 360.0 } else { s }
+            }
+        };
+        let points = ellipse_bezier(a.centre.pt(), rx, ry, start, sweep);
+        push_sch(s, a.sheet, sch::Kind::Shape(sch::Shape::Bezier { points, width }))
     });
 
 /// An elliptical arc as cubic Bezier points (start, two controls, end, two controls, end...), at
@@ -72,6 +84,11 @@ cmd!(DIFF_PAIR_DIRECTIVE, "sch.place.directives.differential_pair", "Differentia
         struct A { sheet: usize, at: P, name: String, polarity: String }
         let a: A = params("sch.place.directives.differential_pair", v)?;
         let at = a.at.pt();
+        let pol = match a.polarity.to_ascii_lowercase().as_str() {
+            "positive" | "+" | "p" => "Positive",
+            "negative" | "-" | "n" => "Negative",
+            _ => return Err(Error::Refused("`polarity` is positive or negative".into())),
+        };
         if super::blanket::on_blanket_edge(&s.project, a.sheet, at) {
             return push_sch(s, a.sheet, sch::Kind::ParameterSet(sch::ParameterSet {
                 at,
@@ -81,11 +98,6 @@ cmd!(DIFF_PAIR_DIRECTIVE, "sch.place.directives.differential_pair", "Differentia
                 ..Default::default()
             }));
         }
-        let pol = match a.polarity.to_ascii_lowercase().as_str() {
-            "positive" | "+" | "p" => "Positive",
-            "negative" | "-" | "n" => "Negative",
-            _ => return Err(Error::Refused("`polarity` is positive or negative".into())),
-        };
         if a.name.trim().is_empty() {
             return Err(Error::Refused("give the pair a `name`; its positive and negative nets share it".into()));
         }

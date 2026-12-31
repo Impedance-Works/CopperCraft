@@ -929,6 +929,9 @@ cmd!(SCH_NET_LABEL, "sch.place.net_label", "Net Label", "Place a net label: `tex
         #[derive(Deserialize)]
         struct A { sheet: usize, at: P, text: String, #[serde(default)] angle: f64, font: Option<String>, bold: Option<bool>, italic: Option<bool>, #[serde(default)] justify: sch::Justify }
         let a: A = params("sch.place.net_label", v)?;
+        if a.text.trim().is_empty() {
+            return Err(Error::Refused("a net label needs `text`: the name of the net".into()));
+        }
         let font = board::font_arg(&Default::default(), a.font.as_deref(), a.bold, a.italic)?;
         push_sch(s, a.sheet, sch::Kind::NetLabel(sch::Label { at: a.at.pt(), text: a.text, angle: a.angle, size: 0, justify: a.justify, font }))
     });
@@ -939,6 +942,9 @@ cmd!(SCH_POWER, "sch.place.power_port", "Power Port", "Place a power port on net
         #[derive(Deserialize)]
         struct A { sheet: usize, at: P, net: String, #[serde(default)] style: sch::PowerStyle, #[serde(default)] angle: f64 }
         let a: A = params("sch.place.power_port", v)?;
+        if a.net.trim().is_empty() {
+            return Err(Error::Refused("a power port needs a `net` name, such as \"GND\"".into()));
+        }
         push_sch(s, a.sheet, sch::Kind::PowerPort(sch::PowerPort { at: a.at.pt(), net: a.net, style: a.style, angle: a.angle, show_net: true, label: Point::ZERO, ..Default::default() }))
     });
 

@@ -41,8 +41,17 @@ cmd!(SCH_HARNESS_CONNECTOR, "sch.place.harness_connector", "Harness Connector", 
         #[derive(Deserialize)]
         struct A { sheet: usize, at: P, #[serde(rename = "type")] type_name: String, #[serde(default = "right")] side: sch::Side, size: Option<P>, entries: Option<Vec<String>> }
         let a: A = params("sch.place.harness_connector", v)?;
+        if a.type_name.trim().is_empty() { return Err(Error::Refused("give the harness `type` a name, such as \"SPI\"".into())); }
+        let given_size = a.size.map(P::pt);
+        if let Some(p) = given_size && (p.x <= 0 || p.y <= 0) {
+            return Err(Error::Refused("the connector's `size` must be more than 0 both ways".into()));
+        }
         let names = match a.entries {
             Some(e) if !e.is_empty() => {
+                for (i, n) in e.iter().enumerate() {
+                    if n.trim().is_empty() { return Err(Error::Refused("each entry needs a name".into())); }
+                    if e[..i].iter().any(|x| x.eq_ignore_ascii_case(n)) { return Err(Error::Refused(format!("the connector has two entries named {n}"))); }
+                }
                 if !s.project.harness_types.iter().any(|t| t.name == a.type_name) {
                     s.project.harness_types.push(sch::HarnessType { name: a.type_name.clone(), signals: e.clone() });
                 }
@@ -52,7 +61,7 @@ cmd!(SCH_HARNESS_CONNECTOR, "sch.place.harness_connector", "Harness Connector", 
         };
         let horizontal = matches!(a.side, sch::Side::Left | sch::Side::Right);
         let n = names.len() as f64;
-        let size = a.size.map(P::pt).unwrap_or_else(|| if horizontal { pt(mil(1000.0), mil(PITCH * (n + 1.0)).max(mil(400.0))) } else { pt(mil(PITCH * (n + 1.0)).max(mil(1000.0)), mil(600.0)) });
+        let size = given_size.unwrap_or_else(|| if horizontal { pt(mil(1000.0), mil(PITCH * (n + 1.0)).max(mil(400.0))) } else { pt(mil(PITCH * (n + 1.0)).max(mil(1000.0)), mil(600.0)) });
         let entries = names.into_iter().enumerate().map(|(i, name)| sch::HarnessEntry { name, offset: mil(PITCH * (i as f64 + 1.0)) }).collect::<Vec<_>>();
         let count = entries.len();
         let c = sch::HarnessConnector { at: a.at.pt(), size, type_name: a.type_name, side: a.side, entries, exit: None };
@@ -75,7 +84,7 @@ cmd!(SCH_HARNESS_ENTRY, "sch.place.harness_entry", "Harness Entry", "Add an entr
         if a.name.trim().is_empty() {
             return Err(Error::Refused("an entry needs a name".into()));
         }
-        if c.entries.iter().any(|e| e.name == a.name) {
+        if c.entries.iter().any(|e| e.name.eq_ignore_ascii_case(&a.name)) {
             return Err(Error::Refused(format!("the connector already has an entry {}", a.name)));
         }
         let along_y = matches!(c.side, sch::Side::Left | sch::Side::Right);
