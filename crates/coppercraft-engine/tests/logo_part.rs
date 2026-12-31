@@ -10,7 +10,7 @@ fn run(s: &mut Session, id: &str, v: Value) -> Value {
 
 #[test]
 fn a_logo_part_is_on_the_board_but_not_ordered_or_flagged() {
-    for part in ["CopperCraft-Badge-S", "CopperCraft-Badge-M", "CopperCraft-Badge-L", "CopperCraft-Badge-Mark"] {
+    for part in ["CopperCraft-Badge-S", "CopperCraft-Badge-M", "CopperCraft-Badge-L", "CopperCraft-Mark"] {
         for bottom in [false, true] {
             quiet(part, bottom);
         }

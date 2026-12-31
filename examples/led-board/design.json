@@ -5,7 +5,7 @@
   {"command": "sch.place.part", "params": {"sheet": 0, "part": "CAP-0603", "at": ["5550mil", "4300mil"], "rotation": 90, "value": "100n"}},
   {"command": "sch.place.part", "params": {"sheet": 0, "part": "RES-0603", "at": ["6250mil", "4500mil"], "value": "1k"}},
   {"command": "sch.place.part", "params": {"sheet": 0, "part": "LED-0603", "at": ["7050mil", "4500mil"], "value": "Green"}},
-  {"command": "sch.place.part", "params": {"sheet": 0, "part": "CopperCraft-Badge-Mark", "at": ["5850mil", "3300mil"]}},
+  {"command": "sch.place.part", "params": {"sheet": 0, "part": "CopperCraft-Mark", "at": ["5850mil", "3300mil"]}},
   {"command": "sch.tools.annotate", "params": {}},
   {"command": "sch.place.wire", "params": {"sheet": 0, "points": [["4550mil", "4100mil"], ["4150mil", "4100mil"], ["4150mil", "4500mil"], ["5550mil", "4500mil"]]}},
   {"command": "sch.place.wire", "params": {"sheet": 0, "points": [["5550mil", "4500mil"], ["6050mil", "4500mil"]]}},

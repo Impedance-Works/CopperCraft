@@ -129,7 +129,7 @@ fn badges() -> Vec<Part> {
         let unit = mm(4.0) as f64 / MARK_HEIGHT;
         let mut it = Items::default();
         Art { middle: (MARK.0 / 2.0, MARK.1 / 2.0), unit }.mark(&mut it, (0.0, 0.0));
-        mark_part("CopperCraft-Badge-Mark", "CopperCraft", "CopperCraft mark in gold, 5 x 4 mm (gold needs an ENIG finish)", it, ((MARK.0 - 4.0) * unit, MARK_HEIGHT * unit))
+        mark_part("CopperCraft-Mark", "CopperCraft", "CopperCraft mark in gold, 5 x 4 mm (gold needs an ENIG finish)", it, ((MARK.0 - 4.0) * unit, MARK_HEIGHT * unit))
     };
     [("S", 6), ("M", 8), ("L", 12)].into_iter().map(badge).chain([mark]).collect()
 }
@@ -250,7 +250,7 @@ mod tests {
 
     #[test]
     fn every_opening_of_the_mark_is_over_its_copper() {
-        for id in ["CopperCraft-Badge-S", "CopperCraft-Badge-M", "CopperCraft-Badge-L", "CopperCraft-Badge-Mark"] {
+        for id in ["CopperCraft-Badge-S", "CopperCraft-Badge-M", "CopperCraft-Badge-L", "CopperCraft-Mark"] {
             let p = starter(id);
             let (copper, gold) = (regions(p, Layer::Copper(0)), regions(p, Layer::TopSolder));
             assert_eq!((copper.len(), gold.len()), (1, 3), "{id}");
@@ -264,7 +264,7 @@ mod tests {
                 }
             }
         }
-        let gold: Rect = regions(starter("CopperCraft-Badge-Mark"), Layer::TopSolder).iter().flat_map(|w| w.outline.iter().copied()).collect();
+        let gold: Rect = regions(starter("CopperCraft-Mark"), Layer::TopSolder).iter().flat_map(|w| w.outline.iter().copied()).collect();
         assert!((gold.width() - mm(5.0)).abs() <= 2 && (gold.height() - mm(4.0)).abs() <= 2);
     }
 
