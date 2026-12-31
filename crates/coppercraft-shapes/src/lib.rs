@@ -9,6 +9,7 @@ pub mod font;
 mod hole;
 mod info;
 mod list;
+pub mod overlay;
 mod pad;
 mod place;
 mod shape;

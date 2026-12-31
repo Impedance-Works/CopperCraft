@@ -107,10 +107,12 @@ fn decode(b: &[u8]) -> Option<Option<Mesh>> {
         Some(s)
     };
     let u64_ = |s: &[u8]| u64::from_le_bytes(s.try_into().unwrap());
-    let (nv, nt) = (u64_(take(8)?) as usize, u64_(take(8)?) as usize);
-    if rest.len() != 16 + nv * 48 + nt * 16 {
+    let (nv, nt) = (u64_(take(8)?), u64_(take(8)?));
+    let expected = nv.checked_mul(48)?.checked_add(nt.checked_mul(16)?)?.checked_add(16)?;
+    if u64::try_from(rest.len()).ok()? != expected {
         return None;
     }
+    let (nv, nt) = (usize::try_from(nv).ok()?, usize::try_from(nt).ok()?);
     let f64_ = |s: &[u8]| f64::from_le_bytes(s.try_into().unwrap());
     let u32_ = |s: &[u8]| u32::from_le_bytes(s.try_into().unwrap());
     let mut vecs = |n: usize| -> Option<Vec<Vec3>> { (0..n).map(|_| take(24).map(|s| Vec3::new(f64_(&s[..8]), f64_(&s[8..16]), f64_(&s[16..])))).collect() };
@@ -156,6 +158,14 @@ mod tests {
         mesh_in(&d, MESHER, b"step b", make);
         assert_eq!(made.get(), 2, "different bytes are a different entry");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_corrupt_count_is_a_cache_miss_without_overflow() {
+        let mut bytes = MAGIC.to_vec();
+        bytes.extend(u64::MAX.to_le_bytes());
+        bytes.extend(0u64.to_le_bytes());
+        assert!(decode(&bytes).is_none());
     }
 
     #[test]
