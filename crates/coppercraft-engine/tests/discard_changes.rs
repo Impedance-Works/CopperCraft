@@ -243,3 +243,15 @@ fn a_saved_update_undone_since_comes_back_with_its_change_order() {
     rig.s.undo().unwrap();
     assert_eq!((rig.changed(), undone(&rig)), (vec!["Board".to_string()], vec![false, true]));
 }
+
+/// The CLI and the MCP server do not follow document saves as the app does.
+#[test]
+fn a_discard_without_the_app_leaves_nothing_unsaved() {
+    let mut rig = Rig::new("headless");
+    rig.s = coppercraft_engine::session();
+    rig.run("project.open", json!({"path": rig.dir.join("Work.ccprj")}));
+    rig.part(0, "R8");
+    assert!(rig.s.dirty);
+    rig.discard(&["Top"]).unwrap();
+    assert!(!rig.s.dirty, "the project is what its files hold again");
+}

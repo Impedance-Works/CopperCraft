@@ -1,13 +1,11 @@
 //! Which solids a file shows, where, and in what colour: its products, the parts placed in them
 //! and its styles, by the same rules as the kernel's reader.
 
-use super::solid::{Shape, Solid, Units};
+use super::solid::{Read, Shape, Solid, Units};
 use super::text::{Arg, File};
 use super::vec::Frame;
 use coppercraft_3d::paint;
 use std::collections::{BTreeMap, HashMap, HashSet};
-
-type Read<T> = Result<T, &'static str>;
 
 /// The most places all solids together may have.
 const MAX_PLACES: usize = 200_000;

@@ -2,8 +2,9 @@
 //! commands and the window's drag share it, so what a drag shows is what its command makes. Pure
 //! geometry: nothing here edits.
 
-use crate::commands::{areas::inside, board::segments_meet};
+use crate::commands::board::segments_meet;
 use coppercraft_model::geom::{Coord, Point, distance_to_segment, pt, ring_area};
+use coppercraft_model::outline::near;
 
 /// What to do. Edge `n` runs from corner `n` to the next one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -181,7 +182,7 @@ impl Reshaped {
     pub fn clear_of(self, holes: &[Vec<Point>]) -> Result<Reshaped, String> {
         let n = self.ring.len();
         let meets = |h: &[Point]| self.changed.iter().any(|&i| (0..h.len()).any(|k| segments_meet(self.ring[i], self.ring[(i + 1) % n], h[k], h[(k + 1) % h.len()])));
-        if holes.iter().any(|h| meets(h) || h.first().is_some_and(|p| !inside(&self.ring, *p))) {
+        if holes.iter().any(|h| meets(h) || h.first().is_some_and(|p| !near(&self.ring, *p, 1))) {
             return Err("that cuts into a hole in the shape; keep the hole inside it".into());
         }
         Ok(self)

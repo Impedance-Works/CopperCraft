@@ -95,6 +95,17 @@ fn position(name: &str) -> Option<(i8, i8)> {
     })
 }
 
+/// A pad's box in the footprint frame, over every layer of its stack: the top, inner and bottom sizes.
+fn pad_box(p: &pcb::Pad) -> Rect {
+    let mut q = p.clone();
+    let mut r = coppercraft_parts::tidy::pad_rect(&q);
+    for (_, size) in [&p.bottom, &p.mid].into_iter().flatten() {
+        q.size = *size;
+        r = r.union(coppercraft_parts::tidy::pad_rect(&q));
+    }
+    r
+}
+
 /// A part's box for Align and Distribute, as Altium uses: every primitive of its footprint
 /// (pads, silk, courtyard, body outlines) but not its designator or comment text, on the board.
 pub(crate) fn body_box(c: &pcb::Component) -> Rect {
@@ -104,7 +115,7 @@ pub(crate) fn body_box(c: &pcb::Component) -> Rect {
         r = r.union(match &i.kind {
             pcb::Kind::Track { a, b, width, .. } => Rect::new(pl.apply(*a), pl.apply(*b)).inflate(width / 2),
             pcb::Kind::Arc { arc, width, .. } => world_rect(pl, arc.bbox()).inflate(width / 2),
-            pcb::Kind::Pad(p) => world_rect(pl, coppercraft_parts::tidy::pad_rect(p)),
+            pcb::Kind::Pad(p) => world_rect(pl, pad_box(p)),
             pcb::Kind::Via(v) => Rect::new(pl.apply(v.at), pl.apply(v.at)).inflate(v.diameter / 2),
             pcb::Kind::Fill { a, b, angle, .. } => coppercraft_model::outline::fill_ring(*a, *b, *angle).into_iter().map(|p| pl.apply(p)).collect(),
             pcb::Kind::Region { polygon, .. } => world_rect(pl, polygon.bbox()),
@@ -341,5 +352,31 @@ mod tests {
             }
         }
         assert_eq!(super::body_box(&c), super::body_box(&far));
+    }
+
+    #[test]
+    fn align_and_picking_use_the_widest_size_of_a_pad_stack() {
+        use coppercraft_model::geom::pt;
+        use coppercraft_model::pcb::{Kind, PadShape};
+        let mut s = board();
+        let r1 = s.project.boards[0].components.iter_mut().find(|c| c.designator == "R1").unwrap();
+        for i in &mut r1.footprint.items {
+            let Kind::Pad(p) = &mut i.kind else { continue };
+            if p.name == "1" {
+                p.bottom = Some((PadShape::Rect, pt(mm(4.0), mm(4.0))));
+            } else if p.name == "2" {
+                p.mid = Some((PadShape::Rect, pt(mm(4.0), mm(4.0))));
+            }
+        }
+        let r1 = s.project.boards[0].components.iter().find(|c| c.designator == "R1").unwrap();
+        let pad_one = r1.footprint.items.iter().find_map(|i| if let Kind::Pad(p) = &i.kind { (p.name == "1").then(|| r1.placement.apply(p.at)) } else { None }).unwrap();
+        let press = pt(pad_one.x, pad_one.y + mm(1.5));
+        assert!(super::body_box(r1).contains(press), "{:?} misses the bottom copper at {press:?}", super::body_box(r1));
+        let target = super::body_box(s.project.boards[0].components.iter().find(|c| c.designator == "R2").unwrap()).max.x;
+        let ids: Vec<_> = s.project.boards[0].components.iter().map(|c| json!({"in": "board", "board": 0, "id": c.id.0})).collect();
+        s.run("edit.align", json!({"items": ids, "mode": "right"})).unwrap();
+        let r1 = s.project.boards[0].components.iter().find(|c| c.designator == "R1").unwrap();
+        let right = r1.footprint.items.iter().filter_map(|i| if let Kind::Pad(p) = &i.kind { Some(r1.placement.apply(p.at).x) } else { None }).max().unwrap();
+        assert_eq!(right + mm(2.0), target, "the part is aligned by its 4 mm inner pad");
     }
 }

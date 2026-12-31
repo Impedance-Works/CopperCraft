@@ -161,11 +161,11 @@ pub fn flatten_on(board: &Board, tol: Coord, want: impl Fn(usize) -> bool) -> Ve
 }
 
 /// The copper [`flatten`] makes of board pour `item` on copper layer `layer`, if it held `fill`.
-pub fn fill(item: &Item, idx: Option<usize>, layer: usize, fill: &[Polygon]) -> Vec<Cu> {
+pub fn fill(item: &Item, idx: usize, layer: usize, fill: &[Polygon]) -> Vec<Cu> {
     let Kind::Pour(p) = &item.kind else { return vec![] };
     fill.iter().map(|g| {
         let rings = std::iter::once(&g.outline).chain(&g.holes).cloned().collect();
-        Cu { layer, net: p.net.or(item.net), geo: Geo::Poly(rings), role: Role::Copper, at: Point::ZERO, angle: 0.0, item: idx, drilled: false, footprint_item: None }
+        Cu { layer, net: p.net.or(item.net), geo: Geo::Poly(rings), role: Role::Copper, at: Point::ZERO, angle: 0.0, item: Some(idx), drilled: false, footprint_item: None }
     }).collect()
 }
 

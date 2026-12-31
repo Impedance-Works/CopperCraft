@@ -61,9 +61,6 @@ pub(crate) fn line(a: (f64, f64), b: (f64, f64)) -> Shape {
 
 // ---- symbols
 
-/// A rectangle IC symbol from `(name, number, side)` pins. Pins are 200 mil long, spaced on the
-/// 100 mil grid, in the order given along each side (left and right top to bottom, top and
-/// bottom left to right). A pin with an empty number leaves a gap in its side.
 /// Like [`ic_symbol`] but with each pin's electrical type, `(name, number, side, type)`.
 pub fn typed_symbol(pins: &[(&str, &str, Side, coppercraft_model::sch::PinType)]) -> Symbol {
     let plain: Vec<(&str, &str, Side)> = pins.iter().map(|p| (p.0, p.1, p.2)).collect();
@@ -76,6 +73,9 @@ pub fn typed_symbol(pins: &[(&str, &str, Side, coppercraft_model::sch::PinType)]
     s
 }
 
+/// A rectangle IC symbol from `(name, number, side)` pins. Pins are 200 mil long, spaced on the
+/// 100 mil grid, in the order given along each side (left and right top to bottom, top and
+/// bottom left to right). A pin with an empty number leaves a gap in its side.
 pub fn ic_symbol(pins: &[(&str, &str, Side)]) -> Symbol {
     let on = |s: Side| pins.iter().filter(|p| p.2 == s).collect::<Vec<_>>();
     let (l, r, t, b) = (on(Side::Left), on(Side::Right), on(Side::Top), on(Side::Bottom));
@@ -178,12 +178,12 @@ pub(crate) fn transistor_symbol(control: (&str, &str), upper: (&str, &str), lowe
     s
 }
 
-pub(crate) fn npn_symbol(b: &str, c: &str, e: &str) -> Symbol {
-    // Arrow on the emitter, pointing out of the base bar.
-    let (dx, dy) = (120.0_f64, -80.0_f64);
+/// A bipolar transistor: base on the left, emitter and collector on the right, with the arrow at
+/// `tip` pointing along `along`.
+pub(crate) fn bjt_symbol(control: (&str, &str), upper: (&str, &str), lower: (&str, &str), along: (f64, f64), tip: (f64, f64)) -> Symbol {
+    let (dx, dy) = along;
     let n = (dx * dx + dy * dy).sqrt();
     let (ux, uy) = (dx / n, dy / n);
-    let tip = (88.0, -92.0);
     let back = (tip.0 - 30.0 * ux, tip.1 - 30.0 * uy);
     let (nx, ny) = (-uy, ux);
     let shapes = vec![
@@ -193,7 +193,12 @@ pub(crate) fn npn_symbol(b: &str, c: &str, e: &str) -> Symbol {
         line((-20.0, -20.0), (100.0, -100.0)),
         Shape::Polygon { points: vec![mils(tip.0, tip.1), mils(back.0 + 8.0 * nx, back.1 + 8.0 * ny), mils(back.0 - 8.0 * nx, back.1 - 8.0 * ny)], width: LINE, filled: true },
     ];
-    transistor_symbol(("B", b), ("C", c), ("E", e), shapes)
+    transistor_symbol(control, upper, lower, shapes)
+}
+
+pub(crate) fn npn_symbol(b: &str, c: &str, e: &str) -> Symbol {
+    // Arrow on the emitter, pointing out of the base bar.
+    bjt_symbol(("B", b), ("C", c), ("E", e), (120.0, -80.0), (88.0, -92.0))
 }
 
 pub(crate) fn nmos_symbol(g: &str, d: &str, s: &str) -> Symbol {

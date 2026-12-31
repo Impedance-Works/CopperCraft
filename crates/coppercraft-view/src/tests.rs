@@ -290,6 +290,98 @@ fn net_label_box_marks_the_connection_point() {
 }
 
 #[test]
+fn net_labels_on_bare_pins_get_a_line_under_the_name() {
+    let at = pt(0, 0);
+    let xf = Xf { screen: Pos2::new(500.0, 500.0), centre: Pos2::ZERO, zoom: 1.0 };
+    let faces = [pcb::TextFont::Stroke, pcb::TextFont::TrueType { family: "Liberation Sans".into(), bold: false, italic: false }];
+    let same = |p: Pos2, q: Pos2, a: Point, b: Point| ((p - xf.p(a)).length() < 0.01 && (q - xf.p(b)).length() < 0.01) || ((p - xf.p(b)).length() < 0.01 && (q - xf.p(a)).length() < 0.01);
+    for face in faces {
+        for angle in [0.0, 90.0, 180.0, 270.0] {
+            for justify in [sch::Justify::BottomLeft, sch::Justify::BottomRight] {
+                let l = sch::Label { at, text: "NET".into(), angle, size: 0, justify, font: face.clone() };
+                let sheet = sheet_of(vec![
+                    net_pin(1, at, "R1"),
+                    sch::Item { id: Id(2), origin: None, style: Default::default(), kind: sch::Kind::NetLabel(l.clone()) },
+                ]);
+                let lines = coppercraft_model::contact::bare_pin_lines(&sheet);
+                let [a, b] = lines.get(&Id(2)).copied().unwrap_or_else(|| panic!("no line for {angle} {justify:?} {face:?}"));
+                let (drawn, anchor) = l.readable();
+                let w = (sch::text_ems("NET") * sch::EM * l.height() as f64) as i64;
+                let dir = pt(1, 0).rotated(drawn);
+                let want = if anchor.0 == 0.0 { [l.at, l.at + dir * w] } else { [l.at - dir * w, l.at] };
+                assert_eq!([a, b], want, "{angle} {justify:?} {face:?}");
+                let project = coppercraft_model::Project { sheets: vec![sheet.clone().into()], ..Default::default() };
+                let mut cache = SheetCache::default();
+                cache.update(0, &project, 0, None, None);
+                let shapes = scene(|p| sheet_cached(p, &xf, &cache, &sheet));
+                // The default font is egui's on the canvas, so there the line is as long as the drawn name.
+                let [a, b] = if face.is_stroke() {
+                    let drawn = shapes.iter().find_map(|s| match s { Shape::Text(t) if t.galley.text() == "NET" => Some(t.galley.size().x), _ => None }).expect("the name");
+                    let h = l.height();
+                    l.underline_of((f64::from(drawn / xf.len(h)) * h as f64) as i64).unwrap()
+                } else {
+                    [a, b]
+                };
+                let stroke = shapes.iter().find_map(|s| match s {
+                    Shape::LineSegment { points, stroke } if same(points[0], points[1], a, b) => Some(stroke.clone()),
+                    _ => None,
+                }).unwrap_or_else(|| panic!("no canvas line for {angle} {justify:?} {face:?}"));
+                assert_eq!(stroke.color, rgb(NET_LABEL));
+                assert!(stroke.width < xf.len(254_000), "the line is thinner than a wire");
+            }
+        }
+    }
+}
+
+#[test]
+fn only_bare_pins_under_a_net_label_get_the_line() {
+    let mil = 25_400;
+    let at = pt(0, 0);
+    let with = |justify| sch::Item {
+        id: Id(2), origin: None, style: Default::default(),
+        kind: sch::Kind::NetLabel(sch::Label { at, text: "NET".into(), angle: 0.0, size: 0, justify, font: Default::default() }),
+    };
+    let wired = sheet_of(vec![net_pin(1, at, "R1"), wire(2, at, pt(100 * mil, 0)), with(sch::Justify::BottomLeft)]);
+    assert!(coppercraft_model::contact::bare_pin_lines(&wired).is_empty(), "a wire touches the pin");
+    let on_wire = sheet_of(vec![wire(1, pt(-100 * mil, 0), pt(100 * mil, 0)), with(sch::Justify::BottomLeft)]);
+    assert!(coppercraft_model::contact::bare_pin_lines(&on_wire).is_empty(), "the label is on a wire away from any pin");
+    let xf = Xf { screen: Pos2::new(500.0, 500.0), centre: Pos2::ZERO, zoom: 1.0 };
+    let canvas_underlines = |sheet: &sch::Sheet| {
+        let project = coppercraft_model::Project { sheets: vec![sheet.clone().into()], ..Default::default() };
+        let mut cache = SheetCache::default();
+        cache.update(0, &project, 0, None, None);
+        scene(|p| sheet_cached(p, &xf, &cache, sheet)).iter().filter(|s| matches!(s, Shape::LineSegment { stroke, .. } if stroke.color == rgb(NET_LABEL) && stroke.width < xf.len(254_000))).count()
+    };
+    assert_eq!(canvas_underlines(&wired), 0, "a wired pin draws no line");
+    assert_eq!(canvas_underlines(&on_wire), 0, "a label on a wire draws no line");
+    for justify in [sch::Justify::MiddleLeft, sch::Justify::MiddleCentre, sch::Justify::MiddleRight, sch::Justify::TopLeft, sch::Justify::TopCentre, sch::Justify::TopRight] {
+        let sheet = sheet_of(vec![net_pin(1, at, "R1"), with(justify)]);
+        assert!(coppercraft_model::contact::bare_pin_lines(&sheet).is_empty(), "{justify:?} gets no line");
+    }
+    let bare = sheet_of(vec![net_pin(1, at, "R1"), with(sch::Justify::BottomLeft)]);
+    assert!(coppercraft_model::contact::bare_pin_lines(&bare).contains_key(&Id(2)), "a bare pin gets a line");
+    assert_eq!(canvas_underlines(&bare), 1, "a bare pin draws the line");
+}
+
+#[test]
+fn a_no_erc_cross_sits_under_the_net_name_at_its_pin() {
+    let at = pt(0, 0);
+    let xf = Xf { screen: Pos2::new(500.0, 500.0), centre: Pos2::ZERO, zoom: 1.0 };
+    let sheet = sheet_of(vec![
+        net_pin(1, at, "R1"),
+        label(2, at, "NET"),
+        sch::Item { id: Id(3), origin: None, style: Default::default(), kind: sch::Kind::NoErc { at, violation: None } },
+    ]);
+    let project = coppercraft_model::Project { sheets: vec![sheet.clone().into()], ..Default::default() };
+    let mut cache = SheetCache::default();
+    cache.update(0, &project, 0, None, None);
+    let shapes = scene(|p| sheet_cached(p, &xf, &cache, &sheet));
+    let cross = shapes.iter().position(|s| matches!(s, Shape::LineSegment { stroke, .. } if stroke.color == Color32::RED)).expect("the cross");
+    let word = shapes.iter().position(|s| matches!(s, Shape::Text(t) if t.galley.text() == "NET")).expect("the name");
+    assert!(cross < word, "the name draws over the cross: {cross} then {word}");
+}
+
+#[test]
 fn net_colors_follow_the_netlist() {
     let mil = 25_400;
     let sheet = sheet_of(vec![

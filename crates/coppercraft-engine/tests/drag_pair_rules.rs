@@ -3,7 +3,7 @@
 //! picked first.
 
 use coppercraft_engine::Session;
-use coppercraft_model::geom::{Point, segment_distance};
+use coppercraft_model::geom::{Point, mm, segment_distance};
 use coppercraft_model::pcb::{Board, Kind};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -12,10 +12,6 @@ use crate::variant_identity::Rng;
 
 type Mm = (f64, f64);
 const NETS: [&str; 2] = ["USB_P", "USB_N"];
-
-fn nm(v: f64) -> i64 {
-    (v * 1e6).round() as i64
-}
 
 fn empty() -> Session {
     let mut s = coppercraft_engine::session();
@@ -29,27 +25,27 @@ fn line(s: &mut Session, net: &str, pts: &[Mm]) -> Vec<u64> {
 }
 
 fn wide(s: &mut Session, net: &str, width: f64, pts: &[Mm]) -> Vec<u64> {
-    let pts: Vec<_> = pts.iter().map(|p| json!([nm(p.0), nm(p.1)])).collect();
-    let r = s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": pts, "width": nm(width), "net": net})).unwrap();
+    let pts: Vec<_> = pts.iter().map(|p| json!([mm(p.0), mm(p.1)])).collect();
+    let r = s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": pts, "width": mm(width), "net": net})).unwrap();
     r["ids"].as_array().unwrap().iter().map(|i| i.as_u64().unwrap()).collect()
 }
 
 fn arc(s: &mut Session, net: &str, c: Mm, r: f64, from: f64, to: f64) {
-    s.run("pcb.place.arc", json!({"board": 0, "layer": 0, "centre": [nm(c.0), nm(c.1)], "radius": nm(r), "start": from, "end": to, "width": "0.2mm", "net": net})).unwrap();
+    s.run("pcb.place.arc", json!({"board": 0, "layer": 0, "centre": [mm(c.0), mm(c.1)], "radius": mm(r), "start": from, "end": to, "width": "0.2mm", "net": net})).unwrap();
 }
 
 fn pad(s: &mut Session, net: &str, at: Mm, size: f64) {
-    s.run("pcb.place.pad", json!({"board": 0, "at": [nm(at.0), nm(at.1)], "size": [nm(size), nm(size)], "name": "1", "net": net})).unwrap();
+    s.run("pcb.place.pad", json!({"board": 0, "at": [mm(at.0), mm(at.1)], "size": [mm(size), mm(size)], "name": "1", "net": net})).unwrap();
 }
 
 fn via(s: &mut Session, net: &str, at: Mm) {
     // Small enough to keep the rule's 0.15 mm to the other half, 0.4 mm away.
-    s.run("pcb.place.via", json!({"board": 0, "at": [nm(at.0), nm(at.1)], "diameter": "0.3mm", "hole": "0.15mm", "net": net})).unwrap();
+    s.run("pcb.place.via", json!({"board": 0, "at": [mm(at.0), mm(at.1)], "diameter": "0.3mm", "hole": "0.15mm", "net": net})).unwrap();
 }
 
 fn drag(s: &mut Session, ids: &[u64], dy: f64, mode: Option<&str>) -> Value {
     let items: Vec<_> = ids.iter().map(|id| json!({"in": "board", "board": 0, "id": id})).collect();
-    let mut p = json!({"items": items, "dx": 0, "dy": nm(dy)});
+    let mut p = json!({"items": items, "dx": 0, "dy": mm(dy)});
     if let Some(m) = mode {
         p["mode"] = json!(m);
     }
@@ -248,7 +244,7 @@ fn nothing_past_a_via_or_branch_moves_on_either_half() {
                 }
                 // The far end has moved the whole way, the bump with it.
                 let top = |b: &Board| copper(b, "USB_N").iter().map(|l| l.0.y.min(l.1.y)).min().unwrap();
-                assert_eq!(top(now) - top(&was).min(0), nm(dy), "{r}");
+                assert_eq!(top(now) - top(&was).min(0), mm(dy), "{r}");
             }
         }
     }
@@ -517,7 +513,7 @@ fn a_drag_of_paired_bumps_matches_its_preview_keeps_the_gap_and_undoes() {
                 };
                 let was = s.project.boards.clone();
                 let (old_gap, undo) = (gap(&was[0]), s.undo.len());
-                let r = by(&mut s, &ids, [nm(dx), nm(dy)], mode);
+                let r = by(&mut s, &ids, [mm(dx), mm(dy)], mode);
                 let now = &s.project.boards[0];
                 let what = format!("{pick} {dx} {dy} {mode:?}: {r}");
                 assert!(gap(now) >= old_gap - 10.0, "gap {} was {old_gap}, {what}", gap(now));
@@ -562,26 +558,26 @@ fn a_coupled_crest_drag_moves_both_heights_and_reports_length_deltas() {
         let was = s.project.boards.clone();
         let before_len = NETS.map(|net| coppercraft_drc::net_length(&was[0], was[0].net(net).unwrap()));
         let (old_gap, undo, before_faults) = (gap(&was[0]), s.undo.len(), faults(&mut s));
-        let r = by(&mut s, &[p[3]], [0, nm(dy)], None);
+        let r = by(&mut s, &[p[3]], [0, mm(dy)], None);
         let now = &s.project.boards[0];
         let what = format!("dy {dy}: {r}");
         assert_eq!((r["pair"].as_str(), r["moved"].as_u64()), (Some("USB"), Some(2)), "{what}");
         let (pa, pb) = tops(now, p[3]);
         let (na, nb) = tops(now, n[3]);
-        assert_eq!(pa, Point { x: nm(-7.0), y: nm(0.9) + nm(dy) }, "outer crest {what}");
-        assert_eq!(pb, Point { x: nm(-3.0), y: nm(0.9) + nm(dy) }, "outer crest {what}");
-        assert_eq!(na, Point { x: nm(-6.5), y: nm(0.4) + nm(dy) }, "inner crest {what}");
-        assert_eq!(nb, Point { x: nm(-3.5), y: nm(0.4) + nm(dy) }, "inner crest {what}");
+        assert_eq!(pa, Point { x: mm(-7.0), y: mm(0.9) + mm(dy) }, "outer crest {what}");
+        assert_eq!(pb, Point { x: mm(-3.0), y: mm(0.9) + mm(dy) }, "outer crest {what}");
+        assert_eq!(na, Point { x: mm(-6.5), y: mm(0.4) + mm(dy) }, "inner crest {what}");
+        assert_eq!(nb, Point { x: mm(-3.5), y: mm(0.4) + mm(dy) }, "inner crest {what}");
         for (id, foot, top) in [(p[2], (-7.0, 0.0), (-7.0, 0.9)), (p[4], (-3.0, 0.0), (-3.0, 0.9)), (n[2], (-6.5, -0.5), (-6.5, 0.4)), (n[4], (-3.5, -0.5), (-3.5, 0.4))] {
             let (a, b) = tops(now, id);
-            let (foot, top) = (Point { x: nm(foot.0), y: nm(foot.1) }, Point { x: nm(top.0), y: nm(top.1) + nm(dy) });
+            let (foot, top) = (Point { x: mm(foot.0), y: mm(foot.1) }, Point { x: mm(top.0), y: mm(top.1) + mm(dy) });
             assert!((a == foot && b == top) || (a == top && b == foot), "the foot stays fixed {what}: {a:?} {b:?}");
         }
         assert!((gap(now) - old_gap).abs() < 10.0, "gap {} was {old_gap}: {what}", gap(now));
         for (k, net) in NETS.into_iter().enumerate() {
             let after = coppercraft_drc::net_length(now, now.net(net).unwrap());
             assert_eq!(r["length_delta"][net].as_i64(), Some(after - before_len[k]), "{net} reports its actual change {what}");
-            assert_eq!(after - before_len[k], 2 * nm(dy), "{net} changes by twice the crest move {what}");
+            assert_eq!(after - before_len[k], 2 * mm(dy), "{net} changes by twice the crest move {what}");
         }
         assert_eq!(zero_length(now), 0, "{what}");
         for net in NETS {
@@ -598,7 +594,7 @@ fn a_coupled_crest_drag_moves_both_heights_and_reports_length_deltas() {
         line(&mut s, net, &[from, to]);
         let was = s.project.boards.clone();
         let undo = s.undo.len();
-        let r = by(&mut s, &[p[3]], [0, nm(0.3)], None);
+        let r = by(&mut s, &[p[3]], [0, mm(0.3)], None);
         assert_eq!((r["pair"].as_str(), r["moved"].as_u64()), (Some("USB"), Some(0)), "{r}");
         assert!(r["note"].as_str().is_some_and(|n| n.len() > 20), "a refusal says why: {r}");
         assert_eq!(s.project.boards, was, "{r}");
@@ -630,12 +626,12 @@ fn distant_and_opposite_bumps_are_not_pulled_into_a_crest_drag() {
         let was = s.project.boards.clone();
         let undo = s.undo.len();
         let (p_before, n_before) = (ends(&was[0], p[2]), ends(&was[0], n[2]));
-        assert_eq!(p_before, (Point { x: nm(-6.0), y: nm(0.1) }, Point { x: nm(-5.0), y: nm(0.1) }));
-        let r = by(&mut s, &[p[2]], [0, nm(0.2)], None);
+        assert_eq!(p_before, (Point { x: mm(-6.0), y: mm(0.1) }, Point { x: mm(-5.0), y: mm(0.1) }));
+        let r = by(&mut s, &[p[2]], [0, mm(0.2)], None);
         let now = &s.project.boards[0];
         assert_eq!(r["moved"], 1, "{r}");
         let (pa, pb) = ends(now, p[2]);
-        assert_eq!((pa.y, pb.y), (p_before.0.y + nm(0.2), p_before.1.y + nm(0.2)), "{r}");
+        assert_eq!((pa.y, pb.y), (p_before.0.y + mm(0.2), p_before.1.y + mm(0.2)), "{r}");
         assert_eq!(ends(now, n[2]), n_before, "the other bump stays put: {r}");
         assert!(gap(now) >= gap(&was[0]) - 10.0, "{r}");
         s.undo();
@@ -713,7 +709,7 @@ fn any_board(rng: &mut Rng) -> (Session, [Vec<u64>; 2]) {
     // The tops of the bumps are no straight tracks of the pair.
     let b = &s.project.boards[0];
     for (h, y) in [(0, 0.0), (1, -0.4)] {
-        legs[h].retain(|id| b.items.iter().any(|i| i.id.0 == *id && matches!(i.kind, Kind::Track { a, b, .. } if a.y == nm(y) && b.y == nm(y))));
+        legs[h].retain(|id| b.items.iter().any(|i| i.id.0 == *id && matches!(i.kind, Kind::Track { a, b, .. } if a.y == mm(y) && b.y == mm(y))));
     }
     (s, legs)
 }
@@ -739,7 +735,7 @@ fn no_drag_makes_a_fault_a_narrower_gap_or_a_loose_end() {
             continue;
         }
         let items: Vec<_> = ids.iter().map(|id| json!({"in": "board", "board": 0, "id": id})).collect();
-        let r = match s.run("pcb.drag", json!({"items": items, "dx": 0, "dy": nm(dy), "mode": mode})) {
+        let r = match s.run("pcb.drag", json!({"items": items, "dx": 0, "dy": mm(dy), "mode": mode})) {
             Ok(r) => r,
             Err(e) => {
                 assert!(s.project.boards == was && e.to_string().contains("in the way"), "{case}: {e}");

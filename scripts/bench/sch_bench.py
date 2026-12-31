@@ -11,7 +11,7 @@ net label, selects a wire's connection, and saves. It runs that script under `co
 (the first run included, so a cold start shows in the max). Output is a markdown table on stdout.
 
 The benchmark projects are open hardware fetched outside the repo; see docs/benchmarks.md."""
-import argparse, json, re, statistics, subprocess, tempfile
+import argparse, bench, json, re, statistics, subprocess, tempfile
 from collections import defaultdict
 from pathlib import Path
 
@@ -61,11 +61,10 @@ def run(prj, steps, repeat, work):
     path.write_text(json.dumps([s for _, s in steps]))
     times = defaultdict(list)
     for _ in range(repeat):
-        p = subprocess.run(["nice", "/usr/bin/time", "-l", CLI, "run", str(path), "--open", str(prj), "--timing"], capture_output=True, text=True)
+        p = subprocess.run(["nice", *bench.TIME, CLI, "run", str(path), "--open", str(prj), "--timing"], capture_output=True, text=True)
         if p.returncode:
             raise SystemExit(f"{prj}: " + next((l for l in p.stderr.splitlines() if l.startswith("error")), p.stderr))
-        rss = int(re.search(r"(\d+)\s+maximum resident set size", p.stderr).group(1)) / 1e6
-        times["peak MB"].append(rss)
+        times["peak MB"].append(bench.usage(p.stderr)[1])
         for line in p.stderr.splitlines():
             m = re.match(r"timing ([\d.]+) (?:step (\d+) .*|(open))$", line)
             if m:
