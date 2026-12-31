@@ -478,7 +478,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("board", Kind::Whole, false, "Board index; default 0."),
             p("layer", Kind::Any, false, "Layer name or row number from the top; leave it out to list the layers."),
             p("thickness", Kind::Any, false, "New thickness as a length such as \"0.2mm\", or a weight such as \"1oz\" on copper; default keep it."),
-            p("dk", Kind::Any, false, "Dielectric constant on a dielectric, such as 4.6; default keep it."),
+            p("dk", Kind::Any, false, "Dielectric constant on a dielectric or solder mask, such as 4.6; default keep it."),
             p("material", Kind::Text, false, "Material name such as \"FR-4\"; default keep it."),
             p("name", Kind::Text, false, "New layer name, not used by another layer; default keep it."),
             p("kind", Kind::Text, false, "Layer kind: \"signal\" or \"plane\" for copper, \"core\" or \"prepreg\" for a dielectric; default keep it."),

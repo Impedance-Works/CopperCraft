@@ -40,7 +40,7 @@ fn row(i: usize, l: &pcb::StackLayer) -> Value {
     json!({"index": i, "name": l.name, "kind": kind, "thickness_mm": to_mm(l.thickness), "material": l.material, "dk": l.dielectric_constant, "type": l.ply})
 }
 
-cmd!(PCB_STACKUP_LAYER, "pcb.stackup.layer", "Edit Stack Layer", "Change one layer of the stack, picked by `layer` (its name, or its row number from the top as pcb.stackup.layer with only `board` lists them): `thickness` (\"0.2mm\"; on copper also a weight like \"1oz\", which other layers refuse), `dk` (the dielectric constant, 4.5 for FR-4, for impedance, on a dielectric), `material` (\"FR-4\", \"Prepreg 2116\"), a distinct `name`, or `kind` (\"signal\" or \"plane\" for copper: a plane takes no tracks, and one made a signal layer keeps its polygons, \"core\" or \"prepreg\" for a dielectric, which also sets its material). The board's finished thickness follows; pcb.stackup sets the layer count.", edits: true,
+cmd!(PCB_STACKUP_LAYER, "pcb.stackup.layer", "Edit Stack Layer", "Change one layer of the stack, picked by `layer` (its name, or its row number from the top as pcb.stackup.layer with only `board` lists them): `thickness` (\"0.2mm\"; on copper also a weight like \"1oz\", which other layers refuse), `dk` (the dielectric constant, 4.5 for FR-4, for impedance, on a dielectric or solder mask), `material` (\"FR-4\", \"Prepreg 2116\"), a distinct `name`, or `kind` (\"signal\" or \"plane\" for copper: a plane takes no tracks, and one made a signal layer keeps its polygons, \"core\" or \"prepreg\" for a dielectric, which also sets its material). The board's finished thickness follows; pcb.stackup sets the layer count.", edits: true,
     example: json!({"board": 0, "layer": "Core", "thickness": "1.4mm", "dk": 4.6}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -84,8 +84,8 @@ cmd!(PCB_STACKUP_LAYER, "pcb.stackup.layer", "Edit Stack Layer", "Change one lay
             l.thickness = t;
         }
         if let Some(dk) = a.dk {
-            if !dielectric {
-                return Err(Error::Refused(format!("{} is {}, so it has no Dk; give dk to a dielectric", l.name, if is_copper { "copper" } else { "not a dielectric" })));
+            if !dielectric && l.kind != StackKind::SolderMask {
+                return Err(Error::Refused(format!("{} is {}, so it has no Dk; give dk to a dielectric or a solder mask", l.name, if is_copper { "copper" } else { "not a dielectric" })));
             }
             if !(1.0..=15.0).contains(&dk) {
                 return Err(Error::Refused(format!("Dk {dk} is outside 1 to 15 (FR-4 is about 4.5)")));
@@ -229,5 +229,25 @@ mod tests {
         let e = s.run("pcb.stackup.layer", json!({"board": 0, "layer": "Core", "thickness": "0.01mm"})).unwrap_err().to_string();
         assert!(e.contains("0.2 to 3.2 mm") && e.contains("thicker"), "{e}");
         assert!(s.project.boards[0].thickness() > 1_000_000);
+    }
+
+    #[test]
+    fn a_solder_mask_layer_has_a_dk() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        let mask = coppercraft_model::pcb::StackLayer {
+            layer: Some(coppercraft_model::pcb::Layer::TopSolder),
+            name: "Top Solder".into(),
+            kind: coppercraft_model::pcb::StackKind::SolderMask,
+            thickness: 10_000,
+            material: String::new(),
+            dielectric_constant: None,
+            ply: None,
+            altium: None,
+        };
+        s.project.boards[0].stack.layers.push(mask);
+        let r = s.run("pcb.stackup.layer", json!({"board": 0, "layer": "Top Solder", "dk": 3.5})).unwrap();
+        assert_eq!(r["layer"]["dk"], json!(3.5));
+        assert_eq!(s.project.boards[0].stack.layers.last().unwrap().dielectric_constant, Some(3.5));
     }
 }

@@ -22,7 +22,7 @@
  USB-C board: Sig/GND/PWR/Sig, the USB pair routed with `pcb.route.diff_pair` and tuned, ready for design.check.
  One layer at a time (Design > Layer Stack Manager): `pcb.stackup.layer {"board": 0}` lists the rows, then
  `pcb.stackup.layer {"board": 0, "layer": "Core", "thickness": "1.4mm", "dk": 4.6, "material": "FR-4"}` sets a
- dielectric (by name or row number; `dk` is for impedance and only on a dielectric; `"kind": "core"` or `"prepreg"` sets its type), and `{"layer": 2, "thickness": "2oz", "kind": "plane"}` a
+ dielectric (by name or row number; `dk` is for impedance and only on a dielectric or solder mask; `"kind": "core"` or `"prepreg"` sets its type), and `{"layer": 2, "thickness": "2oz", "kind": "plane"}` a
  copper layer (a weight like "1oz" is for copper only; other layers take a length and refuse it). To route on an internal plane make it a signal layer first, with `"kind": "signal"`: its polygons stay, as
  ordinary ones to repour after routing. Controlled impedance (the panel's Impedance tab): `pcb.impedance.profile {"board": 0, "name": "50R", "target": 50}`
  or `{"name": "90R USB", "target": "90R", "differential": true}` (the pair is solved at a 0.15 mm gap; `"gap": "0.2mm"`
