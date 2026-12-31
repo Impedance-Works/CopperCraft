@@ -1152,7 +1152,7 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
     }
     if !alone.is_empty() {
         let snapshot = doc.header.records.clone();
-        match whole.append(sheet, &alone, doc, &mut ids, report) {
+        match whole.append(sheet, &alone, doc, ids, report) {
             Ok(n) => {
                 added += n;
                 report.warnings.extend(bar_warning(file, alone.iter().map(|&n| &*sheet.items[n])));

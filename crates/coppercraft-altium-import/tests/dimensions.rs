@@ -4,7 +4,7 @@
 use coppercraft_altium::ole::{Compound, Stream};
 use coppercraft_altium::pcb::{Data, PcbDoc, PropRec, PropRecord, Record, build};
 use coppercraft_altium_import::{import, writeback::{export, export_new}};
-use coppercraft_model::dimension::{DimKind, DimUnit, Dimension};
+use coppercraft_model::dimension::{DimFormat, DimKind, DimUnit, Dimension};
 use coppercraft_model::geom::pt;
 use coppercraft_model::pcb::{Kind, Layer};
 use std::path::PathBuf;
@@ -137,5 +137,33 @@ fn a_new_file_from_an_imported_board_writes_them_once_and_says_nothing_was_delet
     assert!(r.warnings.iter().all(|w| !w.contains("still in the Altium file")), "{:?}", r.warnings);
     let back = import(&dir.join("fresh/Board.PcbDoc")).unwrap().project;
     assert_eq!(dimensions(&back).iter().map(Dimension::label).collect::<Vec<_>>(), ["25.00mm x 2"]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Each kind that is written as an Altium dimension is the same one when the new file is read.
+#[test]
+fn dimensions_altium_gets_as_its_own_come_back_the_same() {
+    let src = file("round-trip", &[linear()]);
+    let dir = src.parent().unwrap().parent().unwrap().to_path_buf();
+    let mut p = import(&src).unwrap().project;
+    let of = |kind, points: [(i64, i64); 2]| Dimension { format: DimFormat::Plain, text_height: 60 * MIL, ..Dimension::new(kind, Layer::Mechanical(1), points.map(|(x, y)| pt(x * MIL, y * MIL)).to_vec()) };
+    let written = [
+        Dimension { offset: 100 * MIL, ..of(DimKind::Linear, [(0, 0), (1000, 50)]) },
+        Dimension { offset: -(100 * MIL), unit: DimUnit::Mil, prefix: "6x R=".into(), ..of(DimKind::Aligned, [(0, 0), (0, 1000)]) },
+        Dimension { offset: 100 * MIL, unit: DimUnit::Cm, suffix: " cm".into(), angle: 90.0, ..of(DimKind::Linear, [(0, 0), (50, 1000)]) },
+        Dimension { text: "R1".into(), ..of(DimKind::Leader, [(0, 0), (100, 100)]) },
+    ];
+    p.boards[0].items.retain(|i| !matches!(i.kind, Kind::Dimension(_)));
+    let first = p.boards[0].items.iter().map(|i| i.id.0).max().unwrap_or(0) + 1;
+    for (d, id) in written.iter().zip(first..) {
+        let item = coppercraft_model::pcb::Item { id: coppercraft_model::Id(id), origin: None, net: None, kind: Kind::Dimension(d.clone()) };
+        p.boards[0].items.push(item.into());
+    }
+    export_new(&p, &dir.join("fresh")).unwrap();
+    let back = dimensions(&import(&dir.join("fresh/Board.PcbDoc")).unwrap().project);
+    // An aligned dimension along an axis is a linear one there, with the same line.
+    let what = |d: &Dimension| (if d.kind == DimKind::Leader { DimKind::Leader } else { DimKind::Linear }, d.points.clone(), d.offset, d.label(), d.unit, d.layer, d.text_height);
+    assert_eq!(back.iter().map(what).collect::<Vec<_>>(), written.iter().map(what).collect::<Vec<_>>());
+    assert_eq!(back.iter().map(|d| d.angle).collect::<Vec<_>>(), [0.0, 90.0, 90.0, 0.0]);
     std::fs::remove_dir_all(&dir).ok();
 }
