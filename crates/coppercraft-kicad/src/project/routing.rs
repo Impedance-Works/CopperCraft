@@ -120,9 +120,7 @@ impl Cx<'_> {
         // Both have the ends of the drawn shape of the same name.
         let line = Edge::Line { a: point(n, "start"), b: point(n, "end") };
         let edge = if n.head() == Some("arc") { edges(&as_drawn(n), &|p| frame.local(p)).pop().unwrap_or(line) } else { line };
-        if child_text(n, "locked") == Some("yes") {
-            self.locked += 1;
-        }
+        let locked = child_text(n, "locked") == Some("yes");
         let mut out = vec![];
         for name in names(n) {
             let Some(layer) = self.layer(name) else {
@@ -137,7 +135,11 @@ impl Cx<'_> {
             if let (Layer::Copper(l), Some(net)) = (layer, net) {
                 ends.entry((usize::from(l), net)).or_default().extend([point(n, "start"), point(n, "end")]);
             }
-            out.push(self.item(&uuid, kind, net.filter(|_| layer.is_copper())));
+            let it = self.item(&uuid, kind, net.filter(|_| layer.is_copper()));
+            if locked {
+                self.locked.push(it.id);
+            }
+            out.push(it);
         }
         out
     }
@@ -177,12 +179,13 @@ impl Cx<'_> {
             self.notes.fab("a via with a size for each layer has its outer size on all of them", &who);
         }
         self.hole_losses(n, &who);
-        if child_text(n, "locked") == Some("yes") {
-            self.locked += 1;
-        }
+        let locked = child_text(n, "locked") == Some("yes");
         let diameter = length(n, "size");
         let via = Via { at, diameter, hole: length(n, "drill"), from: Layer::Copper(from), to: Layer::Copper(to), mask: ViaMask { open, expansion: None, protection } };
         let item = self.item(&uuid, Kind::Via(via), net);
+        if locked {
+            self.locked.push(item.id);
+        }
         if let Some(mut u) = self.may_be_unused(n, None, at, diameter / 2, net, &who) {
             u.id = item.id;
             u.free.retain(|l| (usize::from(from)..=usize::from(to)).contains(l));

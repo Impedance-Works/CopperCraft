@@ -796,6 +796,10 @@ impl Writer for OnBoard<'_> {
         self.s.kept(now, it)
     }
 
+    fn locked(&self, now: bool, it: &Item) -> bool {
+        self.s.board(now).is_locked(it.id)
+    }
+
     fn point(&self, p: Point) -> (f64, f64) {
         (mm(p.x), -mm(p.y))
     }
@@ -1012,6 +1016,7 @@ pub(super) fn save<'a>(text: &str, was: &'a Board, now: &'a Board, names: &[Stri
     for it in new {
         for n in w.nodes(true, it) {
             let n = log.named(without(n, &["priority"]), it.id);
+            let n = if w.locked(true, it) { with(n, node("locked").atom("yes")) } else { without(n, &["locked"]) };
             e.append(root, &n);
         }
     }

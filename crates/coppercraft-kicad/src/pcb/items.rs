@@ -10,6 +10,7 @@ pub(crate) struct BoardItems<'a> {
     removed: &'a NoPad<'a>,
     pours: coppercraft_pour::Settings,
     claims: Vec<Id>,
+    locked: std::collections::HashSet<Id>,
     /// The points arc ends are moved onto, for a board written whole.
     corners: Option<RefCell<tidy::Corners>>,
 }
@@ -17,7 +18,7 @@ pub(crate) struct BoardItems<'a> {
 impl<'a> BoardItems<'a> {
     /// `names` are KiCad's names of our nets, and `removed` gives the layers a via or pad has no shape on.
     pub fn new(lm: &'a LayerMap, b: &'a Board, names: &'a HashMap<String, String>, removed: &'a NoPad<'a>) -> BoardItems<'a> {
-        BoardItems { lm: lm.for_board(b), nets: Nets { board: b, names }, removed, pours: coppercraft_pour::Settings::from_board(b), claims: coppercraft_pour::claim_order(b), corners: None }
+        BoardItems { lm: lm.for_board(b), nets: Nets { board: b, names }, removed, pours: coppercraft_pour::Settings::from_board(b), claims: coppercraft_pour::claim_order(b), locked: b.locked.iter().map(|l| l.id).collect(), corners: None }
     }
 
     /// Arc ends go onto the tracks, vias and pads of `b` they are within rounding of.
@@ -30,17 +31,18 @@ impl<'a> BoardItems<'a> {
     pub fn nodes(&self, it: &Item, i: usize, s: &str) -> Vec<Node> {
         let (lm, nets) = (&self.lm, &self.nets);
         let mut out = vec![];
+        let lock = |n: Node| if self.locked.contains(&it.id) { n.child(node("locked").atom("yes")) } else { n };
         let net = nets.id(it.net).map(|(id, _)| id).unwrap_or(0);
         match &it.kind {
             // KiCad has tracks on copper only. It drops them from any other layer without a word.
             Kind::Track { layer, a, b: e, width } if !on_copper(lm, *layer) => {
-                out.push(line_node("gr", &frame_pt, [*a, *e], *width, &lm.name(*layer, false), s));
+                out.push(lock(line_node("gr", &frame_pt, [*a, *e], *width, &lm.name(*layer, false), s)));
             }
             Kind::Arc { layer, arc, width } if !on_copper(lm, *layer) => {
-                out.push(arc_node("gr", &frame_pt, arc, *width, &lm.name(*layer, false), s));
+                out.push(lock(arc_node("gr", &frame_pt, arc, *width, &lm.name(*layer, false), s)));
             }
             Kind::Track { layer, a, b: e, width } => {
-                out.push(
+                out.push(lock(
                     node("segment")
                         .child(xyn("start", frame_pt(*a)))
                         .child(xyn("end", frame_pt(*e)))
@@ -48,7 +50,7 @@ impl<'a> BoardItems<'a> {
                         .child(node("layer").str(&lm.name(*layer, false)))
                         .child(node("net").int(net))
                         .child(node("uuid").str(&uuid(s))),
-                );
+                ));
             }
             Kind::Arc { layer, arc, width } => {
                 let l = lm.name(*layer, false);
@@ -63,7 +65,7 @@ impl<'a> BoardItems<'a> {
                 for (k, a) in arcs.iter().enumerate() {
                     let [st, m, e] = tx(a);
                     let [st, e] = self.corners.as_ref().map_or([st, e], |c| c.borrow_mut().ends(st, e));
-                    out.push(
+                    out.push(lock(
                         node("arc")
                             .child(xyn("start", frame_pt(st)))
                             .child(xyn("mid", frame_pt(m)))
@@ -72,7 +74,7 @@ impl<'a> BoardItems<'a> {
                             .child(node("layer").str(&l))
                             .child(node("net").int(net))
                             .child(node("uuid").str(&uuid(&format!("{s}/{k}")))),
-                    );
+                    ));
                 }
             }
             Kind::Via(v) => {
@@ -91,7 +93,7 @@ impl<'a> BoardItems<'a> {
                     vn = vn.atom(if outer { "blind" } else { "buried" });
                 }
                 let (a, z) = (lm.name(v.from, false), lm.name(v.to, false));
-                out.push(
+                out.push(lock(
                     vn.child(at(mm(v.at.x), -mm(v.at.y)))
                         .child(node("size").num(mm(v.diameter)))
                         .child(node("drill").num(mm(v.hole)))
@@ -101,7 +103,7 @@ impl<'a> BoardItems<'a> {
                         .children(stack)
                         .child(node("net").int(net))
                         .child(node("uuid").str(&uuid(s))),
-                );
+                ));
             }
             Kind::Pad(p) => out.push(free_pad(lm, nets, p, it.net, i + 1, s, &(self.removed)(it.id, p.at, None))),
             Kind::Fill { layer, a, b: e, angle } => {
@@ -149,7 +151,7 @@ impl<'a> BoardItems<'a> {
                     p.net = it.net;
                 }
                 let priority = self.claims.iter().rev().position(|id| *id == it.id).unwrap_or(0);
-                out.push(zone_node(lm, nets, &p, priority, &self.pours, s));
+                out.push(lock(zone_node(lm, nets, &p, priority, &self.pours, s)));
             }
             Kind::Dimension(_) => {}
         }

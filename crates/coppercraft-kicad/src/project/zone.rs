@@ -4,7 +4,7 @@ use super::board::Cx;
 use super::graphic::{Frame, pts_ring};
 use super::layers::{names, takes_in};
 use super::own::Spot;
-use crate::import::{child_text, pin_hidden};
+use crate::import::child_text;
 use crate::sexpr::Node;
 use crate::slit::bridged;
 use coppercraft_model::geom::{Arc, Point, Polygon, distance_to_segment, mm, pt, ring_area};
@@ -251,9 +251,7 @@ impl Cx<'_> {
         let (settings, relief) = self.pour_settings(zone, &who);
         let priority = child_text(zone, "priority").and_then(|p| p.parse().ok()).unwrap_or(0);
         let keeps = matches!(zone.find("fill").and_then(|f| child_text(f, "island_removal_mode")), Some("1" | "2"));
-        if pin_hidden(zone) || child_text(zone, "locked") == Some("yes") {
-            self.locked += 1;
-        }
+        let locked = child_text(zone, "locked") == Some("yes");
         let split = outlines.len() > 1;
         let smooth = smoothing(zone);
         for (oi, o) in outlines.iter().enumerate() {
@@ -267,6 +265,9 @@ impl Cx<'_> {
                 if teardrop {
                     for polygon in fill {
                         let it = self.item(&uuid, Kind::Region { layer, polygon, kind: RegionKind::Teardrop }, net);
+                        if locked {
+                            self.locked.push(it.id);
+                        }
                         self.items.push(it);
                     }
                     continue;
@@ -276,6 +277,9 @@ impl Cx<'_> {
                 }
                 let pour = Pour { name: name.clone(), layer, outline: vec![], net, order: 0, remove_islands: !keeps, settings, fill: fill.into(), poured: 0 };
                 let it = self.item(&uuid, Kind::Pour(pour), net);
+                if locked {
+                    self.locked.push(it.id);
+                }
                 self.pours.0.push(Zone { priority, item: it, outline: o.clone(), smooth, relief });
             }
         }
