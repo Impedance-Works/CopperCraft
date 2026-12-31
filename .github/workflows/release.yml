@@ -242,8 +242,14 @@ jobs:
             echo "::error::The release environment has no SPARKLE_SIGNING_KEY, and a release is never published unsigned."
             exit 1
           fi
-          DOWNLOADS_URL="$DOWNLOADS_ADDRESS" bash scripts/ci/sign_feed.sh dist
-          rm dist/appcast.xml
+          bash scripts/ci/sign_feed.sh dist
+
+      - name: Check the addresses, add the other files
+        env:
+          TAG: v${{ needs.version.outputs.version }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          python3 scripts/ci/check_feed.py dist "$TAG"
           python3 scripts/ci/mcp_bundle.py dist "$VERSION"
           python3 scripts/ci/fixed_names.py dist "$VERSION"
           (cd dist && sha256sum -- * >../SHA256SUMS && mv ../SHA256SUMS .)
