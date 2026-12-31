@@ -101,7 +101,8 @@ fn split_row(line: &str, spaced: bool) -> Option<Vec<String>> {
     let mut quoted = false;
     let mut it = line.chars().peekable();
     while let Some(c) = it.next() {
-        if c == '"' {
+        // A quote counts only where it starts a cell, so an inch mark in a name stays.
+        if c == '"' && (quoted || cur.trim().is_empty()) {
             if quoted && it.peek() == Some(&'"') {
                 cur.push('"');
                 it.next();
@@ -349,6 +350,8 @@ mod tests {
         assert_eq!(p[1].name, "IN+, filtered");
         let (w, _) = parse_pin_table("1 \"VCC\" power_in\n2 \"A B\" in").unwrap();
         assert_eq!((w[0].name.as_str(), w[1].name.as_str()), ("VCC", "A B"));
+        let (inch, _) = parse_pin_table("1,3\" sense,in\n2,A,in").unwrap();
+        assert_eq!((inch[0].name.as_str(), inch[0].kind), ("3\" sense", Kind2::In));
         assert!(parse_pin_table("1,\"VCC,power_in").unwrap_err().contains("quote that is not closed"));
     }
 
