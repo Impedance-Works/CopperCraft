@@ -1,8 +1,33 @@
 //! Board text as strokes and outlines. The stroke font itself is
 //! [`coppercraft_model::stroke_font`].
 
-use coppercraft_geom::{Point, pt};
+use coppercraft_geom::{Coord, Point, pt};
 pub use coppercraft_model::stroke_font::{strokes, strokes_spaced};
+
+/// The lines of `t` and the point in its own frame each starts from, before its angle: when it
+/// has a box whose width its words run past, the lines Altium wraps them to, one line apart up
+/// from `at`; otherwise the text as it is. Altium measures a box a little narrower, so words up
+/// to a tenth wider still fit on one line.
+pub fn text_lines(t: &coppercraft_model::pcb::Text) -> Vec<(String, Point)> {
+    use coppercraft_model::pcb::TextFont;
+    let Some(b) = t.text_box.filter(|b| b.width > 0) else { return vec![(t.text.clone(), Point::ZERO)] };
+    let measure = |s: &str| match &t.font {
+        TextFont::TrueType { family, bold, italic } => crate::ttf::advance_styled(s, family, *bold, *italic, t.height),
+        font => coppercraft_model::stroke_font::width_spaced(s, t.height, font.altium_spacing()),
+    };
+    let lines = coppercraft_model::sch::wrap_by(t.text.trim(), b.width * 11 / 10, measure);
+    if lines.len() <= 1 {
+        return vec![(t.text.clone(), Point::ZERO)];
+    }
+    let step = line_step(t);
+    let n = lines.len();
+    lines.into_iter().enumerate().map(|(i, line)| (line, pt(0, (n - 1 - i) as Coord * step))).collect()
+}
+
+/// The distance between two lines of `t` in a box.
+fn line_step(t: &coppercraft_model::pcb::Text) -> Coord {
+    t.height.max(1) * 3 / 2
+}
 
 /// A footprint's text as it lands on the board under `pl`: a part on the bottom side mirrors its
 /// text and turns it the other way. Plot the result with [`board_text`]. The layer is left as it
@@ -26,7 +51,10 @@ pub fn board_text(t: &coppercraft_model::pcb::Text) -> Vec<(Point, Point)> {
             .flat_map(|r| (0..r.len()).map(move |i| (r[i], r[(i + 1) % r.len()])))
             .collect();
     }
-    let segs = strokes_spaced(&t.text, t.height, t.mirror, t.font.altium_spacing());
+    let segs: Vec<(Point, Point)> = text_lines(t)
+        .into_iter()
+        .flat_map(|(line, off)| strokes_spaced(&line, t.height, t.mirror, t.font.altium_spacing()).into_iter().map(move |(a, b)| (a + off, b + off)))
+        .collect();
     let flip = upright(t, segs.iter().flat_map(|(a, b)| [*a, *b]));
     let at = |p: Point| t.at + flip.map_or(p, |c2| c2 - p).rotated(t.angle);
     segs.into_iter().map(|(a, b)| (at(a), at(b))).collect()
@@ -38,7 +66,15 @@ pub fn board_outline(t: &coppercraft_model::pcb::Text) -> Vec<coppercraft_geom::
     let coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } = &t.font else {
         return Vec::new();
     };
-    let polys = crate::ttf::outlines(&t.text, family, *bold, *italic, t.height, t.mirror);
+    let polys: Vec<coppercraft_geom::Polygon> = text_lines(t)
+        .into_iter()
+        .flat_map(|(line, off)| {
+            crate::ttf::outlines(&line, family, *bold, *italic, t.height, t.mirror).into_iter().map(move |p| coppercraft_geom::Polygon {
+                outline: p.outline.iter().map(|&q| q + off).collect(),
+                holes: p.holes.iter().map(|h| h.iter().map(|&q| q + off).collect()).collect(),
+            })
+        })
+        .collect();
     let flip = upright(t, polys.iter().flat_map(|p| p.outline.iter().copied()));
     let at = |p: &Point| t.at + flip.map_or(*p, |c2| c2 - *p).rotated(t.angle);
     polys
@@ -77,6 +113,42 @@ mod tests {
         // Text from Altium keeps one height a character: 16 characters, less the last gap and a
         // sixth for each of the three narrow ones.
         assert_eq!(plotted(TextFont::StrokeAltium), (16 * 6 - 2 - 3) * 200_000);
+    }
+
+    #[test]
+    fn boxed_text_wraps_to_its_width_and_stacks_its_lines() {
+        use coppercraft_geom::Rect;
+        use coppercraft_model::pcb::{Layer, Text, TextBox, TextFont};
+        let height = 1_000_000;
+        let word = "SHUTTER SYNC MODULE";
+        let t = Text { layer: Layer::TopOverlay, at: pt(2_000_000, 3_000_000), text: word.into(), height, stroke: 150_000, angle: 0.0, mirror: false, font: TextFont::StrokeAltium, text_box: None };
+        let plain = board_text(&t);
+        let r_plain: Rect = plain.iter().flat_map(|(a, b)| [*a, *b]).collect();
+        let wide = coppercraft_model::stroke_font::width_spaced(word, height, true) * 11 / 10;
+        let same = Text { text_box: Some(TextBox { width: wide, height: 5_000_000, justify: 3 }), ..t.clone() };
+        assert_eq!(board_text(&same), plain, "a box whose words fit on one line draws as before");
+        let width = coppercraft_model::stroke_font::width_spaced(word, height, true) / 2;
+        let boxed = Text { text_box: Some(TextBox { width, height: 5_000_000, justify: 3 }), ..t.clone() };
+        let lines = text_lines(&boxed);
+        assert!(lines.len() > 1, "{lines:?}");
+        for (line, _) in &lines {
+            assert!(coppercraft_model::stroke_font::width_spaced(line, height, true) <= width * 11 / 10, "{line:?}");
+        }
+        let r: Rect = board_text(&boxed).iter().flat_map(|(a, b)| [*a, *b]).collect();
+        assert!(r.width() < r_plain.width() && r.height() > r_plain.height(), "{r:?} vs {r_plain:?}");
+        assert!(r.max.x <= boxed.at.x + width * 11 / 10 + 2, "{r:?}");
+        assert!(r.min.y >= boxed.at.y && r.max.y <= boxed.at.y + 5_000_000, "{r:?}");
+        assert_eq!(boxed.text, word, "the stored text is left as typed");
+
+        let family = "Liberation Sans";
+        let font = TextFont::TrueType { family: family.into(), bold: false, italic: false };
+        let full = crate::ttf::advance_styled(word, family, false, false, height);
+        let tt = Text { font: font.clone(), text_box: Some(TextBox { width: full / 2, height: 5_000_000, justify: 3 }), ..t.clone() };
+        assert!(text_lines(&tt).len() > 1);
+        let tt_plain = Text { font, text_box: None, ..t.clone() };
+        let rt: Rect = board_outline(&tt).iter().flat_map(|p| p.outline.iter().copied()).collect();
+        let rp: Rect = board_outline(&tt_plain).iter().flat_map(|p| p.outline.iter().copied()).collect();
+        assert!(rt.width() < rp.width() && rt.height() > rp.height(), "{rt:?} vs {rp:?}");
     }
 
     #[test]

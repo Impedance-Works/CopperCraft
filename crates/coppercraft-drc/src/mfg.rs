@@ -67,12 +67,16 @@ pub(crate) fn ordered(a: &ItemRef, b: &ItemRef) -> (ItemRef, ItemRef) {
 /// turned to read.
 pub fn text_box(t: &Text, xf: Place) -> Option<Vec<Point>> {
     let t = &xf.words(t);
-    let r: Rect = match &t.font {
-        coppercraft_model::pcb::TextFont::Stroke | coppercraft_model::pcb::TextFont::StrokeAltium => font::strokes_spaced(&t.text, t.height, t.mirror, t.font.altium_spacing()).iter().flat_map(|(a, b)| [*a, *b]).collect(),
-        coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => {
-            shapes::ttf::outlines(&t.text, family, *bold, *italic, t.height, t.mirror).iter().flat_map(|p| p.outline.iter().copied()).collect()
-        }
-    };
+    let mut r = Rect::EMPTY;
+    for (line, off) in font::text_lines(t) {
+        let q: Rect = match &t.font {
+            coppercraft_model::pcb::TextFont::Stroke | coppercraft_model::pcb::TextFont::StrokeAltium => font::strokes_spaced(&line, t.height, t.mirror, t.font.altium_spacing()).iter().flat_map(|(a, b)| [*a + off, *b + off]).collect(),
+            coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => {
+                shapes::ttf::outlines(&line, family, *bold, *italic, t.height, t.mirror).iter().flat_map(|p| p.outline.iter().map(|&q| q + off)).collect()
+            }
+        };
+        r = r.union(q);
+    }
     if r.is_empty() {
         return None;
     }

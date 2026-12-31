@@ -879,7 +879,11 @@ pub fn fab_drawing(project: &Project, board_index: usize, date: &str) -> Result<
             match k {
                 pcb::Kind::Track { a, b, width, .. } => v.segments(&[(*a, *b)], v.len(*width).max(0.4), INK),
                 pcb::Kind::Arc { arc, width, .. } => v.polyline(&arc.flatten(coppercraft_geom::mm(0.01)), v.len(*width).max(0.4), INK, 255, false),
-                pcb::Kind::Text(t) => v.text(&t.text, t.at, t.height, t.angle, t.mirror, (0.0, 0.0), v.len(t.stroke).max(0.4), INK),
+                pcb::Kind::Text(t) => {
+                    for (line, off) in coppercraft_gerber::font::text_lines(t) {
+                        v.text(&line, t.at + off.rotated(t.angle), t.height, t.angle, t.mirror, (0.0, 0.0), v.len(t.stroke).max(0.4), INK);
+                    }
+                }
                 _ => {}
             }
         }
