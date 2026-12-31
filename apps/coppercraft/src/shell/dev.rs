@@ -247,8 +247,6 @@ impl Shell {
     }
 
     fn dev_clicks(&mut self, ctx: &egui::Context) {
-        let zoom = self.docs.get(self.active).map(|d| d.zoom).unwrap_or(0.1);
-        let tol = (8.0 / zoom * crate::view::NM_PER_MIL) as coppercraft_model::geom::Coord;
         if let Err(why) = self.dev.clicks.iter().try_for_each(|c| lint(c.trim())) {
             return self.dev_refuse(why);
         }
@@ -257,6 +255,9 @@ impl Shell {
             if slow_frame_ms().is_some() {
                 eprintln!("COPPERCRAFT_SHOT: frame {} runs step {c}, {:.3} s into the run", self.dev.frame, self.dev.start.map_or(0.0, |s| s.elapsed().as_secs_f32()));
             }
+            // Read for each step: a `view:` before it changes how far a click reaches.
+            let zoom = self.docs.get(self.active).map(|d| d.zoom).unwrap_or(0.1);
+            let tol = (8.0 / zoom * crate::view::NM_PER_MIL) as coppercraft_model::geom::Coord;
             if let Err(why) = self.dev_step(c.trim(), &mut steps, tol) {
                 return self.dev_refuse(why);
             }
@@ -756,6 +757,18 @@ mod tests {
         assert!(matches!(&s.tool, Tool::Shape { points, rect: true } if points.is_empty()));
         run(&mut s, "r");
         assert!(s.tool == Tool::Select);
+    }
+
+    #[test]
+    fn a_click_after_a_view_step_reaches_as_far_as_that_zoom_shows() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
+        s.session.run("pcb.place.pad", serde_json::json!({"board": 0, "name": "1", "at": ["2000mil", "2000mil"], "size": ["0.5mm", "0.5mm"], "shape": "round", "net": "A"})).unwrap();
+        s.docs[s.active].zoom = 0.05;
+        // 40 mil from the pad is 120 pixels at 3 pixels per mil: the track starts where clicked.
+        run(&mut s, "view:2000,2000,3;cmd:pcb.route.interactive;2040,2000");
+        let pad = coppercraft_model::geom::pt(50_800_000, 50_800_000);
+        assert!(matches!(&s.tool, Tool::Route { points, .. } if points.first().is_some_and(|p| *p != pad)), "the start jumped to the pad");
     }
 
     #[test]
