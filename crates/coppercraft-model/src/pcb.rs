@@ -1011,7 +1011,7 @@ impl Board {
             classes: self.classes.clone(), component_classes: self.component_classes.clone(), pairs: self.pairs.clone(), pair_classes: self.pair_classes.clone(),
             pad_classes: self.pad_classes.clone(), polygon_classes: self.polygon_classes.clone(), schematic_constraints: self.schematic_constraints.clone(),
             options: self.options.clone(), rules: self.rules.clone(), fab: self.fab.clone(), arrays: self.arrays.clone(), copied: self.copied.clone(),
-            unions: self.unions.clone(), tunings: self.tunings.clone(), stripped: self.stripped.clone(), keepout_kinds: self.keepout_kinds.clone(), own_settings: self.own_settings.clone(), tables: self.tables.clone(),
+            unions: self.unions.clone(), tunings: self.tunings.clone(), stripped: self.stripped.clone(), keepout_kinds: self.keepout_kinds.clone(), own_settings: self.own_settings.clone(), locked: self.locked.clone(), tables: self.tables.clone(),
             impedance: self.impedance.clone(), imported: self.imported, not_held: self.not_held.clone(),
         }
     }
@@ -1080,6 +1080,9 @@ pub struct Board {
     /// Tracks whose Altium file has settings for them alone. One not named here has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub own_settings: Vec<OwnSettings>,
+    /// Board objects that are locked. One not named here is unlocked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locked: Vec<Locked>,
     /// Polygon pours put aside by Tools > Polygon Pours > Shelve: not drawn, plotted or checked
     /// until restored. They keep their outline, net and settings but no fill.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1173,6 +1176,13 @@ pub struct OwnSettings {
     pub id: Id,
 }
 
+/// A board object (`id`) that is locked: moves and edits leave it where it is. Tracks, arcs, vias,
+/// fills and pours can be locked.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Locked {
+    pub id: Id,
+}
+
 /// A kind of object a keepout can keep out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1249,6 +1259,23 @@ impl Item {
 }
 
 impl Board {
+    /// Whether board object `id` is locked.
+    pub fn is_locked(&self, id: Id) -> bool {
+        self.locked.iter().any(|l| l.id == id)
+    }
+
+    /// Lock board object `id`, or unlock it.
+    pub fn set_locked(&mut self, id: Id, on: bool) {
+        if on {
+            if !self.is_locked(id) {
+                self.locked.push(Locked { id });
+            }
+        } else {
+            self.locked.retain(|l| l.id != id);
+        }
+        self.locked.sort_by_key(|l| l.id);
+    }
+
     /// Every net number on the board: free items, shelved pours and footprint primitives.
     pub fn each_net(&mut self, mut f: impl FnMut(&mut Option<NetId>)) {
         let items = self.items.iter_mut().chain(self.shelved.iter_mut()).map(|i| &mut **i).chain(self.components.iter_mut().flat_map(|c| c.footprint.items.iter_mut()));

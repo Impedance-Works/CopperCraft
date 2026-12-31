@@ -448,6 +448,7 @@ pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
             // Inner pads removed on the board stay removed on its copies.
             out.keepout_kinds.extend(child.keepout_kinds.iter().filter_map(|k| Some(KeepOutKinds { id: *ids.get(&k.id)?, ..k.clone() })));
             out.stripped.extend(child.stripped.iter().filter_map(|s| Some(Stripped { id: *ids.get(&s.id)?, ..s.clone() })));
+            out.locked.extend(child.locked.iter().filter_map(|l| Some(crate::pcb::Locked { id: *ids.get(&l.id)? })));
         }
     }
     if shows_values(&out) {
