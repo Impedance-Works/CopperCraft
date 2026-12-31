@@ -45,6 +45,30 @@ fn refused(files: &[(&str, &str)], what: &[&str]) {
     assert!(what.iter().all(|w| e.contains(w)), "{e}");
 }
 
+fn sparse(path: &std::path::Path) {
+    let file = std::fs::File::create(path).unwrap();
+    file.set_len(crate::util::MAX_FILE_BYTES + 1).unwrap();
+}
+
+#[test]
+fn files_over_the_size_limit_are_refused_before_reading() {
+    let d = dir();
+    let board = d.join("b.kicad_pcb");
+    sparse(&board);
+    let e = import_project(&board).unwrap_err();
+    assert!(e.contains("b.kicad_pcb") && e.contains(&(crate::util::MAX_FILE_BYTES + 1).to_string()) && e.contains("limit") && e.contains("import again"), "{e}");
+    let board = d.join("p.kicad_pcb");
+    sparse(&board);
+    sparse(&d.join("p.kicad_pro"));
+    let e = import_project(&board).unwrap_err();
+    assert!(e.contains("p.kicad_pro") && e.contains("too large") && e.contains(&format!("{} bytes", crate::util::MAX_FILE_BYTES)), "{e}");
+    let sheet = d.join("s.kicad_sch");
+    sparse(&sheet);
+    let e = import_project(&sheet).unwrap_err();
+    assert!(e.contains("s.kicad_sch") && e.contains("too large"), "{e}");
+    std::fs::remove_dir_all(&d).ok();
+}
+
 #[test]
 fn versions_are_told_apart() {
     refused(&[("b.kicad_pcb", &board(20_221_018, ""))], &["b.kicad_pcb", "KiCad 7 or older", "open it in KiCad 10, save it"]);

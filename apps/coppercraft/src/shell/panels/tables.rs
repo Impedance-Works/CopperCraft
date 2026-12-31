@@ -79,7 +79,7 @@ fn sheet_item(k: &sch::Kind) -> (&str, Option<Point>) {
         sch::Kind::Port(p) => (&p.name, Some(p.at)),
         sch::Kind::SheetSymbol(s) => (&s.name, Some(s.at)),
         sch::Kind::HarnessConnector(c) => (&c.type_name, Some(c.at)),
-        sch::Kind::SignalHarness { points, name } => (name, points.first().copied()),
+        sch::Kind::SignalHarness { points, name, .. } => (name, points.first().copied()),
         sch::Kind::Text(t) => (&t.text, Some(t.at)),
         sch::Kind::Shape(sh) => ("", Some(sh.bbox().min)),
         sch::Kind::TextFrame(f) => (f.text.lines().next().unwrap_or_default(), Some(f.a)),

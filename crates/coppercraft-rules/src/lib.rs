@@ -3,10 +3,10 @@
 //! - [`Rule`]: one rule, stored as its ordered `KEY=VALUE` pairs so it round-trips exactly, with
 //!   typed accessors ([`Rule::values`]) for every Altium rule kind ([`RuleKind`]).
 //! - [`RulFile`]: `.RUL` export files, lossless. PcbDoc Rules6 records convert with
-//!   [`Rule::from_props`] / [`Rule::to_props`].
+//!   [`Rule::from_props`] / [`Rule::props`].
 //! - [`Query`]: Altium scope expressions, evaluated against any [`ObjectInfo`].
 //! - [`Clearances`]: the gap the Clearance rules ask between two objects.
-//! - [`RuleSet`]: priority resolution ([`RuleSet::applicable`]) and Altium's default rules.
+//! - [`RuleSet`]: priority resolution ([`applicable`]) and Altium's default rules.
 
 pub mod clearance;
 pub mod kind;

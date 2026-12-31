@@ -10,6 +10,8 @@ const TOL: Coord = 300_000;
 /// A 20 mm track on net A tuned to `target`, selected.
 pub(in crate::shell) fn shell(target: &str, amplitude: Option<&str>) -> (Shell, u64) {
     let mut s = Shell::new(&egui::Context::default(), None);
+    // Every step has its answer at once, whatever else the machine is doing.
+    s.tune.wait.0 = std::time::Duration::from_secs(60);
     for (name, x) in [("a", "0mm"), ("b", "20mm")] {
         s.session.run("pcb.place.pad", json!({"board": 0, "name": name, "at": [x, "0mm"], "size": ["0.25mm", "0.25mm"], "shape": "round", "net": "A"})).unwrap();
     }
@@ -131,4 +133,29 @@ fn two_patterns_selected_show_no_handles() {
     s.drag_begin(b.start, TOL);
     assert!(s.tune.held.is_none());
     s.drag_end(b.start);
+}
+
+#[test]
+fn a_slow_check_does_not_hold_up_the_drag_and_release_waits_for_it() {
+    let (mut s, id) = shell("26mm", None);
+    s.tune.wait.0 = std::time::Duration::ZERO;
+    let was = base(&s, id);
+    let step = s.session.project.boards[0].tuning(Id(id)).unwrap().settings.amplitude_step;
+    let target = ((was.amplitude as f64 / step as f64).round() as i64 + 5) * step;
+    let (from, to) = (was.amplitude_at(), was.amplitude_point(target));
+    s.drag_begin(from, TOL);
+    s.drag_preview(to);
+    let h = s.tune.held.as_ref().unwrap();
+    assert_eq!(h.shown(), Some(Change::Amplitude(target)), "the preview follows the pointer");
+    let ctx = egui::Context::default();
+    let began = std::time::Instant::now();
+    while s.tune.held.as_ref().unwrap().unanswered && began.elapsed().as_secs() < 60 {
+        s.tune_poll(&ctx);
+        std::thread::yield_now();
+    }
+    assert_eq!(s.tune.held.as_ref().unwrap().good, Some(Change::Amplitude(target)), "the answer arrives with the pointer at rest");
+    s.drag_preview(was.amplitude_point(target + step));
+    s.drag_end(was.amplitude_point(target + step));
+    assert_eq!(s.session.project.boards[0].tuning(Id(id)).unwrap().settings.amplitude, target + step);
+    assert_eq!(s.session.undo.len(), 1);
 }

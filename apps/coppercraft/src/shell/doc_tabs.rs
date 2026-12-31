@@ -533,7 +533,7 @@ impl Shell {
     /// Close the tab at `i`; a sheet or board stays in the project, a part closes its editor.
     fn dt_close(&mut self, i: usize) {
         let Some(d) = self.docs.get(i) else { return };
-        let (kind, page) = (d.kind, d.page);
+        let (kind, page, design) = (d.kind, d.page, d.sheet().or(d.board()));
         if self.oj_is(i) {
             self.oj_close(i);
         } else if self.gv_is(i) {
@@ -546,7 +546,7 @@ impl Shell {
             self.bom_close();
         } else {
             match page {
-                Page::Design(index) => self.pn_close_doc(kind, index),
+                Page::Design(_) => if let Some(index) = design { self.pn_close_doc(kind, index) },
                 Page::Part(index) => {
                     if let Some(part) = self.session.editing.get(index) {
                         let id = part.id.clone();

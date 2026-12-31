@@ -37,7 +37,10 @@ outdir=${{out%/*}}
     let tmp = dir.join("kicad-cli.tmp");
     std::fs::write(&tmp, script).unwrap();
     std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::fs::rename(&tmp, &path).unwrap();
+    // Copied by another process: a file this one had open for writing can still be open in a child
+    // another test is just starting, and Linux then refuses to run it ("Text file busy").
+    assert!(std::process::Command::new("cp").arg("-p").arg(&tmp).arg(&path).status().unwrap().success());
+    std::fs::remove_file(&tmp).unwrap();
     path
 }
 

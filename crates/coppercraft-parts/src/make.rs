@@ -1,8 +1,9 @@
 //! Making a part that is not in the library: a pin table becomes a symbol, a generator name
 //! becomes a footprint, and the two are checked against each other.
 
-use crate::generate::{Side, footprint_for, ic_symbol};
-use crate::{Part, pin_type_name};
+use crate::generate::{Side, ic_symbol};
+use crate::pintable::is_ground;
+use crate::Part;
 use coppercraft_model::pcb::{Footprint, Kind};
 use coppercraft_model::sch::{PinType, Symbol};
 use coppercraft_model::{Param, geom::mil};
@@ -64,13 +65,6 @@ impl Kind2 {
             Kind2::Passive | Kind2::Nc => PinType::Passive,
         }
     }
-}
-
-fn is_ground(name: &str) -> bool {
-    let n = name.to_ascii_uppercase();
-    ["GND", "VSS", "AGND", "DGND", "PGND", "EP", "PAD", "THERMAL"].iter().any(|g| n == *g || n.starts_with(g) && n[g.len()..].chars().all(|c| !c.is_alphabetic()))
-        || n.starts_with("GND")
-        || n.starts_with("VSS")
 }
 
 fn is_supply(name: &str) -> bool {
@@ -289,15 +283,6 @@ pub fn make_part(mut r: Recipe) -> Result<Part, String> {
     Ok(Part { id, mpn: r.mpn, manufacturer: r.manufacturer, description: r.description, prefix, params, symbol, footprint: r.footprint, datasheet: ds, ..Default::default() })
 }
 
-/// A footprint from a generator, with the error text ready to show.
-pub fn generated(generator: &str, params: &serde_json::Value) -> Result<Footprint, String> {
-    footprint_for(generator, params)
-}
-
-pub fn kind_name(p: PinType) -> &'static str {
-    pin_type_name(p)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -309,6 +294,15 @@ mod tests {
         assert_eq!(p[0].kind, Kind2::PowerIn);
         assert_eq!(g, vec!["1", "3"]);
         assert!(parse_pin_table("1, A, wobble").unwrap_err().contains("line 1"));
+    }
+
+    #[test]
+    fn negative_supplies_and_ground_names_are_guessed_as_power() {
+        for name in ["VEE", "V-", "0V", "AGND", "THERMAL", "GND", "VSS", "EP", "PAD", "GROUND"] {
+            assert_eq!(guess_kind(name), Kind2::PowerIn, "{name}");
+        }
+        let (p, _) = parse_pin_table("1, VEE\n2, V-\n3, 0V").unwrap();
+        assert!(p.iter().all(|r| r.kind == Kind2::PowerIn));
     }
 
     #[test]

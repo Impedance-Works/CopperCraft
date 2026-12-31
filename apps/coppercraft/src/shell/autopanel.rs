@@ -1,6 +1,7 @@
 //! Panels that come forward by themselves, from ui/panel_triggers.txt: Properties when a tool
 //! starts or changes, a part is picked to place, or something is selected, Messages when a check or export set reports errors. Each
-//! fires on the change, not every frame, so a tab the user picks afterwards stays picked.
+//! fires on the change, not every frame, so a tab the user picks afterwards stays picked. Agents in
+//! front of the same tabs stays there.
 
 use super::Shell;
 use super::msgs::{Kind, Sev};
@@ -80,7 +81,7 @@ impl Shell {
         }
         self.auto = Auto { tool, selected, error, messages };
         for p in show {
-            self.show_panel(&p);
+            self.dock_offer(&p);
         }
     }
 }
@@ -99,7 +100,7 @@ mod tests {
         s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
         let shown = |s: &mut Shell| {
             s.auto_panels();
-            std::mem::take(&mut s.dock_requests).into_iter().filter_map(|r| if let super::super::docking::Request::Show(p) = r { Some(p) } else { None }).collect::<Vec<_>>()
+            std::mem::take(&mut s.dock_requests).into_iter().filter_map(|r| if let super::super::docking::Request::Offer(p) | super::super::docking::Request::Show(p) = r { Some(p) } else { None }).collect::<Vec<_>>()
         };
         shown(&mut s);
         // A route tool brings Properties forward once, not every frame.

@@ -241,7 +241,7 @@ fn use_closed(s: &mut Session, id: &str, v: Value) -> Result<Value> {
     Ok(out)
 }
 
-cmd!(PART_FOOTPRINT_USE, "part.footprint.use", "Choose Footprint", "Link a part to an existing footprint: `from` is a library part id, a footprint name (refused, naming the parts, when footprints with different pads have it; `library`, as footprint.list gives it, says which is meant), a `.kicad_mod` file, or \"\" for no footprint. Its real pads and drawing are taken. The answer names pins with no pad, pads with no pin, and what of a `.kicad_mod` file has no equivalent here. The part becomes Unverified. A part open in the editor is changed there, so save it with part.save; one that is not open is saved in its library at once, and `path` says where.", edits: true, effect: Files,
+cmd!(PART_FOOTPRINT_USE, "part.footprint.use", "Choose Footprint", "Link a part to an existing footprint: `from` is a library part id, a footprint name (refused, naming the parts, when footprints with different pads have it; `library`, as footprint.list gives it, says which is meant), a `.kicad_mod` file, or \"\" for no footprint. Its real pads and drawing are taken. The answer names pins with no pad, pads with no pin, and what of a `.kicad_mod` file has no equivalent here. A `.kicad_mod` file over 1 GB is refused before it is read, naming the file, its size and the limit. The part becomes Unverified. A part open in the editor is changed there, so save it with part.save; one that is not open is saved in its library at once, and `path` says where.", edits: true, effect: Files,
     example: json!({"part": "RES-0603-WIDE", "from": "RES-0805"}),
     run: |s, v| {
         #[derive(Deserialize)]

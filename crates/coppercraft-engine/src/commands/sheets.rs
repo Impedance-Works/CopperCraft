@@ -706,7 +706,7 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                 }
                 _ => return Err(unknown("harness connector", "type, side, width, height, at, rename_entry as [from, to]")),
             },
-            sch::Kind::SignalHarness { points, name } => match key.as_str() {
+            sch::Kind::SignalHarness { points, name, .. } => match key.as_str() {
                 "name" | "text" => *name = val("name", val_)?,
                 "at" => {
                     let to = at_of(val_)?;
