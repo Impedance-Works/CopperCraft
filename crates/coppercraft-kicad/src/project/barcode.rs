@@ -196,7 +196,7 @@ impl Cx<'_> {
             let below = height / 2 + height_of_text + height_of_text / 2;
             let at = centre + pt(0, -below).rotated(angle);
             let stroke = (height_of_text as f64 * 0.15).round() as i64;
-            let t = Text { layer, at, text, height: height_of_text, stroke, angle, mirror: false, font: TextFont::Stroke, text_box: None };
+            let t = Text { layer, at, text, height: height_of_text, width: None, stroke, angle, mirror: false, font: TextFont::Stroke, text_box: None };
             out.push(self.item(uuid, Kind::Text(t), None));
         }
         out

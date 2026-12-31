@@ -130,7 +130,7 @@ fn middle(text: &str, s: &Style) -> Point {
                 put(b);
             }
         } else {
-            let t = Text { layer: Layer::TopOverlay, at: Point::ZERO, text: text.into(), height: s.height, stroke: s.stroke, angle: 0.0, mirror: s.mirror, font: s.font.clone(), text_box: None };
+            let t = Text { layer: Layer::TopOverlay, at: Point::ZERO, text: text.into(), height: s.height, width: (s.width != s.height).then_some(s.width), stroke: s.stroke, angle: 0.0, mirror: s.mirror, font: s.font.clone(), text_box: None };
             for p in coppercraft_shapes::font::board_outline(&t) {
                 for p in p.outline.iter().chain(p.holes.iter().flatten()) {
                     put(*p);
