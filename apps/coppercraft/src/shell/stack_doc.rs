@@ -59,11 +59,6 @@ impl Shell {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn dt_close_for_test(&mut self, i: usize) {
-        self.st_close(i);
-    }
-
     /// The editor of a stack tab. False when the active tab is not one.
     pub(super) fn st_canvas(&mut self, ui: &mut Ui) -> bool {
         if !self.st_is(self.active) {

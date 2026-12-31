@@ -167,6 +167,7 @@ mod turn;
 mod two_points;
 mod top_row;
 mod summary;
+mod text;
 mod outjob_doc;
 mod drc_doc;
 mod gerber_doc;

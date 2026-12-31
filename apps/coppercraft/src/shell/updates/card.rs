@@ -2,6 +2,7 @@
 //! only said when there is something to know: a download, an update that waits, a new version that runs.
 
 use super::super::dialog::{bar, button, main_button};
+use super::super::text::sentence;
 use super::super::{Shell, recovery::After};
 use super::{Kind, UPGRADE, View, amount};
 use coppercraft_update::State;
@@ -199,12 +200,6 @@ fn body(card: &Card, view: &View, installs: bool) -> String {
         Card::Failed(why) => sentence(why),
     };
     built.map(|at| format!("Built {at}. {text}")).unwrap_or(text)
-}
-
-fn sentence(text: &str) -> String {
-    let text = text.trim_end_matches('.');
-    let mut letters = text.chars();
-    letters.next().map(|first| format!("{}{}.", first.to_uppercase(), letters.as_str())).unwrap_or_default()
 }
 
 fn draw(ctx: &egui::Context, area: Rect, card: &Card, view: &View, installs: bool) -> Option<Act> {
