@@ -8,7 +8,8 @@
 use coppercraft_3d::{Material, Models, Source, What};
 use coppercraft_model::Project;
 use std::collections::HashMap;
-use std::fmt::Write;
+use std::hash::{BuildHasher, RandomState};
+use std::io::Write;
 
 /// A real the way STEP writes it: always with a decimal point, never `-0`.
 fn num(v: f64) -> String {
@@ -21,26 +22,41 @@ fn text(s: &str) -> String {
     s.chars().map(|c| if c == '\'' { "''".to_string() } else if c.is_ascii() && !c.is_ascii_control() && c != '\\' { c.to_string() } else { "_".to_string() }).collect()
 }
 
-struct Data {
-    out: String,
+/// The file as it is written. The entities go straight to `out` and are not kept: a big board's
+/// file is several gigabytes.
+struct Data<'a> {
+    out: &'a mut dyn Write,
     n: usize,
-    /// Entities written once and shared: points and directions.
-    shared: HashMap<String, usize>,
+    /// Entities written once and shared (points and directions), by two hashes of their text:
+    /// there are millions, and the texts themselves would take about a gigabyte.
+    shared: HashMap<(u64, u64), usize>,
+    hashers: (RandomState, RandomState),
+    bytes: u64,
+    solids: usize,
+    /// The first write that failed; nothing is written after it.
+    failed: Option<std::io::Error>,
 }
 
-impl Data {
+impl Data<'_> {
+    fn put(&mut self, text: &str) {
+        if self.failed.is_none() {
+            self.failed = self.out.write_all(text.as_bytes()).err();
+            self.bytes += text.len() as u64;
+        }
+    }
     fn add(&mut self, entity: &str) -> usize {
         self.n += 1;
-        let _ = writeln!(self.out, "#{}={entity};", self.n);
+        self.put(&format!("#{}={entity};\n", self.n));
         self.n
     }
     /// Like `add`, but an identical entity written before is reused.
     fn uniq(&mut self, entity: &str) -> usize {
-        if let Some(id) = self.shared.get(entity) {
+        let key = (self.hashers.0.hash_one(entity), self.hashers.1.hash_one(entity));
+        if let Some(id) = self.shared.get(&key) {
             return *id;
         }
         let id = self.add(entity);
-        self.shared.insert(entity.to_string(), id);
+        self.shared.insert(key, id);
         id
     }
 }
@@ -76,7 +92,7 @@ fn unit(a: V) -> V {
 
 /// A mesh as one solid per connected piece (triangles that share a point): a shell with two
 /// separate pieces in it is read by CAD kernels as a solid with a void, with a negative volume.
-fn solid_breps(d: &mut Data, name: &str, m: &cad_mesh::Mesh) -> Vec<usize> {
+fn solid_breps(d: &mut Data<'_>, name: &str, m: &cad_mesh::Mesh) -> Vec<usize> {
     let mut id: HashMap<[i64; 3], usize> = HashMap::new();
     let pt: Vec<usize> = m.positions.iter().map(|p| { let n = id.len(); *id.entry([(p.x * 1e6).round() as i64, (p.y * 1e6).round() as i64, (p.z * 1e6).round() as i64]).or_insert(n) }).collect();
     let mut root: Vec<usize> = (0..id.len()).collect();
@@ -144,7 +160,7 @@ fn solid_breps(d: &mut Data, name: &str, m: &cad_mesh::Mesh) -> Vec<usize> {
 /// faces and straight edges are what every CAD reader takes (a bare `FACE` with no surface is
 /// not read by OpenCascade). Returns the `MANIFOLD_SOLID_BREP`'s id, or none when the mesh has
 /// no faces.
-fn solid_brep_of(d: &mut Data, name: &str, m: &cad_mesh::Mesh) -> Option<usize> {
+fn solid_brep_of(d: &mut Data<'_>, name: &str, m: &cad_mesh::Mesh) -> Option<usize> {
     let mut welded: HashMap<[i64; 3], usize> = HashMap::new();
     let mut coords: Vec<V> = vec![];
     let mut corner: Vec<usize> = Vec::with_capacity(m.positions.len());
@@ -229,7 +245,7 @@ fn solid_brep_of(d: &mut Data, name: &str, m: &cad_mesh::Mesh) -> Option<usize> 
                     let id = match edge.get(&key) {
                         Some(id) => *id,
                         None => {
-                            let mut vp = |d: &mut Data, i: usize| *vertex.entry(i).or_insert_with(|| {
+                            let mut vp = |d: &mut Data<'_>, i: usize| *vertex.entry(i).or_insert_with(|| {
                                 let p = d.uniq(&format!("CARTESIAN_POINT('',({},{},{}))", num(coords[i][0]), num(coords[i][1]), num(coords[i][2])));
                                 d.add(&format!("VERTEX_POINT('',#{p})"))
                             });
@@ -263,6 +279,7 @@ fn solid_brep_of(d: &mut Data, name: &str, m: &cad_mesh::Mesh) -> Option<usize> 
         }
     }
     let shell = d.add(&format!("CLOSED_SHELL('',({}))", refs(&faces)));
+    d.solids += 1;
     Some(d.add(&format!("MANIFOLD_SOLID_BREP('{}',#{shell})", text(name))))
 }
 
@@ -371,25 +388,90 @@ fn rigid(a: &[V], b: &[V]) -> Option<[V; 3]> {
     a.iter().zip(b).all(|(p, q)| len(sub(moved(*p), *q)) < 1e-4).then_some([shift, unit(ez), unit(ex)])
 }
 
-/// Write the assembled board `bi` as a STEP file. `variant` decides which parts are fitted.
-pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, warnings: &mut Vec<String>) -> Result<String, String> {
+/// The whole file as text, for the tests here, which read it back.
+#[cfg(test)]
+pub(crate) fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, warnings: &mut Vec<String>) -> Result<String, String> {
     write_with(project, bi, variant, when, warnings, &coppercraft_models::StepModels::new(project))
 }
 
-/// [`write`] with a source of part 3D models: a part whose model `models` can tessellate is
-/// placed from it, the others are built from their footprints. [`write`] reads the project's embedded models and the STEP files its footprints name.
-pub fn write_with(project: &Project, bi: usize, variant: Option<&str>, when: &str, warnings: &mut Vec<String>, models: &dyn Models) -> Result<String, String> {
-    let mut board = project.boards.get(bi).map(|x| &**x).ok_or_else(|| format!("no board {bi}"))?.clone();
-    let rows = crate::Rows::build(project, Some(&board), variant).map_err(|e| e.to_string())?;
+/// [`write`] with another source of part 3D models.
+#[cfg(test)]
+pub(crate) fn write_with(project: &Project, bi: usize, variant: Option<&str>, when: &str, warnings: &mut Vec<String>, models: &dyn Models) -> Result<String, String> {
+    let mut out = vec![];
+    write_to(project, bi, variant, when, warnings, models, &mut out).map_err(|e| e.to_string())?;
+    String::from_utf8(out).map_err(|e| e.to_string())
+}
+
+/// Colours: one style chain per distinct colour, a `STYLED_ITEM` per solid. Returns the items.
+fn colours(d: &mut Data<'_>, solids: &[(usize, (u8, u8, u8), bool)]) -> Vec<usize> {
+    let mut style_of: HashMap<(u8, u8, u8), usize> = HashMap::new();
+    let mut styled = vec![];
+    for (brep, rgb, _) in solids {
+        let psa = match style_of.get(rgb) {
+            Some(s) => *s,
+            None => {
+                let c = d.add(&format!("COLOUR_RGB('',{},{},{})", num(f64::from(rgb.0) / 255.0), num(f64::from(rgb.1) / 255.0), num(f64::from(rgb.2) / 255.0)));
+                let fac = d.add(&format!("FILL_AREA_STYLE_COLOUR('',#{c})"));
+                let fas = d.add(&format!("FILL_AREA_STYLE('',(#{fac}))"));
+                let sfa = d.add(&format!("SURFACE_STYLE_FILL_AREA(#{fas})"));
+                let sss = d.add(&format!("SURFACE_SIDE_STYLE('',(#{sfa}))"));
+                let ssu = d.add(&format!("SURFACE_STYLE_USAGE(.BOTH.,#{sss})"));
+                let psa = d.add(&format!("PRESENTATION_STYLE_ASSIGNMENT((#{ssu}))"));
+                style_of.insert(*rgb, psa);
+                psa
+            }
+        };
+        styled.push(d.add(&format!("STYLED_ITEM('',(#{psa}),#{brep})")));
+    }
+    styled
+}
+
+/// What [`write_to`] wrote.
+pub struct Written {
+    pub bytes: u64,
+    pub solids: usize,
+}
+
+/// Why [`write_to`] stopped.
+#[derive(Debug)]
+pub enum Failed {
+    /// The board cannot be exported; nothing was written to the file that is worth keeping.
+    Refused(String),
+    Write(std::io::Error),
+}
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Failed::Refused(why) => f.write_str(why),
+            Failed::Write(e) => write!(f, "could not write the STEP file: {e}"),
+        }
+    }
+}
+
+/// Write the assembled board `bi` as a STEP file into `out`, entity by entity: a big board's file is
+/// several gigabytes and is never held in memory. `variant` decides which parts are fitted. A part
+/// whose 3D model `models` can tessellate is placed from it, the others are built from their
+/// footprints. Give a buffered writer. On an error what `out` holds is not a whole file.
+pub fn write_to(project: &Project, bi: usize, variant: Option<&str>, when: &str, warnings: &mut Vec<String>, models: &dyn Models, out: &mut dyn Write) -> Result<Written, Failed> {
+    let refused = |why: &str| Failed::Refused(why.to_string());
+    let mut board = project.boards.get(bi).map(|x| &**x).ok_or_else(|| Failed::Refused(format!("no board {bi}")))?.clone();
+    let rows = crate::Rows::build(project, Some(&board), variant).map_err(|e| Failed::Refused(e.to_string()))?;
     rows.say(false, warnings);
     let mut fitted = rows.by_index().into_iter().map(|l| l.fitted);
     board.components.retain(|_| fitted.next().unwrap_or(true));
     if board.outline.is_empty() {
-        return Err("the board has no outline, so there is no board body to export (draw a board shape first)".into());
+        return Err(refused("the board has no outline, so there is no board body to export (draw a board shape first)"));
     }
     let b3 = coppercraft_3d::build(&board, models);
 
-    let mut d = Data { out: String::new(), n: 0, shared: HashMap::new() };
+    let name = if project.name.is_empty() { board.name.as_str() } else { project.name.as_str() };
+    let mut d = Data { out, n: 0, shared: HashMap::new(), hashers: Default::default(), bytes: 0, solids: 0, failed: None };
+    d.put(&format!(
+        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('CopperCraft assembled board: laminate and component bodies as solid B-reps'),'2;1');\nFILE_NAME('{}.step','{}',('CopperCraft'),(''),'CopperCraft','CopperCraft','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN {{ 1 0 10303 214 1 1 1 1 }}'));\nENDSEC;\nDATA;\n",
+        text(name),
+        text(when)
+    ));
     // Parts that are rotated and moved copies of each other (the same footprint or model, as the
     // resistors of one size are) are written once and placed: a mapped item for each occurrence.
     let mut points: Vec<Vec<V>> = vec![vec![]; b3.bodies.len()];
@@ -413,6 +495,7 @@ pub fn write_with(project: &Project, bi: usize, variant: Option<&str>, when: &st
             None => firsts.push(i),
         }
     }
+    drop((points, shape));
     let mut solids: Vec<(usize, (u8, u8, u8), bool)> = vec![];
     let mut source: HashMap<usize, Vec<usize>> = HashMap::new();
     let mut board_body = false;
@@ -447,7 +530,7 @@ pub fn write_with(project: &Project, bi: usize, variant: Option<&str>, when: &st
         }
     }
     if !board_body {
-        return Err("the board outline encloses no area, so there is no board body to export".into());
+        return Err(refused("the board outline encloses no area, so there is no board body to export"));
     }
     if generated > 0 {
         warnings.push(format!("{generated} component bodies are built from their footprints (no 3D model was available for them)"));
@@ -456,32 +539,12 @@ pub fn write_with(project: &Project, bi: usize, variant: Option<&str>, when: &st
         warnings.push(format!("{} (footprint {}): {} of its 3D models could not be read and are left out; set the folder variable its path names, or attach a STEP file to the part (part.model.set)", i.designator, c.footprint.name, i.unread));
     }
 
-    // Colours: one style chain per distinct colour, a STYLED_ITEM per solid.
-    let mut style_of: HashMap<(u8, u8, u8), usize> = HashMap::new();
-    let mut styled = vec![];
-    for (brep, rgb, _) in &solids {
-        let psa = match style_of.get(rgb) {
-            Some(s) => *s,
-            None => {
-                let c = d.add(&format!("COLOUR_RGB('',{},{},{})", num(f64::from(rgb.0) / 255.0), num(f64::from(rgb.1) / 255.0), num(f64::from(rgb.2) / 255.0)));
-                let fac = d.add(&format!("FILL_AREA_STYLE_COLOUR('',#{c})"));
-                let fas = d.add(&format!("FILL_AREA_STYLE('',(#{fac}))"));
-                let sfa = d.add(&format!("SURFACE_STYLE_FILL_AREA(#{fas})"));
-                let sss = d.add(&format!("SURFACE_SIDE_STYLE('',(#{sfa}))"));
-                let ssu = d.add(&format!("SURFACE_STYLE_USAGE(.BOTH.,#{sss})"));
-                let psa = d.add(&format!("PRESENTATION_STYLE_ASSIGNMENT((#{ssu}))"));
-                style_of.insert(*rgb, psa);
-                psa
-            }
-        };
-        styled.push(d.add(&format!("STYLED_ITEM('',(#{psa}),#{brep})")));
-    }
+    let styled = colours(&mut d, &solids);
 
     // The product and the representation that holds every solid.
     let app = d.add("APPLICATION_CONTEXT('automotive design')");
     d.add(&format!("APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#{app})"));
     let mech = d.add(&format!("MECHANICAL_CONTEXT('none',#{app},'mechanical')"));
-    let name = if project.name.is_empty() { board.name.as_str() } else { project.name.as_str() };
     let product = d.add(&format!("PRODUCT('{0}','{0}','',(#{mech}))", text(name)));
     d.add(&format!("PRODUCT_RELATED_PRODUCT_CATEGORY('part','',(#{product}))"));
     let formation = d.add(&format!("PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE('','',#{product},.NOT_KNOWN.)"));
@@ -523,10 +586,12 @@ pub fn write_with(project: &Project, bi: usize, variant: Option<&str>, when: &st
     d.add(&format!("SHAPE_DEFINITION_REPRESENTATION(#{pds},#{rep})"));
     d.add(&format!("MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',({}),#{ctx})", refs(&styled)));
 
-    let file = format!("{}.step", text(name));
-    Ok(format!(
-        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('CopperCraft assembled board: laminate and component bodies as solid B-reps'),'2;1');\nFILE_NAME('{file}','{}',('CopperCraft'),(''),'CopperCraft','CopperCraft','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN {{ 1 0 10303 214 1 1 1 1 }}'));\nENDSEC;\nDATA;\n{}ENDSEC;\nEND-ISO-10303-21;\n",
-        text(when),
-        d.out
-    ))
+    d.put("ENDSEC;\nEND-ISO-10303-21;\n");
+    if d.failed.is_none() {
+        d.failed = d.out.flush().err();
+    }
+    match d.failed {
+        Some(e) => Err(Failed::Write(e)),
+        None => Ok(Written { bytes: d.bytes, solids: d.solids }),
+    }
 }
