@@ -331,6 +331,11 @@ pub fn render_with(project: &Project, parts: &[coppercraft_parts::Part], source:
     } else {
         added.none();
     }
+    // Those of every sheet file, before any new object gets one.
+    for (r, name) in rel.iter().zip(&names).filter(|(r, _)| ext(r) == "schdoc") {
+        let doc = coppercraft_altium::sch::SchDoc::read(&src_dir.join(r)).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?;
+        added.uses(sch::unique_ids(&doc));
+    }
     // The sheets as the import read them, for the part parameters it gave each board.
     let mut sheets: Vec<coppercraft_model::Shared<coppercraft_model::sch::Sheet>> = vec![];
     if !project.variants.is_empty() || rel.iter().any(|r| ext(r) == "pcbdoc") {

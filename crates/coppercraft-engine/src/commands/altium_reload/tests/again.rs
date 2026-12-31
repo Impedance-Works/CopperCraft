@@ -294,3 +294,29 @@ fn an_older_import_gets_its_tuning_patterns() {
     assert_eq!((at(&s, "R2"), now.len(), &now[0].settings, &now[0].lanes[0].base), ((25, 10), 1, &own[0].settings, &own[0].lanes[0].base));
     assert!(now[0].lanes[0].members.iter().all(|m| s.project.boards[0].items.iter().any(|i| i.id == *m)));
 }
+
+/// A board imported before dimensions were read gets them, whether what was done here is kept or
+/// not, and that is no change made here.
+#[test]
+fn an_older_import_gets_its_dimensions() {
+    for keep in [true, false] {
+        let b = Bench::new(&format!("dimensions-{keep}"));
+        let mut s = b.open();
+        for y in ["35mm", "38mm"] {
+            s.run("pcb.place.dimension", json!({"board": 0, "a": ["5mm", y], "b": ["25mm", y]})).unwrap();
+        }
+        // Only a new file gets dimensions made here.
+        b.to_altium(&mut s, true);
+        let dimensions = |s: &Session| s.project.boards[0].items.iter().filter(|i| matches!(i.kind, Kind::Dimension(_))).count();
+        let mut s = b.open();
+        assert_eq!(dimensions(&s), 2);
+        s.project.boards[0].items.retain(|i| !matches!(i.kind, Kind::Dimension(_)));
+        s.project.boards[0].imported = coppercraft_altium_import::DIMENSION_REV - 1;
+        b.in_altium(|s| place(s, "R2", "25mm", "10mm"));
+        let r = changes(&mut s);
+        assert_eq!((&r["can_keep"], &r["here"]), (&json!(true), &json!([])), "{r:#}");
+        s.run("project.reload_altium", json!({"keep": keep})).unwrap();
+        assert_eq!((at(&s, "R2"), dimensions(&s)), ((25, 10), 2), "keep {keep}");
+        assert_eq!(changes(&mut s)["state"], "same");
+    }
+}

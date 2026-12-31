@@ -441,7 +441,7 @@ pub(crate) fn damaged(file: &str, d: &PcbDoc) -> Option<crate::Error> {
 /// 15: see [`OWN_REV`]; 16: see [`crate::TUNING_REV`]; 17: see [`DIMENSION_REV`].
 pub(crate) const BOARD_REV: u32 = DIMENSION_REV;
 /// The [`BOARD_REV`] from which dimensions are read.
-pub(crate) const DIMENSION_REV: u32 = crate::TUNING_REV + 1;
+pub const DIMENSION_REV: u32 = crate::TUNING_REV + 1;
 /// The [`BOARD_REV`] from which a board says which tracks have settings of their own in the file;
 /// those in a union from [`crate::TUNING_REV`].
 pub const OWN_REV: u32 = ISLANDS_REV + 1;
