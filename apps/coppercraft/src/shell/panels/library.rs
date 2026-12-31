@@ -47,7 +47,7 @@ pub(super) fn symbol_extent(s: &sch::Symbol) -> GRect {
     for sh in &s.shapes {
         match sh {
             sch::Shape::Rect { a, b, .. } | sch::Shape::Line { a, b, .. } | sch::Shape::RoundRect { a, b, .. } => r = r.union(GRect::new(*a, *b)),
-            sch::Shape::Polyline { points, .. } | sch::Shape::Polygon { points, .. } | sch::Shape::Bezier { points, .. } => r = r.union(points.iter().copied().collect()),
+            sch::Shape::Polyline { points, .. } | sch::Shape::ArrowLine { points, .. } | sch::Shape::Polygon { points, .. } | sch::Shape::Bezier { points, .. } => r = r.union(points.iter().copied().collect()),
             sch::Shape::Arc { arc, .. } => r = r.union(arc.bbox()),
             sch::Shape::Ellipse { centre, radius, .. } => r = r.union(GRect::new(*centre - *radius, *centre + *radius)),
             // The preview leaves the designator and value texts out.

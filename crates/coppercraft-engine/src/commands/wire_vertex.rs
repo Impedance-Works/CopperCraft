@@ -132,7 +132,7 @@ cmd!(SCH_WIRE_VERTEX, "sch.wire.vertex", "Edit Wire Vertex", "Edit one vertex of
 fn point_list(kind: &sch::Kind) -> Option<Vec<Point>> {
     match kind {
         sch::Kind::Shape(sch::Shape::Line { a, b, .. }) => Some(vec![*a, *b]),
-        sch::Kind::Shape(sch::Shape::Polyline { points, .. } | sch::Shape::Polygon { points, .. } | sch::Shape::Bezier { points, .. }) => Some(points.clone()),
+        sch::Kind::Shape(sch::Shape::Polyline { points, .. } | sch::Shape::ArrowLine { points, .. } | sch::Shape::Polygon { points, .. } | sch::Shape::Bezier { points, .. }) => Some(points.clone()),
         sch::Kind::Blanket(blanket) => Some(blanket.points.clone()),
         _ => None,
     }
@@ -146,7 +146,7 @@ fn set_points(kind: &mut sch::Kind, new: &[Point]) {
                 (*a, *b) = (*p, *q);
             }
         }
-        sch::Kind::Shape(sch::Shape::Polyline { points, .. } | sch::Shape::Polygon { points, .. } | sch::Shape::Bezier { points, .. }) => *points = new.to_vec(),
+        sch::Kind::Shape(sch::Shape::Polyline { points, .. } | sch::Shape::ArrowLine { points, .. } | sch::Shape::Polygon { points, .. } | sch::Shape::Bezier { points, .. }) => *points = new.to_vec(),
         sch::Kind::Blanket(blanket) => blanket.points = new.to_vec(),
         _ => {}
     }
@@ -304,7 +304,7 @@ mod tests {
     fn shape_points(s: &Session, id: u64) -> Vec<coppercraft_model::geom::Point> {
         s.project.sheets[0].items.iter().find(|i| i.id.0 == id).map(|i| match &i.kind {
             sch::Kind::Shape(sch::Shape::Line { a, b, .. }) => vec![*a, *b],
-            sch::Kind::Shape(sch::Shape::Polyline { points, .. } | sch::Shape::Polygon { points, .. } | sch::Shape::Bezier { points, .. }) => points.clone(),
+            sch::Kind::Shape(sch::Shape::Polyline { points, .. } | sch::Shape::ArrowLine { points, .. } | sch::Shape::Polygon { points, .. } | sch::Shape::Bezier { points, .. }) => points.clone(),
             sch::Kind::Blanket(blanket) => blanket.points.clone(),
             _ => vec![],
         }).unwrap()

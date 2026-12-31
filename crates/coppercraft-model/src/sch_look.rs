@@ -16,6 +16,8 @@ pub const BUS_W: Coord = 3 * UNIT;
 pub const HARNESS_W: Coord = 6 * UNIT;
 /// Measured from Altium's PDF of its automatic junctions.
 pub const JUNCTION_R: Coord = 2 * UNIT;
+/// Half the width of a No ERC cross.
+pub const NO_ERC_R: Coord = 762_000;
 
 /// The one default height of schematic text, for everything that has no size of its own (a stored
 /// size of 0). It is the font's line height: capitals are about 1.15 mm of it, so names on pins
@@ -34,6 +36,38 @@ pub const TEXT_GAP: Coord = UNIT;
 /// An overbar's width, for a name `h` high.
 pub fn overbar_w(h: Coord) -> Coord {
     h / 16
+}
+
+/// The filled head of an arrow-ended line whose tip is `tip`, coming from `tail`, for a line
+/// `width` wide: a triangle three widths long and wide.
+pub fn arrow_head(tail: Point, tip: Point, width: Coord) -> Option<[Point; 3]> {
+    let (dx, dy) = ((tip.x - tail.x) as f64, (tip.y - tail.y) as f64);
+    let len = (dx * dx + dy * dy).sqrt();
+    if len <= 0.0 {
+        return None;
+    }
+    let (ux, uy) = (dx / len, dy / len);
+    let size = (width.max(1) as f64 * 3.0).max(1.0);
+    let (bx, by) = (tip.x as f64 - ux * size, tip.y as f64 - uy * size);
+    let (hx, hy) = (-uy * size * 0.5, ux * size * 0.5);
+    let at = |x: f64, y: f64| Point { x: x.round() as Coord, y: y.round() as Coord };
+    Some([tip, at(bx + hx, by + hy), at(bx - hx, by - hy)])
+}
+
+/// The heads of the arrow ends of a line through `points`.
+pub fn line_arrows(points: &[Point], width: Coord, start: bool, end: bool) -> Vec<[Point; 3]> {
+    let mut out = vec![];
+    if points.len() < 2 {
+        return out;
+    }
+    if start && let Some(h) = arrow_head(points[1], points[0], width) {
+        out.push(h);
+    }
+    let last = points.len() - 1;
+    if end && let Some(h) = arrow_head(points[last - 1], points[last], width) {
+        out.push(h);
+    }
+    out
 }
 
 /// The bars over the name `l`, its markup already taken out by [`crate::sch::parse_overbar`], which

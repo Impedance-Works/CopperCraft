@@ -179,6 +179,11 @@ fn style_of(r: &Record, drawn: bool) -> Style {
     }
 }
 
+/// Whether a line record's start or end carries Altium's arrow head (`LINESHAPE=2`).
+fn line_ends(r: &Record) -> (bool, bool) {
+    (int(r, "STARTLINESHAPE") == 2, int(r, "ENDLINESHAPE") == 2)
+}
+
 /// A graphic record as a shape in frame `f`, if it is one.
 fn shape(r: &Record, f: &Frame, fonts: &Fonts) -> Option<Shape> {
     let w = width(r);
@@ -188,8 +193,24 @@ fn shape(r: &Record, f: &Frame, fonts: &Fonts) -> Option<Shape> {
     let dark = (area & 255) * 299 + (area >> 8 & 255) * 587 + (area >> 16 & 255) * 114 < 128_000;
     let filled = flag(r, "ISSOLID") && dark;
     Some(match r.kind()? {
-        T::Line => Shape::Line { a: f.p(at(r)), b: f.p(corner(r)), width: w },
-        T::Polyline => Shape::Polyline { points: vertices(r).into_iter().map(|q| f.p(q)).collect(), width: w },
+        T::Line => {
+            let (a, b) = (f.p(at(r)), f.p(corner(r)));
+            let (start_arrow, end_arrow) = line_ends(r);
+            if start_arrow || end_arrow {
+                Shape::ArrowLine { points: vec![a, b], width: w, start_arrow, end_arrow }
+            } else {
+                Shape::Line { a, b, width: w }
+            }
+        }
+        T::Polyline => {
+            let points: Vec<Point> = vertices(r).into_iter().map(|q| f.p(q)).collect();
+            let (start_arrow, end_arrow) = line_ends(r);
+            if start_arrow || end_arrow {
+                Shape::ArrowLine { points, width: w, start_arrow, end_arrow }
+            } else {
+                Shape::Polyline { points, width: w }
+            }
+        }
         T::Polygon => Shape::Polygon { points: vertices(r).into_iter().map(|q| f.p(q)).collect(), width: w, filled },
         T::Bezier => Shape::Bezier { points: vertices(r).into_iter().map(|q| f.p(q)).collect(), width: w },
         T::Rectangle => Shape::Rect { a: f.p(at(r)), b: f.p(corner(r)), width: w, filled },
@@ -916,6 +937,24 @@ mod tests {
         assert!(matches!(&c.symbol.shapes[..], [Shape::Text(t)] if t.text == "SOIC-8" && t.justify == Justify::TopCentre && t.at == pt(mil(200.0), mil(200.0))));
         assert_eq!(c.symbol.styles[0].color, Some(0x0000FF));
         assert_eq!((c.symbol.pins[0].name_size, c.symbol.pins[0].number_size), (mil(60.0), 0));
+    }
+
+    /// An Altium line or polyline with an arrow end keeps its head as an arrow-ended shape.
+    #[test]
+    fn line_end_shapes_become_arrow_heads() {
+        let f = fonts(Some(&rec("|RECORD=31|")));
+        let at_sheet = |k| match shape(&rec(k), &Frame::SHEET, &f) {
+            Some(sh) => sh,
+            None => panic!("no shape for {k}"),
+        };
+        let arrow = at_sheet("|RECORD=6|LINEWIDTH=1|STARTLINESHAPE=2|LOCATIONCOUNT=2|X1=20|Y1=10|X2=10|Y2=20|");
+        assert!(matches!(arrow, Shape::ArrowLine { ref points, width, start_arrow: true, end_arrow: false } if points.len() == 2 && width == mil(10.0)));
+        let tail = at_sheet("|RECORD=6|LINEWIDTH=1|ENDLINESHAPE=2|LOCATIONCOUNT=2|X1=20|Y1=10|X2=10|Y2=20|");
+        assert!(matches!(tail, Shape::ArrowLine { start_arrow: false, end_arrow: true, .. }));
+        let plain = at_sheet("|RECORD=6|LINEWIDTH=1|LOCATIONCOUNT=2|X1=20|Y1=10|X2=10|Y2=20|");
+        assert!(matches!(plain, Shape::Polyline { .. }));
+        let line = at_sheet("|RECORD=13|LINEWIDTH=1|LOCATION.X=20|LOCATION.Y=10|CORNER.X=10|CORNER.Y=20|STARTLINESHAPE=2|");
+        assert!(matches!(line, Shape::ArrowLine { start_arrow: true, .. }));
     }
 
     /// Dashed and dotted lines keep their style, and every drawn object keeps its colours (Altium

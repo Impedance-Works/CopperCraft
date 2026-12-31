@@ -257,7 +257,7 @@ pub fn symbol_overlaps(sheet: &Sheet) -> Vec<Collision> {
                 for s in &c.symbol.shapes {
                     let pts: Vec<Point> = match s {
                         Shape::Line { a, b, .. } | Shape::Rect { a, b, .. } | Shape::RoundRect { a, b, .. } => vec![*a, *b],
-                        Shape::Polyline { points, .. } | Shape::Polygon { points, .. } | Shape::Bezier { points, .. } => points.clone(),
+                        Shape::Polyline { points, .. } | Shape::ArrowLine { points, .. } | Shape::Polygon { points, .. } | Shape::Bezier { points, .. } => points.clone(),
                         Shape::Ellipse { centre, radius, .. } => vec![*centre - *radius, *centre + *radius],
                         Shape::Arc { arc, .. } => { let b = arc.bbox(); vec![b.min, b.max] }
                         Shape::Text(_) => continue,

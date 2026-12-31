@@ -225,12 +225,12 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
             sch::Kind::BusEntry { a, b } => v.polyline(&[*a, *b], thin, WIRE, 255, false),
             sch::Kind::Junction { at } => v.disc(*at, look::JUNCTION_R, v.px(2.5), WIRE, 255),
             sch::Kind::NoErc { at, violation } => {
-                let d = 762_000;
-                v.polyline(&[*at - pt(d, d), *at + pt(d, d)], v.px(1.5), 0xFF0000, 255, false);
-                v.polyline(&[*at - pt(d, -d), *at + pt(d, -d)], v.px(1.5), 0xFF0000, 255, false);
+                let d = look::NO_ERC_R;
+                v.polyline(&[*at - pt(d, d), *at + pt(d, d)], thin, 0xFF0000, 255, false);
+                v.polyline(&[*at - pt(d, -d), *at + pt(d, -d)], thin, 0xFF0000, 255, false);
                 if violation.is_some() {
                     let corners = [*at + pt(-d, -d), *at + pt(-d, d), *at + pt(d, d), *at + pt(d, -d)];
-                    v.polyline(&corners, v.px(1.5), 0xFF0000, 255, true);
+                    v.polyline(&corners, thin, 0xFF0000, 255, true);
                 }
             }
             sch::Kind::NetLabel(l) => {
@@ -340,6 +340,6 @@ pub(super) fn dash_path(p: &[Xy], close: bool, pattern: &[f32]) -> Vec<Vec<Xy>> 
 pub(super) fn label(v: &mut View, font: &coppercraft_model::pcb::TextFont, l: &sch::LabelPlace, width: f32, rgb: u32) {
     let (angle, anchor) = if l.flipped { (l.angle + 180.0, (1.0 - l.anchor.0, 1.0 - l.anchor.1)) } else { (l.angle, l.anchor) };
     v.as_is = l.flipped;
-    v.text_in(font, &l.text, l.at, l.size, angle, anchor, width, rgb);
+    v.name_in(font, sch::LabelPlace { text: l.text.clone(), at: l.at, anchor, size: l.size, angle, flipped: false }, width, rgb);
     v.as_is = false;
 }

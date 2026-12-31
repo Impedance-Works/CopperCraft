@@ -77,7 +77,7 @@ impl<'a> View<'a> {
     }
 
     /// Filled in `rgb` whatever fill the object has, as the outlines of its text are.
-    fn fill_plain(&mut self, rings: &[&[Point]], rgb: u32, alpha: u8) {
+    pub(super) fn fill_plain(&mut self, rings: &[&[Point]], rgb: u32, alpha: u8) {
         let rs: Vec<Vec<Xy>> = rings.iter().map(|r| r.iter().map(|q| self.xy(*q)).collect()).collect();
         let refs: Vec<&[Xy]> = rs.iter().map(Vec::as_slice).collect();
         self.canvas.fill(&refs, rgb, alpha);

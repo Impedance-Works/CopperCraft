@@ -822,7 +822,7 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                 }
             },
             sch::Kind::Shape(sh) => match (key.as_str(), sh) {
-                ("width", sch::Shape::Line { width, .. } | sch::Shape::Polyline { width, .. } | sch::Shape::Polygon { width, .. } | sch::Shape::Rect { width, .. } | sch::Shape::RoundRect { width, .. } | sch::Shape::Arc { width, .. } | sch::Shape::Ellipse { width, .. } | sch::Shape::Bezier { width, .. }) => *width = val::<Len>("width", val_)?.0,
+                ("width", sch::Shape::Line { width, .. } | sch::Shape::Polyline { width, .. } | sch::Shape::ArrowLine { width, .. } | sch::Shape::Polygon { width, .. } | sch::Shape::Rect { width, .. } | sch::Shape::RoundRect { width, .. } | sch::Shape::Arc { width, .. } | sch::Shape::Ellipse { width, .. } | sch::Shape::Bezier { width, .. }) => *width = val::<Len>("width", val_)?.0,
                 ("filled", sch::Shape::Polygon { filled, .. } | sch::Shape::Rect { filled, .. } | sch::Shape::RoundRect { filled, .. } | sch::Shape::Ellipse { filled, .. }) => *filled = val("filled", val_)?,
                 _ => return Err(unknown("drawing shape", "width, and filled for closed shapes; move or redraw it for the rest")),
             },

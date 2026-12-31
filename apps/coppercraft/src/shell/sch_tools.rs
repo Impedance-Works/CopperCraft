@@ -857,7 +857,7 @@ impl Shell {
                 let value = self.st.text.split_once('=').map_or("", |x| x.1);
                 p.text(c, Align2::LEFT_BOTTOM, value, font, Color32::BLACK);
             }
-            Tool::NoErc { specific } => view::no_erc(p, c, xf.len(40 * MIL).max(4.0), *specific, 2.0),
+            Tool::NoErc { specific } => view::no_erc(p, c, xf.len(40 * MIL).max(4.0), *specific, xf.len(coppercraft_model::sch_look::LINE_W).max(1.0)),
             Tool::Area { kind, first } => {
                 cross();
                 if let Some(a) = first {

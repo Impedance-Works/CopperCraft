@@ -81,7 +81,7 @@ pub fn has_body(symbol: &Symbol) -> bool {
             Shape::Rect { .. } | Shape::RoundRect { .. } => return true,
             Shape::Polygon { points, .. } if points.len() >= 3 && big(points) => return true,
             Shape::Polyline { points, .. } if points.len() >= 4 && points.first() == points.last() && big(points) => return true,
-            Shape::Polyline { points, .. } => segs.extend(points.windows(2).map(|w| (w[0], w[1]))),
+            Shape::Polyline { points, .. } | Shape::ArrowLine { points, .. } => segs.extend(points.windows(2).map(|w| (w[0], w[1]))),
             Shape::Line { a, b, .. } => segs.push((*a, *b)),
             _ => {}
         }
