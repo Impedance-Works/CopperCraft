@@ -4,7 +4,7 @@
 use crate::gbr::{Ap, Attr, Gerber, Prim};
 use crate::collect::{self, Opener};
 use crate::Options;
-use coppercraft_geom::{Point, Rect, pt, to_mm};
+use coppercraft_geom::{Point, Rect, distance_to_segment, pt, to_mm};
 use coppercraft_model::Id;
 use coppercraft_model::pcb::Board;
 use std::collections::BTreeSet;
@@ -102,16 +102,9 @@ fn touches(s: &Prim, m: &Prim) -> bool {
     }
     let Prim::Draw(a, b, w) = s else { return true };
     match m {
-        Prim::Flash(c, Ap::C(d)) => seg_dist(*c, *a, *b) < (d + w) as f64 / 2.0,
+        Prim::Flash(c, Ap::C(d)) => distance_to_segment(*c, *a, *b) < (d + w) as f64 / 2.0,
         _ => seg_hits_rect(*a, *b, mb.inflate(w / 2)),
     }
-}
-
-fn seg_dist(p: Point, a: Point, b: Point) -> f64 {
-    let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
-    let len2 = dx * dx + dy * dy;
-    let t = if len2 == 0.0 { 0.0 } else { (((p.x - a.x) as f64 * dx + (p.y - a.y) as f64 * dy) / len2).clamp(0.0, 1.0) };
-    ((a.x as f64 + t * dx - p.x as f64).powi(2) + (a.y as f64 + t * dy - p.y as f64).powi(2)).sqrt()
 }
 
 /// Liang-Barsky: does segment a-b pass through (strictly inside) rectangle r?

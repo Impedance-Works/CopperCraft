@@ -3,6 +3,7 @@
 //! Differential Pairs Editor.
 
 use super::board::{LayerArg, layer, net_id};
+use super::selmore::item_layer;
 use super::{Len, P, board_mut};
 use crate::reshape::{Change, reshape};
 use crate::{Command, Error, Result, Sel, params};
@@ -24,17 +25,6 @@ fn item_net(i: &pcb::Item) -> Option<pcb::NetId> {
     match &i.kind {
         pcb::Kind::Pad(p) => i.net.or(p.net),
         _ => i.net,
-    }
-}
-
-fn item_layer(k: &pcb::Kind) -> Option<pcb::Layer> {
-    match k {
-        pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } | pcb::Kind::Fill { layer, .. } | pcb::Kind::Region { layer, .. } => Some(*layer),
-        pcb::Kind::Pad(p) => Some(p.layer),
-        pcb::Kind::Text(t) => Some(t.layer),
-        pcb::Kind::Pour(p) => Some(p.layer),
-        pcb::Kind::Dimension(d) => Some(d.layer),
-        pcb::Kind::Via(_) => None,
     }
 }
 
@@ -268,24 +258,9 @@ cmd!(PLACE_ARC, "pcb.place.arc", "Arc", "Place an arc of track: `centre`, `radiu
         if a.radius.0 <= 0 {
             return Err(Error::Refused("an arc needs a radius above zero, e.g. \"radius\": \"2mm\"".into()));
         }
-        let width = a.width.map_or(250_000, |w| w.0);
-        if width <= 0 {
-            return Err(Error::Refused("an arc needs a width above zero, e.g. \"width\": \"0.25mm\"".into()));
-        }
-        let id = s.project.new_id();
-        let b = board_mut(s, a.board)?;
-        let l = match &a.layer {
-            Some(l) => layer(b, l)?,
-            None => pcb::Layer::Copper(0),
-        };
-        if l == pcb::Layer::MultiLayer || l == pcb::Layer::KeepOut {
-            return Err(Error::Refused("an arc goes on one layer: top, bottom, a copper number, top_silk, mechanical1 and so on".into()));
-        }
-        let net = if l.is_copper() { net_id(b, a.net) } else { None };
         let arc = Arc::from_angles(a.centre.pt(), a.radius.0, a.start.rem_euclid(360.0), a.end.rem_euclid(360.0));
-        b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Arc { layer: l, arc, width } }.into());
-        let (p, q) = (arc.start_point(), arc.end_point());
-        Ok(json!({"id": id.0, "from": [p.x, p.y], "to": [q.x, q.y]}))
+        let out = super::place_more::put_arc(s, a.board, a.layer, arc, a.width, a.net)?;
+        Ok(json!({"id": out["id"].clone(), "from": out["from"].clone(), "to": out["to"].clone()}))
     });
 
 fn options_json(b: &pcb::Board, o: &pcb::BoardOptions) -> Value {
@@ -511,6 +486,18 @@ mod tests {
     }
 
     #[test]
+    fn outline_vertex_needs_a_corner_to_change() {
+        let mut s = board();
+        let listed = s.run("pcb.outline.vertex", json!({"board": 0})).unwrap();
+        assert_eq!(listed["corners"].as_array().unwrap().len(), 4);
+        for bad in [json!({"board": 0, "delete": true}), json!({"board": 0, "split": true, "to": ["1mm", "1mm"]}), json!({"board": 0, "to": ["1mm", "1mm"]})] {
+            let e = s.run("pcb.outline.vertex", bad).unwrap_err().to_string();
+            assert!(e.contains("say which corner"), "{e}");
+            assert_eq!(s.project.boards[0].outline.len(), 4);
+        }
+    }
+
+    #[test]
     fn arcs_options_shape_and_pairs() {
         let mut s = board();
         let r = s.run("pcb.place.arc", json!({"board": 0, "layer": "top_silk", "centre": ["10mm", "10mm"], "radius": "2mm", "start": 0, "end": 90, "width": "0.2mm"})).unwrap();
@@ -547,5 +534,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         s.run("pcb.diff_pair.delete", json!({"board": 0, "name": "clk"})).unwrap();
         assert_eq!(s.project.boards[0].pairs.len(), 1);
+    }
+
+    #[test]
+    fn a_zero_hole_is_surface_mount_and_a_negative_hole_is_refused() {
+        let mut s = board();
+        let pad = |s: &Session, id: u64| match &s.project.boards[0].items.iter().find(|i| i.id.0 == id).unwrap().kind {
+            pcb::Kind::Pad(p) => p.clone(),
+            _ => panic!("not a pad"),
+        };
+        let id = s.run("pcb.place.pad", json!({"board": 0, "at": ["10mm", "10mm"], "size": ["1mm", "1mm"], "hole": 0, "layer": "top"})).unwrap()["id"].as_u64().unwrap();
+        let p = pad(&s, id);
+        assert_eq!(p.layer, pcb::Layer::Copper(0));
+        assert!(p.hole.is_none());
+        let before = s.project.boards[0].items.len();
+        let e = s.run("pcb.place.pad", json!({"board": 0, "at": ["10mm", "10mm"], "size": ["1mm", "1mm"], "hole": "-0.25mm", "layer": "top"})).unwrap_err().to_string();
+        assert!(e.contains("hole") && e.contains("above zero"), "{e}");
+        assert_eq!(s.project.boards[0].items.len(), before);
+        let id = s.run("pcb.place.pad", json!({"board": 0, "at": ["10mm", "10mm"], "size": ["1mm", "1mm"], "hole": "0.5mm", "layer": "top"})).unwrap()["id"].as_u64().unwrap();
+        let p = pad(&s, id);
+        assert_eq!(p.layer, pcb::Layer::MultiLayer);
+        assert_eq!(p.hole.as_ref().map(|h| h.diameter), Some(500_000));
     }
 }

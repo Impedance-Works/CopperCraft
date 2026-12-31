@@ -35,7 +35,7 @@ fn place(s: &mut Session, board: usize, part: &str, placement: BoardPlacement, d
     let mut params = part.params.clone();
     let value = part.default_value();
     if !value.is_empty() && !params.iter().any(|p| p.name.eq_ignore_ascii_case("Value")) { params.push(coppercraft_model::Param { name: "Value".into(), value }) }
-    b.components.push(pcb::Component { part: Default::default(), id, origin: None, designator: designator.clone(), placement, footprint: fp, params: params, unique_id: String::new(), locked: false }.into());
+    b.components.push(pcb::Component { part: Default::default(), id, origin: None, designator: designator.clone(), placement, footprint: fp, params, unique_id: String::new(), locked: false }.into());
     Ok(json!({"id": id.0, "designator": designator, "footprint": part.footprint.name}))
 }
 

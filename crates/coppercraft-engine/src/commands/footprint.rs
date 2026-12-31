@@ -34,12 +34,12 @@ pub(super) fn needs_part(id: &str) -> Result<()> {
 
 /// One footprint of a loaded library, and the parts that link to it.
 #[derive(Debug, Clone)]
-pub struct Entry {
+struct Entry {
     /// "Built-in", "Project", or the library's name in the project.
-    pub library: String,
-    pub file: Option<PathBuf>,
-    pub footprint: pcb::Footprint,
-    pub parts: Vec<String>,
+    library: String,
+    file: Option<PathBuf>,
+    footprint: pcb::Footprint,
+    parts: Vec<String>,
 }
 
 impl Entry {
@@ -61,7 +61,7 @@ pub struct Listed<'a> {
 
 /// Every footprint of the loaded libraries whose name `want` accepts, by name then library. Two
 /// in one library with the same name and other pads are two entries.
-pub fn entries(s: &Session, want: impl Fn(&str) -> bool) -> Vec<Entry> {
+fn entries(s: &Session, want: impl Fn(&str) -> bool) -> Vec<Entry> {
     listed(s, s.project_lib_path().as_deref(), true, want).into_iter().map(|e| Entry { library: e.library.into(), file: e.file.map(Path::to_path_buf), footprint: e.footprint.clone(), parts: e.parts.into_iter().map(String::from).collect() }).collect()
 }
 

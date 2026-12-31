@@ -5,7 +5,7 @@
 use crate::spread::spread;
 use coppercraft_drc::ItemRef;
 use coppercraft_engine::Session;
-use coppercraft_model::geom::{Coord, Point, pt};
+use coppercraft_model::geom::{Coord, Point, distance_to_segment, pt};
 use coppercraft_model::pcb::{Board, Kind, Layer};
 use coppercraft_model::{Id, Project, Shared};
 use serde_json::{Value, json};
@@ -71,13 +71,6 @@ fn line(k: &Kind) -> (Option<Layer>, Point, Point, Coord) {
     }
 }
 
-fn from_line(q: Point, a: Point, b: Point) -> f64 {
-    let (d, v) = (b - a, q - a);
-    let len2 = d.dot(d) as f64;
-    let t = if len2 == 0.0 { 0.0 } else { (v.dot(d) as f64 / len2).clamp(0.0, 1.0) };
-    (v.x as f64 - d.x as f64 * t).hypot(v.y as f64 - d.y as f64 * t)
-}
-
 /// Whether two pieces of copper of different nets are closer than the board's 0.15 mm clearance.
 fn clash(p: &(Option<u32>, Kind), q: &(Option<u32>, Kind)) -> bool {
     let ((lp, a, b, w), (lq, c, d, v)) = (line(&p.1), line(&q.1));
@@ -86,7 +79,7 @@ fn clash(p: &(Option<u32>, Kind), q: &(Option<u32>, Kind)) -> bool {
     }
     let side = |p: Point, q: Point, r: Point| (q - p).cross(r - p).signum();
     let cross = side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0;
-    let gap = [from_line(a, c, d), from_line(b, c, d), from_line(c, a, b), from_line(d, a, b)].into_iter().fold(f64::MAX, f64::min);
+    let gap = [distance_to_segment(a, c, d), distance_to_segment(b, c, d), distance_to_segment(c, a, b), distance_to_segment(d, a, b)].into_iter().fold(f64::MAX, f64::min);
     cross || gap - ((w + v) as f64 / 2.0) < 150_002.0
 }
 
@@ -148,9 +141,10 @@ fn a_dragged_via_leaves_far_vias_alone() {
             assert!(vias(&dragged(&mut s, id, d, "shove").unwrap()) == was, "a via moved when dragged by {d:?}");
         }
     }
-    // Down and to the right it is a pad that stops it, not a via far away.
-    let why = dragged(&mut s, id, pt(989_949, -989_949), "shove").err().unwrap_or_default();
-    assert!(!why.contains("via"), "{why}");
+    // Down and to the right it goes past the pad, and no via far away moves.
+    let d = pt(989_949, -989_949);
+    let now = vias(&dragged(&mut s, id, d, "shove").unwrap());
+    assert!(now == was, "a via moved when dragged by {d:?}");
 }
 
 /// Out in small steps and back the same way: each place looks the same both times, the way there

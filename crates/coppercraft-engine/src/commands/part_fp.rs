@@ -24,13 +24,20 @@ pub fn save_path(s: &Session, id: &str) -> Option<PathBuf> {
     s.part_files.get(id).cloned().or_else(|| s.project_lib_path())
 }
 
+/// The other parts in `path` that name the footprint `name` (any case), so share it with `id`,
+/// or an error when the file cannot be read.
+fn sharing_in_file(path: &std::path::Path, id: &str, name: &str) -> std::result::Result<Vec<Part>, coppercraft_parts::Error> {
+    if name.is_empty() || !path.exists() {
+        return Ok(vec![]);
+    }
+    let all = coppercraft_parts::cclib::load(path)?;
+    Ok(shared_in(&all, id, name).into_iter().cloned().collect())
+}
+
 /// The other parts in `path` that name the footprint `name` (any case), so share it with `id`.
 /// Not the project's record of a built-in it uses: a built-in never changes.
 pub fn sharing(path: &std::path::Path, id: &str, name: &str) -> Vec<Part> {
-    if name.is_empty() || !path.exists() {
-        return vec![];
-    }
-    shared_in(&coppercraft_parts::cclib::load(path).unwrap_or_default(), id, name).into_iter().cloned().collect()
+    sharing_in_file(path, id, name).unwrap_or_default()
 }
 
 /// As [`sharing`], from the parts of a library file already read.
@@ -111,7 +118,10 @@ cmd!(PART_FOOTPRINT_USERS, "part.footprint.users", "Footprint Users", "What else
         let a: A = params("part.footprint.users", v)?;
         let p = open_part(s, &a.part)?.clone();
         let path = save_path(s, &p.id);
-        let shared: Vec<String> = path.as_deref().map(|f| sharing(f, &p.id, &p.footprint.name)).unwrap_or_default().into_iter().map(|q| q.id).collect();
+        let shared: Vec<String> = match path.as_deref() {
+            Some(f) => sharing_in_file(f, &p.id, &p.footprint.name).map_err(|e| Error::Refused(format!("cannot read {}: {e}", f.display())))?.into_iter().map(|q| q.id).collect(),
+            None => vec![],
+        };
         let placed: Vec<Value> = placed(s, &p.footprint.name).into_iter().map(|(b, d)| json!({"board": b, "designator": d})).collect();
         let (saving_changes, changes) = super::fp_saving::saving(s, &p).json();
         Ok(json!({"part": p.id, "footprint": p.footprint.name, "library": path, "shared_with": shared, "placed": placed, "saving_changes": saving_changes, "changes": changes}))
@@ -252,6 +262,23 @@ mod tests {
         s.run("part.set", json!({"part": "FET-A", "footprint": "MY_SOT23_WIDE"})).unwrap();
         let out = s.run("part.save", json!({"part": "FET-A"})).unwrap();
         assert_eq!(out.get("shared_updated"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn footprint_users_refuses_to_read_a_corrupt_library() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-fpcorrupt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = crate::session();
+        s.run("project.save", json!({"path": dir.join("d.ccprj")})).unwrap();
+        draw(&mut s, "FET-A", "MY_SOT23");
+        draw(&mut s, "FET-B", "MY_SOT23");
+        s.run("part.save", json!({"part": "FET-A"})).unwrap();
+        s.run("part.save", json!({"part": "FET-B"})).unwrap();
+        std::fs::write(dir.join("d.cclib"), "not a library\n").unwrap();
+        let e = s.run("part.footprint.users", json!({"part": "FET-A"})).unwrap_err().to_string();
+        assert!(e.contains("cannot read") && e.contains("d.cclib"), "{e}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
