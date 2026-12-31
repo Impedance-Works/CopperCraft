@@ -6,9 +6,9 @@
 //! the ratsnest. A second test strips the nets of the example boards one at a time and routes them
 //! again. `routes/baseline.json` holds the results; a scene may get better but not worse.
 //!
-//! The second test takes long, so it runs only with `COPPERCRAFT_ROUTE_BOARDS=all`: in the nightly run
-//! and before a release, not for a merge request. The small cases in `coppercraft-route` (`tests/cases.rs`)
-//! stand in for it everywhere else.
+//! The second test takes long, so it runs only with `COPPERCRAFT_ROUTE_BOARDS=all`: in the run after
+//! each merge into staging (`scripts/ci/full-tests.sh`), not for a pull request. The small cases in
+//! `coppercraft-route` (`tests/cases.rs`) stand in for it everywhere else.
 //!
 //! `COPPERCRAFT_ROUTE_BASELINE=write` rewrites the baseline, `COPPERCRAFT_ROUTE_ONLY=push` runs the
 //! scenes with that in their name, and `COPPERCRAFT_ROUTE_SHOTS=dir` saves a picture of each

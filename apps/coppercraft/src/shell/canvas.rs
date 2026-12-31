@@ -117,9 +117,14 @@ impl Shell {
                     let key = Self::sheet_cache_key(self.session.edits, si, sheet, preview);
                     let committed = self.cross.netlist.as_ref()
                         .filter(|_| net_colours && self.drag_view.is_none()).map(|(_, nets)| nets);
-                    self.sheet_cache.update(key, project, si, committed, self.rep.marks.built());
+                    {
+                        let _t = stages::time("view");
+                        self.sheet_cache.update(key, project, si, committed, self.rep.marks.built());
+                    }
                     view::load_pictures(p.ctx(), &project.images);
+                    let timed = stages::time("drawing");
                     view::sheet_cached(&p, &xf, &self.sheet_cache, sheet);
+                    drop(timed);
                     sch_snap::draw_guides(&p, &xf, rect, sheet);
                     if let Some((ids, veil)) = self.pn.sch_masked(si) {
                         view::sheet_mask(&p, &xf, &self.sheet_cache, sheet, ids, veil);
@@ -139,7 +144,9 @@ impl Shell {
                         let time = ui.input(|i| i.time);
                         let (shown, moving) = glide::view(&mut self.glide, board, time, &self.pn);
                         let key = board_key(glide::mark(self.flats.mark(self.session.edits), &moving), bi, board, self.drag_view.as_ref().map(|v| v.0), &self.pn.show);
+                        let timed = stages::time("view");
                         let ready = self.board_open.ready(&mut self.board_cache, self.pn.show.rats.then_some(&mut self.rats), ui.ctx(), key, board, &shown);
+                        drop(timed);
                         if ready.is_none() {
                             return board_open::notice(ui, rect, &board.name);
                         }
@@ -158,13 +165,17 @@ impl Shell {
                             Some(net) => Some(net).into(),
                             None => self.pn.lit(bi, self.net_hl.filter(|h| h.0 == bi).map(|h| h.1)),
                         };
+                        let timed = stages::time("drawing");
                         view::board_cached(&p, &xf, &mut self.board_cache, &shown, &looks, self.layers[self.active_layer].id, lit);
+                        drop(timed);
                         moving.iter().for_each(|m| view::board(&p, &xf, m, &looks, self.layers[self.active_layer].id, None));
                         let held = self.drag_view.as_ref().and_then(|v| v.1.boards.get(bi)).map(|b| &**b);
                         if let Some(real) = self.session.project.boards.get(bi) {
+                            let _t = stages::time("checks");
                             blocked_pours::draw(&p, &xf, &self.blocked.during(real, held, p.ctx()), &self.layers);
                         }
                         if self.pn.show.rats {
+                            let _t = stages::time("ratsnest");
                             viewcmds::draw_rats(&p, &xf, board, checks::rats(&mut self.rats, board, self.drag_view.as_ref().and(self.session.project.boards.get(bi)).map(|b| &**b)));
                         }
                         if let Some((_, marks)) = self.drc.as_ref().filter(|d| d.0 == bi) {
