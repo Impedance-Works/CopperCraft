@@ -79,8 +79,8 @@ Kasli controls the electronics in quantum physics labs. It has 788 parts and 29,
 |---|---|
 | **Import** | KiCad 8, 9 and 10 projects, and KiCad symbol and footprint libraries. Altium projects, schematics, boards, libraries and OutJobs |
 | **Export** | A KiCad 10 project, or edits back into the KiCad 10 files it came from. An Altium project or library, or supported edits back into the imported files |
-| **Fab files** | Gerber X2 with job file, Excellon drill, IPC-2581, fab notes and drawing |
-| **Assembly** | BOM, pick and place, assembly drawing PDF, STEP and test points, from reusable export sets such as JLCPCB and PCBWay |
+| **Fab files** | Gerber X2 with job file, Excellon drill, IPC-2581, fab notes and drawing, test point report |
+| **Assembly** | BOM, pick and place, assembly drawing PDF and STEP, from reusable export sets such as JLCPCB and PCBWay |
 
 Exports write where you choose, so pick a new folder to keep your originals as they were. Saving into KiCad files makes a backup first.
 
@@ -153,14 +153,14 @@ The project, schematic, board and library files are plain text with one object p
 | `.ccprj` | Project: documents, variants, parameters, libraries and links |
 | `.ccsch` | Schematic sheet |
 | `.ccpcb` | Board |
-| `.cclib` | Library: parts with their symbols and footprints, and 3D models |
+| `.cclib` | Library: parts with their symbols and footprints, and 3D model links |
 | `.ccoutjob` | Export set (JSON) |
 | `.ccrules` | Design rules |
 | `.cceco` | Change order: updates between schematic and board |
 
 ## Good to know
 
-- Some edits to imported Altium projects are not exported yet, and an import lists any pad or hole it cannot hold in the design check. [See which](https://coppercraft.app/import/?from=github#limits).
+- Some edits to imported Altium projects are not exported yet, and the design check lists any pad, via or hole it cannot hold. [See which](https://coppercraft.app/import/?from=github#limits).
 - STEP export uses each part's 3D model where it has one, and simple bodies for parts without one.
 
 ## Show how you made it
