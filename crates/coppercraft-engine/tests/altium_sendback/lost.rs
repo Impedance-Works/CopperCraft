@@ -184,8 +184,11 @@ fn what_was_turned_before_it_was_sent_is_turned() {
     let (s, dir) = lost("turned", |s| {
         run(s, "sch.place.drawing_tools.rectangle", json!({"sheet": 0, "a": ["5800mil", "5300mil"], "b": ["6000mil", "5600mil"]}));
         run(s, "pcb.place.fill", json!({"board": 0, "layer": "top", "a": ["1500mil", "2360mil"], "b": ["1600mil", "2390mil"]}));
+        run(s, "sch.place.directives.compile_mask", json!({"sheet": 0, "a": ["7800mil", "6800mil"], "b": ["8000mil", "7100mil"]}));
         replace(s, "R3", "RES-0805");
     }, |s| {
+        let mask = find(s, |k| matches!(k, sch::Kind::CompileMask { .. }));
+        run(s, "edit.rotate", json!({"angle": 90, "items": on_sheet(mask)}));
         run(s, "edit.rotate", json!({"angle": 90, "items": on_sheet(rect(s).0)}));
         run(s, "edit.mirror", json!({"axis": "x", "items": [{"in": "board", "board": 0, "id": on_board(s)}]}));
         run(s, "edit.mirror", json!({"axis": "x", "items": on_sheet(part(s))}));
@@ -195,6 +198,28 @@ fn what_was_turned_before_it_was_sent_is_turned() {
     assert!(!mirrored(&s));
     loaded(s, &dir, |s, at| {
         assert!(rect(s).1 > rect(s).2 && mirrored(s), "{at}");
+        assert!(s.project.sheets[0].items.iter().any(|i| matches!(i.kind, sch::Kind::CompileMask { a, b } if (a.x - b.x).abs() > (a.y - b.y).abs())), "{at}");
         assert_eq!((s.project.sheets[0].items.len(), s.project.boards[0].items.len()), items, "{at}: nothing is there twice");
     });
+}
+
+/// Altium's sheets keep a compile mask that was deleted here, and the export says so. It is still
+/// there, so the saved design keeps it too.
+#[test]
+fn what_the_export_left_in_the_files_is_not_gone() {
+    let masks = |s: &Session| s.project.sheets[0].items.iter().filter(|i| matches!(i.kind, sch::Kind::CompileMask { .. })).map(|i| i.id).collect::<Vec<_>>();
+    let (mut s, dir) = begun("mask");
+    run(&mut s, "sch.place.directives.compile_mask", json!({"sheet": 0, "a": ["7800mil", "6800mil"], "b": ["8000mil", "7100mil"]}));
+    send(&mut s, &dir);
+    in_altium(&dir, |d| revalue(d, "R2", "7M"));
+    run(&mut s, RELOAD, json!({"keep": true}));
+    run(&mut s, "project.save", json!({"path": dir.join("one/S.ccprj")}));
+    let was = masks(&s);
+    run(&mut s, "edit.delete", json!({"items": on_sheet(was[0])}));
+    set(&mut s, "R3", "Value", "8M");
+    assert!(send(&mut s, &dir).contains("compile masks"));
+    in_altium(&dir, |d| revalue(d, "R1", "25M"));
+    let s = open_file(&dir);
+    assert_eq!(masks(&s), was);
+    loaded(s, &dir, |s, at| assert_eq!((value(s, "R3").as_str(), masks(s).len()), ("8M", 1), "{at}"));
 }

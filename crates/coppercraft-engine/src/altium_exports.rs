@@ -3,7 +3,7 @@
 //! where the export had put it. The new objects of the last exports are kept beside the copy of
 //! the files the design was imported from, as an import reads them, with their ids here.
 
-use crate::altium_merge::{board_pairs, one_net_a_name, renumber, sheet_pairs};
+use crate::altium_merge::{board_pairs, number, one_net_a_name, renumber, sheet_pairs};
 use crate::altium_names::{Names, as_exported, rename};
 use crate::altium_saved::Saved;
 use crate::altium_twins::{find, same_item};
@@ -254,15 +254,42 @@ pub(crate) fn drawn_again(i: &sch::Item) -> bool {
     matches!(&i.kind, sch::Kind::Component(c) if is_replaced(c))
 }
 
-/// Leave in `p` only the documents and objects for which `keep` holds.
-fn only(p: &mut Project, keep: impl Fn(Id) -> bool) {
-    p.sheets.retain(|s| keep(s.id));
-    p.boards.retain(|b| keep(b.id));
+/// What was deleted here after the save and is still in the files, as an export does not take each
+/// kind of object out of them, is the one of the design that has it: `own` says which that is, and
+/// `ids` which it is in `base`.
+fn still_there(base: &mut Project, ours: &Project, ids: &mut HashMap<u64, u64>, own: &HashMap<u64, u64>) {
+    let [here, has] = [ours, &*base].map(|p| {
+        let mut out = HashSet::new();
+        each_id(&mut p.clone(), &mut |i| { out.insert(i.0); });
+        out
+    });
+    let told: HashSet<u64> = ids.values().copied().collect();
+    let to: HashMap<u64, u64> = ids.iter().filter_map(|(t, b)| own.get(t).filter(|o| !here.contains(b) && has.contains(b) && has.contains(*o) && !told.contains(*o)).map(|o| (*b, *o))).collect();
+    if to.is_empty() {
+        return;
+    }
+    let twice: HashSet<u64> = to.values().copied().collect();
+    let docs: HashSet<Id> = base.sheets.iter().map(|s| s.id).chain(base.boards.iter().map(|b| b.id)).collect();
+    drop_objects(base, |i| docs.contains(&i) || !twice.contains(&i.0));
+    number(base, |i| Id(to.get(&i).copied().unwrap_or(i)));
+    ids.values_mut().for_each(|b| *b = to.get(b).copied().unwrap_or(*b));
+}
+
+fn drop_objects(p: &mut Project, keep: impl Fn(Id) -> bool) {
     p.sheets.iter_mut().for_each(|s| s.items.retain(|i| keep(i.id)));
     for b in &mut p.boards {
         b.items.retain(|i| keep(i.id));
         b.shelved.retain(|i| keep(i.id));
         b.components.retain(|c| keep(c.id));
+    }
+}
+
+/// Leave in `p` only the documents and objects for which `keep` holds.
+fn only(p: &mut Project, keep: impl Fn(Id) -> bool) {
+    p.sheets.retain(|s| keep(s.id));
+    p.boards.retain(|b| keep(b.id));
+    drop_objects(p, keep);
+    for b in &mut p.boards {
         b.arrays.clear();
         b.unions.clear();
         b.tunings.clear();
@@ -513,6 +540,7 @@ pub fn start_from(all: &[Export], from: Option<bool>, ours: &Project, base: &mut
             let gone = s.put_back(base, &mut drawn, |i| certain.contains(&i), sure.contains(&docs), &all[*k].back);
             // Something new here can have the same id.
             ids.retain(|_, i| !gone.contains(i));
+            still_there(base, ours, &mut ids, &same(&was));
         }
     }
     let likely = put.places(&read[last], |id| likely.contains(&id));

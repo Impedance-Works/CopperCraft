@@ -145,7 +145,7 @@ pub(crate) fn json(v: &impl Serialize) -> Value {
         match v {
             Value::Object(m) => {
                 m.values_mut().for_each(boxed);
-                if !["rect", "round_rect"].iter().any(|s| m.get("shape").is_some_and(|x| x == s)) && m.get("type").is_none_or(|t| t != "fill") {
+                if !["rect", "round_rect"].iter().any(|s| m.get("shape").is_some_and(|x| x == s)) && !["fill", "compile_mask"].iter().any(|t| m.get("type").is_some_and(|x| x == t)) {
                     return;
                 }
                 for k in ["x", "y"] {
@@ -162,6 +162,30 @@ pub(crate) fn json(v: &impl Serialize) -> Value {
     let mut v = serde_json::to_value(v).unwrap_or_default();
     boxed(&mut v);
     v
+}
+
+/// A box with only its corners told the other way round is no change made in Altium: those of `base`.
+pub fn one_way_round(base: &Project, theirs: &mut Project) {
+    fn each<T: Clone + PartialEq + Serialize>(b: &[Shared<T>], t: &mut [Shared<T>], id: impl Fn(&T) -> Id) {
+        let was: HashMap<Id, &Shared<T>> = b.iter().map(|x| (id(x), x)).collect();
+        for t in t {
+            if let Some(b) = was.get(&id(t)) && *b != t && json(b) == json(t) {
+                *t = (*b).clone();
+            }
+        }
+    }
+    for t in &mut theirs.sheets {
+        if let Some(b) = base.sheets.iter().find(|b| b.id == t.id && *b != t) {
+            each(&b.items, &mut t.items, |i| i.id);
+        }
+    }
+    for t in &mut theirs.boards {
+        if let Some(b) = base.boards.iter().find(|b| b.id == t.id && *b != t) && b.nets == t.nets {
+            let t = &mut **t;
+            each(&b.items, &mut t.items, |i| i.id);
+            each(&b.components, &mut t.components, |c| c.id);
+        }
+    }
 }
 
 /// Without where it was read from, for a pour without its fill, which Altium works out itself (and

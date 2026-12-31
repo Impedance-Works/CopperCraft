@@ -392,6 +392,46 @@ fn a_variant_of_a_part_the_other_side_deleted() {
     }
 }
 
+/// One side deleted a part, and the other said something new of it in a variant. Without the part
+/// that would be gone, so it is asked about.
+#[test]
+fn a_variant_changed_for_a_part_the_other_side_deleted_is_asked_about() {
+    for here in [false, true] {
+        let (mut s, dir) = begun("variant-changed-deleted");
+        let set = |s: &mut Session| _ = run(s, "project.variant.set_param", json!({"designator": "R4", "name": "Value", "value": "3R", "variant": "Lite"}));
+        let delete = |s: &mut Session| {
+            let id = find(s, |k| matches!(k, sch::Kind::Component(c) if c.designator == "R4"));
+            run(s, "edit.delete", json!({"items": on_sheet(id)}));
+        };
+        if here { delete(&mut s) } else { set(&mut s) }
+        there(&dir, |a| if here { set(a) } else { delete(a) });
+        let was = s.project.clone();
+        let e = s.run(RELOAD, json!({"keep": true})).unwrap_err().to_string();
+        assert!(e.contains("R4") && e.contains("variant Lite") && !e.contains("fault") && s.project == was, "{e}");
+        _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// A part that was mirrored here has the corners of its outline the other way round. Put there
+/// again in Altium it is the same part, so that it was deleted here is no clash.
+#[test]
+fn the_corners_of_a_mirrored_part_are_no_change() {
+    let (mut s, dir) = begun("corners");
+    let r2 = |s: &Session| find(s, |k| matches!(k, sch::Kind::Component(c) if c.designator == "R2"));
+    let id = r2(&s);
+    run(&mut s, "edit.mirror", json!({"axis": "x", "items": on_sheet(id)}));
+    send(&mut s, &dir);
+    there(&dir, |a| {
+        run(a, "sch.component.replace", json!({"designator": "R2", "part": "RES-0603", "connections": "leave"}));
+        run(a, "sch.set_param", json!({"designator": "R1", "name": "Value", "value": "9k"}));
+    });
+    let id = r2(&s);
+    run(&mut s, "edit.delete", json!({"items": on_sheet(id)}));
+    run(&mut s, RELOAD, json!({"keep": true}));
+    assert!(s.project.sch_components().all(|c| c.1.designator != "R2"));
+    _ = std::fs::remove_dir_all(dir);
+}
+
 /// A part that is not fitted, on a sheet used once, stays so when the sheet is used again in
 /// Altium. That a sheet symbol was deleted here is no change of the board's parts, which are still
 /// told by the way through it.

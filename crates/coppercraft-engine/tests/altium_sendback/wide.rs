@@ -647,7 +647,7 @@ fn trips(seeds: impl IntoIterator<Item = u64>, rounds: usize, update: bool, lost
 }
 
 /// Seeds that found a fault once, and some more.
-const FOUND: [u64; 33] = [31, 33, 44, 125, 138, 187, 191, 209, 213, 252, 253, 274, 287, 292, 309, 311, 312, 362, 377, 426, 427, 584, 613, 630, 794, 833, 912, 944, 1310, 1354, 1877, 2243, 2270];
+const FOUND: [u64; 34] = [31, 33, 44, 125, 138, 187, 191, 209, 213, 252, 253, 274, 287, 292, 309, 311, 312, 362, 377, 426, 427, 584, 613, 630, 794, 833, 912, 944, 1310, 1354, 1877, 2243, 2270, 3546];
 
 #[test]
 fn no_trip_loses_anything() {
@@ -661,7 +661,7 @@ fn no_trip_loses_anything_with_a_board_left_behind() {
 }
 
 /// Seeds of the next test that found a fault once.
-const LOST: [u64; 24] = [26, 54, 57, 72, 111, 159, 178, 182, 201, 221, 240, 264, 284, 298, 307, 312, 343, 383, 391, 462, 806, 1048, 1124, 1518];
+const LOST: [u64; 28] = [26, 54, 57, 72, 111, 159, 178, 182, 201, 221, 240, 264, 284, 298, 307, 312, 343, 383, 391, 462, 806, 1048, 1124, 1518, 1766, 1944, 2229, 2494];
 
 /// The same when every other time what was sent is not saved here: it is Altium's then.
 #[test]

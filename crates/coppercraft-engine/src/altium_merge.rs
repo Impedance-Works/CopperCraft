@@ -284,7 +284,12 @@ fn same_ids(a: &Project, b: &Project, origins: bool) -> HashMap<u64, u64> {
 
 /// Give every object of `p` its id in `ids`, or a new one from `next`.
 pub(crate) fn renumber(p: &mut Project, ids: &mut HashMap<u64, u64>, next: &mut u64) {
-    let mut to = |id: u64| Id(*ids.entry(id).or_insert_with(|| { *next += 1; *next - 1 }));
+    number(p, |id| Id(*ids.entry(id).or_insert_with(|| { *next += 1; *next - 1 })));
+    p.next_id = *next;
+}
+
+/// Give each object of `p` the id `to` has for its own, also where another names it.
+pub(crate) fn number(p: &mut Project, mut to: impl FnMut(u64) -> Id) {
     each_id(p, &mut |i| *i = to(i.0));
     each_reference(p, &mut to);
     for r in p.variants.iter_mut().flat_map(|v| v.not_fitted.iter_mut().chain(v.overrides.iter_mut().map(|(r, _)| r))) {
@@ -294,7 +299,6 @@ pub(crate) fn renumber(p: &mut Project, ids: &mut HashMap<u64, u64>, next: &mut 
             _ => {}
         }
     }
-    p.next_id = *next;
 }
 
 /// Where each object of a design came from; a body, which has no id, by its component and place.
@@ -644,6 +648,7 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     origins.give(&mut base);
     origins.give(&mut ours);
     ours.next_id = next;
+    altium_twins::one_way_round(&base, &mut theirs);
     trip_of_rules(&mut base, &mut ours, &theirs);
     for b in &mut base.boards {
         if let Some(like) = ours.boards.iter().find(|x| x.id == b.id) {
@@ -684,6 +689,16 @@ pub(crate) fn variant_says(v: &StoredVariant, all: &[&Project]) -> BTreeSet<Stri
     v.not_fitted.iter().filter_map(|r| Some(format!("{} not fitted", key(r)?))).chain(set).collect()
 }
 
+/// The designator of the part a line of [`variant_says`] is of.
+fn part_said(p: &Project, line: &str) -> String {
+    let id = |s: &str| s.rsplit('/').next()?.split(':').next()?.parse().ok().map(Id);
+    let mut words = line.split(' ');
+    let (first, second) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
+    let on_board = || p.boards.iter().flat_map(|b| &b.components).find(|c| Some(c.id) == id(second)).map(|c| c.designator.clone());
+    let on_sheet = p.sheets.iter().flat_map(|s| &s.items).filter(|i| Some(i.id) == id(first)).find_map(|i| if let sch::Kind::Component(c) = &i.kind { Some(c.designator.clone()) } else { None });
+    on_sheet.or_else(on_board).unwrap_or_else(|| "a part".into())
+}
+
 /// The variants of both sides. Which one is shown is not in Altium's files.
 fn variants([b, o, t]: [&Project; 3], clashes: &mut Vec<String>) -> Vec<StoredVariant> {
     #[derive(Clone)]
@@ -691,6 +706,15 @@ fn variants([b, o, t]: [&Project; 3], clashes: &mut Vec<String>) -> Vec<StoredVa
     impl PartialEq for Said {
         fn eq(&self, other: &Said) -> bool {
             self.1 == other.1
+        }
+    }
+    // One side deleted a part, and the other says something new of it.
+    for (x, y, gone, changed) in [(o, t, "in Altium", "here"), (t, o, "here", "in Altium")] {
+        for v in &x.variants {
+            let lost = |v: &StoredVariant| &variant_says(v, &[x, b]) - &variant_says(v, &[x, b, y]);
+            let was = b.variants.iter().find(|w| w.name == v.name).map(lost).unwrap_or_default();
+            let parts: BTreeSet<String> = lost(v).symmetric_difference(&was).map(|s| part_said(b, s)).collect();
+            clashes.extend(parts.into_iter().map(|part| format!("{part} removed {gone}, what variant {} says of it changed {changed}", v.name)));
         }
     }
     let of = |p: &Project| p.variants.iter().map(|v| Said(v.clone(), variant_says(v, &[p]))).collect::<Vec<_>>();
