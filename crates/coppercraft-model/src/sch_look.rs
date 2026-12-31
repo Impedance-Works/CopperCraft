@@ -2,7 +2,7 @@
 //! pictures (PDF, PNG) share, so the screen and a printed sheet agree. Each value is Altium's
 //! default where Altium has one; the colours are in `coppercraft_render::sch_palette`.
 
-use crate::geom::{Coord, Point};
+use crate::geom::{Coord, Point, Rect};
 use crate::sch::{LabelPlace, PowerPort, PowerStyle};
 
 /// One Altium schematic unit (10 mil); its "Small" line width.
@@ -200,15 +200,18 @@ pub fn power_port(pp: &PowerPort) -> PowerLook {
     PowerLook { lines, ring, label, anchor }
 }
 
-/// The differential pair directive at `at`, turned by `angle`: a short stem from the wire to a pair
-/// of lines that swell apart and close again (stem, upper line, lower line), measured from
-/// Altium's PDF.
-pub fn diff_pair(at: Point, angle: f64) -> [Vec<Point>; 3] {
+/// A differential pair mark's line width: 8 mil, drawn like a thin sheet line.
+pub const DIFF_PAIR_W: Coord = 8 * 25_400;
+
+/// The differential pair directive at `at` on its wire, turned by `angle`: two lines that start
+/// together and swell apart and close again, the slanted stem part of the lower one.
+pub fn diff_pair(at: Point, angle: f64) -> [Vec<Point>; 2] {
     const MIL: f64 = 25_400.0;
     let (sn, cs) = angle.to_radians().sin_cos();
     let p = |x: f64, y: f64| Point { x: at.x + ((x * cs - y * sn) * MIL).round() as Coord, y: at.y + ((x * sn + y * cs) * MIL).round() as Coord };
-    let line = |s: f64| vec![p(51.0, 61.0 + s * 14.0), p(112.0, 61.0 + s * 14.0), p(127.0, 61.0 + s * 38.0), p(173.0, 61.0 + s * 38.0), p(191.0, 61.0 + s * 14.0), p(235.0, 61.0 + s * 14.0)];
-    [vec![p(31.0, 31.0), p(51.0, 61.0)], line(1.0), line(-1.0)]
+    let lower = vec![p(0.0, 0.0), p(30.0, 39.0), p(88.0, 39.0), p(104.0, 23.0), p(150.0, 23.0), p(166.0, 39.0), p(224.0, 39.0)];
+    let upper = vec![p(30.0, 61.0), p(88.0, 61.0), p(104.0, 77.0), p(150.0, 77.0), p(166.0, 61.0), p(224.0, 61.0)];
+    [lower, upper]
 }
 
 /// A blanket's marks beside its dashed outline: the small triangle at the top left and the
@@ -256,6 +259,26 @@ pub fn directive(at: Point, angle: f64) -> DirectiveLook {
     DirectiveLook { stem: [at, along(stem)], circle: (along(stem + r), (r * MIL) as Coord), label: along(stem + 2.0 * r + 40.0), anchor }
 }
 
+/// The box a parameter set directive covers as drawn: the pair mark's lines, or the "i" stem,
+/// ring and its name and parameters, whichever way it is turned.
+pub fn parameter_set_box(p: &crate::sch::ParameterSet) -> Rect {
+    if p.is_diff_pair() {
+        return diff_pair(p.at, p.angle).iter().flatten().copied().collect();
+    }
+    let l = directive(p.at, p.angle);
+    let mut r: Rect = l.stem.iter().copied().collect();
+    r = r.union(Rect::new(l.circle.0, l.circle.0).inflate(l.circle.1));
+    let h = TEXT_H;
+    let mut at = l.label;
+    let shown = p.params.iter().filter(|q| !p.hidden.contains(&q.name)).map(|q| format!("{}={}", q.name, q.value));
+    for line in std::iter::once(p.name.clone()).filter(|n| !n.is_empty()).chain(shown) {
+        let place = LabelPlace { text: line, at, anchor: l.anchor, size: h, angle: 0.0, flipped: false };
+        r = r.union(crate::sch::label_rect(&place));
+        at = at - Point { x: 0, y: h };
+    }
+    r
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,11 +318,14 @@ mod tests {
 
     #[test]
     fn a_diff_pair_directive_swells_and_turns_with_its_angle() {
-        let [stem, up, down] = diff_pair(Point::ZERO, 0.0);
-        assert!(stem[0].x > 0 && stem[0].y > 0);
-        assert!(up[3].y > up[0].y && down[3].y < down[0].y && up[5].x > up[0].x);
-        let [_, up90, _] = diff_pair(Point::ZERO, 90.0);
-        assert!(up90[5].y > up90[0].y && up90[3].x < up90[0].x);
+        let [lower, upper] = diff_pair(Point::ZERO, 0.0);
+        assert_eq!(lower[0], Point::ZERO);
+        assert!(upper[2].y > upper[0].y && upper[3].y > upper[4].y);
+        assert!(lower[3].y < lower[1].y && lower[4].y < lower[5].y);
+        assert!(lower[6].x > lower[0].x && upper[5].x > upper[0].x);
+        let [lower90, upper90] = diff_pair(Point::ZERO, 90.0);
+        assert_eq!(lower90[0], Point::ZERO);
+        assert!(upper90[5].y > upper90[0].y && upper90[3].x < upper90[0].x);
     }
 
     #[test]

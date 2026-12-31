@@ -190,6 +190,7 @@ pub(super) fn blanket(v: &mut View, bl: &sch::Blanket, thin: f32, font: &sch::Fo
     }
     let w = v.len(10 * 25_400).max(v.px(1.0));
     if bl.is_diff_pair() {
+        let w = v.len(look::DIFF_PAIR_W).max(v.px(1.0));
         for line in look::diff_pair(l.stem[0], bl.tag.map_or(90.0, |t| t.1)) {
             v.polyline(&line, w, colour, 255, false);
         }
@@ -209,9 +210,9 @@ pub(super) fn blanket(v: &mut View, bl: &sch::Blanket, thin: f32, font: &sch::Fo
 pub(super) fn parameter_set(v: &mut View, p: &sch::ParameterSet, thin: f32, font: &sch::Font) {
     let w = v.len(10 * 25_400).max(v.px(1.0));
     if p.is_diff_pair() {
-        let w = v.len(14 * 25_400).max(v.px(1.0));
-        for (i, l) in look::diff_pair(p.at, p.angle).iter().enumerate() {
-            v.polyline(l, if i == 0 { thin } else { w }, DIRECTIVE, 255, false);
+        let w = v.len(look::DIFF_PAIR_W).max(v.px(1.0));
+        for l in look::diff_pair(p.at, p.angle) {
+            v.polyline(&l, w, DIRECTIVE, 255, false);
         }
         return;
     }

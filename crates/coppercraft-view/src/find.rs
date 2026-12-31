@@ -91,10 +91,7 @@ pub fn sheet_item_box(item: &sch::Item) -> coppercraft_model::geom::Rect {
         },
         sch::Kind::Image(sch::Image { a, b, .. }) | sch::Kind::CompileMask { a, b } => coppercraft_model::geom::Rect::new(*a, *b),
         sch::Kind::Blanket(b) => blanket_box(b),
-        sch::Kind::ParameterSet(p) => {
-            let tip = Point::polar(p.at, 2_540_000, p.angle + 90.0);
-            coppercraft_model::geom::Rect::new(p.at, tip).inflate(1_016_000)
-        }
+        sch::Kind::ParameterSet(p) => look::parameter_set_box(p),
     }
 }
 
@@ -258,7 +255,8 @@ pub fn pick_sheet_where(sheet: &sch::Sheet, q: Point, tol: Coord, allow: &dyn Fn
     let rank = |k: &sch::Kind| match k {
         sch::Kind::Junction { .. } | sch::Kind::NoErc { .. } | sch::Kind::NetLabel(_) | sch::Kind::PowerPort(_) => 0,
         sch::Kind::Wire { .. } | sch::Kind::Bus { .. } | sch::Kind::BusEntry { .. } | sch::Kind::SignalHarness { .. } => 1,
-        _ => 2,
+        sch::Kind::ParameterSet(_) => 2,
+        _ => 3,
     };
     let hit = |i: &sch::Item| match &i.kind {
         sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => points.windows(2).any(|w| seg_dist(q, w[0], w[1]) <= tol as f64),

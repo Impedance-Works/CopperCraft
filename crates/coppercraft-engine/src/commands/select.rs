@@ -5,7 +5,7 @@
 use super::{Len, P, edit2::extent};
 use crate::{Command, Error, Result, Sel, Session, params};
 use coppercraft_model::geom::{Coord, Point, Rect, pt, segment_distance};
-use coppercraft_model::{Id, pcb, sch};
+use coppercraft_model::{Id, pcb, sch, sch_look};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -153,7 +153,7 @@ fn sheet_geo(item: &sch::Item) -> Geo {
         }),
         sch::Kind::Image(sch::Image { a, b, .. }) | sch::Kind::CompileMask { a, b } => Geo::Boxed(Rect::new(*a, *b)),
         sch::Kind::Blanket(b) => Geo::Boxed(b.bbox()),
-        sch::Kind::ParameterSet(p) => Geo::Boxed(Rect::new(p.at, Point::polar(p.at, 2_540_000, p.angle + 90.0)).inflate(1_016_000)),
+        sch::Kind::ParameterSet(p) => Geo::Boxed(sch_look::parameter_set_box(p)),
     }
 }
 
@@ -242,10 +242,16 @@ fn picked(s: &Session, id: &str, a: &A, doc: Doc, geos: &[(Sel, Geo)]) -> Result
     }
     if let Some(q) = a.at {
         let (q, tol) = (q.pt(), a.tolerance.map_or(500_000, |t| t.0));
-        // Small things before wires before bodies; the topmost of equals.
+        // Small things before wires before directives before bodies; the topmost of equals.
+        let directive = |sel: Sel| match (doc, sel) {
+            (Doc::Sheet(si), Sel::Sheet { sheet, id }) if si == sheet => s.project.sheets.get(si).and_then(|sh| sh.items.iter().find(|i| i.id.0 == id)).is_some_and(|i| matches!(i.kind, sch::Kind::ParameterSet(_))),
+            _ => false,
+        };
         let rank = |i: usize| match (doc, &geos[i].1) {
+            (Doc::Sheet(_), _) if directive(geos[i].0) => 2,
             (Doc::Sheet(_), g) if g.is_path() => 1,
             (Doc::Sheet(_), Geo::Boxed(r)) if r.width().max(r.height()) < 6_000_000 => 0,
+            (Doc::Sheet(_), _) => 3,
             (_, Geo::Boards(_)) => 4,
             (_, Geo::Area(_)) => 3,
             _ => 2,

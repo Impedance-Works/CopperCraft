@@ -251,6 +251,42 @@ fn a_blanket_is_picked_by_its_flag_and_inside() {
 }
 
 #[test]
+fn a_differential_pair_directive_is_picked_on_its_mark_at_every_angle() {
+    let mil = 25_400;
+    let at = pt(1000 * mil, 1000 * mil);
+    for angle in [0.0, 90.0, 180.0, 270.0] {
+        let kind = sch::Kind::ParameterSet(sch::ParameterSet { at, angle, name: "DIFFPAIR".into(), ..Default::default() });
+        let sheet = sheet_of(vec![sch::Item { id: coppercraft_model::Id(8), origin: None, style: Default::default(), kind }]);
+        let [lower, upper] = coppercraft_model::sch_look::diff_pair(at, angle);
+        let boxed: coppercraft_model::geom::Rect = lower.iter().chain(upper.iter()).copied().collect();
+        assert_eq!(pick_sheet(&sheet, boxed.centre(), 0), Some(8), "the mark at {angle} degrees");
+    }
+    // A wire above the mark still wins on the wire itself.
+    let mark = sch::Kind::ParameterSet(sch::ParameterSet { at, angle: 0.0, name: "DIFFPAIR".into(), ..Default::default() });
+    let sheet = sheet_of(vec![
+        sch::Item { id: coppercraft_model::Id(8), origin: None, style: Default::default(), kind: mark },
+        wire(9, pt(1020 * mil, 1070 * mil), pt(1300 * mil, 1070 * mil)),
+    ]);
+    let on_wire = pt(1100 * mil, 1070 * mil);
+    let sch::Kind::ParameterSet(p) = &sheet.items[0].kind else { panic!("a parameter set") };
+    assert!(coppercraft_model::sch_look::parameter_set_box(p).contains(on_wire), "the point is over the mark too");
+    assert_eq!(pick_sheet(&sheet, on_wire, 0), Some(9), "the wire wins on itself");
+}
+
+#[test]
+fn a_directive_is_picked_over_a_blanket_under_it() {
+    let mil = 25_400;
+    let at = pt(1000 * mil, 1000 * mil);
+    let pair = sch::Kind::ParameterSet(sch::ParameterSet { at, angle: 0.0, name: "DIFFPAIR".into(), ..Default::default() });
+    let blanket = sch::Blanket { points: vec![pt(900 * mil, 900 * mil), pt(1500 * mil, 900 * mil), pt(1500 * mil, 1200 * mil), pt(900 * mil, 1200 * mil)], ..Default::default() };
+    let sheet = sheet_of(vec![
+        sch::Item { id: coppercraft_model::Id(1), origin: None, style: Default::default(), kind: pair },
+        sch::Item { id: coppercraft_model::Id(2), origin: None, style: Default::default(), kind: sch::Kind::Blanket(blanket) },
+    ]);
+    assert_eq!(pick_sheet(&sheet, pt(1120 * mil, 1038 * mil), 0), Some(1), "the directive wins");
+}
+
+#[test]
 fn net_label_box_marks_the_connection_point() {
     let _held = NET_COLOURS.lock();
     let mil = 25_400;

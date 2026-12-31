@@ -154,6 +154,30 @@ fn deselect_takes_objects_out() {
 }
 
 #[test]
+fn a_differential_pair_directive_is_selected_on_its_mark_at_every_angle() {
+    let mil = 25_400;
+    let at = coppercraft_model::geom::pt(1000 * mil, 1000 * mil);
+    for angle in [0.0, 90.0, 180.0, 270.0] {
+        let mut s = coppercraft_engine::session();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.wire", json!({"sheet": 0, "points": [[at.x, at.y], [at.x + 1000 * mil, at.y]]})).unwrap();
+        let id = id(s.run("sch.place.directives.parameter_set", json!({"sheet": 0, "at": [at.x, at.y], "name": "DIFFPAIR", "params": {"DifferentialPair": "USB"}, "angle": angle})).unwrap());
+        let [lower, upper] = coppercraft_model::sch_look::diff_pair(at, angle);
+        let boxed: coppercraft_model::geom::Rect = lower.iter().chain(upper.iter()).copied().collect();
+        let mid = boxed.centre();
+        s.run("edit.select.toggle_selection", json!({"sheet": 0, "at": [mid.x, mid.y]})).unwrap();
+        assert_eq!(s.selection, vec![sel(id)], "the mark at {angle} degrees");
+    }
+    // A wire above the mark still wins on the wire itself.
+    let mut s = coppercraft_engine::session();
+    s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+    let w = id(s.run("sch.place.wire", json!({"sheet": 0, "points": [[at.x + 20 * mil, at.y + 70 * mil], [at.x + 300 * mil, at.y + 70 * mil]]})).unwrap());
+    s.run("sch.place.directives.parameter_set", json!({"sheet": 0, "at": [at.x, at.y], "name": "DIFFPAIR", "params": {"DifferentialPair": "USB"}})).unwrap();
+    s.run("edit.select.toggle_selection", json!({"sheet": 0, "at": [at.x + 120 * mil, at.y + 70 * mil]})).unwrap();
+    assert_eq!(s.selection, vec![sel(w)]);
+}
+
+#[test]
 fn boards_select_by_area_too() {
     let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "B"})).unwrap();

@@ -331,8 +331,15 @@ pub(super) fn sheet_items(
                 p.extend(Shape::dashed_line(&ring, Stroke::new(w, c), dash, dash));
                 if let Some(m) = super::find::blanket_flag(bl) {
                     p.add(Shape::closed_line(m.triangle.iter().map(|q| xf.p(*q)).collect(), Stroke::new(1.0, c.gamma_multiply(0.8))));
-                    for line in &m.lines {
-                        p.add(Shape::line(line.iter().map(|q| xf.p(*q)).collect(), Stroke::new(1.5 + glow_px(), c)));
+                    if bl.is_diff_pair() {
+                        let s = xf.stroke(look::DIFF_PAIR_W, 1.0, c);
+                        for line in &m.lines {
+                            sheet_line(p, line.iter().map(|q| xf.p(*q)), false, s);
+                        }
+                    } else {
+                        for line in &m.lines {
+                            p.add(Shape::line(line.iter().map(|q| xf.p(*q)).collect(), Stroke::new(1.5 + glow_px(), c)));
+                        }
                     }
                     if let Some((at, radius)) = m.circle {
                         p.circle_stroke(xf.p(at), xf.len(radius), Stroke::new(1.5 + glow_px(), c));
@@ -523,8 +530,9 @@ pub(super) fn underline(p: &egui::Painter, xf: &Xf, f: &sch::TextFrame, line: &s
 /// A parameter set: the "i" circle on a stem, its name and visible parameters (as printed).
 fn parameter_set(p: &egui::Painter, xf: &Xf, ps: &sch::ParameterSet, font: &sch::Font) {
     if ps.is_diff_pair() {
-        for (i, l) in look::diff_pair(ps.at, ps.angle).iter().enumerate() {
-            p.add(Shape::line(l.iter().map(|q| xf.p(*q)).collect(), Stroke::new(if i == 0 { 1.0 } else { 1.5 } + glow_px(), rgb(DIRECTIVE))));
+        let s = xf.stroke(look::DIFF_PAIR_W, 1.0, rgb(DIRECTIVE));
+        for l in look::diff_pair(ps.at, ps.angle) {
+            sheet_line(p, l.iter().map(|q| xf.p(*q)), false, s);
         }
         return;
     }
