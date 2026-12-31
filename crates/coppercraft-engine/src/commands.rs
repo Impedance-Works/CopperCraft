@@ -7,6 +7,7 @@ use coppercraft_model::geom::{BoardPlacement, Coord, Point, pt};
 use coppercraft_model::{Id, pcb, sch};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
 
 /// A length: nanometres, or a string with a unit.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -569,24 +570,41 @@ fn targets(s: &Session, t: Targets) -> Result<Vec<Sel>> {
         return Err(Error::Refused("nothing selected".into()));
     }
     // What is inside a part that is itself in the list goes with the part.
-    let whole = |x: &Sel| matches!(*x, Sel::Part { board, id, .. } if items.contains(&Sel::Board { board, id }));
-    let mut out: Vec<Sel> = vec![];
-    for sel in items.iter().copied().filter(|x| !whole(x)) {
-        if out.contains(&sel) {
+    let whole: HashSet<Sel> = items.iter().copied().filter(|x| matches!(x, Sel::Board { .. })).collect();
+    let mut seen: HashSet<Sel> = HashSet::with_capacity(items.len());
+    let mut sheets: HashMap<usize, Option<HashSet<Id>>> = HashMap::new();
+    let mut boards: HashMap<usize, Option<HashSet<Id>>> = HashMap::new();
+    let mut out = Vec::with_capacity(items.len());
+    for sel in items.iter().copied() {
+        let inside = matches!(sel, Sel::Part { board, id, .. } if whole.contains(&Sel::Board { board, id }));
+        if inside || !seen.insert(sel) {
             continue;
         }
         match sel {
             Sel::Sheet { sheet, id } => {
-                let sh = s.project.sheets.get(sheet).ok_or_else(|| Error::Refused(format!("no sheet {sheet} (the project has {})", s.project.sheets.len())))?;
-                if !sh.items.iter().any(|i| i.id == Id(id)) {
-                    return Err(Error::Refused(format!("no item {id} on sheet {sheet} (inspect.list lists them)")));
+                let ids = sheets.entry(sheet).or_insert_with(|| s.project.sheets.get(sheet).map(|sh| sh.items.iter().map(|i| i.id).collect()));
+                match ids {
+                    Some(ids) if ids.contains(&Id(id)) => {}
+                    Some(_) => return Err(Error::Refused(format!("no item {id} on sheet {sheet} (inspect.list lists them)"))),
+                    None => return Err(Error::Refused(format!("no sheet {sheet} (the project has {})", s.project.sheets.len()))),
                 }
             }
             Sel::Board { board, id } => {
-                let b = s.project.boards.get(board).ok_or_else(|| Error::Refused(format!("no board {board} (the project has {})", s.project.boards.len())))?;
-                let found = b.items.iter().any(|i| i.id == Id(id)) || b.components.iter().any(|c| c.id == Id(id)) || b.arrays.iter().any(|a| a.id == Id(id));
-                if !found {
-                    return Err(Error::Refused(format!("no item {id} on board {board} (inspect.list lists them)")));
+                let ids = boards.entry(board).or_insert_with(|| {
+                    s.project.boards.get(board).map(|b| {
+                        b.items.iter().map(|i| i.id)
+                            .chain(b.components.iter().map(|c| c.id))
+                            .chain(b.arrays.iter().map(|a| a.id))
+                            .chain(b.shelved.iter().map(|i| i.id))
+                            .chain(b.unions.iter().flat_map(|u| u.members.iter().copied()))
+                            .chain(b.tunings.iter().flat_map(|t| t.members()))
+                            .collect()
+                    })
+                });
+                match ids {
+                    Some(ids) if ids.contains(&Id(id)) => {}
+                    Some(_) => return Err(Error::Refused(format!("no item {id} on board {board} (inspect.list lists them)"))),
+                    None => return Err(Error::Refused(format!("no board {board} (the project has {})", s.project.boards.len()))),
                 }
             }
             Sel::Part { board, id, item } => {

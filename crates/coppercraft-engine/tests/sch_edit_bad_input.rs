@@ -128,3 +128,41 @@ fn rotate_survives_an_empty_wire() {
     let r = s.run("edit.rotate", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}]}));
     assert!(r.is_ok(), "{r:?}");
 }
+
+#[test]
+fn edit_delete_after_undoing_a_pour_restore_finds_the_selected_pour() {
+    let mut s = coppercraft_engine::session();
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["20mm", "10mm"]})).unwrap();
+    s.run("pcb.pour.add", json!({"board": 0, "net": "GND", "layer": 0, "points": [[0, 0], ["20mm", 0], ["20mm", "10mm"], [0, "10mm"]], "settings": {"remove_islands": false}})).unwrap();
+    s.run("pcb.tools.polygon_pours.shelve_all_polygons", json!({"board": 0})).unwrap();
+    s.run("pcb.tools.polygon_pours.restore_all_polygons", json!({"board": 0})).unwrap();
+    assert_eq!(s.selection.len(), 1);
+    s.run("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project.boards[0].shelved.len(), 1);
+    let r = s.run("edit.delete", json!({})).unwrap();
+    assert_eq!(r["deleted"], 0, "{r}");
+    assert!(s.selection.is_empty());
+}
+
+#[test]
+fn deleting_a_big_selection_checks_each_id_once() {
+    use std::time::{Duration, Instant};
+    let mut s = coppercraft_engine::session();
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    let id = s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[0, 0], ["1mm", 0]], "width": "0.2mm"})).unwrap()["ids"][0].as_u64().unwrap();
+    let proto = (**s.project.boards[0].items.iter().find(|i| i.id.0 == id).unwrap()).clone();
+    s.project.boards[0].items.clear();
+    let n = 40_000;
+    for _ in 0..n {
+        let mut i = proto.clone();
+        i.id = s.project.new_id();
+        s.project.boards[0].items.push(i.into());
+    }
+    let items: Vec<Value> = s.project.boards[0].items.iter().map(|i| json!({"in": "board", "board": 0, "id": i.id.0})).collect();
+    let start = Instant::now();
+    let r = s.run("edit.delete", json!({"items": items})).unwrap();
+    let took = start.elapsed();
+    assert_eq!(r["deleted"], n as u64, "{r}");
+    assert!(took < Duration::from_secs(5), "deleting {n} selected items took {took:?}");
+}
