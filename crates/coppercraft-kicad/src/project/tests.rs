@@ -421,6 +421,48 @@ fn text_in_a_box_turns_with_it_and_is_mirrored_in_it() {
     assert!(t.at.x > mm(28.0) && t.at.y > mm(-12.5) && t.mirror, "{t:?}");
 }
 
+#[test]
+fn a_picture_is_drawn_where_it_is_on_its_layer() {
+    let data = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGNgYGD4z4AE/gMADwMB/5OV1yAAAAAASUVORK5CYII=";
+    let r = one(&format!(r#"(image (at 10 20) (scale 10) (layer "B.SilkS") (uuid "00000000-0000-4000-8000-000000000001") (data "{data}"))"#));
+    assert!(!warned(&r, "picture"), "{:?}", r.warnings);
+    let b = &r.project.boards[0];
+    let found: Vec<_> = b.items.iter().filter_map(|i| if let Kind::Region { layer, polygon, .. } = &i.kind { Some((*layer, polygon.bbox())) } else { None }).collect();
+    assert_eq!(found.len(), 2, "two dark pixels");
+    assert!(found.iter().all(|(l, _)| *l == Layer::BottomOverlay));
+    let bb = found.into_iter().map(|(_, r)| r).reduce(|a, b| a.union(b)).unwrap();
+    let px = 25.4 / 300.0 * 10.0;
+    for (got, want) in [(bb.min.x, 10.0 - px), (bb.max.x, 10.0 + px), (bb.min.y, -20.0 - px), (bb.max.y, -20.0 + px)] {
+        assert!((got - mm(want)).abs() <= 1, "{bb:?} vs {want} mm");
+    }
+}
+
+#[test]
+fn barcodes_are_drawn_where_they_are_on_their_layer() {
+    for kind in ["code39", "code128", "datamatrix", "qr", "microqr"] {
+        let body = format!(r#"(barcode (at 20 10 0) (layer "F.SilkS") (size 10 4) (text "ABC") (text_height 1.27) (type {kind}) (hide no) (knockout no) (margins 1 1) (uuid "00000000-0000-4000-8000-000000000002"))"#);
+        let r = one(&body);
+        assert!(!warned(&r, "barcode"), "{kind}: {:?}", r.warnings);
+        let b = &r.project.boards[0];
+        let found: Vec<_> = b.items.iter().filter_map(|i| if let Kind::Region { layer, polygon, .. } = &i.kind { Some((*layer, polygon.bbox())) } else { None }).collect();
+        assert!(found.len() > 2, "{kind}: {:?}", found.len());
+        assert!(found.iter().all(|(l, _)| *l == Layer::TopOverlay), "{kind}");
+        let bb = found.iter().map(|(_, r)| *r).reduce(|a, b| a.union(b)).unwrap();
+        assert_eq!((bb.min, bb.max), (pt(mm(15.0), mm(-12.0)), pt(mm(25.0), mm(-8.0))), "{kind}: {bb:?}");
+        let t = b.items.iter().find_map(|i| if let Kind::Text(t) = &i.kind { Some(t) } else { None }).unwrap();
+        assert_eq!((t.text.as_str(), t.layer, t.height), ("ABC", Layer::TopOverlay, mm(1.27)), "{kind}");
+    }
+}
+
+#[test]
+fn what_is_still_left_out_is_said_once() {
+    let body = "(target plus (at 1 1) (size 1))".repeat(3) + &"(gr_bbox (start 0 0) (end 1 1) (layer \"F.SilkS\"))".repeat(2);
+    let r = one(&body);
+    let count = |what: &str| r.warnings.iter().filter(|w| w.contains(what)).count();
+    assert_eq!((count("alignment target"), count("drawn frame")), (1, 1), "{:?}", r.warnings);
+    assert!(r.warnings.iter().any(|w| w.contains("(3 of them)")), "{:?}", r.warnings);
+}
+
 const MINI_BOARD: &str = "(kicad_pcb (version 20260206)\n (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal))\n (segment (start 1 1) (end 2 2) (width 0.2) (layer \"F.Cu\"))\n)\n";
 const MINI_SHEET: &str = "(kicad_sch (version 20260306) (generator \"test\") (uuid \"00000000-0000-4000-8000-000000000001\") (paper \"A4\"))\n";
 

@@ -114,7 +114,8 @@ impl Cx<'_> {
                 "model" => models.push((c, who.to_string())),
                 "fp_text_box" => items.extend(self.text_box(c, frame, &uuid, who)),
                 "table" => items.extend(self.table(c, frame, &uuid, who)),
-                "image" | "barcode" => self.notes.fab(&format!("a {} of a part is left out", head.trim_start_matches("fp_").replace('_', " ")), who),
+                "image" => items.extend(self.board_picture(c, frame, &uuid, who)),
+                "barcode" => items.extend(self.barcode(c, frame, &uuid, who)),
                 "dimension" => items.extend(self.dimension(c, frame, who)),
                 _ if head.starts_with("fp_") => {
                     if names(c).contains(&"Edge.Cuts") {

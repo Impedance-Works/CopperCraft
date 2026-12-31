@@ -7,6 +7,7 @@ use crate::sexpr::Node;
 use coppercraft_model::geom::{Arc, BoardPlacement, Point, Polygon, mm, pt};
 use coppercraft_model::flip::Flip;
 use coppercraft_model::pcb::{Edge, Item, Kind, Layer, NetId, RegionKind};
+use std::collections::BTreeMap;
 
 type Xy = (f64, f64);
 
@@ -127,6 +128,43 @@ fn curve(n: &Node, at: &impl Fn(Xy) -> Point) -> Vec<Edge> {
         at((k[0] * a.0 + k[1] * b.0 + k[2] * c.0 + k[3] * d.0, k[0] * a.1 + k[1] * b.1 + k[2] * c.1 + k[3] * d.1))
     };
     (0..32).map(|i| (point(f64::from(i) / 32.0), point(f64::from(i + 1) / 32.0))).filter(|(a, b)| a != b).map(|(a, b)| Edge::Line { a, b }).collect()
+}
+
+/// The filled rectangles of a grid of cells, merged down equal runs, in the board's coordinates.
+pub(super) fn filled(grid: &[Vec<bool>], (width, height): (i64, i64), centre: Point, angle: f64) -> Vec<Polygon> {
+    let rows = grid.len();
+    let cols = grid.iter().map(Vec::len).max().unwrap_or(0);
+    if rows == 0 || cols == 0 || width <= 0 || height <= 0 {
+        return vec![];
+    }
+    let mut open: BTreeMap<(usize, usize), (usize, usize)> = BTreeMap::new();
+    let mut done = vec![];
+    for (r, row) in grid.iter().enumerate() {
+        let mut next = BTreeMap::new();
+        let mut c = 0;
+        while c < cols {
+            if !row.get(c).copied().unwrap_or(false) {
+                c += 1;
+                continue;
+            }
+            let left = c;
+            while c < cols && row.get(c).copied().unwrap_or(false) {
+                c += 1;
+            }
+            let start = open.remove(&(left, c)).map_or(r, |(start, _)| start);
+            next.insert((left, c), (start, r + 1));
+        }
+        done.extend(open.into_iter().map(|(key, (start, end))| (key, start, end)));
+        open = next;
+    }
+    done.extend(open.into_iter().map(|(key, (start, end))| (key, start, end)));
+    let x = |c: usize| -width / 2 + ((width as i128 * c as i128 + cols as i128 / 2) / cols as i128) as i64;
+    let y = |r: usize| height / 2 - ((height as i128 * r as i128 + rows as i128 / 2) / rows as i128) as i64;
+    let at = |x: i64, y: i64| centre + pt(x, y).rotated(angle);
+    done.into_iter().filter_map(|((left, right), r0, r1)| {
+        let (x0, x1, yt, yb) = (x(left), x(right), y(r0), y(r1));
+        (x1 > x0 && yt > yb).then(|| Polygon::new(vec![at(x0, yb), at(x1, yb), at(x1, yt), at(x0, yt)]))
+    }).collect()
 }
 
 /// The edges a `gr_..` or `fp_..` shape draws. `at` places its points.

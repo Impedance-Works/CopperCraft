@@ -105,9 +105,7 @@ pub(super) fn variables(root: &Node, name: &str, file: &str, settings: &Value) -
 }
 
 /// What a board holds that no place here has, by the head of its node.
-const LEFT_OUT: [(&str, &str); 4] = [
-    ("image", "a picture is left out"),
-    ("barcode", "a barcode is left out"),
+const LEFT_OUT: [(&str, &str); 2] = [
     ("target", "an alignment target is left out"),
     ("gr_bbox", "a drawn frame is left out"),
 ];
@@ -195,6 +193,14 @@ impl Cx<'_> {
                 }
                 "gr_text" => {
                     let made = self.text(n, n.arg(0).unwrap_or(""), None, &frame, uuid, n.arg(0).unwrap_or(""));
+                    self.items.extend(made);
+                }
+                "image" => {
+                    let made = self.board_picture(n, &frame, uuid, "");
+                    self.items.extend(made);
+                }
+                "barcode" => {
+                    let made = self.barcode(n, &frame, uuid, "");
                     self.items.extend(made);
                 }
                 "gr_text_box" => {

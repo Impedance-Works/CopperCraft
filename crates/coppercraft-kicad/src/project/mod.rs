@@ -1,6 +1,7 @@
 //! Opening a KiCad project. Each object keeps where it came from: its KiCad file and uuid, and a
 //! number where one KiCad object is several of ours. What has no place here is named in a warning.
 
+mod barcode;
 mod board;
 mod dimension;
 mod drawing_sheet;

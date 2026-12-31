@@ -36,6 +36,8 @@ pub(super) struct Style {
     /// 1 above the point, 0 centred, -1 below.
     pub up: i64,
     pub mirror: bool,
+    /// The direction the file gives when placement is turned for KiCad's readable part text.
+    keep: Option<f64>,
 }
 
 pub(super) fn yes(n: &Node, name: &str) -> bool {
@@ -62,6 +64,7 @@ pub(super) fn style(n: &Node) -> Style {
         across: i64::from(has("right")) - i64::from(has("left")),
         up: i64::from(has("bottom")) - i64::from(has("top")),
         mirror: has("mirror"),
+        keep: None,
     }
 }
 
@@ -113,6 +116,32 @@ fn drawn_letters(n: &Node, text: &str, layer: Layer, s: &Style) -> Option<Vec<Po
     (!knockout && !out.is_empty()).then_some(out)
 }
 
+/// Twice the middle of a text's local marks, for keeping its drawn place when its angle turns.
+fn middle(text: &str, s: &Style) -> Point {
+    let (lo, hi) = {
+        let (mut lo, mut hi) = (pt(i64::MAX, i64::MAX), pt(i64::MIN, i64::MIN));
+        let mut put = |p: Point| {
+            lo = pt(lo.x.min(p.x), lo.y.min(p.y));
+            hi = pt(hi.x.max(p.x), hi.y.max(p.y));
+        };
+        if s.font.is_stroke() {
+            for (a, b) in stroke_font::strokes(text, s.height, s.mirror) {
+                put(a);
+                put(b);
+            }
+        } else {
+            let t = Text { layer: Layer::TopOverlay, at: Point::ZERO, text: text.into(), height: s.height, stroke: s.stroke, angle: 0.0, mirror: s.mirror, font: s.font.clone(), text_box: None };
+            for p in coppercraft_shapes::font::board_outline(&t) {
+                for p in p.outline.iter().chain(p.holes.iter().flatten()) {
+                    put(*p);
+                }
+            }
+        }
+        (lo, hi)
+    };
+    if lo.x > hi.x { pt(stroke_font::width(text, s.height) * if s.mirror { -1 } else { 1 }, s.height) } else { pt(lo.x + hi.x, lo.y + hi.y) }
+}
+
 impl Cx<'_> {
     /// `text` with the variables of the part being read and of the board filled in.
     pub(super) fn resolve(&mut self, text: &str, who: &str) -> String {
@@ -140,12 +169,17 @@ impl Cx<'_> {
             self.notes.note(&format!("texts on the KiCad layer {name}, which has no layer here, are left out"), who);
             return vec![];
         };
-        let s = style(n);
+        let mut s = style(n);
         if n.find("layer").is_some_and(|l| yes(l, "knockout")) {
             self.notes.fab("a knockout text is drawn as plain text", who);
         }
         let at = n.find("at");
-        let angle = at.map_or(0.0, |a| num(a, 2)).rem_euclid(360.0);
+        let mut angle = at.map_or(0.0, |a| num(a, 2)).rem_euclid(360.0);
+        if angle > 90.0 && angle <= 270.0 && frame.part && !yes(n, "unlocked") {
+            // KiCad turns a part's text to read on the board; its place is where that draws it.
+            s.keep = Some(angle);
+            angle = (angle + 180.0).rem_euclid(360.0);
+        }
         let point = at.map_or((0.0, 0.0), |a| (num(a, 0), num(a, 1)));
         if special.is_none()
             && let Some(shapes) = drawn_letters(n, &text, layer, &s)
@@ -175,12 +209,16 @@ impl Cx<'_> {
         } + raised;
         let turn = frame.place.xf().rotation;
         let mirror = s.mirror != frame.place.mirror;
-        let local = if frame.place.mirror { turn - angle } else { angle - turn };
+        let stored = s.keep.unwrap_or(angle);
+        let local = if frame.place.mirror { turn - stored } else { stored - turn };
         let mut out = vec![];
         for (i, line) in lines.iter().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
             let width = stroke_font::width_spaced(shown.unwrap_or(line), s.width, false);
             let along = (-width * (s.across + 1) / 2 - s.across * indent) * if s.mirror { -1 } else { 1 };
-            let at: Point = anchor + pt(along, base - pitch * i as i64).rotated(angle);
+            let mut at: Point = anchor + pt(along, base - pitch * i as i64).rotated(angle);
+            if s.keep.is_some() {
+                at = at + middle(shown.unwrap_or(line), s).rotated(angle);
+            }
             let t = Text {
                 layer: frame.layer(layer),
                 at: frame.place.unapply(at),
