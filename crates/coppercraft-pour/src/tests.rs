@@ -208,7 +208,10 @@ fn earlier_pour_is_an_obstacle_and_errors_name_the_fix() {
 /// Set `COPPERCRAFT_POUR_SVG=path` to draw the LED board's bottom GND pour for a visual check.
 #[test]
 fn svg_dump() {
-    let Ok(path) = std::env::var("COPPERCRAFT_POUR_SVG") else { return };
+    let Ok(path) = std::env::var("COPPERCRAFT_POUR_SVG") else {
+        coppercraft_skips::skip("svg_dump", "COPPERCRAFT_POUR_SVG");
+        return;
+    };
     let mut b = led();
     let gnd = b.net("GND");
     let bottom = *Copper::of(&b).0.last().unwrap();

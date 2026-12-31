@@ -298,7 +298,8 @@ fn a_failed_write_leaves_nothing() {
 fn the_corpus_keeps_its_bytes() {
     let boards = corpus();
     if boards.is_empty() {
-        return eprintln!("skipped: COPPERCRAFT_KICAD_CORPUS is not set");
+        coppercraft_skips::skip("the_corpus_keeps_its_bytes", "COPPERCRAFT_KICAD_CORPUS");
+        return;
     }
     let (mut run, mut old, mut empty, mut bad, mut copied) = (0, 0, 0, vec![], 0);
     let mut save_failed: BTreeMap<SaveFailure, usize> = BTreeMap::new();

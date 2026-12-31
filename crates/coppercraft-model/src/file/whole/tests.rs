@@ -401,3 +401,15 @@ fn a_failure_at_any_step_of_a_list_of_files_leaves_every_one_as_it_was() {
         }
     }
 }
+
+#[test]
+fn old_temporary_kicad_and_settings_files_are_known() {
+    for ext in ["kicad_pro", "kicad_pcb", "kicad_sch", "kicad_dru", "kicad_sym", "kicad_mod", "kicad_wks", "ccset"] {
+        for tail in ["old42", "tmp7"] {
+            let name = format!(".Board.{ext}.{tail}");
+            assert!(crate::file::is_leftover(&name), "{name}");
+        }
+    }
+    assert!(!crate::file::is_leftover(".Board.txt.tmp7"));
+    assert!(!crate::file::is_leftover(".Board.kicad_pcb.other7"));
+}
