@@ -13,7 +13,8 @@
 //! mean, p50, p95, max) to stderr and exits. `COPPERCRAFT_FPS_MODE=select` instead clicks a
 //! different point of the view each frame and `drag` drags what is at `COPPERCRAFT_FPS_AT=x,y`
 //! (mils, default the view centre) a little further each frame without dropping it; both also
-//! print the time of the click or drag step itself ("op ms"). `tabs` switches to the next
+//! print the time of the click or drag step itself ("op ms"). A "fps stages ms" line gives each
+//! stage's mean ms a frame (see stages.rs and docs/performance.md). `tabs` switches to the next
 //! schematic tab every 10 frames, and its "op ms" are the frames right after each switch.
 //! `ui:x,y` clicks the window at screen point x,y (logical points from the top left, so a
 //! button in a dialog) with real pointer events, `dbl:x,y` double-clicks there, `rui:x,y` right-clicks
@@ -506,6 +507,9 @@ impl Shell {
         let k = f.total - f.left;
         let mode = f.mode.clone();
         f.left -= 1;
+        if k == 0 {
+            super::stages::start();
+        }
         let tol = (8.0 / z * crate::view::NM_PER_MIL) as coppercraft_model::geom::Coord;
         let at = |q: egui::Pos2| Point { x: mil(q.x as f64), y: mil(q.y as f64) };
         let timed = |this: &mut Self, step: &dyn Fn(&mut Self)| {
@@ -561,6 +565,7 @@ impl Shell {
             let kind = self.docs.get(self.active).map(|d| format!("{:?}", d.kind)).unwrap_or_default();
             let Some(f) = self.dev.fps.as_mut() else { return };
             let canvas = stats(&mut f.canvas);
+            eprintln!("fps stages ms {}", super::stages::take(f.frames.len()));
             eprintln!(
                 "fps {} {kind} frames {} frame ms {} canvas ms {canvas}{} op ms {}",
                 f.mode,
