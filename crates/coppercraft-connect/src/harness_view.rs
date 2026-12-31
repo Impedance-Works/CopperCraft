@@ -144,3 +144,74 @@ fn colour_at(sheet: &Sheet, p: coppercraft_model::geom::Point) -> Option<u32> {
     let on = |line: &[coppercraft_model::geom::Point]| line.windows(2).any(|s| coppercraft_model::geom::distance_to_segment(p, s[0], s[1]) <= CONTACT_REACH);
     sheet.items.iter().find(|i| matches!(&i.kind, Kind::SignalHarness { points, .. } if on(points)))?.style.color
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use coppercraft_model::geom::{Point, pt};
+    use coppercraft_model::sch::{HarnessConnector, HarnessEntry, LineStyle, Port, Side};
+
+    fn mil(x: i64, y: i64) -> Point {
+        pt(x * 25_400, y * 25_400)
+    }
+
+    fn add(s: &mut Sheet, kind: Kind, color: Option<u32>) -> Id {
+        let id = Id(s.items.len() as u64 + 1);
+        let style = coppercraft_model::sch::Style { color, ..Default::default() };
+        s.items.push(Item { id, origin: None, style, kind }.into());
+        id
+    }
+
+    fn part(s: &mut Sheet, at: Point, t: PinType) {
+        let n = s.items.len();
+        let Kind::Component(mut c) = marker(Id(0), n, at).kind.clone() else { unreachable!() };
+        c.designator = format!("U{n}");
+        let mut symbol = c.symbol.clone();
+        symbol.pins[0].electrical = t;
+        c.symbol = symbol;
+        add(s, Kind::Component(c), None);
+    }
+
+    #[test]
+    fn each_entry_takes_its_direction_from_what_is_on_its_net() {
+        use Flow::*;
+        use PinType::*;
+        use PortIo as P;
+        let cases: [(&[PinType], Option<PortIo>, Flow); 12] = [
+            (&[Output, Input], None, In),
+            (&[], Some(P::Input), In),
+            (&[Input, Input], None, Out),
+            (&[], Some(P::Output), Out),
+            (&[Input], Some(P::Output), Out),
+            (&[Io, Input], None, Both),
+            (&[], Some(P::Bidirectional), Both),
+            (&[Io, Output], None, In),
+            (&[Passive, Passive], None, Unknown),
+            (&[Output], Some(P::Output), Unknown),
+            (&[], Some(P::Unspecified), Unknown),
+            (&[], None, Unknown),
+        ];
+        let mut sheet = Sheet::default();
+        let entries = (0..cases.len()).map(|k| HarnessEntry { name: format!("S{k}"), offset: mil(100 + 100 * k as i64, 0).x }).collect();
+        let c = HarnessConnector { at: mil(0, 2000), size: mil(500, 1400), type_name: "T".into(), side: Side::Left, entries, exit: None };
+        let harness = vec![exit_point(&c), mil(-500, 1300)];
+        let entry_at: Vec<Point> = c.entries.iter().map(|e| entry_point(&c, e)).collect();
+        let id = add(&mut sheet, Kind::HarnessConnector(c), None);
+        add(&mut sheet, Kind::SignalHarness { points: harness, name: String::new(), width: None }, Some(0x123456));
+        for ((pins, port, _), at) in cases.iter().zip(entry_at) {
+            let step = |n: i64| at + mil(100 * n, 0);
+            add(&mut sheet, Kind::Wire { points: vec![at, step(10)], style: LineStyle::default() }, None);
+            for (n, t) in pins.iter().enumerate() {
+                part(&mut sheet, step(2 + n as i64), *t);
+            }
+            if let Some(io) = port {
+                add(&mut sheet, Kind::Port(Port { at: step(10), name: format!("P{}", at.y), io: *io, width: mil(300, 0).x, height: mil(100, 0).x, ..Default::default() }), None);
+            }
+        }
+        let found = connectors(&sheet).remove(&id).unwrap();
+        assert_eq!(found.color, Some(0x123456));
+        for (k, (pins, port, want)) in cases.iter().enumerate() {
+            assert_eq!(found.flow(k), *want, "{pins:?} {port:?}");
+        }
+    }
+}

@@ -362,8 +362,8 @@ fn group_issues(project: &Project, groups: &HashMap<usize, Vec<(usize, usize)>>,
 mod tests {
     use super::*;
     use crate::netlist;
-    use coppercraft_model::geom::{Placement, mil};
-    use coppercraft_model::sch::{self, HarnessEntry, PortIo, SheetEntry, SheetSymbol};
+    use coppercraft_model::geom::{Placement, mil, pt};
+    use coppercraft_model::sch::{self, HarnessEntry, PortIo, SheetEntry, SheetSymbol, Side};
 
     fn push(s: &mut sch::Sheet, kind: Kind) {
         s.items.push(sch::Item { id: Id(s.items.len() as u64 + 1), origin: None, style: Default::default(), kind }.into());

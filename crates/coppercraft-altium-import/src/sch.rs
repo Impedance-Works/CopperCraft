@@ -846,7 +846,9 @@ mod tests {
         assert_eq!(c.size, pt(mil(600.0), mil(400.0)));
         assert_eq!((c.entries[1].name.as_str(), c.entries[1].offset), ("MOSI", mil(150.0)));
         assert_eq!(h[0].2, Some(("SPI".to_string(), vec!["SCK".to_string(), "MOSI".to_string()])));
-        let Kind::SignalHarness { points, name, .. } = &h[1].1 else { panic!("harness") };
+        let Kind::SignalHarness { points, name, width } = &h[1].1 else { panic!("harness") };
+        // LINEWIDTH left out is Altium's zero, its smallest line.
+        assert_eq!(*width, Some(coppercraft_model::sch::LineWidth::Smallest));
         assert_eq!((points.len(), name.as_str()), (2, "SPI0"));
         assert_eq!(points[1], pt(mil(2200.0), mil(1800.0)));
     }
