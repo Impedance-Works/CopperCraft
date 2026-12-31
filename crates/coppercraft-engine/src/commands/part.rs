@@ -519,15 +519,22 @@ cmd!(PART_PARAM_REMOVE, "part.param.remove", "Remove Component Parameter", "Remo
         #[derive(Deserialize)]
         struct A { part: String, name: String }
         let a: A = params("part.param.remove", v)?;
-        let name = a.name.trim();
-        if name.is_empty() {
-            return Err(Error::Refused("the parameter needs a `name` (e.g. Tolerance)".into()));
-        }
+        let trimmed = a.name.trim();
         super::footprint::needs_part(&a.part)?;
         let p = open_part(s, &a.part)?;
-        let Some(i) = p.params.iter().position(|q| q.name.eq_ignore_ascii_case(name)) else {
+        let found = if let Some(i) = p.params.iter().position(|q| q.name.eq_ignore_ascii_case(&a.name)) {
+            Some(i)
+        } else if !trimmed.is_empty() {
+            p.params.iter().position(|q| q.name.eq_ignore_ascii_case(trimmed))
+        } else {
+            p.params.iter().position(|q| q.name.trim().is_empty())
+        };
+        let Some(i) = found else {
+            if trimmed.is_empty() {
+                return Err(Error::Refused("the parameter needs a `name` (e.g. Tolerance)".into()));
+            }
             let names: Vec<&str> = p.params.iter().map(|q| q.name.as_str()).collect();
-            return Err(Error::Refused(format!("`{}` has no parameter `{name}`; it has: {}", p.id, if names.is_empty() { "none (add one with part.param.set)".to_string() } else { names.join(", ") })));
+            return Err(Error::Refused(format!("`{}` has no parameter `{trimmed}`; it has: {}", p.id, if names.is_empty() { "none (add one with part.param.set)".to_string() } else { names.join(", ") })));
         };
         p.params.remove(i);
         let mut out = summary(p);

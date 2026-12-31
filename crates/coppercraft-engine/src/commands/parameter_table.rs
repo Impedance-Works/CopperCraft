@@ -140,7 +140,7 @@ cmd!(SCH_PARAMS_APPLY, "sch.parameters.apply", "Accept Parameter Changes", "Para
             let item = draft.project.sheets.get(sheet).and_then(|sh| sh.items.iter().find(|i| i.id == Id(id))).ok_or_else(|| Error::Refused(format!("no item {id} on sheet {sheet}")))?;
             let sch::Kind::Component(c) = &item.kind else { return Err(Error::Refused(format!("item {id} on sheet {sheet} is not a part (ports and sheet symbols are read-only here)"))) };
             let name = canonical(ch.name.trim());
-            if name.is_empty() {
+            if name.is_empty() && !c.params.iter().any(|p| p.name.trim().is_empty()) {
                 return Err(Error::Refused(format!("change {}: the parameter needs a `name`, such as Value or MPN", n + 1)));
             }
             let from = if name.eq_ignore_ascii_case("Designator") { c.designator.clone() } else { coppercraft_model::param(&c.params, &name).unwrap_or("").to_string() };

@@ -957,9 +957,6 @@ cmd!(SCH_SET_PARAM, "sch.set_param", "Set Parameter", "Set a component's designa
         #[derive(Deserialize)]
         struct A { #[serde(default)] sheet: usize, id: Option<u64>, designator: Option<String>, name: String, value: String }
         let a: A = params("sch.set_param", v)?;
-        if a.name.trim().is_empty() {
-            return Err(Error::Refused("the parameter needs a `name` (e.g. Value or MPN)".into()));
-        }
         let (sheet, id) = match (a.id, &a.designator) {
             (Some(id), _) => (a.sheet, id),
             (None, Some(d)) => {
@@ -984,14 +981,14 @@ cmd!(SCH_SET_PARAM, "sch.set_param", "Set Parameter", "Set a component's designa
 /// Set a parameter on a schematic part and on every other unit of its package (a multi-part
 /// component shares them); `Designator` renames them all.
 pub(crate) fn set_sch_param(s: &mut Session, sheet: usize, id: u64, name: &str, value: &str) -> Result<()> {
-    if name.trim().is_empty() {
-        return Err(Error::Refused("the parameter needs a `name` (e.g. Value or MPN)".into()));
-    }
     if name.eq_ignore_ascii_case("designator") {
         return rename_sch_component(s, sheet, id, value);
     }
     let item = s.project.sheets.get(sheet).ok_or_else(|| Error::Refused(format!("no sheet {sheet}")))?.items.iter().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id} on sheet {sheet}")))?;
     let sch::Kind::Component(c) = &item.kind else { return Err(Error::Refused("not a component".into())) };
+    if name.trim().is_empty() && !c.params.iter().any(|p| p.name.trim().is_empty()) {
+        return Err(Error::Refused("the parameter needs a `name` (e.g. Value or MPN)".into()));
+    }
     let (lib, des, multi) = (c.lib_ref.clone(), c.designator.clone(), c.part_count > 1);
     let name = sheets::canonical(name);
     let hit = |it: &sch::Item| it.id == Id(id) || (multi && matches!(&it.kind, sch::Kind::Component(u) if u.designator == des && u.lib_ref == lib && u.part_count > 1));

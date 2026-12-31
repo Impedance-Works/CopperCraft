@@ -301,24 +301,30 @@ cmd!(SCH_COMPONENT_REMOVE_PARAM, "sch.component.remove_param", "Remove Component
         #[derive(Deserialize)]
         struct A { sheet: Option<usize>, id: Option<u64>, designator: Option<String>, name: String }
         let a: A = params("sch.component.remove_param", v)?;
-        let name = a.name.trim();
-        if name.is_empty() {
-            return Err(Error::Refused("the parameter needs a `name` (e.g. Tolerance)".into()));
-        }
+        let trimmed = a.name.trim();
         let (si, ii) = find(s, a.sheet, a.id, a.designator.as_deref())?;
         let item = &mut s.project.sheets[si].items[ii];
         let sch::Kind::Component(c) = &mut item.kind else { unreachable!() };
-        if ["designator", "description", "libreference"].contains(&name.to_ascii_lowercase().as_str()) {
-            return Err(Error::Refused(format!("{name} is built in and cannot be removed; hide it with sch.component.set_param {{\"name\": \"{name}\", \"visible\": false}}")));
+        if ["designator", "description", "libreference"].contains(&trimmed.to_ascii_lowercase().as_str()) {
+            return Err(Error::Refused(format!("{trimmed} is built in and cannot be removed; hide it with sch.component.set_param {{\"name\": \"{trimmed}\", \"visible\": false}}")));
         }
-        let before = c.params.len();
-        c.params.retain(|p| !p.name.eq_ignore_ascii_case(name));
-        if c.params.len() == before {
+        let stored = if let Some(p) = c.params.iter().find(|p| p.name.eq_ignore_ascii_case(&a.name)) {
+            Some(p.name.clone())
+        } else if !trimmed.is_empty() {
+            c.params.iter().find(|p| p.name.eq_ignore_ascii_case(trimmed)).map(|p| p.name.clone())
+        } else {
+            c.params.iter().find(|p| p.name.trim().is_empty()).map(|p| p.name.clone())
+        };
+        let Some(name) = stored else {
+            if trimmed.is_empty() {
+                return Err(Error::Refused("the parameter needs a `name` (e.g. Tolerance)".into()));
+            }
             let names: Vec<&str> = c.params.iter().map(|p| p.name.as_str()).filter(|n| !n.starts_with('_')).collect();
-            return Err(Error::Refused(format!("{} has no parameter `{name}` (it has {})", c.designator, if names.is_empty() { "none".into() } else { names.join(", ") })));
-        }
+            return Err(Error::Refused(format!("{} has no parameter `{trimmed}` (it has {})", c.designator, if names.is_empty() { "none".into() } else { names.join(", ") })));
+        };
+        c.params.retain(|p| !p.name.eq_ignore_ascii_case(&name));
         if let Some(l) = &mut c.shown {
-            l.retain(|t| !t.name.eq_ignore_ascii_case(name));
+            l.retain(|t| !t.name.eq_ignore_ascii_case(&name));
         }
         Ok(json!({"removed": name}))
     });
@@ -719,6 +725,29 @@ mod tests {
         assert!(e.contains("needs a `name`"), "{e}");
         s.run("sch.component.remove_param", json!({"designator": "R1", "name": " Tolerance "})).unwrap();
         assert!(coppercraft_model::param(&part(&s).params, "Tolerance").is_none());
+    }
+
+    #[test]
+    fn removing_a_parameter_finds_a_name_with_spaces_round_it() {
+        let mut s = session();
+        s.run("sch.set_param", json!({"designator": "R1", "name": " Tolerance ", "value": "1%"})).unwrap();
+        assert_eq!(coppercraft_model::param(&part(&s).params, " Tolerance "), Some("1%"));
+        s.run("sch.component.remove_param", json!({"designator": "R1", "name": " Tolerance "})).unwrap();
+        assert!(coppercraft_model::param(&part(&s).params, " Tolerance ").is_none());
+    }
+
+    #[test]
+    fn an_existing_unnamed_parameter_can_still_be_edited_and_removed() {
+        let mut s = session();
+        if let coppercraft_model::sch::Kind::Component(c) = &mut s.project.sheets[0].items[0].kind {
+            c.params.push(coppercraft_model::Param { name: String::new(), value: "old".into() });
+        }
+        s.run("sch.set_param", json!({"designator": "R1", "name": "", "value": "new"})).unwrap();
+        assert_eq!(coppercraft_model::param(&part(&s).params, ""), Some("new"));
+        s.run("sch.parameters.apply", json!({"changes": [{"designator": "R1", "name": "", "value": "newer"}]})).unwrap();
+        assert_eq!(coppercraft_model::param(&part(&s).params, ""), Some("newer"));
+        s.run("sch.component.remove_param", json!({"designator": "R1", "name": ""})).unwrap();
+        assert!(coppercraft_model::param(&part(&s).params, "").is_none());
     }
 
 }
