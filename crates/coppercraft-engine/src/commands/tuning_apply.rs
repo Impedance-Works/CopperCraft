@@ -342,6 +342,9 @@ fn apply_one(s: &mut Session, board: usize, fresh: &IntraSuggestion, step: &str,
         return Err(Error::Refused("cancelled".into()));
     }
     let before_faults = faults(b);
+    if !progress::report(&format!("{step}: checked design rules before tuning {net_name}"), done, total) {
+        return Err(Error::Refused("cancelled".into()));
+    }
     let target = fresh.target;
     let tolerance = own_tolerance(b, fresh.net);
     let params = json!({
@@ -401,6 +404,9 @@ fn apply_one(s: &mut Session, board: usize, fresh: &IntraSuggestion, step: &str,
         return Err(Error::Refused("cancelled".into()));
     }
     let after_faults = faults(b);
+    if !progress::report(&format!("{step}: checked design rules after tuning {net_name}"), done, total) {
+        return Err(Error::Refused("cancelled".into()));
+    }
     let added = new_faults(&before_faults, &after_faults);
     if !added.is_empty() {
         let why: Vec<String> = added.iter().take(3).map(|v| format!("{}: {}", kind_name(v.kind), v.message)).collect();

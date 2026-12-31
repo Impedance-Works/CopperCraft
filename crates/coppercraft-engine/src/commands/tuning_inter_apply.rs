@@ -464,6 +464,11 @@ pub(super) fn apply_at(s: &mut Session, board: usize, suggestion: &Value, at: Op
             return Err(Error::Refused("cancelled".into()));
         }
         let before = Before { pos, neg, tolerance, faults: faults(b) };
+        if let Some((step, done, total)) = at
+            && !progress::report(&format!("{step}: checked design rules before tuning {}", fresh.net), done, total)
+        {
+            return Err(Error::Refused("cancelled".into()));
+        }
         (net_id, partner_id, before)
     };
     let snapshot = s.project.clone();
@@ -504,6 +509,12 @@ pub(super) fn apply_at(s: &mut Session, board: usize, suggestion: &Value, at: Op
         return Err(Error::Refused("cancelled".into()));
     }
     let result = finish(s, board, &want, &fresh, &tuned_result, &before, net_id, partner_id);
+    if let Some((step, done, total)) = at
+        && !progress::report(&format!("{step}: checked design rules after tuning {}", fresh.net), done, total)
+    {
+        s.project = snapshot;
+        return Err(Error::Refused("cancelled".into()));
+    }
     if result.is_err() {
         s.project = snapshot;
     }
