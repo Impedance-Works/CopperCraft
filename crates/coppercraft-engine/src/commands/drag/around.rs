@@ -8,8 +8,9 @@ use coppercraft_model::pcb;
 use coppercraft_route::{InteractiveRoute, Mode, Options, Start};
 
 /// Re-route the tracks `was` had that a dragged part stretched, for `mode`. `was` is the board
-/// before the drag.
-pub(super) fn reroute(s: &mut Session, board: usize, was: &pcb::Board, items: &[Sel], mode: Mode) -> Result<()> {
+/// before the drag. Returns how many tracks found no way round and were left as stretched.
+pub(super) fn reroute(s: &mut Session, board: usize, was: &pcb::Board, items: &[Sel], mode: Mode) -> Result<usize> {
+    let mut straight = 0;
     let now = s.project.boards.get(board).ok_or_else(|| Error::Refused(format!("no board {board}")))?;
     let tasks: Vec<_> = was.items.iter().filter_map(|old| {
         if items.contains(&Sel::Board { board, id: old.id.0 }) {
@@ -36,8 +37,12 @@ pub(super) fn reroute(s: &mut Session, board: usize, was: &pcb::Board, items: &[
         let opts = Options { mode, net, width: Some(width), ..Default::default() };
         let mut r = match InteractiveRoute::start(&s.project.boards[board], Start::Point(from), Some(layer), opts) {
             Ok(r) => r,
-            Err(_) => {
+            Err(e) => {
+                if mode == Mode::Stop {
+                    return Err(Error::Refused(format!("the track following the dragged part cannot be routed ({e}): drag less far, or use walkaround")));
+                }
                 *board_mut(s, board)? = before;
+                straight += 1;
                 continue;
             }
         };
@@ -49,6 +54,7 @@ pub(super) fn reroute(s: &mut Session, board: usize, was: &pcb::Board, items: &[
                 return Err(Error::Refused(format!("the track following the dragged part is blocked by {by}: move it first, drag less far, or use walkaround")));
             }
             *board_mut(s, board)? = before;
+            straight += 1;
             continue;
         }
         let changes = r.commit();
@@ -57,8 +63,9 @@ pub(super) fn reroute(s: &mut Session, board: usize, was: &pcb::Board, items: &[
             *board_mut(s, board)? = before;
             continue;
         }
-        let mut ids = [id].into_iter().chain((1..n).map(|_| s.project.new_id()));
+        let new: Vec<_> = (1..n).map(|_| s.project.new_id()).collect();
+        let mut ids = [id].into_iter().chain(new);
         changes.apply(board_mut(s, board)?, &mut ids);
     }
-    Ok(())
+    Ok(straight)
 }

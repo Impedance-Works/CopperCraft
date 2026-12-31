@@ -85,13 +85,19 @@ fn net_tracks(s: &Session, net: u32) -> Vec<[Point; 2]> {
 }
 
 #[test]
-fn walkaround_sends_a_dragged_parts_track_round_another_net_without_a_fault() {
+fn walkaround_and_hug_push_send_a_dragged_parts_track_round_another_net_without_a_fault() {
+    for mode in ["walkaround", "hug_push"] {
+        goes_round(mode);
+    }
+}
+
+fn goes_round(mode: &str) {
     let (mut s, r1, obstacle) = board();
     assert_eq!(faults(&s), 0, "the fixture starts clean");
     let before = s.project.clone();
     let other = net_tracks(&s, 1);
-    let shown = s.preview("pcb.drag", args(r1, "walkaround")).unwrap();
-    let r = s.run("pcb.drag", args(r1, "walkaround")).unwrap();
+    let shown = s.preview("pcb.drag", args(r1, mode)).unwrap();
+    let r = s.run("pcb.drag", args(r1, mode)).unwrap();
     assert_eq!(r["moved"], json!(1));
     assert!(shown.boards == s.project.boards, "the preview and the committed drag are the same board");
     assert_eq!(faults(&s), 0, "walkaround left a clearance fault or short");
@@ -105,7 +111,11 @@ fn walkaround_sends_a_dragged_parts_track_round_another_net_without_a_fault() {
 
 #[test]
 fn shove_dragging_a_part_moves_the_other_nets_track_out_of_the_way() {
-    let (mut s, r1, _) = board();
+    let (mut s, r1, obstacle) = board();
+    // A push keeps a line's ends, so this one is long, with both ends clear of where R1 and its
+    // track end up and its middle in the way.
+    s.project.boards[0].items.retain(|i| i.id.0 != obstacle);
+    track(&mut s, 1, p(0.0, 7.5), p(11.0, 7.5));
     let before = s.project.clone();
     let other = net_tracks(&s, 1);
     let shown = s.preview("pcb.drag", args(r1, "shove")).unwrap();
@@ -126,4 +136,25 @@ fn ignore_dragging_a_part_leaves_the_crossing() {
     s.run("pcb.drag", args(r1, "ignore")).unwrap();
     assert!(faults(&s) > 0, "the track crosses the other net");
     assert_eq!(net_tracks(&s, 1), other, "the other net's track stays where it was");
+}
+
+#[test]
+fn stop_refuses_a_part_drag_naming_what_is_in_the_way_and_changes_nothing() {
+    let (mut s, r1, _) = board();
+    let before = s.project.clone();
+    let e = s.run("pcb.drag", args(r1, "stop")).unwrap_err().to_string();
+    assert!(e.contains("blocked by") && e.contains("(B)"), "{e}");
+    assert_eq!(s.project, before);
+}
+
+/// A wall of B track across the whole board between where R1 lands and R2.
+#[test]
+fn walkaround_with_no_way_round_leaves_the_track_straight_and_says_so() {
+    let (mut s, r1, _) = board();
+    track(&mut s, 1, p(9.0, -5.0), p(9.0, 20.0));
+    s.project.boards[0].items.retain(|i| !matches!(i.kind, pcb::Kind::Track { a, b, .. } if a.y == mm(10.0) && b.y == mm(10.0)));
+    track(&mut s, 0, p(5.0, 10.0), p(8.0, 10.0));
+    let r = s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": r1}], "dx": "7mm", "dy": 0, "mode": "walkaround"})).unwrap();
+    assert!(r["note"].as_str().is_some_and(|n| n.contains("no way round")), "{r}");
+    assert_eq!(r["moved"], json!(1));
 }
