@@ -6,7 +6,7 @@
 use crate::contact::{harness_entry_point, harness_entry_side, harness_exit_point};
 use crate::geom::{Coord, Point, pt};
 use crate::sch::{EM, Font, HarnessConnector, Item, Kind, LabelPlace, Side, text_ems};
-use crate::sch_look::{TEXT_GAP, UNIT};
+use crate::sch_look::{TEXT_GAP, TEXT_H, UNIT};
 
 /// The brace's stroke.
 pub const BRACE_W: Coord = 558_800;
@@ -120,14 +120,15 @@ pub fn connector(c: &HarnessConnector, font: &Font) -> ConnectorLook {
         names.push(LabelPlace { text: e.name.clone(), at: at + step(deeper, NAME_IN), anchor, size, angle, flipped: false });
     }
 
-    // The type name stands clear of the harness, on the exit side of the box.
+    // The type name stands clear of the harness, on the exit side of the box, and small enough to
+    // end before what sits above the connector.
     let (at, anchor) = match c.side {
         Side::Left => (c.at + pt(0, TEXT_GAP), (0.0, 0.0)),
         Side::Right => (c.at + pt(c.size.x, TEXT_GAP), (1.0, 0.0)),
         Side::Top => (pt(exit.x - TEXT_GAP, c.at.y + TEXT_GAP), (1.0, 0.0)),
         Side::Bottom => (pt(exit.x - TEXT_GAP, c.at.y - c.size.y - TEXT_GAP), (1.0, 1.0)),
     };
-    let title = LabelPlace { text: c.type_name.clone(), at, anchor, size: full, angle: 0.0, flipped: false };
+    let title = LabelPlace { text: c.type_name.clone(), at, anchor, size: full.min(TEXT_H), angle: 0.0, flipped: false };
     ConnectorLook { brace, ticks, names, title }
 }
 
