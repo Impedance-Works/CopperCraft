@@ -260,6 +260,7 @@ mod tests {
             copied: Default::default(),
             unions: vec![pcb::Union { id: Id(31), members: vec![Id(10), Id(20)] }],
             tunings: vec![Tuning { id: Id(33), origin: None, settings: Default::default(), lanes: vec![] }],
+            silk_over_mask: true,
             stripped: vec![pcb::Stripped { id: Id(20), pad: None, layers: vec![Layer::Copper(1)] }],
             keepout_kinds: vec![pcb::KeepOutKinds { id: Id(20), kinds: vec![pcb::KeptOut::Via] }],
             own_settings: vec![pcb::OwnSettings { id: Id(20) }],
