@@ -198,7 +198,7 @@ impl Shell {
     pub(in crate::shell) fn oj_props(&mut self, ui: &mut Ui) {
         let Some(path) = self.oj_active() else { return };
         let t = solidcraft_theme::Tokens::get();
-        let job = std::fs::read_to_string(&path).ok().and_then(|s| OutJob::parse(&s).ok());
+        let job = self.oj.job(&path).ok();
         let sel = self.oj.selected.clone().filter(|(p, _)| *p == path).map(|(_, id)| id);
         let board = self.oj.board.min(self.session.project.boards.len().saturating_sub(1));
         let layers = self.oj_layers(board);

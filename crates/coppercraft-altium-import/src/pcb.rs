@@ -402,18 +402,18 @@ fn far(x: f64, y: f64) -> bool {
 /// region, polygon, board outline or 3D body.
 fn far_object(d: &PcbDoc) -> Option<&'static str> {
     let ring_far = |v: &[ap::Vertex]| v.iter().any(|q| far(ap::units::units_f_to_nm(q.x), ap::units::units_f_to_nm(q.y)));
-    let outline_far = |r: &PropRecord| {
+    let outline_far = |r: &PropRecord, unreadable: bool| {
         let v = r.values();
-        let side_far = |s: String| coppercraft_model::rules::parse_length(&s).is_none_or(|nm| far(nm as f64, 0.0));
+        let side_far = |s: String| coppercraft_model::rules::parse_length(&s).map_or(unreadable, |nm| far(nm as f64, 0.0));
         r.pairs().iter().filter_map(|(k, _)| k.strip_prefix("VX").filter(|d| !d.is_empty() && d.bytes().all(|c| c.is_ascii_digit()))).any(|n| ["VX", "VY"].iter().any(|p| v.get(&format!("{p}{n}")).is_some_and(side_far)))
     };
     if d.regions().iter().any(|r| ring_far(&r.outline(false)) || r.holes(false).unwrap_or_default().iter().any(|h| ring_far(h))) {
         return Some("region");
     }
-    if d.polygons().iter().any(outline_far) {
+    if d.polygons().iter().any(|r| outline_far(r, true)) {
         return Some("polygon");
     }
-    if d.board().is_some_and(outline_far) {
+    if d.board().is_some_and(|r| outline_far(r, false)) {
         return Some("board outline");
     }
     if d.bodies().iter().any(|b| ring_far(&b.outline(false))) {
@@ -559,6 +559,20 @@ pub(crate) fn stack_rows(d: &PcbDoc, cx: &Ctx) -> StackRead {
     out
 }
 
+/// Altium checks only the kinds it has rules for. A disabled rule keeps our DRC from filling in a
+/// default for the rest, so the imported board passes what it passed in Altium: one for each kind
+/// that is not in `rules`.
+pub(crate) fn fillers(rules: &[Rule]) -> Vec<Rule> {
+    let kinds = [RuleKind::MinimumAnnularRing, RuleKind::BoardOutlineClearance, RuleKind::HoleSize, RuleKind::Width, RuleKind::Clearance, RuleKind::ShortCircuit, RuleKind::UnRoutedNet];
+    let missing = kinds.into_iter().filter(|k| !rules.iter().any(|r| r.kind() == *k));
+    (rules.len() as i64 + 1..).zip(missing).map(|(n, kind)| {
+        let mut r = Rule::new(kind.clone(), &format!("{kind}_NotInAltium"), n);
+        r.set_enabled(false);
+        r.set("COMMENT", "Not checked in the Altium design. Enable it to check this board for it.");
+        r
+    }).collect()
+}
+
 /// The stack, with a warning for all of it the file did not say.
 fn stack(d: &PcbDoc, cx: &Ctx, warnings: &mut Vec<String>) -> LayerStack {
     let r = stack_rows(d, cx);
@@ -690,7 +704,12 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
     if waived > 0 {
         warnings.push(format!("{file}: {waived} waived design rule violation(s) were not imported, so the check here lists them again. Exporting over this file keeps them, but a new Altium file will not have them: waive them again there"));
     }
-    b.outline = d.board().map(outline_edges).unwrap_or_default();
+    if let Some(r) = d.board() {
+        for (i, key, text) in r.outline_unreadable() {
+            warnings.push(format!("{file}: board outline corner {i} has an unreadable value ({key}{i} is \"{text}\"): that corner was left out of the board outline, so it has a gap there; fix the value in Altium and import again"));
+        }
+        b.outline = outline_edges(r);
+    }
     // The user origin (Edit > Origin > Set): coordinates shown and fabrication outputs are relative to it.
     if let Some(r) = d.board()
         && let (Some(x), Some(y)) = (len(r.get("ORIGINX")), len(r.get("ORIGINY")))
@@ -735,16 +754,8 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
             r.set(coppercraft_model::impedance::BASIS, basis);
         }
     }
-    // Altium checks only the kinds it has rules for. A disabled rule keeps our DRC from filling in
-    // a default for the rest, so the imported board passes what it passed in Altium.
-    for kind in [RuleKind::MinimumAnnularRing, RuleKind::BoardOutlineClearance, RuleKind::HoleSize, RuleKind::Width, RuleKind::Clearance, RuleKind::ShortCircuit, RuleKind::UnRoutedNet] {
-        if !b.rules.iter().any(|r| r.kind() == kind) {
-            let mut r = Rule::new(kind.clone(), &format!("{kind}_NotInAltium"), b.rules.len() as i64 + 1);
-            r.set_enabled(false);
-            r.set("COMMENT", "Not checked in the Altium design. Enable it to check this board for it.");
-            b.rules.push(r);
-        }
-    }
+    let missing = fillers(&b.rules);
+    b.rules.extend(missing);
     batch_drc(d, &mut b.rules);
 
     // Components and their frames.
@@ -1439,6 +1450,32 @@ mod tests {
         let Edge::Arc { arc } = &e[2] else { panic!("arc expected") };
         assert!(arc.start_point().distance(pt(254_000, 254_000)) < 2.0);
         assert!(arc.end_point().distance(pt(0, 254_000)) < 2.0);
+    }
+
+    /// A board outline corner whose value is not a length is left out with a warning; a corner
+    /// more than 10 m away still refuses the board.
+    #[test]
+    fn a_board_outline_corner_that_cannot_be_read_is_left_out_with_a_warning() {
+        let make = |bad: &str| {
+            let mut d = PcbDoc::from_compound(Default::default());
+            d.board_records_mut().push(PropRecord::from_pairs(&[
+                ("LAYER1NEXT", "32"), ("LAYER32NEXT", "0"),
+                ("VX0", "0mil"), ("VY0", "0mil"),
+                ("VX1", bad), ("VY1", "0mil"),
+                ("VX2", "100mil"), ("VY2", "100mil"),
+                ("VX3", "0mil"), ("VY3", "100mil"),
+            ]));
+            d
+        };
+        let doc = make("not a length");
+        assert!(damaged("Board.PcbDoc", &doc).is_none(), "an unreadable value is not damage");
+        let mut warnings = vec![];
+        let mut project = Project::default();
+        let b = board(&mut project, &doc, "Board.PcbDoc", &mut warnings);
+        assert!(warnings.iter().any(|w| w.contains("board outline corner 1") && w.contains("not a length") && w.contains("left out")), "{warnings:?}");
+        assert_eq!(b.outline.len(), 2, "the corner and its two edges are left out");
+        let far = damaged("Board.PcbDoc", &make("11000mm")).expect("a far corner is still damage").to_string();
+        assert!(far.contains("board outline") && far.contains("more than 10 m"), "{far}");
     }
 
     /// A far corner in a region is damage; a normal region still imports.

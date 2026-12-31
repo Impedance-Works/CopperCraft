@@ -235,19 +235,30 @@ pub(super) fn title<'a>(e: &mut Edits<'a>, root: Ref<'a>, was: &[coppercraft_mod
     let t = root.find("title_block");
     let of = |p: &[coppercraft_model::Param], name: &str| coppercraft_model::param(p, name).unwrap_or("").to_string();
     let mut new = vec![];
+    let mut removed = vec![];
     for (name, head, k) in [("Title", "title", 0), ("Date", "date", 0), ("Revision", "rev", 0), ("Company", "company", 0), ("DocumentNumber", "comment", 1), ("DrawnBy", "comment", 2), ("CheckedBy", "comment", 3), ("Comment4", "comment", 4), ("Comment5", "comment", 5), ("Comment6", "comment", 6), ("Comment7", "comment", 7), ("Comment8", "comment", 8), ("Comment9", "comment", 9)] {
         let v = of(now, name);
         if of(was, name) == v {
             continue;
         }
+        let old = t.and_then(|t| t.find_all(head).find(|c| k == 0 || c.word(0) == k.to_string()));
+        if v.is_empty() {
+            if let Some(old) = old {
+                removed.push(old.range().start);
+                e.remove(old);
+            }
+            continue;
+        }
         let n = node(head);
         let n = if k > 0 { n.int(k).str(&v) } else { n.str(&v) };
-        let old = t.and_then(|t| t.find_all(head).find(|c| k == 0 || c.word(0) == k.to_string()));
         match (t, old) {
             (_, Some(old)) => e.replace(old, &n),
             (Some(t), None) => e.append(t, &n),
             (None, None) => new.push(n),
         }
+    }
+    if let Some(t) = t && !removed.is_empty() && t.lists().all(|c| removed.contains(&c.range().start)) {
+        e.remove(t);
     }
     if let (false, Some(before)) = (new.is_empty(), root.find("paper")) {
         e.insert_after(before, &node("title_block").children(new));

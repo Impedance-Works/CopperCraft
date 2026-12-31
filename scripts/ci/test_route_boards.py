@@ -9,7 +9,7 @@ HERE = Path(__file__).parent
 
 
 class Choice(unittest.TestCase):
-    def test_a_merge_request_routes_none(self):
+    def test_a_pull_request_routes_none(self):
         for event in ("pull_request", "pull_request_target"):
             self.assertEqual(route_boards.decide(event)[0], "none", event)
 

@@ -164,7 +164,7 @@ Design files are plain text with one object per line, so moving a part changes o
 
 ## Show how you made it
 
-Designed a board in CopperCraft? Place the `CopperCraft-Logo-S` part on it (gold with an ENIG finish), and paste this into your project's README:
+Designed a board in CopperCraft? Place the `CopperCraft-Badge-S` part on it (gold with an ENIG finish), and paste this into your project's README:
 
 <a href="https://coppercraft.app/?from=badge"><img src="images/designed-in.svg" alt="Designed in CopperCraft" height="48"></a>
 

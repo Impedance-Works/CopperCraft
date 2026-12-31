@@ -98,18 +98,22 @@ class Build:
 
 
 def fps(build, project, mode, frames, **env):
-    """A COPPERCRAFT_FPS run: {"frame": {mean, p50, p95, max}, "op": ..., "opened": ms, "peak": MB}."""
+    """A COPPERCRAFT_FPS run: {"frame": {mean, p50, p95, max}, "canvas": ..., "op": ..., "stages": {name: mean ms},
+    "opened": ms, "peak": MB, "cpu": seconds, "instructions": count}. Stages only from builds that say them."""
     lines = build.run(project, FPS=frames, FPS_MODE=mode, **env)
     text = "\n".join(line for _, line in lines)
     at, line = next(((t, s) for t, s in lines if s.startswith(f"fps {mode} ")), (0, ""))
     out = {what: {k: float(v) for k, v in re.findall(r"(mean|p50|p95|max) ([\d.]+)", part)}
-           for what, part in re.findall(r"(frame|op) ms ((?:(?:mean|p50|p95|max) [\d.]+ ?)+)", line)}
+           for what, part in re.findall(r"(frame|canvas|op) ms ((?:(?:mean|p50|p95|max) [\d.]+ ?)+)", line)}
     if "frame" not in out or "nothing to drag" in text:
         sys.exit(f"{build.given.name}: a {mode} run timed nothing\n{text}")
     count = int(re.search(r"frames (\d+)", line).group(1))
     # The run counts frames once the document is drawn, so what came before them is the opening.
     out["opened"] = at * 1e3 - out["frame"]["mean"] * count
     out["peak"] = bench.usage(text)[1]
+    out.update(bench.counters(text))
+    stages = re.search(r"^fps stages ms (.*)$", text, re.M)
+    out["stages"] = {k: float(v) for k, v in re.findall(r"(\w+) ([\d.]+)", stages[1])} if stages else {}
     return out
 
 
@@ -118,14 +122,21 @@ def start(build):
     return next(t for t, line in build.run(FPS=1, TIMING=1) if "shell frame 3 " in line) * 1e3
 
 
+def played(lines):
+    """What a run with SLOW_FRAME_MS said: [(frame, step, seconds in)] for each step, and {frame: ms
+    since the frame before}."""
+    done = [(int(m[1]), m[2], float(m[3])) for m in (re.search(r"frame (\d+) runs step (.*), ([\d.]+) s into", s) for s in lines) if m]
+    gaps = {int(m[1]): float(m[2]) * 1e3 for m in (re.search(r"frame (\d+) came ([\d.]+) s", s) for s in lines) if m}
+    return done, gaps
+
+
 def switches(build, project, board):
     """Go from a sheet to the board for the first time, then back and forth. Returns ms: until the
     board was first drawn, and the longest frame of a later switch each way."""
     steps = [board, 0, board, 1, board]
     clicks = ";".join(f"doc:{d};press:F20" for d in steps) + ";press:F20"
     lines = [s for _, s in build.run(project, DOC=0, SHOT=build.work / "switch.png", SLOW_FRAME_MS=1, CLICKS=clicks)]
-    done = [(int(m[1]), m[2], float(m[3])) for m in (re.search(r"frame (\d+) runs step (\S+), ([\d.]+) s", s) for s in lines) if m]
-    gaps = {int(m[1]): float(m[2]) * 1e3 for m in (re.search(r"frame (\d+) came ([\d.]+) s", s) for s in lines) if m}
+    done, gaps = played(lines)
     docs = [i for i, d in enumerate(done) if d[1].startswith("doc:")]
     if len(docs) != len(steps):
         sys.exit(f"{build.given.name}: the tab switch run did not play its steps\n" + "\n".join(lines[-5:]))

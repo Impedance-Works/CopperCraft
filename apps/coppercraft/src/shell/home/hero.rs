@@ -11,7 +11,6 @@ use super::*;
 use crate::shell::DocKind;
 use egui::emath::easing::cubic_out;
 use egui::{Painter, Response, UiBuilder};
-use std::time::Duration;
 
 pub(super) const ACCENT: Color32 = Color32::from_rgb(0xF0, 0x91, 0x4A);
 const INK: Color32 = Color32::from_rgb(0x14, 0x11, 0x0F);
@@ -22,8 +21,6 @@ const GLASS: Color32 = Color32::from_rgba_premultiplied(10, 13, 18, 153);
 const DARK: Color32 = Color32::from_rgb(9, 12, 18);
 /// Seconds one picture takes to become the next.
 const FADE: f32 = 0.55;
-/// Without anybody at the window for this long, the light on the board stops.
-const IDLE: f64 = 60.0;
 
 /// What is behind the page.
 #[derive(Clone, PartialEq)]
@@ -46,9 +43,6 @@ pub(super) struct Hero {
     /// What is shown and since when; before it, what it fades over.
     scenes: Vec<(Scene, f64)>,
     stages: Stages,
-    /// When the light last left the chip, and when somebody last did something.
-    pulse: f64,
-    touched: f64,
     /// The document to show once this project is open.
     want: Option<(PathBuf, DocKind)>,
 }
@@ -57,7 +51,7 @@ impl Hero {
     pub fn new() -> Self {
         let stopped = launch::stopped();
         let launch = if stopped.is_some() { Launch::Since(0.0) } else { Launch::Over };
-        Self { launch, stopped, brand: None, film: None, picked: None, since: 0.0, scenes: vec![], stages: Stages::default(), pulse: 0.0, touched: 0.0, want: None }
+        Self { launch, stopped, brand: None, film: None, picked: None, since: 0.0, scenes: vec![], stages: Stages::default(), want: None }
     }
 
     /// A picture it shows is still being read.
@@ -83,15 +77,8 @@ impl Hero {
         if self.scenes.last().is_some_and(|(s, _)| *s == scene) {
             return;
         }
-        // Once the picture is there, and after the logo.
-        self.pulse = now + f64::from(FADE);
-        match (&scene, &self.launch) {
-            (Scene::Big(Of::New), Launch::Since(then)) => {
-                let film = self.film.get_or_insert_with(film::Film::new);
-                self.pulse = then + f64::from(launch::SHOWS + film.seconds() + 0.5);
-            }
-            (_, Launch::Since(then)) => self.pulse = self.pulse.max(then + f64::from(launch::DOCK[1])),
-            _ => {}
+        if scene == Scene::Big(Of::New) && matches!(self.launch, Launch::Since(_)) {
+            self.film.get_or_insert_with(film::Film::new);
         }
         // Nobody saw the last one while the logo was on its own.
         if self.launched(now) < launch::SHOWS || self.stopped.is_some() {
@@ -101,26 +88,6 @@ impl Hero {
         if self.scenes.len() > 2 {
             self.scenes.remove(0);
         }
-    }
-
-    /// The next picture of the light, if there is one: it starts again while somebody is there.
-    fn pulse(&mut self, ctx: &egui::Context, now: f64) -> Option<f32> {
-        if !self.moves() {
-            return None;
-        }
-        let there = ctx.input(|i| i.focused) && now - self.touched < IDLE;
-        if there && now - self.pulse > f64::from(stage::PULSE) {
-            self.pulse = now;
-        }
-        let at = (now - self.pulse) as f32 / stage::PULSE;
-        if at < stage::LIT {
-            ctx.request_repaint_after(Duration::from_millis(if at < 0.0 { 100 } else { 33 }));
-            return (at >= 0.0).then_some(at);
-        }
-        if there {
-            ctx.request_repaint_after(Duration::from_secs_f32(((1.0 - at) * stage::PULSE).max(0.03)));
-        }
-        None
     }
 }
 
@@ -210,26 +177,19 @@ impl Shell {
     fn home_clock(&mut self, ctx: &egui::Context, now: f64) {
         let (set_up, reading) = (self.set_up.open.is_some(), self.whats_new.open.is_some());
         let hero = &mut self.home.hero;
-        if ctx.input(|i| !i.events.is_empty()) {
-            hero.touched = now;
-        }
         // A key held since it closed a window, or since the start, is not one pressed now.
         let pressed = |e: &egui::Event| matches!(e, egui::Event::Key { pressed: true, repeat: false, .. });
         if hero.stopped.is_none() {
             if let Some(next) = hero.launch.next(now, set_up, reading) {
                 if matches!(next, Launch::Since(_)) {
                     // What was drawn before had a window or the splash over it: the film is still to come.
-                    (hero.touched, hero.film) = (now, None);
+                    hero.film = None;
                     hero.scenes.clear();
                 }
                 hero.launch = next;
             } else if matches!(hero.launch, Launch::Since(_) | Launch::Dims(_)) && ctx.input(|i| i.pointer.any_pressed() || i.events.iter().any(pressed)) {
                 (hero.launch, hero.film) = (Launch::Over, None);
-                hero.pulse = hero.pulse.min(now + 0.3);
             }
-        }
-        if hero.touched == 0.0 {
-            hero.touched = now;
         }
     }
 
@@ -252,16 +212,7 @@ impl Shell {
     /// Paint what is behind the page, and darken it where the words are.
     fn home_scenery(&mut self, ui: &Ui, area: Rect, now: f64) {
         let (ctx, p) = (ui.ctx(), ui.painter());
-        let mut back = area.expand(10.0);
-        if self.home.hero.moves() {
-            let at = ctx.pointer_hover_pos().filter(|at| area.contains(*at)).map_or(Vec2::ZERO, |at| (at - area.center()) / area.size());
-            let follow = |name: &str, to: f32| ctx.animate_value_with_time(egui::Id::unique(name), to, 0.5);
-            back = back.translate(vec2(follow("home-x", at.x * -14.0), follow("home-y", at.y * -10.0)));
-        }
         p.rect_filled(area, 0.0, DARK);
-        // Scrolled away or behind a window, it does not keep the page drawing.
-        let seen = ui.clip_rect().is_positive() && self.set_up.open.is_none() && self.whats_new.open.is_none();
-        let light = if seen { self.home.hero.pulse(ctx, now) } else { None };
         let ages: Vec<f32> = self.home.hero.scenes.iter().map(|(_, since)| self.home.hero.age(now, *since)).collect();
         let last = ages.len().saturating_sub(1);
         if ages.last().is_some_and(|age| *age < 1.2) {
@@ -275,7 +226,7 @@ impl Shell {
             let mut p = p.clone();
             p.multiply_opacity(shown);
             let near = if i == 0 && last == 0 { 1.0 } else { egui::lerp(1.045..=1.0, cubic_out(during(age, 0.0, 1.1))) };
-            self.home_scene_at(ctx, &p, Rect::from_center_size(back.center(), back.size() * near), i, now, light.filter(|_| i == last));
+            self.home_scene_at(ctx, &p, Rect::from_center_size(area.center(), area.size() * near), i, now);
         }
         // Easing out at both ends, or the eye sees an edge where the shade stops.
         let shade = |most: f32, k: f32| DARK.gamma_multiply(most * k * k * (3.0 - 2.0 * k));
@@ -289,7 +240,7 @@ impl Shell {
     }
 
     /// Paint one of the scenes over `area`.
-    fn home_scene_at(&mut self, ctx: &egui::Context, p: &Painter, area: Rect, scene: usize, now: f64, light: Option<f32>) {
+    fn home_scene_at(&mut self, ctx: &egui::Context, p: &Painter, area: Rect, scene: usize, now: f64) {
         let home = &mut self.home;
         let new = matches!(&home.hero.scenes[scene].0, Scene::Big(Of::New));
         let rect = if new { stage::cover(stage::SHAPE, area, vec2(0.75, 0.40)) } else { stage::whole_height(area) };
@@ -324,12 +275,11 @@ impl Shell {
                     }
                     p.image(stage.picture.id(), rect, stage::WHOLE, Color32::WHITE.gamma_multiply(still));
                 }
-                if let Some(at) = light {
-                    stage.pulse(p, rect, at);
-                }
             }
         }
-        if home.hero.film.is_some() && home.hero.scenes.last().is_some_and(|(s, _)| *s == Scene::Big(Of::New)) && now > home.hero.pulse {
+        if let (Launch::Since(then), Some(film)) = (&home.hero.launch, &home.hero.film)
+            && now - then > f64::from(launch::SHOWS + film.seconds() + 0.5)
+        {
             home.hero.film = None;
         }
     }
