@@ -28,6 +28,7 @@ pub(crate) const KEPT: usize = 20;
 const WRITTEN: &str = "written.json";
 const WRITTEN_KEPT: usize = 5000;
 const MADE: &str = "made.json";
+const MADE_KEPT: usize = 5000;
 /// A record beside a project may come from anyone: how large one may be unpacked, how large all of
 /// them together, and how many are read. What is over is left out, which only means that an object
 /// moved in Altium may be asked about there.
@@ -202,21 +203,34 @@ pub fn remember_written(store: &Path, dir: &Path, files: &[String]) {
     }
 }
 
-/// The folders exports made, as remembered in `store`.
-pub fn made(store: &Path) -> Vec<PathBuf> {
+/// The files exports wrote, by [`mark`], as remembered in `store`.
+pub fn made(store: &Path) -> Vec<String> {
     std::fs::read(store.join(MADE)).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default()
 }
 
-/// Remember that an export wrote into `dir` when it held none of the design's Altium files.
-/// Where that fails, a later export there may be refused.
-pub fn remember_made(store: &Path, dir: PathBuf) {
+/// Remember the files an export wrote. Where that fails, a later export there may be refused.
+pub fn remember_made(store: &Path, marks: &[String]) {
     let mut all = made(store);
-    all.retain(|d| *d != dir);
-    all.push(dir);
-    all.drain(..all.len().saturating_sub(COUNT_MAX));
+    all.retain(|m| !marks.contains(m));
+    all.extend_from_slice(marks);
+    all.drain(..all.len().saturating_sub(MADE_KEPT));
     if let Ok(text) = serde_json::to_vec(&all) {
         let _ = coppercraft_model::file::write_atomic(&store.join(MADE), &text);
     }
+}
+
+/// What tells this very file from any other that holds the same: where it is on the disk, when it
+/// was written and what it holds. `None` where the system does not say.
+pub fn mark(file: &Path) -> Option<String> {
+    let m = file.symlink_metadata().ok().filter(|m| m.is_file())?;
+    #[cfg(unix)]
+    let which = {
+        use std::os::unix::fs::MetadataExt;
+        format!("{}:{}:{}.{}", m.dev(), m.ino(), m.mtime(), m.mtime_nsec())
+    };
+    #[cfg(not(unix))]
+    let which = format!("{:?}:{:?}", m.created().ok()?, m.modified().ok()?);
+    Some(format!("{which}:{}:{}", m.len(), hash_of(file)?))
 }
 
 /// The hash of the file, as a link has it.

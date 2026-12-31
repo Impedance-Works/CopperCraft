@@ -3,7 +3,7 @@
 //! export; an export only brings them along. Which there were at the import, each with its hash, is
 //! in a list beside the copies, and their copies are named by it as those of the design are.
 
-use super::{DIR, is_hash, limit, listed_by, read};
+use super::{DIR, is_hash, limit, linked, listed_by, read};
 use coppercraft_altium::MAX_UNPACKED;
 use coppercraft_model::AltiumLink;
 use coppercraft_model::altium_link::{EXPORTS, fingerprint, outside, plain_path};
@@ -138,7 +138,7 @@ pub(super) fn wanted(link: &AltiumLink, dir: &Path, before: Option<&Path>, store
 
 /// Put the list in the project folder `dir`, once the copies are there.
 pub(super) fn share(link: &AltiumLink, dir: &Path, list: &Others) {
-    if !list.is_empty() {
+    if !list.is_empty() && !linked(&dir.join(DIR)) {
         write_list(list, &list_in(link, dir));
     }
 }

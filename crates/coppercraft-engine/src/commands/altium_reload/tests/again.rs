@@ -325,15 +325,22 @@ fn value_of(s: &Session, designator: &str) -> Option<String> {
     })
 }
 
-/// A value changed on a sheet used twice, exported over the originals, loads back with it kept.
-#[test]
-fn a_value_on_a_sheet_used_twice_loads_after_export() {
-    let b = two_sheets("twice-value", true);
+/// Change the value of R1 to `first`, export, change it to `then` and load the export back. It
+/// holds what was written from here, so it says nothing against the later value: there is no
+/// clash to stop `keep`.
+fn changed_after_export(name: &str, repeated: bool, first: &str, then: &str) {
+    let b = two_sheets(name, repeated);
     let mut s = b.open();
-    s.run("sch.set_param", json!({"designator": "R1", "name": "Value", "value": "22k"})).unwrap();
+    s.run("sch.set_param", json!({"designator": "R1", "name": "Value", "value": first})).unwrap();
     b.to_altium(&mut s, false);
+    s.run("sch.set_param", json!({"designator": "R1", "name": "Value", "value": then})).unwrap();
     let r = s.run("project.reload_altium", json!({"keep": true})).unwrap();
-    assert_eq!(value_of(&s, "R1").as_deref(), Some("22k"), "{r:#}");
+    assert_eq!(value_of(&s, "R1").as_deref(), Some(then), "{r:#}");
+}
+
+#[test]
+fn a_value_changed_after_an_export_stays_on_a_sheet_used_twice() {
+    changed_after_export("twice-value", true, "22k", "27k");
 }
 
 /// A part added on a sheet used twice loads back after the export, also when it could not be
@@ -364,11 +371,6 @@ fn a_part_that_could_not_be_redrawn_loads_after_export() {
 
 /// The same on a hierarchical design, where the top sheet opens the child once.
 #[test]
-fn a_value_on_a_hierarchical_sheet_loads_after_export() {
-    let b = two_sheets("hier-value", false);
-    let mut s = b.open();
-    s.run("sch.set_param", json!({"designator": "R1", "name": "Value", "value": "33k"})).unwrap();
-    b.to_altium(&mut s, false);
-    let r = s.run("project.reload_altium", json!({"keep": true})).unwrap();
-    assert_eq!(value_of(&s, "R1").as_deref(), Some("33k"), "{r:#}");
+fn a_value_changed_after_an_export_stays_on_a_hierarchical_sheet() {
+    changed_after_export("hier-value", false, "33k", "39k");
 }

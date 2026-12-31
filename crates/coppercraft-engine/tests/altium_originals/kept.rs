@@ -121,3 +121,58 @@ fn originals_that_were_not_found_are_not_written_over() {
     edit(&mut s);
     refused(&mut s, json!({"dir": all, "source": from}), &all, &all);
 }
+
+/// Originals in a folder that was renamed are not found, and are still not written over.
+#[test]
+fn renamed_originals_are_not_written_over() {
+    let b = Bench::new("renamed-folder");
+    copy(&b.at("v1"), &b.at("1/alt"));
+    b.import("1/alt/L.PrjPcb", "1/cc");
+    let mut s = b.open("1/cc");
+    edit(&mut s);
+    run(&mut s, "project.save", json!({}));
+    b.rename("1/alt", "1/renamed");
+    let to = b.at("1/renamed");
+    refused(&mut s, json!({"dir": to}), &to, &to);
+    // Also by the project opened again.
+    let mut s = b.open("1/cc");
+    refused(&mut s, json!({"dir": to}), &to, &to);
+}
+
+/// A folder an export once filled can hold the originals later: what counts is whether each file
+/// is still the one the export wrote.
+#[test]
+fn originals_moved_into_an_export_folder_are_not_written_over() {
+    let b = folders("moved-in");
+    let (mut s, to) = (b.open("1/cc"), b.at("out"));
+    edit(&mut s);
+    run(&mut s, "export.altium", json!({"dir": to}));
+    std::fs::remove_dir_all(&to).unwrap();
+    b.rename("1/altium", "out");
+    copy(&b.at("1/cc"), &b.at("c"));
+    let mut s = b.open("c");
+    edit(&mut s);
+    for _ in 0..2 {
+        refused(&mut s, json!({"dir": to}), &to, &to);
+    }
+}
+
+/// An export's own files are written again while the originals are not found.
+#[test]
+fn an_export_folder_is_written_again_without_the_originals() {
+    let b = Bench::new("export-again");
+    copy(&b.at("v1"), &b.at("1/alt"));
+    b.import("1/alt/L.PrjPcb", "1/cc");
+    let (mut s, to) = (b.open("1/cc"), b.at("out"));
+    run(&mut s, "export.altium", json!({"dir": to}));
+    b.rename("1/alt", "gone");
+    edit(&mut s);
+    run(&mut s, "export.altium", json!({"dir": to}));
+    run(&mut s, "sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["6000mil", "1000mil"], "designator": "R10"}));
+    run(&mut s, "export.altium", json!({"dir": to}));
+    // Also by the project opened again.
+    run(&mut s, "project.save", json!({}));
+    let mut s = b.open("1/cc");
+    run(&mut s, "sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["7000mil", "1000mil"], "designator": "R11"}));
+    run(&mut s, "export.altium", json!({"dir": to}));
+}

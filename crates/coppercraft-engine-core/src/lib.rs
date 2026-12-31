@@ -249,9 +249,9 @@ pub struct Session {
     /// The project folder whose copies of the Altium files were looked through, and the files whose
     /// copy was good there: a save reads each of those once.
     pub altium_copies: Option<(std::path::PathBuf, std::collections::BTreeMap<String, String>)>,
-    /// Folders an export wrote into that held no Altium files of the design before: what is there
-    /// is not the originals.
-    pub altium_made: Vec<std::path::PathBuf>,
+    /// The files exports of this session wrote, each as it was then: one still like that is not one
+    /// of the originals.
+    pub altium_made: Vec<String>,
     /// The autosave project.open told of, while it is neither recovered nor discarded.
     pub waiting: Option<Waiting>,
     /// Moves a file to the Trash; tests use a folder of their own instead of the system's.

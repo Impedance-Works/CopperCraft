@@ -147,6 +147,10 @@ fn a_listed_file_that_links_out_of_the_folder_is_not_written_over() {
 #[test]
 fn copies_are_not_written_through_a_linked_folder() {
     let b = Bench::new("review-linked");
+    // With a listed library, whose copy has a list of its own.
+    std::fs::write(b.altium().join("S.PcbLib"), "a library").unwrap();
+    let t = std::fs::read_to_string(&b.prj).unwrap();
+    std::fs::write(&b.prj, format!("{t}\r\n[Document60]\r\nDocumentPath=S.PcbLib\r\n")).unwrap();
     let mut s = b.open();
     let elsewhere = b.root.join("elsewhere");
     std::fs::create_dir_all(&elsewhere).unwrap();
