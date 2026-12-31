@@ -27,6 +27,10 @@ fn changed<'a>(was: &'a Items, now: &'a Items) -> impl Iterator<Item = usize> + 
     (0..now.len()).filter(|&i| was.get(i).is_none_or(|w| !Shared::same(w, &now[i]) && w.kind != now[i].kind))
 }
 
+/// How far apart two halves are still watched: picked tracks of one may not come any closer to the
+/// other than they were, however wide the rules let the pair run.
+const NEAR: i64 = 10_000_000;
+
 /// What the move from `was`, the copper of `room`, to `now` brings too close to either half, or the
 /// halves to each other.
 fn blocker(room: &Room, now: &Items, layer: pcb::Layer, check: Check, own: ([pcb::NetId; 2], i64)) -> Option<String> {
@@ -38,7 +42,7 @@ fn blocker(room: &Room, now: &Items, layer: pcb::Layer, check: Check, own: ([pcb
     for (net, (was_, now_)) in nets.into_iter().zip(before.iter().zip(&after)) {
         let Some(like) = was.iter().find(|i| i.net == Some(net) && gone.contains(&i.id)) else { continue };
         let push = (check == Check::Fixed).then_some(&nets[..]);
-        let narrowed = half(Some(own), Some(net)).and_then(|h| room.narrowed(like.id, (was_, now_), &gone, h, pair::SLACK)).map(Some);
+        let narrowed = half(Some(own), Some(net)).and_then(|(net, _)| room.narrowed(like.id, (was_, now_), &gone, (net, NEAR), pair::SLACK)).map(Some);
         if let Some(it) = narrowed.or_else(|| room.blocker(like.id, was_, now_, &gone, push)) {
             return Some(in_the_way(room.board(), it.as_ref()));
         }
