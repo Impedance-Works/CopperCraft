@@ -1007,6 +1007,36 @@ fn model_files_are_named_by_a_hash_worked_out_once() {
     assert_eq!(tree(&dir), before);
 }
 
+/// A project whose model files have other names than ours, such as a UUID each, opens with every
+/// model. A save gives each file the name of its content, once, and leaves no second copy.
+#[test]
+fn a_project_with_uuid_model_files_keeps_every_model() {
+    let dir = scratch("uuid-models");
+    let mut p = sample();
+    p.models.push(Model::new(Id(900), "{3F2504E0-4F89-41D3-9A0C-0305E82C3301}".into(), b"ISO-10303-21; two".to_vec()));
+    p.models.push(Model::new(Id(901), "LED.step".into(), b"ISO-10303-21; fake".to_vec()));
+    p.next_id = 902;
+    let header = save(&p, &dir).unwrap();
+    let saved = tree(&dir);
+    let models = |t: &BTreeMap<String, Vec<u8>>| t.keys().filter(|f| f.starts_with("models/")).cloned().collect::<Vec<_>>();
+    assert_eq!(models(&saved).len(), 2, "two models of the same content share a file");
+
+    let mut text = std::fs::read_to_string(&header).unwrap();
+    for (k, file) in models(&saved).into_iter().enumerate() {
+        let old = format!("models/9b2c7a10-5d1e-4c77-8f0{k}-2a6d1be0c4f{k}.step");
+        std::fs::rename(dir.join(&file), dir.join(&old)).unwrap();
+        text = text.replace(&file, &old);
+    }
+    std::fs::write(&header, text).unwrap();
+
+    let back = open(&header).unwrap();
+    assert_eq!(back.models, p.models, "every model is there, by name and content");
+    assert!(back.models.iter().all(|m| !m.missing()));
+    save(&back, &header).unwrap();
+    assert_eq!(tree(&dir), saved, "nothing lost, nothing twice");
+    assert_eq!(open(&header).unwrap(), p);
+}
+
 /// Where names ignore case (macOS, Windows) `Main` and `main` are one file: a new sheet "main"
 /// must not be written over the file that the removed "Main" keeps, nor go with it when that is deleted.
 #[test]
