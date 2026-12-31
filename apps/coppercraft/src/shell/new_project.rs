@@ -292,7 +292,7 @@ impl Shell {
                 self.np.open = false;
                 self.np_use(s, format!("created {}", file.display()));
                 self.messages.extend(vcs);
-                self.home.remember(&file);
+                self.home_keep(&file);
             }
             Err(e) => {
                 self.np.open = true;

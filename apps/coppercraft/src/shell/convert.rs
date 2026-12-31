@@ -540,11 +540,6 @@ impl Shell {
             (None, Ok(_)) => Err(Error::Refused("the conversion did not finish".into())),
         };
         let value = self.engine_done("project.save_as", (seen.0, seen.1), result);
-        if let Some(v) = &value
-            && let Some(path) = v["path"].as_str()
-        {
-            self.home_keep(Path::new(path));
-        }
         if value.is_some() {
             self.convert.window = None;
         } else if let Some(win) = self.convert.window.as_mut() {
