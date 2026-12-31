@@ -48,6 +48,44 @@ fn an_imported_board_follows_subtractmaskfromsilk() {
     }
 }
 
+/// Exporting a board writes whether it cuts silk at mask openings, and importing it back keeps that.
+#[test]
+fn an_exported_board_writes_subtractmaskfromsilk_and_reimports_with_it() {
+    for (keep, value) in [(false, "yes"), (true, "no")] {
+        let dir = temp_dir("silk-export");
+        let from = small::project(&dir.join("from"));
+        let mut p = import_project(&from).unwrap().project;
+        p.boards[0].silk_over_mask = keep;
+        let out = dir.join("out");
+        let files = coppercraft_kicad::write_project(&p, &out, "small").unwrap();
+        let text = std::fs::read_to_string(&files.boards[0]).unwrap();
+        assert!(text.contains(&format!("(subtractmaskfromsilk {value})")), "{keep}: {text}");
+        let again = import_project(&out.join("small.kicad_pro")).unwrap();
+        assert_eq!(again.project.boards[0].silk_over_mask, keep, "{keep}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// Saving a changed silk setting writes it and keeps the other plot settings of the KiCad board.
+#[test]
+fn saving_a_changed_silk_setting_keeps_other_plot_settings() {
+    for (was, keep, value) in [("no", false, "yes"), ("yes", true, "no")] {
+        let plot = format!("(pcbplotparams (subtractmaskfromsilk {was}) (viasonmask yes) (plot_on_all_layers_selection 0))");
+        let text = small::board().replacen("(pad_to_mask_clearance 0)", &format!("(pad_to_mask_clearance 0) {plot}"), 1);
+        let mut c = Case::of(&text);
+        c.board().silk_over_mask = keep;
+        let out = c.dir.join("out");
+        let saved = save_into(&c.p, &c.from, &c.read, &out).unwrap();
+        assert_eq!(saved.changed, ["small.kicad_pcb"]);
+        let file = std::fs::read_to_string(out.join("small.kicad_pcb")).unwrap();
+        assert!(file.contains(&format!("(subtractmaskfromsilk {value})")), "{keep}: {file}");
+        assert!(file.contains("(viasonmask yes)") && file.contains("(plot_on_all_layers_selection 0)"), "{file}");
+        let again = import_project(&out.join("small.kicad_pro")).unwrap();
+        assert_eq!(again.project.boards[0].silk_over_mask, keep, "{keep}");
+        std::fs::remove_dir_all(&c.dir).unwrap();
+    }
+}
+
 /// Saving an edit back into the KiCad board keeps `subtractmaskfromsilk` as the file had it.
 #[test]
 fn saving_back_keeps_subtractmaskfromsilk_as_it_was() {
