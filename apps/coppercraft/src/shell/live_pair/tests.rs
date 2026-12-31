@@ -13,11 +13,17 @@ fn p(x: f64, y: f64) -> Point {
 /// The new project's board with a pair D from J1 (left) to U1 (right), four copper layers of which
 /// the second is a plane, and widths from a 90 ohm profile.
 fn shell() -> Shell {
+    shell_on(serde_json::json!(["Top Layer", {"name": "GND", "kind": "plane"}, "Inner", "Bottom Layer"]))
+}
+
+/// As [`shell`], on the stack `layers`.
+fn shell_on(layers: Value) -> Shell {
     let mut s = Shell::new(&egui::Context::default(), None);
     s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).unwrap();
     let r = |s: &mut Shell, id: &str, v: Value| s.session.run(id, v).unwrap_or_else(|e| panic!("{id}: {e}"));
     r(&mut s, "pcb.outline.polygon", json!({"board": 0, "points": [[0, 0], ["50mm", 0], ["50mm", "40mm"], [0, "40mm"]]}));
-    r(&mut s, "pcb.stackup", json!({"board": 0, "layers": ["Top Layer", {"name": "GND", "kind": "plane"}, "Inner", "Bottom Layer"]}));
+    let copper = layers.as_array().map_or(0, Vec::len);
+    r(&mut s, "pcb.stackup", json!({"board": 0, "layers": layers}));
     s.session.project.boards[0].nets = ["D+", "D-", "GND"].iter().map(|n| Net { name: (*n).into() }).collect();
     for (des, at) in [("J1", p(5.0, 20.0)), ("U1", p(40.0, 20.0))] {
         let id = s.session.project.new_id();
@@ -33,7 +39,7 @@ fn shell() -> Shell {
     r(&mut s, "pcb.impedance.profile", json!({"board": 0, "name": "90R", "target": 90, "differential": true}));
     r(&mut s, "rules.set", json!({"name": "DiffPairsRouting", "values": {"IMPEDANCEPROFILE": "90R"}}));
     let tabs = crate::view::board_layers(&s.session.project.boards[0], &[]);
-    super::super::sync_layers(&mut s.layers, &mut s.active_layer, tabs, 4);
+    super::super::sync_layers(&mut s.layers, &mut s.active_layer, tabs, copper);
     s.pair_tool("pcb.route.diff_pair");
     assert!(s.tool == Tool::Pair);
     s
@@ -396,4 +402,79 @@ fn a_track_laid_under_the_pair_is_not_shorted_when_it_is_finished() {
     let mut left = coppercraft_drc::check(&s.session.project.boards[0]);
     left.retain(|v| !matches!(v.kind, coppercraft_drc::Kind::Unrouted | coppercraft_drc::Kind::NetAntenna));
     assert!(left.is_empty(), "{left:?}");
+}
+
+/// The routing keys through both keymaps, on two layers and on six with two planes, the layers
+/// named as an import brings them.
+#[test]
+fn the_routing_keys_work_on_a_pair_in_both_keymaps() {
+    use crate::shell::keys::Keys;
+    use crate::shell::presets::{Preset, builtin};
+    let plane = |name: &str| json!({"name": name, "kind": "plane"});
+    let stacks = [(json!(["TOP", "BTM"]), vec![0u8, 1]), (json!(["L1_Sig", plane("L2_GND"), "L3", "L4", plane("L5_PWR"), "L6_Sig"]), vec![0, 2, 3, 5])];
+    for (layers, signal) in stacks {
+        for preset in [Preset::Altium, Preset::KiCad] {
+            let mut s = shell_on(layers.clone());
+            s.keys = Keys::new(builtin(preset));
+            let older = copper(&s);
+            click(&mut s, 5.0, 20.25);
+            // Two layers have no plane near, so the profile's width would not fit between the pads.
+            assert!(s.pair_set("width:150000") && s.pair_set("gap:150000"), "{}", said(&s));
+            let mut x = 12.0;
+            let mut step = |s: &mut Shell, key: &str, n: u8| {
+                x += 3.0;
+                s.pair_move(p(x, 20.0));
+                press(s, key);
+                assert_eq!(live(s).pair().layer(), Layer::Copper(n), "{key} {preset:?} {layers}: {}", said(s));
+                assert_eq!(s.layers[s.active_layer].id, Layer::Copper(n), "{key}");
+            };
+            for &n in signal.iter().skip(1) {
+                step(&mut s, "+", n);
+            }
+            step(&mut s, "+", signal[0]);
+            step(&mut s, "-", *signal.last().unwrap());
+            if preset == Preset::KiCad {
+                step(&mut s, "PageUp", signal[0]);
+                step(&mut s, "PageDown", *signal.last().unwrap());
+            }
+            let depth = live(&s).pair().depth();
+            press(&mut s, "Ctrl+Y");
+            assert_eq!(live(&s).pair().depth(), depth);
+            press(&mut s, "Ctrl+Z");
+            assert_eq!(live(&s).pair().depth(), depth - 1);
+            press(&mut s, "Backspace");
+            assert_eq!(live(&s).pair().depth(), depth - 2);
+            for _ in 0..depth - 1 {
+                press(&mut s, "Ctrl+Z");
+            }
+            assert!(s.live_pair.is_none() && s.tool == Tool::Pair, "{preset:?}");
+            assert_eq!(copper(&s), older);
+        }
+    }
+}
+
+/// The stroke as typed, through the keymap.
+fn press(s: &mut Shell, stroke: &str) {
+    let command = s.press_text(stroke).unwrap_or_else(|| panic!("{stroke} is bound"));
+    s.dispatch(&command);
+}
+
+#[test]
+fn redo_under_a_track_or_a_pair_brings_nothing_older_back() {
+    for pair in [false, true] {
+        let mut s = shell();
+        let older = copper(&s);
+        s.session.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["45mm", "35mm"], ["48mm", "35mm"]], "width": "0.25mm"})).unwrap();
+        s.dispatch("edit.undo");
+        if pair {
+            click(&mut s, 5.0, 20.25);
+        } else {
+            s.dispatch("pcb.route.interactive");
+            s.live_click(p(20.0, 30.0), None);
+        }
+        press(&mut s, "Ctrl+Y");
+        s.dispatch("edit.redo");
+        assert_eq!(copper(&s), older, "pair {pair}");
+        assert!(if pair { s.live_pair.is_some() } else { s.live.is_some() }, "pair {pair}");
+    }
 }

@@ -9,6 +9,7 @@
 //! that, and to a new number after.
 
 use super::{BOARD_FORMAT, PROJECT_FORMAT, SHEET_FORMAT};
+use crate::dimension::DimUnit;
 use crate::{Project, pcb, sch};
 
 /// `ccprj 2`: the font new text starts with.
@@ -54,10 +55,14 @@ pub(super) fn of_sheet(s: &sch::Sheet) -> &'static str {
 ///
 /// `ccpcb 5`: length tuning patterns.
 ///
-/// `ccpcb 6`: board text with a width of its own.
+/// `ccpcb 6`: a dimension in centimetres, and board text with a width of its own.
 pub(super) fn of_board(b: &pcb::Board) -> &'static str {
-    let wide = |i: &pcb::Item| matches!(&i.kind, pcb::Kind::Text(t) if t.width.is_some());
-    if b.items.iter().chain(&b.shelved).any(|i| wide(i)) || b.components.iter().any(|c| c.footprint.items.iter().any(wide)) {
+    let new = |i: &pcb::Item| match &i.kind {
+        pcb::Kind::Dimension(d) => d.unit == DimUnit::Cm,
+        pcb::Kind::Text(t) => t.width.is_some(),
+        _ => false,
+    };
+    if b.items.iter().chain(&b.shelved).any(|i| new(i)) || b.components.iter().any(|c| c.footprint.items.iter().any(new)) {
         return BOARD_FORMAT;
     }
     if !b.tunings.is_empty() {

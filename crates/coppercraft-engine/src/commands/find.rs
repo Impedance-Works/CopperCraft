@@ -22,12 +22,16 @@ struct Opts {
 }
 
 impl Opts {
-    fn wants(&self, what: &str) -> Result<bool> {
+    fn check(&self) -> Result<()> {
         const ALL: [&str; 6] = ["designators", "values", "net_labels", "power_ports", "ports", "text"];
         if let Some(bad) = self.r#in.iter().find(|x| !ALL.contains(&x.as_str())) {
             return Err(Error::Refused(format!("`in` has `{bad}`; use any of {}", ALL.join(", "))));
         }
-        Ok(self.r#in.is_empty() || self.r#in.iter().any(|x| x == what))
+        Ok(())
+    }
+
+    fn wants(&self, what: &str) -> bool {
+        self.r#in.is_empty() || self.r#in.iter().any(|x| x == what)
     }
 }
 
@@ -65,6 +69,7 @@ fn scan(s: &Session, find: &str, with: &str, o: &Opts) -> Result<Vec<Hit>> {
     if find.is_empty() {
         return Err(Error::Refused("give the text to find (`text` or `find`)".into()));
     }
+    o.check()?;
     let mut hits = vec![];
     for (si, sheet) in s.project.sheets.iter().enumerate() {
         for item in &sheet.items {
@@ -75,17 +80,18 @@ fn scan(s: &Session, find: &str, with: &str, o: &Opts) -> Result<Vec<Hit>> {
             };
             match &item.kind {
                 sch::Kind::Component(c) => {
-                    if o.wants("designators")? {
+                    if o.wants("designators") {
                         add("designator", &c.designator);
                     }
-                    if o.wants("values")? {
+                    if o.wants("values") {
                         add("value", coppercraft_model::param(&c.params, "Value").unwrap_or(""));
                     }
                 }
-                sch::Kind::NetLabel(l) if o.wants("net_labels")? => add("net label", &l.text),
-                sch::Kind::PowerPort(p) if o.wants("power_ports")? => add("power port", &p.net),
-                sch::Kind::Port(p) if o.wants("ports")? => add("port", &p.name),
-                sch::Kind::Text(t) if o.wants("text")? => add("text", &t.text),
+                sch::Kind::NetLabel(l) if o.wants("net_labels") => add("net label", &l.text),
+                sch::Kind::PowerPort(p) if o.wants("power_ports") => add("power port", &p.net),
+                sch::Kind::Port(p) if o.wants("ports") => add("port", &p.name),
+                sch::Kind::Text(t) if o.wants("text") => add("text", &t.text),
+                sch::Kind::TextFrame(f) if o.wants("text") => add("text", &f.text),
                 _ => {}
             }
         }
@@ -148,6 +154,7 @@ cmd!(EDIT_REPLACE_TEXT, "edit.replace_text", "Replace Text", "Replace `find` wit
                     sch::Kind::PowerPort(p) => p.net = h.becomes.clone(),
                     sch::Kind::Port(p) => p.name = h.becomes.clone(),
                     sch::Kind::Text(t) => t.text = h.becomes.clone(),
+                    sch::Kind::TextFrame(f) => f.text = h.becomes.clone(),
                     _ => {}
                 }
             }
@@ -186,5 +193,33 @@ mod tests {
         assert!(s.run("edit.replace_text", json!({"find": "", "replace": "x"})).is_err());
         assert!(s.run("edit.find_text", json!({"text": "R", "in": ["pins"]})).unwrap_err().to_string().contains("use any of"));
         s.run("edit.replace_text", json!({"find": "R1", "replace": "R7", "in": ["designators"]})).unwrap();
+    }
+
+    #[test]
+    fn find_and_replace_see_text_frames() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        s.run("sch.place.drawing_tools.text_frame", json!({"sheet": 0, "a": ["1000mil", "1000mil"], "b": ["3000mil", "2000mil"], "text": "TODO: check"})).unwrap();
+        let r = s.run("edit.find_text", json!({"text": "TODO"})).unwrap();
+        assert_eq!(r["count"], 1, "{r}");
+        assert_eq!(r["matches"][0]["field"], "text");
+        assert_eq!(s.selection.len(), 1);
+        s.run("edit.replace_text", json!({"find": "TODO", "replace": "DONE"})).unwrap();
+        assert_eq!(s.run("edit.find_text", json!({"text": "TODO"})).unwrap()["count"], 0);
+        assert_eq!(s.run("edit.find_text", json!({"text": "DONE"})).unwrap()["count"], 1);
+        let frame = s.project.sheets[0].items.iter().find_map(|i| match &i.kind {
+            coppercraft_model::sch::Kind::TextFrame(f) => Some(f.text.as_str()),
+            _ => None,
+        }).unwrap();
+        assert_eq!(frame, "DONE: check");
+    }
+
+    #[test]
+    fn unknown_in_is_refused_on_an_empty_project() {
+        let mut s = crate::session();
+        let e = s.run("edit.find_text", json!({"text": "x", "in": ["pins"]})).unwrap_err().to_string();
+        assert!(e.contains("`in` has `pins`") && e.contains("use any of"), "{e}");
+        let e = s.run("edit.replace_text", json!({"find": "x", "replace": "y", "in": ["pins"]})).unwrap_err().to_string();
+        assert!(e.contains("`in` has `pins`") && e.contains("use any of"), "{e}");
     }
 }

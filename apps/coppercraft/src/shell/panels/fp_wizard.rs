@@ -6,7 +6,7 @@ mod drawing;
 mod fields;
 
 use super::super::dialog::{Part, Popup, Size, button, main_button};
-use super::super::prop_rows::{chevron, text_box};
+use super::super::prop_rows::{chevron, dim, text_box};
 use super::super::view3d::{Inset, Source};
 use super::super::Shell;
 use super::SupplierJob;
@@ -169,10 +169,6 @@ impl Shell {
             self.pe_command("part.wizard.generate");
         }
     }
-}
-
-fn dim(text: impl Into<String>, size: f32) -> RichText {
-    RichText::new(text).size(size).color(Tokens::get().text_dim)
 }
 
 /// The title of a column of the second step, all three on one line. Returns its place.
@@ -374,7 +370,7 @@ fn numbers(ui: &mut Ui, form: &mut Form, made: &Made, focus: &mut Option<&'stati
             rows.form.refill();
         }
         if let Some(source) = form.source(made.footprint.as_ref().map(|m| &m.1)) {
-            ui.label(dim(source, 13.0));
+            ui.label(dim(&source, 13.0));
         }
     });
 }
@@ -516,7 +512,7 @@ fn result(ui: &mut Ui, form: &mut Form, made: &Made, paste: bool, solid: &mut Op
             ui.label(RichText::new(form.title()).size(15.0).strong()).on_hover_text(&fp.name);
             ui.add_space(3.0);
             let exposed = made.footprint.as_ref().and_then(|m| m.1["dims"]["ep_name"].as_str());
-            ui.label(dim(fields::pads_in_words(fp, exposed), 13.0));
+            ui.label(dim(&fields::pads_in_words(fp, exposed), 13.0));
         }
         None => {
             ui.painter().text(rect.center(), Align2::CENTER_CENTER, "The footprint shows here\nwhen the numbers are right.", FontId::proportional(13.0), view::on_board(Color32::from_gray(0xA8)));

@@ -102,7 +102,8 @@ impl Shell {
                     }),
                     coppercraft_engine::Sel::Board { board, id } | coppercraft_engine::Sel::Part { board, id, .. } => p.boards.get(board)?.components.iter().find(|c| c.id.0 == id).map(|c| c.designator.clone()),
                 }).collect();
-                ds.dedup();
+                let mut seen = std::collections::BTreeSet::new();
+                ds.retain(|d| seen.insert(d.clone()));
                 if ds.is_empty() {
                     self.messages.push("Make Excluded From Variants: select the parts every variant fits first".into());
                 } else if let Some(r) = self.engine("project.variant.exclude", json!({"designators": ds})) {
@@ -399,6 +400,12 @@ impl Shell {
         self.rep.marks = Default::default();
     }
 
+    /// Another project: close the hierarchy report and end Measure Distance. Undo keeps both.
+    pub(super) fn end_reports(&mut self) {
+        self.rep.hierarchy = None;
+        (self.rep.measure, self.rep.measure_doc) = (None, None);
+    }
+
     /// The parts Component Cross Reference lists, worked out once per edit: a design with repeated sheets
     /// is compiled for it.
     pub(super) fn variant_rows(&mut self) -> Value {
@@ -412,6 +419,8 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     #[test]
     fn measure_distance_snaps_to_pins_on_a_sheet_and_esc_ends_it() {
         use coppercraft_model::geom::{Point, pt};
@@ -429,6 +438,46 @@ mod tests {
         assert_eq!(s.measured(), Some((pins[0], pins[1])));
         s.dispatch("app.cancel");
         assert!(s.rep.measure.is_none(), "Esc ends Measure Distance");
+    }
+
+    /// A part selected both whole and by one of its items is excluded once.
+    #[test]
+    fn excluding_a_part_selected_twice_lists_it_once() {
+        use coppercraft_engine::Sel;
+        let mut s = crate::shell::Shell::new(&egui::Context::default(), None);
+        let sheet = s.docs.iter().position(|d| d.sheet().is_some()).expect("the new project has a sheet");
+        for (d, x) in [("R1", "2000mil"), ("R2", "3000mil")] {
+            s.session.run("sch.place.part", json!({"sheet": sheet, "part": "RES-0603", "at": [x, "2000mil"], "designator": d, "value": "10k"})).unwrap();
+        }
+        s.session.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+        s.session.run("project.variant.add", json!({"name": "A", "active": true})).unwrap();
+        let comps = &s.session.project.boards[0].components;
+        let r1 = comps.iter().find(|c| c.designator == "R1").expect("R1 on the board").id.0;
+        let r2 = comps.iter().find(|c| c.designator == "R2").expect("R2 on the board").id.0;
+        s.session.selection = vec![Sel::Board { board: 0, id: r1 }, Sel::Board { board: 0, id: r2 }, Sel::Part { board: 0, id: r1, item: 0 }];
+        s.dispatch("edit.make_excluded_from_variants");
+        assert_eq!(s.messages.last().map(String::as_str), Some("R1, R2 fitted in every variant"));
+    }
+
+    #[test]
+    fn undo_keeps_the_hierarchy_report_and_measure_distance_and_another_project_ends_them() {
+        use crate::shell::DocKind;
+        let mut s = crate::shell::Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
+        s.session.run("pcb.outline.rect", serde_json::json!({"a": [0, 0], "b": ["30mm", "20mm"]})).unwrap();
+        s.dispatch("reports.report_project_hierarchy");
+        assert!(s.rep.hierarchy.is_some(), "the hierarchy report is open");
+        s.dispatch("reports.measure_distance");
+        assert_eq!(s.mode_name(), Some("Measure Distance"));
+        let edits = s.session.edits;
+        s.dispatch("edit.undo");
+        assert_ne!(s.session.edits, edits, "the outline was undone");
+        assert!(s.rep.hierarchy.is_some(), "undo keeps the hierarchy report");
+        assert_eq!(s.mode_name(), Some("Measure Distance"), "undo keeps Measure Distance");
+        s.new_project();
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
+        assert!(s.rep.hierarchy.is_none(), "the old hierarchy report is gone");
+        assert!(s.rep.measure.is_none() && s.mode_name().is_none(), "Measure Distance ended with the old project");
     }
 
     /// Sheet Templates keeps its size: a long description wraps rather than widening it.

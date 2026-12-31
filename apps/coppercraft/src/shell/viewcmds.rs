@@ -6,6 +6,7 @@
 //! Views never change the design; the project items go through engine commands.
 
 use super::dialog::{Part, Popup, Size, button, take_enter};
+use super::part_wizard::mils;
 use super::recovery::After;
 use super::{DocKind, Shell, prefs};
 use crate::view;
@@ -106,13 +107,10 @@ pub fn stop() -> bool {
     v.pick.take().is_some()
 }
 
-fn mils(p: Point) -> Pos2 {
-    pos2(p.x as f32 / view::NM_PER_MIL, p.y as f32 / view::NM_PER_MIL)
-}
-
 /// Whether the connection lines of net `name` show (View > Connections).
 fn conn_shown(v: &View, name: Option<&str>) -> bool {
-    v.conn_off != name.is_some_and(|n| v.conn_except.contains(n))
+    // A net in `conn_except` goes against the default, which `conn_off` flips.
+    v.conn_off == name.is_some_and(|n| v.conn_except.contains(n))
 }
 
 /// The status bar shows (View > Status Bar).
@@ -261,6 +259,7 @@ impl Shell {
                         yes: "Revert",
                         run: ("vcs.discard", json!({})),
                         reload: None,
+                        other: None,
                         then: None,
                     });
                 }
@@ -562,5 +561,26 @@ mod tests {
         SHEET_SNAP.store(false, Relaxed);
         assert_eq!(sheet_step(), 1);
         SHEET_SNAP.store(true, Relaxed);
+    }
+
+    #[test]
+    fn connection_commands_show_and_hide_the_right_nets() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        let shown = |name: &str| {
+            let v = vw();
+            conn_shown(&v, Some(name))
+        };
+        s.dispatch("view.connections.hide_all");
+        assert!(!shown("A"), "hide all hides every net");
+        s.dispatch("view.connections.show_all");
+        assert!(shown("A"), "show all shows every net");
+        s.vw_show_nets(["A".to_string()], false);
+        assert!(!shown("A") && shown("B"), "hide net hides only A");
+        s.vw_show_nets(["A".to_string()], true);
+        assert!(shown("A") && shown("B"), "show net brings A back");
+        s.dispatch("view.connections.hide_all");
+        s.vw_show_nets(["A".to_string()], true);
+        assert!(shown("A") && !shown("B"), "show net after hide all shows only A");
+        s.dispatch("view.connections.show_all");
     }
 }

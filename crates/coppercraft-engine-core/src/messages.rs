@@ -36,6 +36,26 @@ fn num(v: &Value) -> u64 {
     v.as_u64().or_else(|| v.as_array().map(|a| a.len() as u64)).unwrap_or(0)
 }
 
+/// What an alignment did. It arranged every item for distribute, else the moved ones.
+fn aligned(mode: &str, picked: usize, moved: u64) -> String {
+    let k = n(moved, "item", "items");
+    match mode {
+        "left" | "right" | "top" | "bottom" => format!("Aligned {k} to the {mode}"),
+        "hcenter" | "vcenter" => format!("Centred {k}"),
+        "distribute_h" | "distribute_v" => format!("Spaced {} evenly", n(picked as u64, "item", "items")),
+        _ => format!("Aligned {k}"),
+    }
+}
+
+/// What spacing did. It arranged every item for equal spacing, else the moved ones and the first.
+fn spaced(mode: &str, picked: usize, moved: u64) -> String {
+    match mode {
+        "increase" => format!("Widened the gaps between {}", n(moved + 1, "item", "items")),
+        "decrease" => format!("Narrowed the gaps between {}", n(moved + 1, "item", "items")),
+        _ => format!("Spaced {} evenly", n(picked as u64, "item", "items")),
+    }
+}
+
 /// A length param as it was given: a string keeps its units, nanometres show in mm.
 fn len(v: &Value) -> String {
     match v {
@@ -157,24 +177,9 @@ fn describe(id: &str, p: &Value, picked: usize, v: &Value) -> Option<String> {
         "edit.move" => format!("Moved {}", items(picked as u64)),
         "edit.rotate" => format!("Rotated {} by {} degrees", items(picked as u64), p.get("angle").map_or("90".into(), text)),
         "edit.mirror" => format!("Mirrored {} {}", items(num(&v["mirrored"])), if p["axis"] == "y" { "top to bottom" } else { "left to right" }),
-        "edit.align" => {
-            let k = items(num(&v["moved"]));
-            match p["mode"].as_str().unwrap_or("") {
-                m @ ("left" | "right" | "top" | "bottom") => format!("Aligned {k} to the {m}"),
-                "hcenter" | "vcenter" => format!("Centred {k}"),
-                "distribute_h" | "distribute_v" => format!("Spaced {k} evenly"),
-                _ => format!("Aligned {k}"),
-            }
-        }
+        "edit.align" => aligned(p["mode"].as_str().unwrap_or(""), picked, num(&v["moved"])),
         "edit.align.align_to_grid" | "edit.align.move_all_components_origin_to_grid" => align_grid(v, p),
-        "edit.spacing" => {
-            let k = items(num(&v["moved"]) + 1);
-            match p["mode"].as_str().unwrap_or("") {
-                "increase" => format!("Widened the gaps between {k}"),
-                "decrease" => format!("Narrowed the gaps between {k}"),
-                _ => format!("Spaced {k} evenly"),
-            }
-        }
+        "edit.spacing" => spaced(p["mode"].as_str().unwrap_or(""), picked, num(&v["moved"])),
         "edit.paste" | "edit.paste_special" => format!("Pasted {}", items(num(&v["pasted"]))),
         "edit.paste_array" => format!("Pasted {} ({})", n(num(&v["copies"]), "copy", "copies"), items(num(&v["pasted"]))),
         "sch.place.wire" => format!("Placed a wire of {}", n(num(&p["points"]).saturating_sub(1), "segment", "segments")),
@@ -287,6 +292,16 @@ mod tests {
         // A command's own message stays; a query with nothing set says nothing.
         assert_eq!(d("vcs.commit", json!({}), json!({"message": "Move R1"})), "Move R1");
         assert_eq!(add("pcb.board.options", &json!({"board": 0}), 0, json!({"grid": 1})).get("message"), None);
+    }
+
+    #[test]
+    fn align_and_spacing_report_the_items_they_arrange() {
+        let d = |id: &str, p: Value, picked: usize, v: Value| add(id, &p, picked, v)["message"].as_str().unwrap_or("").to_string();
+        assert_eq!(d("edit.align", json!({"mode": "distribute_h"}), 3, json!({"moved": 0})), "Spaced 3 items evenly");
+        assert_eq!(d("edit.align", json!({"mode": "distribute_v"}), 4, json!({"moved": 2})), "Spaced 4 items evenly");
+        assert_eq!(d("edit.spacing", json!({"mode": "equal", "axis": "h"}), 3, json!({"moved": 0})), "Spaced 3 items evenly");
+        assert_eq!(d("edit.spacing", json!({"mode": "increase"}), 3, json!({"moved": 2})), "Widened the gaps between 3 items");
+        assert_eq!(d("edit.spacing", json!({"mode": "decrease"}), 3, json!({"moved": 2})), "Narrowed the gaps between 3 items");
     }
 
     #[test]

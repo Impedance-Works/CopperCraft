@@ -262,7 +262,7 @@ impl Tune {
             "3" | "4" => (&mut self.gap, 3 * w, w / 2, "Gap"),
             _ => return None,
         };
-        let now = len(field).filter(|_| !field.trim().is_empty()).unwrap_or(default);
+        let now = len(field).unwrap_or(default);
         let new = if matches!(key, "," | "COMMA" | "3") { (now - by).max(by) } else { now + by };
         *field = format!("{}mm", mm(new));
         *self.preview.borrow_mut() = None;
@@ -1419,6 +1419,42 @@ mod tests {
         for m in [Mode::Pair, Mode::Skew] {
             assert!(target_for(&b, NetId(0), "", m).unwrap_err().contains("not in a differential pair"));
         }
+    }
+
+    #[test]
+    fn skew_tuning_commits_the_delay_matched_target() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|d| d.kind == crate::shell::DocKind::Pcb).expect("the new project has a board");
+        {
+            let b = &mut s.session.project.boards[0];
+            b.items.clear();
+            b.nets = vec![pcb::Net { name: "D+".into() }, pcb::Net { name: "D-".into() }];
+            let copper = |n, kind| pcb::StackLayer { layer: Some(pcb::Layer::Copper(n)), name: format!("L{n}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
+            let core = || pcb::StackLayer { layer: None, name: "Core".into(), kind: pcb::StackKind::Dielectric, thickness: 200_000, material: String::new(), dielectric_constant: Some(4.2), ply: None, altium: None };
+            b.stack = pcb::LayerStack { layers: vec![copper(0, pcb::StackKind::Signal), core(), copper(1, pcb::StackKind::Signal), core(), copper(2, pcb::StackKind::Plane), core(), copper(3, pcb::StackKind::Signal)] };
+            let mut rule = pcb::Rule::new(pcb::RuleKind::MatchedLengths, "M", 1);
+            rule.set_scope1("All");
+            for (k, v) in [("TOLERANCE", "1mil"), ("USEDELAYUNITS", "TRUE"), ("DELAYTOLERANCE", "1"), ("CHECKNETSINDIFFPAIR", "TRUE")] {
+                rule.set(k, v);
+            }
+            b.rules.push(rule);
+            for (id, net, layer, a, e) in [
+                (1, 0, 1, pt(0, nm(5.0)), pt(nm(10.0), nm(5.0))),
+                (2, 1, 0, pt(0, 0), pt(nm(10.0), 0)),
+            ] {
+                b.items.push(pcb::Item { id: coppercraft_model::Id(id), origin: None, net: Some(NetId(net)), kind: pcb::Kind::Track { layer: pcb::Layer::Copper(layer), a, b: e, width: nm(0.2) } }.into());
+            }
+        }
+        let b = &s.session.project.boards[0];
+        let (before, partner) = (coppercraft_drc::net_length(b, NetId(1)), coppercraft_drc::net_length(b, NetId(0)));
+        let expected = target_for(b, NetId(1), "", Mode::Skew).unwrap().length;
+        assert!(before < expected && expected != partner, "before {before}, target {expected}, partner {partner}");
+        s.tool = Tool::Tune(Box::new(Tune { amplitude: "0.2mm".into(), gap: "0.15mm".into(), ..Tune::new(Mode::Skew) }));
+        let tol = nm(0.5);
+        assert!(s.tune_click(pt(nm(1.0), 0), Click::Left, tol));
+        assert!(s.tune_click(pt(nm(9.0), 0), Click::Left, tol));
+        let after = coppercraft_drc::net_length(&s.session.project.boards[0], NetId(1));
+        assert!((after - expected).abs() <= nm(0.03), "after {after}, target {expected}: {:?}", s.messages.last());
     }
 
     #[test]

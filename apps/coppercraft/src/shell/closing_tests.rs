@@ -1,6 +1,6 @@
 //! Every way of closing a tab, and the answers to its question (#1234), through real frames.
 
-use super::super::{doc_windows, popout::fake};
+use super::super::{doc_tabs::CloseTabs, doc_windows, popout::fake};
 use super::*;
 use egui::{Context, Event, Key, Modifiers, PointerButton, Rect, pos2};
 
@@ -202,8 +202,8 @@ const WAYS: [Way; 9] = [
     ("the shortcut", |r| r.frame(if cfg!(target_os = "macos") { key(Key::W, Modifiers { mac_cmd: true, ..Modifiers::COMMAND }) } else { key(Key::F4, Modifiers::CTRL) })),
     ("Close in the menus", |r| r.s.dispatch("window.close_document")),
     ("Close All in the menus", |r| r.s.dispatch("window.close_all_documents")),
-    ("Close Others on another tab", |r| r.s.dt_close_others_for_test(0)),
-    ("Close All of a type", |r| r.s.dt_close_type_for_test(0)),
+    ("Close Others on another tab", |r| r.s.dt_close_requested(CloseTabs::Others, 0)),
+    ("Close All of a type", |r| r.s.dt_close_requested(CloseTabs::Type, 0)),
     ("Close Documents", |r| {
         let docs = vec![r.key_of("Power"), r.key_of("Board")];
         r.s.dt_close_docs(docs);

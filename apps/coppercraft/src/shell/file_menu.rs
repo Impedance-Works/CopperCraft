@@ -1,6 +1,6 @@
 //! File and Edit menu commands about the project as a whole: Open (a .ccprj or a project folder),
 //! Save As (the project with its libraries and job files, `project.save_as`), Recent Projects,
-//! Close (asking about unsaved changes first, see `recovery`), and the Undo History window (`edit.history`, `edit.undo`).
+//! Close (asking about unsaved changes first, see `recovery`), and the Undo History window (`edit.undo_history`; its steps go back and forward with `edit.undo` and `edit.redo`).
 
 use super::dialog::{Part, Popup, Size, button};
 use super::recovery::{After, Confirm};
@@ -154,6 +154,7 @@ impl Shell {
                             }
                             then(shell, saved);
                         })),
+                        other: None,
                     });
                 } else {
                     shell.not_saved();
