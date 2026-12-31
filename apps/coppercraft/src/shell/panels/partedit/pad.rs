@@ -26,8 +26,8 @@ fn fields(pad: &Pad) -> Vec<(&'static str, &'static str, String, &'static str)> 
     ]
 }
 
-/// The text fields of the pad's stack that apply to it as it is: a slot needs a hole, a corner a
-/// rounded rectangle, and a size inside the board one of its own.
+/// The text fields of the pad's stack that apply to it as it is: a slot needs a hole and a corner
+/// a rounded rectangle.
 fn stack_fields(pad: &Pad) -> Vec<(&'static str, &'static str, String, &'static str)> {
     const EXPANSION: &str = "How far the opening reaches past the copper; a negative number shrinks it, and rule follows the board rules";
     let expansion = |e: Option<i64>| e.map_or("rule".to_string(), mm_num);

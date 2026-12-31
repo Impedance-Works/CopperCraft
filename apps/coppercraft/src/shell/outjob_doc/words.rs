@@ -2,11 +2,6 @@
 
 use super::*;
 
-/// The editor's grouping of an output, as Altium's OutJob editor: what the output is for.
-pub(in crate::shell) fn category(kind: &Kind) -> &'static str {
-    kind.category()
-}
-
 pub(super) const CATEGORIES: [&str; 6] = ["Fabrication", "Assembly", "Documentation", "Report", "Validation", "Export"];
 
 /// The outputs "Add New ... Output" offers in a category, as Altium's menu: the name, and the kind
@@ -96,7 +91,11 @@ fn names(list: &[String], count: usize) -> String {
 /// The readiness strip from `design.check`'s result; `lcsc` lists the parts without an LCSC number
 /// when the job is for JLCPCB.
 pub(super) fn readiness(check: &Value, lcsc: Option<&[String]>) -> Vec<Ready> {
-    let by = |n: &str| check["checks"].as_array().into_iter().flatten().find(|c| c["name"] == n).cloned().unwrap_or(Value::Null);
+    let Some(checks) = check["checks"].as_array() else {
+        let why = check["error"].as_str().unwrap_or("the design check gave no result");
+        return vec![Ready { label: format!("Design check could not run: {why}. Fix the project, then check again"), ok: false, go: Go::Check }];
+    };
+    let by = |n: &str| checks.iter().find(|c| c["name"] == n).cloned().unwrap_or(Value::Null);
     let count = |c: &Value| c["count"].as_u64().unwrap_or(0) as usize;
     let mut out = vec![];
     let drc = by("drc");
@@ -144,15 +143,10 @@ pub(super) fn written(v: &Value) -> (Vec<(PathBuf, usize)>, Vec<String>) {
     (files, warnings)
 }
 
-/// A file name template with the job's names filled in, as the run fills them.
-fn expand(t: &str, project: &str, board: &str, variant: &str) -> String {
-    let clean = |s: &str| -> String { s.chars().map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect() };
-    t.replace("{project}", &clean(project)).replace("{board}", &clean(board)).replace("{variant}", &clean(variant)).replace("{date}", &coppercraft_outjob::today())
-}
-
 /// Where a container's files go, in plain words: "Project Outputs/Fab/LED-2026-12-20.zip".
-pub(super) fn destination(c: &Container, outputs: &str, project: &str, board: &str, variant: &str) -> String {
-    format!("{outputs}/{}{}", expand(&c.folder, project, board, variant), if c.zip { ".zip" } else { "/" })
+pub(super) fn destination(c: &Container, outputs: &str, project: &str, board: &str, variant: &str, suffix: Option<&str>) -> String {
+    let folder = coppercraft_outjob::container_folder(&c.folder, project, board, variant, &coppercraft_outjob::today(), suffix);
+    format!("{outputs}/{}{}", folder.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/"), if c.zip { ".zip" } else { "/" })
 }
 
 /// A setting's name in words: "mask_expansion_mm" is "Mask expansion (mm)".

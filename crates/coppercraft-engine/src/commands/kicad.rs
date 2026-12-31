@@ -289,6 +289,28 @@ mod tests {
     }
 
     #[test]
+    fn oversized_kicad_files_are_refused_by_import_and_compare_without_changing_the_project() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-kicad-large-command-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let big = dir.join("Big.kicad_pcb");
+        let file = std::fs::File::create(&big).unwrap();
+        file.set_len((1u64 << 30) + 1).unwrap();
+        drop(file);
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "Mine"})).unwrap();
+        let before = (s.project.clone(), s.dirty, s.edits);
+        let e = s.run("project.import_kicad", json!({"path": &big})).unwrap_err().to_string();
+        assert!(e.contains("Big.kicad_pcb") && e.contains("limit") && e.contains("import again"), "{e}");
+        assert_eq!((&s.project, s.dirty, s.edits), (&before.0, before.1, before.2), "a refused import changes nothing");
+        let small = dir.join("Small.kicad_pcb");
+        std::fs::write(&small, "(kicad_pcb (version 20260206))\n").unwrap();
+        let e = s.run("project.compare_kicad", json!({"a": &small, "b": &big})).unwrap_err().to_string();
+        assert!(e.contains("Big.kicad_pcb") && e.contains("limit"), "{e}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
     fn keeps_a_project_design_block_library_table_in_the_export_list() {
         let dir = std::env::temp_dir().join(format!("coppercraft-kicad-blocks-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

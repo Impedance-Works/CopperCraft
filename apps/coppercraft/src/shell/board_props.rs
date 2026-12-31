@@ -19,8 +19,18 @@ pub const SNAP_KINDS: [&str; 9] = ["Pads", "Vias", "Tracks", "Arcs", "Regions", 
 pub const ALL_KINDS: u16 = sel_filter::all(SNAP_KINDS.len());
 pub(super) static KINDS: AtomicU16 = AtomicU16::new(ALL_KINDS);
 
+#[cfg(test)]
+thread_local! {
+    /// One test's own filter: [`FILTER`] is shared with the tests that run beside it.
+    pub(super) static ONLY: std::cell::Cell<Option<u16>> = const { std::cell::Cell::new(None) };
+}
+
 /// The Selection Filter: bit `i` on means objects of `OBJECTS[i]` can be picked.
 pub fn filter() -> u16 {
+    #[cfg(test)]
+    if let Some(f) = ONLY.get() {
+        return f;
+    }
     FILTER.load(Relaxed)
 }
 

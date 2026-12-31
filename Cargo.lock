@@ -983,6 +983,7 @@ dependencies = [
  "coppercraft-shapes",
  "coppercraft-skips",
  "coppercraft-vcs",
+ "flate2",
  "i_overlay",
  "jiff",
  "nix 0.30.1",

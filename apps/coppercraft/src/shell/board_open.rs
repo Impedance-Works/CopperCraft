@@ -136,7 +136,7 @@ pub(super) fn notice(ui: &egui::Ui, canvas: egui::Rect, name: &str) {
 mod tests {
     use super::*;
 
-    /// A board with a track and two pads of one net, so it has a ratsnest line.
+    /// A board with two pads of one net, so it has a ratsnest line.
     fn board() -> pcb::Board {
         let mut s = coppercraft_engine::session();
         for (command, params) in [

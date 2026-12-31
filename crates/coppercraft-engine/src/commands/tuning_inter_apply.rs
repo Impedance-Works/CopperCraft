@@ -13,7 +13,7 @@
 
 use super::Len;
 use super::nettools::board_ref;
-use super::tuning_apply::{At, MAX_FIX_ALL_STEPS, checked};
+use super::tuning_apply::{At, MAX_FIX_ALL_STEPS, cancelled, checked};
 use super::tuning_drc::{FaultKey, faults, kind_name, new_faults};
 use crate::{Error, Result, Session};
 use coppercraft_drc::Violation;
@@ -417,6 +417,9 @@ pub(super) fn apply(s: &mut Session, board: usize, suggestion: &Value, at: At) -
     let suggestion_value = s
         .run_within("pcb.tuning.suggest", json!({"board": board, "mode": "inter", "rule": want.rule.as_str()}))
         .map_err(|e| {
+            if cancelled(&e) {
+                return e;
+            }
             Error::Refused(format!(
                 "the inter-pair suggestion for rule {} ({}) is stale: cannot recompute pcb.tuning.suggest: {e}. The board or rules changed since it was made; ask for suggestions again (nothing was changed)",
                 want.rule,
@@ -619,7 +622,12 @@ fn fix_all_with_limit(s: &mut Session, board: usize, group: &str, max_edits: usi
         loop {
             let report = s
                 .run_within("pcb.tuning.suggest", json!({"board": board, "mode": "inter", "group": group}))
-                .map_err(|e| Error::Refused(format!("could not fix group {group}: {e} (nothing was changed)")))?;
+                .map_err(|e| {
+                    if cancelled(&e) {
+                        return e;
+                    }
+                    Error::Refused(format!("could not fix group {group}: {e} (nothing was changed)"))
+                })?;
             let Some(suggestion) = next_fixable(group, &report)?.cloned() else {
                 break;
             };

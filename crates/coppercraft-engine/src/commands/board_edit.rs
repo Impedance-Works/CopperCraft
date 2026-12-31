@@ -210,7 +210,7 @@ impl Shape {
     }
 }
 
-cmd!(PLACE_PAD, "pcb.place.pad", "Pad", "Place a free pad (a test point, a mounting pad, a pad for a wire). With a `hole` it goes through every layer; without one it sits on `layer` (top by default). Shapes: round, rect, octagon, roundrect.", edits: true,
+cmd!(PLACE_PAD, "pcb.place.pad", "Pad", "Place a free pad (a test point, a mounting pad, a pad for a wire). With a `hole` above zero it goes through every layer (`hole` 0 or left out is a surface pad); without one it sits on `layer` (top by default). Shapes: round, rect, octagon, roundrect.", edits: true,
     example: json!({"board": 0, "at": ["20mm", "10mm"], "size": ["1.6mm", "1.6mm"], "hole": "0.8mm", "shape": "round", "name": "TP1", "net": "GND"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -328,7 +328,7 @@ fn corners(b: &pcb::Board) -> Vec<Option<Point>> {
     }).collect()
 }
 
-cmd!(OUTLINE_VERTEX, "pcb.outline.vertex", "Edit Board Shape", "Edit one corner of the board outline: move corner `index` (or the corner nearest `at`) `to` a point, `delete` it, or `split` edge `index` with a new corner at `to`. With nothing to do it lists the corners. Corners next to an arc edge cannot move: redraw that shape with Design > Board Shape.", edits: true,
+cmd!(OUTLINE_VERTEX, "pcb.outline.vertex", "Edit Board Shape", "Edit one corner of the board outline: move corner `index` (or the corner nearest `at`) `to` a point, `delete` it, or `split` edge `index` with a new corner at `to`. Give `index` or `at` to edit; with neither it lists the corners. Corners next to an arc edge cannot move: redraw that shape with Design > Board Shape.", edits: true,
     example: json!({"board": 0, "index": 1, "to": ["52mm", "2mm"]}),
     run: |s, v| {
         #[derive(Deserialize)]

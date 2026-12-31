@@ -1068,6 +1068,29 @@ mod tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
+    #[test]
+    fn kicad_footprint_files_over_the_limit_are_refused_before_reading() {
+        let root = dir("kicad-large-footprint");
+        let (syms, pretty) = (root.join("Fix.kicad_sym"), root.join("Fix.pretty"));
+        std::fs::create_dir_all(&pretty).unwrap();
+        std::fs::write(&syms, SYM).unwrap();
+        let big = pretty.join("Big.kicad_mod");
+        let file = std::fs::File::create(&big).unwrap();
+        file.set_len((1u64 << 30) + 1).unwrap();
+        drop(file);
+        let mut s = crate::session();
+        let out = root.join("x.cclib");
+        let e = s.run("library.import.kicad", json!({"symbols": &syms, "footprints": &pretty, "footprint": "Big", "out": &out})).unwrap_err().to_string();
+        assert!(e.contains("Big.kicad_mod") && e.contains("limit") && e.contains("import again"), "{e}");
+        assert!(!out.exists(), "a refused import writes no library");
+        let e = s.run("part.create", json!({"symbol": format!("{}:R", syms.display()), "footprint": &big, "out": &out})).unwrap_err().to_string();
+        assert!(e.contains("Big.kicad_mod") && e.contains("limit") && e.contains("import again"), "{e}");
+        let e = s.run("part.create", json!({"symbol": "RES-0603", "footprint": &big, "out": &out})).unwrap_err().to_string();
+        assert!(e.contains("Big.kicad_mod") && e.contains("limit") && e.contains("import again"), "{e}");
+        assert!(!out.exists());
+        std::fs::remove_dir_all(root).ok();
+    }
+
     const SYM: &str = r##"(kicad_symbol_lib (version 20241209)
   (symbol "R" (property "Reference" "R") (property "Value" "R") (property "Footprint" "") (property "Description" "Resistor")
     (symbol "R_1_1"

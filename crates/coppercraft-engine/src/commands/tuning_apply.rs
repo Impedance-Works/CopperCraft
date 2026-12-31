@@ -340,6 +340,11 @@ pub(super) fn go_on((step, done, total): At) -> Result<()> {
     progress::go_on(step, done, total).map_err(Error::Refused)
 }
 
+/// Whether `e` is the refusal of a cancelled command.
+pub(super) fn cancelled(e: &Error) -> bool {
+    matches!(e, Error::Refused(msg) if msg == "cancelled")
+}
+
 /// `check`, a rule check of `net`, said before and after it: a check takes long and cannot stop
 /// half way, so a Cancel pressed during it is heeded as soon as it ends.
 pub(super) fn checked<T>((step, done, total): At, when: &str, net: &str, check: impl FnOnce() -> T) -> Result<T> {

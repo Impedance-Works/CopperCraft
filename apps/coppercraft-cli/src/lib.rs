@@ -108,6 +108,12 @@ fn timing(what: &str, since: std::time::Instant) {
     }
 }
 
+fn warnings(r: &Value) {
+    for w in r["warnings"].as_array().into_iter().flatten() {
+        eprintln!("warning: {}", w.as_str().unwrap_or_default());
+    }
+}
+
 fn finish(s: &mut Session, save: Option<String>, overwrite: bool) -> Result<(), String> {
     if let Some(p) = save {
         let t = std::time::Instant::now();
@@ -241,6 +247,8 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             if to.is_file() && !overwrite {
                 return Err(format!("{} already exists: choose another folder, or add --overwrite to replace that project", to.display()));
             }
+            let first_copies = coppercraft_engine::altium_kept::first_copies(&to);
+            let uncopied = coppercraft_engine::altium_kept::before_save(&mut s, &to);
             let lib = s.project_lib(&to.with_extension("cclib")).map_err(|e| format!("{out}: {e}"))?;
             if let Some(l) = &lib {
                 s.list_project_lib(&l.path);
@@ -258,10 +266,15 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             if let Some(Err(e)) = s.project.altium.as_ref().map(|l| l.remember(&coppercraft_engine::altium_originals(), &written)) {
                 eprintln!("warning: where the Altium files are could not be kept ({e}): give project.find_altium that place as `source`");
             }
+            coppercraft_engine::altium_kept::after_save(&s, &written);
             timing("save", t);
-            for w in r["warnings"].as_array().into_iter().flatten() {
-                eprintln!("warning: {}", w.as_str().unwrap_or_default());
+            if let Some(note) = first_copies.then(|| coppercraft_engine::altium_kept::told(&written)).flatten() {
+                eprintln!("info: {note}");
             }
+            if let Some(w) = uncopied {
+                eprintln!("warning: {w}");
+            }
+            warnings(&r);
             for i in r["info"].as_array().into_iter().flatten() {
                 eprintln!("info: {}", i.as_str().unwrap_or_default());
             }
@@ -300,9 +313,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
                 let out = out.unwrap_or_else(|| format!("{}.cclib", std::path::Path::new(first).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "library".into())));
                 let mut s = coppercraft_engine::session();
                 let r = s.run("library.import.altium", json!({"files": files, "out": out, "only": only})).map_err(|e| e.to_string())?;
-                for w in r["warnings"].as_array().into_iter().flatten() {
-                    eprintln!("warning: {}", w.as_str().unwrap_or_default());
-                }
+                warnings(&r);
                 eprintln!("{} parts imported ({} footprints), {} skipped", r["imported"], r["footprints"], r["skipped_count"]);
                 for k in r["skipped"].as_array().into_iter().flatten() {
                     eprintln!("skipped: {}: {}", k["symbol"].as_str().unwrap_or_default(), k["reason"].as_str().unwrap_or_default());
@@ -319,9 +330,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             }
             let mut s = coppercraft_engine::session();
             let r = s.run("library.import.kicad", params).map_err(|e| e.to_string())?;
-            for w in r["warnings"].as_array().into_iter().flatten() {
-                eprintln!("warning: {}", w.as_str().unwrap_or_default());
-            }
+            warnings(&r);
             eprintln!("{} parts imported, {} skipped", r["imported"], r["skipped_count"]);
             for k in r["skipped"].as_array().into_iter().flatten() {
                 eprintln!("skipped: {k}");
