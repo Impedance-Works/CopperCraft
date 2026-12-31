@@ -214,7 +214,11 @@ pub fn net_label(p: &egui::Painter, xf: &Xf, l: &sch::Label) {
 fn net_label_in(p: &egui::Painter, xf: &Xf, l: &sch::Label, ink: Color32, line: Option<[Point; 2]>) {
     let (angle, anchor) = l.readable();
     glow_text(p, xf, || words::net_label_mark(l));
-    if let Some([a, b]) = line {
+    // The default font is egui's here: the line is as long as the name it draws, which the estimate
+    // the other renderers use is not.
+    let px = xf.len(l.height());
+    let drawn = || (l.font.is_stroke() && px >= 3.0).then(|| l.underline_of((f64::from(laid_out(p, &sch::parse_overbar(&l.text).0, px, ink).size().x / px) * l.height() as f64) as i64)).flatten();
+    if let Some([a, b]) = line.and_then(|line| drawn().or(Some(line))) {
         p.line_segment([xf.p(a), xf.p(b)], xf.stroke(look::LINE_W / 2, 1.0, ink));
     }
     name_in(p, xf, &l.font, sch::LabelPlace { text: l.text.clone(), at: l.box_bottom(), anchor, size: l.height(), angle, flipped: false }, ink);

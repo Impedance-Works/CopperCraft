@@ -330,6 +330,14 @@ fn net_labels_on_bare_pins_get_a_line_under_the_name() {
                 let mut cache = SheetCache::default();
                 cache.update(0, &project, 0, None, None);
                 let shapes = scene(|p| sheet_cached(p, &xf, &cache, &sheet));
+                // The default font is egui's on the canvas, so there the line is as long as the drawn name.
+                let [a, b] = if face.is_stroke() {
+                    let drawn = shapes.iter().find_map(|s| match s { Shape::Text(t) if t.galley.text() == "NET" => Some(t.galley.size().x), _ => None }).expect("the name");
+                    let h = l.height();
+                    l.underline_of((f64::from(drawn / xf.len(h)) * h as f64) as i64).unwrap()
+                } else {
+                    [a, b]
+                };
                 let stroke = shapes.iter().find_map(|s| match s {
                     Shape::LineSegment { points, stroke } if same(points[0], points[1], a, b) => Some(stroke.clone()),
                     _ => None,
