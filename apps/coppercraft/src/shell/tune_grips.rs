@@ -53,6 +53,8 @@ pub(super) struct Held {
     id: u64,
     grip: Grip,
     start: Point,
+    /// The straight track the ends slide along, found once when an end is taken hold of.
+    host: Option<Vec<(Point, Point)>>,
     /// Where the pointer was last.
     now: Point,
     /// What it last asked for.
@@ -283,7 +285,11 @@ impl Shell {
     /// A press at `start`: true when it took hold of a handle.
     pub(super) fn tune_begin(&mut self, start: Point, tol: Coord) -> bool {
         let Some((board, id, grip)) = self.tune_base().and_then(|base| Some((base.board, base.id, grip_at(&base, start, tol)?))) else { return false };
-        self.tune.held = Some(Held { board, id, grip, start, now: start, asked: None, refused: None, good: None, dropped: false });
+        let host = match grip {
+            Grip::Start | Grip::End => self.tune_one().and_then(|(_, b, t)| host_lines(b, t)),
+            Grip::Amplitude => None,
+        };
+        self.tune.held = Some(Held { board, id, grip, start, host, now: start, asked: None, refused: None, good: None, dropped: false });
         (self.drag, self.drag_view, self.opts.drag_refused, self.opts.drag_text) = (Some(start), None, None, Some(TAG.into()));
         self.clear_drag_feedback();
         true
@@ -301,16 +307,16 @@ impl Shell {
         let base = base_of(board, b, t)?;
         match h.grip {
             Grip::Start | Grip::End => {
-                let host = host_lines(b, t)?;
+                let host = h.host.as_deref()?;
                 let total: f64 = host.iter().map(|&(a, b)| a.distance(b)).sum();
-                let start_c = along(&host, base.start)?;
-                let end_c = along(&host, base.end)?;
-                let want = along(&host, now)?;
+                let start_c = along(host, base.start)?;
+                let end_c = along(host, base.end)?;
+                let want = along(host, now)?;
                 let (c, was) = if h.grip == Grip::Start { (want.clamp(0.0, end_c), start_c) } else { (want.clamp(start_c, total), end_c) };
                 if (c - was).abs() < 2.0 {
                     return None;
                 }
-                let p = point_along(&host, c)?;
+                let p = point_along(host, c)?;
                 Some(if h.grip == Grip::Start { Change::From(p) } else { Change::To(p) })
             }
             Grip::Amplitude if base.straight => {

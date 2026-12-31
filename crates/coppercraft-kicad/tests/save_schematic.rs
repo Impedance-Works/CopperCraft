@@ -197,7 +197,10 @@ fn a_new_part_has_its_symbol_and_names() {
 
 #[test]
 fn kicad_finds_the_nets_that_are_here() {
-    let Some(cli) = kicad_cli() else { return };
+    let Some(cli) = kicad_cli() else {
+        coppercraft_skips::skip("kicad_finds_the_nets_that_are_here", "kicad-cli");
+        return;
+    };
     let dir = temp_dir("sch-cli");
     let from = project(&dir.join("old"));
     let e = edited(&from, &dir.join("new"), |p| {

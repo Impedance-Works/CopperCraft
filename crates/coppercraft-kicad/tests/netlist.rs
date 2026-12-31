@@ -352,6 +352,8 @@ fn flat_bus_ports_join_cross_sheet_labels_in_kicad_too() {
     }
     if let Some(cli) = kicad_cli() {
         assert_eq!(differences(&cli, &p, "flat-bus-labels"), None);
+    } else {
+        coppercraft_skips::skip("flat_bus_ports_join_cross_sheet_labels_in_kicad_too", "kicad-cli");
     }
 }
 

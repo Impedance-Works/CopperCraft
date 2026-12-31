@@ -37,6 +37,8 @@ fn opens(dir: &Path, pcb: &Path) {
     if let Some(cli) = kicad_cli() {
         let o = run(&cli, &["pcb", "export", "gerbers", "-o", &format!("{}/", dir.join("plots").display()), pcb.to_str().unwrap()]);
         assert!(o.status.success(), "{}", out_text(&o));
+    } else {
+        coppercraft_skips::skip("save_ids: KiCad opens the saved board", "kicad-cli");
     }
 }
 

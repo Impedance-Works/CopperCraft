@@ -27,27 +27,75 @@ fn repour(b: &mut pcb::Board, refill: bool) -> Result<Touched> {
     super::pour::touch(b, ids, refill)
 }
 
+/// Refill the pours whose fill is out of date on `b`, keeping the others as they are.
+fn repour_changed(b: &mut pcb::Board) -> Result<Vec<Id>> {
+    let ids = coppercraft_pour::pour_ids(b);
+    if ids.is_empty() {
+        return Ok(vec![]);
+    }
+    let set = coppercraft_pour::Settings::from_board(b);
+    coppercraft_pour::repour_changed(b, &ids, &set).map_err(|e| Error::Refused(format!("could not repour the pours this changes: {e}")))
+}
+
+/// Stop for Cancel, or go on with the step shown.
+fn going(step: &str, done: usize, total: usize) -> Result<()> {
+    if coppercraft_model::progress::report(step, done, total) {
+        Ok(())
+    } else {
+        Err(Error::Refused("cancelled, nothing was changed".into()))
+    }
+}
+
+fn all_teardrops(b: &pcb::Board, ids: &HashSet<Id>) -> bool {
+    ids.iter().all(|id| b.items.iter().any(|i| i.id == *id && is_teardrop(i)))
+}
+
 /// Repour a copy of the board, then take out any of `new` that DRC flags there (an error that
 /// names it), until none is. The copy's fills are kept when `refill` says so. Returns how many
 /// were taken out, and what became of the pours.
 fn settle(b: &mut pcb::Board, new: &mut Vec<Id>, refill: bool) -> Result<(usize, Touched)> {
     let (mut dropped, mut work) = (0, b.clone());
+    let mut suspect: Option<HashSet<Id>> = None;
     loop {
-        let pours = repour(&mut work, true)?;
+        let pours = repour_changed(&mut work)?;
         let ids: HashSet<Id> = new.iter().copied().collect();
-        let bad: HashSet<Id> = coppercraft_drc::check(&work)
-            .into_iter()
-            .filter(|v| v.kind.severity() == "error" && v.kind != coppercraft_drc::Kind::Unrouted)
-            .flat_map(|v| v.items)
-            .filter_map(|r| match r {
-                coppercraft_drc::ItemRef::Item(id) if ids.contains(&id) => Some(id),
-                _ => None,
-            })
-            .collect();
+        let check: HashSet<Id> = match suspect.take() {
+            None => ids.clone(),
+            Some(_) if !pours.is_empty() => ids.clone(),
+            Some(s) => s,
+        };
+        let bad: HashSet<Id> = if check.is_empty() {
+            HashSet::new()
+        } else if all_teardrops(&work, &ids) {
+            going("Checking teardrops", 0, check.len())?;
+            let bad = coppercraft_drc::check_near(&work, &check)
+                .into_iter()
+                .filter(|v| v.kind.severity() == "error" && v.kind != coppercraft_drc::Kind::Unrouted)
+                .flat_map(|v| v.items)
+                .filter_map(|r| match r {
+                    coppercraft_drc::ItemRef::Item(id) if ids.contains(&id) => Some(id),
+                    _ => None,
+                })
+                .collect();
+            going("Checking teardrops", check.len(), check.len())?;
+            bad
+        } else {
+            going("Checking the board", 0, 0)?;
+            coppercraft_drc::check(&work)
+                .into_iter()
+                .filter(|v| v.kind.severity() == "error" && v.kind != coppercraft_drc::Kind::Unrouted)
+                .flat_map(|v| v.items)
+                .filter_map(|r| match r {
+                    coppercraft_drc::ItemRef::Item(id) if ids.contains(&id) => Some(id),
+                    _ => None,
+                })
+                .collect()
+        };
         if bad.is_empty() {
             if refill {
                 *b = work;
-                return Ok((dropped, pours));
+                let repoured: Vec<u64> = coppercraft_pour::pour_ids(b).iter().map(|i| i.0).collect();
+                return Ok((dropped, Touched { repoured, ..Default::default() }));
             }
             return Ok((dropped, repour(b, false)?));
         }
@@ -55,6 +103,7 @@ fn settle(b: &mut pcb::Board, new: &mut Vec<Id>, refill: bool) -> Result<(usize,
         work.items.retain(|i| !bad.contains(&i.id));
         b.items.retain(|i| !bad.contains(&i.id));
         new.retain(|id| !bad.contains(id));
+        suspect = Some(HashSet::new());
     }
 }
 
@@ -154,7 +203,9 @@ cmd!(PCB_TEARDROPS, "pcb.teardrops", "Teardrops", "Add or remove teardrops: copp
             return Ok(json!({"removed": removed, "repoured": pours.repoured, "stale_pours": pours.stale}));
         }
         let o = TeardropOptions { objects, nets, only, length: a.length.unwrap_or(1.0), width: a.width.unwrap_or(1.0) };
+        going("Placing teardrops", 0, 0)?;
         let made = coppercraft_route::teardrops(b, &o);
+        going("Checking teardrops", 0, 0)?;
         let ids: Vec<Id> = made.drops.iter().map(|_| s.project.new_id()).collect();
         let b = board_mut(s, a.board)?;
         for (t, id) in made.drops.into_iter().zip(&ids) {
