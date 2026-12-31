@@ -1,5 +1,5 @@
 """The signatures made without a Mac are the ones Sparkle's own sign_update 2.9.6 made from the same key."""
-import base64, subprocess, sys, tempfile, unittest
+import base64, os, subprocess, sys, tempfile, unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).with_name("sparkle_sign.py")
@@ -11,10 +11,13 @@ FEED = """<?xml version='1.0' encoding='utf-8'?>
 </rss>"""
 PACKAGE = "l5nWkCGrdDtIx+iTdgMgEtdeR9ShrDkrwq1U138pGkhpg14yX+nvGKhRa8Mm6FMbFn+BRN0H3FCgTM5uOqV1BQ=="
 SIGNED = "Emnfaqz1Ye5jXf6cojaEGJgvWrMgUciVug52UfjP3F6y87M0j1hUsYlDBTlJe8ZC36N2z+tZJtvZcqk/MnY4Cg=="
-RAW = "-rawin" in subprocess.run(["openssl", "pkeyutl", "-help"], capture_output=True, text=True).stderr
+try:
+    RAW = "-rawin" in subprocess.run(["openssl", "pkeyutl", "-help"], capture_output=True, text=True).stderr
+except FileNotFoundError:
+    RAW = False
 
 
-@unittest.skipUnless(RAW, "this openssl cannot sign with Ed25519")
+@unittest.skipUnless(RAW, "no openssl that can sign with Ed25519")
 class SparkleSign(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -42,6 +45,19 @@ class SparkleSign(unittest.TestCase):
         public = "A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg="
         self.assertEqual(self.sign("check", public).returncode, 0)
         self.assertNotEqual(self.sign("check", public.replace("A6", "B6")).returncode, 0)
+
+
+class NoOpenSSL(unittest.TestCase):
+    def test_the_module_imports_without_openssl(self):
+        with tempfile.TemporaryDirectory() as empty:
+            done = subprocess.run(
+                [sys.executable, "-c", "import test_sparkle_sign"],
+                cwd=SCRIPT.resolve().parent,
+                env={**os.environ, "PATH": empty},
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(done.returncode, 0, done.stderr)
 
 
 if __name__ == "__main__":
