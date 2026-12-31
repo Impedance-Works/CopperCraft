@@ -371,4 +371,24 @@ mod tests {
         assert!(pin_warnings(&r).is_empty(), "{r}");
         assert_eq!(pad_net(&s, "A4B9").as_deref(), Some("VBUS"));
     }
+
+    #[test]
+    fn an_oversized_kicad_mod_footprint_is_refused_and_leaves_the_part_as_it_was() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-choosefp-large-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let big = dir.join("Big.kicad_mod");
+        let file = std::fs::File::create(&big).unwrap();
+        file.set_len((1u64 << 30) + 1).unwrap();
+        drop(file);
+        let mut s = crate::session();
+        s.run("part.open", json!({"part": "RES-0603", "as": "R"})).unwrap();
+        let before = s.editing[0].clone();
+        let edits = s.edits;
+        let e = s.run("part.footprint.use", json!({"part": "R", "from": &big})).unwrap_err().to_string();
+        assert!(e.contains("Big.kicad_mod") && e.contains("limit") && e.contains("import again"), "{e}");
+        assert_eq!(s.editing[0], before);
+        assert_eq!(s.edits, edits, "the refusal is not an edit to undo");
+        std::fs::remove_dir_all(dir).ok();
+    }
 }
