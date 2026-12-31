@@ -289,7 +289,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("a", Kind::Point, true, "Start of the cut line [x, y]."),
             p("b", Kind::Point, true, "End of the cut line [x, y]."),
             p("layer", Kind::Layer, false, "Layer to cut tracks on by number or name; default every layer."),
-            p("gap", Kind::Length, false, "Gap left between the cut halves, not negative and shorter than either half; default 0."),
+            p("gap", Kind::Length, false, "Gap left between the cut halves, not negative and not longer than the track; default 0."),
         ] }),
         "edit.paste_special" => Some(const { &[
             p("clipboard", Kind::Any, true, "Clipboard from edit.copy, or its reply with a clipboard field."),
