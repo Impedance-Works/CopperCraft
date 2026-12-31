@@ -34,6 +34,25 @@ fn overlap(a: &Rect, b: &Rect) -> bool {
     !a.is_empty() && !b.is_empty() && a.min.x < b.max.x && b.min.x < a.max.x && a.min.y < b.max.y && b.min.y < a.max.y
 }
 
+/// What an item covers of a sheet: all of it, and where it hides what is under it.
+pub struct Cover {
+    all: Rect,
+    hides: Rect,
+}
+
+impl Cover {
+    #[must_use]
+    pub fn of(i: &Item) -> Cover {
+        Cover { all: area(i), hides: hides(i) }
+    }
+
+    /// Whether it shows which of the two is drawn first.
+    #[must_use]
+    pub fn meets(&self, other: &Cover) -> bool {
+        overlap(&self.hides, &other.all) || overlap(&other.hides, &self.all)
+    }
+}
+
 /// Each two of `items` (undermost first) that hide each other the other way round in the file, where
 /// `at` says how far up an item lies: `None` is a new one, on top of all that were there.
 pub(super) fn changed(items: &[impl std::ops::Deref<Target = Item>], at: impl Fn(usize, &Item) -> Option<usize>) -> Vec<String> {
@@ -41,11 +60,11 @@ pub(super) fn changed(items: &[impl std::ops::Deref<Target = Item>], at: impl Fn
     if place.is_sorted() {
         return vec![];
     }
-    let all: Vec<(Rect, Rect)> = items.iter().map(|i| (area(i), hides(i))).collect();
+    let all: Vec<Cover> = items.iter().map(|i| Cover::of(i)).collect();
     let mut found = vec![];
-    for (n, (top, over)) in all.iter().enumerate() {
-        for (k, (low, under)) in all[..n].iter().enumerate() {
-            if place[k] > place[n] && (overlap(over, low) || overlap(under, top)) {
+    for (n, top) in all.iter().enumerate() {
+        for (k, low) in all[..n].iter().enumerate() {
+            if place[k] > place[n] && top.meets(low) {
                 found.push(format!("{} over {}", named(&items[n]), named(&items[k])));
             }
         }

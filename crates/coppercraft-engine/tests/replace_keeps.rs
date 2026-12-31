@@ -140,14 +140,14 @@ fn left_connections_are_left() {
 #[test]
 fn new_pins_join_nothing_but_the_net_they_are_named_after() {
     let mut s = row();
-    let third = |hidden: bool| move |y: &mut sch::Symbol| {
+    let third = |y: &mut sch::Symbol| {
         let mut p = y.pins[1].clone();
-        (p.number, p.name, p.hidden) = ("3".into(), "IN".into(), hidden);
+        (p.number, p.name, p.hidden) = ("3".into(), "IN".into(), false);
         // 200 mil further out on the same line, where the wire of pin 2 is.
-        p.at.x += if hidden { 0 } else { 5_080_000 };
+        p.at.x += 5_080_000;
         y.pins.push(p);
     };
-    variant(&mut s, "THREE", third(false));
+    variant(&mut s, "THREE", third);
     let before = nets(&s);
     match s.run(REPLACE, json!({"designators": ["R1"], "part": "THREE"})) {
         Ok(_) => {

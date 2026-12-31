@@ -10,29 +10,56 @@ use crate::altium_twins::{find, same_item};
 use crate::altium_whole;
 use crate::Session;
 use crate::commands::add_existing::each_id;
+use coppercraft_altium_import::kept::{DIR, linked};
 use coppercraft_altium_import::{import, on_grid, writeback::is_replaced};
+use coppercraft_model::altium_link::EXPORTS;
 use coppercraft_model::file::{read_board, read_sheet, write_board, write_sheet};
 use coppercraft_model::geom::Point;
 use coppercraft_model::pcb::{Board, COMPONENT_HEIGHT, Component, Kind, NetId};
 use coppercraft_model::{AltiumLink, Id, Param, Project, Shared, param, sch};
 use coppercraft_vcs::{pcb_object, sch_object};
+use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 /// Parts an export drew, by id, as they were here then.
 pub type Drawn = HashMap<Id, sch::Component>;
 
-/// How many exports of one design are remembered, and how many of all the designs of one import.
-const KEPT: usize = 5;
-const KEPT_OF_ALL: usize = 4 * KEPT;
+/// How many exports of one import are remembered, by all who have the project: the newest ones.
+pub(crate) const KEPT: usize = 20;
+/// The hashes of the files that exports wrote on this computer, the last ones last, in the store,
+/// and how many of them.
+const WRITTEN: &str = "written.json";
+const WRITTEN_KEPT: usize = 5000;
+const MADE: &str = "made.json";
+const MADE_KEPT: usize = 5000;
+/// A record beside a project may come from anyone: how large one may be unpacked, how large all of
+/// them together, and how many are read. What is over is left out, which only means that an object
+/// moved in Altium may be asked about there.
+const RECORD_MAX: usize = 32 << 20;
+const ALL_MAX: usize = 128 << 20;
+const COUNT_MAX: usize = 100;
+/// No design has ids from here on: a record beside a project that has is not one of ours.
+const NO_ID: u64 = 1 << 48;
+/// Of how many exports of each design the whole is kept, on the computer that made them.
+const WHOLE_KEPT: usize = 5;
+/// The session of an export that was made on another computer, in [`Export::unsaved`].
+const ELSEWHERE: &str = "elsewhere";
 
 /// One export.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Export {
     /// The files it wrote, as in an [`AltiumLink`].
     files: BTreeMap<String, String>,
+    /// When, in milliseconds since 1970, so that everyone lets go of the same ones.
+    #[serde(default)]
+    at: u64,
+    /// In a record beside a project: the project had all that was sent when it was put there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    all_saved: bool,
     /// These files were seen where Altium's are.
     taken: bool,
     /// The ids that are ours; other objects in the documents have ids of their own.
@@ -41,24 +68,24 @@ pub struct Export {
     sheets: Vec<String>,
     boards: Vec<String>,
     /// The parts it drew, as they were here: new ones, and those put in the place of another.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     drawn: Vec<Value>,
     /// The designs it is of, as [`holder`] names them: two copies of one import share its folder.
     /// Empty when an older CopperCraft remembered it, which did not say.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     by: BTreeSet<String>,
     /// The files of [`Self::by`] that did not have what was sent when they were last written, each
     /// with the session that sent it: closed without a save, that work is only in Altium's files.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     unsaved: BTreeMap<String, String>,
     /// What of it a file of [`Self::unsaved`] has had since: work that another session got back.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     seen: BTreeSet<u64>,
     /// What the file of the design had another way, when that is not all of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     saved: Option<Saved>,
     /// The whole of it was kept, so that it is lost when it is not there.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     whole: bool,
     /// Where the whole of it is kept, and what its documents are called now.
     #[serde(skip)]
@@ -85,7 +112,7 @@ pub struct Start {
 }
 
 fn file(link: &AltiumLink, store: &Path) -> PathBuf {
-    link.folder(store).join("exports.json")
+    link.folder(store).join(EXPORTS)
 }
 
 fn save(link: &AltiumLink, store: &Path, all: &[Export]) -> Result<(), String> {
@@ -93,10 +120,209 @@ fn save(link: &AltiumLink, store: &Path, all: &[Export]) -> Result<(), String> {
     coppercraft_model::file::write_atomic(&file(link, store), &text).map_err(|e| e.to_string())
 }
 
+fn stored(link: &AltiumLink, store: &Path) -> Vec<Export> {
+    std::fs::read(file(link, store)).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default()
+}
+
+/// The key of a state of the Altium files, as in the name of its folder in the store.
+fn key(files: &BTreeMap<String, String>) -> String {
+    AltiumLink { files: files.clone(), ..Default::default() }.folder(Path::new("")).to_string_lossy().into_owned()
+}
+
+/// The name beside a project of the export `e`, made from the state `of` of the Altium files. What
+/// it holds is in the name, so that two people never make one file with different bytes.
+fn name(of: &str, e: &Export) -> String {
+    let held = coppercraft_model::file::sha256_hex(&serde_json::to_vec(&e.record()).unwrap_or_default());
+    format!("export-{of}-{}-{}.json.gz", key(&e.files), &held[..16])
+}
+
+/// What the record at `file` holds. `left` is how much may still be unpacked.
+fn record(file: &Path, left: &mut usize) -> Option<Export> {
+    if linked(file) || file.parent().is_some_and(linked) {
+        return None;
+    }
+    let mut text = vec![];
+    let packed = std::io::BufReader::new(std::fs::File::open(file).ok()?);
+    let most = RECORD_MAX.min(*left);
+    let read = GzDecoder::new(packed).take(most as u64 + 1).read_to_end(&mut text);
+    *left = left.saturating_sub(text.len());
+    read.ok().filter(|_| text.len() <= most)?;
+    serde_json::from_slice(&text).ok().filter(|e: &Export| e.ours.iter().all(|i| *i < NO_ID))
+}
+
+/// The record of `e`, as it is put beside a project.
+fn packed(e: &Export) -> Option<Vec<u8>> {
+    let mut gz = GzEncoder::new(vec![], Compression::fast());
+    gz.write_all(&serde_json::to_vec(&e.record()).ok()?).ok()?;
+    gz.finish().ok()
+}
+
+/// The exports kept beside a project in `dir`, one file each, so that git joins those of two
+/// people, and the state each was made from: those of the states `wanted` takes, which the names
+/// tell before anything is read. Only files that are ours by name and by what they hold.
+fn beside(dir: &Path, wanted: impl Fn(&str) -> bool) -> Vec<(PathBuf, Export)> {
+    let mut names: Vec<String> = std::fs::read_dir(dir.join(DIR)).into_iter().flatten().flatten().filter_map(|f| f.file_name().into_string().ok()).filter(|n| n.strip_prefix("export-").and_then(|n| n.split('-').next()).is_some_and(&wanted)).collect();
+    names.sort();
+    let mut left = ALL_MAX;
+    names.into_iter().take(COUNT_MAX).filter_map(|called| {
+        let file = dir.join(DIR).join(&called);
+        let e = record(&file, &mut left)?;
+        let of = called.strip_prefix("export-")?.split('-').next()?;
+        (called == name(of, &e)).then(|| (file, e.record()))
+    }).collect()
+}
+
+/// Leave the newest [`KEPT`] exports, the last one last.
+/// Those of earlier versions have no time and stay in their order.
+fn newest(all: &mut Vec<Export>) {
+    all.sort_by_key(|e| e.at);
+    all.drain(..all.len().saturating_sub(KEPT));
+    let mut total: usize = all.iter().map(Export::size).sum();
+    while total > ALL_MAX && all.len() > 1 {
+        total -= all.remove(0).size();
+    }
+}
+
+/// Take the exports beside the project `file`, which `p` was read from, into `store`: others who
+/// have the project made them. `edited` says that `p` is not as it is in that file.
+pub fn adopt(link: &AltiumLink, store: &Path, file: &Path, p: &Project, edited: bool) {
+    let own = key(&link.files);
+    merge(link, store, &beside(&folder_of(file), |of| of == own), &holder_at(file), p, edited);
+}
+
+fn folder_of(file: &Path) -> PathBuf {
+    file.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_path_buf()
+}
+
+fn merge(link: &AltiumLink, store: &Path, there: &[(PathBuf, Export)], who: &str, p: &Project, edited: bool) -> Vec<Export> {
+    let was = stored(link, store);
+    if !link.folder(store).is_dir() {
+        return was;
+    }
+    let mut all = was.clone();
+    for (_, e) in there {
+        match all.iter_mut().find(|a| a.files == e.files) {
+            Some(a) => {
+                (a.taken, a.at) = (a.taken | e.taken, a.at.max(e.at));
+                if a.unsaved.get(who).is_some_and(|s| s == ELSEWHERE) && !edited && e.is_all_in(p) {
+                    a.unsaved.remove(who);
+                }
+            }
+            None => all.push(e.adopted(who, p, edited)),
+        }
+    }
+    newest(&mut all);
+    let marks = |v: &[Export]| v.iter().map(|e| (e.files.clone(), e.at, e.taken, e.unsaved.len())).collect::<Vec<_>>();
+    if marks(&all) != marks(&was) {
+        let _ = save(link, store, &all);
+    }
+    all
+}
+
+/// Put the exports of the project `file`, just written from `p`, beside it, for whoever gets the
+/// project. Without them an object made here and moved in Altium is asked about there. Of the same
+/// state of the Altium files, records older than the [`KEPT`] newest are removed: no one reads them
+/// any more. Two projects can be in one folder: only its own are put there.
+pub fn share(link: &AltiumLink, store: &Path, file: &Path, p: &Project) {
+    let (dir, who) = (folder_of(file), holder_at(file));
+    if linked(&dir.join(DIR)) {
+        return;
+    }
+    let own = key(&link.files);
+    let there = beside(&dir, |of| of == own);
+    // One that came while the project was open is not of what is open.
+    let all = merge(link, store, &there, &who, p, true);
+    for e in all.iter().filter(|e| e.held_by(&who)) {
+        let all_saved = e.by.contains(&who) && !e.unsaved.contains_key(&who) || there.iter().any(|(_, old)| old.files == e.files && old.all_saved);
+        let e = Export { all_saved, ..e.record() };
+        let file = dir.join(DIR).join(name(&own, &e));
+        // What cannot be written there is asked about on the other computer.
+        if there.iter().all(|(path, _)| *path != file) && let Some(bytes) = packed(&e) && coppercraft_model::file::write_atomic(&file, &bytes).is_err() {
+            continue;
+        }
+        // The same export as it was before it was saved or seen in Altium, or as another made it earlier.
+        for (path, _) in there.iter().filter(|(path, old)| *path != file && old.says_no_more_than(&e)) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    if all.len() == KEPT {
+        for (file, _) in there.iter().filter(|(_, old)| !all.iter().any(|e| e.files == old.files)) {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+}
+
+fn hashes(store: &Path) -> Vec<String> {
+    std::fs::read(store.join(WRITTEN)).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default()
+}
+
+/// Remember that an export wrote `files` into `dir`, so that the next one may write over them.
+/// Where that fails, the next one asks.
+pub fn remember_written(store: &Path, dir: &Path, files: &[String]) {
+    let new: Vec<String> = files.iter().filter_map(|f| hash_of(&dir.join(f))).collect();
+    let mut all = hashes(store);
+    all.retain(|h| !new.contains(h));
+    all.extend(new);
+    all.drain(..all.len().saturating_sub(WRITTEN_KEPT));
+    if let Ok(text) = serde_json::to_vec(&all) {
+        let _ = coppercraft_model::file::write_atomic(&store.join(WRITTEN), &text);
+    }
+}
+
+/// The files exports wrote, by [`mark`], as remembered in `store`.
+pub fn made(store: &Path) -> Vec<String> {
+    std::fs::read(store.join(MADE)).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default()
+}
+
+/// Remember the files an export wrote. Where that fails, a later export there may be refused.
+pub fn remember_made(store: &Path, marks: &[String]) {
+    let mut all = made(store);
+    all.retain(|m| !marks.contains(m));
+    all.extend_from_slice(marks);
+    all.drain(..all.len().saturating_sub(MADE_KEPT));
+    if let Ok(text) = serde_json::to_vec(&all) {
+        let _ = coppercraft_model::file::write_atomic(&store.join(MADE), &text);
+    }
+}
+
+/// What tells this very file from any other that holds the same: where it is on the disk, when it
+/// was written and what it holds. `None` where the system does not say.
+pub fn mark(file: &Path) -> Option<String> {
+    let m = file.symlink_metadata().ok().filter(|m| m.is_file())?;
+    #[cfg(unix)]
+    let which = {
+        use std::os::unix::fs::MetadataExt;
+        format!("{}:{}:{}.{}", m.dev(), m.ino(), m.mtime(), m.mtime_nsec())
+    };
+    #[cfg(not(unix))]
+    let which = format!("{:?}:{:?}", m.created().ok()?, m.modified().ok()?);
+    Some(format!("{which}:{}:{}", m.len(), hash_of(file)?))
+}
+
+/// The hash of the file, as a link has it.
+pub fn hash_of(file: &Path) -> Option<String> {
+    AltiumLink::now(file, &[]).files.into_values().next()
+}
+
+/// The hashes of what exports wrote: here, and by others who have the project in `dir`. The
+/// records beside the project are read only as far as it takes to find all of `wanted`.
+pub fn written(link: &AltiumLink, store: Option<&Path>, dir: Option<&Path>, wanted: &[&String]) -> HashSet<String> {
+    let files = |e: Export| e.files.into_values();
+    let mut all: HashSet<String> = store.map(|s| stored(link, s)).unwrap_or_default().into_iter().flat_map(files).chain(store.map(hashes).unwrap_or_default()).collect();
+    let own = key(&link.files);
+    for this_state in [true, false] {
+        if wanted.iter().all(|h| all.contains(*h)) {
+            break;
+        }
+        all.extend(dir.map(|d| beside(d, |of| (of == own) == this_state)).unwrap_or_default().into_iter().flat_map(|(_, e)| files(e)));
+    }
+    all
+}
+
 /// The exports remembered for the design behind `link`, the last one last. One whose files are now
 /// where Altium's are is marked: what Altium saves there later comes from it.
 pub fn exports(link: &AltiumLink, store: &Path) -> Vec<Export> {
-    let mut all: Vec<Export> = std::fs::read(file(link, store)).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
+    let mut all = stored(link, store);
     all.iter_mut().for_each(|e| e.dir = link.folder(store));
     let there = |e: &Export| AltiumLink { files: e.files.clone(), ..link.clone() }.differs(&link.path).is_empty();
     if let Some(e) = all.iter_mut().rev().find(|e| there(e)).filter(|e| !e.taken) {
@@ -196,7 +422,9 @@ pub fn remember(p: &Project, who: &Holder, saved: Option<&Project>, link: &Altiu
         b.components.retain(|c| c.origin.is_some());
     }
     let as_it_was = || AltiumLink { path: main.into(), ..link.clone() }.differs(main).is_empty();
-    if link.kept(store).is_none() || known.sheets == p.sheets && known.boards == p.boards && as_it_was() {
+    // Nothing is kept beside a design with sheets outside its folder, so only what is new is.
+    let nothing_new = known.sheets == p.sheets && known.boards == p.boards;
+    if link.kept(store).is_none() || nothing_new && (!link.away.is_empty() || as_it_was()) {
         return Ok(());
     }
     let mut there = import(main).map_err(|e| e.to_string())?.project;
@@ -223,7 +451,10 @@ pub fn remember(p: &Project, who: &Holder, saved: Option<&Project>, link: &Altiu
     let mut by: BTreeSet<String> = all.iter().filter(|e| e.files == files && e.by.contains(&who.file)).flat_map(|e| e.by.clone()).collect();
     by.insert(who.file.clone());
     let unsaved = if saved.is_none() { BTreeMap::new() } else { by.iter().map(|f| (f.clone(), who.session.clone())).collect() };
+    // After all that are known, also where a clock is behind.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
     let export = Export {
+        at: all.iter().map(|e| e.at.saturating_add(1)).fold(now, u64::max),
         files,
         taken: false,
         saved: saved.map(|s| Saved::new(&who.file, sent, s, &ours)),
@@ -233,19 +464,23 @@ pub fn remember(p: &Project, who: &Holder, saved: Option<&Project>, link: &Altiu
         drawn,
         by,
         unsaved,
-        seen: BTreeSet::new(),
         whole: true,
-        dir: dir.clone(),
-        names: Names::new(),
-        back: HashSet::new(),
-        partly: false,
+        ..Default::default()
     };
     all.retain(|e| e.files != export.files);
     all.push(export);
-    let mut own = all.iter().filter(|e| e.held_by(&who.file)).count();
-    all.retain(|e| !e.held_by(&who.file) || { own -= 1; own < KEPT });
-    all.drain(..all.len().saturating_sub(KEPT_OF_ALL));
-    altium_whole::only(&dir, all.iter().map(|e| &e.files));
+    newest(&mut all);
+    let mut later: HashMap<String, usize> = HashMap::new();
+    for e in all.iter_mut().rev() {
+        let mut one_of_the_last = false;
+        for who in &e.by {
+            let n = later.entry(who.clone()).or_default();
+            *n += 1;
+            one_of_the_last |= *n <= WHOLE_KEPT;
+        }
+        e.whole &= one_of_the_last;
+    }
+    altium_whole::only(&dir, all.iter().filter(|e| e.whole).map(|e| &e.files));
     save(link, store, &all)
 }
 
@@ -302,7 +537,38 @@ fn only(p: &mut Project, keep: impl Fn(Id) -> bool) {
 impl Export {
     /// One more than any id of ours it has.
     pub(crate) fn next(&self) -> u64 {
-        self.ours.iter().max().map_or(1, |i| i + 1)
+        self.ours.iter().max().map_or(1, |i| i.saturating_add(1))
+    }
+
+    /// How many bytes its record is, unpacked.
+    fn size(&self) -> usize {
+        serde_json::to_vec(&self.record()).map_or(0, |t| t.len())
+    }
+
+    /// What goes beside a project: nothing of this computer.
+    fn record(&self) -> Export {
+        Export { files: self.files.clone(), at: self.at, all_saved: self.all_saved, taken: self.taken, ours: self.ours.clone(), sheets: self.sheets.clone(), boards: self.boards.clone(), drawn: self.drawn.clone(), ..Default::default() }
+    }
+
+    fn says_no_more_than(&self, other: &Export) -> bool {
+        (&self.files, &self.ours, &self.sheets, &self.boards, &self.drawn) == (&other.files, &other.ours, &other.sheets, &other.boards, &other.drawn) && self.at <= other.at && self.taken <= other.taken && self.all_saved <= other.all_saved
+    }
+
+    /// Whether `p`, as it is in its file, comes from a design that had all this record has: its
+    /// ids go on after those, and some of it is there.
+    fn is_all_in(&self, p: &Project) -> bool {
+        self.all_saved && p.next_id >= self.next() && !self.shared_ids(p).is_empty()
+    }
+
+    /// This record, for the project `who` that it is beside. What of it `p` does not have may never
+    /// have been saved, so it is not known to be deleted there unless `p` had it all.
+    fn adopted(&self, who: &str, p: &Project, edited: bool) -> Export {
+        let mut e = Export { by: [who.to_string()].into(), ..self.record() };
+        if edited || !self.is_all_in(p) {
+            e.unsaved.insert(who.into(), ELSEWHERE.into());
+            e.seen = self.shared_ids(p).iter().map(|i| i.0).collect();
+        }
+        e
     }
 
     fn held_by(&self, who: &str) -> bool {
@@ -383,7 +649,7 @@ impl Export {
         for b in &self.boards {
             p.boards.push(read_board(b).ok()?.into());
         }
-        *next = self.ours.iter().map(|i| i + 1).fold(*next, u64::max);
+        *next = self.ours.iter().map(|i| i.saturating_add(1)).fold(*next, u64::max);
         renumber(&mut p, &mut self.ours.iter().map(|i| (*i, *i)).collect(), next);
         items_of_parts(&mut p, ours, next);
         Some(p)

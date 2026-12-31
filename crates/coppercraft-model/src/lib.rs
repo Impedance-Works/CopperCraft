@@ -18,6 +18,7 @@ mod field;
 pub mod file;
 pub mod flip;
 pub mod frame;
+pub mod harness_look;
 pub mod impedance;
 pub mod kicad_link;
 pub mod layer_name;

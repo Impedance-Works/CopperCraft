@@ -145,8 +145,9 @@ fn a_rule_made_here_has_all_for_a_scope_it_does_not_give() {
     let new = d.0.join("new");
     export_new(&imp.project, &new).unwrap();
     let file = std::fs::read_dir(&new).unwrap().map(|f| f.unwrap().path()).find(|f| f.extension().is_some_and(|e| e == "PcbDoc")).unwrap();
-    let all = scopes(&file);
-    assert!(all.len() >= 4 && all.iter().all(|[name, a, b]| a == "All" && b == if name == "Own" { "IsVia" } else { "All" }), "{all:?}");
+    let mut all: Vec<_> = scopes(&file).into_iter().filter(|[name, _, _]| !name.ends_with("_NotInAltium")).collect();
+    all.sort();
+    assert_eq!(all[..], [["Clearance", "All", "All"], ["Mask", "All", "All"], ["Own", "All", "IsVia"], ["Width", "All", "All"]], "{all:?}");
 }
 
 /// Rules deleted here leave gaps in the priorities of those the file keeps. New ones come after

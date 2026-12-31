@@ -79,7 +79,7 @@ fn fill(s: &mut Shell) {
     let b = &mut s.session.project.boards[0];
     let top = pcb::Layer::Copper(0);
     let track = |y, width| pcb::Kind::Track { layer: top, a: pt(MM, y * MM), b: pt(9 * MM, y * MM), width };
-    let text = pcb::Text { at: pt(5 * MM, 5 * MM), text: "HELLO".into(), layer: pcb::Layer::TopOverlay, height: MM, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+    let text = pcb::Text { at: pt(5 * MM, 5 * MM), text: "HELLO".into(), layer: pcb::Layer::TopOverlay, height: MM, width: None, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
     let mut add = |id, kind| b.items.push(pcb::Item { id: Id(id), origin: None, net: None, kind }.into());
     add(TRACK[0], track(1, 200_000));
     add(TRACK[1], track(2, 300_000));

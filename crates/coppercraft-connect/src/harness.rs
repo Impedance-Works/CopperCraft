@@ -10,25 +10,13 @@
 //! is that signal too, with or without a connector on its sheet.
 
 use crate::spelling::{fold, same};
-use crate::{Strength, child_sheet, on};
-use coppercraft_model::geom::{Point, pt};
-use coppercraft_model::sch::{HarnessConnector, Kind, Side};
+use crate::{Strength, Uf, child_sheet, on};
+use coppercraft_model::geom::Point;
+use coppercraft_model::sch::{HarnessConnector, Kind};
 use coppercraft_model::{Id, Project};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-pub use coppercraft_model::contact::{harness_entry_point as entry_point, harness_entry_side as entry_side};
-
-/// Where the signal harness leaves the connector: the middle of its exit edge.
-pub fn exit_point(c: &HarnessConnector) -> Point {
-    let (x, y) = (c.at.x, c.at.y);
-    let (down, across) = (c.exit.unwrap_or(c.size.y / 2), c.exit.unwrap_or(c.size.x / 2));
-    match c.side {
-        Side::Left => pt(x, y - down),
-        Side::Right => pt(x + c.size.x, y - down),
-        Side::Top => pt(x + across, y),
-        Side::Bottom => pt(x + across, y - c.size.y),
-    }
-}
+pub use coppercraft_model::contact::{harness_entry_point as entry_point, harness_entry_side as entry_side, harness_exit_point as exit_point};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IssueKind {
@@ -70,32 +58,13 @@ pub struct Harnesses {
     pub(crate) names: HashMap<usize, BTreeSet<(String, usize)>>,
 }
 
-struct U(Vec<usize>);
-impl U {
-    fn add(&mut self) -> usize {
-        self.0.push(self.0.len());
-        self.0.len() - 1
-    }
-    fn find(&mut self, mut x: usize) -> usize {
-        while self.0[x] != x {
-            self.0[x] = self.0[self.0[x]];
-            x = self.0[x];
-        }
-        x
-    }
-    fn join(&mut self, a: usize, b: usize) {
-        let (a, b) = (self.find(a), self.find(b));
-        self.0[a] = b;
-    }
-}
-
 fn mm(p: Point) -> String {
     format!("({:.2}, {:.2}) mm", p.x as f64 / 1e6, p.y as f64 / 1e6)
 }
 
 /// The harness and the signal of it that a net label names: `SPI0.SCK` is SCK of the one harness
 /// called SPI0 on the label's sheet. None when no harness there has the name, or several do.
-fn signal_named<'a>(text: &'a str, called: &HashMap<String, Vec<usize>>, u: &mut U) -> Option<(usize, &'a str)> {
+fn signal_named<'a>(text: &'a str, called: &HashMap<String, Vec<usize>>, u: &mut Uf) -> Option<(usize, &'a str)> {
     let (harnesses, signal) = text.rmatch_indices('.').filter(|(dot, _)| dot + 1 < text.len()).find_map(|(dot, _)| Some((called.get(&fold(&text[..dot]))?, &text[dot + 1..])))?;
     let group = u.find(harnesses[0]);
     harnesses.iter().all(|&h| u.find(h) == group).then_some((group, signal))
@@ -124,9 +93,9 @@ pub fn analyse(project: &Project, hier: bool) -> Harnesses {
 type Held = ((usize, usize, usize), Option<usize>, usize);
 
 pub(crate) fn analyse_scoped<'a>(project: &'a Project, local_labels: bool, global_ports: bool) -> Harnesses {
-    let mut u = U(vec![]);
+    let mut u = Uf::default();
     let mut keys: HashMap<String, usize> = HashMap::new();
-    let mut key = |u: &mut U, k: String| *keys.entry(k).or_insert_with(|| u.add());
+    let mut key = |u: &mut Uf, k: String| *keys.entry(k).or_insert_with(|| u.add());
     let label_key = |si: usize, t: &str| if local_labels { format!("L/{si}/{}", fold(t)) } else { format!("L/{}", fold(t)) };
     let mut conns: Vec<(usize, usize, usize)> = vec![]; // (sheet, item, node)
     let mut held: Vec<Held> = vec![];
@@ -140,7 +109,7 @@ pub(crate) fn analyse_scoped<'a>(project: &'a Project, local_labels: bool, globa
         let mut named: HashMap<String, Vec<usize>> = HashMap::new();
         for (ii, item) in sheet.items.iter().enumerate() {
             match &item.kind {
-                Kind::SignalHarness { points, name } => {
+                Kind::SignalHarness { points, name, .. } => {
                     let n = u.add();
                     if !name.is_empty() {
                         let k = key(&mut u, label_key(si, name));
@@ -176,7 +145,7 @@ pub(crate) fn analyse_scoped<'a>(project: &'a Project, local_labels: bool, globa
         }
         // Names carried by labels, ports and sheet entries sitting on a harness.
         for (ii, item) in sheet.items.iter().enumerate() {
-            let mut carry = |at: &[Point], keys_: Vec<String>, name: &'a str, entry: Option<(usize, Option<usize>)>, u: &mut U| {
+            let mut carry = |at: &[Point], keys_: Vec<String>, name: &'a str, entry: Option<(usize, Option<usize>)>, u: &mut Uf| {
                 for l in &lines {
                     if at.iter().any(|p| touch(*p, l)) {
                         held.extend(entry.map(|(e, below)| ((si, ii, e), below, l.0)));
@@ -385,8 +354,8 @@ fn group_issues(project: &Project, groups: &HashMap<usize, Vec<(usize, usize)>>,
 mod tests {
     use super::*;
     use crate::netlist;
-    use coppercraft_model::geom::{Placement, mil};
-    use coppercraft_model::sch::{self, HarnessEntry, PortIo, SheetEntry, SheetSymbol};
+    use coppercraft_model::geom::{Placement, mil, pt};
+    use coppercraft_model::sch::{self, HarnessEntry, PortIo, SheetEntry, SheetSymbol, Side};
 
     fn push(s: &mut sch::Sheet, kind: Kind) {
         s.items.push(sch::Item { id: Id(s.items.len() as u64 + 1), origin: None, style: Default::default(), kind }.into());
@@ -399,7 +368,7 @@ mod tests {
         push(s, Kind::Wire { points: pts.iter().map(|p| pt(mil(p.0), mil(p.1))).collect(), style: Default::default() });
     }
     fn harness(s: &mut sch::Sheet, pts: &[(f64, f64)], name: &str) {
-        push(s, Kind::SignalHarness { points: pts.iter().map(|p| pt(mil(p.0), mil(p.1))).collect(), name: name.into() });
+        push(s, Kind::SignalHarness { points: pts.iter().map(|p| pt(mil(p.0), mil(p.1))).collect(), name: name.into(), width: None });
     }
     fn connector(s: &mut sch::Sheet, ty: &str, at: (f64, f64), side: Side, names: &[&str]) {
         let entries = names.iter().enumerate().map(|(i, n)| HarnessEntry { name: (*n).into(), offset: mil(200.0 * (i as f64 + 1.0)) }).collect();
@@ -534,7 +503,7 @@ mod tests {
         }
         assert!(analyse(&p, false).issues.iter().any(|i| i.kind == IssueKind::TypeMismatch && i.message.contains("different types")));
         // A harness end in mid air.
-        push(&mut p.sheets[0], Kind::SignalHarness { points: vec![pt(mil(2500.0), mil(1500.0)), pt(mil(2500.0), mil(1000.0))], name: String::new() });
+        push(&mut p.sheets[0], Kind::SignalHarness { points: vec![pt(mil(2500.0), mil(1500.0)), pt(mil(2500.0), mil(1000.0))], name: String::new(), width: None });
         let h = analyse(&p, false);
         assert!(h.issues.iter().any(|i| i.kind == IssueKind::Dangling && i.message.contains("loose end")), "{:?}", h.issues);
         // The first harness's own ends are fine: no loose-end report for it.

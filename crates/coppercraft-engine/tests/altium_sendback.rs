@@ -333,6 +333,12 @@ fn doubled(dir: &std::path::Path) -> Vec<String> {
     doc.header.records.iter().chain(doc.additional.iter().flat_map(|a| &a.records)).filter_map(|r| r.get_str("UNIQUEID")).filter(|id| !seen.insert(id.clone())).collect()
 }
 
+/// The parameters of a part but for the Comment that only shows its Value: one without a Comment is
+/// written with that.
+fn own_params(c: &coppercraft_model::sch::Component) -> impl Iterator<Item = &coppercraft_model::Param> {
+    c.params.iter().filter(|p| !(p.name == "Comment" && p.value == "=Value"))
+}
+
 /// What `sent_back` wrote takes the place of the originals, as a person does with an export.
 fn over_the_originals(dir: &std::path::Path) {
     for f in std::fs::read_dir(dir.join("out")).unwrap().map(|f| f.unwrap().path()).filter(|f| f.is_file()) {
@@ -488,7 +494,7 @@ fn many_edits_go_back_in_one_save() {
     assert!(part(&back, "R4").is_none());
     let shown = |s: &Session, d: &str| {
         let c = part(s, d).unwrap();
-        let mut params: Vec<_> = c.params.iter().filter(|p| !p.name.starts_with('_')).map(|p| (p.name.clone(), p.value.clone())).collect();
+        let mut params: Vec<_> = own_params(c).filter(|p| !p.name.starts_with('_')).map(|p| (p.name.clone(), p.value.clone())).collect();
         params.sort();
         (c.lib_ref.clone(), c.footprints[0].clone(), params)
     };
@@ -574,6 +580,7 @@ fn a_part_that_cannot_be_replaced_in_the_file_stays_whole() {
 }
 
 mod chains;
+mod elsewhere;
 mod lost;
 mod net;
 mod review;

@@ -27,6 +27,7 @@ pub(super) fn there(dir: &std::path::Path, change: impl FnOnce(&mut Session)) {
     run(&mut a, "project.import_altium", json!({"path": dir.join("altium/S.PrjPcb")}));
     change(&mut a);
     let out = dir.join("edited");
+    _ = std::fs::remove_dir_all(&out);
     run(&mut a, "export.altium", json!({"dir": out}));
     for f in std::fs::read_dir(&out).unwrap().map(|f| f.unwrap().path()) {
         std::fs::copy(&f, dir.join("altium").join(f.file_name().unwrap())).unwrap();
@@ -115,8 +116,11 @@ fn a_parameter_of_a_replaced_part_can_be_hidden_again() {
 fn the_net_of_a_board_text_is_named() {
     let (mut s, dir) = begun("text-net");
     run(&mut s, "pcb.place.text", json!({"board": 0, "at": ["1200mil", "1200mil"], "height": "1mm", "layer": "top_silk", "text": "B3"}));
-    let id = s.project.boards[0].items.iter().find(|i| matches!(&i.kind, pcb::Kind::Text(t) if t.text == "B3")).unwrap().id;
-    run(&mut s, "pcb.items.set", json!({"items": [{"in": "board", "board": 0, "id": id}], "net": "SCK"}));
+    // No command gives a text a net any more, and an older project can have one.
+    let b = &mut s.project.boards[0];
+    b.nets.push(pcb::Net { name: "ON_TEXT".into() });
+    let net = Some(pcb::NetId(b.nets.len() as u32 - 1));
+    b.items.iter_mut().find(|i| matches!(&i.kind, pcb::Kind::Text(t) if t.text == "B3")).unwrap().net = net;
     let warnings = send(&mut s, &dir);
     assert!(warnings.contains("the net of text \\\"B3\\\""), "{warnings}");
     _ = std::fs::remove_dir_all(dir);

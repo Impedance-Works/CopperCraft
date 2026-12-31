@@ -12,6 +12,7 @@ use coppercraft_model::Project;
 
 pub mod altium_exports;
 mod altium_heads;
+pub mod altium_kept;
 pub mod altium_merge;
 mod altium_names;
 mod altium_net;

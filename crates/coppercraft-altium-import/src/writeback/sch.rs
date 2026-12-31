@@ -462,21 +462,41 @@ fn part_texts(doc: &mut SchDoc, i: usize, a: &Component, b: &Component, there: b
     if let Some(footprint) = b.footprints.first().filter(|&f| chose_footprint(a, b) && a.footprints.first() != Some(f)) {
         left.extend(later.footprint(doc, i, footprint).err());
     }
-    let [was, now] = [a, b].map(|c| c.params.iter().filter(altium_param).collect::<Vec<_>>());
+    // The Comment that only shows the Value stays when the design does not have it: a new part
+    // without a Comment of its own was written with that.
+    let mut with = None;
+    if let Some(shows) = a.params.iter().find(|p| p.name.eq_ignore_ascii_case("Comment") && p.value == "=Value")
+        && super::needs_comment(b) && coppercraft_model::param(&b.params, "Comment").is_none()
+    {
+        let at = a.params.iter().position(|p| std::ptr::eq(p, shows)).map_or(0, |k| k.min(b.params.len()));
+        with.get_or_insert_with(|| b.clone()).params.insert(at, shows.clone());
+    }
+    let b = with.as_ref().unwrap_or(b);
+    let value_changed = coppercraft_model::param(&a.params, "Value") != coppercraft_model::param(&b.params, "Value");
+    let [was, has] = [a, b].map(|c| c.params.iter().filter(altium_param).collect::<Vec<_>>());
     let pairs: Vec<(&Param, &Param)> = if names(a).eq(names(b)) {
-        was.into_iter().zip(now).collect()
+        was.into_iter().zip(has).collect()
     } else {
-        left.extend(later.params(doc, i, &was, &now).err());
-        part_edits::same_params(&was, &now)
+        left.extend(later.params(doc, i, &was, &has).err());
+        part_edits::same_params(&was, &has)
     };
-    for (p, q) in pairs.into_iter().filter(|(p, q)| p != q) {
+    for (p, q) in pairs {
+        let now = if q.name.eq_ignore_ascii_case("Comment") && q.value.is_empty() {
+            coppercraft_model::param(&b.params, "Value").filter(|v| !v.is_empty()).map_or("", |_| "=Value")
+        } else {
+            q.value.as_str()
+        };
+        let same = p.value == now || p.value == q.value && !value_changed;
+        if p.name == q.name && same {
+            continue;
+        }
         let named = |same: fn(&str, &str) -> bool| doc.children(i).find(|&k| doc.objects()[k].kind() == Some(T::Parameter) && doc.objects()[k].get_str("NAME").is_some_and(|n| same(&n, &p.name)));
         left.extend(match named(|a, b| a == b).or_else(|| named(str::eq_ignore_ascii_case)) {
             Some(k) => {
                 let r = &mut doc.objects_mut()[k];
                 // The same name in other capitals is no new parameter.
                 let name = if p.name == q.name { Ok(()) } else { put_text(r, "NAME", &q.name) };
-                name.and_then(|()| if p.value == q.value { Ok(()) } else { put_text(r, "TEXT", &q.value) }).err()
+                name.and_then(|()| if same { Ok(()) } else { put_text(r, "TEXT", now) }).err()
             }
             None => Some("parameters the part does not store"),
         });
@@ -521,7 +541,7 @@ fn part_data(r: &mut Record, a: &Component, b: &Component, new: bool) -> Vec<&'s
 /// they now are. Returns what could not be written, and whether the part is where `b` has it.
 pub(super) fn component(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &Component, b: &Component, later: &mut Later, ends: &Ends) -> (Vec<&'static str>, bool) {
     let mut left = part_data(&mut doc.objects_mut()[i], a, b, false);
-    let same = coppercraft_model::sch::PartAttrs { design_item_id: b.attrs.design_item_id.clone(), kind: b.attrs.kind, ..a.attrs.clone() };
+    let same = coppercraft_model::sch::PartAttrs { design_item_id: b.attrs.design_item_id.clone(), kind: b.attrs.kind, library: b.attrs.library.clone(), ..a.attrs.clone() };
     if same != b.attrs {
         left.push("part locks (unlock them, or edit the SchDoc in Altium)");
     }
@@ -906,6 +926,11 @@ fn add(doc: &mut SchDoc, old: &[Record], kids: &[Vec<usize>], refs: &[(usize, &I
         refs.iter().find(|(i, t)| pattern(&t.kind, it) && old[*i].is_text() && want.is_none_or(|w| old[*i].kind() == Some(w))).map(|(i, _)| *i)
     };
     if let Kind::Component(c) = it {
+        // A part with a Value and no Comment of its own is written as on a new sheet, so its
+        // comment is there even when the parts this sheet has to copy have none.
+        if super::needs_comment(c) {
+            return Err(UNLIKE[0]);
+        }
         // The most alike, as its record also has what is not read, such as the library it is from.
         let differs = |set: bool, same: bool| (read || set) && !same;
         let (ti, tc) = refs

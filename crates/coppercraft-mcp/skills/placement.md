@@ -5,7 +5,7 @@
 **Place.** `pcb.component.place {"board": 0, "designator": "R1", "at": ["13mm", "10mm"], "rotation": 90}`
 (`"bottom": true` for the back side). Keep pads well inside the outline: DRC checks board edge clearance.
 A part with no schematic symbol (a mounting hole, a test point) goes straight on the board with
-`pcb.place.footprint {"board": 0, "part": "RES-0603", "at": ["10mm", "5mm"]}`; note that
+`pcb.place.footprint {"board": 0, "part": "RES-0603", "at": ["10mm", "5mm"]}` (a given `designator` must not be empty); note that
 `pcb.update_from_schematic` removes footprints the schematic does not have.
 A part renamed or re-annotated on the schematic is not one of those: its footprint stays where it is, with
 its routing, and takes the new name (`renamed`).
@@ -38,7 +38,7 @@ with `sch.update_from_pcb {"board": 0}`: renamed designators, swapped footprints
 `preview` and `leave_out` as Update PCB does.
 Change tracks, arcs, vias and free pads with `pcb.items.set {"items": [{"in": "board", "board": 0, "id": 40}],
 "width": "0.5mm", "layer": "bottom", "diameter": "0.8mm", "hole": "0.4mm", "size": ["1mm", "1mm"], "net": "GND"}`
-(`items` defaults to the selection; `"net": null` clears the net). Each field goes to the items it fits.
+(`items` defaults to the selection; `"net": null` clears the net; text and dimensions have no net). Each field goes to the items it fits.
 Geometry too: tracks take `start`/`end`, arcs `centre`/`radius`/`start_angle`/`end_angle`, vias `at` and
 `from`/`to` copper layers, free pads `at`, `angle`, `name`, `shape`, `plated` and `layer` (pads without a hole).
 Vias and free pads also take `mask` (`covered`, `open_top`, `open_bottom` or `open`) and `mask_expansion`
@@ -62,7 +62,7 @@ pass the returned selection to `sch.set_property {items, props}` for one undo st
 A board that is not a rectangle: `pcb.outline.polygon {"board": 0, "points": [[0, 0], ["40mm", 0], ["40mm", "30mm"], [0, "30mm"]], "corner_radius": "2mm"}`.
 Edit one corner afterwards (Design > Board Shape > Edit Board Shape): `pcb.outline.vertex {"board": 0}` lists the
 corners, `{"index": 1, "to": ["52mm", "2mm"]}` (or `"at"`: a point near the corner) moves one, `"delete": true`
-removes it, `{"index": 0, "split": true, "to": [...]}` adds a corner on edge 0. Moves that make edges cross are refused.
+removes it, `{"index": 0, "split": true, "to": [...]}` adds a corner on edge 0; `index` or `at` is needed to edit. Moves that make edges cross are refused.
 A pour, region, cutout or keepout is reshaped with `pcb.polygon.vertex {"board": 0, "id": 50}`, which lists its corners: `{"id": 50, "index": 1, "slide": "2mm"}` slides
 edge 1 (corner 1 to 2) out of the shape, negative into it, and the edges beside it stretch to meet it at the same angle (`"slide": ["12mm", "5mm"]` slides it until it runs through that
 point); `{"index": 1, "to": [..]}` moves a corner, `{"index": 1, "split": true, "to": [..]}` adds one on edge 1, `{"index": 1, "delete": true}` removes one. It refuses a shape that
@@ -70,7 +70,7 @@ crosses itself, and repours nothing: finish with `pcb.pour.repour` for the `stal
 Board Options: `pcb.board.options {"board": 0, "origin": ["5mm", "5mm"], "grid": "0.5mm", "units": "mm"}` sets the
 user origin the app measures from (Edit > Origin > Set; `"origin": null` resets it), the snap grid and the units.
 Free pads (test points, wire pads): `pcb.place.pad {"board": 0, "at": [...], "size": ["1.6mm", "1.6mm"], "hole": "0.8mm", "net": "GND"}`
-(no `hole` puts an SMD pad on `layer`, top by default). A row, grid or circle of free pads in one step:
+(no `hole`, or a hole of 0, puts an SMD pad on `layer`, top by default; a negative hole is refused). A row, grid or circle of free pads in one step:
 `pcb.place.pad_array {"board": 0, "at": ["5mm", "5mm"], "count": 4, "pitch": ["2.54mm", "0mm"], "rows": 2,
 "row_pitch": ["0mm", "2.54mm"], "size": [...], "hole": "1mm", "prefix": "TP", "net": "GND"}` (or `"radius": "5mm"`
 with `at` as the centre, `from`/`step` in degrees and `turn`); names number on from the last `TP<n>` unless `first`
@@ -86,9 +86,9 @@ Mounting holes are board items, not parts: `pcb.place.hole {"board": 0, "at": ["
 
 ## Silkscreen text
 
-Silkscreen text: `pcb.place.text {"board": 0, "at": [...], "text": "REV {Rev}", "height": "1mm"}` (`{Rev}`, `{Date}` and the other values under Panels fill themselves in; `"layer": "bottom_silk"`
+Silkscreen text: `pcb.place.text {"board": 0, "at": [...], "text": "REV {Rev}", "height": "1mm"}` (`{Rev}`, `{Date}` and the other values under Panels fill themselves in; `"width"` sets how wide each letter is, default the height, for condensed or stretched text; `"layer": "bottom_silk"`
 is mirrored so it reads from below, and `at` is still its lower left corner as seen from the top; the stroke defaults to 15% of the height and at least 0.15 mm, which fabs print; any other single layer works too, such as `"mechanical1"`; `"top"`/`"bottom"` put it in copper, where it carries no net: pcb.drc checks its plotted shapes like any other copper
-and pours keep clear of its box); `pcb.set_text {"board": 0, "id": .., "text": ..}`.
+and pours keep clear of its box); `pcb.set_text {"board": 0, "id": .., "text": ..}` (also `height`, `width`, `layer`, `rotation`, `at`, `font`).
 Text is the single-line stroke font unless you give `"font": "Inter"`, `"JetBrains Mono"` or `"Liberation Sans"` (filled TrueType; Liberation Sans has Arial's widths,
 with `"bold"` / `"italic"`; its height is the whole letter cell, so capitals come out about 60% of it).
 `pcb.board.options {"text_font": "Inter"}` makes a font the board's default for new text.
@@ -98,7 +98,7 @@ One pad, line or text inside a placed part is `{"in": "part", "board": 0, "id": 
 in a selection. A pad or line there belongs to the footprint: change it in the library, then update the PCB.
 Its designator and comment move on their own (`edit.move`, `edit.rotate`), and `pcb.text.set {"items": [{"in": "part", "board": 0, "id": 12, "item": 3}],
 "height": "1mm", "stroke": "0.15mm", "layer": "top_silk", "rotation": 90}` changes many of them, and free strings, in one step
-(also `x`, `y`, `font`, `bold`, `italic`).
+(also `width`, how wide each letter is, `x`, `y`, `font`, `bold`, `italic`).
 After placing and routing, `pcb.silk.tidy {"board": 0}` puts every designator and comment where it can be read: off parts, pads, holes,
 other silkscreen, cutouts and the edge, and nearer its own part than any other. Text reads along its part (upwards beside a tall one), and
 matching parts in a row or column get theirs on the same side. Where there is no room it is turned, then made a little smaller (never under
@@ -107,6 +107,10 @@ the fab's smallest), then goes to free space with a line to its part; parts pack
 `no_room` lists what fits nowhere. Run it again after moving parts: callouts that no longer fit are made afresh, and the rest stays
 (Edit > Align > Tidy Silkscreen in the app). `pcb.designators.tidy` only moves designators, each to the best clear spot beside its part.
 design.check warns (`designators`) when one lies on another part or on pads.
+Dragging a part, or adding one with Update PCB, also moves that part's designator, when it lands on another part or on
+pads, to a clear spot beside its own part, at its size and reading direction, unless it was placed by hand (a drag also leaves
+one that was on something already, such as one an imported design put there); one with no clear spot stays where
+it is and `design.check` keeps reporting it. The move is part of the same undo step.
 Move or turn one by hand: `pcb.text.move {"board": 0, "designator": "J1", "at": ["11.5mm", "5mm"], "rotation": 90}` (`"which": "comment"` for its value).
 A place or angle set by hand stays: both leave it (listed in `by_hand`) unless `designators` names the part. `"reset": true`
 (or `pcb.text.set {"items": [...], "autoposition": true}`) puts it back beside its part.
@@ -118,7 +122,7 @@ Or put them all in the same spot: `edit.align.position_component_text {"board": 
 
 Put a placed part on the bottom side (mirrored, pads on bottom copper, silk on the bottom silkscreen layer) with
 `pcb.flip {"items": [{"in": "board", "board": 0, "id": 40}]}`; run it again to bring it back to the top.
-`pcb.place.fill` draws a copper rectangle; `pcb.place.keepout {"board": 0, "a": .., "b": ..}` marks an area copper must
+`pcb.place.fill` draws a copper rectangle; `pcb.place.keepout {"board": 0, "a": .., "b": ..}` (a `net` lets that net's own copper in; leave `net` out to keep all copper off) marks an area copper must
 stay out of (pours flow around it; pcb.drc reports `keep_out` for anything else inside).
 A track, arc, fill or copper region drawn on the `keepout` layer keeps copper away by the Clearance rule's distance too:
 `keep_out` then gives the distance, for pours as well. Pours and the router keep that distance. Only a shape that keeps out

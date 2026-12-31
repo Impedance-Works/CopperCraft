@@ -127,8 +127,8 @@ fn dated(store: &Path) -> Result<PathBuf, String> {
     }
 }
 
-/// Copy `originals` into a new dated folder in `store`, all of them or none.
-fn backup(store: &Path, originals: &[(PathBuf, Vec<u8>)]) -> Result<PathBuf, String> {
+/// Copy `originals`, the originals of `what`, into a new dated folder in `store`, all of them or none.
+pub fn backup(store: &Path, originals: &[(PathBuf, Vec<u8>)], what: &str) -> Result<PathBuf, String> {
     std::fs::create_dir_all(store).map_err(|e| format!("nothing was written: the backup folder {} could not be made ({e}); check that there is room and that you can write there", store.display()))?;
     let dir = dated(store)?;
     for (rel, bytes) in originals {
@@ -139,7 +139,7 @@ fn backup(store: &Path, originals: &[(PathBuf, Vec<u8>)]) -> Result<PathBuf, Str
         };
         if let Err(e) = copied {
             let _ = std::fs::remove_dir_all(&dir);
-            return Err(format!("nothing was written: the originals of the KiCad files could not be copied to {} ({e}); check that there is room and that you can write there", dir.display()));
+            return Err(format!("nothing was written: the originals of {what} could not be copied to {} ({e}); check that there is room and that you can write there", dir.display()));
         }
     }
     Ok(dir)
@@ -312,7 +312,7 @@ pub fn save_over_with_options(project: &Project, source: &Path, read: &Fingerpri
     }
     same_source(&root, read)?;
     same_sidecar(&root, options.sidecar)?;
-    let backup = if originals.is_empty() { PathBuf::new() } else { backup(store, &originals)? };
+    let backup = if originals.is_empty() { PathBuf::new() } else { backup(store, &originals, "the KiCad files")? };
     if let Err(e) = same_source(&root, read).and_then(|()| same_sidecar(&root, options.sidecar)) {
         return Err(naming(e, &backup));
     }

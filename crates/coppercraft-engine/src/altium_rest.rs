@@ -130,11 +130,7 @@ impl Rest {
             k => format!("{} on {}", sch_object(k).replace('_', " "), b.name),
         };
         self.objects("sheet", Some(b.id), &a.items, &b.items, |i| (i.id, sch_object(&i.kind), name(i)), |x, y| x.style == y.style && x.kind == y.kind);
-        let order = |s: &Sheet, other: &Sheet| {
-            let there: HashSet<Id> = other.items.iter().map(|i| i.id).collect();
-            s.items.iter().map(|i| i.id).filter(|i| there.contains(i)).collect::<Vec<_>>()
-        };
-        if order(a, b) != order(b, a) {
+        if crate::altium_order::restacked(a, b) {
             self.push("sheet", Some(b.id), "settings", None, format!("drawing order of sheet {} changed", b.name));
         }
     }
@@ -276,13 +272,15 @@ mod tests {
 
     #[test]
     fn every_field_of_a_sheet_is_told_of() {
-        let base = Sheet { id: Id(1), name: "S".into(), items: vec![wire(20).into(), wire(21).into()], display_unit: Some(4), ..Default::default() };
+        // An order is told of where it shows.
+        let fill = |id| sch::Item { kind: sch::Kind::Shape(sch::Shape::Rect { a: pt(0, 0), b: pt(9, 9), width: 1, filled: true }), ..wire(id) };
+        let base = Sheet { id: Id(1), name: "S".into(), items: vec![fill(20).into(), fill(21).into()], display_unit: Some(4), ..Default::default() };
         let full = Sheet {
             id: Id(1),
             name: "T".into(),
             file: "T.SchDoc".into(),
             size: Point { x: 1, y: 1 },
-            items: vec![wire(21).into(), wire(20).into()],
+            items: vec![fill(21).into(), fill(20).into()],
             params: param(),
             template: "A".into(),
             system_font: sch::Font { size: 5, face: Default::default() },

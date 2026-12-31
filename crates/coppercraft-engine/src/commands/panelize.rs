@@ -136,9 +136,9 @@ fn rect(x0: Coord, y0: Coord, x1: Coord, y1: Coord) -> Rect {
     Rect { min: pt(x0.min(x1), y0.min(y1)), max: pt(x0.max(x1), y0.max(y1)) }
 }
 
-type Contour = Vec<IntPoint<i64>>;
+pub(super) type Contour = Vec<IntPoint<i64>>;
 
-fn contour(pts: &[Point]) -> Contour {
+pub(super) fn contour(pts: &[Point]) -> Contour {
     let mut c: Contour = pts.iter().map(|p| IntPoint::new(p.x, p.y)).collect();
     let area: f64 = (0..c.len()).map(|i| {
         let (p, q) = (c[i], c[(i + 1) % c.len()]);
@@ -418,7 +418,7 @@ fn auto_panel(s: &mut Session, pi: usize, ci: usize, a: &A) -> crate::Result<Val
                 // change the size the fab reads off the outline).
                 if a.vcut_marks.unwrap_or(r.flag("vcut_mark_on_outline")) {
                     let th = r.len("vcut_mark_height");
-                    let text = |at: Point, angle: f64| Kind::Text(pcb::Text { layer: Layer::OUTLINE_MARKS, at, text: "V-CUT".into(), height: th, stroke: th / 8, angle, mirror: false, font: Default::default(), text_box: None });
+                    let text = |at: Point, angle: f64| Kind::Text(pcb::Text { layer: Layer::OUTLINE_MARKS, at, text: "V-CUT".into(), height: th, width: None, stroke: th / 8, angle, mirror: false, font: Default::default(), text_box: None });
                     let mut unlabelled = 0;
                     // Each label sits on the line's side toward the panel centre, so it stays inside.
                     let tl = coppercraft_gerber::font::strokes("V-CUT", th, false).iter().map(|(a, b)| a.x.max(b.x)).max().unwrap_or(th * 4);

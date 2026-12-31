@@ -183,9 +183,10 @@ fn an_unreadable_corner_value_stays_unless_the_outline_changes() {
 #[test]
 fn an_untouched_board_stays_byte_for_byte() {
     let (p, src) = board("same", 1);
-    let (now, r) = written(&p, &src);
+    let (files, r) = render(&p, &src).unwrap();
     assert!(r.warnings.is_empty() && r.changed.is_empty(), "{:?} {:?}", r.warnings, r.changed);
-    assert!(now.to_compound().streams.iter().zip(&PcbDoc::read(&src).unwrap().to_compound().streams).all(|(a, b)| a.data == b.data));
+    let written = files.into_iter().find(|f| f.0.rsplit('/').next() == Some(p.boards[0].file.as_str())).unwrap().1;
+    assert!(written == std::fs::read(&src).unwrap());
 }
 
 #[test]

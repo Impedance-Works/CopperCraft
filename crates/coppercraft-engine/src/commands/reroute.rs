@@ -29,6 +29,15 @@ fn is_routing(k: &pcb::Kind) -> bool {
 }
 
 fn re_route(s: &mut Session, v: Value, cmd: &str) -> Result<Value> {
+    let was = s.selection.clone();
+    let out = re_route_item(s, v, cmd);
+    if out.is_err() {
+        s.selection = was;
+    }
+    out
+}
+
+fn re_route_item(s: &mut Session, v: Value, cmd: &str) -> Result<Value> {
     let a: A = params(cmd, v)?;
     let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
     let item = match a.item {
@@ -82,7 +91,7 @@ cmd!(RE_ROUTE, "pcb.route.re_route", "Re-Route (Auto)", "Route a connection agai
 
 #[cfg(test)]
 mod tests {
-    use crate::Session;
+    use crate::{Sel, Session};
     use serde_json::json;
 
     #[test]
@@ -104,10 +113,20 @@ mod tests {
         assert_eq!((r["from"].as_str(), r["to"].as_str()), (Some("R1.2"), Some("R2.1")));
         let new = tracks(&s);
         assert!(!new.is_empty() && new.iter().all(|i| !old.contains(i)));
-        // A track touching no pads is refused and left alone.
+        // A track touching no pads is refused and left alone, and the selection stays as it was.
         s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["5mm", "25mm"], ["15mm", "25mm"]], "width": "0.25mm"})).unwrap();
         let lone = *tracks(&s).last().unwrap();
+        let chosen = vec![Sel::Board { board: 0, id: new[0] }];
+        s.selection = chosen.clone();
         assert!(s.run("pcb.route.re_route", json!({"item": lone})).unwrap_err().to_string().contains("0 part pads"));
         assert!(tracks(&s).contains(&lone));
+        assert_eq!(s.selection, chosen);
+        // A failed pcb.route does not leave the run removed from the selection either.
+        let lone_sel = vec![Sel::Board { board: 0, id: lone }];
+        s.selection = lone_sel.clone();
+        let e = s.run("pcb.route.re_route", json!({"item": new[0], "through": ["nowhere"]})).unwrap_err().to_string();
+        assert!(e.contains("through"), "{e}");
+        assert_eq!(s.selection, lone_sel);
+        assert!(tracks(&s).contains(&new[0]));
     }
 }

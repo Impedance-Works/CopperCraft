@@ -12,7 +12,7 @@ pub fn all() -> Vec<&'static Command> {
     vec![&PCB_PLACE_FOOTPRINT]
 }
 
-cmd!(PCB_PLACE_FOOTPRINT, "pcb.place.footprint", "Footprint", "Put a library part's footprint on a board at `at`, with no schematic part behind it. The designator defaults to the part's prefix and `?`. Update PCB from the schematic removes footprints the schematic does not have.", edits: true,
+cmd!(PCB_PLACE_FOOTPRINT, "pcb.place.footprint", "Footprint", "Put a library part's footprint on a board at `at`, with no schematic part behind it. The designator defaults to the part's prefix and `?`; give one that is not empty to name it. Update PCB from the schematic removes footprints the schematic does not have.", edits: true,
     example: json!({"board": 0, "part": "RES-0603", "at": ["10mm", "5mm"], "rotation": 90, "bottom": false}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -23,6 +23,9 @@ cmd!(PCB_PLACE_FOOTPRINT, "pcb.place.footprint", "Footprint", "Put a library par
 
 fn place(s: &mut Session, board: usize, part: &str, placement: BoardPlacement, designator: Option<String>) -> Result<serde_json::Value> {
     let part = s.library.get(part).cloned().ok_or_else(|| Error::Refused(format!("no part `{part}` in the library (try library.search)")))?;
+    if designator.as_deref().is_some_and(|d| d.trim().is_empty()) {
+        return Err(Error::Refused("a footprint needs a designator, such as \"R1\", or leave it out for the part's prefix with ?".into()));
+    }
     let designator = designator.unwrap_or_else(|| format!("{}?", part.prefix));
     let id = s.project.new_id();
     let mut fp = part.footprint.clone();
@@ -33,7 +36,7 @@ fn place(s: &mut Session, board: usize, part: &str, placement: BoardPlacement, d
     let mut params = part.params.clone();
     let value = part.default_value();
     if !value.is_empty() && !params.iter().any(|p| p.name.eq_ignore_ascii_case("Value")) { params.push(coppercraft_model::Param { name: "Value".into(), value }) }
-    b.components.push(pcb::Component { part: Default::default(), id, origin: None, designator: designator.clone(), placement, footprint: fp, params: params, unique_id: String::new(), locked: false }.into());
+    b.components.push(pcb::Component { part: Default::default(), id, origin: None, designator: designator.clone(), placement, footprint: fp, params, unique_id: String::new(), locked: false }.into());
     Ok(json!({"id": id.0, "designator": designator, "footprint": part.footprint.name}))
 }
 

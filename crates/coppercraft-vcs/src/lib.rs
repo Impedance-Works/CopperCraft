@@ -399,11 +399,14 @@ impl Repo {
             for entry in std::fs::read_dir(&dir)? {
                 let entry = entry?;
                 let name = entry.file_name().to_string_lossy().into_owned();
+                if name == ".git" {
+                    continue;
+                }
                 let rel = format!("{prefix}{name}");
                 let ft = entry.file_type()?;
                 if ft.is_dir() {
                     let d = format!("{rel}/");
-                    if name == ".git" || !(d.starts_with(&self.scope) || self.scope.starts_with(&d)) {
+                    if !(d.starts_with(&self.scope) || self.scope.starts_with(&d)) {
                         continue;
                     }
                     if head.get(&rel).is_some_and(|e| e.0 == EntryKind::Commit) || entry.path().join(".git").exists() {
@@ -658,7 +661,7 @@ impl Repo {
     }
 
     /// Put modified and deleted files back as they were in the last commit. Files added since
-    /// are left alone (and listed), so nothing new is lost. Only files in the project's folder are
+    /// are left alone, so nothing new is lost. Only files in the project's folder are
     /// touched: the repository may hold much else. Returns the files restored.
     pub fn discard(&self) -> Result<Vec<FileChange>> {
         let head = self.head().ok_or_else(|| msg("there is no revision to go back to yet; commit first"))?;
@@ -716,3 +719,40 @@ impl Repo {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod root_git_tests {
+    use super::*;
+
+    fn scratch(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("coppercraft-vcs-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        PathBuf::from(d.canonicalize().unwrap().to_str().unwrap().trim_start_matches(r"\\?\"))
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"]).arg(dir).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+    }
+
+    #[test]
+    fn a_root_git_file_is_not_a_project_file() {
+        let d = scratch("linked-root");
+        let mut r = init(&d).unwrap();
+        std::fs::write(d.join("a.ccsch"), "one\n").unwrap();
+        r.commit_all("first").unwrap();
+        let wt = scratch("linked-worktree");
+        std::fs::remove_dir_all(&wt).unwrap();
+        git(&d, &["worktree", "add", "-q", wt.to_str().unwrap(), "HEAD"]);
+        let mut w = open(&wt).unwrap();
+        assert!(w.status().unwrap().is_empty(), "{:?}", w.status().unwrap());
+        std::fs::write(wt.join("a.ccsch"), "two\n").unwrap();
+        assert_eq!(w.status().unwrap().iter().map(|c| (c.path.as_str(), c.status)).collect::<Vec<_>>(), [("a.ccsch", FileStatus::Modified)]);
+        w.commit_all("second").unwrap();
+        assert!(w.status().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&wt);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

@@ -67,8 +67,9 @@ mod adding;
 mod removing;
 
 pub use planes::NewPlanes;
+pub use stacking::Cover;
 pub use part_edits::{IN_FILE, is_replaced};
-pub use new::{Models, export_library, export_new, export_new_with, render_library, render_new, render_new_with, there_and_back};
+pub use new::{Models, export_library, export_new, export_new_unless, export_new_with, render_library, render_new, render_new_with, there_and_back};
 use fields::{bars, corner, fields, fmt_float, fmt_mil, other_fields_differ, param, put, put_component, put_component_props, same_on_every_layer, set_bool, set_net, set_text_string, shape_code, special_text, true_type};
 use carry::{carry, copper_keepouts, move_keepout, turn, v7_name};
 use carry::footprint_layer;
@@ -76,6 +77,11 @@ use pour_records::{VERTEX_KEYS, add_pour, as_written, blind_in_bottom_part, corn
 use adding::add_new;
 use removing::{close_up, delete, mid_ids, put_pad_flags, remove_at, removed_pads, warn_full_pads, write_pad_flags};
 pub(crate) use removing::object_id;
+
+/// Whether schematic part `c` has no comment of its own to write, but a value to show as one.
+fn needs_comment(c: &coppercraft_model::sch::Component) -> bool {
+    coppercraft_model::param(&c.params, "Comment").is_none_or(str::is_empty) && coppercraft_model::param(&c.params, "Value").is_some_and(|v| !v.is_empty())
+}
 
 /// What [`export`] wrote.
 #[derive(Debug, Clone, Default)]
@@ -141,18 +147,32 @@ fn io(path: &Path) -> impl Fn(std::io::Error) -> Error + '_ {
 /// `.PrjPcb` with its documents, or one `.PcbDoc`/`.SchDoc`). Files whose design was not edited
 /// are copied unchanged byte for byte. Refuses to write over `source`.
 pub fn export(project: &Project, source: &Path, dir: &Path) -> Result<Report, Error> {
-    export_with(project, &[], source, dir)
+    export_with(project, &[], source, dir, &BTreeSet::new())
 }
 
-/// [`export`] with the library's `parts`, for the symbols of the alternates that variants fit.
-pub fn export_with(project: &Project, parts: &[coppercraft_parts::Part], source: &Path, dir: &Path) -> Result<Report, Error> {
+/// [`export`] with the library's `parts`, for the symbols of the alternates that variants fit, and
+/// the folders it writes nothing in (`kept`, links followed).
+pub fn export_with(project: &Project, parts: &[coppercraft_parts::Part], source: &Path, dir: &Path, kept: &BTreeSet<PathBuf>) -> Result<Report, Error> {
+    export_unless(project, parts, source, dir, |files| keep_out(files, dir, kept))
+}
+
+/// [`export_with`], unless `refuse`, which sees every file before one is written, says no.
+pub fn export_unless<E: From<Error>>(project: &Project, parts: &[coppercraft_parts::Part], source: &Path, dir: &Path, refuse: impl FnOnce(&[(String, Vec<u8>)]) -> Result<(), E>) -> Result<Report, E> {
     let src_dir = folder_of(source);
     if std::fs::canonicalize(dir).ok().is_some_and(|d| std::fs::canonicalize(src_dir).ok() == Some(d)) {
-        return Err(Error::Read { path: dir.display().to_string(), msg: "is the folder the Altium originals are in; choose another folder so the originals are kept".into() });
+        return Err(Error::Read { path: dir.display().to_string(), msg: "is the folder the Altium originals are in; choose another folder so the originals are kept".into() }.into());
     }
     let (files, report) = render_with(project, parts, source)?;
+    refuse(&files)?;
     put_files(&files, dir)?;
     Ok(report)
+}
+
+/// Refuse when one of `files` below `dir` goes into a folder of `kept`, also through a link.
+pub fn keep_out(files: &[(String, Vec<u8>)], dir: &Path, kept: &BTreeSet<PathBuf>) -> Result<(), Error> {
+    let folders = files.iter().filter_map(|(rel, _)| dir.join(rel).parent().map(Path::to_path_buf));
+    let found = folders.into_iter().find(|f| f.canonicalize().is_ok_and(|f| kept.contains(&f)));
+    found.map_or(Ok(()), |f| Err(Error::Kept(f)))
 }
 
 /// Write `files` below `dir`: each beside its place first, and once all are written each is renamed
@@ -596,6 +616,11 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
     let board = settled.as_ref().unwrap_or(board);
     let remade = shapes::remade(board, &reference, file);
     let board = remade.as_ref().unwrap_or(board);
+    // Altium gives a board text a height and no width.
+    let wide = board.items.iter().map(|i| &**i).chain(board.components.iter().flat_map(|c| &c.footprint.items)).filter(|i| matches!(&i.kind, Kind::Text(t) if t.width.is_some())).count();
+    if wide > 0 {
+        warn(report, format!("{wide} text(s) set wider or narrower than high are as wide as high in the Altium file, which holds no width: check that they still fit"));
+    }
     let cur = by_origin(board, file);
     let old = by_origin(&reference, file);
     // One of these joined to another has lost what the file says of it, or has it for longer.

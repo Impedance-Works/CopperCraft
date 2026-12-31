@@ -49,7 +49,7 @@ fn the_usb_4layer_pair_tuned_track_by_track_is_drc_clean() {
         assert!(t["after"].as_i64() > t["before"].as_i64(), "a click on the longest track adds length: {r}");
     }
     let v = coppercraft_drc::check(&s.project.boards[0]);
-    let real: Vec<&String> = v.iter().filter(|v| v.kind != coppercraft_drc::Kind::Unrouted && !before.contains(&v.message)).map(|v| &v.message).collect();
+    let real: Vec<&String> = v.iter().filter(|v| !before.contains(&v.message)).map(|v| &v.message).collect();
     assert!(real.is_empty(), "DRC after tuning: {real:#?}");
     assert_eq!(matched(&s), 0);
 }
@@ -90,7 +90,7 @@ fn the_usb_4layer_pair_lengthened_together_keeps_its_skew_then_skew_tuning_evens
         assert!((np.max(nn) - target).abs() <= 1000, "the longer net reaches the target: {np} {nn} {target}");
         assert!(((np - nn) - (lp - ln)).abs() <= 2000, "the skew is kept: before {} after {}", lp - ln, np - nn);
         let v = coppercraft_drc::check(b);
-        let real: Vec<&String> = v.iter().filter(|v| v.kind != coppercraft_drc::Kind::Unrouted && v.kind != coppercraft_drc::Kind::MatchedLength && !before.contains(&v.message)).map(|v| &v.message).collect();
+        let real: Vec<&String> = v.iter().filter(|v| v.kind != coppercraft_drc::Kind::MatchedLength && !before.contains(&v.message)).map(|v| &v.message).collect();
         assert!(real.is_empty(), "DRC after pair tuning: {real:#?}");
 
         // Skew tuning: a track of the shorter net matched to its partner.

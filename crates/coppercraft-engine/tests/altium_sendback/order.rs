@@ -35,10 +35,15 @@ fn begun(name: &str) -> (Session, PathBuf) {
     (opened(&dir), dir)
 }
 
-/// Draw the undermost of the fills over the one above it.
-fn swap(d: &mut SchDoc) {
+fn fill_records(d: &mut SchDoc) -> Vec<usize> {
     let at: Vec<usize> = d.objects_mut().iter().enumerate().filter(|(_, r)| r.get_str("RECORD").as_deref() == Some("14") && r.owner_index().is_none()).map(|(k, _)| k).collect();
     assert_eq!(at.len(), 3);
+    at
+}
+
+/// Draw the undermost of the fills over the one above it.
+fn swap(d: &mut SchDoc) {
+    let at = fill_records(d);
     d.objects_mut().swap(at[0], at[1]);
 }
 
@@ -106,4 +111,43 @@ fn a_text_that_goes_under_a_fill_is_named() {
     move_to(&mut s, 5000, "edit.move.bring_to_front");
     let (_, said) = sent_back(&mut s, &dir);
     assert!(said.contains("over text"), "{said}");
+}
+
+/// What was placed here on a fill that Altium sent to the back is still over all it was over, and
+/// what was placed under one is still under it.
+#[test]
+fn what_is_new_here_is_not_hidden_by_an_order_changed_in_altium() {
+    let (mut s, dir) = begun("order-over");
+    run(&mut s, "sch.place.text", json!({"sheet": 0, "at": ["5300mil", "5100mil"], "text": "Read me"}));
+    fill(&mut s, 5050);
+    move_to(&mut s, 5050, "edit.move.send_to_back");
+    // The topmost of the three goes to the back.
+    in_altium(&dir, |d| {
+        let at = fill_records(d);
+        d.objects_mut().swap(at[1], at[2]);
+        d.objects_mut().swap(at[0], at[1]);
+    });
+    run(&mut s, RELOAD, json!({"keep": true}));
+    assert_eq!(fills(&s), [5050, 5200, 5000, 5100]);
+    let items = &s.project.sheets[0].items;
+    let text = items.iter().position(|i| matches!(&i.kind, sch::Kind::Text(t) if t.text == "Read me")).unwrap();
+    assert!(items[text..].iter().all(|i| left(&i.kind).is_none()));
+}
+
+/// Two orders of what does not lie on each other look the same, so they are no clash.
+#[test]
+fn an_order_that_does_not_show_is_no_clash() {
+    let (mut s, dir) = drawn("order-apart");
+    for x in [2000, 3500, 5000] {
+        fill(&mut s, x);
+    }
+    imported(&mut s, &dir);
+    let mut s = opened(&dir);
+    move_to(&mut s, 2000, "edit.move.bring_to_front");
+    in_altium(&dir, |d| {
+        swap(d);
+        super::rounds::relabel(d, "SCK", "SCLK");
+    });
+    run(&mut s, RELOAD, json!({"keep": true}));
+    assert!(super::rounds::labels(&s).contains(&"SCLK".into()));
 }

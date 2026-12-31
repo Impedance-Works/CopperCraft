@@ -12,6 +12,7 @@ use coppercraft_model::expansion::Expansions;
 use coppercraft_model::pcb::{self, Board};
 use coppercraft_model::sch::{self, Sheet};
 use coppercraft_model::variant::{PartRef, StoredVariant};
+use coppercraft_model::params::ParamText;
 use coppercraft_model::{Id, Param, Project, Shared, param};
 use coppercraft_vcs::{pcb_object, sch_object};
 use serde::Serialize;
@@ -246,6 +247,8 @@ fn same_part(a: &pcb::Component, b: &pcb::Component) -> bool {
     let plain = |c: &pcb::Component| {
         let mut c = pcb::Component { origin: None, part: if a.part.is_empty() || b.part.is_empty() { String::new() } else { c.part.clone() }, ..c.clone() };
         c.params.retain(|p| p.name != REPLACED && if height(p) { !no_height } else { !no_params });
+        // Altium has no order for them.
+        c.params.sort_by(|a, b| a.name.cmp(&b.name));
         // A part made here gets its unique id when it is written, and one of a sheet used several
         // times has a link in its place here.
         if [a, b].iter().any(|c| c.unique_id.is_empty() || c.unique_id.starts_with(LINK)) {
@@ -266,6 +269,8 @@ pub(crate) fn same_item(o: &sch::Item, t: &sch::Item, written: &[Shared<sch::Ite
         let mut i = sch::Item { id: Id(0), origin: None, ..i.clone() };
         if let (sch::Kind::Component(c), sch::Kind::Component(was)) = (&mut i.kind, &o.kind) {
             c.params.retain(|p| p.name != REPLACED);
+            // Altium's files do not say which of our libraries a part is from.
+            c.attrs.library = Default::default();
             if was.unique_id.is_empty() {
                 c.unique_id.clear();
             }
@@ -273,7 +278,15 @@ pub(crate) fn same_item(o: &sch::Item, t: &sch::Item, written: &[Shared<sch::Ite
         json(&i)
     };
     let t = plain(t);
-    near(&plain(o), &t) || written.iter().any(|w| near(&plain(w), &t))
+    // As written, it has the Value for a Comment too, which [`unecho`] took off `t`.
+    let mine = if let sch::Kind::Component(c) = &o.kind { valued(&c.params) } else { None };
+    near(&plain(o), &t) || written.iter().any(|w| {
+        let mut w = (**w).clone();
+        if let Some((mine, _)) = mine && echoed(&w) {
+            unsay(&mut w, mine);
+        }
+        near(&plain(&w), &t)
+    })
 }
 
 /// `t` with what is in `o` wherever Altium did not change `b`.
@@ -309,6 +322,122 @@ fn agreed(b: &Value, o: &Value, t: &Value) -> Value {
     let of = |v: &Named, k: &Key| v.iter().find(|x| x.0 == *k).map_or(Value::Null, |x| x.1.clone());
     let new = o.iter().filter(|x| !was.iter().any(|b| b.0 == x.0));
     was.iter().chain(new).map(|(k, _)| agreed(&of(&was, k), &of(&o, k), &of(&t, k))).filter(|v| !v.is_null()).collect()
+}
+
+/// Altium has one comment for a part: one with a Value and no Comment of its own is written with
+/// the value as its comment, and comes back with that, as `=Value` on a sheet. Where it does,
+/// `base` and `theirs` get what `ours` has, as nobody made that change. A board file holds no
+/// Value, so what was written there is returned for each part whose Value is another one now, for
+/// [`written_values`].
+pub(crate) fn unecho(ours: &Project, base: &mut Project, theirs: &mut Project) -> Vec<(Id, String)> {
+    let mut since = vec![];
+    for b in &mut base.boards {
+        let Some(o) = ours.boards.iter().find(|x| x.id == b.id) else { continue };
+        let mut there = theirs.boards.iter_mut().find(|x| x.id == b.id);
+        for k in 0..b.components.len() {
+            let id = b.components[k].id;
+            let Some((mine, value)) = o.components.iter().find(|c| c.id == id).and_then(|c| valued(&c.params)) else { continue };
+            let Some(was) = param(&b.components[k].params, "Comment").filter(|v| !v.is_empty()).map(str::to_string) else { continue };
+            set_comment(&mut b.components[k].params, mine);
+            if let Some(t) = there.as_mut() && let Some(j) = t.components.iter().position(|c| c.id == id && param(&c.params, "Comment") == Some(&was)) {
+                set_comment(&mut t.components[j].params, mine);
+            }
+            if was != value {
+                since.push((id, was));
+            }
+        }
+    }
+    for s in &mut base.sheets {
+        let Some(o) = ours.sheets.iter().find(|x| x.id == s.id) else { continue };
+        let mut there = theirs.sheets.iter_mut().find(|x| x.id == s.id);
+        for k in 0..s.items.len() {
+            let id = s.items[k].id;
+            let mine = o.items.iter().find(|i| i.id == id).and_then(|i| if let sch::Kind::Component(c) = &i.kind { valued(&c.params) } else { None });
+            let Some((mine, _)) = mine else { continue };
+            if !echoed(&s.items[k]) {
+                continue;
+            }
+            unsay(&mut s.items[k], mine);
+            if let Some(t) = there.as_mut() && let Some(j) = t.items.iter().position(|i| i.id == id && echoed(i)) {
+                unsay(&mut t.items[j], mine);
+            }
+        }
+    }
+    since
+}
+
+/// Whether the Comment of a part on a sheet is its Value, as one with none is written.
+fn echoed(i: &sch::Item) -> bool {
+    matches!(&i.kind, sch::Kind::Component(c) if param(&c.params, "Comment") == Some("=Value"))
+}
+
+/// [`set_comment`] for a part on a sheet.
+fn unsay(i: &mut sch::Item, mine: Option<&str>) {
+    if let sch::Kind::Component(c) = &mut i.kind {
+        set_comment(&mut c.params, mine);
+    }
+}
+
+/// A part with a Value and no Comment of its own: its blank Comment if it has one, and the value.
+fn valued(params: &[Param]) -> Option<(Option<&str>, &str)> {
+    let comment = param(params, "Comment");
+    let value = param(params, "Value").filter(|v| !v.is_empty() && comment.is_none_or(str::is_empty))?;
+    Some((comment, value))
+}
+
+/// Takes the Comment out of `params`, or leaves it blank as `mine` is.
+fn set_comment(params: &mut Vec<Param>, mine: Option<&str>) {
+    match params.iter().position(|p| p.name.eq_ignore_ascii_case("Comment")) {
+        Some(k) if mine.is_some() => params[k].value.clear(),
+        Some(k) => drop(params.remove(k)),
+        None => {}
+    }
+}
+
+/// Gives the parts of `quiet` the value they had when [`unecho`] saw them written, so that a
+/// value changed here since is a change made here.
+pub(crate) fn written_values(quiet: &mut Project, since: &[(Id, String)]) {
+    for b in &mut quiet.boards {
+        for (id, value) in since {
+            if let Some(k) = b.components.iter().position(|c| c.id == *id)
+                && let Some(p) = b.components[k].params.iter_mut().find(|p| p.name.eq_ignore_ascii_case("Value"))
+            {
+                p.value.clone_from(value);
+            }
+        }
+    }
+}
+
+/// The texts of a part that says nothing of where they are stand around what is seen of it, so a
+/// pin that was hidden when it was sent has moved them. Where they are now for `ours` is where they
+/// were in `base` then, and in `theirs` if nobody moved them there.
+fn usual_places<'a>(base: &mut [Shared<sch::Item>], ours: &[Shared<sch::Item>], theirs: &mut [Shared<sch::Item>], written: impl Fn() -> &'a [Shared<sch::Item>]) {
+    fn shown(i: &mut sch::Item) -> Option<&mut Vec<ParamText>> {
+        if let sch::Kind::Component(c) = &mut i.kind { c.shown.as_mut() } else { None }
+    }
+    let of = |v: &[Shared<sch::Item>]| -> HashMap<Id, usize> { v.iter().enumerate().map(|(k, i)| (i.id, k)).collect() };
+    let (here, there) = (of(ours), of(theirs));
+    // What was written has ids of its own.
+    let one = |c: &sch::Component| (c.designator.clone(), c.part, c.placement.at);
+    for b in base.iter_mut() {
+        let Some(o) = here.get(&b.id).map(|k| &ours[*k]).filter(|o| *o != b) else { continue };
+        let (sch::Kind::Component(oc), sch::Kind::Component(bc)) = (&o.kind, &b.kind) else { continue };
+        let hidden = |c: &sch::Component| c.symbol.pins.iter().filter(|p| p.hidden).map(|p| p.number.clone()).collect::<BTreeSet<_>>();
+        let t = there.get(&b.id).copied();
+        let same_pins = hidden(oc) == hidden(bc) && t.is_none_or(|k| matches!(&theirs[k].kind, sch::Kind::Component(tc) if hidden(tc) == hidden(oc)));
+        let (None, Some(was), false) = (&oc.shown, bc.shown.clone(), same_pins) else { continue };
+        let Some(mut now) = written().iter().find(|w| matches!(&w.kind, sch::Kind::Component(w) if one(w) == one(oc))).map(|w| (**w).clone()) else { continue };
+        let Some(now) = shown(&mut now) else { continue };
+        let names = |l: &[ParamText]| l.iter().map(|x| (x.name.clone(), x.show_name, x.size)).collect::<Vec<_>>();
+        if names(now) != names(&was) {
+            continue;
+        }
+        for i in [Some(&mut *b), t.map(|k| &mut theirs[k])].into_iter().flatten() {
+            if let Some(l) = shown(i).filter(|l| **l == was) {
+                l.clone_from(now);
+            }
+        }
+    }
 }
 
 /// Where both changed an object of `base`, or both have a new one, and it is the same: `theirs`
@@ -604,6 +733,7 @@ fn settled(base: &Project, ours: &Project, theirs: &Project, lock: bool) -> (Pro
         let written = std::cell::OnceCell::new();
         let written = || &written.get_or_init(|| there_and_back(ours, o).map_or(vec![], |s| s.items))[..];
         let mut was = b.items.clone();
+        usual_places(&mut was, &o.items, &mut items, written);
         objects(&mut was, &o.items, &mut items, |i| i.id, |x, y| near(&plain(x), &plain(y)), |o, t| (lock || locked(o) == locked(t)) && same_item(o, t, written()), &mut differ);
         let (b, new) = settings(head(b), &head(o), head(t));
         *t = Sheet { items, ..new }.into();

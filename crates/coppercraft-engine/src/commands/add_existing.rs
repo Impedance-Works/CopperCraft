@@ -190,7 +190,7 @@ cmd!(PROJECT_ADD_EXISTING, "project.add_existing_to_project", "Add Existing to P
         }
         let path = match s.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok()).and_then(|f| f.parent().map(|d| d.join(&a.path))) {
             Some(p) if a.path.is_relative() => p,
-            _ => a.path.clone(),
+            _ => a.path,
         };
         let file = coppercraft_model::file::locate(&path).map_err(|e| Error::Refused(e.to_string()))?;
         if let Some(own) = s.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok())

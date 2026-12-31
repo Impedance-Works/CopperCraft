@@ -6,6 +6,7 @@
 //! draw it on its layer. Datum, Ordinate and Coordinate are objects too (commands/dimension_more.rs).
 
 use super::board::{LayerArg, layer, push};
+use super::dimension_more::axis;
 use super::{Len, P};
 use crate::{Command, Error, Session, params};
 use coppercraft_model::dimension::{DimFormat, DimKind, DimUnit, Dimension};
@@ -92,10 +93,7 @@ fn report(d: &Dimension) -> Map<String, Value> {
     let mut m = Map::new();
     m.insert("kind".into(), json!(d.kind.name()));
     m.insert("value".into(), json!(d.label()));
-    if d.kind == DimKind::Baseline {
-        m.insert("values".into(), json!(d.labels()));
-    }
-    if matches!(d.kind, DimKind::Datum | DimKind::Ordinate) {
+    if matches!(d.kind, DimKind::Baseline | DimKind::Datum | DimKind::Ordinate) {
         m.insert("values".into(), json!(d.labels()));
     }
     if matches!(d.kind, DimKind::Datum | DimKind::Ordinate | DimKind::Coordinate) {
@@ -239,11 +237,7 @@ cmd!(PCB_PLACE_BASELINE, "pcb.place.dimension.baseline_dimension", "Baseline Dim
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, base: Option<P>, points: Vec<P>, direction: Option<String>, offset: Option<Len>, step: Option<Len> }
         let (a, look): (A, Look) = split("pcb.place.dimension.baseline_dimension", v)?;
-        let angle = match a.direction.as_deref().map(str::to_ascii_lowercase).as_deref() {
-            None | Some("horizontal" | "x") => 0.0,
-            Some("vertical" | "y") => 90.0,
-            Some(x) => return Err(Error::Refused(format!("direction `{x}` is not one (use horizontal or vertical)"))),
-        };
+        let angle = axis(a.direction.as_deref())?;
         if a.points.is_empty() {
             return Err(Error::Refused("give `points` to measure from the base".into()));
         }

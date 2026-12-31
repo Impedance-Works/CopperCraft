@@ -218,7 +218,7 @@ impl ErcOptions {
         o
     }
 
-    /// Writes the options into a project's parameters, leaving out what is at its default.
+    /// Writes the options into a project's parameters, leaving out the matrix when it is at its default.
     pub fn store(&self, params: &mut Vec<Param>) {
         params.retain(|p| !is_option(&p.name));
         let mut rows: Vec<String> = self.matrix.iter().map(|r| r.iter().map(|l| l.letter()).collect()).collect();

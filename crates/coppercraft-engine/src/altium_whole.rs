@@ -67,7 +67,7 @@ pub(crate) fn only<'a>(dir: &Path, files: impl Iterator<Item = &'a Files>) {
 /// What [`keep`] kept of the export that wrote `files`, with new ids from `next` for what is not here.
 pub(crate) fn read(dir: &Path, files: &Files, next: &mut u64) -> Option<Project> {
     let (ours, mut p): (Vec<u64>, Project) = serde_json::from_slice(&unpack(&std::fs::read(place(dir, files)).ok()?)?).ok()?;
-    *next = ours.iter().map(|i| i + 1).fold(*next, u64::max);
+    *next = ours.iter().map(|i| i.saturating_add(1)).fold(*next, u64::max);
     renumber(&mut p, &mut ours.into_iter().map(|i| (i, i)).collect(), next);
     p.altium = Some(AltiumLink { files: files.clone(), ..Default::default() });
     Some(p)

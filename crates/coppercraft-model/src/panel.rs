@@ -526,6 +526,7 @@ mod tests {
         let Kind::Pad(pad) = &last.footprint.items[0].kind else { panic!() };
         assert_eq!(pad.net, Some(NetId(6)));
         let mut ids: Vec<u64> = f.components.iter().map(|c| c.id.0).collect();
+        ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), 6);
         assert_eq!(base_designator("R1_6"), Some("R1"));

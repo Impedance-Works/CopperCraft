@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 mod erc_levels;
 pub mod impedance;
+pub mod kept;
 mod keepout;
 pub mod library;
 mod mask;
@@ -48,6 +49,8 @@ pub fn unpack(data: &[u8]) -> Option<Vec<u8>> {
 pub enum Error {
     #[error("{path}: {msg}")]
     Read { path: String, msg: String },
+    #[error("{} is a folder the Altium originals are in (nothing was written); choose another folder", .0.display())]
+    Kept(PathBuf),
     #[error("{0} is not an Altium design (give a .PrjPcb, .SchDoc or .PcbDoc)")]
     NotAltium(String),
     #[error("{0} is not an Altium library or design (give a .SchLib, .PcbLib, .IntLib, .SchDoc, .PcbDoc or .PrjPcb)")]
@@ -254,15 +257,16 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Imported".into());
     let mut out = Imported { project: Project::new(&stem), ..Imported::default() };
     let (mut file, mut unique_ids) = (None, std::collections::BTreeMap::new());
-    // The file with the symbols of the alternate parts goes with the project file.
-    let mut symbols = None;
+    // The file with the symbols of the alternate parts goes with the project file, and those with the
+    // signals of the harnesses with their sheets. One outside the project's folder has no copy.
+    let mut beside = vec![];
     let docs: Vec<PathBuf> = match ext(path).as_str() {
         "prjpcb" => {
             let text = std::fs::read(path).map_err(|e| Error::Read { path: path.display().to_string(), msg: e.to_string() })?;
             let prj = prj::Prj::parse(&String::from_utf8_lossy(&text));
             prj.apply(&mut out.project);
             unique_ids = prj.unique_ids();
-            symbols = writeback::alternates_beside(path, &text);
+            beside.extend(writeback::alternates_beside(path, &text));
             out.warnings.extend(prj.scope_warning(&out.project));
             out.warnings.extend(prj.alternate_warning(&out.project));
             out.warnings.extend(prj.misplaced_warning());
@@ -273,6 +277,7 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
                 match ext(&p).as_str() {
                     "schdoc" | "pcbdoc" if p.is_file() => docs.push(p),
                     "schdoc" | "pcbdoc" => out.warnings.push(format!("{} is listed in the project but was not found", file_name(&p))),
+                    "harness" if p.is_file() && !coppercraft_model::altium_link::outside(&d.replace('\\', "/")) => beside.push(p),
                     _ => {}
                 }
             }
@@ -286,7 +291,7 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
         _ => return Err(Error::NotAltium(file_name(path))),
     };
     let mut linked = docs.clone();
-    linked.extend(symbols);
+    linked.extend(beside);
     out.project.altium = Some(coppercraft_model::AltiumLink::now(path, &linked));
     // COPPERCRAFT_TIMING: how long reading and mapping each kind of document took, in total.
     let timing = std::env::var_os("COPPERCRAFT_TIMING").is_some_and(|v| !v.is_empty() && v != "0");

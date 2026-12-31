@@ -6,7 +6,7 @@ use super::*;
 /// A RoutingVias rule that allows certain via templates. The smallest and largest sizes stored
 /// beside them are not in use, and the import does not read the templates, so it checks nothing.
 pub(crate) fn by_template(r: &Rule) -> bool {
-    r.kind() == RuleKind::RoutingVias && r.get("USEVIATEMPLATES").is_some_and(|v| v.eq_ignore_ascii_case("TRUE"))
+    r.kind() == RuleKind::RoutingVias && r.get("USEVIATEMPLATES").and_then(coppercraft_rules::rule::parse_bool) == Some(true)
 }
 
 impl Ctx<'_> {
@@ -32,7 +32,7 @@ impl Ctx<'_> {
             for p in pads.at(v.layer, v.geo.bbox).into_iter().map(|j| &self.objs[j]) {
                 let pi = &self.infos[p.info];
                 let Some(rule) = applicable(self.rules, &RuleKind::ViasUnderSmd, pi, None) else { continue };
-                if rule.get("ALLOWED").is_some_and(|a| a.eq_ignore_ascii_case("true")) {
+                if rule.get("ALLOWED").and_then(coppercraft_rules::rule::parse_bool) == Some(true) {
                     continue;
                 }
                 // The geometry distance is zero when a via is contained by a polygonal pad.
@@ -116,6 +116,29 @@ mod tests {
         assert!(v[0].contains("lies under SMD"), "{}", v[0]);
         b.rules[0].set("ALLOWED", "TRUE");
         assert!(found(&b, Kind::ViaUnderSmd).is_empty());
+        for allowed in ["1", "T"] {
+            b.rules[0].set("ALLOWED", allowed);
+            assert!(found(&b, Kind::ViaUnderSmd).is_empty(), "{allowed}");
+        }
+        for allowed in ["0", "F"] {
+            b.rules[0].set("ALLOWED", allowed);
+            assert_eq!(found(&b, Kind::ViaUnderSmd).len(), 1, "{allowed}");
+        }
+    }
+
+    #[test]
+    fn via_template_flag_accepts_the_other_spellings_of_true() {
+        let rule = |v: &str| {
+            let mut r = Rule::new(RuleKind::RoutingVias, "Vias", 1);
+            r.set("USEVIATEMPLATES", v);
+            r
+        };
+        for v in ["TRUE", "1", "T", "true"] {
+            assert!(by_template(&rule(v)), "{v}");
+        }
+        for v in ["FALSE", "0", "F", "false"] {
+            assert!(!by_template(&rule(v)), "{v}");
+        }
     }
 
     /// Altium: the scope "defines which SMD pad objects are targeted", and the rule "cannot check

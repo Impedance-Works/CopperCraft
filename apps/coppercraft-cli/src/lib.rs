@@ -241,12 +241,21 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
                 return Err(format!("{} already exists: choose another folder, or add --overwrite to replace that project", to.display()));
             }
             let save = if to.is_file() { coppercraft_model::file::save_replacing } else { coppercraft_model::file::save };
+            let first_copies = coppercraft_engine::altium_kept::first_copies(&to);
+            let uncopied = coppercraft_engine::altium_kept::before_save(&mut s, &to);
             let written = save(&s.project, std::path::Path::new(out)).map_err(|e| format!("{out}: {e}"))?;
             // The project does not say which folder of this computer it came from.
             if let Some(Err(e)) = s.project.altium.as_ref().map(|l| l.remember(&coppercraft_engine::altium_originals(), &written)) {
                 eprintln!("warning: where the Altium files are could not be kept ({e}): give project.find_altium that place as `source`");
             }
+            coppercraft_engine::altium_kept::after_save(&s, &written);
             timing("save", t);
+            if let Some(note) = first_copies.then(|| coppercraft_engine::altium_kept::told(&written)).flatten() {
+                eprintln!("info: {note}");
+            }
+            if let Some(w) = uncopied {
+                eprintln!("warning: {w}");
+            }
             for w in r["warnings"].as_array().into_iter().flatten() {
                 eprintln!("warning: {}", w.as_str().unwrap_or_default());
             }
@@ -351,7 +360,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             coppercraft_mcp::serve_stdio(project.as_deref(), core)
         }
         "version" | "--version" | "-V" => {
-            println!("coppercraft-cli {}", option_env!("COPPERCRAFT_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")));
+            println!("coppercraft-cli {}", coppercraft_update::version::label());
             Ok(())
         }
         "help" | "--help" | "-h" => {

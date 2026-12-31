@@ -124,7 +124,10 @@ cmd!(PART_COPY, "part.copy", "Copy Component", "Open a copy of a part under a ne
             .ok_or_else(|| Error::Refused(format!("no part `{id}` in the library (try library.search)")))?;
         let to = match a.to.as_deref().map(str::trim) {
             Some(to) => { check_free(s, to)?; to.to_string() }
-            None => (1..).map(|n| format!("{}_{n}", from.id)).find(|n| check_free(s, n).is_ok() || n.contains(['/', '\\', '"'])).unwrap_or_default().replace(['/', '\\', '"'], "-"),
+            None => {
+                let base = from.id.replace(['/', '\\', '"'], "-");
+                (1..).map(|n| format!("{base}_{n}")).find(|n| check_free(s, n).is_ok()).unwrap_or_default()
+            }
         };
         if let Some(file) = s.part_files.get(&from.id).cloned().or_else(|| s.pinned.get(&from.id).map(|(_, f)| f.clone())) {
             s.record_part_file(&to, &file);
@@ -177,3 +180,19 @@ cmd!(PART_DELETE, "part.delete", "Remove Component", "Remove a part from its lib
         s.copied_from.remove(&id);
         Ok(json!({"removed": id, "path": kept.map(|k| k.1)}))
     });
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_copy_of_a_part_with_a_slashed_id_gets_a_free_name() {
+        let mut s = crate::session();
+        s.library.parts.push(Part { id: "CAP/ELEC".into(), ..Default::default() });
+        s.run("part.new", json!({"id": "CAP-ELEC_1"})).unwrap();
+        let out = s.run("part.copy", json!({"part": "CAP/ELEC"})).unwrap();
+        assert_eq!(out["part"], "CAP-ELEC_2");
+        assert_eq!(s.editing.iter().filter(|p| p.id == "CAP-ELEC_1").count(), 1);
+        assert_eq!(s.editing.iter().filter(|p| p.id == "CAP-ELEC_2").count(), 1);
+    }
+}

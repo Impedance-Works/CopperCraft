@@ -38,11 +38,11 @@ fn matrix_name(io: PortIo, what: &str) -> String {
     format!("{io} {what}")
 }
 
-/// How often each port name is used on all the sheets, when ports join by name; else nothing.
+/// How often each port name is used in the compiled sheets, when ports join by name; else nothing.
 pub(super) fn names(c: &Ctx) -> BTreeMap<String, usize> {
     let mut out = BTreeMap::new();
-    if coppercraft_connect::net_scope(c.p) == NetScope::Flat || !coppercraft_connect::hierarchical(c.p) {
-        for sheet in &c.drawing.sheets {
+    if matches!(coppercraft_connect::effective_scope(c.p), NetScope::Flat | NetScope::Global) {
+        for sheet in &c.p.sheets {
             for item in &sheet.items {
                 if let sch::Kind::Port(x) = &item.kind {
                     *out.entry(fold(&x.name)).or_default() += 1;
@@ -202,5 +202,42 @@ fn problems(c: &Ctx, v: &View, out: &mut Vec<ErcViolation>) {
             let items = std::iter::once(SchRef { sheet: v.si, id: x.item, pin: None }).chain(met.into_iter().map(|m| m.1)).collect();
             push(c, out, kind, [x.slot, other], x.at, items, [message, fix]);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Session;
+    use serde_json::json;
+
+    fn child_used(times: usize, port: &str) -> Session {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Sub"})).unwrap();
+        for name in ["A", "B"].into_iter().take(times) {
+            s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["1000mil", "3000mil"], "name": name, "child_sheet": "Sub"})).unwrap();
+        }
+        s.run("sch.place.port", json!({"sheet": 1, "at": ["1000mil", "1000mil"], "name": port, "io": "input"})).unwrap();
+        s
+    }
+
+    fn unmatched(s: &mut Session) -> Vec<String> {
+        s.run("sch.erc", json!({})).unwrap()["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == "port_no_match").map(|v| v["message"].as_str().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn a_port_on_a_repeated_sheet_is_not_alone() {
+        let mut s = child_used(2, "IN");
+        s.run("sch.set_net_scope", json!({"scope": "Flat"})).unwrap();
+        assert!(unmatched(&mut s).is_empty(), "both uses of the sheet join their IN ports by name");
+        s.run("sch.set_net_scope", json!({"scope": "Automatic"})).unwrap();
+        assert!(unmatched(&mut s).is_empty(), "Automatic with no entries is Flat");
+    }
+
+    #[test]
+    fn a_unique_port_is_unmatched_in_automatic_flat_scope() {
+        let mut s = child_used(1, "ONLY");
+        let found = unmatched(&mut s);
+        assert!(found.len() == 1 && found[0].contains("ONLY"), "{found:?}");
     }
 }

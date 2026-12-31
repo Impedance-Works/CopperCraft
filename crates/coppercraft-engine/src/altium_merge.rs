@@ -719,6 +719,7 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     origins.give(&mut ours);
     ours.next_id = next;
     altium_twins::one_way_round(&base, &mut theirs);
+    let echoed = altium_twins::unecho(&ours, &mut base, &mut theirs);
     trip_of_rules(&mut base, &mut ours, &theirs);
     for b in &mut base.boards {
         if let Some(like) = ours.boards.iter().find(|x| x.id == b.id) {
@@ -743,7 +744,8 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
         p.change_orders = ours.change_orders.clone();
         p.logo_missing = ours.logo_missing;
     }
-    let quiet = altium_twins::quiet(&base, &ours);
+    let mut quiet = altium_twins::quiet(&base, &ours);
+    altium_twins::written_values(&mut quiet, &echoed);
     let called = altium_names::called([&base, &ours, &theirs], &theirs);
     Ok(Sides { base, ours, theirs, quiet, asks, unsure, drawn, called, moved })
 }

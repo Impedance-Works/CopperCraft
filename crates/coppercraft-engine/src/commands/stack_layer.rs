@@ -1,10 +1,10 @@
 //! One row of the Layer Stack Manager: a copper layer's name, kind and weight, or a dielectric's
 //! thickness, material and Dk.
 
-use super::{Len, board_mut};
+use super::board_mut;
 use crate::{Command, Error, params};
 use coppercraft_model::copper;
-use coppercraft_model::geom::{Coord, to_mm};
+use coppercraft_model::geom::to_mm;
 use coppercraft_model::pcb::{self, Ply, StackKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -16,16 +16,6 @@ pub fn all() -> Vec<&'static Command> {
 /// Whether `v` is a copper weight such as `"1oz"`, not a length.
 fn is_weight(v: &Value) -> bool {
     v.as_str().is_some_and(|s| s.trim().to_ascii_lowercase().ends_with("oz"))
-}
-
-/// `"1oz"`, `"0.5oz"` or a length (`"35um"`).
-fn weight(v: &Value) -> Option<Coord> {
-    if let Some(s) = v.as_str()
-        && let Some(n) = s.trim().to_ascii_lowercase().strip_suffix("oz")
-    {
-        return n.trim().parse::<f64>().ok().map(|oz| (oz * 35_000.0).round() as Coord);
-    }
-    serde_json::from_value::<Len>(v.clone()).ok().map(|l| l.0)
 }
 
 fn row(i: usize, l: &pcb::StackLayer) -> Value {
@@ -69,7 +59,7 @@ cmd!(PCB_STACKUP_LAYER, "pcb.stackup.layer", "Edit Stack Layer", "Change one lay
             if !is_copper && is_weight(t) {
                 return Err(Error::Refused(format!("{} is not copper, so give its thickness as a length like \"0.1mm\", not a copper weight {t}", l.name)));
             }
-            let t = weight(t).ok_or_else(|| Error::Refused(format!("thickness `{t}`: write it like \"0.2mm\", \"8mil\" or, on copper, \"1oz\"")))?;
+            let t = super::stackup::copper(t).map_err(|_| Error::Refused(format!("thickness `{t}`: write it like \"0.2mm\", \"8mil\" or, on copper, \"1oz\"")))?;
             let (lo, hi) = if is_copper { (5_000, 210_000) } else { (10_000, 3_000_000) };
             if !(lo..=hi).contains(&t) {
                 return Err(Error::Refused(format!("{:.3} mm is outside {:.3} to {:.2} mm for {} {}", to_mm(t), to_mm(lo), to_mm(hi), if is_copper { "copper layer" } else { "layer" }, l.name)));
