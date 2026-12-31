@@ -10,7 +10,7 @@ fn same_as_new(kept: &mut BoardCache, key: &mut u64, b: &pcb::Board, step: &str)
     assert!(kept.prims == new.prims, "{step}: primitives");
     assert!(kept.tess == new.tess, "{step}: triangles");
     assert!(kept.owners == new.owners, "{step}: owners");
-    assert_eq!((&kept.across, kept.heavy, &kept.layers, &kept.edges), (&new.across, new.heavy, &new.layers, &new.edges), "{step}");
+    assert_eq!((&kept.across, kept.load, &kept.layers, &kept.edges), (&new.across, new.load, &new.layers, &new.edges), "{step}");
     assert!(kept.shape == new.shape, "{step}: board shape");
     let tree = |c: &BoardCache| {
         let mut all: Vec<_> = c.tree.iter().map(|e| (e.data, e.geom().lower(), e.geom().upper())).collect();
@@ -46,7 +46,7 @@ fn a_kept_cache_is_the_one_built_from_nothing() {
 
     let part = |d: &str| s.project.boards[0].components.iter().find(|c| c.designator == d).unwrap().id;
     let first = |f: fn(&pcb::Kind) -> bool| s.project.boards[0].items.iter().find(|i| f(&i.kind)).unwrap().id;
-    let ids = [part("R1"), part("D1"), first(|k| matches!(k, pcb::Kind::Via(_))), first(|k| matches!(k, pcb::Kind::Track { .. })), first(|k| matches!(k, pcb::Kind::Text(_)))];
+    let ids = [part("R1"), part("D1"), first(|k| matches!(k, pcb::Kind::Via(_))), first(|k| matches!(k, pcb::Kind::Track { .. })), first(|k| matches!(k, pcb::Kind::Text(_))), first(|k| matches!(k, pcb::Kind::Arc { .. }))];
     let on = |id: Id| json!([{"in": "board", "board": 0, "id": id}]);
     let run = |s: &mut coppercraft_engine::Session, cmd: &str, v: Value| s.run(cmd, v).unwrap_or_else(|e| panic!("{cmd}: {e}"));
     for id in ids {
@@ -86,4 +86,19 @@ fn a_drag_cuts_no_pour_again() {
     let p = s.preview("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": r1}], "dx": "1mm", "dy": "0mm", "mode": "ignore"})).unwrap();
     assert!(cache.update(2, &p.boards[0]));
     assert_eq!(pours(&cache), before);
+}
+
+#[test]
+fn a_drag_puts_only_what_moved_into_the_cache() {
+    let mut s = coppercraft_engine::session();
+    s.run_script(&serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap()).unwrap();
+    let r1 = s.project.boards[0].components.iter().find(|c| c.designator == "R1").unwrap().clone();
+    let mut cache = BoardCache::build(1, &s.project.boards[0]);
+    let p = s.preview("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": r1.id}], "dx": "1mm", "dy": "0mm", "mode": "ignore"})).unwrap();
+    let moved = cache.changes(&p.boards[0], super::super::show_special()).expect("a drag keeps every object in its place");
+    assert!(!moved.is_empty() && moved.len() < cache.prims.len() / 2, "{} of {}", moved.len(), cache.prims.len());
+    assert!(cache.patch(&p.boards[0], super::super::show_special()));
+    assert_eq!(cache.changes(&p.boards[0], super::super::show_special()).map(|c| c.len()), Some(0));
+    s.run("pcb.place.via", json!({"board": 0, "at": ["2mm", "2mm"], "net": "GND", "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
+    assert!(!cache.patch(&s.project.boards[0], super::super::show_special()), "a new object shifts the places");
 }

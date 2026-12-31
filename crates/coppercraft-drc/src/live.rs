@@ -59,15 +59,16 @@ fn nets_of(item: &Item) -> impl Iterator<Item = NetId> {
     item.net.into_iter().chain(own)
 }
 
-/// Each object with how many places it takes among the pieces of copper.
-fn places(b: &Board) -> impl Iterator<Item = (Id, usize)> {
-    b.items.iter().map(|i| (i.id, 1)).chain(b.components.iter().map(|c| (c.id, c.footprint.items.len())))
+/// Whether `a` and `b` have the same objects in the same order, each taking `places` of the pieces
+/// of copper. A shared object is not looked into: on a big board nearly all are.
+fn placed_alike<T>(a: &[Shared<T>], b: &[Shared<T>], places: impl Fn(&T) -> (Id, usize)) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| Shared::same(x, y) || places(x) == places(y))
 }
 
 /// Adds what differs between `a` and `b` to `out`. False when the objects they share come in
 /// another order, which can change which of two equal lines is drawn.
 fn differing<'a, T: PartialEq>(a: &'a [Shared<T>], b: &'a [Shared<T>], id: impl Fn(&T) -> Id, mut nets: impl FnMut(&T), ids: &mut HashSet<Id>) -> bool {
-    if a.len() == b.len() && a.iter().zip(b).all(|(x, y)| id(x) == id(y)) {
+    if placed_alike(a, b, |x| (id(x), 1)) {
         for (x, y) in a.iter().zip(b).filter(|(x, y)| x != y) {
             ids.insert(id(x));
             nets(x);
@@ -93,16 +94,11 @@ fn differing<'a, T: PartialEq>(a: &'a [Shared<T>], b: &'a [Shared<T>], id: impl 
     kept.eq(b.iter().map(|y| id(y)).filter(|i| old.contains_key(i)))
 }
 
-/// `b` without its items and parts, to compare the rest.
-fn frame(b: &Board) -> Board {
-    Board { items: vec![], components: vec![], ..b.clone() }
-}
-
 fn changed(a: &Board, b: &Board) -> Option<Changed> {
     let (mut ids, mut nets) = (HashSet::new(), HashSet::new());
     let same = differing(&a.items, &b.items, |i| i.id, |i| nets.extend(nets_of(i)), &mut ids)
         && differing(&a.components, &b.components, |c| c.id, |c| nets.extend(c.footprint.items.iter().flat_map(nets_of)), &mut ids);
-    (same && frame(a) == frame(b)).then_some(Changed { ids, nets })
+    (same && a.same_but_parts(b)).then_some(Changed { ids, nets })
 }
 
 /// The copper of `nets` that the items and parts `wanted` picks make, with which of its owners
@@ -159,7 +155,10 @@ impl Still {
     /// Whether this still holds for `nets` of `b`: nothing but what was left out has changed,
     /// and every object is in the place it was, which [`Patch::owner`] goes by.
     fn holds(&self, b: &Board, nets: &HashSet<NetId>) -> bool {
-        nets.is_subset(&self.nets) && places(&self.board).eq(places(b)) && changed(&self.board, b).is_some_and(|c| c.ids.is_subset(&self.moving))
+        nets.is_subset(&self.nets)
+            && placed_alike(&self.board.items, &b.items, |i| (i.id, 1))
+            && placed_alike(&self.board.components, &b.components, |c| (c.id, c.footprint.items.len()))
+            && changed(&self.board, b).is_some_and(|c| c.ids.is_subset(&self.moving))
     }
 
     /// The lines of the nets on `b`. With `dragged`, the objects in it count as joined to the

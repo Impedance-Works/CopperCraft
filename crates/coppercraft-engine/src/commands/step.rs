@@ -4,6 +4,7 @@
 use super::design::project_dir;
 use super::objects::variant_or_active;
 use super::pdf::document_project;
+use coppercraft_outjob::step::Failed;
 use crate::{Command, Error, params};
 use serde::Deserialize;
 use serde_json::json;
@@ -30,7 +31,6 @@ cmd!(EXPORT_STEP, "export.step", "STEP 3D Model", "Write the assembled board `bo
         let p = coppercraft_model::panel::flatten_project(&document_project(s), a.board).map_err(Error::Refused)?;
         let variant = variant_or_active(&p, a.variant);
         let mut warnings = vec![];
-        let step = coppercraft_outjob::step::write(&p, a.board, variant.as_deref(), &coppercraft_outjob::ipc2581::now(), &mut warnings).map_err(Error::Refused)?;
         let base = s.path.as_deref().map(project_dir).unwrap_or_default();
         let path = match a.path {
             Some(p) if p.is_relative() => base.join(p),
@@ -41,10 +41,25 @@ cmd!(EXPORT_STEP, "export.step", "STEP 3D Model", "Write the assembled board `bo
         let path = if is_file { path } else { path.join(format!("{}-3D.step", p.name)) };
         let dir = path.parent().map(|d| d.to_path_buf()).unwrap_or_default();
         let name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
-        let (_, list, _) = super::staged::export(&dir, &[], a.preview, |out| {
-            std::fs::write(out.join(&name), &step).map_err(|e| format!("could not write {}: {e}", path.display()))
-        })?;
-        let mut out = json!({"path": path, "bytes": step.len(), "solids": step.matches("MANIFOLD_SOLID_BREP(").count(), "variant": variant, "warnings": warnings, "dir": dir, "list": list});
+        // A board that cannot be exported says why in its own words, not as a failed write.
+        let mut refused = None;
+        let made = super::staged::export(&dir, &[], a.preview, |out| {
+            let not_written = |e: std::io::Error| format!("could not write {}: {e}", path.display());
+            let mut file = std::io::BufWriter::new(std::fs::File::create(out.join(&name)).map_err(not_written)?);
+            let models = coppercraft_models::StepModels::new(&p);
+            coppercraft_outjob::step::write_to(&p, a.board, variant.as_deref(), &coppercraft_outjob::ipc2581::now(), &mut warnings, &models, &mut file).map_err(|e| match e {
+                Failed::Write(e) => not_written(e),
+                Failed::Refused(why) => {
+                    refused = Some(why);
+                    String::new()
+                }
+            })
+        });
+        if let Some(why) = refused {
+            return Err(Error::Refused(why));
+        }
+        let (step, list, _) = made?;
+        let mut out = json!({"path": path, "bytes": step.bytes, "solids": step.solids, "variant": variant, "warnings": warnings, "dir": dir, "list": list});
         if a.preview {
             out["preview"] = json!(true);
         }

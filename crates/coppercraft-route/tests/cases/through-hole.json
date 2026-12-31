@@ -1,0 +1,10 @@
+{"board":"led-board","net":2,"from":[9000000,4825000],"to":[12175000,10000000],"layer":0,"walkaround":[true,6490],"shove":[true,6490],"components":[
+{"id":18,"designator":"C1","placement":{"at":{"x":9000000,"y":4000000},"rotation":90.0,"mirror":false},"footprint":{"name":"C_0603_1608Metric","description":"","items":[{"id":1,"net":0,"kind":{"type":"pad","name":"1","at":{"x":-825000,"y":0},"angle":0.0,"layer":{"copper":0},"shape":{"round_rect":25},"size":{"x":800000,"y":950000},"bottom":null,"hole":null,"net":0}},{"id":2,"net":2,"kind":{"type":"pad","name":"2","at":{"x":825000,"y":0},"angle":0.0,"layer":{"copper":0},"shape":{"round_rect":25},"size":{"x":800000,"y":950000},"bottom":null,"hole":null,"net":2}}],"bodies":[]},"params":[],"unique_id":"","locked":false,"part":"3"},
+{"id":22,"designator":"R1","placement":{"at":{"x":13000000,"y":10000000},"rotation":0.0,"mirror":false},"footprint":{"name":"R_0603_1608Metric","description":"","items":[{"id":1,"net":2,"kind":{"type":"pad","name":"1","at":{"x":-825000,"y":0},"angle":0.0,"layer":{"copper":0},"shape":{"round_rect":25},"size":{"x":800000,"y":950000},"bottom":null,"hole":null,"net":2}},{"id":2,"net":1,"kind":{"type":"pad","name":"2","at":{"x":825000,"y":0},"angle":0.0,"layer":{"copper":0},"shape":{"round_rect":25},"size":{"x":800000,"y":950000},"bottom":null,"hole":null,"net":1}}],"bodies":[]},"params":[],"unique_id":"","locked":false,"part":"4"}
+],"items":[
+{"id":25,"net":1,"kind":{"type":"track","layer":{"copper":0},"a":{"x":13825000,"y":10000000},"b":{"x":18175000,"y":10000000},"width":250000}},
+{"id":29,"net":0,"kind":{"type":"track","layer":{"copper":0},"a":{"x":4000000,"y":3175000},"b":{"x":9000000,"y":3175000},"width":400000}},
+{"id":30,"net":0,"kind":{"type":"via","at":{"x":11000000,"y":3175000},"diameter":600000,"hole":300000,"from":{"copper":0},"to":{"copper":1}}},
+{"id":31,"net":0,"kind":{"type":"track","layer":{"copper":0},"a":{"x":9000000,"y":3175000},"b":{"x":11000000,"y":3175000},"width":400000}},
+{"id":32,"net":0,"kind":{"type":"track","layer":{"copper":1},"a":{"x":11000000,"y":3175000},"b":{"x":21500000,"y":3175000},"width":400000}}
+]}
