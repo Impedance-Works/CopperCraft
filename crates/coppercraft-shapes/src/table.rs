@@ -73,7 +73,7 @@ fn kinds(board: &Board, t: &FabTable, drills: &[Drill]) -> Vec<Kind> {
     let at = t.at;
     let mut out = vec![];
     let line = |a: Point, b: Point| Kind::Track { layer: t.layer, a, b, width: stroke };
-    let text = |p: Point, s: &str| Kind::Text(Text { layer: t.layer, at: p, text: s.into(), height: h, stroke, angle: 0.0, mirror: false, font: Default::default(), text_box: None });
+    let text = |p: Point, s: &str| Kind::Text(Text { layer: t.layer, at: p, text: s.into(), height: h, width: None, stroke, angle: 0.0, mirror: false, font: Default::default(), text_box: None });
     out.push(text(at + pt(0, h / 2), title));
     let bottom = at.y - row_h * rows.len() as Coord;
     for r in 0..=rows.len() {

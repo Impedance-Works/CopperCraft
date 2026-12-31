@@ -485,7 +485,7 @@ fn part_data(r: &mut Record, a: &Component, b: &Component, new: bool) -> Vec<&'s
 /// they now are. Returns what could not be written, and whether the part is where `b` has it.
 pub(super) fn component(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &Component, b: &Component, ends: &Ends) -> (Vec<&'static str>, bool) {
     let mut left = part_data(&mut doc.objects_mut()[i], a, b, false);
-    let same = coppercraft_model::sch::PartAttrs { design_item_id: b.attrs.design_item_id.clone(), kind: b.attrs.kind, ..a.attrs.clone() };
+    let same = coppercraft_model::sch::PartAttrs { design_item_id: b.attrs.design_item_id.clone(), kind: b.attrs.kind, library: b.attrs.library.clone(), ..a.attrs.clone() };
     if same != b.attrs {
         left.push("part locks (unlock them, or edit the SchDoc in Altium)");
     }

@@ -436,7 +436,6 @@ cmd("pcb.drc", board=0)
 cmd("design.check", board=0)
 
 if __name__ == "__main__":
-    upto = sys.argv[1] if len(sys.argv) > 1 else None
     steps.append({"command": "project.save", "params": {"path": "usb-hub/usb-hub.ccprj"}})
     steps.append({"command": "project.add_template", "params": {"kind": "outjob", "name": "JLCPCB"}})
     steps.append({"command": "outjob.run", "params": {"board": 0, "dir": "Project Outputs", "job": "JLCPCB.ccoutjob"}})

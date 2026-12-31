@@ -33,6 +33,21 @@ pub fn label_offset(c: &Component, name: &str) -> Point {
     v.map_or(Point { x: 0, y: 0 }, |(x, y)| Point { x, y })
 }
 
+/// A component's body, pins and their wire ends, as drawn. Its origin counts only when it draws nothing.
+pub fn component_box(c: &Component) -> coppercraft_geom::Rect {
+    let mut r = coppercraft_geom::Rect::EMPTY;
+    for pin in c.symbol.pins.iter().filter(|pin| !pin.hidden && (pin.part == 0 || pin.part == c.part)) {
+        r.add(c.placement.apply(pin.at));
+        r.add(c.placement.apply(pin.hot()));
+    }
+    for sh in &c.symbol.shapes {
+        let own = sh.bbox();
+        r.add(c.placement.apply(own.min));
+        r.add(c.placement.apply(own.max));
+    }
+    if r.is_empty() { coppercraft_geom::Rect::new(c.placement.at, c.placement.at) } else { r }
+}
+
 /// The extents of a placed component that text must stay clear of: body shapes, pins out to
 /// their wire ends, and room for the pin numbers drawn above horizontal pins.
 pub fn component_extent(c: &Component) -> coppercraft_geom::Rect {
@@ -54,7 +69,7 @@ pub fn component_extent(c: &Component) -> coppercraft_geom::Rect {
 const PIN_NUMBER_ROOM: i64 = 1_900_000;
 
 /// The box of a placed component's body: its drawn shapes, without the pins.
-pub(super) fn body_box(c: &Component) -> coppercraft_geom::Rect {
+pub(crate) fn body_box(c: &Component) -> coppercraft_geom::Rect {
     let mut r = coppercraft_geom::Rect::EMPTY;
     for s in &c.symbol.shapes {
         let pts: Vec<Point> = match s {

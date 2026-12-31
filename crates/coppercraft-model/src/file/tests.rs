@@ -68,7 +68,7 @@ pub fn sample() -> Project {
             items: vec![
                 sch::Item { id: Id(100 + id.0), origin: None, style: Default::default(), kind: sch::Kind::Wire { points: vec![pt(0, 0), pt(mil(100.0), 0)], style: Default::default() } }.into(),
                 sch::Item { id: Id(200 + id.0), origin: None, style: Default::default(), kind: sch::Kind::Junction { at: pt(-5, 7) } }.into(),
-                sch::Item { id: Id(300 + id.0), origin: None, style: Default::default(), kind: sch::Kind::SignalHarness { points: vec![pt(0, 0), pt(mil(500.0), 0)], name: "SPI0".into() } }.into(),
+                sch::Item { id: Id(300 + id.0), origin: None, style: Default::default(), kind: sch::Kind::SignalHarness { points: vec![pt(0, 0), pt(mil(500.0), 0)], name: "SPI0".into(), width: None } }.into(),
                 sch::Item { id: Id(400 + id.0), origin: None, style: Default::default(), kind: sch::Kind::HarnessConnector(sch::HarnessConnector { at: pt(0, 0), size: pt(mil(1000.0), mil(600.0)), type_name: "SPI".into(), side: sch::Side::Right, entries: vec![sch::HarnessEntry { name: "SCK".into(), offset: mil(200.0) }], exit: None }) }.into(),
             ],
             params: vec![],
@@ -405,7 +405,7 @@ fn newer_files_are_refused_plainly() {
     std::fs::write(dir.join("x.ccprj"), "{\"format\":\"ccprj 9\",\"name\":\"x\",\"next_id\":1}\n").unwrap();
     let err = open(&dir.join("x.ccprj")).unwrap_err().to_string();
     assert!(err.contains("newer"), "{err}");
-    std::fs::write(dir.join("s.ccsch"), "{\"format\":\"ccsch 4\"}\n").unwrap();
+    std::fs::write(dir.join("s.ccsch"), "{\"format\":\"ccsch 5\"}\n").unwrap();
     let err = open(&dir.join("s.ccsch")).unwrap_err().to_string();
     assert!(err.contains("newer") && err.contains("update CopperCraft"), "{err}");
     std::fs::write(dir.join("s.ccsch"), "{\"format\":\"ccsch 0\"}\n").unwrap();
@@ -484,6 +484,15 @@ fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
         designator: "R1".into(), part: 1, part_count: 1, placement: Default::default(), symbol: sch::Symbol { pins: vec![pin], ..Default::default() }, lib_ref: "RES".into(),
         description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default(),
     };
+    // The library a part was placed from is safe to lose, so it does not raise the number.
+    let mut s = sheet.clone();
+    let mut c = part.clone();
+    c.attrs.library = "Built-in".into();
+    s.items.push(sch::Item { id: Id(902), origin: None, style: Default::default(), kind: sch::Kind::Component(c) }.into());
+    let text = sheet_text(&s).unwrap();
+    assert!(text.contains("\"library\":\"Built-in\""), "{text}");
+    assert_eq!(tag(&text), "ccsch 1");
+
     for (k, edit) in edits.iter().enumerate() {
         let mut s = sheet.clone();
         let mut c = part.clone();
@@ -492,6 +501,26 @@ fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
         let text = sheet_text(&s).unwrap();
         assert_eq!((tag(&text), sheet_text(&parse_sheet(&text, "s").unwrap()).unwrap()), ("ccsch 3".into(), text), "part {k}");
     }
+}
+
+#[test]
+fn a_harness_width_of_its_own_needs_the_newest_sheet_number() {
+    let base = &*sample().sheets[0];
+    let with = |width| {
+        let mut s = base.clone();
+        s.items.push(sch::Item { id: Id(903), origin: None, style: Default::default(), kind: sch::Kind::SignalHarness { points: vec![pt(0, 0), pt(100, 0)], name: String::new(), width } }.into());
+        sheet_text(&s).unwrap()
+    };
+    let usual = with(None);
+    assert_eq!(tag(&usual), "ccsch 1");
+    assert!(!usual.lines().any(|l| l.contains("SignalHarness") && l.contains("width")), "{usual}");
+    let wide = with(Some(sch::LineWidth::Large));
+    assert_eq!(tag(&wide), SHEET_FORMAT);
+    assert_eq!(sheet_text(&parse_sheet(&wide, "s").unwrap()).unwrap(), wide);
+    // A newer font does not take the number back down.
+    let mut s = parse_sheet(&wide, "s").unwrap();
+    s.system_font.face = pcb::TextFont::TrueType { family: "Roboto".into(), bold: false, italic: false };
+    assert_eq!(tag(&sheet_text(&s).unwrap()), SHEET_FORMAT);
 }
 
 #[test]
@@ -570,7 +599,7 @@ fn seen_names_only_the_files_that_changed() {
 #[test]
 fn text_fonts_round_trip_and_stroke_text_writes_no_font() {
     let mut p = sample();
-    let text = |font: pcb::TextFont| pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "T".into(), height: 1_000_000, stroke: 150_000, angle: 0.0, mirror: false, font, text_box: None });
+    let text = |font: pcb::TextFont| pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "T".into(), height: 1_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font, text_box: None });
     let tt = pcb::TextFont::TrueType { family: "JetBrains Mono".into(), bold: false, italic: true };
     for font in [pcb::TextFont::Stroke, tt.clone()] {
         let id = p.new_id();
@@ -587,6 +616,25 @@ fn text_fonts_round_trip_and_stroke_text_writes_no_font() {
 }
 
 #[test]
+fn a_text_width_round_trips_and_raises_the_board_number_only_when_set() {
+    let board = |width| {
+        let mut b = pcb::Board::default();
+        b.items = vec![pcb::Item {
+            id: Id(1), origin: None, net: None,
+            kind: pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "W".into(), height: 1_000_000, width, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None }),
+        }.into()];
+        b
+    };
+    let plain = board_text(&board(None)).unwrap();
+    assert!(plain.starts_with(r#"{"format":"ccpcb 1","#) && !plain.contains("\"width\""), "{plain}");
+    assert_eq!(board_text(&parse_board(&plain, "b").unwrap()).unwrap(), plain);
+    let wide = board_text(&board(Some(2_000_000))).unwrap();
+    assert!(wide.starts_with(r#"{"format":"ccpcb 6","#) && wide.contains(r#""width":2000000"#), "{wide}");
+    assert_eq!(parse_board(&wide, "b").unwrap(), board(Some(2_000_000)));
+    assert_eq!(board_text(&parse_board(&wide, "b").unwrap()).unwrap(), wide);
+}
+
+#[test]
 fn a_font_the_last_release_lacks_raises_the_format_number() {
     let first = |s: &str| s.lines().next().unwrap().to_string();
     let tt = |family: &str| pcb::TextFont::TrueType { family: family.into(), bold: false, italic: false };
@@ -596,14 +644,14 @@ fn a_font_the_last_release_lacks_raises_the_format_number() {
         p.sheets[0].system_font.face = tt(family);
         p.boards[0].options = Some(pcb::BoardOptions { text_font: tt(family), ..Default::default() });
         let (s, b) = (sheet_text(&p.sheets[0]).unwrap(), board_text(&p.boards[0]).unwrap());
-        assert_eq!((first(&s).contains(SHEET_FORMAT), first(&b).contains("ccpcb 4")), (newest, newest), "{family}");
+        assert_eq!((first(&s).contains("ccsch 3"), first(&b).contains("ccpcb 4")), (newest, newest), "{family}");
         assert_eq!((parse_sheet(&s, "").unwrap(), parse_board(&b, "").unwrap()), ((*p.sheets[0]).clone(), (*p.boards[0]).clone()));
     }
     // Words that look like the setting are only words.
     p.sheets[0].system_font = Default::default();
     p.sheets[0].name = "\"family\":\"Roboto\"".into();
-    assert!(!first(&sheet_text(&p.sheets[0]).unwrap()).contains(SHEET_FORMAT));
-    assert!(!sheet.contains(SHEET_FORMAT) && !board.contains("ccpcb 4"));
+    assert!(!first(&sheet_text(&p.sheets[0]).unwrap()).contains("ccsch 3"));
+    assert!(!sheet.contains("ccsch 3") && !board.contains("ccpcb 4"));
 }
 
 #[test]
@@ -855,8 +903,8 @@ fn pad_and_polygon_classes_are_one_stable_line_each() {
     // A file written before the number changed still opens; one from a later version is refused.
     let old = parse_board(&text.replacen("ccpcb 2", "ccpcb 1", 1), "board.ccpcb").unwrap();
     assert_eq!(board_text(&old).unwrap(), text);
-    let e = parse_board(&text.replacen("ccpcb 2", "ccpcb 6", 1), "board.ccpcb").unwrap_err().to_string();
-    assert!(e.contains("newer CopperCraft") && e.contains("`ccpcb 6`") && e.contains("`ccpcb 5`"), "{e}");
+    let e = parse_board(&text.replacen("ccpcb 2", "ccpcb 7", 1), "board.ccpcb").unwrap_err().to_string();
+    assert!(e.contains("newer CopperCraft") && e.contains("`ccpcb 7`") && e.contains("`ccpcb 6`"), "{e}");
 }
 
 /// A pad stays in its class only when it is still the same pad: same item id and geometry. A

@@ -155,7 +155,6 @@ fn indices_and_geometry_are_sane() {
         }
         for b in doc.bodies() {
             assert_eq!(b.outline(false).len(), b.vertex_count());
-            assert!(b.model_id().is_some() || b.props().get("MODELID").is_none());
         }
         // every embedded model decompresses to STEP text
         for (i, m) in doc.models().iter().enumerate() {

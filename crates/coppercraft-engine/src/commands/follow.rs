@@ -121,7 +121,7 @@ fn bus(points: Vec<Point>) -> sch::Kind {
 }
 
 fn signal_harness(points: Vec<Point>) -> sch::Kind {
-    sch::Kind::SignalHarness { points, name: String::new() }
+    sch::Kind::SignalHarness { points, name: String::new(), width: None }
 }
 
 /// The points of a sheet symbol, harness connector or port a line can end on, with what joins

@@ -13,10 +13,40 @@ pub fn mm(c: Coord) -> f64 {
     c as f64 / 1_000_000.0
 }
 
-/// Read a file as text, telling a folder or bytes that are not UTF-8 apart from a damaged file.
-pub fn read_text(path: &Path) -> Result<String, String> {
+/// The most bytes a KiCad file read for import may be. Large boards with filled zones reach a few
+/// hundred MB, so this leaves room for them.
+pub const MAX_FILE_BYTES: u64 = 1 << 30;
+
+/// A byte count for people, with the exact number of bytes.
+fn shown_size(bytes: u64) -> String {
+    if bytes < 1024 {
+        return format!("{bytes} bytes");
+    }
+    let (n, unit) = if bytes < 1_048_576 {
+        (bytes as f64 / 1024.0, "KB")
+    } else if bytes < 1_073_741_824 {
+        (bytes as f64 / 1_048_576.0, "MB")
+    } else {
+        (bytes as f64 / 1_073_741_824.0, "GB")
+    };
+    format!("{n:.1} {unit} ({bytes} bytes)")
+}
+
+/// Read a file as text, telling a folder, a file over `limit` bytes or bytes that are not UTF-8
+/// apart from a damaged file.
+pub fn read_text_within(path: &Path, limit: u64) -> Result<String, String> {
     if path.is_dir() {
         return Err(format!("{}: it is a folder, not a file; move or rename it, then import again", path.display()));
+    }
+    if let Ok(file) = std::fs::metadata(path)
+        && file.len() > limit
+    {
+        return Err(format!(
+            "{}: it is too large to import: {}, over the limit of {} for a KiCad file; check it is the right file, remove what you do not need in KiCad, or split it into smaller files, then import again",
+            path.display(),
+            shown_size(file.len()),
+            shown_size(limit)
+        ));
     }
     std::fs::read_to_string(path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::InvalidData {
@@ -25,6 +55,11 @@ pub fn read_text(path: &Path) -> Result<String, String> {
             format!("{}: it could not be read ({e}); restore it from a backup, or check that it is there and readable", path.display())
         }
     })
+}
+
+/// Read a KiCad file as text, refusing one over [`MAX_FILE_BYTES`] before reading it.
+pub fn read_text(path: &Path) -> Result<String, String> {
+    read_text_within(path, MAX_FILE_BYTES)
 }
 
 /// A stable UUID derived from a seed, so re-exporting the same project gives the same files.
@@ -171,5 +206,18 @@ mod tests {
     fn sanitize_names() {
         assert_eq!(sanitize("a b:c/d"), "a_b_c_d");
         assert_eq!(sanitize(""), "unnamed");
+    }
+
+    #[test]
+    fn a_file_over_the_limit_is_refused_before_reading() {
+        let path = std::env::temp_dir().join(format!("coppercraft-kicad-limit-{}", std::process::id()));
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(11).unwrap();
+        drop(file);
+        let error = read_text_within(&path, 10).unwrap_err();
+        assert!(error.contains(&path.display().to_string()) && error.contains("11 bytes") && error.contains("10 bytes") && error.contains("limit") && error.contains("import again"), "{error}");
+        std::fs::write(&path, "ok").unwrap();
+        assert_eq!(read_text_within(&path, 2).unwrap(), "ok");
+        std::fs::remove_file(&path).ok();
     }
 }

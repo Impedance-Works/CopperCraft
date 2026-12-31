@@ -106,14 +106,17 @@ fn the_last_version_is_kept_and_a_first_install_says_nothing() {
     let dir = std::env::temp_dir().join(format!("coppercraft-version-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let file = dir.join("version.txt");
-    assert_eq!(updated(&file, "0.1.2"), None, "a first install");
-    assert_eq!(updated(&file, "0.1.2"), None, "the same version again");
-    assert_eq!(updated(&file, "0.1.3"), Some("0.1.3".into()));
-    assert_eq!(updated(&file, "0.1.3"), None, "only on the first start");
+    assert!(!updated(&file, "0.1.2"), "a first install");
+    assert!(!updated(&file, "0.1.2"), "the same version again");
+    assert!(updated(&file, "0.1.3"));
+    assert!(!updated(&file, "0.1.3"), "only on the first start");
+    // Two betas of one version are told apart by their build.
+    assert!(updated(&file, "2026.12.30.624945"));
+    assert!(updated(&file, "2026.12.31.625000"));
     // It could not be kept, so it would come back at every start.
     std::fs::remove_file(&file).unwrap();
     std::fs::create_dir(&file).unwrap();
-    assert_eq!(updated(&file, "0.1.4"), None);
+    assert!(!updated(&file, "0.1.4"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -126,7 +129,8 @@ fn a_download_says_what_is_known_of_its_size() {
     assert_eq!(amount(0, None), None);
     // A total that is already passed was wrong.
     assert_eq!(amount(80 * mb, Some(74 * mb)).as_deref(), Some("80 MB so far"));
-    let text = |received, total| body(&Card::Downloading { version: "2".into(), received, total }, "1", false);
+    let view = super::super::forced("itself,current,main,release").unwrap();
+    let text = |received, total| body(&Card::Downloading { version: "0.1.3".into(), received, total }, &view, false);
     assert_eq!(text(31 * mb, Some(74 * mb)), "31 of 74 MB. You can keep working.");
     assert_eq!(text(0, None), "You can keep working.");
 }
@@ -207,20 +211,30 @@ fn words(seen: &Seen) -> Vec<&str> {
 
 #[test]
 fn each_card_says_and_offers_what_the_approved_picture_does() {
+    // The offered beta's time is shown in this computer's time zone.
+    let at = crate::version::offered("0.3.0+2026.12.30.624945").1.unwrap();
+    let built = |then: &str| format!("Built {at}. {then}");
+    let downloading = built("31 of 74 MB. You can keep working.");
+    let ready = built("It installs when you quit. You are asked about unsaved work first.");
+    let offered = built("It asks for your password. You can keep working.");
+    let installing = built("You can keep working.");
+    let installed = built("Restart to use it.");
+    let not_installed = built("Another program is installing software, so try again when it has finished. You can also run:");
+    let by_system = built("Your software updater installs it, or run:");
     let cases: &[(&str, &[&str])] = &[
         ("itself,checking,staging,beta", &["Checking for updates"]),
-        ("itself,current,staging,beta", &["CopperCraft is up to date", "Beta 2026.12.24.3410"]),
+        ("itself,current,staging,beta", &["CopperCraft is up to date", "0.3.0 beta"]),
         ("itself,current,main,release", &["CopperCraft is up to date", "0.1.2"]),
-        ("itself,downloading,staging,beta", &["Downloading 2026.12.24.3412", "31 of 74 MB. You can keep working."]),
+        ("itself,downloading,staging,beta", &["Downloading 0.3.0 beta", &downloading]),
         ("itself,downloading-unknown,main,release", &["Downloading 0.1.3", "31 MB so far. You can keep working."]),
-        ("itself,ready,staging,beta", &["2026.12.24.3412 is ready", "It installs when you quit. You are asked about unsaved work first.", "Restart to Update", "Later"]),
-        ("itself,updated,staging,beta", &["Updated to 2026.12.24.3410", "What's New"]),
+        ("itself,ready,staging,beta", &["0.3.0 beta is ready", &ready, "Restart to Update", "Later"]),
+        ("itself,updated,staging,beta", &["Updated to 0.3.0 beta", "Built 30 December 2026, 6:12 pm", "What's New"]),
         ("itself,failed,staging,beta", &["Could not check for updates", "No connection.", "Try Again"]),
-        ("system,offered,staging,beta", &["2026.12.24.3412 is available", "It asks for your password. You can keep working.", "Update", "Later"]),
-        ("system,installing,staging,beta", &["Installing 2026.12.24.3412", "You can keep working."]),
-        ("system,installed,staging,beta", &["2026.12.24.3412 is installed", "Restart to use it.", "Restart", "Later"]),
-        ("system,not-installed,staging,beta", &["Could not install 2026.12.24.3412", "Another program is installing software, so try again when it has finished. You can also run:", UPGRADE, "Copy Command"]),
-        ("system-manual,offered,staging,beta", &["2026.12.24.3412 is available", "Your software updater installs it, or run:", UPGRADE, "Copy Command"]),
+        ("system,offered,staging,beta", &["0.3.0 beta is available", &offered, "Update", "Later"]),
+        ("system,installing,staging,beta", &["Installing 0.3.0 beta", &installing]),
+        ("system,installed,staging,beta", &["0.3.0 beta is installed", &installed, "Restart", "Later"]),
+        ("system,not-installed,staging,beta", &["Could not install 0.3.0 beta", &not_installed, UPGRADE, "Copy Command"]),
+        ("system-manual,offered,staging,beta", &["0.3.0 beta is available", &by_system, UPGRADE, "Copy Command"]),
         ("system-no-source,current,main,release", &["Could not check for updates", "The CopperCraft software source is not on this computer. Preferences > General shows how to add it.", "Try Again"]),
         ("never,ready,main,release", &[]),
         ("itself,unchecked,main,release", &[]),

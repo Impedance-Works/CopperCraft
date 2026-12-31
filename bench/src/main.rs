@@ -21,10 +21,13 @@ The coppercraft-cli binary for agents is COPPERCRAFT_CLI, else the one beside co
 (cargo build -p coppercraft-cli).
 ";
 
-fn flag(args: &mut Vec<String>, name: &str) -> Option<String> {
-    let i = args.iter().position(|a| a == name)?;
+fn flag(args: &mut Vec<String>, name: &str) -> Result<Option<String>, String> {
+    let Some(i) = args.iter().position(|a| a == name) else { return Ok(None) };
     args.remove(i);
-    (i < args.len()).then(|| args.remove(i))
+    if args.get(i).is_none_or(|v| v.starts_with("--")) {
+        return Err(format!("{name} needs a value: write `{name} <value>`, or leave {name} out"));
+    }
+    Ok(Some(args.remove(i)))
 }
 
 fn main() {
@@ -54,11 +57,14 @@ fn cli() -> Result<PathBuf, String> {
 }
 
 fn run(args: &mut Vec<String>) -> Result<(), String> {
-    let agent = flag(args, "--agent");
-    let only = flag(args, "--only");
-    let out = PathBuf::from(flag(args, "--out").unwrap_or_else(|| "bench-out".into()));
-    let root = flag(args, "--specs").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("specs"));
-    let timeout = Duration::from_secs(flag(args, "--timeout").and_then(|t| t.parse().ok()).unwrap_or(1800));
+    let agent = flag(args, "--agent")?;
+    let only = flag(args, "--only")?;
+    let out = PathBuf::from(flag(args, "--out")?.unwrap_or_else(|| "bench-out".into()));
+    let root = flag(args, "--specs")?.map(PathBuf::from).unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("specs"));
+    let timeout = match flag(args, "--timeout")? {
+        Some(t) => Duration::from_secs(t.parse().map_err(|_| format!("--timeout needs a whole number of seconds, not `{t}`"))?),
+        None => Duration::from_secs(1800),
+    };
     let mut results = vec![];
     let mut total = 0.0;
     for spec in specs(&root)?.into_iter().filter(|s| only.as_deref().is_none_or(|o| o == s.id)) {
@@ -127,5 +133,28 @@ fn run_agent(cmd: &str, spec: &Spec, dir: &Path, project: &Path, timeout: Durati
             return Err(format!("the agent took longer than {} s and was stopped", timeout.as_secs()));
         }
         std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(words: &[&str]) -> Vec<String> {
+        words.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_flag_without_a_value_is_refused() {
+        for words in [&["run", "--out"][..], &["run", "--timeout"], &["run", "--out", "--only", "led"]] {
+            let e = run(&mut args(words)).unwrap_err();
+            assert!(e.contains("needs a value"), "{words:?}: {e}");
+        }
+    }
+
+    #[test]
+    fn timeout_must_be_seconds() {
+        let e = run(&mut args(&["run", "--timeout", "soon", "--only", "none"])).unwrap_err();
+        assert!(e.contains("--timeout") && e.contains("seconds"), "{e}");
     }
 }

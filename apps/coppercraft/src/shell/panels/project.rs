@@ -88,7 +88,7 @@ impl Shell {
 
     /// No document tab is open (the editor keeps the first document behind an empty page).
     pub(in crate::shell) fn pn_none_open(&self) -> bool {
-        self.docs.iter().all(|d| d.page.design().is_some_and(|i| self.pn_doc_id(d.kind, i).is_some_and(|id| self.pn.closed.contains(&id))))
+        self.docs.iter().all(|d| d.sheet().or(d.board()).is_some_and(|i| self.pn_doc_id(d.kind, i).is_some_and(|id| self.pn.closed.contains(&id))))
     }
 
     pub(in crate::shell) fn pn_doc_id(&self, kind: DocKind, i: usize) -> Option<u64> {

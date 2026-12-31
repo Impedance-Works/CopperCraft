@@ -382,7 +382,7 @@ fn a_layer_stack_asks_for_its_board_unless_that_stays_open() {
     close_stack(&mut rig);
     assert!(!rig.asks(), "the board's own tab still shows the change");
     let board = rig.doc("Board");
-    let id = rig.s.pn_doc_id(DocKind::Pcb, rig.s.docs[board].page.design().unwrap()).unwrap();
+    let id = rig.s.pn_doc_id(DocKind::Pcb, rig.s.docs[board].board().unwrap()).unwrap();
     rig.s.pn.closed.insert(id);
     rig.s.rebuild_docs();
     close_stack(&mut rig);
