@@ -14,6 +14,43 @@ pub fn all() -> Vec<&'static Command> {
     vec![&EXPORT_STEP]
 }
 
+/// Write one file through `write` into a temporary file beside `path`, then rename it into place.
+/// A failed write leaves no file at `path` and nothing beside it. A preview writes no folder and
+/// removes the temporary file. Returns the writer's result and whether a file was there before.
+fn write_beside<T>(path: &std::path::Path, preview: bool, write: impl FnOnce(&mut dyn std::io::Write) -> Result<T, String>) -> Result<(T, bool), Error> {
+    let folder = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+    let folder = folder.ancestors().find(|d| !d.as_os_str().is_empty() && d.is_dir()).unwrap_or(std::path::Path::new("."));
+    let prefix = format!(".{}.", path.file_name().unwrap_or_default().to_string_lossy());
+    // A temporary file is private to its owner unless told otherwise; the system's umask still applies.
+    #[cfg(unix)]
+    let mut temp = tempfile::Builder::new().prefix(&prefix).permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666)).tempfile_in(folder).map_err(|e| Error::Refused(format!("could not make a temporary file for {}: {e}", path.display())))?;
+    #[cfg(not(unix))]
+    let mut temp = tempfile::Builder::new().prefix(&prefix).tempfile_in(folder).map_err(|e| Error::Refused(format!("could not make a temporary file for {}: {e}", path.display())))?;
+    if let Ok(metadata) = path.metadata() {
+        temp.as_file().set_permissions(metadata.permissions()).map_err(|e| Error::Refused(format!("could not write {}: {e}", path.display())))?;
+    }
+    let made = {
+        let mut file = std::io::BufWriter::new(temp.as_file_mut());
+        let made = write(&mut file);
+        made.and_then(|v| file.flush().map(|_| v).map_err(|e| format!("could not write {}: {e}", path.display())))
+    }
+    .map_err(Error::Refused)?;
+    if preview {
+        return Ok((made, path.is_file()));
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => return Err(Error::Refused(format!("nothing was written: {} is a link to a file elsewhere; put the file itself there, or export to another folder", path.display()))),
+        Ok(m) if !m.is_file() => return Err(Error::Refused(format!("nothing was written: {} is not a file; move it away or export to another folder", path.display()))),
+        _ => {}
+    }
+    if let Some(parent) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|e| Error::Refused(format!("could not make {}: {e}", parent.display())))?;
+    }
+    let replaces = path.is_file();
+    temp.persist(path).map_err(|e| Error::Refused(format!("could not write {}: {}", path.display(), e.error)))?;
+    Ok((made, replaces))
+}
+
 #[derive(Deserialize)]
 struct A {
     #[serde(default)]
@@ -43,12 +80,10 @@ cmd!(EXPORT_STEP, "export.step", "STEP 3D Model", "Write the assembled board `bo
         let name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
         // A board that cannot be exported says why in its own words, not as a failed write.
         let mut refused = None;
-        let made = super::staged::export(&dir, &[], a.preview, |out| {
-            let not_written = |e: std::io::Error| format!("could not write {}: {e}", path.display());
-            let mut file = std::io::BufWriter::new(std::fs::File::create(out.join(&name)).map_err(not_written)?);
+        let made = write_beside(&path, a.preview, |out| {
             let models = coppercraft_models::StepModels::new(&p);
-            coppercraft_outjob::step::write_to(&p, a.board, variant.as_deref(), &coppercraft_outjob::ipc2581::now(), &mut warnings, &models, &mut file).map_err(|e| match e {
-                Failed::Write(e) => not_written(e),
+            coppercraft_outjob::step::write_to(&p, a.board, variant.as_deref(), &coppercraft_outjob::ipc2581::now(), &mut warnings, &models, out).map_err(|e| match e {
+                Failed::Write(e) => format!("could not write {}: {e}", path.display()),
                 Failed::Refused(why) => {
                     refused = Some(why);
                     String::new()
@@ -58,7 +93,8 @@ cmd!(EXPORT_STEP, "export.step", "STEP 3D Model", "Write the assembled board `bo
         if let Some(why) = refused {
             return Err(Error::Refused(why));
         }
-        let (step, list, _) = made?;
+        let (step, replaces) = made?;
+        let list = vec![json!({"name": name.to_string_lossy().into_owned(), "bytes": step.bytes, "replaces": replaces})];
         let mut out = json!({"path": path, "bytes": step.bytes, "solids": step.solids, "variant": variant, "warnings": warnings, "dir": dir, "list": list});
         if a.preview {
             out["preview"] = json!(true);
@@ -69,6 +105,34 @@ cmd!(EXPORT_STEP, "export.step", "STEP 3D Model", "Write the assembled board `bo
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use std::io::Write;
+
+    #[test]
+    fn a_failed_step_write_leaves_no_partial_file_and_writes_beside_the_target() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-step-beside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("board.step");
+        std::fs::write(&file, "old").unwrap();
+        let result = super::write_beside::<()>(&file, false, |out| {
+            let names: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+            assert!(names.iter().any(|n| n.starts_with(".board.step.")), "the temporary file is not beside the target: {names:?}");
+            out.write_all(b"partial").unwrap();
+            Err("disk full".into())
+        });
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"old", "the old file changed");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "a temporary or partial file was left beside the target");
+        let (_, replaces) = super::write_beside(&file, false, |out| out.write_all(b"whole").map_err(|e| e.to_string())).unwrap();
+        assert!(replaces);
+        assert_eq!(std::fs::read(&file).unwrap(), b"whole");
+        let new_dir = dir.join("new");
+        let new_file = new_dir.join("board.step");
+        let (_, replaces) = super::write_beside(&new_file, true, |out| out.write_all(b"preview").map_err(|e| e.to_string())).unwrap();
+        assert!(!replaces && !new_dir.exists(), "a preview wrote a folder");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn step_of_the_led_board() {
