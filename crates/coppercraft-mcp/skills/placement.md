@@ -107,6 +107,9 @@ the fab's smallest), then goes to free space with a line to its part; parts pack
 `no_room` lists what fits nowhere. Run it again after moving parts: callouts that no longer fit are made afresh, and the rest stays
 (Edit > Align > Tidy Silkscreen in the app). `pcb.designators.tidy` only moves designators, each to the best clear spot beside its part.
 design.check warns (`designators`) when one lies on another part or on pads.
+Dragging a part or running Update PCB also moves a designator that lands on another part or on pads to a clear spot
+beside its own part, at its size and reading direction, unless it was placed by hand; one with no clear spot stays where
+it is and `design.check` keeps reporting it. The move is part of the same undo step.
 Move or turn one by hand: `pcb.text.move {"board": 0, "designator": "J1", "at": ["11.5mm", "5mm"], "rotation": 90}` (`"which": "comment"` for its value).
 A place or angle set by hand stays: both leave it (listed in `by_hand`) unless `designators` names the part. `"reset": true`
 (or `pcb.text.set {"items": [...], "autoposition": true}`) puts it back beside its part.

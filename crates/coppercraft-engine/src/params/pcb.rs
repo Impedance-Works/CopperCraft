@@ -135,7 +135,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("schematic", Kind::Text, false, "Designator of the schematic component; leave it out to remove the link."),
         ] }),
         "pcb.update_from_schematic" => Some(const { &[
-            p("board", Kind::Whole, false, "Board index; default 0."),
+            p("board", Kind::Whole, false, "Board index; default 0. Crowded designators not placed by hand are moved clear beside their part."),
             p("grid", Kind::Length, false, "Spacing of the origins of newly placed parts; default 0.5 mm."),
             p("preview", Kind::Yes, false, "List the changes without making them; default false."),
             p("leave_out", Kind::Any, false, "List of change ids or kinds to skip; default leave none out."),
@@ -253,7 +253,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("autoposition", Kind::Yes, false, "Put the text back beside its part; default keep it as it is."),
         ] }),
         "pcb.drag" => Some(const { &[
-            p("items", Kind::Any, false, "List of items as [{in: \"board\"|\"part\", ...}]; default the selection."),
+            p("items", Kind::Any, false, "List of items as [{in: \"board\"|\"part\", ...}]; default the selection. A dragged part sets a crowded designator not placed by hand clear beside itself."),
             p("dx", Kind::Length, true, "How far to drag along X."),
             p("dy", Kind::Length, true, "How far to drag along Y."),
             p("mode", Kind::Choice(&["walkaround", "shove", "stop", "ignore"]), false, "How to get past other copper; default walkaround."),

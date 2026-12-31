@@ -125,4 +125,91 @@ mod tests {
     fn to_mm_str(v: i64) -> String {
         format!("{}mm", v as f64 / 1e6)
     }
+
+    fn label(s: &Session, designator: &str) -> (coppercraft_model::geom::Point, f64, i64) {
+        let c = s.project.boards[0].components.iter().find(|c| c.designator == designator).unwrap();
+        c.footprint.items.iter().find_map(|i| match &i.kind {
+            coppercraft_model::pcb::Kind::Text(t) if t.layer == coppercraft_model::pcb::Layer::TopOverlay && t.text == designator => Some((t.at, t.angle, t.height)),
+            _ => None,
+        }).unwrap()
+    }
+
+    fn set_label(s: &mut Session, designator: &str, at: coppercraft_model::geom::Point) {
+        let c = s.project.boards[0].components.iter_mut().find(|c| c.designator == designator).unwrap();
+        let t = c.footprint.items.iter_mut().find_map(|i| match &mut i.kind {
+            coppercraft_model::pcb::Kind::Text(t) if t.layer == coppercraft_model::pcb::Layer::TopOverlay && t.text == designator => Some(t),
+            _ => None,
+        }).unwrap();
+        t.at = at;
+    }
+
+    fn crowded(s: &Session, designator: &str) -> bool {
+        super::silk::crowded(&s.project.boards[0]).iter().any(|v| v["designator"].as_str() == Some(designator))
+    }
+
+    fn drag_part(s: &mut Session, designator: &str, dx: i64) {
+        let id = s.project.boards[0].components.iter().find(|c| c.designator == designator).unwrap().id.0;
+        s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": id}], "dx": dx, "dy": 0})).unwrap();
+    }
+
+    fn two_parts() -> Session {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["600mil", "2100mil"], "designator": "R1"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["600mil", "1800mil"], "designator": "R2"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["30mm", "20mm"]})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        s.run("pcb.component.place", json!({"board": 0, "designator": "R1", "at": ["10mm", "10mm"]})).unwrap();
+        s.run("pcb.component.place", json!({"board": 0, "designator": "R2", "at": ["10mm", "12.2mm"]})).unwrap();
+        s
+    }
+
+    #[test]
+    fn a_dragged_part_sets_its_crowded_designator_clear_in_the_same_step() {
+        let mut s = two_parts();
+        set_label(&mut s, "R1", coppercraft_model::geom::pt(coppercraft_model::geom::mm(-0.5), coppercraft_model::geom::mm(1.8)));
+        assert!(crowded(&s, "R1"));
+        let before = label(&s, "R1");
+        let part = s.project.boards[0].components.iter().find(|c| c.designator == "R1").unwrap().placement.at;
+        drag_part(&mut s, "R1", 50_000);
+        assert!(!crowded(&s, "R1"), "{:?}", super::silk::crowded(&s.project.boards[0]));
+        let after = label(&s, "R1");
+        assert_ne!(after.0, before.0, "the label moved relative to its part");
+        assert_eq!((after.1, after.2), (before.1, before.2), "size and reading direction stay");
+        s.undo();
+        assert_eq!(s.project.boards[0].components.iter().find(|c| c.designator == "R1").unwrap().placement.at, part);
+        assert_eq!(label(&s, "R1"), before);
+    }
+
+    #[test]
+    fn a_designator_placed_by_hand_is_left_where_it_is() {
+        let mut s = two_parts();
+        s.run("pcb.text.move", json!({"board": 0, "designator": "R1", "at": ["9.5mm", "11.8mm"]})).unwrap();
+        assert!(crowded(&s, "R1"));
+        let before = label(&s, "R1");
+        drag_part(&mut s, "R1", 50_000);
+        assert_eq!(label(&s, "R1"), before);
+        assert!(crowded(&s, "R1"));
+        s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+        assert_eq!(label(&s, "R1"), before);
+        assert!(crowded(&s, "R1"));
+    }
+
+    #[test]
+    fn a_crowded_designator_with_no_free_spot_stays_where_it_is() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["600mil", "2100mil"], "designator": "R1"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": ["9.6mm", "9.6mm"], "b": ["10.4mm", "10.4mm"]})).unwrap();
+        s.run("pcb.component.place", json!({"board": 0, "designator": "R1", "at": ["10mm", "10mm"]})).unwrap();
+        set_label(&mut s, "R1", coppercraft_model::geom::pt(coppercraft_model::geom::mm(-0.5), coppercraft_model::geom::mm(-0.5)));
+        assert!(crowded(&s, "R1"));
+        let before = label(&s, "R1");
+        drag_part(&mut s, "R1", 50_000);
+        assert_eq!(label(&s, "R1"), before);
+        assert!(crowded(&s, "R1"));
+    }
 }
