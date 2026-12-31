@@ -575,7 +575,7 @@ pub(super) fn drag_tracks(s: &mut Session, board: usize, what: Dragging, lands: 
                     None => (*a, *b) = (to[0], to[1]),
                 }
                 // A track that has shrunk to nothing joins nothing.
-                if whole.is_some() && a == b {
+                if a == b {
                     gone.push(items[j].id);
                 }
             }

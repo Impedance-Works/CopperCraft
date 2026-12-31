@@ -106,20 +106,24 @@ impl Room {
     }
 
     /// The track or arc of the other half of a pair, on `net`, that the lines `now` would come closer
-    /// to than `gap`, the rules' gap, or than the lines `was` were to that half when that is less.
-    /// `rounding` is what the corners may take of it.
+    /// to than the lines `was` were to it. `rounding` is what the corners may take of it, and `gap`
+    /// is how near the rules' gap reaches. Pieces that moved too (`gone`) do not count.
     pub fn narrowed(&self, like: Id, (was, now): (&Lines, &Lines), gone: &HashSet<Id>, (net, gap): (NetId, Coord), rounding: f64) -> Option<ItemRef> {
         let layer = self.item(like)?.layer?;
         let was: Vec<Shape> = was.iter().map(|((a, b), w)| Shape::capsule(*a, *b, *w)).collect();
         let before = |o: &Ob| was.iter().map(|w| distance(w, &o.shape).0).fold(f64::INFINITY, f64::min);
         let wiring = |o: &&Ob| o.layer == Some(layer) && o.net == Some(net) && o.info.is_some_and(|i| matches!(self.ix.world.infos[i].kind, ObjectKind::Track | ObjectKind::Arc));
-        let had = std::cell::LazyCell::new(|| self.ix.obs.iter().filter(wiring).map(before).fold(f64::INFINITY, f64::min));
+        let stays = |o: &&Ob| wiring(o) && !o.src.is_some_and(|s| gone.contains(&self.board.items[s].id));
+        let had = self.ix.obs.iter().filter(stays).map(before).fold(f64::INFINITY, f64::min);
+        if !had.is_finite() {
+            return None;
+        }
+        let reach = (had.max(gap as f64) + rounding).ceil() as Coord + 2;
         now.iter().find_map(|&((a, b), width)| {
             let new = Shape::capsule(a, b, width);
-            let stays = |o: &&Ob| wiring(o) && !o.src.is_some_and(|s| gone.contains(&self.board.items[s].id));
-            self.ix.near(layer, new.bbox.inflate(gap)).map(|o| &self.ix.obs[o]).filter(stays).find(|o| {
+            self.ix.near(layer, new.bbox.inflate(reach)).map(|i| &self.ix.obs[i]).filter(stays).find(|o| {
                 let d = distance(&new, &o.shape).0;
-                d + rounding < gap as f64 && d + 2.0 < before(o) && d + rounding < *had
+                d + rounding < had && d + 2.0 < before(o)
             })?.key.clone()
         })
     }
