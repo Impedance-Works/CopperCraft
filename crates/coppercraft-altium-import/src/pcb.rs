@@ -557,6 +557,20 @@ pub(crate) fn stack_rows(d: &PcbDoc, cx: &Ctx) -> StackRead {
     out
 }
 
+/// Altium checks only the kinds it has rules for. A disabled rule keeps our DRC from filling in a
+/// default for the rest, so the imported board passes what it passed in Altium: one for each kind
+/// that is not in `rules`.
+pub(crate) fn fillers(rules: &[Rule]) -> Vec<Rule> {
+    let kinds = [RuleKind::MinimumAnnularRing, RuleKind::BoardOutlineClearance, RuleKind::HoleSize, RuleKind::Width, RuleKind::Clearance, RuleKind::ShortCircuit, RuleKind::UnRoutedNet];
+    let missing = kinds.into_iter().filter(|k| !rules.iter().any(|r| r.kind() == *k));
+    (rules.len() as i64 + 1..).zip(missing).map(|(n, kind)| {
+        let mut r = Rule::new(kind.clone(), &format!("{kind}_NotInAltium"), n);
+        r.set_enabled(false);
+        r.set("COMMENT", "Not checked in the Altium design. Enable it to check this board for it.");
+        r
+    }).collect()
+}
+
 /// The stack, with a warning for all of it the file did not say.
 fn stack(d: &PcbDoc, cx: &Ctx, warnings: &mut Vec<String>) -> LayerStack {
     let r = stack_rows(d, cx);
@@ -738,16 +752,8 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
             r.set(coppercraft_model::impedance::BASIS, basis);
         }
     }
-    // Altium checks only the kinds it has rules for. A disabled rule keeps our DRC from filling in
-    // a default for the rest, so the imported board passes what it passed in Altium.
-    for kind in [RuleKind::MinimumAnnularRing, RuleKind::BoardOutlineClearance, RuleKind::HoleSize, RuleKind::Width, RuleKind::Clearance, RuleKind::ShortCircuit, RuleKind::UnRoutedNet] {
-        if !b.rules.iter().any(|r| r.kind() == kind) {
-            let mut r = Rule::new(kind.clone(), &format!("{kind}_NotInAltium"), b.rules.len() as i64 + 1);
-            r.set_enabled(false);
-            r.set("COMMENT", "Not checked in the Altium design. Enable it to check this board for it.");
-            b.rules.push(r);
-        }
-    }
+    let missing = fillers(&b.rules);
+    b.rules.extend(missing);
     batch_drc(d, &mut b.rules);
 
     // Components and their frames.

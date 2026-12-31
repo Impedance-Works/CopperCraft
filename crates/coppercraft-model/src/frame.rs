@@ -272,6 +272,16 @@ impl Template {
         self.coppercraft_logo || self.objects.iter().any(|o| matches!(o, Object::Row(r) if r.cells.iter().any(|c| c.logo == Some(Art::ProjectOrMark))))
     }
 
+    /// Whether the title block has a place for the drawing notes (`{Note1}`...).
+    pub fn shows_notes(&self) -> bool {
+        let names_one = |text: &str| text.split('{').skip(1).any(|f| f.split_once('}').is_some_and(|(name, _)| in_list(name, "note")));
+        self.objects.iter().any(|o| match o {
+            Object::Row(r) => r.list.eq_ignore_ascii_case("note") || r.cells.iter().any(|c| names_one(&c.text)),
+            Object::Text { text, .. } => names_one(text),
+            _ => false,
+        })
+    }
+
     /// The template's rows laid out as the column of `sheet`, when it is a column.
     fn lay(&self, sheet: &Sheet, f: &Fields) -> Option<column::Laid> {
         let c = self.column.as_ref()?;

@@ -138,11 +138,87 @@ fn an_object_unlike_all_on_its_sheet_is_written() {
     assert!(items.iter().any(|i| matches!(&i.kind, Kind::NetLabel(l) if l.text == "OUT")));
 }
 
+/// A part from Altium with a Value and no Comment is left as it is when nothing was edited.
+#[test]
+fn an_unchanged_value_only_part_keeps_the_file_it_came_from() {
+    use coppercraft_altium::ole::Stream;
+    use coppercraft_altium::sch::{Record as R, RecordStream};
+    let dir = folder("value-only");
+    std::fs::create_dir_all(&dir).unwrap();
+    let rec = |s: &str| R::from_payload(0, format!("{s}\0").into_bytes());
+    let records = [
+        "|HEADER=Protel for Windows - Schematic Capture Binary File Version 5.0|",
+        "|RECORD=31|FONTIDCOUNT=1|SIZE1=10|FONTNAME1=Arial|",
+        "|RECORD=1|LIBREFERENCE=X|PARTCOUNT=2|CURRENTPARTID=1|LOCATION.X=500|LOCATION.Y=100|",
+        "|RECORD=34|OWNERINDEX=1|NAME=Designator|TEXT=R1|",
+        "|RECORD=41|OWNERINDEX=1|OWNERPARTID=-1|NAME=Value|TEXT=10k|",
+    ].map(rec).to_vec();
+    let bytes = Compound { streams: vec![Stream { path: "/FileHeader".into(), data: RecordStream { records, trailing: vec![] }.encode().unwrap() }], ..Compound::default() }
+        .to_bytes()
+        .unwrap();
+    let path = dir.join("Main.SchDoc");
+    std::fs::write(&path, &bytes).unwrap();
+    let p = import(&path).unwrap().project;
+    let (files, report) = coppercraft_altium_import::writeback::render(&p, &path).unwrap();
+    assert!(report.changed.is_empty() && report.added.is_empty() && report.warnings.is_empty(), "{:?}", report.warnings);
+    assert!(files.is_empty() || files[0].1 == bytes, "an untouched part changes no record");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A part placed beside one from Altium that has no Comment gets one, though the record it could
+/// be copied from has none.
+#[test]
+fn a_part_added_beside_one_with_no_comment_gets_the_value_as_comment() {
+    let dir = folder("added-value");
+    let (mut p, src) = original(&dir.join("in"));
+    p.sheets[0].items.push(part(500, "R1").into());
+    let first = dir.join("first");
+    export(&p, &src, &first).unwrap();
+    let path = first.join("Top.SchDoc");
+    let mut doc = SchDoc::read(&path).unwrap();
+    let at = doc.objects().iter().position(|r| r.get_str("NAME").is_some_and(|n| n == "Comment")).unwrap();
+    doc.header.records.remove(at + 1);
+    for r in doc.objects_mut() {
+        if let Some(owner) = r.owner_index().filter(|&o| o > at) {
+            r.set("OWNERINDEX", (owner - 1).to_string());
+        }
+    }
+    doc.write(&path).unwrap();
+
+    let src = first.join("P.PrjPcb");
+    let mut p = import(&src).unwrap().project;
+    // A copy of R1, as copy and paste makes it, moved aside.
+    let copy = p.sheets[0].items.iter().find(|i| matches!(i.kind, Kind::Component(_))).unwrap();
+    let mut copy = (**copy).clone();
+    (copy.id, copy.origin) = (Id(1 << 31), None);
+    if let Kind::Component(c) = &mut copy.kind {
+        c.designator = "R2".into();
+        c.unique_id = String::new();
+        c.placement.at = pt(100 * MM, 100 * MM);
+    }
+    p.sheets[0].items.push(copy.into());
+    let to = dir.join("out");
+    export(&p, &src, &to).unwrap();
+    let back = import(&to.join("P.PrjPcb")).unwrap().project;
+    let comment = |d: &str| back.sheets[0].items.iter().find_map(|i| match &i.kind {
+        Kind::Component(c) if c.designator == d => Some(coppercraft_model::param(&c.params, "Comment").map(str::to_string)),
+        _ => None,
+    });
+    assert_eq!(comment("R1"), Some(None), "the part that was there is left as it was");
+    assert_eq!(comment("R2"), Some(Some("=Value".into())));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Each public project with a new sheet: its other files change only by the new sheet symbol.
 /// Only counts are printed.
 #[test]
 fn corpus_projects_take_a_new_sheet() {
-    for prj in coppercraft_altium::corpus_files(&["PrjPcb"]) {
+    let files = coppercraft_altium::corpus_files(&["PrjPcb"]);
+    if files.is_empty() {
+        coppercraft_skips::skip("corpus_projects_take_a_new_sheet", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for prj in files {
         let dir = folder("corpus");
         let mut p = import(&prj).unwrap().project;
         let n = p.sheets.len();

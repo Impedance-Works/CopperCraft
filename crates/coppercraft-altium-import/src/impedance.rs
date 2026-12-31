@@ -10,9 +10,9 @@ pub use coppercraft_model::impedance::profile_guid;
 use coppercraft_model::impedance::{BASIS, ImpedanceProfile};
 use coppercraft_model::rules::{Rule, RuleKind};
 
-/// Put `profiles` in a Board6 record: id, name, target and whether it is a pair. Altium keeps
-/// each profile's per-layer widths in `V9_TRACEIMPEDANCEn_*` keys tied to its V9 stack, which
-/// files we write do not have; Altium solves those again from the stack.
+/// Put `profiles` in a Board6 record: id, name, target and whether it is a pair. Each profile's
+/// widths per layer are in `V9_TRACEIMPEDANCEn_*` keys, written with the stack of a new file
+/// (`writeback/stack_v8.rs`).
 pub fn write_profiles(board: &mut PropRecord, profiles: &[ImpedanceProfile]) {
     for (i, p) in profiles.iter().enumerate() {
         let name = p.name.replace('|', "/");
@@ -22,7 +22,6 @@ pub fn write_profiles(board: &mut PropRecord, profiles: &[ImpedanceProfile]) {
         board.set(&k("DISPLAY_NAME"), &format!("{}{} ({name})", if p.differential { 'D' } else { 'S' }, p.target.round()));
         board.set(&k("IMPEDANCE"), &format!("{:.6}", p.target));
         board.set(&k("ISDIFFPAIR"), if p.differential { "TRUE" } else { "FALSE" });
-        board.set(&k("IMPEDANCE_TOLERANCE"), "10.000000");
     }
 }
 

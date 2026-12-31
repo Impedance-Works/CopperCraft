@@ -235,7 +235,12 @@ fn a_pad_added_to_a_part_is_written() {
 /// record as it was. Only counts are printed.
 #[test]
 fn corpus_parts_are_deleted_and_swapped() {
-    for prj in coppercraft_altium::corpus_files(&["PrjPcb"]) {
+    let files = coppercraft_altium::corpus_files(&["PrjPcb"]);
+    if files.is_empty() {
+        coppercraft_skips::skip("corpus_parts_are_deleted_and_swapped", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for prj in files {
         let mut p = import(&prj).unwrap().project;
         let Some(b) = p.boards.first_mut().filter(|b| b.components.len() > 4) else { continue };
         let folder = prj.parent().unwrap();

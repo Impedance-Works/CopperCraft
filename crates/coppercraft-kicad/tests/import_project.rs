@@ -28,8 +28,12 @@ fn pictures_of_plots_are_painted_in_the_order_of_the_file() {
 #[test]
 fn the_corpus_plots_as_kicad_plots_it() {
     let boards = corpus();
-    let (Some(cli), false) = (kicad_cli(), boards.is_empty()) else {
-        eprintln!("SKIPPED: needs kicad-cli and COPPERCRAFT_KICAD_CORPUS");
+    if boards.is_empty() {
+        coppercraft_skips::skip("the_corpus_plots_as_kicad_plots_it", "COPPERCRAFT_KICAD_CORPUS");
+        return;
+    }
+    let Some(cli) = kicad_cli() else {
+        coppercraft_skips::skip("the_corpus_plots_as_kicad_plots_it", "kicad-cli");
         return;
     };
     let (mut compared, mut upgraded, mut skipped, mut failed) = (0, 0, 0, vec![]);
@@ -109,7 +113,7 @@ fn ink(l: &coppercraft_gerber::read::Layer, c: Point, reach: i64) -> Option<Rect
 #[test]
 fn texts_stand_where_kicad_puts_them() {
     let Some(cli) = kicad_cli() else {
-        eprintln!("SKIPPED: needs kicad-cli");
+        coppercraft_skips::skip("texts_stand_where_kicad_puts_them", "kicad-cli");
         return;
     };
     let (mut body, mut cells) = (String::new(), vec![]);
@@ -172,7 +176,7 @@ fn pad_node(shape: &str, more: &str, layers: &str, hole: bool, angle: f64, n: us
 #[test]
 fn pads_of_every_shape_plot_as_kicad_plots_them() {
     let Some(cli) = kicad_cli() else {
-        eprintln!("SKIPPED: needs kicad-cli");
+        coppercraft_skips::skip("pads_of_every_shape_plot_as_kicad_plots_them", "kicad-cli");
         return;
     };
     let custom = "(options (clearance outline) (anchor circle)) (primitives (gr_poly (pts (xy 0 0) (xy 2 0.4) (xy 1.5 1.8)) (width 0.2) (fill yes)) (gr_line (start 0 0) (end -2 -1) (width 0.3)) (gr_circle (center 0 -2) (end 0.5 -2) (width 0.2) (fill none)) (gr_arc (start 1 -2) (mid 1.7 -1.7) (end 2 -1) (width 0.25)))";
@@ -230,7 +234,7 @@ fn pads_of_every_shape_plot_as_kicad_plots_them() {
 #[test]
 fn letters_of_outline_fonts_plot_as_kicad_plots_them() {
     let Some(cli) = kicad_cli() else {
-        eprintln!("SKIPPED: needs kicad-cli");
+        coppercraft_skips::skip("letters_of_outline_fonts_plot_as_kicad_plots_them", "kicad-cli");
         return;
     };
     let text = |kind: &str, layer: &str, justify: &str, at: &str, n: usize| format!("({kind} \"Bog 8\" (at {at}) (layer \"{layer}\") (uuid \"00000000-0000-4000-8000-{n:012}\") (effects (font (face \"No Such Font\") (size 3 3) (thickness 0.3)) {justify}))\n");
@@ -262,7 +266,7 @@ fn letters_of_outline_fonts_plot_as_kicad_plots_them() {
 #[test]
 fn smoothed_zones_pour_as_kicad_pours_them() {
     let Some(cli) = kicad_cli() else {
-        eprintln!("SKIPPED: needs kicad-cli");
+        coppercraft_skips::skip("smoothed_zones_pour_as_kicad_pours_them", "kicad-cli");
         return;
     };
     let shapes = [

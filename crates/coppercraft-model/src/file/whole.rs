@@ -220,7 +220,8 @@ pub fn is_leftover(name: &str) -> bool {
     let ext = ext.to_ascii_lowercase();
     let hash = || stem.len() == 64 && stem.bytes().all(|b| b.is_ascii_hexdigit());
     let ours = match ext.as_str() {
-        "ccprj" | "ccsch" | "ccpcb" | "cceco" | "cclib" => true,
+        "ccprj" | "ccsch" | "ccpcb" | "cceco" | "cclib" | "ccset" => true,
+        "kicad_pro" | "kicad_pcb" | "kicad_sch" | "kicad_dru" | "kicad_sym" | "kicad_mod" | "kicad_wks" => true,
         "png" => inner == super::LOGO_FILE || hash(),
         "step" => hash(),
         // An export to Altium writes these.
