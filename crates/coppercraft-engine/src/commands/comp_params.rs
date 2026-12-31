@@ -197,7 +197,7 @@ cmd!(SCH_COMPONENT_SET_PARAM, "sch.component.set_param", "Set Component Paramete
                 "description" => c.description = value,
                 "libreference" => {
                     c.lib_ref = value;
-                    c.attrs.library.clear();
+                    c.attrs.library = Default::default();
                 }
                 _ => set_param(&mut c.params, &canonical(&name), value),
             }

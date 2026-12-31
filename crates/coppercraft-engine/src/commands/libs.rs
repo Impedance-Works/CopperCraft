@@ -845,7 +845,7 @@ mod tests {
         // An older project has no record of the library its parts came from.
         for i in s.project.sheets.iter_mut().flat_map(|sheet| sheet.items.iter_mut()) {
             if let coppercraft_model::sch::Kind::Component(c) = &mut i.kind {
-                c.attrs.library.clear();
+                c.attrs.library = Default::default();
             }
         }
         s.run("project.save", json!({})).unwrap();

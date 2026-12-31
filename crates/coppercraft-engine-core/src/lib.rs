@@ -494,7 +494,7 @@ impl Session {
     }
 
     fn record_source(&mut self, source: &str, which: impl Fn(&coppercraft_model::sch::Component) -> bool) {
-        let wanted = |i: &coppercraft_model::sch::Item| matches!(&i.kind, coppercraft_model::sch::Kind::Component(c) if c.attrs.library != source && which(c));
+        let wanted = |i: &coppercraft_model::sch::Item| matches!(&i.kind, coppercraft_model::sch::Kind::Component(c) if *c.attrs.library != *source && which(c));
         for sheet in &mut self.project.sheets {
             // Only what changes is touched: the rest stays shared with the undo history.
             if !sheet.items.iter().any(|i| wanted(i)) {

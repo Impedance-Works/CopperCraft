@@ -315,7 +315,7 @@ cmd!(SWAP_PARTS, "sch.tools.swap_parts", "Swap Parts", "Replace the library part
                 }
                 c.symbol = symbol;
                 c.lib_ref = part.id.clone();
-                c.attrs.library.clone_from(&source);
+                c.attrs.library = source.as_str().into();
                 c.description = part.description.clone();
                 c.footprints = Some(part.footprint.name.clone()).filter(|f| !f.is_empty()).into_iter().collect();
                 c.part_count = part.unit_count();
