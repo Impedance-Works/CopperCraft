@@ -108,7 +108,7 @@ fn read(raw: &[u8]) -> Option<(Vec<u8>, (f64, f64))> {
     } else {
         return None;
     };
-    let (mut reader, w, h) = limited(raw)?;
+    let (reader, w, h) = limited(raw)?;
     let image = reader.decode().ok()?;
     let mut out = Cursor::new(vec![]);
     image.write_to(&mut out, image::ImageFormat::Png).ok()?;
@@ -117,7 +117,7 @@ fn read(raw: &[u8]) -> Option<(Vec<u8>, (f64, f64))> {
 
 /// The pixels of a picture in any format this reads, as RGBA bytes, within the size limits.
 fn pixels(raw: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
-    let (mut reader, w, h) = limited(raw)?;
+    let (reader, w, h) = limited(raw)?;
     let image = reader.decode().ok()?;
     Some((w, h, image.to_rgba8().into_raw()))
 }
