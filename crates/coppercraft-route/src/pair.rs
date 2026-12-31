@@ -179,10 +179,9 @@ pub fn skew(board: &Board, pair: &Pair) -> Skew {
 
 /// The track widths a pair rule allows `net` on `layer`, when `net` is in a differential pair
 /// and its DiffPairsRouting rule gives widths there: (min, preferred, max). None otherwise.
-pub fn pair_width_limits(board: &Board, net: NetId, layer: Layer) -> Option<(Coord, Coord, Coord)> {
-    let w = World::rules_only(board);
+pub fn pair_width_limits(w: &World, pairs: &[Pair], board: &Board, net: NetId, layer: Layer) -> Option<(Coord, Coord, Coord)> {
     let l = w.layer_pos(layer)?;
-    let pair = coppercraft_model::pairs::scoped_pairs(board).into_iter().find(|p| p.pos == net || p.neg == net)?;
+    let pair = pairs.iter().find(|p| p.pos == net || p.neg == net)?;
     let ip = w.info(board, ObjectKind::Track, Some(pair.pos), Some(l), None);
     let rule = applicable(&w.rules, &RuleKind::DiffPairsRouting, &InPair { info: &ip, pair: &pair.name }, None)?;
     let RuleValues::DiffPairsRouting(d) = rule.values() else { return None };
@@ -191,8 +190,8 @@ pub fn pair_width_limits(board: &Board, net: NetId, layer: Layer) -> Option<(Coo
     if !has {
         return None;
     }
-    let ((min, max), _) = limits(&w, board, &pair, l);
-    Some((min, rules_with(&w, board, &pair, l).width, max))
+    let ((min, max), _) = limits(w, board, pair, l);
+    Some((min, rules_with(w, board, pair, l).width, max))
 }
 
 /// The width and gap ranges DiffPairsRouting allows on layer position `l`: (min, max) each,
