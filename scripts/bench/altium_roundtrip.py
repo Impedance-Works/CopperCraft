@@ -54,7 +54,10 @@ def exports(name, project, work, out, tools):
     """Run each way out. Returns {way: (folder, seconds, problem)}."""
     source, away, saved = work / "original", work / "away", work / "saved"
     shutil.copytree(project.parent, source, ignore=shutil.ignore_patterns(".git"), symlinks=False)
-    env = {**os.environ, "COPPERCRAFT_HOME": str(work / "home"), "COPPERCRAFT_NO_PROMPT": "1", "COPPERCRAFT_UPDATE_CHECK": "0"}
+    # HOME too: COPPERCRAFT_HOME does not move the store of Altium copies, which would otherwise be the user's own.
+    base = {k: v for k, v in os.environ.items() if k != "XDG_DATA_HOME"}
+    home = lambda d: {**base, "HOME": str(d), "USERPROFILE": str(d), "APPDATA": str(d), "COPPERCRAFT_HOME": str(d), "COPPERCRAFT_NO_PROMPT": "1", "COPPERCRAFT_UPDATE_CHECK": "0"}
+    env = home(work / "home")
     copy = source / project.name
     ccprj = saved / f"{name}.ccprj"
     script = work / "patched.json"
@@ -75,7 +78,7 @@ def exports(name, project, work, out, tools):
             raise SystemExit("the originals can still be read (running as root?), so this would prove nothing")
         for way, new in (("copies", False), ("scratch", True)):
             params = json.dumps({"dir": str(work / way), "new_files": new})
-            took, bad = run([tools.cli, "do", "export.altium", params, "--open", ccprj], out / f"{name}.{way}.log", env, tools.timeout)
+            took, bad = run([tools.cli, "do", "export.altium", params, "--open", ccprj], out / f"{name}.{way}.log", home(work / f"home-{way}"), tools.timeout)
             result[way] = (work / way, took, bad)
     finally:
         away.chmod(0o700)

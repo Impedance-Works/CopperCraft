@@ -201,7 +201,7 @@ impl Shell {
         if error.contains(NOT_THERE) {
             return self.confirm(Confirm {
                 title: "The Altium Files Were Not Found",
-                text: "Nothing was exported. The Altium files this design was imported from were not found, and there is no copy of them.\n\nTo say where they are, close this, click Changed in the Projects panel and choose Find Originals.\n\nWrite New Files makes new Altium files from this design alone, without what only the originals held.".into(),
+                text: "Nothing was exported. The Altium files this design was imported from were not found, and there is no copy of them.\n\nTo say where they are, close this, right-click the project in the Projects panel and choose Changes In Altium, then Find Originals.\n\nWrite New Files makes new Altium files from this design alone, without what only the originals held.".into(),
                 yes: "Write New Files",
                 run: ("export.altium", with("new_files")),
                 reload: None,
