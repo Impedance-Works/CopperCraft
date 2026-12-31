@@ -240,9 +240,9 @@ impl StepModels<'_> {
         todo
     }
 
-    /// Runs `read` over `todo`, spread over the cores.
+    /// Runs `read` over `todo` on the thread limit the rest of the program uses (rayon's pool).
     fn spread<'p>(&self, todo: &[(u64, Source<'p>)], read: impl Fn(u64, &Source<'p>) + Sync) {
-        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let cores = rayon::current_num_threads().max(1);
         // What is only looked at leaves half the cores to the rest of the computer.
         let threads = (if self.display { cores / 2 } else { cores }).min(todo.len());
         if threads < 2 {
@@ -319,6 +319,25 @@ mod tests {
     #[test]
     fn garbage_is_not_a_model() {
         assert!(mesh_of_step(b"not a step file").is_none());
+    }
+
+    #[test]
+    fn model_prefetch_stays_within_the_pool_threads() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let project = Project::default();
+        let step = StepModels::new(&project);
+        let todo: Vec<(u64, Source)> = (0..8).map(|i| (i, Source::Bytes(&[]))).collect();
+        let (now, most, done) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0));
+        let two = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        two.install(|| step.spread(&todo, |_, _| {
+            let n = now.fetch_add(1, SeqCst) + 1;
+            most.fetch_max(n, SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            now.fetch_sub(1, SeqCst);
+            done.fetch_add(1, SeqCst);
+        }));
+        assert!(most.load(SeqCst) <= 2, "{} threads at once", most.load(SeqCst));
+        assert_eq!(done.load(SeqCst), todo.len());
     }
 
     #[test]
