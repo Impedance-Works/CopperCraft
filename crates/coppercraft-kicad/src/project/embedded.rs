@@ -10,7 +10,7 @@ const MAX_BYTES: u64 = 1 << 30;
 /// The bytes of a zstd-compressed file, or None when they cannot be read.
 fn unpack(data: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::new();
-    let mut d = ruzstd::decoding::StreamingDecoder::new(Cursor::new(data)).ok()?;
+    let d = ruzstd::decoding::StreamingDecoder::new(Cursor::new(data)).ok()?;
     d.take(MAX_BYTES + 1).read_to_end(&mut out).ok()?;
     (out.len() as u64 <= MAX_BYTES).then_some(out)
 }

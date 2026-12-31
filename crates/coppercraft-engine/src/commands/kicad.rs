@@ -613,7 +613,8 @@ mod tests {
             model_tag("kicad-embed://in.step", ""),
         ]);
         let at = board.rfind(')').unwrap();
-        let board = format!("{}{})", &board[..at], format!("(embedded_files (file (name \"in.step\") (type model) (data |{EMBEDDED_STEP}|)))"));
+        let embed = format!("(embedded_files (file (name \"in.step\") (type model) (data |{EMBEDDED_STEP}|)))");
+        let board = format!("{}{})", &board[..at], embed);
         std::fs::write(dir.join("Demo.kicad_pcb"), board).unwrap();
         std::fs::write(dir.join("Demo.kicad_pro"), "{}").unwrap();
         let mut s = crate::session();
