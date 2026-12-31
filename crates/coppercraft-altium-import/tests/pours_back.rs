@@ -29,8 +29,8 @@ fn board(name: &str) -> (Project, PathBuf) {
     _ = std::fs::remove_dir_all(&dir);
     let mut b = Board { name: "B".into(), file: "B.PcbDoc".into(), ..Default::default() };
     let outline = vec![pt(0, 0), pt(MM, 0), pt(MM, MM)];
-    let pour = Pour { name: "GND".into(), layer: Layer::Copper(0), outline, net: None, order: 0, remove_islands: true, settings: Default::default(), fill: Default::default(), poured: 0 };
-    b.items.push(coppercraft_model::pcb::Item { id: coppercraft_model::Id(9000), origin: None, net: None, kind: Kind::Pour(pour) }.into());
+    let new = Pour { name: "GND".into(), layer: Layer::Copper(0), outline, net: None, order: 0, remove_islands: true, settings: Default::default(), fill: Default::default(), poured: 0 };
+    b.items.push(coppercraft_model::pcb::Item { id: coppercraft_model::Id(9000), origin: None, net: None, kind: Kind::Pour(new) }.into());
     let mut p = Project::new("P");
     p.boards.push(b.into());
     export_new(&p, &dir).unwrap();
@@ -101,8 +101,8 @@ fn a_new_pours_smallest_island_is_written_and_read_back() {
     _ = std::fs::remove_dir_all(&dir);
     let mut b = Board { name: "B".into(), file: "B.PcbDoc".into(), ..Default::default() };
     let outline = vec![pt(0, 0), pt(MM, 0), pt(MM, MM)];
-    let pour = Pour { name: "GND".into(), layer: Layer::Copper(0), outline, net: None, order: 0, remove_islands: true, settings: PourSettings { min_island: Some(5_000_000_000_000), ..Default::default() }, fill: Default::default(), poured: 0 };
-    b.items.push(coppercraft_model::pcb::Item { id: coppercraft_model::Id(9000), origin: None, net: None, kind: Kind::Pour(pour) }.into());
+    let new = Pour { name: "GND".into(), layer: Layer::Copper(0), outline, net: None, order: 0, remove_islands: true, settings: PourSettings { min_island: Some(5_000_000_000_000), ..Default::default() }, fill: Default::default(), poured: 0 };
+    b.items.push(coppercraft_model::pcb::Item { id: coppercraft_model::Id(9000), origin: None, net: None, kind: Kind::Pour(new) }.into());
     let mut p = Project::new("P");
     p.boards.push(b.into());
     let r = export_new(&p, &dir).unwrap();
@@ -119,7 +119,7 @@ fn an_edited_pours_smallest_island_is_written_and_read_back() {
     assert_eq!(pour(&mut p).settings.min_island, None);
     pour(&mut p).settings.min_island = Some(6_000_000_000_000);
     let (files, r) = render(&p, &src).unwrap();
-    let d = PcbDoc::from_bytes(files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
+    let d = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
     d.to_compound().write(&src).unwrap();
     let mut back = import(&src).unwrap().project;
     assert_eq!(pour(&mut back).settings.min_island, Some(6_000_000_000_000));
@@ -128,7 +128,7 @@ fn an_edited_pours_smallest_island_is_written_and_read_back() {
 
     pour(&mut back).settings.min_island = None;
     let (files, _) = render(&back, &src).unwrap();
-    let d = PcbDoc::from_bytes(files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
+    let d = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
     d.to_compound().write(&src).unwrap();
     let mut back = import(&src).unwrap().project;
     assert_eq!(pour(&mut back).settings.min_island, None);

@@ -24,7 +24,7 @@ pub(super) fn write_pour(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, net): (&Po
         warn(report, "moved to another layer, which is not written back yet (change its layer in Altium)".into());
         return false;
     }
-    if PourSettings { min_island: was.settings.min_island, ..now.settings } != was.settings {
+    if (PourSettings { min_island: was.settings.min_island, ..now.settings.clone() }) != was.settings {
         warn(report, "has pour settings that are not written back yet (set them in Altium's polygon dialog)".into());
     }
     let (mut any, mut repour) = (false, None);
