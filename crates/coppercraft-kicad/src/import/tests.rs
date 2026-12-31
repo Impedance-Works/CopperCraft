@@ -22,11 +22,11 @@ fn symbol_and_footprint_files_over_the_size_limit_are_refused_before_reading() {
         let file = std::fs::File::create(path).unwrap();
         file.set_len(crate::util::MAX_FILE_BYTES + 1).unwrap();
     }
-    let e = read_footprint(&footprint).unwrap_err();
+    let e = read_footprint(&footprint).map(|_| ()).unwrap_err();
     assert!(e.contains("Big.kicad_mod") && e.contains("limit") && e.contains("import again"), "{e}");
-    let e = import(&symbols, std::slice::from_ref(&dir), &Options::default()).unwrap_err();
+    let e = import(&symbols, std::slice::from_ref(&dir), &Options::default()).map(|_| ()).unwrap_err();
     assert!(e.contains("Big.kicad_sym") && e.contains("limit") && e.contains("import again"), "{e}");
-    let e = pair(&symbols, "R", &footprint).unwrap_err();
+    let e = pair(&symbols, "R", &footprint).map(|_| ()).unwrap_err();
     assert!(e.contains("Big.kicad_sym") && e.contains("too large"), "{e}");
     std::fs::remove_dir_all(&dir).ok();
 }
