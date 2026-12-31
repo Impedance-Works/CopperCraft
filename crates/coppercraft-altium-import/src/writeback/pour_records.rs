@@ -359,9 +359,19 @@ pub(super) fn pours_to_repour(board: &Board, reference: &Board, doc: &PcbDoc, fi
     }
     // Stamp the reference's pours, then ask which of those stamps the board's pours still match.
     // A pour's stamp depends on its own layer only, so the slow ones, of planes, are left out.
+    // Hatch lines and shape based regions are not in the fill, but copper near them counts too.
+    let unread: BTreeMap<u32, Vec<Polygon>> = was.iter().filter(|(_, p)| p.fill.is_empty()).map(|(&i, _)| (i, crate::pcb::unread_copper(doc, i as usize))).collect();
     let no_planes = |b: &Board| {
         let mut b = b.clone();
         b.items.retain(|it| !matches!(&it.kind, Kind::Pour(p) if matches!(p.layer, Layer::Plane(_))));
+        for it in &mut b.items {
+            let Some(copper) = of(it, file).and_then(|(i, _)| unread.get(&i)) else { continue };
+            if let Kind::Pour(p) = &mut it.kind
+                && p.fill.is_empty()
+            {
+                p.fill = copper.clone().into();
+            }
+        }
         b
     };
     let mut stamped = no_planes(reference);
@@ -381,7 +391,7 @@ pub(super) fn pours_to_repour(board: &Board, reference: &Board, doc: &PcbDoc, fi
         || doc.shape_regions().iter().any(|r| r.polygon() == Some(i as u16))
         || doc.tracks().iter().any(|t| t.polygon() == Some(i as u16))
         || doc.arcs().iter().any(|a| a.polygon() == Some(i as u16));
-    now.items.iter().filter_map(|it| {
+    board.items.iter().filter_map(|it| {
         let (i, p) = of(it, file)?;
         let was = *was.get(&i)?;
         (p.fill != was.fill || stale.contains(&it.id) && has_copper(i, was)).then(|| if p.name.is_empty() { i.to_string() } else { p.name.clone() })

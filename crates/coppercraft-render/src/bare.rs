@@ -154,6 +154,7 @@ mod tests {
                     at: pt(8 * MM, 7 * MM),
                     text: "T".into(),
                     height: MM,
+                    width: None,
                     stroke: MM / 5,
                     angle: 0.0,
                     mirror: false,

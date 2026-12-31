@@ -630,3 +630,23 @@ fn suggest_reports_nets_done_and_stops_when_cancelled() {
     assert!(e.contains("cancelled"), "{e}");
     assert_eq!(f.s.project, before, "cancelling the read-only report changes nothing");
 }
+
+#[test]
+fn suggest_reports_progress_and_cancels_when_there_is_nothing_to_suggest() {
+    use coppercraft_model::progress;
+    use std::sync::{Arc, Mutex};
+    let mut f = Fixture::new(&["A"], &[]);
+    let before = f.s.project.clone();
+    for mode in ["inter", "intra"] {
+        let heard = Arc::new(Mutex::new(vec![]));
+        let to = heard.clone();
+        let stop: progress::Sink = Arc::new(move |step, done, total| {
+            to.lock().unwrap().push((step.to_string(), done, total));
+            false
+        });
+        let e = progress::watch(stop, || f.s.run("pcb.tuning.suggest", json!({"board": 0, "mode": mode}))).unwrap_err().to_string();
+        assert!(e.contains("cancelled"), "{mode}: {e}");
+        assert!(!heard.lock().unwrap().is_empty(), "{mode}: the report says what it looked at");
+        assert_eq!(f.s.project, before, "{mode}: cancelling the read-only report changes nothing");
+    }
+}

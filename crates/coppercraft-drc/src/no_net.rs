@@ -93,7 +93,7 @@ mod tests {
 
     #[test]
     fn copper_that_has_no_net_on_purpose_is_not_warned_about() {
-        let text = Text { layer: Layer::Copper(0), at: pt(0, mm(5.0)), text: "TOP".into(), height: mm(1.0), stroke: mm(0.2), angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+        let text = Text { layer: Layer::Copper(0), at: pt(0, mm(5.0)), text: "TOP".into(), height: mm(1.0), width: None, stroke: mm(0.2), angle: 0.0, mirror: false, font: Default::default(), text_box: None };
         let pad = Pad { name: "1".into(), at: pt(0, mm(15.0)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: None };
         let mut b = board(vec![item(1, None, pcb::Kind::Text(text)), item(2, None, pcb::Kind::Pad(pad))]);
         let footprint = Footprint { items: vec![track(3, None, 0, (0.0, 0.0), (5.0, 0.0))], ..Default::default() };

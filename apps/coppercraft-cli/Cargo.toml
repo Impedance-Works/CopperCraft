@@ -17,6 +17,7 @@ coppercraft-engine = { path = "../../crates/coppercraft-engine" }
 coppercraft-connect = { path = "../../crates/coppercraft-connect" }
 coppercraft-mcp = { path = "../../crates/coppercraft-mcp" }
 coppercraft-vcs = { path = "../../crates/coppercraft-vcs" }
+coppercraft-update = { path = "../../crates/coppercraft-update" }
 coppercraft-outjob = { path = "../../crates/coppercraft-outjob" }
 serde_json = { workspace = true, features = ["raw_value"] }
 

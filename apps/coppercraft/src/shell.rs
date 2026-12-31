@@ -1269,12 +1269,25 @@ pub(crate) fn starts_at_home() -> bool {
 
 /// The line under the name on the Home page.
 pub(crate) fn home_version_line() -> String {
-    format!("Schematic capture and PCB design  ·  Version {}", crate::version_label())
+    format!("Schematic capture and PCB design  ·  Version {}", crate::version::label())
 }
 
 /// One line for Messages from a command's JSON result.
 fn short(v: &serde_json::Value) -> String {
     summary::line(v)
+}
+
+#[cfg(test)]
+mod tab_kind_tests {
+    use super::*;
+
+    #[test]
+    fn a_report_tab_shows_no_sheet_or_board() {
+        for kind in [DocKind::Schematic, DocKind::Pcb] {
+            let doc = Doc::new(DocKey::Erc, "Report".into(), kind, Page::Report(0));
+            assert_eq!((doc.sheet(), doc.board()), (None, None), "{kind:?}");
+        }
+    }
 }
 
 #[cfg(test)]

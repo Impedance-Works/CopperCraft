@@ -179,8 +179,8 @@ fn clean_kind(k: &pcb::Kind) -> Option<pcb::Kind> {
         }
         K::Fill { layer, a, b, angle } => K::Fill { layer: *layer, a: *a, b: *b, angle: *angle },
         K::Region { layer, polygon, kind } => K::Region { layer: *layer, polygon: polygon.clone(), kind: *kind },
-        K::Text(pcb::Text { layer, at, text, height, stroke, angle, mirror, font, text_box }) => {
-            K::Text(pcb::Text { layer: *layer, at: *at, text: text.clone(), height: *height, stroke: *stroke, angle: *angle, mirror: *mirror, font: clean_font(font), text_box: *text_box })
+        K::Text(pcb::Text { layer, at, text, height, width, stroke, angle, mirror, font, text_box }) => {
+            K::Text(pcb::Text { layer: *layer, at: *at, text: text.clone(), height: *height, width: *width, stroke: *stroke, angle: *angle, mirror: *mirror, font: clean_font(font), text_box: *text_box })
         }
         // They belong to a board: a pour has a net and a fill, a dimension a text of its own.
         K::Pour(_) | K::Dimension(_) => return None,

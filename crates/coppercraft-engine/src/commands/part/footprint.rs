@@ -237,7 +237,7 @@ cmd!(PART_GRAPHIC_ADD, "part.graphic.add", "Place Footprint Graphic", "Draw on a
                     return Err(Error::Refused("text `height` must be more than 0, such as \"1mm\"".into()));
                 }
                 let stroke = a.width.map_or((height / 7).max(mm(0.1)), |w| w.0);
-                vec![pcb::Kind::Text(pcb::Text { layer, at, text, height, stroke, angle: a.angle.rem_euclid(360.0), mirror: layer == pcb::Layer::BottomOverlay, font: Default::default(), text_box: None })]
+                vec![pcb::Kind::Text(pcb::Text { layer, at, text, height, width: None, stroke, angle: a.angle.rem_euclid(360.0), mirror: layer == pcb::Layer::BottomOverlay, font: Default::default(), text_box: None })]
             }
             "fill" => {
                 let (x, y) = ends()?;

@@ -615,7 +615,9 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
                     q.models_mut().for_each(|m| if let Some(now) = moved.paths.get(m) { m.clone_from(now) });
                     coppercraft_parts::whole_paths(dir, q.models_mut());
                 }
+                let id = q.id.clone();
                 s.add_project_part(q);
+                s.mark_from_project(&id);
             }
             s.set_project_footprints(&path);
         }

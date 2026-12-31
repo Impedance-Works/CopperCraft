@@ -433,7 +433,7 @@ mod tests {
     /// Everything at the origin: tracks on both sides, a top pour, and U1 (id 9) with a pad (1),
     /// its designator (2) and an outline (3) there.
     fn board() -> Board {
-        let text = |text: &str| Kind::Text(Text { layer: Layer::TopOverlay, at: pt(-MM / 2, -MM / 2), text: text.into(), height: MM, stroke: MM / 10, angle: 0.0, mirror: false, font: Default::default(), text_box: None });
+        let text = |text: &str| Kind::Text(Text { layer: Layer::TopOverlay, at: pt(-MM / 2, -MM / 2), text: text.into(), height: MM, width: None, stroke: MM / 10, angle: 0.0, mirror: false, font: Default::default(), text_box: None });
         let pad = Kind::Pad(Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(MM / 2, MM / 2), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole: None, net: None });
         let line = Kind::Track { layer: Layer::TopOverlay, a: pt(-3 * MM, 0), b: pt(3 * MM, 0), width: MM / 10 };
         let edge = Kind::Track { layer: Layer::TopOverlay, a: pt(-3 * MM, 3 * MM), b: pt(3 * MM, 3 * MM), width: MM / 10 };
@@ -621,7 +621,7 @@ mod tests {
         let mut b = board();
         let arc = |id, start, sweep| item(id, Kind::Arc { layer: Layer::Copper(0), arc: Arc { centre: pt(4 * MM, -2 * MM), radius: 3 * MM, start, sweep }, width: MM / 3 });
         let pad = |id, shape, hole| Kind::Pad(Pad { name: "1".into(), at: pt(id * MM, 5 * MM), angle: 33.0, layer: Layer::Copper(0), shape, size: pt(2 * MM, MM), bottom: None, mid: None, mid_layers: None, expansion: Default::default(), hole, net: None });
-        let text = Kind::Text(Text { layer: Layer::TopOverlay, at: pt(-6 * MM, -6 * MM), text: "ABC".into(), height: MM, stroke: MM / 10, angle: 40.0, mirror: true, font: Default::default(), text_box: None });
+        let text = Kind::Text(Text { layer: Layer::TopOverlay, at: pt(-6 * MM, -6 * MM), text: "ABC".into(), height: MM, width: None, stroke: MM / 10, angle: 40.0, mirror: true, font: Default::default(), text_box: None });
         let more = [
             arc(40, 20.0, 130.0), arc(41, 200.0, -75.0), arc(42, 0.0, 360.0),
             item(43, pad(-5, PadShape::Rect, None)), item(44, pad(-2, PadShape::Round, None)), item(45, pad(2, PadShape::Octagon, None)),

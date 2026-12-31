@@ -13,7 +13,8 @@ pub const LINE_W: Coord = UNIT;
 pub const BLANKET_W: Coord = 25_400;
 pub const BLANKET_DASH: Coord = 14 * 25_400;
 pub const BUS_W: Coord = 3 * UNIT;
-pub const HARNESS_W: Coord = 6 * UNIT;
+/// A signal harness with no width of its own: Altium's Medium, 30 mil.
+pub const HARNESS_W: Coord = 3 * UNIT;
 /// Measured from Altium's PDF of its automatic junctions.
 pub const JUNCTION_R: Coord = 2 * UNIT;
 
