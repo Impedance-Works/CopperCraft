@@ -258,11 +258,7 @@ pub(crate) fn drawn_again(i: &sch::Item) -> bool {
 /// kind of object out of them, is the one of the design that has it: `own` says which that is, and
 /// `ids` which it is in `base`.
 fn still_there(base: &mut Project, ours: &Project, ids: &mut HashMap<u64, u64>, own: &HashMap<u64, u64>) {
-    let [here, has] = [ours, &*base].map(|p| {
-        let mut out = HashSet::new();
-        each_id(&mut p.clone(), &mut |i| { out.insert(i.0); });
-        out
-    });
+    let [here, has] = [ours, &*base].map(ids_of);
     let told: HashSet<u64> = ids.values().copied().collect();
     let to: HashMap<u64, u64> = ids.iter().filter_map(|(t, b)| own.get(t).filter(|o| !here.contains(b) && has.contains(b) && has.contains(*o) && !told.contains(*o)).map(|o| (*b, *o))).collect();
     if to.is_empty() {
@@ -273,6 +269,12 @@ fn still_there(base: &mut Project, ours: &Project, ids: &mut HashMap<u64, u64>, 
     drop_objects(base, |i| docs.contains(&i) || !twice.contains(&i.0));
     number(base, |i| Id(to.get(&i).copied().unwrap_or(i)));
     ids.values_mut().for_each(|b| *b = to.get(b).copied().unwrap_or(*b));
+}
+
+fn ids_of(p: &Project) -> HashSet<u64> {
+    let mut out = HashSet::new();
+    each_id(&mut p.clone(), &mut |i| { out.insert(i.0); });
+    out
 }
 
 fn drop_objects(p: &mut Project, keep: impl Fn(Id) -> bool) {
@@ -298,6 +300,11 @@ fn only(p: &mut Project, keep: impl Fn(Id) -> bool) {
 }
 
 impl Export {
+    /// One more than any id of ours it has.
+    pub(crate) fn next(&self) -> u64 {
+        self.ours.iter().max().map_or(1, |i| i + 1)
+    }
+
     fn held_by(&self, who: &str) -> bool {
         self.by.is_empty() || self.by.contains(who)
     }
@@ -521,6 +528,9 @@ pub fn start_from(all: &[Export], from: Option<bool>, ours: &Project, base: &mut
     let mut drawn = Drawn::new();
     let mut sure = HashSet::new();
     if let Some((k, whole, seen)) = &given {
+        if let Some(w) = whole {
+            as_sent(base, w, ours);
+        }
         let was = base.clone();
         let items = all[*k].drawn.iter().filter_map(|v| serde_json::from_value::<sch::Item>(v.clone()).ok());
         drawn = items.filter_map(|i| if let sch::Kind::Component(c) = i.kind { Some((i.id, c)) } else { None }).collect();
@@ -553,6 +563,28 @@ pub fn start_from(all: &[Export], from: Option<bool>, ours: &Project, base: &mut
         asks = alike(ours, &read[last], theirs, &ids, |i| told.contains(&i.0) || there.contains(&i.0));
     }
     Start { ids, asks, drawn, unsure }
+}
+
+/// Give each part of `base` that was deleted here after the export `w` the id it had then: what that
+/// says of it, as in a variant, is of the same part.
+fn as_sent(base: &mut Project, w: &Project, ours: &Project) {
+    let [here, has] = [ours, &*base].map(ids_of);
+    let on_sheet = |s: &sch::Sheet| s.items.iter().filter_map(|i| if let sch::Kind::Component(c) = &i.kind { Some((c.unique_id.clone(), i.id.0)) } else { None }).collect::<Vec<_>>();
+    let on_board = |b: &Board| b.components.iter().map(|c| (c.unique_id.clone(), c.id.0)).collect::<Vec<_>>();
+    let mut parts: Vec<_> = sheet_pairs(w, base).into_iter().map(|(i, j)| (on_sheet(&w.sheets[i]), on_sheet(&base.sheets[j]))).collect();
+    parts.extend(board_pairs(w, base).into_iter().map(|(i, j)| (on_board(&w.boards[i]), on_board(&base.boards[j]))));
+    let mut to = HashMap::new();
+    for (sent, now) in parts {
+        let one = |v: &[(String, u64)], u: &str| Some(v.iter().filter(|x| x.0 == u).map(|x| x.1).collect::<Vec<_>>()).filter(|v| v.len() == 1).map(|v| v[0]);
+        for (u, i) in now.iter().filter(|x| !x.0.is_empty() && !here.contains(&x.1)) {
+            if let Some(then) = one(&sent, u).filter(|t| one(&now, u).is_some() && !here.contains(t) && !has.contains(t)) {
+                to.insert(*i, then);
+            }
+        }
+    }
+    if !to.is_empty() {
+        number(base, |i| Id(to.get(&i).copied().unwrap_or(i)));
+    }
 }
 
 /// Which documents of an export are in Altium's files.
@@ -673,7 +705,7 @@ impl Put<'_> {
 
 /// Give the parts of `b`, from a board file that is as it was, what the board `w` has of the sheets
 /// sent with it: a PcbDoc holds only a part's comment and height. `sent` says which parts were.
-fn from_sheets(b: &mut Board, w: &Board, sent: impl Fn(&str) -> bool) {
+pub(crate) fn from_sheets(b: &mut Board, w: &Board, sent: impl Fn(&str) -> bool) {
     let own = |p: &&Param| p.name == COMPONENT_HEIGHT || p.name == "Comment";
     for c in &mut b.components {
         let Some(new) = w.components.iter().find(|x| x.id == c.id && sent(&x.part)) else { continue };

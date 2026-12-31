@@ -92,6 +92,24 @@ fn a_shown_parameter_is_shown_in_the_file() {
     _ = std::fs::remove_dir_all(dir);
 }
 
+/// The new part did not have this value, so its text was shown and empty in the file. With another
+/// value and not shown, it is hidden there too.
+#[test]
+fn a_parameter_of_a_replaced_part_can_be_hidden_again() {
+    let (mut s, dir) = begun("shown-replaced");
+    let set = |s: &mut Session, v: &str, shown: bool| _ = run(s, "sch.component.set_param", json!({"designator": "R2", "name": "Tolerance", "value": v, "visible": shown}));
+    set(&mut s, "2%", true);
+    replace(&mut s, "R2", "RES-0603");
+    send(&mut s, &dir);
+    in_altium(&dir, |d| revalue(d, "R1", "7M"));
+    run(&mut s, RELOAD, json!({"keep": true}));
+    set(&mut s, "17%", false);
+    let (back, warnings) = sent_back(&mut s, &dir);
+    let shown = |s: &Session| part(s, "R2").unwrap().shown.iter().flatten().map(|t| t.name.clone()).collect::<Vec<_>>();
+    assert_eq!(shown(&back).contains(&"Tolerance".to_string()), shown(&s).contains(&"Tolerance".to_string()), "{warnings}");
+    _ = std::fs::remove_dir_all(dir);
+}
+
 /// A net given to a text on the board has no place in what is read back: the export says so.
 #[test]
 fn the_net_of_a_board_text_is_named() {

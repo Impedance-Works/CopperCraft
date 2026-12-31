@@ -2,11 +2,12 @@
 //! sent to Altium. Closed without a save, the design is what that file has: what was sent and is
 //! not in it is Altium's then, and nothing that is in it is a change made after it was sent.
 
-use crate::altium_exports::{Drawn, drawn_again};
+use crate::altium_exports::{Drawn, drawn_again, from_sheets};
 use crate::altium_names::{Names, rename};
 use crate::altium_twins::{by_name, json};
 use crate::commands::add_existing::each_id;
 use coppercraft_model::pcb::{Board, Item, Kind, Net, NetId};
+use coppercraft_model::variant::PartRef;
 use coppercraft_model::{Id, Project, Shared, sch};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -121,6 +122,7 @@ impl Saved {
                 }
             }
         }
+        let certain: HashSet<String> = base.sheets.iter().filter(|s| sure(s.id)).flat_map(|s| &s.items).map(|i| i.id.0.to_string()).collect();
         for e in &self.sent.boards {
             let s = self.was.boards.iter().find(|s| s.id == e.id);
             let Some(b) = base.boards.iter_mut().find(|b| b.id == e.id) else { continue };
@@ -142,6 +144,16 @@ impl Saved {
             put.items(&mut b.items, &e.items, &s_or.items, |i| i.id);
             put.items(&mut b.shelved, &e.shelved, &s_or.shelved, |i| i.id);
             put.items(&mut b.components, &e.components, &s_or.components, |c| c.id);
+            if !put.sure {
+                // What the sheets of its parts say is in the files of those.
+                let mut w = (**b).clone();
+                for c in &mut w.components {
+                    if let [Some(e), Some(s)] = [e, s_or].map(|b| b.components.iter().find(|x| x.id == c.id)) {
+                        c.params = patch(&e.params, &s.params, &c.params);
+                    }
+                }
+                from_sheets(b, &w, |part| part.rsplit('/').next().is_some_and(|i| certain.contains(i)));
+            }
             if let Some(s) = s.filter(|_| put.sure) {
                 let bare = |x: &Board| Board { items: vec![], shelved: vec![], components: vec![], nets: vec![], ..x.clone() };
                 let head = patch(&bare(e), &bare(s), &bare(b));
@@ -167,6 +179,27 @@ impl Saved {
         base.sheets.retain(|s| !gone.contains(&s.id));
         base.boards.retain(|b| !gone.contains(&b.id));
         let after = ids(base);
+        // With a part that is back comes what the file said of it, and one that Altium's file only
+        // has the name of is that part again.
+        let id = |r: &PartRef| match r {
+            PartRef::Part { part, .. } => part.rsplit('/').next()?.split(':').next()?.parse().ok(),
+            PartRef::BoardPart { board_part, .. } => Some(board_part.0),
+            _ => None,
+        };
+        for v in &mut base.variants {
+            let Some(was) = self.was.variants.iter().find(|w| w.name == v.name) else { continue };
+            let there: Vec<&PartRef> = was.not_fitted.iter().chain(was.overrides.iter().map(|o| &o.0)).filter(|r| id(r).is_some_and(|i| after.contains(&i))).collect();
+            for r in v.not_fitted.iter_mut().chain(v.overrides.iter_mut().map(|o| &mut o.0)) {
+                if let PartRef::Name { name } = &*r && let Some(is) = there.iter().find(|x| x.was() == name) {
+                    *r = (*is).clone();
+                }
+            }
+            let back = |r: &PartRef| id(r).is_some_and(|i| after.contains(&i) && !before.contains(&i));
+            let not: Vec<_> = was.not_fitted.iter().filter(|r| back(r) && !v.not_fitted.contains(r)).cloned().collect();
+            let set: Vec<_> = was.overrides.iter().filter(|o| back(&o.0) && !v.overrides.contains(o)).cloned().collect();
+            v.not_fitted.extend(not);
+            v.overrides.extend(set);
+        }
         before.difference(&after).copied().collect()
     }
 }
@@ -258,7 +291,11 @@ fn put(e: &Value, s: &Value, b: &Value) -> Value {
     if let (Value::Object(x), Value::Object(y), Value::Object(z)) = (e, s, b) {
         let keys: BTreeSet<&String> = x.keys().chain(y.keys()).chain(z.keys()).collect();
         let of = |m: &serde_json::Map<String, Value>, k: &String| m.get(k).cloned().unwrap_or_default();
-        return keys.into_iter().map(|k| (k.clone(), put(&of(x, k), &of(y, k), &of(z, k)))).filter(|(k, v)| !v.is_null() || [y, z].iter().any(|m| m.get(k).is_some_and(Value::is_null))).collect();
+        // Of a part that was put in the place of another, the file has nothing of the other but how
+        // it is locked.
+        let another = x.get("lib_ref") != y.get("lib_ref");
+        let one = |k: &String| if another && k != "attrs" { of(y, k) } else { put(&of(x, k), &of(y, k), &of(z, k)) };
+        return keys.into_iter().map(|k| (k.clone(), one(k))).filter(|(k, v)| !v.is_null() || [y, z].iter().any(|m| m.get(k).is_some_and(Value::is_null))).collect();
     }
     if let (Value::Array(x), Value::Array(y), Value::Array(z)) = (e, s, b) {
         // A file has the items of a part in an order of its own.

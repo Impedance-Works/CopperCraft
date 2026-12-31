@@ -15,6 +15,7 @@ use crate::commands::add_existing::{each_id, each_reference};
 use coppercraft_pour::{adopt, inner_first, pour_ids};
 use coppercraft_altium_import::{ISLANDS_REV, TUNING_REV, board_read_otherwise, sheet_read_otherwise};
 use coppercraft_connect::channels::LINK;
+use coppercraft_connect::erc_options::is_stock;
 use coppercraft_model::altium_link::base_name;
 use coppercraft_model::file::{read_board, read_sheet, write_board, write_sheet};
 use coppercraft_model::geom::Point;
@@ -395,6 +396,23 @@ pub(crate) fn one_net_a_name(b: &mut Board) {
     }
 }
 
+/// A part on the board whose sheet symbol is gone is read as the one of another symbol of that
+/// sheet. Two parts of `side` are the same one then, and each is of the symbol it has in `ours`.
+fn same_links(side: &mut Project, ours: &Project) {
+    for b in &mut side.boards {
+        let Some(o) = ours.boards.iter().find(|o| o.id == b.id) else { continue };
+        let mut uses: HashMap<String, usize> = HashMap::new();
+        b.components.iter().for_each(|c| *uses.entry(c.part.clone()).or_default() += 1);
+        for c in &mut b.components {
+            let last = |p: &str| p.rsplit('/').next().map(str::to_string);
+            let like = o.components.iter().find(|x| x.id == c.id && x.part != c.part && x.unique_id == c.unique_id && last(&x.part) == last(&c.part));
+            if let Some(o) = like.filter(|_| uses[&c.part] > 1) {
+                c.part.clone_from(&o.part);
+            }
+        }
+    }
+}
+
 /// Give each part of `ours` that has no height the one it has in `base`: a design imported before
 /// heights were read has none, nor has a part made here, and that is no change anybody made.
 fn give_heights(ours: &mut Project, base: &Project) {
@@ -594,6 +612,8 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
             ours.boards[i].not_held.clone_from(&base.boards[j].not_held);
         }
     }
+    // A level that a check has anyway is no line of Altium's file.
+    ours.params.retain(|p| !is_stock(p));
     for p in [&mut base, &mut ours, &mut theirs] {
         coppercraft_connect::variants::load(p);
         p.boards.iter_mut().for_each(|b| one_net_a_name(b));
@@ -621,6 +641,8 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
             (i.id, next) = (Id(next), next + 1);
         }
     }
+    // What was sent and is not here any more keeps its id too.
+    next = exports.iter().map(Export::next).fold(next, u64::max);
     let mut ids = same_ids(&ours, &base, true);
     renumber(&mut base, &mut ids, &mut next);
     let Start { mut ids, asks, drawn, unsure } = start_from(&exports, from_export, &ours, &mut base, &theirs, |base| same_ids(base, &theirs, false), &mut next);
@@ -644,6 +666,9 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     let asks = asks.into_iter().chain(likely.into_iter().map(|u| document(u.0))).collect();
     let unsure = unsure.into_iter().map(|u| document(u.0)).collect();
     renumber(&mut theirs, &mut ids, &mut next);
+    for p in [&mut base, &mut theirs] {
+        same_links(p, &ours);
+    }
     let origins = Origins::of(&theirs);
     origins.give(&mut base);
     origins.give(&mut ours);

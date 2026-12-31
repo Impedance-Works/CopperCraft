@@ -184,7 +184,11 @@ fn facts(p: &Project) -> Facts {
                     }
                     params(&c.params).into_iter().for_each(|x| put(&mut out, format!("part {d} parameter {}", x.split('=').next().unwrap()), json!(x)));
                 }
-                k => put(&mut out, format!("{} on {} at {}", coppercraft_vcs::sch_object(k), s.name, at(k.anchor())), value(k)),
+                k => {
+                    // Turned or mirrored, a mask is told by other corners of it.
+                    let from = if let Kind::CompileMask { a, b } = k { Some(coppercraft_model::geom::Point { x: a.x.min(b.x), y: a.y.min(b.y) }) } else { k.anchor() };
+                    put(&mut out, format!("{} on {} at {}", coppercraft_vcs::sch_object(k), s.name, at(from)), value(k));
+                }
             }
         }
     }
@@ -518,11 +522,12 @@ impl Trip {
         let only_renamed = |f: &Facts, k: &str| k.starts_with("variant ") && f.contains_key(k) && variant_by(f, &was, k) == variant_by(&was, &was, k);
         // What was saved here after the import and taken away again before the export leaves a file
         // as it was imported. Nothing says that it came from the export, so what was saved stays.
-        let mut same_file = before.clone();
-        same_file.sheets.retain(|s| as_imported("altium", &s.file));
-        same_file.boards.retain(|b| as_imported("altium", &b.file));
-        let same_file = facts(&coppercraft_model::Project { sheets: same_file.sheets, boards: same_file.boards, ..Default::default() });
-        let there: BTreeSet<String> = there.into_iter().filter(|k| !only_renamed(&now, k) && !same_file.contains_key(k)).collect();
+        let same_file = [before.clone(), self.files().project].map(|mut p| {
+            p.sheets.retain(|s| as_imported("altium", &s.file));
+            p.boards.retain(|b| as_imported("altium", &b.file));
+            facts(&Project { sheets: p.sheets, boards: p.boards, ..Default::default() })
+        });
+        let there: BTreeSet<String> = there.into_iter().filter(|k| !only_renamed(&now, k) && !same_file.iter().any(|f| f.contains_key(k))).collect();
         let both: Vec<_> = there.iter().filter(|k| here.contains(*k) && !only_renamed(&ours, k) && now.get(*k) != ours.get(*k) && !same(k)).collect();
         assert_eq!(both, Vec::<&String>::new(), "changed on both sides, and Altium's stands without a word");
         let mut want = ours.clone();
@@ -647,7 +652,7 @@ fn trips(seeds: impl IntoIterator<Item = u64>, rounds: usize, update: bool, lost
 }
 
 /// Seeds that found a fault once, and some more.
-const FOUND: [u64; 34] = [31, 33, 44, 125, 138, 187, 191, 209, 213, 252, 253, 274, 287, 292, 309, 311, 312, 362, 377, 426, 427, 584, 613, 630, 794, 833, 912, 944, 1310, 1354, 1877, 2243, 2270, 3546];
+const FOUND: [u64; 39] = [31, 33, 44, 125, 138, 187, 191, 209, 213, 252, 253, 274, 287, 292, 309, 311, 312, 362, 377, 426, 427, 584, 613, 630, 794, 833, 912, 944, 1310, 1354, 1877, 2243, 2270, 3546, 4156, 4167, 4348, 4731, 5058];
 
 #[test]
 fn no_trip_loses_anything() {
@@ -657,11 +662,11 @@ fn no_trip_loses_anything() {
 /// The same when the board is not updated before the files are sent.
 #[test]
 fn no_trip_loses_anything_with_a_board_left_behind() {
-    trips((1..=8).chain([24, 169]), 4, false, false);
+    trips((1..=8).chain([24, 169, 4411, 4519]), 4, false, false);
 }
 
 /// Seeds of the next test that found a fault once.
-const LOST: [u64; 28] = [26, 54, 57, 72, 111, 159, 178, 182, 201, 221, 240, 264, 284, 298, 307, 312, 343, 383, 391, 462, 806, 1048, 1124, 1518, 1766, 1944, 2229, 2494];
+const LOST: [u64; 40] = [26, 54, 57, 72, 111, 159, 178, 182, 201, 221, 240, 264, 284, 298, 307, 312, 343, 383, 391, 462, 806, 1048, 1124, 1518, 1766, 1944, 2229, 2494, 2859, 2908, 3024, 3056, 3058, 3303, 3382, 3387, 3468, 3535, 3688, 4346];
 
 /// The same when every other time what was sent is not saved here: it is Altium's then.
 #[test]

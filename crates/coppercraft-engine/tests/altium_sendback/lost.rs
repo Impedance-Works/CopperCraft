@@ -223,3 +223,51 @@ fn what_the_export_left_in_the_files_is_not_gone() {
     assert_eq!(masks(&s), was);
     loaded(s, &dir, |s, at| assert_eq!((value(s, "R3").as_str(), masks(s).len()), ("8M", 1), "{at}"));
 }
+
+/// A part that was deleted and sent, but not saved, is deleted in Altium. What the saved design has
+/// a variant say of it is no edit made here, also when the project file was edited there.
+#[test]
+fn what_a_variant_said_of_a_lost_part_is_no_clash() {
+    let (s, dir) = lost("variant-lost", |s| {
+        run(s, "project.variant.set_param", json!({"designator": "R3", "name": "Value", "value": "3R", "variant": "Lite"}));
+        run(s, "project.variant.fit", json!({"designators": ["R3"], "fitted": false, "variant": "Lite"}));
+    }, |s| {
+        let id = find(s, |k| matches!(k, sch::Kind::Component(c) if c.designator == "R3"));
+        run(s, "edit.delete", json!({"items": on_sheet(id)}));
+        for x in [1400, 1500] {
+            label(s, 0, x, 1000, "SCK");
+        }
+    });
+    super::named::there(&dir, |a| _ = run(a, "project.variant.set_param", json!({"designator": "R1", "name": "Value", "value": "2R", "variant": "Lite"})));
+    loaded(s, &dir, |s, at| assert!(part(s, "R3").is_none(), "{at}"));
+}
+
+/// A value on a sheet that is used twice, sent and not saved, and then taken away in Altium: the
+/// parts on the board have it from the sheet, and their file does not hold it.
+#[test]
+fn a_lost_value_on_a_sheet_used_twice_is_no_clash() {
+    let set = |s: &mut Session, v: &str| _ = run(s, "sch.component.set_param", json!({"designator": "R6", "name": "Tolerance", "value": v, "visible": false}));
+    let (mut s, dir) = begun("channel-lost");
+    set(&mut s, "7%");
+    run(&mut s, UPDATE, json!({}));
+    send(&mut s, &dir);
+    in_altium(&dir, |d| revalue(d, "R1", "24M"));
+    run(&mut s, RELOAD, json!({"keep": true}));
+    run(&mut s, "project.save", json!({"path": dir.join("one/S.ccprj")}));
+    set(&mut s, "11%");
+    for x in [2600, 2700, 2750] {
+        label(&mut s, 1, x, 2000, "MID_P");
+    }
+    run(&mut s, UPDATE, json!({}));
+    send(&mut s, &dir);
+    in_altium(&dir, |d| revalue(d, "R1", "25M"));
+    super::named::there(&dir, |a| _ = run(a, "sch.component.remove_param", json!({"designator": "R6", "name": "Tolerance"})));
+    loaded(open_file(&dir), &dir, |s, at| assert_eq!(coppercraft_model::param(&part(s, "R6").unwrap().params, "Tolerance"), None, "{at}"));
+}
+
+/// A part placed here, saved, replaced and only then sent.
+#[test]
+fn a_new_part_that_was_replaced_before_it_was_sent_is_no_clash() {
+    let (s, dir) = lost("new-replaced", |s| _ = run(s, "sch.place.part", json!({"at": ["2000mil", "8300mil"], "designator": "X11", "part": "LED-0603", "sheet": 0, "value": "11k"})), |s| replace(s, "X11", "RES-0805"));
+    loaded(s, &dir, |s, at| assert_eq!(footprints(s, "X11"), ["R_0805_2012Metric"; 2], "{at}"));
+}

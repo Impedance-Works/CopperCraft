@@ -82,6 +82,12 @@ pub(super) fn write(doc: &mut SchDoc, i: usize, f: &Frame, a: &Component, b: &Co
             set_flag(&mut doc.objects_mut()[k], "ISHIDDEN", true);
         }
     }
+    // One that was empty drew nothing, though the file has it shown.
+    for p in b.params.iter().filter(|p| !p.value.is_empty() && text(&now, &p.name).is_none() && coppercraft_model::param(&a.params, &p.name).is_some_and(str::is_empty)) {
+        for k in named(doc, &p.name) {
+            set_flag(&mut doc.objects_mut()[k], "ISHIDDEN", true);
+        }
+    }
     for t in now.iter().filter(|t| text(&was, &t.name) != Some(t)) {
         let done = match named(doc, &t.name)[..] {
             [k] => {
