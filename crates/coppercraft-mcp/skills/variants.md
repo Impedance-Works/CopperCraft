@@ -9,9 +9,12 @@ with another footprint (`alternate_footprint`), no part number (`no_part_number`
 write nothing and say what to fix; `"export_anyway": true` writes the files with those errors in them, so pass it only when a person has agreed. An output for a variant that
 is not in the project always stops.
 Variants (builds with some parts left off): `project.variant.add {"name": "Lite", "active": true}`, then
-`project.variant.fit {"variant": "Lite", "designators": ["D1", "R5"], "fitted": false}`. `project.variant.set_active
+`project.variant.fit {"variant": "Lite", "designators": ["D1", "R5"], "fitted": false}`. `project.variant.set_flags
+{"variant": "Lite", "designators": ["R6"], "in_bom": false, "in_pos_files": false, "on_board": false}` keeps parts out of the BOM or
+position files or marks them not on the board (`true` puts them back); not in the BOM leaves the position, and not on the board
+leaves both, as in KiCad. `project.variant.list` shows `not_in_bom`, `not_in_pos_files` and `not_on_board`. `project.variant.set_active
 {"variant": "Lite"}` (null for the base design) picks the one the BOM, pick and place, IPC-2581, STEP and export sets build when
-none is named; the BOM then lists the variant's `not_fitted` parts apart. `project.variant.list`, `.rename` and
+none is named; the BOM then lists the variant's `not_fitted` parts apart, leaves out `not_in_bom` parts, and pick and place leaves out `not_in_pos_files` parts (not on the board stays in both, so each report follows its flag). `project.variant.list`, `.rename` and
 `.remove` manage them, and `project.variant.update {"changes": [{"command": "project.variant.fit", "params": {...}}, ...]}` makes several of these changes as one undo step, or none when one is refused (`.rename` warns in `warning` when an Export Set still builds the old name). A variant holds the part itself, not its designator: renaming, annotating or renumbering
 keeps it, on the sheets and on every board, before and after Update PCB. A part that is deleted and placed again is a
 new part, fitted in every variant: the command that removes a named part says so in `warnings`, and `design.check`

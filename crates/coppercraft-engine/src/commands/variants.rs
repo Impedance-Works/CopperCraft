@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&LIST, &ADD, &RENAME, &REMOVE, &FIT, &EXCLUDE, &SET_ACTIVE, &SET_PARAM, &ALTERNATE, &OUTJOB_VARIANT, &CROSS_REFERENCE, &HIERARCHY, &MEASURE, &EXPORT_CSV]
+    vec![&LIST, &ADD, &RENAME, &REMOVE, &FIT, &SET_FLAGS, &EXCLUDE, &SET_ACTIVE, &SET_PARAM, &ALTERNATE, &OUTJOB_VARIANT, &CROSS_REFERENCE, &HIERARCHY, &MEASURE, &EXPORT_CSV]
 }
 
 /// A variant by name (any case) or index.
@@ -52,7 +52,7 @@ fn variant_json(p: &Project, v: &StoredVariant) -> Value {
     let view = index.view(p, v, None);
     let overrides: Vec<Value> = view.overrides.iter().map(|(d, q)| json!({"designator": d, "name": q.name, "value": q.value})).collect();
     let dormant = index.dormant(p, v);
-    let mut refs: Vec<&PartRef> = v.not_fitted.iter().chain(v.overrides.iter().map(|(r, _)| r)).collect();
+    let mut refs: Vec<&PartRef> = v.not_fitted.iter().chain(&v.not_in_bom).chain(&v.not_in_pos_files).chain(&v.not_on_board).chain(v.overrides.iter().map(|(r, _)| r)).collect();
     refs.sort();
     refs.dedup();
     let entries: Vec<Value> = refs.into_iter().map(|r| {
@@ -74,7 +74,7 @@ fn variant_json(p: &Project, v: &StoredVariant) -> Value {
         e["dormant"] = json!(dormant.contains(&r));
         e
     }).collect();
-    json!({"name": v.name, "active": v.active, "not_fitted": view.not_fitted, "overrides": overrides, "entries": entries})
+    json!({"name": v.name, "active": v.active, "not_fitted": view.not_fitted, "not_in_bom": view.not_in_bom, "not_in_pos_files": view.not_in_pos_files, "not_on_board": view.not_on_board, "overrides": overrides, "entries": entries})
 }
 
 /// A part a command names: by designator, or by the key project.variant.list shows.
@@ -112,7 +112,7 @@ struct Named {
 /// Which part `x` is. A name means the sheets' part and whatever the boards call that; when those
 /// are different parts it is refused.
 fn lookup(p: &Project, index: &Index, x: &Which) -> Result<Named> {
-    let entries = || p.variants.iter().flat_map(|v| v.not_fitted.iter().chain(v.overrides.iter().map(|(r, _)| r)));
+    let entries = || p.variants.iter().flat_map(|v| v.not_fitted.iter().chain(&v.not_in_bom).chain(&v.not_in_pos_files).chain(&v.not_on_board).chain(v.overrides.iter().map(|(r, _)| r)));
     let n = match x {
         Which::Key { part } => {
             let on_sheets = index.parts().find(|(d, k)| index.about(part, k) || index.name_of(part) == Some(*d)).map(|(d, _)| d.to_string());
@@ -190,9 +190,47 @@ fn without(index: &Index, e: PartRef, r: &PartRef) -> Vec<PartRef> {
 }
 
 fn sort(v: &mut StoredVariant) {
-    v.not_fitted.sort_by_cached_key(|r| (designator_key(r.was()), r.clone()));
-    v.not_fitted.dedup();
+    for list in [&mut v.not_fitted, &mut v.not_in_bom, &mut v.not_in_pos_files, &mut v.not_on_board] {
+        list.sort_by_cached_key(|r| (designator_key(r.was()), r.clone()));
+        list.dedup();
+    }
     v.overrides.sort_by_cached_key(|(r, _)| designator_key(r.was()));
+}
+
+/// Which of the three flags an entry sets: not in the BOM, not in the position files, or not on the
+/// board.
+#[derive(Clone, Copy)]
+enum Flag {
+    Bom,
+    Pos,
+    Board,
+}
+
+impl Flag {
+    fn list<'a>(self, v: &'a mut StoredVariant) -> &'a mut Vec<PartRef> {
+        match self {
+            Flag::Bom => &mut v.not_in_bom,
+            Flag::Pos => &mut v.not_in_pos_files,
+            Flag::Board => &mut v.not_on_board,
+        }
+    }
+}
+
+/// Set or clear one flag of the part `r`.
+fn set_flag(v: &mut StoredVariant, index: &Index, r: &PartRef, flag: Flag, excluded: bool) {
+    let list = flag.list(v);
+    let off = match r {
+        PartRef::Part { part, .. } => list.iter().any(|e| matches!(e, PartRef::Part { part: e, .. } if index.about(e, part))),
+        _ => list.contains(r),
+    };
+    if excluded {
+        if !off {
+            list.push(r.clone());
+        }
+    } else {
+        *list = std::mem::take(list).into_iter().flat_map(|e| without(index, e, r)).collect();
+    }
+    sort(v);
 }
 
 /// Fit or leave off the part `r`.
@@ -220,7 +258,7 @@ fn new_name(p: &Project, name: &str, except: Option<usize>) -> Result<String> {
     Ok(name.to_string())
 }
 
-cmd!(LIST, "project.variant.list", "Variants", "List the project's variants: each one's name, whether it is the active one, and the designators it does not fit. A variant is one build of the design with some parts left off (DNP, do not populate), such as a cheaper version without a USB port. `components` lists every designator. `entries` are what the variant holds: each names a part itself (`part`, a key that stays the same when the part is renamed), with its `designator` now, the names boards that are behind call it (`boards`) and `dormant` when the part is gone.", edits: false, effect: Reads,
+cmd!(LIST, "project.variant.list", "Variants", "List the project's variants: each one's name, whether it is the active one, the designators it does not fit, and the designators it leaves out of the bill of materials (`not_in_bom`) or the position files (`not_in_pos_files`) or marks not on the board (`not_on_board`). A variant is one build of the design with some parts left off (DNP, do not populate), such as a cheaper version without a USB port. `components` lists every designator. `entries` are what the variant holds: each names a part itself (`part`, a key that stays the same when the part is renamed), with its `designator` now, the names boards that are behind call it (`boards`) and `dormant` when the part is gone.", edits: false, effect: Reads,
     example: json!({}),
     run: |s, v| {
         no_params("project.variant.list", v)?;
@@ -304,6 +342,37 @@ cmd!(FIT, "project.variant.fit", "Fit or Not Fit", "Mark parts `designators` (a 
         Ok(json!({"variant": var.name, "not_fitted": index.view(&s.project, &s.project.variants[i], None).not_fitted}))
     });
 
+cmd!(SET_FLAGS, "project.variant.set_flags", "Variant Part Flags", "Mark parts `designators` (a list, or one as \"R5\") in `variant`, which defaults to the active one: `in_bom: false` leaves them out of the bill of materials, `in_pos_files: false` leaves them out of the position files, and `on_board: false` marks them not on the board. True puts a part back. A part not in the BOM stays in the position files, and one not on the board stays in the BOM and positions, as KiCad has it. Parts left off with project.variant.fit are not fitted. The variant keeps the part itself, so renaming or renumbering it changes nothing.", edits: true,
+    example: json!({"variant": "Lite", "designators": ["R6"], "in_bom": false, "in_pos_files": false, "on_board": true}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { variant: Option<Value>, designators: Whichs, in_bom: Option<bool>, in_pos_files: Option<bool>, on_board: Option<bool> }
+        let a: A = params("project.variant.set_flags", v)?;
+        if a.in_bom.is_none() && a.in_pos_files.is_none() && a.on_board.is_none() {
+            return Err(Error::Refused("name a flag to set: in_bom, in_pos_files or on_board, true to include the part and false to leave it out".into()));
+        }
+        let i = variant_or_active(&s.project, a.variant.as_ref())?;
+        let ds = a.designators.list();
+        if ds.is_empty() {
+            return Err(Error::Refused("`designators` is empty: list the parts to change, such as [\"R1\", \"C3\"]".into()));
+        }
+        let index = Index::new(&channels::parts(&s.project));
+        let parts = named(&s.project, &index, &ds, true)?;
+        let var = &mut s.project.variants[i];
+        for r in parts.iter().flat_map(|p| &p.refs) {
+            if let Some(in_bom) = a.in_bom {
+                set_flag(var, &index, r, Flag::Bom, !in_bom);
+            }
+            if let Some(in_pos_files) = a.in_pos_files {
+                set_flag(var, &index, r, Flag::Pos, !in_pos_files);
+            }
+            if let Some(on_board) = a.on_board {
+                set_flag(var, &index, r, Flag::Board, !on_board);
+            }
+        }
+        Ok(variant_json(&s.project, &s.project.variants[i]))
+    });
+
 cmd!(EXCLUDE, "project.variant.exclude", "Make Excluded From Variants", "Take parts `designators` (a list, or one as \"R5\") out of every variant: they are fitted, with their own parameters, in every build. Use it for parts every version needs, such as the connector or the regulator.", edits: true,
     example: json!({"designators": ["R1"]}),
     run: |s, v| {
@@ -323,7 +392,9 @@ cmd!(EXCLUDE, "project.variant.exclude", "Make Excluded From Variants", "Take pa
         for var in &mut s.project.variants {
             let before = var.clone();
             for r in parts.iter().flat_map(|p| &p.refs) {
-                var.not_fitted = std::mem::take(&mut var.not_fitted).into_iter().flat_map(|e| without(&index, e, r)).collect();
+                for list in [&mut var.not_fitted, &mut var.not_in_bom, &mut var.not_in_pos_files, &mut var.not_on_board] {
+                    *list = std::mem::take(list).into_iter().flat_map(|e| without(&index, e, r)).collect();
+                }
                 var.overrides = std::mem::take(&mut var.overrides).into_iter().flat_map(|(e, q)| without(&index, e, r).into_iter().map(move |e| (e, q.clone()))).collect();
             }
             sort(var);
@@ -663,13 +734,13 @@ fn same_parts(a: &Project, b: &Project) -> bool {
 /// After an edit: move entries and board keys off a deleted unit of a part onto one that is
 /// left, and say which entries the edit left without a part.
 pub(crate) fn after_edit(before: &Project, after: &mut Project, result: &mut Value) {
-    let empty = |p: &Project| p.variants.iter().all(|v| v.not_fitted.is_empty() && v.overrides.is_empty());
+    let empty = |p: &Project| p.variants.iter().all(|v| v.not_fitted.is_empty() && v.not_in_bom.is_empty() && v.not_in_pos_files.is_empty() && v.not_on_board.is_empty() && v.overrides.is_empty());
     let keyed = |p: &Project| p.boards.iter().any(|b| b.components.iter().any(|c| !c.part.is_empty()));
     if (before.sheets == after.sheets && before.boards == after.boards) || (empty(after) && !keyed(after)) {
         return;
     }
     // Entries and keys name drawn parts by their ids and sheet symbols: moving a part changes none.
-    let boards_only = |p: &Project| p.variants.iter().flat_map(|v| v.not_fitted.iter().chain(v.overrides.iter().map(|(r, _)| r))).any(|r| matches!(r, PartRef::BoardPart { .. }));
+    let boards_only = |p: &Project| p.variants.iter().flat_map(|v| v.not_fitted.iter().chain(&v.not_in_bom).chain(&v.not_in_pos_files).chain(&v.not_on_board).chain(v.overrides.iter().map(|(r, _)| r))).any(|r| matches!(r, PartRef::BoardPart { .. }));
     if same_parts(before, after) && (before.boards == after.boards || !boards_only(after)) {
         return;
     }
@@ -696,6 +767,9 @@ pub(crate) fn after_edit(before: &Project, after: &mut Project, result: &mut Val
             };
             for v in &mut after.variants {
                 v.not_fitted.iter_mut().for_each(&change);
+                v.not_in_bom.iter_mut().for_each(&change);
+                v.not_in_pos_files.iter_mut().for_each(&change);
+                v.not_on_board.iter_mut().for_each(&change);
                 v.overrides.iter_mut().for_each(|(r, _)| change(r));
             }
             for b in &mut after.boards {
@@ -715,7 +789,7 @@ pub(crate) fn after_edit(before: &Project, after: &mut Project, result: &mut Val
         let already: Vec<&PartRef> = before.variants.iter().find(|b| b.name == v.name).map(|b| was.dormant(before, b)).unwrap_or_default();
         for r in now.dormant(after, v).into_iter().filter(|r| !already.contains(r)) {
             // An entry this same command wrote is not one it took a part from.
-            if !before.variants.iter().any(|b| b.not_fitted.contains(r) || b.overrides.iter().any(|(x, _)| x == r)) {
+            if !before.variants.iter().any(|b| b.not_fitted.contains(r) || b.not_in_bom.contains(r) || b.not_in_pos_files.contains(r) || b.not_on_board.contains(r) || b.overrides.iter().any(|(x, _)| x == r)) {
                 continue;
             }
             let key = serde_json::to_string(r).unwrap_or_default();

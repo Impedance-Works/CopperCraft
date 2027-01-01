@@ -763,6 +763,8 @@ pub(super) struct Extra<'a> {
     pub fitted: &'a dyn Fn(bool, &Component) -> bool,
     /// The sheets and symbol of a part that is new on the board.
     pub path: &'a dyn Fn(&Component) -> Option<String>,
+    /// The project's named variants, by designator.
+    pub variants: &'a [(String, coppercraft_model::Variant)],
 }
 
 struct OnBoard<'a> {
@@ -971,6 +973,7 @@ pub(super) fn save<'a>(text: &str, was: &'a Board, now: &'a Board, names: &[Stri
                         };
                         let fitted = ((extra.fitted)(false, old_part), (extra.fitted)(true, new_part));
                         part::edit(&mut e, &s, n, old_part, new_part, fitted, log);
+                        crate::vars::edit_footprint(&mut e, n, extra.variants, &new_part.designator, !fitted.1);
                         if new_part.placement != old_part.placement {
                             log.moved.insert(uuid.to_string());
                             let spots = moved.entry(uuid.to_string()).or_default();
@@ -994,6 +997,7 @@ pub(super) fn save<'a>(text: &str, was: &'a Board, now: &'a Board, names: &[Stri
                 Some(now) => {
                     let fitted = ((extra.fitted)(false, c), (extra.fitted)(true, now));
                     part::edit(&mut e, &s, n, c, now, fitted, log);
+                    crate::vars::edit_footprint(&mut e, n, extra.variants, &now.designator, !fitted.1);
                     if now.placement != c.placement {
                         log.moved.insert(uuid.to_string());
                         moved.insert(uuid.to_string(), vec![Some((c.placement, now.placement))]);
@@ -1016,7 +1020,9 @@ pub(super) fn save<'a>(text: &str, was: &'a Board, now: &'a Board, names: &[Stri
         }
     }
     for c in new_parts {
-        let n = part::new(&s, root, c, (extra.path)(c).as_deref(), (extra.fitted)(true, c), log);
+        let fitted = (extra.fitted)(true, c);
+        let vars = crate::vars::board(extra.variants, &c.designator, !fitted);
+        let n = part::new(&s, root, c, (extra.path)(c).as_deref(), fitted, log).children(vars);
         e.append(root, &n);
     }
     outline(&mut e, root, &s, log);

@@ -160,6 +160,29 @@ fn project_font_round_trips() {
 }
 
 #[test]
+fn variant_flags_raise_the_project_format_and_round_trip() {
+    let dir = scratch("variant-flags");
+    let mut p = sample();
+    let header = save(&p, &dir.join("Demo.ccprj")).unwrap();
+    assert!(std::fs::read_to_string(&header).unwrap().starts_with(r#"{"format":"ccprj 1","#));
+    p.variants.push(crate::StoredVariant {
+        name: "Lite".into(),
+        not_in_bom: vec![crate::PartRef::Legacy("R1".into())],
+        not_in_pos_files: vec![crate::PartRef::Legacy("R2".into())],
+        not_on_board: vec![crate::PartRef::Legacy("R3".into())],
+        ..Default::default()
+    });
+    let text = save(&p, &header).unwrap();
+    let saved = std::fs::read_to_string(&text).unwrap();
+    assert!(saved.starts_with(r#"{"format":"ccprj 4","#), "{saved}");
+    assert_eq!(open(&text).unwrap().variants, p.variants);
+    p.kicad = Some(crate::KicadLink::default());
+    p.font = pcb::TextFont::TrueType { family: "Roboto".into(), bold: true, italic: false };
+    let text = save(&p, &header).unwrap();
+    assert!(std::fs::read_to_string(&text).unwrap().starts_with(r#"{"format":"ccprj 4","#));
+}
+
+#[test]
 fn a_project_from_kicad_is_not_opened_by_a_version_that_would_drop_its_files() {
     let header = |p: &Project| render(p, &Previous::default(), &[], &scratch("fromkicad"), false).unwrap().header;
     let mut p = sample();

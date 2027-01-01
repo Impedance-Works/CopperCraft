@@ -97,6 +97,13 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("designators", Kind::Any, true, "Designator or list of designators, or [{\"part\": key}], such as \"R5\" or [\"R1\", \"R2\"]."),
             p("fitted", Kind::Yes, true, "True to fit the parts, false to leave them off."),
         ] }),
+        "project.variant.set_flags" => Some(const { &[
+            p("variant", Kind::Any, false, "Variant name or index; default the active variant."),
+            p("designators", Kind::Any, true, "Designator or list of designators, or [{\"part\": key}], such as \"R5\" or [\"R1\", \"R2\"]."),
+            p("in_bom", Kind::Yes, false, "False to leave the parts out of the bill of materials, true to put them back."),
+            p("in_pos_files", Kind::Yes, false, "False to leave the parts out of the position files, true to put them back."),
+            p("on_board", Kind::Yes, false, "False to mark the parts not on the board, true to put them back."),
+        ] }),
         "project.variant.exclude" => Some(const { &[
             p("designators", Kind::Any, true, "Designator or list of designators, or [{\"part\": key}]."),
         ] }),

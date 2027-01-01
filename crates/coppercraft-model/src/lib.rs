@@ -92,13 +92,20 @@ pub fn designator_key(d: &str) -> (String, u64, String) {
     (d[..cut].to_string(), digits.parse().unwrap_or(0), d.to_string())
 }
 
-/// A variant by designator, as one board or the sheets see it: which are not fitted, and parameter
-/// overrides. The project stores [`StoredVariant`].
+/// A variant by designator, as one board or the sheets see it: which are not fitted, which are not
+/// in the bill of materials or the position files or not on the board, and parameter overrides. The
+/// project stores [`StoredVariant`].
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Variant {
     pub name: String,
     #[serde(default)]
     pub not_fitted: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_in_bom: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_in_pos_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_on_board: Vec<String>,
     #[serde(default)]
     pub overrides: Vec<(String, Param)>,
     /// The variant the editors show and the BOM and pick and place build when none is named.
