@@ -329,6 +329,8 @@ impl Shell {
             // While routing, or for the next track.
             ("pcb.route.arc_smaller", _) if board.is_some() => self.route_arc(0.8),
             ("pcb.route.arc_larger", _) if board.is_some() => self.route_arc(1.25),
+            ("pcb.route.via_spacing_narrower", _) if board.is_some() => self.pair_via_spacing(false),
+            ("pcb.route.via_spacing_wider", _) if board.is_some() => self.pair_via_spacing(true),
             ("edit.properties", tool) if *tool != Tool::Select => {
                 self.opts.focus = matches!(tool, Tool::Power { .. } | Tool::Label { .. } | Tool::Tune(_) | Tool::Via)
                     || (board.is_none() && matches!(tool, Tool::PlacePart { .. }));

@@ -886,3 +886,14 @@ context = "schematic"
 keys = "M,X"
 command = "edit.move.move_selection_by_x_y"
 context = "pcb"
+
+# With the two vias of a pair's layer change on the pointer: closer together or further apart.
+[[bind]]
+keys = "OpenBracket"
+command = "pcb.route.via_spacing_narrower"
+context = "pcb"
+
+[[bind]]
+keys = "CloseBracket"
+command = "pcb.route.via_spacing_wider"
+context = "pcb"

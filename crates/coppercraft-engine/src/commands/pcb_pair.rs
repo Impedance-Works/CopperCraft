@@ -158,6 +158,9 @@ impl Steering {
     pub fn take(&mut self, copy: InteractivePair) {
         self.r = copy;
     }
+    pub fn ride_space(&mut self, wider: bool) {
+        self.r.ride_space(wider);
+    }
     pub fn ride_turn(&mut self) {
         self.r.ride_turn();
     }

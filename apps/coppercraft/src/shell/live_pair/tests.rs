@@ -588,3 +588,49 @@ fn a_refused_place_offers_the_nearest_free_one_and_a_click_on_it_takes_it() {
     assert_eq!(live(&s).placed.pos.vias.len() + live(&s).placed.neg.vias.len(), 2, "{:?}", said(&s));
     assert_eq!(live(&s).placed.pos.vias[0].at.distance(spots[0]).min(live(&s).placed.pos.vias[0].at.distance(spots[1])), 0.0);
 }
+
+/// With the mouse alone: the pointer crosses the board on its way down to a layer tab. No via drops
+/// there; the vias ride back with the pointer and a click places them where it is made.
+#[test]
+fn going_down_to_a_layer_tab_drops_no_via_on_the_way() {
+    let mut s = started();
+    click(&mut s, 14.0, 24.0);
+    // The last board point before the tab bar: the bottom edge.
+    s.pair_move(p(20.0, 0.5));
+    s.active_layer = s.layers.iter().position(|l| l.id == Layer::Copper(2)).unwrap();
+    s.pair_sync();
+    assert!(live(&s).pair().riding().is_some(), "{:?}", said(&s));
+    assert!(live(&s).placed.pos.vias.is_empty() && live(&s).placed.neg.vias.is_empty(), "the tab places nothing");
+    s.pair_move(p(22.0, 24.0));
+    click(&mut s, 22.0, 24.0);
+    let placed = &live(&s).placed;
+    let (a, b) = (placed.pos.vias[0].at, placed.neg.vias[0].at);
+    let mid = Point { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    assert!(mid.distance(p(22.0, 24.0)) < 500_000.0, "the vias are where the click was: {mid:?}, {:?}", said(&s));
+}
+
+#[test]
+fn the_bracket_keys_stand_the_riding_vias_wider_and_closer() {
+    let mut s = started();
+    click(&mut s, 14.0, 24.0);
+    s.pair_move(p(22.0, 24.0));
+    assert!(s.pair_key("view.switch_layer.next_layer"));
+    let spacing = |s: &Shell| live(s).pair().ride_spacing().unwrap();
+    let (closest, by_hand) = spacing(&s);
+    assert!(!by_hand);
+    press(&mut s, "CloseBracket");
+    press(&mut s, "CloseBracket");
+    let (wider, by_hand) = spacing(&s);
+    assert!(by_hand && wider > closest, "{closest} then {wider}");
+    assert!(s.pair_lines().iter().any(|l| l.0 == "Via spacing" && l.1.ends_with("by hand")));
+    // Down to the closest by hand, and once more for automatic.
+    for _ in 0..3 {
+        press(&mut s, "OpenBracket");
+    }
+    assert_eq!(spacing(&s), (closest, false), "back to automatic past the closest");
+    press(&mut s, "CloseBracket");
+    let chosen = spacing(&s).0;
+    click(&mut s, 22.0, 24.0);
+    let placed = &live(&s).placed;
+    assert!((placed.pos.vias[0].at.distance(placed.neg.vias[0].at) - chosen as f64).abs() < 100.0, "{:?}", said(&s));
+}

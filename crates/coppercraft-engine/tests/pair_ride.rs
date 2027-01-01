@@ -161,7 +161,6 @@ fn what_is_shown_red_breaks_a_rule_and_the_next_place_past_it_does_not() {
     let b = &s.project.boards[0];
     let mut seen = 0;
     for (name, place) in PLACES {
-        let (x, y) = place[0];
         for way in [(1, 0), (0, 1)] {
             let swept = sweep(&s, place, way, 0..41);
             let mut t = started(&s, place);
@@ -194,4 +193,47 @@ fn what_is_shown_red_breaks_a_rule_and_the_next_place_past_it_does_not() {
         }
     }
     assert!(seen >= 2, "only {seen} red places checked");
+}
+
+/// Copper between the two vias, as a ball between pads of a BGA, refuses the rule's closest spacing:
+/// they stand wider, about the same pointer, and what is laid passes the rule check.
+#[test]
+fn where_the_closest_spacing_has_no_room_the_vias_stand_wider() {
+    let mut s = board();
+    let place = PLACES[0].1;
+    let at = p(96.0, 5.4);
+    s.run("pcb.place.via", json!({"board": 0, "at": [at.x, at.y], "diameter": "0.3mm", "hole": "0.15mm", "net": "GND"})).unwrap();
+    let mut t = started(&s, place);
+    let closest = t.pair().via_spacing() as f64;
+    t.show(at);
+    t.ride(BOTTOM).unwrap();
+    t.ride_to(at);
+    let shown = spots(&t).unwrap();
+    let apart = shown[0].distance(shown[1]);
+    assert!(apart > closest + 100_000.0, "closest {closest}, shown {apart}");
+    assert!(Point { x: (shown[0].x + shown[1].x) / 2, y: (shown[0].y + shown[1].y) / 2 }.distance(at) <= 2.0);
+    assert!(t.ride_place(), "{:?}", t.pair().riding());
+    let before = broken(&mut s);
+    let from = json!([mm(place[0].0), mm(place[0].1)]);
+    let stops = t.stops().to_vec();
+    s.run("pcb.route.diff_pair", json!({"from": from, "to_points": stops, "partial": true})).unwrap();
+    assert_eq!(broken(&mut s), before);
+}
+
+/// Room for both vias and no way in for the tracks: the words say that, and blame no copper.
+#[test]
+fn vias_with_room_and_no_way_to_them_name_nothing_as_too_close() {
+    let mut s = board();
+    // A closed box of ground track round the place, on the layer the pair comes by.
+    let (x, y, h) = (96.0, 5.4, 2.5);
+    let corners: Vec<Value> = [(-h, -h), (h, -h), (h, h), (-h, h), (-h, -h)].iter().map(|(dx, dy)| json!([format!("{}mm", x + dx), format!("{}mm", y + dy)])).collect();
+    s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": corners, "width": "0.2mm", "net": "GND"})).unwrap();
+    let mut t = started(&s, PLACES[0].1);
+    t.show(p(x, y));
+    t.ride(BOTTOM).unwrap();
+    t.ride_look(p(x, y));
+    assert!(spots(&t).is_some(), "the vias have room: {:?}", t.pair().riding());
+    assert!(!t.ride_place());
+    let blocked = t.pair().riding().unwrap().2.unwrap();
+    assert!(blocked.why.starts_with("no way to bring both tracks to vias here") && blocked.at.is_none(), "{blocked:?}");
 }

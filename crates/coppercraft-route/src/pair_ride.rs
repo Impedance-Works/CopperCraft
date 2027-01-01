@@ -4,17 +4,20 @@
 
 use crate::index::Key;
 use crate::live_pair::{InteractivePair, PairProposal, State};
+use crate::pair::max_uncoupled;
 use crate::pair_ends::mid;
 use crate::pair_shape::{along, unit};
 use crate::pair_steer::PRESS;
 use crate::pair_vias::nearest_first;
 use coppercraft_drc::ItemRef;
-use coppercraft_geom::{Point, Rect, pt};
+use coppercraft_geom::{Coord, Point, Rect, pt};
 use std::sync::atomic::{AtomicBool, Ordering};
 use coppercraft_model::pcb::{Kind, Layer};
 
-/// The spacings tried, in parts of the rule's: wider only where the tracks cannot reach the closest.
-const SPREADS: [f64; 3] = [1.0, 1.2, 1.4];
+/// The widest the two vias are stood apart, centre to centre, and the steps up to it from the
+/// rule's closest: wider only where the closest does not go.
+const WIDEST: Coord = 1_400_000;
+const RUNG: Coord = 100_000;
 
 /// How far from the pointer a free place is looked for, in what steps, and how often the tracks are
 /// tried there.
@@ -49,6 +52,8 @@ pub(crate) struct Ride {
     /// The way of travel when they were picked up, along the grid, in degrees.
     way: Option<f64>,
     at: Option<Point>,
+    /// The spacing set by hand; else the closest that goes.
+    space: Option<Coord>,
     spots: [Point; 2],
     blocked: Option<Blocked>,
     /// Both tracks have been led to the vias: until then there is only room for them.
@@ -62,7 +67,7 @@ impl InteractivePair {
         let next = self.r.ix.world.layer_pos(to).ok_or_else(|| format!("{} is not a copper layer of this board", to.word()))?;
         crate::signal(&self.r.board, to)?;
         let at = self.riding.as_ref().and_then(|r| r.at).or(self.cursor);
-        let (hand, way) = self.riding.as_ref().map_or((0, None), |r| (r.hand, r.way));
+        let (hand, way, space) = self.riding.as_ref().map_or((0, None, None), |r| (r.hand, r.way, r.space));
         self.ride_off();
         if self.st.done {
             return Err("the pair is finished: start again to route more".into());
@@ -72,7 +77,7 @@ impl InteractivePair {
         }
         let base = (self.st.clone(), self.undo.len());
         let spots = [self.st.end; 2];
-        self.riding = Some(Ride { next, base, hand, way, at: None, spots, blocked: None, routed: false });
+        self.riding = Some(Ride { next, base, hand, way, at: None, space, spots, blocked: None, routed: false });
         if let Some(at) = at {
             self.ride_to(at);
         }
@@ -97,6 +102,50 @@ impl InteractivePair {
         if let Some(at) = r.at {
             self.ride_to(at);
         }
+    }
+
+    /// Stand the riding vias one step wider or narrower by hand. Past the widest or the closest
+    /// they go back to standing at the closest spacing that goes. A spacing set this way stays
+    /// until they are placed or taken off.
+    pub fn ride_space(&mut self, wider: bool) {
+        let Some(mut r) = self.riding.take() else { return };
+        let now = r.space.unwrap_or_else(|| r.spots[0].distance(r.spots[1]).round() as Coord);
+        let rungs = self.rungs(r.next);
+        let next = if wider { rungs.into_iter().find(|&d| d > now + RUNG / 10) } else { rungs.into_iter().rev().find(|&d| d < now - RUNG / 10) };
+        r.space = next;
+        let at = r.at;
+        self.riding = Some(r);
+        if let Some(at) = at {
+            self.ride_to(at);
+        }
+    }
+
+    /// How far apart the riding vias are shown, and whether that was set by hand.
+    pub fn ride_spacing(&self) -> Option<(Coord, bool)> {
+        let r = self.riding.as_ref().filter(|r| r.at.is_some())?;
+        Some((r.spots[0].distance(r.spots[1]).round() as Coord, r.space.is_some()))
+    }
+
+    /// The spacings the vias may stand at for a change to the layer at `next`, the closest first:
+    /// the rule's closest, then each step up to [`WIDEST`] that keeps the tracks' spread to the
+    /// vias and back within the pair rule's maximum uncoupled length. A spacing the pair was
+    /// given is the only one.
+    fn rungs(&self, next: usize) -> Vec<Coord> {
+        let least = self.via_spacing();
+        if self.opts.via_spacing.is_some() {
+            return vec![least];
+        }
+        let split = self.split_limit(next);
+        let coupled = self.st.run.width + self.st.run.gap;
+        // Each track leaves the other by half the difference at 45 degrees, and comes back.
+        let within = move |d: Coord| split.is_none_or(|m| (d - coupled).max(0) as f64 * std::f64::consts::SQRT_2 <= m as f64);
+        let wider = (least / RUNG + 1..=WIDEST / RUNG).map(|n| n * RUNG).filter(|&d| within(d));
+        std::iter::once(least).chain(wider).collect()
+    }
+
+    /// The pair rule's maximum uncoupled length, the tighter of the two layers'.
+    fn split_limit(&self, next: usize) -> Option<Coord> {
+        [self.st.run.layer, next].into_iter().filter_map(|l| max_uncoupled(&self.r.ix.world, &self.r.board, &self.pair, l)).min()
     }
 
     /// The pointer is at `at`: the vias there, and whether they have room. Quick enough for every
@@ -202,9 +251,11 @@ impl InteractivePair {
     fn pairs_of_spots(&mut self, ride: &mut Ride, at: Point) -> impl Iterator<Item = [Point; 2]> + use<> {
         let way = *ride.way.get_or_insert_with(|| self.way_to(at));
         let (sin, cos) = (way + 90.0 + f64::from(ride.hand) * 45.0).to_radians().sin_cos();
-        let spacing = self.via_spacing() as f64;
-        let spreads = if self.opts.via_spacing.is_some() { 1 } else { SPREADS.len() };
-        SPREADS.into_iter().take(spreads).map(move |spread| [1.0, -1.0].map(|side| along(at, (cos, sin), side * spacing * spread / 2.0)))
+        let spacings = match ride.space {
+            Some(d) => vec![d.max(self.via_spacing())],
+            None => self.rungs(ride.next),
+        };
+        spacings.into_iter().map(move |d| [1.0, -1.0].map(|side| along(at, (cos, sin), side * d as f64 / 2.0)))
     }
 
     /// The vias at the closest spacing that has room for them, or what is in the way.
@@ -217,10 +268,11 @@ impl InteractivePair {
             return;
         }
         ride.spots = nearest_first(spots[0], now);
-        let (why, at) = match self.in_way(ride.spots) {
+        let (mut why, at) = match self.in_way(ride.spots) {
             Some((name, at)) => (format!("too close to {name}"), Some(at)),
             None => (self.orders(ride.spots, now).err().unwrap_or_else(|| "no room for two vias here".into()), None),
         };
+        why.push_str(&self.spacing_note(ride));
         ride.blocked = Some(Blocked { why, at });
     }
 
@@ -234,7 +286,20 @@ impl InteractivePair {
                 return;
             }
         }
-        ride.blocked = Some(Blocked { why: "no way to bring both tracks to vias here".into(), at: None });
+        let why = format!("no way to bring both tracks to vias here{}", self.spacing_note(ride));
+        ride.blocked = Some(Blocked { why, at: None });
+    }
+
+    /// What kept the vias from standing otherwise, to add to why they do not go.
+    fn spacing_note(&self, ride: &Ride) -> String {
+        if ride.space.is_some() {
+            return " at the via spacing set by hand".into();
+        }
+        let top = self.rungs(ride.next).pop().unwrap_or_default();
+        match self.split_limit(ride.next) {
+            Some(_) if self.opts.via_spacing.is_none() && top < WIDEST - RUNG => format!(" (the pair rule's maximum uncoupled length keeps the vias within {:.2} mm)", top as f64 / 1e6),
+            _ => String::new(),
+        }
     }
 
     /// The first thing either via would hit at `spots`: its name and where it is.

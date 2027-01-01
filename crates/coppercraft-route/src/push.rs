@@ -138,7 +138,7 @@ fn clashes(board: &Board, ids: &HashSet<Id>) -> Vec<(Piece, Piece, f64)> {
     few.items.retain(|i| ids.contains(&i.id) && ends(&i.kind).is_some());
     let ix = Index::new(&few);
     let mut out = vec![];
-    for o in &ix.obs {
+    for o in ix.obs.iter() {
         let (Some(layer), Some(info), Some(src)) = (o.layer, o.info, o.src) else { continue };
         let width = match &few.items[src].kind {
             pcb::Kind::Track { width, .. } => *width,

@@ -115,6 +115,10 @@ impl Shell {
         if !landing {
             out.push(("Width / gap", format!("{} / {}", len_number(n.width, self.units_mm), self.pair_len(n.gap)), plain));
         }
+        if let Some((spacing, by_hand)) = l.pair().ride_spacing() {
+            let by = if by_hand { " by hand" } else { "" };
+            out.push(("Via spacing", format!("{}{by}", self.pair_len(spacing)), plain));
+        }
         out.push(("Length", self.pair_len(n.pos_length.max(n.neg_length)), plain));
         out.push(("Difference", of(n.difference, n.tolerance), within(n.difference, n.tolerance)));
         let over = n.apart_limit.is_some_and(|m| n.apart > m);
@@ -130,6 +134,14 @@ impl Shell {
         let back = || ("Backspace".to_string(), "undo corner");
         let keys = match &self.live_pair {
             None => vec![("Click".into(), "a pad, via or track end of the pair"), (key("pcb.route.cycle_conflict_mode"), "conflicts"), ("Tab".into(), "properties"), ("Esc".into(), "leave")],
+            Some(l) if l.pair().riding().is_some() => vec![
+                ("Click".into(), "place the vias"),
+                (key("edit.rotate"), "turn the vias"),
+                (format!("{} {}", key("pcb.route.via_spacing_narrower"), key("pcb.route.via_spacing_wider")).replace("OpenBracket", "[").replace("CloseBracket", "]"), "via spacing"),
+                (format!("{} {}", key("view.switch_layer.next_layer"), key("view.switch_layer.previous_layer")), "change layer"),
+                ("Backspace".into(), "take the vias off"),
+                ("Esc".into(), "take the vias off"),
+            ],
             Some(l) if l.pair().landing() => vec![("Click".into(), "finish on the pads"), back(), ("Esc".into(), "stop here, keep the copper")],
             Some(_) => vec![
                 ("Click".into(), "place corner"),

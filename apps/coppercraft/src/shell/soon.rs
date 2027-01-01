@@ -471,6 +471,8 @@ pub const BUILT: &[&str] = &[
     "pcb.route.choose_via_size",
     "pcb.route.arc_smaller",
     "pcb.route.arc_larger",
+    "pcb.route.via_spacing_narrower",
+    "pcb.route.via_spacing_wider",
     "pcb.layer.flip",
     "view.switch_layer.top_layer",
     "view.switch_layer.bottom_layer",

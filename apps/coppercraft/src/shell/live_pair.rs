@@ -341,6 +341,18 @@ impl Shell {
         off
     }
 
+    /// The riding vias of a layer change one step wider apart, or closer.
+    pub(super) fn pair_via_spacing(&mut self, wider: bool) {
+        match self.live_pair.as_mut().filter(|l| l.riding()) {
+            Some(l) if !l.rest.waiting() => {
+                l.r.ride_space(wider);
+                l.refresh();
+            }
+            Some(_) => {}
+            None => self.messages.push("Via spacing is set while the two vias of a pair's layer change are on the pointer: press + or - while routing a pair".into()),
+        }
+    }
+
     /// Two vias to `to` on the pointer.
     pub(super) fn pair_layer(&mut self, to: Layer) {
         let Some(l) = &mut self.live_pair else { return };

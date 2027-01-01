@@ -9,6 +9,7 @@ use coppercraft_model::rules::{Clearances, ObjectInfo, ObjectKind, RuleKind, of_
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, RTree};
 use std::cell::{Cell, RefCell};
+use std::sync::Arc;
 use std::collections::HashMap;
 
 type Entry = GeomWithData<Rectangle<[i64; 2]>, usize>;
@@ -59,9 +60,10 @@ pub(crate) struct Wall {
 
 #[derive(Clone)]
 pub(crate) struct Index {
-    pub world: World,
-    pub obs: Vec<Ob>,
-    trees: Vec<RTree<Entry>>,
+    /// Shared by copies of the index: none of the three changes once it is built.
+    pub world: Arc<World>,
+    pub obs: Arc<Vec<Ob>>,
+    trees: Arc<Vec<RTree<Entry>>>,
     /// The largest clearance any rule asks, to widen searches.
     pub max_gap: Coord,
     /// The stretch of arc each chord of one belongs to, and the corners of the octagon round each.
@@ -147,7 +149,7 @@ impl Index {
         let outline = of_kind(&world.rules, &RuleKind::BoardOutlineClearance).into_iter().filter_map(|r| r.length("GAP")).map(|l| l.0);
         let max_gap = outline.fold(Clearances::of(&world.rules).reach(), i64::max);
         let (arc_of, stretches) = stretches(&obs, n);
-        Index { world, obs, trees, max_gap, arc_of, stretches, used: Cell::new(0), limit: Cell::new(usize::MAX), gaps: RefCell::default() }
+        Index { world: Arc::new(world), obs: Arc::new(obs), trees: Arc::new(trees), max_gap, arc_of, stretches, used: Cell::new(0), limit: Cell::new(usize::MAX), gaps: RefCell::default() }
     }
 
     /// From here on the searches may look at `n` more obstacles in all; None is no limit. This is
