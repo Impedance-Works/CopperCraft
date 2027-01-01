@@ -147,6 +147,19 @@ impl Step {
         self.ents.iter().filter(|(_, r)| r.starts_with("MAPPED_ITEM(")).map(|(i, _)| self.ids(self.ids(*i)[0])[1]).collect()
     }
 
+    /// Signed volume of a solid from its face loops: positive when the faces face out.
+    fn volume(&self, faces: &[Vec<usize>]) -> f64 {
+        let mut six = 0.0;
+        for lp in faces {
+            let p: Vec<[f64; 3]> = lp.iter().map(|id| self.vertex(*id)).collect();
+            for k in 1..p.len().saturating_sub(1) {
+                let (a, b, c) = (p[0], p[k], p[k + 1]);
+                six += a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2]) + a[2] * (b[0] * c[1] - b[1] * c[0]);
+            }
+        }
+        six / 6.0
+    }
+
     fn bbox(&self, faces: &[Vec<usize>]) -> ([f64; 3], [f64; 3]) {
         let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
         for p in faces.iter().flatten() {
@@ -279,6 +292,23 @@ fn usb_led_board_step() {
 #[test]
 fn usb_4layer_step() {
     check(include_str!("../../../examples/usb-4layer/design.json"));
+}
+
+/// A part on the bottom side is flipped over, which is a rotation: its faces still face out.
+#[test]
+fn bottom_side_parts_face_outwards_in_the_step_file() {
+    let mut p = design(include_str!("../../../examples/led-board/design.json"));
+    let r1 = p.boards[0].components.iter_mut().find(|c| c.designator == "R1").expect("R1");
+    r1.placement.mirror = true;
+    r1.placement.rotation = 90.0;
+    let mut warnings = vec![];
+    let text = step::write_with(&p, 0, None, "x", &mut warnings, &coppercraft_3d::NoModels).unwrap();
+    let s = Step::parse(&text);
+    let solids = s.solids();
+    let board = s.volume(&solids["Board"]);
+    let part = s.volume(&solids["R1"]);
+    assert!(board > 0.0, "the board faces inwards (volume {board})");
+    assert!(part > 0.0, "R1 on the bottom faces inwards (volume {part})");
 }
 
 /// Repeated parts are written once and placed, and the reported size is what was written.
