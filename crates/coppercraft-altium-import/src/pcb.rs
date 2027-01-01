@@ -330,8 +330,8 @@ pub(crate) fn is_cutout(r: &ap::Region) -> bool {
 
 /// The Regions6 records of the board's cutouts, in the order the import has them.
 pub(crate) fn cutouts(d: &PcbDoc) -> Vec<usize> {
-    let pours = d.polygons().len();
-    d.regions().iter().enumerate().filter(|(_, r)| is_cutout(r) && r.polygon().is_none_or(|p| usize::from(p) >= pours) && region_polygon(r).outline.len() >= 3).map(|(i, _)| i).collect()
+    let (pours, comps) = (d.polygons().len(), d.components().len());
+    d.regions().iter().enumerate().filter(|(_, r)| is_cutout(r) && owner(r.component(), comps).is_none() && r.polygon().is_none_or(|p| usize::from(p) >= pours) && region_polygon(r).outline.len() >= 3).map(|(i, _)| i).collect()
 }
 
 /// An edge chain as points, arcs flattened to 1 um.
@@ -677,13 +677,13 @@ pub(crate) fn write_layer_pairs(r: &mut PropRecord, b: &Board) {
 fn mechanical_names(d: &PcbDoc) -> BTreeMap<u8, String> {
     let mut out = BTreeMap::new();
     let Some(r) = d.board() else { return out };
-    for prefix in ["V9_STACK_LAYER", "LAYER_V8_"] {
+    for (prefix, sep) in [("V9_STACK_LAYER", "_"), ("LAYER_V8_", "")] {
         let mut found = BTreeMap::new();
         for i in 0.. {
-            let Some(id) = r.get(&format!("{prefix}{i}LAYERID")) else { break };
+            let Some(id) = r.get(&format!("{prefix}{i}{sep}LAYERID")) else { break };
             if let Ok(v) = id.trim().parse::<u32>()
                 && v & 0xFFFF_0000 == 0x0102_0000
-                && let Some(name) = r.get(&format!("{prefix}{i}NAME")).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+                && let Some(name) = r.get(&format!("{prefix}{i}{sep}NAME")).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
             {
                 found.insert((v & 0xFF) as u8, name);
             }
@@ -698,7 +698,7 @@ fn mechanical_names(d: &PcbDoc) -> BTreeMap<u8, String> {
             out.entry(n).or_insert(name);
         }
     }
-    out.retain(|n, name| *n <= 32 && *name != AL::Mechanical(*n).name());
+    out.retain(|n, name| (1..=32).contains(n) && *name != AL::Mechanical(*n).name());
     out
 }
 

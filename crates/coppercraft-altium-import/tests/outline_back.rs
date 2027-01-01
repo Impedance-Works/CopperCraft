@@ -408,6 +408,44 @@ fn a_part_cutout_stays_with_its_part_in_a_new_file() {
 }
 
 
+/// Editing a free cutout on a file whose Regions6 has a part's cutout before it leaves the part's alone.
+#[test]
+fn editing_a_free_cutout_leaves_a_parts_cutout_alone() {
+    let (p, _dir, _) = board("mixed-cutout", 0);
+    let mut mixed = p;
+    let local = ring(&[(0, 0), (5, 0), (5, 5)]);
+    let at = |e: &Edge| if let Edge::Line { a, .. } = e { *a } else { unreachable!() };
+    let mut c = Component { id: Id(9200), designator: "J1".into(), placement: BoardPlacement { at: pt(40 * MM, 5 * MM), rotation: 90.0, mirror: false }, origin: None, footprint: Default::default(), params: vec![], unique_id: "ABCDEFGH".into(), locked: false, part: String::new() };
+    c.footprint.items.push(Item { id: Id(9100), origin: None, net: None, kind: Kind::Region { layer: Layer::MultiLayer, polygon: Polygon::new(local.iter().map(at).collect()), kind: RegionKind::BoardCutout } });
+    mixed.boards[0].components.push(c.into());
+    let dir = tempfile::Builder::new().prefix("mixed-out").tempdir().unwrap();
+    export_new(&mixed, dir.path()).unwrap();
+    let src = dir.path().join("B.PcbDoc");
+    // Altium's Regions6 order is its own: put the part's cutout first.
+    let mut d = PcbDoc::read(&src).unwrap();
+    let free = mixed.boards[0].cutouts.len();
+    assert_eq!(d.regions().len(), free + 1);
+    d.regions_mut().swap(0, free);
+    d.shape_regions_mut().swap(0, free);
+    d.to_compound().write(&src).unwrap();
+    let mut q = import(&src).unwrap().project;
+    assert_eq!(q.boards[0].cutouts.len(), free);
+    let part_of = |b: &Board| b.components[0].footprint.items.iter().find_map(|i| match &i.kind {
+        Kind::Region { kind: RegionKind::BoardCutout, polygon, .. } => Some(polygon.outline.clone()),
+        _ => None,
+    }).expect("the part's cutout");
+    let want_part: Vec<Point> = local.iter().map(at).collect();
+    shift(&mut q.boards[0].cutouts[0], pt(MM, MM));
+    let want = q.boards[0].cutouts.clone();
+    let (now, r) = written(&q, &src);
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    let got = back(&now, &src);
+    assert!(got.boards[0].cutouts.len() == want.len() && got.boards[0].cutouts.iter().zip(&want).all(|(a, b)| close(a, b)), "the free cutouts changed as edited");
+    let got_part = part_of(&got.boards[0]);
+    assert!(got_part.len() == want_part.len() && got_part.iter().zip(&want_part).all(|(a, b)| a.distance(*b) < 100.0), "the part's cutout stayed in its part: {got_part:?}");
+}
+
+
 /// A board outline keeps every vertex of the design, also one repeated in the list, in a new file.
 #[test]
 fn a_board_outline_keeps_its_points_in_a_new_file() {
