@@ -339,6 +339,19 @@ mod tests {
     }
 
     #[test]
+    fn pairs_sharing_a_selector_build_one_index() {
+        let (b, ..) = bend_board(Some(0.05));
+        let limits = group_limits(&b);
+        let selector = OnceCell::new();
+        let built = crate::index::BUILT.get();
+        let first = suggest_intra_for(&b, &limits.pairs[0], &selector, &opts()).unwrap();
+        let second = suggest_intra_for(&b, &limits.pairs[0], &selector, &opts()).unwrap();
+        assert!(!first.is_empty());
+        assert_eq!(first, second);
+        assert_eq!(crate::index::BUILT.get() - built, 1);
+    }
+
+    #[test]
     fn no_room_returns_a_reason_and_changes_nothing() {
         let (b, ..) = bend_board(Some(0.05));
         let before = b.clone();

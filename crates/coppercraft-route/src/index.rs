@@ -102,8 +102,16 @@ fn aabb(r: Rect) -> AABB<[i64; 2]> {
     AABB::from_corners([r.min.x, r.min.y], [r.max.x, r.max.y])
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many indexes this thread has built, for tests of work done once.
+    pub(crate) static BUILT: Cell<usize> = const { Cell::new(0) };
+}
+
 impl Index {
     pub fn new(board: &Board) -> Index {
+        #[cfg(test)]
+        BUILT.set(BUILT.get() + 1);
         let world = World::new(board);
         let ids: HashMap<coppercraft_model::Id, usize> = board.items.iter().enumerate().map(|(i, it)| (it.id, i)).collect();
         let mut obs = vec![];

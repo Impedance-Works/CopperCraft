@@ -186,6 +186,8 @@ impl<'a> RunSelector<'a> {
         let nets = Nets { own: (net, before), other: partner.map(|other| (other, theirs)) };
         // How much more a run takes, or why it is no use.
         let room_of = |c: &Candidate| -> Result<Coord, String> {
+            #[cfg(test)]
+            MEASURED.set(MEASURED.get() + 1);
             if intra && !c.same_layer {
                 let clicked = site.map_or(c.layer, |(_, l)| l);
                 return Err(format!(
@@ -438,6 +440,12 @@ fn probe_target(before: Coord, c: &Candidate, opts: &TuneOptions) -> Coord {
     before.saturating_add(extra)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many runs this thread has measured the room of.
+    static MEASURED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The net tuned and, for a pair, its partner, each with its length.
 struct Nets {
     own: (NetId, Coord),
@@ -625,6 +633,56 @@ mod tests {
 
     fn site() -> (Point, Layer) {
         (pt(mm(1.0), 0), pcb::Layer::Copper(0))
+    }
+
+    #[test]
+    fn the_runs_of_a_search_share_the_selectors_index() {
+        let mut b = board();
+        for (id, y) in [(1, 0), (2, mm(5.0)), (3, mm(10.0))] {
+            track(&mut b, id, 0, pt(0, y), pt(mm(20.0), y));
+        }
+        let selector = RunSelector::new(&b);
+        let (built, measured) = (crate::index::BUILT.get(), MEASURED.get());
+        selector.select(NetId(0), None, None, mm(62.0), &TuneOptions::default()).unwrap();
+        assert_eq!(MEASURED.get() - measured, 3);
+        assert_eq!(crate::index::BUILT.get(), built);
+    }
+
+    #[test]
+    fn a_search_within_a_pairs_skew_stops_at_the_nearest_run_that_fits() {
+        let mut b = board();
+        for (id, y) in [(1, 0), (2, mm(5.0)), (3, mm(10.0))] {
+            track(&mut b, id, 0, pt(0, y), pt(mm(20.0), y));
+        }
+        let measured = MEASURED.get();
+        let run = select_run(&b, NetId(0), None, Some(site()), mm(62.0), &opts()).unwrap();
+        assert_eq!(run.track, Id(1));
+        assert_eq!(MEASURED.get() - measured, 1);
+    }
+
+    /// A shared index gives each run what a new index of the board gives it, whatever was asked of
+    /// it before.
+    #[test]
+    fn a_shared_index_answers_like_a_new_one() {
+        let mut b = board();
+        clearance(&mut b, "0.2mm");
+        for (id, y) in [(1, 0), (2, mm(8.0))] {
+            track(&mut b, id, 0, pt(0, y), pt(mm(20.0), y));
+        }
+        for (id, y) in [(10, mm(0.8)), (11, -mm(0.8)), (12, mm(9.5))] {
+            track(&mut b, id, 1, pt(0, y), pt(mm(20.0), y));
+        }
+        let shared = Index::new(&b);
+        let net = (NetId(0), net_length(&b, NetId(0)));
+        for round in 0..2 {
+            for id in [1, 2] {
+                let along = Some(Along { track: Id(id), from: pt(0, 0), to: pt(mm(20.0), mm(8.0)), side: None });
+                for o in [opts(), TuneOptions::default()] {
+                    let o = TuneOptions { along, target: net.1 + mm(2.0), ..o };
+                    assert_eq!(fitted(&b, &shared, net, &o), fitted(&b, &Index::new(&b), net, &o), "track {id}, round {round}");
+                }
+            }
+        }
     }
 
     #[test]
