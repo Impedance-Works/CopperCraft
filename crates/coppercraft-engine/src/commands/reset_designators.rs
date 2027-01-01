@@ -31,6 +31,7 @@ fn reset(s: &mut Session, mut pick: impl FnMut(usize, usize, &sch::Component) ->
             }
             if pick(si, i, c) {
                 changed.push(std::mem::replace(&mut c.designator, new));
+                c.attrs.channels.clear();
             }
         }
     }
@@ -137,6 +138,37 @@ mod tests {
         assert!(n.contains(&"R1".to_string()) && n.contains(&"R2".to_string()) && n.contains(&"R3".to_string()) && n.contains(&"C1".to_string()), "{n:?}");
         s.undo();
         assert_eq!(names(&s), ["R1", "R1", "U1", "U1", "C4", "R?"], "one undo step");
+    }
+
+    fn repeated_sheet(first: &str, second: &str) -> Session {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Channel"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 1, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": first})).unwrap();
+        let a = s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["4000mil", "5000mil"], "child_sheet": "Channel"})).unwrap()["id"].as_u64().unwrap();
+        let b = s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["4000mil", "3000mil"], "child_sheet": "Channel"})).unwrap()["id"].as_u64().unwrap();
+        let part = s.project.sheets[1].items.iter().find_map(|i| match &i.kind { sch::Kind::Component(_) => Some(i.id.0), _ => None }).unwrap();
+        for item in &mut s.project.sheets[1].items {
+            if let sch::Kind::Component(c) = &mut item.kind {
+                c.attrs.channels.insert(format!("{}/{part}", a.max(b)), sch::ChannelPart { designator: second.into(), part: 1 });
+            }
+        }
+        s
+    }
+
+    fn expanded_names(s: &Session) -> Vec<String> {
+        let design = coppercraft_connect::channels::expand(&s.project);
+        let mut names: Vec<String> = design.project.sch_components().map(|(_, c)| c.designator.clone()).collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn resetting_designators_takes_back_every_channel_of_a_repeated_sheet() {
+        let mut s = repeated_sheet("R10", "R20");
+        assert_eq!(expanded_names(&s), ["R10", "R20"]);
+        s.run("sch.tools.annotation.reset_schematic_designators", json!({})).unwrap();
+        assert_eq!(expanded_names(&s), ["R?", "R?"]);
     }
 
     #[test]

@@ -162,9 +162,11 @@ pub fn run(s: &mut Session, v: Value) -> Result<Value, Error> {
         let sch::Kind::Component(c) = &mut item.kind else { continue };
         let from = sch::part_designator(c);
         let old = std::mem::replace(&mut c.designator, new.clone());
+        let old_channels = std::mem::take(&mut c.attrs.channels);
         changes.push(json!({"sheet": si, "id": id, "from": from, "to": sch::part_designator(c)}));
         if o.preview {
             c.designator = old;
+            c.attrs.channels = old_channels;
         }
     }
     Ok(json!({"annotated": plan.len(), "changes": changes, "preview": o.preview}))
@@ -173,6 +175,7 @@ pub fn run(s: &mut Session, v: Value) -> Result<Value, Error> {
 #[cfg(test)]
 mod tests {
     use crate::Session;
+    use coppercraft_model::sch;
     use serde_json::json;
 
     /// Parts A (0,1000) B (1000,1000) C (0,0) D (1000,0) mil, all `R?`, in that order on the sheet.
@@ -241,6 +244,37 @@ mod tests {
         assert_eq!(names(&s), ["R10x", "R1", "R2", "R3"]);
         // A scope of a sheet that does not exist is refused with the fix.
         assert!(s.run("sch.tools.annotate", json!({"sheets": [5]})).unwrap_err().to_string().contains("no sheet 5"));
+    }
+
+    /// A sheet used twice, with the second channel's own designator as KiCad import records it.
+    fn repeated_sheet(first: &str, second: &str) -> Session {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Channel"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 1, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": first})).unwrap();
+        let a = s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["4000mil", "5000mil"], "child_sheet": "Channel"})).unwrap()["id"].as_u64().unwrap();
+        let b = s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["4000mil", "3000mil"], "child_sheet": "Channel"})).unwrap()["id"].as_u64().unwrap();
+        let part = s.project.sheets[1].items.iter().find_map(|i| match &i.kind { sch::Kind::Component(_) => Some(i.id.0), _ => None }).unwrap();
+        for item in &mut s.project.sheets[1].items {
+            if let sch::Kind::Component(c) = &mut item.kind {
+                c.attrs.channels.insert(format!("{}/{part}", a.max(b)), sch::ChannelPart { designator: second.into(), part: 1 });
+            }
+        }
+        s
+    }
+
+    fn expanded_names(s: &Session) -> Vec<String> {
+        let design = coppercraft_connect::channels::expand(&s.project);
+        let mut names: Vec<String> = design.project.sch_components().map(|(_, c)| c.designator.clone()).collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn annotating_a_part_of_a_repeated_sheet_numbers_every_channel() {
+        let mut s = repeated_sheet("R?", "R?");
+        s.run("sch.tools.annotate", json!({})).unwrap();
+        assert_eq!(expanded_names(&s), ["R1.1", "R1.2"]);
     }
 
     #[test]
