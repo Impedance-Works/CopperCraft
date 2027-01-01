@@ -265,6 +265,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("arc_radius", Kind::Length, false, "Arc corner radius; default four track widths."),
             p("partial", Kind::Yes, false, "Keep the route up to where it got stuck; default false."),
             p("remove_loops", Kind::Yes, false, "Replace the old way between the same places; default true."),
+            p("straight_on", Kind::Yes, false, "Carry straight on from the last piece, as routing by mouse does; default false."),
         ] }),
         "pcb.route.diff_pair" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),

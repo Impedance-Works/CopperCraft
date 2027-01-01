@@ -12,9 +12,13 @@ fn head(r: &mut InteractiveRoute, to: Point) -> Vec<Point> {
     out.split_off(from)
 }
 
+fn by_hand(mode: Mode) -> Options {
+    Options { mode, straight_on: true, ..Default::default() }
+}
+
 /// Fixed from (5,10) to `to`, ready for the next piece.
 fn after(b: &Board, mode: Mode, to: Point) -> InteractiveRoute {
-    let mut r = InteractiveRoute::start(b, Start::Point(p(5.0, 10.0)), None, Options { mode, ..Default::default() }).expect("start");
+    let mut r = InteractiveRoute::start(b, Start::Point(p(5.0, 10.0)), None, by_hand(mode)).expect("start");
     r.move_to(to);
     r.fix();
     r
@@ -22,7 +26,7 @@ fn after(b: &Board, mode: Mode, to: Point) -> InteractiveRoute {
 
 #[test]
 fn from_a_pad_the_diagonal_comes_first() {
-    let mut r = route(&board(), Mode::Walkaround);
+    let mut r = InteractiveRoute::start(&board(), Start::Point(p(5.0, 10.0)), None, by_hand(Mode::Walkaround)).expect("start");
     assert_eq!(r.heading(), None);
     assert_eq!(head(&mut r, p(10.0, 12.0)), [p(5.0, 10.0), p(7.0, 12.0), p(10.0, 12.0)]);
 }
@@ -68,7 +72,7 @@ fn a_via_and_a_layer_change_keep_the_way() {
 fn a_free_track_end_gives_the_way_and_a_pad_does_not() {
     let mut b = board();
     track(&mut b, 0, &[p(5.0, 10.0), p(8.0, 10.0)]);
-    let mut r = InteractiveRoute::start(&b, Start::Point(p(8.0, 10.0)), None, Options::default()).expect("start");
+    let mut r = InteractiveRoute::start(&b, Start::Point(p(8.0, 10.0)), None, by_hand(Mode::Walkaround)).expect("start");
     assert_eq!(head(&mut r, p(14.0, 13.0)), [p(8.0, 10.0), p(11.0, 10.0), p(14.0, 13.0)]);
     // The other end of that track is on the pad.
     let r = InteractiveRoute::start(&b, Start::Point(p(5.0, 10.0)), None, Options::default()).expect("start");
@@ -91,15 +95,27 @@ fn the_other_bend_is_taken_where_straight_on_is_blocked() {
 #[test]
 fn ninety_degree_and_arc_corners_carry_on_too() {
     let b = board();
-    let mut r = InteractiveRoute::start(&b, Start::Point(p(5.0, 10.0)), None, Options { corner: Corner::D90, ..Default::default() }).expect("start");
+    let mut r = InteractiveRoute::start(&b, Start::Point(p(5.0, 10.0)), None, Options { corner: Corner::D90, ..by_hand(Mode::Walkaround) }).expect("start");
     r.move_to(p(5.0, 14.0));
     r.fix();
     // Going north: up first, where from the pad it would be across first.
     assert_eq!(head(&mut r, p(9.0, 17.0)), [p(5.0, 14.0), p(5.0, 17.0), p(9.0, 17.0)]);
     // With arcs the way is the one the last arc leaves at.
-    let mut r = InteractiveRoute::start(&b, Start::Point(p(5.0, 10.0)), None, Options { corner: Corner::Arc45, ..Default::default() }).expect("start");
+    let mut r = InteractiveRoute::start(&b, Start::Point(p(5.0, 10.0)), None, Options { corner: Corner::Arc45, ..by_hand(Mode::Walkaround) }).expect("start");
     r.move_to(p(12.0, 12.0));
     r.fix();
     let h = r.heading().expect("a way");
     assert!(h.y == 0 && h.x > 0, "{h:?}");
+}
+
+#[test]
+fn without_it_every_leg_is_planned_alike_and_a_flip_holds() {
+    let mut r = route(&board(), Mode::Walkaround);
+    r.move_to(p(10.0, 10.0));
+    r.fix();
+    assert_eq!(head(&mut r, p(16.0, 13.0)), [p(10.0, 10.0), p(13.0, 13.0), p(16.0, 13.0)]);
+    r.flip_corner();
+    r.move_to(p(16.0, 13.0));
+    r.fix();
+    assert!(r.flipped());
 }

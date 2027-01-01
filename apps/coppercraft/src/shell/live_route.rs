@@ -87,7 +87,7 @@ const NOT_COPPER: &str = " is not copper";
 
 impl Shell {
     fn route_options(&self, width: Option<Coord>, via: Option<(Coord, Coord)>) -> Options {
-        Options { via, mode: MODES[self.opts.route_mode as usize].0, corner: CORNER_IDS[self.opts.corner as usize % CORNER_IDS.len()].0, width, arc_radius: self.opts.arc_radius, ..Default::default() }
+        Options { via, mode: MODES[self.opts.route_mode as usize].0, corner: CORNER_IDS[self.opts.corner as usize % CORNER_IDS.len()].0, width, arc_radius: self.opts.arc_radius, straight_on: true, ..Default::default() }
     }
 
     fn live_begin(&mut self, board: usize, from: Point, layer: u8, width0: Option<Coord>, via0: Option<(Coord, Coord)>) -> Option<Live> {
@@ -211,7 +211,7 @@ impl Shell {
     pub(super) fn live_finish(&mut self) {
         self.plane_note = None;
         if let Some(l) = self.live.take() && l.stops.iter().any(|s| s != "flip" && !is_size(s)) {
-            let mut p = json!({"board": l.board, "from": [l.from.x, l.from.y], "layer": l.layer, "to_points": l.stops, "mode": MODES[self.opts.route_mode as usize].1, "corner": CORNER_IDS[self.opts.corner as usize % CORNER_IDS.len()].1, "partial": true, "remove_loops": super::prefs::get().remove_loops});
+            let mut p = json!({"board": l.board, "from": [l.from.x, l.from.y], "layer": l.layer, "to_points": l.stops, "mode": MODES[self.opts.route_mode as usize].1, "corner": CORNER_IDS[self.opts.corner as usize % CORNER_IDS.len()].1, "partial": true, "remove_loops": super::prefs::get().remove_loops, "straight_on": true});
             if l.flip0 {
                 p["to_points"].as_array_mut().expect("stops").insert(0, json!("flip"));
             }

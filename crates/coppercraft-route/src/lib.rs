@@ -155,6 +155,10 @@ pub struct Options {
     /// Keep every fixed point (click or waypoint) as a corner when glossing on commit; by default
     /// commit may cut corners across them.
     pub keep_points: bool,
+    /// Take the bend that carries on from the piece before (see [`InteractiveRoute::heading`]),
+    /// and let Space hold for one piece only, as routing by hand does. Off, every leg is planned
+    /// alike and a flip holds until the next, so a recorded route gives the same copper.
+    pub straight_on: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -494,7 +498,7 @@ impl InteractiveRoute {
     /// Whether the head to `p` takes the second of its two one-bend paths: the one that turns
     /// less from the [`InteractiveRoute::heading`], or the other one after Space.
     pub fn bend_swapped(&self, p: Point) -> bool {
-        let second = self.heading().is_some_and(|h| {
+        let second = self.heading().filter(|_| self.opts.straight_on).is_some_and(|h| {
             let paths = search::corner_paths(self.anchor, p, self.opts.corner);
             // The cosine of the turn into a path.
             let turn = |path: &[Point]| {
@@ -507,7 +511,8 @@ impl InteractiveRoute {
     }
 
     /// Swap which end of a one-bend head gets the bend (Space while routing), in every mode. It
-    /// holds until the next [`InteractiveRoute::fix`].
+    /// holds until the next [`InteractiveRoute::fix`] with [`Options::straight_on`], else until
+    /// the next flip.
     pub fn flip_corner(&mut self) {
         self.flip = !self.flip;
     }
@@ -531,7 +536,7 @@ impl InteractiveRoute {
         self.points.insert(head.end);
         self.head = Head { end: head.end, reached: true, ..Default::default() };
         // Space was for that piece: the next one carries straight on again.
-        self.flip = false;
+        self.flip &= !self.opts.straight_on;
     }
 
     /// The next copper layer down that takes tracks, from the bottom back to the top.
