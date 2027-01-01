@@ -227,10 +227,7 @@ impl Shell {
             }
             // The Port tool holds its port by either end; X swaps the end it holds.
             "edit.mirror_x" if self.st.tool == Some(SchTool::Port) => {
-                let at = match self.opts.pointer {
-                    Some(raw) => Some(self.sch_point(raw)),
-                    None => None,
-                };
+                let at = self.opts.pointer.map(|raw| self.sch_point(raw));
                 let held = match (self.st.port_hold, at) {
                     (Some(h), _) => h,
                     (None, Some(at)) => sch_snap::port_hold(self.snap_sheet(), at, None),
