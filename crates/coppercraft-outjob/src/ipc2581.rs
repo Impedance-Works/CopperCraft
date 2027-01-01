@@ -212,12 +212,8 @@ fn layer_defs(board: &Board) -> (Vec<LayerDef>, Vec<usize>, [usize; 6]) {
                 (if s.kind == StackKind::Plane { "PLANE" } else { "CONDUCTOR" }, if i == 0 { "TOP" } else if i + 1 == n_cu { "BOTTOM" } else { "INTERNAL" })
             }
             StackKind::Dielectric => {
-                let prepreg = match s.ply {
-                    Some(Ply::Prepreg) => true,
-                    Some(Ply::Core) => false,
-                    None => s.material.to_ascii_lowercase().contains("prepreg"),
-                };
-                (if prepreg { "DIELPREG" } else { "DIELCORE" }, "INTERNAL")
+                let ply = Ply::of(&s.material).or(s.ply);
+                (if ply == Some(Ply::Prepreg) { "DIELPREG" } else { "DIELCORE" }, "INTERNAL")
             }
             _ => continue,
         };
@@ -345,6 +341,33 @@ struct BomLine {
     chars: Vec<(String, String)>,
     mpn: String,
     maker: String,
+}
+
+/// The net and whether it is a via, at each pad's and via's centre, so drills take their object's net.
+fn drill_nets(board: &Board) -> BTreeMap<(Coord, Coord), (Option<String>, bool)> {
+    let mut out = BTreeMap::new();
+    let mut add = |out: &mut BTreeMap<(Coord, Coord), (Option<String>, bool)>, at: Point, id: Option<coppercraft_model::pcb::NetId>, via: bool| {
+        let net = id.and_then(|n| board.net_name(n)).map(str::to_string);
+        out.entry((at.x, at.y)).or_insert((net, via));
+    };
+    for it in &board.items {
+        match &it.kind {
+            Kind::Via(v) => add(&mut out, v.at, it.net, true),
+            Kind::Pad(p) => add(&mut out, p.at, p.net.or(it.net), false),
+            _ => {}
+        }
+    }
+    for comp in &board.components {
+        let pl = comp.placement.xf();
+        for it in &comp.footprint.items {
+            match &it.kind {
+                Kind::Via(v) => add(&mut out, pl.apply(v.at), it.net, true),
+                Kind::Pad(p) => add(&mut out, pl.apply(p.at), p.net.or(it.net), false),
+                _ => {}
+            }
+        }
+    }
+    out
 }
 
 /// Write the IPC-2581C document for board `bi`. `variant` decides which parts are populated;
@@ -646,28 +669,7 @@ pub fn write_with(project: &Project, bi: usize, variant: Option<&str>, when: &st
         let _ = writeln!(o, "<LayerFeature layerRef=\"{}\"><Set{usage}>{}</Set></LayerFeature>", esc(&layers[li].name), features(&prims.iter().collect::<Vec<_>>()));
     }
     // Drills: each hole with the net of the pad or via it goes through; slots are routed.
-    let mut net_at: BTreeMap<(Coord, Coord), (Option<String>, bool)> = BTreeMap::new();
-    for it in &board.items {
-        let (at, id, via) = match &it.kind {
-            Kind::Via(v) => (v.at, it.net, true),
-            Kind::Pad(p) => (p.at, p.net.or(it.net), false),
-            _ => continue,
-        };
-        let net = id.and_then(|n| board.net_name(n)).map(str::to_string);
-        net_at.entry((at.x, at.y)).or_insert((net, via));
-    }
-    for comp in &board.components {
-        let place = comp.placement.xf();
-        for it in &comp.footprint.items {
-            let (at, id, via) = match &it.kind {
-                Kind::Via(v) => (v.at, it.net, true),
-                Kind::Pad(p) => (p.at, p.net.or(it.net), false),
-                _ => continue,
-            };
-            let (net, at) = (id.and_then(|n| board.net_name(n)).map(str::to_string), place.apply(at));
-            net_at.entry((at.x, at.y)).or_insert((net, via));
-        }
-    }
+    let net_at = drill_nets(board);
     let (mut holes, mut slots): (BTreeMap<(Option<(u8, u8)>, Option<String>), String>, BTreeMap<Option<String>, String>) = Default::default();
     for (k, d) in c.drills.iter().enumerate() {
         let (net, via) = net_at.get(&(d.at.x, d.at.y)).cloned().unwrap_or((None, false));
@@ -774,6 +776,22 @@ mod tests {
         p.boards.push(board.into());
         let xml = write(&p, 0, None, "2026-12-25T00:00:00", &mut vec![]).unwrap();
         let l = xml.split("<Layer name=\"PP 1\"").nth(1).expect("no PP 1 layer").split('\n').next().unwrap();
+        assert!(l.contains("layerFunction=\"DIELPREG\""), "{l}");
+    }
+
+    #[test]
+    fn a_material_that_says_prepreg_is_not_overridden_by_a_stale_ply() {
+        use coppercraft_geom::{mm, pt};
+        use coppercraft_model::pcb::StackLayer;
+        let r = [pt(0, 0), pt(mm(20.0), 0), pt(mm(20.0), mm(20.0)), pt(0, mm(20.0))];
+        let cu = |i| StackLayer { layer: Some(Layer::Copper(i)), name: format!("L{i}"), kind: StackKind::Signal, thickness: 35_000, material: "Copper".into(), dielectric_constant: None, ply: None, altium: None };
+        let d = StackLayer { layer: None, name: "D".into(), kind: StackKind::Dielectric, thickness: 101_600, material: "Prepreg 2116".into(), dielectric_constant: Some(4.1), ply: Some(Ply::Core), altium: None };
+        let mut board = Board { name: "B".into(), outline: (0..4).map(|i| Edge::Line { a: r[i], b: r[(i + 1) % 4] }).collect(), ..Default::default() };
+        board.stack.layers = vec![cu(0), d, cu(1)];
+        let mut p = Project::new("P");
+        p.boards.push(board.into());
+        let xml = write(&p, 0, None, "2026-12-25T00:00:00", &mut vec![]).unwrap();
+        let l = xml.split("<Layer name=\"D\"").nth(1).expect("no D layer").split('\n').next().unwrap();
         assert!(l.contains("layerFunction=\"DIELPREG\""), "{l}");
     }
 
