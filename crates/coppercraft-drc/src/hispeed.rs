@@ -236,13 +236,19 @@ impl Run {
     }
 }
 
-/// A pad at one end of a pair: where it is and how far its copper reaches.
-#[derive(Debug, Clone, Copy)]
+/// A pad at one end of a pair: where it is, how far its copper reaches and what that copper is.
+#[derive(Debug, Clone)]
 pub struct PairPad {
     pub at: Point,
     pub reach: f64,
-    /// The one layer the pad has copper on; none for a pad on every layer.
-    pub layer: Option<Layer>,
+    /// The pad's copper on each layer it is on; no layer is every layer.
+    copper: Vec<(Option<Layer>, Geo)>,
+}
+
+impl PairPad {
+    fn on(&self, layer: Layer) -> Option<&Geo> {
+        self.copper.iter().find(|(l, _)| l.is_none_or(|l| l == layer)).map(|(_, geo)| geo)
+    }
 }
 
 /// Ends this close are drawn to meet a lead-in, as lengths count them.
@@ -251,35 +257,49 @@ const LEAD_MEET: f64 = 5_000.0;
 /// is not the end of a fan-in.
 const LEAD_MOST: f64 = 5_000_000.0;
 
-fn pair_pad(p: &Pad, at: Point, layer: Layer) -> PairPad {
-    let through = layer == Layer::MultiLayer || p.hole.as_ref().is_some_and(|h| h.plated);
-    PairPad { at, reach: p.size.x.max(p.size.y) as f64 / 2.0, layer: (!through).then_some(layer) }
+fn pair_pad(p: &Pad, at: Point, copper: Vec<(Option<Layer>, Geo)>) -> PairPad {
+    PairPad { at, reach: p.size.x.max(p.size.y) as f64 / 2.0, copper }
+}
+
+/// A pad that is not part of a footprint: its shape on its own layer, or on all of them.
+fn free_pad(p: &Pad) -> PairPad {
+    let through = p.layer == Layer::MultiLayer || p.hole.as_ref().is_some_and(|h| h.plated);
+    let geo = pad_geo(p.at, p.angle, p.shape, p.size);
+    pair_pad(p, p.at, geo.map(|g| ((!through).then_some(p.layer), g)).into_iter().collect())
 }
 
 fn item_pads(items: &[coppercraft_model::Shared<Item>]) -> Vec<PairPad> {
     items.iter().filter_map(|i| match &i.kind {
-        pcb::Kind::Pad(p) => Some(pair_pad(p, p.at, p.layer)),
+        pcb::Kind::Pad(p) => Some(free_pad(p)),
         _ => None,
     }).collect()
 }
 
 /// Every pad of `net`, free or part of a footprint, where it lands.
 pub fn net_pads(board: &Board, net: NetId) -> Vec<PairPad> {
+    let (copper, removed) = (Copper::of(board), Removed::of(board));
+    // The pad's copper on each layer: its shape there, or the plated hole where it has none.
+    let lands = |item: &Item, p: &Pad, part: Option<Id>, place: Place| {
+        let (at, angle, gone) = (place.p(p.at), place.angle(p.angle), removed.pad(item.id, part, &p.name));
+        let shapes = copper.pad(p, place).filter_map(|on| {
+            let geo = if copper.has_pad(p, &on, gone) {
+                pad_geo(at, angle, on.shape, on.size)
+            } else {
+                p.hole.as_ref().filter(|h| h.plated).map(|h| hole_geo(at, angle, h))
+            };
+            geo.map(|g| (Some(copper.0[on.at]), g))
+        });
+        pair_pad(p, at, shapes.collect())
+    };
     let mut out: Vec<PairPad> = board.items.iter().filter_map(|i| match &i.kind {
-        pcb::Kind::Pad(p) if p.net.or(i.net) == Some(net) => Some(pair_pad(p, p.at, p.layer)),
+        pcb::Kind::Pad(p) if p.net.or(i.net) == Some(net) => Some(lands(i, p, None, Place::FREE)),
         _ => None,
     }).collect();
-    let copper = Copper::of(board);
     for c in &board.components {
         let place = Place::of(c);
         for i in &c.footprint.items {
             if let pcb::Kind::Pad(p) = &i.kind && p.net.or(i.net) == Some(net) {
-                // A part on the bottom has its pads on the other side.
-                let layer = match copper.targets(p.layer, place.mirror())[..] {
-                    [pos] => copper.0[pos],
-                    _ => p.layer,
-                };
-                out.push(pair_pad(p, place.p(p.at), layer));
+                out.push(lands(i, p, Some(c.id), place));
             }
         }
     }
@@ -322,7 +342,7 @@ fn lead_in(runs: &[Run], spans: &[Option<Vec<(f64, f64)>>], pads: &[PairPad], ot
     for pad in pads {
         let Some(sep) = other_pads.iter().map(|o| pad.at.distance(o.at)).filter(|d| *d > 0.0).min_by(|a, b| a.total_cmp(b)) else { continue };
         for (i, r) in runs.iter().enumerate() {
-            if spans[i].is_none() || pad.layer.is_some_and(|l| l != r.layer) {
+            if spans[i].is_none() || pad.on(r.layer).is_none() {
                 continue;
             }
             let pitch = r.width as f64 + max_gap(r.layer).unwrap_or(0.0);
@@ -335,7 +355,7 @@ fn lead_in(runs: &[Run], spans: &[Option<Vec<(f64, f64)>>], pads: &[PairPad], ot
                 starts.push(false);
             }
             for forward in starts {
-                walk_lead(runs, spans, &ends, i, forward, bound, &mut intervals);
+                walk_lead(runs, spans, &ends, pads, i, forward, bound, &mut intervals);
             }
         }
     }
@@ -354,8 +374,10 @@ fn lead_in(runs: &[Run], spans: &[Option<Vec<(f64, f64)>>], pads: &[PairPad], ot
 }
 
 /// Follow the uncoupled copper from a pad, on one layer, until the sides run coupled. Only a path
-/// that gets there is a lead-in; its first `bound` is left out.
-fn walk_lead(runs: &[Run], spans: &[Option<Vec<(f64, f64)>>], ends: &[(Point, Point)], start: usize, forward: bool, bound: f64, intervals: &mut [Vec<(f64, f64)>]) {
+/// that gets there is a lead-in; its first `bound` is left out. The path goes on where two track
+/// ends meet, or both lie on one of the net's `pads`, and what it crosses there counts towards
+/// `bound`.
+fn walk_lead(runs: &[Run], spans: &[Option<Vec<(f64, f64)>>], ends: &[(Point, Point)], pads: &[PairPad], start: usize, forward: bool, bound: f64, intervals: &mut [Vec<(f64, f64)>]) {
     let mut seen = HashSet::from([(start, forward)]);
     // Each run reached: which way it is walked, how far from the pad it starts, and the one before.
     let mut reached = vec![(start, forward, 0.0, None::<usize>)];
@@ -389,8 +411,10 @@ fn walk_lead(runs: &[Run], spans: &[Option<Vec<(f64, f64)>>], ends: &[(Point, Po
                 continue;
             }
             for (end, way) in [(ends[j].0, true), (ends[j].1, false)] {
-                if end.distance(exit) <= LEAD_MEET && seen.insert((j, way)) {
-                    reached.push((j, way, used + r.len, Some(at)));
+                let across = end.distance(exit);
+                let joined = across <= LEAD_MEET || pads.iter().any(|p| p.on(r.layer).is_some_and(|g| g.reaches(exit) && g.reaches(end)));
+                if joined && seen.insert((j, way)) {
+                    reached.push((j, way, used + r.len + across, Some(at)));
                 }
             }
         }
@@ -889,6 +913,62 @@ mod tests {
             }
         }
         assert_eq!(apart_of(&b), [0, 0]);
+    }
+
+    /// A pad of `net` centred on (6.2, 10), for tracks to end on.
+    fn mid_pad(b: &mut Board, net: u32, layer: u8, shape: PadShape, size: (f64, f64)) {
+        add_item(b, net, pcb::Kind::Pad(Pad { name: "TP".into(), at: pt(mm(6.2), mm(10.0)), angle: 0.0, layer: Layer::Copper(layer), shape, size: pt(mm(size.0), mm(size.1)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) }));
+    }
+
+    /// The fan-in with USB_P's lead broken at (6, 10) and taken up again at (6.4, 10).
+    fn broken_fan_in(b: &mut Board, coupled_from: f64) {
+        pad_at(b, 0, (5.0, 9.0));
+        pad_at(b, 1, (5.0, 11.0));
+        trace(b, 0, 0, (5.0, 9.0), (6.0, 10.0), 0.2);
+        trace(b, 0, 0, (6.4, 10.0), (15.0, 10.0), 0.2);
+        trace(b, 1, 0, (5.0, 11.0), (coupled_from, 10.35), 0.2);
+        trace(b, 1, 0, (coupled_from, 10.35), (15.0, 10.35), 0.2);
+    }
+
+    #[test]
+    fn a_lead_in_goes_on_through_a_pad_that_both_track_ends_are_on() {
+        let mut b = board(uncoupled_rule(0.1));
+        broken_fan_in(&mut b, 6.4);
+        mid_pad(&mut b, 0, 0, PadShape::Round, (1.0, 1.0));
+        assert_eq!(apart_of(&b), [0, 0]);
+        assert!(kinds(&b).is_empty(), "{:?}", check(&b));
+    }
+
+    #[test]
+    fn what_a_lead_in_crosses_in_a_pad_counts_towards_its_bound() {
+        let mut b = board(uncoupled_rule(0.1));
+        pad_at(&mut b, 0, (5.0, 9.0));
+        pad_at(&mut b, 1, (5.0, 11.0));
+        // Both ends are in the corners of a square pad, too far from its middle to start there.
+        add_item(&mut b, 0, pcb::Kind::Pad(Pad { name: "TP".into(), at: pt(mm(6.0), mm(10.0)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(0)) }));
+        trace(&mut b, 0, 0, (5.0, 9.0), (5.55, 9.55), 0.2);
+        trace(&mut b, 0, 0, (6.45, 9.55), (8.0, 10.0), 0.2);
+        trace(&mut b, 0, 0, (8.0, 10.0), (15.0, 10.0), 0.2);
+        trace(&mut b, 1, 0, (5.0, 11.0), (8.0, 10.35), 0.2);
+        trace(&mut b, 1, 0, (8.0, 10.35), (15.0, 10.35), 0.2);
+        // Of the 2 mm to the partner pad, 0.778 go to the pad and 0.9 across it, which leaves
+        // 0.322 of the 1.614 mm before the sides couple.
+        let apart = apart_of(&b)[0];
+        assert!((apart - mm(1.292)).abs() < mm(0.002), "{apart}");
+    }
+
+    #[test]
+    fn track_ends_that_share_no_pad_of_their_net_and_layer_are_not_joined() {
+        let never = |what: &str, add: &dyn Fn(&mut Board)| {
+            let mut b = board(uncoupled_rule(0.1));
+            broken_fan_in(&mut b, 6.4);
+            add(&mut b);
+            assert!(apart_of(&b)[0] > mm(1.0), "{what}: {:?}", apart_of(&b));
+        };
+        never("no pad", &|_| {});
+        never("the other net's pad", &|b| mid_pad(b, 1, 0, PadShape::Round, (1.0, 1.0)));
+        never("a pad on the other side", &|b| mid_pad(b, 0, 1, PadShape::Round, (1.0, 1.0)));
+        never("a narrow pad both ends are near but not on", &|b| mid_pad(b, 0, 0, PadShape::Rect, (0.3, 1.0)));
     }
 
     fn widths(min: f64, max: f64) -> LayerWidths {
