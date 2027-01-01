@@ -1,0 +1,324 @@
+# The generic parts of the Components panel: one entry for each kind of part, with the library part
+# that each of its packages and pinouts places. Read by generics.rs.
+#
+# [Kind]
+# Name ; extra search words
+#   package | part id
+#   package | part id | pinout | datasheet the pinout was read from
+#
+# A package with more than one pinout is never filled in by itself: the user chooses. `later` is the
+# part to place when the choice is left for later: a symbol with no footprint. Never change or reuse
+# a part id: saved projects hold them.
+
+[Passives]
+Resistor ; res ohm
+  0201 (0603 metric) | RES-0201
+  0402 (1005 metric) | RES-0402
+  0603 (1608 metric) | RES-0603
+  0805 (2012 metric) | RES-0805
+  1206 (3216 metric) | RES-1206
+  1210 (3225 metric) | RES-1210
+  1812 (4532 metric) | RES-1812
+  2010 (5025 metric) | RES-2010
+  2512 (6332 metric) | RES-2512
+  Axial, 7.62 mm pitch | RES-AXIAL-7.62
+  Axial, 10.16 mm pitch | RES-AXIAL-10.16
+Capacitor ; cap ceramic mlcc
+  0201 (0603 metric) | CAP-0201
+  0402 (1005 metric) | CAP-0402
+  0603 (1608 metric) | CAP-0603
+  0805 (2012 metric) | CAP-0805
+  1206 (3216 metric) | CAP-1206
+  1210 (3225 metric) | CAP-1210
+  1812 (4532 metric) | CAP-1812
+Capacitor, polarised ; cap electrolytic polarized
+  SMD electrolytic, 4 x 5.4 mm | CAP-ELEC-4x5.4
+  SMD electrolytic, 5 x 5.4 mm | CAP-ELEC-5x5.4
+  SMD electrolytic, 6.3 x 5.4 mm | CAP-ELEC-6.3x5.4
+  SMD electrolytic, 6.3 x 7.7 mm | CAP-ELEC-6.3x7.7
+  SMD electrolytic, 8 x 10 mm | CAP-ELEC-8x10
+  SMD electrolytic, 10 x 10 mm | CAP-ELEC-10x10
+  Radial, 5 mm can | CAP-RADIAL-5
+  Radial, 6.3 mm can | CAP-RADIAL-6.3
+  Radial, 8 mm can | CAP-RADIAL-8
+  Radial, 10 mm can | CAP-RADIAL-10
+Inductor ; ind coil choke
+  Power, 4 x 4 mm | IND-4x4
+  Power, 6 x 6 mm | IND-6x6
+  Power, 8 x 8 mm | IND-8x8
+
+[Diodes]
+Diode ; rectifier
+  SOD-323 | D-SOD-323
+  SOD-123 | D-SOD-123
+  SMA | D-SMA
+  SMB | D-SMB
+  SMC | D-SMC
+
+[Transistors]
+NPN transistor ; bjt bipolar
+  SOT-23 | SOT23-NPN | 1 B, 2 E, 3 C | onsemi 98ASB42226B (case 318), style 6
+  SOT-23 | SOT23-NPN-EBC | 1 E, 2 B, 3 C | onsemi 98ASB42226B (case 318), style 7
+  later | NPN-LATER
+PNP transistor ; bjt bipolar
+  SOT-23 | SOT23-PNP-BEC | 1 B, 2 E, 3 C | onsemi 98ASB42226B (case 318), style 6
+  SOT-23 | SOT23-PNP-EBC | 1 E, 2 B, 3 C | onsemi 98ASB42226B (case 318), style 7
+  later | PNP-LATER
+N-channel MOSFET ; nmos fet
+  SOT-23 | SOT23-NMOS | 1 G, 2 S, 3 D | onsemi 98ASB42226B (case 318), style 21
+  SOT-23 | SOT23-NMOS-GDS | 1 G, 2 D, 3 S | onsemi 98ASB42226B (case 318), style 24
+  SOT-23 | SOT23-NMOS-DSG | 1 D, 2 S, 3 G | onsemi 98ASB42226B (case 318), style 10
+  SOT-23 | SOT23-NMOS-SDG | 1 S, 2 D, 3 G | onsemi 98ASB42226B (case 318), style 13
+  later | NMOS-LATER
+P-channel MOSFET ; pmos fet
+  SOT-23 | SOT23-PMOS-GSD | 1 G, 2 S, 3 D | onsemi 98ASB42226B (case 318), style 21
+  SOT-23 | SOT23-PMOS-GDS | 1 G, 2 D, 3 S | onsemi 98ASB42226B (case 318), style 24
+  SOT-23 | SOT23-PMOS-DSG | 1 D, 2 S, 3 G | onsemi 98ASB42226B (case 318), style 10
+  SOT-23 | SOT23-PMOS-SDG | 1 S, 2 D, 3 G | onsemi 98ASB42226B (case 318), style 13
+  later | PMOS-LATER
+
+[LEDs]
+LED ; light
+  0402 (1005 metric) | LED-0402
+  0603 (1608 metric) | LED-0603
+  0805 (2012 metric) | LED-0805
+  1206 (3216 metric) | LED-1206
+  PLCC-2, 3.4 x 3.0 mm | LED-PLCC2
+
+[Regulators]
+Fixed regulator ; ldo linear voltage
+  SOT-23 | LDO-SOT23-3 | 1 GND, 2 OUT, 3 IN | Microchip MCP1700, 20001826 pin table
+  SOT-23 | LDO-SOT23-3-OUT-IN-GND | 1 OUT, 2 IN, 3 GND | TI LM3480, SNVS011H pin functions
+  SOT-89 | REG-SOT89-GND-IN-OUT | 1 GND, 2 IN, 3 OUT | Microchip MCP1700, 20001826 pin table
+  SOT-223 | REG-SOT223-GND-OUT-IN | 1 GND, 2 OUT, 3 IN | TI LM1117, SNOS412Q table 6-1
+  SOT-223 | REG-SOT223-IN-GND-OUT | 1 IN, 2 GND, 3 OUT | TI LM2940-N, SNVS769J pin functions
+  DPAK (TO-252) | REG-TO252-GND-OUT-IN | 1 GND, 2 OUT, 3 IN | TI LM1117, SNOS412Q table 6-1
+  later | REG-LATER
+Adjustable regulator ; ldo linear voltage
+  SOT-223 | REG-SOT223-ADJ-OUT-IN | 1 ADJ, 2 OUT, 3 IN | TI LM1117, SNOS412Q table 6-1
+  DPAK (TO-252) | REG-TO252-ADJ-OUT-IN | 1 ADJ, 2 OUT, 3 IN | TI LM1117, SNOS412Q table 6-1
+  later | REG-ADJ-LATER
+Regulator with enable ; ldo linear voltage
+  SOT-23-5 | LDO-SOT23-5 | 1 IN, 2 GND, 3 EN, 4 NC, 5 OUT | TI TLV755P, SBVS320D table 4-1
+  SOT-23-5 | LDO-SOT23-5-OUT-GND-IN-NC-EN | 1 OUT, 2 GND, 3 IN, 4 NC, 5 EN | TI TPS709A, SBVS186H table 5-1
+  SOT-23-5 | LDO-SOT23-5-GND-IN-OUT-NC-EN | 1 GND, 2 IN, 3 OUT, 4 NC, 5 EN | TI TPS709B, SBVS186H table 5-1
+  later | LDO-EN-LATER
+
+[Op-amps, logic and ICs]
+Op-amp, dual ; opamp amplifier
+  SOIC-8 | OPAMP-DUAL-SOIC8
+IC, any pin count ; chip
+  SOT-23-5 | SOT23-5
+  SOT-23-6 | SOT23-6
+  SOT-363 | SOT-363
+  SOT-89, 3 pins | SOT-89
+  SOT-223, 3 pins | SOT-223
+  DPAK (TO-252), 3 pins | TO-252
+  SOIC-8 | SOIC-8
+  SOIC-14 | SOIC-14
+  SOIC-16 | SOIC-16
+  TSSOP-14 | TSSOP-14
+  TSSOP-20 | TSSOP-20
+  TSSOP-28 | TSSOP-28
+  MSOP-8 | MSOP-8
+  MSOP-10 | MSOP-10
+  SSOP-16 | SSOP-16
+  SSOP-20 | SSOP-20
+  SSOP-24 | SSOP-24
+  SSOP-28 | SSOP-28
+
+[Crystals]
+Crystal, 2 pins ; xtal
+  HC-49 SMD | XTAL-HC49-SMD
+Crystal, 4 pins ; xtal
+  3225 (3.2 x 2.5 mm) | XTAL-3225
+
+[Connectors]
+Pin header ; connector jumper
+  2.54 mm, 1 x 1 | HDR-1x01-2.54
+  2.54 mm, 1 x 2 | HDR-1x02-2.54
+  2.54 mm, 1 x 3 | HDR-1x03-2.54
+  2.54 mm, 1 x 4 | HDR-1x04-2.54
+  2.54 mm, 1 x 5 | HDR-1x05-2.54
+  2.54 mm, 1 x 6 | HDR-1x06-2.54
+  2.54 mm, 1 x 7 | HDR-1x07-2.54
+  2.54 mm, 1 x 8 | HDR-1x08-2.54
+  2.54 mm, 1 x 9 | HDR-1x09-2.54
+  2.54 mm, 1 x 10 | HDR-1x10-2.54
+  2.54 mm, 1 x 11 | HDR-1x11-2.54
+  2.54 mm, 1 x 12 | HDR-1x12-2.54
+  2.54 mm, 1 x 13 | HDR-1x13-2.54
+  2.54 mm, 1 x 14 | HDR-1x14-2.54
+  2.54 mm, 1 x 15 | HDR-1x15-2.54
+  2.54 mm, 1 x 16 | HDR-1x16-2.54
+  2.54 mm, 1 x 17 | HDR-1x17-2.54
+  2.54 mm, 1 x 18 | HDR-1x18-2.54
+  2.54 mm, 1 x 19 | HDR-1x19-2.54
+  2.54 mm, 1 x 20 | HDR-1x20-2.54
+  2.54 mm, 1 x 21 | HDR-1x21-2.54
+  2.54 mm, 1 x 22 | HDR-1x22-2.54
+  2.54 mm, 1 x 23 | HDR-1x23-2.54
+  2.54 mm, 1 x 24 | HDR-1x24-2.54
+  2.54 mm, 1 x 25 | HDR-1x25-2.54
+  2.54 mm, 1 x 26 | HDR-1x26-2.54
+  2.54 mm, 1 x 27 | HDR-1x27-2.54
+  2.54 mm, 1 x 28 | HDR-1x28-2.54
+  2.54 mm, 1 x 29 | HDR-1x29-2.54
+  2.54 mm, 1 x 30 | HDR-1x30-2.54
+  2.54 mm, 1 x 31 | HDR-1x31-2.54
+  2.54 mm, 1 x 32 | HDR-1x32-2.54
+  2.54 mm, 1 x 33 | HDR-1x33-2.54
+  2.54 mm, 1 x 34 | HDR-1x34-2.54
+  2.54 mm, 1 x 35 | HDR-1x35-2.54
+  2.54 mm, 1 x 36 | HDR-1x36-2.54
+  2.54 mm, 1 x 37 | HDR-1x37-2.54
+  2.54 mm, 1 x 38 | HDR-1x38-2.54
+  2.54 mm, 1 x 39 | HDR-1x39-2.54
+  2.54 mm, 1 x 40 | HDR-1x40-2.54
+  2.54 mm, 2 x 1 | HDR-2x01-2.54
+  2.54 mm, 2 x 2 | HDR-2x02-2.54
+  2.54 mm, 2 x 3 | HDR-2x03-2.54
+  2.54 mm, 2 x 4 | HDR-2x04-2.54
+  2.54 mm, 2 x 5 | HDR-2x05-2.54
+  2.54 mm, 2 x 6 | HDR-2x06-2.54
+  2.54 mm, 2 x 7 | HDR-2x07-2.54
+  2.54 mm, 2 x 8 | HDR-2x08-2.54
+  2.54 mm, 2 x 9 | HDR-2x09-2.54
+  2.54 mm, 2 x 10 | HDR-2x10-2.54
+  2.54 mm, 2 x 11 | HDR-2x11-2.54
+  2.54 mm, 2 x 12 | HDR-2x12-2.54
+  2.54 mm, 2 x 13 | HDR-2x13-2.54
+  2.54 mm, 2 x 14 | HDR-2x14-2.54
+  2.54 mm, 2 x 15 | HDR-2x15-2.54
+  2.54 mm, 2 x 16 | HDR-2x16-2.54
+  2.54 mm, 2 x 17 | HDR-2x17-2.54
+  2.54 mm, 2 x 18 | HDR-2x18-2.54
+  2.54 mm, 2 x 19 | HDR-2x19-2.54
+  2.54 mm, 2 x 20 | HDR-2x20-2.54
+  2.54 mm, 2 x 21 | HDR-2x21-2.54
+  2.54 mm, 2 x 22 | HDR-2x22-2.54
+  2.54 mm, 2 x 23 | HDR-2x23-2.54
+  2.54 mm, 2 x 24 | HDR-2x24-2.54
+  2.54 mm, 2 x 25 | HDR-2x25-2.54
+  2.54 mm, 2 x 26 | HDR-2x26-2.54
+  2.54 mm, 2 x 27 | HDR-2x27-2.54
+  2.54 mm, 2 x 28 | HDR-2x28-2.54
+  2.54 mm, 2 x 29 | HDR-2x29-2.54
+  2.54 mm, 2 x 30 | HDR-2x30-2.54
+  2.54 mm, 2 x 31 | HDR-2x31-2.54
+  2.54 mm, 2 x 32 | HDR-2x32-2.54
+  2.54 mm, 2 x 33 | HDR-2x33-2.54
+  2.54 mm, 2 x 34 | HDR-2x34-2.54
+  2.54 mm, 2 x 35 | HDR-2x35-2.54
+  2.54 mm, 2 x 36 | HDR-2x36-2.54
+  2.54 mm, 2 x 37 | HDR-2x37-2.54
+  2.54 mm, 2 x 38 | HDR-2x38-2.54
+  2.54 mm, 2 x 39 | HDR-2x39-2.54
+  2.54 mm, 2 x 40 | HDR-2x40-2.54
+  2.54 mm, 1 x 2, right angle | HDR-1x02-RA-2.54
+  2.54 mm, 1 x 3, right angle | HDR-1x03-RA-2.54
+  2.54 mm, 1 x 4, right angle | HDR-1x04-RA-2.54
+  1.27 mm, 1 x 1 | HDR-1x01-1.27
+  1.27 mm, 1 x 2 | HDR-1x02-1.27
+  1.27 mm, 1 x 3 | HDR-1x03-1.27
+  1.27 mm, 1 x 4 | HDR-1x04-1.27
+  1.27 mm, 1 x 5 | HDR-1x05-1.27
+  1.27 mm, 1 x 6 | HDR-1x06-1.27
+  1.27 mm, 1 x 7 | HDR-1x07-1.27
+  1.27 mm, 1 x 8 | HDR-1x08-1.27
+  1.27 mm, 1 x 9 | HDR-1x09-1.27
+  1.27 mm, 1 x 10 | HDR-1x10-1.27
+  1.27 mm, 1 x 11 | HDR-1x11-1.27
+  1.27 mm, 1 x 12 | HDR-1x12-1.27
+  1.27 mm, 1 x 13 | HDR-1x13-1.27
+  1.27 mm, 1 x 14 | HDR-1x14-1.27
+  1.27 mm, 1 x 15 | HDR-1x15-1.27
+  1.27 mm, 1 x 16 | HDR-1x16-1.27
+  1.27 mm, 1 x 17 | HDR-1x17-1.27
+  1.27 mm, 1 x 18 | HDR-1x18-1.27
+  1.27 mm, 1 x 19 | HDR-1x19-1.27
+  1.27 mm, 1 x 20 | HDR-1x20-1.27
+  1.27 mm, 1 x 21 | HDR-1x21-1.27
+  1.27 mm, 1 x 22 | HDR-1x22-1.27
+  1.27 mm, 1 x 23 | HDR-1x23-1.27
+  1.27 mm, 1 x 24 | HDR-1x24-1.27
+  1.27 mm, 1 x 25 | HDR-1x25-1.27
+  1.27 mm, 1 x 26 | HDR-1x26-1.27
+  1.27 mm, 1 x 27 | HDR-1x27-1.27
+  1.27 mm, 1 x 28 | HDR-1x28-1.27
+  1.27 mm, 1 x 29 | HDR-1x29-1.27
+  1.27 mm, 1 x 30 | HDR-1x30-1.27
+  1.27 mm, 1 x 31 | HDR-1x31-1.27
+  1.27 mm, 1 x 32 | HDR-1x32-1.27
+  1.27 mm, 1 x 33 | HDR-1x33-1.27
+  1.27 mm, 1 x 34 | HDR-1x34-1.27
+  1.27 mm, 1 x 35 | HDR-1x35-1.27
+  1.27 mm, 1 x 36 | HDR-1x36-1.27
+  1.27 mm, 1 x 37 | HDR-1x37-1.27
+  1.27 mm, 1 x 38 | HDR-1x38-1.27
+  1.27 mm, 1 x 39 | HDR-1x39-1.27
+  1.27 mm, 1 x 40 | HDR-1x40-1.27
+  1.27 mm, 2 x 1 | HDR-2x01-1.27
+  1.27 mm, 2 x 2 | HDR-2x02-1.27
+  1.27 mm, 2 x 3 | HDR-2x03-1.27
+  1.27 mm, 2 x 4 | HDR-2x04-1.27
+  1.27 mm, 2 x 5 | HDR-2x05-1.27
+  1.27 mm, 2 x 6 | HDR-2x06-1.27
+  1.27 mm, 2 x 7 | HDR-2x07-1.27
+  1.27 mm, 2 x 8 | HDR-2x08-1.27
+  1.27 mm, 2 x 9 | HDR-2x09-1.27
+  1.27 mm, 2 x 10 | HDR-2x10-1.27
+  1.27 mm, 2 x 11 | HDR-2x11-1.27
+  1.27 mm, 2 x 12 | HDR-2x12-1.27
+  1.27 mm, 2 x 13 | HDR-2x13-1.27
+  1.27 mm, 2 x 14 | HDR-2x14-1.27
+  1.27 mm, 2 x 15 | HDR-2x15-1.27
+  1.27 mm, 2 x 16 | HDR-2x16-1.27
+  1.27 mm, 2 x 17 | HDR-2x17-1.27
+  1.27 mm, 2 x 18 | HDR-2x18-1.27
+  1.27 mm, 2 x 19 | HDR-2x19-1.27
+  1.27 mm, 2 x 20 | HDR-2x20-1.27
+  1.27 mm, 2 x 21 | HDR-2x21-1.27
+  1.27 mm, 2 x 22 | HDR-2x22-1.27
+  1.27 mm, 2 x 23 | HDR-2x23-1.27
+  1.27 mm, 2 x 24 | HDR-2x24-1.27
+  1.27 mm, 2 x 25 | HDR-2x25-1.27
+  1.27 mm, 2 x 26 | HDR-2x26-1.27
+  1.27 mm, 2 x 27 | HDR-2x27-1.27
+  1.27 mm, 2 x 28 | HDR-2x28-1.27
+  1.27 mm, 2 x 29 | HDR-2x29-1.27
+  1.27 mm, 2 x 30 | HDR-2x30-1.27
+  1.27 mm, 2 x 31 | HDR-2x31-1.27
+  1.27 mm, 2 x 32 | HDR-2x32-1.27
+  1.27 mm, 2 x 33 | HDR-2x33-1.27
+  1.27 mm, 2 x 34 | HDR-2x34-1.27
+  1.27 mm, 2 x 35 | HDR-2x35-1.27
+  1.27 mm, 2 x 36 | HDR-2x36-1.27
+  1.27 mm, 2 x 37 | HDR-2x37-1.27
+  1.27 mm, 2 x 38 | HDR-2x38-1.27
+  1.27 mm, 2 x 39 | HDR-2x39-1.27
+  1.27 mm, 2 x 40 | HDR-2x40-1.27
+Wire connector ; connector plug
+  JST PH, 2 pins | JST-PH-2
+  JST PH, 3 pins | JST-PH-3
+  JST PH, 4 pins | JST-PH-4
+  JST PH, 5 pins | JST-PH-5
+  JST PH, 6 pins | JST-PH-6
+Screw terminal ; connector block
+  5.00 mm, 2 ways | TERM-2-5.00
+  5.08 mm, 2 ways | TERM-2-5.08
+USB-C socket ; connector receptacle type-c
+  16 pins, HRO TYPE-C-31-M-12 | USB-C-16P
+USB-A socket ; connector receptacle
+  Through hole, right angle | USB-A-RECEPTACLE-THT
+
+[Switches, relays and other]
+Push button ; switch tactile
+  6 mm, through hole | SW-TACT-6MM
+
+[Board items]
+Test point ; tp pad
+  1.5 mm pad | TP-1.5
+  2 mm pad | TP-2
+Fiducial ; mark
+  1 mm | FIDUCIAL-1MM

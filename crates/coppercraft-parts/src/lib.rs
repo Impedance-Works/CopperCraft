@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod cclib;
 pub mod generate;
+pub mod generics;
 pub mod marks;
 pub mod ipc;
 pub mod pintable;
@@ -326,8 +327,10 @@ impl Default for Library {
 }
 
 impl Library {
+    /// The part with this id, the last one added winning. The symbols of [`generics::later`] are
+    /// found too, though no list shows them as parts.
     pub fn get(&self, id: &str) -> Option<&Part> {
-        self.parts.iter().rev().find(|p| p.id.eq_ignore_ascii_case(id))
+        self.parts.iter().rev().chain(generics::later()).find(|p| p.id.eq_ignore_ascii_case(id))
     }
     /// Parts matching `query`, best match first (Part::score); equal scores list the project's
     /// own library first, then pinned libraries, then the built-ins.

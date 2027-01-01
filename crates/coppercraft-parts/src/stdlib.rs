@@ -89,7 +89,7 @@ fn chips(sizes: &[&str]) -> impl Iterator<Item = (&'static str, &'static str, &'
     CHIPS.into_iter().filter(move |c| sizes.contains(&c.0))
 }
 
-fn chip_fp(size: &str) -> (Footprint, Value) {
+pub(crate) fn chip_fp(size: &str) -> (Footprint, Value) {
     ipc_fp("chip", &json!({"size": size}))
 }
 
