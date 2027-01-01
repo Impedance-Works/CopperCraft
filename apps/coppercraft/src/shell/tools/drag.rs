@@ -550,6 +550,39 @@ mod drag_tests {
     }
 
     #[test]
+    fn switching_conflict_mode_mid_drag_refreshes_the_preview() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|doc| doc.kind == DocKind::Pcb).unwrap();
+        let board = s.board_index().unwrap();
+        s.session.run("pcb.outline.rect", json!({"board": board, "a": ["-5mm", "-5mm"], "b": ["15mm", "10mm"]})).unwrap();
+        let line = |s: &mut Shell, y: &str, net: &str| -> u64 {
+            s.session.run("pcb.place.line", json!({"board": board, "layer": 0, "points": [["0mm", y], ["10mm", y]], "width": "0.2mm", "net": net})).unwrap()["ids"][0].as_u64().unwrap()
+        };
+        let id = line(&mut s, "0mm", "A");
+        line(&mut s, "0.5mm", "B");
+        let (from, to) = (pt(5_000_000, 0), pt(5_000_000, 5_000_000));
+        s.drag_begin(from, 1_000);
+        s.drag_preview(to);
+        let shown = |s: &Shell| s.drag_view.as_ref().map(|v| v.1.boards[board].items.iter().find_map(|i| match &i.kind {
+            pcb::Kind::Track { a, .. } if i.id.0 == id => Some(a.y),
+            _ => None,
+        }).unwrap());
+        assert!(shown(&s).is_some_and(|y| y < 5_000_000), "stopped before the other net's track: {:?}", shown(&s));
+        for _ in 0..4 {
+            s.dispatch("pcb.route.cycle_conflict_mode");
+        }
+        assert_eq!(s.opts.route_mode, 4, "Ignore Obstacles");
+        s.drag_preview(to);
+        assert_eq!(shown(&s), Some(5_000_000), "the preview follows the new conflict mode");
+        s.drag_end(to);
+        let dropped = s.session.project.boards[board].items.iter().find_map(|i| match &i.kind {
+            pcb::Kind::Track { a, .. } if i.id.0 == id => Some(a.y),
+            _ => None,
+        }).unwrap();
+        assert_eq!(dropped, 5_000_000, "the drop matches the preview");
+    }
+
+    #[test]
     fn drop_length_readout_repaints_at_its_deadline_and_clears() {
         let ctx = egui::Context::default();
         let mut s = Shell::new(&ctx, None);
