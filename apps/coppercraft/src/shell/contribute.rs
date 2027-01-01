@@ -163,7 +163,7 @@ fn lines(found: &Value) -> Vec<Line> {
         out.push(line(Sign::Stop, &name, why, button));
     }
     // What a row above does not say already.
-    for w in list(found, "warnings").filter_map(Value::as_str).filter(|w| !w.contains("no datasheet link is sent; ") && !w.contains("same maker's part number")) {
+    for w in list(found, "warnings").filter_map(Value::as_str).filter(|w| !w.contains("no datasheet link is sent; ") && !w.contains("same MPN")) {
         let (name, why) = w.split_once(": ").filter(|(id, _)| parts.iter().any(|p| p["part"] == *id)).unwrap_or(("Please check", w));
         out.push(line(Sign::Note, name, why.split("; part.set").next().unwrap_or(why).into(), None));
     }

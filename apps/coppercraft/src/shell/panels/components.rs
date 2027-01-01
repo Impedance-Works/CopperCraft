@@ -573,7 +573,7 @@ fn about(ui: &mut Ui, p: &Picked, act: &mut Option<Do>) {
         rows::note(ui, &format!("{why}."));
     }
     let designator = format!("{}?", part.prefix);
-    for (name, text) in [("Designator", designator.as_str()), ("MPN", &part.mpn), ("Maker", &part.manufacturer), ("Footprint", &part.footprint.name), ("Description", &part.description), ("Library", &p.source)] {
+    for (name, text) in [("Designator", designator.as_str()), ("MPN", &part.mpn), ("Manufacturer", &part.manufacturer), ("Footprint", &part.footprint.name), ("Description", &part.description), ("Library", &p.source)] {
         if !text.is_empty() {
             rows::say(ui, name, "", text, t.text).on_hover_text(text);
         }
