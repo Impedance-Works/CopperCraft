@@ -122,3 +122,34 @@ fn choosing_later_takes_a_chosen_pinout_back() {
     s.generic_pick_pinout(npn, "SOT23-NPN-EBC", "");
     assert_eq!(chosen_id(&s.session, &s.pn.generic, npn).as_deref(), Some("NPN-LATER"));
 }
+
+#[test]
+fn a_search_fills_package_and_value_once_and_a_hand_choice_stays() {
+    let (ctx, mut s) = shell();
+    fn draw(ctx: &egui::Context, s: &mut Shell) {
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(320.0, 900.0))), ..Default::default() }, |ui| s.pn_components(ui));
+        out.textures_delta.clear();
+    }
+    let res = generics::by_name("Resistor").unwrap();
+    s.opts.search = "4k7 0805".into();
+    draw(&ctx, &mut s);
+    draw(&ctx, &mut s);
+    assert_eq!(chosen_id(&s.session, &s.pn.generic, res).as_deref(), Some("RES-0805"));
+    assert_eq!(s.pn.generic.values.get("Resistor").map(String::as_str), Some("4k7"));
+    s.generic_pick_package(res, "RES-0805", "0603 (1608 metric)");
+    draw(&ctx, &mut s);
+    draw(&ctx, &mut s);
+    assert_eq!(chosen_id(&s.session, &s.pn.generic, res).as_deref(), Some("RES-0603"), "a package chosen by hand stays");
+    assert_eq!(s.pn.generic.values.get("Resistor").map(String::as_str), Some("4k7"));
+    s.opts.search.clear();
+    draw(&ctx, &mut s);
+    draw(&ctx, &mut s);
+    assert_eq!(chosen_id(&s.session, &s.pn.generic, res).as_deref(), Some("RES-0603"), "clearing the search keeps the last choice");
+    assert_eq!(s.pn.generic.values.get("Resistor").map(String::as_str), Some("4k7"));
+    s.opts.search = "100n 0402".into();
+    draw(&ctx, &mut s);
+    draw(&ctx, &mut s);
+    let cap = generics::by_name("Capacitor").unwrap();
+    assert_eq!(chosen_id(&s.session, &s.pn.generic, cap).as_deref(), Some("CAP-0402"));
+    assert_eq!(s.pn.generic.values.get("Capacitor").map(String::as_str), Some("100n"));
+}

@@ -106,6 +106,10 @@ impl Shell {
     /// Start placing `id`. The part is in hand, so Properties comes forward with its placement
     /// fields. Tab gives the Properties editor the keyboard while placement is paused.
     pub(in crate::shell) fn pn_place(&mut self, id: String) {
+        if self.pn.lib_scope == super::generics::SCOPE {
+            let search = self.opts.search.clone();
+            super::generics::fill_search(&mut self.pn.generic, &search);
+        }
         super::generics::remember_placed(&self.session, &mut self.pn.generic, &id);
         self.pn.pick_part(&id);
         self.pick_part(id);
@@ -120,7 +124,8 @@ impl Shell {
         let Tool::PlacePart { part, .. } = &self.tool else { return false };
         let Some(lib) = self.session.library.get(part) else { return false };
         if self.pn.place_value.0 != lib.id {
-            self.pn.place_value = (lib.id.clone(), default_value(lib));
+            let remembered = coppercraft_parts::generics::of_part(&lib.id).and_then(|(g, _)| self.pn.generic.values.get(&g.name).cloned());
+            self.pn.place_value = (lib.id.clone(), remembered.unwrap_or_else(|| default_value(lib)));
             self.pn.place_des.clear();
         }
         passive(&lib.prefix)

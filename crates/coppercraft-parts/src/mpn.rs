@@ -193,6 +193,20 @@ fn capacitor(size: &str, v: &str) -> Option<&'static str> {
     CAPACITORS.iter().find(|(s, p, _)| *s == size && *p == pf).map(|(.., m)| *m)
 }
 
+/// The colours the chip LEDs come in, their order code suffix and the one size that has them.
+const LED_COLOURS: [(&str, &str, &str); 5] = [
+    ("red", "KRKT", ""),
+    ("green", "KGKT", ""),
+    ("yellow", "KSKT", "0603"),
+    ("orange", "KFKT", "0603"),
+    ("blue", "TBKT", "0603"),
+];
+
+/// Whether `text` is a colour the chip LEDs come in, ignoring case.
+pub fn is_led_colour(text: &str) -> bool {
+    LED_COLOURS.iter().any(|(colour, _, _)| colour.eq_ignore_ascii_case(text))
+}
+
 /// Lite-On LTST chip LEDs by colour.
 fn led(size: &str, v: &str) -> Option<String> {
     let series = match size {
@@ -201,14 +215,10 @@ fn led(size: &str, v: &str) -> Option<String> {
         "1206" => "C150",
         _ => return None,
     };
-    let colour = match v.to_ascii_lowercase().as_str() {
-        "red" => "KRKT",
-        "green" => "KGKT",
-        "yellow" if size == "0603" => "KSKT",
-        "orange" if size == "0603" => "KFKT",
-        "blue" if size == "0603" => "TBKT",
-        _ => return None,
-    };
+    let (_, colour, only) = LED_COLOURS.iter().find(|(name, _, _)| name.eq_ignore_ascii_case(v))?;
+    if !only.is_empty() && *only != size {
+        return None;
+    }
     Some(format!("LTST-{series}{colour}"))
 }
 

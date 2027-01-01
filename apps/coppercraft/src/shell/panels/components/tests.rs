@@ -188,3 +188,48 @@ fn find_similar_keeps_the_kind_and_package() {
     let want = lib.get("RES-0603").unwrap();
     assert!(hits.iter().all(|&i| lib.parts[i].category() == want.category() && lib.parts[i].footprint.name.contains(&want.footprint.name)));
 }
+
+#[test]
+fn a_search_names_the_part_and_value_and_place_uses_them() {
+    let (ctx, mut s) = shell();
+    s.opts.search = "10k 0603".into();
+    let shown = words(&ctx, &mut s);
+    assert!(shown.iter().any(|w| w.as_str() == "0603 (1608 metric), 10k"), "{shown:?}");
+    click(&ctx, &mut s, "Place");
+    assert!(matches!(&s.tool, Tool::PlacePart { part, .. } if part == "RES-0603"));
+    assert_eq!(s.pn_place_value().as_deref(), Some("10k"));
+    let (ctx, mut s) = shell();
+    s.opts.search = "4k7 0805".into();
+    let shown = words(&ctx, &mut s);
+    assert!(shown.iter().any(|w| w.as_str() == "0805 (2012 metric), 4k7"), "{shown:?}");
+    click(&ctx, &mut s, "Place");
+    assert!(matches!(&s.tool, Tool::PlacePart { part, .. } if part == "RES-0805"));
+    assert_eq!(s.pn_place_value().as_deref(), Some("4k7"));
+}
+
+#[test]
+fn a_value_changed_while_the_part_is_in_hand_is_kept_for_the_next_one() {
+    let (ctx, mut s) = shell();
+    s.opts.search = "10k 0603".into();
+    click(&ctx, &mut s, "Place");
+    s.pn.place_value.1 = "22k".into();
+    words(&ctx, &mut s);
+    s.tool = Tool::Select;
+    click(&ctx, &mut s, "Place");
+    assert_eq!(s.pn_place_value().as_deref(), Some("22k"));
+}
+
+#[test]
+fn enter_in_the_search_places_what_it_found_and_nothing_when_it_found_nothing() {
+    let enter = |search: &str| {
+        let (ctx, mut s) = shell();
+        s.opts.search_focus = true;
+        frame(&ctx, &mut s, vec![]);
+        s.opts.search = search.into();
+        words(&ctx, &mut s);
+        frame(&ctx, &mut s, vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+        s
+    };
+    assert!(matches!(&enter("10k 0603").tool, Tool::PlacePart { part, .. } if part == "RES-0603"));
+    assert!(!matches!(enter("nothing is called this").tool, Tool::PlacePart { .. }));
+}

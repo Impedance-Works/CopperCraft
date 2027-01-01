@@ -232,17 +232,30 @@ impl Shell {
     /// The Components panel.
     pub(in crate::shell) fn pn_components(&mut self, ui: &mut Ui) {
         let mut act = None;
+        let mut enter = false;
         rows::body(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             ui.add_space(4.0);
             self.comps_libraries(ui, &mut act);
-            self.comps_search(ui);
+            enter = self.comps_search(ui);
             if self.pn.comps.filters {
                 self.pn_filters(ui);
             }
             ui.spacing_mut().item_spacing.y = 0.0;
             self.comps_list(ui, &mut act);
         });
+        if enter && act.is_none() {
+            let id = if self.pn.lib_scope == super::generics::SCOPE {
+                self.pn.generic.picked.as_deref().and_then(coppercraft_parts::generics::by_name)
+                    .and_then(|g| super::generics::chosen_id(&self.session, &self.pn.generic, g))
+                    .or_else(|| self.pn.lib_pick.clone())
+            } else {
+                self.pn.lib_pick.clone()
+            };
+            if let Some(id) = id {
+                act = Some(Do::Place(id));
+            }
+        }
         match act {
             Some(Do::Place(id)) => {
                 ui.ctx().memory_mut(|m| m.stop_text_input());
@@ -264,13 +277,22 @@ impl Shell {
         }
     }
 
-    /// Start placing `id`, with the value typed for it here.
+    /// Start placing `id`, with the value typed for it here or filled from the search.
     fn comps_place(&mut self, id: String) {
-        if self.pn.comps.typed.0 == id {
+        let search = self.opts.search.clone();
+        super::generics::fill_search(&mut self.pn.generic, &search);
+        let remembered = coppercraft_parts::generics::of_part(&id).and_then(|(g, _)| self.pn.generic.values.get(&g.name).cloned());
+        let value = match remembered {
+            Some(v) => Some(v),
+            None if self.pn.comps.typed.0 == id => Some(self.pn.comps.typed.1.clone()),
+            None => None,
+        };
+        if let Some(value) = value {
             if self.pn.place_value.0 != id {
                 self.pn.place_des.clear();
             }
-            self.pn.place_value = self.pn.comps.typed.clone();
+            self.pn.place_value = (id.clone(), value.clone());
+            self.pn.comps.typed = (id.clone(), value);
         }
         self.pn_place(id);
     }
@@ -314,9 +336,10 @@ impl Shell {
         }
     }
 
-    fn comps_search(&mut self, ui: &mut Ui) {
+    fn comps_search(&mut self, ui: &mut Ui) -> bool {
         let (n, open) = (asks(&self.pn.lib_filter), self.pn.comps.filters);
         let (search, focus) = (&mut self.opts.search, std::mem::take(&mut self.opts.search_focus));
+        let mut enter = false;
         let toggled = part_rows::beside(ui, |ui| {
             let r = rows::button(ui, &if n == 0 { "Filter".to_string() } else { format!("Filter {n}") }, 14.0);
             if open || n > 0 {
@@ -330,8 +353,21 @@ impl Shell {
             if focus {
                 r.request_focus();
             }
+            enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         });
         self.pn.comps.filters ^= toggled;
+        enter
+    }
+
+    /// Keep the picked generic's Value box and part in hand in step with a new search.
+    fn generic_sync_value(&mut self) {
+        let Some(g) = self.pn.generic.picked.as_deref().and_then(coppercraft_parts::generics::by_name) else { return };
+        let Some(value) = self.pn.generic.values.get(&g.name).cloned() else { return };
+        let Some(id) = super::generics::chosen_id(&self.session, &self.pn.generic, g) else { return };
+        self.pn.comps.typed = (id.clone(), value.clone());
+        if matches!(&self.tool, Tool::PlacePart { part, .. } if *part == id) {
+            self.pn.place_value = (id, value);
+        }
     }
 
     /// The list for the search and filters as they are. It is made again only when one of them or
@@ -340,6 +376,7 @@ impl Shell {
         let library = self.comps_seen();
         let key = ListKey { search: self.opts.search.clone(), filter: self.pn.lib_filter.clone(), scope: self.pn.lib_scope.clone(), tree: self.pn.lib_tree, folded: self.pn.comps.folded, library };
         let generic_scope = key.scope == super::generics::SCOPE;
+        let filled = generic_scope && super::generics::fill_search(&mut self.pn.generic, &key.search);
         let (session, shut, pick, gpick) = (&self.session, &self.pn.lib_closed, self.pn.lib_pick.as_deref(), self.pn.generic.picked.as_deref());
         let mut made = false;
         let list = self.pn.comps.list.get_with(key, |key| {
@@ -357,6 +394,9 @@ impl Shell {
             } else if !list.picked {
                 self.pn.lib_pick = list.first.clone();
             }
+        }
+        if filled {
+            self.generic_sync_value();
         }
     }
 
@@ -457,7 +497,8 @@ impl Shell {
                 let Some(g) = coppercraft_parts::generics::by_name(name) else { return };
                 let held = placing.as_deref().and_then(coppercraft_parts::generics::of_part).is_some_and(|(of, _)| of.name == g.name);
                 let on = self.pn.generic.picked.as_deref() == Some(name.as_str()) || held;
-                let r = super::generics::row(ui, g, on, Id::unique(("component generic", name.as_str())));
+                let under = super::generics::row_under(&self.session, &self.pn.generic, g, &self.opts.search);
+                let r = super::generics::row(ui, g, &under, on, Id::unique(("component generic", name.as_str())));
                 let id = || super::generics::chosen_id(&self.session, &self.pn.generic, g);
                 r.context_menu(|ui| {
                     for (name, what) in [("Place", Do::Place as fn(String) -> Do), ("Edit Part", Do::Edit), ("Edit Footprint", Do::Footprint), ("Find Similar", Do::Similar)] {
@@ -577,14 +618,20 @@ impl Shell {
     /// The value the part goes down with: its own until another is typed here or in Properties.
     pub(super) fn comps_value(&mut self, ui: &mut Ui, part: &Part) {
         let own = default_value(part);
+        let generic = coppercraft_parts::generics::of_part(&part.id).map(|(g, _)| g.name.clone());
+        let remembered = generic.as_ref().and_then(|name| self.pn.generic.values.get(name).cloned());
         let placing = matches!(&self.tool, Tool::PlacePart { part: p, .. } if *p == part.id) && self.pn.place_value.0 == part.id;
         let typed = &mut self.pn.comps.typed;
         if placing && *typed != self.pn.place_value {
             *typed = self.pn.place_value.clone();
+            // Typed in Properties while the part is in hand: the next one gets it too.
+            if let Some(name) = &generic && (typed.1 != own || remembered.is_some()) {
+                self.pn.generic.values.insert(name.clone(), typed.1.clone());
+            }
         } else if typed.0 != part.id {
-            *typed = (part.id.clone(), own.clone());
+            *typed = (part.id.clone(), remembered.unwrap_or_else(|| own.clone()));
         }
-        if own.is_empty() && !passive(&part.prefix) && coppercraft_parts::generics::of_part(&part.id).is_none() {
+        if own.is_empty() && !passive(&part.prefix) && generic.is_none() {
             return;
         }
         let hint = match part.prefix.as_str() {
@@ -600,6 +647,9 @@ impl Shell {
         });
         if changed && placing {
             self.pn.place_value.1 = typed.1.clone();
+        }
+        if changed && let Some(name) = generic {
+            self.pn.generic.values.insert(name, typed.1.clone());
         }
     }
 
