@@ -958,6 +958,31 @@ mod tests {
     }
 
     #[test]
+    fn equal_tracks_with_a_via_arrive_later_under_a_delay_rule() {
+        let row = |n, t| pcb::StackLayer { layer: Some(Layer::Copper(n)), name: format!("L{n}"), kind: StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
+        let core = pcb::StackLayer { layer: None, name: "Core".into(), kind: StackKind::Dielectric, thickness: mm(1.5), material: String::new(), dielectric_constant: Some(4.2), ply: None, altium: None };
+        let pad_on = |b: &mut Board, net: u32, at: (f64, f64), layer: Layer| {
+            add_item(b, net, pcb::Kind::Pad(Pad { name: net.to_string(), at: pt(mm(at.0), mm(at.1)), angle: 0.0, layer, shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) }));
+        };
+        let via = pcb::Kind::Via(Via { at: pt(mm(15.0), mm(12.0)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() });
+        for within in [false, true] {
+            let mut b = board(delay_rule("1", within));
+            b.stack = LayerStack { layers: vec![row(0, 35_000), core.clone(), row(1, 35_000)] };
+            pad_on(&mut b, 0, (5.0, 10.0), Layer::Copper(0));
+            pad_on(&mut b, 0, (25.0, 10.0), Layer::Copper(0));
+            track(&mut b, 0, pt(mm(5.0), mm(10.0)), pt(mm(25.0), mm(10.0)), mm(0.127));
+            pad_on(&mut b, 1, (5.0, 12.0), Layer::Copper(0));
+            pad_on(&mut b, 1, (25.0, 12.0), Layer::Copper(1));
+            track(&mut b, 1, pt(mm(5.0), mm(12.0)), pt(mm(15.0), mm(12.0)), mm(0.127));
+            add_item(&mut b, 1, via.clone());
+            add_item(&mut b, 1, pcb::Kind::Track { layer: Layer::Copper(1), a: pt(mm(15.0), mm(12.0)), b: pt(mm(25.0), mm(12.0)), width: mm(0.127) });
+            let v: Vec<_> = check(&b).into_iter().filter(|v| v.kind == Kind::MatchedLength).collect();
+            assert_eq!(v.len(), 1, "{v:?}");
+            assert!(v[0].message.contains("1ps:") && v[0].message.contains("ps less than USB_N"), "{}", v[0].message);
+        }
+    }
+
+    #[test]
     fn a_rule_in_delay_units_is_not_judged_by_its_leftover_length() {
         let mut b = board(delay_rule("1", false));
         b.stack = stack();

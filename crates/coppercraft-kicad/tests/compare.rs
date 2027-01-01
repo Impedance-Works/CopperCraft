@@ -215,3 +215,19 @@ fn a_missing_file_and_a_damaged_one_are_told() {
     let said = compare(&was, Path::new("/no/such/project")).unwrap_err();
     assert!(said.contains("is not there"), "{said}");
 }
+
+#[test]
+fn files_over_the_size_limit_are_refused_before_reading() {
+    let was = project("large-was", "demo", &FILES);
+    let now = project("large-now", "demo", &FILES);
+    let big = now.join("demo.kicad_pcb");
+    let file = std::fs::File::create(&big).unwrap();
+    file.set_len((1u64 << 30) + 1).unwrap();
+    drop(file);
+    let said = compare(&was, &now).unwrap_err();
+    assert!(said.contains("demo.kicad_pcb") && said.contains("limit") && said.contains("import again"), "{said}");
+    let said = compare(&was.join("demo.kicad_pcb"), &big).unwrap_err();
+    assert!(said.contains("demo.kicad_pcb") && said.contains("limit") && said.contains("import again"), "{said}");
+    std::fs::remove_dir_all(was).ok();
+    std::fs::remove_dir_all(now).ok();
+}

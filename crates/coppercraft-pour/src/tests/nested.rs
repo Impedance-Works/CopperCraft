@@ -216,3 +216,17 @@ fn a_no_net_pour_drops_its_dead_copper_only_when_asked() {
     repour_all(&mut b).unwrap();
     assert!(mm2(&b, id) > 99.0);
 }
+
+/// A pour inside the doubly wound middle of a self-crossing outline fills before it, whatever
+/// their numbers say.
+#[test]
+fn a_pour_inside_a_self_crossing_outline_fills_before_it() {
+    let mut b = plain();
+    let outer = add(&mut b, TOP, 0, [0.0, 0.0, 1.0, 1.0], 0);
+    edit(&mut b, outer, |p| p.outline = (0..5).map(|k| Point::polar(Point::ZERO, mm(10.0), 90.0 + k as f64 * 144.0)).collect());
+    let inner = add(&mut b, TOP, 1, [-0.5, -0.5, 0.5, 0.5], 1);
+    assert_eq!((pour_ids(&b), enclosed(&b)), (vec![inner, outer], [(inner, vec![outer])].into()));
+    repour_all(&mut b).unwrap();
+    settled(&b);
+    assert!(mm2(&b, inner) > 0.5 && mm2(&b, outer) > 50.0, "inner {} outer {}", mm2(&b, inner), mm2(&b, outer));
+}

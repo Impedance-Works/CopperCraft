@@ -104,6 +104,24 @@ fn the_islands_of_a_polygon_are_read_and_written() {
     assert!(new.warnings.iter().any(|w| w.contains("GND") && w.contains("settings of their own")), "{:?}", new.warnings);
 }
 
+/// A pour of no net that had no REMOVEDEAD in the file keeps its copper when written back: it does
+/// not gain Altium's dead copper removal because CopperCraft's default flag for islands is set.
+#[test]
+fn a_no_net_pour_written_back_does_not_remove_dead_copper() {
+    let (_, src) = board("no-net-dead");
+    let mut d = PcbDoc::read(&src).unwrap();
+    d.polygons_mut()[0].remove("REMOVEDEAD");
+    d.to_compound().write(&src).unwrap();
+    let mut p = import(&src).unwrap().project;
+    let q = pour(&mut p);
+    assert_eq!((q.remove_islands, q.settings.remove_dead), (true, false), "no dead copper for a pour of no net");
+    pour(&mut p).name = "GND2".into();
+    let (files, _) = render(&p, &src).unwrap();
+    let d = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
+    assert_eq!(d.polygons()[0].get_bool("REMOVEDEAD"), Some(false), "Altium keeps its copper");
+    std::fs::remove_dir_all(src.parent().unwrap()).unwrap();
+}
+
 /// A new pour keeps its smallest island in a new Altium file, and that file says nothing about it
 /// being left out.
 #[test]

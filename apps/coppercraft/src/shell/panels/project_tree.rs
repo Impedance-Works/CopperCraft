@@ -490,7 +490,7 @@ impl List<'_> {
             What::Variants => "Which parts are fitted. Right-click for Variant Management".into(),
             What::Variant(_) => format!("{}{}", n.file, if n.note.is_empty() { "\nClick to make current" } else { "" }),
             What::Outputs => "The project's Export Sets, which write the Gerber, drill and assembly files".into(),
-            What::Job(_) => format!("{}\nClick to open it, where Run All writes the fab files", n.file),
+            What::Job(_) => format!("{}\nClick to open it, where Generate All writes the fab files", n.file),
             What::Files => "What else is in the project's folder".into(),
             What::Dir(_) => n.file.clone(),
             What::File(_) => format!("{}\nClick to open it. A file this app cannot open is shown in its folder", n.file),

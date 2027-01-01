@@ -329,6 +329,42 @@ fn a_refusal_after_the_backup_keeps_it_named_beside_the_older_one() {
 }
 
 #[test]
+fn open_file_locks_stop_a_save_until_even_if_open() {
+    let (dir, from, mut project, read) = bench("lock");
+    move_text(&mut project);
+    let root = from.parent().unwrap().to_path_buf();
+    let board = root.join("small.kicad_pcb");
+    let set = root.join("small.ccset");
+    let board_lock = root.join("~small.kicad_pcb.lck");
+    let set_lock = root.join("~small.ccset.lck");
+    let store = dir.0.join("store");
+    let also = [("small.ccset".to_string(), Some(sidecar_setting("mine", 1)))];
+    let kept = KicadRemoved::new();
+    let save = |even_if_open: bool| {
+        let options = Options { sidecar: None, even_if_open, kept: &kept };
+        save_over_with_options(&project, &from, &read, &store, &also, &options)
+    };
+
+    std::fs::write(&board_lock, "").unwrap();
+    let before = all(&root);
+    let e = save(false).unwrap_err();
+    assert!(e.contains("nothing was written") && e.contains("KiCad has small.kicad_pcb open") && e.contains("its lock file ~small.kicad_pcb.lck is beside it") && e.contains("close it in KiCad") && e.contains("even_if_open: true"), "{e}");
+    assert_eq!(all(&root), before, "a locked save changed files");
+    assert!(!store.exists(), "a locked save made a backup");
+
+    std::fs::write(&set_lock, "").unwrap();
+    let before = all(&root);
+    let e = save(false).unwrap_err();
+    assert!(e.contains("KiCad has small.ccset, small.kicad_pcb open") && e.contains("their lock files ~small.ccset.lck, ~small.kicad_pcb.lck are beside them") && e.contains("close them in KiCad") && e.contains("write them anyway"), "{e}");
+    assert_eq!(all(&root), before, "a locked save changed files");
+
+    let r = save(true).unwrap();
+    assert!(r.files.contains(&board) && r.files.contains(&set), "{:?}", r.files);
+    assert!(board.exists() && set.exists(), "the requested files were not written");
+    assert!(!last_temp().exists(), "the temporary folder is gone");
+}
+
+#[test]
 fn a_removed_sidecar_is_reported_apart_from_written_files() {
     let (dir, from, mut project, read) = bench("removed-sidecar");
     move_text(&mut project);

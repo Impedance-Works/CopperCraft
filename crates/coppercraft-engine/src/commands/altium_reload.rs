@@ -217,7 +217,7 @@ cmd!(PROJECT_RELOAD_ALTIUM, "project.reload_altium", "Load Changes From Altium",
         struct A { #[serde(default)] keep: Option<bool>, #[serde(default)] from_export: Option<bool> }
         let a: A = params("project.reload_altium", v)?;
         let (link, files) = changed(&s.project)?;
-        crate::altium_kept::ready(s);
+        let unkept = crate::altium_kept::ready(s);
         let look = Look::at(&s.project, &link, s.altium_originals.as_deref(), a.from_export)?;
         let untouched = look.here.as_ref().is_some_and(Vec::is_empty);
         match a.keep {
@@ -250,7 +250,7 @@ cmd!(PROJECT_RELOAD_ALTIUM, "project.reload_altium", "Load Changes From Altium",
         let top = |p: &Project| top_sheet(p).map(|t| p.sheets[t].name.clone());
         let no_top = top(&s.project).filter(|_| top(&project).is_none()).map(|name| format!("{name} was the top sheet and is not any more, so every sheet is in the netlist now: name the top sheet with sch.set_top_sheet"));
         s.swap_project(project);
-        let warnings: Vec<String> = look.now.warnings.into_iter().chain(no_top).chain(keep_imported(s)).collect();
+        let warnings: Vec<String> = look.now.warnings.into_iter().chain(no_top).chain(keep_imported(s)).chain(unkept).collect();
         Ok(json!({"files": files, "loaded": theirs, "kept": if kept { here.clone() } else { Some(vec![]) }, "dropped": if kept { Some(vec![]) } else { here }, "warnings": warnings, "info": look.now.info, "next": "design.check {} checks the result; export.altium writes the changes made here back"}))
     });
 

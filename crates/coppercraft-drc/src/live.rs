@@ -15,6 +15,8 @@ pub struct LiveRats {
     /// Whether [`Self::board`] was worked out as a drag, and then the nets of what had moved,
     /// when that is known.
     drag: bool,
+    /// The board the drag started from, which [`Self::lines`] are for while one is under way.
+    base: Option<Board>,
     moved: Option<HashSet<NetId>>,
     still: Option<Still>,
     /// How often the copper that stays still has been joined up.
@@ -266,8 +268,11 @@ impl LiveRats {
     pub fn update(&mut self, b: &Board, before: Option<&Board>) -> &[Rat] {
         // Until something has moved, the drag shows the board itself.
         let before = before.filter(|old| *old != b);
-        if self.board.as_ref() == Some(b) && self.drag == before.is_some() {
+        if self.board.as_ref() == Some(b) && self.drag == before.is_some() && self.base.as_ref() == before {
             return &self.lines;
+        }
+        if self.base.as_ref() != before {
+            self.base = before.cloned();
         }
         if self.partial(b, before).is_none() {
             self.lines = before.map_or_else(|| ratsnest(b), |old| ratsnest_in_drag(b, old));

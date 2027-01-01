@@ -159,3 +159,50 @@ fn a_slow_check_does_not_hold_up_the_drag_and_release_waits_for_it() {
     assert_eq!(s.session.project.boards[0].tuning(Id(id)).unwrap().settings.amplitude, target + step);
     assert_eq!(s.session.undo.len(), 1);
 }
+
+#[test]
+fn escape_during_a_slow_check_changes_nothing() {
+    let (mut s, id) = shell("26mm", None);
+    s.tune.wait.0 = std::time::Duration::ZERO;
+    let before = s.session.project.clone();
+    let was = base(&s, id);
+    let step = s.session.project.boards[0].tuning(Id(id)).unwrap().settings.amplitude_step;
+    let target = ((was.amplitude as f64 / step as f64).round() as i64 + 5) * step;
+    s.drag_begin(was.amplitude_at(), TOL);
+    s.drag_preview(was.amplitude_point(target));
+    let (tell, answer) = std::sync::mpsc::channel();
+    let mut h = s.tune.held.take().unwrap();
+    (h.asked, h.unanswered, h.checking) = (Some(Change::Amplitude(target)), true, Some((Change::Amplitude(target), answer)));
+    s.tune.held = Some(h);
+    s.dispatch("app.cancel");
+    drop(tell);
+    assert!(s.tune.held.is_none() && s.drag.is_none());
+    let ctx = egui::Context::default();
+    s.tune_poll(&ctx);
+    assert_eq!(s.session.project, before, "Esc leaves the pattern as it was");
+    assert_eq!(s.session.undo.len(), 0, "Esc adds no undo step");
+}
+
+#[test]
+fn a_slow_refusal_is_reported_and_changes_nothing() {
+    let (mut s, id) = shell("26mm", Some("1mm"));
+    s.tune.wait.0 = std::time::Duration::ZERO;
+    let before = s.session.project.clone();
+    let b = base(&s, id);
+    let to = b.amplitude_point(b.step);
+    s.drag_begin(b.amplitude_at(), TOL);
+    s.drag_preview(to);
+    let ctx = egui::Context::default();
+    let began = std::time::Instant::now();
+    while s.tune.held.as_ref().is_some_and(|h| h.unanswered) && began.elapsed().as_secs() < 60 {
+        s.tune_poll(&ctx);
+        std::thread::yield_now();
+    }
+    let h = s.tune.held.as_ref().unwrap();
+    assert!(!h.unanswered && h.refused.is_some(), "the refused change arrives after the pointer rests");
+    assert_eq!(h.good, None, "a refused change never becomes the one shown");
+    s.drag_end(to);
+    assert_eq!(s.session.project, before, "a refused slow check leaves the pattern as it was");
+    assert_eq!(s.session.undo.len(), 0, "no undo for a refusal");
+    assert!(s.messages.items.iter().any(|m| m.text.contains("Length Tuning Properties:")), "it says why");
+}

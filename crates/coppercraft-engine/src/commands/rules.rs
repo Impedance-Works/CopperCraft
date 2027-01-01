@@ -423,12 +423,12 @@ pub fn read_rules(path: &Path) -> Result<Vec<Rule>> {
         "rul" => Ok(RulFile::read(path).map_err(err)?.rules().cloned().collect()),
         "ccrules" => {
             let text = std::fs::read_to_string(path).map_err(err)?;
-            let mut lines = text.lines().filter(|l| !l.trim().is_empty());
-            let head: Value = lines.next().and_then(|l| serde_json::from_str(l).ok()).unwrap_or(Value::Null);
+            let mut lines = text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty());
+            let head: Value = lines.next().and_then(|(_, l)| serde_json::from_str(l).ok()).unwrap_or(Value::Null);
             if head["format"] != "ccrules 1" {
                 return Err(Error::Refused(format!("{} is not a ccrules file (its first line should be {CCRULES_HEADER})", path.display())));
             }
-            lines.enumerate().map(|(n, l)| serde_json::from_str::<Rule>(l).map_err(|e| Error::Refused(format!("{} line {}: {e}", path.display(), n + 2)))).collect()
+            lines.map(|(n, l)| serde_json::from_str::<Rule>(l).map_err(|e| Error::Refused(format!("{} line {}: {e}", path.display(), n + 1)))).collect()
         }
         _ => Err(Error::Refused(format!("{}: rules files end in .RUL (Altium) or .ccrules", path.display()))),
     }
