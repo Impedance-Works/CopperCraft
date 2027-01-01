@@ -18,5 +18,5 @@
 
 ## Find and replace text
 
-- `edit.find_text {text, in?, case_sensitive?, whole_word?}` selects every designator, value, net label, power-port net, port name and text note containing `text` on all sheets, and returns `{count, matches}`. `in` limits it to one of the kinds it names when you pass a wrong value.
+- `edit.find_text {text, in?, case_sensitive?, whole_word?}` selects every designator, value (a part's Value, or its Comment when it has no Value), net label, power-port net, port name and text note containing `text` on all sheets, and returns `{count, matches}`. `in` limits it to one of the kinds it names when you pass a wrong value.
 - `edit.replace_text {find, replace, dry_run?, case_sensitive?, whole_word?}` changes them in one undoable step. It refuses an empty `find`, a designator that would become empty, and a designator that would clash with another part. Use `dry_run: true` to list what would change first.
