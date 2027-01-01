@@ -221,7 +221,8 @@ impl Shell {
                 if let Some(at) = &at {
                     params[if key.mode == ReportMode::Intra { "pair" } else { "rule" }] = json!(at);
                 }
-                let got = copy.run("pcb.tuning.suggest", params).map_err(|e| e.to_string());
+                // No matched-length rule: the report would work the limits out again only to say nothing.
+                let got = if at.is_none() && key.mode == ReportMode::Inter { Ok(json!({"suggestions": []})) } else { copy.run("pcb.tuning.suggest", params).map_err(|e| e.to_string()) };
                 Found { targets, at, got }
             })
         };
