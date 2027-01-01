@@ -407,6 +407,9 @@ impl Shell {
     pub(super) fn set_route_mode(&mut self, mode: u8) {
         self.opts.route_mode = mode % MODES.len() as u8;
         self.messages.push(format!("Routing conflict mode: {}", MODES[self.opts.route_mode as usize].2));
+        if self.drag.is_some() {
+            self.redo_drag_preview();
+        }
         self.live_restyle();
     }
 

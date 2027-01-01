@@ -339,6 +339,8 @@ fn a_group_drag_passes_a_place_where_it_would_short_itself() {
     assert_eq!(shown(mm(12, 16)), (Some(mm(0, -1)), Some(mm(2, -4))), "A would be on B's track");
     assert_eq!(shown(mm(13, 14)), (Some(mm(3, -6)), None), "past it");
     assert_eq!(shown(mm(12, 16)), (Some(mm(3, -6)), Some(mm(2, -4))));
+    assert_eq!(shown(mm(13, 14)), (Some(mm(3, -6)), None), "back where it was shown, it is not refused");
+    assert_eq!(shown(mm(12, 16)), (Some(mm(3, -6)), Some(mm(2, -4))));
     s.drag_end(mm(12, 16));
     let at = |p: &coppercraft_model::Project, id| p.boards[board].items.iter().find_map(|i| if let pcb::Kind::Via(v) = &i.kind && i.id == id { Some(v.at) } else { None });
     assert_eq!(at(&s.session.project, ids[0]), Some(mm(13, 14)), "dropped where it was shown");
