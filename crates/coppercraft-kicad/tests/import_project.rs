@@ -28,8 +28,12 @@ fn pictures_of_plots_are_painted_in_the_order_of_the_file() {
 #[test]
 fn the_corpus_plots_as_kicad_plots_it() {
     let boards = corpus();
-    let (Some(cli), false) = (kicad_cli(), boards.is_empty()) else {
-        eprintln!("SKIPPED: needs kicad-cli and COPPERCRAFT_KICAD_CORPUS");
+    if boards.is_empty() {
+        coppercraft_skips::skip("the_corpus_plots_as_kicad_plots_it", "COPPERCRAFT_KICAD_CORPUS");
+        return;
+    }
+    let Some(cli) = kicad_cli() else {
+        coppercraft_skips::skip("the_corpus_plots_as_kicad_plots_it", "kicad-cli");
         return;
     };
     let (mut compared, mut upgraded, mut skipped, mut failed) = (0, 0, 0, vec![]);
@@ -46,7 +50,6 @@ fn the_corpus_plots_as_kicad_plots_it() {
         // A file of a few bytes for a board that is not drawn yet.
         if read.as_ref().is_err_and(|e| e.contains("has no copper layers")) {
             skipped += 1;
-            std::fs::remove_dir_all(&dir).ok();
             continue;
         }
         let r = read.unwrap_or_else(|e| {
@@ -78,7 +81,7 @@ fn the_corpus_plots_as_kicad_plots_it() {
                 failed.push(format!("{name} {what}: {n}"));
             }
         }
-        if std::env::var_os("COPPERCRAFT_KEEP").is_some() { println!("kept {}", dir.display()) } else { std::fs::remove_dir_all(&dir).ok(); }
+        if std::env::var_os("COPPERCRAFT_KEEP").is_some() { println!("kept {}", dir.display()) }
     }
     println!("boards compared {compared}, {upgraded} of them brought up to date by KiCad first; {skipped} without copper layers skipped");
     assert!(failed.is_empty(), "{failed:#?}");
@@ -109,7 +112,7 @@ fn ink(l: &coppercraft_gerber::read::Layer, c: Point, reach: i64) -> Option<Rect
 #[test]
 fn texts_stand_where_kicad_puts_them() {
     let Some(cli) = kicad_cli() else {
-        eprintln!("SKIPPED: needs kicad-cli");
+        coppercraft_skips::skip("texts_stand_where_kicad_puts_them", "kicad-cli");
         return;
     };
     let (mut body, mut cells) = (String::new(), vec![]);
@@ -159,7 +162,6 @@ fn texts_stand_where_kicad_puts_them() {
             bad.push(format!("{what}: off by {d:.2?}, width {:.2} KiCad {:.2}", size(&o), size(&k)));
         }
     }
-    std::fs::remove_dir_all(&dir).ok();
     assert!(bad.is_empty(), "{} of {} texts are elsewhere: {bad:#?}", bad.len(), cells.len());
 }
 
@@ -172,7 +174,7 @@ fn pad_node(shape: &str, more: &str, layers: &str, hole: bool, angle: f64, n: us
 #[test]
 fn pads_of_every_shape_plot_as_kicad_plots_them() {
     let Some(cli) = kicad_cli() else {
-        eprintln!("SKIPPED: needs kicad-cli");
+        coppercraft_skips::skip("pads_of_every_shape_plot_as_kicad_plots_them", "kicad-cli");
         return;
     };
     let custom = "(options (clearance outline) (anchor circle)) (primitives (gr_poly (pts (xy 0 0) (xy 2 0.4) (xy 1.5 1.8)) (width 0.2) (fill yes)) (gr_line (start 0 0) (end -2 -1) (width 0.3)) (gr_circle (center 0 -2) (end 0.5 -2) (width 0.2) (fill none)) (gr_arc (start 1 -2) (mid 1.7 -1.7) (end 2 -1) (width 0.25)))";
@@ -222,7 +224,6 @@ fn pads_of_every_shape_plot_as_kicad_plots_them() {
     if kept {
         println!("kept {}", dir.display());
     } else {
-        std::fs::remove_dir_all(&dir).ok();
     }
     assert!(bad.is_empty(), "{} differences in {n} pads:\n{}", bad.len(), bad.join("\n"));
 }
@@ -230,7 +231,7 @@ fn pads_of_every_shape_plot_as_kicad_plots_them() {
 #[test]
 fn letters_of_outline_fonts_plot_as_kicad_plots_them() {
     let Some(cli) = kicad_cli() else {
-        eprintln!("SKIPPED: needs kicad-cli");
+        coppercraft_skips::skip("letters_of_outline_fonts_plot_as_kicad_plots_them", "kicad-cli");
         return;
     };
     let text = |kind: &str, layer: &str, justify: &str, at: &str, n: usize| format!("({kind} \"Bog 8\" (at {at}) (layer \"{layer}\") (uuid \"00000000-0000-4000-8000-{n:012}\") (effects (font (face \"No Such Font\") (size 3 3) (thickness 0.3)) {justify}))\n");
@@ -239,7 +240,7 @@ fn letters_of_outline_fonts_plot_as_kicad_plots_them() {
         text("gr_text", "F.Mask", "", "20 20", 1), text("gr_text", "B.Mask", "(justify mirror)", "20 20 30", 2), text("gr_text", "F.Cu", "(justify left bottom)", "20 40 90", 3),
         part("F.Cu", "50 20 37", 4, text("fp_text user", "F.Mask", "", "1 2 37", 5)), part("B.Cu", "50 40 90", 6, text("fp_text user", "B.Mask", "(justify mirror)", "1 2 90", 7)),
         part("B.Cu", "80 20 0", 8, text("fp_text user", "B.Cu", "(justify mirror)", "0 0 0", 9)),
-        // Silk, where we set our own letters: much wider than high, so KiCad's end far past them.
+        // Silk, where we set our own letters: much wider than high, which the old format could not say.
         text("gr_text", "F.SilkS", "(justify left bottom)", "20 60", 10).replace("(size 3 3)", "(size 2 6)"),
     ].concat();
     let dir = temp_dir("letters");
@@ -251,7 +252,6 @@ fn letters_of_outline_fonts_plot_as_kicad_plots_them() {
     assert!(o.status.success(), "{}", out_text(&o));
     assert!(import_project(&file).unwrap().warnings.iter().any(|w| w.contains("shapes KiCad stored")));
     let apart = plotted_apart(&cli, &file, None, &dir);
-    std::fs::remove_dir_all(&dir).ok();
     for layer in ["Mask Top", "Mask Bottom", "Copper Top", "Copper Bottom", "Legend Top"] {
         let a = apart.iter().find(|a| a.what == layer).unwrap_or_else(|| panic!("no {layer}"));
         assert_eq!(a.n, 0, "{layer}: {}", a.some);
@@ -262,7 +262,7 @@ fn letters_of_outline_fonts_plot_as_kicad_plots_them() {
 #[test]
 fn smoothed_zones_pour_as_kicad_pours_them() {
     let Some(cli) = kicad_cli() else {
-        eprintln!("SKIPPED: needs kicad-cli");
+        coppercraft_skips::skip("smoothed_zones_pour_as_kicad_pours_them", "kicad-cli");
         return;
     };
     let shapes = [
@@ -295,7 +295,6 @@ fn smoothed_zones_pour_as_kicad_pours_them() {
     let o = run(&cli, &["pcb", "drc", "--refill-zones", "--save-board", "-o", dir.join("drc.txt").to_str().unwrap(), file.to_str().unwrap()]);
     assert!(o.status.success(), "{}", out_text(&o));
     let mut board = (*import_project(&file).unwrap().project.boards[0]).clone();
-    std::fs::remove_dir_all(&dir).ok();
     let areas = |b: &Board| b.items.iter().filter_map(|i| if let Kind::Pour(p) = &i.kind { Some(p.fill.iter().map(|f| f.area().abs()).sum::<f64>() / 1e12) } else { None }).collect::<Vec<_>>();
     let mut kicad = areas(&board);
     // Where two of one net overlap, KiCad gives the 2 by 10 mm to one of them and we to both.
@@ -319,7 +318,6 @@ fn pads_and_settings_become_rules() {
     std::fs::write(dir.join("own.kicad_pro"), r#"{"board": {"design_settings": {"rules": {"min_copper_edge_clearance": 0.0, "min_hole_to_hole": 0.25}}}}"#).unwrap();
     std::fs::write(dir.join("own.kicad_dru"), "(version 1) (rule all (constraint clearance (min 1mm)))").unwrap();
     let board = (*import_project(&file).unwrap().project.boards[0]).clone();
-    std::fs::remove_dir_all(&dir).ok();
     let class = |name: &str| board.pad_classes.iter().find(|c| c.name == name).map(|c| c.pads.join(" ")).unwrap_or_default();
     assert_eq!((class("PadClearance_0.7mm"), class("PadClearance_0.3mm"), class("PadConnect_1")), ("U1-2".into(), "U1-1 U1-3".into(), "U1-2".into()));
     let mut gaps: Vec<_> = board.rules.iter().filter(|r| r.kind() == RuleKind::Clearance).map(|r| (r.priority(), r.name().to_string())).collect();
@@ -342,7 +340,6 @@ fn made(name: &str, items: &str, rules: &str, severities: &str, custom: &str) ->
     std::fs::write(dir.join("b.kicad_pro"), settings).unwrap();
     std::fs::write(dir.join("b.kicad_dru"), format!("(version 1) {custom}")).unwrap();
     let board = (*import_project(&file).unwrap().project.boards[0]).clone();
-    std::fs::remove_dir_all(&dir).ok();
     board
 }
 
@@ -414,7 +411,6 @@ fn many_custom_rules_stay_few() {
         let start = std::time::Instant::now();
         let r = import_project(&dir.join("b.kicad_pcb")).unwrap();
         println!("{} rules in {:?}", r.project.boards[0].rules.len(), start.elapsed());
-        std::fs::remove_dir_all(&dir).ok();
         r
     };
     let rules = |n: usize, net: &dyn Fn(usize) -> String, limits: &dyn Fn(usize) -> String| (0..n).map(|i| format!("(rule r{i} {} (condition \"{}\"))\n", limits(i), net(i))).collect::<String>();
@@ -447,7 +443,6 @@ fn a_pair_is_routed_at_the_pair_width_of_its_class() {
     std::fs::write(dir.join("b.kicad_pro"), r#"{"net_settings": {"classes": [{"name": "Default", "clearance": 0.1, "track_width": 0.2, "diff_pair_width": 0.3, "diff_pair_gap": 0.2},
         {"name": "Usb", "track_width": 0.25, "diff_pair_width": 0.18, "diff_pair_gap": 0.125}], "netclass_patterns": [{"netclass": "Usb", "pattern": "USB_*"}]}}"#).unwrap();
     let project = import_project(&dir.join("b.kicad_pcb")).unwrap().project;
-    std::fs::remove_dir_all(&dir).ok();
     for layer in 0..4 {
         let mut s = coppercraft_engine::session();
         s.project = project.clone();

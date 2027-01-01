@@ -95,7 +95,6 @@ fn a_moved_thing_changes_its_own_line() {
             check(&format!("{what} on {file}"), &e, file, 1, 1);
         }
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -109,7 +108,6 @@ fn a_thing_that_is_taken_out_goes() {
             check(&format!("{what} on {file}"), &e, file, 1, 0);
         }
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -127,7 +125,6 @@ fn a_new_thing_comes_after_the_others() {
             check(&format!("{what} on {file}"), &e, file, 0, 1);
         }
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// An edit of the top sheet or the repeated one, and how many objects of it go and come.
@@ -161,7 +158,6 @@ fn an_edit_of_a_part_is_in_its_symbol() {
         let e = edited(&from, &dir.join("new"), change).unwrap_or_else(|e| panic!("{what}: {e}"));
         check(what, &e, FILES[sheet], gone, new);
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -192,12 +188,14 @@ fn a_new_part_has_its_symbol_and_names() {
     }).unwrap();
     assert!(e.saved.unwritten.is_empty(), "{:?}", e.saved.unwritten);
     assert!(e.lines[0].1.len() <= 1 && std::fs::read_to_string(dir.join("new/p.kicad_sch")).unwrap().contains("(symbol \"p:Odd\""));
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn kicad_finds_the_nets_that_are_here() {
-    let Some(cli) = kicad_cli() else { return };
+    let Some(cli) = kicad_cli() else {
+        coppercraft_skips::skip("kicad_finds_the_nets_that_are_here", "kicad-cli");
+        return;
+    };
     let dir = temp_dir("sch-cli");
     let from = project(&dir.join("old"));
     let e = edited(&from, &dir.join("new"), |p| {
@@ -215,7 +213,6 @@ fn kicad_finds_the_nets_that_are_here() {
     assert!(e.saved.unwritten.is_empty(), "{:?}", e.saved.unwritten);
     let ours = our_nets(&e.now);
     assert_eq!(apart(&kicad_nets(&cli, &dir.join("new/p.kicad_sch"), &dir.join("out.net")), &ours), (vec![], vec![]));
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// KiCad opens the saved sheets for the edits of a part and a wire, and reads the same nets.
@@ -239,7 +236,6 @@ fn saved_schematic_edits_open_in_kicad() {
         let theirs = kicad_nets(&cli, &e.pro.with_extension("kicad_sch"), &dir.join("out.net"));
         assert_eq!(apart(&theirs, &ours), (vec![], vec![]), "{what}, by KiCad");
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// A change of the first thing that takes it.
@@ -279,5 +275,4 @@ fn a_thing_that_looks_another_way_changes_alone() {
         }).unwrap();
         check(&format!("wire with a corner on {file}"), &e, file, 0, 1);
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }

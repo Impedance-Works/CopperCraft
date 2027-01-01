@@ -2,11 +2,8 @@
 //! shape moves with its splits, every edit undoes, and bad lines are refused with the fix.
 
 use coppercraft_engine::Session;
+use coppercraft_model::geom::mm;
 use serde_json::json;
-
-fn mm(v: i64) -> i64 {
-    v * 1_000_000
-}
 
 fn session() -> Session {
     let mut s = coppercraft_engine::session();
@@ -30,8 +27,8 @@ fn split_name_move_and_undo() {
     // A line drawn past both edges is trimmed to the edge and makes two regions.
     let r = s.run("pcb.board.split_line.add", json!({"a": ["20mm", "-5mm"], "b": ["20mm", "35mm"]})).unwrap();
     assert_eq!(r["regions"], 2);
-    assert_eq!(r["a"], json!([mm(20), 0]));
-    assert_eq!(r["b"], json!([mm(20), mm(30)]));
+    assert_eq!(r["a"], json!([mm(20.0), 0]));
+    assert_eq!(r["b"], json!([mm(20.0), mm(30.0)]));
     let first = r["id"].as_u64().unwrap();
     s.run("pcb.board.split_line.add", json!({"a": ["40mm", "-5mm"], "b": ["40mm", "35mm"]})).unwrap();
 
@@ -58,10 +55,10 @@ fn split_name_move_and_undo() {
     s.run("pcb.design.board_shape.move_board_shape", json!({"by": ["5mm", "-2mm"]})).unwrap();
     let regs = s.run("pcb.board.regions", json!({})).unwrap();
     let sl = &regs["split_lines"][0];
-    assert_eq!(sl["a"], json!([mm(25), mm(-2)]));
+    assert_eq!(sl["a"], json!([mm(25.0), mm(-2.0)]));
     assert!(regs["regions"].as_array().unwrap().iter().any(|r| r["name"] == "Flex" && r["area_mm2"] == 600.0));
     s.run("edit.undo", json!({})).unwrap();
-    assert_eq!(s.run("pcb.board.regions", json!({})).unwrap()["split_lines"][0]["a"], json!([mm(20), 0]));
+    assert_eq!(s.run("pcb.board.regions", json!({})).unwrap()["split_lines"][0]["a"], json!([mm(20.0), 0]));
 
     // Remove by id and by a point near the line; undo brings it back.
     s.run("pcb.board.split_line.remove", json!({"id": first})).unwrap();

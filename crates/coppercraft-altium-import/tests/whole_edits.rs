@@ -12,10 +12,8 @@ use coppercraft_model::{Id, Param, Project};
 use std::path::{Path, PathBuf};
 
 /// An empty folder for the test `name`.
-fn folder(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("cc-whole-edits-{}-{name}", std::process::id()));
-    _ = std::fs::remove_dir_all(&dir);
-    dir
+fn folder(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(name).tempdir().unwrap()
 }
 
 /// A project of a sheet with part R1 and a board with part R1, as read from new Altium files.
@@ -46,7 +44,8 @@ fn set(c: &mut Component, name: &str, to: &str) {
 
 #[test]
 fn a_part_with_one_edit_that_cannot_be_written_still_gets_the_others() {
-    let dir = folder("part");
+    let tmp = folder("part");
+    let dir = tmp.path().to_path_buf();
     let (mut p, src) = original(&dir.join("in"));
     let c = part(&mut p, 0);
     let at = c.placement.at + pt(25_400_000, 0);
@@ -57,16 +56,40 @@ fn a_part_with_one_edit_that_cannot_be_written_still_gets_the_others() {
     set(c, "Note", "a|b");
     let r = export(&p, &src, &dir.join("out")).unwrap();
     let named: Vec<&String> = r.warnings.iter().filter(|w| w.contains("part R7")).collect();
-    assert!(named.len() == 1 && ["locks", "added, deleted and renamed parameters", "a | or a line break"].iter().all(|w| named[0].contains(w)), "{:?}", r.warnings);
+    assert!(named.len() == 1 && ["locks", "a | or a line break"].iter().all(|w| named[0].contains(w)) && !named[0].contains("parameters"), "{:?}", r.warnings);
     assert!(!named[0].contains("no longer meet"), "it is where its wires are");
     let mut back = import(&dir.join("out/P.PrjPcb")).unwrap().project;
     let c = part(&mut back, 0);
-    assert_eq!((c.placement.at, c.placement.rotation, c.designator.as_str(), value(c, "Value").as_str(), value(c, "Note").as_str()), (at, 90.0, "R7", "22k", "none"));
+    assert_eq!((c.placement.at, c.placement.rotation, c.designator.as_str(), value(c, "Value").as_str(), value(c, "Note").as_str(), value(c, "Extra").as_str()), (at, 90.0, "R7", "22k", "none", "1"));
+}
+
+#[test]
+fn a_part_loses_a_parameter_gets_another_and_has_another_footprint() {
+    let tmp = folder("records");
+    let dir = tmp.path().to_path_buf();
+    let (mut p, src) = original(&dir.join("in"));
+    let c = part(&mut p, 0);
+    c.params.retain(|p| p.name != "Note");
+    c.params.extend([("Rated", "50V"), ("Shelf", "A3"), ("_Footprint", "R0603")].map(|(n, v)| Param { name: n.into(), value: v.into() }));
+    (c.footprints, c.description) = (vec!["R0603".into()], "A bigger one".into());
+    let r = export(&p, &src, &dir.join("out")).unwrap();
+    assert!(!r.warnings.iter().any(|w| w.contains("part R1")), "{:?}", r.warnings);
+    let mut back = import(&dir.join("out/P.PrjPcb")).unwrap().project;
+    let c = part(&mut back, 0);
+    let mut names: Vec<_> = c.params.iter().filter(|p| !p.name.starts_with('_')).map(|p| (p.name.as_str(), p.value.as_str())).collect();
+    names.sort_unstable();
+    assert_eq!(names, [("Comment", "=Value"), ("Rated", "50V"), ("Shelf", "A3"), ("Value", "10k")], "with the Comment a new file gives a part");
+    assert_eq!((c.footprints.as_slice(), c.description.as_str()), (["R0603".to_string()].as_slice(), "A bigger one"));
+    // Only what was asked: every other record is there as it was, and every owner is a record before its own.
+    let [was, now] = ["in", "out"].map(|d| SchDoc::read(&dir.join(d).join("Top.SchDoc")).unwrap());
+    assert_eq!(now.objects().len(), was.objects().len() + 1);
+    assert!(now.objects().iter().enumerate().all(|(k, r)| r.owner_index().is_none_or(|o| o < k)));
 }
 
 #[test]
 fn texts_that_are_not_plain_ascii_are_written_and_a_bar_does_not_split_a_record() {
-    let dir = folder("texts");
+    let tmp = folder("texts");
+    let dir = tmp.path().to_path_buf();
     let (mut p, mut src) = original(&dir.join("in"));
     // Each written over the one before: a value all of Windows-1252, one that is not, and plain again.
     for (k, text) in ["10 \u{b5}F \u{b1}5%", "4.7 k\u{3a9}", "33k"].into_iter().enumerate() {
@@ -110,7 +133,8 @@ fn twins(dir: &Path) -> (Project, PathBuf) {
 
 #[test]
 fn documents_of_one_name_in_two_folders_keep_to_their_own_edits() {
-    let dir = folder("twins");
+    let tmp = folder("twins");
+    let dir = tmp.path().to_path_buf();
     let (mut p, src) = twins(&dir);
     assert_eq!(p.sheets.iter().map(|s| (s.name.as_str(), s.file.as_str())).collect::<Vec<_>>(), [("Top", "Top.SchDoc"), ("Top", "B/Top.SchDoc")]);
     set(part(&mut p, 1), "Value", "22k");
@@ -140,7 +164,8 @@ fn documents_of_one_name_in_two_folders_keep_to_their_own_edits() {
 /// A sheet over the two sheets of one name: its symbols both say Top.SchDoc.
 #[test]
 fn symbols_for_two_sheets_of_one_file_name_are_said_and_can_be_told_apart() {
-    let dir = folder("twin-symbols");
+    let tmp = folder("twin-symbols");
+    let dir = tmp.path().to_path_buf();
     let (_, src) = twins(&dir);
     let symbol = |id: u64, name: &str, y: i64| Item { id: Id(id), origin: None, style: Default::default(), kind: Kind::SheetSymbol(SheetSymbol { name: name.into(), file: "Top.SchDoc".into(), at: pt(25_400_000, y), size: pt(25_400_000, 25_400_000), ..Default::default() }) };
     let mut main = Project::new("M");
@@ -170,7 +195,8 @@ fn symbols_for_two_sheets_of_one_file_name_are_said_and_can_be_told_apart() {
 /// name, wherever it is in the list.
 #[test]
 fn a_document_beside_the_project_keeps_the_bare_name() {
-    let dir = folder("beside");
+    let tmp = folder("beside");
+    let dir = tmp.path().to_path_buf();
     let (_, src) = original(&dir);
     std::fs::create_dir_all(dir.join("A")).unwrap();
     std::fs::copy(src.with_file_name("Top.SchDoc"), dir.join("A/Top.SchDoc")).unwrap();
@@ -185,7 +211,8 @@ fn a_document_beside_the_project_keeps_the_bare_name() {
 
 #[test]
 fn a_refused_export_leaves_the_files_that_were_there() {
-    let dir = folder("whole");
+    let tmp = folder("whole");
+    let dir = tmp.path().to_path_buf();
     let (mut p, src) = original(&dir.join("in"));
     let to = dir.join("out");
     export(&p, &src, &to).unwrap();
@@ -211,7 +238,8 @@ fn a_refused_export_leaves_the_files_that_were_there() {
 /// as it was put. It was written from the record as already edited, so it landed off by the same move.
 #[test]
 fn a_part_copied_from_one_edited_in_the_same_export_goes_where_it_was_put() {
-    let dir = folder("copied");
+    let tmp = folder("copied");
+    let dir = tmp.path().to_path_buf();
     let (mut p, src) = original(&dir.join("in"));
     let mut new = part(&mut p, 0).clone();
     let at = new.placement.at + pt(50_800_000, 25_400_000);
@@ -226,5 +254,4 @@ fn a_part_copied_from_one_edited_in_the_same_export_goes_where_it_was_put() {
     let back = import(&dir.join("out/P.PrjPcb")).unwrap().project;
     let got: Vec<_> = back.sheets[0].items.iter().filter_map(|i| if let Kind::Component(c) = &i.kind { (c.designator == "R2").then(|| (c.placement.at, c.placement.rotation, value(c, "Value"))) } else { None }).collect();
     assert_eq!(got, [(at, 0.0, "10k".to_string())]);
-    std::fs::remove_dir_all(dir).unwrap();
 }

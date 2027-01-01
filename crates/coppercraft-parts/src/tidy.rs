@@ -278,7 +278,12 @@ mod tests {
         for (what, fp) in library.chain(crate::ipc::tests::examples()) {
             let cy: Rect = fp.items.iter().filter_map(|i| if let pcb::Kind::Track { layer, a, .. } = i.kind { (layer == Layer::COURTYARD).then_some(a) } else { None }).collect();
             let texts: Vec<&pcb::Text> = fp.items.iter().filter_map(|i| if let pcb::Kind::Text(t) = &i.kind { (t.text == ".Designator").then_some(t) } else { None }).collect();
-            let [t] = texts[..] else { continue };
+            let [t] = texts[..] else {
+                if texts.len() > 1 || fp.items.iter().any(|i| matches!(&i.kind, pcb::Kind::Pad(_))) {
+                    wrong.push(format!("{what} ({}): {} designator texts, want 1", fp.name, texts.len()));
+                }
+                continue;
+            };
             seen += 1;
             let ink: Rect = coppercraft_model::stroke_font::strokes_spaced("U1", t.height, false, false).into_iter().flat_map(|(a, b)| [t.at + a, t.at + b]).collect::<Rect>().inflate(t.stroke / 2);
             let off = (ink.min.x + ink.max.x) / 2 - (cy.min.x + cy.max.x) / 2;

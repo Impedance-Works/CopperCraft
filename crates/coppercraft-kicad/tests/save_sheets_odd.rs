@@ -83,7 +83,6 @@ fn a_sheet_that_gained_a_part_since_the_import_is_refused() {
         put(&mut now, 0, Kind::Component(c));
         refused(&now, &from, &dir.join("new"));
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -96,7 +95,6 @@ fn a_sheet_that_lost_a_part_since_the_import_is_refused() {
     let gone = objects(&text).into_iter().find(|o| o.contains("\"R1\"")).unwrap();
     std::fs::write(&file, text.replace(gone, "")).unwrap();
     refused(&now, &from, &dir.join("new"));
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// What is taken out here is no change of the source, whatever is put in.
@@ -117,7 +115,6 @@ fn a_part_that_is_taken_out_here_is_no_change_of_the_source() {
         assert!(e.saved.unwritten.is_empty(), "{:?}", e.saved.unwritten);
         assert_eq!(designators(&import_project(&e.pro).unwrap().project), designators(&e.now));
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// Ids that are not those of a new import, as an importer that reads more would give.
@@ -133,7 +130,6 @@ fn things_are_found_by_their_kicad_ids() {
     assert!(e.saved.unwritten.is_empty(), "{:?}", e.saved.unwritten);
     let [(_, old, new)] = &e.lines[..] else { panic!("{:?}", e.lines) };
     assert!(old.len() == 1 && new.len() == 1 && new[0].contains("\"R2\"") && new[0].contains("\"10k\""), "{:?}", e.lines);
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -156,7 +152,6 @@ fn one_of_two_parts_with_the_same_uuid_goes() {
         assert!(e.saved.unwritten.is_empty(), "{:?}", e.saved.unwritten);
         assert_eq!(designators(&import_project(&e.pro).unwrap().project), BTreeSet::from([other, "R8"]));
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -171,7 +166,6 @@ fn one_of_three_wires_with_the_same_uuid_goes() {
         let [(_, old, new)] = &e.lines[..] else { panic!("{:?}", e.lines) };
         assert_eq!((old, new.len()), (&vec![wire([50, 60, 70][gone])], 0));
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -197,7 +191,6 @@ fn a_line_taken_out_of_a_vertical_text_goes() {
             }
         }
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// Put a sheet called `name` in the project, and a sheet symbol for it.
@@ -219,7 +212,6 @@ fn new_sheets_have_names_that_differ_by_more_than_case() {
     assert_eq!(names, ["p.kicad_sch", "power.kicad_sch", "power_3.kicad_sch", "p_2.kicad_sch"].map(String::from).into());
     assert_eq!(names.len(), e.saved.changed.len(), "{:?}", e.saved.changed);
     assert!(e.saved.unwritten.is_empty(), "{:?}", e.saved.unwritten);
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -237,7 +229,6 @@ fn new_footprints_have_names_that_differ_by_more_than_case() {
     }).unwrap();
     let names: Vec<String> = e.saved.files.iter().map(|f| f.to_string_lossy().to_lowercase()).filter(|f| f.ends_with(".kicad_mod")).collect();
     assert_eq!((names.len(), names.iter().collect::<HashSet<_>>().len()), (2, 2), "{names:?}");
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -250,13 +241,16 @@ fn a_field_with_spaces_around_its_name_is_written_once() {
     assert!(e.saved.unwritten.is_empty(), "{:?}", e.saved.unwritten);
     let e = edited(&from, &dir.join("new"), |p| part(p, "R1").params.retain(|q| q.name.trim() != "Spaced")).unwrap();
     assert!(!sheet_text(&e).contains("Spaced") && e.saved.unwritten.is_empty(), "{:?}", e.saved.unwritten);
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// A project copied from another keeps the other's names for its parts, by the same ids.
 #[test]
 fn a_part_of_a_copied_project_is_named_in_its_own_project() {
     let dir = temp_dir("copied-project");
+    let cli = kicad_cli();
+    if cli.is_none() {
+        coppercraft_skips::skip("a_part_of_a_copied_project_is_named_in_its_own_project", "kicad-cli");
+    }
     for own in ["", "before", "after"] {
         let from = one(&dir.join("old"), |p, root| { p.part("R", (10.0, 11.0), 1, "", &[(root, "R1", "")]); });
         let file = from.with_extension("kicad_sch");
@@ -276,13 +270,12 @@ fn a_part_of_a_copied_project_is_named_in_its_own_project() {
         assert!(text.contains(&other), "{own}: the other project's names are not as they were: {text}");
         assert!(e.saved.unwritten.is_empty(), "{own}: {:?}", e.saved.unwritten);
         assert_eq!(designators(&import_project(&e.pro).unwrap().project), BTreeSet::from(["R8", "R9"]));
-        let Some(cli) = kicad_cli() else { continue };
+        let Some(cli) = &cli else { continue };
         let out = dir.join("out.net");
-        nets::kicad_nets(&cli, &e.pro.with_extension("kicad_sch"), &out);
+        nets::kicad_nets(cli, &e.pro.with_extension("kicad_sch"), &out);
         let list = std::fs::read_to_string(out).unwrap();
         assert!(list.contains("(ref \"R8\")") && !list.contains("(ref \"R5\")"), "{own}: KiCad has another name");
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -304,5 +297,4 @@ fn a_sheet_with_no_list_of_symbols_takes_a_part() {
     let text = std::fs::read_to_string(dir.join("new/sub/ch.kicad_sch")).unwrap();
     assert!(text.contains("(symbol \"T:R\"") && text.contains("Named"), "{text}");
     assert!(e.saved.unwritten.is_empty(), "{:?}", e.saved.unwritten);
-    std::fs::remove_dir_all(dir).unwrap();
 }

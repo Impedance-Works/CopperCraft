@@ -2,7 +2,7 @@
 //! courtyards (Altium's ComponentClearance) and parts off the board.
 
 use super::*;
-use crate::keepout::{Kept, keeps_out, net_of};
+use crate::keepout::{Kept, keeps_out, kept_out, net_of};
 use coppercraft_model::rules::values::ComponentClearance;
 use std::collections::hash_map::Entry;
 
@@ -53,16 +53,27 @@ impl Ctx<'_> {
     /// kinds of object only ([`Board::keepout_kinds`]) lets the others in. A pad no bigger than its
     /// hole has no copper to keep out.
     fn keepouts(&mut self, board: &Board) {
-        let some: HashMap<Id, &[KeptOut]> = board.keepout_kinds.iter().map(|k| (k.id, &k.kinds[..])).collect();
+        self.keepouts_some(board, None);
+    }
+
+    /// [`Ctx::keepouts`] for only the free items `ids` when given.
+    pub(crate) fn keepouts_some(&mut self, board: &Board, only: Option<&HashSet<Id>>) {
+        let changed: Option<HashSet<usize>> = only.map(|ids| self.objs.iter().enumerate().filter(|(_, o)| matches!(&o.key, ItemRef::Item(id) if ids.contains(id))).map(|(i, _)| i).collect());
+        if changed.as_ref().is_some_and(|s| s.is_empty()) {
+            return;
+        }
+        if only.is_some() {
+            let _ = coppercraft_model::progress::report("Checking keepouts", 0, 0);
+        }
         let mut zones: Vec<Zone> = vec![];
         let mut add = |cx: &Self, item: &Item, xf: Place, comp: Option<&Component>| {
             let (layers, geos, line) = match keeps_out(item, xf, &cx.copper) {
-                Some((on, Kept::Area(ring))) => (on, vec![Geo::polygon(vec![inset(&ring)])], None),
+                Some((on, Kept::Area(area))) => (on, vec![Geo::polygon(inset_area(&area))], None),
                 Some((on, Kept::Line(geos))) => (on, geos, Some(cx.info(item, comp))),
                 None => return,
             };
             let key = comp.map_or(ItemRef::Item(item.id), |c| ItemRef::Part { designator: c.designator.clone(), id: item.id });
-            zones.push(Zone { layers, geos, line, key, part: comp.map(|c| c.designator.clone()), net: net_of(item).and_then(|n| board.net_name(n)), only: some.get(&item.id).copied() });
+            zones.push(Zone { layers, geos, line, key, part: comp.map(|c| c.designator.clone()), net: net_of(item).and_then(|n| board.net_name(n)), only: board.kept_out(comp.map(|c| c.id), item.id) });
         };
         for item in &board.items {
             add(self, item, Place::FREE, None);
@@ -81,11 +92,14 @@ impl Ctx<'_> {
             let mut around: Vec<usize> = layers.iter().flat_map(|&l| geos.iter().map(move |g| (l, g.bbox.inflate(reach)))).flat_map(|(l, r)| copper.at(l, r)).collect();
             around.sort_unstable();
             around.dedup();
+            if let Some(ids) = &changed {
+                around.retain(|i| ids.contains(i));
+            }
             for o in around.into_iter().map(|i| &self.objs[i]) {
                 let info = &self.infos[o.info];
                 // A footprint's own keepout does not apply to its own copper.
                 let own = matches!((&o.key, part), (ItemRef::Pad { designator: d, .. } | ItemRef::Part { designator: d, .. }, Some(k)) if d == k);
-                if own || only.is_some_and(|kinds| !kinds.contains(&kept_out(info))) || self.ringless.contains(&o.owner) || net.is_some() && *net == info.net.as_deref() {
+                if own || !pcb::keeps_out(*only, kept_out(info)) || self.ringless.contains(&o.owner) || net.is_some() && *net == info.net.as_deref() {
                     continue;
                 }
                 let near = o.geo.bbox.inflate(reach);
@@ -204,11 +218,14 @@ pub(crate) fn at_edge(c: &Component) -> bool {
 pub(crate) fn courtyard(c: &Component) -> Option<Vec<Point>> {
     let mut r = Rect::EMPTY;
     for i in &c.footprint.items {
-        if let pcb::Kind::Track { layer, a, b, .. } = &i.kind
-            && layer.is_courtyard()
-        {
-            r.add(*a);
-            r.add(*b);
+        match &i.kind {
+            pcb::Kind::Track { layer, a, b, .. } if layer.is_courtyard() => {
+                r.add(*a);
+                r.add(*b);
+            }
+            pcb::Kind::Arc { layer, arc, .. } if layer.is_courtyard() => r = r.union(arc.bbox()),
+            pcb::Kind::Region { layer, polygon, .. } if layer.is_courtyard() => polygon.outline.iter().for_each(|p| r.add(*p)),
+            _ => {}
         }
     }
     if r.is_empty() {
@@ -243,21 +260,9 @@ fn drawn_courtyards(c: &Component) -> Vec<(usize, Geo)> {
             }
         }
         rings.extend(coppercraft_pour::loops(&edges, ARC_TOLERANCE));
-        let world = |ring: &Vec<Point>| inset(ring).into_iter().map(|p| c.placement.apply(p)).collect();
+        let world = |ring: &Vec<Point>| inset(ring, false).into_iter().map(|p| c.placement.apply(p)).collect();
         (!rings.is_empty()).then(|| (side ^ usize::from(c.placement.mirror), Geo::polygon(rings.iter().map(world).collect())))
     }).collect()
-}
-
-/// What a keepout for some kinds of object only takes this one for. An arc is track, and all other
-/// copper that is no via or pad is copper.
-fn kept_out(info: &Info) -> KeptOut {
-    match info.kind {
-        ObjectKind::Via => KeptOut::Via,
-        ObjectKind::Track | ObjectKind::Arc => KeptOut::Track,
-        ObjectKind::Pad if info.hole.is_some() => KeptOut::ThroughPad,
-        ObjectKind::Pad => KeptOut::SmdPad,
-        _ => KeptOut::Copper,
-    }
 }
 
 /// A keepout: the copper layers it covers, the footprint it belongs to, the net it is on and the
@@ -274,8 +279,15 @@ struct Zone<'a> {
     only: Option<&'a [KeptOut]>,
 }
 
-/// `ring` with every edge moved in by the 1 um that still counts as meeting it.
-fn inset(ring: &[Point]) -> Vec<Point> {
+/// A keepout region's rings with every edge moved in by the 1 um that still counts as meeting it:
+/// the outline shrinks and its holes grow, so copper that only meets either edge stays outside.
+fn inset_area(area: &Polygon) -> Vec<Vec<Point>> {
+    let holes = area.holes.iter().map(|h| inset(h, true));
+    std::iter::once(inset(&area.outline, false)).chain(holes).collect()
+}
+
+/// `ring` with every edge moved in by the 1 um that still counts as meeting it, or out when `grow`.
+fn inset(ring: &[Point], grow: bool) -> Vec<Point> {
     const EDGE: f64 = 1_000.0;
     let mut ring = ring.to_vec();
     ring.dedup();
@@ -293,7 +305,8 @@ fn inset(ring: &[Point]) -> Vec<Point> {
         let (u, v) = (normal(ring[(i + n - 1) % n], ring[i]), normal(ring[i], ring[(i + 1) % n]));
         // Both edges move by EDGE where the corner moves by this; a needle's tip moves less.
         let k = EDGE / (1.0 + u.0 * v.0 + u.1 * v.1).max(0.25);
-        pt(ring[i].x + ((u.0 + v.0) * k).round() as i64, ring[i].y + ((u.1 + v.1) * k).round() as i64)
+        let s = if grow { -1.0 } else { 1.0 };
+        pt(ring[i].x + ((u.0 + v.0) * k * s).round() as i64, ring[i].y + ((u.1 + v.1) * k * s).round() as i64)
     }).collect()
 }
 
@@ -351,6 +364,19 @@ mod tests {
     }
 
     #[test]
+    fn copper_in_a_keepout_hole_is_not_flagged() {
+        let mut b = Board::default();
+        let polygon = coppercraft_geom::Polygon { outline: square(pt(0, 0), mm(3.0)), holes: vec![square(pt(0, 0), mm(1.0))] };
+        b.items.push(Item { id: Id(5), origin: None, net: None, kind: pcb::Kind::Region { layer: Layer::Copper(0), polygon, kind: RegionKind::KeepOut } }.into());
+        let fill = |x: Coord| pcb::Kind::Fill { layer: Layer::Copper(0), a: pt(x, 0), b: pt(x + mm(0.5), mm(0.5)), angle: 0.0 };
+        b.items.push(Item { id: Id(6), origin: None, net: Some(NetId(0)), kind: fill(0) }.into());
+        b.nets.push(coppercraft_model::pcb::Net { name: "A".into() });
+        assert!(kinds(&b).is_empty(), "inside the hole: {:?}", check(&b));
+        b.items[1].kind = fill(mm(2.0));
+        assert_eq!(kinds(&b), vec![Kind::KeepOut], "inside the keepout ring");
+    }
+
+    #[test]
     fn copper_keeps_its_clearance_from_lines_on_the_keepout_layer() {
         let mut b = Board::default();
         b.nets = ["A", "GND"].map(|n| pcb::Net { name: n.into() }).into();
@@ -394,7 +420,7 @@ mod tests {
         other.rules.push(r);
         assert!(ids(&other).is_empty(), "{:?}", found(&other));
         // A keepout for vias, or on the copper's own net, lets these in.
-        b.keepout_kinds = vec![KeepOutKinds { id: Id(1), kinds: vec![KeptOut::Via] }];
+        b.keepout_kinds = vec![KeepOutKinds { id: Id(1), kinds: vec![KeptOut::Via], owner: KeepOutOwner::Board }];
         assert!(ids(&b).is_empty());
         b.keepout_kinds.clear();
         b.items[0].net = Some(NetId(0));
@@ -456,12 +482,29 @@ mod tests {
         };
         assert_eq!(inside(&b), [1, 2, 3, 4, 6, 7]);
         for (kind, ids) in [(KeptOut::Via, &[1][..]), (KeptOut::Track, &[2, 3]), (KeptOut::Copper, &[4]), (KeptOut::SmdPad, &[6]), (KeptOut::ThroughPad, &[7])] {
-            b.keepout_kinds = vec![KeepOutKinds { id: Id(5), kinds: vec![kind] }];
+            b.keepout_kinds = vec![KeepOutKinds { id: Id(5), kinds: vec![kind], owner: KeepOutOwner::Board }];
             assert_eq!(inside(&b), ids, "{kind:?}");
         }
         // What another keepout keeps out changes nothing here.
         b.keepout_kinds[0].id = Id(99);
         assert_eq!(inside(&b).len(), 6);
+        // A part's keepout can have the id of a board keepout, and another part's too: each has its own.
+        let polygon = coppercraft_geom::Polygon { outline: square(at(30.0), mm(2.0)), holes: vec![] };
+        b.components.push(part("U1", pt(0, 0), vec![Item { id: Id(5), origin: None, net: None, kind: pcb::Kind::Region { layer: top, polygon, kind: RegionKind::KeepOut } }]).into());
+        b.items.push(Item { id: Id(8), origin: None, net: None, kind: pcb::Kind::Track { layer: top, a: at(30.0), b: at(30.5), width: mm(0.2) } }.into());
+        b.keepout_kinds = vec![KeepOutKinds { id: Id(5), kinds: vec![KeptOut::Via], owner: KeepOutOwner::Board }];
+        assert_eq!(inside(&b), [1, 8]);
+        let polygon = coppercraft_geom::Polygon { outline: square(at(50.0), mm(2.0)), holes: vec![] };
+        b.components.push(part("U2", pt(0, 0), vec![Item { id: Id(5), origin: None, net: None, kind: pcb::Kind::Region { layer: top, polygon, kind: RegionKind::KeepOut } }]).into());
+        b.items.push(Item { id: Id(9), origin: None, net: None, kind: pcb::Kind::Track { layer: top, a: at(50.0), b: at(50.5), width: mm(0.2) } }.into());
+        for (k, id) in [20, 21].into_iter().enumerate() {
+            let mut c = (*b.components[k]).clone();
+            c.id = Id(id);
+            b.components[k] = c.into();
+        }
+        let entry = |owner, kind| KeepOutKinds { id: Id(5), kinds: vec![kind], owner };
+        b.keepout_kinds = vec![entry(KeepOutOwner::Component(Id(20)), KeptOut::Via), entry(KeepOutOwner::Component(Id(21)), KeptOut::Track)];
+        assert_eq!(inside(&b), [1, 2, 3, 4, 6, 7, 9], "the board's keeps everything out, U1's vias and U2's tracks");
     }
 
     #[test]
@@ -514,6 +557,26 @@ mod tests {
         // Bottom-side parts do not collide with top-side ones.
         b.components[1].placement = coppercraft_model::geom::BoardPlacement { at: pt(mm(1.0), 0), rotation: 180.0, mirror: true };
         assert!(kinds(&b).is_empty());
+    }
+
+    #[test]
+    fn arc_and_region_courtyards_count_when_bodies_are_checked() {
+        let arc = Item { id: Id(9), origin: None, net: None, kind: pcb::Kind::Arc { layer: Layer::COURTYARD, arc: coppercraft_geom::Arc { centre: pt(0, 0), radius: mm(1.0), start: 0.0, sweep: 360.0 }, width: 50_000 } };
+        let mut b = Board::default();
+        b.components.push(part("U1", pt(0, 0), vec![arc.clone()]).into());
+        b.components.push(part("U2", pt(mm(1.5), 0), vec![arc]).into());
+        assert_eq!(kinds(&b), vec![Kind::ComponentClearance]);
+        let polygon = coppercraft_geom::Polygon { outline: square(pt(0, 0), mm(1.0)), holes: vec![] };
+        let region = |d: &str, at: Point| part(d, at, vec![Item { id: Id(9), origin: None, net: None, kind: pcb::Kind::Region { layer: Layer::COURTYARD, polygon: polygon.clone(), kind: RegionKind::Copper } }]);
+        let mut b = Board::default();
+        b.components.push(region("U1", pt(0, 0)).into());
+        b.components.push(region("U2", pt(mm(1.5), 0)).into());
+        assert_eq!(kinds(&b), vec![Kind::ComponentClearance]);
+        let o = square(pt(0, 0), mm(10.0));
+        b.outline = (0..4).map(|i| Edge::Line { a: o[i], b: o[(i + 1) % 4] }).collect();
+        b.components.truncate(1);
+        b.components[0].placement.at = pt(mm(9.5), 0);
+        assert_eq!(kinds(&b), vec![Kind::ComponentOffBoard]);
     }
 
     /// Rules with `CHECKBODIES=FALSE` compare what is drawn: a round courtyard is no square, and a

@@ -1,7 +1,7 @@
 //! What becomes of the file of a sheet or board that is taken out of the project. It stays where
 //! it is unless its deletion was asked for: then the next save moves it to the system's Trash.
 
-use super::{Entry, Previous, dir_of, in_folder, listed_in, locate, projects_in, read_previous, relative, seen::hash};
+use super::{Entry, Previous, dir_of, in_folder, listed_in, locate, projects_in, read_previous, relative, seen::hash, whole::there};
 use crate::{Id, Project};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -129,10 +129,6 @@ fn real(path: &Path) -> PathBuf {
 /// The full path of a file, with its folder's links followed and its own not.
 pub fn place(path: &Path) -> PathBuf {
     path.file_name().map_or_else(|| real(path), |name| real(&dir_of(path)).join(name))
-}
-
-fn there(path: &Path) -> bool {
-    path.symlink_metadata().is_ok()
 }
 
 impl Previous {

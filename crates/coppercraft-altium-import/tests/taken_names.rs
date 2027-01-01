@@ -24,15 +24,14 @@ fn top(id: u64, items: Vec<Item>) -> Sheet {
 }
 
 /// An Altium project whose one sheet is `A/Top.SchDoc`, with R1.
-fn original(name: &str) -> (PathBuf, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("cc-taken-names-{}-{name}", std::process::id()));
-    _ = std::fs::remove_dir_all(&dir);
+fn original(name: &str) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::Builder::new().prefix(name).tempdir().unwrap();
     let mut p = Project::new("P");
     p.sheets.push(top(1, vec![part(2, "R1")]).into());
-    export_new(&p, &dir).unwrap();
-    std::fs::create_dir_all(dir.join("A")).unwrap();
-    std::fs::rename(dir.join("Top.SchDoc"), dir.join("A/Top.SchDoc")).unwrap();
-    let prj = dir.join("P.PrjPcb");
+    export_new(&p, dir.path()).unwrap();
+    std::fs::create_dir_all(dir.path().join("A")).unwrap();
+    std::fs::rename(dir.path().join("Top.SchDoc"), dir.path().join("A/Top.SchDoc")).unwrap();
+    let prj = dir.path().join("P.PrjPcb");
     let listed = std::fs::read_to_string(&prj).unwrap().replace("DocumentPath=Top.SchDoc", "DocumentPath=A\\Top.SchDoc");
     assert!(listed.contains("A\\Top.SchDoc"));
     std::fs::write(&prj, listed).unwrap();
@@ -55,11 +54,11 @@ fn a_sheet_whose_name_is_taken_is_written_under_a_free_one() {
             let (dir, prj) = original(&format!("{name}-{first}"));
             let mut p = import(&prj).unwrap().project;
             p.sheets.insert(usize::from(!first), top(800, vec![added.clone()]).into());
-            let out = dir.join("out");
+            let out = dir.path().join("out");
             let r = export(&p, &prj, &out).unwrap();
             assert_eq!(r.files, ["P.PrjPcb", "A/Top.SchDoc", "Top_2.SchDoc"], "{name}");
             assert!(r.unwritten.is_empty() && r.warnings.iter().any(|w| w.starts_with("Top_2.SchDoc: this is the sheet Top made in CopperCraft")), "{r:?}");
-            assert_eq!(std::fs::read(out.join("A/Top.SchDoc")).unwrap(), std::fs::read(dir.join("A/Top.SchDoc")).unwrap(), "the original sheet was not edited");
+            assert_eq!(std::fs::read(out.join("A/Top.SchDoc")).unwrap(), std::fs::read(dir.path().join("A/Top.SchDoc")).unwrap(), "the original sheet was not edited");
             assert_eq!(sheets(&out.join("P.PrjPcb")), [("Top.SchDoc".to_string(), vec!["R1".to_string()]), ("Top_2.SchDoc".to_string(), vec![held.to_string()])], "{name}");
         }
     }
@@ -68,11 +67,11 @@ fn a_sheet_whose_name_is_taken_is_written_under_a_free_one() {
 #[test]
 fn an_export_of_one_document_names_each_sheet_it_leaves_out() {
     let (dir, _) = original("lone");
-    let src = dir.join("A/Top.SchDoc");
+    let src = dir.path().join("A/Top.SchDoc");
     let mut p = import(&src).unwrap().project;
     p.sheets.push(top(800, vec![text(900, "only words")]).into());
     p.sheets.push(Sheet { name: "Notes".into(), file: "Notes.SchDoc".into(), ..top(801, vec![text(901, "more")]) }.into());
-    let r = export(&p, &src, &dir.join("out")).unwrap();
+    let r = export(&p, &src, &dir.path().join("out")).unwrap();
     assert_eq!(r.files, ["Top.SchDoc"]);
     assert_eq!(r.unwritten.iter().map(|u| u.object.as_str()).collect::<Vec<_>>(), ["sheet Top", "sheet Notes"]);
 }

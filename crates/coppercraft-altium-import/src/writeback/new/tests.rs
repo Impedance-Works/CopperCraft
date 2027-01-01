@@ -122,7 +122,8 @@ fn internal_parameters_stay_out_of_a_new_sheet() {
 
 #[test]
 fn a_value_drawn_on_the_sheet_stays_drawn() {
-    // A part placed in CopperCraft has a Value and no Comment; its sheet shows the value.
+    // A part placed in CopperCraft has a Value and no Comment; its sheet shows the value, and
+    // Altium gets a Comment that follows the Value.
     let mut c = part();
     c.params = vec![coppercraft_model::Param { name: "Value".into(), value: "5.1k".into() }];
     let sheet = Sheet { name: "Main".into(), file: "Main.SchDoc".into(), size: pt(279_400_000, 215_900_000), items: vec![Item { id: Default::default(), origin: None, style: Default::default(), kind: Kind::Component(c) }.into()], ..Default::default() };
@@ -132,8 +133,51 @@ fn a_value_drawn_on_the_sheet_stays_drawn() {
     let Kind::Component(c) = &back.items[0].kind else { panic!("no part") };
     let shown: Vec<&str> = c.shown.as_ref().unwrap().iter().map(|t| t.name.as_str()).collect();
     assert_eq!(shown, ["Designator", "Value"]);
-    // No parameter is invented to do it.
-    assert_eq!(c.params.len(), 1);
+    assert_eq!(coppercraft_model::param(&c.params, "Comment"), Some("=Value"));
+    assert_eq!(coppercraft_model::params::comment(c).as_deref(), Some("5.1k"));
+}
+
+#[test]
+fn a_blank_comment_is_written_as_the_value_on_a_new_sheet() {
+    let mut c = part();
+    c.params = vec![coppercraft_model::Param { name: "Comment".into(), value: String::new() }, coppercraft_model::Param { name: "Value".into(), value: "5.1k".into() }];
+    let bytes = |c: Component| {
+        let sheet = one_sheet(vec![Kind::Component(c)]);
+        sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut Links::default(), &mut Report::default()).unwrap()
+    };
+    let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes(c)).unwrap()).unwrap();
+    let back = crate::sch::sheet(&mut Project::new("scratch"), &doc, "Main.SchDoc", &mut vec![]);
+    let Kind::Component(c) = &back.items[0].kind else { panic!("no part") };
+    assert_eq!(coppercraft_model::param(&c.params, "Comment"), Some("=Value"));
+    assert_eq!(coppercraft_model::params::comment(c).as_deref(), Some("5.1k"));
+    let again = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes(c.clone())).unwrap()).unwrap();
+    assert!(doc.objects() == again.objects(), "exporting the imported sheet again changes nothing");
+}
+
+#[test]
+fn a_value_becomes_the_comment_of_a_new_board_part() {
+    for blank in [false, true] {
+        let mut params = vec![Param { name: "Value".into(), value: "5.1k".into() }];
+        if blank {
+            params.push(Param { name: "Comment".into(), value: String::new() });
+        }
+        let c = PcbComponent { id: Default::default(), origin: None, designator: "R1".into(), placement: coppercraft_model::geom::BoardPlacement { at: pt(0, 0), rotation: 0.0, mirror: false }, footprint: coppercraft_model::pcb::Footprint { name: "R0402".into(), ..Default::default() }, params, unique_id: String::new(), locked: false, part: String::new() };
+        let mut p = Project::new("P");
+        p.boards.push(Board { name: "B".into(), file: "B.PcbDoc".into(), components: vec![c.into()], ..Default::default() }.into());
+        let (files, _) = render_new(&p).unwrap();
+        let bytes = &files.iter().find(|f| f.0 == "B.PcbDoc").unwrap().1;
+        let doc = coppercraft_altium::pcb::PcbDoc::from_bytes(bytes).unwrap();
+        let comments: Vec<String> = doc.texts().iter().filter(|t| t.prim().sub(0).get(40) == Some(&1)).map(|t| doc.text_string(t)).collect();
+        assert_eq!(comments, ["5.1k"], "blank: {blank}");
+        let back = crate::board(&mut Project::new("back"), &doc, "B.PcbDoc", &mut vec![]);
+        assert_eq!(coppercraft_model::param(&back.components[0].params, "Comment"), Some("5.1k"), "blank: {blank}");
+        let mut q = Project::new("Q");
+        q.boards.push(back.into());
+        let (again, _) = render_new(&q).unwrap();
+        let doc2 = coppercraft_altium::pcb::PcbDoc::from_bytes(&again.iter().find(|f| f.0 == "B.PcbDoc").unwrap().1).unwrap();
+        let comments2: Vec<String> = doc2.texts().iter().filter(|t| t.prim().sub(0).get(40) == Some(&1)).map(|t| doc2.text_string(t)).collect();
+        assert_eq!(comments2, ["5.1k"], "blank: {blank}");
+    }
 }
 
 #[test]
@@ -210,11 +254,11 @@ fn an_untouched_part_writes_back_and_only_a_changed_type_or_lock_is_refused() {
     // Moved, attributes as imported: written.
     let mut moved = part();
     moved.placement = Placement { at: moved.placement.at + pt(2_540_000, 0), ..moved.placement };
-    assert_eq!(super::super::sch::component(&mut doc, &kids, at, &was, &moved, &Ends::default()), (vec![], true));
+    assert_eq!(super::super::sch::component(&mut doc, &kids, at, &was, &moved, &mut Default::default(), &Ends::default()), (vec![], true));
     // Lock changed by the user: refused, naming what could not be written.
     let mut locked = part();
     locked.attrs.locked = true;
-    let (left, there) = super::super::sch::component(&mut doc, &kids, at, &was, &locked, &Ends::default());
+    let (left, there) = super::super::sch::component(&mut doc, &kids, at, &was, &locked, &mut Default::default(), &Ends::default());
     assert!(there && left.len() == 1 && left[0].contains("lock"), "{left:?}");
 }
 
@@ -473,7 +517,8 @@ fn an_untouched_project_name_label_is_not_written_back() {
 #[test]
 fn a_sheet_from_an_older_import_is_refused_and_nothing_written() {
     let bytes = sheet_doc(&one_sheet(vec![]), &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut Links::default(), &mut Report::default()).unwrap();
-    let dir = std::env::temp_dir().join(format!("coppercraft-old-import-{}", std::process::id()));
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     std::fs::create_dir_all(&dir).unwrap();
     let (source, out) = (dir.join("Main.SchDoc"), dir.join("out"));
     std::fs::write(&source, bytes).unwrap();
@@ -486,7 +531,6 @@ fn a_sheet_from_an_older_import_is_refused_and_nothing_written() {
     let err = crate::writeback::export(&p, &source, &out).unwrap_err().to_string();
     assert!(err.contains("import it again first"), "{err}");
     assert!(!out.exists(), "nothing was written");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

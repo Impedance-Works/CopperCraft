@@ -28,11 +28,10 @@ fn kind_flag(function: &str) -> Option<String> {
     let k = match k {
         "part" => "component",
         "powerobject" => "powerport",
-        "sheetsymbolentry" => "sheetentry",
         k => k,
     };
     const KINDS: &[&str] = &[
-        "component", "wire", "bus", "busentry", "junction", "netlabel", "powerport", "port", "sheetsymbol", "noerc", "text",
+        "component", "wire", "bus", "busentry", "junction", "netlabel", "powerport", "port", "sheetsymbol", "image", "noerc", "text",
         "line", "polyline", "polygon", "rectangle", "roundrectangle", "arc", "ellipse", "bezier", "harnessconnector",
         "signalharness", "textframe", "note", "parameterset", "compilemask", "blanket",
     ];
@@ -159,5 +158,29 @@ mod tests {
         assert_eq!((r["count"].as_u64(), s.selection.len()), (Some(1), 2));
         let e = s.run("sch.select.query", json!({"query": "IsComponent and"})).unwrap_err().to_string();
         assert!(e.contains("Write queries like"), "{e}");
+    }
+
+    #[test]
+    fn the_sch_filter_matches_an_image_without_a_warning() {
+        let mut s = coppercraft_engine::session();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        let id = s.project.new_id();
+        let image = coppercraft_model::sch::Image {
+            a: coppercraft_model::geom::pt(0, 0),
+            b: coppercraft_model::geom::pt(1_000_000, 1_000_000),
+            hash: String::new(),
+            keep_aspect: false,
+            border: false,
+        };
+        s.project.sheets[0].items.push(coppercraft_model::sch::Item {
+            id,
+            origin: None,
+            style: Default::default(),
+            kind: coppercraft_model::sch::Kind::Image(image),
+        }.into());
+        let r = s.run("sch.select.query", json!({"query": "IsImage", "select": false})).unwrap();
+        assert_eq!(r["count"], 1, "{r:#}");
+        assert_eq!(r["items"][0]["kind"], "Image");
+        assert_eq!(r["warnings"], json!([]), "{r:#}");
     }
 }

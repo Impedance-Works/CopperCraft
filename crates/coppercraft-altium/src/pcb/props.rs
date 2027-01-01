@@ -121,7 +121,7 @@ impl<const P: usize> PropRec<P> {
         })
     }
 
-    /// Value of `key`. Falls back to the `%UTF8%KEY` variant Altium uses for non ASCII text.
+    /// Value of `key`: its `%UTF8%KEY` variant (Altium's copy for non ASCII text) when present, else the plain key.
     pub fn get(&self, key: &str) -> Option<String> {
         if let Some((s, e)) = self.find(&format!("%UTF8%{key}")) {
             return Some(lossy(&self.raw[s..e]));

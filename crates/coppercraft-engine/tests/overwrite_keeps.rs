@@ -8,24 +8,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-fn temp(name: &str) -> PathBuf {
-    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let n = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("coppercraft-overwrite-{name}-{}-{t}-{n}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
-fn run(s: &mut Session, id: &str, v: Value) -> Value {
-    s.run(id, v).unwrap_or_else(|e| panic!("{id}: {e}"))
-}
-
-fn open(file: &Path) -> Session {
-    let mut s = coppercraft_engine::session();
-    run(&mut s, "project.open", json!({"path": file}));
-    s
-}
+use crate::temp_project::{open, run, temp};
 
 /// A saved project with sheet and board `Main`, open in two sessions.
 fn two(dir: &Path) -> (Session, Session, PathBuf) {

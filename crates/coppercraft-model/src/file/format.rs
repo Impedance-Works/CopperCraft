@@ -9,14 +9,21 @@
 //! that, and to a new number after.
 
 use super::{BOARD_FORMAT, PROJECT_FORMAT, SHEET_FORMAT};
+use crate::dimension::DimUnit;
 use crate::{Project, pcb, sch};
 
 /// `ccprj 2`: the font new text starts with.
 ///
 /// `ccprj 3`: the KiCad files it came from, and which of its 3D models are theirs.
+///
+/// `ccprj 4`: what an imported board calls the nets that CopperCraft names otherwise. Older versions
+/// refuse that line anyway; the number makes them say that a newer version is needed.
 pub(super) fn of_project(p: &Project) -> &'static str {
-    if p.kicad.is_some() || p.models.iter().any(|m| m.kicad.is_some()) {
+    if !p.net_names.is_empty() {
         return PROJECT_FORMAT;
+    }
+    if p.kicad.is_some() || p.models.iter().any(|m| m.kicad.is_some()) {
+        return "ccprj 3";
     }
     if p.font.is_default() { "ccprj 1" } else { "ccprj 2" }
 }
@@ -26,10 +33,15 @@ pub(super) fn of_project(p: &Project) -> &'static str {
 ///
 /// `ccsch 3`: from KiCad, the names of a part in each channel of a repeated sheet, "unconnected"
 /// pins, and the library name of a pin set to another function. Without them the nets change. Also the fonts of [`for_fonts`].
+///
+/// `ccsch 4`: a signal harness with a line width of its own.
 pub(super) fn of_sheet(s: &sch::Sheet) -> &'static str {
     let newest = |c: &sch::Component| !c.attrs.channels.is_empty() || c.symbol.pins.iter().any(|p| p.no_connect || p.own_name.is_some());
-    if s.items.iter().any(|i| matches!(&i.kind, sch::Kind::Component(c) if newest(c))) {
+    if s.items.iter().any(|i| matches!(&i.kind, sch::Kind::SignalHarness { width: Some(_), .. })) {
         return SHEET_FORMAT;
+    }
+    if s.items.iter().any(|i| matches!(&i.kind, sch::Kind::Component(c) if newest(c))) {
+        return "ccsch 3";
     }
     let newer = s.items.iter().any(|i| match &i.kind {
         sch::Kind::Component(c) => c.symbol.modes.is_some(),
@@ -48,9 +60,21 @@ pub(super) fn of_sheet(s: &sch::Sheet) -> &'static str {
 /// `ccpcb 4`: tracks with settings of their own in the Altium file, how a via is closed up (IPC-4761), in a footprint too, and the fonts of [`for_fonts`].
 ///
 /// `ccpcb 5`: length tuning patterns.
+///
+/// `ccpcb 6`: a dimension in centimetres, and board text with a width of its own.
 pub(super) fn of_board(b: &pcb::Board) -> &'static str {
-    if !b.tunings.is_empty() {
+    let new = |i: &pcb::Item| match &i.kind {
+        pcb::Kind::Dimension(d) => d.unit == DimUnit::Cm,
+        pcb::Kind::Text(t) => t.width.is_some(),
+        _ => false,
+    };
+    // An older version would drop whose keepout an entry is, and give it to every one with its id.
+    let of_a_part = b.keepout_kinds.iter().any(|k| matches!(k.owner, pcb::KeepOutOwner::Component(_)));
+    if of_a_part || b.items.iter().chain(&b.shelved).any(|i| new(i)) || b.components.iter().any(|c| c.footprint.items.iter().any(new)) {
         return BOARD_FORMAT;
+    }
+    if !b.tunings.is_empty() {
+        return "ccpcb 5";
     }
     let closed = |i: &pcb::Item| matches!(&i.kind, pcb::Kind::Via(v) if v.mask.protection.is_some());
     if !b.own_settings.is_empty() || b.items.iter().chain(&b.shelved).any(|i| closed(i)) || b.components.iter().any(|c| c.footprint.items.iter().any(closed)) {

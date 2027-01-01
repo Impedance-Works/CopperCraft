@@ -17,7 +17,7 @@ part.compare_land_pattern {part}                 # our pads against the datashee
 library.verify {part, by, notes, datasheet, datasheet_rev}
 ```
 
-`library.verify` refuses without a datasheet URL and without `by`. Put what you compared in `notes` ("pinout and SOIC-8 land pattern checked against DS40002196G section 4"). A later edit to the pins or pads should be followed by `library.unverify` or a new verification.
+`library.verify` refuses without a datasheet URL and without `by`. Put what you compared in `notes` ("pinout and SOIC-8 land pattern checked against DS40002196G section 4"). A later edit to the pins or pads marks the part Unverified again, so check the change and verify it again.
 
 ## What does not count
 
@@ -27,4 +27,4 @@ library.verify {part, by, notes, datasheet, datasheet_rev}
 
 ## Starter and generated libraries
 
-The footprint generators work from public IPC-7351 rules and datasheet dimensions you pass in. Parts built from them are Unverified. The shipped starter set is small and Unverified; verify each part you use in a design before ordering boards.
+The footprint generators work from public IPC-7351 rules and datasheet dimensions you pass in. Parts built from them are Unverified. The shipped starter set is small and none of it is Verified; verify each part you use in a design before ordering boards.

@@ -59,7 +59,7 @@ pub(super) fn pair_of(b: &pcb::Board, pairs: &Pairs, i: usize) -> Option<(String
 }
 
 /// How far apart the halves can be: farther off than two and a half times the gap they are not coupled.
-fn most(gap: i64) -> f64 {
+pub(super) fn most(gap: i64) -> f64 {
     2.5 * gap.max(100_000) as f64
 }
 

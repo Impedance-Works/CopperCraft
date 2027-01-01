@@ -13,10 +13,10 @@ pub fn all() -> Vec<&'static Command> {
     vec![&SMART_PASTE, &PASTE_ARRAY]
 }
 
-fn clip_of(v: Value) -> Result<Clip> {
+pub(super) fn clip_of(v: Value, command: &str) -> Result<Clip> {
     // `edit.copy`'s whole reply is accepted as well as its `clipboard` field.
     let raw = v.get("clipboard").cloned().unwrap_or(v);
-    params("edit.paste", raw)
+    params(command, raw)
 }
 
 /// "D0" -> "D3" for `by` 3, keeping zero padding ("A07" -> "A08"); names without a number stay.
@@ -67,7 +67,7 @@ cmd!(SMART_PASTE, "edit.smart_paste", "Smart Paste", "Paste names as a column of
         let (names, from_labels) = match (a.text, a.clipboard) {
             (Some(t), _) => (t.split(['\n', '\t', ',', '\r']).map(str::trim).filter(|n| !n.is_empty()).map(String::from).collect::<Vec<_>>(), false),
             (None, Some(c)) => {
-                let clip = clip_of(c)?;
+                let clip = clip_of(c, "edit.paste")?;
                 if clip.kind != "sheet" {
                     return Err(Error::Refused("Smart Paste makes schematic objects; copy net labels, ports or parts on a sheet first (this clipboard is from a board)".into()));
                 }
@@ -176,7 +176,7 @@ pub fn paste_array_copies(rows: usize, columns: usize) -> Option<usize> {
     rows.checked_mul(columns).filter(|&copies| (1..=PASTE_ARRAY_LIMIT).contains(&copies))
 }
 
-/// A rectangular array position in nanometres, shared with its canvas preview.
+/// The position `row` rows down and `column` columns across from `at` in nanometres, or None when it goes beyond the coordinate range.
 pub fn paste_array_position(at: Point, step: Point, across: Point, row: usize, column: usize) -> Option<Point> {
     let axis = |start: i64, down: i64, right: i64| {
         let down = i128::from(down).checked_mul(row as i128)?;
@@ -199,7 +199,7 @@ cmd!(PASTE_ARRAY, "edit.paste_array", "Paste Array", "Paste the clipboard from e
         if a.columns > 1 && a.center.is_some() {
             return Err(Error::Refused("a circular array (`center`) has no `columns`".into()));
         }
-        let clip = clip_of(a.clipboard)?;
+        let clip = clip_of(a.clipboard, "edit.paste")?;
         let order = CopyOrder::named("direction", a.direction.as_deref())?;
         let step = a.step.map_or(pt(0, -mil(100.0)), P::pt);
         let across = a.column_step.map_or(pt(mil(100.0), 0), P::pt);
@@ -244,7 +244,8 @@ cmd!(PASTE_ARRAY, "edit.paste_array", "Paste Array", "Paste the clipboard from e
 
 #[cfg(test)]
 mod tests {
-    use super::{bump, paste_array_copies};
+    use super::{bump, paste_array_copies, paste_array_position};
+    use coppercraft_model::geom::pt;
     use serde_json::json;
 
     #[test]
@@ -267,12 +268,13 @@ mod tests {
 
     #[test]
     fn array_positions_outside_the_coordinate_range_are_refused() {
+        assert!(paste_array_position(pt(0, 0), pt(0, 0), pt(i64::MAX, 0), 0, 2).is_none());
         let mut s = crate::session();
         let error = s.run("edit.paste_array", json!({
-            "clipboard": {"kind": "sheet", "at": [0, 0], "sheet_items": []},
-            "at": [0, 0], "count": 1, "columns": 3, "column_step": [i64::MAX, 0]
+            "clipboard": {"kind": "sheet", "at": [i64::MIN, 0], "sheet_items": []},
+            "at": [0, 0], "count": 1, "columns": 2, "column_step": ["1mm", 0]
         })).unwrap_err();
-        assert!(error.to_string().contains("too far (100 m at most)"), "{error}");
+        assert!(error.to_string().contains("Paste Array goes beyond the coordinate range"), "{error}");
     }
 
     #[test]
@@ -281,9 +283,10 @@ mod tests {
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         s.run("sch.place.net_label", json!({"sheet": 0, "at": ["1000mil", "1000mil"], "text": "TEST"})).unwrap();
         let before = s.project.clone();
-        let clipboard = json!({"kind": "sheet", "at": [0, 0], "sheet_items": before.sheets[0].items});
-        let error = s.run("edit.paste_array", json!({"clipboard": clipboard, "at": [0, 0], "count": 1, "columns": 2, "column_step": [i64::MAX - 1, 0]})).unwrap_err();
-        assert!(error.to_string().contains("too far (100 m at most)"), "{error}");
+        let mut clipboard = json!({"kind": "sheet", "at": [0, 0], "sheet_items": before.sheets[0].items});
+        clipboard["sheet_items"][0]["kind"]["at"] = json!([i64::MAX - 500, 0]);
+        let error = s.run("edit.paste_array", json!({"clipboard": clipboard, "at": [0, 0], "count": 1, "columns": 2, "column_step": ["1um", 0]})).unwrap_err();
+        assert!(error.to_string().contains("the pasted object goes beyond the coordinate range"), "{error}");
         assert_eq!(s.project, before);
     }
 }

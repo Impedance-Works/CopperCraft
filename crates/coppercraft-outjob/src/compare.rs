@@ -392,15 +392,6 @@ fn area(s: &Shapes) -> f64 {
     s.iter().map(|sh| sh.iter().enumerate().map(|(i, r)| if i == 0 { ring(r) } else { -ring(r) }).sum::<f64>()).sum()
 }
 
-/// Square millimetres of the XOR of two layers' images.
-pub fn xor_mm2(a: &Layer, b: &Layer) -> f64 {
-    xor_shown(&flat(&image(a)), &flat(&image(b)))
-}
-
-fn xor_shown(a: &[Ring], b: &[Ring]) -> f64 {
-    area(&run(OverlayRule::Xor, a, b)) / 1e12
-}
-
 /// The XOR with its five largest pieces, as `(x, y) area` in millimetres, so a mismatch can be found.
 fn xor_where(a: &[Ring], b: &[Ring]) -> (f64, String) {
     let x = run(OverlayRule::Xor, a, b);
@@ -765,6 +756,9 @@ mod tests {
 
     #[test]
     fn the_led_board_matches_itself_and_a_changed_copy_fails() {
+        if !poppler() {
+            coppercraft_skips::skip("the_led_board_matches_itself_and_a_changed_copy_fails", "poppler");
+        }
         let (p, d) = led();
         let (a, b) = (d.join("a"), d.join("b"));
         make(&p, &a);
@@ -808,8 +802,9 @@ mod tests {
         let sq = |x: i64, w: i64| Layer { name: "a.gbr".into(), function: String::new(), kind: Kind::Copper, side: coppercraft_gerber::read::Side::Top, copper: Some(1), negative: false, skipped: 0,
             objs: vec![coppercraft_gerber::read::Obj { geom: Geom::Poly(vec![coppercraft_geom::pt(x, 0), coppercraft_geom::pt(x + w, 0), coppercraft_geom::pt(x + w, w), coppercraft_geom::pt(x, w)]), clear: false }] };
         let mm = 1_000_000;
+        let xor_mm2 = |a: &Layer, b: &Layer| xor_where(&flat(&image(a)), &flat(&image(b))).0;
         assert!(xor_mm2(&sq(0, mm), &sq(0, mm)) < 1e-9);
-        // Shifted by half its width: the two halves that do not overlap, 0.5 mm2 in all.
+        // Shifted by half its width: the two halves that do not overlap, 1 mm2 in all (two 0.5 mm2 halves).
         assert!((xor_mm2(&sq(0, mm), &sq(mm / 2, mm)) - 1.0).abs() < 1e-6);
         // A clear object erases: the same square with a clear disc differs by the disc's area.
         let mut c = sq(0, 4 * mm);
@@ -839,6 +834,22 @@ mod tests {
         assert_eq!(aperture_attributes(&a), aperture_attributes(&b));
         let (_, x2) = read_text_with_x2("a.gbr", "%TF.FileFunction,Copper,L1,Top*%\n%TF.CreationDate,2020*%");
         assert_eq!(file_attributes(&x2).len(), 1);
+        let drill = |tool: &str, holes: &str| File {
+            rel: "a.drl".into(),
+            bytes: format!("M48\nMETRIC\nT1C{tool}\n%\nT1\n{holes}\nM30\n").into_bytes(),
+        };
+        let mut rep = Report::default();
+        fabs(&mut rep, &[drill("0.5", "X1.0Y1.0")], &[drill("0.5", "X1.0Y1.0")], Tolerance::default());
+        assert!(rep.passed(), "{:?}", rep.checks);
+        for (ours, theirs) in [
+            (drill("0.5", "X1.0Y1.0"), drill("0.5", "X2.0Y1.0")),
+            (drill("0.5", "X1.0Y1.0"), drill("0.6", "X1.0Y1.0")),
+            (drill("0.5", "X1.0Y1.0"), drill("0.5", "X1.0Y1.0\nX2.0Y2.0")),
+        ] {
+            let mut rep = Report::default();
+            fabs(&mut rep, std::slice::from_ref(&ours), std::slice::from_ref(&theirs), Tolerance::default());
+            assert!(!rep.passed() && rep.checks.iter().any(|c| c.kind == "drill" && !c.ok), "{:?}", rep.checks);
+        }
     }
 
     #[test]

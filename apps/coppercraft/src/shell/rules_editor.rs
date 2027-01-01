@@ -41,6 +41,8 @@ pub struct RulesEditor {
     folds: BTreeSet<String>,
     /// The net eyedropper was waiting for a click last frame, so an Esc is its own.
     picking: bool,
+    /// Values the form does not show that edits replaced, to tell about once applied.
+    replaced: Vec<String>,
     status: Option<(bool, String)>,
 }
 
@@ -59,11 +61,6 @@ enum Action {
     Export,
 }
 
-/// A length in the dialog's units, trimmed.
-fn show_len(nm: i64, mm: bool) -> String {
-    super::panels::len_number(nm, mm)
-}
-
 /// What was typed into a length field: a bare number is in the dialog's units.
 fn read_len(text: &str, mm: bool) -> Option<i64> {
     let t = text.trim();
@@ -71,15 +68,20 @@ fn read_len(text: &str, mm: bool) -> Option<i64> {
         return parse_length(t);
     }
     let v: f64 = t.parse().ok()?;
-    Some((if mm { v * 1e6 } else { v * 25_400.0 }).round() as i64)
+    let nm = if mm { v * 1e6 } else { v * 25_400.0 };
+    if !nm.is_finite() {
+        return None;
+    }
+    i64::try_from(nm.round() as i128).ok()
 }
 
-/// Set `key` and keep Altium's twin keys in step (the generic clearance, per-layer widths).
-fn set_value(r: &mut Rule, key: &str, value: String) {
+/// Set `key`, keeping Altium's twin keys in step, and say which hidden values it replaced.
+fn set_value(r: &mut Rule, key: &str, value: String) -> Vec<(String, String)> {
     if r.kind() == RuleKind::Clearance && key == "GAP" {
         r.set_gap(&value);
+        vec![]
     } else {
-        r.set_everywhere(key, &value);
+        r.set_everywhere(key, &value)
     }
 }
 
@@ -95,6 +97,20 @@ fn free_name(rules: &[Rule], base: &str) -> String {
 impl RulesEditor {
     fn dirty(&self) -> bool {
         self.draft != self.base
+    }
+
+    /// Set a value of rule `i`, noting any values its form does not show that it replaced.
+    fn replace_value(&mut self, i: usize, key: &str, value: String) {
+        let lost = set_value(&mut self.draft[i], key, value);
+        if lost.is_empty() {
+            return;
+        }
+        let more = if lost.len() > 3 { format!(" and {} more", lost.len() - 3) } else { String::new() };
+        let shown: Vec<String> = lost.into_iter().take(3).map(|(k, v)| format!("{k} {v}")).collect();
+        let note = format!("rule `{}` had other values of its own ({}{more}). {key} now applies everywhere: Undo brings them back", self.draft[i].name(), shown.join(", "));
+        if !self.replaced.contains(&note) {
+            self.replaced.push(note);
+        }
     }
 
     /// Show `s`, with the tree open down to it.
@@ -289,15 +305,31 @@ impl Shell {
         let rules: Vec<serde_json::Value> = ed.draft.iter().map(|r| serde_json::to_value(r).unwrap_or_default()).collect();
         match self.session.run("rules.replace", json!({"board": ed.board, "rules": rules})) {
             Ok(_) => {
-                self.messages.push(format!("Rules: applied {} rules to board {}", self.rules_ed.draft.len(), self.rules_ed.board));
+                let (len, board) = (self.rules_ed.draft.len(), self.rules_ed.board);
+                let notes = std::mem::take(&mut self.rules_ed.replaced);
+                self.messages.push(format!("Rules: applied {len} rules to board {board}"));
+                for note in &notes {
+                    self.messages.push(format!("Rules: warning: {note}"));
+                }
                 self.rules_ed.base = self.rules_ed.draft.clone();
-                self.rules_ed.status = Some((true, "Applied".into()));
+                self.rules_ed.status = Some((true, if notes.is_empty() { "Applied".into() } else { "Applied with warnings: see Log".into() }));
                 true
             }
             Err(e) => {
                 self.rules_ed.status = Some((false, e.to_string()));
                 false
             }
+        }
+    }
+
+    /// Apply the editor's changes, then read rules from `path` into board `board`.
+    fn rules_import(&mut self, board: usize, path: &std::path::Path) {
+        if !self.rules_apply() {
+            return;
+        }
+        if self.engine("rules.import", json!({"board": board, "path": path})).is_some() {
+            self.open_rules_editor(board);
+            self.rules_ed.status = Some((true, format!("Imported {}", path.display())));
         }
     }
 
@@ -349,13 +381,7 @@ impl Shell {
             Some(Action::Cancel) => self.rules_ed.open = false,
             Some(Action::Import) => {
                 let Some(path) = crate::shell::dialog::FileDialog::new().add_filter("Rules", &["RUL", "rul", "ccrules"]).pick_file() else { return };
-                if !self.rules_apply() {
-                    return;
-                }
-                if self.engine("rules.import", json!({"board": board, "path": path})).is_some() {
-                    self.open_rules_editor(board);
-                    self.rules_ed.status = Some((true, format!("Imported {}", path.display())));
-                }
+                self.rules_import(board, &path);
             }
             Some(Action::Export) => {
                 let Some(path) = crate::shell::dialog::FileDialog::new().add_filter("Altium rules", &["RUL"]).add_filter("CopperCraft rules", &["ccrules"]).set_file_name("rules.RUL").save_file() else { return };
