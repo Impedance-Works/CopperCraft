@@ -99,7 +99,18 @@ pub fn kind_box(k: &Kind, text: &dyn Fn(&crate::pcb::Text) -> Rect) -> Rect {
         Kind::Track { a, b, width, .. } => Rect::new(*a, *b).inflate(width / 2),
         Kind::Arc { arc, width, .. } => arc.bbox().inflate(width / 2),
         Kind::Via(v) => Rect::new(v.at, v.at).inflate(v.diameter / 2),
-        Kind::Pad(p) => Rect::new(p.at, p.at).inflate(p.size.x.max(p.size.y) / 2),
+        Kind::Pad(p) => {
+            let (w, h) = (p.size.x.max(1), p.size.y.max(1));
+            match p.shape {
+                PadShape::Round if w == h => Rect::new(p.at, p.at).inflate(w / 2),
+                PadShape::Round => {
+                    let d = (w - h).abs() / 2;
+                    let dir = if w > h { pt(d, 0) } else { pt(0, d) }.rotated(p.angle);
+                    Rect::new(p.at - dir, p.at + dir).inflate(w.min(h) / 2)
+                }
+                _ => oriented_box(p.at, w, h, p.angle).into_iter().collect(),
+            }
+        }
         Kind::Fill { a, b, angle, .. } => fill_ring(*a, *b, *angle).into_iter().collect(),
         Kind::Region { polygon, .. } => polygon.bbox(),
         Kind::Pour(p) => p.outline.iter().copied().collect(),
@@ -166,6 +177,28 @@ pub fn component_near(c: &Component, q: Point, tol: Coord) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pads_box_is_its_own_outline_turned() {
+        let pad = |angle| Kind::Pad(crate::pcb::Pad {
+            name: "1".into(),
+            at: pt(1_000_000, 2_000_000),
+            angle,
+            layer: crate::pcb::Layer::Copper(0),
+            shape: PadShape::Rect,
+            size: pt(4_000_000, 1_000_000),
+            bottom: None,
+            mid: None,
+            expansion: Default::default(),
+            hole: None,
+            net: None,
+        });
+        let no_text = |_: &crate::pcb::Text| Rect::EMPTY;
+        let flat = kind_box(&pad(0.0), &no_text);
+        assert_eq!(flat, Rect::new(pt(-1_000_000, 1_500_000), pt(3_000_000, 2_500_000)));
+        let turned = kind_box(&pad(45.0), &no_text);
+        assert!((turned.width() - 3_535_534).abs() <= 2 && (turned.height() - 3_535_534).abs() <= 2, "{turned:?}");
+    }
 
     #[test]
     fn an_arc_band_is_round_at_both_ends() {
