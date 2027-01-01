@@ -28,6 +28,8 @@ To check: `git add` your files, then run `python3 scripts/ci/file_origins.py`.
 | `examples/kicad-save/` | Ours, written by hand | GPL-3.0-or-later |
 | `examples/led-board/` | Ours | GPL-3.0-or-later |
 | `examples/pair-preview/` | Ours | GPL-3.0-or-later |
+| `examples/pair-test/board.png` | Ours, a picture of the board in this folder, drawn by CopperCraft | GPL-3.0-or-later |
+| `examples/pair-test/design.json` | Ours, made by `gen.py` beside it from `examples/usb-hub/gen.py` | GPL-3.0-or-later |
 | `examples/pair-tuning/` | Ours | GPL-3.0-or-later |
 | `examples/paired-bump/` | Ours | GPL-3.0-or-later |
 | `examples/rp2040-hierarchy/` | Ours | GPL-3.0-or-later |

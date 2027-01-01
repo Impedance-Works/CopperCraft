@@ -2,7 +2,7 @@
 
 The USB hub (../usb-hub) with its five pairs left unrouted, widened to the right with one awkward
 case per marked area. Run `python3 gen.py` after changing this file or the hub's script."""
-import json, math, os, runpy
+import json, math, os, runpy, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 hub = runpy.run_path(os.path.join(HERE, "..", "usb-hub", "gen.py"))
@@ -175,6 +175,8 @@ steps[at:at] = extra
 steps.append({"command": "project.save", "params": {"path": "pair-test/pair-test.ccprj"}})
 
 if __name__ == "__main__":
-    with open(os.path.join(HERE, "design.json"), "w") as f:
+    # `gen.py all <out.json>` writes there instead, as the check of the generators asks.
+    out = sys.argv[2] if len(sys.argv) > 2 else os.path.join(HERE, "design.json")
+    with open(out, "w") as f:
         f.write("[\n" + ",\n".join("  " + json.dumps(s) for s in steps) + "\n]\n")
     print(len(steps), "steps")
