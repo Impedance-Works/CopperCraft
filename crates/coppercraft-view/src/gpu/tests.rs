@@ -239,7 +239,8 @@ fn a_dot_drawn_as_a_circle_is_full() {
     install(&ctx, FORMAT);
     let looks = [LayerLook::new(pcb::Layer::Copper(0), Color32::WHITE, true)];
     for (width, middle) in [(1_000_000, 255), (400_000, 0)] {
-        let dot = pcb::Kind::Arc { layer: pcb::Layer::Copper(0), center: pt(0, 0), radius: 500_000, start: 0.0, sweep: 360.0, width };
+        let arc = coppercraft_model::geom::Arc { centre: pt(0, 0), radius: 500_000, start: 0.0, sweep: 360.0 };
+        let dot = pcb::Kind::Arc { layer: pcb::Layer::Copper(0), arc, width };
         let b = pcb::Board { items: vec![pcb::Item { id: Id(1), origin: None, net: None, kind: dot }.into()], ..Default::default() };
         let mut cache = BoardCache::build(1, &b);
         // Forty pixels to a millimetre, the middle of the dot in the middle of a pixel.
