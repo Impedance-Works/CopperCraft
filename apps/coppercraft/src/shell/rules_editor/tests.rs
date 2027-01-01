@@ -463,3 +463,95 @@ fn import_and_export_apply_first() {
     assert_eq!(ui.rule("Clearance").unwrap().comment(), "pending", "the pending edit is applied before importing");
     assert_eq!(ui.rule("Imported").unwrap().length("GAP").unwrap().0, 300_000);
 }
+
+#[test]
+fn a_pair_rule_shown_and_applied_without_an_edit_keeps_every_byte() {
+    let mut ui = Ui::new();
+    let i = ui.shell.rules_ed.draft.iter().position(|r| r.kind() == RuleKind::DiffPairsRouting).unwrap();
+    let before = serde_json::to_string(&ui.shell.rules_ed.draft[i]).unwrap();
+    ui.shell.rules_ed.select(Sel::Rule(i));
+    assert!(ui.shows("All layers") && ui.shows("Preferred Width") && ui.shows("Max Uncoupled Length"));
+    assert!(!ui.shows("TOPLAYER_PREFWIDTH"));
+    ui.click("OK");
+    assert_eq!(serde_json::to_string(ui.rule("DiffPairsRouting").unwrap()).unwrap(), before);
+}
+
+#[test]
+fn a_pair_width_edited_in_mm_writes_only_its_key() {
+    let mut ui = Ui::new();
+    let mut rule = Rule::new(RuleKind::DiffPairsRouting, "Pairs", 1);
+    for (k, v) in [
+        ("MINLIMIT", "0.15mm"),
+        ("MOSTFREQGAP", "0.16mm"),
+        ("MAXLIMIT", "0.17mm"),
+        ("TOPLAYER_MINWIDTH", "0.11mm"),
+        ("TOPLAYER_PREFWIDTH", "0.21mm"),
+        ("TOPLAYER_MAXWIDTH", "0.31mm"),
+        ("BOTTOMLAYER_PREFWIDTH", "0.22mm"),
+        ("MAXUNCOUPLEDLENGTH", "5mm"),
+    ] {
+        rule.set(k, v);
+    }
+    let kept: Vec<_> = rule.props().iter().filter(|(k, _)| k != "TOPLAYER_PREFWIDTH").cloned().collect();
+    ui.open_rule(rule);
+    let cell = ui.at("0.21", PANE);
+    ui.retype(cell, "0.25");
+    let rule = ui.draft("Pairs");
+    let width = rule.length("TOPLAYER_PREFWIDTH").unwrap().0;
+    assert!((width - 250_000).abs() <= 1, "{width}");
+    let after: Vec<_> = rule.props().iter().filter(|(k, _)| k != "TOPLAYER_PREFWIDTH").cloned().collect();
+    assert_eq!(after, kept, "only the edited key changed");
+}
+
+#[test]
+fn a_pair_all_layers_writes_each_copper_layer_key() {
+    let mut ui = Ui::new();
+    ui.shell.engine("pcb.stackup", json!({"board": 0, "layers": ["Top Layer", "Inner 1", "Inner 2", "Inner 3", "Inner 4", "Bottom Layer"]})).expect("six layers");
+    let prefixes = ["TOPLAYER", "MIDLAYER1", "MIDLAYER2", "MIDLAYER3", "MIDLAYER4", "BOTTOMLAYER"];
+    let mut rule = Rule::new(RuleKind::DiffPairsRouting, "Pairs", 1);
+    for p in prefixes {
+        rule.set(&format!("{p}_MINWIDTH"), "0.111mm");
+    }
+    rule.set("MAXUNCOUPLEDLENGTH", "5mm");
+    ui.open_rule(rule);
+    let cell = ui.at("0.111", PANE);
+    ui.retype(cell, "0.5");
+    let rule = ui.draft("Pairs");
+    for p in prefixes {
+        let width = rule.length(&format!("{p}_MINWIDTH")).unwrap().0;
+        assert!((width - 500_000).abs() <= 1, "{p}: {width}");
+    }
+    assert!(rule.props().iter().all(|(k, _)| !k.ends_with("_PREFWIDTH")));
+    assert_eq!(rule.get("MAXUNCOUPLEDLENGTH"), Some("5mm"));
+}
+
+#[test]
+fn a_six_layer_board_shows_a_row_for_each_copper_layer_by_name() {
+    let mut ui = Ui::new();
+    let names = ["Top Layer", "Inner 1", "Inner 2", "Inner 3", "Inner 4", "Bottom Layer"];
+    ui.shell.engine("pcb.stackup", json!({"board": 0, "layers": names})).expect("six layers");
+    let i = ui.shell.rules_ed.draft.iter().position(|r| r.kind() == RuleKind::DiffPairsRouting).unwrap();
+    ui.shell.rules_ed.select(Sel::Rule(i));
+    assert!(ui.shows("All layers"));
+    for name in names {
+        ui.at(name, PANE);
+    }
+    assert!(ui.shows("Min Width") && ui.shows("Max Gap"));
+}
+
+#[test]
+fn a_pair_width_typed_with_a_unit_is_read_as_that_unit() {
+    let mut ui = Ui::new();
+    let mut rule = Rule::new(RuleKind::DiffPairsRouting, "Pairs", 1);
+    rule.set("TOPLAYER_PREFWIDTH", "0.21mm");
+    rule.set("BOTTOMLAYER_PREFWIDTH", "0.22mm");
+    rule.set("MOSTFREQGAP", "0.16mm");
+    ui.open_rule(rule);
+    let cell = ui.at("0.21", PANE);
+    ui.retype(cell, "10mil");
+    let rule = ui.draft("Pairs");
+    assert_eq!(rule.get("TOPLAYER_PREFWIDTH"), Some("10mil"));
+    assert_eq!(rule.length("TOPLAYER_PREFWIDTH").unwrap().0, 254_000);
+    assert_eq!(rule.get("BOTTOMLAYER_PREFWIDTH"), Some("0.22mm"));
+    assert_eq!(rule.get("MOSTFREQGAP"), Some("0.16mm"));
+}
