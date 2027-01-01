@@ -102,7 +102,8 @@ impl Default for Settings {
 
 impl Settings {
     /// Defaults, overridden by the board's Clearance and PolygonConnect rules where it has them
-    /// (of several, the board-wide one with the best priority).
+    /// (of several, the board-wide one with the best priority). Each pour's BoardOutlineClearance
+    /// rule is applied to it when it is poured.
     pub fn from_board(board: &Board) -> Settings {
         let mut s = Settings::default();
         use coppercraft_model::rules::board_wide;
@@ -807,7 +808,8 @@ fn stamp_as(book: &Book, idx: usize, order: u32, fill: &[Polygon], s: &Settings,
     let item = &board.items[idx];
     let Kind::Pour(p) = &item.kind else { return None };
     let gaps = book.gaps(idx, s);
-    let s = s.with_pour(&p.settings);
+    let mut s = s.with_pour(&p.settings);
+    s.edge_clearance = book.edge_clearance(idx, &s);
     let layer = match p.layer {
         Layer::Copper(_) | Layer::Plane(_) => layers.pos(p.layer)?,
         _ => return None,
@@ -913,7 +915,9 @@ fn fill_of(book: &Book, idx: usize, layer: usize, s: &Settings, cu: &[Cu]) -> Ve
     let item = &board.items[idx];
     let Kind::Pour(p) = &item.kind else { return vec![] };
     let gaps = book.gaps(idx, s);
-    let s = &s.with_pour(&p.settings);
+    let mut s = s.with_pour(&p.settings);
+    s.edge_clearance = book.edge_clearance(idx, &s);
+    let s = &s;
     let net = p.net.or(item.net);
     let tol = s.tolerance.max(100);
     let tolf = tol as f64;

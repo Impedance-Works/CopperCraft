@@ -14,6 +14,8 @@ pub(crate) struct Book<'a> {
     pub copper: Copper,
     /// The polygon connect rules, best priority first.
     pub connect: Vec<&'a Rule>,
+    /// The board outline clearance rules, best priority first.
+    edge: Vec<&'a Rule>,
     clear: Clearances<'a>,
     /// The gap of the rule for the whole board, which [`Settings::clearance`] stands for.
     wide: Coord,
@@ -43,6 +45,7 @@ impl<'a> Book<'a> {
             board,
             copper: Copper::of(board),
             connect: of_kind(&board.rules, &RuleKind::PolygonConnect),
+            edge: of_kind(&board.rules, &RuleKind::BoardOutlineClearance),
             clear: Clearances::of(&board.rules),
             wide: Settings::from_board(board).clearance,
             nets: OnceLock::new(),
@@ -108,6 +111,22 @@ impl<'a> Book<'a> {
     /// The object a piece of copper came from, as rules see it.
     pub fn info(&self, c: &Cu) -> Option<Info> {
         self.source(c).map(|(item, part)| self.describe(item, part))
+    }
+
+    /// The gap the pour at item index `idx` keeps to the board edge and cutouts: the pour's own
+    /// when set; else the best priority BoardOutlineClearance rule that applies to it, `base` when
+    /// the board has no such rule, or zero when none applies to the pour.
+    pub fn edge_clearance(&self, idx: usize, base: &Settings) -> Coord {
+        let item = &self.board.items[idx];
+        let Kind::Pour(p) = &item.kind else { return base.edge_clearance };
+        if p.settings.edge_clearance.is_some() || self.edge.is_empty() {
+            return base.edge_clearance;
+        }
+        let pour = self.describe(item, None);
+        let gap = self.edge.iter().copied().find(|r| r.applies(&pour, None)).and_then(|r| r.length("GAP")).map_or(0, |l| l.0);
+        // Rule lengths are Altium's ten-thousandths of a mil, so 0.3 mm can read back as 11.811 mil,
+        // 1 nm off: gaps that print the same as the base are the same gap, so saved pours stay current.
+        if coppercraft_model::rules::format_length(gap) == coppercraft_model::rules::format_length(base.edge_clearance) { base.edge_clearance } else { gap }
     }
 
     /// The gaps the pour at item index `idx` keeps, where the board-level settings are `base`.
