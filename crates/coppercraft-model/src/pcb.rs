@@ -1364,6 +1364,7 @@ impl Board {
     pub fn keeps_out(&self, id: Id, kind: KeptOut) -> bool {
         self::keeps_out(self.kept_out(id), kind)
     }
+
     /// The stack's finished thickness ([`LayerStack::thickness`]).
     pub fn thickness(&self) -> Coord {
         self.stack.thickness()

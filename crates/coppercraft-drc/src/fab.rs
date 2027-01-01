@@ -488,6 +488,12 @@ mod tests {
         // What another keepout keeps out changes nothing here.
         b.keepout_kinds[0].id = Id(99);
         assert_eq!(inside(&b).len(), 6);
+        // A part's keepout can have the id of a board keepout. Then both keep out everything.
+        let polygon = coppercraft_geom::Polygon { outline: square(at(30.0), mm(2.0)), holes: vec![] };
+        b.components.push(part("U1", pt(0, 0), vec![Item { id: Id(5), origin: None, net: None, kind: pcb::Kind::Region { layer: top, polygon, kind: RegionKind::KeepOut } }]).into());
+        b.items.push(Item { id: Id(8), origin: None, net: None, kind: pcb::Kind::Track { layer: top, a: at(30.0), b: at(30.5), width: mm(0.2) } }.into());
+        b.keepout_kinds = vec![KeepOutKinds { id: Id(5), kinds: vec![KeptOut::Via] }];
+        assert_eq!(inside(&b), [1, 2, 3, 4, 6, 7, 8]);
     }
 
     #[test]
