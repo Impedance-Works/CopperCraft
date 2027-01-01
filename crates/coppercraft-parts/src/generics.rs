@@ -3,6 +3,7 @@
 
 mod diodes;
 mod parts;
+pub mod query;
 #[cfg(test)]
 mod tests;
 
@@ -190,20 +191,10 @@ fn searchable(g: &Generic) -> String {
 }
 
 /// The generic parts where every word of `query` is found in the name, kind, search words, a
-/// package or a part id, ignoring case. Matches in the name come first, each group in table order.
-/// An empty query gives every generic part.
+/// package or a part id, or names its package or value, ignoring case. Matches in the name come
+/// first, each group in table order. An empty query gives every generic part.
 pub fn search(query: &str) -> Vec<&'static Generic> {
-    let words: Vec<String> = query.to_lowercase().split_whitespace().map(str::to_string).collect();
-    let (mut named, mut rest) = (vec![], vec![]);
-    for g in all() {
-        let name = g.name.to_lowercase();
-        let hay = searchable(g);
-        if words.iter().all(|w| hay.contains(w.as_str())) {
-            if words.iter().all(|w| name.contains(w.as_str())) { named.push(g) } else { rest.push(g) }
-        }
-    }
-    named.extend(rest);
-    named
+    query::find(query).into_iter().map(|f| f.generic).collect()
 }
 
 fn compact(s: &str) -> String {

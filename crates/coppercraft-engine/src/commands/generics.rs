@@ -37,7 +37,7 @@ pub fn choose_part(library: &coppercraft_parts::Library, name: &str, package: &s
     library.get(&id).cloned().ok_or_else(|| Error::Refused(format!("{} places `{id}`, which is not in the library", g.name)))
 }
 
-cmd!(LIB_GENERICS, "library.generics", "Generic Parts", "List generic parts: kinds of part such as a resistor or an NPN transistor, with the library part that each package and pinout places. `query` finds them by words in the name, kind, search words, package or part id, `package` narrows the packages listed, and a package with more than one pinout needs the pinout from the datasheet of the part you will buy; with neither param each entry leaves out `packages` and gives only `package_count`.", edits: false, effect: Reads,
+cmd!(LIB_GENERICS, "library.generics", "Generic Parts", "List generic parts: kinds of part such as a resistor or an NPN transistor, with the library part that each package and pinout places. `query` finds them by words in the name, kind, search words, package or part id, or by a package and value such as `\"10k 0603\"`, `package` narrows the packages listed, and a package with more than one pinout needs the pinout from the datasheet of the part you will buy; a row whose `query` names a package or a value also has `matched` with the package and value it found, and `part` only when that package has one pinout; with neither param each entry leaves out `packages` and gives only `package_count`.", edits: false, effect: Reads,
     example: json!({"query": "npn"}),
     run: |_, v| {
         #[derive(Deserialize)]
@@ -51,7 +51,8 @@ cmd!(LIB_GENERICS, "library.generics", "Generic Parts", "List generic parts: kin
         let narrow = a.package.trim().to_lowercase();
         let has_filter = !a.query.trim().is_empty() || !narrow.is_empty();
         let mut out = vec![];
-        for g in coppercraft_parts::generics::search(&a.query) {
+        for found in coppercraft_parts::generics::query::find(&a.query) {
+            let g = found.generic;
             let mut packages: Vec<(&str, Vec<&coppercraft_parts::generics::Choice>)> = vec![];
             for c in &g.choices {
                 if !narrow.is_empty() && !c.package.to_lowercase().contains(&narrow) {
@@ -71,6 +72,22 @@ cmd!(LIB_GENERICS, "library.generics", "Generic Parts", "List generic parts: kin
                     "package": package,
                     "pinouts": lines.iter().map(|c| json!({"pinout": c.pinout, "part": c.part, "source": c.source})).collect::<Vec<_>>(),
                 })).collect::<Vec<_>>());
+            }
+            if found.package.is_some() || found.value.is_some() {
+                let mut matched = serde_json::Map::new();
+                if let Some(package) = &found.package {
+                    matched.insert("package".into(), json!(package));
+                }
+                if let Some(value) = &found.value {
+                    matched.insert("value".into(), json!(value));
+                }
+                if let Some(package) = &found.package {
+                    let mut lines = g.choices.iter().filter(|c| c.package.as_str() == package.as_str());
+                    if let Some(one) = lines.next().filter(|_| lines.next().is_none()) {
+                        matched.insert("part".into(), json!(one.part));
+                    }
+                }
+                o["matched"] = Value::Object(matched);
             }
             out.push(o);
         }
@@ -117,5 +134,20 @@ mod tests {
         let rows = r.as_array().unwrap();
         let row = rows.iter().find(|p| p["id"] == "RP2040").unwrap_or_else(|| panic!("no RP2040 in {r}"));
         assert!(row.get("generic").is_none(), "{row}");
+    }
+
+    #[test]
+    fn a_query_names_the_package_and_value_it_matched() {
+        let row = |q: &str, name: &str| {
+            let r = run(json!({"query": q}));
+            r.as_array().unwrap().iter().find(|g| g["name"] == name).cloned().unwrap_or_else(|| panic!("no {name} in {r}"))
+        };
+        assert_eq!(row("10k 0603", "Resistor")["matched"], json!({"package": "0603 (1608 metric)", "value": "10k", "part": "RES-0603"}));
+        assert_eq!(row("0603", "Resistor")["matched"], json!({"package": "0603 (1608 metric)", "part": "RES-0603"}));
+        assert_eq!(row("resistor 100", "Resistor")["matched"], json!({"value": "100"}));
+        let npn = row("npn sot-23", "NPN transistor");
+        assert_eq!(npn["matched"], json!({"package": "SOT-23"}));
+        assert!(row("100", "Resistor").get("matched").is_none());
+        assert!(run(json!({"query": "10k sot-23"})).as_array().unwrap().is_empty());
     }
 }

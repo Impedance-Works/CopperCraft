@@ -222,3 +222,69 @@ fn a_transistor_says_its_kind_from_its_symbol() {
     other.symbol.shapes.clear();
     assert_eq!(transistor_kind(&other), Some("FET"), "another drawing, but the pins are a FET's");
 }
+
+#[test]
+fn a_search_names_a_package_and_a_value() {
+    let one = |q: &str, name: &str| {
+        query::find(q).into_iter().find(|f| f.generic.name == name)
+            .unwrap_or_else(|| panic!("no {name} in {q}: {:?}", search(q).iter().map(|g| g.name.as_str()).collect::<Vec<_>>()))
+    };
+    for q in ["10k 0603", "0603 10k"] {
+        let res = one(q, "Resistor");
+        assert_eq!(res.package.as_deref(), Some("0603 (1608 metric)"), "{q}");
+        assert_eq!(res.value.as_deref(), Some("10k"), "{q}");
+    }
+    let res = one("4k7 0805 resistor", "Resistor");
+    assert_eq!(res.package.as_deref(), Some("0805 (2012 metric)"));
+    assert_eq!(res.value.as_deref(), Some("4k7"));
+    let cap = one("100n 0402", "Capacitor");
+    assert_eq!(cap.package.as_deref(), Some("0402 (1005 metric)"));
+    assert_eq!(cap.value.as_deref(), Some("100n"));
+    assert_eq!(search("100n 0402").iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), vec!["Capacitor"]);
+    let names: Vec<&str> = search("10u").iter().map(|g| g.name.as_str()).collect();
+    assert_eq!(names, vec!["Capacitor", "Inductor"]);
+    for g in ["Capacitor", "Inductor"] {
+        assert_eq!(one("10u", g).value.as_deref(), Some("10u"), "{g}");
+    }
+    let led = one("red 0603", "LED");
+    assert_eq!(led.package.as_deref(), Some("0603 (1608 metric)"));
+    assert_eq!(led.value.as_deref(), Some("red"));
+    let res = one("0603", "Resistor");
+    assert_eq!(res.package.as_deref(), Some("0603 (1608 metric)"));
+    assert_eq!(res.value, None);
+    assert!(query::find("0603").iter().all(|f| f.value.is_none()));
+    let bare = query::find("100");
+    assert!(!bare.is_empty());
+    assert!(bare.iter().all(|f| f.value.is_none()), "{bare:?}");
+    let res = one("resistor 100", "Resistor");
+    assert_eq!(res.value.as_deref(), Some("100"));
+    assert_eq!(res.package, None);
+    let npn = one("npn sot-23", "NPN transistor");
+    assert_eq!(npn.package.as_deref(), Some("SOT-23"));
+    assert_eq!(npn.value, None);
+    assert!(search("10k sot-23").is_empty());
+}
+
+#[test]
+fn a_search_ignores_a_tolerance_or_rating_after_a_value() {
+    let one = |q: &str, name: &str| query::find(q).into_iter().find(|f| f.generic.name == name).unwrap_or_else(|| panic!("no {name} in {q}"));
+    for q in ["10R 1%", "10R 50V", "10R X7R", "10R C0G"] {
+        assert_eq!(one(q, "Resistor").value.as_deref(), Some("10R"), "{q}");
+    }
+    let cap = one("100n 50V 0603", "Capacitor");
+    assert_eq!(cap.package.as_deref(), Some("0603 (1608 metric)"));
+    assert_eq!(cap.value.as_deref(), Some("100n"));
+    for (q, name, want) in [
+        ("4k7", "Resistor", "4k7"), ("100R", "Resistor", "100R"), ("0R1", "Resistor", "0R1"), ("1M", "Resistor", "1M"),
+        ("4.7uF", "Capacitor", "4.7uF"), ("22p", "Capacitor", "22p"), ("10uH", "Inductor", "10uH"),
+    ] {
+        assert_eq!(one(q, name).value.as_deref(), Some(want), "{q}");
+    }
+}
+
+#[test]
+fn every_generic_name_still_finds_it_first() {
+    for g in all() {
+        assert_eq!(search(&g.name).first().map(|f| f.name.as_str()), Some(g.name.as_str()), "{}", g.name);
+    }
+}

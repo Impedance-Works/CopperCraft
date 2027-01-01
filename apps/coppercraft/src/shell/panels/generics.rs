@@ -4,7 +4,7 @@
 use crate::shell::{Shell, panel_rows, part_rows, prop_rows as rows};
 use super::generic_props::menu_line;
 use super::components::{Do, Line, Listing, about, picture, source, symbol, trust};
-use super::library::fit;
+use super::library::{default_value, fit};
 use crate::shell::eco::view::bold;
 use crate::shell::panel_rows::TEXT;
 use coppercraft_engine::Session;
@@ -38,8 +38,49 @@ pub(super) struct State {
     pub(super) picked: Option<String>,
     /// The package and pinout last used for each generic, by its name.
     remembered: HashMap<String, (String, String)>,
+    /// The value to place each generic with, from a search or typed in the Value box, by its name.
+    pub(super) values: HashMap<String, String>,
+    /// The search text the package and value were last filled from.
+    filled_for: String,
     /// What is typed to narrow a long package menu.
     package_filter: String,
+}
+
+/// The pinout to keep when a search or a person picks `package` for `g`; empty when the package
+/// has more than one pinout and none of them is chosen.
+fn kept_pinout(g: &Generic, state: &State, package: &str) -> String {
+    let current = state.remembered.get(&g.name).map_or("", |r| r.1.as_str());
+    let lines: Vec<&Choice> = g.choices.iter().filter(|c| c.package == package).collect();
+    if lines.len() == 1 {
+        lines[0].pinout.clone()
+    } else if !current.is_empty() && lines.iter().any(|c| c.pinout == current) {
+        current.to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// Fill each matched generic's package and value from `search`, once for each new search text.
+/// True when the text changed to a new search that was filled from.
+pub(super) fn fill_search(state: &mut State, search: &str) -> bool {
+    if state.filled_for == search {
+        return false;
+    }
+    state.filled_for = search.to_string();
+    if search.trim().is_empty() {
+        return false;
+    }
+    for found in generics::query::find(search) {
+        let g = found.generic;
+        if let Some(package) = found.package {
+            let pinout = kept_pinout(g, state, &package);
+            state.remembered.insert(g.name.clone(), (package, pinout));
+        }
+        if let Some(value) = found.value {
+            state.values.insert(g.name.clone(), value);
+        }
+    }
+    true
 }
 
 /// Each package of `g` with its pinout choices, in table order.
@@ -159,13 +200,27 @@ pub(super) fn remember_placed(s: &Session, state: &mut State, id: &str) {
     state.remembered.insert(g.name.clone(), pair);
 }
 
-/// A generic's row in the list: its name, its packages under it and how many it has at the right.
-pub(super) fn row(ui: &mut Ui, g: &Generic, selected: bool, id: Id) -> Response {
-    let under = package_words(g);
+/// The line under a generic's name: when the search names its package or value, the package and
+/// value it will place; otherwise its package words.
+pub(super) fn row_under(s: &Session, state: &State, g: &Generic, search: &str) -> String {
+    let Some(found) = generics::query::find(search).into_iter().find(|f| f.generic.name == g.name) else { return package_words(g) };
+    if found.package.is_none() && found.value.is_none() {
+        return package_words(g);
+    }
+    let Some(su) = setup(s, state, g) else { return package_words(g) };
+    let value = match state.values.get(&g.name) {
+        Some(v) => v.clone(),
+        None => default_value(&su.part),
+    };
+    if value.is_empty() { su.package } else { format!("{}, {}", su.package, value) }
+}
+
+/// A generic's row in the list: its name, the line under it and how many packages it has at the right.
+pub(super) fn row(ui: &mut Ui, g: &Generic, under: &str, selected: bool, id: Id) -> Response {
     let right = package_count(g);
     let drawing = part_rows::Drawing::of(g.name.as_str());
     let ink = Tokens::get().text_dim;
-    part_rows::PartRow { drawing, name: &g.name, under: &under, right: (&right, ink), selected }.show(ui, id)
+    part_rows::PartRow { drawing, name: &g.name, under, right: (&right, ink), selected }.show(ui, id)
         .on_hover_text("Double-click it or drag it onto the sheet to place it.")
 }
 
@@ -425,6 +480,8 @@ impl Shell {
     }
 
     fn generic_pick_package(&mut self, g: &'static Generic, old_id: &str, package: &str) {
+        let search = self.opts.search.clone();
+        fill_search(&mut self.pn.generic, &search);
         let pkgs = packages(g);
         let Some((_, lines)) = pkgs.iter().find(|(p, _)| *p == package) else { return };
         let current = setup(&self.session, &self.pn.generic, g).map_or(String::new(), |su| match su.selected {
@@ -445,6 +502,8 @@ impl Shell {
     }
 
     fn generic_pick_pinout(&mut self, g: &'static Generic, old_id: &str, pinout: &str) {
+        let search = self.opts.search.clone();
+        fill_search(&mut self.pn.generic, &search);
         let Some(su) = setup(&self.session, &self.pn.generic, g) else { return };
         self.pn.generic.remembered.insert(g.name.clone(), (su.package, pinout.to_string()));
         if let Some(new_id) = chosen_id(&self.session, &self.pn.generic, g) {
