@@ -437,6 +437,7 @@ impl Shell {
         self.activate_doc(i);
         self.home.active = false;
         self.tool = tools::Tool::Select;
+        self.pe_keep_tool();
     }
 
     pub(super) fn dt_close_requested(&mut self, what: CloseTabs, i: usize) {
@@ -666,6 +667,24 @@ mod tests {
 
     fn doc_of_part(s: &Shell, id: &str, kind: DocKind) -> usize {
         s.docs.iter().position(|d| d.kind == kind && part_of(s, d) == Some(id)).unwrap_or_else(|| panic!("no {kind:?} tab for {id}"))
+    }
+
+    #[test]
+    fn a_part_tool_the_new_tab_does_not_have_goes_back_to_select() {
+        use crate::shell::panels::PeTool;
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.dispatch("app.new.library.schematic_library");
+        assert_eq!(s.pn.pe.tool, PeTool::Pin, "a new component starts with the Pin tool");
+        let sym = s.docs.iter().position(|d| d.kind == DocKind::Schematic && d.page.part().is_some()).unwrap();
+        let foot = s.docs.iter().position(|d| d.kind == DocKind::Pcb && d.page.part().is_some()).unwrap();
+        s.show_doc(foot);
+        assert_eq!(s.pn.pe.tool, PeTool::Select, "the footprint tab has no Pin tool");
+        s.dispatch("part.tool.pad");
+        assert_eq!(s.pn.pe.tool, PeTool::Pad);
+        s.show_doc(foot);
+        assert_eq!(s.pn.pe.tool, PeTool::Pad, "the footprint tab has the pad tool");
+        s.show_doc(sym);
+        assert_eq!(s.pn.pe.tool, PeTool::Select, "the symbol tab has no pad tool");
     }
 
     #[test]
