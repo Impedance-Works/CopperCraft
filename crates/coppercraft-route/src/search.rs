@@ -109,7 +109,7 @@ fn walkaround_counted(f: &Field, s: Point, e: Point, corner: Corner, budget: Bud
         g[0] = 0;
         closed[0] = true;
         let mut found: Vec<Key> = vec![];
-        let push = |heap: &mut BinaryHeap<_>, u: usize, gu: i64, closed: &[bool]| {
+        let push = |heap: &mut BinaryHeap<_>, u: usize, gu: i64, closed: &[bool], edges: &HashMap<(usize, usize, usize), bool>| {
             weighed.set(weighed.get() + n);
             f.ix.use_up(n / 16);
             for v in 1..n {
@@ -119,11 +119,14 @@ fn walkaround_counted(f: &Field, s: Point, e: Point, corner: Corner, budget: Bud
                 let gv = gu + cost(nodes[u], nodes[v], corner);
                 let nv = corner_paths(nodes[u], nodes[v], corner).len();
                 for var in 0..nv {
+                    if edges.get(&(u, v, var)) == Some(&false) {
+                        continue;
+                    }
                     heap.push(Reverse((gv + cost(nodes[v], e, corner), gv, v, u, var)));
                 }
             }
         };
-        push(&mut heap, 0, 0, &closed);
+        push(&mut heap, 0, 0, &closed, &edges);
         let mut pops = 0;
         let mut closest = (cost(s, e, corner), 0usize);
         while let Some(Reverse((_, gv, v, u, var))) = heap.pop() {
@@ -153,7 +156,7 @@ fn walkaround_counted(f: &Field, s: Point, e: Point, corner: Corner, budget: Bud
             if v == 1 {
                 break;
             }
-            push(&mut heap, v, gv, &closed);
+            push(&mut heap, v, gv, &closed, &edges);
         }
         let trace = |end: usize| {
             let mut chain = vec![end];
