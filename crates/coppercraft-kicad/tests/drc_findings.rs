@@ -66,7 +66,6 @@ fn checked(p: &Project, tag: &str) -> (String, Vec<String>) {
         let json: serde_json::Value = serde_json::from_str(&json).unwrap();
         ["violations", "unconnected_items", "schematic_parity"].iter().flat_map(|list| json[list].as_array().unwrap()).map(|v| v["type"].as_str().unwrap().to_string()).collect()
     });
-    std::fs::remove_dir_all(&dir).ok();
     (text, found.unwrap_or_default())
 }
 
@@ -204,7 +203,6 @@ fn a_symbol_names_the_library_footprint_its_board_part_uses() {
     let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
     let board = std::fs::read_to_string(&files.boards[0]).unwrap();
     let sheets: String = files.schematics.iter().map(|f| std::fs::read_to_string(f).unwrap()).collect();
-    std::fs::remove_dir_all(&dir).ok();
     for name in ["demo:R_0805", "demo:R_0805_2"] {
         assert!(board.contains(&format!("(footprint \"{name}\"")), "{name} on the board: {:?}", files.footprints);
         assert!(sheets.contains(&format!("\"{name}\"")), "{name} on the sheet");

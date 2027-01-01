@@ -10,7 +10,7 @@ const PLANE: Layer = Layer::Plane(1);
 
 /// The names of square pours (name, layer, order, left edge, size in mm), each on its own net
 /// (none if the name starts with "free"), as KiCad fills them: highest priority first. No two may share a priority.
-fn filled(test: &str, pours: &[(&str, Layer, u32, f64, f64)]) -> Vec<String> {
+fn filled(_test: &str, pours: &[(&str, Layer, u32, f64, f64)]) -> Vec<String> {
     let layer = |l, name: &str, kind| StackLayer { layer: Some(l), name: name.into(), kind, thickness: mm(0.035), material: String::new(), dielectric_constant: None, ply: None, altium: None };
     let mut b = pcb::Board { id: Id(1), name: "Main".into(), file: "Main.PcbDoc".into(), ..Default::default() };
     b.stack = LayerStack { layers: vec![layer(TOP, "Top", StackKind::Signal), layer(PLANE, "GND", StackKind::Plane), layer(Layer::Copper(2), "Bottom", StackKind::Signal)] };
@@ -23,10 +23,9 @@ fn filled(test: &str, pours: &[(&str, Layer, u32, f64, f64)]) -> Vec<String> {
     }
     let mut p = Project::new("zones");
     p.boards = vec![b.into()];
-    let dir = std::env::temp_dir().join(format!("coppercraft-kicad-zones-{test}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
     let text = std::fs::read_to_string(&coppercraft_kicad::write_project(&p, &dir, "zones").unwrap().boards[0]).unwrap();
-    std::fs::remove_dir_all(&dir).ok();
     let after = |z: &str, key: &str| z.split_once(key).unwrap().1.split(')').next().unwrap().trim().trim_matches('"').to_string();
     let mut zones: Vec<(u32, String)> = text.split("(zone").skip(1).map(|z| (after(z, "(priority ").parse().unwrap(), after(z, "(name "))).collect();
     zones.sort_by(|a, b| b.cmp(a));

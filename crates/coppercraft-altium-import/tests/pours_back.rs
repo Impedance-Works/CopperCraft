@@ -24,17 +24,16 @@ const CORNERS: [(&str, &str, Option<[&str; 5]>); 7] = [
 ];
 
 /// The board with that pour, as read from the Altium file at the path.
-fn board(name: &str) -> (Project, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("cc-pours-back-{}-{name}", std::process::id()));
-    _ = std::fs::remove_dir_all(&dir);
+fn board(name: &str) -> (Project, PathBuf, tempfile::TempDir) {
+    let dir = tempfile::Builder::new().prefix(name).tempdir().unwrap();
     let mut b = Board { name: "B".into(), file: "B.PcbDoc".into(), ..Default::default() };
     let outline = vec![pt(0, 0), pt(MM, 0), pt(MM, MM)];
     let new = Pour { name: "GND".into(), layer: Layer::Copper(0), outline, net: None, order: 0, remove_islands: true, settings: Default::default(), fill: Default::default(), poured: 0 };
     b.items.push(coppercraft_model::pcb::Item { id: coppercraft_model::Id(9000), origin: None, net: None, kind: Kind::Pour(new) }.into());
     let mut p = Project::new("P");
     p.boards.push(b.into());
-    export_new(&p, &dir).unwrap();
-    let src = dir.join("B.PcbDoc");
+    export_new(&p, dir.path()).unwrap();
+    let src = dir.path().join("B.PcbDoc");
     let mut d = PcbDoc::read(&src).unwrap();
     let rec = &mut d.polygons_mut()[0];
     for (k, (x, y, arc)) in CORNERS.into_iter().enumerate() {
@@ -45,7 +44,7 @@ fn board(name: &str) -> (Project, PathBuf) {
         }
     }
     d.to_compound().write(&src).unwrap();
-    (import(&src).unwrap().project, src)
+    (import(&src).unwrap().project, src, dir)
 }
 
 fn pour(p: &mut Project) -> &mut Pour {
@@ -54,14 +53,13 @@ fn pour(p: &mut Project) -> &mut Pour {
 
 /// The file with `edit` made to its pour, and the pour as it is read back from it.
 fn edited(name: &str, edit: impl Fn(&mut Vec<Point>)) -> (Vec<Point>, Vec<OutlineVertex>, Vec<Point>, Report) {
-    let (mut p, src) = board(name);
+    let (mut p, src, _dir) = board(name);
     edit(&mut pour(&mut p).outline);
     let want = pour(&mut p).outline.clone();
     let (files, r) = render(&p, &src).unwrap();
     let d = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
     d.to_compound().write(&src).unwrap();
     let got = pour(&mut import(&src).unwrap().project).outline.clone();
-    std::fs::remove_dir_all(src.parent().unwrap()).unwrap();
     assert_eq!(r.changed.get("Polygons6"), Some(&1), "{r:?}");
     assert!(!r.warnings.is_empty() && r.warnings.iter().all(|w| w.contains("repour")), "{:?}", r.warnings);
     (want, d.polygons()[0].outline(), got, r)
@@ -72,7 +70,7 @@ fn edited(name: &str, edit: impl Fn(&mut Vec<Point>)) -> (Vec<Point>, Vec<Outlin
 /// before those were read is written back with nothing to say of them.
 #[test]
 fn the_islands_of_a_polygon_are_read_and_written() {
-    let (mut p, src) = board("islands");
+    let (mut p, src, _dir) = board("islands");
     let read = |p: &mut Project| { let q = pour(p); (q.remove_islands, q.settings.remove_dead, q.settings.min_island) };
     assert_eq!(read(&mut p), (false, false, None), "drawn here, with its copper kept");
 
@@ -110,7 +108,7 @@ fn the_islands_of_a_polygon_are_read_and_written() {
 /// not gain Altium's dead copper removal because CopperCraft's default flag for islands is set.
 #[test]
 fn a_no_net_pour_written_back_does_not_remove_dead_copper() {
-    let (_, src) = board("no-net-dead");
+    let (_, src, _dir) = board("no-net-dead");
     let mut d = PcbDoc::read(&src).unwrap();
     d.polygons_mut()[0].remove("REMOVEDEAD");
     d.to_compound().write(&src).unwrap();
@@ -121,32 +119,29 @@ fn a_no_net_pour_written_back_does_not_remove_dead_copper() {
     let (files, _) = render(&p, &src).unwrap();
     let d = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
     assert_eq!(d.polygons()[0].get_bool("REMOVEDEAD"), Some(false), "Altium keeps its copper");
-    std::fs::remove_dir_all(src.parent().unwrap()).unwrap();
 }
 
 /// A new pour keeps its smallest island in a new Altium file, and that file says nothing about it
 /// being left out.
 #[test]
 fn a_new_pours_smallest_island_is_written_and_read_back() {
-    let dir = std::env::temp_dir().join(format!("cc-pours-island-new-{}", std::process::id()));
-    _ = std::fs::remove_dir_all(&dir);
+    let dir = tempfile::tempdir().unwrap();
     let mut b = Board { name: "B".into(), file: "B.PcbDoc".into(), ..Default::default() };
     let outline = vec![pt(0, 0), pt(MM, 0), pt(MM, MM)];
     let new = Pour { name: "GND".into(), layer: Layer::Copper(0), outline, net: None, order: 0, remove_islands: true, settings: PourSettings { min_island: Some(5_000_000_000_000), ..Default::default() }, fill: Default::default(), poured: 0 };
     b.items.push(coppercraft_model::pcb::Item { id: coppercraft_model::Id(9000), origin: None, net: None, kind: Kind::Pour(new) }.into());
     let mut p = Project::new("P");
     p.boards.push(b.into());
-    let r = export_new(&p, &dir).unwrap();
-    let mut back = import(&dir.join("B.PcbDoc")).unwrap().project;
+    let r = export_new(&p, dir.path()).unwrap();
+    let mut back = import(&dir.path().join("B.PcbDoc")).unwrap().project;
     assert_eq!(pour(&mut back).settings.min_island, Some(5_000_000_000_000));
     assert!(!r.warnings.iter().any(|w| w.contains("settings of their own")), "{:?}", r.warnings);
-    _ = std::fs::remove_dir_all(&dir);
 }
 
 /// An edited smallest island is written back, both set and cleared to keep every piece.
 #[test]
 fn an_edited_pours_smallest_island_is_written_and_read_back() {
-    let (mut p, src) = board("island-edit");
+    let (mut p, src, _dir) = board("island-edit");
     assert_eq!(pour(&mut p).settings.min_island, None);
     pour(&mut p).settings.min_island = Some(6_000_000_000_000);
     let (files, r) = render(&p, &src).unwrap();
@@ -163,7 +158,6 @@ fn an_edited_pours_smallest_island_is_written_and_read_back() {
     d.to_compound().write(&src).unwrap();
     let mut back = import(&src).unwrap().project;
     assert_eq!(pour(&mut back).settings.min_island, None);
-    _ = std::fs::remove_dir_all(src.parent().unwrap());
 }
 
 /// How far a point of `a` is from the outline `b`, at most, in nm.
@@ -287,9 +281,8 @@ fn real_pours_keep_their_arcs() {
 #[test]
 fn a_new_file_names_the_pours_whose_own_settings_it_leaves_out() {
     let named = |name: &str, settings: PourSettings, rules: &[(RuleKind, &str, &str)]| {
-        let (mut p, src) = board("own-settings");
-        _ = std::fs::remove_dir_all(src.parent().unwrap());
-        pour(&mut p).settings = settings;
+        let (mut p, _src, _dir) = board("own-settings");
+            pour(&mut p).settings = settings;
         pour(&mut p).name = name.into();
         p.boards[0].rules = rules.iter().map(|(kind, key, value)| {
             let mut r = Rule::new(kind.clone(), "R", 1);

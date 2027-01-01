@@ -86,7 +86,7 @@ fn save_from(texts: Texts, edit: &dyn Fn(&mut Board)) -> Result<Out, String> {
     let mut c = case(texts);
     edit(c.board());
     let to = c.dir.join("out");
-    let saved = save_into(&c.p, &c.from, &c.read, &to).inspect_err(|_| std::fs::remove_dir_all(&c.dir).unwrap())?;
+    let saved = save_into(&c.p, &c.from, &c.read, &to)?;
     let text = |dir: &std::path::Path, of: &str| std::fs::read_to_string(dir.join("small").with_extension(of)).unwrap_or_default();
     let from = c.from.parent().unwrap();
     let [pro, dru, pcb] = FILES.map(|ext| {
@@ -101,7 +101,6 @@ fn save_from(texts: Texts, edit: &dyn Fn(&mut Board)) -> Result<Out, String> {
         assert_eq!(classes(&again.boards[0]), classes(&c.p.boards[0]));
     }
     accepted(&to);
-    std::fs::remove_dir_all(&c.dir).unwrap();
     Ok(Out { saved, pro, dru, pcb })
 }
 
@@ -215,7 +214,6 @@ fn one_rule_edit_keeps_opaque_settings_and_other_rules() {
     assert_eq!(rules(&again.boards[0]), rules(&c.p.boards[0]));
     assert_eq!(classes(&again.boards[0]), classes(&c.p.boards[0]));
     accepted(&to);
-    std::fs::remove_dir_all(&c.dir).unwrap();
 }
 
 /// Changing a rule's scope keeps its unknown fields, the other rules and the opaque settings.
@@ -245,7 +243,6 @@ fn a_scope_edit_keeps_unknown_rule_fields_and_other_rules() {
     let twice = save_into(&i.project, &to.join("small.kicad_pcb"), &i.read, &c.dir.join("twice")).unwrap();
     assert!(twice.changed.is_empty() && twice.unwritten.is_empty(), "{:?} {:?}", twice.changed, twice.unwritten);
     accepted(&to);
-    std::fs::remove_dir_all(&c.dir).unwrap();
 }
 
 /// A scope KiCad has no words for is named, and its rule is not rewritten with a wider scope.
@@ -265,7 +262,6 @@ fn an_unrepresentable_scope_is_named_and_not_broadened() {
     assert_eq!(read("kicad_pcb"), four());
     let mut again = import_project(&to.join("small.kicad_pcb")).unwrap().project;
     assert_eq!(rule(&mut again.boards[0], "apart").scope1(), "InNet('GND')");
-    std::fs::remove_dir_all(&c.dir).unwrap();
 }
 
 #[test]
@@ -504,7 +500,6 @@ fn dru_after(dru: &str, edit: &dyn Fn(&mut Board)) -> (String, Saved) {
     let saved = save_into(&c.p, &c.from, &c.read, &to).unwrap();
     let text = std::fs::read_to_string(to.join("small.kicad_dru")).unwrap();
     accepted(&to);
-    std::fs::remove_dir_all(&c.dir).unwrap();
     (text, saved)
 }
 
@@ -667,7 +662,6 @@ fn a_clearance_that_was_exported_can_be_raised() {
     assert!(said("0.6").iter().all(|w| text(&ours).contains(w)), "{}", text(&ours));
     // The export and the board here are both as KiCad 10 saves them.
     let exported = [std::fs::read_to_string(ours.join("small.kicad_pro")).unwrap(), text(&ours)];
-    std::fs::remove_dir_all(&c.dir).unwrap();
     let mut c = case([Some(&exported[0]), Some(&exported[1]), Some(&four())]);
     rule(c.board(), "keepoff").set_gap("0.9mm");
     let to = c.dir.join("out");
@@ -677,7 +671,6 @@ fn a_clearance_that_was_exported_can_be_raised() {
     let mut again = import_project(&to.join("small.kicad_pcb")).unwrap().project;
     assert_eq!(rule(&mut again.boards[0], "keepoff").get("GAP").map(str::to_string), rule(c.board(), "keepoff").get("GAP").map(str::to_string));
     accepted(&to);
-    std::fs::remove_dir_all(&c.dir).unwrap();
 }
 
 /// A via close to the ground pour, in a rule area called HV.
@@ -707,7 +700,6 @@ fn broken(cli: &std::path::Path, texts: Texts, rules: &[&str], edit: &dyn Fn(&mu
         rules.iter().map(|r| v["violations"].as_array().unwrap().iter().filter(|x| x["description"].as_str().is_some_and(|d| d.contains(r))).count()).collect()
     };
     let out = [found(c.from.parent().unwrap()), found(&to)];
-    std::fs::remove_dir_all(&c.dir).unwrap();
     out
 }
 
@@ -794,7 +786,6 @@ fn an_unsupported_rule_survives_the_ccset_and_a_save_again() {
         let (a, b) = (std::fs::read(to.join("small").with_extension(ext)).unwrap(), std::fs::read(to_again.join("small").with_extension(ext)).unwrap());
         assert_eq!(a, b, "the KiCad {ext} text changed on the second save");
     }
-    std::fs::remove_dir_all(&c.dir).unwrap();
 }
 
 /// A conflicting same-name KiCad rule keeps its definition, the old .ccset rule stays unused beside it,
@@ -868,7 +859,6 @@ fn a_conflicting_native_rule_and_a_new_rule_survive_a_second_save() {
     assert_eq!(again.project.boards[0].rules.iter().find(|r| r.name() == "Tall"), Some(&native_again));
     assert_eq!(again.project.boards[0].rules.iter().filter(|r| r.name() == "Capped").count(), 1);
     assert_eq!(again.project.boards[0].rules.iter().find(|r| r.name() == "Capped"), Some(&capped));
-    std::fs::remove_dir_all(&c.dir).unwrap();
 }
 
 /// A changed value of an unsupported rule that came from the .ccset is saved back, not taken for a
@@ -925,7 +915,6 @@ fn a_changed_rule_from_the_ccset_saves_its_new_value() {
     let held = again.take(&reloaded.project.boards[0], file);
     assert!(held.iter().any(|h| h.contains("Tall") && h.contains("kept")), "{held:?}");
     assert_eq!(again.text().as_deref(), Some(second.as_str()), "saving again changes the .ccset");
-    std::fs::remove_dir_all(&c.dir).unwrap();
 }
 
 /// Unreadable rules are kept exactly when an unsupported rule is saved again; the new rule is reported
@@ -976,7 +965,6 @@ fn unreadable_rules_stay_unchanged_and_a_new_rule_is_reported_not_saved() {
         let (a, b) = (std::fs::read(to.join("small").with_extension(ext)).unwrap(), std::fs::read(to_again.join("small").with_extension(ext)).unwrap());
         assert_eq!(a, b, "the KiCad {ext} text changed on the second save");
     }
-    std::fs::remove_dir_all(&c.dir).unwrap();
 }
 
 /// A save keeps an unchanged or unreadable sidecar byte for byte, and keeps unknown header and
@@ -1014,7 +1002,6 @@ fn save_into_keeps_sidecar_bytes_and_unknown_keys_when_editing() {
     let saved = save_into(&c.p, &c.from, &c.read, &to_invalid).unwrap();
     assert!(saved.warnings.iter().any(|w| w.contains("small.ccset") && w.contains("not text") && w.contains("kept verbatim") && w.contains("cannot be merged")), "{:?}", saved.warnings);
     assert_eq!(std::fs::read(to_invalid.join("small.ccset")).unwrap(), invalid, "an invalid UTF-8 sidecar changed");
-    std::fs::remove_dir_all(&c.dir).unwrap();
 
     let mut c = case([Some(PRO), Some(DRU), Some(&four())]);
     let mut tall = Rule::new(RuleKind::Height, "Tall", 1);
@@ -1032,5 +1019,4 @@ fn save_into_keeps_sidecar_bytes_and_unknown_keys_when_editing() {
     let mystery: serde_json::Value = serde_json::from_str(written.lines().find(|l| l.contains("\"mystery\"")).unwrap()).unwrap();
     assert_eq!(mystery.get("note"), Some(&serde_json::json!("keep")), "an unknown entry key was lost: {written}");
     assert!(written.contains("\"what\":\"rules\""), "the new rule was not saved: {written}");
-    std::fs::remove_dir_all(&c.dir).unwrap();
 }

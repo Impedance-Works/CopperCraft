@@ -19,11 +19,34 @@ use parts_moved::owned;
 const DX: i64 = 254_000;
 const DU: i32 = 100_000;
 
-fn scratch(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("coppercraft-writeback-{}", std::process::id())).join(name);
-    std::fs::remove_dir_all(&d).ok();
-    std::fs::create_dir_all(&d).unwrap();
-    d
+struct Dir(std::rc::Rc<tempfile::TempDir>, PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Dir {
+        let temp = std::rc::Rc::new(tempfile::Builder::new().prefix(name).tempdir().unwrap());
+        let path = temp.path().to_path_buf();
+        Dir(temp, path)
+    }
+    fn join(&self, p: impl AsRef<Path>) -> Dir {
+        Dir(self.0.clone(), self.1.join(p))
+    }
+}
+
+impl std::ops::Deref for Dir {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.1
+    }
+}
+
+impl AsRef<Path> for Dir {
+    fn as_ref(&self) -> &Path {
+        &self.1
+    }
+}
+
+fn scratch(name: &str) -> Dir {
+    Dir::new(name)
 }
 
 fn track(net: u16, x1: i32, y1: i32) -> Track {

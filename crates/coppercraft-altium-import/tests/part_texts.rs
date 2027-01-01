@@ -61,11 +61,9 @@ fn a_part_with_a_hidden_designator_keeps_its_name_and_comment() {
     assert_eq!((on("NAMEON"), on("COMMENTON")), (vec![Some(true), Some(false)], vec![Some(false); 2]));
 
     // Read again, what was hidden still is.
-    let dir = std::env::temp_dir().join(format!("coppercraft-part-texts-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    doc.write(&dir.join("B.PcbDoc")).unwrap();
-    let back = import(&dir.join("B.PcbDoc")).unwrap().project;
-    std::fs::remove_dir_all(&dir).ok();
+    let dir = tempfile::tempdir().unwrap();
+    doc.write(&dir.path().join("B.PcbDoc")).unwrap();
+    let back = import(&dir.path().join("B.PcbDoc")).unwrap().project;
     let parts = &back.boards[0].components;
     let shown = |k: usize| parts[k].footprint.items.iter().filter(|i| matches!(i.kind, Kind::Text(_))).count();
     assert_eq!((shown(0), shown(1)), (1, 0));
@@ -103,16 +101,14 @@ fn a_damaged_model_is_left_out_with_a_warning() {
     p.boards.push(b.into());
     let (files, _) = render_new(&p).unwrap();
     let mut doc = PcbDoc::from_bytes(&files.iter().find(|f| f.0 == "B.PcbDoc").unwrap().1).unwrap();
-    let dir = std::env::temp_dir().join(format!("coppercraft-damaged-model-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = tempfile::tempdir().unwrap();
     let mut read = |damage: bool| {
         if damage { doc.compound.stream_mut("/Models/0").unwrap()[0] = 0 }
-        doc.write(&dir.join("B.PcbDoc")).unwrap();
-        let r = import(&dir.join("B.PcbDoc")).unwrap();
+        doc.write(&dir.path().join("B.PcbDoc")).unwrap();
+        let r = import(&dir.path().join("B.PcbDoc")).unwrap();
         let with_model = r.project.boards[0].components.iter().flat_map(|c| &c.footprint.bodies).filter(|b| b.model.is_some()).count();
         (r.project.models.len(), with_model, r.warnings.iter().filter(|w| w.contains("1 embedded 3D models were left out")).count())
     };
     assert_eq!(read(false), (1, 2, 0));
     assert_eq!(read(true), (0, 0, 1));
-    std::fs::remove_dir_all(&dir).ok();
 }
