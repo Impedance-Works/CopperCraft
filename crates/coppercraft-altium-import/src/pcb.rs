@@ -438,8 +438,11 @@ pub(crate) fn damaged(file: &str, d: &PcbDoc) -> Option<crate::Error> {
 /// part's side ([`coppercraft_model::pcb::VIA_REV`]); 8 reads keepouts on copper layers;
 /// 9 reads solder mask openings ([`MASK_REV`]); 10: see [`NAMES_REV`]; 11: see [`PART_NAMES_REV`];
 /// 12: see [`SPLIT_REV`], [`HIGH_REV`] and [`TENT_REV`]; 13: see [`PADS_REV`]; 14: see [`ISLANDS_REV`];
-/// 15: see [`OWN_REV`]; 16: see [`crate::TUNING_REV`]; 17: see [`DIMENSION_REV`].
-pub(crate) const BOARD_REV: u32 = DIMENSION_REV;
+/// 15: see [`OWN_REV`]; 16: see [`crate::TUNING_REV`]; 17: see [`DIMENSION_REV`];
+/// 18 to 20 are spoken for; 21: see [`TEARDROP_REV`].
+pub(crate) const BOARD_REV: u32 = TEARDROP_REV;
+/// The [`BOARD_REV`] from which copper that Altium marks as a teardrop is one here, not plain copper.
+pub const TEARDROP_REV: u32 = 21;
 /// The [`BOARD_REV`] from which dimensions are read.
 pub const DIMENSION_REV: u32 = crate::TUNING_REV + 1;
 /// The [`BOARD_REV`] from which a board says which tracks have settings of their own in the file;
@@ -952,6 +955,7 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         let kind = match r.kind().unwrap_or(0) {
             _ if is_cutout(r) => RegionKind::BoardCutout,
             0 if layer == Layer::KeepOut || crate::keepout::is_region(rev, r.is_keepout(), layer) || props.get_bool("ISKEEPOUT") == Some(true) => RegionKind::KeepOut,
+            0 if rev >= TEARDROP_REV && r.is_teardrop() && layer.is_copper() => RegionKind::Teardrop,
             0 => RegionKind::Copper,
             1 => RegionKind::Cutout,
             _ => RegionKind::KeepOut,

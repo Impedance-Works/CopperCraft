@@ -27,7 +27,7 @@ mod tuning;
 mod variants;
 mod wrapped;
 
-pub use pcb::{DIMENSION_REV, ISLANDS_REV, OWN_REV, board};
+pub use pcb::{DIMENSION_REV, ISLANDS_REV, OWN_REV, TEARDROP_REV, board};
 pub use tuning::TUNING_REV;
 pub use sch::sheet;
 
@@ -139,9 +139,9 @@ pub fn board_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
         pcb::PART_NAMES_REV => channel_part(fresh),
         pcb::SPLIT_REV => split_plane(fresh).or_else(|| high_mechanical(fresh)).or_else(|| tenting_rule(fresh)),
         pcb::PADS_REV => removed_pads(fresh).or_else(|| boxed_text(fresh)),
-        // A comparison gives the pours and tracks of an older import what was not read, and it the
-        // tuning patterns and dimensions.
-        pcb::ISLANDS_REV | pcb::OWN_REV | TUNING_REV | pcb::DIMENSION_REV => None,
+        // A comparison gives the pours, tracks and teardrops of an older import what was not read, and
+        // it the tuning patterns and dimensions. No board was ever imported as 18 to 20.
+        pcb::ISLANDS_REV | pcb::OWN_REV | TUNING_REV | pcb::DIMENSION_REV..=pcb::TEARDROP_REV => None,
         _ => Some(OTHERWISE.into()),
     })
 }

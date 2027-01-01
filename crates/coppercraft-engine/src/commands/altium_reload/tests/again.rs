@@ -321,6 +321,28 @@ fn an_older_import_gets_its_dimensions() {
     }
 }
 
+/// A board imported before teardrops were told from plain copper gets that, and it is no change made
+/// here.
+#[test]
+fn the_teardrops_of_an_older_import_are_no_change() {
+    use coppercraft_model::pcb::RegionKind;
+    let b = Bench::new("teardrops");
+    let mut s = b.open();
+    s.run("pcb.place.via", json!({"board": 0, "at": ["10mm", "35mm"], "diameter": "0.8mm", "hole": "0.4mm", "net": "A"})).unwrap();
+    s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["10mm", "35mm"], ["20mm", "35mm"]], "width": "0.2mm", "net": "A"})).unwrap();
+    assert_eq!(s.run("pcb.teardrops", json!({"board": 0, "nets": ["A"]})).unwrap()["added"], 1);
+    b.to_altium(&mut s, true);
+    let kind = |s: &mut Session, now: Option<RegionKind>| s.project.boards[0].items.iter_mut().find_map(|i| if let Kind::Region { kind, .. } = &mut i.kind { *kind = now.unwrap_or(*kind); Some(*kind) } else { None });
+    let mut s = b.open();
+    assert_eq!(kind(&mut s, Some(RegionKind::Copper)), Some(RegionKind::Copper));
+    s.project.boards[0].imported = coppercraft_altium_import::TEARDROP_REV - 1;
+    b.in_altium(|s| place(s, "R2", "25mm", "10mm"));
+    let r = changes(&mut s);
+    assert_eq!((&r["can_keep"], &r["here"]), (&json!(true), &json!([])), "{r:#}");
+    s.run("project.reload_altium", json!({"keep": true})).unwrap();
+    assert_eq!((at(&s, "R2"), kind(&mut s, None)), ((25, 10), Some(RegionKind::Teardrop)));
+}
+
 /// A project with a child sheet, used twice by a Repeat symbol or once under a sheet symbol, in
 /// Altium files of its own.
 fn two_sheets(name: &str, repeated: bool) -> Bench {

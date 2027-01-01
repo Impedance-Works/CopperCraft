@@ -138,6 +138,7 @@ pub(super) fn edit_region(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, was): (&I
                     props.set("KEEPOUTRESTRICTIONS", &keepout::ALL.to_string());
                 }
                 r.set_keepout(*kind == RegionKind::KeepOut);
+                r.set_teardrop(*kind == RegionKind::Teardrop);
             }
             r.set_props(&props);
             r.set_layer_id(on.0);
