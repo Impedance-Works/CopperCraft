@@ -20,9 +20,9 @@ pub use runs::{NoRoom, RouteDirection, Run, RunSelector, select_run, select_run_
 pub use shape::{Corners, Path, Piece};
 
 use crate::index::{Index, Ob};
-use clear::{Planned, apart, bumps_of, clear};
+use clear::{ALLOWED, Planned, apart, bumps_of, clear};
 use coppercraft_drc::net_length;
-use coppercraft_drc::world::{SLACK, Shape, distance};
+use coppercraft_drc::world::{Shape, distance};
 use coppercraft_geom::{Coord, Point, Rect, pt};
 use coppercraft_model::Id;
 use coppercraft_model::pcb::{self, Board, NetId};
@@ -505,7 +505,7 @@ fn crowded(board: &Board, ix: &Index, net: NetId) -> Option<String> {
     let theirs = segs(board, ix, mate);
     let (have, want) = segs(board, ix, net).iter().flat_map(|a| theirs.iter().filter(|b| b.layer == a.layer).map(move |b| (a, b))).find_map(|(a, b)| {
         let (have, want) = (distance(&capsule(a), &capsule(b)).0, ix.world.clearance(&info(net, a.layer), &info(mate, b.layer)) as f64);
-        (have + SLACK < want).then_some((have, want))
+        (have + (ALLOWED as f64) < want).then_some((have, want))
     })?;
     let name = |n| board.net_name(n).unwrap_or("?");
     let mm = |v: f64| format!("{:.4}mm", v / 1e6);

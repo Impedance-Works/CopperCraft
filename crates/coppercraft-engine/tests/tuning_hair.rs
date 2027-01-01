@@ -21,7 +21,8 @@ fn clashes(s: &mut Session) -> Vec<Value> {
 
 #[test]
 fn a_gap_the_rule_check_passes_does_not_stop_tuning() {
-    for gap in [0.15, 0.1499] {
+    // The rule check lets a micron pass; tuning keeps a little of that for drawing its arcs.
+    for gap in [0.15, 0.1499, 0.14912] {
         let mut s = pair(gap);
         assert_eq!(clashes(&mut s), Vec::<Value>::new(), "{gap}");
         s.run("pcb.route.tune_length", json!({"net": "D_P", "target": "26mm"})).unwrap_or_else(|e| panic!("{gap}: {e}"));
@@ -31,10 +32,13 @@ fn a_gap_the_rule_check_passes_does_not_stop_tuning() {
 
 #[test]
 fn a_gap_the_rule_check_reports_is_refused_naming_the_partner() {
-    let mut s = pair(0.148);
-    assert!(!clashes(&mut s).is_empty());
-    let was = board(&s).clone();
-    let e = s.run("pcb.route.tune_length", json!({"net": "D_P", "target": "26mm"})).unwrap_err().to_string();
-    assert!(e.contains("D_P runs 0.1480mm from D_N") && e.contains("asks for 0.1500mm"), "{e}");
-    assert_eq!(*board(&s), was);
+    // Well short, and only just past what is let pass.
+    for (gap, said) in [(0.148, "0.1480mm"), (0.14893, "0.1489mm")] {
+        let mut s = pair(gap);
+        assert!(!clashes(&mut s).is_empty(), "{gap}");
+        let was = board(&s).clone();
+        let e = s.run("pcb.route.tune_length", json!({"net": "D_P", "target": "26mm"})).unwrap_err().to_string();
+        assert!(e.contains(&format!("D_P runs {said}")) && e.contains("from D_N") && e.contains("asks for 0.1500mm"), "{e}");
+        assert_eq!(*board(&s), was);
+    }
 }

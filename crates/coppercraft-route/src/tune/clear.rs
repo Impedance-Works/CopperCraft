@@ -15,7 +15,7 @@ const ROUNDING: Coord = 10;
 /// What copper may measure under its clearance: the rule check's own slack, less what drawing arcs
 /// as chords and in whole nanometres may take of it. So a gap the rule check passes is no reason
 /// to refuse a bump, and no bump is drawn that it reports.
-const ALLOWED: Coord = SLACK as Coord - CHORD - ROUNDING;
+pub(super) const ALLOWED: Coord = SLACK as Coord - CHORD - ROUNDING;
 
 /// The bumps of `path` as lines with their width, arcs as chords.
 pub(super) fn bumps_of<'a>(s: &'a Seg, path: &'a [Piece]) -> impl Iterator<Item = Planned> + 'a {
