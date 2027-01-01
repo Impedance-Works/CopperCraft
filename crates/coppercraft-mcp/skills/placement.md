@@ -125,8 +125,8 @@ Put a placed part on the bottom side (mirrored, pads on bottom copper, silk on t
 `pcb.place.fill` draws a copper rectangle; `pcb.place.keepout {"board": 0, "a": .., "b": ..}` (a `net` lets that net's own copper in; leave `net` out to keep all copper off) marks an area copper must
 stay out of (pours flow around it; pcb.drc reports `keep_out` for anything else inside).
 A track, arc, fill or copper region drawn on the `keepout` layer keeps copper away by the Clearance rule's distance too:
-`keep_out` then gives the distance, for pours as well. Pours and the router keep that distance. Only a shape that keeps out
-some kinds of object alone is not seen by the router, so run pcb.drc after routing. (`pcb.place.drawing_line` and
+`keep_out` then gives the distance, for pours as well. Pours and the router keep that distance, and keep out only what a
+shape that forbids some kinds of object forbids. (`pcb.place.drawing_line` and
 `pcb.place.keepout` make keepout regions on that layer.) Planes and copper text may cross it, and so may copper with a
 Clearance rule of gap 0 for `IsKeepOut`.
 (In the app, a tool that takes two points, on a sheet or a board, takes two clicks or one drag. Esc or a right click
