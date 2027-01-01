@@ -201,7 +201,12 @@ impl BoardPickCache {
 
     /// Each pad, via, track and arc within `tol` of `q`: its layer, its net, the middle of a pad or
     /// via, and the two layers a via goes between.
-    pub fn under(&self, b: &Board, q: Point, tol: Coord) -> impl Iterator<Item = (Layer, Option<NetId>, Option<Point>, Option<[Layer; 2]>)> {
+    pub fn under<'a>(&'a self, b: &'a Board, q: Point, tol: Coord) -> impl Iterator<Item = (Layer, Option<NetId>, Option<Point>, Option<[Layer; 2]>)> + 'a {
+        self.under_drawn(b, q, tol, &|_| true)
+    }
+
+    /// [`Self::under`] of the kinds `drawn` lets through.
+    pub(super) fn under_drawn<'a>(&'a self, b: &'a Board, q: Point, tol: Coord, drawn: &'a dyn Fn(&Kind) -> bool) -> impl Iterator<Item = (Layer, Option<NetId>, Option<Point>, Option<[Layer; 2]>)> + 'a {
         let ends = |k: &Kind| if let Kind::Via(v) = k { Some([v.from, v.to]) } else { None };
         let middle = |k: &Kind| match k {
             Kind::Pad(p) => Some(p.at),
@@ -215,12 +220,12 @@ impl BoardPickCache {
             c.footprint.items.iter().rev().filter(move |i| on_copper(&i.kind, own, tol + 10)).filter_map(move |i| {
                 let k = seen_kind(c, &i.kind, flip, false);
                 let net = if let Kind::Pad(pad) = &k { pad.net.or(i.net) } else { i.net };
-                on_copper(&k, q, tol).then(|| (layer_of(&k), net, middle(&k), ends(&k)))
+                (drawn(&k) && on_copper(&k, q, tol)).then(|| (layer_of(&k), net, middle(&k), ends(&k)))
             })
         });
         // A turned round pad counts as its whole box here, which reaches past its outline.
         let near = move |r: &Rect| r.inflate(tol + (r.max.x - r.min.x).min(r.max.y - r.min.y) / 2).contains(q);
-        let loose = b.items.iter().zip(&self.boxes).rev().filter(move |(i, r)| near(r) && on_copper(&i.kind, q, tol)).map(move |(i, _)| (layer_of(&i.kind), i.net, middle(&i.kind), ends(&i.kind)));
+        let loose = b.items.iter().zip(&self.boxes).rev().filter(move |(i, r)| near(r) && drawn(&i.kind) && on_copper(&i.kind, q, tol)).map(move |(i, _)| (layer_of(&i.kind), i.net, middle(&i.kind), ends(&i.kind)));
         placed.chain(loose)
     }
 }
@@ -257,6 +262,9 @@ pub struct Look<'a> {
     pub looks: &'a [LayerLook],
     /// Whether the Selection Filter lets a kind through; `None` asks for whole parts.
     pub on: &'a dyn Fn(Option<&Kind>) -> bool,
+    /// Whether this kind of object is drawn at all. What is not drawn is neither listed nor covers
+    /// anything, unlike what `on` only leaves out.
+    pub drawn: &'a dyn Fn(&Kind) -> bool,
 }
 
 /// One object under the pointer: a board item or a part by `id`, or with `item` one primitive of
@@ -403,7 +411,7 @@ impl Scan<'_> {
     fn see(&self, id: u64, item: Option<u64>, k: &Kind, text: Option<&Outline>) -> Option<Under> {
         let k = &*self.pads.see(k);
         let l = layer_of(k);
-        let seen = (self.look.on)(Some(k)) && (self.look.shown)(l) && hit(k, text, self.q, self.tol) && !self.hidden(l);
+        let seen = (self.look.on)(Some(k)) && (self.look.drawn)(k) && (self.look.shown)(l) && hit(k, text, self.q, self.tol) && !self.hidden(l);
         seen.then(|| Under { id, item, rank: self.rank(k), miss: !hit(k, text, self.q, 0), size: size(k), zone: self.zone(k), height: self.height(l) })
     }
 
@@ -424,7 +432,7 @@ impl Scan<'_> {
         // A body that is painted over still counts where one of its own pieces shows.
         let piece = |(id, k): &(u64, Kind)| {
             let k = self.pads.see(k);
-            (self.look.shown)(layer_of(&k)) && hit(&k, text(*id), self.q, 0) && !self.hidden(layer_of(&k))
+            (self.look.drawn)(&k) && (self.look.shown)(layer_of(&k)) && hit(&k, text(*id), self.q, 0) && !self.hidden(layer_of(&k))
         };
         let covered = self.hidden(silk) && !placed.iter().any(piece);
         if on && !covered && (self.look.on)(None) && (placed.iter().any(shows) || (placed.is_empty() && !self.look.single)) {
@@ -565,7 +573,7 @@ mod tests {
             let mut cache = BoardPickCache::default();
             cache.update(0, 0, &b);
             let half = |l| (1..=5).rev().find(|n| {
-                let look = Look { cache: &cache, active: Some(l), shown: &|_| true, single: false, looks: &[], on: &|k| k.is_some() };
+                let look = Look { cache: &cache, active: Some(l), shown: &|_| true, single: false, looks: &[], drawn: &|_| true, on: &|k| k.is_some() };
                 !under(&b, pt(n * MM / 2 - MM / 10, 0), 0, &look).is_empty()
             });
             assert_eq!(layers.map(half), want.map(Some));
@@ -654,7 +662,7 @@ mod tests {
     fn at_origin(b: &Board, active: Layer, shown: &dyn Fn(Layer) -> bool) -> Vec<(u64, Option<u64>)> {
         let mut cache = BoardPickCache::default();
         cache.update(0, 0, b);
-        under(b, pt(0, 0), 10_000, &Look { cache: &cache, active: Some(active), shown, single: false, looks: &[], on: &|_| true }).iter().map(|u| (u.id, u.item)).collect()
+        under(b, pt(0, 0), 10_000, &Look { cache: &cache, active: Some(active), shown, single: false, looks: &[], drawn: &|_| true, on: &|_| true }).iter().map(|u| (u.id, u.item)).collect()
     }
 
     /// [`at_origin`] with every layer see-through, so that nothing is hidden and only the order shows.
@@ -663,7 +671,7 @@ mod tests {
         cache.update(0, 0, b);
         let see = super::super::Color32::from_rgba_unmultiplied(200, 0, 0, 128);
         let looks: Vec<LayerLook> = super::super::board_layers(b, &[]).into_iter().map(|l| LayerLook::new(l.0, see, true)).collect();
-        under(b, pt(0, 0), 10_000, &Look { cache: &cache, active: Some(active), shown: &|_| true, single: false, looks: &looks, on: &|_| true }).iter().map(|u| (u.id, u.item)).collect()
+        under(b, pt(0, 0), 10_000, &Look { cache: &cache, active: Some(active), shown: &|_| true, single: false, looks: &looks, drawn: &|_| true, on: &|_| true }).iter().map(|u| (u.id, u.item)).collect()
     }
 
     #[test]
@@ -717,7 +725,7 @@ mod tests {
         b.components.clear();
         let mut cache = BoardPickCache::default();
         cache.update(0, 0, &b);
-        let picks = |q: Point, tol: i64| !under(&b, q, tol, &Look { cache: &cache, active: None, shown: &|_| true, single: false, looks: &[], on: &|_| true }).is_empty();
+        let picks = |q: Point, tol: i64| !under(&b, q, tol, &Look { cache: &cache, active: None, shown: &|_| true, single: false, looks: &[], drawn: &|_| true, on: &|_| true }).is_empty();
         for q in [pt(9 * MM, 0), pt(0, 9 * MM), pt(-9 * MM, 0), pt(0, -9 * MM)] {
             assert!(picks(q, 0), "on the outline at {q:?}");
         }
@@ -746,7 +754,7 @@ mod tests {
         let hit = |b: &Board, q: Point| {
             let mut cache = BoardPickCache::default();
             cache.update(0, 0, b);
-            under(b, q, MM / 10, &Look { cache: &cache, active: None, shown: &|_| true, single: false, looks: &[], on: &|_| true }).len()
+            under(b, q, MM / 10, &Look { cache: &cache, active: None, shown: &|_| true, single: false, looks: &[], drawn: &|_| true, on: &|_| true }).len()
         };
         for (x, y, want) in [(0, 0, 1), (7 * MM + MM / 20, 0, 1), (8 * MM, 0, 0), (3 * MM, 3 * MM, 0), (4 * MM - MM / 20, 3 * MM, 1)] {
             assert_eq!(hit(&b, pt(x, y)), want, "{x}, {y}");
@@ -766,7 +774,7 @@ mod tests {
             let (mut cache, looks) = (BoardPickCache::default(), std::cell::Cell::new(0));
             cache.update(0, 0, &b);
             let on = |_: Option<&Kind>| { looks.set(looks.get() + 1); true };
-            assert_eq!(under(&b, pt(0, 0), 10_000, &Look { cache: &cache, active: None, shown: &|_| true, single: false, looks: &[], on: &on }).len(), 6);
+            assert_eq!(under(&b, pt(0, 0), 10_000, &Look { cache: &cache, active: None, shown: &|_| true, single: false, looks: &[], drawn: &|_| true, on: &on }).len(), 6);
             looks.get()
         };
         assert_eq!(looks(0), looks(5_000));
@@ -797,7 +805,7 @@ mod tests {
         let mut found = std::collections::HashSet::new();
         for tol in [0, MM / 7, MM] {
             for (x, y) in (-50..=50).flat_map(|x| (-50..=50).map(move |y| (x, y))) {
-                let at = |cache| under(&b, pt(x * MM / 5, y * MM / 5), tol, &Look { cache, active: Some(Layer::Copper(0)), shown: &|_| true, single: false, looks: &[], on: &|_| true });
+                let at = |cache| under(&b, pt(x * MM / 5, y * MM / 5), tol, &Look { cache, active: Some(Layer::Copper(0)), shown: &|_| true, single: false, looks: &[], drawn: &|_| true, on: &|_| true });
                 let list = at(&boxed);
                 assert_eq!(list, at(&plain), "{x}, {y} within {tol}");
                 found.extend(list.iter().map(|u| u.id));
@@ -825,7 +833,7 @@ mod tests {
     fn a_pad_only_near_the_pointer_comes_after_the_part_it_is_in() {
         let (b, mut cache) = (board(), BoardPickCache::default());
         cache.update(0, 0, &b);
-        let list = under(&b, pt(MM, MM), 2 * MM, &Look { cache: &cache, active: Some(Layer::Copper(0)), shown: &|_| true, single: false, looks: &[], on: &|_| true });
+        let list = under(&b, pt(MM, MM), 2 * MM, &Look { cache: &cache, active: Some(Layer::Copper(0)), shown: &|_| true, single: false, looks: &[], drawn: &|_| true, on: &|_| true });
         let at = |item| list.iter().position(|u| u.id == 9 && u.item == item).unwrap();
         assert!(at(None) < at(Some(1)), "{list:?}");
     }
@@ -853,7 +861,7 @@ mod tests {
         assert!(shapes.iter().all(|k| match k { Kind::Text(_) => true, s => !hit(s, None, q, 0) }), "the value is clear of the lines");
         let mut cache = BoardPickCache::default();
         cache.update(0, 0, b);
-        let look = Look { cache: &cache, active: Some(Layer::Copper(0)), shown: &|_| true, single: false, looks: &[], on: &|_| true };
+        let look = Look { cache: &cache, active: Some(Layer::Copper(0)), shown: &|_| true, single: false, looks: &[], drawn: &|_| true, on: &|_| true };
         assert_eq!(under(b, q, 0, &look).first().map(|u| u.id), Some(id));
     }
 

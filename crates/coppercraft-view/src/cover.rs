@@ -46,7 +46,7 @@ impl Cover {
         let mut solid = vec![];
         let mut take = |k: &Kind| {
             let copper = matches!(layer_of(k), Layer::Copper(_) | Layer::Plane(_)) || matches!(k, Kind::Pad(_) | Kind::Via(_));
-            if copper && paints(k, q) && opaque(k, look) {
+            if copper && (look.drawn)(k) && paints(k, q) && opaque(k, look) {
                 solid.push(k.clone());
             }
         };
@@ -89,7 +89,8 @@ impl BoardPickCache {
             let depth = cover.as_ref().map_or(0, |c| c.order.len() - c.height(l).min(c.order.len()));
             ((look.shown)(l) && !hidden).then(|| if current { 0 } else { 1 + depth.min(250) as u8 })
         };
-        self.copper_at(b, q, 0, &rank).or_else(|| self.copper_at(b, q, tol, &rank))
+        let at = |tol| self.under_drawn(b, q, tol, look.drawn).filter_map(|(l, net, ..)| Some((rank(l)?, net))).min_by_key(|x| x.0).map(|x| x.1);
+        at(0).or_else(|| at(tol))
     }
 }
 
@@ -124,13 +125,22 @@ mod tests {
         let mut cache = BoardPickCache::default();
         cache.update(0, 0, &b);
         let looks = [TOP, INNER, BOTTOM].map(|l| LayerLook::new(l, Color32::from_rgba_unmultiplied(200, 0, 0, alpha), !hidden.contains(&l)));
-        let look = Look { cache: &cache, active: Some(active), shown: &|l| !hidden.contains(&l), single: false, looks: &looks, on: &|_| true };
+        let look = Look { cache: &cache, active: Some(active), shown: &|l| !hidden.contains(&l), single: false, looks: &looks, drawn: &|_| true, on: &|_| true };
         let list = pick::under(&b, q, MM / 10, &look).iter().map(|u| u.id).collect();
         (list, cache.seen_net(&b, q, MM / 10, &look).flatten().map(|n| n.0))
     }
 
     fn at(items: &[Item], q: Point, active: Layer) -> (Vec<u64>, Option<u32>) {
         seen(items, q, active, 255, &HashSet::new())
+    }
+
+    #[test]
+    fn the_net_of_a_hidden_kind_is_not_taken() {
+        let b = Board { items: vec![track(1, TOP, MM).into()].into(), ..Default::default() };
+        let mut cache = BoardPickCache::default();
+        cache.update(0, 0, &b);
+        let look = Look { cache: &cache, active: Some(TOP), shown: &|_| true, single: false, looks: &[], drawn: &|_| false, on: &|_| true };
+        assert_eq!(cache.seen_net(&b, pt(0, 0), 10_000, &look), None);
     }
 
     #[test]
