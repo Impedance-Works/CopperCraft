@@ -2,6 +2,8 @@
 
 **Save and output.** `project.save {"path": "led.ccprj"}`, then `export.gerbers {"board": 0, "dir": "gerbers"}` or
  `outjob.run {"board": 0}` (Gerbers, drill, job file, readme and fab drawing PDF zipped; BOM, pick-and-place and assembly drawing PDF; schematic PDF; `dir` defaults to the saved project's Project Outputs folder). With more than one board or panel in the project, each output folder and zip gets the board's name added.
+ In the desktop app, File > Fabrication Outputs > Gerber X2 Files opens the export preview for these Gerber X2 layers and
+ drill files only, into the project's output folder; Gerber Files there runs the whole default Export Set.
  Blind and buried vias are drilled from their own files (`<board>-L1-L2.drl`, IPC-2581 layer `Drill_L1-L2`), never in
  the PTH file. They cost more and not every fab offers them: use through vias unless the design needs them.
  A via on a layer the stack does not have refuses the Gerber, drill, IPC-2581 and KiCad exports and names the via:
