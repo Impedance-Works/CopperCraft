@@ -924,7 +924,7 @@ mod tests {
         s.session.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
         s.rebuild_docs();
         let select = |s: &mut Shell, ds: &[&str]| {
-            let items: Vec<Value> = ds.iter().map(|d| {
+            let items: Vec<serde_json::Value> = ds.iter().map(|d| {
                 let id = s.session.project.boards[0].components.iter().find(|c| c.designator == *d).unwrap().id.0;
                 json!({"in": "board", "board": 0, "id": id})
             }).collect();
