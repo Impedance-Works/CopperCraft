@@ -217,3 +217,20 @@ fn body_standoff_cannot_be_negative() {
     let e = s.run("part.body.set", json!({"part": "B", "body": 1, "standoff": "-1mm"})).unwrap_err().to_string();
     assert!(e.contains("zero or more"), "{e}");
 }
+
+#[test]
+fn builtin_parts_whose_id_has_a_slash_open_as_a_copy_without_one() {
+    let mut s = coppercraft_engine::session();
+    let o = s.run("part.open", json!({"part": "MCP1700T-3302E/TT"})).unwrap();
+    assert_eq!(o["part"], "MCP1700T-3302E-TT-EDIT");
+    assert_eq!(o["copy"], true);
+    assert_eq!(s.editing[0].id, "MCP1700T-3302E-TT-EDIT");
+
+    let mut t = coppercraft_engine::session();
+    let mut old = t.library.get("MCP1700T-3302E/TT").unwrap().clone();
+    old.id = "MCP1700T-3302E/TT-EDIT".into();
+    t.library.parts.push(old);
+    let o = t.run("part.open", json!({"part": "MCP1700T-3302E/TT"})).unwrap();
+    assert_eq!(o["part"], "MCP1700T-3302E/TT-EDIT");
+    assert_eq!(o["existing_copy_of"], "MCP1700T-3302E/TT");
+}

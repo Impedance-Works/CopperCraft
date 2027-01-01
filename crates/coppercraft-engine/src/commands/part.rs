@@ -29,6 +29,11 @@ pub(super) fn check_id(id: &str) -> Result<()> {
     Ok(())
 }
 
+/// The id a built-in part's editable copy gets: `<id>-EDIT`, with slashes or quotes as `-`.
+fn edit_copy_id(id: &str) -> String {
+    format!("{id}-EDIT").replace(['/', '\\', '"'], "-")
+}
+
 /// The open part `id` (part.open or part.new first).
 pub fn open_part<'a>(s: &'a mut Session, id: &str) -> Result<&'a mut Part> {
     let names = s.editing.iter().map(|p| p.id.clone()).collect::<Vec<_>>().join(", ");
@@ -339,7 +344,7 @@ cmd!(PART_NEW, "part.new", "New Component", "Start a new, empty part in the symb
         Ok(out)
     });
 
-cmd!(PART_OPEN, "part.open", "Edit Component", "Open a part in the symbol and footprint editor: a library part by id (`part`), or a part inside a .cclib file (`path`, with `part` naming it unless the file holds one). A built-in part opens as an editable copy named `as` (without slashes or quotes; default <id>-EDIT), since built-ins cannot change; when <id>-EDIT was saved before, that copy opens in place (`existing_copy_of`), so its edits are kept. A project part is edited in place. Nothing changes until part.save.", edits: true,
+cmd!(PART_OPEN, "part.open", "Edit Component", "Open a part in the symbol and footprint editor: a library part by id (`part`), or a part inside a .cclib file (`path`, with `part` naming it unless the file holds one). A built-in part opens as an editable copy named `as` (without slashes or quotes; default <id>-EDIT, with any slash in <id> as -), since built-ins cannot change; when <id>-EDIT was saved before, that copy opens in place (`existing_copy_of`), so its edits are kept. A project part is edited in place. Nothing changes until part.save.", edits: true,
     example: json!({"part": "RES-0603", "as": "RES-0603-WIDE"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -348,7 +353,10 @@ cmd!(PART_OPEN, "part.open", "Edit Component", "Open a part in the symbol and fo
         let builtin = |s: &Session, id: &String| !s.project_parts.contains(id) && !s.pinned.contains_key(id);
         // A built-in already edited: its saved copy, not a fresh one whose save would replace it.
         let edited = a.part.as_deref().filter(|_| a.path.is_none() && a.new_id.is_none()).and_then(|id| s.library.get(id)).filter(|p| builtin(s, &p.id))
-            .and_then(|p| Some((p.id.clone(), s.library.get(&format!("{}-EDIT", p.id))?.id.clone())));
+            .and_then(|p| {
+                let copy = s.library.get(&edit_copy_id(&p.id)).or_else(|| s.library.get(&format!("{}-EDIT", p.id)))?;
+                Some((p.id.clone(), copy.id.clone()))
+            });
         let mut part = match (&a.part, &a.path) {
             (id, Some(path)) => {
                 let mut all = coppercraft_parts::cclib::load(path).map_err(|e| Error::Refused(format!("cannot read {}: {e}", path.display())))?;
@@ -365,7 +373,7 @@ cmd!(PART_OPEN, "part.open", "Edit Component", "Open a part in the symbol and fo
         };
         let pinned = (a.path.is_none() && !s.project_parts.contains(&part.id)).then(|| s.pinned.get(&part.id).cloned()).flatten();
         let builtin = a.path.is_none() && edited.is_none() && builtin(s, &part.id);
-        let new_id = a.new_id.as_deref().map(str::trim).map(str::to_string).or_else(|| builtin.then(|| format!("{}-EDIT", part.id)));
+        let new_id = a.new_id.as_deref().map(str::trim).map(str::to_string).or_else(|| builtin.then(|| edit_copy_id(&part.id)));
         if let Some(id) = &new_id {
             check_id(id)?;
             if a.new_id.is_some() && s.library.get(id).is_some() {
