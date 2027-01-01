@@ -125,6 +125,13 @@ pub(in crate::shell) fn fields(item: &sch::Item, mm: bool, one: bool) -> Vec<Fie
             let eyed = |name| if one { Ed::Eyed(shown(c, name).is_some()) } else { Ed::Text };
             f(g, "Designator", "designator", eyed("Designator"), c.designator.clone());
             f(g, "Value", "value", eyed("Value"), coppercraft_model::param(&c.params, "Value").unwrap_or_default().to_string());
+            if let Some((generic, choice)) = coppercraft_parts::generics::of_part(&c.lib_ref) {
+                let (package, pinout) = super::generic_props::shown(generic, choice);
+                f(g, "Package", "package", Ed::From(Of::Package), package);
+                if let Some(pinout) = pinout {
+                    f(g, "Pinout", "pinout", Ed::From(Of::Pinout), pinout);
+                }
+            }
             f(g, "Description", "description", Ed::Text, c.description.clone());
             f(g, "Type", "type", Ed::Pick(PART_TYPES), lit(json!(c.attrs.kind.label())));
             f("Library", "Footprint", "footprint", if one { Ed::Opener } else { Ed::Text }, c.footprints.first().cloned().unwrap_or_default());
@@ -345,7 +352,7 @@ mod tests {
         let row = rows.iter().find(|r| r.prop == "colour").unwrap();
         assert_eq!((row.ed, row.now.as_str()), (color(palette::NET_LABEL), ""));
         let lists = crate::shell::props::Lists::default();
-        let look = crate::shell::props::Look { group: 0, id: "test", lists: &lists, mm: false, note: None };
+        let look = crate::shell::props::Look { group: 0, id: "test", lists: &lists, mm: false, note: None, notes: &[] };
         let mut cells: std::collections::HashMap<String, String> = Default::default();
         let mut sets = vec![];
         let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 200.0))), ..Default::default() };

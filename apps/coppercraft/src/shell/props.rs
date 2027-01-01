@@ -7,6 +7,8 @@ pub mod net_len;
 mod speed;
 #[cfg(test)]
 pub mod tests;
+#[cfg(test)]
+mod generic_tests;
 mod sheet;
 pub mod view;
 
@@ -64,6 +66,10 @@ pub enum Of {
     Order,
     /// What a No ERC marker waives.
     Waived,
+    /// The packages of a generic part.
+    Package,
+    /// The pinouts of its current package.
+    Pinout,
 }
 
 /// What the lists of the panel offer: the name and the value a command takes.
@@ -77,6 +83,10 @@ pub struct Lists {
     /// The places in the pour order.
     pub order: Vec<(String, Value)>,
     pub waived: Vec<(String, Value)>,
+    pub packages: Vec<(String, Value)>,
+    pub pinouts: Vec<(String, Value)>,
+    /// The datasheet each pinout was read from, in step with `pinouts`.
+    pub pinout_tips: Vec<String>,
 }
 
 /// One row: its section, label, the property it sets, editor and current value (text for Text, Len
@@ -251,6 +261,8 @@ pub struct Look<'a> {
     pub mm: bool,
     /// A few words under the row of a property.
     pub note: Option<&'a (&'static str, String)>,
+    /// More notes under rows, such as what a generic part waits for.
+    pub notes: &'a [(&'static str, String)],
 }
 
 /// "Start X" and "Start Y" as "Start": two fields that share a row.
@@ -290,6 +302,9 @@ impl Look<'_> {
                 self.line(ui, cells, f, out);
             }
             if let Some((_, note)) = self.note.filter(|note| note.0 == f.prop) {
+                rows::note(ui, note);
+            }
+            for (_, note) in self.notes.iter().filter(|note| note.0 == f.prop) {
                 rows::note(ui, note);
             }
         }
@@ -359,9 +374,15 @@ impl Look<'_> {
                     Of::Boards => &self.lists.boards,
                     Of::Order => &self.lists.order,
                     Of::Waived => &self.lists.waived,
+                    Of::Package => &self.lists.packages,
+                    Of::Pinout => &self.lists.pinouts,
                 };
                 let shown = if mixed { "Mixed" } else { &f.now };
-                if let Some(v) = rows::row(ui, label, tip, |ui| choose(ui, ui.available_width(), shown, list.iter().map(|(n, v)| (n.as_str(), *n == f.now, v)))) {
+                if matches!(of, Of::Package | Of::Pinout) {
+                    if let Some(v) = super::panels::generic_props::choice_row(ui, label, tip, shown, of, self.lists) {
+                        set(f.ed, v);
+                    }
+                } else if let Some(v) = rows::row(ui, label, tip, |ui| choose(ui, ui.available_width(), shown, list.iter().map(|(n, v)| (n.as_str(), *n == f.now, v)))) {
                     set(f.ed, v.clone());
                 }
             }

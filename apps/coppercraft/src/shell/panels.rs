@@ -8,6 +8,7 @@ pub(super) mod dimprops;
 pub(super) use board::layer_looks;
 mod found;
 mod fp_wizard;
+pub(super) mod generic_props;
 pub(super) use fp_wizard::{Wizard, draw_land};
 mod impedance;
 mod components;
@@ -119,6 +120,8 @@ pub enum PcbMode {
 pub struct State {
     /// What Properties shows of the selection, kept while nothing changes.
     pub(super) props: Option<Box<super::props::view::View>>,
+    /// The package picked for a generic part while its pinout is chosen.
+    pub(super) generic_pick: Option<String>,
     /// The same for a board with nothing selected.
     pub(super) board_facts: Option<super::board_panel::Facts>,
     pcb_mode: PcbMode,
@@ -247,6 +250,7 @@ impl State {
         self.lists.iter_mut().for_each(tables::List::forget);
         self.finds.iter_mut().for_each(|f| f.out = None);
         (self.found, self.sheet_tree) = (None, None);
+        self.generic_pick = None;
         self.find.clear();
         (self.libs, self.fp_ask) = Default::default();
         self.fp_from.clear();
