@@ -51,6 +51,11 @@
  Altium function or property it does not have such as `IsBGA` or `InRoom`, a pad, polygon or differential pair class on a board that has none of that
  kind, or a scope that does not parse): that part counts as false, so the rule may match nothing, or with `not` everything. Rewrite the scope with
  nets, net classes, parts, layers or object kinds (`rules.set {"name": "...", "scope1": "InNet('GND')"}`).
+ For a MatchedLengths rule that leaves its nets unchecked, `design.check` names it under `unchecked_lengths`
+ with the reason and fix, and the length tuning commands (`pcb.route.tune_length`, `pcb.tuning.suggest`, `pcb.tuning.apply`,
+ `pcb.tuning.set`, `pcb.tuning.match_target`, `pcb.tools.equalize_net_lengths`) add `unchecked_lengths` notes naming
+ the rule that could not be checked: a scope CopperCraft cannot evaluate does not say which nets it holds, so the note
+ says the rule could not be checked rather than guessing whether the net in hand is in it.
  SolderMaskExpansion and PasteMaskExpansion rules are applied pad by pad, in `export.gerbers` and in `mask_sliver`:
  a pad's own expansion first, else the best priority rule whose scope matches the pad
  (`rules.set {"name": "U1Mask", "kind": "SolderMaskExpansion", "scope1": "InComponent('U1')", "values": {"EXPANSION": "0.02mm"}}`),
@@ -69,6 +74,10 @@
  each failing check carries a `fix`, its `count`, and its first 50 problems; when there are more, `more` says how many, and `"limit": 0` lists them all. Schematic sync covers the value (or the Comment standing in for it), order numbers and DNP: after `sch.set_param` on a
  part that is on the board, run `pcb.update_from_schematic` again. A net with the same pins but another name on the board
  is only a warning (`net_names`); rules and net classes go by name, so update the board before relying on them.
+ `unchecked_lengths` names each MatchedLengths rule CopperCraft could not check, with the reason and what to do
+ next (a scope it cannot evaluate, such as an Altium `InxSignalClass`, or a delay rule whose stack has no Dk):
+ the rule may hold nets that `matched_lengths` does not list. It is a warning, not blocking; rewrite the scope
+ with `rules.set` or set the dielectric Dk (`pcb.stackup.layer`), then run design.check again.
  Read `import_age` even when `ready` is true, as it is only a warning: an older CopperCraft imported this board, or a board on
  the panel, from Altium and may have read its copper or solder mask wrongly. Import the project again before making fab files.
  Changes made here since must then be made again, so tell the user first. The fab exports, `vcs.release` and export sets go ahead.
