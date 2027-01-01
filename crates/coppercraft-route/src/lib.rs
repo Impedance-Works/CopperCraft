@@ -674,11 +674,18 @@ impl InteractiveRoute {
         match k {
             Key::Ob(i) => {
                 let ob = &self.ix.obs[i];
-                // Name the net too: "item 712 (USB_DN1_P)" says which route is in the way.
-                let net = ob.net.and_then(|n| self.board.net_name(n)).map(|n| format!(" ({n})")).unwrap_or_default();
-                ob.key.as_ref().map_or_else(|| "the board edge".to_string(), |k| format!("{k}{net}"))
+                let Some(key) = &ob.key else { return "the board edge".into() };
+                let name = coppercraft_drc::names::brief(&self.board, key);
+                // A pad's name leaves out its net, which says which route is in the way.
+                match ob.net.and_then(|n| self.board.net_name(n)) {
+                    Some(n) if matches!(key, ItemRef::Pad { .. }) => format!("{name} ({n})"),
+                    _ => name,
+                }
             }
-            Key::Wall(i) => format!("moved copper on {}", walls[i].layer.map_or("every layer".to_string(), |l| format!("{:?}", self.ix.world.layers[l]))),
+            Key::Wall(i) => {
+                let layer = walls[i].layer.map(|l| self.ix.world.layers[l].title(self.board.stack.copper_count().max(2)));
+                format!("moved copper on {}", layer.unwrap_or_else(|| "every layer".into()))
+            }
         }
     }
 

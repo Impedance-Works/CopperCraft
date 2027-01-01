@@ -561,7 +561,7 @@ mod tests {
         s.live_move(p(11.7, 10.0));
         let l = s.live.as_ref().expect("routing");
         assert!(!l.prop.reached, "the way round is no way: {:?}", l.prop.tracks);
-        assert_eq!(s.notice, "blocked by U3.4 (GND)");
+        assert_eq!(s.notice, "blocked by Pad U3-4 (GND)");
         let way: f64 = l.prop.tracks.iter().map(|t| t.a.distance(t.b)).sum();
         assert!(way < 3_000_000.0, "the long way round is not drawn: {way}");
     }
