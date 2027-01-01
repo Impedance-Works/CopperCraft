@@ -442,6 +442,8 @@ pub struct Shell {
     msg_lists: msgs_panel::Lists,
     /// The status bar's line about the last import or export, empty when there is nothing to say.
     notice: String,
+    /// A transfer warning's line and when it leaves the status bar on its own.
+    warning_notice: Option<(std::time::Instant, String)>,
     log_view: msgs::LogView,
     /// What the panels that come forward by themselves saw last frame (shell/autopanel.rs).
     auto: autopanel::Auto,
@@ -620,6 +622,7 @@ impl Shell {
             msg_view: Default::default(),
             msg_lists: Default::default(),
             notice: String::new(),
+            warning_notice: None,
             log_view: Default::default(),
             auto: Default::default(),
             layers: default_layers(),
@@ -748,6 +751,7 @@ impl Shell {
         if self.job_running() && command != "app.exit" {
             return;
         }
+        self.clear_warning_notice();
         if command == "app.search_tools" {
             return self.search_open();
         }

@@ -162,6 +162,7 @@ impl Shell {
     /// What follows an engine command: the refreshes, the line in Messages and the notice.
     /// `before`: the project's generation and replacement before it ran.
     pub(super) fn engine_done(&mut self, id: &str, before: (u64, u64), result: Outcome) -> Option<Value> {
+        self.clear_warning_notice();
         self.refresh_project_references(before.0, before.1);
         self.libraries_changed(id);
         // A successful Export Set edit changes a file the editor keeps parsed: read that file again.

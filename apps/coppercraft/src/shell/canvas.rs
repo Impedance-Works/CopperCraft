@@ -5,6 +5,7 @@ use super::*;
 impl Shell {
     pub(super) fn status_bar(&mut self, ui: &mut egui::Ui) {
         self.drop_old_layer_notice();
+        self.expire_warning_notice(ui);
         if self.home.active {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {

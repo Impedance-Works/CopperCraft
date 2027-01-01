@@ -6,6 +6,7 @@ use coppercraft_model::geom::Point;
 use super::panel_parts::CONTROL;
 use super::panel_rows::{NOTE, TEXT};
 use egui::{Align2, Color32, FontId, Sense, Stroke, pos2, vec2};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Sev {
@@ -335,6 +336,8 @@ const ROW: f32 = 20.0;
 const FAILED: &str = " failed: see Messages";
 /// The name a refused save, save as or save copy goes under.
 pub(super) const SAVE: &str = "Save";
+/// How long a transfer warning's line stays in the status bar; its rows stay in Messages.
+const WARNING_NOTICE: Duration = Duration::from_secs(5);
 
 impl Shell {
     /// Every warning in an import's or export's result, listed in the Messages panel, which
@@ -349,6 +352,7 @@ impl Shell {
         let list: Vec<&str> = result["warnings"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).collect();
         if list.is_empty() {
             self.notice.clear();
+            self.warning_notice = None;
             return;
         }
         for (i, w) in list.iter().enumerate() {
@@ -361,8 +365,31 @@ impl Shell {
         }
         let line = format!("{done} with {} warning{}: see Messages", list.len(), if list.len() == 1 { "" } else { "s" });
         self.messages.push(line.clone());
+        self.warning_notice = Some((Instant::now() + WARNING_NOTICE, line.clone()));
         self.notice = line;
         self.show_panel("view.panel.messages");
+    }
+
+    /// A warning's status line goes with the next command; its rows stay in Messages.
+    pub(super) fn clear_warning_notice(&mut self) {
+        if let Some((_, said)) = self.warning_notice.take() {
+            if self.notice == said {
+                self.notice.clear();
+            }
+        }
+    }
+
+    /// Drop a warning's status line once its time is up, and wake when that is.
+    pub(super) fn expire_warning_notice(&mut self, ui: &egui::Ui) {
+        let Some((until, said)) = self.warning_notice.as_ref().map(|(until, said)| (*until, said.clone())) else { return };
+        if self.notice != said {
+            self.warning_notice = None;
+        } else if Instant::now() >= until {
+            self.notice.clear();
+            self.warning_notice = None;
+        } else {
+            ui.ctx().request_repaint_after(until.saturating_duration_since(Instant::now()));
+        }
     }
 
     /// A refused import or export (or Edit Footprint on a board): the reason in full in Messages, which opens, and one status
@@ -529,6 +556,25 @@ pub(super) mod tests {
         shell.transfer_warnings("Imported", "Import", &serde_json::json!({"info": ["one plane was filled"]}));
         assert!(shell.notice.is_empty() && shell.messages.items.len() == log_items + 1);
         assert_eq!(shell.messages.items.last().unwrap().level(), "Info");
+    }
+
+    #[test]
+    fn a_warning_line_goes_on_the_next_command_or_time_and_the_warnings_stay() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        let warns = serde_json::json!({"warnings": ["first", "second"]});
+        shell.transfer_warnings("Exported", "Export", &warns);
+        assert_eq!(shell.notice, "Exported with 2 warnings: see Messages");
+        let rows = shell.messages.design_len();
+        shell.dispatch("app.cancel");
+        assert!(shell.notice.is_empty(), "{}", shell.notice);
+        assert_eq!(shell.messages.design_len(), rows, "the warnings stay in Messages");
+        shell.transfer_warnings("Exported", "Export", &warns);
+        shell.warning_notice = shell.warning_notice.take().map(|(_, said)| (Instant::now() - Duration::from_secs(1), said));
+        let mut out = ctx.run_ui(Default::default(), |ui| shell.status_bar(ui));
+        out.textures_delta.clear();
+        assert!(shell.notice.is_empty(), "{}", shell.notice);
+        assert_eq!(shell.messages.design_len(), rows + 2, "the warnings stay in Messages");
     }
 
     #[test]
