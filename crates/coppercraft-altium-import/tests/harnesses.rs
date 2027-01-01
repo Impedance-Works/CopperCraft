@@ -84,6 +84,17 @@ fn a_new_sheet_has_its_harnesses_where_altium_keeps_them() {
 }
 
 #[test]
+fn harness_types_come_back_from_their_file() {
+    let p = project();
+    let dir = std::env::temp_dir().join(format!("coppercraft-harness-types-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    export_new(&p, &dir).unwrap();
+    let back = import(&dir.join("harnesses.PrjPcb")).unwrap().project;
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(back.harness_types, p.harness_types);
+}
+
+#[test]
 fn an_entry_has_the_harness_type_of_the_sheet_below_it() {
     let mut p = project();
     let mut other = (*p.sheets[1]).clone();
