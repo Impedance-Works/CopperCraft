@@ -202,6 +202,25 @@ fn the_first_font_is_the_system_font() {
     assert_eq!(back.system_font, system_font);
 }
 
+/// A text or pin with no face of its own is written in the sheet's system face, and a part's
+/// designator or comment in the face chosen for it.
+#[test]
+fn part_texts_and_pins_use_the_sheet_system_font_unless_chosen() {
+    let arial = TextFont::TrueType { family: "Arial".into(), bold: false, italic: false };
+    let pin = Pin { number: "1".into(), name: "A".into(), at: Point::ZERO, length: 10 * STEP, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 5 * STEP, name_size: 6 * STEP, hidden_net: None, no_connect: false, own_name: None };
+    let mut c = component(Symbol { pins: vec![pin], ..Default::default() }, 0.0);
+    let bold = TextFont::TrueType { family: "Arial".into(), bold: true, italic: false };
+    coppercraft_model::part_text::set(&mut c, coppercraft_model::part_text::DESIGNATOR_TEXT, &coppercraft_model::part_text::PartText { font: bold, ..Default::default() });
+    let (doc, _) = written("part-fonts", Sheet { system_font: Font { size: 10 * STEP, face: arial }, ..sheet(vec![plain(Kind::Component(c))]) });
+    let value = of(&doc, T::Parameter).into_iter().find(|r| r.get_str("NAME").as_deref() == Some("Value")).unwrap();
+    assert_eq!(font(&doc, value, "FONTID")[..2].join(" "), "Arial 10");
+    let designator = of(&doc, T::Designator)[0];
+    let id = designator.get_str("FONTID").unwrap();
+    assert_eq!(font(&doc, designator, "FONTID")[..2].join(" "), "Arial 10");
+    assert_eq!(doc.objects()[0].get_bool(&format!("BOLD{id}")), Some(true));
+    assert_eq!([font(&doc, of(&doc, T::Pin)[0], "DESIGNATOR_CUSTOMFONTID")[..2].join(" "), font(&doc, of(&doc, T::Pin)[0], "NAME_CUSTOMFONTID")[..2].join(" ")], ["Arial 5", "Arial 6"]);
+}
+
 #[test]
 fn a_standard_paper_size_is_named() {
     let head = |name: &str, s: Sheet| {

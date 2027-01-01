@@ -180,10 +180,21 @@ pub(super) struct W {
 }
 
 impl W {
-    /// Font id (from 1) for text `size` nanometres high in the schematic default (Times New
-    /// Roman): Altium sizes are points of 10 mil.
+    /// Font id (from 1) for text `size` nanometres high in the sheet's system face: what a pin or
+    /// a text that names no face of its own is drawn in. Altium sizes are points of 10 mil.
     pub(super) fn font(&mut self, size: i64) -> i64 {
-        self.font_in(size, &coppercraft_model::pcb::TextFont::Stroke, false)
+        self.text_font(size, None)
+    }
+    /// The font id for text `size` in `font`, else in the sheet's system face.
+    pub(super) fn text_font(&mut self, size: i64, font: Option<&coppercraft_model::pcb::TextFont>) -> i64 {
+        match font {
+            Some(f) => self.font_in(size, f, false),
+            None => {
+                let points = ((size as f64 / 254_000.0).round() as i64).max(1);
+                let base = self.fonts[0].clone();
+                self.face(Face { points, underline: false, rotation: 0, ..base })
+            }
+        }
     }
     /// The font id for a port's, sheet symbol's or the sheet's own font: the first, which is the
     /// system font, for one that has none.
@@ -344,9 +355,20 @@ impl W {
             let t = part_text::get(c, key);
             t.at.is_some() || t.auto || t.size > 0
         };
+        let chosen_face = |name: &str| -> Option<coppercraft_model::pcb::TextFont> {
+            use coppercraft_model::part_text::{self, COMMENT_TEXT, DESIGNATOR_TEXT};
+            let key = match () {
+                _ if name.eq_ignore_ascii_case("Designator") => DESIGNATOR_TEXT,
+                _ if name.eq_ignore_ascii_case(drawn) || name.eq_ignore_ascii_case("Comment") => COMMENT_TEXT,
+                _ => return None,
+            };
+            let font = part_text::get(c, key).font;
+            (!font.is_default()).then_some(font)
+        };
         let place = |w: &mut W, r: R, name: &str| -> R {
+            let chosen = chosen_face(name);
             if let Some(t) = shown(name).filter(|_| !by_hand(name)) {
-                let (font, way) = (w.font(t.size), quarter(f.angle(t.angle)));
+                let (font, way) = (w.text_font(t.size, chosen.as_ref()), quarter(f.angle(t.angle)));
                 let font = w.turned(font, turn(way));
                 return r.at(f.p(t.at)).int("ORIENTATION", way).int("JUSTIFICATION", justification(t.justify)).s("FONTID", font).flag("SHOWNAME", t.show_name);
             }
@@ -358,18 +380,13 @@ impl W {
             };
             match auto {
                 Some(l) => {
-                    let (font, way) = (w.font(l.size), quarter(l.angle));
+                    let (font, way) = (w.text_font(l.size, chosen.as_ref()), quarter(l.angle));
                     let font = w.turned(font, turn(way));
                     r.at(l.at).int("ORIENTATION", way).int("JUSTIFICATION", anchor_justification(l.anchor)).s("FONTID", font)
                 }
                 None => r.at(pl.at).s("FONTID", 1).flag("ISHIDDEN", true),
             }
         };
-        for key in [coppercraft_model::part_text::DESIGNATOR_TEXT, coppercraft_model::part_text::COMMENT_TEXT] {
-            if !coppercraft_model::part_text::get(c, key).font.is_default() {
-                *self.skipped.entry("fonts chosen for part texts").or_default() += 1;
-            }
-        }
         let d = R::new(T::Designator).s("OWNERINDEX", me).s("OWNERPARTID", -1).s("NAME", "Designator").s("COLOR", BLUE).s("READONLYSTATE", 1).s("INDEXINSHEET", -1).s("UNIQUEID", self.unique("", &format!("{seed}/designator"))).text("TEXT", &c.designator);
         let d = place(self, d, "Designator").done();
         self.push(d);
