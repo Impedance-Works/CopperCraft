@@ -2,6 +2,8 @@
 //! a corner, and finishing replays the clicks through the `pcb.route.diff_pair` engine command as
 //! one undo step. What it looks like is in pair_hud.rs.
 
+pub(super) mod ahead;
+
 use super::Shell;
 use super::live_route::{CORNER_IDS, MODES};
 use super::size_pick::Size;
@@ -124,10 +126,12 @@ impl Shell {
         let Some(on) = self.route_start_layer(board) else { return };
         self.notice.clear();
         let opts = self.pair_options();
-        let b = &self.session.project.boards[board];
         let at = PairStart::At(from);
-        let made = InteractivePair::start(b, &at, Some(Layer::Copper(on)), opts.clone()).map(|r| (r, Some(on)));
-        let (r, on) = match made.or_else(|_| InteractivePair::start(b, &at, None, opts.clone()).map(|r| (r, None))) {
+        let mut ready = Some(self.pair_ready(board));
+        let made = InteractivePair::start_on(&mut ready, &at, Some(Layer::Copper(on)), opts.clone()).map(|r| (r, Some(on)));
+        let made = made.or_else(|_| InteractivePair::start_on(&mut ready, &at, None, opts.clone()).map(|r| (r, None)));
+        self.pair_keep_ready(board, ready);
+        let (r, on) = match made {
             Ok(r) => r,
             Err(e) => return self.pair_refused(e),
         };
@@ -206,6 +210,7 @@ impl Shell {
     /// Another tool or board was picked: what was clicked is kept. A pair the board did not take
     /// comes back to where it is on screen.
     pub(super) fn pair_sync(&mut self) {
+        self.pair_ahead();
         let running = self.job_running();
         let Some(l) = self.live_pair.as_mut() else { return };
         let board = l.board;
