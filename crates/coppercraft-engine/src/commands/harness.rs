@@ -61,7 +61,7 @@ cmd!(SCH_HARNESS_CONNECTOR, "sch.place.harness_connector", "Harness Connector", 
         Ok(json!({"id": r["id"], "entries": count, "exit": exit, "entry_points": pts}))
     });
 
-cmd!(SCH_HARNESS_ENTRY, "sch.place.harness_entry", "Harness Entry", "Add an entry `name` to the harness connector `id` on `sheet`. `offset` runs down the entry edge from the connector's top (or along it from the left edge); it defaults to the next free slot, and the connector grows to fit.", edits: true,
+cmd!(SCH_HARNESS_ENTRY, "sch.place.harness_entry", "Harness Entry", "Add an entry `name` to the harness connector `id` on `sheet`. `offset` runs down the entry edge from the connector's top (or along it from the left edge); it defaults to the next free slot, and the connector grows to fit, bringing anything on its exit along.", edits: true,
     example: json!({"sheet": 0, "id": 12, "name": "IRQ"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -90,10 +90,28 @@ cmd!(SCH_HARNESS_ENTRY, "sch.place.harness_entry", "Harness Entry", "Add an entr
         }
         c.entries.push(sch::HarnessEntry { name: a.name, offset });
         let new_exit = coppercraft_connect::harness::exit_point(c);
-        // Growing moves the exit; a harness that ended on it follows.
+        let d = new_exit - old_exit;
+        // Growing moves the exit; a harness, port or sheet entry on it follows.
         for i in &mut sh.items {
-            if let sch::Kind::SignalHarness { points, .. } = &mut i.kind {
-                points.iter_mut().filter(|p| p.distance(old_exit) < 1.0).for_each(|p| *p = new_exit);
+            match &mut i.kind {
+                sch::Kind::SignalHarness { points, .. } => points.iter_mut().filter(|p| p.distance(old_exit) < 1.0).for_each(|p| *p = new_exit),
+                sch::Kind::Port(p) => {
+                    if coppercraft_connect::port_ends(p).iter().any(|q| q.distance(old_exit) < 1.0) {
+                        p.at = p.at + d;
+                    }
+                }
+                sch::Kind::SheetSymbol(ss) => {
+                    let (at, size) = (ss.at, ss.size);
+                    for e in &mut ss.entries {
+                        if coppercraft_model::contact::on_edge(at, size, e.side, e.offset).distance(old_exit) < 1.0 {
+                            match e.side {
+                                sch::Side::Left | sch::Side::Right => e.offset -= d.y,
+                                sch::Side::Top | sch::Side::Bottom => e.offset += d.x,
+                            }
+                        }
+                    }
+                }
+                _ => {}
             }
         }
         Ok(json!({"offset": offset}))
@@ -150,5 +168,26 @@ mod tests {
         assert!(kinds(&s.run("sch.erc", json!({})).unwrap()).contains(&"harness_dangling".to_string()));
         let e = s.run("sch.place.harness_connector", json!({"sheet": 0, "at": [0, 0], "type": "NOPE"})).unwrap_err().to_string();
         assert!(e.contains("sch.harness.type"), "{e}");
+    }
+
+    #[test]
+    fn adding_an_entry_keeps_a_port_on_the_exit_joined() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Child"})).unwrap();
+        s.run("sch.harness.type", json!({"name": "SPI", "signals": ["SCK", "MOSI"]})).unwrap();
+        let b = s.run("sch.place.harness_connector", json!({"sheet": 1, "at": ["2000mil", "3000mil"], "type": "SPI", "entries": ["SCK"], "side": "right"})).unwrap();
+        let exit = [b["exit"]["x"].as_i64().unwrap(), b["exit"]["y"].as_i64().unwrap()];
+        s.run("sch.place.port", json!({"sheet": 1, "at": exit, "name": "H", "io": "bidirectional"})).unwrap();
+        s.run("sch.place.harness_connector", json!({"sheet": 0, "at": ["1000mil", "2000mil"], "type": "SPI", "entries": ["SCK"], "side": "right"})).unwrap();
+        s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["3000mil", "2000mil"], "child_sheet": "Child"})).unwrap();
+        s.run("sch.place.signal_harness", json!({"sheet": 0, "points": [["2000mil", "1800mil"], ["3000mil", "1800mil"]]})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "at": ["800mil", "1800mil"], "part": "RES-0603", "designator": "R1"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 1, "at": ["2200mil", "2800mil"], "part": "RES-0603", "designator": "R2"})).unwrap();
+        let n = coppercraft_connect::netlist(&s.project);
+        assert!(n.net_of("R1", "2").is_some() && n.net_of("R1", "2") == n.net_of("R2", "1"), "{n:#?}");
+        s.run("sch.place.harness_entry", json!({"sheet": 1, "id": b["id"], "name": "MOSI"})).unwrap();
+        let n = coppercraft_connect::netlist(&s.project);
+        assert!(n.net_of("R1", "2").is_some() && n.net_of("R1", "2") == n.net_of("R2", "1"), "{n:#?}");
     }
 }
