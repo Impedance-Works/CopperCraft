@@ -638,6 +638,9 @@ impl Shell {
 
     /// A generic changed package or pinout: a part in hand follows it, keeping its rotation.
     pub(super) fn comps_part_swapped(&mut self, generic: &str, old: &str, new: &str) {
+        if self.pn.lib_pick.as_deref() == Some(old) {
+            self.pn.lib_pick = Some(new.to_string());
+        }
         if self.pn.comps.typed.0 == old {
             self.pn.comps.typed.0 = new.to_string();
         }
