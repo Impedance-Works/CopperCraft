@@ -259,16 +259,17 @@ mod tests {
 
     #[test]
     fn no_number_is_made_up_for_a_part_it_does_not_fit() {
+        let number = |id: &str, v: &str| mpn_for(id, v).map(|x| x.1);
         // Only straight 2.54 mm headers are TSW-1xx-07; finer pitches and right angle ones are not.
         for id in ["HDR-1x04-1.27", "HDR-2x05-1.27", "HDR-1x04-RA-2.54"] {
-            assert_eq!(m(id, ""), None, "{id}");
+            assert_eq!(number(id, ""), None, "{id}");
         }
         // Nobody makes a 1 % resistor of a value outside E24 and E96, and none is rounded to one.
         for v in ["1.234k", "10.001k", "12.3k", "99k", "0.5R"] {
-            assert_eq!(m("RES-0603", v), None, "{v}");
+            assert_eq!(number("RES-0603", v), None, "{v}");
         }
         for (v, want) in [("10.7k", "RC0603FR-0710K7L"), ("49.9R", "RC0603FR-0749R9L"), ("9.1k", "RC0603FR-079K1L"), ("976k", "RC0603FR-07976KL"), ("10M", "RC0603FR-0710ML")] {
-            assert_eq!(m("RES-0603", v).as_deref(), Some(want), "{v}");
+            assert_eq!(number("RES-0603", v).as_deref(), Some(want), "{v}");
         }
     }
 
