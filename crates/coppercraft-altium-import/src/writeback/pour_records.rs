@@ -60,7 +60,11 @@ pub(super) fn write_pour(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, net): (&Po
         }
         if now.settings.min_island != was.settings.min_island {
             set_bool(rec, "REMOVEISLANDSBYAREA", true);
-            rec.set("AREATHRESHOLD", &fmt_island(now.settings.min_island));
+            let (area, old) = fmt_island(now.settings.min_island);
+            rec.set("AREATHRESHOLD", &area);
+            if rec.contains("ISLANDAREATHRESHOLD") {
+                rec.set("ISLANDAREATHRESHOLD", &old);
+            }
             any = true;
         }
         if now.outline != was.outline && now.outline.len() >= 3 && !was.outline.is_empty() {
@@ -366,11 +370,12 @@ pub(super) fn as_written(kind: &Kind) -> std::borrow::Cow<'_, Kind> {
     }
 }
 
-/// The area below which a polygon leaves out a piece of copper, in squares of a ten-thousandth of
-/// a mil, the unit `smallest_island` reads. Unset keeps every piece, so it is 0.
-fn fmt_island(min_island: Option<i64>) -> String {
-    let area = min_island.filter(|a| *a > 0).unwrap_or(0);
-    format!("{:.6}", area as f64 / (2.54 * 2.54))
+/// The area below which a polygon leaves out a piece of copper: `AREATHRESHOLD` in squares of a
+/// ten-thousandth of a mil, and `ISLANDAREATHRESHOLD`, which older Altium reads, in squares of a
+/// thousandth. Unset keeps every piece, so both are 0.
+fn fmt_island(min_island: Option<i64>) -> (String, String) {
+    let area = min_island.filter(|a| *a > 0).unwrap_or(0) as f64;
+    (format!("{:.6}", area / (2.54 * 2.54)), format!("{:.0}", area / (25.4 * 25.4)))
 }
 
 /// Append a new pour as a Polygons6 record, with its copper. `stale` is whether that no longer
@@ -385,6 +390,7 @@ pub(super) fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>
         return warn(report, "has fewer than three corners and was not written");
     }
     let tf = |b: bool| if b { "TRUE" } else { "FALSE" };
+    let (area, old_area) = fmt_island(p.settings.min_island);
     let mut kv: Vec<(String, String)> = [
         ("LAYER", layer),
         ("LOCKED", "FALSE".into()),
@@ -404,7 +410,8 @@ pub(super) fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>
         ("MINPRIMLENGTH", "3mil".into()),
         ("SHELVED", tf(stale.is_none()).into()),
         ("REMOVEISLANDSBYAREA", "TRUE".into()),
-        ("AREATHRESHOLD", fmt_island(p.settings.min_island)),
+        ("AREATHRESHOLD", area),
+        ("ISLANDAREATHRESHOLD", old_area),
         ("NAME", crate::pcb::polygon_codes(&p.name)),
         ("POURINDEX", p.order.to_string()),
     ]
