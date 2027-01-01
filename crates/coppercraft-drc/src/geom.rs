@@ -309,9 +309,11 @@ pub fn distance_within(a: &Geo, b: &Geo, limit: f64) -> Option<(f64, Point)> {
     let mut d = best.0 - a.r - b.r;
     let mut at = pt(best.1.0.round() as i64, best.1.1.round() as i64);
     // One shape inside the other's fill: the marker goes on the inner shape (the middle of its
-    // own bounds), not on the outer one's first corner.
-    let b_in_a = !a.rings.is_empty() && b.segs.first().is_some_and(|s| a.filled_contains(s.0));
-    let a_in_b = !b.rings.is_empty() && a.segs.first().is_some_and(|s| b.filled_contains(s.0));
+    // own bounds), not on the outer one's first corner. Every ring is probed, as a shape with
+    // separate loops or a hole can be inside another at any one of them.
+    let probes = |inner: &Geo| inner.rings.iter().filter_map(|r| r.first().copied()).chain(inner.segs.first().map(|s| s.0));
+    let b_in_a = !a.rings.is_empty() && probes(b).any(|p| a.filled_contains(p));
+    let a_in_b = !b.rings.is_empty() && probes(a).any(|p| b.filled_contains(p));
     if (b_in_a || a_in_b) && d > 0.0 {
         d = 0.0;
         let c = if b_in_a { b.core } else { a.core };
