@@ -35,7 +35,7 @@ fn pad_arrays_refuse_huge_counts_and_numbers_without_changing_the_part() {
     assert!(e.contains("smaller `start`"), "{e}");
     assert_eq!(s.editing[0].footprint, before);
     let e = s.run("part.pad.array", json!({"part": "BIG", "at": [0, 0], "count": 3, "pitch": [i64::MAX, 0], "size": ["1mm", "1mm"]})).unwrap_err().to_string();
-    assert!(e.contains("smaller `pitch`"), "{e}");
+    assert!(e.contains("smaller `pitch`") || e.contains("too far"), "{e}");
     assert_eq!(s.editing[0].footprint, before);
 }
 

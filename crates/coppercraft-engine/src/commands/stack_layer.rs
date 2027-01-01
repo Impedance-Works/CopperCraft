@@ -60,6 +60,7 @@ cmd!(PCB_STACKUP_LAYER, "pcb.stackup.layer", "Edit Stack Layer", "Change one lay
         if let Some(n) = &new_name && b.stack.layers.iter().enumerate().any(|(j, l)| j != i && l.is_named(n)) {
             return Err(Error::Refused(format!("another stack layer is already called `{n}`: give this layer a name of its own")));
         }
+        let before = b.thickness();
         let mut plane = None;
         let l = &mut b.stack.layers[i];
         if let Some(t) = &a.thickness {
@@ -111,7 +112,8 @@ cmd!(PCB_STACKUP_LAYER, "pcb.stackup.layer", "Edit Stack Layer", "Change one lay
             c.changed |= was.0 != now.0 || (was.1 != now.1 && !filled);
         }
         let t = b.thickness();
-        if !(200_000..=3_200_000).contains(&t) {
+        // Only an edit that moves the board further out: a thin imported board stays editable.
+        if (t < 200_000 && t < before) || (t > 3_200_000 && t > before) {
             let fix = if t < 200_000 { "thicker" } else { "thinner" };
             return Err(Error::Refused(format!("the board would be {:.2} mm thick; fabs build from 0.2 to 3.2 mm, so make a layer {fix}", to_mm(t))));
         }
@@ -219,6 +221,13 @@ mod tests {
         let e = s.run("pcb.stackup.layer", json!({"board": 0, "layer": "Core", "thickness": "0.01mm"})).unwrap_err().to_string();
         assert!(e.contains("0.2 to 3.2 mm") && e.contains("thicker"), "{e}");
         assert!(s.project.boards[0].thickness() > 1_000_000);
+
+        for l in &mut s.project.boards[0].stack.layers {
+            if l.name == "Core" {
+                l.thickness = 10_000;
+            }
+        }
+        s.run("pcb.stackup.layer", json!({"board": 0, "layer": "Core", "dk": 4.2})).unwrap();
     }
 
     #[test]

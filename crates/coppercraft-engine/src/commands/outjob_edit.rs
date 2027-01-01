@@ -877,7 +877,7 @@ mod tests {
 
     #[test]
     fn an_undo_refused_for_an_outside_change_keeps_its_history() {
-        let (dir, mut s) = project("undo-outside");
+        let (dir, mut s) = project("undo-refused");
         let file = dir.join("JLCPCB.ccoutjob");
         let before = std::fs::read_to_string(&file).unwrap();
         let output = "Validation/Electrical Rules Check";
