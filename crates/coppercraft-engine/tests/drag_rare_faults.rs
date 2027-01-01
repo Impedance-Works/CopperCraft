@@ -105,6 +105,8 @@ fn check_drag(s: &mut Session, picks: &[u64], d: (i64, i64), mode: Option<&str>,
             if let Some(pair) = coppercraft_drc::parted(&before, after, &nets) {
                 panic!("{tag}: the drag pulled {pair:?} apart: {out}");
             }
+            let dot = after.items.iter().find(|i| matches!(i.kind, Kind::Track { a, b, .. } if a == b));
+            assert!(dot.is_none(), "{tag}: the drag left a track with no length: {dot:?}");
             if strict && let Some(pair) = coppercraft_drc::diff_pairs(after).into_iter().next() {
                 let rule = coppercraft_route::pair_rules(after, &pair, Some(Layer::Copper(0))).gap as f64;
                 let gap = pair_gap(after);
