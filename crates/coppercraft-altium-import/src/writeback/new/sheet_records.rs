@@ -190,11 +190,15 @@ impl W {
     fn own_font(&mut self, font: &coppercraft_model::sch::Font) -> i64 {
         if font.is_default() { 1 } else { self.font_in(font.height(), &font.face, false) }
     }
-    /// The font id for text `size` in `font`, else the schematic default.
+    /// The font id for text `size` in `font`, else in the sheet's system face, which is how a text
+    /// that names none is drawn.
     pub(super) fn text_font(&mut self, size: i64, font: Option<&coppercraft_model::pcb::TextFont>) -> i64 {
         match font {
             Some(f) => self.font_in(size, f, false),
-            None => self.font(size),
+            None => {
+                let points = ((size as f64 / 254_000.0).round() as i64).max(1);
+                self.face(Face { points, underline: false, rotation: 0, ..self.fonts[0].clone() })
+            }
         }
     }
     /// The font id for a pin's number or name.

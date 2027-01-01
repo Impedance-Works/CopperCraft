@@ -208,7 +208,7 @@ fn part_text_and_pin_fonts_are_written_back() {
     };
     let mut p = Project::new("P");
     p.sheets.push(Sheet { id: Id(1), name: "Top".into(), file: "Top.SchDoc".into(), size: A4, items: vec![Item { id: Id(2), origin: None, style: Default::default(), kind: Kind::Component(part) }.into()], ..Default::default() }.into());
-    let dir = dir.join("in");
+    let dir = dir.path().join("in");
     export_new(&p, &dir).unwrap();
     let src = dir.join("P.PrjPcb");
     let before = std::fs::read(dir.join("Top.SchDoc")).unwrap();
@@ -225,7 +225,6 @@ fn part_text_and_pin_fonts_are_written_back() {
     let Kind::Component(c) = &read.sheets[0].items[0].kind else { panic!("not a part") };
     assert_eq!(c.shown.as_ref().unwrap()[0].font, Some(new_font.clone()));
     assert_eq!(c.symbol.pins[0].name_font, Some(new_font));
-    _ = std::fs::remove_dir_all(dir.parent().unwrap());
 }
 
 /// In Altium an object that names no font has the system font. Here it keeps the one it had.

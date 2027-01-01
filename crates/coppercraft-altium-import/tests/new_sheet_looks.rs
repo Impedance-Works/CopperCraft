@@ -247,6 +247,31 @@ fn part_text_and_pin_fonts_are_written_to_new_sheets() {
     assert_eq!((&c.symbol.pins[0].name_font, &c.symbol.pins[0].number_font), (&Some(sans), &Some(mono)));
 }
 
+/// A shown text and a pin that name no font draw in the sheet's system font, so they are written
+/// in it, and read back drawing the same.
+#[test]
+fn part_texts_and_pins_with_no_font_are_written_in_the_system_font() {
+    let arial = TextFont::TrueType { family: "Arial".into(), bold: false, italic: false };
+    let pin = Pin {
+        number: "1".into(), name: "A".into(), at: Point::ZERO, length: 10 * STEP, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false,
+        part: 0, number_size: 5 * STEP, name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None,
+    };
+    let c = component(Symbol { pins: vec![pin], ..Default::default() }, 0.0);
+    let mut s = sheet(vec![plain(Kind::Component(c))]);
+    s.system_font = coppercraft_model::sch::Font { size: 10 * STEP, face: arial.clone() };
+    let system = s.system_font.clone();
+    let (doc, back) = written("system-face", s);
+    let value = of(&doc, T::Parameter).into_iter().find(|r| r.get_str("NAME").as_deref() == Some("Value")).unwrap();
+    assert_eq!(font(&doc, value, "FONTID")[..2].join(" "), "Arial 10");
+    assert_eq!(font(&doc, of(&doc, T::Pin)[0], "DESIGNATOR_CUSTOMFONTID")[..2].join(" "), "Arial 5");
+    let Kind::Component(c) = &back.items[0].kind else { panic!("not a part") };
+    for text in c.shown.iter().flatten() {
+        assert_eq!(coppercraft_model::params::param_font(text, &back.system_font.face), arial, "{}", text.name);
+    }
+    assert_eq!(c.symbol.pins[0].number_face(&system), &arial);
+    assert_eq!(c.symbol.pins[0].name_face(&system), &arial);
+}
+
 /// Appended to a sheet that is there, every font number is that sheet's own.
 #[test]
 fn an_object_added_to_a_sheet_names_the_fonts_of_that_sheet() {
