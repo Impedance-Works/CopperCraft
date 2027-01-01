@@ -45,6 +45,11 @@ fn one_sheet_with_a_power_port_and_a_port_on(a: Point, b: Point, net: &str) -> P
     project(sheet(1, "Power", vec![wire(1, a, b), power(2, a, net), port(3, b, net)]))
 }
 
+fn supply(id: u64, name: &str, nets: &[&str]) -> Sheet {
+    let items: Vec<Item> = nets.iter().enumerate().map(|(k, &net)| power(100 + k as u64, pt(1000 * MIL, (1000 + 500 * k as i64) * MIL), net)).collect();
+    sheet(id, name, items)
+}
+
 fn said(warnings: &[String]) -> Vec<&String> {
     warnings.iter().filter(|w| w.contains("power port")).collect()
 }
@@ -58,6 +63,7 @@ fn a_net_with_a_power_port_and_a_port_on_one_sheet_is_named_once() {
     items.push(wire(4, c, d).into());
     items.push(power(5, c, "VIN").into());
     items.push(port(6, d, "VIN").into());
+    p.sheets.push(supply(9, "Supply", &["VIN"]).into());
     let warnings = written_and_imported(&p);
     let found = said(&warnings);
     assert_eq!(found.len(), 1, "{warnings:?}");
@@ -75,10 +81,27 @@ fn a_power_port_beside_a_sheet_entry_made_from_a_port_is_named() {
     let child = sheet(2, "Child", vec![port(1, pt(1000 * MIL, 1000 * MIL), "VIN")]);
     let mut p = project(top);
     p.sheets.push(child.into());
+    p.sheets.push(supply(9, "Supply", &["VIN"]).into());
     let warnings = written_and_imported(&p);
     let found = said(&warnings);
     assert_eq!(found.len(), 1, "{warnings:?}");
     assert!(found[0].contains("VIN") && found[0].contains("Top"), "{}", found[0]);
+}
+
+#[test]
+fn a_net_with_no_power_port_on_another_sheet_says_nothing() {
+    let p = one_sheet_with_a_power_port_and_a_port_on(pt(1000 * MIL, 1000 * MIL), pt(3000 * MIL, 1000 * MIL), "VIN");
+    let warnings = written_and_imported(&p);
+    assert!(said(&warnings).is_empty(), "{warnings:?}");
+}
+
+#[test]
+fn strict_hierarchical_keeps_power_ports_on_their_own_sheet() {
+    let mut p = one_sheet_with_a_power_port_and_a_port_on(pt(1000 * MIL, 1000 * MIL), pt(3000 * MIL, 1000 * MIL), "VIN");
+    p.sheets.push(supply(9, "Supply", &["VIN"]).into());
+    p.params.push(coppercraft_model::Param { name: coppercraft_connect::SCOPE_PARAM.into(), value: "Strict Hierarchical".into() });
+    let warnings = written_and_imported(&p);
+    assert!(said(&warnings).is_empty(), "{warnings:?}");
 }
 
 #[test]
@@ -113,7 +136,8 @@ fn more_than_five_nets_are_one_quiet_line() {
         id += 3;
         y += 500 * MIL;
     }
-    let p = project(sheet(1, "Power", items));
+    let mut p = project(sheet(1, "Power", items));
+    p.sheets.push(supply(9, "Supply", &["V0", "V1", "V2", "V3", "V4", "V5"]).into());
     let warnings = written_and_imported(&p);
     let found = said(&warnings);
     assert_eq!(found.len(), 1, "{warnings:?}");

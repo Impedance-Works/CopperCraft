@@ -526,7 +526,7 @@ pub(crate) fn compile(design: &channels::Design, every: bool) -> (Netlist, board
     out.sort_by(|a, b| a.name.cmp(&b.name));
     joints::split_pins(&out, &mut warnings, &mut about);
     about.extend(noted.into_iter().filter_map(|(w, issue, n)| Some((w, (issue, root_name.get(&uf.find(n))?.clone())))));
-    let port_scope = port_scope::find(&mut uf, &port_scope::Scope { project, names: &names, items: &item_nodes, port_nodes: &port_nodes, entries: &entries, entry_ports: &ports, root_name: &root_name });
+    let port_scope = port_scope::find(&mut uf, &port_scope::Scope { from_altium: by_place, project, names: &names, items: &item_nodes, port_nodes: &port_nodes, entries: &entries, entry_ports: &ports, root_name: &root_name });
     let entries = entry_nodes.into_iter().map(|(key, n)| {
         let root = uf.find(n);
         (key, (root, root_name.get(&root).cloned()))

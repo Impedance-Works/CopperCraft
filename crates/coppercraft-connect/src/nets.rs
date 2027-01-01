@@ -63,7 +63,8 @@ pub struct Netlist {
     #[serde(skip)]
     pub altium_differs: BTreeSet<String>,
     /// Imported Altium nets with a power port and a port (or the sheet entry made from it) on one
-    /// sheet: the net name and sheets, for [`Netlist::port_scope_warnings`].
+    /// sheet and that power port on another sheet too: the net name and sheets, for
+    /// [`Netlist::port_scope_warnings`].
     #[serde(skip)]
     pub port_scope: Vec<(String, Vec<String>)>,
     /// The drawn sheet of each compiled one: a sheet used by several channels is compiled once for
@@ -116,8 +117,9 @@ impl Netlist {
         self.nets.iter().find(|n| n.name == name)
     }
     /// Warnings for imported Altium nets with a power port and a port (or the sheet entry made from
-    /// it) on one sheet: Altium may keep such a net to that sheet while CopperCraft joins every
-    /// power port of its name. One for each net, or one summary when there are more than five.
+    /// it) on one sheet and that power port on another sheet too: Altium may keep such a net to
+    /// that sheet while CopperCraft joins every power port of its name. One for each net, or one
+    /// summary when there are more than five.
     pub fn port_scope_warnings(&self) -> Vec<String> {
         let on = |sheets: &[String]| if sheets.len() == 1 { format!("sheet {}", sheets[0]) } else { format!("sheets {}", sheets.join(", ")) };
         let what = "Altium may keep it to that sheet while CopperCraft joins it to every power port of the name; check that net in Altium's netlist, or remove one of the two";
