@@ -397,6 +397,34 @@ mod tests {
     }
 
     #[test]
+    fn opening_the_same_footprint_twice_gives_one_tab_and_another_library_its_own() {
+        let (mut s, dir) = bench("twice");
+        s.lib_edit_footprint("A");
+        s.lib_edit_footprint("A");
+        assert_eq!(tabs(&s), ["LAND Footprint"]);
+        let mut twin = s.session.library.get("A").unwrap().clone();
+        twin.id = "TWIN".into();
+        twin.footprint.items.pop();
+        let team = dir.join("team.cclib");
+        coppercraft_parts::cclib::save(&team, &[twin]).unwrap();
+        s.session.run("library.add", json!({"path": team})).unwrap();
+        s.lib_edit_footprint("A");
+        s.lib_edit_footprint("TWIN");
+        s.lib_edit_footprint("TWIN");
+        assert_eq!(tabs(&s), ["LAND Footprint", "LAND Footprint"]);
+        let ids: Vec<&str> = s.session.editing.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["footprint:LAND", "footprint:LAND#2"]);
+        let origins: Vec<String> = (0..s.docs.len()).filter_map(|i| s.doc_origin(i)).collect();
+        assert!(origins.iter().any(|o| o.contains("Project")) && origins.iter().any(|o| o.contains("team")), "{origins:?}");
+        let before = s.docs[s.active].key.clone();
+        s.lib_edit_footprint("A");
+        assert_eq!(s.session.editing.len(), 2);
+        assert_eq!(s.docs.len(), 2);
+        assert_ne!(s.docs[s.active].key, before, "opening it again shows its tab");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn find_on_the_board_selects_every_component_with_it() {
         let (mut s, dir) = bench("find");
         for (part, d, x) in [("A", "U1", "0mil"), ("B", "U2", "2000mil"), ("RES-0603", "R1", "4000mil")] {

@@ -236,20 +236,71 @@ fn panel(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, add: impl FnOn
     egui::Panel::top(Id::unique(id)).exact_size(HEIGHT).frame(frame).show(ui, add);
 }
 
-/// The tabs `add` draws, in `rect`; they scroll when they do not fit.
-fn tab_area(ui: &mut Ui, rect: Rect, id: impl std::hash::Hash + std::fmt::Debug, add: impl FnOnce(&mut Ui)) {
-    ui.scope_builder(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)), |ui| {
+/// The size of an arrow button at the end of the tab row.
+const ARROW: f32 = 20.0;
+
+/// Whether tabs are hidden to the left and to the right of the visible part.
+fn hidden_sides(content: f32, width: f32, offset: f32) -> (bool, bool) {
+    let max = (content - width).max(0.0);
+    let off = offset.clamp(0.0, max);
+    (max > 0.5 && off > 0.5, max > 0.5 && off < max - 0.5)
+}
+
+/// The tabs `add` draws, in `rect`; they scroll when they do not fit, with an arrow at each side
+/// that hides more.
+fn tab_area(ui: &mut Ui, rect: Rect, id: impl std::hash::Hash + std::fmt::Debug, add: impl FnOnce(&mut Ui) -> Vec<Rect>) {
+    let key = ui.make_persistent_id(("tabs-scroll", &id));
+    let pending = ui.ctx().data_mut(|d| d.remove_temp::<f32>(key));
+    let out = ui.scope_builder(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)), |ui| {
         ui.shrink_clip_rect(rect);
         // The wheel alone scrolls the tabs; a drag on a tab moves the tab.
         ui.style_mut().always_scroll_the_only_direction = true;
         let source = egui::scroll_area::ScrollSource { drag: egui::scroll_area::DragScroll::Never, ..Default::default() };
-        egui::ScrollArea::horizontal()
+        let mut area = egui::ScrollArea::horizontal()
             .id_salt(id)
             .scroll_source(source)
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .auto_shrink([false, false])
-            .show(ui, |ui| ui.horizontal_centered(add));
-    });
+            .animated(false);
+        if let Some(x) = pending {
+            area = area.horizontal_scroll_offset(x);
+        }
+        area.show(ui, |ui| ui.horizontal_centered(add))
+    }).inner;
+    let tabs = out.inner;
+    let (width, content) = (out.inner_rect.width(), out.content_size.x);
+    let max = (content - width).max(0.0);
+    let offset = out.state.clamped_offset().x.clamp(0.0, max);
+    let (left, right) = hidden_sides(content, width, offset);
+    for (to_right, hidden) in [(false, left), (true, right)] {
+        if !hidden {
+            continue;
+        }
+        let x = if to_right { rect.right() - ARROW / 2.0 - 2.0 } else { rect.left() + ARROW / 2.0 + 2.0 };
+        let r = Rect::from_center_size(pos2(x, rect.center().y), Vec2::new(ARROW, 22.0));
+        let resp = ui.interact(r, key.with(("arrow", to_right)), Sense::click());
+        let hovered = resp.hovered();
+        let tip = if to_right { "Show the tabs to the right" } else { "Show the tabs to the left" };
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, tip));
+        let resp = resp.on_hover_text(tip);
+        let t = Tokens::get();
+        let p = ui.painter();
+        p.rect_filled(r, 5.0, if hovered { t.hover } else { ui.visuals().panel_fill });
+        let ink = if hovered { t.text } else { ui.visuals().weak_text_color() };
+        icons::paint(p, Rect::from_center_size(r.center(), Vec2::splat(14.0)), if to_right { "_tab_right" } else { "_tab_left" }, ink);
+        if resp.clicked() {
+            let view = out.inner_rect;
+            let target = if to_right {
+                tabs.iter().find(|tab| tab.right() > view.right() + 0.5).map(|tab| offset + (tab.right() - view.right()) + 2.0)
+            } else {
+                tabs.iter().rev().find(|tab| tab.left() < view.left() - 0.5).map(|tab| offset - (view.left() - tab.left()) - 2.0)
+            };
+            if let Some(x) = target {
+                ui.ctx().data_mut(|d| d.insert_temp(key, x.clamp(0.0, max)));
+                ui.ctx().request_repaint();
+            }
+        }
+    }
 }
 
 impl Shell {

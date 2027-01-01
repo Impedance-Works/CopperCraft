@@ -369,13 +369,24 @@ fn library_file(s: &Session, name: &str) -> Result<PathBuf> {
     }
 }
 
-cmd!(FOOTPRINT_OPEN, "footprint.open", "Edit Footprint", "Open a library footprint in the footprint editor by itself, under the id `footprint:NAME`, which the part.pad, part.graphic and part.body commands take as `part`. `library`, or `part` (a part that links to it), says which when several have the name. `parts` in the answer are the parts that link to it: footprint.save changes them all. A built-in footprint opens as a copy for the project's library named `as` (default NAME-EDIT). Nothing changes until footprint.save; part.close closes it.", edits: true,
+cmd!(FOOTPRINT_OPEN, "footprint.open", "Edit Footprint", "Open a library footprint in the footprint editor by itself, under the id `footprint:NAME`, which the part.pad, part.graphic and part.body commands take as `part`. `library`, or `part` (a part that links to it), says which when several have the name. A footprint of that name already open from the same library opens its tab (`already_open`); one from another library gets its own tab and id (`footprint:NAME#2`, then `#3`, and so on) and saves there. `parts` in the answer are the parts that link to it: footprint.save changes them all. A built-in footprint opens as a copy for the project's library named `as` (default NAME-EDIT). Nothing changes until footprint.save; part.close closes it.", edits: true,
     example: json!({"footprint": "R_0603_1608Metric", "library": "Built-in", "part": "RES-0603", "as": "R_0603-WIDE"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { #[serde(flatten)] which: Which, #[serde(rename = "as")] new_name: Option<String> }
         let mut a: A = params("footprint.open", v)?;
-        let open = |s: &Session, name: &str| s.editing.iter().find(|p| p.id.eq_ignore_ascii_case(&id_of(name))).map(summary);
+        let open = |s: &Session, name: &str| s.editing.iter().find(|p| is_footprint(&p.id) && p.footprint.name.eq_ignore_ascii_case(name)).map(summary);
+        let open_at = |s: &Session, name: &str, file: Option<&Path>, footprint: &pcb::Footprint| {
+            s.editing.iter().position(|p| {
+                is_footprint(&p.id) && p.footprint.name.eq_ignore_ascii_case(name)
+                    && s.footprint_base.get(&p.id).is_some_and(|b| b.as_ref() == Some(footprint))
+                    && match (super::part_fp::save_path(s, &p.id), file) {
+                        (Some(a), Some(b)) => same_file(&a, b),
+                        (None, None) => true,
+                        _ => false,
+                    }
+            })
+        };
         if a.new_name.is_none() && a.which.library.is_none() && a.which.part.is_none()
             && let Some(mut out) = open(s, bare(a.which.footprint.trim()))
         {
@@ -412,15 +423,16 @@ cmd!(FOOTPRINT_OPEN, "footprint.open", "Edit Footprint", "Open a library footpri
             s.editing.push(part);
             return Ok(out);
         }
-        let part = stand_in(e.footprint.clone());
-        if let Some(open) = s.editing.iter().find(|p| p.id.eq_ignore_ascii_case(&part.id)) {
-            let here = super::part_fp::save_path(s, &open.id);
-            if here.zip(e.file.as_ref()).is_some_and(|(a, b)| !same_file(&a, b)) || s.footprint_base.get(&open.id).is_some_and(|b| b.as_ref() != Some(&e.footprint)) {
-                return Err(Error::Refused(format!("another footprint named {} is open, or it changed in the library since; save or close that one first (part.close {{\"part\": \"{}\"}})", e.footprint.name, open.id)));
-            }
-            let mut out = summary(open);
+        let target = e.file.clone().or_else(|| s.project_lib_path());
+        if let Some(i) = open_at(s, &e.footprint.name, target.as_deref(), &e.footprint) {
+            let mut out = summary(&s.editing[i]);
             out["already_open"] = json!(true);
             return Ok(out);
+        }
+        let base = id_of(&e.footprint.name);
+        let mut part = stand_in(e.footprint.clone());
+        if s.editing.iter().any(|p| p.id.eq_ignore_ascii_case(&base)) {
+            part.id = (2..).map(|n| format!("{base}#{n}")).find(|id| s.editing.iter().all(|p| !p.id.eq_ignore_ascii_case(id))).expect("a free footprint tab id");
         }
         s.part_files.remove(&part.id);
         if let Some(f) = &e.file {
@@ -684,23 +696,24 @@ cmd!(PART_FOOTPRINT_COPY, "part.footprint.copy", "Make a Copy for This Part Only
             }
         };
         let drawn = if a.edits {
-            let shared = s.editing.iter().find(|q| q.id.eq_ignore_ascii_case(&id_of(&old))).filter(|q| {
+            let shared = s.editing.iter().find(|q| is_footprint(&q.id) && q.footprint.name.eq_ignore_ascii_case(&old)).filter(|q| {
                 super::part_fp::save_path(s, &q.id).zip(super::part_fp::save_path(s, &id)).is_none_or(|(a, b)| same_file(&a, &b))
             });
-            Some(shared.ok_or_else(|| Error::Refused(format!("{old} is not open on its own, so it has no edits to take; leave out `edits`, or open it with footprint.open {{\"footprint\": \"{old}\", \"part\": \"{id}\"}}")))?.footprint.clone())
+            let shared = shared.ok_or_else(|| Error::Refused(format!("{old} is not open on its own, so it has no edits to take; leave out `edits`, or open it with footprint.open {{\"footprint\": \"{old}\", \"part\": \"{id}\"}}")))?;
+            Some((shared.id.clone(), shared.footprint.clone()))
         } else {
             None
         };
         let p = super::part::open_part(s, &id)?;
-        if let Some(f) = drawn.filter(|f| *f != p.footprint) {
+        if let Some(f) = drawn.as_ref().map(|(_, f)| f.clone()).filter(|f| *f != p.footprint) {
             p.footprint = f;
             p.verified = None;
             p.checked_against.clear();
         }
         p.footprint.name = name;
         let mut out = super::part::summary(p);
-        if a.edits {
-            s.editing.retain(|q| !q.id.eq_ignore_ascii_case(&id_of(&old)));
+        if let Some((shared, _)) = drawn {
+            s.editing.retain(|q| q.id != shared);
             crate::autosave::parts_changed(s);
         }
         out["copy_of"] = json!(old);
