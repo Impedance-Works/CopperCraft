@@ -275,6 +275,22 @@ fn a_standard_paper_size_is_named() {
     assert_eq!(head("zoned", zoned), ["T", "no SHEETSTYLE", "no WORKSPACEORIENTATION"]);
 }
 
+/// The templates Altium reads from its border flags survive a new export, with or without the
+/// border lines.
+#[test]
+fn sheet_templates_survive_a_new_export() {
+    for (template, hide_border) in [("Standard", false), ("Standard", true), ("Edge Border", false), ("None", false)] {
+        let mut s = sheet(vec![]);
+        s.template = template.into();
+        s.frame.hide_border = hide_border;
+        let (doc, back) = written("templates", s);
+        assert_eq!((back.template.as_str(), back.frame.hide_border), (template, hide_border));
+        let h = &doc.objects()[0];
+        assert_eq!(h.get_bool("BORDERON").unwrap_or(false), template != "None" && !hide_border);
+        assert_eq!(h.get_bool("TITLEBLOCKON").unwrap_or(false), template == "Standard");
+    }
+}
+
 /// Appended to a sheet that is there, every font number is that sheet's own.
 #[test]
 fn an_object_added_to_a_sheet_names_the_fonts_of_that_sheet() {
