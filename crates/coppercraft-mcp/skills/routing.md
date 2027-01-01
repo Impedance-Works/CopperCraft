@@ -59,7 +59,9 @@ and design.check blocks (`matched_lengths`, message "pair USB: ...") when a pair
 that: one such rule checks each pair on its own. Without `CHECKNETSINDIFFPAIR` a MatchedLengths rule is a group (on a net
 class or a bus): every net under it must be within the tolerance of the longest. To match by time instead, give
 `"DELAYTOLERANCE": "5ps"` in place of `TOLERANCE`: each track counts at the speed of its layer and width, worked out from
-the layer stack (every dielectric needs a Dk, `pcb.stackup.layer`), and vias are not counted. Altium rules in delay units come in this way. A net can fall under both a skew
+the layer stack (every dielectric needs a Dk, `pcb.stackup.layer`), and each via or plated through hole used to change layer adds
+an estimate of the time through the board between those layers from the dielectrics' Dk; it ignores the via's own capacitance,
+so treat the via time as an estimate. Altium rules in delay units come in this way. A net can fall under both a skew
 rule and a group rule; both are checked; `diff_pairs` in its result
 lists every routed pair. It also warns (`diff_pair_geometry`, not blocking) when a pair's tracks are off the
 DiffPairsRouting width, its side-by-side runs off the rule's gap (both set the impedance; runs wider than the gap,

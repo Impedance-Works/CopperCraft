@@ -29,7 +29,7 @@
  nothing and still keeps the Width rule off its tracks; once a board has any pair of its own (`pcb.diff_pair.set`), nets only named like
  a pair are judged by the Width rule: `pcb.diff_pair.set {"auto": true}` adds them), `matched_length` (a net shorter than the longest under its MatchedLengths rule by
  more than the tolerance, measured as `net_length` is; for a rule with DELAYTOLERANCE, a net whose signal arrives too long before the slowest one's,
- over the same copper without the vias' height. A stack without a Dk gives an `unchecked_scope` warning instead),
+ over its copper and the estimated time through its vias, which ignores a via's own capacitance. A stack without a Dk gives an `unchecked_scope` warning instead),
  `missing_layer` (tracks, polygons, regions, text or one-sided pads on a copper layer the stack does not have, one for each layer
  and kind of object: no fab file has them; the message says how to give the board that layer again),
  `import_loss` (pads or vias of the Altium file that CopperCraft cannot hold, such as a square hole or a size for each
