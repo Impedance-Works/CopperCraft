@@ -117,7 +117,7 @@ fn the_records_stay_as_they_are_in_the_file_they_came_from() {
     assert_eq!(stream(&dir.join("deleted/Board.PcbDoc")), was);
 
     // A board an older version imported has none, and that is no change.
-    p.boards[0].imported -= 1;
+    p.boards[0].imported = coppercraft_altium_import::DIMENSION_REV - 1;
     let r = export(&p, &src, &dir.join("old")).unwrap();
     assert!(r.deleted.is_empty() && r.warnings.is_empty(), "{:?}", r.warnings);
     assert_eq!(stream(&dir.join("old/Board.PcbDoc")), was);
