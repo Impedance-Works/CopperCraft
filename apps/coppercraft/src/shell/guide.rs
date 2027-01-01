@@ -8,17 +8,17 @@ use eframe::egui;
 
 /// (title, command, editor, what to do)
 const STEPS: [(&str, &str, Context, &str); 11] = [
-    ("Start a project", "app.new.project", Context::Schematic, "Give it a name and click Create. You get a folder with a schematic and a board, and every save is kept as a revision."),
+    ("Start a project", "app.new.project", Context::Schematic, "Give it a name and click Create. You get a folder with a schematic and a board, and History can save revisions."),
     ("Place parts", "sch.place.part", Context::Schematic, "Pick a part in the Components panel, then click on the sheet to drop it. Space rotates it, Esc stops placing."),
     ("Wire them up", "sch.place.wire", Context::Schematic, "Click a pin, click once at each corner, and finish on the other pin. Right-click or Esc ends the wire."),
     ("Send the design to the board", "sch.design.update_pcb", Context::Schematic, "The footprints land beside the board, joined by thin lines (the ratsnest) that show what must connect."),
     ("Draw the board shape", "pcb.design.board_shape.define_from_rectangle", Context::Pcb, "Open the board tab, then click two opposite corners. This outline is the board the fab cuts out."),
     ("Place the parts on the board", "edit.rotate", Context::Pcb, "Drag each part inside the outline. To turn one, select it and use Rotate Selection. Short ratsnest lines make routing easier."),
-    ("Route the tracks", "pcb.route.interactive", Context::Pcb, "Click a pad, click at each corner, and finish on the pad the ratsnest points to. The status bar counts what is still unrouted."),
+    ("Route the tracks", "pcb.route.interactive", Context::Pcb, "Click a pad, click at each corner, and finish where the ratsnest line ends. The status bar counts what is still unrouted."),
     ("Pour copper", "pcb.place.polygon_pour", Context::Pcb, "Choose the net (usually GND) in Properties, click the corners around the board, then click the first one again or press Enter to close it and fill. When copper near it changes, the status bar says how many pours are out of date: click that to refill them, or use Tools > Polygon Pours > Repour All (T, G, A)."),
-    ("Check the design", "pcb.drc.run", Context::Pcb, "Problems are listed in Messages; click one to jump to it. Fix them until it says no violations."),
+    ("Check the design", "pcb.drc.run", Context::Pcb, "Problems are listed in Messages; double-click one to jump to it. Fix them until it says no violations."),
     ("Add the JLCPCB export set", "template.outjob.jlcpcb", Context::Pcb, "This adds JLCPCB.ccoutjob to the project: Gerbers, drill, BOM and pick and place in the shapes JLCPCB asks for. For another fab choose Custom instead."),
-    ("Make the fab files", "project.output_jobs", Context::Pcb, "Open the Export Set file (Project > Export Sets, or Settings > Export Sets in Projects) and click Run All in its tab. The files and a zip to upload land in Project Outputs beside the project."),
+    ("Make the fab files", "project.output_jobs", Context::Pcb, "Open the Export Set file (Project > Export Sets, or Settings > Export Sets in Projects) and click Generate All. By default the files and a zip to upload land in Project Outputs beside the project."),
 ];
 
 /// "Place > Part" for a command in a menu tree.

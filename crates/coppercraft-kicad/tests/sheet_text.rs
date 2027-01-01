@@ -6,7 +6,7 @@ use coppercraft_kicad::sexpr::{self, Node};
 use coppercraft_model::geom::{Placement, Rect, mm, pt};
 use coppercraft_model::sch::{self, Kind, Sheet, component_labels_in, label_rect};
 use coppercraft_model::{Id, Project};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const HEIGHT: f64 = 210.0;
 
@@ -17,7 +17,7 @@ fn one_sheet(items: Vec<sch::Item>) -> Project {
     p
 }
 
-fn write(p: &Project, tag: &str) -> (PathBuf, Node) {
+fn write(p: &Project, tag: &str) -> (TempDir, Node) {
     let dir = temp_dir(tag);
     let files = coppercraft_kicad::write_project(p, &dir, "demo").unwrap();
     let text = std::fs::read_to_string(&files.root_sheet).unwrap();
@@ -56,7 +56,7 @@ fn turned() -> Project {
         c.placement = Placement { at, rotation: 90.0 * (k % 4) as f64, mirror: k % 8 >= 4 };
         if k >= 8 {
             // Text set by hand in the symbol's own frame, by its corners.
-            let text = |name: &str, x: f64, y: f64, angle: f64, justify| coppercraft_model::params::ParamText { name: name.into(), at: pt(mm(x), mm(y)), angle, justify, size: 0, show_name: false };
+            let text = |name: &str, x: f64, y: f64, angle: f64, justify| coppercraft_model::params::ParamText { name: name.into(), at: pt(mm(x), mm(y)), angle, justify, size: 0, show_name: false, font: None };
             c.shown = Some(vec![text("Designator", -2.0, 3.0, 0.0, sch::Justify::BottomLeft), text("Comment", 4.0, -3.0, 90.0, sch::Justify::TopRight)]);
         }
         items.push(item(k + 1, Kind::Component(c)));
@@ -67,13 +67,12 @@ fn turned() -> Project {
 #[test]
 fn kicad_shows_part_text_where_our_sheet_does_at_every_turn() {
     let Some(cli) = kicad_cli() else {
-        eprintln!("kicad-cli not found, skipping");
+        coppercraft_skips::skip("kicad_shows_part_text_where_our_sheet_does_at_every_turn", "kicad-cli");
         return;
     };
     let p = turned();
     let (dir, _) = write(&p, "turned");
     let svg = svg(&cli, &dir);
-    std::fs::remove_dir_all(&dir).ok();
     let mut wrong = String::new();
     for i in &p.sheets[0].items {
         let Kind::Component(c) = &i.kind else { continue };
@@ -131,8 +130,7 @@ fn plain_labels_have_no_box_and_global_ones_are_off_the_wire() {
     }
     // A global label on a sloped wire stays where it was or goes to an end, never along the slope.
     items.extend([wire(71, at(200.0, 20.0), at(231.0, 27.0)), label(72, at(215.5, 23.5), "SLOPE"), label(73, at(231.0, 27.0), "OTHER")]);
-    let (dir, sheet) = write(&one_sheet(items), "one-global");
-    std::fs::remove_dir_all(dir).ok();
+    let (_dir, sheet) = write(&one_sheet(items), "one-global");
     let found = |name| labels(&sheet, name).into_iter().map(|(k, x, y, a, j)| (k, x.round(), y.round(), a, j)).collect::<Vec<_>>();
     assert_eq!(found("BUSY"), [("label", 65.0, 150.0, 0.0, "left bottom".to_string()), ("label", 110.0, 150.0, 0.0, "left bottom".to_string())]);
     assert_eq!(found("ALONE"), [("label", 65.0, 120.0, 0.0, "left bottom".to_string())]);
@@ -151,8 +149,7 @@ fn hidden_part_text_and_pin_text_stay_hidden() {
     let mut c = resistor("R1", "10k", pt(mm(50.0), mm(50.0)), "");
     c.shown = Some(vec![]);
     let symbol = |c: &sch::Component| {
-        let (dir, sheet) = write(&one_sheet(vec![item(1, Kind::Component(c.clone()))]), "hidden");
-        std::fs::remove_dir_all(dir).ok();
+        let (_dir, sheet) = write(&one_sheet(vec![item(1, Kind::Component(c.clone()))]), "hidden");
         sheet
     };
     let hidden = |s: &Node, name: &str| {
@@ -181,12 +178,11 @@ fn the_value_shows_what_our_sheet_shows() {
         let mut c = resistor("R1", "1k", pt(mm(50.0), mm(50.0)), "");
         c.params = params.iter().map(|(n, v)| Param { name: (*n).into(), value: (*v).into() }).collect();
         if show_name {
-            c.shown = Some(vec![ParamText { name: "Comment".into(), at: pt(0, mm(-3.0)), angle: 0.0, justify: sch::Justify::BottomLeft, size: 0, show_name }]);
+            c.shown = Some(vec![ParamText { name: "Comment".into(), at: pt(0, mm(-3.0)), angle: 0.0, justify: sch::Justify::BottomLeft, size: 0, show_name, font: None }]);
         }
         let p = one_sheet(vec![item(1, Kind::Component(c.clone()))]);
         let ours = component_labels_in(&p.sheets[0], &c).1.unwrap().text;
-        let (dir, sheet) = write(&p, "shown");
-        std::fs::remove_dir_all(dir).ok();
+        let (_dir, sheet) = write(&p, "shown");
         let part = sheet.find("symbol").unwrap();
         let word = |n: &Node, k| n.arg(k).unwrap().to_string();
         let all: Vec<(String, String)> = part.find_all("property").map(|p| (word(p, 0), word(p, 1))).collect();

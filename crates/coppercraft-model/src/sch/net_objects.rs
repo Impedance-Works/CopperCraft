@@ -102,9 +102,26 @@ impl Label {
     /// The box the label's text covers, down to its connection point.
     pub fn rect(&self) -> coppercraft_geom::Rect {
         let (angle, anchor) = self.readable();
-        let mut r = text_rect(&parse_overbar(&self.text).0, self.baseline(), anchor, self.height(), angle);
+        let mut r = text_rect_font(&self.font, &parse_overbar(&self.text).0, self.baseline(), anchor, self.height(), angle);
         r.add(self.at);
         r
+    }
+
+    /// The line under a net label that sits on a bare pin: from its connection point
+    /// along the text's reading direction for its width, or `None` when justified by
+    /// its middle or top. Left and right anchors run forward and back from the point.
+    pub fn underline(&self) -> Option<[Point; 2]> {
+        self.underline_of((text_ems(&parse_overbar(&self.text).0) * EM * self.height() as f64) as i64)
+    }
+
+    /// [`Label::underline`] for text drawn `w` wide, where the drawn width is known.
+    pub fn underline_of(&self, w: i64) -> Option<[Point; 2]> {
+        let (angle, anchor) = self.readable();
+        if anchor.1 > 0.0 {
+            return None;
+        }
+        let at = |x: f64| self.at + Point { x: (x * w as f64).round() as i64, y: 0 }.rotated(angle);
+        Some([at(-anchor.0), at(1.0 - anchor.0)])
     }
 }
 

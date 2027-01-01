@@ -1,7 +1,7 @@
 # Connect: set up the MCP server, or drive the open window
 
 `coppercraft-cli mcp setup` adds this server to the AI tools on this computer (Claude Code, Claude Desktop, Codex, Cursor, VS Code, Gemini CLI, opencode).
-It shows each change and asks first; `--print` only shows the settings to copy, `--remove` takes them out again, `--tool <name>` picks one.
+It shows each change and asks first; `--yes` does not ask (for scripts), `--print` only shows the settings to copy, `--remove` takes them out again, `--tool <name>` picks one.
 
 By hand, for one project in Claude Code: `claude mcp add coppercraft -s project -- <path>/coppercraft-cli mcp --project design.ccprj`
 (it lists five tools: find_commands, call_command, run_script, screenshot, skill_reference, and every command runs through `call_command`; add `--all` to list each command as its own tool too).

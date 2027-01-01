@@ -32,6 +32,22 @@ impl Plan {
         self.copper.iter().enumerate().all(|(k, j)| *j == Some(k))
     }
 
+    /// What became of the file's nets, by name: "net VCC was renamed 3V3 here".
+    fn said(&self, doc: &PcbDoc) -> String {
+        const MOST: usize = 12;
+        let was: Vec<String> = doc.nets().iter().map(|r| r.get("NAME").unwrap_or_default()).collect();
+        let mut said: Vec<String> = was.iter().filter_map(|n| Some(self.names.get(&n.to_lowercase())?.as_ref().map_or_else(|| format!("net {n} was deleted"), |to| format!("net {n} was renamed {to}")))).collect();
+        if said.is_empty() {
+            said = was.iter().zip(&self.copper).enumerate().filter(|(k, (_, j))| **j != Some(*k)).map(|(_, (n, _))| format!("net {n} has another place in the list of nets")).collect();
+        }
+        let more = said.len().saturating_sub(MOST);
+        said.truncate(MOST);
+        if more > 0 {
+            said.push(format!("{more} more were changed"));
+        }
+        format!("{} here", said.join(", "))
+    }
+
     /// A rule scope of the file as [`apply`] leaves it.
     pub(super) fn scope(&self, expr: &str) -> String {
         rename_in_scope(expr, &self.names).0
@@ -121,6 +137,31 @@ fn framed<T: Primitive>(r: &Records<T>) -> bool {
     r.tail.is_empty() && r.items.iter().all(|i| i.main().len() >= 5)
 }
 
+fn no_constraints(r: &Records<PropRecord>) -> bool {
+    r.tail.is_empty() && r.items.iter().all(|c| c.raw()[4..].iter().copied().eq(NO_CONSTRAINTS.encode_utf16().chain([0]).flat_map(u16::to_le_bytes)))
+}
+
+/// The xSignal classes that name a changed net.
+fn x_signals(plan: &Plan, r: &Records<PropRecord>) -> Vec<String> {
+    r.items.iter().filter(|p| members(p).iter().any(|(_, m)| plan.names.contains_key(&m.to_lowercase()))).map(|p| p.get("NAME").unwrap_or_default()).collect()
+}
+
+/// A rename moves no net number and is written, but what is not read keeps the old name: say so.
+fn old_names(plan: &Plan, doc: &PcbDoc, file: &str, report: &mut Report) {
+    let mut left = vec![];
+    if let Some(Data::Props(r)) = doc.streams.get("ConstraintManager")
+        && !no_constraints(r)
+    {
+        left.push("constraints (Constraint Manager)".to_string());
+    }
+    if let Some(Data::Props(r)) = doc.streams.get("SignalClasses") {
+        left.extend(x_signals(plan, r).into_iter().map(|c| format!("xSignal class {c}")));
+    }
+    if !left.is_empty() {
+        report.warnings.push(format!("{file}: {}, and these parts of the file are not rewritten and may still use the old name: {}. Check them in Altium", plan.said(doc), left.join(", ")));
+    }
+}
+
 /// Refuse before anything is written if renumbering would leave a stale reference behind.
 pub(super) fn check(plan: &Plan, doc: &PcbDoc, file: &str) -> Result<(), Error> {
     if plan.in_place() {
@@ -140,16 +181,21 @@ pub(super) fn check(plan: &Plan, doc: &PcbDoc, file: &str) -> Result<(), Error> 
             Data::WideStrings(_) | Data::Models(_) | Data::UnionNames(_) | Data::Opaque(_) => true,
             Data::Props(r) => match name.as_str() {
                 n if NO_NETS.contains(&n) => true,
-                "ConstraintManager" => r.tail.is_empty() && r.items.iter().all(|c| c.raw()[4..].iter().copied().eq(NO_CONSTRAINTS.encode_utf16().chain([0]).flat_map(u16::to_le_bytes))),
+                "ConstraintManager" => no_constraints(r),
                 "Connections6" => r.tail.is_empty() && r.items.iter().all(|c| c.raw().len() >= LINE_NET + 2),
                 // Signal classes name xSignals; one that names a changed net is not followed.
-                "SignalClasses" => r.tail.is_empty() && !r.items.iter().any(|p| members(p).iter().any(|(_, m)| plan.names.contains_key(&m.to_lowercase()))),
+                "SignalClasses" => r.tail.is_empty() && x_signals(plan, r).is_empty(),
                 n if KNOWN.contains(&n) || n == "FromTos6" || is_marks(r) => r.tail.is_empty(),
                 _ => r.is_empty() && r.tail.is_empty(),
             },
         };
         if !ok {
-            return Err(Error::Read { path: file.into(), msg: format!("nets were deleted, renamed or reordered here, and the file's {name} data may refer to nets in a way that cannot be rewritten (nothing was written); make the net change in Altium and import the project again") });
+            let what = match data {
+                Data::Props(r) if name == "SignalClasses" && r.tail.is_empty() => format!("xSignal classes {}", x_signals(plan, r).join(", ")),
+                Data::Props(_) if name == "ConstraintManager" => "constraints (its ConstraintManager data)".into(),
+                _ => format!("{name} data"),
+            };
+            return Err(Error::Read { path: file.into(), msg: format!("{}, and the file's {what} may refer to nets in a way that cannot be rewritten (nothing was written). Undo that change here and export again, then make it in Altium and load it with project.reload_altium; or to keep it here, write new Altium files without what only the original holds: run export.altium with \"new_files\": true", plan.said(doc)) });
         }
     }
     Ok(())
@@ -286,6 +332,9 @@ pub(crate) fn rename_in_scope(expr: &str, names: &BTreeMap<String, Option<String
 /// Make `doc`'s net table the board's and point every reference at it.
 pub(super) fn apply(plan: &Plan, board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) {
     let was = doc.nets().to_vec();
+    if !plan.names.is_empty() {
+        old_names(plan, doc, file, report);
+    }
     let table: Vec<PropRecord> = board
         .nets
         .iter()
@@ -301,7 +350,7 @@ pub(super) fn apply(plan: &Plan, board: &Board, doc: &mut PcbDoc, file: &str, re
             }
             None => {
                 *report.added.entry("Nets6".into()).or_default() += 1;
-                PropRecord::from_pairs(&[("SELECTION", "FALSE"), ("LAYER", "TOP"), ("LOCKED", "FALSE"), ("POLYGONOUTLINE", "FALSE"), ("USERROUTED", "TRUE"), ("KEEPOUT", "FALSE"), ("UNIONINDEX", "0"), ("NAME", n.name.as_str()), ("VISIBLE", "TRUE")])
+                PropRecord::from_pairs(&[("SELECTION", "FALSE"), ("LAYER", "TOP"), ("LOCKED", "FALSE"), ("POLYGONOUTLINE", "FALSE"), ("USERROUTED", "TRUE"), ("KEEPOUT", "FALSE"), ("UNIONINDEX", "0"), ("PRIMITIVELOCK", "FALSE"), ("NAME", n.name.as_str()), ("VISIBLE", "TRUE")])
             }
         })
         .collect();

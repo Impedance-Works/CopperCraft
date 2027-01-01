@@ -10,13 +10,14 @@ use std::path::PathBuf;
 
 const FILE: &str = "Board.PcbDoc";
 
-struct Dir(PathBuf);
+#[allow(dead_code)]
+struct Dir(PathBuf, tempfile::TempDir);
 
 impl Dir {
     /// A folder holding a board with a clearance and a width rule, whose batch check covers only those kinds.
     fn new(name: &str) -> Dir {
-        let d = std::env::temp_dir().join(format!("coppercraft-rules-back-{}-{name}", std::process::id()));
-        std::fs::remove_dir_all(&d).ok();
+        let temp = tempfile::Builder::new().prefix(name).tempdir().unwrap();
+        let d = temp.path().to_path_buf();
         std::fs::create_dir_all(d.join("in")).unwrap();
         let mut c = Compound::default();
         c.storages.push("/Design Rule Checker Options6".into());
@@ -35,7 +36,7 @@ impl Dir {
             doc.rules_mut().push(RuleRecord::from_raw(raw));
         }
         doc.to_compound().write(&d.join("in").join(FILE)).unwrap();
-        Dir(d)
+        Dir(d, temp)
     }
     fn source(&self) -> PathBuf {
         self.0.join("in").join(FILE)
@@ -43,12 +44,6 @@ impl Dir {
     fn export(&self, imp: &Imported, name: &str) -> (Report, PathBuf) {
         let to = self.0.join(name);
         (export(&imp.project, &self.source(), &to).unwrap(), to.join(FILE))
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).ok();
     }
 }
 
@@ -145,8 +140,9 @@ fn a_rule_made_here_has_all_for_a_scope_it_does_not_give() {
     let new = d.0.join("new");
     export_new(&imp.project, &new).unwrap();
     let file = std::fs::read_dir(&new).unwrap().map(|f| f.unwrap().path()).find(|f| f.extension().is_some_and(|e| e == "PcbDoc")).unwrap();
-    let all = scopes(&file);
-    assert!(all.len() >= 4 && all.iter().all(|[name, a, b]| a == "All" && b == if name == "Own" { "IsVia" } else { "All" }), "{all:?}");
+    let mut all: Vec<_> = scopes(&file).into_iter().filter(|[name, _, _]| !name.ends_with("_NotInAltium")).collect();
+    all.sort();
+    assert_eq!(all[..], [["Clearance", "All", "All"], ["Mask", "All", "All"], ["Own", "All", "IsVia"], ["Width", "All", "All"]], "{all:?}");
 }
 
 /// Rules deleted here leave gaps in the priorities of those the file keeps. New ones come after
@@ -196,6 +192,27 @@ fn an_edited_rule_the_import_had_added_is_written() {
     let mut back = import(&file).unwrap();
     let back = rule(&mut back, &name);
     assert_eq!((back.comment(), back.priority()), ("Ask the fab", 1), "the only rule of its kind");
+}
+
+/// The rules the import adds are not the design's: a new file has them only once they were edited.
+#[test]
+fn a_new_file_has_only_the_rules_of_the_design() {
+    let d = Dir::new("filler-new");
+    let mut imp = import(&d.source()).unwrap();
+    let before = rules(&mut imp).clone();
+    let added: Vec<String> = before.iter().map(|r| r.name().to_string()).filter(|n| n.ends_with("_NotInAltium")).collect();
+    assert!(added.len() > 1);
+    rule(&mut imp, &added[0]).set_enabled(true);
+    let to = d.0.join("new");
+    export_new(&imp.project, &to).unwrap();
+    let doc = PcbDoc::from_bytes(&std::fs::read(to.join(FILE)).unwrap()).unwrap();
+    let names: Vec<String> = doc.rules().iter().map(|r| r.get("NAME").unwrap()).filter(|n| n.ends_with("_NotInAltium")).collect();
+    assert_eq!(names, added[..1]);
+    // Read again, the other kinds are still off.
+    let mut back = import(&to.join(FILE)).unwrap();
+    for name in &added {
+        assert_eq!(rule(&mut back, name).enabled(), *name == added[0], "{name}");
+    }
 }
 
 #[test]

@@ -192,6 +192,31 @@ fn soic(s: &mut Session) {
     s.project.boards[0].components.push(Component { part: Default::default(), id: cid, origin: None, designator: "U1".into(), placement: BoardPlacement { at: p(15.0, 10.0), rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false }.into());
 }
 
+/// R3 at (20, 4) with its pad on the bottom layer; returns that layer.
+fn bottom_pad(s: &mut Session) -> Layer {
+    part(s, "R3", p(20.0, 4.0), 0, 1.0, false);
+    let bottom = Layer::Copper(s.project.boards[0].stack.copper_count() as u8 - 1);
+    let c = s.project.boards[0].components.iter_mut().find(|c| c.designator == "R3").unwrap();
+    if let Kind::Pad(pad) = &mut c.footprint.items[0].kind {
+        pad.layer = bottom;
+    }
+    bottom
+}
+
+/// An SOIC-8 U1 mirrored to the bottom, its pad 7 on the other copper layer.
+fn mirrored_soic(s: &mut Session) {
+    soic(s);
+    let c = s.project.boards[0].components.iter_mut().find(|c| c.designator == "U1").unwrap();
+    c.placement.mirror = true;
+    for item in &mut c.footprint.items {
+        if let Kind::Pad(pad) = &mut item.kind
+            && pad.name == "7"
+        {
+            pad.layer = Layer::Copper(1);
+        }
+    }
+}
+
 #[test]
 fn fanout_drops_a_via_from_each_pad_of_the_net() {
     let mut s = session();
@@ -373,12 +398,7 @@ fn dragging_into_a_pad_in_push_mode_is_refused_and_changes_nothing() {
 #[test]
 fn route_to_a_bottom_pad_drops_a_via_by_itself() {
     let mut s = session();
-    part(&mut s, "R3", p(20.0, 4.0), 0, 1.0, false);
-    let bottom = Layer::Copper(s.project.boards[0].stack.copper_count() as u8 - 1);
-    let c = s.project.boards[0].components.iter_mut().find(|c| c.designator == "R3").unwrap();
-    if let Kind::Pad(pad) = &mut c.footprint.items[0].kind {
-        pad.layer = bottom;
-    }
+    let bottom = bottom_pad(&mut s);
     let r = s.run("pcb.route", json!({"from": "R1.1", "to": "R3.1"})).unwrap();
     assert_eq!(r["vias"], json!(1), "{r}");
     let b = &s.project.boards[0];
@@ -390,12 +410,7 @@ fn route_to_a_bottom_pad_drops_a_via_by_itself() {
 #[test]
 fn routing_again_to_a_bottom_pad_adds_no_second_via() {
     let mut s = session();
-    part(&mut s, "R3", p(20.0, 4.0), 0, 1.0, false);
-    let bottom = Layer::Copper(s.project.boards[0].stack.copper_count() as u8 - 1);
-    let c = s.project.boards[0].components.iter_mut().find(|c| c.designator == "R3").unwrap();
-    if let Kind::Pad(pad) = &mut c.footprint.items[0].kind {
-        pad.layer = bottom;
-    }
+    bottom_pad(&mut s);
     for again in 0..3 {
         let r = s.run("pcb.route", json!({"from": "R1.1", "to": "R3.1"})).unwrap();
         assert_eq!(r["vias"], json!(i32::from(again == 0)), "{r}");
@@ -444,16 +459,7 @@ fn fanout_goes_out_from_the_middle_of_the_pads_not_the_origin() {
 #[test]
 fn fanout_of_a_bottom_part_draws_each_stub_on_the_side_of_its_pad() {
     let mut s = session();
-    soic(&mut s);
-    let c = s.project.boards[0].components.iter_mut().find(|c| c.designator == "U1").unwrap();
-    c.placement.mirror = true;
-    for item in &mut c.footprint.items {
-        if let Kind::Pad(pad) = &mut item.kind
-            && pad.name == "7"
-        {
-            pad.layer = Layer::Copper(1);
-        }
-    }
+    mirrored_soic(&mut s);
     let r = s.run("pcb.fanout", json!({"net": "B", "component": "U1"})).unwrap();
     assert_eq!(r["fanned"], json!(["U1.2", "U1.4", "U1.7"]), "{r}");
     let b = &s.project.boards[0];
@@ -477,16 +483,7 @@ fn fanout_of_a_bottom_part_draws_each_stub_on_the_side_of_its_pad() {
 #[test]
 fn a_route_from_a_pad_of_a_bottom_part_starts_on_the_side_of_the_pad() {
     let mut s = session();
-    soic(&mut s);
-    let c = s.project.boards[0].components.iter_mut().find(|c| c.designator == "U1").unwrap();
-    c.placement.mirror = true;
-    for item in &mut c.footprint.items {
-        if let Kind::Pad(pad) = &mut item.kind
-            && pad.name == "7"
-        {
-            pad.layer = Layer::Copper(1);
-        }
-    }
+    mirrored_soic(&mut s);
     let b = &s.project.boards[0];
     for (pad, side) in [("U1.2", Layer::Copper(1)), ("U1.7", Layer::Copper(0))] {
         let r = InteractiveRoute::start(b, Start::Pad(pad.into()), None, Options::default()).unwrap();
@@ -552,7 +549,8 @@ fn fanout_keeps_its_via_out_of_a_slot_of_the_same_net() {
     }
     let r = s.run("pcb.fanout", json!({"net": "B", "component": "U1"})).unwrap();
     assert_eq!(hole_errors(&s), Vec::<String>::new(), "{r}");
-    assert!(r["fanned"].as_array().unwrap().contains(&json!("U1.7")), "{r}");
+    assert_eq!(r["fanned"], json!(["U1.2", "U1.4", "U1.7"]), "{r}");
+    assert_eq!(r["skipped"], json!([]), "{r}");
     // With the via in the middle of a pad there is one spot: a hole beside it refuses the pad by name.
     let mut s = session();
     soic(&mut s);
@@ -622,4 +620,20 @@ fn stitching_keeps_hole_to_hole_clearance() {
     assert!(r["added"].as_u64().unwrap() > 10, "{r}");
     assert_eq!(r["dropped_by_drc"], 0, "{r}");
     assert_eq!(hole_errors(&s), Vec::<String>::new());
+}
+
+/// A script recorded before routing by mouse carried straight on gives the copper it always did:
+/// "flip" keeps the straight leg first for every later point.
+#[test]
+fn a_recorded_route_with_a_flip_gives_the_same_copper() {
+    let mut s = session();
+    s.run("pcb.route.interactive", json!({"from": "R1.1", "to_points": [["8mm", "12mm"], "flip", ["12mm", "15mm"], ["18mm", "13mm"], "R2.1"]})).unwrap();
+    let mut got: Vec<(Point, Point)> = s.project.boards[0].items.iter().filter_map(|i| match i.kind {
+        Kind::Track { a, b, .. } => Some(if a.x <= b.x { (a, b) } else { (b, a) }),
+        _ => None,
+    }).collect();
+    got.sort_by_key(|(a, b)| (a.x, a.y, b.x, b.y));
+    let corners = [(5.0, 10.0), (10.0, 15.0), (16.0, 15.0), (18.0, 13.0), (22.0, 13.0), (25.0, 10.0)];
+    let want: Vec<(Point, Point)> = corners.windows(2).map(|w| (p(w[0].0, w[0].1), p(w[1].0, w[1].1))).collect();
+    assert_eq!(got, want);
 }

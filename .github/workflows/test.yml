@@ -46,6 +46,12 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
           scripts/ci/gate-tools.sh native
 
+      # What the app loads to open a window, as in the Depends line of scripts/ci/package-linux.sh.
+      - name: Libraries for the window
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libx11-xcb1 libxcursor1 libxi6 libxkbcommon-x11-0 libvulkan1
+
       # Only staging saves, below. A pull request reads what staging saved and cannot change it.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

@@ -52,7 +52,6 @@ fn nets_check_compare_and_gerbers_through_kicad() {
         // The job file beside them names the copper layers too.
         let copper = std::fs::read_dir(&gerbers).unwrap().flatten().filter(|f| f.path().extension().is_none_or(|e| e != "gbrjob")).filter(|f| std::fs::read_to_string(f.path()).is_ok_and(|t| t.contains("Copper,L"))).count();
         assert_eq!(copper, project.boards[0].stack.copper_count(), "{name}: copper Gerbers");
-        std::fs::remove_dir_all(&dir).ok();
     }
     eprintln!("\nchecked in KiCad: nets, design check, compare and Gerbers");
 }

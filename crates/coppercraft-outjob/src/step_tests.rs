@@ -5,7 +5,7 @@ use super::*;
 use coppercraft_geom::to_mm;
 use coppercraft_model::pcb::Edge;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The design of an example script, up to its first `project.save`.
 fn design(script: &str) -> coppercraft_model::Project {
@@ -137,6 +137,16 @@ impl Step {
         self.point(self.ids(id)[0])
     }
 
+    /// The solids a representation refers to directly.
+    fn rep_solids(&self, rep: usize) -> Vec<usize> {
+        self.ids(rep).into_iter().filter(|i| self.ents[i].starts_with("MANIFOLD_SOLID_BREP(")).collect()
+    }
+
+    /// The source representations of every MAPPED_ITEM.
+    fn mapped_sources(&self) -> Vec<usize> {
+        self.ents.iter().filter(|(_, r)| r.starts_with("MAPPED_ITEM(")).map(|(i, _)| self.ids(self.ids(*i)[0])[1]).collect()
+    }
+
     fn bbox(&self, faces: &[Vec<usize>]) -> ([f64; 3], [f64; 3]) {
         let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
         for p in faces.iter().flatten() {
@@ -191,9 +201,14 @@ fn check(script: &str) {
     let sdr = s.ents.iter().find(|(_, r)| r.starts_with("SHAPE_DEFINITION_REPRESENTATION(")).map(|(i, _)| *i).unwrap();
     let rep = s.ids(sdr)[1];
     assert!(s.ents[&rep].starts_with("ADVANCED_BREP_SHAPE_REPRESENTATION("));
-    let top = s.ids(rep).iter().filter(|i| s.ents[i].starts_with("MANIFOLD_SOLID_BREP(")).count();
+    let top = s.rep_solids(rep);
     let mapped = s.mapped();
-    assert!(top <= count("MANIFOLD_SOLID_BREP("));
+    assert!(!top.is_empty(), "the board representation holds no solids");
+    let mut placed: BTreeSet<usize> = top.into_iter().collect();
+    for src in s.mapped_sources() {
+        placed.extend(s.rep_solids(src));
+    }
+    assert_eq!(placed.len(), count("MANIFOLD_SOLID_BREP("), "every solid is in the board representation or a mapped item");
     assert_eq!(count("STYLED_ITEM("), count("MANIFOLD_SOLID_BREP("), "every solid is coloured");
 
     // The laminate, and a body for every component but a printed logo, which has no pads.
@@ -266,6 +281,17 @@ fn usb_4layer_step() {
     check(include_str!("../../../examples/usb-4layer/design.json"));
 }
 
+/// Repeated parts are written once and placed, and the reported size is what was written.
+#[test]
+fn repeated_parts_are_placed_and_the_bytes_counted() {
+    let p = design(include_str!("../../../examples/usb_led_board.json"));
+    let mut out = vec![];
+    let models = coppercraft_models::StepModels::new(&p);
+    let written = step::write_to(&p, 0, None, "2026-12-20T00:00:00", &mut vec![], &models, &mut out).unwrap();
+    assert_eq!(written.bytes, out.len() as u64);
+    assert!(String::from_utf8(out).unwrap().contains("MAPPED_ITEM("), "the board has repeated parts to place");
+}
+
 /// Counts what `write_to` hands over at once.
 #[derive(Default)]
 struct Pieces {
@@ -320,8 +346,7 @@ fn step_output_runs_in_a_job_and_follows_the_variant() {
     let mut p = design(include_str!("../../../examples/led-board/design.json"));
     p.variants.push(coppercraft_model::Variant { name: "NoLed".into(), not_fitted: vec!["D1".into()], overrides: vec![], active: false }.into());
     coppercraft_connect::variants::load(&mut p);
-    let root = std::env::temp_dir().join(format!("coppercraft-outjob-step-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = crate::tests::scratch("step");
     let mut job = OutJob::new("t");
     job.variant = Some("NoLed".into());
     job.containers.push(Container { name: "Docs".into(), folder: "docs".into(), zip: false, outputs: vec![Output::new("STEP", Kind::Step)], extra: Default::default() });

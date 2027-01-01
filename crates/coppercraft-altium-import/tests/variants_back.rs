@@ -23,15 +23,38 @@ fn part(id: u64, designator: &str) -> Item {
     Item { id: Id(id), origin: None, style: Default::default(), kind: Kind::Component(c) }
 }
 
-fn folder(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("cc-variants-{}-{name}", std::process::id()));
-    _ = std::fs::remove_dir_all(&dir);
-    dir
+fn folder(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(name).tempdir().unwrap()
+}
+
+#[allow(dead_code)]
+struct Saved {
+    _dir: tempfile::TempDir,
+    path: PathBuf,
+}
+
+impl std::ops::Deref for Saved {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl AsRef<Path> for Saved {
+    fn as_ref(&self) -> &Path {
+        &self.path
+    }
+}
+
+/// Write `files` into a new folder and give the project file with its folder.
+fn save(files: Vec<(String, Vec<u8>)>, name: &str) -> Saved {
+    let dir = folder(name);
+    let path = save_in(files, dir.path());
+    Saved { _dir: dir, path }
 }
 
 /// Write `files` to `dir` and give the project file.
-fn save(files: Vec<(String, Vec<u8>)>, dir: &Path) -> PathBuf {
-    std::fs::create_dir_all(dir).unwrap();
+fn save_in(files: Vec<(String, Vec<u8>)>, dir: &Path) -> PathBuf {
     let prj = dir.join(&files[0].0);
     for (f, bytes) in files {
         let to = dir.join(f);
@@ -80,7 +103,7 @@ fn variants_are_in_a_new_project() {
     let p = design();
     let (files, report) = render_new(&p).unwrap();
     assert!(report.warnings.len() == 1 && report.warnings[0].contains("R3 in Lite (ResBig)"), "{:?}", report.warnings);
-    let prj = save(files, &folder("new"));
+    let prj = save(files, "new");
     assert_eq!(seen(&import(&prj).unwrap().project), seen(&p));
     let l = lines(&prj);
     assert!(l[1].starts_with("UniqueID=") && l[1].len() == 45, "{}", l[1]);
@@ -91,7 +114,7 @@ fn variants_are_in_a_new_project() {
 
 #[test]
 fn only_the_lines_of_changed_parts_change() {
-    let src = save(render_new(&design()).unwrap().0, &folder("in"));
+    let src = save(render_new(&design()).unwrap().0, "in");
     // Altium keeps more in a line than we read, and lines of parts that are fitted.
     let text = std::fs::read_to_string(&src).unwrap().replace("Kind=1|", "Kind=1|Extra=7|").replace("ParameterCount=0", "ParameterCount=0\r\nMore=1") + "\r\n[OutputGroup1]\r\nOutputVariantName1=Lite\r\n";
     std::fs::write(&src, &text).unwrap();
@@ -104,7 +127,7 @@ fn only_the_lines_of_changed_parts_change() {
     let v = &mut p.variants[0];
     v.not_fitted.remove(1);
     v.overrides.iter_mut().find(|(r, _)| r.was() == "R4").unwrap().1.value = "2k".into();
-    let to = save(render(&p, &src).unwrap().0, &folder("edit"));
+    let to = save(render(&p, &src).unwrap().0, "edit");
     let (now, back) = (lines(&to), import(&to).unwrap().project);
     assert_eq!(seen(&back), seen(&p));
     let lost: Vec<&String> = was.iter().filter(|l| !now.contains(l)).collect();
@@ -120,7 +143,7 @@ fn only_the_lines_of_changed_parts_change() {
     p.variants.remove(0);
     p.variants.push(StoredVariant { name: "Größe".into(), not_fitted: vec![of("R4")], ..Default::default() });
     coppercraft_connect::variants::load(&mut p);
-    let to = save(render(&p, &src).unwrap().0, &folder("other"));
+    let to = save(render(&p, &src).unwrap().0, "other");
     let back = import(&to).unwrap().project;
     assert_eq!(seen(&back), seen(&p));
     assert_eq!(back.variants.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), ["Full", "Größe"]);
@@ -217,14 +240,14 @@ fn each_value_is_read_back_by_its_place() {
     let want = given(&p);
     assert_eq!(want.iter().map(Vec::len).collect::<Vec<_>>(), [7, 3]);
     let check = |files, name: &str, want: &[Vec<(String, String, String)>]| {
-        let to = save(files, &folder(name));
+        let to = save(files, name);
         assert_eq!(by_position(&to), want, "{name}");
         params_after_their_parts(&to);
         assert_eq!(given(&import(&to).unwrap().project), want, "{name}: our own import");
         to
     };
     let new = check(render_new_with(&p, &parts).unwrap().0, "place-new", &want);
-    let from = save(render_new(&plain).unwrap().0, &folder("place-from"));
+    let from = save(render_new(&plain).unwrap().0, "place-from");
     let over = edited(import(&from).unwrap().project);
     check(render_with(&over, &parts, &from).unwrap().0, "place-over", &want);
 
@@ -256,7 +279,7 @@ fn each_value_is_read_back_by_its_place() {
 /// its variant is written, and never lands on another part.
 #[test]
 fn a_value_without_a_part_is_left_out() {
-    let src = save(render_new(&design()).unwrap().0, &folder("orphan"));
+    let src = save(render_new(&design()).unwrap().0, "orphan");
     let text = std::fs::read_to_string(&src).unwrap().replacen("ParamVariationCount=2", "ParamVariation3=ParameterName=Value|VariantValue=6k\r\nParamDesignator3=R9\r\nParamVariationCount=3", 1);
     std::fs::write(&src, &text).unwrap();
     let mut p = import(&src).unwrap().project;
@@ -265,7 +288,7 @@ fn a_value_without_a_part_is_left_out() {
     coppercraft_connect::variants::load(&mut p);
     let (files, report) = render(&p, &src).unwrap();
     assert!(report.warnings.iter().any(|w| w.contains("Value of R9 in variant Lite (the design has no such part)")), "{:?}", report.warnings);
-    let to = save(files, &folder("orphan-over"));
+    let to = save(files, "orphan-over");
     let got = by_position(&to);
     assert!(got[0].len() == 3 && !got[0].iter().any(|q| q.2 == "6k") && !std::fs::read_to_string(&to).unwrap().contains("R9"), "{got:?}");
 }
@@ -275,13 +298,13 @@ fn a_value_without_a_part_is_left_out() {
 #[test]
 fn parameters_stay_after_the_line_of_their_part() {
     let p = design();
-    let src = save(render_new(&p).unwrap().0, &folder("order-new"));
+    let src = save(render_new(&p).unwrap().0, "order-new");
     assert_eq!(params_after_their_parts(&src), ["R3 Value", "R4 Value"]);
     let more = |src: &Path, name: &str| {
         let mut p = import(src).unwrap().project;
         p.variants[0].overrides.push(set("R1", "MPN", "X-1"));
         coppercraft_connect::variants::load(&mut p);
-        let to = save(render(&p, src).unwrap().0, &folder(name));
+        let to = save(render(&p, src).unwrap().0, name);
         assert_eq!(seen(&import(&to).unwrap().project), seen(&p));
         to
     };
@@ -296,8 +319,9 @@ fn parameters_stay_after_the_line_of_their_part() {
     let (params, rest): (Vec<&str>, Vec<&str>) = text.split_inclusive('\n').partition(|l| l.starts_with("ParamVariation") && !l.starts_with("ParamVariationCount") || l.starts_with("ParamDesignator"));
     let old = rest.concat().replacen("ParamVariationCount=2\r\n", &format!("ParamVariationCount=2\r\n{}", params.concat()), 1);
     assert!(old != text && old.len() == text.len());
-    let file = folder("order-old").join(src.file_name().unwrap());
-    save(render_new(&p).unwrap().0, file.parent().unwrap());
+    let dir = folder("order-old");
+    let file = dir.path().join(src.file_name().unwrap());
+    save_in(render_new(&p).unwrap().0, dir.path());
     std::fs::write(&file, &old).unwrap();
     let (files, report) = render(&import(&file).unwrap().project, &file).unwrap();
     assert_eq!(files[0].1, old.as_bytes(), "an unedited file stays as it is");
@@ -332,17 +356,17 @@ fn a_changed_parameter_of_a_fitted_part_has_its_part_line() {
     // In a new project.
     let mut p = bare.clone();
     changes(&mut p);
-    let src = save(render_new(&p).unwrap().0, &folder("fitted-new"));
+    let src = save(render_new(&p).unwrap().0, "fitted-new");
     assert_eq!(part_lines(&src), want);
     assert_eq!(seen(&import(&src).unwrap().project), seen(&p));
     // Untouched, every byte stays.
     assert!(render(&import(&src).unwrap().project, &src).unwrap().0[0].1 == std::fs::read(&src).unwrap());
 
     // Over originals without them, where taking the changes back takes the lines away again.
-    let plain = save(render_new(&bare).unwrap().0, &folder("fitted-plain"));
+    let plain = save(render_new(&bare).unwrap().0, "fitted-plain");
     let mut p = import(&plain).unwrap().project;
     changes(&mut p);
-    let to = save(render(&p, &plain).unwrap().0, &folder("fitted-over"));
+    let to = save(render(&p, &plain).unwrap().0, "fitted-over");
     assert_eq!(part_lines(&to), want);
     assert_eq!(seen(&import(&to).unwrap().project), seen(&p));
     let mut p = import(&to).unwrap().project;
@@ -367,7 +391,7 @@ fn a_changed_parameter_of_a_fitted_part_has_its_part_line() {
     let mut p = import(&to).unwrap().project;
     p.variants[0].not_fitted.push(of("R1"));
     coppercraft_connect::variants::load(&mut p);
-    let off = save(render(&p, &to).unwrap().0, &folder("fitted-off"));
+    let off = save(render(&p, &to).unwrap().0, "fitted-off");
     assert!(part_lines(&off)[0].contains(&"Designator=R1|Kind=1|Extra=7|AlternatePart= ".to_string()), "{:?}", part_lines(&off));
     let mut p = import(&off).unwrap().project;
     p.variants[0].not_fitted.clear();
@@ -381,12 +405,12 @@ fn a_changed_parameter_of_a_fitted_part_has_its_part_line() {
     let mut p = import(&from).unwrap().project;
     assert!(render(&p, &from).unwrap().0[0].1 == old.as_bytes(), "untouched, it stays");
     p.variants[0].overrides.iter_mut().find(|(_, q)| q.value == "22k").unwrap().1.value = "33k".into();
-    assert_eq!(part_lines(&save(render(&p, &from).unwrap().0, &folder("fitted-old"))), [vec![fitted("R1"), fitted("R2")], vec![]]);
+    assert_eq!(part_lines(&save(render(&p, &from).unwrap().0, "fitted-old")), [vec![fitted("R1"), fitted("R2")], vec![]]);
 }
 
 #[test]
 fn a_renamed_part_is_renamed_in_its_variants() {
-    let src = save(render_new(&design()).unwrap().0, &folder("rename"));
+    let src = save(render_new(&design()).unwrap().0, "rename");
     let mut p = import(&src).unwrap().project;
     for i in &mut p.sheets[0].items {
         let mut it = (**i).clone();
@@ -395,7 +419,7 @@ fn a_renamed_part_is_renamed_in_its_variants() {
         }
         *i = it.into();
     }
-    let to = save(render(&p, &src).unwrap().0, &folder("renamed"));
+    let to = save(render(&p, &src).unwrap().0, "renamed");
     let now = lines(&to);
     assert!(now.iter().any(|l| l.contains("Designator=R101|")) && now.contains(&"ParamDesignator1=R103".to_string()) && !now.iter().any(|l| l.contains("=R1|") || l.ends_with("=R3")), "{now:#?}");
     assert_eq!(seen(&import(&to).unwrap().project), seen(&p));
@@ -404,7 +428,7 @@ fn a_renamed_part_is_renamed_in_its_variants() {
 /// R3 and R4, which only a name ties to their parameters, swap names, and R1 is deleted.
 #[test]
 fn swapped_names_and_a_deleted_part_are_followed() {
-    let src = save(render_new(&design()).unwrap().0, &folder("swap"));
+    let src = save(render_new(&design()).unwrap().0, "swap");
     let mut p = import(&src).unwrap().project;
     p.sheets[0].items.retain(|i| !matches!(&i.kind, Kind::Component(c) if c.designator == "R1"));
     for i in &mut p.sheets[0].items {
@@ -414,7 +438,7 @@ fn swapped_names_and_a_deleted_part_are_followed() {
         }
         *i = it.into();
     }
-    let to = save(render(&p, &src).unwrap().0, &folder("swapped"));
+    let to = save(render(&p, &src).unwrap().0, "swapped");
     let (now, back) = (lines(&to), import(&to).unwrap().project);
     assert!(!now.iter().any(|l| l.contains("=R1|")) && now.contains(&"VariationCount=3".to_string()), "{now:#?}");
     assert_eq!(seen(&back), seen(&p));
@@ -426,7 +450,7 @@ fn swapped_names_and_a_deleted_part_are_followed() {
 /// one. An R4 that nobody touched keeps it.
 #[test]
 fn a_new_part_with_the_name_of_a_deleted_one_has_none_of_its_values() {
-    let src = save(render_new(&design()).unwrap().0, &folder("redrawn-from"));
+    let src = save(render_new(&design()).unwrap().0, "redrawn-from");
     let kept = import(&src).unwrap().project;
     let r4 = |p: &Project| given(p)[0].iter().filter(|(d, ..)| d == "R4").map(|(.., v)| v.clone()).collect::<Vec<_>>();
     assert_eq!(r4(&kept), ["1k"]);
@@ -437,7 +461,7 @@ fn a_new_part_with_the_name_of_a_deleted_one_has_none_of_its_values() {
     redrawn.sheets[0].items.push(new.into());
     assert!(r4(&redrawn).is_empty());
     for (p, name) in [(&kept, "redrawn-not"), (&redrawn, "redrawn")] {
-        let to = save(render(p, &src).unwrap().0, &folder(name));
+        let to = save(render(p, &src).unwrap().0, name);
         assert_eq!(by_position(&to), given(p), "{name}: {:#?}", lines(&to));
         assert_eq!(given(&import(&to).unwrap().project), given(p), "{name}: our own import");
     }
@@ -456,7 +480,12 @@ fn what_a_line_cannot_hold_is_named() {
 /// line more in each variant. Only counts are printed.
 #[test]
 fn corpus_variants_take_an_edit() {
-    for prj in coppercraft_altium::corpus_files(&["PrjPcb"]) {
+    let files = coppercraft_altium::corpus_files(&["PrjPcb"]);
+    if files.is_empty() {
+        coppercraft_skips::skip("corpus_variants_take_an_edit", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for prj in files {
         let mut p = import(&prj).unwrap().project;
         let bytes = std::fs::read(&prj).unwrap();
         assert!(render(&p, &prj).unwrap().0[0].1 == bytes, "an untouched project file changed");
@@ -468,8 +497,7 @@ fn corpus_variants_take_an_edit() {
         }
         p.variants.push(StoredVariant { name: "One more".into(), not_fitted: vec![of(&d)], ..Default::default() });
         coppercraft_connect::variants::load(&mut p);
-        let dir = folder("corpus");
-        let to = save(render(&p, &prj).unwrap().0, &dir);
+        let to = save(render(&p, &prj).unwrap().0, "corpus");
         let back = import(&to).unwrap().project;
         assert!(seen(&back) == seen(&p), "the variants read back differ");
         for b in 0..p.boards.len() {
@@ -480,7 +508,6 @@ fn corpus_variants_take_an_edit() {
         }
         let count = |b: &[u8]| String::from_utf8_lossy(b).lines().count();
         println!("{n} variants and a new one, {} lines before and {} after", count(&bytes), count(&std::fs::read(&to).unwrap()));
-        _ = std::fs::remove_dir_all(&dir);
     }
 }
 
@@ -517,7 +544,7 @@ fn an_alternate_has_its_library_and_its_symbol() {
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
     assert!(report.files.contains(&"P.PrjPcbVariants".to_string()), "{:?}", report.files);
     assert_eq!(symbols(&files.last().unwrap().1), [("RES-0603".to_string(), ("P.SchLib".to_string(), 2))].into());
-    let src = save(files, &folder("alternate"));
+    let src = save(files, "alternate");
     let line = |prj: &Path, d: &str| lines(prj).into_iter().find(|l| l.contains(&format!("Designator={d}|"))).unwrap();
     let r3 = line(&src, "R3");
     for f in ["|Kind=2|AlternatePart=RES-0603|", "|AltLibLink_DesignItemID=RES-0603|", "|AltLibLink_SourceLibraryName=P.SchLib|", "|AltLibLink_IsSameFootprint=False"] {
@@ -536,7 +563,7 @@ fn an_alternate_has_its_library_and_its_symbol() {
     let at = p.variants[0].overrides.iter().position(|(_, q)| q.value == "1k").unwrap();
     p.variants[0].overrides.insert(at, set("R4", "LibReference", "CAP-0603"));
     coppercraft_connect::variants::load(&mut p);
-    let to = save(render_with(&p, &parts, &src).unwrap().0, &folder("alternate-2"));
+    let to = save(render_with(&p, &parts, &src).unwrap().0, "alternate-2");
     assert_eq!(line(&to, "R3"), r3);
     assert!(line(&to, "R4").contains("|AltLibLink_DesignItemID=CAP-0603|"));
     assert_eq!(symbols(&std::fs::read(to.with_extension("PrjPcbVariants")).unwrap()).keys().collect::<Vec<_>>(), ["CAP-0603", "RES-0603"]);
@@ -545,12 +572,12 @@ fn an_alternate_has_its_library_and_its_symbol() {
     // R3 takes R4's: no field of the library link is there twice.
     let mut q = import(&src).unwrap().project;
     q.variants[0].overrides.iter_mut().find(|(_, q)| q.name == "LibReference").unwrap().1.value = "CAP-0603".into();
-    let to = save(render_with(&q, &parts, &src).unwrap().0, &folder("alternate-3"));
+    let to = save(render_with(&q, &parts, &src).unwrap().0, "alternate-3");
     let r3 = line(&to, "R3");
     assert!(r3.matches("AltLibLink_DesignItemID=").count() == 1 && r3.contains("ItemID=CAP-0603|"), "{r3}");
     // Fitted again, nothing is left of it.
     q.variants[0].overrides.retain(|(_, q)| q.name != "LibReference");
-    let to = save(render_with(&q, &parts, &src).unwrap().0, &folder("alternate-4"));
+    let to = save(render_with(&q, &parts, &src).unwrap().0, "alternate-4");
     assert!(!std::fs::read_to_string(&to).unwrap().contains("AltLibLink_"));
 }
 
@@ -627,19 +654,19 @@ fn the_pins_of_an_alternate_are_on_the_wires_of_the_part() {
         let p = wired(rotation, mirror);
         let (files, report) = render_new_with(&p, &parts).unwrap();
         assert!(report.warnings.is_empty(), "{:?}", report.warnings);
-        let [own, new] = nets(&save(files, &folder(&format!("wires-{k}"))));
+        let [own, new] = nets(&save(files, &format!("wires-{k}")));
         assert!(own == [("1", "NET0"), ("2", "NET1")].map(|(a, b)| (a.to_string(), b.to_string())) && own == new, "new, {rotation} {mirror}: {own:?} {new:?}");
 
         // Over the originals, which have no alternate.
         let mut plain = p.clone();
         plain.variants[0].overrides.retain(|(_, q)| q.name != "LibReference");
-        let src = save(render_new(&plain).unwrap().0, &folder(&format!("wires-from-{k}")));
+        let src = save(render_new(&plain).unwrap().0, &format!("wires-from-{k}"));
         let mut p = import(&src).unwrap().project;
         p.variants[0].overrides.insert(0, set("R3", "LibReference", "RES-0603"));
         coppercraft_connect::variants::load(&mut p);
         let (files, report) = render_with(&p, &parts, &src).unwrap();
         assert!(report.warnings.is_empty(), "{:?}", report.warnings);
-        let [own, new] = nets(&save(files, &folder(&format!("wires-over-{k}"))));
+        let [own, new] = nets(&save(files, &format!("wires-over-{k}")));
         assert!(own == [("1", "NET0"), ("2", "NET1")].map(|(a, b)| (a.to_string(), b.to_string())) && own == new, "over, {rotation} {mirror}: {own:?} {new:?}");
     }
 }
@@ -652,7 +679,7 @@ fn is_left_out(name: &str, p: &Project, alternate: coppercraft_parts::Part) {
         let w: Vec<_> = report.warnings.iter().filter(|w| w.contains("R3 in Lite (RES-0603) is left out") && w.contains("Project > Variants") && w.contains("its own value and order number") && w.contains("is not in the Altium file, so check the parts list")).collect();
         assert!(w.len() == 1 && report.warnings.len() == 1, "{name}: {:?}", report.warnings);
         assert!(!files.iter().any(|f| f.0.ends_with("PrjPcbVariants")), "{name}");
-        let l = lines(&save(files, &folder(name)));
+        let l = lines(&save(files, name));
         // The value went with it: on the part itself it would be that of another.
         assert!(!l.iter().any(|l| l.contains("Kind=2") || l.contains("AltLibLink_")), "{name}: {l:#?}");
         assert!(!l.iter().any(|l| l.contains("Designator=R3|") || l.contains("VariantValue=22k")), "{name}: {l:#?}");
@@ -662,7 +689,7 @@ fn is_left_out(name: &str, p: &Project, alternate: coppercraft_parts::Part) {
     check(render_new_with(p, &parts).unwrap(), name);
     let mut plain = p.clone();
     plain.variants[0].overrides.retain(|(_, q)| q.name != "LibReference");
-    let src = save(render_new(&plain).unwrap().0, &folder(&format!("{name}-from")));
+    let src = save(render_new(&plain).unwrap().0, &format!("{name}-from"));
     let mut p = import(&src).unwrap().project;
     p.variants[0].overrides.insert(0, set("R3", "LibReference", "RES-0603"));
     coppercraft_connect::variants::load(&mut p);
@@ -701,7 +728,12 @@ fn an_alternate_without_a_pin_of_the_part_is_left_out() {
 /// every sheet, board and symbol that was there stays as it was. Only counts are printed.
 #[test]
 fn corpus_alternates_are_added() {
-    for prj in coppercraft_altium::corpus_files(&["PrjPcb"]) {
+    let files = coppercraft_altium::corpus_files(&["PrjPcb"]);
+    if files.is_empty() {
+        coppercraft_skips::skip("corpus_alternates_are_added", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for prj in files {
         let mut p = import(&prj).unwrap().project;
         // The alternate is drawn as the part is, but turned and moved: it always has a place.
         let on_grid = |c: &Component| c.symbol.pins.iter().flat_map(|q| [q.at, q.hot()]).all(|q| q.x % (10 * NM_PER_MIL) == 0 && q.y % (10 * NM_PER_MIL) == 0);
@@ -734,9 +766,7 @@ fn corpus_alternates_are_added() {
         let text = |b: Vec<u8>| String::from_utf8_lossy(&b).lines().map(str::to_string).collect::<Vec<_>>();
         let (a, b) = (text(of(&was, "PrjPcb").unwrap()), text(of(&now, "PrjPcb").unwrap()));
         assert!(a.iter().all(|l| b.contains(l)), "a line went");
-        let dir = folder("corpus-alternate");
-        assert!(seen(&import(&save(now, &dir)).unwrap().project) == seen(&p), "the variants read back differ");
+        assert!(seen(&import(&save(now, "corpus-alternate")).unwrap().project) == seen(&p), "the variants read back differ");
         println!("{} lines more, {there} symbols before", b.len() - a.len());
-        _ = std::fs::remove_dir_all(&dir);
     }
 }

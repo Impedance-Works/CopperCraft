@@ -11,5 +11,8 @@ cfb = "0.10"
 serde_json.workspace = true
 thiserror.workspace = true
 
+[dev-dependencies]
+coppercraft-skips = { path = "../coppercraft-skips" }
+
 [lints]
 workspace = true

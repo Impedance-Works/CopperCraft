@@ -105,10 +105,6 @@ impl Rule {
         &self.props
     }
 
-    pub fn to_props(&self) -> Vec<(String, String)> {
-        self.props.clone()
-    }
-
     /// Value of `key` (case-insensitive). Prefers the `%UTF8%KEY` variant when present.
     pub fn get(&self, key: &str) -> Option<&str> {
         let utf = |k: &str| k.len() == key.len() + 6 && k.as_bytes()[..6].eq_ignore_ascii_case(b"%UTF8%") && k.as_bytes()[6..].eq_ignore_ascii_case(key.as_bytes());
@@ -201,7 +197,8 @@ impl Rule {
     }
 
     /// Give a Clearance rule one gap for every pair of objects: `GAP`, Altium's second copy of
-    /// it, and an empty table by object type: Altium always writes that key.
+    /// it, and clear its table by object type when it has one (write-back adds the empty table
+    /// Altium always writes).
     pub fn set_gap(&mut self, gap: &str) {
         self.set("GAP", gap);
         self.set("GENERICCLEARANCE", gap);

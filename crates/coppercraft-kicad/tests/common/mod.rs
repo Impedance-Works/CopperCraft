@@ -10,14 +10,42 @@ use coppercraft_model::{Id, Param};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU32, Ordering};
 
-pub fn temp_dir(tag: &str) -> PathBuf {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!("coppercraft-kicad-{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
+#[derive(Clone)]
+pub struct TempDir(std::rc::Rc<tempfile::TempDir>, PathBuf);
+
+impl TempDir {
+    pub fn path(&self) -> &Path {
+        &self.1
+    }
+    pub fn child(&self, p: impl AsRef<Path>) -> TempDir {
+        TempDir(self.0.clone(), self.1.join(p))
+    }
+}
+
+impl std::ops::Deref for TempDir {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.1
+    }
+}
+
+impl AsRef<Path> for TempDir {
+    fn as_ref(&self) -> &Path {
+        &self.1
+    }
+}
+
+impl AsRef<std::ffi::OsStr> for TempDir {
+    fn as_ref(&self) -> &std::ffi::OsStr {
+        self.1.as_os_str()
+    }
+}
+
+pub fn temp_dir(tag: &str) -> TempDir {
+    let dir = std::rc::Rc::new(tempfile::Builder::new().prefix(tag).tempdir().unwrap());
+    let path = dir.path().to_path_buf();
+    TempDir(dir, path)
 }
 
 /// The project an example script makes, without the steps that write fab files.
@@ -27,11 +55,10 @@ pub fn built(name: &str, script: &str) -> coppercraft_model::Project {
     let mut steps: Vec<Value> = serde_json::from_str::<Vec<Value>>(script).unwrap();
     steps.retain(|s| !matches!(s["command"].as_str(), Some("project.add_template" | "outjob.run")) && !s["command"].as_str().unwrap().starts_with("export."));
     for s in steps.iter_mut().filter(|c| c["command"] == "project.save") {
-        s["params"]["path"] = json!(dir.join(format!("{name}.ccprj")));
+        s["params"]["path"] = json!(dir.path().join(format!("{name}.ccprj")));
     }
     let mut s = coppercraft_engine::session();
     s.run_script(&Value::Array(steps)).unwrap();
-    std::fs::remove_dir_all(&dir).ok();
     s.project
 }
 
@@ -85,7 +112,7 @@ pub fn pin(number: &str, at: Point, angle: f64) -> Pin {
         hide_name: false,
         part: 0,
         number_size: 0,
-        name_size: 0, hidden_net: None, no_connect: false, own_name: None,
+        name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None,
     }
 }
 
@@ -127,9 +154,10 @@ pub fn label(id: u64, at: Point, text: &str) -> sch::Item {
 }
 
 /// A kicad-cli command whose settings and temp folders go when it is dropped.
+#[allow(dead_code)]
 pub struct CliCommand {
     command: Command,
-    root: PathBuf,
+    _root: TempDir,
 }
 
 impl std::ops::Deref for CliCommand {
@@ -143,12 +171,6 @@ impl std::ops::Deref for CliCommand {
 impl std::ops::DerefMut for CliCommand {
     fn deref_mut(&mut self) -> &mut Command {
         &mut self.command
-    }
-}
-
-impl Drop for CliCommand {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 
@@ -174,7 +196,7 @@ pub fn cli_command(cli: &Path) -> CliCommand {
         .env("TMPDIR", &tmp)
         .env("TEMP", &tmp)
         .env("TMP", &tmp);
-    CliCommand { command: c, root }
+    CliCommand { command: c, _root: root }
 }
 
 /// Run kicad-cli and return its output, panicking on spawn failure only.
@@ -258,7 +280,6 @@ fn drc_report_run(cli: &Path, board: &Path, report: &Path, flags: &[&str], timeo
     let mut child = match command.args(&args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::from(stdout)).stderr(std::process::Stdio::from(stderr)).spawn() {
         Ok(child) => child,
         Err(e) => {
-            let _ = std::fs::remove_dir_all(&dir);
             panic!("cannot run kicad-cli pcb drc on {}: {e}", board.display());
         }
     };
@@ -275,7 +296,6 @@ fn drc_report_run(cli: &Path, board: &Path, report: &Path, flags: &[&str], timeo
                 let _ = child.kill();
                 let _ = child.wait();
                 let text = output();
-                let _ = std::fs::remove_dir_all(&dir);
                 panic!("could not wait for kicad-cli pcb drc on {}: {e}\n{text}", board.display());
             }
         }
@@ -283,7 +303,6 @@ fn drc_report_run(cli: &Path, board: &Path, report: &Path, flags: &[&str], timeo
             let _ = child.kill();
             let _ = child.wait();
             let text = output();
-            let _ = std::fs::remove_dir_all(&dir);
             assert!(!text.contains("Failed to load"), "kicad-cli pcb drc could not load {}: {text}", board.display());
             match read_drc_report(report) {
                 Ok(_) => panic!("kicad-cli pcb drc timed out on {} after {:.1}s with a complete report {} and no clean exit: {text}", board.display(), timeout.as_secs_f64(), report.display()),
@@ -297,14 +316,11 @@ fn drc_report_run(cli: &Path, board: &Path, report: &Path, flags: &[&str], timeo
     };
     let output = output();
     if !status.success() {
-        let _ = std::fs::remove_dir_all(&dir);
         panic!("kicad-cli pcb drc failed on {} ({status}): {output}", board.display());
     }
     if output.contains("Failed to load") {
-        let _ = std::fs::remove_dir_all(&dir);
         panic!("kicad-cli pcb drc could not load {}: {output}", board.display());
     }
-    let _ = std::fs::remove_dir_all(&dir);
     (final_drc_report(report, &output), output)
 }
 

@@ -62,13 +62,14 @@ fn a_symbol_stops_shrinking_at_its_outermost_entry() {
 }
 
 #[test]
-fn wires_buses_and_harnesses_follow_a_dragged_edge() {
+fn wires_and_harnesses_follow_a_dragged_edge() {
     let (s, ids) = wired();
     let before = nets(&s);
     let boxes: Vec<u64> = ids.into_iter().filter(|id| matches!(kind(&s, *id), Kind::SheetSymbol(_) | Kind::HarnessConnector(_))).collect();
     assert_eq!(boxes.len(), 3);
     let (mut done, mut refused) = (0, vec![]);
     for id in boxes {
+        let what = kind(&s, id).title();
         for (_, handle) in coppercraft_engine::commands::Handle::ALL {
             for by in [mil(200, 200), mil(-200, -200), mil(200, -100), mil(-700, 600), mil(700, -600)] {
                 let mut t = wired().0;
@@ -84,13 +85,19 @@ fn wires_buses_and_harnesses_follow_a_dragged_edge() {
                         t.undo();
                         done += 1;
                     }
-                    Err(e) => refused.push(format!("{handle} {by:?}: {e}")),
+                    Err(e) => refused.push(format!("{what} {handle} {by:?}: {e}")),
                 }
                 assert_eq!((points(&t, id), t.project.sheets[0].items.len()), (at, was), "back as it was");
             }
         }
     }
-    assert!(done >= 110, "{done} of 120 worked:\n{}", refused.join("\n"));
+    assert_eq!(done, 117, "{done} of 120 worked:\n{}", refused.join("\n"));
+    let lost = "at that size net L (R1.1) would lose or gain connections: a wire on the dragged edge would come off or meet another one. Stop at another size, or move that wire first";
+    let mut want: Vec<String> = ["top_left", "bottom_left", "left"].map(|handle| format!("Sheet Symbol {handle} {:?}: {lost}", mil(-700, 600))).into_iter().collect();
+    want.sort();
+    let mut got = refused;
+    got.sort();
+    assert_eq!(got, want, "{got:#?}");
 }
 
 fn line_ends(s: &Session) -> Vec<Point> {

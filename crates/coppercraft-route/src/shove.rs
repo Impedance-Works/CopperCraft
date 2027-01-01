@@ -63,7 +63,7 @@ impl InteractiveRoute {
         for _ in 0..ATTEMPTS {
             let skip = |o: &Ob| o.src.is_some_and(|s| moved.contains(&s) || (o.movable.is_some() && !stuck.contains(&s)));
             let f = Field::new(&self.ix, self.layer, self.width, &self.infos[self.layer], self.net, &skip, &walls);
-            let found = search::walk(&f, self.anchor, p, corner, self.flip);
+            let found = search::walk(&f, self.anchor, p, corner, self.bend_swapped(p));
             // What would not move (or an arc, which never does) may leave no way on that pushes.
             if !found.reached && !stuck.is_empty() {
                 let around = self.plan_around(p, &walls);
@@ -107,7 +107,7 @@ impl InteractiveRoute {
     fn plan_around(&self, p: Point, walls: &[Wall]) -> Head {
         let skip = |o: &Ob| o.src.is_some_and(|s| self.moved.items.contains(&s));
         let f = Field::new(&self.ix, self.layer, self.width, &self.infos[self.layer], self.net, &skip, walls);
-        let found = search::walk(&f, self.anchor, p, self.opts.corner, self.flip);
+        let found = search::walk(&f, self.anchor, p, self.opts.corner, self.bend_swapped(p));
         self.head_from(&f, &found, Pushed::default())
     }
 

@@ -12,6 +12,16 @@
 # A release without pictures is one plain page, which never opens by itself: leave `headline` out.
 
 [[release]]
+version = "0.2.5"
+date = "2026-12-31"
+title = "Exporting a project keeps your original Altium files"
+
+[[release.item]]
+title = "Exporting a project keeps your original Altium files"
+topic = "Boards you have or import"
+about = "Exporting a project to Altium no longer writes into the folders it was imported from, also when you start the export from a copy of the files."
+
+[[release]]
 version = "0.2.4"
 date = "2026-12-31"
 title = "Save back into your KiCad files"

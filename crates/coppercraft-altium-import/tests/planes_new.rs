@@ -16,7 +16,7 @@ use i_overlay::core::overlay::{Overlay, ShapeType};
 use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::i_float::int::point::IntPoint;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const MIL: i32 = 10_000;
 type At = (i32, i32);
@@ -125,14 +125,8 @@ fn original() -> PcbDoc {
     doc
 }
 
-fn folder(name: &str) -> PathBuf {
-    // Two tests may ask for the same name at once, and each empties its folder first.
-    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("coppercraft-planes-new-{}", std::process::id())).join(format!("{n}-{name}"));
-    std::fs::remove_dir_all(&dir).ok();
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn folder(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(name).tempdir().unwrap()
 }
 
 fn read(dir: &Path, doc: &PcbDoc) -> Project {
@@ -145,7 +139,7 @@ fn read(dir: &Path, doc: &PcbDoc) -> Project {
 fn there_and_back(name: &str, p: &Project) -> (PcbDoc, Vec<String>, Project) {
     let (files, report) = render_new(p).unwrap();
     let doc = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
-    let back = read(&folder(name), &doc);
+    let back = read(folder(name).path(), &doc);
     (doc, report.warnings, back)
 }
 
@@ -189,7 +183,7 @@ fn copper_at(b: &Board, plane: usize, p: Point) -> bool {
 
 #[test]
 fn an_internal_plane_is_a_plane_with_its_net_splits_and_voids() {
-    let p = read(&folder("planes"), &original());
+    let p = read(folder("planes").path(), &original());
     let was = planes(&p.boards[0]);
     assert_eq!(was.iter().map(|p| (p.0.as_str(), p.1, p.2.len())).collect::<Vec<_>>(), [("Ground", Some(41), 1), ("Power", Some(39), 2)]);
     let (doc, said, back) = there_and_back("planes-back", &p);
@@ -223,7 +217,7 @@ fn an_internal_plane_is_a_plane_with_its_net_splits_and_voids() {
 /// last one is there only when the first vertex comes again.
 #[test]
 fn the_outline_of_a_new_board_is_closed() {
-    let p = read(&folder("closed"), &original());
+    let p = read(folder("closed").path(), &original());
     let (doc, _, back) = there_and_back("closed-new", &p);
     let ring = doc.board_outline();
     assert_eq!(ring.len(), 5);
@@ -236,7 +230,7 @@ fn the_outline_of_a_new_board_is_closed() {
 #[test]
 fn the_newer_stack_keys_say_what_the_older_ones_do() {
     let dir = folder("stack-keys");
-    let mut imported = read(&dir, &original());
+    let mut imported = read(dir.path(), &original());
     imported.boards[0].stack.layers.iter_mut().find(|l| l.name == "Ground").unwrap().name = "Masse \u{3a9}".into();
     let mut plain = imported.clone();
     let b = &mut plain.boards[0];
@@ -277,9 +271,86 @@ fn the_newer_stack_keys_say_what_the_older_ones_do() {
     }
 }
 
+/// Altium drops an impedance profile without sizes for the layers of the newest stack keys.
+#[test]
+fn an_impedance_profile_has_its_sizes_on_every_copper_layer_of_the_newest_stack() {
+    use coppercraft_model::impedance::{ImpedanceProfile, profile_guid, solve};
+    let mut p = read(folder("impedance-keys").path(), &original());
+    p.boards[0].stack.layers.iter_mut().filter(|l| l.kind == StackKind::Dielectric).for_each(|l| l.dielectric_constant = Some(4.2));
+    let (doc, ..) = there_and_back("impedance-none", &p);
+    assert!(!doc.board().unwrap().pairs().iter().any(|(k, _)| k.starts_with("V9_")), "a board without profiles is as before");
+    let profile = |name: &str, differential, target| ImpedanceProfile { name: name.into(), differential, target, ..Default::default() };
+    p.boards[0].impedance = vec![profile("50R", false, 50.0), profile("90R diff", true, 90.0), profile("Out of reach", false, 900.0)];
+    let (doc, _, back) = there_and_back("impedance-new", &p);
+    // Only what Altium writes of a profile: no file of its own with profiles has a tolerance.
+    assert!(doc.board_records().iter().all(|r| r.get("V9_IMPEDANCEPROFILE0_IMPEDANCE_TOLERANCE").is_none()));
+    let r = doc.board().unwrap();
+    let get = |k: String| r.get(&k).unwrap_or_else(|| panic!("no {k}"));
+    // The newest stack is the V8 one under other names.
+    let sub = get("LAYERSUBSTACK_V8_0ID".into());
+    assert_eq!((get("V9_SUBSTACK0_ID".into()), get("V9_MASTERSTACK_ID".into())), (sub.clone(), get("LAYERMASTERSTACK_V8ID".into())));
+    let (mut stacked, mut all) = (0, 0);
+    while let Some(id) = r.get(&format!("LAYER_V8_{all}ID")) {
+        let own = |p: &str| r.pairs().iter().filter_map(|(k, v)| Some((k.strip_prefix(p)?.trim_start_matches('_').to_string(), v.clone()))).filter(|(k, _)| !k.starts_with(|c: char| c.is_ascii_digit())).collect::<Vec<_>>();
+        assert_eq!(own(&format!("V9_CACHE_LAYER{all}_")), own(&format!("LAYER_V8_{all}")));
+        if r.contains(&format!("LAYER_V8_{all}_{sub}CONTEXT")) {
+            assert_eq!(own(&format!("V9_STACK_LAYER{all}_")), own(&format!("LAYER_V8_{all}")));
+            stacked += 1;
+        } else {
+            assert!(!r.contains(&format!("V9_STACK_LAYER{all}_ID")), "{id} is not in the stack");
+        }
+        all += 1;
+    }
+    assert!(stacked >= 11 && all > stacked, "{stacked} of {all}");
+    // One row per profile and copper layer, on where the profile has a width.
+    let copper: Vec<String> = coppercraft_altium::pcb::stack::Stack::older_copper(r).iter().map(|l| l.v7_id().unwrap().to_string()).collect();
+    let b = &p.boards[0];
+    let layers: Vec<_> = b.stack.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).map(|l| l.layer).collect();
+    let mut n = 0;
+    for p in &b.impedance {
+        let solved: Vec<_> = solve(&b.stack, p).into_iter().flatten().collect();
+        assert_eq!(solved.is_empty(), p.name == "Out of reach");
+        for (layer, v7) in layers.iter().zip(&copper) {
+            let t = |k: &str| get(format!("V9_TRACEIMPEDANCE{n}_{k}"));
+            assert_eq!((t("PROFILE_ID"), t("SUBSTACK_ID"), &t("LAYER_V7ID")), (profile_guid(&p.name), sub.clone(), v7));
+            let s = solved.iter().find(|s| Some(s.layer) == *layer);
+            assert_eq!(t("ENABLED"), if s.is_some() { "TRUE" } else { "FALSE" });
+            assert_eq!(t("TRACE_WIDTH"), build::mil(nm_to_units(s.map_or(0, |s| s.width))));
+            let of = |l: Option<Layer>| l.map_or("16973824".into(), |l| copper[layers.iter().position(|x| *x == Some(l)).unwrap()].clone());
+            assert_eq!((t("REF_TOP_V7ID"), t("REF_BOT_V7ID")), (of(s.and_then(|s| s.top_ref)), of(s.and_then(|s| s.bottom_ref))));
+            if let Some(gap) = s.and_then(|s| s.gap) {
+                assert_eq!(t("DIFF_PAIR_GAP"), build::mil(nm_to_units(gap)));
+            }
+            if s.is_some() {
+                let speed: f64 = t("PROPAGATION_SPEED").parse().unwrap();
+                assert!((0.1..0.3).contains(&speed), "mm in a ps: {speed}");
+            }
+            n += 1;
+        }
+    }
+    assert!(!r.contains(&format!("V9_TRACEIMPEDANCE{n}_PROFILE_ID")));
+    assert_eq!(back.boards[0].impedance, b.impedance);
+}
+
+#[test]
+fn the_origin_and_the_names_of_the_dielectrics_are_in_a_new_file() {
+    let mut p = read(folder("origin").path(), &original());
+    let gaps = |p: &Project| p.boards[0].stack.layers.iter().filter(|l| l.kind == StackKind::Dielectric).map(|l| l.name.clone()).collect::<Vec<_>>();
+    let origin = |p: &Project| p.boards[0].options.as_ref().map_or(Default::default(), |o| o.origin);
+    let (doc, _, back) = there_and_back("origin-none", &p);
+    assert_eq!((doc.board().unwrap().get("ORIGINX"), origin(&back), gaps(&back)), (Some("0mil".into()), pt(0, 0), gaps(&p)));
+    p.boards[0].options.get_or_insert_default().origin = pt(nm(1250), -nm(300));
+    let mut names = (1..).map(|n| format!("Prepreg \u{3a9} {n}"));
+    for l in p.boards[0].stack.layers.iter_mut().filter(|l| l.kind == StackKind::Dielectric) {
+        l.name = names.next().unwrap();
+    }
+    let (_, _, back) = there_and_back("origin-set", &p);
+    assert_eq!((origin(&back), gaps(&back)), (pt(nm(1250), -nm(300)), gaps(&p)));
+}
+
 /// The board as if made here: its second plane has a pour of GND and one of VCC on it, the first none.
 fn made(name: &str) -> Project {
-    let mut p = read(&folder(name), &original());
+    let mut p = read(folder(name).path(), &original());
     let b = &mut p.boards[0];
     b.imported = 0;
     b.items.retain(|i| i.kind.layers()[0].is_none_or(|l| !matches!(l, Layer::Plane(_))));
@@ -310,6 +381,7 @@ fn a_plane_made_here_is_a_plane_unless_copper_is_drawn_on_it() {
 
     // Its vias join it directly, as they do here, by a rule before the others.
     assert!(said.iter().any(|w| w.contains("PlaneConnect_Vias")), "{said:?}");
+    assert_eq!(doc.vias().len(), 4, "{said:?}");
     assert!(doc.vias().iter().all(|v| v.main()[31] == 2));
     let rule = back.boards[0].rules.iter().find(|r| r.name() == "PlaneConnect_Vias").unwrap();
     assert_eq!((rule.scope1(), rule.priority(), rule.get("PLANECONNECTSTYLE")), ("IsVia", 1, Some("Direct")));
@@ -481,7 +553,7 @@ fn off_the_edge(b: &Board) -> Vec<usize> {
 
 #[test]
 fn a_void_that_is_gone_new_moved_or_narrower_changes_the_copper() {
-    let p = read(&folder("voids"), &original());
+    let p = read(folder("voids").path(), &original());
     let b = &p.boards[0];
     assert_eq!(off_the_edge(b), [31, 4], "a line, the 28 pieces of an arc, a fill and a region, and the four lines round the island");
     let l = b.stack.layers.iter().find(|l| l.kind == StackKind::Plane).unwrap().layer.unwrap();
@@ -582,11 +654,11 @@ fn count_on(doc: &PcbDoc, what: &str, id: u8) -> usize {
 }
 
 /// The signal layer of [`original`] with a `what` on it, made a plane of GND here.
-fn made_plane(what: &str) -> (PathBuf, Project) {
+fn made_plane(what: &str) -> (tempfile::TempDir, Project) {
     let mut doc = original();
     drawn(&mut doc, AL::Mid(4), what);
     let dir = folder(&format!("signal-{what}"));
-    let mut p = read(&dir, &doc);
+    let mut p = read(dir.path(), &doc);
     let b = &mut p.boards[0];
     coppercraft_model::copper::set_plane(b, 2, true);
     let net = Some(coppercraft_model::pcb::NetId(0));
@@ -602,7 +674,7 @@ fn made_plane(what: &str) -> (PathBuf, Project) {
 fn copper_from_altium_on_a_layer_made_a_plane_here_stays_copper() {
     let mut wrong = vec![];
     for what in DRAWN {
-        let (_, p) = made_plane(what);
+        let (_dir, p) = made_plane(what);
         let (doc, said, _) = there_and_back(&format!("signal-{what}-back"), &p);
         let mid = doc.copper_layers()[2].id;
         let named = said.iter().any(|w| w.contains("signal layer") && w.contains(if what == "part" { "track" } else { what }));
@@ -613,6 +685,7 @@ fn copper_from_altium_on_a_layer_made_a_plane_here_stays_copper() {
     assert!(wrong.is_empty(), "{wrong:#?}");
     // With nothing on it, it is a plane.
     let (doc, ..) = there_and_back("signal-none-back", &made_plane("none").1);
+
     assert!((39..55).contains(&doc.copper_layers()[2].id));
 }
 
@@ -621,8 +694,8 @@ fn copper_from_altium_on_a_layer_made_a_plane_here_stays_copper() {
 fn a_layer_made_a_plane_here_stays_a_signal_layer_in_the_original() {
     for what in DRAWN {
         let (dir, p) = made_plane(what);
-        let out = dir.join("out");
-        let r = coppercraft_altium_import::writeback::export(&p, &dir.join("Board.PcbDoc"), &out).unwrap();
+        let out = dir.path().join("out");
+        let r = coppercraft_altium_import::writeback::export(&p, &dir.path().join("Board.PcbDoc"), &out).unwrap();
         let doc = PcbDoc::read(&out.join("Board.PcbDoc")).unwrap();
         assert_eq!(doc.copper_layers().iter().map(|l| l.id).collect::<Vec<_>>(), [1, 41, 5, 39, 32], "{what}");
         assert_eq!(count_on(&doc, what, 5), 1, "{what}");
@@ -638,7 +711,7 @@ fn voids_of_an_altium_plane_stay_voids() {
         let mut doc = original();
         let was = count_on(&doc, what, 41);
         drawn(&mut doc, AL::Plane(3), what);
-        let mut p = read(&folder(&format!("void-{what}")), &doc);
+        let mut p = read(folder(&format!("void-{what}")).path(), &doc);
         for turned in [false, true] {
             if turned {
                 coppercraft_model::copper::set_plane(&mut p.boards[0], 1, false);
@@ -663,7 +736,7 @@ fn voids_of_an_altium_plane_stay_voids() {
 fn copper_moved_onto_an_altium_plane_stays_copper() {
     let mut doc = original();
     drawn(&mut doc, AL::Mid(4), "track");
-    let mut p = read(&folder("moved"), &doc);
+    let mut p = read(folder("moved").path(), &doc);
     let b = &mut p.boards[0];
     let plane = b.stack.layers.iter().find(|l| l.kind == StackKind::Plane).unwrap().layer.unwrap();
     let moved = b.items.iter_mut().find_map(|i| if let Kind::Track { layer, .. } = &mut i.kind { Some(layer) } else { None });
@@ -681,9 +754,9 @@ fn an_altium_plane_made_a_signal_layer_has_no_copper_in_its_voids() {
         let mut doc = original();
         drawn(&mut doc, AL::Plane(3), what);
         let dir = folder(&format!("reverse-{what}"));
-        let mut p = read(&dir, &doc);
+        let mut p = read(dir.path(), &doc);
         coppercraft_model::copper::set_plane(&mut p.boards[0], 1, false);
-        let e = coppercraft_altium_import::writeback::export(&p, &dir.join("Board.PcbDoc"), &dir.join("out")).unwrap_err().to_string();
+        let e = coppercraft_altium_import::writeback::export(&p, &dir.path().join("Board.PcbDoc"), &dir.path().join("out")).unwrap_err().to_string();
         assert!(e.contains("Ground") && e.contains("signal layer"), "{e}");
         let (doc, _, back) = there_and_back(&format!("reverse-{what}-back"), &p);
         let mid = doc.copper_layers()[1].id;
@@ -704,7 +777,12 @@ fn an_altium_plane_made_a_signal_layer_has_no_copper_in_its_voids() {
 #[test]
 fn corpus_planes_come_back() {
     let mut wrong = vec![];
-    for (n, src) in coppercraft_altium::corpus_files(&["PcbDoc"]).into_iter().enumerate() {
+    let files = coppercraft_altium::corpus_files(&["PcbDoc"]);
+    if files.is_empty() {
+        coppercraft_skips::skip("corpus_planes_come_back", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for (n, src) in files.into_iter().enumerate() {
         let p = import(&src).unwrap().project;
         let (_, _, back) = there_and_back(&format!("corpus{n}"), &p);
         let (_, _, twice) = there_and_back(&format!("corpus{n}-twice"), &back);

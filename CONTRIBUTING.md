@@ -81,6 +81,8 @@ cargo run -p coppercraft -- examples/led-board/design.json
 
 The [README](README.md#quick-start) lists what to install first. The app pulls SolidCraft's UI crates as a pinned git dependency; the first build takes a while.
 
+A test that needs a program, file or folder this computer lacks says so with `coppercraft_skips::skip`, so it prints `SKIPPED` and is listed by `scripts/ci/skips.py`. Set `COPPERCRAFT_NO_SKIP=1` to make any skip fail, and `COPPERCRAFT_SKIP_LOG=<file>` to write each skip to that file.
+
 ## What a good change looks like
 
 - **One idea per change**, with tests. Commit messages say what changed and why.

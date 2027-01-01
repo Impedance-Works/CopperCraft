@@ -74,7 +74,6 @@ fn board_node(p: &Project, tag: &str) -> (Node, Vec<String>) {
     let dir = temp_dir(tag);
     let files = coppercraft_kicad::write_project(p, &dir, "demo").unwrap();
     let text = std::fs::read_to_string(&files.boards[0]).unwrap();
-    std::fs::remove_dir_all(&dir).ok();
     (sexpr::parse(&text).unwrap(), files.warnings)
 }
 
@@ -82,7 +81,6 @@ fn opened_project(p: &Project, tag: &str) -> coppercraft_kicad::project::Importe
     let dir = temp_dir(tag);
     let files = coppercraft_kicad::write_project(p, &dir, "demo").unwrap();
     let got = coppercraft_kicad::project::import_project(&files.boards[0]).unwrap();
-    std::fs::remove_dir_all(&dir).ok();
     got
 }
 
@@ -92,7 +90,6 @@ fn opened_text(body: &str, tag: &str) -> coppercraft_kicad::project::Imported {
     let text = format!("(kicad_pcb (version 20260206) (generator \"test\") (general (thickness 1.6)) (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (1 \"F.Mask\" user) (3 \"B.Mask\" user)) {body})");
     std::fs::write(&file, text).unwrap();
     let got = coppercraft_kicad::project::import_project(&file).unwrap();
-    std::fs::remove_dir_all(&dir).ok();
     got
 }
 
@@ -256,13 +253,12 @@ fn plots_the_same(cli: &std::path::Path, p: &Project, layers: [&str; 4], counts:
         assert_eq!(openings(&std::fs::read_to_string(file).unwrap()), mine, "{layer}");
         assert_eq!(mine.len(), count, "{layer}");
     }
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
 fn kicad_plots_the_openings_our_gerbers_have() {
     let Some(cli) = kicad_cli() else {
-        eprintln!("kicad-cli not found, skipping");
+        coppercraft_skips::skip("kicad_plots_the_openings_our_gerbers_have", "kicad-cli");
         return;
     };
     plots_the_same(&cli, &project(), OPENINGS, [14, 12, 8, 7]);
@@ -340,5 +336,7 @@ fn a_pad_has_copper_on_the_layers_and_of_the_sizes_our_gerbers_have() {
     if let Some(cli) = kicad_cli() {
         plots_the_same(&cli, &p, ["F_Cu", "In1_Cu", "In2_Cu", "B_Cu"], [12, 6, 9, 12]);
         plots_the_same(&cli, &p, OPENINGS, [21, 21, 0, 0]);
+    } else {
+        coppercraft_skips::skip("a_pad_has_copper_on_the_layers_and_of_the_sizes_our_gerbers_have", "kicad-cli");
     }
 }

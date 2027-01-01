@@ -40,8 +40,8 @@ pub struct RulesPanel {
     class: String,
     rule: Option<String>,
     picked: Option<usize>,
-    /// The violation being waived and the reason typed so far.
-    waiving: Option<(usize, String)>,
+    /// The violation being waived, the reason typed so far, and the check it belongs to.
+    waiving: Option<(usize, String, u64)>,
     show_waived: bool,
     classes: Kept<(u64, usize, u64), Rc<Vec<Class>>>,
     shown: Kept<ShownKey, Rc<Vec<usize>>>,
@@ -83,7 +83,7 @@ enum Act {
 
 impl Shell {
     pub(super) fn pn_rules(&mut self, ui: &mut Ui) {
-        let Some(bi) = self.pn_board().filter(|&b| self.session.project.boards.get(b).is_some()) else {
+        let Some(bi) = self.board_index().filter(|&b| self.session.project.boards.get(b).is_some()) else {
             return empty(ui, "No board open", "Open a PCB document to see its design rules and what breaks them.", |_| ());
         };
         self.rules_bar(ui, bi);
@@ -240,6 +240,9 @@ impl Shell {
             return dim(ui, if changed { "The board has changed since this check: run Design Rule Check again." } else { "Run Design Rule Check to list what breaks the rules." });
         };
         let p = &mut self.pn.rules;
+        if p.waiving.as_ref().is_some_and(|(_, _, serial)| *serial != checked.serial) {
+            p.waiving = None;
+        }
         let waived = checked.waived;
         let show = p.show_waived && waived > 0;
         let key = (checked.edits, bi, checked.serial, p.class.clone(), p.rule.clone(), show);
@@ -316,7 +319,7 @@ impl Shell {
                         act = Some(Act::Restore(i));
                     }
                 } else if item(ui, fix.is_none(), "Waive...", fix.unwrap_or("Accept this violation, with a reason")) {
-                    waiving = Some((i, String::new()));
+                    waiving = Some((i, String::new(), checked.serial));
                 }
                 if item(ui, true, "Copy", "Copy the full message") {
                     ui.ctx().copy_text(f.message().to_string());
@@ -358,7 +361,7 @@ impl Shell {
     /// The hint under the violations, or the reason a violation is waived for being typed.
     fn waive_reason(&mut self, ui: &mut Ui) -> Option<Act> {
         ui.add_space(4.0);
-        let Some((i, reason)) = &mut self.pn.rules.waiving else {
+        let Some((i, reason, _)) = &mut self.pn.rules.waiving else {
             dim(ui, "Double-click a problem to go to it. Right-click to waive it with a reason.");
             return None;
         };
@@ -390,14 +393,14 @@ impl Shell {
     /// Waive violation `i` of the last check. Nothing on the board moved, so the check still holds
     /// without it and does not run again.
     fn waive(&mut self, bi: usize, i: usize, reason: &str) {
-        let Some(raw) = self.pn.checked.as_ref().map(|c| c.found[i].raw.clone()) else { return };
+        let Some(raw) = self.pn.checked.as_ref().and_then(|c| c.found.get(i)).map(|f| f.raw.clone()) else { return };
         if self.engine("pcb.drc.waive", json!({"board": bi, "violation": raw, "reason": reason})).is_none() {
             return;
         }
         let (edits, seen) = (self.session.edits, super::Seen::of(&self.session));
         self.pn.rules.picked = None;
         if let Some(c) = self.pn.checked.as_mut().map(Rc::make_mut) {
-            let (at, warning) = (c.found[i].at, c.found[i].warning);
+            let Some((at, warning)) = c.found.get(i).map(|f| (f.at, f.warning)) else { return };
             c.waive(i, reason.trim(), edits);
             self.pn.marks.waived(seen, self.session.project.boards[bi].id.0, warning);
             self.drop_finding(bi, at, raw["message"].as_str().unwrap_or_default());
@@ -485,7 +488,7 @@ mod tests {
         let (i, total) = (checked.found.iter().position(|f| f.class == "Clearance").unwrap(), checked.total());
         let rows = |s: &Shell| s.messages.items.iter().filter(|m| m.kind == crate::shell::msgs::Kind::Drc && m.at.is_some()).count();
         let before = rows(&shell);
-        shell.pn.rules.waiving = Some((i, "Same signal".into()));
+        shell.pn.rules.waiving = Some((i, "Same signal".into(), checked.serial));
         click(&ctx, &mut shell, "Waive");
         let now = shell.pn.checked.clone().unwrap();
         assert_eq!((now.total(), now.waived, now.edits), (total - 1, 1, shell.session.edits), "{:?}", shell.messages.last());
@@ -499,6 +502,35 @@ mod tests {
         shell.run_drc_then(0, false, |_, _| {});
         let again = shell.pn.checked.clone().unwrap();
         assert_eq!((again.total(), again.waived), (total - 1, 1));
+    }
+
+    #[test]
+    fn a_new_check_drops_a_waiver_that_was_being_typed() {
+        let ctx = egui::Context::default();
+        let mut shell = board(&ctx);
+        shell.engine("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["80mm", "80mm"]})).unwrap();
+        for k in 0..5 {
+            let y = format!("{}mm", 5 + 10 * k);
+            let y2 = format!("{}.25mm", 5 + 10 * k);
+            for (y, net) in [(&y, "A"), (&y2, "B")] {
+                shell.engine("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["5mm", y], ["15mm", y]], "width": "0.2mm", "net": net})).unwrap();
+            }
+        }
+        shell.run_drc_then(0, false, |_, _| {});
+        let before = shell.pn.checked.clone().unwrap();
+        assert!(before.found.len() >= 5, "{:?}", before.found.len());
+        shell.pn.rules.waiving = Some((4, "For now".into(), before.serial));
+        let seen = super::super::Seen::of(&shell.session);
+        let v = shell.session.run("pcb.drc", json!({"board": 0, "limit": 1})).unwrap();
+        shell.keep_check(Some(0), seen, &v);
+        let after = shell.pn.checked.clone().unwrap();
+        assert_eq!(after.found.len(), 1);
+        let shown = text(&ctx, &mut shell);
+        assert!(shell.pn.rules.waiving.is_none(), "the old waive box is dropped when the list is replaced");
+        assert!(!shown.contains("For now"), "{shown}");
+        shell.pn.rules.waiving = Some((0, "Acceptable".into(), after.serial));
+        click(&ctx, &mut shell, "Waive");
+        assert_eq!(shell.pn.checked.clone().unwrap().waived, 1);
     }
 
     #[test]

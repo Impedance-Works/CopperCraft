@@ -195,11 +195,11 @@ impl<'a> Writer<'_, 'a> {
                 (_, None) => e.remove(n),
                 (Kind::Port(a), Some(i)) if let Kind::Port(b) = &i.kind => {
                     if !same_look(was, i) { self.port(e, n, a, (i, b), k) }
-                    object::label_class(e, n, &p[1..]);
+                    object::label_class(e, n, &p[1..], pg);
                 }
                 (_, Some(i)) => {
                     if !same_look(was, i) { object::one(e, n, was, i, pg, &mut |n| log.anonymous(n)); }
-                    object::label_class(e, n, &p[1..]);
+                    object::label_class(e, n, &p[1..], pg);
                 }
             },
         }

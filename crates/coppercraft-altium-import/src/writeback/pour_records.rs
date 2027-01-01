@@ -1,6 +1,7 @@
 //! The records of polygon pours, and which ones Altium has to pour again.
 
 use super::*;
+use coppercraft_model::pcb::PourSettings;
 
 /// The vertex number of an outline key (`VX12` with prefix `VX` is 12).
 pub(super) fn vertex_no(key: &str, prefix: &str) -> Option<usize> {
@@ -9,10 +10,10 @@ pub(super) fn vertex_no(key: &str, prefix: &str) -> Option<usize> {
 
 pub(super) const VERTEX_KEYS: [&str; 8] = ["VX", "VY", "KIND", "CX", "CY", "SA", "EA", "R"];
 
-/// Write an edited pour into its Polygons6 record `i`: net, name, island removal and outline.
-/// Its place in the pour order is for [`write_orders`]. The fill stays as Altium poured it: it moves with a pour moved whole and takes a new
-/// net with it, and a warning asks for a repour in Altium whenever the outline or net changed.
-/// Returns whether anything was written.
+/// Write an edited pour into its Polygons6 record `i`: net, name, island removal, smallest island
+/// and outline. Its place in the pour order is for [`write_orders`]. The fill stays as Altium
+/// poured it: it moves with a pour moved whole and takes a new net with it, and a warning asks for
+/// a repour in Altium whenever the outline or net changed. Returns whether anything was written.
 pub(super) fn write_pour(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, net): (&Pour, Option<NetId>), (was, was_net): (&Pour, Option<NetId>), file: &str, report: &mut Report) -> bool {
     let name = &now.name;
     let warn = |report: &mut Report, msg: String| report.warnings.push(format!("{file}: polygon {name} {msg}"));
@@ -23,8 +24,8 @@ pub(super) fn write_pour(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, net): (&Po
         warn(report, "moved to another layer, which is not written back yet (change its layer in Altium)".into());
         return false;
     }
-    if now.settings != was.settings {
-        warn(report, "has its own pour settings, which are not written back yet (set them in Altium's polygon dialog)".into());
+    if (PourSettings { min_island: was.settings.min_island, ..now.settings }) != was.settings {
+        warn(report, "has pour settings that are not written back yet (set them in Altium's polygon dialog)".into());
     }
     let (mut any, mut repour) = (false, None);
     let mut renet = None;
@@ -51,8 +52,15 @@ pub(super) fn write_pour(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, net): (&Po
             rec.set("NAME", &crate::pcb::polygon_codes(&name));
             any = true;
         }
-        if now.remove_islands != was.remove_islands {
-            set_bool(rec, "REMOVEDEAD", now.remove_islands);
+        let dead = now.remove_islands && (now.net.or(net).is_some() || now.settings.remove_dead);
+        let was_dead = was.remove_islands && (was.net.or(was_net).is_some() || was.settings.remove_dead);
+        if dead != was_dead || (now.net.or(net).is_none() && !dead && was.remove_islands) {
+            set_bool(rec, "REMOVEDEAD", dead);
+            any = true;
+        }
+        if now.settings.min_island != was.settings.min_island {
+            set_bool(rec, "REMOVEISLANDSBYAREA", true);
+            rec.set("AREATHRESHOLD", &fmt_island(now.settings.min_island));
             any = true;
         }
         if now.outline != was.outline && now.outline.len() >= 3 && !was.outline.is_empty() {
@@ -294,9 +302,19 @@ pub(super) fn pours_to_repour(board: &Board, reference: &Board, doc: &PcbDoc, fi
     }
     // Stamp the reference's pours, then ask which of those stamps the board's pours still match.
     // A pour's stamp depends on its own layer only, so the slow ones, of planes, are left out.
+    // Hatch lines and shape based regions are not in the fill, but copper near them counts too.
+    let unread: BTreeMap<u32, Vec<Polygon>> = was.iter().filter(|(_, p)| p.fill.is_empty()).map(|(&i, _)| (i, crate::pcb::unread_copper(doc, i as usize))).collect();
     let no_planes = |b: &Board| {
         let mut b = b.clone();
         b.items.retain(|it| !matches!(&it.kind, Kind::Pour(p) if matches!(p.layer, Layer::Plane(_))));
+        for it in &mut b.items {
+            let Some(copper) = of(it, file).and_then(|(i, _)| unread.get(&i)) else { continue };
+            if let Kind::Pour(p) = &mut it.kind
+                && p.fill.is_empty()
+            {
+                p.fill = copper.clone().into();
+            }
+        }
         b
     };
     let mut stamped = no_planes(reference);
@@ -316,7 +334,7 @@ pub(super) fn pours_to_repour(board: &Board, reference: &Board, doc: &PcbDoc, fi
         || doc.shape_regions().iter().any(|r| r.polygon() == Some(i as u16))
         || doc.tracks().iter().any(|t| t.polygon() == Some(i as u16))
         || doc.arcs().iter().any(|a| a.polygon() == Some(i as u16));
-    now.items.iter().filter_map(|it| {
+    board.items.iter().filter_map(|it| {
         let (i, p) = of(it, file)?;
         let was = *was.get(&i)?;
         (p.fill != was.fill || stale.contains(&it.id) && has_copper(i, was)).then(|| if p.name.is_empty() { i.to_string() } else { p.name.clone() })
@@ -348,16 +366,28 @@ pub(super) fn as_written(kind: &Kind) -> std::borrow::Cow<'_, Kind> {
     }
 }
 
+/// The area below which a polygon leaves out a piece of copper, in squares of a ten-thousandth of
+/// a mil, the unit `smallest_island` reads. Unset keeps every piece, so it is 0.
+fn fmt_island(min_island: Option<i64>) -> String {
+    let area = min_island.filter(|a| *a > 0).unwrap_or(0);
+    format!("{:.6}", area as f64 / (2.54 * 2.54))
+}
+
 /// Append a new pour as a Polygons6 record, with its copper. `stale` is whether that no longer
-/// suits the board, and none for a shelved pour.
-pub(super) fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>, stale: Option<bool>, file: &str, report: &mut Report) {
+/// suits the board, and none for a shelved pour. False when it was not written, as a warning then says.
+pub(super) fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>, stale: Option<bool>, file: &str, report: &mut Report) -> bool {
     let warn = |report: &mut Report, msg: &str| report.warnings.push(format!("{file}: new polygon {} {msg}", p.name));
     let Some(layer) = cv.layer(p.layer).map(|l| AL::from_id(l as u8)).and_then(v7_name) else {
-        return warn(report, &format!("was not written: layer {:?} has no Altium signal layer in this file", p.layer));
+        warn(report, &format!("was not written: layer {:?} has no Altium signal layer in this file", p.layer));
+        return false;
     };
-    let Some(net) = cv.net(net) else { return warn(report, "is on a net the file does not have and was not written") };
+    let Some(net) = cv.net(net) else {
+        warn(report, "is on a net the file does not have and was not written");
+        return false;
+    };
     if p.outline.len() < 3 {
-        return warn(report, "has fewer than three corners and was not written");
+        warn(report, "has fewer than three corners and was not written");
+        return false;
     }
     let tf = |b: bool| if b { "TRUE" } else { "FALSE" };
     let mut kv: Vec<(String, String)> = [
@@ -367,6 +397,7 @@ pub(super) fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>
         ("USERROUTED", "TRUE".into()),
         ("KEEPOUT", "FALSE".into()),
         ("UNIONINDEX", "0".into()),
+        ("PRIMITIVELOCK", "TRUE".into()),
         ("POLYGONTYPE", "Polygon".into()),
         ("POUROVER", "TRUE".into()),
         // Of no net all copper is dead: Altium would drop what is kept here.
@@ -378,7 +409,7 @@ pub(super) fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>
         ("MINPRIMLENGTH", "3mil".into()),
         ("SHELVED", tf(stale.is_none()).into()),
         ("REMOVEISLANDSBYAREA", "TRUE".into()),
-        ("ISLANDAREATHRESHOLD", "2500000000".into()),
+        ("AREATHRESHOLD", fmt_island(p.settings.min_island)),
         ("NAME", crate::pcb::polygon_codes(&p.name)),
         ("POURINDEX", p.order.to_string()),
     ]
@@ -391,7 +422,7 @@ pub(super) fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>
     corners(&p.outline, &mut kv);
     doc.polygons_mut().push(PropRecord::from_pairs(&kv));
     *report.added.entry("Polygons6".into()).or_default() += 1;
-    let Some(stale) = stale else { return };
+    let Some(stale) = stale else { return true };
     copper::add_fill(doc, cv, p.layer, &p.fill);
     *report.added.entry("Regions6".into()).or_default() += p.fill.len();
     if stale && p.fill.is_empty() {
@@ -399,6 +430,7 @@ pub(super) fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>
     } else if stale {
         warn(report, "has copper that is out of date, written as it is: repour it here and export again, or in Altium (Tools > Polygon Pours > Repour All), before making outputs");
     }
+    true
 }
 
 /// The corners of a polygon record. Altium repeats the first one at the end.

@@ -15,12 +15,12 @@ use coppercraft_model::pcb::{Board, Item, Kind, NetClass, PadShape, RegionKind, 
 use coppercraft_model::Project;
 use std::collections::BTreeMap;
 use std::fmt::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A copy of the project of `board` in a folder of its own, brought up to KiCad 10 by KiCad.
-fn copy_of(cli: &Path, board: &Path) -> PathBuf {
+fn copy_of(cli: &Path, board: &Path) -> TempDir {
     let dir = temp_dir("save");
     for f in std::fs::read_dir(board.parent().unwrap()).unwrap().flatten() {
         let name = f.file_name().to_string_lossy().into_owned();
@@ -40,7 +40,7 @@ fn copy_of(cli: &Path, board: &Path) -> PathBuf {
             assert!(o.status.success(), "{}", out_text(&o));
         }
     }
-    dir.join(board.file_name().unwrap())
+    dir.child(board.file_name().unwrap())
 }
 
 fn shift(k: &mut Kind, d: Point) {
@@ -177,7 +177,7 @@ const PLOTTED: [&str; 8] = ["nothing", "parts moved", "parts to the other side",
 /// The edits that are written in full on every board.
 const WRITTEN: [&str; 13] = ["nothing", "parts moved", "widths", "vias", "one end", "the outline moved", "part fields", "every other part deleted", "pours", "values of the settings' rules", "a new rule", "a new net class", "the layer stack"];
 
-fn save(p: &Project, from: &Path, read: &Fingerprints) -> Result<(Saved, PathBuf), String> {
+fn save(p: &Project, from: &Path, read: &Fingerprints) -> Result<(Saved, TempDir), String> {
     let dir = temp_dir("saved");
     save_into(p, from, read, &dir).map(|s| (s, dir))
 }
@@ -328,20 +328,23 @@ fn edits(cli: &Path, b: &Path, only: &str) -> Option<Tally> {
                 *(if known { &mut t.known } else { &mut t.unlike }) += 1;
                 writeln!(t.log, "    PLOT{} {}: {} {}", if known { " (text on Edge.Cuts)" } else { "" }, a.what, a.n, a.some).unwrap();
             }
-            std::fs::remove_dir_all(plots).unwrap();
         }
-        if std::env::var_os("COPPERCRAFT_KEEP").is_none() { std::fs::remove_dir_all(dir).unwrap() } else { writeln!(t.log, "    {}", dir.display()).unwrap() }
+        if std::env::var_os("COPPERCRAFT_KEEP").is_some() { writeln!(t.log, "    {}", dir.display()).unwrap() }
     }
-    std::fs::remove_dir_all(from.parent().unwrap()).unwrap();
     Some(t)
 }
 
 /// Every edit on every board of the corpus is in the file KiCad reads afterwards, or is told of.
 #[test]
 fn edits_of_the_corpus_are_written() {
-    let (Some(cli), boards) = (kicad_cli(), corpus()) else { return eprintln!("skipped: kicad-cli is not here") };
+    let Some(cli) = kicad_cli() else {
+        coppercraft_skips::skip("edits_of_the_corpus_are_written", "kicad-cli");
+        return;
+    };
+    let boards = corpus();
     if boards.is_empty() {
-        return eprintln!("skipped: COPPERCRAFT_KICAD_CORPUS is not set");
+        coppercraft_skips::skip("edits_of_the_corpus_are_written", "COPPERCRAFT_KICAD_CORPUS");
+        return;
     }
     let only = std::env::var("COPPERCRAFT_KICAD_EDIT").unwrap_or_default();
     let (next, all) = (AtomicUsize::new(0), Mutex::new(vec![]));

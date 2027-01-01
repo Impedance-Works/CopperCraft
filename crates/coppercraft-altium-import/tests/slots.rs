@@ -16,8 +16,8 @@ fn pads(b: &Board) -> Vec<(f64, Point, Option<(i64, Option<i64>)>)> {
 
 #[test]
 fn a_slot_along_the_pads_y_turns_the_pad_and_writes_back() {
-    let dir = std::env::temp_dir().join(format!("coppercraft-slots-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
     let src = dir.join("Board.PcbDoc");
     let mut doc = PcbDoc::from_compound(Compound::default());
     doc.board_records_mut().push(PropRecord::from_pairs(&[("LAYER1NEXT", "32"), ("LAYER32NEXT", "0")]));
@@ -70,5 +70,4 @@ fn a_slot_along_the_pads_y_turns_the_pad_and_writes_back() {
     q.boards[0].imported = 2;
     let err = coppercraft_altium_import::writeback::render(&q, &src).err().map(|e| e.to_string()).unwrap_or_default();
     assert!(err.contains("slotted holes") && err.contains("import it again first"), "{err}");
-    std::fs::remove_dir_all(&dir).ok();
 }

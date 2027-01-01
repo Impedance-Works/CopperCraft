@@ -2,7 +2,9 @@
 //! per sheet and one PcbDoc per board. Boards go through the same writer as an edited board
 //! (every object is new), sheets are written record by record here.
 
+mod dimensions;
 mod sheet_records;
+mod solids;
 
 use super::ends::{Ends, e5};
 use super::{Conv, Rendered, Report, altium_id, copper::Known, letters, settings, write_board};
@@ -14,23 +16,30 @@ use coppercraft_model::{Param, Project};
 use coppercraft_model::expansion::{Expansions, MASK_GROWTH};
 use coppercraft_model::geom::{Placement, Point, to_mm};
 use coppercraft_model::pcb::{Board, Component as PcbComponent, Edge, Item, Kind as PcbKind, Layer, Rule, RuleKind, StackKind, StackLayer};
-use coppercraft_model::sch::{Component, Justify, Kind, LabelRoom, PinType, PortIo, PowerStyle, Shape, Sheet, Side};
+use coppercraft_model::sch::{Component, Justify, Kind, LabelRoom, PinType, PortIo, PowerStyle, Shape, Sheet, Side, Style};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
-use sheet_records::{BODY, Frame, HEADER, LINE, R, W, from_top, ink, quarter, sheet_doc};
-pub(super) use sheet_records::justification;
+use std::path::{Path, PathBuf};
+use sheet_records::{Face, Frame, HEADER, R, W, from_top, ink, quarter, sheet_doc};
+pub(super) use sheet_records::{BODY, LINE, footprint_records, justification, param_record};
 
 /// Write `project` as new Altium files into `dir`: `<name>.PrjPcb`, its SchDocs and PcbDocs.
 pub fn export_new(project: &Project, dir: &Path) -> Result<Report, Error> {
-    export_new_with(project, &[], dir)
+    export_new_with(project, &[], dir, &BTreeSet::new())
 }
 
-/// [`export_new`] with the library's `parts`, for the symbols of the alternates that variants fit.
-pub fn export_new_with(project: &Project, parts: &[coppercraft_parts::Part], dir: &Path) -> Result<Report, Error> {
+/// [`export_new`] with the library's `parts`, for the symbols of the alternates that variants fit,
+/// and the folders it writes nothing in (`kept`, links followed).
+pub fn export_new_with(project: &Project, parts: &[coppercraft_parts::Part], dir: &Path, kept: &BTreeSet<PathBuf>) -> Result<Report, Error> {
+    export_new_unless(project, parts, dir, |files| super::keep_out(files, dir, kept))
+}
+
+/// [`export_new_with`], unless `refuse`, which sees every file before one is written, says no.
+pub fn export_new_unless<E: From<Error>>(project: &Project, parts: &[coppercraft_parts::Part], dir: &Path, refuse: impl FnOnce(&[(String, Vec<u8>)]) -> Result<(), E>) -> Result<Report, E> {
     let (files, report) = render_new_with(project, parts)?;
+    refuse(&files)?;
     // Written from scratch, a file holds only what CopperCraft models: never over an existing one.
     if let Some(to) = files.iter().map(|(rel, _)| dir.join(rel)).find(|to| to.symlink_metadata().is_ok()) {
-        return Err(Error::Read { path: to.display().to_string(), msg: "already exists (nothing was written); choose an empty folder, or pass `source` with the original Altium project so its files are used as the base".into() });
+        return Err(Error::Read { path: to.display().to_string(), msg: "already exists (nothing was written); choose an empty folder, or pass `source` with the original Altium project so its files are used as the base".into() }.into());
     }
     super::put_files(&files, dir)?;
     Ok(report)
@@ -122,6 +131,7 @@ pub fn render_new_with(project: &Project, parts: &[coppercraft_parts::Part]) -> 
     report.files = files.iter().map(|(f, _)| f.clone()).collect();
     let mut out = (files, report);
     alternates::finish(project, None, parts, &mut out)?;
+    out.1.whole()?;
     Ok(out)
 }
 
@@ -232,6 +242,11 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, lib_ref
     if !joined.is_empty() {
         report.warnings.push(format!("{file}: the dielectric plies below {} are written as one of their total thickness, with the first one's material and Dk: split them in Altium under Design > Layer Stack Manager", joined.join(", ")));
     }
+    // The user origin (Edit > Origin > Set), which the fabrication outputs count from too.
+    let origin = b.options.as_ref().map_or(Default::default(), |o| o.origin);
+    for (key, v) in [("ORIGINX", origin.x), ("ORIGINY", origin.y)] {
+        record.set(key, &super::fields::fmt_mil(nm_to_units(v)));
+    }
     super::setup::mask_keys(b, &mut record);
     crate::pcb::write_layer_pairs(&mut record, b);
     crate::impedance::write_profiles(&mut record, &b.impedance);
@@ -243,12 +258,15 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, lib_ref
     classes(b, &mut doc, file);
     rules(b, &nb.rules, &mut doc, file, report);
     report.planes.extend(planes.to_fill(b, &nb, &doc, file));
+    let dims = dimensions::take(&mut nb, &doc, file, report);
     // Compared before a plane becomes a signal layer, which its pours were not poured on.
     let known = Known { stale: coppercraft_pour::stale(b).into_iter().collect(), negative: true, ..Known::forget(&mut nb) };
     write_board(&nb, &known, &[], None, &mut doc, file, report);
+    dimensions::add(dims, &mut doc, report);
     planes.finish(&mut doc, &known, file, report);
     if let Some(r) = doc.board_records_mut().first_mut() {
-        super::stack_v8::write(r);
+        super::stack_v8::write(r, b);
+        super::stack_v8::impedance(r, b);
     }
     // Every part is new, so the records are in the board's order.
     for (rec, c) in doc.components_mut().iter_mut().zip(&nb.components) {
@@ -259,7 +277,7 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, lib_ref
 }
 
 /// ComponentBodies6 and its shape based twin for every footprint body of the parts `of`, each distinct STEP model
-/// embedded once in Models. Altium's model CHECKSUM is left 0.
+/// embedded once in Models.
 pub(super) fn bodies(b: &Board, models: &[coppercraft_model::Model], of: impl Fn(&coppercraft_model::pcb::Component) -> bool, doc: &mut PcbDoc, file: &str, report: &mut Report) {
     let u = |v: i64| nm_to_units(v);
     let mil = |v: i64| build::mil(nm_to_units(v));
@@ -296,7 +314,7 @@ pub(super) fn bodies(b: &Board, models: &[coppercraft_model::Model], of: impl Fn
                             return there;
                         }
                         *report.added.entry("Models".into()).or_default() += 1;
-                        (embed_model(doc, m), "0".into())
+                        embed_model(doc, m)
                     })
                     .clone()
             }).unzip();
@@ -309,10 +327,8 @@ pub(super) fn bodies(b: &Board, models: &[coppercraft_model::Model], of: impl Fn
                 [(-1, -1), (1, -1), (1, 1), (-1, 1)].iter().map(|&(x, y)| Point { x: at.x + x * 500_000, y: at.y + y * 500_000 }).collect()
             };
             let verts: Vec<OutlineVertex> = outline.iter().map(|&p| pl.apply(p)).map(|p| OutlineVertex { x: u(p.x), y: u(p.y), arc: None }).collect();
-            let mp = if model.is_some() { body.model_place() } else { body.placement.unwrap_or_default() };
-            let at = pl.apply(mp.offset);
-            let angle = norm(if pl.mirror { pl.rotation + 180.0 - mp.angle } else { pl.rotation + mp.angle });
             let kind = param("MODEL.MODELTYPE").unwrap_or_else(|| (if guid.is_some() { "1" } else { "0" }).into());
+            let place = solids::place(&kind, body, model.is_some(), &verts, &pl);
             let f3 = |v: f64| format!("{v:.3}");
             let mut p: Vec<(String, String)> = vec![];
             let mut put = |k: &str, v: String| p.push((k.into(), v));
@@ -341,21 +357,22 @@ pub(super) fn bodies(b: &Board, models: &[coppercraft_model::Model], of: impl Fn
             put("MODEL.CHECKSUM", checksum.unwrap_or_else(|| "0".into()));
             put("MODEL.EMBED", (if guid.is_some() { "TRUE" } else { "FALSE" }).into());
             put("MODEL.NAME", param("MODEL.NAME").or_else(|| model.map(|m| m.name.clone())).unwrap_or_default());
-            put("MODEL.2D.X", build::mil(u(at.x)));
-            put("MODEL.2D.Y", build::mil(u(at.y)));
-            put("MODEL.2D.ROTATION", f3(angle));
-            put("MODEL.3D.ROTX", f3(mp.rotation[0]));
-            put("MODEL.3D.ROTY", f3(mp.rotation[1]));
-            put("MODEL.3D.ROTZ", f3(mp.rotation[2]));
-            put("MODEL.3D.DZ", mil(mp.dz));
+            put("MODEL.2D.X", build::mil(place.at.0));
+            put("MODEL.2D.Y", build::mil(place.at.1));
+            put("MODEL.2D.ROTATION", f3(place.angle));
+            put("MODEL.3D.ROTX", f3(place.rotation[0]));
+            put("MODEL.3D.ROTY", f3(place.rotation[1]));
+            put("MODEL.3D.ROTZ", f3(place.rotation[2]));
+            put("MODEL.3D.DZ", build::mil(place.dz));
             put("MODEL.SNAPCOUNT", "0".into());
             put("MODEL.MODELTYPE", kind.clone());
             match kind.as_str() {
                 "1" => put("MODEL.MODELSOURCE", "Undefined".into()),
                 "2" => {
-                    put("MODEL.CYLINDER.RADIUS", param("MODEL.CYLINDER.RADIUS").unwrap_or_else(|| "0mil".into()));
+                    put("MODEL.CYLINDER.RADIUS", param("MODEL.CYLINDER.RADIUS").unwrap_or_else(|| build::mil(place.radius)));
                     put("MODEL.CYLINDER.HEIGHT", param("MODEL.CYLINDER.HEIGHT").unwrap_or_else(|| mil(body.height - body.standoff)));
                 }
+                "3" => put("MODEL.SPHERE.RADIUS", build::mil(place.radius)),
                 _ => {
                     put("MODEL.EXTRUDED.MINZ", mil(body.standoff));
                     put("MODEL.EXTRUDED.MAXZ", mil(body.height));
@@ -388,9 +405,9 @@ fn embedded(doc: &PcbDoc, m: &coppercraft_model::Model) -> Option<(String, Strin
     Some((r.id()?, r.0.get("CHECKSUM").unwrap_or_else(|| "0".into())))
 }
 
-/// Store `m`'s STEP data in the board's Models, and return its GUID.
-fn embed_model(doc: &mut PcbDoc, m: &coppercraft_model::Model) -> String {
-    let guid = model_guid(&m.step, m.id.0);
+/// Store `m`'s STEP data in the board's Models, and return its GUID and checksum.
+fn embed_model(doc: &mut PcbDoc, m: &coppercraft_model::Model) -> (String, String) {
+    let (guid, checksum) = (model_guid(&m.step, m.id.0), solids::checksum(&m.step).to_string());
     let props = PropRecord::from_pairs(&[
         ("EMBED", "TRUE"),
         ("MODELSOURCE", "Undefined"),
@@ -399,11 +416,11 @@ fn embed_model(doc: &mut PcbDoc, m: &coppercraft_model::Model) -> String {
         ("ROTY", "0.000"),
         ("ROTZ", "0.000"),
         ("DZ", "0"),
-        ("CHECKSUM", "0"),
+        ("CHECKSUM", checksum.as_str()),
         ("NAME", m.name.as_str()),
     ]);
     build::add_model(doc, props, &m.step);
-    guid
+    (guid, checksum)
 }
 
 /// An Altium style GUID for a model, from its STEP data and id.
@@ -503,7 +520,9 @@ fn mask_rule(b: &Board) -> Option<Rule> {
 /// again from the end of the file, and so the same rule wins.
 fn rules(b: &Board, rules: &[Rule], doc: &mut PcbDoc, file: &str, report: &mut Report) {
     let mut skipped = BTreeSet::new();
-    let mut all = rules.to_vec();
+    // Those the import adds for the kinds an Altium file has no rule of, and will add again.
+    let fillers = crate::pcb::fillers(&[]);
+    let mut all: Vec<Rule> = rules.iter().filter(|r| !super::setup::filler(r, &fillers)).cloned().collect();
     let mut unwritten: Vec<(String, String)> = all.iter().filter_map(|r| Some((r.name().into(), super::setup::stale_sizes(r, b)?))).collect();
     if let Some(r) = mask_rule(b) {
         report.warnings.push(format!("{file}: no rule of the board gives some pads or open vias their solder mask expansion, so the rule {} was added with the {} mm our Gerbers use", r.name(), to_mm(MASK_GROWTH)));
@@ -603,7 +622,7 @@ fn display_unit(recs: &[Record]) -> u8 {
 
 /// A compile mask's record, with the fields AltiumSharp names for it.
 pub(super) fn mask_record(a: Point, b: Point) -> Record {
-    R::new(T::CompileMask).s("OWNERPARTID", -1).at(a).corner(b).s("COLOR", LINE).s("AREACOLOR", BODY).done()
+    R::new(T::CompileMask).s("OWNERPARTID", -1).at(a).corner(b).s("COLOR", LINE).s("AREACOLOR", 16_448_250).done()
 }
 
 pub(super) mod added;

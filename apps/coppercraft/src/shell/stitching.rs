@@ -52,6 +52,30 @@ fn opt_len(s: &str) -> Value {
     if s.trim().is_empty() { Value::Null } else { json!(s.trim()) }
 }
 
+/// A teardrop size field as a fraction of the pad: "50", "50%" or "50 %" is 0.5, blank is 1.
+fn pct(field: &str, t: &str) -> Result<f64, String> {
+    let t = t.trim();
+    if t.is_empty() {
+        return Ok(1.0);
+    }
+    let num = t.strip_suffix('%').unwrap_or(t).trim();
+    match num.parse::<f64>() {
+        Ok(f) if (10.0..=500.0).contains(&f) => Ok(f / 100.0),
+        Ok(_) => Err(format!("{field} is {num}%: write a percentage between 10 and 500 (100 is 100%)")),
+        Err(_) => Err(format!("{field} {t:?} is not a percentage: write a number like 100 or 50%, or leave it blank for 100%")),
+    }
+}
+
+fn teardrop_ready(s: &Stitching) -> bool {
+    (s.vias || s.tht || s.smd) && (s.remove || pct("Length", &s.length).is_ok() && pct("Width", &s.width).is_ok())
+}
+
+fn teardrop_status(ui: &mut egui::Ui, win: Win, s: &Stitching) {
+    if win == Win::Teardrops && !s.remove && let Err(e) = pct("Length", &s.length).and_then(|_| pct("Width", &s.width)) {
+        ui.colored_label(solidcraft_theme::Tokens::get().error, e);
+    }
+}
+
 fn mm(c: coppercraft_model::geom::Coord) -> String {
     format!("{:.2}", coppercraft_model::geom::to_mm(c))
 }
@@ -279,7 +303,7 @@ impl Shell {
             }
             Part::Buttons => {
                 ready = match win {
-                    Win::Teardrops => s.vias || s.tht || s.smd,
+                    Win::Teardrops => teardrop_ready(s),
                     Win::Stitch => !s.net.is_empty() && len(&s.grid).is_some_and(|g| g > 0),
                     Win::Shield => !s.net.is_empty() && !s.shielded.is_empty(),
                     Win::Remove => true,
@@ -287,7 +311,7 @@ impl Shell {
                 go |= main_button(ui, "OK", ready).clicked();
                 cancel |= button(ui, "Cancel").clicked();
             }
-            Part::Status => {}
+            Part::Status => teardrop_status(ui, win, s),
         });
         // Removing takes a click, not Enter.
         let removes = win == Win::Remove || win == Win::Teardrops && s.remove;
@@ -308,15 +332,25 @@ impl Shell {
     /// in Messages can be acted on.
     fn stitch_go(&mut self, win: Win) {
         let Some(board) = self.board_index() else { return };
+        let sizes = if win == Win::Teardrops && !self.stitch.remove {
+            match pct("Length", &self.stitch.length).and_then(|l| pct("Width", &self.stitch.width).map(|w| (l, w))) {
+                Ok(sizes) => Some(sizes),
+                Err(e) => {
+                    self.messages.push(format!("Teardrops: {e}"));
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         let s = &self.stitch;
-        let pct = |t: &str| t.trim().trim_end_matches('%').parse::<f64>().map(|f| f / 100.0).unwrap_or(1.0);
         let (id, p) = match win {
             Win::Teardrops => {
                 let objects: Vec<&str> = [(s.vias, "vias"), (s.tht, "tht"), (s.smd, "smd")].into_iter().filter(|o| o.0).map(|o| o.1).collect();
                 let mut p = json!({"board": board, "action": if s.remove { "remove" } else { "add" }, "objects": objects, "scope": if s.selected { "selected" } else { "all" }});
-                if !s.remove {
-                    p["length"] = json!(pct(&s.length));
-                    p["width"] = json!(pct(&s.width));
+                if let Some((length, width)) = sizes {
+                    p["length"] = json!(length);
+                    p["width"] = json!(width);
                 }
                 ("pcb.teardrops", p)
             }
@@ -335,5 +369,32 @@ impl Shell {
                 shell.stitch.win = None;
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::DocKind;
+    use crate::shell::focus::tests::Rig;
+
+    #[test]
+    fn teardrop_sizes_are_percentages_and_bad_text_is_refused() {
+        assert_eq!(pct("Length", "100"), Ok(1.0));
+        assert_eq!(pct("Length", ""), Ok(1.0));
+        assert_eq!(pct("Width", "50 %"), Ok(0.5));
+        assert_eq!(pct("Width", "50%"), Ok(0.5));
+        assert!(pct("Length", "abc").unwrap_err().contains("not a percentage"));
+        assert!(pct("Length", "5").unwrap_err().contains("between 10 and 500"));
+    }
+
+    #[test]
+    fn a_teardrop_size_that_is_not_a_percentage_keeps_the_dialog_open() {
+        let mut rig = Rig::new(DocKind::Pcb);
+        rig.s.stitch.win = Some(Win::Teardrops);
+        rig.s.stitch.length = "abc".into();
+        assert!(rig.s.stitch_dev("stitch:ok"));
+        assert_eq!(rig.s.stitch.win, Some(Win::Teardrops), "the dialog stays open to mend the field");
+        assert!(rig.s.messages.last().is_some_and(|m| m.contains("Length") && m.contains("not a percentage")), "{:?}", rig.s.messages.last());
     }
 }

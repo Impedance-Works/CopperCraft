@@ -95,7 +95,6 @@ fn a_moved_thing_changes_its_own_line() {
             check(&format!("{what} on {file}"), &e, file, 1, 1);
         }
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -109,7 +108,6 @@ fn a_thing_that_is_taken_out_goes() {
             check(&format!("{what} on {file}"), &e, file, 1, 0);
         }
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -127,7 +125,6 @@ fn a_new_thing_comes_after_the_others() {
             check(&format!("{what} on {file}"), &e, file, 0, 1);
         }
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// An edit of the top sheet or the repeated one, and how many objects of it go and come.
@@ -161,7 +158,6 @@ fn an_edit_of_a_part_is_in_its_symbol() {
         let e = edited(&from, &dir.join("new"), change).unwrap_or_else(|e| panic!("{what}: {e}"));
         check(what, &e, FILES[sheet], gone, new);
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -192,12 +188,14 @@ fn a_new_part_has_its_symbol_and_names() {
     }).unwrap();
     assert!(e.saved.unwritten.is_empty(), "{:?}", e.saved.unwritten);
     assert!(e.lines[0].1.len() <= 1 && std::fs::read_to_string(dir.join("new/p.kicad_sch")).unwrap().contains("(symbol \"p:Odd\""));
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn kicad_finds_the_nets_that_are_here() {
-    let Some(cli) = kicad_cli() else { return };
+    let Some(cli) = kicad_cli() else {
+        coppercraft_skips::skip("kicad_finds_the_nets_that_are_here", "kicad-cli");
+        return;
+    };
     let dir = temp_dir("sch-cli");
     let from = project(&dir.join("old"));
     let e = edited(&from, &dir.join("new"), |p| {
@@ -215,7 +213,6 @@ fn kicad_finds_the_nets_that_are_here() {
     assert!(e.saved.unwritten.is_empty(), "{:?}", e.saved.unwritten);
     let ours = our_nets(&e.now);
     assert_eq!(apart(&kicad_nets(&cli, &dir.join("new/p.kicad_sch"), &dir.join("out.net")), &ours), (vec![], vec![]));
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// KiCad opens the saved sheets for the edits of a part and a wire, and reads the same nets.
@@ -239,7 +236,6 @@ fn saved_schematic_edits_open_in_kicad() {
         let theirs = kicad_nets(&cli, &e.pro.with_extension("kicad_sch"), &dir.join("out.net"));
         assert_eq!(apart(&theirs, &ours), (vec![], vec![]), "{what}, by KiCad");
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// A change of the first thing that takes it.
@@ -279,5 +275,45 @@ fn a_thing_that_looks_another_way_changes_alone() {
         }).unwrap();
         check(&format!("wire with a corner on {file}"), &e, file, 0, 1);
     }
-    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A label and a directive, each in two net classes: each edit changes its own line.
+#[test]
+fn every_net_class_of_a_label_and_of_a_directive_is_saved() {
+    let dir = temp_dir("sch-classes");
+    let from = project(&dir.join("old"));
+    let sheet = dir.join("old/p.kicad_sch");
+    let class = |name: &str, at: &str| format!("(property \"Netclass\" \"{name}\" (at {at} 0) {})", page::FONT);
+    let both = |at: &str| format!("{} {}", class("Fast", at), class("Hot", at));
+    let more = format!(
+        "(label \"TWICE\" (at 10.16 152.4 0) {font} (uuid \"{}\") {})\n(directive_label \"\" (length 2.54) (shape round) (at 50.8 152.4 0) {font} (uuid \"{}\") {})\n)\n",
+        page::uuid(), both("10.16 152.4"), page::uuid(), both("50.8 152.4"), font = page::FONT,
+    );
+    let text = std::fs::read_to_string(&sheet).unwrap();
+    std::fs::write(&sheet, format!("{}{more}", text.trim_end().strip_suffix(')').unwrap())).unwrap();
+    for which in [0, 1] {
+        for (what, new) in [
+            ("one renamed", &["Fast", "Warm"][..]), ("the first gone", &["Hot"]), ("one more", &["Fast", "Hot", "Warm"]),
+            ("other order and name", &["Hot", "Warm"]), ("the same", &["Fast", "Hot"]),
+        ] {
+            println!("{which}: {what}");
+            let set = |k: &Kind| if let Kind::ParameterSet(s) = k { Some(s.params.iter().map(|q| q.value.clone()).collect::<Vec<_>>()) } else { None };
+            let e = edited(&from, &dir.join("new"), |p| {
+                let on = p.sheets[0].items.iter_mut().filter_map(|i| if let Kind::ParameterSet(s) = &mut i.kind { Some(s) } else { None }).nth(which).unwrap();
+                assert_eq!(on.params.len(), 2);
+                let name = on.params[0].name.clone();
+                on.params = new.iter().map(|v| coppercraft_model::Param { name: name.clone(), value: (*v).into() }).collect();
+            }).unwrap();
+            if new == ["Fast", "Hot"] {
+                assert!(e.saved.changed.is_empty());
+                continue;
+            }
+            check(what, &e, FILES[0], 1, 1);
+            let back = import_project(&e.pro).unwrap().project;
+            let got: Vec<_> = back.sheets[0].items.iter().filter_map(|i| set(&i.kind)).collect();
+            let mut want = [vec!["Fast", "Hot"], vec!["Fast", "Hot"]];
+            want[which] = new.to_vec();
+            assert_eq!(got, want);
+        }
+    }
 }

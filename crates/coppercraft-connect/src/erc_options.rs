@@ -159,6 +159,13 @@ pub fn is_option(name: &str) -> bool {
     name == MATRIX_PARAM.to_ascii_lowercase() || name.starts_with(&LEVEL_PREFIX.to_ascii_lowercase())
 }
 
+/// Whether a project parameter sets a check to the level it has anyway, as [`ErcOptions::read_altium`]
+/// has it: then it says nothing.
+pub fn is_stock(p: &Param) -> bool {
+    let kind = p.name.strip_prefix(LEVEL_PREFIX).and_then(crate::erc_kinds::kind).filter(|k| k.altium > 0);
+    kind.is_some_and(|k| Level::parse(&p.value) == Some(k.level.unwrap_or(Level::Error)))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ErcOptions {
     pub matrix: [[Level; SLOTS]; SLOTS],
@@ -211,7 +218,7 @@ impl ErcOptions {
         o
     }
 
-    /// Writes the options into a project's parameters, leaving out what is at its default.
+    /// Writes the options into a project's parameters, leaving out the matrix when it is at its default.
     pub fn store(&self, params: &mut Vec<Param>) {
         params.retain(|p| !is_option(&p.name));
         let mut rows: Vec<String> = self.matrix.iter().map(|r| r.iter().map(|l| l.letter()).collect()).collect();

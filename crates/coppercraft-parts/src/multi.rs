@@ -49,7 +49,10 @@ mod tests {
 
     #[test]
     fn an_opamp_marks_each_input_once_and_has_a_filled_body() {
-        for unit in dual_opamp().units {
+        let units = dual_opamp().units;
+        assert_eq!(units.len(), 2, "a dual op-amp has two units");
+        for (i, unit) in units.iter().enumerate() {
+            assert_eq!(unit.pins.len(), [5, 3][i], "unit {} pin count", i + 1);
             assert!(unit.shapes.iter().any(|s| matches!(s, Shape::Polygon { .. })), "a closed body is a polygon, so it fills");
             for p in &unit.pins {
                 assert_eq!(p.hide_name, p.name.starts_with("IN"), "{}", p.name);

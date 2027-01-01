@@ -108,7 +108,7 @@ for des, (p, x, y, rot, value, extra) in AT.items():
         prm["rotation"] = rot
     prm["value"] = value
     cmd("sch.place.part", **prm, **extra)
-cmd("sch.place.part", sheet=0, part="CopperCraft-Logo-M", at=pos(11500, 1900), designator="LOGO1")
+cmd("sch.place.part", sheet=0, part="CopperCraft-Badge-M", at=pos(11500, 1900), designator="LOGO1")
 
 # Connectors, ESD arrays and CC resistors.
 for j, d, (p, n), y in ports:
@@ -436,7 +436,6 @@ cmd("pcb.drc", board=0)
 cmd("design.check", board=0)
 
 if __name__ == "__main__":
-    upto = sys.argv[1] if len(sys.argv) > 1 else None
     steps.append({"command": "project.save", "params": {"path": "usb-hub/usb-hub.ccprj"}})
     steps.append({"command": "project.add_template", "params": {"kind": "outjob", "name": "JLCPCB"}})
     steps.append({"command": "outjob.run", "params": {"board": 0, "dir": "Project Outputs", "job": "JLCPCB.ccoutjob"}})

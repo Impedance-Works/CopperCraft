@@ -2,9 +2,10 @@
 //! Altium's Projects panel does, and setting a placed footprint's properties, as its Properties
 //! panel does.
 
+use super::sheets::set_param;
 use super::{Len, board_mut};
 use crate::{Command, Error, Result, params};
-use coppercraft_model::{Id, Param, file, pcb, sch};
+use coppercraft_model::{Id, file, pcb, sch};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -220,6 +221,10 @@ fn set_component(s: &mut crate::Session, a: &ComponentSet, fp: Option<pcb::Footp
             None
         };
     }
+    let mut fp = fp;
+    if let Some(fp) = &mut fp {
+        s.project.own_items(fp);
+    }
     let b = board_mut(s, a.board)?;
     if let Some(d) = drawn.filter(|_| b.components.iter().any(|c| c.designator == a.designator)) {
         return Err(Error::Refused(format!("{} is one channel of {d}, so it cannot have a name of its own: rename {d} on the sheet (sch.set_param), then run Update PCB", a.designator)));
@@ -239,7 +244,6 @@ fn set_component(s: &mut crate::Session, a: &ComponentSet, fp: Option<pcb::Footp
             return Err(Error::Refused(why));
         }
     }
-    let mut fp = fp;
     if let Some(fp) = &mut fp {
         super::stackup::onto_board(fp, b)?;
     }
@@ -254,7 +258,9 @@ fn set_component(s: &mut crate::Session, a: &ComponentSet, fp: Option<pcb::Footp
             super::part_3d::keep_models(&mut fp, &c.footprint);
             warning = warning.map(|w: String| w.replace("the board shows a generated body", "the model already on the board is kept").replace("the board goes without it", "the model already on the board is kept"));
         }
+        let old = c.footprint.clone();
         replace_footprint(c, fp);
+        pcb::KeepOutKinds::footprint_replaced(&mut b.keepout_kinds, c.id, &old, &c.footprint);
     }
     if let Some(d) = new {
         for item in &mut c.footprint.items {
@@ -267,7 +273,7 @@ fn set_component(s: &mut crate::Session, a: &ComponentSet, fp: Option<pcb::Footp
         c.designator = d.to_string();
     }
     if let Some(text) = &a.comment {
-        set_param(&mut c.params, "Comment", text);
+        set_param(&mut c.params, "Comment", text.clone());
     }
     if let Some(l) = a.locked {
         c.locked = l;
@@ -335,9 +341,31 @@ fn replace_footprint(c: &mut pcb::Component, mut fp: pcb::Footprint) {
         }
         super::silk::callout::set(c, &[]);
     }
+    keep_pad_ids(&c.footprint, &mut fp);
     carry_pad_nets(&c.footprint, &mut fp);
     coppercraft_parts::label::name_texts(&mut fp, &c.designator, &c.placement.xf());
     c.footprint = fp;
+}
+
+/// A pad of the same footprint that is still where it was, as it was, is the same pad and keeps
+/// its id, whatever it is called now: its pad classes follow that.
+fn keep_pad_ids(old: &pcb::Footprint, fp: &mut pcb::Footprint) {
+    if !fp.name.eq_ignore_ascii_case(&old.name) {
+        return;
+    }
+    let pads = |f: &pcb::Footprint| -> Vec<(coppercraft_model::Id, pcb::Pad)> {
+        f.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some((i.id, p.clone())) } else { None }).collect()
+    };
+    let (was, now) = (pads(old), pads(fp));
+    for item in &mut fp.items {
+        let pcb::Kind::Pad(p) = &item.kind else { continue };
+        let mut same = was.iter().filter(|(_, o)| o.same_geometry(p));
+        if let (Some((id, _)), None) = (same.next(), same.next())
+            && now.iter().filter(|(_, n)| n.same_geometry(p)).count() == 1
+        {
+            item.id = *id;
+        }
+    }
 }
 
 /// Give each pad of `fp` the net of its old pad in `old`: exact names first, then pads that are
@@ -415,13 +443,6 @@ fn carry_pad_nets(old: &pcb::Footprint, fp: &mut pcb::Footprint) {
                 p.net = n;
             }
         }
-    }
-}
-
-fn set_param(ps: &mut Vec<Param>, name: &str, value: &str) {
-    match ps.iter_mut().find(|p| p.name.eq_ignore_ascii_case(name)) {
-        Some(p) => p.value = value.to_string(),
-        None => ps.push(Param { name: name.into(), value: value.into() }),
     }
 }
 

@@ -4,11 +4,16 @@
 use coppercraft_engine::Session;
 use serde_json::{Value, json};
 
-/// The pins ("R1.1") on the net that has `pin`.
-fn net_of(s: &mut Session, pin: &str) -> Vec<String> {
+/// The pins of the net `pin` is on, none when the netlist leaves it out as a net of its own.
+pub(super) fn listed_net(s: &mut Session, pin: &str) -> Option<Vec<String>> {
     let nl = s.run("design.netlist", json!({})).unwrap();
     let pins = |n: &Value| n["pins"].as_array().unwrap().iter().map(|p| format!("{}.{}", p["designator"].as_str().unwrap(), p["pin"].as_str().unwrap())).collect::<Vec<_>>();
-    nl["nets"].as_array().unwrap().iter().map(pins).find(|ps| ps.iter().any(|p| p == pin)).unwrap_or_default()
+    nl["nets"].as_array().unwrap().iter().map(pins).find(|ps| ps.iter().any(|p| p == pin))
+}
+
+/// The pins ("R1.1") on the net that has `pin`.
+pub(super) fn net_of(s: &mut Session, pin: &str) -> Vec<String> {
+    listed_net(s, pin).unwrap_or_else(|| panic!("no net has pin {pin}"))
 }
 
 /// Status of the row for `name` (an entry's name, or a lone port's).
@@ -156,6 +161,7 @@ fn new_ports_and_entries_go_in_free_places() {
     assert_eq!(bot.offset, 500 * 25_400, "{e:?}");
     let offsets: Vec<_> = e.iter().filter(|e| e.name != "BOT").map(|e| e.offset).collect();
     let mut unique = offsets.clone();
+    unique.sort();
     unique.dedup();
     assert_eq!(unique.len(), 3, "{offsets:?}");
 }
@@ -224,7 +230,7 @@ fn new_ports_and_entries_never_land_on_wires() {
     s.run("sch.place.part", json!({"sheet": child, "part": "RES-0603", "at": ["3000mil", "1000mil"], "designator": "R5"})).unwrap();
     s.run("sch.place.port", json!({"sheet": child, "at": ["500mil", "1500mil"], "name": "P"})).unwrap();
     s.run("sch.connect", json!({"from": "R5.1", "to": ["500mil", "1500mil"]})).unwrap();
-    assert!(!net_of(&mut s, "R1.1").contains(&"R3.1".to_string()));
+    assert!(listed_net(&mut s, "R1.1").is_none_or(|net| !net.contains(&"R3.1".to_string())));
 
     s.run("sch.design.sheet_sync.apply", json!({"sheet": 0, "id": id, "actions": [{"action": "add_port", "entry": "ZED"}, {"action": "add_entry", "port": "P"}]})).unwrap();
     let zed = net_of(&mut s, "R2.2");

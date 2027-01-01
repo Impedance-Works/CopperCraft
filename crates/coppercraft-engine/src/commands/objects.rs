@@ -12,7 +12,7 @@ pub fn all() -> Vec<&'static Command> {
     vec![&PCB_ITEMS_SET, &EDIT_FIND_SIMILAR, &REPORTS_BOM, &REPORTS_PICK_PLACE]
 }
 
-cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board objects (`items`, or the selection), as the Properties panel does. Tracks: `start`, `end`, `width`, `layer`. Arcs: `centre`, `radius`, `start_angle`, `end_angle` (degrees counter-clockwise), `width`, `layer`. Vias: `at`, `diameter`, `hole`, `from` and `to` (copper layers). Free pads: `at`, `angle`, `name`, `size` [x, y], `shape` (round, rect, octagon, roundrect), `layer` (pads without a hole), `hole` and `plated` (pads with one); `size` and `shape` set the top of a pad whose bottom is different, and `warnings` says so. Any of them: `net` (a name, or null for no net). Vias and free pads also take `mask` (covered, open_top, open_bottom or open) and `mask_expansion` (a length, or null for the board rules). Vias also take `protection`, how the fab closes them up: an IPC-4761 type such as VII (filled and capped), or null for none. Only the fields you give change; each one must apply to at least one item. Component pads come from the footprint: use pcb.component.set to change it.", edits: true,
+cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board objects (`items`, or the selection), as the Properties panel does. Tracks: `start`, `end`, `width`, `layer`. Arcs: `centre`, `radius`, `start_angle`, `end_angle` (degrees counter-clockwise), `width`, `layer`. Vias: `at`, `diameter`, `hole`, `from` and `to` (copper layers). Free pads: `at`, `angle`, `name`, `size` [x, y], `shape` (round, rect, octagon, roundrect), `layer` (pads without a hole), `hole` and `plated` (pads with one); `size` and `shape` set the top of a pad whose bottom is different, and `warnings` says so. Any copper kind: `net` (a name, or null for no net; text and dimensions have none). Vias and free pads also take `mask` (covered, open_top, open_bottom or open) and `mask_expansion` (a length, or null for the board rules). Vias also take `protection`, how the fab closes them up: an IPC-4761 type such as VII (filled and capped), or null for none. Only the fields you give change; each one must apply to at least one item. Component pads come from the footprint: use pcb.component.set to change it.", edits: true,
     example: json!({"items": [{"in": "board", "board": 0, "id": 40}], "width": "0.4mm", "layer": "bottom"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -193,6 +193,12 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
                         p.net = n;
                     }
                 }
+                pcb::Kind::Text(_) if net.is_some() => {
+                    return Err(Error::Refused(format!("item {id} is text, which has no net: remove it from the items, or set a property other than net")));
+                }
+                pcb::Kind::Dimension(_) if net.is_some() => {
+                    return Err(Error::Refused(format!("item {id} is a dimension, which has no net: remove it from the items, or set a property other than net")));
+                }
                 _ => {}
             }
             if let Some(n) = net {
@@ -307,7 +313,7 @@ fn objects(s: &Session, item: Sel, sheets: Option<Vec<usize>>) -> Vec<(Sel, Map<
         Sel::Board { board, .. } | Sel::Part { board, .. } => {
             let Some(b) = s.project.boards.get(board) else { return out };
             let last = b.stack.copper_count().max(2) as u8 - 1;
-            let net = |n: Option<pcb::NetId>| n.and_then(|n| b.net_name(n)).unwrap_or("No Net").to_string();
+            let flip = b.flip();
             for c in &b.components {
                 let mut m = Map::new();
                 m.insert("kind".into(), json!("Component"));
@@ -315,62 +321,14 @@ fn objects(s: &Session, item: Sel, sheets: Option<Vec<usize>>) -> Vec<(Sel, Map<
                 m.insert("comment".into(), json!(param(&c.params, "Comment").or_else(|| param(&c.params, "Value")).unwrap_or("")));
                 m.insert("side".into(), json!(if c.bottom() { "Bottom" } else { "Top" }));
                 out.push((Sel::Board { board, id: c.id.0 }, m));
+                let pl = c.placement.xf();
+                for i in &c.footprint.items {
+                    let k = super::convert::placed(&i.kind, &pl, flip, &c.designator);
+                    out.push((Sel::Part { board, id: c.id.0, item: i.id.0 }, item_props(i.net, &k, last, b)));
+                }
             }
             for i in &b.items {
-                let mut m = Map::new();
-                let mut put = |k: &str, v: Value| {
-                    m.insert(k.into(), v);
-                };
-                let kind = match &i.kind {
-                    pcb::Kind::Track { layer, width, .. } => {
-                        put("layer", json!(layer_text(*layer, last)));
-                        put("width", json!(width));
-                        "Track"
-                    }
-                    pcb::Kind::Arc { layer, width, .. } => {
-                        put("layer", json!(layer_text(*layer, last)));
-                        put("width", json!(width));
-                        "Arc"
-                    }
-                    pcb::Kind::Via(v) => {
-                        put("diameter", json!(v.diameter));
-                        put("hole", json!(v.hole));
-                        "Via"
-                    }
-                    pcb::Kind::Pad(p) => {
-                        put("layer", json!(layer_text(p.layer, last)));
-                        put("size", json!([p.size.x, p.size.y]));
-                        put("hole", json!(p.hole.as_ref().map(|h| h.diameter)));
-                        "Pad"
-                    }
-                    pcb::Kind::Fill { layer, .. } | pcb::Kind::Region { layer, .. } => {
-                        put("layer", json!(layer_text(*layer, last)));
-                        if matches!(i.kind, pcb::Kind::Fill { .. }) { "Fill" } else { "Region" }
-                    }
-                    pcb::Kind::Text(t) => {
-                        put("text", json!(t.text));
-                        "Text"
-                    }
-                    pcb::Kind::Pour(p) => {
-                        put("layer", json!(layer_text(p.layer, last)));
-                        "Polygon"
-                    }
-                    pcb::Kind::Dimension(d) => {
-                        put("layer", json!(layer_text(d.layer, last)));
-                        put("text", json!(d.label()));
-                        "Dimension"
-                    }
-                };
-                put("kind", json!(kind));
-                if !matches!(i.kind, pcb::Kind::Text(_)) {
-                    let n = match &i.kind {
-                        pcb::Kind::Pad(p) => p.net.or(i.net),
-                        pcb::Kind::Pour(p) => p.net.or(i.net),
-                        _ => i.net,
-                    };
-                    put("net", json!(net(n)));
-                }
-                out.push((Sel::Board { board, id: i.id.0 }, m));
+                out.push((Sel::Board { board, id: i.id.0 }, item_props(i.net, &i.kind, last, b)));
             }
         }
         Sel::Sheet { sheet: at, .. } => {
@@ -434,6 +392,65 @@ fn objects(s: &Session, item: Sel, sheets: Option<Vec<usize>>) -> Vec<(Sel, Map<
         }
     }
     out
+}
+
+/// The properties Find Similar compares for one board item, `kind` as it lies on the board.
+fn item_props(net: Option<pcb::NetId>, kind: &pcb::Kind, last: u8, b: &pcb::Board) -> Map<String, Value> {
+    let mut m = Map::new();
+    let mut put = |k: &str, v: Value| {
+        m.insert(k.into(), v);
+    };
+    let kind_name = match kind {
+        pcb::Kind::Track { layer, width, .. } => {
+            put("layer", json!(layer_text(*layer, last)));
+            put("width", json!(width));
+            "Track"
+        }
+        pcb::Kind::Arc { layer, width, .. } => {
+            put("layer", json!(layer_text(*layer, last)));
+            put("width", json!(width));
+            "Arc"
+        }
+        pcb::Kind::Via(v) => {
+            put("diameter", json!(v.diameter));
+            put("hole", json!(v.hole));
+            "Via"
+        }
+        pcb::Kind::Pad(p) => {
+            put("layer", json!(layer_text(p.layer, last)));
+            put("size", json!([p.size.x, p.size.y]));
+            put("hole", json!(p.hole.as_ref().map(|h| h.diameter)));
+            "Pad"
+        }
+        pcb::Kind::Fill { layer, .. } | pcb::Kind::Region { layer, .. } => {
+            put("layer", json!(layer_text(*layer, last)));
+            if matches!(kind, pcb::Kind::Fill { .. }) { "Fill" } else { "Region" }
+        }
+        pcb::Kind::Text(t) => {
+            put("text", json!(t.text));
+            "Text"
+        }
+        pcb::Kind::Pour(p) => {
+            put("layer", json!(layer_text(p.layer, last)));
+            "Polygon"
+        }
+        pcb::Kind::Dimension(d) => {
+            put("layer", json!(layer_text(d.layer, last)));
+            put("text", json!(d.label()));
+            "Dimension"
+        }
+    };
+    put("kind", json!(kind_name));
+    if !matches!(kind, pcb::Kind::Text(_)) {
+        let n = match kind {
+            pcb::Kind::Pad(p) => p.net.or(net),
+            pcb::Kind::Pour(p) => p.net.or(net),
+            _ => net,
+        };
+        let name = n.and_then(|n| b.net_name(n)).unwrap_or("No Net");
+        put("net", json!(name));
+    }
+    m
 }
 
 /// A layer as the app names it.
@@ -574,6 +591,52 @@ mod tests {
         assert!(e.contains("vias"), "{e}");
         let r = s.run("edit.find_similar", json!({"item": first, "same": ["kind"], "select": false})).unwrap();
         assert_eq!(r["count"], 3, "all three tracks");
+    }
+
+    #[test]
+    fn text_has_no_net_in_items_set() {
+        let mut s = board();
+        let t = s.run("pcb.place.text", json!({"board": 0, "at": [0, 0], "text": "HI"})).unwrap();
+        let item = json!([sel(&t["id"])]);
+        let before = serde_json::to_string(&s.project.boards[0]).unwrap();
+        for command in ["pcb.items.set", "pcb.set_net"] {
+            let e = s.run(command, json!({"items": item, "net": "GND"})).unwrap_err().to_string();
+            assert!(e.contains("text") && e.contains("no net"), "{command}: {e}");
+            assert_eq!(serde_json::to_string(&s.project.boards[0]).unwrap(), before, "{command} changes nothing");
+        }
+        s.run("pcb.items.set", json!({"items": item, "net": null})).unwrap_err();
+        assert!(s.project.boards[0].items.iter().all(|i| i.net.is_none()));
+    }
+
+    #[test]
+    fn find_similar_matches_a_pad_or_text_inside_a_part() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        let r = s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s.run("sch.set_param", json!({"sheet": 0, "id": r["id"], "name": "Value", "value": "10k"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "PCB1"})).unwrap();
+        s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+        let (cid, pad, text) = {
+            let b = &s.project.boards[0];
+            let c = b.components.iter().find(|c| c.designator == "R1").unwrap();
+            let pad = c.footprint.items.iter().find(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Pad(_))).unwrap().id.0;
+            let text = c.footprint.items.iter().find(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Text(_))).map(|i| i.id.0);
+            (c.id.0, pad, text)
+        };
+        let item = json!({"in": "part", "board": 0, "id": cid, "item": pad});
+        let f = s.run("edit.find_similar", json!({"item": item, "same": ["kind"], "select": false})).unwrap();
+        assert!(f["count"].as_u64().unwrap() >= 1, "{f}");
+        assert_eq!(f["props"]["kind"], "Pad", "{f}");
+        s.run("edit.select", json!({"items": [item]})).unwrap();
+        let f = s.run("edit.find_similar", json!({"same": ["kind"], "select": false})).unwrap();
+        assert!(f["count"].as_u64().unwrap() >= 1, "{f}");
+        assert_eq!(f["props"]["kind"], "Pad", "{f}");
+        if let Some(text) = text {
+            let item = json!({"in": "part", "board": 0, "id": cid, "item": text});
+            let f = s.run("edit.find_similar", json!({"item": item, "same": ["kind"], "select": false})).unwrap();
+            assert!(f["count"].as_u64().unwrap() >= 1, "{f}");
+            assert_eq!(f["props"]["kind"], "Text", "{f}");
+        }
     }
 
     #[test]

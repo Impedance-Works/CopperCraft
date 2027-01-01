@@ -99,28 +99,58 @@ pub struct State {
     pub(super) resuming: bool,
 }
 
+/// Recent, when each was opened, and the pins as the files in `dir` hold them now.
+fn read_lists(dir: Option<&Path>) -> (Vec<PathBuf>, HashMap<PathBuf, u64>, Vec<PathBuf>) {
+    let text = |name: &str| dir.and_then(|d| std::fs::read_to_string(d.join(name)).ok()).unwrap_or_default();
+    let mut pinned: Vec<PathBuf> = vec![];
+    for line in text("pinned.txt").lines().filter(|l| !l.is_empty()) {
+        let path = PathBuf::from(line);
+        if !pinned.contains(&path) {
+            pinned.push(path);
+        }
+    }
+    let (mut recent, mut opened) = (vec![], HashMap::new());
+    for line in text("recent.txt").lines() {
+        if let Some((secs, path)) = line.split_once('\t')
+            && let Ok(secs) = secs.parse()
+            && !path.is_empty()
+        {
+            let path = PathBuf::from(path);
+            if !opened.contains_key(&path) {
+                opened.insert(path.clone(), secs);
+                recent.push(path);
+            }
+        }
+    }
+    (recent, opened, pinned)
+}
+
 impl State {
     pub fn new(show: bool) -> Self {
         Self::at(data_dir(), show)
     }
 
     fn at(dir: Option<PathBuf>, show: bool) -> Self {
-        let lines = |name: &str| dir.as_ref().and_then(|d| std::fs::read_to_string(d.join(name)).ok()).unwrap_or_default();
-        let pinned: Vec<PathBuf> = lines("pinned.txt").lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect();
-        let (mut recent, mut opened) = (vec![], HashMap::new());
-        for line in lines("recent.txt").lines() {
-            if let Some((secs, path)) = line.split_once('\t')
-                && let Ok(secs) = secs.parse()
-            {
-                opened.insert(PathBuf::from(path), secs);
-                recent.push(PathBuf::from(path));
-            }
-        }
+        let (recent, opened, pinned) = read_lists(dir.as_deref());
         let used = !recent.is_empty() || has_settings(dir.as_deref());
         let pictures = pictures::Pictures::new(dir.as_deref());
         let mut state = Self { active: show, dir, recent, pinned, used, opened, search: String::new(), pictures, hero: hero::Hero::new(), examples: vec![], all_notes: false, error: None, real: None, kept: None, resuming: false };
-        state.trim();
+        let gone = state.trim();
+        if !gone.is_empty() {
+            state.write();
+            for path in gone {
+                state.pictures.remove(&path);
+            }
+        }
         state
+    }
+
+    /// Read the lists as they are on disk now: another window may have changed them.
+    fn reload(&mut self) {
+        if self.dir.is_some() {
+            let (recent, opened, pinned) = read_lists(self.dir.as_deref());
+            (self.recent, self.opened, self.pinned) = (recent, opened, pinned);
+        }
     }
 
     /// Keep note of the project that is open, for the next start.
@@ -146,10 +176,11 @@ impl State {
 
     /// File > Recent Projects > Clear Recent Projects. Pinned projects stay.
     pub fn clear_recent(&mut self) {
+        self.reload();
         self.recent.retain(|p| self.pinned.contains(p));
         self.opened.retain(|p, _| self.pinned.contains(p));
-        self.pictures.keep(&self.recent);
         self.write();
+        self.pictures.keep(&self.recent);
     }
 
     /// Put a project at the top of Recent, unless nobody is watching: an automated run opens files
@@ -159,44 +190,58 @@ impl State {
             return None;
         }
         let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        self.reload();
         self.recent.retain(|p| *p != path);
         self.opened.insert(path.clone(), now());
         self.recent.insert(0, path.clone());
-        self.trim();
+        let gone = self.trim();
         self.write();
+        for path in gone {
+            self.pictures.remove(&path);
+        }
         // A save may have put a file where there was none.
         self.real = None;
         Some(path)
     }
 
     /// Drop the oldest projects that are not pinned once there are more than [`RECENT_MAX`].
-    fn trim(&mut self) {
+    fn trim(&mut self) -> Vec<PathBuf> {
+        let mut gone = vec![];
         while self.recent.len() > RECENT_MAX {
             let Some(i) = (1..self.recent.len()).rev().find(|&i| !self.pinned.contains(&self.recent[i])) else { break };
-            let gone = self.recent.remove(i);
-            self.opened.remove(&gone);
-            self.pictures.remove(&gone);
+            let path = self.recent.remove(i);
+            self.opened.remove(&path);
+            gone.push(path);
         }
+        gone
     }
 
     fn toggle_pin(&mut self, path: &Path) {
-        match self.pinned.iter().position(|p| p == path) {
+        self.reload();
+        let gone = match self.pinned.iter().position(|p| p == path) {
             Some(i) => {
                 self.pinned.remove(i);
-                self.trim();
+                self.trim()
             }
-            None => self.pinned.push(path.to_path_buf()),
-        }
+            None => {
+                self.pinned.push(path.to_path_buf());
+                vec![]
+            }
+        };
         self.write();
+        for path in gone {
+            self.pictures.remove(&path);
+        }
     }
 
     /// Take a project off the list.
     fn forget(&mut self, path: &Path) {
+        self.reload();
         self.recent.retain(|p| p != path);
         self.pinned.retain(|p| p != path);
         self.opened.remove(path);
-        self.pictures.remove(path);
         self.write();
+        self.pictures.remove(path);
     }
 
     /// Pictures are still being read or made.
@@ -206,8 +251,13 @@ impl State {
 
     /// Take the projects off the list whose temporary folder was cleaned away, unless pinned.
     fn forget_temporary(&mut self) {
-        let gone = |p: &&PathBuf| self.pictures.card(p).is_some_and(|c| c.missing == Some(pictures::NO_FOLDER)) && temporary(p) && !self.pinned.contains(p);
-        for path in self.recent.iter().filter(gone).cloned().collect::<Vec<_>>() {
+        let is_gone = |home: &Self, p: &PathBuf| home.pictures.card(p).is_some_and(|c| c.missing == Some(pictures::NO_FOLDER)) && temporary(p);
+        if !self.recent.iter().any(|p| is_gone(self, p)) {
+            return;
+        }
+        self.reload();
+        let gone: Vec<PathBuf> = self.recent.iter().filter(|p| is_gone(self, p) && !self.pinned.contains(p)).cloned().collect();
+        for path in gone {
             self.forget(&path);
         }
     }
@@ -988,8 +1038,10 @@ mod tests {
         let ctx = egui::Context::default();
         let mut shell = Shell::new(&ctx, None);
         shell.home = State::at(Some(dir.join("data")), true);
-        shell.home.recent = std::iter::once(&gone).chain(&stay).cloned().collect();
-        shell.home.pinned = vec![stay[0].clone()];
+        for p in [&stay[2], &stay[1], &stay[0], &gone] {
+            shell.home.remember(p).unwrap();
+        }
+        shell.home.toggle_pin(&stay[0]);
         for p in &stay {
             show(&ctx, &mut shell, p);
         }
@@ -1060,6 +1112,334 @@ mod tests {
             show(&ctx, &mut shell, &project);
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Two windows share the lists on disk: each change starts from what is there now, and a
+    /// picture goes only when neither list names its project.
+    #[test]
+    fn two_windows_keep_each_others_lists_and_pictures() {
+        let dir = scratch("windows");
+        let data = dir.join("data");
+        let pictures_dir = data.join("pictures");
+        std::fs::create_dir_all(&pictures_dir).unwrap();
+        let paths: Vec<PathBuf> = (0..3).map(|i| { let p = dir.join(format!("p{i}.ccprj")); std::fs::write(&p, "").unwrap(); p }).collect();
+        let mut a = State::at(Some(data.clone()), true);
+        let mut b = State::at(Some(data.clone()), true);
+        a.remember(&paths[0]).unwrap();
+        b.remember(&paths[1]).unwrap();
+        let mut stale = State::at(Some(data.clone()), true);
+        a.toggle_pin(&paths[0]);
+        b.toggle_pin(&paths[1]);
+        let both = State::at(Some(data.clone()), true);
+        assert_eq!(both.recent(), [paths[1].clone(), paths[0].clone()], "a project from one window is lost");
+        assert_eq!(both.pinned, [paths[0].clone(), paths[1].clone()], "a pin from one window is lost");
+        for p in &paths {
+            std::fs::write(pictures::file(&pictures_dir, p), "x").unwrap();
+        }
+        stale.clear_recent();
+        stale.pictures.settle();
+        assert_eq!(stale.recent(), [paths[1].clone(), paths[0].clone()], "a pin from the other window was cleared");
+        assert_eq!(stale.pinned, [paths[0].clone(), paths[1].clone()]);
+        let kept = |p: &Path| pictures::file(&pictures_dir, p).is_file();
+        assert!(kept(&paths[0]) && kept(&paths[1]), "a picture a list still names was deleted");
+        assert!(!kept(&paths[2]), "a picture neither list names stayed");
+        a.forget(&paths[0]);
+        a.pictures.settle();
+        let after = State::at(Some(data.clone()), true);
+        assert_eq!(after.recent(), [paths[1].clone()]);
+        assert_eq!(after.pinned, [paths[1].clone()], "forgetting in one window lost the other pin");
+        assert!(kept(&paths[1]) && !kept(&paths[0]), "the forgotten project's picture stayed");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A save by a command, and the Save of the question asked on quitting, both update the
+    /// picture just as the normal Save does.
+    #[test]
+    fn every_kind_of_save_draws_the_home_picture() {
+        let dir = scratch("saves");
+        let data = dir.join("data");
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.home = State::at(Some(data.clone()), true);
+        let script: Vec<serde_json::Value> = serde_json::from_str(EXAMPLES[0].source).unwrap();
+        for c in &script {
+            shell.session.run(c["command"].as_str().unwrap(), c["params"].clone()).unwrap();
+        }
+        let path = dir.join("board/Board.ccprj");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let picture = pictures::file(&data.join("pictures"), &path);
+        // A command that saves, as the recovery question and the Save Over question do.
+        shell.engine_now("project.save", serde_json::json!({"path": &path})).unwrap();
+        shell.home.pictures.settle();
+        assert!(picture.is_file(), "a save by a command left no picture");
+        assert_eq!(shell.home.recent(), [path.clone()]);
+        // Give the answer Save to the unsaved-changes question on quitting.
+        std::fs::remove_file(&picture).unwrap();
+        shell.session.run("sch.sheet.add", serde_json::json!({"name": "More"})).unwrap();
+        shell.guard(super::super::recovery::After::Window);
+        shell.guard_save(&ctx);
+        let start = std::time::Instant::now();
+        while shell.job_running() {
+            assert!(start.elapsed().as_secs() < 60);
+            ctx.run_ui(egui::RawInput::default(), |ui| shell.jobs_frame(ui.ctx())).textures_delta.clear();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        shell.home.pictures.settle();
+        assert!(picture.is_file(), "a save from the quit question left no picture");
+        // A copy is another folder: it does not join the list.
+        let copy = dir.join("copy/Copy.ccprj");
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        shell.engine_now("project.save_copy", serde_json::json!({"path": &copy})).unwrap();
+        shell.home.pictures.settle();
+        assert_eq!(shell.home.recent(), [path.clone()]);
+        assert!(!pictures::file(&data.join("pictures"), &copy).is_file(), "a copy got the open project's picture");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Bad lines and repeated entries in the lists are skipped, and a repeated pin can be undone.
+    #[test]
+    fn bad_lines_and_duplicates_in_the_lists_are_skipped() {
+        let dir = scratch("lines");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let (a, b) = (dir.join("a.ccprj"), dir.join("b.ccprj"));
+        std::fs::write(&a, "").unwrap();
+        std::fs::write(&b, "").unwrap();
+        std::fs::write(data.join("recent.txt"), format!("100\t{}\nno tab here\nnot-a-number\t{}\n200\t\n300\t{}\n400\t{}\n", a.display(), b.display(), a.display(), b.display())).unwrap();
+        std::fs::write(data.join("pinned.txt"), format!("{}\n\n{}\n", a.display(), a.display())).unwrap();
+        let mut home = State::at(Some(data.clone()), true);
+        assert_eq!(home.recent(), [a.clone(), b.clone()], "a bad line or a repeat was listed");
+        assert_eq!((home.opened.get(&a), home.opened.get(&b)), (Some(&100), Some(&400)));
+        assert_eq!(home.pinned, [a.clone()], "a repeated pin was kept twice");
+        home.toggle_pin(&a);
+        assert!(home.pinned.is_empty(), "unpinning left a repeated pin");
+        let written = std::fs::read_to_string(data.join("recent.txt")).unwrap();
+        assert_eq!(written.lines().count(), 2, "{written}");
+        assert!(written.lines().all(|l| l.split_once('\t').is_some_and(|(s, p)| s.parse::<u64>().is_ok() && !p.is_empty())), "{written}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Starting with more projects than Recent holds drops the oldest unpinned ones and their
+    /// pictures, and rewrites the lists.
+    #[test]
+    fn starting_with_too_many_projects_trims_the_list_and_pictures() {
+        let dir = scratch("trim-start");
+        let data = dir.join("data");
+        let pictures_dir = data.join("pictures");
+        std::fs::create_dir_all(&pictures_dir).unwrap();
+        let paths: Vec<PathBuf> = (0..12).map(|i| dir.join(format!("p{i}.ccprj"))).collect();
+        let recent: String = paths.iter().enumerate().map(|(i, p)| format!("{}\t{}\n", 1000 - i, p.display())).collect();
+        std::fs::write(data.join("recent.txt"), recent).unwrap();
+        std::fs::write(data.join("pinned.txt"), format!("{}\n", paths[11].display())).unwrap();
+        for p in &paths {
+            std::fs::write(p, "").unwrap();
+            std::fs::write(pictures::file(&pictures_dir, p), "x").unwrap();
+        }
+        let mut home = State::at(Some(data.clone()), true);
+        home.pictures.settle();
+        let expected: Vec<PathBuf> = paths.iter().enumerate().filter(|&(i, _)| i != 9 && i != 10).map(|(_, p)| p.clone()).collect();
+        assert_eq!(home.recent(), expected);
+        assert_eq!(home.pinned, [paths[11].clone()]);
+        let kept = |p: &Path| pictures::file(&pictures_dir, p).is_file();
+        assert!(!kept(&paths[9]) && !kept(&paths[10]), "pictures of dropped projects stayed");
+        assert!(kept(&paths[0]) && kept(&paths[11]), "a listed project lost its picture");
+        let written = std::fs::read_to_string(data.join("recent.txt")).unwrap();
+        assert_eq!(written.lines().count(), RECENT_MAX, "{written}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A pin set in another window stops this window taking a cleaned temporary project off the
+    /// list; taking the pin off there lets it go.
+    #[test]
+    fn a_gone_temporary_project_pinned_elsewhere_stays() {
+        let dir = scratch("gone-pin");
+        let data = dir.join("data");
+        let pictures_dir = data.join("pictures");
+        std::fs::create_dir_all(&pictures_dir).unwrap();
+        let folder = dir.join("old");
+        let file = folder.join("Old.ccprj");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(&file, "").unwrap();
+        let ctx = egui::Context::default();
+        let mut stale = Shell::new(&ctx, None);
+        stale.home = State::at(Some(data.clone()), true);
+        let project = stale.home.remember(&file).unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+        let start = std::time::Instant::now();
+        while stale.home.pictures.card(&project).is_none() {
+            assert!(start.elapsed().as_secs() < 60);
+            stale.home.pictures.frame(&ctx, std::slice::from_ref(&project), None, 800);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(stale.home.pictures.card(&project).unwrap().missing, Some(pictures::NO_FOLDER));
+        let picture = pictures::file(&pictures_dir, &project);
+        std::fs::write(&picture, "x").unwrap();
+        let mut other = State::at(Some(data.clone()), true);
+        other.toggle_pin(&project);
+        stale.home.forget_temporary();
+        stale.home.pictures.settle();
+        let after = State::at(Some(data.clone()), true);
+        assert_eq!(after.recent(), [project.clone()], "a pinned project from the other window was dropped");
+        assert_eq!(after.pinned, [project.clone()]);
+        assert!(picture.is_file(), "its picture went with it");
+        other.toggle_pin(&project);
+        stale.home.forget_temporary();
+        stale.home.pictures.settle();
+        let after = State::at(Some(data.clone()), true);
+        assert!(after.recent().is_empty() && after.pinned.is_empty(), "a project unpinned in the other window stayed");
+        assert!(!picture.is_file(), "its picture stayed after it was forgotten");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Saving the open project again, without its path, redraws an existing picture, and so does
+    /// saving after an undo. A refused save leaves both the list and the picture as they were.
+    #[test]
+    fn saving_again_redraws_an_existing_picture_and_a_refused_save_changes_nothing() {
+        let dir = scratch("save-again");
+        let data = dir.join("data");
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.home = State::at(Some(data.clone()), true);
+        let script: Vec<serde_json::Value> = serde_json::from_str(EXAMPLES[0].source).unwrap();
+        for c in &script {
+            shell.session.run(c["command"].as_str().unwrap(), c["params"].clone()).unwrap();
+        }
+        let path = dir.join("board/Board.ccprj");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let picture = pictures::file(&data.join("pictures"), &path);
+        let drawn = |shell: &Shell| shell.home.pictures.drawn.load(std::sync::atomic::Ordering::SeqCst);
+        shell.engine_now("project.save", serde_json::json!({"path": &path})).unwrap();
+        shell.home.pictures.settle();
+        let first = drawn(&shell);
+        assert!(picture.is_file() && first > 0);
+        let age = || std::fs::File::options().append(true).open(&picture).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60)).unwrap();
+        shell.session.run("sch.sheet.add", serde_json::json!({"name": "More"})).unwrap();
+        age();
+        shell.engine_now("project.save", serde_json::json!({})).unwrap();
+        shell.home.pictures.settle();
+        let second = drawn(&shell);
+        assert!(second > first, "an edited project kept its old picture");
+        assert_eq!(shell.home.recent(), [path.clone()]);
+        let sheets = shell.session.project.sheets.len();
+        shell.session.run("edit.undo", serde_json::json!({})).unwrap();
+        assert!(shell.session.project.sheets.len() < sheets, "the undo did not take the sheet back");
+        age();
+        shell.engine_now("project.save", serde_json::json!({})).unwrap();
+        shell.home.pictures.settle();
+        assert!(drawn(&shell) > second, "a project saved after undo kept its old picture");
+        assert_eq!(shell.home.recent(), [path.clone()], "saving twice listed the project twice");
+        // A different existing project file is refused without overwrite.
+        let other = dir.join("other/Other.ccprj");
+        std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+        std::fs::write(&other, "x").unwrap();
+        let before = std::fs::read(&picture).unwrap();
+        let was = drawn(&shell);
+        assert!(shell.engine_now("project.save", serde_json::json!({"path": &other, "overwrite": false})).is_none());
+        shell.home.pictures.settle();
+        assert_eq!(shell.home.recent(), [path.clone()]);
+        assert_eq!(drawn(&shell), was);
+        assert_eq!(std::fs::read(&picture).unwrap(), before);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Save As to a folder lists the project file made inside it and draws its picture.
+    #[test]
+    fn save_as_to_a_folder_lists_its_file_and_draws_the_picture() {
+        let dir = scratch("save-as-folder");
+        let data = dir.join("data");
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.home = State::at(Some(data.clone()), true);
+        let script: Vec<serde_json::Value> = serde_json::from_str(EXAMPLES[0].source).unwrap();
+        for c in &script {
+            shell.session.run(c["command"].as_str().unwrap(), c["params"].clone()).unwrap();
+        }
+        let folder = dir.join("new-place");
+        let saved = shell.engine_now("project.save_as", serde_json::json!({"path": &folder})).unwrap();
+        let path = PathBuf::from(saved["path"].as_str().unwrap()).canonicalize().unwrap();
+        assert!(path.starts_with(folder.canonicalize().unwrap()), "{}", path.display());
+        shell.home.pictures.settle();
+        assert_eq!(shell.home.recent(), [path.clone()]);
+        assert!(pictures::file(&data.join("pictures"), &path).is_file());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A successful save to KiCad updates the Home entry and picture of the open project.
+    #[test]
+    fn a_kicad_save_updates_the_open_projects_home_picture() {
+        let dir = scratch("kicad-save-home");
+        let data = dir.join("data");
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.home = State::at(Some(data.clone()), true);
+        let script: Vec<serde_json::Value> = serde_json::from_str(EXAMPLES[0].source).unwrap();
+        for c in &script {
+            shell.session.run(c["command"].as_str().unwrap(), c["params"].clone()).unwrap();
+        }
+        let path = dir.join("board/Board.ccprj");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "").unwrap();
+        shell.session.path = Some(path.clone());
+        let before = (shell.session.project_generation(), shell.session.project_replacement());
+        let answer = serde_json::json!({"written": [], "removed": [], "taken_out": [], "unwritten_by_kind": [], "unwritten": [], "settings": [], "warnings": []});
+        shell.engine_done("project.save_kicad", before, Ok::<_, coppercraft_engine::Error>(answer));
+        shell.home.pictures.settle();
+        assert_eq!(shell.home.recent(), [path.clone()]);
+        assert!(pictures::file(&data.join("pictures"), &path).is_file());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A new project made from the dialog joins the list, and its next save draws its picture.
+    #[test]
+    fn a_new_project_joins_the_home_list_and_its_save_draws_its_picture() {
+        let dir = scratch("new-project-home");
+        let data = dir.join("data");
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.home = State::at(Some(data.clone()), true);
+        let parent = dir.join("projects");
+        shell.np_fill("Fresh", &parent);
+        shell.np_create();
+        let file = parent.join("Fresh/Fresh.ccprj");
+        assert!(file.is_file());
+        let path = file.canonicalize().unwrap();
+        assert_eq!(shell.home.recent(), [path.clone()]);
+        shell.session.run("pcb.outline.rect", serde_json::json!({"board": 0, "a": [0, 0], "b": ["30mm", "20mm"]})).unwrap();
+        shell.engine_now("project.save", serde_json::json!({})).unwrap();
+        shell.home.pictures.settle();
+        assert_eq!(shell.home.recent(), [path.clone()], "saving the new project listed it twice");
+        assert!(pictures::file(&data.join("pictures"), &path).is_file(), "the new project's save left no picture");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Cancelling the unsaved-changes question saves nothing and leaves the list and picture as
+    /// they were.
+    #[test]
+    fn cancelling_the_unsaved_question_saves_nothing() {
+        let dir = scratch("cancel-save");
+        let data = dir.join("data");
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.home = State::at(Some(data.clone()), true);
+        let script: Vec<serde_json::Value> = serde_json::from_str(EXAMPLES[0].source).unwrap();
+        for c in &script {
+            shell.session.run(c["command"].as_str().unwrap(), c["params"].clone()).unwrap();
+        }
+        let path = dir.join("board/Board.ccprj");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let picture = pictures::file(&data.join("pictures"), &path);
+        shell.engine_now("project.save", serde_json::json!({"path": &path})).unwrap();
+        shell.home.pictures.settle();
+        let (before, drawn) = (std::fs::read(&picture).unwrap(), shell.home.pictures.drawn.load(std::sync::atomic::Ordering::SeqCst));
+        shell.session.run("sch.sheet.add", serde_json::json!({"name": "More"})).unwrap();
+        shell.guard(super::super::recovery::After::Window);
+        shell.guard_cancel();
+        shell.home.pictures.settle();
+        assert!(shell.session.dirty);
+        assert_eq!(shell.home.recent(), [path.clone()]);
+        assert_eq!(shell.home.pictures.drawn.load(std::sync::atomic::Ordering::SeqCst), drawn);
+        assert_eq!(std::fs::read(&picture).unwrap(), before);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

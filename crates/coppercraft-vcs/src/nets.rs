@@ -35,32 +35,7 @@ pub(super) fn share(base: &str, ours: &str, theirs: &str, prefer: Option<&str>) 
     };
     let was = [&o, &a, &b].map(names);
 
-    // A net renamed on one side is renamed on the other and in the base, with the classes, pairs
-    // and rules that name it, so it is the same net in all three.
-    let (ra, rb) = (renames(&o, &a), renames(&o, &b));
-    let mut clashes: BTreeMap<String, (String, String, String)> = BTreeMap::new();
-    let (mut to_o, mut to_a, mut to_b) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
-    for x in ra.keys().chain(rb.keys()) {
-        let (ya, yb) = (ra.get(x), rb.get(x));
-        let y = match (ya, yb) {
-            (Some(ya), Some(yb)) if ya != yb => {
-                let y = if prefer == Some("theirs") { yb } else { ya };
-                if prefer.is_none() {
-                    clashes.insert(y.clone(), (x.clone(), ya.clone(), yb.clone()));
-                }
-                y
-            }
-            (Some(y), _) | (_, Some(y)) => y,
-            _ => continue,
-        };
-        to_o.insert(x.clone(), y.clone());
-        to_a.insert(ya.unwrap_or(x).clone(), y.clone());
-        to_b.insert(yb.unwrap_or(x).clone(), y.clone());
-    }
-    for (board, to) in [(&mut o, &mut to_o), (&mut a, &mut to_a), (&mut b, &mut to_b)] {
-        to.retain(|x, y| x != y);
-        rename(board, to);
-    }
+    let clashes = one_name_each([&mut o, &mut a, &mut b], prefer);
 
     // One list: the base's nets in their order, then ours, then theirs. Two nets of one board
     // that had the same name before stay two.
@@ -125,11 +100,51 @@ impl Shared {
     }
 }
 
+/// A net renamed on one side is renamed on the other and in the base, with the classes, pairs and
+/// rules that name it, so it is the same net in all three. When both sides renamed it differently
+/// and nothing is preferred, the classes, pairs and rules keep the name each side has, so resolving
+/// the net to one side settles them with it. Returns those that both sides renamed, by the name
+/// they have then: what each was called in the base, on our side and on theirs.
+pub fn one_name_each([o, a, b]: [&mut Board; 3], prefer: Option<&str>) -> BTreeMap<String, (String, String, String)> {
+    let (ra, rb) = (renames(o, a), renames(o, b));
+    let mut clashes: BTreeMap<String, (String, String, String)> = BTreeMap::new();
+    let (mut to_o, mut to_a, mut to_b) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+    let (mut co, mut ca, mut cb) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+    for x in ra.keys().chain(rb.keys()) {
+        let (ya, yb) = (ra.get(x), rb.get(x));
+        let (y, clashing) = match (ya, yb) {
+            (Some(ya), Some(yb)) if ya != yb => {
+                let y = if prefer == Some("theirs") { yb } else { ya };
+                if prefer.is_none() {
+                    clashes.insert(y.clone(), (x.clone(), ya.clone(), yb.clone()));
+                }
+                (y, prefer.is_none())
+            }
+            (Some(y), _) | (_, Some(y)) => (y, false),
+            _ => continue,
+        };
+        for (map, name) in [(&mut to_o, x), (&mut to_a, ya.unwrap_or(x)), (&mut to_b, yb.unwrap_or(x))] {
+            map.insert(name.clone(), y.clone());
+        }
+        if !clashing {
+            for (map, name) in [(&mut co, x), (&mut ca, ya.unwrap_or(x)), (&mut cb, yb.unwrap_or(x))] {
+                map.insert(name.clone(), y.clone());
+            }
+        }
+    }
+    for (board, to, constraints) in [(o, &mut to_o, &mut co), (a, &mut to_a, &mut ca), (b, &mut to_b, &mut cb)] {
+        to.retain(|x, y| x != y);
+        constraints.retain(|x, y| x != y);
+        rename(board, to, constraints);
+    }
+    clashes
+}
+
 fn names(b: &Board) -> Vec<String> {
     b.nets.iter().map(|n| n.name.clone()).collect()
 }
 
-fn rename(b: &mut Board, to: &BTreeMap<String, String>) {
+fn rename(b: &mut Board, to: &BTreeMap<String, String>, constraints: &BTreeMap<String, String>) {
     if to.is_empty() {
         return;
     }
@@ -138,7 +153,7 @@ fn rename(b: &mut Board, to: &BTreeMap<String, String>) {
             n.name = new.clone();
         }
     }
-    b.rename_constraints(to);
+    b.rename_constraints(constraints);
 }
 
 /// The net of each thing on a board, by the object's id and, for a part, the pad's name.
@@ -180,4 +195,73 @@ pub(super) fn renames(base: &Board, side: &Board) -> BTreeMap<String, String> {
     out.values().for_each(|n| *count.entry(n.clone()).or_default() += 1);
     out.retain(|_, n| count[n] == 1);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::merge::{merge, merge_prefer};
+    use coppercraft_model::geom::pt;
+    use coppercraft_model::pcb::{DiffPair, Layer, NetClass, Rule, RuleKind};
+
+    fn board(nets: &[&str], tracks: &[(u64, &str)]) -> Board {
+        let mut b = Board { id: Id(1), name: "B".into(), nets: nets.iter().map(|n| Net { name: n.to_string() }).collect(), ..Default::default() };
+        for &(id, net) in tracks {
+            let net = Some(b.net(net).unwrap());
+            b.items.push(Item { id: Id(id), origin: None, net, kind: Kind::Track { layer: Layer::Copper(0), a: pt(id as i64, 0), b: pt(id as i64, 1000), width: 100 } }.into());
+        }
+        b
+    }
+
+    fn text(b: &Board) -> String {
+        write_board(b).unwrap()
+    }
+
+    fn resolved(text: &str, side: &str) -> String {
+        let mut on = "both";
+        text.lines().filter(|l| {
+            on = if l.starts_with("<<<<<<<") {
+                "ours"
+            } else if l.starts_with("=======") {
+                "theirs"
+            } else if l.starts_with(">>>>>>>") {
+                "both"
+            } else {
+                return on == "both" || on == side;
+            };
+            false
+        }).map(|l| format!("{l}\n")).collect()
+    }
+
+    #[test]
+    fn a_net_renamed_on_both_sides_keeps_constraints_with_the_side_chosen() {
+        let mut base = board(&["GND", "VCC"], &[(10, "GND"), (11, "VCC")]);
+        base.classes = vec![NetClass { name: "Power".into(), nets: vec!["VCC".into()] }];
+        base.pairs = vec![DiffPair { name: "Supply".into(), positive: "VCC".into(), negative: "GND".into() }];
+        let mut rule = Rule::new(RuleKind::Width, "Power", 1);
+        rule.set_scope1("InNet('VCC')");
+        base.rules.push(rule);
+        let renaming = |name: &str| {
+            let mut b = base.clone();
+            b.nets.iter_mut().for_each(|n| if n.name == "VCC" { n.name = name.into() });
+            let mut to = BTreeMap::new();
+            to.insert("VCC".to_string(), name.to_string());
+            b.rename_constraints(&to);
+            b
+        };
+        let (ours, theirs) = (renaming("+3V3"), renaming("VDD"));
+        let m = merge(&text(&base), &text(&ours), &text(&theirs));
+        assert!(m.conflicts.iter().any(|c| c.starts_with("net VCC was renamed")), "{:?}", m.conflicts);
+        for (side, name) in [("ours", "+3V3"), ("theirs", "VDD")] {
+            let b = read_board(&resolved(&m.text, side)).unwrap();
+            assert_eq!(b.classes[0].nets, [name]);
+            assert_eq!((b.pairs[0].positive.as_str(), b.pairs[0].negative.as_str()), (name, "GND"));
+            assert_eq!(b.rules[0].scope1(), format!("InNet('{name}')"));
+            let p = merge_prefer(&text(&base), &text(&ours), &text(&theirs), Some(side));
+            assert!(p.conflicts.is_empty(), "{:?}", p.conflicts);
+            let b = read_board(&p.text).unwrap();
+            assert_eq!(b.classes[0].nets, [name]);
+            assert_eq!(b.rules[0].scope1(), format!("InNet('{name}')"));
+        }
+    }
 }

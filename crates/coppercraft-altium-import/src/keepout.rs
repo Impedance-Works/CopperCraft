@@ -5,7 +5,7 @@ use crate::pcb::capsule;
 use coppercraft_altium::pcb::{PcbDoc, Primitive, Record, Region};
 use coppercraft_model::geom::{Arc, Coord, Point, Polygon, pt};
 use coppercraft_model::outline::fill_ring;
-use coppercraft_model::pcb::{Board, Item, KeepOutKinds, KeptOut, Kind, Layer, RegionKind};
+use coppercraft_model::pcb::{Board, Item, KeepOutKinds, KeepOutOwner, KeptOut, Kind, Layer, RegionKind};
 
 pub(crate) use coppercraft_model::pcb::KEEPOUT_REV;
 
@@ -132,7 +132,7 @@ fn only<P: Primitive>(p: &P, at: usize) -> Option<Vec<KeptOut>> {
 /// The keepouts of `b`, just read from `doc`, that keep out only some kinds of object.
 pub(crate) fn kinds(doc: &PcbDoc, b: &Board) -> Vec<KeepOutKinds> {
     let region = |r: &Region| r.props().get_i64(RESTRICTIONS).filter(|_| r.is_keepout()).and_then(some);
-    let of = |it: &Item| {
+    let of = |(owner, it): (KeepOutOwner, &Item)| {
         let o = it.origin.as_ref()?;
         let i = o.index as usize;
         let kinds = match o.stream.as_str() {
@@ -143,9 +143,10 @@ pub(crate) fn kinds(doc: &PcbDoc, b: &Board) -> Vec<KeepOutKinds> {
             "ShapeBasedRegions6" => region(doc.shape_regions().get(i)?),
             _ => None,
         };
-        Some(KeepOutKinds { id: it.id, kinds: kinds? })
+        Some(KeepOutKinds { id: it.id, kinds: kinds?, owner })
     };
-    b.components.iter().flat_map(|c| &c.footprint.items).chain(b.items.iter().map(|i| &**i)).filter_map(of).collect()
+    let parts = b.components.iter().flat_map(|c| c.footprint.items.iter().map(|i| (KeepOutOwner::Component(c.id), i)));
+    parts.chain(b.items.iter().map(|i| (KeepOutOwner::Board, &**i))).filter_map(of).collect()
 }
 
 /// The property of a region that says what its keepout keeps out.

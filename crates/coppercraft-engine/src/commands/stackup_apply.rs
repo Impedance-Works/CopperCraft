@@ -5,6 +5,7 @@
 use super::board_mut;
 use super::stack_moves::{Moves, by_count, carry, copper_rows, follow};
 use super::stackup::describe;
+use super::via_net::and_list;
 use crate::stackups::{self as cat, Filter, Row, Stackup};
 use crate::{Command, Error, Result, params};
 use coppercraft_model::geom::{Coord, to_mm};
@@ -19,14 +20,6 @@ pub fn all() -> Vec<&'static Command> {
 
 pub(super) fn is_cu(l: &pcb::StackLayer) -> bool {
     matches!(l.kind, StackKind::Signal | StackKind::Plane)
-}
-
-fn and(names: &[String]) -> String {
-    match names {
-        [] => String::new(),
-        [a] => a.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
 }
 
 /// An object on a layer a smaller stack drops.
@@ -91,7 +84,7 @@ fn by_layer(b: &pcb::Board, first: usize, blocked: &[Blocker]) -> Vec<(usize, St
         if more > 0 {
             parts.push(format!("{more} more"));
         }
-        out.push((i, format!("{} has {}", row.name, and(&parts))));
+        out.push((i, format!("{} has {}", row.name, and_list(&parts))));
     }
     out
 }
@@ -116,7 +109,7 @@ pub(super) fn left_out(b: &pcb::Board, blocked: &[Blocker]) -> (String, String) 
     let names: Vec<String> = has.iter().map(|(i, _)| cu[*i].name.clone()).collect();
     let (noun, them, shelved) = nouns(blocked);
     let out = if has.len() == 1 { "it" } else { "them" };
-    (format!("{}, and the new layers leave {out} out.", and(&has.into_iter().map(|h| h.1).collect::<Vec<_>>())), format!("Name {} in `layers`, or delete {noun} or move {them} to another layer first.{shelved}", and(&names)))
+    (format!("{}, and the new layers leave {out} out.", and_list(&has.iter().map(|h| h.1.as_str()).collect::<Vec<_>>())), format!("Name {} in `layers`, or delete {noun} or move {them} to another layer first.{shelved}", and_list(&names)))
 }
 
 /// Why `blocked` stops a stack of `m` layers, and what to do about it.
@@ -131,7 +124,7 @@ pub(super) fn refusal(b: &pcb::Board, m: usize, blocked: &[Blocker]) -> (String,
         _ => "has none of these layers",
     };
     let (top, bottom) = (cu.first().map_or("the top", |l| l.name.as_str()), cu.last().map_or("the bottom layer", |l| l.name.as_str()));
-    (format!("{}, and a {m}-layer board {none}.", and(&has)), format!("Delete {noun} or move {them} to {top} or {bottom} first, or choose a stackup with {deepest} or more layers.{shelved}"))
+    (format!("{}, and a {m}-layer board {none}.", and_list(&has)), format!("Delete {noun} or move {them} to {top} or {bottom} first, or choose a stackup with {deepest} or more layers.{shelved}"))
 }
 
 /// What a line of [`Plan::changes`] is about.
@@ -232,16 +225,16 @@ fn sentences(b: &pcb::Board, p: &Plan, was: usize) -> Vec<(Change, String)> {
     let inner_pours = b.items.iter().chain(&b.shelved).any(|i| matches!(&i.kind, Kind::Pour(q) if p.kept.iter().any(|k| b.stack.layers.iter().any(|l| l.name == *k && l.layer == Some(q.layer)))));
     let keep = match (p.kept.len(), inner_pours) {
         (0, _) => String::new(),
-        (n, true) => format!(" {} keep{} {} names, type and polygons.", and(&p.kept), if n == 1 { "s" } else { "" }, if n == 1 { "its" } else { "their" }),
-        (n, false) => format!(" {} keep{} {} name{} and type.", and(&p.kept), if n == 1 { "s" } else { "" }, if n == 1 { "its" } else { "their" }, s(n)),
+        (n, true) => format!(" {} keep{} {} names, type and polygons.", and_list(&p.kept), if n == 1 { "s" } else { "" }, if n == 1 { "its" } else { "their" }),
+        (n, false) => format!(" {} keep{} {} name{} and type.", and_list(&p.kept), if n == 1 { "s" } else { "" }, if n == 1 { "its" } else { "their" }, s(n)),
     };
     let cu: Vec<&pcb::StackLayer> = p.stack.layers.iter().filter(|l| is_cu(l)).collect();
     if let Some(first) = p.added.first() {
         let above = cu.iter().position(|l| l.name == *first).and_then(|i| cu.get(i.checked_sub(1)?)).map_or("", |l| l.name.as_str());
         let n = p.added.len();
-        out.push((Change::Added, format!("{n} copper layer{} added below {above}: {}.{keep}", s(n), and(&p.added))));
+        out.push((Change::Added, format!("{n} copper layer{} added below {above}: {}.{keep}", s(n), and_list(&p.added))));
     } else if !p.removed.is_empty() {
-        out.push((Change::Removed, format!("{} {} removed. Nothing is on {}.{keep}", and(&p.removed), if p.removed.len() == 1 { "is" } else { "are" }, if p.removed.len() == 1 { "it" } else { "them" })));
+        out.push((Change::Removed, format!("{} {} removed. Nothing is on {}.{keep}", and_list(&p.removed), if p.removed.len() == 1 { "is" } else { "are" }, if p.removed.len() == 1 { "it" } else { "them" })));
     } else {
         out.push((Change::Kept, format!("Same {was} copper layers.{keep}")));
     }
@@ -258,8 +251,8 @@ fn sentences(b: &pcb::Board, p: &Plan, was: usize) -> Vec<(Change, String)> {
     // A new signal layer next to an outer one leaves the outer tracks without a plane.
     let bare: Vec<(&str, &str)> = [(1, 0), (cu.len().wrapping_sub(2), cu.len() - 1)].into_iter().filter_map(|(i, o)| cu.get(i).filter(|l| cu.len() > 2 && l.kind == StackKind::Signal && p.added.contains(&l.name)).map(|l| (l.name.as_str(), cu[o].name.as_str()))).collect();
     if !bare.is_empty() {
-        let (a, o): (Vec<String>, Vec<String>) = bare.iter().map(|(a, o)| (a.to_string(), o.to_string())).unzip();
-        out.push((Change::Warning, format!("Set {} to Plane, so tracks on {} have a plane next to them.", and(&a), and(&o))));
+        let (a, o): (Vec<&str>, Vec<&str>) = bare.into_iter().unzip();
+        out.push((Change::Warning, format!("Set {} to Plane, so tracks on {} have a plane next to them.", and_list(&a), and_list(&o))));
     } else if moved && b.items.iter().any(|i| matches!(i.kind, Kind::Track { .. })) {
         out.push((Change::Warning, "Tracks already routed keep their width. Run DRC to find the ones that no longer fit.".into()));
     }
@@ -311,7 +304,7 @@ fn stackup_json(s: &Stackup) -> Value {
     v
 }
 
-cmd!(PCB_STACKUP_PRESETS, "pcb.stackup.presets", "Stackup Presets", "List stackups for pcb.stackup.apply: what fabs publish, ply by ply, and portable ones close to what several fabs build. Narrow the list with `fab` (\"JLCPCB\", \"PCBWay\"..., or \"any\" for the portable ones, which it lists when no filter is given), `layers` (copper layers), `thickness` (\"1.6mm\"), `outer_copper` (\"1oz\") and `search` (words from the name, purpose or glass style); at most `limit` (20) come back, a fab's default first, and `total` says how many match. Each has its plies with thickness, material and Dk (`dk_assumed` where the fab gives none and it is our estimate), the 50 ohm outer track width, the page it was read from and the day, and its `status` (Fab default, Standard, Ask the fab, Extra cost). Fabs change their stackups: check the source before ordering controlled impedance, and use the fab's own stackup for it, not a portable one.", edits: false, effect: Reads,
+cmd!(PCB_STACKUP_PRESETS, "pcb.stackup.presets", "Stackup Presets", "List stackups for pcb.stackup.apply: what fabs publish, ply by ply, and portable ones close to what several fabs build. Narrow the list with `fab` (\"JLCPCB\", \"PCBWay\"..., or \"any\" for the portable ones, which it lists when no filter is given), `layers` (copper layers, 2 or more), `thickness` (\"1.6mm\", more than zero), `outer_copper` (\"1oz\", more than zero) and `search` (words from the name, purpose or glass style); at most `limit` (20) come back, a fab's default first, and `total` says how many match. Each has its plies with thickness, material and Dk (`dk_assumed` where the fab gives none and it is our estimate), the 50 ohm outer track width, the page it was read from and the day, and its `status` (Fab default, Standard, Ask the fab, Extra cost). Fabs change their stackups: check the source before ordering controlled impedance, and use the fab's own stackup for it, not a portable one.", edits: false, effect: Reads,
     example: json!({"fab": "JLCPCB", "layers": 4}),
     run: |_s, v| {
         #[derive(Deserialize)]
@@ -328,6 +321,12 @@ cmd!(PCB_STACKUP_PRESETS, "pcb.stackup.presets", "Stackup Presets", "List stacku
                 Some(hit.ok_or_else(|| Error::Refused(format!("no stackups from `{f}`: use \"any\" for portable ones, or one of {}", c.fabs.iter().map(|x| x.name).collect::<Vec<_>>().join(", "))))?.to_string())
             }
         };
+        if let Some(t) = a.thickness && t.0 <= 0 {
+            return Err(Error::Refused("thickness must be more than zero: write it like \"1.6mm\"".into()));
+        }
+        if a.layers == Some(0) {
+            return Err(Error::Refused("layers: a stackup has 2 or more copper layers".into()));
+        }
         let outer = a.outer_copper.as_ref().map(super::stackup::copper).transpose()?.map(|t| (t as f64 / 17_500.0).round() / 2.0);
         let filter = Filter { fab, layers: a.layers.map(|n| (n, n)), thickness: a.thickness.map(|t| t.0), outer, search: a.search };
         let list = filter.list();
@@ -499,7 +498,10 @@ mod tests {
     fn presets_are_listed_and_filtered() {
         let mut s = crate::session();
         let list = s.run("pcb.stackup.presets", json!({})).unwrap();
-        assert!(list["presets"].as_array().unwrap().iter().all(|p| p["fab"] == "any" && p["dk_assumed"] == true));
+        assert!(list["total"].as_u64().unwrap() > 0);
+        let presets = list["presets"].as_array().unwrap();
+        assert!(!presets.is_empty());
+        assert!(presets.iter().all(|p| p["fab"] == "any" && p["dk_assumed"] == true));
         let list = s.run("pcb.stackup.presets", json!({"fab": "pcbway", "layers": 4, "thickness": "1.6mm", "outer_copper": "1oz", "limit": 2})).unwrap();
         assert!(list["total"].as_u64().unwrap() > 2 && list["presets"].as_array().unwrap().len() == 2);
         assert!(list["presets"][0]["source"].as_str().unwrap().starts_with("https://www.pcbway.com/") && list["presets"][0]["read"] == "2026-12-24", "{list}");
@@ -509,5 +511,18 @@ mod tests {
         }
         assert!(s.run("pcb.stackup.presets", json!({"fab": "acme"})).unwrap_err().to_string().contains("OSH Park"));
         assert!(s.run("pcb.stackup.presets", json!({"search": "zzz"})).unwrap()["hint"].is_string());
+    }
+    #[test]
+    fn preset_filters_refuse_impossible_sizes() {
+        let mut s = crate::session();
+        for (params, want) in [
+            (json!({"outer_copper": "-1oz"}), "copper weight"),
+            (json!({"outer_copper": "0oz"}), "copper weight"),
+            (json!({"thickness": "-1mm"}), "thickness"),
+            (json!({"layers": 0}), "copper layers"),
+        ] {
+            let e = s.run("pcb.stackup.presets", params).unwrap_err().to_string();
+            assert!(e.contains(want), "{e}");
+        }
     }
 }

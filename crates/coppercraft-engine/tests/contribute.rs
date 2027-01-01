@@ -129,7 +129,7 @@ fn private_part(models: &Path) -> Part {
     let origin = Some(Origin { file: SECRET.into(), stream: SECRET.into(), index: 7 });
     let param = |name: &str, value: &str| Param { name: name.into(), value: value.into() };
     let pin = |number: &str, name: &str, x: f64| sch::Pin {
-        number: number.into(), name: name.into(), at: pt(mm(x), 0), length: mm(2.0), angle: 0.0, electrical: sch::PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None,
+        number: number.into(), name: name.into(), at: pt(mm(x), 0), length: mm(2.0), angle: 0.0, electrical: sch::PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None,
     };
     let pad = |id: u64, name: &str, x: f64| pcb::Item {
         id: Id(id), origin: origin.clone(), net: Some(pcb::NetId(3)),
@@ -288,8 +288,11 @@ fn an_unchecked_part_without_a_link_is_sent_as_not_verified() {
     assert!(c["warnings"].to_string().contains("no datasheet link") && c["left_out"].to_string().contains("sent as not verified"), "{c}");
     w.send(&["ZZ-SENSOR", "ZZ-LOCAL"]).unwrap();
     let sent = cclib::parse(&sh(&w.bare, &["cat-file", "blob", "main:parts.cclib"])).unwrap();
+    let ids: Vec<_> = sent.iter().map(|p| p.id.as_str()).collect();
+    assert!(ids.contains(&"ZZ-SENSOR") && ids.contains(&"ZZ-LOCAL"), "{ids:?}");
     assert!(sent.iter().filter(|p| p.id.starts_with("ZZ-")).all(|p| p.verified.is_none() && p.datasheet_rev.is_empty()));
     assert!(sent.iter().find(|p| p.id == "ZZ-SENSOR").unwrap().datasheet.is_empty());
+    assert!(sent.iter().find(|p| p.id == "ZZ-LOCAL").unwrap().verified.is_none());
 }
 
 #[test]

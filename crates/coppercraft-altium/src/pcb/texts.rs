@@ -4,7 +4,6 @@
 //! mirrored (u8), stroke width (i32), then font name and a stale buffer, kept opaque.
 
 use super::prim::{Primitive, f64_field, i32_field, prim_type};
-use super::record::rd_u16;
 
 prim_type!(Text, super::prim::kind::TEXT, 0, Some(226));
 
@@ -14,10 +13,6 @@ impl Text {
     i32_field!(height, set_height, 21);
     f64_field!(rotation, set_rotation, 27);
     i32_field!(stroke_width, set_stroke_width, 36);
-
-    pub fn stroke_font(&self) -> u16 {
-        rd_u16(self.main(), 25)
-    }
 
     pub fn mirrored(&self) -> bool {
         self.main().get(35).copied().unwrap_or(0) != 0

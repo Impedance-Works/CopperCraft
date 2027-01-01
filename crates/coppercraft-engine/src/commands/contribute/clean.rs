@@ -120,10 +120,10 @@ fn clean_symbol(s: &Symbol) -> Symbol {
     // The pins of display modes that are not shown stay behind: nobody saw them in what was checked.
     let Symbol { pins, shapes, styles, modes: _ } = s;
     let pin = |p: &sch::Pin| {
-        let sch::Pin { number, name, at, length, angle, electrical, hidden, hide_number, hide_name, part, number_size, name_size, hidden_net, no_connect, own_name } = p;
+        let sch::Pin { number, name, at, length, angle, electrical, hidden, hide_number, hide_name, part, number_size, name_size, number_font, name_font, hidden_net, no_connect, own_name } = p;
         sch::Pin {
             number: number.clone(), name: name.clone(), at: *at, length: *length, angle: *angle, electrical: *electrical, hidden: *hidden, hide_number: *hide_number, hide_name: *hide_name,
-            part: *part, number_size: *number_size, name_size: *name_size, hidden_net: hidden_net.clone(), no_connect: *no_connect, own_name: own_name.clone(),
+            part: *part, number_size: *number_size, name_size: *name_size, number_font: number_font.clone(), name_font: name_font.clone(), hidden_net: hidden_net.clone(), no_connect: *no_connect, own_name: own_name.clone(),
         }
     };
     let shape = |s: &sch::Shape| {
@@ -179,8 +179,8 @@ fn clean_kind(k: &pcb::Kind) -> Option<pcb::Kind> {
         }
         K::Fill { layer, a, b, angle } => K::Fill { layer: *layer, a: *a, b: *b, angle: *angle },
         K::Region { layer, polygon, kind } => K::Region { layer: *layer, polygon: polygon.clone(), kind: *kind },
-        K::Text(pcb::Text { layer, at, text, height, stroke, angle, mirror, font, text_box }) => {
-            K::Text(pcb::Text { layer: *layer, at: *at, text: text.clone(), height: *height, stroke: *stroke, angle: *angle, mirror: *mirror, font: clean_font(font), text_box: *text_box })
+        K::Text(pcb::Text { layer, at, text, height, width, stroke, angle, mirror, font, text_box }) => {
+            K::Text(pcb::Text { layer: *layer, at: *at, text: text.clone(), height: *height, width: *width, stroke: *stroke, angle: *angle, mirror: *mirror, font: clean_font(font), text_box: *text_box })
         }
         // They belong to a board: a pour has a net and a fill, a dimension a text of its own.
         K::Pour(_) | K::Dimension(_) => return None,
@@ -294,8 +294,10 @@ mod tests {
     fn the_parts_that_come_with_coppercraft_can_be_sent() {
         for p in coppercraft_parts::starter() {
             let c = clean(p, &mut Pool::default(), &|_| Err("no file".into()));
-            for (label, text) in texts(&lines(&c.part)) {
-                assert!(LABELS.iter().any(|l| label.starts_with(l.2)), "{}: {label}: {text}", p.id);
+            let found = texts(&lines(&c.part));
+            assert!(!found.is_empty(), "{}: no texts", p.id);
+            for (label, text) in found {
+                assert!(LABELS.iter().any(|l| label == l.2) || label.starts_with("parameter "), "{}: {label}: {text}", p.id);
                 assert_eq!(problem(&label, &text), None, "{}: {label}: {text}", p.id);
             }
         }
