@@ -174,7 +174,11 @@ impl Shell {
         let Some(mut q) = self.pn.fp_save.take() else { return };
         let done = match (answer, &q.copy_for) {
             (Answer::Cancel, _) => {
-                if q.then == Then::Close { self.guard_cancel() }
+                match q.then {
+                    Then::Save => self.lib_save_answered(false),
+                    Then::All => {}
+                    Then::Close => self.guard_cancel(),
+                }
                 return;
             }
             (Answer::ForAll, _) => {
@@ -195,7 +199,7 @@ impl Shell {
             return;
         }
         match q.then {
-            Then::Save => {}
+            Then::Save => self.lib_save_answered(true),
             Then::All => self.save_all(|_, _| {}),
             Then::Close => self.guard_save(ctx),
         }

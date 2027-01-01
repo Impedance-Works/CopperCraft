@@ -52,6 +52,12 @@ enum BoardMenu {
     Pattern(usize, u64),
 }
 
+/// A part, its footprint and when its library file was written.
+type SharedKey = (String, String, Option<std::time::SystemTime>);
+
+/// What is to happen once a save is through.
+type Pending = Box<dyn FnOnce(&mut Shell)>;
+
 #[derive(Default)]
 pub(super) struct State {
     /// Set Reference > Location: the next click on the footprint becomes its origin.
@@ -59,11 +65,13 @@ pub(super) struct State {
     /// After a save: the placed parts to bring up to date.
     prompt: Option<Prompt>,
     /// Parts sharing a footprint in its library, by (part, footprint, library file time).
-    shared: Option<((String, String, Option<std::time::SystemTime>), Vec<String>)>,
+    shared: Option<(SharedKey, Vec<String>)>,
     /// What the canvas menu opened on: a board component or polygon pour.
     menu: Option<BoardMenu>,
     /// Tab while placing: Properties puts the keyboard in its first field.
     focus: bool,
+    /// What to do after the save that waits for the shared-footprint question.
+    pending: Option<Pending>,
 }
 
 fn mm(c: Coord) -> String {
@@ -157,12 +165,15 @@ impl Shell {
     }
 
     /// Save the open part, offer to bring its placed copies up to date, then `then`, saved or not.
+    /// When the shared-footprint question comes first, `then` waits for its answer.
     pub(super) fn lib_save(&mut self, id: &str, then: impl FnOnce(&mut Shell) + 'static) {
         let part = id.to_string();
         let save = move |shell: &mut Shell| {
-            if !shell.fp_ask_first([&part], Then::Save) {
-                shell.lib_save_now(&part);
+            if shell.fp_ask_first([&part], Then::Save) {
+                shell.ld.pending = Some(Box::new(then));
+                return;
             }
+            shell.lib_save_now(&part);
             then(shell);
         };
         // A new part in an unsaved project has nowhere to go: ask where the project goes, then save.
@@ -173,6 +184,14 @@ impl Shell {
             return self.save_design(false, |shell, saved| if saved { save(shell) } else { shell.messages.push(unsaved) });
         }
         save(self);
+    }
+
+    /// The shared-footprint question was answered: do what waited for the save, or drop it when
+    /// the save was cancelled.
+    pub(super) fn lib_save_answered(&mut self, saved: bool) {
+        if let Some(then) = self.ld.pending.take().filter(|_| saved) {
+            then(self);
+        }
     }
 
     /// Save it with no question. False when it is refused.
@@ -764,7 +783,7 @@ mod tests {
         assert!(s.messages.last().unwrap().contains("every part"), "{:?}", s.messages.last());
         assert_eq!(widths(&s), old, "nothing changes before Update");
         // Tools > Update From PCB Libraries before that says why nothing changed, on a row of its own.
-        let id = s.docs.iter().position(|d| d.kind == DocKind::Pcb && d.page.design().is_some()).expect("the board");
+        let id = s.docs.iter().position(|d| d.board().is_some()).expect("the board");
         let part_tab = std::mem::replace(&mut s.active, id);
         s.dispatch("pcb.tools.update_from_pcb_libraries");
         assert!(["R1, R2 still use", "RES-0603-EDIT"].iter().all(|w| s.messages.last().unwrap().contains(w)), "{:?}", s.messages.last());
@@ -780,6 +799,62 @@ mod tests {
         s.lib_edit_footprint("RES-0603");
         assert_eq!(s.session.editing[0].footprint, s.session.library.get("RES-0603-EDIT").unwrap().footprint);
         assert!(s.messages.last().unwrap().contains("already"), "{:?}", s.messages.last());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn click_text(ctx: &egui::Context, s: &mut Shell, text: &str) {
+        let frame = |s: &mut Shell, events| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 800.0))), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| s.fp_prompt(ui.ctx()));
+            out.textures_delta.clear();
+            coppercraft_ui::popout::fake::text(&out.shapes)
+        };
+        frame(s, vec![]);
+        let seen = frame(s, vec![]);
+        let at = seen.iter().find(|t| t.0 == text).unwrap_or_else(|| panic!("no {text} in {:?}", seen.iter().map(|t| &t.0).collect::<Vec<_>>())).1.center();
+        for events in coppercraft_ui::popout::fake::click(at) {
+            frame(s, events);
+        }
+        frame(s, vec![]);
+    }
+
+    #[test]
+    fn update_schematics_waits_for_a_shared_footprint_save_question() {
+        let ctx = egui::Context::default();
+        let dir = std::env::temp_dir().join(format!("cc-libdoc-shared-update-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Shell::new(&ctx, None);
+        s.session.run("project.save", json!({"path": dir.join("t.ccprj")})).unwrap();
+        s.session.run("footprint.new", json!({"name": "LAND"})).unwrap();
+        s.session.run("part.pad.add", json!({"part": "footprint:LAND", "at": [0, 0], "size": ["1mm", "1mm"]})).unwrap();
+        s.session.run("footprint.save", json!({"footprint": "LAND"})).unwrap();
+        s.session.run("part.close", json!({"part": "footprint:LAND"})).unwrap();
+        for id in ["A", "B"] {
+            s.session.run("part.new", json!({"id": id})).unwrap();
+            s.session.run("part.pin.add", json!({"part": id, "at": [0, 0], "side": "left", "number": "1"})).unwrap();
+            s.session.run("part.footprint.use", json!({"part": id, "from": "footprint:LAND"})).unwrap();
+            s.session.run("part.save", json!({"part": id})).unwrap();
+            s.session.run("part.close", json!({"part": id})).unwrap();
+        }
+        s.session.run("sch.place.part", json!({"sheet": 0, "part": "A", "at": ["1000mil", "2000mil"], "designator": "R1"})).unwrap();
+        s.lib_open_part("A", DocKind::Schematic);
+        s.session.run("part.pad.add", json!({"part": "A", "at": ["3mm", 0], "size": ["1mm", "1mm"]})).unwrap();
+        s.session.run("part.set", json!({"part": "A", "description": "changed"})).unwrap();
+        s.dispatch("schlib.tools.update_schematics");
+        assert!(s.pn.fp_save.is_some(), "the shared footprint asks before saving");
+        assert!(!s.eco.open, "nothing is listed before the save is answered");
+        click_text(&ctx, &mut s, "Cancel");
+        assert!(s.pn.fp_save.is_none() && s.ld.pending.is_none(), "cancelling drops what waited");
+        assert!(!s.eco.open, "and lists nothing");
+        s.dispatch("schlib.tools.update_schematics");
+        assert!(s.pn.fp_save.is_some(), "it asks again");
+        click_text(&ctx, &mut s, "Save for 2 Parts");
+        assert!(s.pn.fp_save.is_none(), "the question is answered");
+        let pads = |id: &str| s.session.library.get(id).unwrap().footprint.items.iter().filter(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Pad(_))).count();
+        assert_eq!((pads("A"), pads("B")), (2, 2), "the answer saves both parts");
+        assert!(s.eco.open, "the updates are listed after the save");
+        assert!(s.eco.list.rows.iter().all(|r| r.line.object == "R1"), "{:?}", s.eco.list.rows);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

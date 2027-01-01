@@ -18,8 +18,13 @@ use upgraded::{corpus, upgraded};
 #[test]
 fn the_corpus_has_the_nets_kicad_finds() {
     let all = corpus();
-    let Some(cli) = kicad_cli().filter(|_| !all.is_empty()) else {
-        return eprintln!("SKIPPED: needs kicad-cli and COPPERCRAFT_KICAD_CORPUS");
+    if all.is_empty() {
+        coppercraft_skips::skip("the_corpus_has_the_nets_kicad_finds", "COPPERCRAFT_KICAD_CORPUS");
+        return;
+    }
+    let Some(cli) = kicad_cli() else {
+        coppercraft_skips::skip("the_corpus_has_the_nets_kicad_finds", "kicad-cli");
+        return;
     };
     let (mut nets, mut failed) = (0, vec![]);
     for pro in &all {
@@ -55,7 +60,6 @@ fn the_corpus_has_the_nets_kicad_finds() {
         if here.with_extension("kicad_pcb").is_file() {
             println!("    Update PCB: {}", updates(&here, &kicad));
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
     println!("projects compared {}, nets {nets}", all.len());
     assert!(failed.is_empty(), "{}", failed.join("\n"));
@@ -452,6 +456,9 @@ const CASES: [Case; 13] = [
 fn small_sheets_have_the_nets_kicad_finds() {
     let mut wrong = String::new();
     let cli = kicad_cli();
+    if cli.is_none() {
+        coppercraft_skips::skip("small_sheets_have_the_nets_kicad_finds", "kicad-cli");
+    }
     for (name, make, want) in CASES {
         let dir = temp_dir("case");
         make(&dir);
@@ -465,7 +472,6 @@ fn small_sheets_have_the_nets_kicad_finds() {
             }
         }
         let Some(cli) = &cli else {
-            let _ = std::fs::remove_dir_all(&dir);
             continue;
         };
         let kicad = kicad_nets(cli, &dir.join("p.kicad_sch"), &dir.join("k.net"));
@@ -473,7 +479,6 @@ fn small_sheets_have_the_nets_kicad_finds() {
         println!("{name}: {} nets, {} groups differ, {} names differ", kicad.len(), pins.len(), names.len());
         got.warnings.iter().for_each(|w| println!("    warning: {w}"));
         pins.iter().chain(&names).for_each(|s| wrong += &format!("{name}: {s}\n"));
-        let _ = std::fs::remove_dir_all(&dir);
     }
     assert!(wrong.is_empty(), "{wrong}");
 }
@@ -489,7 +494,6 @@ fn variables_in_a_circle_stop_growing() {
     texts(&mut sub, &[id], &["${A}_G", "${SHEETNAME}_G"]);
     save(&dir, &[("p", &top), ("sub", &sub)], "{}");
     let p = import_project(&dir.join("p.kicad_pro")).unwrap().project;
-    std::fs::remove_dir_all(&dir).ok();
     let long = format!("{p:?}").len();
     assert!(long < 4_000_000, "{long}");
 }

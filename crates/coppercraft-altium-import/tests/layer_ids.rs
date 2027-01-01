@@ -127,14 +127,12 @@ fn original() -> PcbDoc {
     doc
 }
 
-fn saved(name: &str, doc: &PcbDoc) -> (PathBuf, Project) {
-    let dir = std::env::temp_dir().join(format!("coppercraft-layer-ids-{}", std::process::id())).join(name);
-    std::fs::remove_dir_all(&dir).ok();
-    std::fs::create_dir_all(&dir).unwrap();
-    let src = dir.join("Board.PcbDoc");
+fn saved(name: &str, doc: &PcbDoc) -> (PathBuf, Project, tempfile::TempDir) {
+    let dir = tempfile::Builder::new().prefix(name).tempdir().unwrap();
+    let src = dir.path().join("Board.PcbDoc");
     doc.to_compound().write(&src).unwrap();
     let p = import(&src).unwrap().project;
-    (src, p)
+    (src, p, dir)
 }
 
 fn written(p: &Project, src: &Path) -> PcbDoc {
@@ -173,7 +171,7 @@ fn drawn() -> Vec<Item> {
         kinds.push(Kind::Track { layer, a: pt(0, y), b: pt(MM, y), width: 200_000 });
         kinds.push(Kind::Arc { layer, arc: Arc { centre: pt(4 * MM, y), radius: MM, start: 0.0, sweep: 90.0 }, width: 200_000 });
         kinds.push(Kind::Fill { layer, a: pt(8 * MM, y), b: pt(9 * MM, y + MM), angle: 0.0 });
-        kinds.push(Kind::Text(Text { layer, at: pt(12 * MM, y), text: "New".into(), height: MM, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None }));
+        kinds.push(Kind::Text(Text { layer, at: pt(12 * MM, y), text: "New".into(), height: MM, width: None, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None }));
         if layer != Layer::KeepOut {
             kinds.push(Kind::Region { layer, polygon: square(pt(20 * MM, y), MM), kind: RegionKind::Copper });
         }
@@ -196,7 +194,7 @@ fn layer_of(k: &mut Kind) -> Option<&mut Layer> {
 
 #[test]
 fn a_new_object_is_on_one_layer_over_the_original() {
-    let (src, mut p) = saved("new", &original());
+    let (src, mut p, _dir) = saved("new", &original());
     assert_eq!(agree(&written(&p, &src)), 0);
     p.boards[0].items.extend(drawn().into_iter().map(Into::into));
     let now = written(&p, &src);
@@ -211,7 +209,7 @@ fn a_new_object_is_on_one_layer_over_the_original() {
 
 #[test]
 fn a_new_object_is_on_one_layer_without_an_original() {
-    let (_, mut p) = saved("scratch", &original());
+    let (_, mut p, _dir) = saved("scratch", &original());
     p.boards[0].items.extend(drawn().into_iter().map(Into::into));
     let (files, _) = render_new(&p).unwrap();
     let now = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
@@ -222,7 +220,7 @@ fn a_new_object_is_on_one_layer_without_an_original() {
 
 #[test]
 fn an_object_moved_to_another_layer_is_on_that_one_only() {
-    let (src, p) = saved("moved", &original());
+    let (src, p, _dir) = saved("moved", &original());
     for (layer, byte) in LAYERS {
         let mut q = p.clone();
         for it in &mut q.boards[0].items {
@@ -238,7 +236,7 @@ fn an_object_moved_to_another_layer_is_on_that_one_only() {
 
 #[test]
 fn a_flipped_part_is_on_the_other_side_with_all_it_has() {
-    let (src, mut p) = saved("flipped", &original());
+    let (src, mut p, _dir) = saved("flipped", &original());
     p.boards[0].components[0].placement.mirror = true;
     let now = written(&p, &src);
     assert_eq!(agree(&now), 0);
@@ -252,7 +250,7 @@ fn a_flipped_part_is_on_the_other_side_with_all_it_has() {
 /// Mechanical 17 to 32 have the byte of 16, and the full number names the layer.
 #[test]
 fn an_object_moved_to_a_high_mechanical_layer_has_its_full_number() {
-    let (src, p) = saved("high", &original());
+    let (src, p, _dir) = saved("high", &original());
     for (k, number) in [(17, 0x0102_0011), (32, 0x0102_0020)] {
         let mut q = p.clone();
         q.boards[0].items.iter_mut().filter_map(|it| layer_of(&mut it.kind)).for_each(|l| *l = Layer::Mechanical(k));
@@ -291,7 +289,7 @@ fn a_part_outline_on_a_high_mechanical_layer_keeps_its_number() {
     let want = (vec![(72, 0x0102_001F); 4], vec![Some("MECHANICAL31".to_string())]);
     assert_eq!(outline_of_part(&doc), want);
 
-    let (src, mut p) = saved("outline", &doc);
+    let (src, mut p, _dir) = saved("outline", &doc);
     let (files, _) = render_new(&p).unwrap();
     let new = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
     assert_eq!(outline_of_part(&new), want, "a new export");
@@ -350,7 +348,7 @@ fn swaps_a_pair(from: u8, to: u8) {
     let all = |outline: u8, body: u8| (vec![Some(AltiumLayer::Mechanical(outline)); 6], vec![Some(format!("MECHANICAL{body}")); 2]);
     assert_eq!(part_layers(&doc), all(from, 1));
 
-    let (src, p) = saved(&format!("pairs{from}"), &doc);
+    let (src, p, _dir) = saved(&format!("pairs{from}"), &doc);
     let mut q = p.clone();
     q.boards[0].components[0].placement.mirror = true;
     let now = written(&q, &src);
@@ -361,7 +359,7 @@ fn swaps_a_pair(from: u8, to: u8) {
     // Both name the same pairs, and give the footprint as it was drawn.
     for (name, d) in [("over", &now), ("new", &new)] {
         assert!(pairs.iter().all(|(k, v)| d.board().unwrap().get(k).as_ref() == Some(v)), "{name}");
-        let back = saved(&format!("{name}{from}"), d).1;
+        let (_, back, _dir) = saved(&format!("{name}{from}"), d);
         let layers = |p: &Project| p.boards[0].components[0].footprint.items.iter().map(|i| layer_of(&mut i.kind.clone()).copied()).collect::<Vec<_>>();
         assert!(back.boards[0].components[0].placement.mirror && layers(&back) == layers(&p), "{name}: {:?}", layers(&back));
     }
@@ -372,12 +370,19 @@ fn swaps_a_pair(from: u8, to: u8) {
         let (files, _) = render(q, &src).unwrap();
         assert!(files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1 == std::fs::read(&src).unwrap(), "byte for byte the same");
     }
+    old.boards[0].components[0].placement.mirror = true;
+    assert_eq!(part_layers(&written(&old, &src)), all(from, 1), "flipped by the usual pair");
 }
 
 /// On every real board: the same edits, and every record names one layer after them.
 #[test]
 fn corpus_records_are_on_one_layer_after_edits() {
-    for src in coppercraft_altium::corpus_files(&["PcbDoc"]) {
+    let files = coppercraft_altium::corpus_files(&["PcbDoc"]);
+    if files.is_empty() {
+        coppercraft_skips::skip("corpus_records_are_on_one_layer_after_edits", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for src in files {
         let orig = PcbDoc::read(&src).unwrap();
         let everywhere = agree(&orig);
         let mut p = import(&src).unwrap().project;

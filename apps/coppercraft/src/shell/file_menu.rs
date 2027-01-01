@@ -1,9 +1,9 @@
 //! File and Edit menu commands about the project as a whole: Open (a .ccprj or a project folder),
 //! Save As (the project with its libraries and job files, `project.save_as`), Recent Projects,
-//! Close (asking about unsaved changes first, see `recovery`), and the Undo History window (`edit.history`, `edit.undo`).
+//! Close (asking about unsaved changes first, see `recovery`), and the Undo History window (`edit.undo_history`; its steps go back and forward with `edit.undo` and `edit.redo`).
 
 use super::dialog::{Part, Popup, Size, button};
-use super::recovery::After;
+use super::recovery::{After, Confirm};
 use super::{Shell, outline};
 use serde_json::json;
 use std::path::PathBuf;
@@ -122,9 +122,7 @@ impl Shell {
             return then(self, false);
         }
         self.engine_job("project.save", json!({"path": path, "overwrite": picked && confirmed(&path)}), move |shell, saved| {
-            if saved.is_some() {
-                shell.home_keep(&path);
-            } else {
+            if saved.is_none() {
                 shell.not_saved();
             }
             then(shell, saved.is_some());
@@ -138,12 +136,31 @@ impl Shell {
             then(self, false);
             return;
         }
-        self.engine_job("project.save_kicad", json!({}), move |shell, saved| {
-            match &saved {
-                Some(v) => shell.kicad_saved(v),
-                None => shell.not_saved(),
+        self.engine_job("project.save_kicad", json!({}), move |shell, saved| match saved {
+            Some(_) => then(shell, true),
+            None => {
+                let error = shell.messages.last().cloned().unwrap_or_default();
+                if error.contains("even_if_open: true") {
+                    shell.confirm(Confirm {
+                        title: "KiCad Files Are Open",
+                        // The way round for a command is the button here.
+                        text: error.replace(", or give even_if_open: true to write it anyway", "").replace(", or give even_if_open: true to write them anyway", ""),
+                        yes: "Save Anyway",
+                        run: ("project.save_kicad", json!({"even_if_open": true})),
+                        reload: None,
+                        then: Some(Box::new(move |shell, saved| {
+                            if !saved {
+                                shell.not_saved();
+                            }
+                            then(shell, saved);
+                        })),
+                        other: None,
+                    });
+                } else {
+                    shell.not_saved();
+                    then(shell, false);
+                }
             }
-            then(shell, saved.is_some());
         });
     }
 
@@ -246,11 +263,7 @@ impl Shell {
         if self.job_refuses("Save Project As") {
             return;
         }
-        self.engine_job("project.save_as", json!({"path": path, "overwrite": confirmed(&path)}), move |shell, saved| {
-            if let Some(v) = saved {
-                shell.home_keep(&v["path"].as_str().map(PathBuf::from).unwrap_or(path));
-            }
-        });
+        self.engine_job("project.save_as", json!({"path": path, "overwrite": confirmed(&path)}), |_, _| {});
     }
 
     /// Refresh menu data even when Home is the active tab.

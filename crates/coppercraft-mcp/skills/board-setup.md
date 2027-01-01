@@ -49,6 +49,8 @@ leaves the selection alone and returns every match in `items`; `"add": true` add
 
 **Update PCB.** `pcb.update_from_schematic {}` brings every component and net onto the board.
 New parts wait beside the board with their origins on a 0.5 mm grid (`"grid": "0.25mm"` for another).
+The designator of a new part that lies on another part or on pads after the update moves to a clear spot beside its own part, keeping its
+size and reading direction, unless it was placed by hand; one with no clear spot stays where it is.
 To see the change order first, add `"preview": true`: nothing is changed, and `changes` lists every change
 (`{"id": "change_comment:R1.Value", "kind": "change_comment", "object": "R1", "from": "10k", "to": "47k"}`),
 with a `problem` on one that cannot be made. To make only some of them, name the others:
@@ -57,5 +59,10 @@ all of that kind. What `needs` a change left out is left out too (a new part's p
 `left_out` lists them all, and the next update offers them again.
 A net the schematic does not have goes from the board once no pad, copper, class, pair or rule uses it
 (`nets_removed`, `remove_net` in `changes`), so draw a net on the schematic before you add its copper.
+The board of an imported Altium design keeps Altium's names for its nets, as long as the schematic
+still gives the net that name too (another label, `SPI0.SCK` for a harness signal, other capital
+letters), and unnumbered parts Altium left off its board stay off. So an update with no edits lists
+only what already differed between the Altium files. A design imported by an older version has to be
+imported again for that.
 It refuses while a part is still `R?` or two parts have one designator, naming them: run
 `sch.tools.annotation.reset_duplicate_schematic_designators {}`, then `sch.tools.annotate {}`.

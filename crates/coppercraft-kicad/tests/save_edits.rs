@@ -42,8 +42,9 @@ impl Case {
         if let Some(cli) = kicad_cli() {
             let o = run(&cli, &["pcb", "export", "gerbers", "-o", &format!("{}/", self.dir.join("plots").display()), to.join("small.kicad_pcb").to_str().unwrap()]);
             assert!(o.status.success(), "{}", out_text(&o));
+        } else {
+            coppercraft_skips::skip("save_edits: KiCad opens the saved board", "kicad-cli");
         }
-        std::fs::remove_dir_all(&self.dir).unwrap();
         (s, text)
     }
 
@@ -418,7 +419,6 @@ fn a_copied_part_with_copper_on_every_layer() {
     new.footprint.items.iter_mut().for_each(|i| (i.id, i.origin) = (c.p.new_id(), None));
     c.board().components.push(new.into());
     let s = save_into(&c.p, &c.from, &c.read, &c.dir.join("out")).unwrap();
-    std::fs::remove_dir_all(&c.dir).unwrap();
     // Its drawn copper has no net in KiCad, and that is all.
     assert!(s.unwritten.iter().all(|u| u.what.contains("no net")), "{:?}", s.unwritten);
 }
@@ -457,7 +457,6 @@ fn a_pad_with_a_drawn_shape_is_moved_once() {
         }
         let s = save_into(&c.p, &c.from, &c.read, &c.dir.join("out")).unwrap();
         let text = std::fs::read_to_string(c.dir.join("out/small.kicad_pcb")).unwrap();
-        std::fs::remove_dir_all(&c.dir).unwrap();
         assert!(text.contains("(pad \"7\" smd custom") && text.contains("(at -0.9125 0)") && text.contains(shape), "{text}");
         assert_eq!(s.unwritten.len(), 1, "{d:?} {turn}: {:?}", s.unwritten);
         assert!(s.unwritten[0].object.contains("pad"), "{:?}", s.unwritten);
@@ -477,7 +476,6 @@ fn a_pad_with_an_opening_of_its_own_is_moved() {
     }
     let s = save_into(&c.p, &c.from, &c.read, &c.dir.join("out")).unwrap();
     let text = std::fs::read_to_string(c.dir.join("out/small.kicad_pcb")).unwrap();
-    std::fs::remove_dir_all(&c.dir).unwrap();
     assert!(text.contains("(at -0.8125 -0.05"), "{text}");
     assert!(s.unwritten.len() == 1 && s.unwritten[0].object.contains("region"), "{:?}", s.unwritten);
 }
@@ -547,7 +545,6 @@ fn what_is_not_written_is_told() {
         let mut c = Case::new();
         edit(&mut c.p);
         let s = save_into(&c.p, &c.from, &c.read, &c.dir.join("out")).unwrap();
-        std::fs::remove_dir_all(&c.dir).unwrap();
         s.unwritten.into_iter().map(|u| format!("{}: {}", u.object, u.what)).collect::<Vec<_>>().join("; ")
     };
     assert!(told(&|p| p.sheets[0].name += " changed").contains("sheet"));
@@ -583,7 +580,6 @@ fn a_polygon_that_follows_the_rules() {
         edit(p);
         c.board().items.push(new.into());
         let s = save_into(&c.p, &c.from, &c.read, &c.dir.join("out")).unwrap();
-        std::fs::remove_dir_all(&c.dir).unwrap();
         s.unwritten.into_iter().map(|u| format!("{}: {}", u.object, u.what)).collect::<Vec<_>>().join("; ")
     };
     assert_eq!(told(&|_| {}), "");

@@ -29,7 +29,6 @@ fn save(read: &str, edit: &dyn Fn(&mut Project)) -> (Saved, String) {
     assert_eq!(std::fs::read_to_string(&pcb).unwrap(), read, "the source was written");
     let text = std::fs::read_to_string(to.join("small.kicad_pcb")).unwrap();
     opens(&dir, &to.join("small.kicad_pcb"));
-    std::fs::remove_dir_all(&dir).unwrap();
     (s, text)
 }
 
@@ -37,6 +36,8 @@ fn opens(dir: &Path, pcb: &Path) {
     if let Some(cli) = kicad_cli() {
         let o = run(&cli, &["pcb", "export", "gerbers", "-o", &format!("{}/", dir.join("plots").display()), pcb.to_str().unwrap()]);
         assert!(o.status.success(), "{}", out_text(&o));
+    } else {
+        coppercraft_skips::skip("save_ids: KiCad opens the saved board", "kicad-cli");
     }
 }
 
@@ -405,7 +406,6 @@ fn save_again(read: &str, id: u32, count: usize, edit: &dyn Fn(&mut Project)) ->
     let to2 = dir.join("again");
     let s2 = save_into(&again.project, &to.join("small.kicad_pro"), &again.read, &to2).unwrap();
     let stable = std::fs::read_to_string(to2.join("small.kicad_pcb")).unwrap();
-    std::fs::remove_dir_all(&dir).unwrap();
     (s, text, again.project, s2, stable)
 }
 
@@ -1171,7 +1171,6 @@ fn shared_id_with_distinct_shapes_edits_one_and_reopens() {
         assert!(s2.changed.is_empty(), "{k}: {:?}", s2.changed);
         assert!(s2.unwritten.is_empty(), "{k}: {:?}", s2.unwritten);
         assert_eq!(std::fs::read_to_string(to2.join("small.kicad_pcb")).unwrap(), text, "{k}: a second save writes the same bytes");
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     let dir = temp_dir("shared-shape-ambiguous");
@@ -1192,7 +1191,6 @@ fn shared_id_with_distinct_shapes_edits_one_and_reopens() {
     assert!(s.unwritten[0].kind.contains("give the objects separate ids in KiCad"), "{}", s.unwritten[0].kind);
     assert_eq!(std::fs::read_to_string(&pcb).unwrap(), same);
     assert_eq!(std::fs::read_to_string(to.join("small.kicad_pcb")).unwrap(), same, "indistinguishable objects leave the file untouched");
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// KiCad writes files with one id for more than one object, and a part can have an opening of its own
@@ -1290,7 +1288,6 @@ fn moving_an_opening_twice_across_a_save_keeps_its_identity() {
     let two = dir.join("two");
     save_into(&second.project, &from, &second.read, &two).unwrap();
     check(&std::fs::read_to_string(two.join("small.kicad_pcb")).unwrap(), "4.5");
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// KiCad's tuning patterns name the tracks they made.
@@ -1340,7 +1337,6 @@ fn files_that_are_not_as_they_were() {
         let e = save_into(&i.project, &from, &i.read, &dir.join("out")).map(|s| s.changed).unwrap_err();
         assert!(e.starts_with("nothing was written: ") && said.iter().all(|s| e.contains(s)), "{what}: {e}");
         assert!(!dir.join("out").exists(), "{what}");
-        std::fs::remove_dir_all(&dir).unwrap();
     };
     let edit = |f: &'static str, a: &'static str, b: &'static str| move |d: &Path| {
         let old = std::fs::read_to_string(d.join(f)).unwrap();
@@ -1366,7 +1362,6 @@ fn files_that_are_not_as_they_were() {
     let pcb = from.with_extension("kicad_pcb");
     std::fs::write(&pcb, small::board().replace('\n', "\r\n")).unwrap();
     save_into(&i.project, &from, &i.read, &dir.join("out")).unwrap();
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A board save with no edit keeps its bytes, and an edit writes only the object that changed.
@@ -1463,7 +1458,6 @@ fn alternating_edits_with_native_kicad_keep_all_changes_and_untouched_objects() 
     let back = import_project(&from).unwrap().project;
     assert_eq!(track_points(&back, 6), want_track, "the first edit is still there after both saves");
     assert_eq!(via_at(&back, 8), want_via, "the second edit is in the saved board");
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Without KiCad, an external edit of the board between two own saves: the external change and both
@@ -1519,5 +1513,4 @@ fn alternating_edits_with_a_simulated_external_change_keep_all_changes_and_untou
     let back = import_project(&from).unwrap().project;
     assert_eq!(track_points(&back, 6), want_track, "the first edit is still there after both saves");
     assert_eq!(via_at(&back, 8), want_via, "the second edit is in the saved board");
-    std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -1,7 +1,7 @@
 //! The obstacles of a board in an R-tree per copper layer, and a `Field`: the obstacles as one
 //! track (a width, a net, a rule identity) sees them, with exact DRC distances and octagon hulls.
 
-use coppercraft_drc::world::{Keep, Shape, World, distance};
+use coppercraft_drc::world::{Keep, Shape, World, nearer};
 use coppercraft_drc::{Info, ItemRef};
 use coppercraft_geom::{Coord, Point, Rect, convex_hull, pt};
 use coppercraft_model::pcb::{self, Board, NetId};
@@ -34,6 +34,8 @@ pub(crate) struct Ob {
     pub movable: Option<Mov>,
     /// Set for a keepout or a board cutout region, whose `info` is None.
     pub zone: Option<Keep>,
+    /// The kinds of object a keepout takes; none for all.
+    pub only: Option<Vec<pcb::KeptOut>>,
 }
 
 impl Ob {
@@ -77,9 +79,17 @@ struct Gaps {
     /// Objects the rules cannot tell apart share a number.
     alike: HashMap<Info, usize>,
     /// The number of each of the world's infos seen so far.
-    of: HashMap<usize, usize>,
-    /// `None` is the board edge.
-    known: HashMap<(usize, Option<usize>), Coord>,
+    of: Vec<Option<usize>>,
+    /// By the number of the one and of the other plus one; 0 is the board edge.
+    known: Vec<Vec<Option<Coord>>>,
+}
+
+/// The place `i` of a list that grows to hold it.
+fn place<T: Default + Clone>(list: &mut Vec<T>, i: usize) -> &mut T {
+    if list.len() <= i {
+        list.resize(i + 1, T::default());
+    }
+    &mut list[i]
 }
 
 impl Gaps {
@@ -119,14 +129,14 @@ impl Index {
                 pcb::Kind::Via(_) => Some(Mov::Via),
                 _ => None,
             });
-            obs.push(Ob { layer: Some(o.layer), shape: o.shape.clone(), info: Some(o.info), net: o.net, key: Some(o.key.clone()), src, movable, zone: None });
+            obs.push(Ob { layer: Some(o.layer), shape: o.shape.clone(), info: Some(o.info), net: o.net, key: Some(o.key.clone()), src, movable, zone: None, only: None });
         }
         for &(a, b) in &world.edges {
-            obs.push(Ob { layer: None, shape: Shape::capsule(a, b, 0), info: None, net: None, key: None, src: None, movable: None, zone: None });
+            obs.push(Ob { layer: None, shape: Shape::capsule(a, b, 0), info: None, net: None, key: None, src: None, movable: None, zone: None, only: None });
         }
         for k in &world.keepouts {
             for &l in &k.layers {
-                obs.push(Ob { layer: Some(l), shape: k.shape.clone(), info: None, net: k.net, key: Some(k.key.clone()), src: None, movable: None, zone: Some(k.keep) });
+                obs.push(Ob { layer: Some(l), shape: k.shape.clone(), info: None, net: k.net, key: Some(k.key.clone()), src: None, movable: None, zone: Some(k.keep), only: k.only.clone() });
             }
         }
         let n = world.layers.len();
@@ -152,7 +162,7 @@ impl Index {
     /// Drop what was worked out before, which costs nothing to ask again: from here the searches get
     /// as far as they would have on a new index.
     pub fn forget(&self) {
-        self.gaps.take();
+        self.gaps.borrow_mut().known.clear();
     }
 
     /// The searches have looked at all they may.
@@ -160,24 +170,27 @@ impl Index {
         self.used.get() >= self.limit.get()
     }
 
-    /// The clearance between copper `a`, by its number, and board copper, a wall or the edge.
-    fn gap(&self, a: (usize, &Info), k: Key, walls: &[Wall]) -> Coord {
+    /// The clearance between copper `a`, by its number, and board copper or the edge.
+    fn gap(&self, a: (usize, &Info), i: usize) -> Coord {
+        let Some(i) = self.obs[i].rule_info() else {
+            return self.known_gap(a.0, 0, || self.world.edge_clearance(a.1));
+        };
+        let info = &self.world.infos[i];
+        let n = {
+            let mut g = self.gaps.borrow_mut();
+            let n = place(&mut g.of, i).unwrap_or_else(|| g.number(info));
+            g.of[i] = Some(n);
+            n
+        };
+        self.known_gap(a.0, n + 1, || self.world.clearance(a.1, info))
+    }
+
+    fn known_gap(&self, a: usize, b: usize, ask: impl FnOnce() -> Coord) -> Coord {
         let mut g = self.gaps.borrow_mut();
-        let b = match k {
-            Key::Ob(i) => self.obs[i].rule_info().map(|i| {
-                let info = &self.world.infos[i];
-                (g.of.get(&i).copied().unwrap_or_else(|| g.number(info)), info, Some(i))
-            }),
-            Key::Wall(i) => Some((g.number(&walls[i].info), &walls[i].info, None)),
-        };
-        if let Some((n, _, Some(i))) = b {
-            g.of.insert(i, n);
-        }
-        let ask = || {
+        *place(place(&mut g.known, a), b).get_or_insert_with(|| {
             self.use_up(ASKED);
-            b.map_or_else(|| self.world.edge_clearance(a.1), |b| self.world.clearance(a.1, b.1))
-        };
-        *g.known.entry((a.0, b.map(|b| b.0))).or_insert_with(ask)
+            ask()
+        })
     }
 
     pub fn near(&self, layer: usize, r: Rect) -> impl Iterator<Item = usize> + '_ {
@@ -265,17 +278,23 @@ pub(crate) struct Field<'a> {
     pub looked: Cell<usize>,
     /// What [`Gaps`] knows `info` as.
     number: usize,
+    /// The same for each wall asked about so far.
+    wall_numbers: RefCell<Vec<Option<usize>>>,
     hulls: RefCell<HashMap<Key, std::rc::Rc<Vec<Point>>>>,
 }
 
 impl<'a> Field<'a> {
     pub fn new(ix: &'a Index, layer: usize, width: Coord, info: &'a Info, net: Option<NetId>, skip: &'a dyn Fn(&Ob) -> bool, walls: &'a [Wall]) -> Field<'a> {
-        Field { ix, layer, width, info, net, skip, walls, own: None, looked: Cell::new(0), number: ix.gaps.borrow_mut().number(info), hulls: RefCell::default() }
+        Field { ix, layer, width, info, net, skip, walls, own: None, looked: Cell::new(0), number: ix.gaps.borrow_mut().number(info), wall_numbers: RefCell::default(), hulls: RefCell::default() }
     }
 
     fn see(&self, o: &Ob) -> bool {
-        // A line on the KeepOut layer lets its own net in.
-        if matches!(o.zone, Some(Keep::Line(_))) && o.net.is_some() && o.net == self.net {
+        // A keepout for some kinds of object only lets the others through.
+        if !pcb::keeps_out(o.only.as_deref(), coppercraft_drc::kept_out(self.info)) {
+            return false;
+        }
+        // A keepout on our net lets our copper in.
+        if o.zone.is_some() && o.net.is_some() && o.net == self.net {
             return false;
         }
         // Same-net copper is ours to touch (net-less copper too when we have no net), the edge never is.
@@ -291,7 +310,14 @@ impl<'a> Field<'a> {
         if matches!(k, Key::Ob(i) if self.ix.obs[i].info.is_none() && matches!(self.ix.obs[i].zone, Some(Keep::Out))) {
             return 2;
         }
-        self.ix.gap((self.number, self.info), k, self.walls)
+        match k {
+            Key::Ob(i) => self.ix.gap((self.number, self.info), i),
+            Key::Wall(i) => {
+                let info = &self.walls[i].info;
+                let n = *place(&mut self.wall_numbers.borrow_mut(), i).get_or_insert_with(|| self.ix.gaps.borrow_mut().number(info));
+                self.ix.known_gap(self.number, n + 1, || self.ix.world.clearance(self.info, info))
+            }
+        }
     }
 
     /// How far copper of this field has to stay from a board obstacle; None when it need not.
@@ -313,7 +339,7 @@ impl<'a> Field<'a> {
     fn near_to(&self, cap: &Shape, k: Key) -> bool {
         // A rule with no gap to a line on the KeepOut layer lets copper cross it.
         let open = matches!(k, Key::Ob(i) if matches!(self.ix.obs[i].zone, Some(Keep::Line(_)))) && self.gap(k) <= 0;
-        !open && distance(cap, self.shape(k)).0 < self.least(k)
+        !open && nearer(cap, self.shape(k), self.least(k))
     }
 
     fn shape(&self, k: Key) -> &Shape {

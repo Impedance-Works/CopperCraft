@@ -295,6 +295,32 @@ fn an_older_import_gets_its_tuning_patterns() {
     assert!(now[0].lanes[0].members.iter().all(|m| s.project.boards[0].items.iter().any(|i| i.id == *m)));
 }
 
+/// A board imported before dimensions were read gets them, whether what was done here is kept or
+/// not, and that is no change made here.
+#[test]
+fn an_older_import_gets_its_dimensions() {
+    for keep in [true, false] {
+        let b = Bench::new(&format!("dimensions-{keep}"));
+        let mut s = b.open();
+        for y in ["35mm", "38mm"] {
+            s.run("pcb.place.dimension", json!({"board": 0, "a": ["5mm", y], "b": ["25mm", y]})).unwrap();
+        }
+        // Only a new file gets dimensions made here.
+        b.to_altium(&mut s, true);
+        let dimensions = |s: &Session| s.project.boards[0].items.iter().filter(|i| matches!(i.kind, Kind::Dimension(_))).count();
+        let mut s = b.open();
+        assert_eq!(dimensions(&s), 2);
+        s.project.boards[0].items.retain(|i| !matches!(i.kind, Kind::Dimension(_)));
+        s.project.boards[0].imported = coppercraft_altium_import::DIMENSION_REV - 1;
+        b.in_altium(|s| place(s, "R2", "25mm", "10mm"));
+        let r = changes(&mut s);
+        assert_eq!((&r["can_keep"], &r["here"]), (&json!(true), &json!([])), "{r:#}");
+        s.run("project.reload_altium", json!({"keep": keep})).unwrap();
+        assert_eq!((at(&s, "R2"), dimensions(&s)), ((25, 10), 2), "keep {keep}");
+        assert_eq!(changes(&mut s)["state"], "same");
+    }
+}
+
 /// A project with a child sheet, used twice by a Repeat symbol or once under a sheet symbol, in
 /// Altium files of its own.
 fn two_sheets(name: &str, repeated: bool) -> Bench {
@@ -320,15 +346,33 @@ fn two_sheets(name: &str, repeated: bool) -> Bench {
 
 fn value_of(s: &Session, designator: &str) -> Option<String> {
     s.project.sheets.iter().flat_map(|sh| &sh.items).find_map(|i| match &i.kind {
-        Kind::Component(c) if c.designator == designator => c.params.iter().find(|p| p.name == "Value").map(|p| p.value.clone()),
+        coppercraft_model::sch::Kind::Component(c) if c.designator == designator => c.params.iter().find(|p| p.name == "Value").map(|p| p.value.clone()),
         _ => None,
     })
+}
+
+/// Change the value of R1 to `first`, export, change it to `then` and load the export back. It
+/// holds what was written from here, so it says nothing against the later value: there is no
+/// clash to stop `keep`.
+fn changed_after_export(name: &str, repeated: bool, first: &str, then: &str) {
+    let b = two_sheets(name, repeated);
+    let mut s = b.open();
+    s.run("sch.set_param", json!({"designator": "R1", "name": "Value", "value": first})).unwrap();
+    b.to_altium(&mut s, false);
+    s.run("sch.set_param", json!({"designator": "R1", "name": "Value", "value": then})).unwrap();
+    let r = s.run("project.reload_altium", json!({"keep": true})).unwrap();
+    assert_eq!(value_of(&s, "R1").as_deref(), Some(then), "{r:#}");
+}
+
+#[test]
+fn a_value_changed_after_an_export_stays_on_a_sheet_used_twice() {
+    changed_after_export("twice-value", true, "22k", "27k");
 }
 
 /// A value changed on a sheet used twice, exported over the originals, loads back with it kept.
 #[test]
 fn a_value_on_a_sheet_used_twice_loads_after_export() {
-    let b = two_sheets("twice-value", true);
+    let b = two_sheets("twice-value-kept", true);
     let mut s = b.open();
     s.run("sch.set_param", json!({"designator": "R1", "name": "Value", "value": "22k"})).unwrap();
     b.to_altium(&mut s, false);
@@ -345,7 +389,7 @@ fn a_part_added_to_a_sheet_used_twice_loads_after_export() {
     s.run("sch.place.part", json!({"sheet": 1, "part": "CAP-0603", "at": ["3000mil", "2000mil"], "designator": "C9", "value": "100n"})).unwrap();
     b.to_altium(&mut s, false);
     let r = s.run("project.reload_altium", json!({"keep": true})).unwrap();
-    let added = s.project.sheets.iter().any(|sh| sh.items.iter().any(|i| matches!(&i.kind, Kind::Component(c) if c.designator == "C9")));
+    let added = s.project.sheets.iter().any(|sh| sh.items.iter().any(|i| matches!(&i.kind, coppercraft_model::sch::Kind::Component(c) if c.designator == "C9")));
     assert!(added, "{r:#}");
 }
 
@@ -358,14 +402,20 @@ fn a_part_that_could_not_be_redrawn_loads_after_export() {
     s.run("sch.component.replace", json!({"designator": "R1", "part": "CAP-0603", "connections": "leave"})).unwrap();
     b.to_altium(&mut s, false);
     let r = s.run("project.reload_altium", json!({"keep": true})).unwrap();
-    let replaced = s.project.sheets.iter().flat_map(|sh| &sh.items).any(|i| matches!(&i.kind, Kind::Component(c) if c.designator == "R1" && c.lib_ref == "CAP-0603"));
+    let replaced = s.project.sheets.iter().flat_map(|sh| &sh.items).any(|i| matches!(&i.kind, coppercraft_model::sch::Kind::Component(c) if c.designator == "R1" && c.lib_ref == "CAP-0603"));
     assert!(replaced, "{r:#}");
 }
 
 /// The same on a hierarchical design, where the top sheet opens the child once.
 #[test]
+fn a_value_changed_after_an_export_stays_on_a_hierarchical_sheet() {
+    changed_after_export("hier-value", false, "33k", "39k");
+}
+
+/// A value changed on a hierarchical sheet, exported over the originals, loads back with it kept.
+#[test]
 fn a_value_on_a_hierarchical_sheet_loads_after_export() {
-    let b = two_sheets("hier-value", false);
+    let b = two_sheets("hier-value-kept", false);
     let mut s = b.open();
     s.run("sch.set_param", json!({"designator": "R1", "name": "Value", "value": "33k"})).unwrap();
     b.to_altium(&mut s, false);

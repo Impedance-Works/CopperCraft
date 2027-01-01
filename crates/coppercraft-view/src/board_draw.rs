@@ -46,7 +46,11 @@ pub(super) fn bounds(k: &pcb::Kind, t: Option<&Tess>) -> coppercraft_model::geom
         pcb::Kind::Track { a, b, width, .. } => Rect::new(*a, *b).inflate(width / 2 + 1),
         pcb::Kind::Arc { width, .. } => of(t.map_or(&[][..], |t| &t.pts)).inflate(width / 2 + 1),
         pcb::Kind::Via(v) => at(v.at, v.diameter / 2 + 1),
-        pcb::Kind::Pad(p) => at(p.at, (p.size.x as f64).hypot(p.size.y as f64) as Coord / 2 + 1),
+        pcb::Kind::Pad(p) => {
+            let reach = |size: Point| (size.x as f64).hypot(size.y as f64);
+            let r = [Some(p.size), p.bottom.map(|b| b.1), p.mid.map(|m| m.1)].into_iter().flatten().map(reach).fold(0.0, f64::max);
+            at(p.at, r as Coord / 2 + 1)
+        }
         pcb::Kind::Fill { a, b, angle, .. } => of(&shape::fill_ring(*a, *b, *angle)),
         pcb::Kind::Region { polygon, .. } => of(&polygon.outline),
         pcb::Kind::Text(text) => t.map_or_else(|| text_box(text), |tess| {
@@ -379,40 +383,7 @@ pub(super) fn prim(p: &mut Sink, xf: &Xf, k: &pcb::Kind, tess: Option<&Tess>, c:
         pcb::Kind::Via(v) => {
             p.circle_filled(xf.p(v.at), xf.len(v.diameter / 2), metal);
         }
-        pcb::Kind::Pad(pad) => {
-            let col = if pad.layer == pcb::Layer::MultiLayer { metal } else { c };
-            let (hw, hh) = (xf.len(pad.size.x) / 2.0, xf.len(pad.size.y) / 2.0);
-            let centre = xf.p(pad.at);
-            match pad.shape {
-                pcb::PadShape::Round if pad.size.x == pad.size.y => {
-                    p.circle_filled(centre, hw, col);
-                }
-                pcb::PadShape::Round => {
-                    // An oblong: a stroke with round caps.
-                    let (along, r) = if hw > hh { (hw - hh, hh) } else { (hh - hw, hw) };
-                    let d = if hw > hh { vec2(along, 0.0) } else { vec2(0.0, along) };
-                    let d = egui::emath::Rot2::from_angle(-(pad.angle as f32).to_radians()) * d;
-                    p.line_segment([centre - d, centre + d], Stroke::new(r * 2.0, col));
-                    p.circle_filled(centre - d, r, col);
-                    p.circle_filled(centre + d, r, col);
-                }
-                shape => {
-                    let rot = egui::emath::Rot2::from_angle(-(pad.angle as f32).to_radians());
-                    let radius = match shape {
-                        pcb::PadShape::RoundRect(pct) => hw.min(hh) * pct as f32 / 100.0,
-                        _ => 0.0,
-                    };
-                    if (pad.angle.rem_euclid(90.0)).abs() < 1e-6 {
-                        let swap = (pad.angle.rem_euclid(180.0) - 90.0).abs() < 1e-6;
-                        let (w, h) = if swap { (hh, hw) } else { (hw, hh) };
-                        p.rect_filled(egui::Rect::from_center_size(centre, vec2(w * 2.0, h * 2.0)), radius, col);
-                    } else {
-                        let pts = [vec2(-hw, -hh), vec2(hw, -hh), vec2(hw, hh), vec2(-hw, hh)].map(|v| centre + rot * v);
-                        p.add(Shape::convex_polygon(pts.to_vec(), col, Stroke::NONE));
-                    }
-                }
-            }
-        }
+        pcb::Kind::Pad(pad) => draw_pad(p, xf, pad, c, metal),
         pcb::Kind::Fill { a, b, angle, .. } => {
             let ring = shape::fill_ring(*a, *b, *angle);
             // Square to the sheet it stays a rectangle, which egui draws crisper.
@@ -494,5 +465,90 @@ pub(super) fn prim(p: &mut Sink, xf: &Xf, k: &pcb::Kind, tess: Option<&Tess>, c:
         }
         // Faded already: draw its lines, arrows and text at full strength of that colour.
         pcb::Kind::Dimension(d) => d.shapes().iter().for_each(|s| prim(p, xf, s, None, c, 1.0)),
+    }
+}
+
+fn draw_pad(p: &mut Sink, xf: &Xf, pad: &pcb::Pad, c: Color32, metal: Color32) {
+    let col = if pad.layer == pcb::Layer::MultiLayer { metal } else { c };
+    let (hw, hh) = (xf.len(pad.size.x) / 2.0, xf.len(pad.size.y) / 2.0);
+    let centre = xf.p(pad.at);
+    match pad.shape {
+        pcb::PadShape::Round if pad.size.x == pad.size.y => {
+            p.circle_filled(centre, hw, col);
+        }
+        pcb::PadShape::Round => {
+            // An oblong: a stroke with round caps.
+            let (along, r) = if hw > hh { (hw - hh, hh) } else { (hh - hw, hw) };
+            let d = if hw > hh { vec2(along, 0.0) } else { vec2(0.0, along) };
+            let d = egui::emath::Rot2::from_angle(-(pad.angle as f32).to_radians()) * d;
+            p.line_segment([centre - d, centre + d], Stroke::new(r * 2.0, col));
+            p.circle_filled(centre - d, r, col);
+            p.circle_filled(centre + d, r, col);
+        }
+        shape @ (pcb::PadShape::Rect | pcb::PadShape::RoundRect(_)) if (pad.angle.rem_euclid(90.0)).abs() < 1e-6 => {
+            let radius = match shape {
+                pcb::PadShape::RoundRect(pct) => hw.min(hh) * pct as f32 / 100.0,
+                _ => 0.0,
+            };
+            let swap = (pad.angle.rem_euclid(180.0) - 90.0).abs() < 1e-6;
+            let (w, h) = if swap { (hh, hw) } else { (hw, hh) };
+            p.rect_filled(egui::Rect::from_center_size(centre, vec2(w * 2.0, h * 2.0)), radius, col);
+        }
+        shape => {
+            let pts = coppercraft_render::pad_outline(pad.at, pad.angle, shape, pad.size);
+            p.add(Shape::convex_polygon(pts.into_iter().map(|q| xf.p(q)).collect(), col, Stroke::NONE));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pad_scene(shape: pcb::PadShape, angle: f64) -> Vec<Shape> {
+        let mm = 1_000_000;
+        let pad = pcb::Kind::Pad(pcb::Pad {
+            name: "1".into(), at: pt(0, 0), angle, layer: pcb::Layer::Copper(0), shape, size: pt(4 * mm, 2 * mm),
+            bottom: None, mid: None, expansion: Default::default(), hole: None, net: None,
+        });
+        let xf = Xf { screen: Pos2::new(200.0, 200.0), centre: Pos2::ZERO, zoom: 1.0 };
+        scene(|p| {
+            let mut sink = Sink::new(p);
+            prim(&mut sink, &xf, &pad, None, Color32::WHITE, 1.0);
+            sink.flush(p);
+        })
+    }
+
+    #[test]
+    fn a_pad_is_culled_by_the_size_of_its_largest_side() {
+        let mm = 1_000_000;
+        let pad = |bottom, mid| pcb::Kind::Pad(pcb::Pad {
+            name: "1".into(), at: pt(0, 0), angle: 45.0, layer: pcb::Layer::MultiLayer,
+            shape: pcb::PadShape::Rect, size: pt(mm, mm),
+            bottom, mid, expansion: Default::default(), hole: None, net: None,
+        });
+        for kind in [pad(Some((pcb::PadShape::Rect, pt(4 * mm, 4 * mm))), None), pad(None, Some((pcb::PadShape::Rect, pt(4 * mm, 4 * mm))))] {
+            let b = pcb::Board { items: vec![pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind }].into_iter().map(Into::into).collect(), ..Default::default() };
+            let mut cache = BoardCache::default();
+            cache.update(1, &b);
+            let view = coppercraft_model::geom::Rect::new(pt(1_800_000, 0), pt(1_900_000, 100_000));
+            assert_eq!(cache.cull(view), vec![0], "the larger side is in view");
+        }
+    }
+
+    #[test]
+    fn octagonal_pads_are_drawn_as_octagons() {
+        for angle in [0.0, 45.0] {
+            let drawn = pad_scene(pcb::PadShape::Octagon, angle);
+            let [Shape::Path(path)] = &drawn[..] else { panic!("{angle}: {drawn:?}") };
+            assert_eq!(path.points.len(), 8, "{angle}: an octagon has eight corners");
+        }
+    }
+
+    #[test]
+    fn rotated_round_rect_pads_keep_their_rounded_corners() {
+        let drawn = pad_scene(pcb::PadShape::RoundRect(25), 45.0);
+        let [Shape::Path(path)] = &drawn[..] else { panic!("{drawn:?}") };
+        assert!(path.points.len() > 4, "a rotated rounded rectangle is more than its four corners: {}", path.points.len());
     }
 }

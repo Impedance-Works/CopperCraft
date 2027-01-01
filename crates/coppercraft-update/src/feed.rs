@@ -14,6 +14,8 @@ pub struct Package {
     pub build: [u32; 3],
     /// The name people know it by: the release number, or the beta's date.
     pub title: String,
+    /// Its `sparkle:shortVersionString`, empty when the feed does not say.
+    short: String,
     pub url: String,
     pub length: usize,
     signature: String,
@@ -24,9 +26,11 @@ impl Package {
         data.len() == self.length && signed(data, &self.signature, key)
     }
 
-    /// Its version alone: "CopperCraft Beta 2026.12.24.3410" is 2026.12.24.3410.
-    pub fn version(&self) -> &str {
-        self.title.rsplit(' ').next().unwrap_or(&self.title)
+    /// Its build alone, "CopperCraft Beta 2026.12.24.3410" is 2026.12.24.3410, after "version+" when
+    /// the feed says that the version is another.
+    pub fn version(&self) -> String {
+        let build = self.title.rsplit(' ').next().unwrap_or(&self.title);
+        if self.short.is_empty() || self.short == build { build.into() } else { format!("{}+{build}", self.short) }
     }
 
     pub fn number(&self) -> String {
@@ -64,7 +68,7 @@ fn signed(data: &[u8], signature: &str, key: &str) -> bool {
 
 fn packages(feed: &str, os: &str) -> Option<Vec<Package>> {
     let mut xml = quick_xml::Reader::from_str(feed);
-    let (mut found, mut inside, mut title, mut build) = (Vec::new(), String::new(), String::new(), None);
+    let (mut found, mut inside, mut title, mut short, mut build) = (Vec::new(), String::new(), String::new(), String::new(), None);
     loop {
         match xml.read_event().ok()? {
             Event::Start(e) | Event::Empty(e) if e.name().as_ref() == "enclosure".as_bytes() => {
@@ -74,17 +78,18 @@ fn packages(feed: &str, os: &str) -> Option<Vec<Package>> {
                         return None;
                     }
                     let (length, signature) = (attribute(&e, "length")?.parse().ok()?, attribute(&e, "sparkle:edSignature")?);
-                    found.push(Package { build: build?, title: title.clone(), url, length, signature });
+                    found.push(Package { build: build?, title: title.clone(), short: short.clone(), url, length, signature });
                 }
             }
             Event::Start(e) => {
                 inside = std::str::from_utf8(e.name().as_ref()).ok()?.to_string();
                 if inside == "item" {
-                    (title, build) = (String::new(), None);
+                    (title, short, build) = (String::new(), String::new(), None);
                 }
             }
             Event::Text(text) => match inside.as_str() {
                 "title" => title = text.decode().ok()?.into_owned(),
+                "sparkle:shortVersionString" => short = text.decode().ok()?.into_owned(),
                 "sparkle:version" => build = number(&text.decode().ok()?),
                 _ => {}
             },
@@ -131,7 +136,9 @@ mod tests {
         let p = newer(FEED.as_bytes(), KEY, "windows", "1.33.70").unwrap().unwrap();
         assert_eq!((p.number().as_str(), p.title.as_str(), p.length), ("1.34.10", "CopperCraft 0.1.2", 13));
         assert_eq!(p.version(), "0.1.2");
-        assert_eq!(Package { title: "CopperCraft Beta 2026.12.24.3410".into(), ..p.clone() }.version(), "2026.12.24.3410");
+        let beta = Package { title: "CopperCraft Beta 2026.12.24.3410".into(), ..p.clone() };
+        assert_eq!(beta.version(), "0.1.2+2026.12.24.3410");
+        assert_eq!(Package { short: String::new(), ..beta }.version(), "2026.12.24.3410");
         assert_eq!(p.url, format!("{PACKAGES}v0.1.2/CopperCraft-0.1.2-windows-x64-Setup.exe"));
         assert!(p.is_genuine(b"an installer\n", KEY));
         for (data, key) in [("an_installer\n", KEY), ("an installer", KEY), ("an installer\n\n", KEY), ("an installer\n", OTHER)] {

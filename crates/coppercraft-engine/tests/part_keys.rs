@@ -54,7 +54,8 @@ fn update_pcb_keys_every_part_by_its_sheet_symbols_and_id() {
     assert_eq!(keys(&s), want);
     run(&mut s, "pcb.board.add", json!({"name": "C"}));
     run(&mut s, "pcb.update_from_schematic", json!({"board": 1}));
-    assert!(s.project.boards[1].components.iter().all(|c| want[&c.designator] == c.part));
+    let second: BTreeMap<String, String> = s.project.boards[1].components.iter().map(|c| (c.designator.clone(), c.part.clone())).collect();
+    assert_eq!(second, want);
     // Panel copies are the same parts.
     run(&mut s, "pcb.outline.rect", json!({"a": [0, 0], "b": ["50mm", "50mm"]}));
     let panel = run(&mut s, "pcb.panel.new", json!({"board": 0, "rows": 1, "cols": 2}))["board"].as_u64().unwrap() as usize;

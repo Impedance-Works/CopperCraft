@@ -16,6 +16,7 @@ mod markers;
 pub(super) use markers::rules as marker_rules;
 mod more;
 mod options;
+pub(super) use more::loc;
 pub use more::{NO_ERC_RULES, erc_with_suppressed, title};
 
 pub fn all() -> Vec<&'static Command> {
@@ -588,7 +589,7 @@ pub(super) fn design_check(s: &Session, board: usize, variant: Option<&str>, lim
     checks.push(check("import_age", false, coppercraft_gerber::import_warnings(b).into_iter().map(Value::from).collect(), "import the Altium project again (project.import_altium) and use the new project, making again any changes made here since: checks and fab files of this one can be wrong"));
 
     // The parts the board should have, one for each channel of a repeated sheet.
-    let parts = coppercraft_connect::channels::parts(p).project;
+    let parts = coppercraft_connect::channels::expand(p).project;
     let e = erc_with_library(s);
     let (errs, warns): (Vec<_>, Vec<_>) = e.into_iter().partition(ErcViolation::blocking);
     checks.push(check("erc", true, errs.iter().map(|x| json!({"message": x.message, "fix": x.fix, "severity": x.severity})).collect(), "run sch.erc for item ids; fix each violation in the schematic"));
@@ -653,8 +654,8 @@ pub(super) fn design_check(s: &Session, board: usize, variant: Option<&str>, lim
     no_mpn.sort_by_key(|c| json!(c.designator).to_string());
     checks.push(check("mpn", true, no_mpn.iter().map(|c| json!(named(c, "MPN"))).collect(), &fix(&no_mpn, "MPN", "set an orderable part number: sch.set_param {\"name\": \"MPN\", \"value\": ...} on the schematic part, then pcb.update_from_schematic")));
 
-    let mut unann: Vec<Value> = coppercraft_connect::top::only(std::borrow::Cow::Borrowed(p)).sch_components().map(|(_, c)| &c.designator).chain(b.components.iter().map(|c| &c.designator)).filter(|d| d.ends_with('?')).map(|d| json!(d)).collect();
-    unann.dedup();
+    let mut seen = HashSet::new();
+    let unann: Vec<Value> = coppercraft_connect::top::only(std::borrow::Cow::Borrowed(p)).sch_components().map(|(_, c)| &c.designator).chain(b.components.iter().map(|c| &c.designator)).filter(|d| d.ends_with('?') && seen.insert(d.as_str())).map(|d| json!(d)).collect();
     // JLCPCB matches parts by LCSC number; without one the assembler guesses from value and footprint.
     let jlc = b.fab.as_ref().and_then(|f| f.rules.as_ref()).is_some_and(|r| r.name.to_ascii_lowercase().contains("jlc"));
     // The BOM takes a number from `LCSC Part #` as well.
@@ -711,7 +712,7 @@ pub(super) fn design_check(s: &Session, board: usize, variant: Option<&str>, lim
 
     // Advice that does not block.
     checks.push(check("acute_angles", false, coppercraft_drc::acute_angles(b).iter().map(|x| json!({"message": x.message, "at": x.at})).collect(), "reroute each listed corner so the tracks meet at 90 degrees or more (two 45-degree bends); acid traps can over-etch"));
-    checks.push(check("erc_warnings", false, warns.iter().map(|x| json!(x.message)).collect(), ""));
+    checks.push(check("erc_warnings", false, warns.iter().map(|x| json!(format!("{}: {}", x.message, x.fix))).collect(), "run sch.erc for item ids"));
     let unverified: Vec<Value> = b.components.iter().filter(|c| c.footprint.name.to_ascii_lowercase().contains("verify") || c.footprint.description.to_ascii_lowercase().contains("verify")).map(|c| json!(format!("{}: footprint {} is drawn from memory; check it against the datasheet before ordering", c.designator, c.footprint.name))).collect();
     // Parts nobody checked against a datasheet (AGENTS.md rule 6), one line per library part
     // and status: one part's components differ when a footprint was chosen for some of them.
@@ -775,7 +776,7 @@ pub(super) fn design_check(s: &Session, board: usize, variant: Option<&str>, lim
     let ready = checks.iter().all(|c| c.ok || !c.blocking);
     let failing: Vec<&str> = checks.iter().filter(|c| !c.ok && c.blocking).map(|c| c.name).collect();
     let size = if b.outline.is_empty() { Value::Null } else {
-        let r: coppercraft_model::geom::Rect = b.outline.iter().flat_map(|e| match e { pcb::Edge::Line { a, b } => vec![*a, *b], pcb::Edge::Arc { arc } => { let r = arc.bbox(); vec![r.min, r.max] } }).collect();
+        let r = coppercraft_model::panel::outline_box(b);
         json!({"width_mm": to_mm(r.width()), "height_mm": to_mm(r.height())})
     };
     Ok(DesignCheck { ready, failing, board: json!({"name": b.name, "size": size, "components": b.components.len(), "copper_layers": b.stack.copper_count()}), fab: fab.map(|(v, _)| v), panel, diff_pairs: pairs, checks })
@@ -1100,10 +1101,19 @@ mod tests {
         let k = kinds(&s.run("sch.erc", json!({})).unwrap());
         assert!(!k.contains(&"unannotated".into()) && !k.contains(&"duplicate_designator".into()), "{k:?}");
         // A single pin on a named net, then marked deliberately unused.
-        assert!(k.contains(&"single_pin_net".into()) || k.contains(&"unconnected_pin".into()));
-        let before = s.run("sch.erc", json!({})).unwrap()["count"].as_u64().unwrap();
+        s.run("sch.erc.set_level", json!({"kind": "single_pin_net", "level": "Warning"})).unwrap();
+        let pins = s.run("inspect.pins", json!({"designator": "C1"})).unwrap();
+        let at = pins["pins"].as_array().unwrap().iter().find(|p| p["pin"] == "1").unwrap()["at"].clone();
+        s.run("sch.place.net_label", json!({"sheet": 0, "at": [at["x"].clone(), at["y"].clone()], "text": "LONELY"})).unwrap();
+        let v = s.run("sch.erc", json!({})).unwrap();
+        let single: Vec<_> = v["violations"].as_array().unwrap().iter().filter(|x| x["kind"] == "single_pin_net").collect();
+        assert_eq!(single.len(), 1, "{v}");
+        assert!(single[0]["message"].as_str().unwrap().contains("LONELY"), "{v}");
+        let before = v["count"].as_u64().unwrap();
         s.run("sch.place.no_erc", json!({"pin": "C1.1"})).unwrap();
-        assert_eq!(s.run("sch.erc", json!({})).unwrap()["count"].as_u64().unwrap(), before - 1);
+        let after = s.run("sch.erc", json!({})).unwrap();
+        assert_eq!(after["count"].as_u64().unwrap(), before - 1, "{after}");
+        assert!(!after["violations"].as_array().unwrap().iter().any(|x| x["kind"] == "single_pin_net"), "{after}");
         assert!(s.run("sch.place.no_erc", json!({"pin": "Q9.1"})).unwrap_err().to_string().contains("Q9.1"));
     }
 
@@ -1124,6 +1134,38 @@ mod tests {
             assert!(failing.contains(&want), "{want} not in {failing:?}");
         }
         assert!(!failing.contains(&"outline"));
+    }
+
+    #[test]
+    fn annotated_check_counts_each_unannotated_designator_once() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"]})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "CAP-0603", "at": ["2000mil", "1000mil"]})).unwrap();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.place.footprint", json!({"part": "RES-0603", "at": ["10mm", "10mm"]})).unwrap();
+        let v = s.run("design.check", json!({})).unwrap();
+        let c = v["checks"].as_array().unwrap().iter().find(|c| c["name"] == "annotated").unwrap();
+        assert_eq!((c["count"].as_u64(), c["ok"].clone()), (Some(2), json!(false)), "{c}");
+        let details: Vec<&str> = c["details"].as_array().unwrap().iter().map(|d| d.as_str().unwrap()).collect();
+        assert_eq!(details, ["R?", "C?"], "{c}");
+    }
+
+    #[test]
+    fn design_check_ignores_compile_masked_parts_missing_from_the_board() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["4000mil", "1000mil"], "designator": "R2"})).unwrap();
+        let mask = s.run("sch.place.directives.compile_mask", json!({"sheet": 0, "a": ["3600mil", "500mil"], "b": ["4400mil", "1500mil"]})).unwrap();
+        assert_eq!(mask["parts"], json!(["R2"]), "{mask}");
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["40mm", "20mm"]})).unwrap();
+        s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+        assert!(!s.project.boards[0].components.iter().any(|c| c.designator == "R2"));
+        let v = s.run("design.check", json!({"board": 0})).unwrap();
+        let c = v["checks"].as_array().unwrap().iter().find(|c| c["name"] == "board_matches_schematic").unwrap();
+        assert_eq!((c["ok"].clone(), c["count"].clone()), (json!(true), json!(0)), "{c}");
     }
 
     #[test]
@@ -1275,6 +1317,17 @@ mod tests {
             *degree.entry(*b).or_insert(0) += 1;
         }
         assert!(degree.values().all(|d| *d == 2), "the outline is not one closed loop: {degree:?}");
+        let mut visited = std::collections::HashSet::new();
+        let mut todo = vec![edges[0].1];
+        while let Some(p) = todo.pop() {
+            for (i, (_, a, b)) in edges.iter().enumerate() {
+                if !visited.contains(&i) && (*a == p || *b == p) {
+                    visited.insert(i);
+                    todo.push(if *a == p { *b } else { *a });
+                }
+            }
+        }
+        assert_eq!(visited.len(), edges.len(), "the outline is not one closed loop: {} of {} segments connected", visited.len(), edges.len());
         let flashes = |suffix: &str| -> Vec<(i64, i64)> { ops(get(suffix)).into_iter().filter(|o| o.0 == '3').map(|o| o.2).collect() };
         let (top, bottom) = (flashes("F_Cu.gbr"), flashes("B_Cu.gbr"));
         let mm = |s: &str| (s.parse::<f64>().unwrap() * 1e6).round() as i64;

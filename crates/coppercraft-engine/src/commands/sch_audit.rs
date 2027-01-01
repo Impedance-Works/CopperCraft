@@ -1,8 +1,9 @@
 //! Schematic Tools menu: find a component, number sheets, the footprint table, the component rule
 //! check, swapping a part for another and resetting unique identifiers.
 
+use super::sheets::set_param;
 use crate::{no_params, Command, Error, Result, Sel, Session, params};
-use coppercraft_model::{Param, sch};
+use coppercraft_model::sch;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -17,13 +18,6 @@ fn comps(s: &Session) -> Vec<(usize, u64, &sch::Component)> {
         sch::Kind::Component(c) => Some((si, i.id.0, c)),
         _ => None,
     })).collect()
-}
-
-fn set_param(ps: &mut Vec<Param>, name: &str, value: &str) {
-    match ps.iter_mut().find(|p| p.name.eq_ignore_ascii_case(name)) {
-        Some(p) => p.value = value.into(),
-        None => ps.push(Param { name: name.into(), value: value.into() }),
-    }
 }
 
 /// Case-insensitive match with `*` as a wildcard; without one, a substring match.
@@ -81,8 +75,8 @@ cmd!(NUMBER_SHEETS, "sch.tools.annotation.number_schematic_sheets", "Number Sche
         for (k, &i) in order.iter().enumerate() {
             let sh = &mut s.project.sheets[i];
             let n = (start as usize + k).to_string();
-            set_param(&mut sh.params, "SheetNumber", &n);
-            set_param(&mut sh.params, "SheetTotal", &total.to_string());
+            set_param(&mut sh.params, "SheetNumber", n.clone());
+            set_param(&mut sh.params, "SheetTotal", total.to_string());
             numbered.push(json!({"sheet": i, "name": sh.name, "number": n}));
         }
         Ok(json!({"total": total, "sheets": numbered}))
@@ -228,7 +222,7 @@ cmd!(FOOTPRINT_SET, "sch.tools.footprint_manager.set", "Set Footprint", "Give co
                     if let Some(trust) = trust
                         && let Some(c) = s.project.boards[bi].components.iter_mut().find(|c| c.designator == d)
                     {
-                        set_param(&mut c.params, "Verified", &trust);
+                        set_param(&mut c.params, "Verified", trust);
                     }
                     on_board.push(d);
                 }
@@ -287,7 +281,7 @@ fn order_as(params: &mut Vec<coppercraft_model::Param>, part: &coppercraft_parts
     for name in ORDER_FIELDS {
         let val = order_value(part, name);
         if !val.is_empty() || params.iter().any(|p| p.name.eq_ignore_ascii_case(name)) {
-            set_param(params, name, val);
+            set_param(params, name, val.to_string());
         }
     }
 }
@@ -299,6 +293,7 @@ cmd!(SWAP_PARTS, "sch.tools.swap_parts", "Swap Parts", "Replace the library part
         struct A { designators: Vec<String>, part: String }
         let a: A = params("sch.tools.swap_parts", v)?;
         let part = s.library.get(&a.part).cloned().ok_or_else(|| Error::Refused(format!("no part `{}` in the library (try library.search)", a.part)))?;
+        let source = s.part_source(&part.id);
         let mut swapped = vec![];
         let mut refuse = None;
         for sh in &mut s.project.sheets {
@@ -314,14 +309,15 @@ cmd!(SWAP_PARTS, "sch.tools.swap_parts", "Swap Parts", "Replace the library part
                 }
                 c.symbol = symbol;
                 c.lib_ref = part.id.clone();
+                c.attrs.library = source.as_str().into();
                 c.description = part.description.clone();
                 c.footprints = Some(part.footprint.name.clone()).filter(|f| !f.is_empty()).into_iter().collect();
                 c.part_count = part.unit_count();
                 if let Some(val) = part.param("Value").filter(|v| !v.is_empty()) {
-                    set_param(&mut c.params, "Value", val);
+                    set_param(&mut c.params, "Value", val.to_string());
                 }
                 order_as(&mut c.params, &part);
-                set_param(&mut c.params, "Verified", part.trust().label());
+                set_param(&mut c.params, "Verified", part.trust().label().to_string());
                 super::choosefp::forget(c);
                 if !swapped.contains(&c.designator) { swapped.push(c.designator.clone()) }
             }
@@ -336,7 +332,7 @@ cmd!(SWAP_PARTS, "sch.tools.swap_parts", "Swap Parts", "Replace the library part
                     s.run_within("pcb.component.set", json!({"board": bi, "designator": d, "footprint": part.id}))?;
                     for c in s.project.boards[bi].components.iter_mut().filter(|c| c.designator == d) {
                         if let Some(val) = part.param("Value").filter(|v| !v.is_empty()) {
-                            set_param(&mut c.params, "Value", val);
+                            set_param(&mut c.params, "Value", val.to_string());
                         }
                         order_as(&mut c.params, &part);
                     }
@@ -417,7 +413,11 @@ mod tests {
         assert_eq!(r["matches"][0]["designator"], "C1");
         assert_eq!(r["focus"]["sheet"], 1);
         assert_eq!(s.selection.len(), 1);
+        let c1 = r["matches"][0]["id"].as_u64().unwrap();
+        let picked = vec![crate::Sel::Sheet { sheet: 1, id: c1 }];
+        assert_eq!(s.selection, picked, "the C1 match is selected");
         assert_eq!(s.run("sch.tools.find_component", json!({"query": "res-0603", "select": false})).unwrap()["count"], 1);
+        assert_eq!(s.selection, picked, "select: false leaves the selection alone");
         assert_eq!(s.run("sch.tools.find_component", json!({"query": "zzz"})).unwrap()["count"], 0);
         assert!(s.run("sch.tools.find_component", json!({"query": " "})).is_err());
     }
@@ -460,6 +460,7 @@ mod tests {
         assert!(!list.iter().any(|f| f["footprint"] == soic.as_str()), "an eight-pad footprint is never offered for a resistor");
         assert!(list.iter().any(|f| f["footprint"] == s.library.get("RES-0603").unwrap().footprint.name.as_str()));
         let q = s.run("sch.tools.footprint_manager.candidates", json!({"designators": ["R1"], "query": "0603"})).unwrap();
+        assert!(q["footprints"].as_array().is_some_and(|l| !l.is_empty() && l.iter().any(|f| f["footprint"] == s.library.get("RES-0603").unwrap().footprint.name.as_str())), "{q}");
         assert!(q["footprints"].as_array().unwrap().iter().all(|f| f["footprint"].as_str().unwrap().contains("0603") || s.library.get(f["part"].as_str().unwrap()).unwrap().matches("0603")));
         assert!(s.run("sch.tools.footprint_manager.candidates", json!({"designators": ["R99"]})).is_err());
         // Rule check: clear one footprint and the MPN of C1.

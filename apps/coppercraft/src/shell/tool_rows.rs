@@ -3,7 +3,7 @@
 //! [`panel`] with one `rows::section` per group; route_props.rs is the fullest example.
 
 use super::prop_rows as rows;
-use super::panels::len_text;
+use super::panels::{len_text, with_unit};
 use super::{Shell, tools};
 use crate::view;
 use coppercraft_model::{pcb, sch_look::parse_hex6};
@@ -65,12 +65,6 @@ pub(super) fn length_focus(ui: &mut Ui, label: &str, tip: &str, value: &mut Stri
         });
         r.changed()
     })
-}
-
-/// `typed` with the unit a bare number is in.
-fn with_unit(typed: &str, mm: bool) -> String {
-    let t = typed.trim();
-    if t.parse::<f64>().is_ok() { format!("{t}{}", if mm { "mm" } else { "mil" }) } else { t.to_string() }
 }
 
 /// A color as #RRGGBB beside a swatch of it; empty is `default`, which the swatch then shows.
@@ -135,9 +129,22 @@ mod tests {
     #[test]
     fn a_length_shows_in_the_boards_unit_and_stays_as_it_was() {
         let mut value = "0.254mm".to_string();
-        egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(300.0, 200.0));
+        let mut out = egui::Context::default().run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
             assert!(!length(ui, "Width", "", &mut value, "", false));
-        }).drop_without_applying_deltas();
+        });
+        out.textures_delta.clear();
+        fn words(s: &egui::Shape, out: &mut Vec<String>) {
+            match s {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| words(s, out)),
+                _ => {}
+            }
+        }
+        let mut shown = vec![];
+        out.shapes.iter().for_each(|s| words(&s.shape, &mut shown));
+        assert!(shown.iter().any(|w| w == "10mil"), "the box shows the length in mils: {shown:?}");
+        assert!(!shown.iter().any(|w| w == "0.254mm"), "the box does not keep the old text: {shown:?}");
         assert_eq!(value, "0.254mm");
         assert_eq!(len_text(tools::len(&value).unwrap(), false), "10mil");
     }

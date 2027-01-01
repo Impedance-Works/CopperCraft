@@ -4,7 +4,7 @@
 
 Each phase runs in its own coppercraft-cli process under /usr/bin/time, so the table shows wall time and
 peak memory per phase. An Altium project is converted first (that row is the import). `--edits` also
-builds the synthetic schematic from gen_schematic.py at three sizes and runs it as one script, which
+builds the synthetic schematic from gen_schematic.py at five sizes and runs it as one script, which
 shows how the cost of an edit (undo snapshot included) grows with the design.
 
 The benchmark projects are open hardware fetched outside the repo; see docs/benchmarks.md for the

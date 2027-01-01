@@ -134,7 +134,6 @@ fn the_examples_come_back_from_kicad_files() {
             println!("  {what}: {n}");
             if n > 0 { bad.push(format!("{name} {what}: {n} pixels")) }
         }
-        std::fs::remove_dir_all(&dir).ok();
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }

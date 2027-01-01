@@ -20,8 +20,8 @@ fn edit(q: &mut Project, i: usize, change: impl Fn(&mut Pad)) {
 
 #[test]
 fn a_pads_inner_size_is_read_from_its_stack_and_written_back() {
-    let dir = std::env::temp_dir().join(format!("coppercraft-pad-stack-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     let src = dir.join("Board.PcbDoc");
     let mut doc = PcbDoc::from_compound(Compound::default());
     doc.board_records_mut().push(PropRecord::from_pairs(&[("LAYER1NEXT", "32"), ("LAYER32NEXT", "0")]));
@@ -65,14 +65,13 @@ fn a_pads_inner_size_is_read_from_its_stack_and_written_back() {
     assert!(now.pads()[0] == doc.pads()[0], "an untouched pad record changed");
     let back = coppercraft_altium_import::import(&out).unwrap().project;
     assert_eq!(pads(&back.boards[0]), pads(&q.boards[0]));
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// On a bottom part the two sides are the other way up, which an older import already allowed for.
 #[test]
 fn a_bottom_parts_sizes_for_each_layer_survive_an_older_import() {
-    let dir = std::env::temp_dir().join(format!("coppercraft-pad-layers-bottom-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     let src = dir.join("Board.PcbDoc");
     let mut doc = full_stack(&[&|_| 600_000, &|k| 500_000 + k as i32]);
     doc.components_mut().push(PropRecord::from_pairs(&[("X", "100mil"), ("Y", "0mil"), ("LAYER", "BOTTOM"), ("ROTATION", "0"), ("PATTERN", "HDR")]));
@@ -97,7 +96,6 @@ fn a_bottom_parts_sizes_for_each_layer_survive_an_older_import() {
 
     let found = coppercraft_altium_import::library::harvest(&[src], &[]).unwrap();
     assert!(found.warnings.iter().any(|w| w.contains("HDR.2")), "{:?}", found.warnings);
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -146,8 +144,8 @@ fn full_stack(inner: &[&dyn Fn(usize) -> i32]) -> PcbDoc {
 
 #[test]
 fn a_size_for_each_layer_is_read_where_the_inner_ones_agree_and_named_where_not() {
-    let dir = std::env::temp_dir().join(format!("coppercraft-pad-layers-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     let src = dir.join("Board.PcbDoc");
     let doc = full_stack(&[&|_| 600_000, &|k| if k == 0 { 500_000 } else { 600_000 }, &|_| 800_000]);
     doc.to_compound().write(&src).unwrap();
@@ -193,14 +191,13 @@ fn a_size_for_each_layer_is_read_where_the_inner_ones_agree_and_named_where_not(
     let (_, report) = render(&q);
     assert!(report.warnings.iter().any(|w| w.contains("pad 2") && w.contains("inner layers")), "{:?}", report.warnings);
     assert_eq!(inner(&reread(&q).0, 1), inner(&doc, 1));
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// A board with many such pads: a few names and a count, what it means, and what not to do.
 #[test]
 fn many_uneven_pads_are_counted_and_the_warning_says_not_to_make_fab_files() {
-    let dir = std::env::temp_dir().join(format!("coppercraft-pad-uneven-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     let src = dir.join("Board.PcbDoc");
     let uneven = |k: usize| 500_000 + k as i32;
     let import = |n: usize| {
@@ -212,15 +209,14 @@ fn many_uneven_pads_are_counted_and_the_warning_says_not_to_make_fab_files() {
     assert!(few.contains("8 pads") && few.contains("free pad 8.") && !few.contains("more"), "{few}");
     assert!(many.contains("11 pads") && many.contains("free pad 8 and 3 more.") && !many.contains("free pad 9"), "{many}");
     assert!(many.contains("inner copper") && many.contains("do not make fab files"), "{many}");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// Mid-Layer 1 is not among the block's 29: a pad that differs there alone is named too, where the
 /// board has that layer.
 #[test]
 fn a_pad_that_differs_on_the_first_inner_layer_alone_is_named() {
-    let dir = std::env::temp_dir().join(format!("coppercraft-pad-first-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     let src = dir.join("Board.PcbDoc");
     let said = |stack: [(&str, &str); 3]| {
         let mut d = full_stack(&[&|_| 600_000, &|_| 600_000]);
@@ -233,15 +229,14 @@ fn a_pad_that_differs_on_the_first_inner_layer_alone_is_named() {
     let w = said([("LAYER1NEXT", "2"), ("LAYER2NEXT", "32"), ("LAYER32NEXT", "0")]);
     assert!(w.len() == 1 && w[0].contains("1 pad ") && w[0].contains("free pad 2") && w[0].contains("short to pours") && w[0].contains("do not make fab files from this board"), "{w:?}");
     assert_eq!(said([("LAYER1NEXT", "3"), ("LAYER3NEXT", "32"), ("LAYER32NEXT", "0")]), [""; 0]);
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// Its inner sizes stay in the file when the pad is edited here, and a new inner size is refused, but
 /// not on a board without that layer, where the odd size is not used.
 #[test]
 fn a_pad_that_differs_on_the_first_inner_layer_alone_keeps_its_inner_sizes() {
-    let dir = std::env::temp_dir().join(format!("coppercraft-pad-first-back-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     let src = dir.join("Board.PcbDoc");
     let edited = |has_first: bool, change: &dyn Fn(&mut Pad)| {
         let mut d = full_stack(&[&|_| 800_000]);
@@ -262,7 +257,6 @@ fn a_pad_that_differs_on_the_first_inner_layer_alone_keeps_its_inner_sizes() {
     let inner = |p: &mut Pad| p.mid = Some((PadShape::Round, pt(1_016_000, 1_016_000)));
     let got = [edited(true, &top), edited(true, &inner), edited(false, &inner)];
     assert_eq!(got, [((1_000_000, 500_000, 500_000, 800_000, 800_000), false), ((800_000, 500_000, 500_000, 800_000, 800_000), true), ((800_000, 400_000, 400_000, 400_000, 400_000), false)]);
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// Four through pads in top, middle, bottom stacks, 2.4 x 2.0 mm: round over a 25 % corner, 10 % over
@@ -332,7 +326,8 @@ fn over(dir: &std::path::Path, d: &PcbDoc) -> (Vec<u8>, Project, impl Fn(&Projec
 
 #[test]
 fn the_bottom_has_its_own_corner_radius_in_an_import_and_in_edits_over_the_file() {
-    let dir = std::env::temp_dir().join(format!("coppercraft-pad-corner-{}", std::process::id()));
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     // As a top, middle, bottom stack, and with a size for each layer.
     for mode in [1, 2] {
         let mut d = rounded(false);
@@ -360,12 +355,12 @@ fn the_bottom_has_its_own_corner_radius_in_an_import_and_in_edits_over_the_file(
         let back = over(&dir.join("back"), &now).1;
         assert_eq!(pads(&back.boards[0]), pads(&q.boards[0]));
     }
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
 fn a_simple_pad_given_another_corner_radius_at_the_bottom_gets_a_stack() {
-    let dir = std::env::temp_dir().join(format!("coppercraft-pad-corner-simple-{}", std::process::id()));
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     let mut d = rounded(false);
     // Simple pads use their top on every layer, whatever the file holds for the others.
     d.pads_mut().iter_mut().for_each(|p| build::set_pad_mode(p, 0));
@@ -378,13 +373,13 @@ fn a_simple_pad_given_another_corner_radius_at_the_bottom_gets_a_stack() {
     let now = PcbDoc::from_bytes(&render(&q).0).unwrap();
     assert_eq!([1, 2].map(|i| (now.pads()[i].stack_mode(), slot(&now, i, 0), slot(&now, i, 30), slot(&now, i, 31))), [(1, (9, 10), (9, 10), (9, 50)), (1, (9, 25), (9, 25), (9, 25))]);
     assert!(now.pads()[0] == d.pads()[0] && now.pads()[3] == d.pads()[3], "an untouched pad record changed");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// A part on the bottom has the board's bottom as its own top; turned over, its sides swap in the file.
 #[test]
 fn a_flipped_parts_pads_keep_the_corner_radius_of_each_side() {
-    let dir = std::env::temp_dir().join(format!("coppercraft-pad-corner-flip-{}", std::process::id()));
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     let (original, p, render) = over(&dir, &rounded(true));
     assert_eq!(sides(&p.boards[0]), SIDES.map(|(t, b)| (curve(b), curve(t))));
     assert!(render(&p).0 == original, "an untouched board changed");
@@ -395,14 +390,14 @@ fn a_flipped_parts_pads_keep_the_corner_radius_of_each_side() {
     let now = PcbDoc::from_bytes(&bytes).unwrap();
     let code = |r: u8| (if r == 0 { 1 } else { 9 }, r);
     assert_eq!([0, 1, 2, 3].map(|i| (slot(&now, i, 0), slot(&now, i, 31))), SIDES.map(|(t, b)| (code(b), code(t))));
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// A project saved before the bottom's radius was read has a round bottom, or the top's: neither is an
 /// edit, on a part on the bottom too, and the export says what the file keeps.
 #[test]
 fn an_older_import_leaves_the_bottoms_corner_radius_in_the_file() {
-    let dir = std::env::temp_dir().join(format!("coppercraft-pad-corner-old-{}", std::process::id()));
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     let older = |p: &mut Pad, bottom_part: bool| {
         if bottom_part {
             p.swap_sides();
@@ -435,14 +430,14 @@ fn an_older_import_leaves_the_bottoms_corner_radius_in_the_file() {
             assert_eq!([0, 1, 2, 3].map(|i| (slot(&now, i, 0).1, slot(&now, i, 31).1)), SIDES.map(|(t, b)| (b, t)));
         }
     }
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// New files, from footprints on both sides of the board: read back, every copper, mask and paste layer
 /// is drawn as before.
 #[test]
 fn new_files_have_each_sides_corner_radius_on_copper_and_mask() {
-    let dir = std::env::temp_dir().join(format!("coppercraft-pad-corner-new-{}", std::process::id()));
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     let plots = |q: &Project| {
         let files = coppercraft_gerber::render(&q.boards[0], &coppercraft_gerber::Options::default());
         files.into_iter().filter(|(n, _)| ["Copper", "Mask", "_Cu", "GTL", "GBL", "GTS", "GBS"].iter().any(|k| n.contains(k))).map(|(n, t)| (n, t.lines().filter(|l| l.starts_with(['X', 'D', '%']) && !l.starts_with("%TF")).map(str::to_owned).collect::<Vec<_>>())).collect::<Vec<_>>()
@@ -460,13 +455,13 @@ fn new_files_have_each_sides_corner_radius_on_copper_and_mask() {
         // The mask opening grows from the copper, so its two sides differ as the copper does.
         assert!(was.iter().all(|a| was.iter().filter(|b| a.1 == b.1).count() == 1), "two layers are the same");
     }
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// The inner layers have a radius of their own too: read, written in a new file, and changed over one.
 #[test]
 fn inner_layers_have_their_own_corner_radius() {
-    let dir = std::env::temp_dir().join(format!("coppercraft-pad-corner-inner-{}", std::process::id()));
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     let (_, mut p, _) = over(&dir, &rounded(false));
     // Round with 25 % inside; 50 % with 10 % inside; 60 % over 10 % with 35 % inside.
     let stacks = [(0, 25, 0), (50, 10, 50), (60, 35, 10)];
@@ -485,14 +480,14 @@ fn inner_layers_have_their_own_corner_radius() {
     edit(&mut q, 1, |p| p.shape = PadShape::RoundRect(20));
     let now = PcbDoc::from_bytes(&render(&q).0).unwrap();
     assert_eq!([0, 1, 2].map(|i| slots(&now, i)), [[0, 45, 45, 45, 0], [20, 10, 10, 10, 20], [60, 35, 35, 35, 10]]);
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// Before inner sizes were read (import revision 5, or 6 with a size for each layer) a part on the bottom had none at all: the file's
 /// inner copper stays when the bottom's corner radius does.
 #[test]
 fn an_import_from_before_inner_sizes_leaves_a_bottom_parts_inner_copper_in_the_file() {
-    let dir = std::env::temp_dir().join(format!("coppercraft-pad-corner-older-{}", std::process::id()));
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     for (mode, rev) in [(1, 1), (1, 4), (2, 1), (2, 4), (2, 5)] {
         let mut d = rounded(true);
         for p in d.pads_mut() {
@@ -515,5 +510,4 @@ fn an_import_from_before_inner_sizes_leaves_a_bottom_parts_inner_copper_in_the_f
         p.boards[0].imported = 0;
         assert!(coppercraft_altium_import::writeback::render(&p, &dir.join("Board.PcbDoc")).is_err());
     }
-    std::fs::remove_dir_all(&dir).ok();
 }

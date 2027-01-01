@@ -26,7 +26,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
 # Keep the build's date, clock time and monotonically ordered CI version separate.
-read -r local_date local_time <<< "$(date '+%Y.%m.%d %H%M')"
+read -r local_date local_time <<< "$(date -u '+%Y.%m.%d %H%M')"
 version="${COPPERCRAFT_VERSION:-${BETA_DATE:-$local_date}}"
 build_time="${COPPERCRAFT_BUILD_TIME:-$local_time}"
 export COPPERCRAFT_VERSION="$version"
@@ -34,7 +34,8 @@ export COPPERCRAFT_BUILD_TIME="$build_time"
 
 display_name=CopperCraft
 bundle_name=Coppercraft
-short_version="$version"
+# What people are shown: the version in Cargo.toml, in numbers only as macOS wants it.
+short_version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\([0-9.]*\).*"/\1/p' Cargo.toml)"
 bundle_version="$version"
 channel="${COPPERCRAFT_CHANNEL:-}"
 if [ -n "${BETA_DATE:-}" ]; then
@@ -44,7 +45,6 @@ if [ -n "${BETA_DATE:-}" ]; then
   fi
   display_name="CopperCraft Beta"
   bundle_name="$display_name $version"
-  short_version="$BETA_DATE"
   bundle_version="$BETA_DATE"
 fi
 
@@ -111,14 +111,15 @@ else
   chmod 755 "$executable"
 fi
 ln -s coppercraft "$app/Contents/MacOS/coppercraft-cli" # the app is the command line by this name
-# Dev builds stamp the build date and time on the app icon so installed
-# copies can be told apart; releases use the committed icon as is.
+# Dev builds have a blueprint icon and betas a label, both with the build date, so
+# installed copies can be told apart; releases use the committed icon as is.
 stamped=""
 if [ -z "${RELEASE:-}" ] || [ -n "${BETA_DATE:-}" ]; then
   iconset="$(mktemp -d)/Coppercraft.iconset"
-  icon_args=("$brand/Coppercraft.icns" "${BETA_DATE:-$local_date}.$build_time" "$iconset")
   if [ -n "${BETA_DATE:-}" ]; then
-    icon_args+=(--beta)
+    icon_args=("$brand/Coppercraft.icns" "$BETA_DATE.$build_time" "$iconset" --beta)
+  else
+    icon_args=("$brand/Staging.icns" "$local_date.$build_time" "$iconset")
   fi
   if "${PYTHON:-python3}" scripts/stamp_icon.py "${icon_args[@]}" &&
      iconutil -c icns "$iconset" -o "$app/Contents/Resources/Coppercraft.icns"; then

@@ -168,11 +168,11 @@ cmd!(SCH_LABEL_SET, "sch.label.set", "Part Text Properties", "Set how a part's d
             let c = component(s, &t);
             let mut style = part_text::get(c, t.names().0);
             style.font = super::board::font_arg(&style.font, a.font.as_deref(), a.bold, a.italic)?;
+            if a.locked != Some(false) && (at.is_some() || rotation.is_some() || a.autoposition.is_some()) {
+                refuse_locked(&style, &one.designator, t.comment)?;
+            }
             if let Some(locked) = a.locked {
                 style.locked = locked;
-            }
-            if at.is_some() || rotation.is_some() || a.autoposition.is_some() {
-                refuse_locked(&style, &one.designator, t.comment)?;
             }
             if let Some(l) = a.size {
                 style.size = l.0;
@@ -350,7 +350,7 @@ mod tests {
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.update_from_schematic", json!({})).unwrap();
         assert_eq!(s.project.boards[0].components.len(), 2, "one footprint per package");
-        let v = s.run("sch.erc", json!({})).map(|v| v.to_string()).unwrap_or_default();
+        let v = s.run("sch.erc", json!({})).unwrap().to_string();
         assert!(!v.contains("duplicate_designator"), "{v}");
         s.run("edit.delete", json!({"items": [{"in": "sheet", "sheet": 0, "id": s.project.sheets[0].items.iter().find(|i| matches!(&i.kind, coppercraft_model::sch::Kind::Component(c) if c.designator == "U2" && c.part == 2)).unwrap().id.0}]})).unwrap();
         let v = s.run("sch.erc", json!({})).unwrap().to_string();
@@ -435,6 +435,20 @@ mod tests {
         s.run("sch.label.set", json!({"designator": "R1", "which": "comment", "size": "80mil"})).unwrap();
         s.run("sch.label.set", json!({"designator": "R1", "which": "comment", "locked": false})).unwrap();
         s.run("sch.label.move", json!({"designator": "R1", "which": "comment", "dx": "100mil"})).unwrap();
+    }
+
+    #[test]
+    fn a_text_moves_in_the_step_that_locks_or_unlocks_it() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1", "value": "5.1k"})).unwrap();
+        let comment = |s: &Session| s.project.sch_components().map(|(_, c)| coppercraft_model::part_text::get(c, coppercraft_model::part_text::COMMENT_TEXT)).next().unwrap();
+        s.run("sch.label.set", json!({"designator": "R1", "which": "comment", "rotation": 90, "locked": true})).unwrap();
+        assert!(comment(&s).locked && comment(&s).at.is_some());
+        let e = s.run("sch.label.set", json!({"designator": "R1", "which": "comment", "rotation": 180})).unwrap_err().to_string();
+        assert!(e.contains("locked"), "{e}");
+        s.run("sch.label.set", json!({"designator": "R1", "which": "comment", "autoposition": true, "locked": false})).unwrap();
+        assert!(!comment(&s).locked && comment(&s).at.is_none());
     }
 
     #[test]

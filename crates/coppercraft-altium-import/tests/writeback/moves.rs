@@ -62,7 +62,6 @@ fn a_changed_copper_layer_count_is_refused_over_the_original() {
         assert_eq!(back.boards[0].stack.copper_count(), now);
         let bottom = Layer::Copper(now as u8 - 1);
         assert!(back.boards[0].items.iter().any(|i| matches!(i.kind, Kind::Track { layer, .. } if layer == bottom)), "bottom copper stays on the bottom");
-        std::fs::remove_dir_all(dir).ok();
     }
 }
 
@@ -126,7 +125,6 @@ fn synthetic_track_move_round_trips() {
 
     // writing over the originals is refused
     assert!(coppercraft_altium_import::writeback::export(&imp.project, &src, &dir.join("in")).is_err());
-    std::fs::remove_dir_all(dir).ok();
 }
 
 /// The ultimate test: import a local test project, move one track, export, and the board differs
@@ -134,7 +132,10 @@ fn synthetic_track_move_round_trips() {
 /// Runs in memory so no copy of its files is written anywhere.
 #[test]
 fn corpus_track_move_round_trips() {
-    let Some(prj) = coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().next() else { return };
+    let Some(prj) = coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().next() else {
+        coppercraft_skips::skip("corpus_track_move_round_trips", "COPPERCRAFT_CORPUS");
+        return;
+    };
     let src_dir = prj.parent().unwrap().to_path_buf();
     let mut imp = coppercraft_altium_import::import(&prj).unwrap();
 
@@ -175,6 +176,10 @@ fn corpus_track_move_round_trips() {
 #[test]
 fn corpus_track_move_on_every_board() {
     let sources: Vec<PathBuf> = coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().take(1).chain(coppercraft_altium::corpus_files(&["PcbDoc"])).collect();
+    if sources.is_empty() {
+        coppercraft_skips::skip("corpus_track_move_on_every_board", "COPPERCRAFT_CORPUS");
+        return;
+    }
     let mut boards = 0;
     for src in &sources {
         let src_dir = src.parent().unwrap();

@@ -111,13 +111,28 @@ pub fn document(dir: &Path, d: &str) -> PathBuf {
     at
 }
 
+/// The documents of any kind the `.PrjPcb` at `prj` lists, where they are.
+fn documents(prj: &Path) -> Vec<PathBuf> {
+    if !prj.extension().is_some_and(|e| e.eq_ignore_ascii_case("PrjPcb")) {
+        return vec![];
+    }
+    let dir = prj.parent().unwrap_or(Path::new(""));
+    let text = std::fs::read(prj).unwrap_or_default();
+    String::from_utf8_lossy(&text).lines().filter_map(|l| l.split_once('=')).filter(|(k, _)| k.trim().eq_ignore_ascii_case("DocumentPath")).map(|(_, v)| document(dir, v.trim())).filter(|p| p.is_file()).collect()
+}
+
 /// The sheets and boards the `.PrjPcb` at `prj` lists that are there, by path from its folder.
 fn listed(prj: &Path) -> Vec<String> {
     let dir = prj.parent().unwrap_or(Path::new(""));
-    let text = std::fs::read(prj).unwrap_or_default();
-    let paths = String::from_utf8_lossy(&text).lines().filter_map(|l| l.split_once('=')).filter(|(k, _)| k.trim().eq_ignore_ascii_case("DocumentPath")).map(|(_, v)| document(dir, v.trim())).collect::<Vec<_>>();
-    let design = |p: &PathBuf| p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("SchDoc") || e.eq_ignore_ascii_case("PcbDoc"));
-    paths.into_iter().filter(design).map(|p| slashed(p.strip_prefix(dir).unwrap_or(&p))).collect()
+    let design = |p: &PathBuf| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("SchDoc") || e.eq_ignore_ascii_case("PcbDoc"));
+    documents(prj).into_iter().filter(design).map(|p| slashed(p.strip_prefix(dir).unwrap_or(&p))).collect()
+}
+
+/// The folders of the Altium file `main` and of the documents it lists, links followed: what is
+/// in them is not CopperCraft's to write over.
+pub fn folders(main: &Path) -> BTreeSet<PathBuf> {
+    let files = std::iter::once(main.to_path_buf()).chain(documents(main));
+    files.filter_map(|f| std::path::absolute(f).ok()?.parent()?.canonicalize().ok()).collect()
 }
 
 /// The way from the folder `dir` to `path`, both in full. `None` when they share no folder.
@@ -166,6 +181,21 @@ impl AltiumLink {
     /// Whether the originals are known and there.
     pub fn there(&self) -> bool {
         self.lost.is_none() && self.path.exists()
+    }
+
+    /// The files that are the originals of this design, or may be them.
+    pub fn mains(&self) -> Vec<PathBuf> {
+        self.lost.as_ref().map_or_else(|| vec![self.path.clone()], |l| l.near.clone())
+    }
+
+    /// The folders of the originals: of what they list now, and of what they held at the import.
+    pub fn folders(&self) -> BTreeSet<PathBuf> {
+        self.mains().iter().flat_map(|main| {
+            let there = self.at(main);
+            let dir = main.parent().unwrap_or(Path::new(""));
+            let held: Vec<PathBuf> = there.files.keys().filter_map(|f| dir.join(there.place(f)).parent()?.canonicalize().ok()).collect();
+            folders(main).into_iter().chain(held)
+        }).collect()
     }
 
     /// As the `.ccprj` in `dir` holds it: only the file's name when it is outside that folder.

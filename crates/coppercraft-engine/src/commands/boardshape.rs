@@ -62,8 +62,7 @@ fn outline_from(b: &pcb::Board, ids: &[u64]) -> Result<Vec<pcb::Edge>> {
             while !pieces.is_empty() {
                 let e = end(out.last().expect("one edge"));
                 let Some(j) = pieces.iter().position(|p| near(start(p), e) || near(end(p), e)) else {
-                    let p = end(out.last().expect("one edge"));
-                    return Err(Error::Refused(format!("the selected lines do not join up: nothing starts at ({:.3}mm, {:.3}mm). Snap the ends together, or select only the lines of the edge", p.x as f64 / 1e6, p.y as f64 / 1e6)));
+                    return Err(Error::Refused(format!("the selected lines do not join up: nothing starts at ({:.3}mm, {:.3}mm). Snap the ends together, or select only the lines of the edge", e.x as f64 / 1e6, e.y as f64 / 1e6)));
                 };
                 let p = pieces.remove(j);
                 let p = if near(start(&p), e) { p } else { reversed(&p) };

@@ -250,8 +250,16 @@ impl Shell {
                     None => self.messages.push("Drag Track End: click on the end of a track".into()),
                 }
             }
-            (Op::DragEnd, Some((q, _))) => {
-                self.engine_start("edit.move.drag_track_end", json!({"board": board, "at": pt2(q), "to": pt2(at), "tolerance": 1}));
+            (Op::DragEnd, Some((q, id))) => {
+                let p = {
+                    let b = &self.session.project.boards[board];
+                    let mut p = json!({"board": board, "at": pt2(q), "to": pt2(at), "tolerance": 1});
+                    if let Some(layer) = b.items.iter().find(|i| i.id.0 == id).and_then(|i| if let pcb::Kind::Track { layer, .. } = &i.kind { Some(*layer) } else { None }) {
+                        p["layer"] = super::areas::layer_arg(layer, &coppercraft_model::copper::layers(b));
+                    }
+                    p
+                };
+                self.engine_start("edit.move.drag_track_end", p);
                 self.tool = Tool::Track { op, from: None };
             }
             (Op::Slice, None) => self.tool = Tool::Track { op, from: Some((at, 0)) },
@@ -283,14 +291,17 @@ impl Shell {
                 }
             }
             Op::DragEnd => {
-                // Every track end at the picked point follows the cursor.
+                // Every track end at the picked point on the picked track's layer follows the cursor.
+                let layer = b.and_then(|b| b.items.iter().find(|i| i.id.0 == id)).and_then(|i| if let pcb::Kind::Track { layer, .. } = &i.kind { Some(*layer) } else { None });
                 for i in b.map(|b| b.items.as_slice()).unwrap_or_default() {
-                    if let pcb::Kind::Track { a, b: e, .. } = &i.kind {
-                        if *a == q {
-                            p.line_segment([xf.p(at), xf.p(*e)], st);
-                        } else if *e == q {
-                            p.line_segment([xf.p(*a), xf.p(at)], st);
-                        }
+                    let pcb::Kind::Track { layer: l, a, b: e, .. } = &i.kind else { continue };
+                    if Some(*l) != layer {
+                        continue;
+                    }
+                    if *a == q {
+                        p.line_segment([xf.p(at), xf.p(*e)], st);
+                    } else if *e == q {
+                        p.line_segment([xf.p(*a), xf.p(at)], st);
                     }
                 }
             }
@@ -363,6 +374,24 @@ mod tests {
         s.tool_click(p(47.5, 37.5), super::Click::Left, tol);
         s.tool_click(p(57.5, 37.5), super::Click::Left, tol);
         assert_eq!(tracks(&s).len(), n + 1);
+    }
+
+    #[test]
+    fn drag_track_end_leaves_another_layers_track_at_a_shared_point() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
+        // The bottom track is created first, so it comes first in board order at the shared end.
+        s.session.run("pcb.place.line", json!({"board": 0, "layer": 1, "points": [["10mm", "10mm"], ["20mm", "10mm"]], "width": "0.25mm"})).unwrap();
+        s.session.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["20mm", "10mm"], ["20mm", "20mm"]], "width": "0.25mm"})).unwrap();
+        let mm = |m: f64| (m * 1e6) as i64;
+        let p = |x: f64, y: f64| coppercraft_model::geom::pt(mm(x), mm(y));
+        let tol = mm(0.25);
+        assert!(s.track_command("edit.move.drag_track_end"));
+        s.tool_click(p(20.0, 10.1), super::Click::Left, tol);
+        s.tool_click(p(22.5, 12.5), super::Click::Left, tol);
+        let t = tracks(&s);
+        assert!(t.contains(&(mm(10.0), mm(10.0), mm(20.0), mm(10.0))), "bottom track stays: {t:?}");
+        assert!(t.contains(&(mm(22.5), mm(12.5), mm(20.0), mm(20.0))) || t.contains(&(mm(20.0), mm(20.0), mm(22.5), mm(12.5))), "top track follows: {t:?}");
     }
 
     #[test]

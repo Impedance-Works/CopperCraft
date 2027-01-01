@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 const ASSEMBLY: Layer = Layer::Mechanical(13);
 
 fn text(id: u64, layer: Layer, text: &str) -> Item {
-    let text = Text { layer, at: pt(id as i64 * 1_000_000, 0), text: text.into(), height: 1_016_000, stroke: 127_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+    let text = Text { layer, at: pt(id as i64 * 1_000_000, 0), text: text.into(), height: 1_016_000, width: None, stroke: 127_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
     Item { id: Id(id), origin: None, net: None, kind: Kind::Text(text) }
 }
 
@@ -49,11 +49,9 @@ fn project(parts: Vec<Component>, items: Vec<Item>) -> Project {
 fn there_and_back(name: &str, p: &Project) -> (PcbDoc, Project) {
     let (files, _) = render_new(p).unwrap();
     let doc = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
-    let dir = std::env::temp_dir().join(format!("coppercraft-board-texts-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    doc.write(&dir.join("B.PcbDoc")).unwrap();
-    let back = import(&dir.join("B.PcbDoc")).unwrap().project;
-    std::fs::remove_dir_all(&dir).ok();
+    let dir = tempfile::Builder::new().prefix(name).tempdir().unwrap();
+    doc.write(&dir.path().join("B.PcbDoc")).unwrap();
+    let back = import(&dir.path().join("B.PcbDoc")).unwrap().project;
     (doc, back)
 }
 
@@ -151,12 +149,10 @@ fn text_that_wraps_in_altium_is_said() {
     };
     let said = |name: &str, items: Vec<Item>| {
         let (files, _) = render_new(&project(vec![], items)).unwrap();
-        let dir = std::env::temp_dir().join(format!("coppercraft-wrapped-{name}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("B.PcbDoc"), &files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
-        std::fs::write(dir.join("P.PrjPcb"), "[Design]\r\nVersion=1.0\r\n\r\n[Document1]\r\nDocumentPath=B.PcbDoc\r\n\r\n[Parameter1]\r\nName=t\r\nValue=A long board name\r\n").unwrap();
-        let warnings = import(&dir.join("P.PrjPcb")).unwrap().warnings;
-        std::fs::remove_dir_all(&dir).ok();
+        let dir = tempfile::Builder::new().prefix(name).tempdir().unwrap();
+        std::fs::write(dir.path().join("B.PcbDoc"), &files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
+        std::fs::write(dir.path().join("P.PrjPcb"), "[Design]\r\nVersion=1.0\r\n\r\n[Document1]\r\nDocumentPath=B.PcbDoc\r\n\r\n[Parameter1]\r\nName=t\r\nValue=A long board name\r\n").unwrap();
+        let warnings = import(&dir.path().join("P.PrjPcb")).unwrap().warnings;
         warnings.into_iter().filter(|w| w.contains("several lines")).collect::<Vec<_>>()
     };
     let top = Layer::TopOverlay;
@@ -174,7 +170,12 @@ fn text_that_wraps_in_altium_is_said() {
 /// Boards from the corpus have the same texts in a new file.
 #[test]
 fn corpus_texts_come_back() {
-    for (n, src) in coppercraft_altium::corpus_files(&["PcbDoc"]).into_iter().enumerate() {
+    let files = coppercraft_altium::corpus_files(&["PcbDoc"]);
+    if files.is_empty() {
+        coppercraft_skips::skip("corpus_texts_come_back", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for (n, src) in files.into_iter().enumerate() {
         let p = import(&src).unwrap().project;
         let (_, back) = there_and_back(&format!("corpus{n}"), &p);
         let (was, now) = (texts(&p.boards[0]), texts(&back.boards[0]));

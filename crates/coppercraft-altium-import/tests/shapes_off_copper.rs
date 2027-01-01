@@ -7,7 +7,7 @@ use coppercraft_altium_import::writeback::{Report, render, render_new};
 use coppercraft_altium_import::{Imported, import};
 use coppercraft_model::Project;
 use coppercraft_model::pcb::{Kind, Layer, RegionKind};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// The layer of each polygon in the file, whether the file has its fill, and whether it is shelved.
 const POLYGONS: [(&str, u8, bool, bool); 8] = [
@@ -22,9 +22,8 @@ const POLYGONS: [(&str, u8, bool, bool); 8] = [
 ];
 
 /// Polygons P0 to P7, 1 inch square and 2 inches apart.
-fn board(name: &str, polygons: &[(&str, u8, bool, bool)]) -> (PathBuf, Imported, Vec<u8>) {
-    let dir = std::env::temp_dir().join(format!("coppercraft-off-copper-{}-{name}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+fn board(name: &str, polygons: &[(&str, u8, bool, bool)]) -> (tempfile::TempDir, PathBuf, Imported, Vec<u8>) {
+    let dir = tempfile::Builder::new().prefix(name).tempdir().unwrap();
     let mut doc = PcbDoc::from_compound(Compound::default());
     doc.board_records_mut().push(PropRecord::from_pairs(&[("LAYER1NEXT", "32"), ("LAYER32NEXT", "0")]));
     for (k, &(layer, id, filled, shelved)) in polygons.iter().enumerate() {
@@ -49,10 +48,10 @@ fn board(name: &str, polygons: &[(&str, u8, bool, bool)]) -> (PathBuf, Imported,
             doc.shape_regions_mut().push(b);
         }
     }
-    let src = dir.join("Board.PcbDoc");
+    let src = dir.path().join("Board.PcbDoc");
     doc.to_compound().write(&src).unwrap();
     let (got, bytes) = (import(&src).unwrap(), std::fs::read(&src).unwrap());
-    (src, got, bytes)
+    (dir, src, got, bytes)
 }
 
 fn shapes(p: &Project) -> Vec<(Layer, i64, RegionKind)> {
@@ -71,13 +70,9 @@ fn pcb(files: Vec<(String, Vec<u8>)>) -> Vec<u8> {
     files.into_iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1
 }
 
-fn clean(src: &Path) {
-    std::fs::remove_dir_all(src.parent().unwrap()).ok();
-}
-
 #[test]
 fn a_fill_off_the_copper_is_a_shape_on_its_layer_and_is_plotted() {
-    let (src, got, bytes) = board("kept", &POLYGONS);
+    let (_dir, src, got, bytes) = board("kept", &POLYGONS);
     let b = &got.project.boards[0];
     assert_eq!(b.items.iter().filter(|i| matches!(i.kind, Kind::Pour(_))).count(), 1, "the one on copper is still a pour");
     assert_eq!(shapes(&got.project), KEPT);
@@ -96,12 +91,11 @@ fn a_fill_off_the_copper_is_a_shape_on_its_layer_and_is_plotted() {
     let out = src.with_file_name("New.PcbDoc");
     std::fs::write(&out, pcb(render_new(&got.project).unwrap().0)).unwrap();
     assert_eq!(shapes(&import(&out).unwrap().project), KEPT);
-    clean(&src);
 }
 
 #[test]
 fn a_kept_shape_can_be_moved_and_deleted_in_the_original_file() {
-    let (src, got, _) = board("edit", &POLYGONS[..2]);
+    let (_dir, src, got, _) = board("edit", &POLYGONS[..2]);
     let mut p = got.project.clone();
     for i in &mut p.boards[0].items {
         if let Kind::Region { polygon, .. } = &mut i.kind { polygon.outline.iter_mut().for_each(|q| q.y += 2_540_000) }
@@ -117,14 +111,13 @@ fn a_kept_shape_can_be_moved_and_deleted_in_the_original_file() {
     assert!(said(&r), "{:?}", r.warnings);
     let d = PcbDoc::from_bytes(&pcb(files)).unwrap();
     assert_eq!((d.regions().len(), d.shape_regions().len()), (1, 1));
-    clean(&src);
 }
 
 /// A board from before they were kept has none of them: writing it back leaves the file's alone, and
 /// it is to be imported again, unless its file has none.
 #[test]
 fn an_older_import_leaves_them_in_the_file_and_is_to_be_imported_again() {
-    let (src, got, bytes) = board("older", &POLYGONS);
+    let (_dir, src, got, bytes) = board("older", &POLYGONS);
     let mut old = got.project.clone();
     old.boards[0].imported = 12;
     old.boards[0].items.retain(|i| !matches!(i.kind, Kind::Region { .. }));
@@ -136,11 +129,9 @@ fn an_older_import_leaves_them_in_the_file_and_is_to_be_imported_again() {
     assert_eq!((d.polygons().len(), d.regions().len(), d.shape_regions().len()), (8, 7, 7), "an edit elsewhere took them away");
     assert!(got.read_otherwise(&old).is_some_and(|w| w.contains("not on a copper layer") && w.contains("import it again")));
     assert_eq!(got.read_otherwise(&got.project), None);
-    clean(&src);
 
-    let (src, got, _) = board("plain", &[POLYGONS[0], POLYGONS[6], POLYGONS[7]]);
+    let (_dir, _src, got, _) = board("plain", &[POLYGONS[0], POLYGONS[6], POLYGONS[7]]);
     let mut old = got.project.clone();
     old.boards[0].imported = 12;
     assert_eq!(got.read_otherwise(&old), None);
-    clean(&src);
 }

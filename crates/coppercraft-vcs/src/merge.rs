@@ -27,7 +27,11 @@ enum Key {
     Id(String, u64),
     /// The object `u64`'s pad: a part has one `stripped` line for each.
     Pad(String, u64, Option<String>),
-    Name(String, String),
+    /// What the keepout `u64` of a part's footprint keeps out: the part's id follows. Parts share
+    /// footprint ids, so the id alone is not one line.
+    Kept(u64, u64),
+    /// By name, and how many of that name were before it.
+    Name(String, String, usize),
     Nth(String, usize),
 }
 
@@ -38,7 +42,9 @@ impl std::fmt::Display for Key {
             Key::Id(k, id) => write!(f, "{k} {id}"),
             Key::Pad(k, id, None) => write!(f, "{k} {id}"),
             Key::Pad(k, id, Some(p)) => write!(f, "{k} {id} pad {p}"),
-            Key::Name(k, n) => write!(f, "{k} {n}"),
+            Key::Kept(id, part) => write!(f, "keepout_kinds {id} of part {part}"),
+            Key::Name(k, n, 0) => write!(f, "{k} {n}"),
+            Key::Name(k, n, i) => write!(f, "{k} {n} #{}", i + 1),
             Key::Nth(k, i) => write!(f, "{k} #{}", i + 1),
         }
     }
@@ -47,6 +53,7 @@ impl std::fmt::Display for Key {
 /// The lines of a file by key, in file order.
 fn keyed(text: &str) -> Vec<(Key, String)> {
     let mut nth: BTreeMap<String, usize> = BTreeMap::new();
+    let mut named_before: BTreeMap<(String, String), usize> = BTreeMap::new();
     let mut out = vec![];
     for (i, line) in text.lines().filter(|l| !l.trim().is_empty()).enumerate() {
         if i == 0 {
@@ -62,10 +69,15 @@ fn keyed(text: &str) -> Vec<(Key, String)> {
                     _ => None,
                 };
                 match (v.get("id").and_then(|i| i.as_u64()), named(&v)) {
+                    (Some(id), _) if kind == "keepout_kinds" && v["owner"]["component"].is_u64() => Key::Kept(id, v["owner"]["component"].as_u64().unwrap_or_default()),
                     (Some(id), _) if kind == "stripped" => Key::Pad(kind, id, v.get("pad").and_then(|p| p.as_str()).map(str::to_string)),
                     (Some(id), _) => Key::Id(kind, id),
                     // Nets are numbered by their place (see [`nets`]): keep them positional.
-                    (None, Some(n)) if kind != "net" => Key::Name(kind, n),
+                    (None, Some(n)) if kind != "net" => {
+                        let at = named_before.entry((kind.clone(), n.clone())).or_default();
+                        *at += 1;
+                        Key::Name(kind, n, *at - 1)
+                    }
                     _ => {
                         let n = nth.entry(kind.clone()).or_default();
                         *n += 1;
@@ -82,6 +94,19 @@ fn keyed(text: &str) -> Vec<(Key, String)> {
         out.push((key, line.to_string()));
     }
     out
+}
+
+/// The layer stack that only one side changed is that side's in all three, as the order of the
+/// layers counts and [`order`] has that of the base.
+fn one_stack(texts: [&mut Vec<(Key, String)>; 3]) {
+    let layer = |l: &(Key, String)| matches!(&l.0, Key::Name(kind, ..) if kind == "stack");
+    let [o, a, b] = texts.each_ref().map(|t| t.iter().filter(|l| layer(l)).cloned().collect::<Vec<_>>());
+    let one = if a == o { b } else if b == o { a } else { return };
+    for t in texts {
+        let at = t.iter().position(layer).unwrap_or(t.len().min(1));
+        t.retain(|l| !layer(l));
+        t.splice(at..at, one.iter().cloned());
+    }
 }
 
 /// Merge order: the base's order, with our new lines and then theirs after the base line they
@@ -213,6 +238,11 @@ fn renumber(o: &[(Key, String)], a: &[(Key, String)], b: Vec<(Key, String)>) -> 
             line = line.replacen(&format!("\"unique_id\":\"channel:{t}\""), "\"unique_id\":\"\"", 1);
         }
         match k {
+            Key::Kept(id, part) if to.contains_key(&(0, part)) => {
+                let fresh = to[&(0, part)];
+                let line = line.replacen(&format!("{{\"component\":{part}}}"), &format!("{{\"component\":{fresh}}}"), 1);
+                (Key::Kept(id, fresh), line)
+            }
             Key::Pad(kind, id, pad) if to.contains_key(&(0, id)) => {
                 let fresh = to[&(0, id)];
                 let line = with_id(&kind, id, fresh, &line);
@@ -258,7 +288,7 @@ fn name_new_variant_parts(o: &[(Key, String)], a: &mut [(Key, String)], b: &mut 
     let next = |v: &[(Key, String)]| v.first().and_then(|l| split_next_id(&l.1).0);
     let (Some(from), Some(na), Some(nb)) = (next(o), next(a), next(b)) else { return };
     let both = from..na.min(nb);
-    for (_, line) in a.iter_mut().chain(b).filter(|(k, _)| matches!(k, Key::Name(kind, _) if kind == "variant")) {
+    for (_, line) in a.iter_mut().chain(b).filter(|(k, _)| matches!(k, Key::Name(kind, ..) if kind == "variant")) {
         let Ok(mut m) = serde_json::from_str::<BTreeMap<String, StoredVariant>>(line) else { continue };
         let was = m.clone();
         m.values_mut().for_each(|v| v.by_name(|id| both.contains(&id)));
@@ -365,6 +395,7 @@ pub(super) fn unread(ours: &str, theirs: &str, why: String) -> Merged {
 fn merge_lines(base: &str, ours: &str, theirs: &str, prefer: Option<&str>, after_header: &str) -> Merged {
     let (mut o, mut a, mut b) = (keyed(base), keyed(ours), keyed(theirs));
     level_formats([&mut o, &mut a, &mut b]);
+    one_stack([&mut o, &mut a, &mut b]);
     unlink_new_parts(&o, &mut a);
     unlink_new_parts(&o, &mut b);
     name_new_variant_parts(&o, &mut a, &mut b);
@@ -413,7 +444,7 @@ fn merge_lines(base: &str, ours: &str, theirs: &str, prefer: Option<&str>, after
             if p == "theirs" { lb } else { la }
         } else {
             conflict(&k, la, lb, &mut text, &mut conflicts);
-            ids.push(if let Key::Id(_, id) | Key::Pad(_, id, _) = &k { Some(*id) } else { None });
+            ids.push(if let Key::Id(_, id) | Key::Pad(_, id, _) | Key::Kept(id, _) = &k { Some(*id) } else { None });
             continue;
         };
         if let Some(line) = pick {
