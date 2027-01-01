@@ -448,6 +448,21 @@ fn a_net_tie_an_allowed_short_and_a_waived_short_are_not_named() {
     assert!(shorts(&waived).is_none(), "a waived short is not named");
 }
 
+/// A saved waiver names a pad "NT1.2": were that text to change, every accepted short between
+/// pads would come back in files for the fab.
+#[test]
+fn a_waived_short_at_a_pad_is_saved_as_part_dot_pad() {
+    let mut b = tie_part(None);
+    let waivers: Vec<pcb::DrcWaiver> = check(&b).into_iter().filter(|v| v.kind == Kind::Short).map(|v| {
+        let mut items: Vec<String> = v.items.iter().map(ToString::to_string).collect();
+        items.sort();
+        pcb::DrcWaiver { kind: "short".into(), items, message: v.message, reason: "checked".into() }
+    }).collect();
+    assert!(waivers.iter().any(|w| w.items.iter().any(|i| i == "NT1.2")), "{waivers:?}");
+    b.options = Some(pcb::BoardOptions { waivers, ..Default::default() });
+    assert!(shorts(&b).is_none());
+}
+
 #[test]
 fn a_clean_board_has_no_short_warning() {
     let mut b = board();
