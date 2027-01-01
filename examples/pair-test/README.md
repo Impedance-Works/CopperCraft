@@ -5,6 +5,8 @@ A test board for the differential pair and length tuning tools, not a design to 
 It is the USB hub (`../usb-hub`) with its five pairs left unrouted, widened to the right with
 one awkward case in each marked area. Every pair has its width, gap and matching rules set.
 
+![The pair test board](board.png)
+
 | Area | Pairs | Case |
 | --- | --- | --- |
 | A | TURN | pads at the far end turned 90 degrees |
