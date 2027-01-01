@@ -1469,13 +1469,15 @@ mod sheet_cache_tests {
         let hidden = |s: &Shell| -> Vec<pcb::Layer> { s.layers.iter().filter(|l| !l.visible).map(|l| l.id).collect() };
         // The board is on screen, and a layer is hidden by hand.
         let board = s.session.project.boards[0].clone();
-        s.layer_views.open(&mut s.layers, vec![], &board);
+        s.layer_views.open(&mut s.layers, &board);
         s.layers[0].visible = false;
         let before = hidden(&s);
+        // As the canvas does each frame.
+        s.layer_views.note(&s.layers);
         s.engine("edit.undo", json!({}));
         // The next frame draws the board again, as the canvas does.
         let board = s.session.project.boards[0].clone();
-        s.layer_views.open(&mut s.layers, vec![], &board);
+        s.layer_views.open(&mut s.layers, &board);
         assert_eq!(hidden(&s), before, "undo changed which layers are shown");
     }
 }
