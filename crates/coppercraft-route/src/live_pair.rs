@@ -6,6 +6,7 @@
 
 use crate::pair::{coupled_gap, limits, max_uncoupled, profile_of, rules_with};
 use crate::pair_lead::{Lead, Toward};
+use coppercraft_drc::world::copper_layers;
 use crate::pair_ends::{Miss, OwnEnd, ends_at, layer_title, mid, laid, near_ends, near_pair, net_at, own_ends, pad_net};
 use crate::pair_steer::{CLICK, MOVE};
 use crate::pair_style::first_via;
@@ -243,9 +244,10 @@ pub struct InteractivePair {
 /// Where to start a pair for a click at `p` that may miss by `slack`: one of the ends of the pair
 /// with copper under `p`, else of the nearest, on a layer that is `shown`.
 pub fn pair_start_near(board: &Board, p: Point, slack: Coord, shown: &dyn Fn(Layer) -> bool) -> Option<Point> {
-    let r = InteractiveRoute::start(board, Start::Point(Point::default()), None, Options::default()).ok()?;
-    let seen = |l: usize| shown(r.ix.world.layers[l]);
-    near_pair(board, &r, &pairs(board), p, None, slack as f64, &seen).map(|(_, (ends, _))| ends[0])
+    // The layers alone: a click must not wait for a second router, or for the rules.
+    let layers = copper_layers(board);
+    let seen = |l: usize| shown(layers[l]);
+    near_pair(board, &layers, &pairs(board), p, None, slack as f64, &seen).map(|(_, (ends, _))| ends[0])
 }
 
 impl InteractivePair {
@@ -260,7 +262,7 @@ impl InteractivePair {
                 let (p, n) = (nets[0].clone()?, nets[1].clone()?);
                 let pair = all.into_iter().find(|x| [x.pos, x.neg] == [p, n] || [x.neg, x.pos] == [p, n]);
                 let pair = pair.ok_or_else(|| format!("{} and {} are not the two nets of a differential pair (name the nets like USB_P and USB_N, or make the pair in the Differential Pairs Editor)", e.pos, e.neg))?;
-                let own = own_ends(board, &r, &pair);
+                let own = own_ends(board, &r.ix.world.layers, &pair);
                 let find = |r: &str| own.iter().find(|o| o.kind == 0 && o.part.as_deref() == Some(r)).cloned().ok_or_else(|| format!("{r} has no copper"));
                 let (a, b) = if pair.pos == p { (find(&e.pos)?, find(&e.neg)?) } else { (find(&e.neg)?, find(&e.pos)?) };
                 if let (Some(x), Some(y)) = (a.layer, b.layer)
@@ -271,13 +273,13 @@ impl InteractivePair {
                 (pair, [a.at, b.at], a.layer.or(b.layer))
             }
             // On the ends or between them; else anywhere on the copper, or why not.
-            PairStart::At(p) => match near_pair(board, &r, &all, *p, want, 0.0, &|_| true) {
+            PairStart::At(p) => match near_pair(board, &r.ix.world.layers, &all, *p, want, 0.0, &|_| true) {
                 Some((pair, (ends, on))) => (pair, ends, on),
                 None => {
                     let net = net_at(&r, *p, want, &all.iter().flat_map(|x| [x.pos, x.neg]).collect()).ok_or("no copper here: start on a pad, a via or the end of a track of the pair")?;
                     let name = board.net_name(net).unwrap_or("?");
                     let pair = all.into_iter().find(|x| x.pos == net || x.neg == net).ok_or_else(|| format!("net {name} is not part of a differential pair (name the two nets like USB_P and USB_N, or make the pair in the Differential Pairs Editor)"))?;
-                    let own = own_ends(board, &r, &pair);
+                    let own = own_ends(board, &r.ix.world.layers, &pair);
                     let (ends, on) = ends_at(&own, *p, want, true).map_err(|m| m.say(&r, &pair))?;
                     (pair, ends, on)
                 }
@@ -312,7 +314,7 @@ impl InteractivePair {
         let via = opts.via.unwrap_or_else(|| first_via(&r, &pair));
         let via_infos = [pair.pos, pair.neg].map(|net| r.ix.world.info(board, ObjectKind::Via, Some(net), None, Some(via.1)));
         (r.net, r.infos, r.layer) = (Some(pair.pos), pos_infos, layer);
-        let own = own_ends(board, &r, &pair);
+        let own = own_ends(board, &r.ix.world.layers, &pair);
         let mine = |it: &pcb::Item| it.net == Some(pair.pos) || it.net == Some(pair.neg);
         let own_items = board.items.iter().enumerate().filter(|(_, it)| mine(it)).map(|(i, _)| i).collect();
         let before = [pair.pos, pair.neg].map(|net| only_net(board, net));

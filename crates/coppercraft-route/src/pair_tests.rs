@@ -688,3 +688,24 @@ fn a_half_routed_pair_carries_on_at_the_width_and_gap_it_has() {
     let e = InteractivePair::start(&b, &PairStart::At(p(10.0, 10.165)), None, SteerOptions::default()).err().expect("refused");
     assert!(e.contains("below the 0.15mm clearance"), "{e}");
 }
+
+#[test]
+fn a_click_looks_only_at_the_pairs_with_copper_near_it() {
+    let mut b = board();
+    // Two hundred pairs more, each with pads of its own far from the first.
+    for i in 0..200u32 {
+        let first = b.nets.len() as u32;
+        b.nets.extend(["P", "N"].map(|side| Net { name: format!("S{i}_{side}") }));
+        let x = 45.0 + f64::from(i);
+        pad(&mut b, first, p(x, 10.4), 0);
+        pad(&mut b, first + 1, p(x, 9.6), 0);
+    }
+    let all = crate::pairs(&b);
+    assert_eq!(all.len(), 201);
+    let seen = |at: Point| crate::pair_ends::candidates(&b, &all, at, 0.0).iter().map(|x| x.pos).collect::<Vec<_>>();
+    assert_eq!(seen(p(20.0, 3.0)), Vec::<NetId>::new(), "empty board");
+    // On a pad and between the two of one end: that pair alone.
+    for at in [p(3.0, 10.4), p(3.0, 10.0)] {
+        assert_eq!(seen(at), [NetId(0)]);
+    }
+}

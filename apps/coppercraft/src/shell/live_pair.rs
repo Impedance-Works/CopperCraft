@@ -167,12 +167,11 @@ impl Shell {
             let Some(board) = self.board_index() else { return true };
             let shown = |l| self.layers.iter().all(|x| x.id != l || x.visible);
             let near = |shown: &dyn Fn(Layer) -> bool| coppercraft_route::pair_start_near(&self.session.project.boards[board], raw, tol, shown);
-            let (seen, any) = (near(&shown), near(&|_| true));
-            let at = match seen {
+            let at = match near(&shown) {
                 Some(at) => at,
                 None => {
                     let Some((at, net, on)) = self.route_from(raw, tol) else { return true };
-                    if net.is_none() && any.is_some() {
+                    if net.is_none() && near(&|_| true).is_some() {
                         self.pair_refused("that pair's ends are on a hidden layer: show the layer first".into());
                         return true;
                     }
