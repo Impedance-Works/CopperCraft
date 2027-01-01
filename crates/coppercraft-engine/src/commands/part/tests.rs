@@ -532,3 +532,15 @@ fn a_pin_and_pad_differing_only_in_case_match() {
     assert!(saved["warning"].as_str().is_some_and(|w| w.contains("pads with no pin: B6") && !w.contains("a5")), "{saved}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn removing_a_part_parameter_needs_a_name_and_trims_it() {
+    let mut s = crate::session();
+    s.run("part.new", json!({"id": "PT"})).unwrap();
+    s.run("part.param.set", json!({"part": "PT", "name": "Tolerance", "value": "1%"})).unwrap();
+    let e = s.run("part.param.remove", json!({"part": "PT", "name": "  "})).unwrap_err().to_string();
+    assert!(e.contains("name"), "{e}");
+    s.run("part.param.remove", json!({"part": "PT", "name": " Tolerance "})).unwrap();
+    let p = open_part(&mut s, "PT").unwrap();
+    assert!(coppercraft_model::param(&p.params, "Tolerance").is_none());
+}

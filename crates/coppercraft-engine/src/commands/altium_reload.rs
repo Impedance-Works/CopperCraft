@@ -6,7 +6,7 @@ use crate::altium_merge::{Ask, Both, Sides, line_up, rows, together};
 use crate::{no_params, Command, Error, Session, params};
 use coppercraft_altium_import::{Imported, import, still_listed};
 use coppercraft_connect::top::top_sheet;
-use coppercraft_model::{AltiumLink, Project};
+use coppercraft_model::{AltiumLink, Origin, Project};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -44,8 +44,11 @@ pub struct Look {
 }
 
 /// What is known of a design here, as it was imported, and as its files are now.
-fn both_sides(p: &Project, base: Project, now: Project, exports: &[Export], from_export: Option<bool>) -> Result<(Sides, Both, Vec<String>, Vec<String>), String> {
-    let s = line_up(p, base, now, exports, from_export)?;
+fn both_sides(p: &Project, base: Project, now: &Imported, exports: &[Export], from_export: Option<bool>) -> Result<(Sides, Both, Vec<String>, Vec<String>), String> {
+    let mut s = line_up(p, base, now.project.clone(), exports, from_export)?;
+    let stays = |o: &Option<Origin>| o.as_ref().is_some_and(|o| now.stays(o));
+    s.left.extend(s.quiet.sheets.iter().flat_map(|x| &x.items).filter(|i| stays(&i.origin)).map(|i| i.id));
+    s.left.extend(s.quiet.boards.iter().flat_map(|x| &x.items).filter(|i| stays(&i.origin)).map(|i| i.id));
     let [(there, theirs), (mine, here)] = s.rows();
     let mut both = together(&s, &mine, &there)?;
     keep_top(&mut both.project, &s.base, &s.ours, &s.theirs);
@@ -77,17 +80,18 @@ impl Look {
         let refused = |e: coppercraft_altium_import::Error| Error::Refused(format!("could not read the Altium files at {}: {e}. If Altium is still saving, try again in a moment", link.path.display()));
         let now = import(&link.path).map_err(refused)?;
         let base = match store.and_then(|s| link.kept(s)) {
-            Some(file) => import(&file).inspect(|_| if let Some(s) = store { link.used(s) }).map_err(|e| format!("the copy of the files as they were imported could not be read ({e})")).and_then(|i| i.read_otherwise(p).map_or(Ok(i.project), Err)),
+            Some(file) => import(&file).inspect(|_| if let Some(s) = store { link.used(s) }).map_err(|e| format!("the copy of the files as they were imported could not be read ({e})")).and_then(|i| i.read_otherwise(p).map_or(Ok(()), Err).map(|()| (i.as_read_now(p), i.project))),
             None => Err("CopperCraft has no copy of the files as they were imported".to_string()),
         };
         let all = store.map(|s| exports_of(p, who, link, s)).unwrap_or_default();
         let another = store.zip(now.project.altium.as_ref()).is_some_and(|(s, l)| of_another(&all, &l.files, who, link, s));
         let from_export = from_export.or(another.then_some(false));
-        let sides = base.and_then(|base| {
+        let sides = base.and_then(|(ours, base)| {
+            let p = &*ours;
             let again = (from_export.is_none() && !all.is_empty()).then(|| base.clone());
-            let found = both_sides(p, base, now.project.clone(), &all, from_export)?;
+            let found = both_sides(p, base, &now, &all, from_export)?;
             let open = |_: &Project| found.1.clashes.is_empty() && !found.0.unsure.is_empty();
-            let otherwise = again.filter(open).map(|base| if_from_export(p, &found.1.project, both_sides(p, base, now.project.clone(), &all, Some(true))));
+            let otherwise = again.filter(open).map(|base| if_from_export(p, &found.1.project, both_sides(p, base, &now, &all, Some(true))));
             Ok((found, otherwise.unwrap_or_default()))
         });
         Ok(match sides {
