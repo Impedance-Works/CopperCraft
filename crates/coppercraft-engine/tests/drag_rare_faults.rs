@@ -146,6 +146,7 @@ fn random_small_drags_keep_nets_gap_and_pick_order() {
             (&board.p[..1], (0, toward), None),
             (&board.p[..1], (0, if toward > 0 { gap + mm(0.4) } else { -gap - mm(0.4) }), Some("shove")),
             (&[board.p[0], board.n[0]], (0, toward), Some("shove")),
+            (&[board.p[0], board.x], (0, toward), None),
             (&[board.p[0], board.x], (0, toward), Some("shove")),
         ];
         for (i, (picks, d, mode)) in cases.iter().enumerate() {
