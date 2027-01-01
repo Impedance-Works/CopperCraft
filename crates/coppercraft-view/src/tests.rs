@@ -81,6 +81,20 @@ fn a_hidden_pin_number_is_not_drawn_on_the_canvas() {
 }
 
 #[test]
+fn an_empty_symbol_is_drawn_and_picked_at_its_small_box() {
+    use coppercraft_model::sch::{Component, EMPTY_SYMBOL_HALF};
+    let xf = Xf { screen: Pos2::new(250.0, 250.0), centre: Pos2::ZERO, zoom: 1.0 };
+    let c = Component { designator: "LOGO1".into(), part: 1, part_count: 1, placement: Default::default(), symbol: Default::default(), lib_ref: String::new(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default() };
+    let small = sch::empty_symbol_box(&c).expect("an empty symbol has a small box");
+    assert_eq!((small.width(), small.height()), (2 * EMPTY_SYMBOL_HALF, 2 * EMPTY_SYMBOL_HALF));
+    let sheet = sheet_of(vec![sch::Item { id: coppercraft_model::Id(1), origin: None, style: Default::default(), kind: sch::Kind::Component(c.clone()) }]);
+    assert_eq!(pick_sheet(&sheet, pt(EMPTY_SYMBOL_HALF, 0), 0), Some(1), "the outline is clickable");
+    let shapes = scene(|p| component_ghost(p, &xf, &c, &Default::default()));
+    assert!(shapes.iter().any(|s| matches!(s, Shape::Text(t) if t.galley.text() == "LOGO1")), "the designator is drawn");
+    assert!(shapes.iter().any(|s| !matches!(s, Shape::Text(_))), "the outline is drawn too");
+}
+
+#[test]
 fn truetype_text_reuses_outlines_across_visible_and_clipped_placements() {
     let xf = Xf { screen: Pos2::new(250.0, 250.0), centre: Pos2::ZERO, zoom: 1.0 };
     let font = pcb::TextFont::TrueType { family: "Liberation Sans".into(), bold: false, italic: false };

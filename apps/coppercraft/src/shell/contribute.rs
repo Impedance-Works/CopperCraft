@@ -163,7 +163,7 @@ fn lines(found: &Value) -> Vec<Line> {
         out.push(line(Sign::Stop, &name, why, button));
     }
     // What a row above does not say already.
-    for w in list(found, "warnings").filter_map(Value::as_str).filter(|w| !w.contains("no datasheet link is sent; ") && !w.contains("same maker's part number")) {
+    for w in list(found, "warnings").filter_map(Value::as_str).filter(|w| !w.contains("no datasheet link is sent; ") && !w.contains("same MPN")) {
         let (name, why) = w.split_once(": ").filter(|(id, _)| parts.iter().any(|p| p["part"] == *id)).unwrap_or(("Please check", w));
         out.push(line(Sign::Note, name, why.split("; part.set").next().unwrap_or(why).into(), None));
     }
@@ -297,7 +297,7 @@ impl Shell {
             Ok(v) => {
                 let sent: Vec<String> = list(&v, "sent").map(text).collect();
                 let what = if sent.len() > 3 { count(sent.len(), "part") } else { sent.join(", ") };
-                shell.notice = format!("Sent {what} to {library}");
+                shell.notice_action(format!("Sent {what} to {library}"));
                 shell.messages.note(msgs::Sev::Info, msgs::Kind::General, "", format!("{}. Update the library to use the shared copy here", shell.notice)).source = "Contribute Part".into();
                 shell.align.contribute = None;
             }

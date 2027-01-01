@@ -386,7 +386,7 @@ fn an_alternate_shows_the_comment_typed_for_it_until_another_is_chosen() {
 }
 
 #[test]
-fn a_board_is_not_ready_while_an_alternate_part_has_no_order_number() {
+fn a_board_warns_while_an_alternate_part_has_no_order_number() {
     let script: Value = serde_json::from_str(include_str!("../../../examples/usb_led_board.json")).unwrap();
     let steps = script.as_array().unwrap();
     let mut s = coppercraft_engine::session();
@@ -405,8 +405,9 @@ fn a_board_is_not_ready_while_an_alternate_part_has_no_order_number() {
 
     s.run("project.variant.set_active", json!({"variant": "Lite"})).unwrap();
     let r = s.run("design.check", json!({})).unwrap();
-    assert_eq!((r["ready"].clone(), r["failing"].clone()), (json!(false), json!(["mpn"])), "{r:#}");
+    assert_eq!((r["ready"].clone(), r["failing"].clone()), (json!(true), json!([])), "{r:#}");
     let mpn = by(&r, "mpn");
+    assert_eq!((mpn["ok"].clone(), mpn["blocking"].clone()), (json!(false), json!(false)), "{mpn}");
     assert_eq!(mpn["details"], json!(["R1 (ALT, the alternate in variant Lite)"]));
     let fix = mpn["fix"].as_str().unwrap();
     assert!(fix.starts_with("project.variant.set_param {") && fix.contains("\"R1\"") && fix.contains("\"Lite\""), "{fix}");
@@ -533,7 +534,7 @@ fn nearly_ready() -> Session {
     s
 }
 
-/// The verdict, and the details of the mpn, lcsc and value checks.
+/// The verdict, which these only warn about, and the details of the mpn, lcsc and value checks.
 fn order_checks(s: &mut Session) -> (bool, [Value; 3]) {
     let r = s.run("design.check", json!({})).unwrap();
     let by = |n: &str| r["checks"].as_array().unwrap().iter().find(|c| c["name"] == n).unwrap()["details"].clone();
@@ -544,7 +545,7 @@ fn order_checks(s: &mut Session) -> (bool, [Value; 3]) {
 fn design_check_asks_for_the_order_numbers_the_active_variants_bom_needs() {
     let mut s = nearly_ready();
     let base = order_checks(&mut s);
-    assert!(!base.0 && base.1.iter().all(|d| d.as_array().unwrap().len() == 1 && d[0].as_str().unwrap().starts_with("R1")), "{base:?}");
+    assert!(base.0 && base.1.iter().all(|d| d.as_array().unwrap().len() == 1 && d[0].as_str().unwrap().starts_with("R1")), "{base:?}");
     // Not fitted, so not ordered.
     s.run("project.variant.add", json!({"name": "Lite", "active": true})).unwrap();
     assert_eq!(order_checks(&mut s), base);
@@ -583,7 +584,7 @@ fn design_check_asks_nothing_of_a_part_the_bom_drops_and_takes_a_comment_for_a_v
     part(&mut s, "Comment", "=Nothing");
     assert_eq!(order_checks(&mut s), base);
     part(&mut s, "Comment", "5.1k");
-    assert_eq!(order_checks(&mut s), (false, [base.1[0].clone(), base.1[1].clone(), json!([])]));
+    assert_eq!(order_checks(&mut s), (true, [base.1[0].clone(), base.1[1].clone(), json!([])]));
     assert_eq!(rows(&mut s, "reports.bill_of_materials", "", &["Value"])["R1"], ["5.1k"]);
     part(&mut s, "Comment", "");
     assert_eq!(order_checks(&mut s), base);
@@ -599,5 +600,5 @@ fn design_check_asks_nothing_of_a_part_the_bom_drops_and_takes_a_comment_for_a_v
     s.project.variants[0].overrides = vec![(coppercraft_model::PartRef::Legacy("R1".into()), coppercraft_model::Param { name: "DNP".into(), value: "no".into() })];
     coppercraft_connect::variants::load(&mut s.project);
     assert!(rows(&mut s, "reports.bill_of_materials", "Lite", &["Value"]).contains_key("R1"));
-    assert!(!order_checks(&mut s).0);
+    assert_eq!(order_checks(&mut s), base);
 }

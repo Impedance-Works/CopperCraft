@@ -3,7 +3,7 @@
 //! their folder.
 
 use coppercraft_altium_import::import;
-use coppercraft_altium_import::writeback::{render, render_new, render_new_with, render_with};
+use coppercraft_altium_import::writeback::{render, render_new, render_new_with, render_new_with_files, render_with};
 use coppercraft_connect::variants::view;
 use coppercraft_model::geom::{NM_PER_MIL, Placement, Point};
 use coppercraft_model::sch::{Component, Item, Kind, Label, Pin, Sheet, Symbol};
@@ -579,6 +579,34 @@ fn an_alternate_has_its_library_and_its_symbol() {
     q.variants[0].overrides.retain(|(_, q)| q.name != "LibReference");
     let to = save(render_with(&q, &parts, &src).unwrap().0, "alternate-4");
     assert!(!std::fs::read_to_string(&to).unwrap().contains("AltLibLink_"));
+}
+
+/// A library the project lists keeps its name and bytes: the symbols of alternates, which are in the
+/// variants file, name another one, in a new project and in one written over its files.
+#[test]
+fn symbols_of_alternates_never_name_a_library_the_project_lists() {
+    let parts = [part_of_the_library("RES-0603"), part_of_the_library("CAP-0603")];
+    let mut p = design();
+    p.variants[0].overrides.iter_mut().find(|(_, q)| q.name == "LibReference").unwrap().1.value = "RES-0603".into();
+    let library = b"the project's own library".to_vec();
+    let (files, report) = render_new_with_files(&p, &parts, &[("P.SchLib".into(), library.clone())]).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert_eq!(files.iter().filter(|f| f.0.to_ascii_lowercase().ends_with(".schlib")).map(|f| f.0.as_str()).collect::<Vec<_>>(), ["P.SchLib"]);
+    let src = save(files, "library-clash");
+    assert_eq!(std::fs::read(src.with_file_name("P.SchLib")).unwrap(), library);
+    let named = |prj: &Path, d: &str, id: &str| {
+        let line = lines(prj).into_iter().find(|l| l.contains(&format!("Designator={d}|"))).unwrap();
+        assert!(line.contains("|AltLibLink_SourceLibraryName=P_2.SchLib|") && line.contains("|AltLibLink_LibraryIdentifier=P_2.SchLib|"), "{line}");
+        assert_eq!(symbols(&std::fs::read(prj.with_extension("PrjPcbVariants")).unwrap())[id].0, "P_2.SchLib");
+    };
+    named(&src, "R3", "RES-0603");
+
+    let mut p = import(&src).unwrap().project;
+    let at = p.variants[0].overrides.iter().position(|(_, q)| q.value == "1k").unwrap();
+    p.variants[0].overrides.insert(at, set("R4", "LibReference", "CAP-0603"));
+    coppercraft_connect::variants::load(&mut p);
+    let to = save(render_with(&p, &parts, &src).unwrap().0, "library-clash-2");
+    named(&to, "R4", "CAP-0603");
 }
 
 /// The ends of the pins of a library's symbol, by number, in the frame of the symbol.

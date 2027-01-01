@@ -33,7 +33,7 @@ impl Shell {
     fn smart_pdf_next(&mut self, mut ids: std::vec::IntoIter<&'static str>, params: Value, failed: Option<String>) {
         let Some(id) = ids.next() else {
             if let Some(line) = failed {
-                self.notice = line;
+                self.notice_error("Export PDF", line);
             }
             return;
         };
