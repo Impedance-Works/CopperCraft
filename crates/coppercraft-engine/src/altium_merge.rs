@@ -565,7 +565,7 @@ fn give_dimensions(ours: &mut Project, base: &Project, older: &[Id]) {
 /// [`give_islands`] for the copper of shape based and hatched pours, and the regions kept only in
 /// ShapeBasedRegions6.
 fn give_shape_pour(ours: &mut Project, base: &Project, older: &[Id]) {
-    let shape = |i: &Shared<pcb::Item>| i.origin.as_ref().is_some_and(|o| o.stream == "ShapeBasedRegions6");
+    let shape = |i: &pcb::Item| i.origin.as_ref().is_some_and(|o| o.stream == "ShapeBasedRegions6");
     for b in ours.boards.iter_mut().filter(|b| older.contains(&b.id)) {
         let Some(from) = base.boards.iter().find(|x| x.id == b.id) else { continue };
         let mut added = HashSet::new();
