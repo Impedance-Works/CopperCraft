@@ -395,7 +395,9 @@ impl Space {
             self.courtyards.push(Hull::of(&[c.placement.at]));
             return;
         };
-        let drawn: Rect = c.footprint.items.iter().filter_map(|i| if let Kind::Track { layer, a, b, .. } = &i.kind { layer.is_courtyard().then_some([*a, *b]) } else { None }).flatten().collect();
+        let drawn: Rect = coppercraft_model::outline::courtyard_rings(&c.footprint, &Layer::is_courtyard, coppercraft_drc::ARC_TOLERANCE)
+            .map(|rings| rings.into_iter().flatten().collect())
+            .unwrap_or_else(|| c.footprint.items.iter().filter_map(|i| if let Kind::Track { layer, a, b, .. } = &i.kind { layer.is_courtyard().then_some([*a, *b]) } else { None }).flatten().collect());
         let courtyard = if drawn.is_empty() { body(c, &skipped).inflate(coppercraft_parts::tidy::COURTYARD_EXCESS) } else { drawn };
         self.bodies.push(Some(hull));
         self.courtyards.push(Hull::of(&corners(courtyard).map(|p| place.p(p))));

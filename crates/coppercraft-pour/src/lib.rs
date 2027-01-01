@@ -24,10 +24,11 @@ pub use kept::kept_off;
 pub use order::{Blocked, Rivals, arrange, blocked, enclosed, inner_first, place, place_at, rivals, set_orders, smallest_first, touched, unblock};
 pub use plane::{claim_order, plane_relief, resplit};
 pub use rings::{Holed, Rings, rings_on_planes};
+pub use coppercraft_model::outline::loops;
 
 use coppercraft_geom::{Coord, Point, Polygon, mil, mm, on_one_line};
 use coppercraft_model::{Id, Project};
-use coppercraft_model::pcb::{Board, Component, Edge, Item, Kind, Layer, PourConnect, PourSettings, Rule, RuleKind};
+use coppercraft_model::pcb::{Board, Component, Item, Kind, Layer, PourConnect, PourSettings, Rule, RuleKind};
 use coppercraft_shapes::Copper;
 use coppercraft_model::rules::{ObjectKind, board_wide, of_kind, values::{ConnectStyle, Joins, PolygonConnect, RuleValues}};
 use apart::Before;
@@ -1020,39 +1021,6 @@ pub(crate) fn spoke_bars(c: &Cu, angle: f64, n: u8, beyond: f64, width: f64, fro
 fn to_polygon(sh: Vec<Contour>) -> Polygon {
     let mut rings = sh.into_iter().map(|c| c.into_iter().map(geo::point).collect::<Vec<Point>>());
     Polygon { outline: rings.next().unwrap_or_default(), holes: rings.collect() }
-}
-
-fn edge_points(e: &Edge, tol: Coord) -> Vec<Point> {
-    match e {
-        Edge::Line { a, b } => vec![*a, *b],
-        Edge::Arc { arc } => arc.flatten(tol),
-    }
-}
-
-/// Edges into closed loops, joining ends that meet within a micron.
-pub fn loops(edges: &[Edge], tol: Coord) -> Vec<Vec<Point>> {
-    let near = |a: Point, b: Point| (a.x - b.x).abs() <= 1000 && (a.y - b.y).abs() <= 1000;
-    let mut rest: Vec<Vec<Point>> = edges.iter().map(|e| edge_points(e, tol)).filter(|p| p.len() >= 2).collect();
-    let mut out = vec![];
-    while !rest.is_empty() {
-        let mut chain = rest.remove(0);
-        loop {
-            let end = *chain.last().unwrap_or(&Point::ZERO);
-            if chain.len() > 2 && near(end, chain[0]) {
-                break;
-            }
-            let Some(i) = rest.iter().position(|p| near(p[0], end) || near(*p.last().unwrap_or(&p[0]), end)) else { break };
-            let mut next = rest.remove(i);
-            if !near(next[0], end) {
-                next.reverse();
-            }
-            chain.extend(next.into_iter().skip(1));
-        }
-        if chain.len() >= 3 {
-            out.push(chain);
-        }
-    }
-    out
 }
 
 /// The area in the board's outline loops: a loop inside another is an opening in it, and one inside

@@ -2,7 +2,7 @@
 //! picking: a track is a capsule, an arc a band, a pad its rotated outline, a part the outlines of
 //! its own pads, silk, regions and body. Rings are closed polygons in board nanometres.
 
-use crate::pcb::{Component, Kind, PadShape};
+use crate::pcb::{Component, Edge, Footprint, Kind, Layer, PadShape};
 use coppercraft_geom::{Arc, Coord, Placement, Point, Rect, convex_hull, pt};
 
 pub type Ring = Vec<Point>;
@@ -176,6 +176,69 @@ pub fn component_near(c: &Component, q: Point, tol: Coord) -> bool {
         return q.distance(c.placement.at) <= tol as f64;
     }
     near(&hull(&rings), q, tol)
+}
+
+fn edge_points(e: &Edge, tol: Coord) -> Vec<Point> {
+    match e {
+        Edge::Line { a, b } => vec![*a, *b],
+        Edge::Arc { arc } => arc.flatten(tol),
+    }
+}
+
+/// Edges into closed loops, joining ends that meet within a micron.
+pub fn loops(edges: &[Edge], tol: Coord) -> Vec<Vec<Point>> {
+    let near = |a: Point, b: Point| (a.x - b.x).abs() <= 1000 && (a.y - b.y).abs() <= 1000;
+    let mut rest: Vec<Vec<Point>> = edges.iter().map(|e| edge_points(e, tol)).filter(|p| p.len() >= 2).collect();
+    let mut out = vec![];
+    while !rest.is_empty() {
+        let mut chain = rest.remove(0);
+        loop {
+            let end = *chain.last().unwrap_or(&Point::ZERO);
+            if chain.len() > 2 && near(end, chain[0]) {
+                break;
+            }
+            let Some(i) = rest.iter().position(|p| near(p[0], end) || near(*p.last().unwrap_or(&p[0]), end)) else { break };
+            let mut next = rest.remove(i);
+            if !near(next[0], end) {
+                next.reverse();
+            }
+            chain.extend(next.into_iter().skip(1));
+        }
+        if chain.len() >= 3 {
+            out.push(chain);
+        }
+    }
+    out
+}
+
+/// The closed rings of a footprint's courtyard on layers `on`, in the footprint's own frame:
+/// every closed run of courtyard lines and arcs, and each region's outline and holes. A ring
+/// inside another is a hole in it by even-odd nesting. None when no ring closes, so an open or
+/// broken courtyard falls back to a box.
+pub fn courtyard_rings(fp: &Footprint, on: &dyn Fn(Layer) -> bool, tol: Coord) -> Option<Vec<Vec<Point>>> {
+    let (mut edges, mut rings) = (vec![], vec![]);
+    for i in &fp.items {
+        match &i.kind {
+            Kind::Track { layer, a, b, .. } if on(*layer) => edges.push(Edge::Line { a: *a, b: *b }),
+            Kind::Arc { layer, arc, .. } if on(*layer) => edges.push(Edge::Arc { arc: *arc }),
+            Kind::Region { layer, polygon, .. } if on(*layer) => {
+                rings.extend(std::iter::once(&polygon.outline).chain(&polygon.holes).filter(|r| r.len() >= 3).cloned());
+            }
+            _ => {}
+        }
+    }
+    let near = |a: Point, b: Point| (a.x - b.x).abs() <= 1000 && (a.y - b.y).abs() <= 1000;
+    for mut ring in loops(&edges, tol) {
+        if ring.len() > 1 && near(ring[0], ring[ring.len() - 1]) {
+            while ring.len() > 1 && near(ring[0], ring[ring.len() - 1]) {
+                ring.pop();
+            }
+            if ring.len() >= 3 {
+                rings.push(ring);
+            }
+        }
+    }
+    (!rings.is_empty()).then_some(rings)
 }
 
 #[cfg(test)]
