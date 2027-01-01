@@ -136,6 +136,8 @@ mod tuning_inter;
 mod tuning_limits;
 mod tuning_patterns;
 mod tuning_redraw;
+mod tuning_restyle;
+mod tuning_slide;
 mod tuning_suggest;
 mod turn_symbols;
 mod two_net_classes;

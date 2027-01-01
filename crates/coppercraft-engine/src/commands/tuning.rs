@@ -199,6 +199,7 @@ struct SetArgs {
     space_step: Option<Len>,
     from: Option<P>,
     to: Option<P>,
+    slide: Option<Len>,
     #[serde(default)]
     keep_run: bool,
 }
@@ -291,6 +292,101 @@ fn same_shape(to: &TuningSettings, was: &TuningSettings) -> bool {
     plain(to) == plain(was) && (to.size == was.size || to.size == TuningSize::Manual)
 }
 
+/// Move the run of pattern `t` `by` along its track, with its length, side and shape.
+fn slide(s: &mut Session, board: usize, t: &Tuning, by: f64) -> Result<Value> {
+    let before = board_ref(s, board)?.clone();
+    let was = longest(&before, t);
+    // One try from where the pattern started; a try that does not fit leaves nothing behind.
+    let attempt = |s: &mut Session, by: f64| -> Result<Option<Value>> {
+        let Some(run) = pattern::slid(&before, t, by) else { return Ok(None) };
+        let out = draw(s, board, t.id, &Redraw { settings: t.settings.clone(), run: Some(run), side: None, reach: false, hold: true });
+        let short = out.and_then(|out| {
+            let now = out["pattern"]["length"].as_i64().unwrap_or(0);
+            if now + t.settings.tolerance.max(pattern::NEAR) < was {
+                let mm = |v: Coord| format!("{:.3}mm", v as f64 / 1e6);
+                return Err(Error::Refused(format!("no room for the bumps there: the net would be {} long, {} shorter than it is", mm(now), mm(was - now))));
+            }
+            Ok(out)
+        });
+        if short.is_err() {
+            *board_mut(s, board)? = before.clone();
+        }
+        short.map(Some)
+    };
+    let refused = match attempt(s, by) {
+        Ok(Some(out)) => return Ok(out),
+        Ok(None) => return Ok(json!({"pattern": describe(&before, t), "redrawn": false, "note": "the pattern only slides along its track, and is at the end of it that way"})),
+        Err(e) => e,
+    };
+    // No room that far: stop at the last place there is room for the bumps, to 0.1 mm.
+    let (mut fits, mut not) = (0.0_f64, by);
+    let mut found = None;
+    while (not - fits).abs() > 100_000.0 {
+        let half = (fits + not) / 2.0;
+        match attempt(s, half) {
+            Ok(Some(out)) => {
+                (fits, found) = (half, Some((out, board_ref(s, board)?.clone())));
+                *board_mut(s, board)? = before.clone();
+            }
+            _ => not = half,
+        }
+    }
+    let Some((out, drawn)) = found else { return Err(refused) };
+    *board_mut(s, board)? = drawn;
+    Ok(out)
+}
+
+/// Draw pattern `t` in the new style of `settings`, with sizes that suit it, on its run (or the
+/// free straight track beside it) and side, as long as its net is now (its target, where it is
+/// matched to that).
+fn restyle(s: &mut Session, board: usize, t: &Tuning, settings: TuningSettings, run: Option<(Point, Point)>, side: Option<i8>) -> Result<Value> {
+    let was = longest(board_ref(s, board)?, t);
+    let mut to = settings.clone();
+    (to.target, to.clip) = (Some(settings.target.filter(|x| (x - was).abs() <= settings.tolerance.max(pattern::NEAR)).unwrap_or(was)), true);
+    let mut out = draw(s, board, t.id, &Redraw { settings: to, run, side, reach: false, hold: false }).map_err(|e| {
+        let style = match settings.style {
+            TuningStyle::Accordion => "accordion",
+            TuningStyle::Trombone => "trombone",
+            TuningStyle::Sawtooth => "sawtooth",
+        };
+        Error::Refused(format!("no room here for {style} bumps that keep the net {:.3}mm long, so the pattern stays as it was: {e}", was as f64 / 1e6))
+    })?;
+    // What was aimed at for this drawing is not a new target.
+    if let Some(x) = board_mut(s, board)?.tunings.iter_mut().find(|x| x.id == t.id) {
+        (x.settings.target, x.settings.target_from, x.settings.clip) = (settings.target, settings.target_from, settings.clip);
+        let now = x.clone();
+        out["pattern"] = describe(board_ref(s, board)?, &now);
+        let long = longest(board_ref(s, board)?, &now);
+        out["short"] = json!(settings.target.map_or(0, |t| (t - long).max(0)));
+    }
+    Ok(out)
+}
+
+/// A move of nothing but patterns' own tracks slides each along its track, as anything else
+/// would pull it off. None when `items` has anything else.
+pub(super) fn slide_moved(s: &mut Session, items: &[Sel], d: Point) -> Result<Option<Value>> {
+    let mut moved: Vec<(usize, Id)> = vec![];
+    for i in items {
+        let Sel::Board { board, id } = *i else { return Ok(None) };
+        let Some(t) = s.project.boards.get(board).and_then(|b| b.tuning_of(Id(id))) else { return Ok(None) };
+        if !moved.contains(&(board, t.id)) {
+            moved.push((board, t.id));
+        }
+    }
+    if moved.is_empty() {
+        return Ok(None);
+    }
+    super::drag::refuse_locked(s, items)?;
+    let mut slid = vec![];
+    for (board, id) in moved {
+        let b = board_ref(s, board)?;
+        let t = b.tuning(id).cloned().ok_or_else(|| Error::Refused("the pattern is gone".into()))?;
+        let by = pattern::along_track(b, &t, d).unwrap_or(0.0);
+        slid.push(slide(s, board, &t, by)?);
+    }
+    Ok(Some(json!({"slid": slid})))
+}
+
 /// Which side of a track the bumps go: +1 for the left.
 pub(super) fn side(name: Option<&str>) -> Result<Option<i8>> {
     match name {
@@ -333,13 +429,24 @@ fn one(s: &Session, board: usize, id: Option<u64>) -> Result<Tuning> {
     board_ref(s, board)?.tuning(id).cloned().ok_or_else(|| Error::Refused("the pattern is gone".into()))
 }
 
-cmd!(TUNING_SET, "pcb.tuning.set", "Tuning Pattern Properties", "Change a length tuning pattern and draw it again (`id`: the pattern or one of its tracks). `style` is \"accordion\", \"trombone\" or \"sawtooth\". `size` is \"auto\" (as new patterns have unless an `amplitude` or `spacing` was given when it was made) when the amplitude, space and number of bumps are worked out to reach the target, starting from amplitudes of four track widths (ten for a trombone) and spaces of three track widths, again at each change made here; it is \"manual\" when the amplitude and space are fixed. Giving an `amplitude` (how far the bumps stand out) or a `space` (copper to copper, between their legs) sets `size` to \"manual\" and keeps both values (the one given and the other as it was), so later target changes keep them and only change the number of bumps. Giving `size` \"auto\" works them out again, and must not be given with `amplitude` or `space` (leave them out); `size` \"manual\" without either keeps the size as it is. `corners` is \"rounded\", \"45\" or \"mitered_lines\" (45 degree lines), \"mitered_arcs\" or \"square\", `miter` the size of cut corners in percent of the distance between legs (0 is square, 50 the most). Accordion and sawtooth bumps alternate sides when `single_side` is false and there is room (a trombone is one wide U); `side` (\"left\" or \"right\" of its direction) moves them. The length comes from `target`, a net to `match_to` (as long as that net is now: give it again when that net changes), or `target_from: \"rules\"` (the longest net of its MatchedLengths rule); with `clip` false the bumps fill the run whatever the target, and `message` says how far from it that is; giving a target turns `clip` on again. `from` and `to` move or resize the run along its straight track, and round the bends it already goes round; what they leave out becomes plain track. `keep_run` true is for changing the height alone: the ends stay where they are and the bumps on the side they are on, and it takes what fits, even short of the target. The bumps keep the clearance rules. A pattern that goes round a bend gets bumps on each straight part of its run, and goes on over the straight track before and after it when it needs more room. An imported pattern that is short of its target keeps the length it has until its target or size is changed, and `short` says how much is missing; one with `clip` false keeps it too, until its target, size, run or `clip` is changed. Other corners or another style that have no room for that length are refused. `redrawn` is false when the bumps it has already do what is asked for. A change that has no room, or would miss the target, is refused with the reason and changes nothing. A MatchedLengths rule that could not be checked is named in `unchecked_lengths` with its reason and fix; when a target from the rules finds none, the refusal does too.", edits: true,
+cmd!(TUNING_SET, "pcb.tuning.set", "Tuning Pattern Properties", "Change a length tuning pattern and draw it again (`id`: the pattern or one of its tracks). `style` is \"accordion\", \"trombone\" or \"sawtooth\". `size` is \"auto\" (as new patterns have unless an `amplitude` or `spacing` was given when it was made) when the amplitude, space and number of bumps are worked out to reach the target, starting from amplitudes of four track widths (ten for a trombone) and spaces of three track widths, again at each change made here; it is \"manual\" when the amplitude and space are fixed. Giving an `amplitude` (how far the bumps stand out) or a `space` (copper to copper, between their legs) sets `size` to \"manual\" and keeps both values (the one given and the other as it was), so later target changes keep them and only change the number of bumps. Giving `size` \"auto\" works them out again, and must not be given with `amplitude` or `space` (leave them out); `size` \"manual\" without either keeps the size as it is. `corners` is \"rounded\", \"45\" or \"mitered_lines\" (45 degree lines), \"mitered_arcs\" or \"square\", `miter` the size of cut corners in percent of the distance between legs (0 is square, 50 the most). Accordion and sawtooth bumps alternate sides when `single_side` is false and there is room (a trombone is one wide U); `side` (\"left\" or \"right\" of its direction) moves them. The length comes from `target`, a net to `match_to` (as long as that net is now: give it again when that net changes), or `target_from: \"rules\"` (the longest net of its MatchedLengths rule); with `clip` false the bumps fill the run whatever the target, and `message` says how far from it that is; giving a target turns `clip` on again. `from` and `to` move or resize the run along its straight track, and round the bends it already goes round; what they leave out becomes plain track. `slide` moves the whole run that far along its track toward its end (negative: toward its start), with its length, side and shape, and stops where the straight track ends; moving only a pattern's own tracks (edit.move, pcb.drag) slides it the same way. Another `style` without an `amplitude` or `space` works out sizes that suit it (`size` \"auto\"), keeping the side and the net's length, and using free straight track beside the run if it needs to; when that has no room it is refused and the old bumps stay. `keep_run` true is for changing the height alone: the ends stay where they are and the bumps on the side they are on, and it takes what fits, even short of the target. The bumps keep the clearance rules. A pattern that goes round a bend gets bumps on each straight part of its run, and goes on over the straight track before and after it when it needs more room. An imported pattern that is short of its target keeps the length it has until its target or size is changed, and `short` says how much is missing; one with `clip` false keeps it too, until its target, size, run or `clip` is changed. Other corners or another style that have no room for that length are refused. `redrawn` is false when the bumps it has already do what is asked for. A change that has no room, or would miss the target, is refused with the reason and changes nothing. A MatchedLengths rule that could not be checked is named in `unchecked_lengths` with its reason and fix; when a target from the rules finds none, the refusal does too.", edits: true,
     example: json!({"board": 0, "id": 40, "amplitude": "0.8mm", "space": "0.3mm", "corners": "mitered_arcs", "miter": 35}),
     run: |s, v| {
         let a: SetArgs = params("pcb.tuning.set", v)?;
         let t = one(s, a.board, a.id)?;
         let id = t.id;
-        let settings = changed(board_ref(s, a.board)?, &t, &a)?;
+        if let Some(by) = &a.slide {
+            if a.from.is_some() || a.to.is_some() {
+                return Err(Error::Refused("`slide` moves the whole run: leave out `from` and `to`".into()));
+            }
+            return slide(s, a.board, &t, by.0 as f64);
+        }
+        let mut settings = changed(board_ref(s, a.board)?, &t, &a)?;
+        // Sizes belong to the style they were made for: another style works out its own.
+        let restyled = settings.style != t.settings.style && a.amplitude.is_none() && a.space.is_none();
+        if restyled && a.size.is_none() {
+            settings.size = TuningSize::Auto;
+        }
         let side = side(a.side.as_deref())?;
         let run = if a.from.is_some() || a.to.is_some() || a.keep_run {
             let base = t.lanes.first().and_then(|l| Some((l.base.first()?.a, l.base.last()?.b))).ok_or_else(|| Error::Refused("this pattern does not say what track it replaced".into()))?;
@@ -347,6 +454,10 @@ cmd!(TUNING_SET, "pcb.tuning.set", "Tuning Pattern Properties", "Change a length
         } else {
             None
         };
+        if restyled && settings.size == TuningSize::Auto && !a.keep_run {
+            let side = side.or_else(|| board_ref(s, a.board).ok().and_then(|b| pattern::side_of(b, &t)));
+            return restyle(s, a.board, &t, settings, run, side);
+        }
         // An auto pattern that a new tolerance makes too short or long is fitted again.
         let off = settings.size == TuningSize::Auto && settings.clip && settings.tolerance != t.settings.tolerance && {
             let length = longest(board_ref(s, a.board)?, &t);

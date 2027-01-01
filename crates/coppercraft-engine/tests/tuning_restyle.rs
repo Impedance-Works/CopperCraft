@@ -1,0 +1,64 @@
+//! Another style for a placed pattern: sizes that suit it, the same side and net length.
+
+use super::tuning_patterns::{board, faults, joined, line, pad, session};
+use coppercraft_engine::Session;
+use coppercraft_model::Id;
+use coppercraft_model::pcb::Kind;
+use serde_json::json;
+
+/// 60 mm of straight track with small sawtooth bumps of a typed size that make it 64 mm.
+fn placed() -> (Session, u64) {
+    let mut s = session();
+    pad(&mut s, "a", "A", 0.0, 0.0);
+    pad(&mut s, "b", "A", 60.0, 0.0);
+    line(&mut s, "A", (0.0, 0.0), (60.0, 0.0));
+    let r = s.run("pcb.route.tune_length", json!({"net": "A", "target": "64mm", "from": ["5mm", 0], "to": ["30mm", 0]})).unwrap();
+    let id = r["tuned"][0]["patterns"][0].as_u64().unwrap();
+    s.run("pcb.tuning.set", json!({"id": id, "style": "sawtooth", "amplitude": "0.6mm", "space": "0.3mm"})).unwrap();
+    s.undo.clear();
+    (s, id)
+}
+
+fn length(s: &Session) -> i64 {
+    coppercraft_drc::net_length(board(s), board(s).net("A").unwrap())
+}
+
+/// Whether the bumps stand above the track, and below it.
+fn sides(s: &Session, id: u64) -> (bool, bool) {
+    let b = board(s);
+    let ys: Vec<i64> = b.lane_items(&b.tuning(Id(id)).unwrap().lanes[0]).filter_map(|i| if let Kind::Track { a, .. } = i.kind { Some(a.y) } else { None }).collect();
+    (ys.iter().any(|y| *y > 100_000), ys.iter().any(|y| *y < -100_000))
+}
+
+#[test]
+fn another_style_gets_its_own_sizes_and_keeps_the_side_and_the_length() {
+    let (mut s, id) = placed();
+    let (was, side, copper) = (length(&s), sides(&s, id), board(&s).items.clone());
+    for style in ["trombone", "accordion", "sawtooth"] {
+        s.run("pcb.tuning.set", json!({"id": id, "style": style})).unwrap_or_else(|e| panic!("{style}: {e}"));
+        assert!((length(&s) - was).abs() < 30_000, "{style}: {} was {was}", length(&s));
+        let now = sides(&s, id);
+        assert!(now.0 == side.0 && now.1 == side.1, "{style}: sides {now:?} were {side:?}");
+        let t = board(&s).tuning(Id(id)).unwrap();
+        assert_eq!(t.settings.target, Some(64_000_000), "the target stays");
+        joined(board(&s), id);
+        assert!(faults(&mut s).is_empty(), "{style}: {:?}", faults(&mut s));
+    }
+    for _ in 0..3 {
+        s.run("edit.undo", json!({})).unwrap();
+    }
+    assert_eq!(board(&s).items, copper);
+}
+
+#[test]
+fn a_style_with_no_room_keeps_the_old_bumps_and_says_how_much_is_missing() {
+    let (mut s, id) = placed();
+    // Copper just beyond the sawtooth, the whole way along: no room for a trombone's height.
+    let up = sides(&s, id).0;
+    let y = if up { 1.2 } else { -1.2 };
+    line(&mut s, "B", (0.5, y), (59.5, y));
+    let copper = board(&s).items.clone();
+    let e = s.run("pcb.tuning.set", json!({"id": id, "style": "trombone"})).unwrap_err().to_string();
+    assert!(e.contains("trombone") && e.contains("stays as it was") && e.contains("mm"), "{e}");
+    assert_eq!(board(&s).items, copper);
+}

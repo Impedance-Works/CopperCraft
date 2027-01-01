@@ -10,6 +10,7 @@ mod lay;
 mod old;
 pub mod pattern;
 mod redraw;
+mod slide;
 mod runs;
 mod search;
 mod shape;
