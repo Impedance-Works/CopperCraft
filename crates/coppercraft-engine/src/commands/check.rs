@@ -264,6 +264,12 @@ fn erc_marked(p: &Project, opts: &ErcOptions, honour_markers: bool) -> Vec<ErcVi
     for (si, sheet) in p.sheets.iter().enumerate() {
         // The sheet's pin ends in a grid: each wire tests only the pins near it, in pin order.
         let here: Vec<(&(String, String), &PinInfo)> = pins.iter().filter(|(_, pi)| pi.sheet == si).collect();
+        // A junction or power port on a pin says the wire over it is meant to join it.
+        let marks: Vec<Point> = sheet.items.iter().filter_map(|i| match &i.kind {
+            sch::Kind::Junction { at } => Some(*at),
+            sch::Kind::PowerPort(x) => Some(x.at),
+            _ => None,
+        }).collect();
         let grid = RectGrid::from_entries(10_160_000, here.iter().enumerate().map(|(i, (_, pi))| (i, Rect::new(pi.at, pi.at))).collect());
         for item in &sheet.items {
             let sch::Kind::Wire { points, .. } = &item.kind else { continue };
@@ -285,10 +291,15 @@ fn erc_marked(p: &Project, opts: &ErcOptions, honour_markers: bool) -> Vec<ErcVi
             });
             let ends = |i: usize| points.iter().any(|v| v.distance(here[i].1.at) <= CONTACT_REACH);
             // A bigger part's pins the wire runs past join its net too. Pins it ends on, pins a marker
-            // waives, and pins that share a name (a row of GND), are meant.
+            // waives, pins with a junction or power port on them, and pins that share a name (a row
+            // of GND), are meant.
+            let settled = |i: usize| {
+                let ((d, n), pi) = here[i];
+                marks.iter().any(|m| m.distance(pi.at) <= ROUNDING) && net.is_some_and(|w| netlist.net_of(d, n) == Some(w))
+            };
             for part in near.chunk_by(|&x, &y| here[x].0.0 == here[y].0.0) {
                 let d = &here[part[0]].0.0;
-                let over: Vec<_> = part.iter().filter(|&&i| !ends(i) && !waived_pin(here[i].1, "wire_over_pin")).map(|&i| here[i]).collect();
+                let over: Vec<_> = part.iter().filter(|&&i| !ends(i) && !waived_pin(here[i].1, "wire_over_pin") && !settled(i)).map(|&i| here[i]).collect();
                 let one_name = part.len() > 1 && !here[part[0]].1.name.is_empty() && part.iter().all(|&i| here[i].1.name == here[part[0]].1.name);
                 if over.is_empty() || one_name || pin_counts[d.as_str()] < 3 {
                     continue;
@@ -297,7 +308,7 @@ fn erc_marked(p: &Project, opts: &ErcOptions, honour_markers: bool) -> Vec<ErcVi
                 let (names, first) = (names.join(", "), over[0]);
                 let net = netlist.net_of(d, &first.0.1).unwrap_or("its net");
                 let items = std::iter::once(SchRef { sheet: si, id: item.id.0, pin: None }).chain(over.iter().map(|((_, n), pi)| pref(d, n, pi))).collect();
-                out.push(ErcViolation { kind: "wire_over_pin", message: format!("a wire runs over {names} without ending there, which joins {} to net {net}", if over.len() == 1 { "it" } else { "them" }), fix: format!("move the wire clear of {names} (sch.connect detours on its own), or give it a corner on each pin that belongs on {net} (sch.wire.vertex with split: true, `index` the segment that crosses the pin, counted from 0, and `to` the pin's end)"), at: Some(first.1.at), items, ..Default::default() });
+                out.push(ErcViolation { kind: "wire_over_pin", message: format!("a wire runs over {names} without ending there, which joins {} to net {net}", if over.len() == 1 { "it" } else { "them" }), fix: format!("move the wire clear of {names} (sch.connect detours on its own), put a junction or power port on each pin that belongs on {net}, or give it a corner on each pin that belongs on {net} (sch.wire.vertex with split: true, `index` the segment that crosses the pin, counted from 0, and `to` the pin's end)"), at: Some(first.1.at), items, ..Default::default() });
             }
             for (i, &x) in near.iter().enumerate() {
                 let ((d, a), pa) = here[x];

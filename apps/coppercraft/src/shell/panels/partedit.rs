@@ -974,7 +974,7 @@ impl Shell {
             }
         } else {
             bar.push(text("Wizard", "Work the footprint out from the datasheet's package numbers (IPC-7351B)", "part.wizard"));
-            bar.push(text("Fit Courtyard", "A courtyard 0.25 mm around the pads and silk (part.courtyard.fit)", "part.courtyard.fit"));
+            bar.push(text("Fit Courtyard", "A courtyard 0.25 mm around the pads and body outline (part.courtyard.fit)", "part.courtyard.fit"));
             if !coppercraft_parts::datasheet::recorded_pads(part).is_empty() {
                 let (cell, run) = text("Datasheet", "Outline the manufacturer's recommended land pattern over the pads and list the differences in Messages (part.compare_land_pattern)", "part.compare_land_pattern");
                 bar.push((cell.on(self.pn.pe.land), if self.pn.pe.land { Act::HideLand } else { run }));
