@@ -2,12 +2,13 @@
 //! that hover, clicks, double-clicks and drags read.
 
 use super::cover::Cover;
-use super::{LayerLook, PadSide, board_side, layer_of, placed_kind, seen_kind, seg_dist, shape, show_special, text_ring};
+use super::{LayerLook, PadSide, SHOW_BODIES, board_side, layer_of, placed_kind, seen_kind, seg_dist, shape, show_special, text_ring};
 use coppercraft_model::geom::{Coord, Point, Rect, ring_area};
 use coppercraft_model::{Id, Shared};
 use coppercraft_model::flip::Flip;
 use coppercraft_model::pcb::{Board, Component, Item, Kind, Layer, NetId};
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 
 /// The outlines that are expensive to build when picking on a dense board. Their geometry
 /// depends on the committed board; the filter and layers are applied at query time.
@@ -275,7 +276,10 @@ pub struct Under {
     pub item: Option<u64>,
     rank: u8,
     /// Within reach, but not under the pointer itself.
-    miss: bool,
+    pub miss: bool,
+    /// A whole part taken where nothing of it is drawn: only its courtyard, or a layer that is not
+    /// shown, reaches here. A click takes it, a drag does not.
+    pub bare: bool,
     size: f64,
     /// With all layers shown, how it stands among lines and pads, and how high its layer is painted.
     zone: Zone,
@@ -412,7 +416,22 @@ impl Scan<'_> {
         let k = &*self.pads.see(k);
         let l = layer_of(k);
         let seen = (self.look.on)(Some(k)) && (self.look.drawn)(k) && (self.look.shown)(l) && hit(k, text, self.q, self.tol) && !self.hidden(l);
-        seen.then(|| Under { id, item, rank: self.rank(k), miss: !hit(k, text, self.q, 0), size: size(k), zone: self.zone(k), height: self.height(l) })
+        seen.then(|| Under { id, item, rank: self.rank(k), miss: !hit(k, text, self.q, 0), size: size(k), zone: self.zone(k), height: self.height(l), bare: false })
+    }
+
+    /// Whether the point is inside the body of `c` as it is drawn: what its pads, silkscreen and
+    /// drawn 3D bodies go round. Lines of other layers, as a courtyard, do not widen it.
+    fn on_body(&self, c: &Component, placed: &[(u64, Kind)]) -> bool {
+        let drawn = placed.iter().filter(|(_, k)| {
+            let solid = matches!(k, Kind::Pad(_)) || matches!(layer_of(k), Layer::TopOverlay | Layer::BottomOverlay | Layer::Copper(_));
+            solid && (self.look.drawn)(k) && (self.look.shown)(layer_of(k))
+        });
+        let mut rings: Vec<_> = drawn.filter_map(|(_, k)| shape::item_rings(&self.pads.see(k), 0)).flatten().collect();
+        let xf = c.placement.xf();
+        let bodies = c.footprint.bodies.iter().filter(|b| b.outline.len() > 2 && SHOW_BODIES.load(Ordering::Relaxed));
+        let shown = bodies.filter(|b| (self.look.shown)(if xf.mirror { b.layer.other_side(self.flip) } else { b.layer }));
+        rings.extend(shown.map(|b| b.outline.iter().map(|p| xf.apply(*p)).collect::<Vec<_>>()));
+        !rings.is_empty() && shape::near(&shape::hull(&rings), self.q, 0)
     }
 
     /// Part `c` and its own primitives.
@@ -425,7 +444,7 @@ impl Scan<'_> {
         }
         let silk = if c.bottom() { Layer::BottomOverlay } else { Layer::TopOverlay };
         let zone = if self.side == Some(c.bottom()) { Zone::Near } else { Zone::Other };
-        let whole = Under { id: c.id.0, item: None, rank: self.near_side(c.bottom()), miss: !body(0), size: ring_area(&part.body.ring).abs(), zone, height: self.height(silk) };
+        let whole = Under { id: c.id.0, item: None, rank: self.near_side(c.bottom()), miss: !body(0), size: ring_area(&part.body.ring).abs(), zone, height: self.height(silk), bare: false };
         let placed: Vec<(u64, Kind)> = c.footprint.items.iter().map(|i| (i.id.0, seen_kind(c, &i.kind, self.flip, show_special()))).collect();
         let text = |id: u64| part.texts.iter().find(|t| t.0 == id).map(|t| &t.1);
         let shows = |(id, k): &(u64, Kind)| (self.look.shown)(layer_of(k)) && (!self.look.single || hit(&self.pads.see(k), text(*id), self.q, self.tol));
@@ -435,6 +454,8 @@ impl Scan<'_> {
             (self.look.drawn)(&k) && (self.look.shown)(layer_of(&k)) && hit(&k, text(*id), self.q, 0) && !self.hidden(layer_of(&k))
         };
         let covered = self.hidden(silk) && !placed.iter().any(piece);
+        let bare = !placed.iter().any(piece) && !self.on_body(c, &placed);
+        let whole = Under { bare, ..whole };
         if on && !covered && (self.look.on)(None) && (placed.iter().any(shows) || (placed.is_empty() && !self.look.single)) {
             out.push(whole);
         }
@@ -447,7 +468,7 @@ impl Scan<'_> {
             // the lines drawn round it, are the part first.
             out.extend(self.see(c.id.0, Some(*id), k, text).and_then(|u| match k {
                 Kind::Pad(_) | Kind::Text(_) | Kind::Via(_) if whole.miss || !u.miss => Some(u),
-                _ => (!covered).then_some(Under { size: whole.size + 1.0, item: u.item, ..whole }),
+                _ => (!covered).then_some(Under { size: whole.size + 1.0, item: u.item, bare: u.miss && whole.bare, ..whole }),
             }));
         }
     }

@@ -399,14 +399,14 @@ mod tests {
 
     /// A bottom track along y = 10 under something on the top layer, and what a drag across the
     /// empty part of it over the track does: a box, or it takes the track along.
-    fn drag_over(top: Option<pcb::Kind>, single: bool) -> bool {
+    fn drag_over(top: Option<pcb::Kind>, single: bool, off: f64) -> bool {
         let mut s = shell(DocKind::Pcb);
         let track = pcb::Kind::Track { layer: pcb::Layer::Copper(1), a: mm(0.0, 10.0), b: mm(20.0, 10.0), width: 250_000 };
         let board = &mut s.session.project.boards[0];
         board.items.push(item(901, track).into());
         top.into_iter().for_each(|k| board.items.push(item(902, k).into()));
         s.pn.show.single = single;
-        s.drag_begin(mm(10.0, 10.0), 100_000);
+        s.drag_begin(mm(10.0, 10.0 + off), 100_000);
         let boxed = s.opts.boxsel.is_some();
         s.drag_end(mm(12.0, 13.0));
         let moved = !matches!(s.session.project.boards[0].items.iter().find(|i| i.id.0 == 901).map(|i| &i.kind), Some(pcb::Kind::Track { a, .. }) if *a == mm(0.0, 10.0));
@@ -419,12 +419,38 @@ mod tests {
         let outline = vec![mm(0.0, 0.0), mm(20.0, 0.0), mm(20.0, 20.0), mm(0.0, 20.0)];
         let polygon = coppercraft_model::geom::Polygon { outline: outline.clone(), holes: vec![] };
         let pour = |fill: Vec<_>| pcb::Kind::Pour(pcb::Pour { name: "GND".into(), layer: pcb::Layer::Copper(0), outline: outline.clone(), net: None, order: 0, remove_islands: false, settings: Default::default(), fill: fill.into(), poured: 0 });
-        assert!(drag_over(Some(pour(vec![polygon.clone()])), false), "a poured pour");
-        assert!(drag_over(Some(pcb::Kind::Region { layer: pcb::Layer::Copper(0), kind: pcb::RegionKind::Copper, polygon }), false), "a copper region");
-        assert!(drag_over(None, true), "in single layer mode the other layer is not there to take");
+        assert!(drag_over(Some(pour(vec![polygon.clone()])), false, 0.0), "a poured pour");
+        assert!(drag_over(Some(pcb::Kind::Region { layer: pcb::Layer::Copper(0), kind: pcb::RegionKind::Copper, polygon }), false, 0.0), "a copper region");
+        assert!(drag_over(None, true, 0.0), "in single layer mode the other layer is not there to take");
         // Nothing is painted, so the track is in sight and drags.
-        assert!(!drag_over(Some(pour(vec![])), false), "an unpoured pour");
-        assert!(!drag_over(None, false), "the track alone");
+        assert!(!drag_over(Some(pour(vec![])), false, 0.0), "an unpoured pour");
+        assert!(!drag_over(None, false, 0.0), "the track alone");
+        // Just beside the track: on an empty board it is still taken, over a pour it is not.
+        assert!(!drag_over(None, false, 0.18), "a near miss on empty board");
+        assert!(drag_over(Some(pour(vec![])), false, 0.18), "a near miss over a pour");
+    }
+
+    #[test]
+    fn a_part_drags_by_its_body_and_not_by_its_courtyard() {
+        use pcb::{Layer, Pad, PadShape};
+        let pad = |x: f64| pcb::Kind::Pad(Pad { name: "1".into(), at: mm(x, 0.0), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: mm(1.0, 1.0), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None });
+        let yard = |a: (f64, f64), b: (f64, f64)| pcb::Kind::Track { layer: Layer::Mechanical(14), a: mm(a.0, a.1), b: mm(b.0, b.1), width: 50_000 };
+        let items = [pad(-2.0), pad(2.0), yard((-6.0, -6.0), (6.0, -6.0)), yard((6.0, 6.0), (-6.0, 6.0))];
+        let footprint = pcb::Footprint { items: items.into_iter().zip(1..).map(|(k, n)| item(n, k)).collect(), ..Default::default() };
+        let placement = coppercraft_model::geom::BoardPlacement { at: mm(10.0, 10.0), rotation: 0.0, mirror: false };
+        let part = pcb::Component { part: Default::default(), id: coppercraft_model::Id(900), origin: None, designator: "U1".into(), placement, footprint, params: vec![], unique_id: String::new(), locked: false };
+        let boxed = |y: f64| {
+            let mut s = shell(DocKind::Pcb);
+            s.session.project.boards[0].components.push(part.clone().into());
+            s.drag_begin(mm(10.0, y), 100_000);
+            let boxed = s.opts.boxsel.is_some();
+            s.drag_end(mm(12.0, y + 3.0));
+            assert_eq!(boxed, s.session.project.boards[0].components[0].placement.at == mm(10.0, 10.0), "a drag is a box or a move");
+            boxed
+        };
+        assert!(!boxed(10.0), "between its pads");
+        assert!(boxed(14.0), "inside the courtyard only");
+        assert!(!boxed(16.0), "on the courtyard line, which is drawn");
     }
 
     #[test]
