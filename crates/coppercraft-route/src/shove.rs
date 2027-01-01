@@ -31,7 +31,11 @@ fn is45(a: Point, b: Point) -> bool {
 fn repair(f: &Field, pts: &[Point], force_last: bool, slack: f64) -> Option<Vec<Point>> {
     let n = pts.len().checked_sub(1)?;
     let bad: Vec<bool> = (0..n).map(|i| !f.clear(pts[i], pts[i + 1]) || (force_last && i + 1 == n && !is45(pts[i], pts[i + 1]))).collect();
-    let (Some(mut i0), Some(mut i1)) = (bad.iter().position(|b| *b), bad.iter().rposition(|b| *b)) else { return Some(pts.to_vec()) };
+    let (Some(mut i0), Some(mut i1)) = (bad.iter().position(|b| *b), bad.iter().rposition(|b| *b)) else {
+        let mut out = pts.to_vec();
+        out.dedup();
+        return Some(out);
+    };
     while i0 > 0 && !f.clear(pts[i0], pts[i0]) {
         i0 -= 1;
     }

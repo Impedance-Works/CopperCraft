@@ -180,6 +180,7 @@ View
     Mixed Sim                                   view.toolbars.mixed_sim
     Customize...                                view.toolbars.customize
   Status Bar                                    view.status_bar
+  Frame Times                                   view.frame_times
   Command Status                                view.command_status
   ---
   Grids
