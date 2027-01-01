@@ -72,6 +72,22 @@ fn an_older_project_gets_the_boxes_back_on_open_without_writing() {
 }
 
 #[test]
+fn a_sheet_imported_alone_gets_its_boxes_back_on_open() {
+    let b = Bench::new("template-frames-alone");
+    let original = b.prj.with_file_name("Main.SchDoc");
+    with_template(&original);
+    let mut s = b.session();
+    s.run("project.import_altium", json!({"path": original})).unwrap();
+    let now = items(&s);
+    as_older(&mut s);
+    let file = b.root.join("alone/L.ccprj");
+    s.run("project.save", json!({"path": file, "overwrite": true})).unwrap();
+    let mut s = b.session();
+    s.run("project.open", json!({"path": file})).unwrap();
+    assert_eq!(items(&s), now);
+}
+
+#[test]
 fn a_text_edited_since_the_older_import_stays_as_it_is() {
     let b = Bench::new("template-frames-edited");
     with_template(&b.prj.with_file_name("Main.SchDoc"));

@@ -64,12 +64,20 @@ pub fn may_need_boxes(p: &Project) -> bool {
 /// sheets that may need it, from `prj`, the project file of the copy kept of what was imported.
 /// What cannot be read is left as it is. How many texts got a box.
 pub fn box_again_from(ours: &mut Project, prj: &Path) -> usize {
-    let Ok(text) = std::fs::read(prj) else { return 0 };
-    let parsed = crate::prj::Prj::parse(&String::from_utf8_lossy(&text));
+    let Ok(bytes) = std::fs::read(prj) else { return 0 };
+    let whole = crate::ext(prj) == "prjpcb";
+    let text = String::from_utf8_lossy(&bytes);
+    let parsed = if whole { crate::prj::Prj::parse(&text) } else { crate::prj::Prj::parse("") };
     let mut scratch = Project::new(&prj.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
     parsed.apply(&mut scratch);
     let dir = prj.parent().unwrap_or(Path::new("."));
-    let docs: Vec<_> = parsed.documents().iter().map(|d| crate::document(dir, d)).filter(|p| crate::ext(p) == "schdoc" && p.is_file()).collect();
+    let docs: Vec<_> = if whole {
+        parsed.documents().iter().map(|d| crate::document(dir, d)).filter(|p| crate::ext(p) == "schdoc" && p.is_file()).collect()
+    } else if crate::ext(prj) == "schdoc" && prj.is_file() {
+        vec![prj.to_path_buf()]
+    } else {
+        vec![]
+    };
     let names = crate::document_names(dir, &docs);
     let mut done = 0;
     for k in 0..ours.sheets.len() {
