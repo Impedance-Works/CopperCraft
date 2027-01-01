@@ -33,16 +33,26 @@ impl Report {
     }
 }
 
-/// The UTC date and time parts of Unix time `secs`, as `DD/MM/YY` and `HH:MM`.
-fn parts_at(secs: u64) -> (String, String) {
-    let d = coppercraft_model::date::date_of(secs as i64);
-    (format!("{}/{}/{}", &d[8..10], &d[5..7], &d[2..4]), format!("{:02}:{:02}", secs % 86400 / 3600, secs % 3600 / 60))
+/// The date as `DD/MM/YY` and the time as `HH:MM` of Unix time `secs` at UTC offset `offset`
+/// seconds, the way Altium's file headers write them.
+pub(crate) fn parts_at(secs: u64, offset: i64) -> (String, String) {
+    let local = secs as i64 + offset;
+    let d = coppercraft_model::date::date_of(local);
+    let day = local.rem_euclid(86400);
+    (format!("{}/{}/{}", &d[8..10], &d[5..7], &d[2..4]), format!("{:02}:{:02}", day / 3600, day % 3600 / 60))
 }
 
-/// The date as `DD/MM/YY` and the time as `HH:MM` (UTC), the way Altium's file headers write them.
+/// The date as `DD/MM/YY` and the time as `HH:MM` on the user's clock, as Altium's file headers
+/// write them.
 pub(crate) fn now_parts() -> (String, String) {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    parts_at(secs)
+    parts_at(secs, coppercraft_model::date::local_offset(secs as i64))
+}
+
+/// The revision every output header and drawing shows: the project's `Revision` parameter
+/// (the engine sets it from version control), or "-" when there is none.
+pub(crate) fn revision(project: &Project) -> String {
+    coppercraft_model::param(&project.params, "Revision").filter(|r| !r.is_empty()).unwrap_or("-").to_string()
 }
 
 pub use coppercraft_model::date::{date_from_epoch_days, today};
@@ -238,9 +248,7 @@ fn generate(out: &Output, project: &Project, board_index: Option<usize>, variant
             let mut files: Vec<String> = ctx.drawn.written(board, bi, &ctx.beside, &own).into_iter().map(|p| p.name).collect();
             let jobs: Vec<&str> = ctx.beside.iter().filter_map(|(_, k)| if let Kind::GerberJob(g) = k { Some(g.stem.as_str()) } else { None }).collect();
             files.extend(if ctx.beside.is_empty() { vec![s.stem.as_str()] } else { jobs }.into_iter().map(|stem| coppercraft_gerber::job(board, stem, &[]).0));
-            let all = ctx.drawn.of(board, bi, &own);
-            let drills: Vec<&Plot> = all.iter().filter(|p| p.name.ends_with(".drl")).collect();
-            vec![(file_name(&s.file, "readme.txt", ctx), crate::fabnotes::readme(board, &drills, &files).into_bytes())]
+            vec![(file_name(&s.file, "readme.txt", ctx), crate::fabnotes::readme(board, &files).into_bytes())]
         }
         Kind::SchematicPdf(_) if project.sheets.is_empty() => {
             warnings.push("no schematic sheets, so no schematic PDF (add sheets with sch.sheet.add, or turn this output off)".into());
@@ -563,10 +571,10 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn the_header_date_and_time_are_both_utc() {
-        assert_eq!(parts_at(1_798_156_800), ("25/12/26".to_string(), "00:00".to_string()));
-        assert_eq!(parts_at(1_798_156_800 + 86_399), ("25/12/26".to_string(), "23:59".to_string()));
-        assert_eq!(parts_at(1_798_156_800 + 86_400), ("26/12/26".to_string(), "00:00".to_string()));
+    fn the_header_date_and_time_are_local() {
+        assert_eq!(parts_at(1_798_156_800, 9 * 3600), ("25/12/26".to_string(), "09:00".to_string()));
+        assert_eq!(parts_at(1_798_156_800, -12 * 3600), ("24/12/26".to_string(), "12:00".to_string()));
+        assert_eq!(parts_at(1_798_156_800 + 86_399, 9 * 3600), ("25/12/26".to_string(), "08:59".to_string()));
     }
 
     #[test]

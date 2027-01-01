@@ -322,6 +322,19 @@ fn bill_from_lines(mut all: Vec<&Line>, s: &BomSettings, warnings: &mut Vec<Stri
     Bill { table: (columns.iter().map(|c| split_column(c).0.to_string()).collect(), rows), lines, findings }
 }
 
+/// The header block above Altium's pick and place table.
+pub(crate) fn pnp_header(project: &Project, revision: &str, variant: Option<&str>, date: &str, time: &str, units: Units) -> String {
+    let unit = match units {
+        Units::Mm => "mm",
+        Units::Mil => "mil",
+    };
+    let mut out = String::new();
+    let _ = writeln!(out, "\"CopperCraft Pick and Place Locations\"\n\"{}\"\n\"{}\"\n\"File Design Information:\"\n", project.name, "=".repeat(121));
+    let _ = writeln!(out, "\"Date:       {date}\"\n\"Time:       {time}\"\n\"Revision:   {revision}\"");
+    let _ = writeln!(out, "\"Variant:    {}\"\n\"Units used: {unit}\"\n", variant.filter(|v| !v.is_empty()).unwrap_or("No variations"));
+    out
+}
+
 pub(crate) fn pnp(project: &Project, board: &Board, variant: Option<&str>, s: &PnpSettings, warnings: &mut Vec<String>) -> Result<String> {
     let (columns, rows) = pnp_table(project, board, variant, s, warnings)?;
     if !s.is_altium() {
@@ -329,14 +342,7 @@ pub(crate) fn pnp(project: &Project, board: &Board, variant: Option<&str>, s: &P
     }
     // Altium's Pick Place file: a header block, then every field in quotes.
     let (date, time) = crate::run::now_parts();
-    let unit = match s.units {
-        Units::Mm => "mm",
-        Units::Mil => "mil",
-    };
-    let mut out = String::new();
-    let _ = writeln!(out, "\"CopperCraft Pick and Place Locations\"\n\"{}\"\n\"{}\"\n\"File Design Information:\"\n", project.name, "=".repeat(121));
-    let _ = writeln!(out, "\"Date:       {date}\"\n\"Time:       {time}\"\n\"Revision:   Not in VersionControl\"");
-    let _ = writeln!(out, "\"Variant:    {}\"\n\"Units used: {unit}\"\n", variant.filter(|v| !v.is_empty()).unwrap_or("No variations"));
+    let mut out = pnp_header(project, &crate::run::revision(project), variant, &date, &time, s.units);
     for r in std::iter::once(columns).chain(rows) {
         out.push_str(&r.iter().map(|f| format!("\"{}\"", f.replace('"', "\"\""))).collect::<Vec<_>>().join(","));
         out.push('\n');
