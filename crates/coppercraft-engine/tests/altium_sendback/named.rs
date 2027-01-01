@@ -225,6 +225,46 @@ fn another_copy_of_the_design_takes_what_the_first_sent() {
     _ = std::fs::remove_dir_all(dir);
 }
 
+/// Two projects from one import: new objects made and sent in one arrive in the other beside its
+/// own work, for each kind that can be added to a sheet or board.
+#[test]
+fn new_objects_come_in_beside_another_projects_work() {
+    for what in ["track", "part", "via", "pour"] {
+        let (mut one, dir) = begun(&format!("new-object-{what}"));
+        let file = dir.join("one/S.ccprj");
+        run(&mut one, "project.save", json!({"path": file, "overwrite": true}));
+        let mut two = coppercraft_engine::session();
+        two.altium_originals = Some(dir.join("kept"));
+        run(&mut two, "project.open", json!({"path": file}));
+        let count = |s: &Session| match what {
+            "track" => s.project.boards[0].items.iter().filter(|i| matches!(i.kind, pcb::Kind::Track { .. })).count(),
+            "part" => s.project.sheets.iter().flat_map(|sh| &sh.items).filter(|i| matches!(&i.kind, sch::Kind::Component(c) if c.designator == "R9")).count(),
+            "via" => s.project.boards[0].items.iter().filter(|i| matches!(i.kind, pcb::Kind::Via(_))).count(),
+            _ => s.project.boards[0].items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pour(_))).count(),
+        };
+        let was = count(&two);
+        match what {
+            "track" => run(&mut one, "pcb.place.line", json!({"board": 0, "layer": 0, "points": [["40mm", "20mm"], ["45mm", "20mm"]], "width": "0.2mm"})),
+            "part" => {
+                res(&mut one, 0, "R9", 1000, 6000);
+                run(&mut one, UPDATE, json!({}));
+            }
+            "via" => run(&mut one, "pcb.place.via", json!({"board": 0, "at": ["50mm", "20mm"], "diameter": "0.6mm", "hole": "0.3mm"})),
+            _ => run(&mut one, "pcb.pour.add", json!({"board": 0, "layer": "top", "points": [["5mm", "5mm"], ["20mm", "5mm"], ["20mm", "15mm"], ["5mm", "15mm"]]})),
+        };
+        run(&mut one, "project.save", json!({}));
+        send(&mut one, &dir);
+        run(&mut two, "sch.set_param", json!({"designator": "R1", "name": "Value", "value": "47k"}));
+        run(&mut two, RELOAD, json!({"keep": true}));
+        assert_eq!(count(&two), was + 1, "{what}");
+        assert!(part(&two, "R1").unwrap().params.iter().any(|p| p.name == "Value" && p.value == "47k"), "{what}");
+        if what == "part" {
+            assert!(two.project.boards[0].components.iter().any(|c| c.designator == "R9"), "{what}");
+        }
+        _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// A refused export writes no file.
 #[test]
 fn a_refused_export_changes_no_file() {

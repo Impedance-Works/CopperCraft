@@ -9,6 +9,7 @@ use crate::commands::add_existing::each_id;
 use coppercraft_model::pcb::{Board, Item, Kind, Net, NetId};
 use coppercraft_model::variant::PartRef;
 use coppercraft_model::{Id, Project, Shared, sch};
+use coppercraft_vcs::{pcb_object, sch_object};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -209,6 +210,99 @@ impl Saved {
             v.overrides.extend(set);
         }
     }
+}
+
+/// Take out of `base`, Altium's files as an export left them, the objects that export made and
+/// `ours` never had: they come in from Altium as new, rather than as deleted here. `made` are the
+/// ids the export made, and `export_next` is past all of them.
+pub(crate) fn drop_not_ours(base: &mut Project, imported: &Project, ours: &Project, made: &[u64], export_next: u64) -> HashSet<u64> {
+    let ids = |p: &Project| {
+        let mut out = HashSet::new();
+        each_id(&mut p.clone(), &mut |i| { out.insert(i.0); });
+        out
+    };
+    let (imported_ids, made): (HashSet<u64>, HashSet<u64>) = (ids(imported), made.iter().copied().collect());
+    let mut here: HashMap<u64, (Id, String)> = HashMap::new();
+    for s in &ours.sheets {
+        for i in &s.items {
+            here.insert(i.id.0, (s.id, sch_object(&i.kind).to_string()));
+        }
+    }
+    for b in &ours.boards {
+        for i in b.items.iter().chain(&b.shelved) {
+            here.insert(i.id.0, (b.id, pcb_object(&i.kind).to_string()));
+        }
+        for c in &b.components {
+            here.insert(c.id.0, (b.id, "component".to_string()));
+            for i in &c.footprint.items {
+                here.insert(i.id.0, (b.id, format!("footprint:{}", pcb_object(&i.kind))));
+            }
+        }
+    }
+    for m in &ours.models {
+        here.insert(m.id.0, (Id(0), "model".to_string()));
+    }
+    let next = ours.next_id.max(1);
+    let drop_it = |id: Id, doc: Id, kind: &str| {
+        made.contains(&id.0)
+            && !imported_ids.contains(&id.0)
+            && match here.get(&id.0) {
+                None => id.0 >= next,
+                Some((d, k)) => *d != doc || k.as_str() != kind || next < export_next,
+            }
+    };
+    let mut gone = HashSet::new();
+    for s in &mut base.sheets {
+        let doc = s.id;
+        s.items.retain(|i| {
+            let drop = drop_it(i.id, doc, sch_object(&i.kind));
+            if drop {
+                gone.insert(i.id.0);
+            }
+            !drop
+        });
+    }
+    for b in &mut base.boards {
+        let b = &mut **b;
+        let doc = b.id;
+        b.items.retain(|i| {
+            let drop = drop_it(i.id, doc, pcb_object(&i.kind));
+            if drop {
+                gone.insert(i.id.0);
+            }
+            !drop
+        });
+        b.shelved.retain(|i| {
+            let drop = drop_it(i.id, doc, pcb_object(&i.kind));
+            if drop {
+                gone.insert(i.id.0);
+            }
+            !drop
+        });
+        b.components.retain(|c| {
+            let drop = drop_it(c.id, doc, "component");
+            if drop {
+                gone.insert(c.id.0);
+                gone.extend(c.footprint.items.iter().map(|i| i.id.0));
+            }
+            !drop
+        });
+        b.stripped.retain(|s| !gone.contains(&s.id.0));
+        b.own_settings.retain(|s| !gone.contains(&s.id.0));
+        b.prune_keepout_kinds();
+        if let Some(w) = imported.boards.iter().find(|x| x.id == b.id) {
+            let had: HashSet<String> = w.nets.iter().map(|n| n.name.clone()).collect();
+            only_used(b, &had);
+        }
+    }
+    base.models.retain(|m| {
+        let drop = drop_it(m.id, Id(0), "model");
+        if drop {
+            gone.insert(m.id.0);
+        }
+        !drop
+    });
+    gone
 }
 
 /// How the objects of one document are put back.
