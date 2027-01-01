@@ -984,7 +984,7 @@ mod tests {
 
     #[test]
     fn variant_flags_take_part_in_the_variant_comparison() {
-        use coppercraft_model::variant::PartRef;
+        use coppercraft_model::variant::StoredVariant;
         let base = vec![StoredVariant { name: "Lite".into(), ..Default::default() }];
         for flag in 0..3 {
             let mut ours = base.clone();

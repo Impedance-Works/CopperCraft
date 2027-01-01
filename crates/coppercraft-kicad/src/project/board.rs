@@ -376,7 +376,8 @@ pub(super) fn import(root: &Node, src: &Source, out: &mut Imported) -> Result<()
         let gone: BTreeSet<String> = all.iter().filter(|d| given(d).and_then(|v| v.dnp).unwrap_or_else(|| off.contains(*d))).cloned().collect();
         let flagged = |f: fn(&BoardVar) -> Option<bool>| -> Vec<PartRef> { all.iter().filter(|d| given(d).and_then(f) == Some(true)).cloned().map(PartRef::Legacy).collect() };
         let overrides = read.fields.iter().filter(|f| f.0 == name).map(|(_, d, p)| (PartRef::Legacy(d.clone()), p.clone())).collect();
-        named.push(StoredVariant { name, not_fitted: gone.into_iter().map(PartRef::Legacy).collect(), not_in_bom: flagged(|v| v.not_in_bom), not_in_pos_files: flagged(|v| v.not_in_pos_files), overrides, active: false, ..Default::default() });
+        let (not_in_bom, not_in_pos_files) = (flagged(|v| v.not_in_bom), flagged(|v| v.not_in_pos_files));
+        named.push(StoredVariant { name, not_fitted: gone.into_iter().map(PartRef::Legacy).collect(), not_in_bom, not_in_pos_files, overrides, active: false, ..Default::default() });
     }
     if !off.is_empty() {
         out.info.push(format!("{} parts marked Do not populate are not fitted in the variant {VARIANT}", off.len()));

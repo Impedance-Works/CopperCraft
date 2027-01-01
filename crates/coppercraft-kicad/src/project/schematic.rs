@@ -650,7 +650,7 @@ fn unit_flags(v: &Node, designator: &str, ch: &mut Changes) {
     if designator.is_empty() {
         return;
     }
-    for (word, list) in [("in_bom", &mut ch.not_in_bom), ("in_pos_files", &mut ch.not_in_pos_files), ("on_board", &mut ch.on_board)] {
+    for (word, list) in [("in_bom", &mut ch.not_in_bom), ("in_pos_files", &mut ch.not_in_pos_files), ("on_board", &mut ch.not_on_board)] {
         if let Some(x) = child_text(v, word) {
             list.insert(designator.to_string(), x == "no");
         }
@@ -749,7 +749,7 @@ fn variants(tree: &Tree, placed: &[Vec<Placed>], texts: &[Texts], settings: &Val
                         let [no_bom, no_pos, no_board] = sheet_flags(u, name);
                         if no_bom { ch.not_in_bom.insert(designator.to_string(), true); }
                         if no_pos { ch.not_in_pos_files.insert(designator.to_string(), true); }
-                        if no_board { ch.on_board.insert(designator.to_string(), true); }
+                        if no_board { ch.not_on_board.insert(designator.to_string(), true); }
                     }
                 }
                 for v in &unit.variants {
@@ -818,10 +818,10 @@ fn variants(tree: &Tree, placed: &[Vec<Placed>], texts: &[Texts], settings: &Val
             }
         }
     }
-    for (name, Changes { off: fit, not_in_bom, not_in_pos_files, on_board, values }) in changes {
+    for (name, Changes { off: fit, not_in_bom, not_in_pos_files, not_on_board, values }) in changes {
         let mut gone: BTreeSet<String> = fit.into_iter().filter(|(d, off)| *off && !d.is_empty()).map(|(d, _)| d).collect();
         let flagged = |m: BTreeMap<String, bool>| -> Vec<PartRef> { m.into_iter().filter(|(_, excluded)| *excluded).map(|(d, _)| PartRef::Legacy(d)).collect() };
-        let (bom, pos, board) = (flagged(not_in_bom), flagged(not_in_pos_files), flagged(on_board));
+        let (bom, pos, board) = (flagged(not_in_bom), flagged(not_in_pos_files), flagged(not_on_board));
         let overrides: Vec<(PartRef, Param)> = values.into_iter().map(|((d, _), p)| (PartRef::Legacy(d), p)).collect();
         match out.project.variants.iter_mut().find(|v| v.name == name) {
             Some(v) => {
@@ -831,7 +831,8 @@ fn variants(tree: &Tree, placed: &[Vec<Placed>], texts: &[Texts], settings: &Val
                 v.not_fitted.extend(more);
                 v.overrides.extend(overrides);
                 for (list, extra) in [(&mut v.not_in_bom, bom), (&mut v.not_in_pos_files, pos), (&mut v.not_on_board, board)] {
-                    list.extend(extra.into_iter().filter(|r| !list.contains(r)));
+                    let more: Vec<PartRef> = extra.into_iter().filter(|r| !list.contains(r)).collect();
+                    list.extend(more);
                 }
             }
             None => {

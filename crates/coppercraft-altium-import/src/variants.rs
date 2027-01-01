@@ -455,7 +455,6 @@ pub fn patch(file: &[u8], was: &[Built], now: &[Built]) -> (Vec<u8>, Vec<String>
         Err(_) => out.chars().flat_map(|c| u8::try_from(c).map_or_else(|_| c.to_string().into_bytes(), |b| vec![b])).collect(),
     };
     left.extend(flags);
-    left.extend(flags);
     (bytes, left)
 }
 
