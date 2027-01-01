@@ -148,7 +148,6 @@ mod reset_designators;
 mod place_more;
 mod docs;
 mod drag;
-mod drag_check;
 mod follow;
 mod resize;
 pub use resize::{Handle, edge_points, frame};
