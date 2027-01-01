@@ -1091,6 +1091,12 @@ fn delete(doc: &mut SchDoc, kids: &[Vec<usize>], gone: &[usize]) -> usize {
     del.len()
 }
 
+/// Records in /Additional name their owners in their own table. Whether one does not say so: it
+/// would point at a /FileHeader object, so the numbering of those is left as it is.
+pub(crate) fn owned_elsewhere(doc: &SchDoc) -> bool {
+    doc.additional.as_ref().is_some_and(|a| a.records.iter().any(|r| r.owner_index().is_some() && r.get_bool("OWNERINDEXADDITIONALLIST") != Some(true)))
+}
+
 /// The warning for a part written without some of CopperCraft's changes to it.
 fn left_out(file: &str, c: &Component, what: &[&str]) -> Option<String> {
     (!what.is_empty()).then(|| format!("{file}: part {} was written back, but not {} (Altium's copy keeps its own: change it there)", c.designator, what.join(" or ")))
@@ -1159,9 +1165,7 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
     // New items that nothing on the sheet is like.
     let mut alone = vec![];
     let mut later = Later::default();
-    // Records in /Additional name their owners in their own table. One that does not say so would
-    // point at a /FileHeader object: leave the numbering be.
-    let owned_elsewhere = doc.additional.as_ref().is_some_and(|a| a.records.iter().any(|r| r.owner_index().is_some() && r.get_bool("OWNERINDEXADDITIONALLIST") != Some(true)));
+    let owned_elsewhere = owned_elsewhere(doc);
     // Parts with another in their place, by item: each is drawn anew, under the unique id it has,
     // and its records go with the deleted ones.
     let is_replaced = |it: &Item| {
@@ -1356,7 +1360,8 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
             *map.entry("FileHeader".into()).or_default() += n;
         }
     }
-    let lies: BTreeMap<(String, usize), usize> = reference.items.iter().enumerate().filter_map(|(n, it)| Some((key(it)?, n))).collect();
+    let template = crate::sch::of_template(&before[1..]);
+    let lies: BTreeMap<(String, usize), usize> = older::order(&reference.items, sheet.imported, &template).enumerate().filter_map(|(n, it)| Some((key(it)?, n))).collect();
     let restacked = super::stacking::changed(&sheet.items, |n, it| key(it).filter(|_| !again.contains_key(&n)).and_then(|k| lies.get(&k).copied()));
     if !restacked.is_empty() {
         stuck.entry("changes to what is drawn over what").or_default().extend(restacked);
