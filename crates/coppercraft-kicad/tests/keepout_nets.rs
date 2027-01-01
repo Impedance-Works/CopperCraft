@@ -4,7 +4,7 @@
 mod common;
 use common::*;
 use coppercraft_model::geom::{Point, Polygon, mm, pt};
-use coppercraft_model::pcb::{self, Board, Edge, KeepOutKinds, KeptOut, Layer, Net, NetId, RegionKind};
+use coppercraft_model::pcb::{self, Board, Edge, KeepOutKinds, KeepOutOwner, KeptOut, Layer, Net, NetId, RegionKind};
 use coppercraft_model::{Id, Project};
 
 fn item(id: u64, net: Option<NetId>, kind: pcb::Kind) -> pcb::Item {
@@ -40,8 +40,8 @@ fn mixed() -> Project {
         area(11, Layer::Copper(0), None, 30.0),
     ];
     let kinds = vec![
-        KeepOutKinds { id: Id(7), kinds: vec![KeptOut::Track] },
-        KeepOutKinds { id: Id(9), kinds: vec![KeptOut::Via, KeptOut::Copper] },
+        KeepOutKinds { id: Id(7), kinds: vec![KeptOut::Track], owner: KeepOutOwner::Board },
+        KeepOutKinds { id: Id(9), kinds: vec![KeptOut::Via, KeptOut::Copper], owner: KeepOutOwner::Board },
     ];
     project(items, kinds)
 }
@@ -97,7 +97,6 @@ fn net_specific_keepouts_round_trip_as_named_areas_and_custom_rules() {
     assert_eq!(kinds(two.id), [KeptOut::Via, KeptOut::Copper]);
     let ordinary = areas.iter().find(|i| i.net.is_none()).expect("the ordinary keepout");
     assert!(b.keepout_kinds.iter().all(|k| k.id != ordinary.id), "an ordinary keepout keeps out everything");
-    std::fs::remove_dir_all(dir).ok();
 }
 
 /// The `items_not_allowed` violations kicad-cli reports for the board `p` written as `tag`.
@@ -111,14 +110,13 @@ fn kicad_not_allowed(cli: &std::path::Path, p: &Project, tag: &str) -> Vec<Strin
     assert!(!out.contains("Failed to load"), "kicad-cli pcb drc could not load the board: {out}");
     let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&report).unwrap_or_else(|_| panic!("{out}"))).unwrap();
     let found = json["violations"].as_array().unwrap().iter().filter(|v| v["type"] == "items_not_allowed").map(|v| v["description"].as_str().unwrap_or("").to_string()).collect();
-    std::fs::remove_dir_all(dir).ok();
     found
 }
 
 /// One keepout for VDD with one track inside, of either VDD (allowed) or SIG (forbidden).
 fn one_track(net: NetId) -> Project {
     let track = item(8, Some(net), pcb::Kind::Track { layer: Layer::Copper(0), a: pt(mm(11.0), mm(14.0)), b: pt(mm(17.0), mm(14.0)), width: mm(0.25) });
-    project(vec![area(7, Layer::Copper(0), Some(NetId(0)), 10.0), track], vec![KeepOutKinds { id: Id(7), kinds: vec![KeptOut::Track] }])
+    project(vec![area(7, Layer::Copper(0), Some(NetId(0)), 10.0), track], vec![KeepOutKinds { id: Id(7), kinds: vec![KeptOut::Track], owner: KeepOutOwner::Board }])
 }
 
 #[test]
@@ -131,4 +129,38 @@ fn kicad_lets_the_allowed_net_in_the_keepout_and_keeps_the_other_out() {
     assert!(allowed.is_empty(), "VDD was kept out: {allowed:?}");
     let forbidden = kicad_not_allowed(&cli, &one_track(NetId(1)), "keepout-forbidden");
     assert!(!forbidden.is_empty(), "SIG was allowed through the keepout");
+}
+
+/// A part's keepout can have the id of a board keepout (a footprint keeps its library's item ids),
+/// and copies of an imported part share their ids.
+#[test]
+fn a_shared_keepout_id_leaves_each_keepout_its_own_setting() {
+    let part = |id: u64, x: f64, keepout: pcb::Item| {
+        let footprint = pcb::Footprint { items: vec![keepout], ..Default::default() };
+        let placement = coppercraft_model::geom::BoardPlacement { at: pt(mm(x), 0), ..Default::default() };
+        pcb::Component { id: Id(id), origin: None, designator: format!("U{id}"), placement, footprint, params: vec![], unique_id: String::new(), locked: false, part: String::new() }
+    };
+    // Whether the board's keepout, then each part's, keeps tracks and vias out, as read back.
+    let read_back = |p: &Project, tag: &str| {
+        let dir = temp_dir(tag);
+        let files = coppercraft_kicad::write_project(p, &dir, "keepout").unwrap();
+        let back = coppercraft_kicad::project::import_project(&files.boards[0]).unwrap().project;
+        std::fs::remove_dir_all(dir).ok();
+        let b = &back.boards[0];
+        let takes = |part, i: &pcb::Item| [KeptOut::Track, KeptOut::Via].map(|k| pcb::keeps_out(b.kept_out(part, i.id), k));
+        let board: Vec<_> = b.items.iter().filter(|i| i.is_keepout()).map(|i| takes(None, i)).collect();
+        let parts: Vec<_> = b.components.iter().flat_map(|c| c.footprint.items.iter().filter(|i| i.is_keepout()).map(move |i| takes(Some(c.id), i))).collect();
+        (board, parts)
+    };
+    let of = |part: u64, kind| KeepOutKinds { id: Id(7), kinds: vec![kind], owner: KeepOutOwner::Component(Id(part)) };
+    let shared = || area(7, Layer::Copper(0), None, 0.0);
+    // The board's keeps everything out; two copies of a part, and then two other footprints, have its id.
+    let mut p = project(vec![area(7, Layer::Copper(0), None, 5.0)], vec![of(20, KeptOut::Via), of(21, KeptOut::Via)]);
+    p.boards[0].components = vec![part(20, 20.0, shared()).into(), part(21, 35.0, shared()).into()];
+    assert_eq!(read_back(&p, "keepout-copies"), (vec![[true, true]], vec![[false, true], [false, true]]));
+    p.boards[0].keepout_kinds = vec![of(20, KeptOut::Via), of(21, KeptOut::Track)];
+    assert_eq!(read_back(&p, "keepout-two"), (vec![[true, true]], vec![[false, true], [true, false]]));
+    // And the board's for some kinds leaves a part's for everything as it was.
+    p.boards[0].keepout_kinds = vec![KeepOutKinds { owner: KeepOutOwner::Board, ..of(0, KeptOut::Via) }];
+    assert_eq!(read_back(&p, "keepout-board"), (vec![[false, true]], vec![[true, true], [true, true]]));
 }

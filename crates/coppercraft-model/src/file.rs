@@ -405,7 +405,7 @@ fn board_text(board: &pcb::Board) -> Result<String, Error> {
         doc.line("stripped", x)?;
     }
     let mut kinds: Vec<&pcb::KeepOutKinds> = board.keepout_kinds.iter().collect();
-    kinds.sort_by_key(|k| k.id);
+    kinds.sort_by_key(|k| (k.id, k.owner));
     for k in kinds {
         doc.line("keepout_kinds", k)?;
     }
@@ -745,6 +745,11 @@ fn parse_merged_sheet(text: &str, path: &str) -> Result<(sch::Sheet, Was), Error
 }
 
 fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
+    Ok(parse_board_noting(text, path)?.0)
+}
+
+/// The board, and the ids [`pcb::Board::own_keepout_kinds`] dropped.
+fn parse_board_noting(text: &str, path: &str) -> Result<(pcb::Board, Vec<Id>), Error> {
     let (h, lines): (BoardHeader, Vec<BoardLine>) = parse_doc(text, BOARD_FORMAT, path)?;
     let mut b = pcb::Board { id: h.id, name: h.name, file: h.file, schematic_constraints: h.schematic_constraints, imported: h.imported, stackup: h.stackup, layer_pairs: h.layer_pairs, not_held: h.not_held, ..Default::default() };
     let mut old_rooms = vec![];
@@ -796,6 +801,7 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
         let mut fit = fit.into_iter();
         b.tunings.retain(|_| fit.next() == Some(true));
     }
+    let dropped = b.own_keepout_kinds();
     // The outer layers always have their pads: older versions could leave a flag there.
     if !b.stripped.is_empty() {
         let cu: Vec<pcb::Layer> = b.stack.layers.iter().filter(|l| matches!(l.kind, pcb::StackKind::Signal | pcb::StackKind::Plane)).filter_map(|l| l.layer).collect();
@@ -804,7 +810,7 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
         }
         b.stripped.retain(|s| !s.layers.is_empty());
     }
-    Ok(b)
+    Ok((b, dropped))
 }
 
 /// Parse a `.ccprj` and the documents it lists, relative to its folder `dir`.
@@ -833,7 +839,8 @@ fn parse_project(read: Read, dir: &Path, header: &str, header_name: &str) -> Res
             },
             ProjectLine::Board(r) => match read_text_if_present(read, dir, &r.path)? {
                 Some(text) => {
-                    let board = parse_board(&text, &r.path)?;
+                    let (board, dropped) = parse_board_noting(&text, &r.path)?;
+                    p.unowned_kinds.extend(dropped.into_iter().map(|id| (board.name.clone(), id)));
                     listed.push(Listed { what: "board", at: p.boards.len(), path: r.path, own: board.id, id: r.id });
                     p.boards.push(board.into());
                     found += 1;
@@ -1298,7 +1305,11 @@ pub fn open_with(file: &Path, read: Read) -> Result<Project, Error> {
     let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let mut p = match tag.split_once(' ').map(|(k, _)| k) {
         Some("ccsch") => Project { name: stem, sheets: vec![parse_sheet(&text, &name)?.into()], ..Default::default() },
-        Some("ccpcb") => Project { name: stem, boards: vec![parse_board(&text, &name)?.into()], ..Default::default() },
+        Some("ccpcb") => {
+            let (board, dropped) = parse_board_noting(&text, &name)?;
+            let unowned_kinds = dropped.into_iter().map(|id| (board.name.clone(), id)).collect();
+            Project { name: stem, boards: vec![board.into()], unowned_kinds, ..Default::default() }
+        }
         _ => {
             let mut p = parse_project(read, &dir_of(file), &text, &name)?;
             // One that cannot be read does not keep the design from opening: `project.open` warns.

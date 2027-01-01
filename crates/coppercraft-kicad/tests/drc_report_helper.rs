@@ -65,7 +65,6 @@ exit 0"#);
     let report = dir.join("drc.json");
     let json = drc_report(&cli, &board, &report, &["--severity-all"]);
     assert_eq!(json["violations"].as_array().unwrap().len(), 0);
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
@@ -94,7 +93,6 @@ exec sleep 5"#);
         .expect("run kill")
         .success();
     assert!(!alive, "the kicad-cli child {pid} was not reaped");
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
@@ -111,7 +109,6 @@ exit 3"#);
     });
     assert!(said.contains("failed") && said.contains("3") && said.contains("board could not be checked"), "{said}");
     assert!(report.is_file(), "the report written by the failed run is kept");
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
@@ -127,7 +124,6 @@ exit 0"#);
         let _ = drc_report_within(&cli, &board, &report, &[], Duration::from_secs(5));
     });
     assert!(said.contains("could not load") && said.contains("Failed to load board"), "{said}");
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
@@ -143,7 +139,6 @@ fn a_stale_report_is_removed_before_the_run() {
     });
     assert!(said.contains("wrote no report") && said.contains("drc.json"), "{said}");
     assert!(!report.exists(), "the stale report was left behind");
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
@@ -158,7 +153,6 @@ exit 0"#);
         let _ = drc_report_within(&cli, &board, &report, &[], Duration::from_secs(5));
     });
     assert!(said.contains("not JSON (or is incomplete)") && said.contains("drc.json"), "{said}");
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
@@ -175,7 +169,6 @@ exec sleep 5"#);
     });
     assert!(said.contains("timed out") && said.contains("incomplete report") && said.contains("drc.json"), "{said}");
     assert!(started.elapsed() < Duration::from_secs(5), "helper did not time out: {:?}", started.elapsed());
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
@@ -191,7 +184,6 @@ fn a_hung_child_with_no_report_times_out() {
     });
     assert!(said.contains("timed out") && said.contains("no report") && said.contains("drc.json"), "{said}");
     assert!(started.elapsed() < Duration::from_secs(5), "helper did not time out: {:?}", started.elapsed());
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
@@ -208,7 +200,6 @@ exec sleep 5"#);
     });
     assert!(said.contains("timed out") && said.contains("incomplete report") && said.contains("drc.json"), "{said}");
     assert!(started.elapsed() < Duration::from_secs(5), "helper did not time out: {:?}", started.elapsed());
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
@@ -225,7 +216,6 @@ exec sleep 5"#);
     });
     assert!(said.contains("timed out") && said.contains("incomplete report") && said.contains("drc.json"), "{said}");
     assert!(started.elapsed() < Duration::from_secs(5), "helper did not time out: {:?}", started.elapsed());
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
@@ -244,7 +234,6 @@ exec sleep 5"#);
     });
     assert!(said.contains("timed out") && said.contains("incomplete report") && said.contains("drc.json"), "{said}");
     assert!(started.elapsed() < Duration::from_secs(5), "helper did not time out: {:?}", started.elapsed());
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
@@ -259,7 +248,6 @@ exit 0"#);
     let report = dir.join("drc.json");
     let json = drc_report_within(&cli, &board, &report, &[], Duration::from_secs(5));
     assert_eq!(json["violations"][0]["type"], "later");
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
@@ -273,7 +261,6 @@ exit 0"#);
     let report = dir.join("drc.json");
     let json = drc_report_within(&cli, &board, &report, &[], Duration::from_secs(10));
     assert_eq!(json["violations"].as_array().unwrap().len(), 0);
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
@@ -293,7 +280,6 @@ exit 0"#);
     assert_eq!(json["violations"].as_array().unwrap().len(), 0);
     assert_eq!(std::fs::read_to_string(dir.join("save-flag")).unwrap(), "1");
     assert_eq!(std::fs::read_to_string(&board).unwrap(), "saved board");
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
@@ -308,7 +294,6 @@ exit 0"#);
         let _ = drc_report_within(&cli, &board, &report, &[], Duration::from_secs(5));
     });
     assert!(said.contains("not JSON (or is incomplete)") && said.contains("violations") && said.contains("drc.json"), "{said}");
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
@@ -325,7 +310,6 @@ exit 0"#);
         let _ = drc_report_within(&cli, &board, &report, &[], Duration::from_secs(5));
     });
     assert!(said.contains("not JSON (or is incomplete)") && said.contains("violations") && said.contains("drc.json"), "{said}");
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
@@ -342,7 +326,6 @@ exit 0"#);
         let _ = drc_report_within(&cli, &board, &report, &[], Duration::from_secs(5));
     });
     assert!(said.contains("not JSON (or is incomplete)") && said.contains("drc.json"), "{said}");
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
@@ -359,7 +342,6 @@ exit 3"#);
         let _ = drc_report_within(&cli, &board, &report, &[], Duration::from_secs(5));
     });
     assert!(said.contains("failed") && said.contains("3") && said.contains("board could not be checked"), "{said}");
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
@@ -379,7 +361,6 @@ fn a_syntactically_valid_report_with_the_wrong_structure_fails() {
             let _ = drc_report_within(&cli, &board, &report, &[], Duration::from_secs(5));
         });
         assert!(said.contains("not JSON (or is incomplete)") && said.contains("violations") && said.contains("drc.json"), "{text}: {said}");
-        std::fs::remove_dir_all(dir).ok();
     }
 }
 
@@ -400,7 +381,6 @@ exit 4"#);
         let _ = drc_report_within(&cli, &board, &report, &["--refill-zones", "--save-board"], Duration::from_secs(5));
     });
     assert!(said.contains("failed") && said.contains("4") && said.contains("could not save board"), "{said}");
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
@@ -422,5 +402,4 @@ exec sleep 5"#);
     assert!(said.contains("timed out") && said.contains("complete report") && said.contains("drc.json"), "{said}");
     assert!(started.elapsed() < Duration::from_secs(5), "helper did not time out: {:?}", started.elapsed());
     assert_eq!(std::fs::read_to_string(&board).unwrap(), "saved board");
-    std::fs::remove_dir_all(dir).ok();
 }

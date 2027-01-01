@@ -6,15 +6,12 @@ use coppercraft_altium::pcb::{OutlineVertex, PcbDoc, Primitive, PropRecord, Reco
 use coppercraft_altium_import::import;
 use coppercraft_altium_import::writeback::render_new;
 use coppercraft_model::Project;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const MIL: i32 = 10_000;
 
-fn folder(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("coppercraft-keepout-kinds-{}", std::process::id())).join(name);
-    std::fs::remove_dir_all(&dir).ok();
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn folder(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(name).tempdir().unwrap()
 }
 
 fn read(dir: &Path, doc: &PcbDoc) -> Project {
@@ -27,7 +24,7 @@ fn read(dir: &Path, doc: &PcbDoc) -> Project {
 fn there_and_back(name: &str, p: &Project) -> (PcbDoc, Project) {
     let (files, _) = render_new(p).unwrap();
     let doc = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
-    let back = read(&folder(name), &doc);
+    let back = read(folder(name).path(), &doc);
     (doc, back)
 }
 
@@ -97,7 +94,7 @@ fn a_keepout_keeps_out_the_same_kinds_of_object() {
     let doc = keepouts();
     let was = kept_out(&doc);
     assert_eq!((was.len(), was.iter().map(|k| k.1).collect::<std::collections::BTreeSet<_>>().len()), (16, 16), "each its own kinds");
-    let p = read(&folder("keepouts"), &doc);
+    let p = read(folder("keepouts").path(), &doc);
     let (now, back) = there_and_back("keepouts-back", &p);
     assert_eq!(kept_out(&now), was);
     assert_eq!(kept_out(&there_and_back("keepouts-twice", &back).0), was);

@@ -143,8 +143,8 @@ fn distinct_ids(docs: &[SchDoc]) -> usize {
 /// in an export of its own over the files of the one before.
 #[test]
 fn parts_added_in_one_export_after_another_have_ids_of_their_own() {
-    let dir = std::env::temp_dir().join(format!("cc-new-sheet-records-{}", std::process::id()));
-    _ = std::fs::remove_dir_all(&dir);
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     let mut p = Project::new("P");
     p.sheets.push(sheet("Top", vec![Kind::Junction { at: pt(0, 0) }]).into());
     let mut from = dir.join("0");
@@ -168,7 +168,6 @@ fn parts_added_in_one_export_after_another_have_ids_of_their_own() {
     }
     // A part, its two pins and their id parameters, designator, two parameters and two footprints.
     assert_eq!([counts[1] - counts[0], counts[2] - counts[1]], [10, 10]);
-    _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Altium keeps no pin ids in a library.

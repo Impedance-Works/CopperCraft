@@ -414,6 +414,7 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         let warnings: Vec<String> = s.project_lib_path().filter(|f| f.is_file()).and_then(|f| coppercraft_parts::cclib::load(&f).err().map(|e| format!("cannot read {}: {e}. Its parts are not loaded, and saving is refused while the design uses parts: mend the file or move it elsewhere", f.display()))).into_iter()
             .chain(s.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok()).and_then(|f| coppercraft_model::change_order::load(&f).err().map(|e| format!("cannot read the change orders: {e}. The design is open without them: mend {} or move it elsewhere", coppercraft_model::change_order::path_of(&f).display()))))
             .chain(coppercraft_model::file::missing_pictures(&s.project).into_iter().map(|(file, on)| missing_picture(&file, &on)))
+            .chain(s.project.unowned_kinds.iter().map(|(board, id)| format!("board {board}: different keepouts share id {}, so the saved choice of what one of them keeps out is not used: each of them keeps everything out", id.0)))
             .chain(unmatched.into_iter().map(|(v, n)| format!("variant {v} names {n}, which is no part of the design: that entry applies to nothing (design.check lists it)")))
             .chain(s.project.models.iter().filter(|m| m.missing()).map(|m| format!("the file of 3D model {} is missing (models/{}.step in the project's folder): its parts are drawn with a plain body. Put the file back and open the project again, or give the parts another model", m.name, m.sha256())))
             .chain(clashes)
@@ -628,6 +629,7 @@ cmd!(EDIT_DELETE, "edit.delete", "Delete", "Delete `items`, or the selection. On
             b.items.retain(|i| !gone.contains(&i.id) && !drops.contains(&i.id));
             b.components.retain(|c| !gone.contains(&c.id));
             b.arrays.retain(|a| !gone.contains(&a.id));
+            b.prune_keepout_kinds();
             n += before - b.items.len() - b.components.len() - b.arrays.len();
             removed.insert(board, gone.union(&drops).copied().collect());
         }

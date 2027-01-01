@@ -8,7 +8,7 @@ use crate::import::{child_text, pin_hidden};
 use crate::sexpr::Node;
 use crate::slit::bridged;
 use coppercraft_model::geom::{Arc, Point, Polygon, distance_to_segment, mm, pt, ring_area};
-use coppercraft_model::pcb::{Item, KeepOutKinds, KeptOut, Kind, Layer, NetId, Pour, PourConnect, PourSettings, RegionKind};
+use coppercraft_model::pcb::{Item, KeepOutKinds, KeepOutOwner, KeptOut, Kind, Layer, NetId, Pour, PourConnect, PourSettings, RegionKind};
 
 /// A pour with what of its KiCad zone waits for the others.
 struct Zone {
@@ -234,7 +234,9 @@ impl Cx<'_> {
                 }
                 let it = self.item(&uuid, Kind::Region { layer: frame.map_or(layer, |f| f.layer(layer)), polygon, kind }, net);
                 if !kinds.is_empty() {
-                    self.keepouts.push(KeepOutKinds { id: it.id, kinds: kinds.clone() });
+                    // A part's id is not known here: [`Cx::footprint`] names it.
+                    let owner = if frame.is_none() { KeepOutOwner::Board } else { KeepOutOwner::Unknown };
+                    self.keepouts.push(KeepOutKinds { id: it.id, kinds: kinds.clone(), owner });
                 }
                 out.push(it);
             }

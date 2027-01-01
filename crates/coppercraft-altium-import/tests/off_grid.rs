@@ -93,8 +93,8 @@ fn a_wire_drawn_to_a_pin_off_the_grid_ends_on_the_pin() {
         }
         p.sheets.push(s.into());
     }
-    let dir = std::env::temp_dir().join(format!("coppercraft-off-grid-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     std::fs::create_dir_all(&dir).unwrap();
     export_new(&p, &dir).unwrap();
     for file in ["Top.SchDoc", "New.SchDoc"] {
@@ -127,7 +127,6 @@ fn a_wire_drawn_to_a_pin_off_the_grid_ends_on_the_pin() {
         std::fs::write(dir.join(name), bytes).unwrap();
     }
     let back = coppercraft_altium_import::import(&prj).unwrap().project;
-    std::fs::remove_dir_all(&dir).unwrap();
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
     assert_eq!(nets(&edited).len(), 2 * PAIRS as usize);
     assert_eq!(nets(&back), nets(&edited));
