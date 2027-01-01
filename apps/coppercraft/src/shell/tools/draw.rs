@@ -12,6 +12,10 @@ impl Shell {
         if self.tune_move(now) || self.poly_move(now) {
             return;
         }
+        if self.st.entry_drag.is_some() {
+            self.entry_drag_preview(now);
+            return;
+        }
         let Some(start) = self.drag else { return };
         let d = self.drag_delta(start, now);
         let plain = !self.ssnap.keep;
@@ -87,6 +91,7 @@ impl Shell {
                 view::sheet_entry(p, xf, symbol, entry, true);
             }
             if self.tool == Tool::Select
+                && self.st.entry_drag.is_none()
                 && let Some((_, _, _, symbol, entry)) = self.selected_sheet_entry()
             {
                 view::sheet_entry(p, xf, symbol, entry, true);

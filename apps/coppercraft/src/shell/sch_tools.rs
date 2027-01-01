@@ -171,6 +171,15 @@ pub(super) struct SelectedEntry {
     edits: u64,
 }
 
+#[derive(Clone)]
+pub(super) struct EntryDrag {
+    sheet: usize,
+    symbol: u64,
+    index: usize,
+    name: String,
+    from: (sch::Side, Coord),
+}
+
 pub struct State {
     pub tool: Option<Tool>,
     port: String,
@@ -180,6 +189,8 @@ pub struct State {
     /// The sheet a new sheet symbol stands for.
     child: Option<usize>,
     pub(super) selected_entry: Option<SelectedEntry>,
+    /// The sheet entry being dragged, if any.
+    pub(super) entry_drag: Option<EntryDrag>,
     /// A designator or comment text selected on its own.
     pub(super) part_text: Option<super::panels::part_text::Picked>,
     /// The document the right-click menu was opened on, and the object under the click.
@@ -223,7 +234,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        Self { tool: None, port: "Port1".into(), port_io: 0, entry: "Entry1".into(), entry_io: 1, child: None, selected_entry: None, part_text: None, menu: None, hierarchy_parents: Default::default(), text: "Text".into(), dir: 0, harness_type: "SPI".into(), harness_signals: "SCK, MOSI, MISO, CS".into(), harness_side: 0, harness_entry: "SIG1".into(), harness_name: String::new(), frame_text: "Note text".into(), pset_name: String::new(), pset_class: "Power".into(), pair_neg: false, no_erc_rule: 0, blanket_pairs: false, blanket_imp: String::new(), smart: Default::default(), count: 4, step: [0, -100], cols: 1, col_step: 100, increment: 1, direction: 0, fit: true, paste_ghost: None, array_ghost: None, sheet_sync: None }
+        Self { tool: None, port: "Port1".into(), port_io: 0, entry: "Entry1".into(), entry_io: 1, child: None, selected_entry: None, entry_drag: None, part_text: None, menu: None, hierarchy_parents: Default::default(), text: "Text".into(), dir: 0, harness_type: "SPI".into(), harness_signals: "SCK, MOSI, MISO, CS".into(), harness_side: 0, harness_entry: "SIG1".into(), harness_name: String::new(), frame_text: "Note text".into(), pset_name: String::new(), pset_class: "Power".into(), pair_neg: false, no_erc_rule: 0, blanket_pairs: false, blanket_imp: String::new(), smart: Default::default(), count: 4, step: [0, -100], cols: 1, col_step: 100, increment: 1, direction: 0, fit: true, paste_ghost: None, array_ghost: None, sheet_sync: None }
     }
 }
 
@@ -724,6 +735,74 @@ impl Shell {
         if self.engine("sch.sheet_entry.set", params).is_some() {
             self.st.selected_entry = Some(SelectedEntry { sheet, symbol: id, index, edits: self.session.edits });
         }
+    }
+
+    /// Start dragging the sheet entry under the press, which `select_sheet_entry` has just selected.
+    pub(super) fn start_entry_drag(&mut self, start: Point) {
+        let Some((sheet, symbol, index, name, from)) = self.selected_sheet_entry().map(|(sheet, symbol, index, _, entry)| (sheet, symbol, index, entry.name.clone(), (entry.side, entry.offset))) else { return };
+        self.st.entry_drag = Some(EntryDrag { sheet, symbol, index, name, from });
+        (self.drag, self.drag_view) = (Some(start), None);
+    }
+
+    fn entry_drag_spot(&self, sheet: usize, symbol: u64, raw: Point) -> Option<(sch::Side, Coord)> {
+        let (id, _, entry) = self.sch_entry_placement(sheet, raw)?;
+        (id == symbol).then_some((entry.side, entry.offset))
+    }
+
+    fn entry_drag_key(side: sch::Side, offset: Coord) -> Point {
+        Point { x: offset, y: match side { sch::Side::Left => 0, sch::Side::Right => 1, sch::Side::Top => 2, sch::Side::Bottom => 3 } }
+    }
+
+    /// Show a dragged sheet entry at pointer point `now`, refusing a place another entry has.
+    pub(super) fn entry_drag_preview(&mut self, now: Point) {
+        let Some((sheet, symbol, from, name)) = self.st.entry_drag.as_ref().map(|d| (d.sheet, d.symbol, d.from, d.name.clone())) else { return };
+        self.opts.preview_plain = false;
+        let Some((side, offset)) = self.entry_drag_spot(sheet, symbol, now) else {
+            (self.drag_view, self.opts.drag_refused, self.opts.drag_feedback) = (None, None, None);
+            return;
+        };
+        if (side, offset) == from {
+            (self.drag_view, self.opts.drag_refused, self.opts.drag_feedback) = (None, None, None);
+            return;
+        }
+        let key = Self::entry_drag_key(side, offset);
+        if self.opts.drag_refused == Some(key) {
+            return;
+        }
+        if self.opts.drag_refused.is_none() && self.drag_view.as_ref().is_some_and(|v| v.0 == key) {
+            return;
+        }
+        let params = json!({"sheet": sheet, "id": symbol, "entry": name, "side": side, "offset": offset});
+        match self.session.preview_with_result("sch.sheet_entry.move", params) {
+            Ok((p, _)) => {
+                (self.drag_view, self.opts.drag_refused, self.opts.drag_feedback) = (Some((key, p)), None, None);
+            }
+            Err(e) => {
+                self.opts.drag_refused = Some(key);
+                self.opts.drag_feedback = Some(super::tools::LengthFeedback::refusal(e.to_string()));
+            }
+        }
+    }
+
+    /// Finish dragging a sheet entry at pointer point `end`: one move command, or a refusal there.
+    pub(super) fn finish_entry_drag(&mut self, end: Point) {
+        let Some(drag) = self.st.entry_drag.take() else { return };
+        self.drag = None;
+        self.opts.drag_text = None;
+        (self.opts.drag_refused, self.opts.drag_feedback) = (None, None);
+        let view = self.drag_view.take();
+        let Some((side, offset)) = self.entry_drag_spot(drag.sheet, drag.symbol, end) else { return };
+        if (side, offset) == drag.from {
+            return;
+        }
+        let params = json!({"sheet": drag.sheet, "id": drag.symbol, "entry": drag.name, "side": side, "offset": offset});
+        let (sheet, symbol, index) = (drag.sheet, drag.symbol, drag.index);
+        self.drag_view = view.filter(|v| v.0 == Self::entry_drag_key(side, offset));
+        self.engine_job("sch.sheet_entry.move", params, move |shell, result| {
+            if result.is_some() {
+                shell.st.selected_entry = Some(SelectedEntry { sheet, symbol, index, edits: shell.session.edits });
+            }
+        });
     }
 
     /// Canvas input and preview while one of these tools is active. Returns false when none is,
@@ -1393,6 +1472,91 @@ mod tests {
         assert!(shell.opts.drag_text.is_some(), "the existing wire grip takes priority over the entry");
         assert_eq!(shell.session.selection, [wire]);
         assert!(shell.selected_sheet_entry().is_none());
+    }
+
+    fn entry_shell() -> (Shell, u64) {
+        use super::*;
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.active = shell.docs.iter().position(|doc| doc.sheet().is_some()).unwrap();
+        let symbol = shell.session.run("sch.place.sheet_symbol", json!({
+            "sheet": 0, "at": ["1000mil", "3000mil"], "size": ["1000mil", "800mil"], "name": "Child", "file": "Child.SchDoc",
+            "entries": [
+                {"name": "IN", "side": "left", "offset": "200mil", "io": "input"},
+                {"name": "OUT", "side": "right", "offset": "200mil", "io": "output"},
+            ],
+        })).unwrap()["id"].as_u64().unwrap();
+        (shell, symbol)
+    }
+
+    fn entry_places(shell: &Shell, symbol: u64) -> Vec<(sch::Side, Coord)> {
+        use super::*;
+        let Some((sym, _)) = view::sheet_entry_ref(&shell.session.project.sheets[0], symbol, 0) else { panic!("missing sheet symbol") };
+        sym.entries.iter().map(|e| (e.side, e.offset)).collect()
+    }
+
+    #[test]
+    fn delete_removes_the_selected_sheet_entry() {
+        use super::*;
+        use coppercraft_model::geom::pt;
+        let (mut shell, symbol) = entry_shell();
+        let anchor = pt(1000 * MIL, 2800 * MIL);
+        shell.tool_click(anchor, Click::Left, 25 * MIL);
+        assert_eq!(shell.selected_sheet_entry().unwrap().4.name.as_str(), "IN");
+        let edits = shell.session.edits;
+        shell.dispatch("edit.delete");
+        assert!(shell.selected_sheet_entry().is_none());
+        assert_eq!(entry_places(&shell, symbol), [(sch::Side::Right, 200 * MIL)]);
+        assert!(matches!(&shell.session.project.sheets[0].items[0].kind, sch::Kind::SheetSymbol(_)), "the symbol stays");
+        assert_eq!(shell.session.edits, edits + 1, "one undo step");
+        shell.dispatch("edit.undo");
+        assert_eq!(entry_places(&shell, symbol), [(sch::Side::Left, 200 * MIL), (sch::Side::Right, 200 * MIL)]);
+    }
+
+    #[test]
+    fn dragging_a_sheet_entry_moves_it_along_and_onto_another_edge_and_esc_puts_it_back() {
+        use super::*;
+        use coppercraft_model::geom::pt;
+        let (mut shell, symbol) = entry_shell();
+        let anchor = pt(1000 * MIL, 2800 * MIL);
+        shell.tool_click(anchor, Click::Left, 25 * MIL);
+        assert_eq!(shell.selected_sheet_entry().unwrap().4.name.as_str(), "IN");
+        // Along the left edge to 400mil.
+        let along = pt(1000 * MIL, 2600 * MIL);
+        let undo = shell.session.undo.len();
+        shell.drag_begin(anchor, 25 * MIL);
+        shell.drag_preview(along);
+        assert!(shell.drag_view.is_some(), "the preview shows it moved");
+        assert_eq!(entry_places(&shell, symbol)[0], (sch::Side::Left, 200 * MIL), "the project changes only on drop");
+        shell.drag_end(along);
+        assert_eq!(entry_places(&shell, symbol), [(sch::Side::Left, 400 * MIL), (sch::Side::Right, 200 * MIL)]);
+        assert_eq!(shell.session.undo.len(), undo + 1, "one drag is one undo step");
+        assert_eq!(shell.selected_sheet_entry().unwrap().4.name.as_str(), "IN");
+        // Onto the top edge at 300mil.
+        let top = pt(1300 * MIL, 3000 * MIL);
+        shell.drag_begin(pt(1000 * MIL, 2600 * MIL), 25 * MIL);
+        shell.drag_preview(top);
+        shell.drag_end(top);
+        assert_eq!(entry_places(&shell, symbol), [(sch::Side::Top, 300 * MIL), (sch::Side::Right, 200 * MIL)]);
+        // Esc during a drag puts it back and adds no undo step.
+        let was = entry_places(&shell, symbol);
+        let undo = shell.session.undo.len();
+        shell.drag_begin(pt(1300 * MIL, 3000 * MIL), 25 * MIL);
+        shell.drag_preview(anchor);
+        assert!(shell.drag_view.is_some());
+        shell.dispatch("app.cancel");
+        assert!(shell.drag.is_none() && shell.drag_view.is_none());
+        assert_eq!(entry_places(&shell, symbol), was);
+        assert_eq!(shell.session.undo.len(), undo);
+        // Dropping on another entry is refused in plain words.
+        let collide = pt(2000 * MIL, 2800 * MIL);
+        shell.drag_begin(pt(1300 * MIL, 3000 * MIL), 25 * MIL);
+        shell.drag_preview(collide);
+        let refusal = shell.opts.drag_feedback.as_ref().expect("a refusal is shown").lines(true).join(" ");
+        assert!(refusal.contains("IN") && refusal.contains("OUT"), "{refusal}");
+        shell.drag_end(collide);
+        assert_eq!(entry_places(&shell, symbol), was, "a refused drop changes nothing");
+        assert_eq!(shell.session.undo.len(), undo);
+        assert!(shell.messages.last().is_some_and(|m| m.contains("IN") && m.contains("OUT")), "{:?}", shell.messages.last());
     }
 
     #[test]
