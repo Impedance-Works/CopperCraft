@@ -4,7 +4,7 @@
 
 use super::bom_table::{Bill, CHECKS, Col, Filter, Line, Look, Status, Table, count, square, title};
 use super::prop_rows::arrow_button;
-use super::dialog::{Kept, Part, Popup, Size, button, main_button};
+use super::dialog::{Kept, Part, Popup, Size, button, button_when, main_button};
 use super::reports::{VariantPick, variant_choice};
 use super::{DocKind, Page, Shell, bom_export};
 use coppercraft_engine::Session;
@@ -186,6 +186,7 @@ enum Act {
     Fix(Fix, String),
     GoTo(String),
     Select(usize),
+    FillMpns,
 }
 
 impl Shell {
@@ -236,8 +237,9 @@ impl Shell {
         }
         let ui = &mut super::stack_doc::page(ui);
         let bill = self.bom_bill();
+        let can_fill = bill.as_ref().is_ok_and(|b| b.failing("no_part_number") > 0);
         let mut act = None;
-        self.bom_toolbar(ui, &mut act);
+        self.bom_toolbar(ui, &mut act, can_fill);
         ui.add_space(8.0);
         match &bill {
             Ok(bill) => self.bom_body(ui, bill, &mut act),
@@ -252,17 +254,20 @@ impl Shell {
         true
     }
 
-    fn bom_toolbar(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
+    fn bom_toolbar(&mut self, ui: &mut Ui, act: &mut Option<Act>, can_fill: bool) {
         let boards: Vec<(u64, String)> = self.session.project.boards.iter().map(|b| (b.id.0, b.name.clone())).collect();
         let now = self.bom_board();
         // The search and the export end the row, or have one of their own when there is no room.
-        let wide = ui.available_width() > if boards.len() > 1 { 830.0 } else { 640.0 };
+        let wide = ui.available_width() > if boards.len() > 1 { 990.0 } else { 800.0 };
         let mut picked = None;
         let search = &mut self.bom.filter.search;
         let mut end = |ui: &mut Ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if main_button(ui, "Export...", !boards.is_empty()).clicked() {
                     *act = Some(Act::Export);
+                }
+                if button_when(ui, "Fill in MPNs", can_fill).on_hover_text("Find the MPNs that values and packages decide, before anything changes").clicked() {
+                    *act = Some(Act::FillMpns);
                 }
                 let w = (ui.available_width() - 12.0).clamp(60.0, 180.0);
                 ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, Tokens::get().control_border);
@@ -367,6 +372,7 @@ impl Shell {
             Act::Variant(p) => self.variant_picked(p),
             Act::Board(id) => self.bom.board = Some(id),
             Act::Export => self.bom_export_open(),
+            Act::FillMpns => self.fill_mpns_open(),
             Act::PickPlace => self.pn_pick_place(),
             Act::Fix(fix, part) => self.bom_fix(fix, &part),
             Act::GoTo(part) => {

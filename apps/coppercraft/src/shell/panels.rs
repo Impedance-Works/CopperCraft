@@ -18,6 +18,7 @@ mod libs_window;
 mod library;
 mod navigator;
 mod netprops;
+pub(in crate::shell) mod mpn_row;
 pub(super) use library::{PartDrag, footprint_preview, symbol_preview};
 mod objects;
 mod params;

@@ -9,6 +9,8 @@ mod speed;
 pub mod tests;
 #[cfg(test)]
 mod generic_tests;
+#[cfg(test)]
+mod mpn_tests;
 mod sheet;
 pub mod view;
 
@@ -54,6 +56,8 @@ pub enum Ed {
     Info,
     /// A color as #RRGGBB beside a swatch of its default `Color32`.
     Color(Color32),
+    /// The placed part's MPN, with its suggestions.
+    Mpn,
 }
 
 /// Which of [`Lists`].
@@ -87,6 +91,8 @@ pub struct Lists {
     pub pinouts: Vec<(String, Value)>,
     /// The datasheet each pinout was read from, in step with `pinouts`.
     pub pinout_tips: Vec<String>,
+    /// The MPNs that fit the selected part, or None when suggestions do not apply.
+    pub mpns: Option<Vec<Value>>,
 }
 
 /// One row: its section, label, the property it sets, editor and current value (text for Text, Len
@@ -400,6 +406,11 @@ impl Look<'_> {
                 let (name, colour, tip) = trust_badge(Some(&f.now));
                 rows::say(ui, label, "", name, colour).on_hover_text(tip);
             }
+            Ed::Mpn => {
+                if let Some(v) = super::panels::mpn_row::row(ui, self.id, label, tip, f, self.lists) {
+                    set(f.ed, v);
+                }
+            }
             Ed::Info => {
                 rows::say(ui, label, tip, &f.now, Tokens::get().text);
             }
@@ -442,6 +453,7 @@ fn hint(prop: &str) -> &'static str {
         "plated" => "Copper goes through the hole",
         "mask" => "Where solder mask leaves a via or pad bare",
         "mask_expansion" => "How far the solder mask opening reaches past the pad; negative shrinks it, empty follows the board rules",
+        "mpn" => "The manufacturer part number: the order number to buy this part by",
         _ => "",
     }
 }

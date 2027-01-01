@@ -53,7 +53,7 @@ fn pinouts(generic: &Generic, package: &str) -> (Vec<(String, Value)>, Vec<Strin
     (out, tips)
 }
 
-fn selected_components<'a>(p: &'a Project, items: &[Sel]) -> Vec<(usize, u64, &'a sch::Component)> {
+pub(super) fn selected_components<'a>(p: &'a Project, items: &[Sel]) -> Vec<(usize, u64, &'a sch::Component)> {
     let mut out: Vec<(usize, u64, &'a sch::Component)> = vec![];
     for &s in items {
         let Sel::Sheet { sheet, id } = s else { continue };
@@ -116,8 +116,9 @@ fn board_note(shell: &Shell, sel: Sel, c: &sch::Component, generic: &Generic) ->
     None
 }
 
-/// Fill the package and pinout lists and notes of a sheet selection.
-pub(in crate::shell) fn finish_sheet(shell: &Shell, v: &mut View, sel: &[Sel]) {
+/// Fill the package, pinout and MPN lists and notes of a sheet selection.
+pub(in crate::shell) fn finish_sheet(shell: &mut Shell, v: &mut View, sel: &[Sel]) {
+    super::mpn_row::finish_sheet(shell, v, sel);
     let comps = selected_components(&shell.session.project, sel);
     if comps.is_empty() {
         return;
