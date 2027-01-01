@@ -82,6 +82,8 @@ pub(super) fn reroute(s: &mut Session, board: usize, was: &pcb::Board, items: &[
     }
     // All of them come out first, so that none is in the way of another where it is not staying.
     let mut held = vec![];
+    // One router, and one look at the whole board, serves them all.
+    let mut router: Option<InteractiveRoute> = None;
     for t in &bad {
         let b = board_mut(s, board)?;
         if let Some(at) = b.items.iter().position(|i| i.id == t.id) {
@@ -90,22 +92,26 @@ pub(super) fn reroute(s: &mut Session, board: usize, was: &pcb::Board, items: &[
     }
     for (t, item) in held {
         let Task { id, net, layer, width, from, to, .. } = *t;
-        let back = |s: &mut Session, near: &mut Stretched, item: coppercraft_model::Shared<pcb::Item>| -> Result<()> {
-            near.lay(id, std::iter::once(&*item));
+        // What goes back or is laid, the next one has to keep clear of.
+        let back = |s: &mut Session, router: &mut Option<InteractiveRoute>, item: coppercraft_model::Shared<pcb::Item>| -> Result<()> {
+            if let Some(r) = router {
+                r.lay(std::iter::once(&*item));
+            }
             board_mut(s, board)?.items.push(item);
             Ok(())
         };
         let opts = Options { mode, net, width: Some(width), ..Default::default() };
-        let mut r = match InteractiveRoute::start(&s.project.boards[board], Start::Point(from), Some(layer), opts) {
-            Ok(r) => r,
-            Err(e) => {
-                if mode == Mode::Stop {
-                    return Err(Error::Refused(format!("the track following the dragged part cannot be routed ({e}): drag less far, or use walkaround")));
-                }
-                back(s, &mut near, item)?;
-                straight += 1;
-                continue;
-            }
+        let aimed = match &mut router {
+            Some(r) => r.restart(from, layer, opts),
+            None => InteractiveRoute::start(&s.project.boards[board], Start::Point(from), Some(layer), opts).map(|r| router = Some(r)),
+        };
+        if let (Err(e), Mode::Stop) = (&aimed, mode) {
+            return Err(Error::Refused(format!("the track following the dragged part cannot be routed ({e}): drag less far, or use walkaround")));
+        }
+        let Some(r) = router.as_mut().filter(|_| aimed.is_ok()) else {
+            back(s, &mut router, item)?;
+            straight += 1;
+            continue;
         };
         let p = r.move_to(to);
         if !p.reached {
@@ -114,20 +120,21 @@ pub(super) fn reroute(s: &mut Session, board: usize, was: &pcb::Board, items: &[
                 let by = if names.is_empty() { "the board edge or a keepout".to_string() } else { names.join(", ") };
                 return Err(Error::Refused(format!("the track following the dragged part is blocked by {by}: move it first, drag less far, or use walkaround")));
             }
-            back(s, &mut near, item)?;
+            back(s, &mut router, item)?;
             straight += 1;
             continue;
         }
-        let changes = r.commit();
+        let changes = r.finish();
         let n = changes.ids_needed();
         if n == 0 {
-            back(s, &mut near, item)?;
+            back(s, &mut router, item)?;
             continue;
         }
         let new: Vec<_> = (1..n).map(|_| s.project.new_id()).collect();
         let used: Vec<_> = [id].into_iter().chain(new).collect();
         changes.apply(board_mut(s, board)?, &mut used.iter().copied());
-        near.lay(id, s.project.boards[board].items.iter().filter(|i| used.contains(&i.id)).map(|i| &**i));
+        // Pushed copper stays in the router's way by itself; the new track is told to it.
+        r.lay(s.project.boards[board].items.iter().filter(|i| used.contains(&i.id)).map(|i| &**i));
     }
     Ok(Rerouted { straight, later: 0, over: 0 })
 }

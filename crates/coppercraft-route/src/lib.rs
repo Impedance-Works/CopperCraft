@@ -323,6 +323,10 @@ pub struct InteractiveRoute {
     pair_holes: Vec<coppercraft_drc::world::Drill>,
     /// Pushes kept by `fix`.
     moved: Pushed,
+    /// How many of them an earlier route of this router has handed out already.
+    sent: usize,
+    /// Copper laid since the index was made, to keep clear of.
+    laid: Vec<Wall>,
     head: Head,
     flip: bool,
     /// Where each fix ended (kept by gloss with `keep_points`).
@@ -332,6 +336,39 @@ pub struct InteractiveRoute {
     vias_at: HashMap<Point, Vec<usize>>,
     /// Which way pushed copper goes (a drag's direction), when it is known.
     push_dir: Option<Point>,
+}
+
+/// What a route of one net starts with.
+struct Sizes {
+    /// What the rules see of our track on each layer.
+    infos: Vec<Info>,
+    via: (Coord, Coord),
+    via_info: Info,
+    width: Coord,
+}
+
+impl Sizes {
+    fn of(ix: &Index, board: &Board, opts: &Options, net: Option<NetId>, layer: usize) -> Sizes {
+        let infos: Vec<Info> = (0..ix.world.layers.len()).map(|l| ix.world.info(board, ObjectKind::Track, net, Some(l), None)).collect();
+        let probe = ix.world.info(board, ObjectKind::Via, net, None, None);
+        let via = opts.via.or_else(|| ix.world.preferred_via(&probe)).unwrap_or((mm(0.6), mm(0.3)));
+        let via_info = ix.world.info(board, ObjectKind::Via, net, None, Some(via.1));
+        let width = opts.width.or_else(|| ix.world.width_on(&infos[layer], layer)).unwrap_or(mm(0.25));
+        Sizes { infos, via, via_info, width }
+    }
+}
+
+/// The net of the copper at a point, a pad's before any other.
+fn net_at(ix: &Index, p: Point, layer: usize) -> Option<NetId> {
+    let probe = Shape::capsule(p, p, 0);
+    let mut hit: Option<&Ob> = None;
+    for i in ix.near(layer, coppercraft_geom::Rect::new(p, p)) {
+        let o = &ix.obs[i];
+        if o.info.is_some() && coppercraft_drc::world::distance(&probe, &o.shape).0 <= 0.0 && hit.is_none_or(|h| !h.key.as_ref().is_some_and(is_pad) && o.key.as_ref().is_some_and(is_pad)) {
+            hit = Some(o);
+        }
+    }
+    hit.and_then(|o| o.net)
 }
 
 /// Refuse an internal plane, which cannot be routed on.
@@ -367,15 +404,7 @@ impl InteractiveRoute {
             }
             Start::Point(p) => {
                 let l = layer.and_then(|l| ix.world.layer_pos(l)).unwrap_or(0);
-                let probe = Shape::capsule(p, p, 0);
-                let mut hit: Option<&Ob> = None;
-                for i in ix.near(l, coppercraft_geom::Rect::new(p, p)) {
-                    let o = &ix.obs[i];
-                    if o.info.is_some() && coppercraft_drc::world::distance(&probe, &o.shape).0 <= 0.0 && hit.is_none_or(|h| !h.key.as_ref().is_some_and(is_pad) && o.key.as_ref().is_some_and(is_pad)) {
-                        hit = Some(o);
-                    }
-                }
-                (p, Some(ix.world.layers[l]), hit.and_then(|o| o.net))
+                (p, Some(ix.world.layers[l]), net_at(&ix, p, l))
             }
         };
         let want = layer.or(own_layer).unwrap_or(ix.world.layers[0]);
@@ -391,12 +420,7 @@ impl InteractiveRoute {
             return Err(format!("the start is on {own:?}, not {want:?} (start on a through pad or via to change layer)"));
         }
         let net = opts.net.or(net);
-        let n = ix.world.layers.len();
-        let infos: Vec<Info> = (0..n).map(|l| ix.world.info(board, ObjectKind::Track, net, Some(l), None)).collect();
-        let probe = ix.world.info(board, ObjectKind::Via, net, None, None);
-        let via = opts.via.or_else(|| ix.world.preferred_via(&probe)).unwrap_or((mm(0.6), mm(0.3)));
-        let via_info = ix.world.info(board, ObjectKind::Via, net, None, Some(via.1));
-        let width = opts.width.or_else(|| ix.world.width_on(&infos[layer], layer)).unwrap_or(mm(0.25));
+        let Sizes { infos, via, via_info, width } = Sizes::of(&ix, board, &opts, net, layer);
         let head = Head { end: at, reached: true, ..Default::default() };
         let mut ends: HashMap<(Layer, Point), Vec<usize>> = HashMap::new();
         let mut vias_at: HashMap<Point, Vec<usize>> = HashMap::new();
@@ -412,7 +436,7 @@ impl InteractiveRoute {
                 _ => {}
             }
         }
-        Ok(InteractiveRoute { board: board.clone(), ix, opts, net, width, via, layer, infos, via_info, anchor: at, fixed: vec![], vias: vec![], pair_holes: vec![], moved: Pushed::default(), head, flip: false, points: HashSet::new(), ends, vias_at, push_dir: None })
+        Ok(InteractiveRoute { board: board.clone(), ix, opts, net, width, via, layer, infos, via_info, anchor: at, fixed: vec![], vias: vec![], pair_holes: vec![], moved: Pushed::default(), sent: 0, laid: vec![], head, flip: false, points: HashSet::new(), ends, vias_at, push_dir: None })
     }
 
     pub fn net(&self) -> Option<NetId> {
@@ -556,12 +580,17 @@ impl InteractiveRoute {
         }
         let mut moved = self.moved.clone();
         moved.extend(self.head.moved.clone());
-        p.moved = moved.list.into_iter().map(|(_, m)| m).collect();
+        p.moved = moved.list.into_iter().skip(self.sent).map(|(_, m)| m).collect();
         p
     }
 
     /// Finish: keep the head, remove corners that are not needed, and return the changes.
     pub fn commit(mut self) -> Changes {
+        self.finish()
+    }
+
+    /// As [`InteractiveRoute::commit`], keeping the router for [`InteractiveRoute::restart`].
+    pub fn finish(&mut self) -> Changes {
         self.fix();
         if !self.opts.corner.arcs() && self.opts.mode != Mode::Ignore {
             self.gloss_fixed();
@@ -569,6 +598,38 @@ impl InteractiveRoute {
         let mut p = self.proposal();
         p.blocked.clear();
         p
+    }
+
+    /// Start another route from a point of the same board: making the index is what costs, and
+    /// one serves any number of routes. Apply what [`InteractiveRoute::finish`] returned and pass
+    /// the new copper to [`InteractiveRoute::lay`] first. What was moved stays where it was put.
+    pub fn restart(&mut self, from: Point, layer: Layer, opts: Options) -> Result<(), String> {
+        let l = self.ix.world.layer_pos(layer).ok_or_else(|| format!("{layer:?} is not a copper layer of this board"))?;
+        signal(&self.board, layer)?;
+        let net = opts.net.or_else(|| net_at(&self.ix, from, l));
+        let Sizes { infos, via, via_info, width } = Sizes::of(&self.ix, &self.board, &opts, net, l);
+        (self.opts, self.net, self.layer, self.infos, self.via, self.via_info, self.width) = (opts, net, l, infos, via, via_info, width);
+        self.anchor = from;
+        self.head = Head { end: from, reached: true, ..Default::default() };
+        self.sent = self.moved.list.len();
+        self.fixed.clear();
+        self.vias.clear();
+        self.points.clear();
+        Ok(())
+    }
+
+    /// Tracks and arcs that are on the board now and were not when the index was made.
+    pub fn lay<'a>(&mut self, items: impl Iterator<Item = &'a pcb::Item>) {
+        for it in items {
+            let (layer, lines, width): (Layer, Vec<(Point, Point)>, Coord) = match &it.kind {
+                pcb::Kind::Track { layer, a, b, width } => (*layer, vec![(*a, *b)], *width),
+                pcb::Kind::Arc { layer, arc, width } => (*layer, arc.flatten(ARC_TOLERANCE).windows(2).map(|w| (w[0], w[1])).collect(), *width),
+                _ => continue,
+            };
+            let at = self.ix.world.layer_pos(layer);
+            let info = self.ix.world.info(&self.board, ObjectKind::Track, it.net, at, None);
+            self.laid.extend(lines.into_iter().map(|(a, b)| Wall { layer: at, shape: Shape::capsule(a, b, width), info: info.clone(), net: it.net }));
+        }
     }
 
     /// Abandon the route; nothing changes.
@@ -586,9 +647,9 @@ impl InteractiveRoute {
         }
     }
 
-    /// Walls for copper already pushed aside.
+    /// Walls for copper already pushed aside, and laid.
     fn walls_of(&self, moved: &Pushed) -> Vec<Wall> {
-        let mut out = vec![];
+        let mut out = self.laid.clone();
         for (items, m) in &moved.list {
             let Some(&src) = items.first() else { continue };
             let Some(info) = self.info_of(src) else { continue };
@@ -684,11 +745,8 @@ impl InteractiveRoute {
 
     /// Remove corners from each same-layer run of the fixed route, against the board as moved.
     fn gloss_fixed(&mut self) {
-        let mut board = self.board.clone();
-        let changes = Proposal { net: None, tracks: vec![], arcs: vec![], vias: vec![], moved: self.moved.list.iter().map(|(_, m)| m.clone()).collect(), blocked: vec![], reached: true, end: self.anchor, layer: self.layer() };
-        let mut ids = std::iter::repeat(Id(u64::MAX));
-        changes.apply(&mut board, &mut ids);
-        let ix = Index::new(&board);
+        let walls = self.walls_of(&self.moved);
+        let gone = self.moved.items.clone();
         let mut out: Vec<(usize, Coord, Piece)> = vec![];
         let mut i = 0;
         while i < self.fixed.len() {
@@ -708,8 +766,8 @@ impl InteractiveRoute {
                 i += 1;
                 continue;
             }
-            let none = |_: &Ob| false;
-            let f = Field::new(&ix, l, width, &self.infos[l], self.net, &none, &[]);
+            let skip = |o: &Ob| o.src.is_some_and(|s| gone.contains(&s));
+            let f = Field::new(&self.ix, l, width, &self.infos[l], self.net, &skip, &walls);
             // Only gloss a run that is clear as it stands (a stop or ignore head may not be).
             let ok = pts.windows(2).all(|w| f.clear(w[0], w[1]));
             let pts = if !ok {
