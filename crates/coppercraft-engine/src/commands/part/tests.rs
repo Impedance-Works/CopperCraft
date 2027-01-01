@@ -195,6 +195,17 @@ fn several_pads_change_in_one_step_or_not_at_all() {
 }
 
 #[test]
+fn two_pads_can_swap_names_in_one_step() {
+    let mut s = crate::session();
+    s.run("part.new", json!({"id": "SWAP"})).unwrap();
+    s.run("part.pad.array", json!({"part": "SWAP", "at": [0, 0], "count": 2, "pitch": ["3mm", 0], "size": ["2mm", "1mm"]})).unwrap();
+    let (one, two) = (pad(&s, "1").at, pad(&s, "2").at);
+    let out = s.run("part.pads.set", json!({"part": "SWAP", "pads": [{"pad": "1", "name": "2"}, {"pad": "2", "name": "1"}]})).unwrap();
+    assert_eq!((&out["pads"], &out["changed"]), (&json!(["2", "1"]), &json!(2)));
+    assert_eq!((pad(&s, "1").at, pad(&s, "2").at), (two, one));
+}
+
+#[test]
 fn a_slot_runs_along_the_pads_x_axis_and_the_drill_across_y() {
     let mut s = crate::session();
     s.run("part.new", json!({"id": "SLOTS"})).unwrap();

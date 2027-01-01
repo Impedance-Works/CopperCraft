@@ -85,11 +85,16 @@ fn put_on_layer(pad: &mut pcb::Pad, layer: Option<pcb::Layer>) -> Result<()> {
 #[derive(Deserialize)]
 struct PadChange { id: Option<u64>, name: Option<String>, at: Option<P>, size: Option<P>, shape: Option<String>, hole: Option<Len>, layer: Option<String>, angle: Option<f64>, #[serde(flatten)] stack: Stack }
 
-/// Change the pad with item `a.id`, or with none every pad named `pad_name` of `p`: the name
+/// The item ids of the pads of `p` called `name`.
+fn named(p: &Part, name: &str) -> Vec<u64> {
+    p.footprint.items.iter().filter(|i| matches!(&i.kind, pcb::Kind::Pad(q) if q.name == name)).map(|i| i.id.0).collect()
+}
+
+/// Change the pad with item `a.id`, or with none every pad of `p` in `named` (those called `pad_name`): the name
 /// afterwards, the item ids of the pads changed, and how many other pads share the name.
-fn set_pad(p: &mut Part, pad_name: &str, a: &PadChange) -> Result<(String, Vec<u64>, usize)> {
+fn set_pad(p: &mut Part, pad_name: &str, named: &[u64], a: &PadChange) -> Result<(String, Vec<u64>, usize)> {
     let id = p.id.clone();
-    let mut same: Vec<(u64, &mut pcb::Pad)> = p.footprint.items.iter_mut().filter_map(|i| if let pcb::Kind::Pad(q) = &mut i.kind { (q.name == pad_name).then_some((i.id.0, q)) } else { None }).collect();
+    let mut same: Vec<(u64, &mut pcb::Pad)> = p.footprint.items.iter_mut().filter_map(|i| if let pcb::Kind::Pad(q) = &mut i.kind { named.contains(&i.id.0).then_some((i.id.0, q)) } else { None }).collect();
     let list = same.iter().map(|q| q.0.to_string()).collect::<Vec<_>>().join(", ");
     match (same.as_slice(), a.id) {
         ([], _) => return Err(Error::Refused(format!("`{id}` has no pad {pad_name} (part.get lists them)"))),
@@ -163,7 +168,9 @@ cmd!(PART_PAD_SET, "part.pad.set", "Pad Properties", "Change a pad of an open pa
         #[derive(Deserialize)]
         struct A { part: String, pad: String, #[serde(flatten)] change: PadChange }
         let a: A = params("part.pad.set", v)?;
-        let (name, ids, shared) = set_pad(edit(s, &a.part)?, &a.pad, &a.change)?;
+        let p = edit(s, &a.part)?;
+        let ids = named(p, &a.pad);
+        let (name, ids, shared) = set_pad(p, &a.pad, &ids, &a.change)?;
         Ok(json!({"pad": name, "changed": ids.len(), "shared_with": shared}))
     });
 
@@ -185,14 +192,19 @@ cmd!(PART_PADS_SET, "part.pads.set", "Edit Pads", "Change several pads of an ope
         }
         let p = edit(s, &a.part)?;
         let (mut done, mut changed) = (vec![], std::collections::BTreeSet::new());
-        for row in a.pads {
+        // A name is the one a pad had before this call, so two pads can swap names.
+        let rows: Vec<_> = a.pads.into_iter().map(|row| {
             let (pad, own) = match row {
                 Row::Name(pad) => (pad, Default::default()),
                 Row::One { pad, change } => (pad, change),
             };
+            let ids = named(p, &pad);
+            (pad, ids, own)
+        }).collect();
+        for (pad, ids, own) in rows {
             let mut fields = a.all.clone();
             fields.extend(own);
-            let (name, ids, _) = set_pad(p, &pad, &params("part.pads.set", Value::Object(fields))?)?;
+            let (name, ids, _) = set_pad(p, &pad, &ids, &params("part.pads.set", Value::Object(fields))?)?;
             done.push(name);
             changed.extend(ids);
         }
