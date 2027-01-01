@@ -25,8 +25,13 @@ pub fn same_words(message: &str) -> String {
     let mut from = 0;
     while let Some(i) = text[from..].find(", net ").map(|i| i + from) {
         let name = i + ", net ".len();
-        let end = text[name..].find([' ', ',', ';', ')']).map_or(text.len(), |e| e + name);
-        let net = text[name..end].trim_end_matches([':', '.']).to_string();
+        let end = text[name..].find([' ', ',', ';']).map_or(text.len(), |e| e + name);
+        let mut net = text[name..end].trim_end_matches([':', '.']);
+        // A bracket the name did not open closes what is around it: "(Via 4, net GND)".
+        while net.ends_with(')') && net.matches(')').count() > net.matches('(').count() {
+            net = net[..net.len() - 1].trim_end_matches([':', '.']);
+        }
+        let net = net.to_string();
         let end = name + net.len();
         let rest = format!("{}{}", &text[..i], &text[end..]);
         let ends = |at: usize| rest[at..].chars().next().is_none_or(|c| [' ', ',', ';', ':', ')', '.'].contains(&c));
@@ -188,6 +193,23 @@ mod tests {
         let gap = "Clearance: Via 4, net GND and Track 9, net VCC are 0.1 mm apart";
         assert_eq!(same_words(gap), gap);
         assert!(!same(gap, "Clearance: Via 4, net GND and Track 9, net VIN are 0.1 mm apart"));
+    }
+
+    #[test]
+    fn a_waiver_for_a_net_with_a_dot_or_parentheses_still_matches() {
+        let same = |a: &str, b: &str| same_words(a) == same_words(b);
+        let (old, new) = (
+            "UnConnectedPin (UnConnectedPin): Track (0mm,0mm)-(5mm,0mm) on Top Layer, net 3.3V is on 3.3V but no track, via or pour reaches it",
+            "UnConnectedPin (UnConnectedPin): Track (0mm,0mm)-(5mm,0mm) on Top Layer is on net 3.3V but no track, via or pour reaches it",
+        );
+        assert!(same(old, new), "{:?} vs {:?}", same_words(old), same_words(new));
+        let (old, new) = (
+            "UnConnectedPin (UnConnectedPin): Track (0mm,0mm)-(5mm,0mm) on Top Layer, net Net-(R1-Pad1) is on Net-(R1-Pad1) but no track, via or pour reaches it",
+            "UnConnectedPin (UnConnectedPin): Track (0mm,0mm)-(5mm,0mm) on Top Layer is on net Net-(R1-Pad1) but no track, via or pour reaches it",
+        );
+        assert!(same(old, new), "{:?} vs {:?}", same_words(old), same_words(new));
+        assert!(!same(old, &new.replace("Net-(R1-Pad1)", "Net-(R1-Pad2)")));
+        assert_eq!(same_words("short (Pad R1-2, net GND) on GND"), "short (Pad R1-2) on GND");
     }
 
     #[test]
