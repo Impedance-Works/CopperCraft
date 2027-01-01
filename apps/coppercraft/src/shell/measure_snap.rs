@@ -24,7 +24,11 @@ fn extent(kind: &pcb::Kind) -> Option<(Point, f64)> {
     let points = |pts: &[Point]| pts.first().map(|c| (*c, pts.iter().map(|p| c.distance(*p)).fold(0.0, f64::max)));
     Some(match kind {
         // The sum of the sides is at least the diagonal, whatever the angle.
-        pcb::Kind::Pad(p) => (p.at, (p.size.x + p.size.y + p.hole.as_ref().map_or(0, |h| h.diameter + h.slot.unwrap_or(0))) as f64),
+        pcb::Kind::Pad(p) => {
+            let side = |s: Point| s.x + s.y;
+            let size = side(p.size).max(p.bottom.map_or(0, |b| side(b.1))).max(p.mid.map_or(0, |m| side(m.1)));
+            (p.at, (size + p.hole.as_ref().map_or(0, |h| h.diameter + h.slot.unwrap_or(0))) as f64)
+        }
         pcb::Kind::Via(v) => (v.at, v.diameter.max(v.hole) as f64),
         pcb::Kind::Track { a, b, width, .. } => (mid(*a, *b), a.distance(*b) / 2.0 + *width as f64),
         pcb::Kind::Arc { arc, width, .. } => (arc.centre, (arc.radius + *width) as f64),
@@ -304,6 +308,21 @@ mod tests {
         // The placement tools read the same choice.
         assert!(options().object(&b, pt(near.0, near.1), 0, &|_| true).is_some());
         assert_eq!(without("Vias").object(&b, pt(near.0, near.1), 0, &|_| true), None);
+    }
+
+    #[test]
+    fn a_pad_bigger_on_the_bottom_is_measured_from_the_bottom() {
+        let mut s = coppercraft_engine::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.place.footprint", json!({"board": 0, "part": "RES-0603", "at": [10 * MM, 10 * MM], "designator": "R1"})).unwrap();
+        let mut b = (*s.project.boards[0]).clone();
+        let mut pad = b.components[0].footprint.items.iter().find(|i| matches!(&i.kind, pcb::Kind::Pad(_))).unwrap().clone();
+        if let pcb::Kind::Pad(p) = &mut pad.kind {
+            (p.name, p.at, p.shape, p.size, p.bottom, p.mid, p.hole) = ("1".into(), pt(0, 0), pcb::PadShape::Round, pt(MM / 2, MM / 2), Some((pcb::PadShape::Round, pt(4 * MM, 4 * MM))), None, None);
+        }
+        b.components[0].footprint.items = vec![pad];
+        let hit = find(&b, pt(10 * MM + 1_900_000, 10 * MM), 0, &options(), Some(pcb::Layer::Copper(1)), &|_| true);
+        assert_eq!(hit.map(|h| (h.at, h.what)), Some((pt(10 * MM + 2 * MM, 10 * MM), "R1.1 edge".into())), "the bottom pad reaches past the top one");
     }
 
     #[test]
