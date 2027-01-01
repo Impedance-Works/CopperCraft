@@ -652,3 +652,31 @@ fn shove_goes_as_far_with_arcs() {
 fn hug_push_goes_as_far_with_arcs() {
     goes_around_as_far_with_arcs(Mode::HugPush);
 }
+
+/// Two 90 degree corners the same radius and two radii apart share one arc centre: an arc that
+/// hits something keeps its own corner sharp, not the other one.
+#[test]
+fn an_arc_that_hits_keeps_its_own_corner_sharp() {
+    use crate::index::{Ob, Wall};
+    use crate::live_pair::Run;
+    use crate::pair_lead::Lane;
+    let (width, gap) = (mm(1.0), mm(1.0));
+    let half = crate::pair_shape::half_pitch(width, gap) as Coord;
+    let radius = half + width;
+    let start = p(20.0, 5.0);
+    let a = start + pt(-4 * radius, 0);
+    let b = start;
+    let c = start + pt(0, 2 * radius);
+    let d = c + pt(-4 * radius, 0);
+    let centre = start + pt(-radius, radius);
+    let obstacle = Point::polar(centre, radius + half, 45.0);
+    let mut board = board();
+    add(&mut board, 2, Kind::Pad(Pad { name: "1".into(), at: obstacle, angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(0.02), mm(0.02)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(2)) }));
+    let pair = steer(&board, SteerOptions { corner: Corner::Arc45, width: Some(width), gap: Some(gap), arc_radius: Some(radius), ..Default::default() });
+    let mut run = Run { layer: 0, width, gap, round: Some(radius), ends: [a, a], centre: vec![a, b, c, d], left: true, ..Default::default() };
+    let skip = |_: &Ob| false;
+    let walls: &[Wall] = &[];
+    let lane = Lane { ix: &pair.r.ix, layer: 0, width, gap, infos: [&pair.r.infos[0], &pair.neg_infos[0]], nets: [pair.pair.pos, pair.pair.neg], skip: &skip, walls, sag: 1000 };
+    pair.fit(&mut run, &lane);
+    assert_eq!(run.sharp, vec![c]);
+}
