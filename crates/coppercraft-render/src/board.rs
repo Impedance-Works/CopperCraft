@@ -86,10 +86,7 @@ pub fn placed_kind(c: &pcb::Component, k: &pcb::Kind, flip: Flip) -> pcb::Kind {
             polygon.outline.iter_mut().chain(polygon.holes.iter_mut().flatten()).for_each(|q| *q = pl.apply(*q));
         }
         pcb::Kind::Pour(_) => {}
-        pcb::Kind::Dimension(d) => {
-            d.layer = side(d.layer);
-            d.transform(&pl);
-        }
+        pcb::Kind::Dimension(d) => *d = d.placed(&pl, flip),
     }
     k
 }

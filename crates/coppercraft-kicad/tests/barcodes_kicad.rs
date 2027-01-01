@@ -97,9 +97,10 @@ fn silk(files: impl Iterator<Item = PathBuf>) -> [Plot; 2] {
     out
 }
 
-fn written(dir: &str, items: &[String]) -> PathBuf {
+fn written(dir: &str, items: &[String]) -> TempDir {
     let dir = temp_dir(dir);
-    let pcb = dir.join("Demo.kicad_pcb");
+    // The path keeps its folder from being removed.
+    let pcb = dir.child("Demo.kicad_pcb");
     std::fs::write(&pcb, board(items)).unwrap();
     std::fs::write(dir.join("Demo.kicad_pro"), "{}").unwrap();
     pcb

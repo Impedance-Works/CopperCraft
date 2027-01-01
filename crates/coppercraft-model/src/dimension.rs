@@ -717,6 +717,19 @@ impl Dimension {
         }
     }
 
+    /// The dimension of a part placed at `pl`, as it lies on the board: on the other side's layer
+    /// where the part is on the bottom. Draw its shapes from this, not before placing it, so its
+    /// text reads as on the board in every output.
+    #[must_use]
+    pub fn placed(&self, pl: &Placement, flip: impl Into<crate::flip::Flip>) -> Dimension {
+        let mut d = self.clone();
+        if pl.mirror {
+            d.layer = d.layer.other_side(flip);
+        }
+        d.transform(pl);
+        d
+    }
+
     /// Move its points by a map that turns by `turn` degrees and does not mirror (the editor's
     /// move and rotate).
     pub fn map(&mut self, f: &dyn Fn(Point) -> Point, turn: f64) {

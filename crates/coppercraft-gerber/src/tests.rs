@@ -922,3 +922,28 @@ fn special_strings_in_a_part_plot_as_its_values() {
     assert_eq!(plot(".designator"), plot("R7"));
     assert_ne!(plot(".designator"), plot("R8"), "the layer is plotted");
 }
+
+#[test]
+fn a_dimension_in_a_turned_or_bottom_part_plots_as_the_same_one_on_the_board() {
+    use coppercraft_model::dimension::DimKind;
+    let dim = coppercraft_model::dimension::Dimension::new(DimKind::Linear, Layer::TopOverlay, vec![pt(0, 0), pt(mm(6.0), 0)]);
+    for (rotation, mirror) in [(180.0, false), (90.0, false), (0.0, true), (30.0, true)] {
+        let placement = Placement { at: pt(mm(10.0), mm(10.0)), rotation, mirror };
+        let mut in_part = board();
+        in_part.items = vec![];
+        let mut free = in_part.clone();
+        in_part.components = vec![comp("D1", placement, vec![item(Kind::Dimension(dim.clone()))]).into()];
+        free.components = vec![];
+        free.items = vec![item(Kind::Dimension(dim.placed(&placement, free.flip()))).into()];
+        let silk = |b: &Board| {
+            let files = render(b, &Options::default());
+            // The draws alone: a part's carry its designator as an attribute.
+            let mut draws: Vec<String> = files.iter().filter(|(name, _)| name.ends_with("legend.gbr") || name.ends_with(".gto") || name.ends_with(".gbo") || name.ends_with(".GTO") || name.ends_with(".GBO"))
+                .flat_map(|(name, text)| text.lines().filter(|l| l.ends_with("D01*") || l.ends_with("D02*")).map(move |l| format!("{name} {l}"))).collect();
+            draws.sort();
+            draws
+        };
+        assert!(!silk(&free).is_empty(), "the dimension plots nothing");
+        assert_eq!(silk(&in_part), silk(&free), "turned {rotation}, bottom {mirror}");
+    }
+}

@@ -477,15 +477,7 @@ impl Ctx<'_> {
             }
             // A dimension plots the lines, arcs and text it draws.
             Kind::Dimension(d) => {
-                // A part's dimension is moved first and then drawn, so its text reads as one on
-                // the board does, and as on screen.
-                let mut d = d.clone();
-                if let Some(pl) = xf.0 {
-                    if pl.mirror {
-                        d.layer = d.layer.other_side(self.flip);
-                    }
-                    d.transform(&pl);
-                }
+                let d = xf.0.map_or_else(|| d.clone(), |pl| d.placed(&pl, self.flip));
                 let free = self.out.free_mech.clone();
                 for kind in d.shapes() {
                     self.item(&Item { id: item.id, origin: None, net: None, kind }, Place::FREE);
