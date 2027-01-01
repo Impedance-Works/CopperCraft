@@ -7,7 +7,7 @@ use coppercraft_model::{Param, sch};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
-/// A new project whose sheet has `=Company` as free text and `=Plant` in a part's symbol.
+/// A new project whose sheet has `=Company` and `=ProjectName` as free text and `=Plant` in a part's symbol.
 fn source(root: &Path) -> (coppercraft_engine::Session, PathBuf) {
     let mut s = coppercraft_engine::session();
     for (id, v) in [
@@ -16,6 +16,7 @@ fn source(root: &Path) -> (coppercraft_engine::Session, PathBuf) {
         ("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "3000mil"], "designator": "R1"})),
         ("sch.place.text", json!({"sheet": 0, "at": ["1000mil", "2000mil"], "text": "=Company"})),
         ("sch.place.text", json!({"sheet": 0, "at": ["1000mil", "1000mil"], "text": "Plain"})),
+        ("sch.place.text", json!({"sheet": 0, "at": ["3000mil", "1000mil"], "text": "=ProjectName"})),
     ] {
         s.run(id, v).unwrap();
     }
