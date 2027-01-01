@@ -799,6 +799,7 @@ pcb::Text.font:TextFont skip_serializing_if=TextFont::is_default
 pcb::Text.height:Coord
 pcb::Text.layer:Layer
 pcb::Text.mirror:bool
+pcb::Text.on_baseline:bool skip_serializing_if=std::ops::Not::not
 pcb::Text.stroke:Coord
 pcb::Text.text:String
 pcb::Text.text_box:Option<TextBox> skip_serializing_if=Option::is_none
