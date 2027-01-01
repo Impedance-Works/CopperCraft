@@ -429,7 +429,7 @@ impl Shell {
 }
 
 /// An editable table cell. Returns the new text when the user commits a change (Enter or
-/// clicking away); while not being edited it always shows the model's value.
+/// clicking away, not Esc); while not being edited it always shows the model's value.
 fn cell(ui: &mut Ui, cells: &mut HashMap<String, String>, key: String, now: &str, width: f32) -> Option<String> {
     let size = vec2(width, ui.spacing().interact_size.y);
     cell_as(ui, cells, key, now, |buf| egui::TextEdit::singleline(buf).min_size(size).desired_width(width))
@@ -443,7 +443,7 @@ fn cell_as(ui: &mut Ui, cells: &mut HashMap<String, String>, key: String, now: &
         r = r.on_hover_text(now);
     }
     if r.lost_focus() {
-        let out = (buf.as_str() != now).then(|| buf.clone());
+        let out = (!super::prop_rows::dropped(ui) && buf.as_str() != now).then(|| buf.clone());
         cells.remove(&key);
         return out;
     }
@@ -517,5 +517,33 @@ mod tests {
         assert_eq!(super::len_number(2_540_000, true), "2.54");
         assert_eq!(super::with_unit("2.5", true), "2.5mm");
         assert_eq!(super::with_unit(" 100mil", true), "100mil");
+    }
+
+    /// A table cell (parameters, pins, net classes): Enter keeps what was typed, Esc drops it.
+    #[test]
+    fn esc_drops_what_was_typed_in_a_cell() {
+        use egui::{Event, Key, Modifiers};
+        for (key, kept) in [(Key::Enter, Some("10k4".to_string())), (Key::Escape, None)] {
+            let (ctx, mut cells) = (egui::Context::default(), std::collections::HashMap::new());
+            let mut frame = |events: Vec<Event>, focus: bool| {
+                let mut out = None;
+                let input = egui::RawInput { events, focused: true, ..Default::default() };
+                ctx.run_ui(input, |ui| {
+                    let id = egui::Id::new("test-cell");
+                    out = super::cell_as(ui, &mut cells, "k".into(), "10k", |buf| egui::TextEdit::singleline(buf).id(id));
+                    if focus {
+                        ui.memory_mut(|m| m.request_focus(id));
+                    }
+                })
+                .textures_delta
+                .clear();
+                out
+            };
+            frame(vec![], true);
+            frame(vec![], false);
+            frame(vec![Event::Key { key: Key::End, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }, Event::Text("4".into())], false);
+            let press = Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+            assert_eq!(frame(vec![press], false), kept, "{}", key.name());
+        }
     }
 }
