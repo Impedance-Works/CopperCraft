@@ -226,7 +226,7 @@ impl Shell {
             return self.pn_no_project(ui);
         }
         let front = if self.home.active { None } else { self.docs.get(self.active).map(|d| (d.kind, d.page)) };
-        if self.pn.tree.front.is_some_and(|old| old != front) {
+        if self.pn.tree.front.is_some_and(|old| Some(old) != front) {
             self.pn.tree.selected.clear();
         }
         self.pn.tree.front = front;
