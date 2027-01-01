@@ -9,6 +9,7 @@ use super::size_pick::Size;
 use super::tools::{Tool, len};
 use crate::view::{self, on_board};
 use coppercraft_model::geom::{Coord, Point};
+use coppercraft_route::InteractivePair;
 use egui::{Color32, FontId, Rect, Stroke, pos2, vec2};
 
 const OK: Color32 = Color32::from_rgb(0x3C, 0xD0, 0x60);
@@ -57,6 +58,33 @@ fn readout(p: &egui::Painter, clip: Rect, c: egui::Pos2, lines: &[Line]) {
         let top = r.top() + 6.0 + i as f32 * high + (high - name.size().y) / 2.0;
         p.galley(pos2(r.left() + 10.0, top), name, dim);
         p.galley(pos2(r.right() - 10.0 - value.size().x, top), value, col);
+    }
+}
+
+/// Vias on the pointer that are not laid yet: grey while their tracks are still to come, red
+/// where they cannot go, with what is in the way ringed. Vias that can go are drawn as copper.
+const VIAS_WAITING: Color32 = Color32::from_gray(170);
+const VIAS_REFUSED: Color32 = Color32::from_rgb(240, 80, 70);
+
+fn draw_riding(p: &egui::Painter, xf: &view::Xf, pair: &InteractivePair) {
+    let Some((_, spots, blocked)) = pair.riding() else { return };
+    let colour = match blocked {
+        Some(_) => VIAS_REFUSED,
+        None if !pair.ride_ready() => VIAS_WAITING,
+        None => return,
+    };
+    let (diameter, hole) = pair.via();
+    for at in spots {
+        p.circle(xf.p(at), xf.len(diameter) / 2.0, colour.gamma_multiply(0.35), Stroke::new(1.5, on_board(colour)));
+        p.circle_stroke(xf.p(at), xf.len(hole) / 2.0, Stroke::new(1.0, on_board(colour)));
+    }
+    if let Some(b) = blocked {
+        if let Some(r) = b.at {
+            let r = Rect::from_two_pos(xf.p(r.min), xf.p(r.max)).expand(3.0);
+            p.rect_stroke(r, 2.0, Stroke::new(2.0, on_board(VIAS_REFUSED)), egui::StrokeKind::Outside);
+        }
+        let above = xf.p(spots[0]).lerp(xf.p(spots[1]), 0.5) - vec2(0.0, xf.len(diameter) + 22.0);
+        refusal(p, above.y, &b.why);
     }
 }
 
@@ -147,6 +175,7 @@ impl Shell {
                 draw_copper(p, xf, n, side, |c| c);
             }
             draw_pushed(p, xf, &l.prop.pos.moved);
+            draw_riding(p, xf, l.pair());
             for q in l.pair().corners() {
                 p.rect(Rect::from_center_size(xf.p(q), vec2(7.0, 7.0)), 0.0, Color32::WHITE, Stroke::new(1.5, on_board(CORNER)), egui::StrokeKind::Middle);
             }

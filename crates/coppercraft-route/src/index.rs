@@ -57,6 +57,7 @@ pub(crate) struct Wall {
     pub net: Option<NetId>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Index {
     pub world: World,
     pub obs: Vec<Ob>,
@@ -74,7 +75,7 @@ pub(crate) struct Index {
 
 /// The clearances asked for so far. Working one out reads every Clearance rule, and one move asks
 /// for the same few thousands of times.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Gaps {
     /// Objects the rules cannot tell apart share a number.
     alike: HashMap<Info, usize>,

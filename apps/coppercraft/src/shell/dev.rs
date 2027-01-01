@@ -303,6 +303,7 @@ impl Shell {
             (self.oj.checking(), "the export set check"),
             (self.sheet_marks.busy(), "the sheet marks"),
             (self.blocked.busy(), "the marks of the poured copper"),
+            (self.live_pair.as_ref().is_some_and(|l| l.routing_vias()), "the pair's vias"),
             (self.project_options.as_ref().is_some_and(|o| o.busy()), "Project Options"),
         ];
         all.into_iter().filter_map(|(on, name)| on.then_some(name)).collect()

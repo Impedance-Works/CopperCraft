@@ -15,10 +15,10 @@ use coppercraft_geom::{Coord, Point};
 use coppercraft_model::pcb;
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// The ways out of two ends, and those straight out of ends in line with the pair.
-type Leads = [Option<Rc<Vec<Lead>>>; 2];
+type Leads = [Option<Arc<Vec<Lead>>>; 2];
 
 /// How many ways out of the pads (and into the last ones) are tried on one move.
 const TRIES: usize = 4;
@@ -236,12 +236,12 @@ impl InteractivePair {
     }
 
     /// Ways out of `ends`, remembered: they only depend on what is in the key.
-    fn leads(&self, run: &Run, ends: [Point; 2], way: &Way, (gather, hard): (Coord, bool), toward: Option<Toward>) -> Rc<Vec<Lead>> {
+    fn leads(&self, run: &Run, ends: [Point; 2], way: &Way, (gather, hard): (Coord, bool), toward: Option<Toward>) -> Arc<Vec<Lead>> {
         let key: LeadKey = (ends, [run.layer as Coord, run.width, run.gap, gather], toward, hard, self.seen(way).finish(), way.stuck.clone());
         if let Some(l) = self.cache.borrow().get(&key) {
             return l.clone();
         }
-        let l = Rc::new(leads(&Lane { sag: 0, ..self.lane(run, way.skip, way.walls) }, ends, gather, hard, toward));
+        let l = Arc::new(leads(&Lane { sag: 0, ..self.lane(run, way.skip, way.walls) }, ends, gather, hard, toward));
         // Cut short, it is tried again on the next move.
         if !self.r.ix.spent() {
             self.cache.borrow_mut().insert(key, l.clone());

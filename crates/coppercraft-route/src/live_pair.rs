@@ -20,7 +20,7 @@ use coppercraft_model::rules::ObjectKind;
 use serde::Serialize;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// How a pair is routed; the sizes default to the pair's rules on each layer.
 #[derive(Debug, Clone, Default)]
@@ -212,6 +212,7 @@ pub(crate) struct Asks {
 }
 
 /// One differential pair being routed.
+#[derive(Clone)]
 pub struct InteractivePair {
     /// The board, its obstacles and what was pushed; its net is the positive one.
     pub(crate) r: InteractiveRoute,
@@ -236,7 +237,7 @@ pub struct InteractivePair {
     pub(crate) undo: Vec<State>,
     pub(crate) head: Head,
     pub(crate) cursor: Option<Point>,
-    pub(crate) cache: RefCell<HashMap<LeadKey, Rc<Vec<Lead>>>>,
+    pub(crate) cache: RefCell<HashMap<LeadKey, Arc<Vec<Lead>>>>,
     /// Runs so far that were found clear, by their copper and what stood around it.
     pub(crate) placed: RefCell<HashMap<u64, [Vec<Point>; 2]>>,
     /// Obstacles the searches of this move may still measure.
@@ -270,6 +271,12 @@ fn lead(board: &Board, own: &[OwnEnd], layer: Layer, ends: [Point; 2]) -> Option
     let same = (ux * vy - uy * vx).abs() <= 0.02 * ux.hypot(uy) * vx.hypot(vy);
     (same && ux * vx + uy * vy > 0.0).then_some(u)
 }
+
+// The app routes a copy of the pair on a thread of its own.
+const _: fn() = || {
+    fn sent<T: Send + Clone>() {}
+    sent::<InteractivePair>();
+};
 
 impl InteractivePair {
     /// Start on `from`, on `layer` (default: the layer of what is there).

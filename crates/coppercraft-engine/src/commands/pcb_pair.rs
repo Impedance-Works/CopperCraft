@@ -139,8 +139,24 @@ impl Steering {
     pub fn ride(&mut self, to: pcb::Layer) -> std::result::Result<(), String> {
         self.r.ride(to)
     }
+    /// The vias at `at` with both tracks led to them.
     pub fn ride_to(&mut self, at: Point) -> PairProposal {
+        let moved = self.r.ride_to(at);
+        self.r.ride_route();
+        if self.r.riding().is_some_and(|r| r.2.is_none()) { self.r.proposal() } else { moved }
+    }
+    /// The vias at `at` and whether they have room, quick enough for every move. The tracks are
+    /// led to them by [`InteractivePair::ride_route`] on a [`Self::copy`] of the pair.
+    pub fn ride_look(&mut self, at: Point) -> PairProposal {
         self.r.ride_to(at)
+    }
+    /// A copy of the pair to work on elsewhere.
+    pub fn copy(&self) -> InteractivePair {
+        self.r.clone()
+    }
+    /// Go on from such a copy, once nothing has changed here meanwhile.
+    pub fn take(&mut self, copy: InteractivePair) {
+        self.r = copy;
     }
     pub fn ride_turn(&mut self) {
         self.r.ride_turn();

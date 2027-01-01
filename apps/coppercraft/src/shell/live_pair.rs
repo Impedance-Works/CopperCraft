@@ -39,6 +39,8 @@ pub struct LivePair {
     pub(super) cursor: Option<Point>,
     /// Choose Width or Choose Via Size is open (size_pick.rs).
     pub(super) pick: Option<super::size_pick::SizePick>,
+    /// Leading the tracks to the riding vias (live_pair/rest.rs).
+    rest: rest::Rest,
 }
 
 impl LivePair {
@@ -51,8 +53,10 @@ impl LivePair {
     }
 
     fn refresh(&mut self) {
+        self.rest.changed();
         if let Some(at) = self.cursor.filter(|_| self.riding()) {
-            self.prop = self.r.ride_to(at);
+            self.placed = self.r.pair().placed();
+            self.prop = self.r.ride_look(at);
             return;
         }
         self.placed = self.r.pair().placed();
@@ -63,24 +67,24 @@ impl LivePair {
     }
 
     fn follow(&mut self, at: Point) {
-        if self.pick.is_none() && self.cursor != Some(at) {
+        // A click waiting for its tracks holds the vias where it was made.
+        if self.pick.is_none() && self.cursor != Some(at) && !self.rest.waiting() {
             self.cursor = Some(at);
-            self.prop = if self.riding() { self.r.ride_to(at) } else { self.r.show(at) };
+            if self.riding() {
+                self.rest.changed();
+                self.prop = self.r.ride_look(at);
+            } else {
+                self.prop = self.r.show(at);
+            }
         }
     }
 
     /// Why, when the click could keep nothing.
     fn click(&mut self, at: Point) -> Option<String> {
-        self.cursor = Some(at);
         if self.riding() {
-            self.prop = self.r.ride_to(at);
-            if !self.r.ride_place() {
-                return self.r.pair().riding().and_then(|r| r.2).map(|b| b.why.clone());
-            }
-            self.cursor = None;
-            self.refresh();
-            return None;
+            return self.click_vias(at);
         }
+        self.cursor = Some(at);
         let kept = self.r.click(at);
         self.refresh();
         (!kept && !self.prop.reached).then(|| "no way on from here: Backspace takes the last corner back, + and - change layer, Shift+R changes how it deals with what is in the way".into())
@@ -88,15 +92,20 @@ impl LivePair {
 
     /// Two vias to `to` on the pointer; a click places them.
     fn change_layer(&mut self, to: Layer) -> Result<(), String> {
+        if self.rest.waiting() {
+            return Ok(());
+        }
         let riding = self.riding();
         self.r.ride(to)?;
         if !self.riding() {
             self.refresh();
         } else if self.cursor.is_none() {
             let end = self.r.pair().anchor();
-            self.prop = self.r.ride_to(end);
+            self.prop = self.r.ride_look(end);
+            self.rest.changed();
         } else if !riding {
-            self.prop = self.r.pair().proposal();
+            self.rest.changed();
+            self.prop = self.r.pair().placed();
         } else {
             self.refresh();
         }
@@ -177,7 +186,7 @@ impl Shell {
         }
         let (placed, prop) = (r.pair().placed(), r.pair().proposal());
         self.opts.pair.refused = None;
-        self.live_pair = Some(LivePair { r, board, start, sent: false, placed, prop, cursor: None, pick: None });
+        self.live_pair = Some(LivePair { r, board, start, sent: false, placed, prop, cursor: None, pick: None, rest: Default::default() });
         self.pair_layer_shown();
     }
 
@@ -222,6 +231,10 @@ impl Shell {
             return true;
         }
         let Some(l) = self.live_pair.as_mut().filter(|l| !l.sent) else { return true };
+        // The second click of a double click on vias still being routed.
+        if l.rest.waiting() {
+            return true;
+        }
         // The first click of a double click placed the corner already.
         if click == Click::Left {
             match l.click(at) {
@@ -245,6 +258,7 @@ impl Shell {
     /// Another tool or board was picked: what was clicked is kept. A pair the board did not take
     /// comes back to where it is on screen.
     pub(super) fn pair_sync(&mut self) {
+        self.pair_rest();
         let running = self.job_running();
         let Some(l) = self.live_pair.as_mut() else { return };
         let board = l.board;
@@ -290,6 +304,10 @@ impl Shell {
     /// stays on screen, with the reason.
     pub(super) fn pair_commit(&mut self) {
         if let Some(l) = &mut self.live_pair {
+            // A click still waiting for its tracks is placed first.
+            if l.rest.waiting() {
+                l.place();
+            }
             l.ride_off();
         }
         let Some(l) = self.live_pair.as_mut().filter(|l| !l.placed.is_empty()) else {
@@ -384,7 +402,9 @@ impl Shell {
     pub(super) fn pair_flip(&mut self) {
         if let Some(l) = &mut self.live_pair {
             // With vias on the pointer the key turns them.
-            if l.riding() {
+            if l.rest.waiting() {
+                return;
+            } else if l.riding() {
                 l.r.ride_turn();
             } else {
                 l.r.flip();
@@ -400,7 +420,7 @@ impl Shell {
         let to = match command {
             "view.switch_layer.next_layer" | "pcb.layer.next_signal" => l.pair().next_layer(),
             "view.switch_layer.previous_layer" | "view.switch_layer.previous_signal_layer" => l.pair().previous_layer(),
-            "pcb.layer.flip" if l.pair().layer() == Layer::Copper(0) => Layer::Copper(last),
+            "pcb.layer.flip" if l.pair().target_layer() == Layer::Copper(0) => Layer::Copper(last),
             "pcb.layer.flip" => Layer::Copper(0),
             "view.switch_layer.top_layer" => Layer::Copper(self.end_signal_layer("top_layer").unwrap_or(0)),
             "view.switch_layer.bottom_layer" => Layer::Copper(self.end_signal_layer("bottom_layer").unwrap_or(last)),
@@ -417,6 +437,8 @@ impl Shell {
         true
     }
 }
+
+mod rest;
 
 #[cfg(test)]
 mod tests;

@@ -312,6 +312,7 @@ struct Head {
 }
 
 /// One interactive route in progress.
+#[derive(Clone)]
 pub struct InteractiveRoute {
     board: Board,
     ix: Index,

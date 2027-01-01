@@ -60,6 +60,23 @@ fn shell_with_u1_on(layer: Layer) -> Shell {
 fn click(s: &mut Shell, x: f64, y: f64) {
     s.pair_move(p(x, y));
     assert!(s.pair_click(p(x, y), p(x, y), Click::Left, 100_000));
+    rested(s);
+}
+
+/// Run frames until the pointer has rested long enough for the riding vias' tracks.
+fn routed(s: &mut Shell) {
+    while s.live_pair.as_ref().is_some_and(|l| l.routing_vias()) {
+        s.pair_rest();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// Run frames until a click that waited for its tracks is done.
+fn rested(s: &mut Shell) {
+    while s.live_pair.as_ref().is_some_and(|l| l.rest.waiting()) {
+        s.pair_rest();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
 }
 
 /// Started on J1's upper pad.
@@ -148,11 +165,14 @@ fn a_layer_change_drops_two_vias_and_takes_the_new_layers_sizes() {
     click(&mut s, 14.0, 24.0);
     s.pair_move(p(20.0, 24.0));
     assert!(s.pair_key("view.switch_layer.next_layer"));
+    assert_eq!(live(&s).pair().layer(), Layer::Copper(0), "nothing moves before the tracks are routed");
+    routed(&mut s);
     assert_eq!(live(&s).pair().layer(), Layer::Copper(2), "the plane is passed over: {:?}", said(&s));
     assert_eq!(s.layers[s.active_layer].id, Layer::Copper(2), "and the layer tab follows");
     let inner = live(&s).pair().size();
     assert_ne!(top, inner, "the stack solves another width there");
     s.pair_move(p(30.0, 16.0));
+    routed(&mut s);
     let n = &live(&s).prop.numbers;
     assert!((n.impedance.unwrap() - 90.0).abs() < 1.8 && n.target == Some(90.0), "{n:?}");
     let lines = s.pair_lines();
@@ -301,6 +321,7 @@ fn a_layer_change_the_pair_could_not_reach_side_by_side_is_kept_as_it_was_shown(
     s.pair_move(p(7.5, 20.0));
     assert!(!live(&s).prop.reached, "the pair does not fit through the fence");
     assert!(s.pair_key("view.switch_layer.next_layer"));
+    routed(&mut s);
     assert_eq!(live(&s).pair().layer(), Layer::Copper(2), "each track goes through on its own: {:?}", said(&s));
     click(&mut s, 20.0, 24.0);
     let want = shown(&live(&s).placed);
@@ -516,4 +537,25 @@ fn backspace_takes_riding_vias_off_and_leaves_the_corners() {
     assert!(s.pair_key("place.backspace"));
     assert!(live(&s).pair().riding().is_none());
     assert_eq!((live(&s).pair().layer(), live(&s).pair().anchor(), shown(&live(&s).placed)), before);
+}
+
+/// A click made before the tracks to the vias are routed lays what the rest would have shown.
+#[test]
+fn a_click_before_the_vias_are_routed_places_them_when_they_are() {
+    let mut s = started();
+    click(&mut s, 14.0, 24.0);
+    s.pair_move(p(20.0, 24.0));
+    assert!(s.pair_key("view.switch_layer.next_layer"));
+    assert!(live(&s).routing_vias() && live(&s).prop.pos.vias.is_empty() && live(&s).prop.pos.tracks.len() == live(&s).placed.pos.tracks.len(), "no head to vias that are not routed");
+    routed(&mut s);
+    let shown_at_rest = shown(&live(&s).prop);
+    assert!(s.pair_key("place.backspace") && s.pair_key("view.switch_layer.next_layer"));
+    assert!(s.pair_click(p(20.0, 24.0), p(20.0, 24.0), Click::Left, 100_000));
+    assert!(live(&s).placed.pos.vias.is_empty(), "waiting");
+    // Neither the pointer nor the second click of a double click changes what was clicked.
+    s.pair_move(p(30.0, 30.0));
+    assert!(s.pair_click(p(30.0, 30.0), p(30.0, 30.0), Click::Double, 100_000));
+    rested(&mut s);
+    assert_eq!(live(&s).placed.pos.vias.len(), 1, "{:?}", said(&s));
+    assert_eq!(shown(&live(&s).placed), shown_at_rest);
 }

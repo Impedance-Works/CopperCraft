@@ -23,6 +23,7 @@ pub struct Blocked {
     pub at: Option<Rect>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Ride {
     next: usize,
     /// What was clicked when the ride began, and how many clicks that was.
@@ -34,6 +35,8 @@ pub(crate) struct Ride {
     at: Option<Point>,
     spots: [Point; 2],
     blocked: Option<Blocked>,
+    /// Both tracks have been led to the vias: until then there is only room for them.
+    routed: bool,
 }
 
 impl InteractivePair {
@@ -53,7 +56,7 @@ impl InteractivePair {
         }
         let base = (self.st.clone(), self.undo.len());
         let spots = [self.st.end; 2];
-        self.riding = Some(Ride { next, base, hand, way, at: None, spots, blocked: None });
+        self.riding = Some(Ride { next, base, hand, way, at: None, spots, blocked: None, routed: false });
         if let Some(at) = at {
             self.ride_to(at);
         }
@@ -80,16 +83,32 @@ impl InteractivePair {
         }
     }
 
-    /// The pointer is at `at`: the vias there, with both tracks led to them.
+    /// The pointer is at `at`: the vias there, and whether they have room. Quick enough for every
+    /// move; the tracks are led to them by [`Self::ride_route`].
     pub fn ride_to(&mut self, at: Point) -> PairProposal {
         let Some(mut ride) = self.riding.take() else { return self.move_to(at) };
         self.unride(&ride);
         ride.at = Some(at);
         self.cursor = Some(at);
-        self.seek(&mut ride, at);
-        let blocked = ride.blocked.is_some();
+        self.look(&mut ride, at);
         self.riding = Some(ride);
-        if blocked { self.move_to(at) } else { self.proposal() }
+        // No head: it must not end at vias it has not been led to.
+        self.placed()
+    }
+
+    /// Lead both tracks to the riding vias, which can take far longer than a move: the app does it
+    /// on a copy of the pair when the pointer rests.
+    pub fn ride_route(&mut self) {
+        let Some(mut ride) = self.riding.take() else { return };
+        if let (Some(at), false, None) = (ride.at, ride.routed, &ride.blocked) {
+            self.reach(&mut ride, at);
+        }
+        self.riding = Some(ride);
+    }
+
+    /// Whether the riding vias are known to go, or not: false while the tracks are still to be led.
+    pub fn ride_ready(&self) -> bool {
+        self.riding.as_ref().is_none_or(|r| r.routed || r.blocked.is_some())
     }
 
     /// Back to what was clicked when the ride began.
@@ -109,6 +128,7 @@ impl InteractivePair {
     /// Place the vias as they are shown and carry on on their layer: the spots, positive first, for
     /// [`Self::place_vias`]. None when there is no room there; they stay on the pointer.
     pub fn ride_place(&mut self) -> Option<[Point; 2]> {
+        self.ride_route();
         let r = self.riding.as_ref().filter(|r| r.blocked.is_none() && r.at.is_some())?;
         let spots = r.spots;
         self.riding = None;
@@ -130,35 +150,44 @@ impl InteractivePair {
         (y.atan2(x).to_degrees() / 45.0).round() * 45.0
     }
 
-    /// The vias side by side with their middle at `at`, or what is in the way.
-    fn seek(&mut self, ride: &mut Ride, at: Point) {
+    /// The places of the two vias with their middle at `at`, by how far apart they stand: the
+    /// closest first, positive via first.
+    fn pairs_of_spots(&mut self, ride: &mut Ride, at: Point) -> impl Iterator<Item = [Point; 2]> + use<> {
         let way = *ride.way.get_or_insert_with(|| self.way_to(at));
         let (sin, cos) = (way + 90.0 + f64::from(ride.hand) * 45.0).to_radians().sin_cos();
         let spacing = self.via_spacing() as f64;
-        let spots = |spread: f64| [1.0, -1.0].map(|side| along(at, (cos, sin), side * spacing * spread / 2.0));
         let spreads = if self.opts.via_spacing.is_some() { 1 } else { SPREADS.len() };
+        SPREADS.into_iter().take(spreads).map(move |spread| [1.0, -1.0].map(|side| along(at, (cos, sin), side * spacing * spread / 2.0)))
+    }
+
+    /// The vias at the closest spacing that has room for them, or what is in the way.
+    fn look(&mut self, ride: &mut Ride, at: Point) {
         let now = self.run_ends(&self.st.run).unwrap_or(self.st.run.ends);
-        // Whether any spacing had room for the vias themselves.
-        let mut roomy = false;
-        for &spread in &SPREADS[..spreads] {
-            let Ok(ways) = self.orders(spots(spread), now) else { continue };
-            roomy = true;
-            let ends = ways[0].0;
-            if self.drop_at(ends, ride.next).is_ok() {
-                (ride.spots, ride.blocked) = (ends, None);
-                return;
-            }
+        ride.routed = false;
+        let spots: Vec<_> = self.pairs_of_spots(ride, at).collect();
+        if let Some(ways) = spots.iter().find_map(|&s| self.orders(s, now).ok()) {
+            (ride.spots, ride.blocked) = (ways[0].0, None);
+            return;
         }
-        ride.spots = nearest_first(spots(1.0), now);
-        // Copper is named only when neither way round has room: else it is the tracks that cannot
-        // get there.
-        let hit = if roomy { None } else { self.in_way(ride.spots) };
-        let (why, at) = match hit {
+        ride.spots = nearest_first(spots[0], now);
+        let (why, at) = match self.in_way(ride.spots) {
             Some((name, at)) => (format!("too close to {name}"), Some(at)),
-            None if roomy => ("no way to bring both tracks to vias here".into(), None),
             None => (self.orders(ride.spots, now).err().unwrap_or_else(|| "no room for two vias here".into()), None),
         };
         ride.blocked = Some(Blocked { why, at });
+    }
+
+    /// Both tracks to the closest vias they can get to.
+    fn reach(&mut self, ride: &mut Ride, at: Point) {
+        let now = self.run_ends(&self.st.run).unwrap_or(self.st.run.ends);
+        for spots in self.pairs_of_spots(ride, at) {
+            let Ok(ways) = self.orders(spots, now) else { continue };
+            if self.drop_at(ways[0].0, ride.next).is_ok() {
+                (ride.spots, ride.routed) = (ways[0].0, true);
+                return;
+            }
+        }
+        ride.blocked = Some(Blocked { why: "no way to bring both tracks to vias here".into(), at: None });
     }
 
     /// The first thing either via would hit at `spots`: its name and where it is.
