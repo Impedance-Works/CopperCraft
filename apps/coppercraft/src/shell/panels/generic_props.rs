@@ -59,7 +59,7 @@ fn selected_components<'a>(p: &'a Project, items: &[Sel]) -> Vec<(usize, u64, &'
         let Sel::Sheet { sheet, id } = s else { continue };
         let Some(item) = p.sheets.get(sheet).and_then(|sh| sh.items.iter().find(|i| i.id.0 == id)) else { continue };
         if let sch::Kind::Component(c) = &item.kind {
-            out.push((sheet, id, &**c));
+            out.push((sheet, id, c));
         }
     }
     out
@@ -210,7 +210,7 @@ fn amber_opener(ui: &mut Ui, width: f32, now: &str) -> egui::Response {
     r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-fn run(shell: &mut Shell, comps: &[(usize, u64, &sch::Component)], package: Option<&str>, pinout: Option<&str>) -> Option<Value> {
+fn run(shell: &mut Shell, comps: &[(usize, u64, String)], package: Option<&str>, pinout: Option<&str>) -> Option<Value> {
     let mut p = serde_json::Map::new();
     let same_sheet = comps.iter().all(|(s, _, _)| *s == comps[0].0);
     if same_sheet {
@@ -218,9 +218,9 @@ fn run(shell: &mut Shell, comps: &[(usize, u64, &sch::Component)], package: Opti
         p.insert("ids".into(), json!(comps.iter().map(|(_, id, _)| *id).collect::<Vec<_>>()));
     } else {
         let mut names: Vec<String> = vec![];
-        for &(_, _, c) in comps {
-            if !names.iter().any(|d| d.eq_ignore_ascii_case(&c.designator)) {
-                names.push(c.designator.clone());
+        for (_, _, name) in comps {
+            if !names.iter().any(|d| d.eq_ignore_ascii_case(name)) {
+                names.push(name.clone());
             }
         }
         p.insert("designators".into(), json!(names));
@@ -248,10 +248,11 @@ pub(in crate::shell) fn picked(shell: &mut Shell, items: &[Sel], set: &Set) -> b
         return false;
     }
     let Some(text) = set.value.as_str() else { return true };
+    let (present, common) = (common_pinout(&comps), common_package(&comps));
+    let comps: Vec<(usize, u64, String)> = comps.iter().map(|&(sheet, id, c)| (sheet, id, c.designator.clone())).collect();
     match set.prop.as_str() {
         "package" => {
             let choices: Vec<&Choice> = generic.choices.iter().filter(|c| c.package == text).collect();
-            let present = common_pinout(&comps);
             if choices.len() > 1 && !present.as_deref().is_some_and(|p| choices.iter().any(|c| c.pinout == p)) {
                 shell.pn.generic_pick = Some(text.to_string());
                 return true;
@@ -260,7 +261,7 @@ pub(in crate::shell) fn picked(shell: &mut Shell, items: &[Sel], set: &Set) -> b
             run(shell, &comps, Some(text), None);
         }
         "pinout" => {
-            let package = shell.pn.generic_pick.clone().or_else(|| common_package(&comps));
+            let package = shell.pn.generic_pick.clone().or(common);
             if run(shell, &comps, package.as_deref(), Some(text)).is_some() {
                 shell.pn.generic_pick = None;
             }
