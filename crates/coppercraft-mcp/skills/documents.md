@@ -9,7 +9,7 @@
  returns `path` and `pages`. The title block shows the project's `Revision` parameter, else the git commit
  (`+` when there are unsaved or uncommitted changes), so commit first. The default export set puts the fab drawing
  in the Fab zip, the assembly drawing beside the BOM and the schematic in `Documentation/`; the JLCPCB and PCBWay
- export sets do the same. In the app: File > Schematic PDF.
+ export sets put the fab drawing in `Documentation/` with the schematic. In the app: File > Schematic PDF.
  IPC-2581: `export.ipc2581 {"board": 0}` writes one IPC-2581 revision C XML file (stackup, every layer's copper,
  mask, paste and legend, drills and slots, profile, packages, components, netlist, BOM with MPNs; `variant` marks
  unfitted parts `populate="false"`). Some fabs and assemblers take it in place of Gerbers + BOM + pick and place.
@@ -29,7 +29,7 @@
  (works without a board). `reports.test_point_report {"board": 0}` writes `<project>-TestPoints.csv`: every pad of a
  test point part (TP1, TP2, ... or a TestPoint footprint) with net, X/Y in mm (from the board's user origin, as the
  Gerbers are; pass `"absolute": true` if the Gerbers were written that way), side (Top, Bottom, Both for
- through-hole), pad size and hole, and returns `nets_without_test_point` (nets with two or more pads and no probe):
+ through-hole), pad size and hole (names with commas or quotes are quoted as CSV fields), and returns `nets_without_test_point` (nets with two or more pads and no probe):
  place `TP-1.5` parts on those nets when the assembler tests boards.
 
 ## Schematic PDF page setup

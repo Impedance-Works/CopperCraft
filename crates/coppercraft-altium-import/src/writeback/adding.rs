@@ -7,7 +7,7 @@ use super::*;
 /// id. `place` has the record of a component that is in the file, and whether its footprint is new.
 /// Returns the new vias whose records could not hold their removed pads.
 pub(super) fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv: &Conv, (file, report): (&str, &mut Report), place: impl Fn(&coppercraft_model::pcb::Component) -> Option<(usize, bool)>, added_records: &mut BTreeMap<coppercraft_model::Id, (String, usize)>) -> Vec<coppercraft_model::Id> {
-    let mut regions = 0;
+    let (mut regions, mut dimensions) = (0, 0);
     let mut unflagged = vec![];
     let removed = removed_pads(board);
     let rules = connect::Rules::of(board);
@@ -20,6 +20,7 @@ pub(super) fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv
                 *report.added.entry("Regions6".into()).or_default() += 1;
             }
             Kind::Region { .. } => regions += 1,
+            Kind::Dimension(_) => dimensions += 1,
             _ => {
                 match add_item(doc, cv, it, None, removed.get(&it.id), file, &mut fresh) {
                     Err(e) => report.warnings.push(format!("{file}: a new {} was not written: {e}", kind_name(&it.kind))),
@@ -91,6 +92,10 @@ pub(super) fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv
     }
     if regions > 0 {
         report.warnings.push(format!("{file}: {regions} new regions were not written (a board cutout with a hole in it, a pour inside a part, or a shape on a layer this file does not have): draw them in Altium"));
+    }
+    if dimensions > 0 {
+        let what = if dimensions == 1 { "1 dimension was" } else { &format!("{dimensions} dimensions were") };
+        report.warnings.push(format!("{file}: {what} not written: place what you need in Altium with Place > Dimension"));
     }
     unflagged
 }

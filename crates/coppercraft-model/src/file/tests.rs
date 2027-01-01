@@ -504,6 +504,20 @@ fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
 }
 
 #[test]
+fn a_dimension_in_centimetres_needs_the_newest_board_number() {
+    let board = |unit| {
+        let mut d = crate::dimension::Dimension::new(crate::dimension::DimKind::Linear, pcb::Layer::Mechanical(1), vec![]);
+        d.unit = unit;
+        let item = pcb::Item { id: Id(2), origin: None, net: None, kind: pcb::Kind::Dimension(d) };
+        board_text(&pcb::Board { id: Id(1), name: "B".into(), file: "B.ccpcb".into(), items: vec![item.into()], ..Default::default() }).unwrap()
+    };
+    let text = board(crate::dimension::DimUnit::Cm);
+    assert_eq!(tag(&text), "ccpcb 6");
+    assert_eq!(board_text(&parse_board(&text, "b").unwrap()).unwrap(), text);
+    assert_eq!(tag(&board(crate::dimension::DimUnit::Mm)), "ccpcb 1");
+}
+
+#[test]
 fn a_harness_width_of_its_own_needs_the_newest_sheet_number() {
     let base = &*sample().sheets[0];
     let with = |width| {

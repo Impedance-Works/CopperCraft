@@ -206,3 +206,26 @@ fn what_overwrite_replaces_is_copied_first() {
     assert_eq!(std::fs::read(backup.join("L.PrjPcb")).unwrap(), project);
     assert_eq!(std::fs::read(backup.join("Main.SchDoc")).unwrap(), sheet);
 }
+
+/// A write that fails after the copy was made says where the copy is.
+#[test]
+fn a_write_that_fails_after_the_backup_names_it() {
+    let b = Bench::new("backup-named");
+    copy(&b.at("v1"), &b.at("1/alt"));
+    b.import("1/alt/L.PrjPcb", "1/cc");
+    let mut s = b.open("1/cc");
+    edit(&mut s);
+    b.rename("1/alt", "1/moved");
+    let to = b.at("1/moved");
+    let mut project = std::fs::read(to.join("L.PrjPcb")).unwrap();
+    project.extend_from_slice(b"\r\n[Mine]\r\nKept=1\r\n");
+    std::fs::write(to.join("L.PrjPcb"), &project).unwrap();
+    // The sheet is written beside its place first, and a folder is in that place.
+    std::fs::create_dir(to.join(".Main.SchDoc.tmp")).unwrap();
+    let was = all(&to);
+    let e = s.run("export.altium", json!({"dir": to, "overwrite": true})).unwrap_err().to_string();
+    assert!(all(&to) == was);
+    let backup = std::fs::read_dir(b.at("store/altium-backups")).unwrap().next().unwrap().unwrap().path();
+    assert_eq!(std::fs::read(backup.join("L.PrjPcb")).unwrap(), project);
+    assert!(e.starts_with("could not write the Altium files") && e.contains(&backup.display().to_string()), "{e}");
+}

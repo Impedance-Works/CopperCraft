@@ -352,14 +352,14 @@ impl List {
 
 impl Shell {
     pub(super) fn pn_pcb_list(&mut self, ui: &mut Ui) {
-        match self.pn_board() {
+        match self.board_index() {
             Some(bi) => self.pn_list(ui, 0, bi),
             None => empty(ui, "", "Open a PCB document to list what is on it.", |_| {}),
         }
     }
 
     pub(super) fn pn_sch_list(&mut self, ui: &mut Ui) {
-        match self.pn_sheet() {
+        match self.sheet_index() {
             Some(si) => self.pn_list(ui, 1, si),
             None => empty(ui, "", "Open a schematic document to list what is on it.", |_| {}),
         }

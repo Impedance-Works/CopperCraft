@@ -111,8 +111,14 @@ fn changes_come_in_groups_with_ticks_that_the_update_follows() {
     assert_eq!(s.eco.list.ticked().count(), all);
     // A pad ticked by itself brings the part and the net it needs.
     s.eco.set(&[r2], false);
-    s.eco.set(&[row(&s, "Change Pad Net", "R2.1")], true);
-    assert!(s.eco.list.rows[r2].on && !s.eco.list.rows[row(&s, "Change Pad Net", "R2.2")].followed || s.eco.list.ticked().count() == all);
+    let p1 = row(&s, "Change Pad Net", "R2.1");
+    s.eco.set(&[p1], true);
+    let p2 = row(&s, "Change Pad Net", "R2.2");
+    let net = s.eco.list.rows[p1].line.to.clone().expect("R2.1 is given a net");
+    assert!(s.eco.list.rows[r2].on, "ticking a pad brings its part back");
+    assert!(s.eco.list.rows[row(&s, "Add Net", net.as_str())].on, "and the net the pad needs");
+    assert!(s.eco.list.rows[p1].on && !s.eco.list.rows[p1].followed);
+    assert!(s.eco.list.rows[p2].on && !s.eco.list.rows[p2].followed, "R2.2 comes back with R2");
 
     // The whole group off by its tick, checked, and executed without it.
     let comments = s.eco.list.rows_of(1, Show::All, "");

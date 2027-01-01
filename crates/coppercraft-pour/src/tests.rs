@@ -4,6 +4,7 @@ use coppercraft_model::pcb::{Item, NetId, Pour, RegionKind, Text, TextFont};
 use crate::flat::Geo;
 
 mod inner;
+mod joined;
 mod nested;
 mod scoped;
 
@@ -830,6 +831,46 @@ fn a_plane_with_no_net_never_joins_its_splits_in_either_pour_order() {
         assert!(at(left, 2.0) && at(right, 7.0) && !at(plane, 2.0) && !at(plane, 7.0) && at(plane, 4.5), "plane first {plane_first}: {:.2} mm2", area(stored(&b, plane)) / 1e12);
         let found: Vec<_> = coppercraft_drc::check(&b).into_iter().filter(|v| matches!(v.kind, coppercraft_drc::Kind::Clearance | coppercraft_drc::Kind::Short)).map(|v| v.message).collect();
         assert!(found.is_empty(), "plane first {plane_first}: {found:?}");
+        assert!(stale(&b).is_empty());
+    }
+}
+
+/// A net split takes its area from a smaller split of no net, and two same-net splits do not
+/// overlap, whichever pour fills first.
+#[test]
+fn plane_splits_that_overlap_do_not_share_copper() {
+    for net_first in [true, false] {
+        let mut b = plane_board();
+        let net = add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(0, 0), pt(mm(8.0), mm(8.0)));
+        let none = add_pour(&mut b, Layer::Plane(0), None, pt(mm(4.0), mm(4.0)), pt(mm(10.0), mm(10.0)));
+        for it in b.items.iter_mut() {
+            let id = it.id;
+            if let Kind::Pour(p) = &mut it.kind {
+                p.remove_islands = false;
+                p.order = u32::from((id == net) != net_first);
+            }
+        }
+        repour_all(&mut b).unwrap();
+        assert!(inside(stored(&b, net), pt(mm(5.0), mm(5.0))) && !inside(stored(&b, none), pt(mm(5.0), mm(5.0))), "net owns the overlap, net first {net_first}");
+        assert!(inside(stored(&b, none), pt(mm(9.0), mm(9.0))), "the rest of the no-net split stays, net first {net_first}");
+        let found: Vec<_> = coppercraft_drc::check(&b).into_iter().filter(|v| matches!(v.kind, coppercraft_drc::Kind::Clearance | coppercraft_drc::Kind::Short)).map(|v| v.message).collect();
+        assert!(found.is_empty(), "net first {net_first}: {found:?}");
+        assert!(stale(&b).is_empty());
+    }
+    for first in [true, false] {
+        let mut b = plane_board();
+        let one = add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(0, 0), pt(mm(8.0), mm(8.0)));
+        let other = add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(mm(4.0), mm(4.0)), pt(mm(10.0), mm(10.0)));
+        for it in b.items.iter_mut() {
+            let id = it.id;
+            if let Kind::Pour(p) = &mut it.kind {
+                p.remove_islands = false;
+                p.order = u32::from((id == one) != first);
+            }
+        }
+        repour_all(&mut b).unwrap();
+        assert!(!(inside(stored(&b, one), pt(mm(5.0), mm(5.0))) && inside(stored(&b, other), pt(mm(5.0), mm(5.0)))), "same-net splits overlap, first {first}");
+        assert!(inside(stored(&b, one), pt(mm(2.0), mm(2.0))) && inside(stored(&b, other), pt(mm(9.0), mm(9.0))), "first {first}");
         assert!(stale(&b).is_empty());
     }
 }

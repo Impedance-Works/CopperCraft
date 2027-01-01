@@ -124,7 +124,7 @@ impl Ctx<'_> {
             let plane = matches!(self.copper.0[pos], Layer::Plane(_));
             let area = outline.area();
             let closer: Vec<Polygon> = board.items.iter().filter_map(|i| match &i.kind {
-                pcb::Kind::Pour(q) if plane && i.id != item.id && self.copper.pos(q.layer) == Some(pos) && q.net.or(i.net) != Some(net) => Some(Polygon::new(q.outline.clone())),
+                pcb::Kind::Pour(q) if plane && i.id != item.id && self.copper.pos(q.layer) == Some(pos) && q.net.or(i.net).is_some() && q.net.or(i.net) != Some(net) => Some(Polygon::new(q.outline.clone())),
                 _ => None,
             }).filter(|q| q.area() < area).collect();
             let bounds = p.fill.iter().fold(Rect::EMPTY, |r, f| r.union(f.bbox()));
