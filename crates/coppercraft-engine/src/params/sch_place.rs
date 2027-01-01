@@ -213,6 +213,8 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("name", Kind::Text, true, "Parameter name, such as \"ClassName\" or \"Net Class\"."),
             p("value", Kind::Any, false, "Parameter value, such as \"Power\"; empty removes the parameter."),
             p("type", Kind::Any, false, "Type: String, Boolean, Integer or Float; default String for a new parameter, otherwise unchanged."),
+            p("directive", Kind::Any, false, "\"new\" to put the net in one more class with a directive of its own, or the id of the one directive on `sheet` to change; default the net's first."),
+            p("old_value", Kind::Text, false, "Value to change, when `directive` has the parameter more than once."),
         ] }),
         "sch.place.port" => Some(const { &[
             p("sheet", Kind::Whole, true, "Sheet index."),

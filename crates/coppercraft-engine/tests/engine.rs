@@ -134,6 +134,7 @@ mod tuning_patterns;
 mod tuning_redraw;
 mod tuning_suggest;
 mod turn_symbols;
+mod two_net_classes;
 mod undo_rounds;
 mod update_links;
 mod usb_4layer;
