@@ -279,7 +279,7 @@ impl<T: Copy + PartialEq> Contacts<T> {
 }
 
 /// The line each net label on a bare pin gets under its name: a label whose connection
-/// point is a pin end with no wire on it gets a line along its text, so the name reads
+/// point is a pin end with no wire joined to it gets a line along its text, so the name reads
 /// as belonging to that pin. Labels justified by their middle or top get none.
 pub fn bare_pin_lines(sheet: &Sheet) -> HashMap<crate::Id, [Point; 2]> {
     let wires = Lines::new(sheet.items.iter().filter_map(|i| match &i.kind {
@@ -293,7 +293,7 @@ pub fn bare_pin_lines(sheet: &Sheet) -> HashMap<crate::Id, [Point; 2]> {
         }
     }
     sheet.items.iter().filter_map(|item| match &item.kind {
-        Kind::NetLabel(l) if pins.contains(&l.at) && !wires.hit(l.at) => l.underline().map(|line| (item.id, line)),
+        Kind::NetLabel(l) if pins.contains(&l.at) && !wires.near(l.at, None) => l.underline().map(|line| (item.id, line)),
         _ => None,
     }).collect()
 }
