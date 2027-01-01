@@ -31,10 +31,12 @@ pub(super) struct Styles {
     /// Its run and target when it last changed style here: after another change of either, the
     /// shapes kept are of no use.
     left: Option<Place>,
-    had: Vec<(TuningStyle, TuningSize, Coord, Coord, (Point, Point))>,
+    had: Vec<Shape>,
 }
 
 type Place = ((Point, Point), Option<Coord>);
+/// A style, its size, amplitude and space, and the run it was on.
+type Shape = (TuningStyle, TuningSize, Coord, Coord, (Point, Point));
 
 impl Shell {
     fn tune_place(&self, board: usize, id: u64) -> Option<(Place, TuningSettings)> {
