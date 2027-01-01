@@ -373,7 +373,7 @@ impl Plan<'_> {
             }
             for &side in &self.sides {
                 for grow in [false, true].into_iter().take(1 + usize::from(ask.grow && self.grows)) {
-                    for both in [true, false].into_iter().skip(usize::from(!ask.both)) {
+                    for both in [true, false].into_iter().skip(usize::from(!ask.both)).take(if self.alternates { 1 } else { 2 }) {
                         for bend in ask.ways.iter().copied().filter(|b| (b.corners != own) == other) {
                             // Other corners only come in when these can do it all, or nothing did.
                             let floor = match &best {
@@ -400,7 +400,7 @@ impl Plan<'_> {
     fn squeeze(&self, ask: &Ask, need: f64, mut best: Option<Drawn>) -> Option<Drawn> {
         let own = ask.ways.first()?.corners;
         for grow in [false, true].into_iter().take(1 + usize::from(ask.grow && self.grows)) {
-            for both in [true, false].into_iter().skip(usize::from(!ask.both)) {
+            for both in [true, false].into_iter().skip(usize::from(!ask.both)).take(if self.alternates { 1 } else { 2 }) {
                 // The corners asked for, and the smallest of their kind.
                 let mut bends: Vec<Bend> = ask.ways.iter().copied().filter(|b| b.corners == own).collect();
                 bends.drain(1..bends.len().max(2) - 1);

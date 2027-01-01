@@ -336,8 +336,9 @@ cmd!(SET_NET_PARAMETER, "sch.tools.set_net_parameter", "Set Net Parameter", "Set
             }
             (si, id.0)
         } else {
-            // One flag per net where it can be: join a directive already on this sheet.
-            let here = own.iter().copied().filter(|_| !another).find(|&(si, id)| from.is_none_or(|f| f.0 == si) && set_of(&s.project, si, id).is_some_and(|p| !p.is_diff_pair()));
+            // One flag per net where it can be: join a directive already on this sheet that shows
+            // its parameters.
+            let here = own.iter().copied().filter(|_| !another).find(|&(si, id)| from.is_none_or(|f| f.0 == si) && set_of(&s.project, si, id).is_some_and(|p| !p.only_mark()));
             let param = Param { name: name.clone(), value: value.clone() };
             let (si, id) = match here {
                 Some((si, id)) => {
