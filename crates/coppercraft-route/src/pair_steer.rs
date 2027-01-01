@@ -304,6 +304,8 @@ impl InteractivePair {
             let missed = if none { 1e12 } else if h.reached { 0.0 } else if short > 4.0 * s { 1e10 } else { 8.0 * s };
             self.wasted(&h.run) + 3.0 * short + missed
         };
+        // The harder ways are often the simple ones again, and come to no more the second time.
+        let mut tried: Vec<(Option<Lead>, Option<Lead>)> = vec![];
         'ways: for hard in [false, true] {
             let at = |ends, toward: Option<Toward>| [Some(self.leads(run, ends, way, (gather, hard), None)), toward.map(|t| self.leads(run, ends, way, (gather, false), Some(t)))];
             let outs = run.centre.is_empty().then(|| at(run.ends, out_to));
@@ -314,6 +316,10 @@ impl InteractivePair {
             let mut ahead = outs.is_some() && !hard && matches!(goal, Goal::At(_));
             let line = OnceCell::new();
             while let Some((out, into)) = ways.pop_front() {
+                if hard && tried.iter().any(|t| t.0.as_ref() == out && t.1.as_ref() == into) {
+                    continue;
+                }
+                tried.push((out.cloned(), into.cloned()));
                 let head = self.leg(run, out, into, target, way);
                 // Never over its own copper: that is no way at all.
                 if head.reached && self.doubles(&head.run) {

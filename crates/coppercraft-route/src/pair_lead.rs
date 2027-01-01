@@ -58,7 +58,7 @@ impl<'a> Lane<'a> {
 }
 
 /// One way for a pair to leave two pads, vias or track ends.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Lead {
     /// Where the two are together, and a little further on: the first two centreline points.
     pub g: Point,
