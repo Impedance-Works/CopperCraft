@@ -225,7 +225,7 @@ fn a_write_that_fails_after_the_backup_names_it() {
     let was = all(&to);
     let e = s.run("export.altium", json!({"dir": to, "overwrite": true})).unwrap_err().to_string();
     assert!(all(&to) == was);
-    let backup = std::fs::read_dir(b.at("store/altium-backups")).unwrap().next().unwrap().unwrap().path();
+    let backup = std::fs::read_dir(b.at("store").join("altium-backups")).unwrap().next().unwrap().unwrap().path();
     assert_eq!(std::fs::read(backup.join("L.PrjPcb")).unwrap(), project);
     assert!(e.starts_with("could not write the Altium files") && e.contains(&backup.display().to_string()), "{e}");
 }
