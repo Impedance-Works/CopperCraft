@@ -155,6 +155,12 @@ pub(super) fn edit_region(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, was): (&I
     Ok(())
 }
 
+/// The regions of `b`, just read from `doc`, that cannot be deleted there: see [`copies`].
+pub(crate) fn without_copy(doc: &PcbDoc, b: &Board) -> BTreeSet<usize> {
+    let regions: Vec<usize> = b.items.iter().filter_map(|i| i.origin.as_ref().filter(|o| o.stream == "Regions6").map(|o| o.index as usize)).collect();
+    copies(doc, &regions).1
+}
+
 /// The other copies of the regions `gone` from Regions6, and which of those have none though the
 /// file has copies.
 pub(super) fn copies(doc: &PcbDoc, gone: &[usize]) -> (Vec<usize>, BTreeSet<usize>) {

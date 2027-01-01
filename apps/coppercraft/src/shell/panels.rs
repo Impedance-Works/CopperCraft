@@ -240,10 +240,10 @@ type NamesKey = ((Option<std::path::PathBuf>, Vec<(u64, String)>), coppercraft_m
 impl State {
     /// Drop what was worked out from the project as it was.
     pub(super) fn forget(&mut self) {
-        (self.nav_cache, self.net_cache, self.pnp_table, self.checked, self.lit) = (None, None, None, None, None);
+        (self.nav_cache, self.net_cache, self.pnp_table, self.checked) = (None, None, None, None);
         self.rules = Default::default();
         self.nav.forget();
-        self.pcb = Default::default();
+        self.pcb.forget();
         self.lists.iter_mut().for_each(tables::List::forget);
         self.finds.iter_mut().for_each(|f| f.out = None);
         (self.found, self.sheet_tree) = (None, None);
@@ -252,6 +252,11 @@ impl State {
         self.fp_from.clear();
         self.fp_save = None;
         self.fp_asked.clear();
+    }
+
+    /// Drop what is picked to stand out on a board: another project is open.
+    pub(super) fn forget_view(&mut self) {
+        (self.lit, self.pcb) = Default::default();
     }
 
     /// Drop the Projects panel's folds and marks: another project is open.
