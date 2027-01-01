@@ -118,6 +118,7 @@ mod backanno;
 pub mod eco;
 mod back_annotate;
 pub(crate) mod board;
+pub use board::board_text_at;
 mod channels;
 mod bom_checks;
 mod check;

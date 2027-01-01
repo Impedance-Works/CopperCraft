@@ -178,9 +178,9 @@ impl Part {
         }
         s
     }
-    /// A part that is only a symbol: it names no footprint and has no pads, so it never goes on the board.
+    /// A part that is only a symbol: it names no footprint, has no pads or 3D bodies, so it never goes on the board.
     pub fn symbol_only(&self) -> bool {
-        self.footprint.name.is_empty() && self.footprint.items.is_empty()
+        self.footprint.name.is_empty() && self.footprint.items.is_empty() && self.footprint.bodies.is_empty()
     }
     pub fn trust(&self) -> Trust {
         if self.verified.is_some() {

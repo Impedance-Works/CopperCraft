@@ -721,6 +721,9 @@ fn component_with(p: &egui::Painter, xf: &Xf, c: &sch::Component, labels: (sch::
         };
         shape(p, xf, &resolved, c.symbol.style(i), &f, c.placement.rotation, &c.designator);
     }
+    if c.symbol.pins.is_empty() && c.symbol.shapes.is_empty() {
+        shape(p, xf, &sch::empty_symbol_shape(), sch::Style::default(), &f, c.placement.rotation, &c.designator);
+    }
     let hidden_too = SHOW_HIDDEN_PINS.load(std::sync::atomic::Ordering::Relaxed);
     for pin in c.symbol.pins.iter().filter(|pin| (!pin.hidden || hidden_too) && (pin.part == 0 || pin.part == c.part)) {
         let (a, b) = (f(pin.at), f(pin.hot()));
