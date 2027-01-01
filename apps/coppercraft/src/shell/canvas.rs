@@ -322,29 +322,4 @@ mod tests {
         let words = shown(&mut s, &ctx);
         assert!(words.iter().any(|t| t == "X:100mil Y:50mil"), "{words:?}");
     }
-
-    #[test]
-    fn switching_tabs_keeps_the_boards_and_the_footprints_own_layer() {
-        use crate::shell::focus::tests::Rig;
-        use coppercraft_model::pcb::Layer;
-        let mut r = Rig::new(DocKind::Pcb);
-        let on = |r: &Rig| r.s.layers[r.s.active_layer].id;
-        let pick = |r: &mut Rig, l| r.s.active_layer = r.s.layers.iter().position(|x| x.id == l).unwrap();
-        let board = r.s.active;
-        let board_layer = Layer::Copper(1);
-        pick(&mut r, board_layer);
-        r.frame(vec![]);
-        r.s.dispatch("app.new.library.pcb_library");
-        let foot = r.s.active;
-        assert_eq!(on(&r), Layer::TopOverlay);
-        let foot_layer = Layer::Mechanical(1);
-        pick(&mut r, foot_layer);
-        r.frame(vec![]);
-        r.s.show_doc(board);
-        r.frame(vec![]);
-        assert_eq!(on(&r), board_layer, "the board gets its own layer back");
-        r.s.show_doc(foot);
-        r.frame(vec![]);
-        assert_eq!(on(&r), foot_layer, "and the footprint keeps the layer it was on");
-    }
 }

@@ -844,7 +844,6 @@ impl Shell {
 
     /// The canvas of a part document. False when the active document is not a part.
     pub(in crate::shell) fn pe_canvas(&mut self, ui: &mut Ui, wheel_over_panel: bool) -> bool {
-        self.fp_own_layer();
         if self.pe_canvas_3d(ui, wheel_over_panel) {
             return true;
         }
