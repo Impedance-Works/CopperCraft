@@ -140,26 +140,31 @@ pub(super) fn model_missing(part: &coppercraft_parts::Part, on_board: &pcb::Foot
 }
 
 /// Pin numbers that sit in each other's places on the sheet and in the library, as after a pin
-/// swap carried back from the board. A place is a pin's side and its order along that side among
-/// the pins both symbols have, so a resized symbol still matches.
+/// swap carried back from the board. A swap changes a pin's number, name and type but not where
+/// it sits, so places are matched by position, length and angle; pins a redraw moved, turned or
+/// mirrored are not swaps.
 fn swapped_pins(old: &sch::Symbol, new: &sch::Symbol) -> Vec<String> {
-    let places = |s: &sch::Symbol, other: &sch::Symbol| {
-        let mut pins: Vec<&sch::Pin> = s.pins.iter().filter(|p| other.pins.iter().any(|o| o.number == p.number)).collect();
-        pins.sort_by_key(|p| (p.angle.round() as i64, p.at.x, p.at.y, p.number.clone()));
-        let mut out = std::collections::BTreeMap::new();
-        let (mut side, mut k) = (i64::MIN, 0);
-        for p in pins {
-            let a = p.angle.round() as i64;
-            (side, k) = (a, if a == side { k + 1 } else { 0 });
-            out.insert((a, k), p.number.clone());
+    let place = |p: &sch::Pin| (p.at.x, p.at.y, p.length, p.angle.to_bits());
+    let by_place = |s: &sch::Symbol| {
+        let mut m: std::collections::BTreeMap<_, Vec<&sch::Pin>> = std::collections::BTreeMap::new();
+        for p in &s.pins {
+            m.entry(place(p)).or_default().push(p);
         }
-        out
+        m
     };
-    let (po, pn) = (places(old, new), places(new, old));
-    let moved: Vec<(&String, &String)> = po.iter().filter_map(|(k, a)| pn.get(k).filter(|b| *b != a).map(|b| (a, b))).collect();
-    // Only an exchange of numbers, not pins that moved to another side.
-    let mut was: Vec<String> = moved.iter().map(|m| m.0.clone()).collect();
-    let mut is: Vec<String> = moved.iter().map(|m| m.1.clone()).collect();
+    let (po, pn) = (by_place(old), by_place(new));
+    let mut moved: Vec<(&str, &str)> = vec![];
+    for (key, o) in &po {
+        let Some(n) = pn.get(key) else { continue };
+        if let ([a], [b]) = (o.as_slice(), n.as_slice())
+            && a.number != b.number
+        {
+            moved.push((a.number.as_str(), b.number.as_str()));
+        }
+    }
+    // Only an exchange of numbers, not pins that were added, removed or moved.
+    let mut was: Vec<String> = moved.iter().map(|m| m.0.to_string()).collect();
+    let mut is: Vec<String> = moved.iter().map(|m| m.1.to_string()).collect();
     was.sort();
     is.sort();
     if was == is { was } else { vec![] }
@@ -174,7 +179,7 @@ struct U {
     allow_pin_changes: bool,
 }
 
-cmd!(UPDATE_SYMBOLS, "library.update_symbols", "Update Symbols From Libraries", "Bring schematic components up to date with their library parts (Tools > Update From Libraries). Each component keeps its own copy of the symbol, so editing the part does not change the sheets by itself. Without `apply` this only lists what would change per component (`pins_added`, `pins_removed`, `pins_changed`, `graphics_changed`, `description_changed`, `units_changed`, and the `part` and `library` it comes from); with `apply: true` the symbol, unit count and description are replaced. Position, designator and parameters stay. Refused, naming the pins, when a pin number the sheet may have wired is removed, or when pins are swapped against the library (as after sch.update_from_pcb carries back a board pin swap), unless `allow_pin_changes: true`. A moved pin leaves its wire where it was: run sch.check (ERC) afterwards. `designators` limits it; the default is every component whose part is in the library.", edits: true,
+cmd!(UPDATE_SYMBOLS, "library.update_symbols", "Update Symbols From Libraries", "Bring schematic components up to date with their library parts (Tools > Update From Libraries). Each component keeps its own copy of the symbol, so editing the part does not change the sheets by itself. Without `apply` this only lists what would change per component (`pins_added`, `pins_removed`, `pins_changed`, `graphics_changed`, `description_changed`, `units_changed`, and the `part` and `library` it comes from); with `apply: true` the symbol, unit count and description are replaced. Position, designator and parameters stay. Refused, naming the pins, when a pin number the sheet may have wired is removed, or when pins have exchanged places against the library (as after sch.update_from_pcb carries back a board pin swap; a moved, turned or mirrored pin is not a swap), unless `allow_pin_changes: true`. A moved pin leaves its wire where it was: run sch.check (ERC) afterwards. `designators` limits it; the default is every component whose part is in the library.", edits: true,
     example: json!({"designators": ["R1"], "apply": false}),
     run: |s, v| {
         let a: U = params("library.update_symbols", v)?;
@@ -444,5 +449,85 @@ mod tests {
         assert!(e.contains("R1 loses pin"), "{e}");
         assert!(s.run("library.update_symbols", json!({"apply": true, "allow_pin_changes": true})).is_ok());
         assert!(s.run("library.where_used", json!({})).is_err());
+    }
+
+    fn symbol_with(pins: &[(&str, i64, i64, f64)]) -> coppercraft_model::sch::Symbol {
+        let base = crate::session();
+        let template = base.library.get("RES-0603").unwrap().symbol.pins[0].clone();
+        let mut s = coppercraft_model::sch::Symbol::default();
+        for &(number, x, y, angle) in pins {
+            s.pins.push(coppercraft_model::sch::Pin {
+                number: number.into(),
+                name: number.into(),
+                at: coppercraft_model::geom::pt(x, y),
+                length: 1_000_000,
+                angle,
+                ..template.clone()
+            });
+        }
+        s
+    }
+
+    #[test]
+    fn a_symbol_moved_turned_mirrored_or_renamed_is_not_a_pin_swap() {
+        let old = symbol_with(&[("1", 3, 0, 0.0), ("2", 0, 2, 90.0), ("3", -1, 0, 180.0), ("4", 0, -4, 270.0)]);
+        let mut turned = old.clone();
+        for p in &mut turned.pins {
+            p.at = coppercraft_model::geom::pt(-p.at.y, p.at.x);
+            p.angle = (p.angle + 90.0).rem_euclid(360.0);
+        }
+        assert_eq!(super::swapped_pins(&old, &turned), Vec::<String>::new());
+        let mut mirrored = old.clone();
+        for p in &mut mirrored.pins {
+            p.at = coppercraft_model::geom::pt(-p.at.x, p.at.y);
+            p.angle = (180.0 - p.angle).rem_euclid(360.0);
+        }
+        assert_eq!(super::swapped_pins(&old, &mirrored), Vec::<String>::new());
+        let mut moved = old.clone();
+        moved.pins[0].at.y = 5;
+        assert_eq!(super::swapped_pins(&old, &moved), Vec::<String>::new());
+        let mut renamed = old.clone();
+        renamed.pins[0].name = "SIG".into();
+        assert_eq!(super::swapped_pins(&old, &renamed), Vec::<String>::new());
+    }
+
+    #[test]
+    fn pins_that_exchanged_places_are_still_a_pin_swap() {
+        let library = symbol_with(&[("1", 3, 0, 0.0), ("2", -1, 0, 180.0)]);
+        let mut placed = library.clone();
+        placed.pins[0].number = "2".into();
+        placed.pins[1].number = "1".into();
+        assert_eq!(super::swapped_pins(&placed, &library), vec!["1".to_string(), "2".to_string()]);
+    }
+
+    #[test]
+    fn moving_pins_in_a_redrawn_symbol_is_not_a_pin_swap() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "S"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "USB-C-16P", "at": ["600mil", "2100mil"], "designator": "J1"})).unwrap();
+        let lib = s.library.parts.iter_mut().rev().find(|p| p.id == "USB-C-16P").unwrap();
+        let min = lib.symbol.pins.iter().filter(|p| p.angle == 180.0).map(|p| p.at.y).min().unwrap();
+        let moved = lib.symbol.pins.iter_mut().find(|p| p.angle == 180.0).unwrap();
+        moved.at.y = min - 123_456;
+        let p = s.run("library.update_symbols", json!({"designators": ["J1"]})).unwrap();
+        assert_eq!(p["count"], 1, "{p}");
+        assert!(p["changes"][0].get("pins_swapped").is_none(), "{p}");
+    }
+
+    #[test]
+    fn a_multi_unit_part_does_not_report_pin_swaps_when_a_pin_moves() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "S"})).unwrap();
+        for x in ["1000mil", "3000mil"] {
+            s.run("sch.place.part", json!({"sheet": 0, "part": "OPAMP-DUAL-SOIC8", "at": [x, "1000mil"], "designator": "U1"})).unwrap();
+        }
+        let lib = s.library.parts.iter_mut().rev().find(|p| p.id == "OPAMP-DUAL-SOIC8").unwrap();
+        let min = lib.units[0].pins.iter().filter(|p| p.angle == 180.0).map(|p| p.at.y).min().unwrap();
+        let moved = lib.units[0].pins.iter_mut().filter(|p| p.angle == 180.0).find(|p| p.at.y != min).unwrap();
+        moved.at.y = min - 123_456;
+        let p = s.run("library.update_symbols", json!({"designators": ["U1"]})).unwrap();
+        let ch = p["changes"].as_array().unwrap();
+        assert!(!ch.is_empty(), "{p}");
+        assert!(ch.iter().all(|e| e.get("pins_swapped").is_none()), "{p}");
     }
 }
