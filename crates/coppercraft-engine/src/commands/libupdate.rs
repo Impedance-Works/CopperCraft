@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&UPDATE_FOOTPRINT, &UPDATE_ALL, &UPDATE_PREVIEW, &REANNOTATE]
+    vec![&UPDATE_FOOTPRINT, &UPDATE_ALL, &UPDATE_PREVIEW, &UPDATE_PLACED, &REANNOTATE]
 }
 
 #[derive(Deserialize)]
@@ -120,6 +120,14 @@ pub fn part_to_edit(s: &Session, board_i: usize, designator: &str) -> Result<Str
 /// Is `p` the part the sheet names for this component: the one its footprint was chosen from, or its own?
 fn named(c: &sch::Component, p: &Part) -> bool {
     [super::choosefp::chosen_id(c), Some(&c.lib_ref)].into_iter().flatten().any(|id| id.eq_ignore_ascii_case(&p.id))
+}
+
+/// The schematic components placed from library part `id`: their designators, sorted.
+pub fn placed_symbols(s: &Session, id: &str) -> Vec<String> {
+    let mut v: Vec<String> = s.project.sch_components().filter(|(_, c)| c.lib_ref.eq_ignore_ascii_case(id) || super::choosefp::chosen_id(c).is_some_and(|f| f.eq_ignore_ascii_case(id))).map(|(_, c)| c.designator.clone()).collect();
+    v.sort();
+    v.dedup();
+    v
 }
 
 /// The components with the footprint `name` by the id of the part they were placed from, where
@@ -387,6 +395,27 @@ cmd!(UPDATE_PREVIEW, "pcb.tools.update_from_library", "Update From Library (Prev
             "next": if applied { "run pcb.drc: pads that moved or grew can break clearances" } else if changes.is_empty() { "nothing to update" } else { "pcb.tools.update_from_library {\"apply\": true} applies these" }}))
     });
 
+cmd!(UPDATE_PLACED, "library.update_placed", "Update Placed Parts", "Bring the placed copies of one library part up to date in one step: `designators` limits it to those schematic components' symbols, `placed` ([{board, designator}]) to those board parts' footprints, `part` names the library part to take footprints from as pcb.tools.update_footprint_from_library does. Without `apply` it only lists the symbol and footprint changes; with `apply: true` it updates them together as one undo step (pins that move, go or swap are refused unless `allow_pin_changes: true`). Returns the `symbols` and `footprints` answers of the two updates, under those names, with `applied` saying whether they were made.", edits: true,
+    example: json!({"designators": ["R1"], "placed": [{"board": 0, "designator": "R1"}], "apply": false}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct At { #[serde(default)] board: usize, designator: String }
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] designators: Vec<String>, placed: Option<Vec<At>>, part: Option<String>, #[serde(default)] apply: bool, #[serde(default)] allow_pin_changes: bool }
+        let a: A = params("library.update_placed", v)?;
+        let mut out = json!({"applied": a.apply});
+        if !a.designators.is_empty() {
+            let r = s.run_within("library.update_symbols", json!({"designators": a.designators, "apply": a.apply, "allow_pin_changes": a.allow_pin_changes}))?;
+            out["symbols"] = r;
+        }
+        let placed: Vec<Value> = a.placed.iter().flatten().map(|p| json!({"board": p.board, "designator": p.designator})).collect();
+        if !placed.is_empty() {
+            let r = s.run_within("pcb.tools.update_footprint_from_library", json!({"part": a.part, "placed": placed, "preview": !a.apply}))?;
+            out["footprints"] = r;
+        }
+        Ok(out)
+    });
+
 /// The letters a designator starts with (R for R12, LED for LED3).
 fn prefix(d: &str) -> &str {
     d.trim_end_matches(|c: char| c.is_ascii_digit() || c == '?')
@@ -542,6 +571,36 @@ mod tests {
         let a = s.run("pcb.tools.update_footprint_from_library", ask(false)).unwrap();
         assert_eq!((&a["applied"], &a["changes"], &a["updated"]), (&json!(true), &p["changes"], &json!(["R1"])));
         assert_eq!((width(&s, "R1"), width(&s, "R2"), s.undo.len()), (old + 100_000, old, undo + 1));
+        s.run("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project, before);
+    }
+
+    #[test]
+    fn update_placed_previews_then_updates_symbols_and_footprints_in_one_step() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["0mil", 0], "designator": "R1"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+        let before = s.project.clone();
+        {
+            let lib = s.library.parts.iter_mut().rev().find(|p| p.id == "RES-0603").unwrap();
+            lib.symbol.pins[0].name = "A".into();
+            let gone = lib.footprint.items.iter().position(|i| matches!(&i.kind, coppercraft_model::pcb::Kind::Pad(p) if p.name == "2")).unwrap();
+            lib.footprint.items.remove(gone);
+        }
+        let ask = |apply: bool| json!({"designators": ["R1"], "placed": [{"board": 0, "designator": "R1"}], "part": "RES-0603", "apply": apply});
+        let undo = s.undo.len();
+        let p = s.run("library.update_placed", ask(false)).unwrap();
+        assert_eq!((&s.project, s.undo.len()), (&before, undo));
+        assert_eq!((p["symbols"]["changes"].as_array().unwrap().len(), p["footprints"]["changes"].as_array().unwrap().len()), (1, 1), "{p}");
+        let a = s.run("library.update_placed", ask(true)).unwrap();
+        assert_eq!(a["applied"], true);
+        let comp = &s.project.boards[0].components[0];
+        assert!(comp.footprint.items.iter().all(|i| !matches!(&i.kind, coppercraft_model::pcb::Kind::Pad(p) if p.name == "2")));
+        let sch = s.project.sch_components().find(|(_, c)| c.designator == "R1").unwrap().1;
+        assert_eq!(sch.symbol.pins[0].name.as_str(), "A");
+        assert_eq!(s.undo.len(), undo + 1, "both changes are one undo step");
         s.run("edit.undo", json!({})).unwrap();
         assert_eq!(s.project, before);
     }

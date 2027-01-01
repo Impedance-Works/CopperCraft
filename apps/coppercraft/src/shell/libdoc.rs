@@ -11,7 +11,7 @@
 use super::dialog::{Part, Popup, Size, button, main_button};
 use super::footprint_tools::save::Then;
 use super::{DocKind, Fit, Shell, prop_rows as rows, tools::Tool};
-use coppercraft_engine::commands::{footprint, libupdate::{part_to_edit, saved_users}, part_fp};
+use coppercraft_engine::commands::{footprint, libupdate::{part_to_edit, placed_symbols, saved_users}, part_fp};
 use coppercraft_model::geom::{Coord, Point, pt};
 use egui::{RichText, Ui, vec2};
 use solidcraft_theme::Tokens;
@@ -25,21 +25,35 @@ struct Prompt {
     footprint: String,
     /// The board parts to update (board, designator).
     placed: Vec<(usize, String)>,
+    /// The schematic components placed from a saved part.
+    symbols: Vec<String>,
     /// Parts with a footprint of that name that come from another library part, so stay as they are.
     others: Vec<String>,
 }
 
 impl Prompt {
-    /// What was saved, as in "the saved footprint of X".
+    /// What was saved, as in "the saved part X".
     fn saved(&self) -> String {
-        self.part.as_ref().map_or_else(|| format!("footprint {}", self.footprint), |p| format!("footprint of {p}"))
+        self.part.as_ref().map_or_else(|| format!("footprint {}", self.footprint), |p| format!("part {p}"))
+    }
+
+    /// The components a save offers to update, once each.
+    fn names(&self) -> Vec<&str> {
+        let mut v: Vec<&str> = self.placed.iter().map(|p| p.1.as_str()).chain(self.symbols.iter().map(String::as_str)).collect();
+        v.sort();
+        v.dedup();
+        v
     }
 
     /// Whether that is all of them.
     fn scope(&self) -> String {
+        let base = match &self.part {
+            Some(p) if !self.symbols.is_empty() => format!("every placed copy of {p}"),
+            _ => format!("every part on the board with footprint {}", self.footprint),
+        };
         match self.others.is_empty() {
-            true => format!("every part on the board with footprint {}", self.footprint),
-            false => format!("{} come from another library part and stay as they are", self.others.join(", ")),
+            true => base,
+            false => format!("{base}; {} come from another library part and stay as they are", self.others.join(", ")),
         }
     }
 }
@@ -212,19 +226,24 @@ impl Shell {
         let part = (!footprint::is_footprint(id)).then(|| id.to_string());
         // Each component then takes it from its own part, so parts from another library keep theirs.
         let placed = if part.is_some() { saved_users(&self.session, id) } else { part_fp::placed(&self.session, &fp) };
+        let symbols = if part.is_some() { placed_symbols(&self.session, id) } else { vec![] };
         let others = part_fp::placed(&self.session, &fp).into_iter().filter(|p| !placed.contains(p)).map(|p| p.1).collect();
-        let prompt = (!placed.is_empty()).then_some(Prompt { part, footprint: fp, placed, others });
+        let prompt = (!placed.is_empty() || !symbols.is_empty()).then_some(Prompt { part, footprint: fp, placed, symbols, others });
         if let Some(p) = &prompt {
-            self.messages.push(format!("Update From Library gives {} the saved {} ({})", p.placed.iter().map(|p| p.1.as_str()).collect::<Vec<_>>().join(", "), p.saved(), p.scope()));
+            self.messages.push(format!("Update From Library gives {} the saved {} ({})", p.names().join(", "), p.saved(), p.scope()));
         }
         self.ld.prompt = prompt;
     }
 
     /// Update From Library for the parts the last save offered: the change order that gives them
-    /// the saved part's footprint.
+    /// the saved part's symbol and footprint.
     fn lib_update_placed(&mut self) {
         let Some(p) = self.ld.prompt.take() else { return };
-        self.open_eco_library(super::update_symbols::Job::Footprints { part: p.part, placed: p.placed });
+        let job = match p.part {
+            Some(part) => super::update_symbols::Job::Saved { part, symbols: p.symbols, placed: p.placed },
+            None => super::update_symbols::Job::Footprints { part: None, placed: p.placed },
+        };
+        self.open_eco_library(job);
     }
 
     /// The library editor's commands, run before the part editor's own (pe_command). True when handled.
@@ -396,8 +415,9 @@ impl Shell {
         let mut choice = None;
         let shown = Popup { id: "update_from_library", title: "Update From Library", subtitle: "", size: Size::Small }.show(ui.ctx(), |ui, part| match part {
             Part::Body => {
-                ui.label(format!("Give {} component{} the saved {}?", p.placed.len(), if p.placed.len() == 1 { "" } else { "s" }, p.saved()));
-                ui.strong(p.placed.iter().map(|p| p.1.as_str()).collect::<Vec<_>>().join(", "));
+                let names = p.names();
+                ui.label(format!("Give {} component{} the saved {}?", names.len(), if names.len() == 1 { "" } else { "s" }, p.saved()));
+                ui.strong(names.join(", "));
                 ui.label(match p.others.is_empty() {
                     true => format!("This is {}. Their pads keep their nets.", p.scope()),
                     false => format!("{}. The updated pads keep their nets.", p.scope()),

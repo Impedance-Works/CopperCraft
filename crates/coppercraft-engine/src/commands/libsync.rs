@@ -36,7 +36,7 @@ pub(super) fn symbol_changes(old: &sch::Symbol, new: &sch::Symbol) -> Option<Val
             removed.push(json!(format!("{} ({})", o.number, o.name)));
         }
     }
-    let graphics = old.shapes != new.shapes;
+    let graphics = !same_content(&old.shapes, new.shapes.clone());
     if added.is_empty() && removed.is_empty() && changed.is_empty() && !graphics {
         return None;
     }
@@ -53,13 +53,13 @@ fn graphics(f: &pcb::Footprint, c: &pcb::Component) -> Vec<pcb::Kind> {
     f.items.iter().filter_map(|i| match &i.kind {
         pcb::Kind::Pad(_) => None,
         pcb::Kind::Text(t) if own(&t.text) => None,
-        pcb::Kind::Pour(p) => Some(pcb::Kind::Pour(pcb::Pour { net: None, ..p.clone() })),
+        pcb::Kind::Pour(p) => Some(pcb::Kind::Pour(pcb::Pour { net: None, fill: Default::default(), poured: 0, ..p.clone() })),
         k => Some(k.clone()),
     }).collect()
 }
 
-/// Do the two hold the same shapes, in any order?
-fn same_shapes(a: &[pcb::Kind], mut b: Vec<pcb::Kind>) -> bool {
+/// Do the two hold the same content, in any order?
+fn same_content<T: PartialEq>(a: &[T], mut b: Vec<T>) -> bool {
     a.len() == b.len() && a.iter().all(|x| b.iter().position(|y| y == x).map(|i| b.swap_remove(i)).is_some())
 }
 
@@ -116,9 +116,9 @@ pub(super) fn footprint_changes(b: &pcb::Board, c: &pcb::Component, part: &coppe
         if count { what.push("count") }
         changed.push(json!({"pad": first.name, "changes": what}));
     }
-    let strip = |f: &pcb::Footprint| f.bodies.iter().cloned().map(|mut b| { b.model = None; b.file.clear(); b }).collect::<Vec<_>>();
+    let strip = |f: &pcb::Footprint| f.bodies.iter().cloned().map(|mut b| { b.model = None; b.file.clear(); b.origin = None; b }).collect::<Vec<_>>();
     let bodies = strip(old) != strip(new);
-    let drawn = !same_shapes(&graphics(old, c), graphics(new, c));
+    let drawn = !same_content(&graphics(old, c), graphics(new, c));
     if added.is_empty() && removed.is_empty() && changed.is_empty() && !drawn && !bodies && !model_to_embed {
         return None;
     }
@@ -329,6 +329,42 @@ mod tests {
             let d = super::footprint_changes(&board, &c, &part).unwrap();
             assert_eq!(d["pads_changed"], json!([{"pad": "2", "changes": ["count"]}]), "{d}");
         }
+    }
+
+    #[test]
+    fn footprint_comparison_ignores_ids_order_and_import_origins() {
+        let s = placed();
+        let mut part = s.library.get("RES-0603").unwrap().clone();
+        let board = s.project.boards[0].clone();
+        let mut c = board.components[0].clone();
+        c.footprint.items.reverse();
+        for (i, item) in c.footprint.items.iter_mut().enumerate() {
+            item.id = coppercraft_model::Id(9000 + i as u64);
+        }
+        assert_eq!(super::footprint_changes(&board, &c, &part), None, "item ids and pad order are not differences");
+        let body = coppercraft_model::pcb::Body::for_model(
+            vec![coppercraft_model::geom::pt(0, 0), coppercraft_model::geom::pt(1_000_000, 0), coppercraft_model::geom::pt(0, 1_000_000)],
+            None,
+        );
+        part.footprint.bodies.push(body.clone());
+        let mut placed_body = body;
+        placed_body.origin = Some(coppercraft_model::Origin { file: "Board.PcbDoc".into(), stream: "Body".into(), index: 3 });
+        c.footprint.bodies.push(placed_body);
+        assert_eq!(super::footprint_changes(&board, &c, &part), None, "an import origin is not a body difference");
+        let mut changed = c.clone();
+        changed.footprint.bodies[0].height = 1_000_000;
+        assert_eq!(super::footprint_changes(&board, &changed, &part).unwrap()["bodies_changed"], json!(true));
+    }
+
+    #[test]
+    fn symbol_comparison_ignores_shape_order() {
+        let s = placed();
+        let mut sym = s.project.sch_components().next().unwrap().1.symbol.clone();
+        let line = |a, b| coppercraft_model::sch::Shape::Line { a: coppercraft_model::geom::pt(a, 0), b: coppercraft_model::geom::pt(b, 0), width: 10 };
+        sym.shapes = vec![line(0, 2), line(1, 3)];
+        let mut swapped = sym.clone();
+        swapped.shapes.reverse();
+        assert_eq!(super::symbol_changes(&sym, &swapped), None);
     }
 
     #[test]

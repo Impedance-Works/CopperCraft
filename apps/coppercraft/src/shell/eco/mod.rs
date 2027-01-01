@@ -272,15 +272,18 @@ impl Shell {
         let sheets = self.eco_sheets(&names);
         let rows = lines.into_iter().zip(&library.of).map(|(line, &of)| {
             let target = &library.targets[of];
+            let board_line = matches!(line.action.as_str(), "Update Footprint" | "Remove Pad" | "Add Pad" | "Change Pad" | "Change Footprint");
             let document = match target.placed.first() {
-                Some((board, _)) if line.action != "Set Footprint" => names.boards.get(*board).cloned().unwrap_or_default(),
+                Some((board, _)) if board_line => names.boards.get(*board).cloned().unwrap_or_default(),
                 _ => sheets(target.name.split(' ').next().unwrap_or_default()),
             };
             (line, document, of, target.name.clone())
         }).collect();
         let mut list = List::library(rows);
         list.keep(&self.eco.list);
-        if matches!(library.job, update_symbols::Job::Footprints { .. }) {
+        if matches!(&library.job, update_symbols::Job::Footprints { .. })
+            || matches!(&library.job, update_symbols::Job::Saved { placed, .. } if !placed.is_empty())
+        {
             self.eco.subtitle = "Libraries to PCB".into();
         }
         let e = &mut self.eco;
@@ -438,14 +441,32 @@ impl Shell {
                 return;
             }
             let Some(library) = shell.eco.library.clone() else { return };
-            shell.usym_execute(&library, |shell, done| {
-                shell.eco.done = done;
-                for r in &mut shell.eco.list.rows {
-                    r.done = done && r.on;
-                }
+            let left = library.targets.iter().any(|t| !t.on);
+            shell.usym_execute(&library, move |shell, done| {
                 if !done {
+                    shell.eco.done = false;
+                    for r in &mut shell.eco.list.rows {
+                        r.done = false;
+                    }
                     shell.eco.error = shell.messages.last().cloned();
+                    return;
                 }
+                if !left {
+                    shell.eco.done = true;
+                    for r in &mut shell.eco.list.rows {
+                        r.done = r.on;
+                    }
+                    shell.eco.open = false;
+                    return;
+                }
+                // Something was left unticked: show what is still to do.
+                shell.eco.done = false;
+                shell.eco_library_again(false, |shell| {
+                    if shell.eco.list.rows.is_empty() {
+                        shell.eco.done = true;
+                        shell.eco.open = false;
+                    }
+                });
             });
         });
     }
