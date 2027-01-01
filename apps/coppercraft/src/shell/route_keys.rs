@@ -6,6 +6,15 @@ use super::tools::Tool;
 use coppercraft_model::pcb::Layer;
 
 impl Shell {
+    /// Make the next signal copper layer active, stepping over planes and non-copper layers.
+    pub(super) fn next_signal_layer(&mut self) {
+        let (_, signal) = self.route_layers();
+        let order: Vec<usize> = signal.iter().filter_map(|&(n, _)| self.layers.iter().position(|l| l.id == Layer::Copper(n))).collect();
+        if let Some(i) = order.iter().copied().find(|&i| i > self.active_layer).or_else(|| order.first().copied()) {
+            self.active_layer = i;
+        }
+    }
+
     /// The first or last layer of the stack that takes tracks, whatever it is called.
     pub(super) fn end_signal_layer(&self, which: &str) -> Option<u8> {
         let (_, signal) = self.route_layers();
@@ -192,6 +201,24 @@ mod tests {
             for (key, n) in [("PageDown", *signal.last().unwrap()), ("PageUp", signal[0])] {
                 press(&mut s, key);
                 assert_eq!(s.layers[s.active_layer].id, Layer::Copper(n), "{key} {layers}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_next_signal_layer_key_skips_planes_and_wraps_when_idle() {
+        for (layers, signal) in stacks() {
+            let mut s = Shell::new(&egui::Context::default(), None);
+            s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
+            s.keys = Keys::new(builtin(Preset::Altium));
+            s.session.run("pcb.stackup", json!({"board": 0, "layers": &layers})).unwrap();
+            let tabs = crate::view::board_layers(&s.session.project.boards[0], &[]);
+            let copper = layers.as_array().map_or(0, Vec::len);
+            super::super::sync_layers(&mut s.layers, &mut s.active_layer, tabs, copper);
+            s.active_layer = s.layers.iter().position(|l| l.id == Layer::Copper(signal[0])).unwrap();
+            for &n in signal.iter().skip(1).chain(std::iter::once(&signal[0])) {
+                press(&mut s, "*");
+                assert_eq!(s.layers[s.active_layer].id, Layer::Copper(n), "{layers}");
             }
         }
     }

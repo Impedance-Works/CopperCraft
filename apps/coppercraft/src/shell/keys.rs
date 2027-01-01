@@ -168,7 +168,7 @@ pub fn stroke_of(key: egui::Key, modifiers: &egui::Modifiers) -> Stroke {
     // Cmd+Tab belongs to the OS on macOS, so Tab chords use the physical Ctrl key.
     // Elsewhere the physical Ctrl key and Cmd both count as Ctrl, so Ctrl+S works on a Mac.
     s.ctrl = if key == egui::Key::Tab { modifiers.ctrl } else { modifiers.command || modifiers.ctrl || modifiers.mac_cmd };
-    s.shift = modifiers.shift;
+    s.shift = modifiers.shift && key != egui::Key::Plus;
     s.alt = modifiers.alt;
     s
 }
@@ -927,6 +927,14 @@ mod tests {
         }
         let mut k = Keys::altium();
         assert_eq!(resolves(&mut k, "Ctrl+Shift+L", Context::Pcb).as_deref(), Some("edit.align.align_left"));
+    }
+
+    #[test]
+    fn the_plus_key_matches_the_next_layer_chord() {
+        let mut k = Keys::altium();
+        let shift = egui::Modifiers { shift: true, ..Default::default() };
+        let stroke = stroke_of(egui::Key::Plus, &shift).to_string();
+        assert_eq!(resolves(&mut k, &stroke, Context::Pcb).as_deref(), Some("view.switch_layer.next_layer"));
     }
 
     #[test]
