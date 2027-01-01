@@ -307,7 +307,7 @@ pub(super) fn hit(k: &Kind, text: Option<&Outline>, q: Point, tol: Coord) -> boo
         Kind::Via(v) => q.distance(v.at) <= (v.diameter / 2 + tol) as f64,
         // Not in its holes, but near their edges.
         Kind::Region { polygon, .. } => shape::near(&polygon.outline, q, tol) && !polygon.holes.iter().any(|h| shape::contains(h, q) && !shape::at_edge(h, q, tol)),
-        Kind::Pour(p) => shape::contains(&p.outline, q),
+        Kind::Pour(p) => shape::near(&p.outline, q, tol),
         Kind::Arc { arc, width, .. } if !arc.is_circle() => shape::contains(&shape::arc_band(arc, width / 2 + tol), q),
         Kind::Arc { arc, width, .. } => (q.distance(arc.centre) - arc.radius as f64).abs() <= (width / 2 + tol) as f64,
         Kind::Text(t) => text.map_or_else(|| shape::near(&text_ring(t), q, tol), |o| o.near(q, tol)),
@@ -710,6 +710,25 @@ mod tests {
     }
 
     #[test]
+    fn a_pour_is_picked_on_every_edge_and_within_the_tolerance() {
+        let mut b = board();
+        let pour = b.items[2].clone();
+        b.items = vec![pour];
+        b.components.clear();
+        let mut cache = BoardPickCache::default();
+        cache.update(0, 0, &b);
+        let picks = |q: Point, tol: i64| !under(&b, q, tol, &Look { cache: &cache, active: None, shown: &|_| true, single: false, looks: &[], on: &|_| true }).is_empty();
+        for q in [pt(9 * MM, 0), pt(0, 9 * MM), pt(-9 * MM, 0), pt(0, -9 * MM)] {
+            assert!(picks(q, 0), "on the outline at {q:?}");
+        }
+        let tol = MM / 4;
+        for q in [pt(9 * MM + tol / 2, 0), pt(0, 9 * MM + tol / 2), pt(-9 * MM - tol / 2, 0), pt(0, -9 * MM - tol / 2)] {
+            assert!(picks(q, tol), "just outside the outline at {q:?}");
+        }
+        assert!(!picks(pt(9 * MM + tol * 2, 0), tol), "past the tolerance");
+    }
+
+    #[test]
     fn regions_come_after_everything_on_them_smallest_first() {
         let mut b = board();
         b.items.push(region(30, RegionKind::Copper, Layer::Copper(0), 7 * MM).into());
@@ -833,7 +852,7 @@ mod tests {
         assert!(shapes.iter().all(|k| match k { Kind::Text(_) => true, s => !hit(s, None, q, 0) }), "the value is clear of the lines");
         let mut cache = BoardPickCache::default();
         cache.update(0, 0, b);
-        let look = Look { cache: &cache, active: Some(Layer::Copper(0)), shown: &|_| true, single: false, on: &|_| true };
+        let look = Look { cache: &cache, active: Some(Layer::Copper(0)), shown: &|_| true, single: false, looks: &[], on: &|_| true };
         assert_eq!(under(b, q, 0, &look).first().map(|u| u.id), Some(id));
     }
 
