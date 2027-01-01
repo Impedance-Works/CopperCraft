@@ -78,14 +78,67 @@ pub fn main() -> ExitCode {
     }
 }
 
-/// Pull `--name value` out of the arguments.
+/// Pull `--name value` or `--name=value` out of the arguments.
 fn flag(args: &mut Vec<String>, name: &str) -> Result<Option<String>, String> {
+    let eq = format!("{name}=");
+    if let Some(i) = args.iter().position(|a| a.starts_with(&eq)) {
+        let value = args.remove(i);
+        let value = value[eq.len()..].to_string();
+        return if value.is_empty() { Err(format!("{name} needs a value: write `{name} <value>`, or leave {name} out")) } else { Ok(Some(value)) };
+    }
     let Some(i) = args.iter().position(|a| a == name) else { return Ok(None) };
     args.remove(i);
     if args.get(i).is_none_or(|v| v.starts_with("--")) {
         return Err(format!("{name} needs a value: write `{name} <value>`, or leave {name} out"));
     }
     Ok(Some(args.remove(i)))
+}
+
+/// Refuse arguments beyond the `used` a command takes, naming a leftover option when there is one.
+fn no_extra(cmd: &str, args: &[String], used: usize, takes: &str) -> Result<(), String> {
+    let Some(extra) = args.get(used) else { return Ok(()) };
+    let a = args.iter().skip(1).find(|a| a.starts_with("--")).unwrap_or(extra);
+    Err(format!("{cmd} does not take `{a}`: use {takes}"))
+}
+
+/// Refuse what a command does not take, rather than letting a mistyped option do nothing.
+fn check_extra(cmd: &str, args: &[String]) -> Result<(), String> {
+    let (used, takes) = match cmd {
+        "run" => (2, "run <script.json> [--open <project>] [--save <project>] [--overwrite] [--strict] [--timing]"),
+        "do" => (3, "do <command> [params-json] [--open <project>] [--save <project>] [--overwrite]"),
+        "commands" => (1, "commands [--json]"),
+        "netlist" => (2, "netlist <project>"),
+        "convert" => (3, "convert <file> <out-dir> [--overwrite]"),
+        "merge-driver" => (4, "merge-driver <base> <ours> <theirs>"),
+        _ => return Ok(()),
+    };
+    if cmd == "do" && args.len() <= used && let Some(a) = args.get(2).filter(|a| a.starts_with("--")) {
+        return Err(format!("do does not take `{a}`: use {takes}"));
+    }
+    no_extra(cmd, args, used, takes)
+}
+
+/// Refuse options a `lib` subcommand does not take.
+fn check_lib_extra(sub: &str, args: &[String], footprint: Option<&String>) -> Result<(), String> {
+    if sub == "generate" {
+        if let Some(a) = args.get(2) {
+            return Err(format!("lib generate does not take `{a}`: use --out <dir> and --only <prefix>"));
+        }
+        return Ok(());
+    }
+    if sub == "import-altium" {
+        if let Some(f) = footprint {
+            return Err(format!("lib import-altium does not take `--footprint {f}`: --footprint is for lib import-kicad"));
+        }
+        if let Some(a) = args.iter().skip(2).find(|a| a.starts_with("--")) {
+            return Err(format!("lib import-altium does not take `{a}`: give files, --out <library.cclib> or --only <name>"));
+        }
+        return Ok(());
+    }
+    if let Some(a) = args.iter().skip(2).find(|a| a.starts_with("--")) {
+        return Err(format!("lib import-kicad does not take `{a}`: give a symbol file, footprint folders, --out <library.cclib>, --only <name> or --footprint <name>"));
+    }
+    Ok(())
 }
 
 fn session(open: Option<String>) -> Result<Session, String> {
@@ -139,6 +192,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         print!("{HELP}");
         return Ok(());
     };
+    check_extra(&cmd, &args)?;
     match cmd.as_str() {
         "run" => {
             let path = args.get(1).ok_or("run needs a script file")?;
@@ -191,6 +245,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             if let Some(v) = flag(&mut args, "--dpi")? {
                 tol.dpi = v.parse().map_err(|_| format!("--dpi needs a whole number, not {v}"))?;
             }
+            no_extra("compare", &args, 3, "compare <ours-dir> <reference-dir> [--json] [--xor-mm2 <n>] [--dpi <n>]")?;
             let (Some(a), Some(b)) = (args.get(1), args.get(2)) else { return Err("compare needs <ours-dir> and <reference-dir>".into()) };
             let rep = coppercraft_outjob::compare::compare(std::path::Path::new(a), std::path::Path::new(b), tol)?;
             if json_out {
@@ -294,6 +349,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
                 while let Some(o) = flag(&mut args, "--only")? {
                     only.push(o);
                 }
+                check_lib_extra(&sub, &args, None)?;
                 let r = coppercraft_engine::session().run("library.generate.standard", json!({"out": out, "only": only})).map_err(|e| e.to_string())?;
                 for f in r["manifest"]["files"].as_array().into_iter().flatten() {
                     eprintln!("{:>5} parts {:>4} footprints  {}", f["parts"], f["footprints"], f["path"].as_str().unwrap_or_default());
@@ -309,6 +365,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             if sub == "import-altium" {
                 let files: Vec<&String> = args[2..].iter().collect();
                 let Some(first) = files.first() else { return Err("lib import-altium needs at least one file: lib import-altium Parts.SchLib Parts.PcbLib (or a .IntLib, or a .PrjPcb to harvest a design's parts)".into()) };
+                check_lib_extra(&sub, &args, footprint.as_ref())?;
                 let out = out.unwrap_or_else(|| format!("{}.cclib", std::path::Path::new(first).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "library".into())));
                 let mut s = coppercraft_engine::session();
                 let r = s.run("library.import.altium", json!({"files": files, "out": out, "only": only})).map_err(|e| e.to_string())?;
@@ -321,6 +378,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
                 return Ok(());
             }
             let (Some(symbols), true) = (args.get(2), args.len() > 3) else { return Err("lib import-kicad needs a symbol file and at least one footprint folder: lib import-kicad Device.kicad_sym Resistor_SMD.pretty".into()) };
+            check_lib_extra(&sub, &args, None)?;
             let footprints: Vec<&String> = args[3..].iter().collect();
             let out = out.unwrap_or_else(|| format!("{}.cclib", std::path::Path::new(symbols).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "library".into())));
             let mut params = json!({"symbols": symbols, "footprints": footprints, "out": out, "only": only});
