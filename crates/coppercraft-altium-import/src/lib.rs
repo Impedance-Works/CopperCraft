@@ -225,6 +225,19 @@ fn ext(p: &Path) -> String {
     p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase()
 }
 
+/// The harness types an Altium `.Harness` file lists, each with its signals.
+fn harness_types(path: &Path) -> Vec<(String, Vec<String>)> {
+    let Ok(text) = std::fs::read_to_string(path) else { return vec![] };
+    text.trim_start_matches('\u{feff}')
+        .lines()
+        .filter_map(|line| {
+            let (name, signals) = line.split_once('=')?;
+            let name = name.trim();
+            (!name.is_empty()).then(|| (name.to_string(), signals.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect()))
+        })
+        .collect()
+}
+
 /// Those of `files`, given from the folder of the `.PrjPcb` at `prj`, that it lists as documents.
 /// All of them when it cannot be read.
 pub fn still_listed(prj: &Path, files: Vec<String>) -> Vec<String> {
@@ -260,6 +273,7 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
     // The file with the symbols of the alternate parts goes with the project file, and those with the
     // signals of the harnesses with their sheets. One outside the project's folder has no copy.
     let mut beside = vec![];
+    let mut harness_files = vec![];
     let docs: Vec<PathBuf> = match ext(path).as_str() {
         "prjpcb" => {
             let text = std::fs::read(path).map_err(|e| Error::Read { path: path.display().to_string(), msg: e.to_string() })?;
@@ -277,7 +291,10 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
                 match ext(&p).as_str() {
                     "schdoc" | "pcbdoc" if p.is_file() => docs.push(p),
                     "schdoc" | "pcbdoc" => out.warnings.push(format!("{} is listed in the project but was not found", file_name(&p))),
-                    "harness" if p.is_file() && !coppercraft_model::altium_link::outside(&d.replace('\\', "/")) => beside.push(p),
+                    "harness" if p.is_file() && !coppercraft_model::altium_link::outside(&d.replace('\\', "/")) => {
+                        harness_files.push(p.clone());
+                        beside.push(p);
+                    }
                     _ => {}
                 }
             }
@@ -327,6 +344,12 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
             out.misplaced.extend(pcb::misplaced(&doc, &b).map(|why| (name.clone(), why)));
             out.project.boards.push(b.into());
             spent[3] += m.elapsed();
+        }
+    }
+    for (name, signals) in harness_files.iter().flat_map(|f| harness_types(f)) {
+        match out.project.harness_types.iter_mut().find(|t| t.name == name) {
+            Some(t) => t.signals = signals,
+            None => out.project.harness_types.push(coppercraft_model::sch::HarnessType { name, signals }),
         }
     }
     special.sort_by_cached_key(|d| coppercraft_model::designator_key(d));
