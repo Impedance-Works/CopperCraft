@@ -1045,6 +1045,7 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         if rev >= TENT_REV {
             warnings.extend(crate::mask::tent_by_rule(d, &mut b).map(|w| format!("{file}: {w}")));
         }
+        crate::mask::rule_mask_not_manual(&mut b);
         warnings.extend(crate::mask::keep_worked_out(d, &mut b).map(|w| format!("{file}: {w}")));
         let (bare, lost) = crate::mask::left_bare(d, &b);
         for (comp, i, netid, kind) in bare {
