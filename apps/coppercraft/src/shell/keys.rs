@@ -1026,7 +1026,7 @@ mod tests {
         assert_eq!(one("Ctrl+Tab", true), "Ctrl+Tab");
         assert_eq!(one("Ctrl+Shift+Tab", true), "Ctrl+Shift+Tab");
         assert_eq!(one("Ctrl+W", true), "Ctrl+W");
-        let chord: Vec<Stroke> = "Ctrl+Alt+K,Ctrl+,".split(',').map(|s| s.parse().unwrap()).collect();
+        let chord: Vec<Stroke> = ["Ctrl+Alt+K", "Ctrl+,"].iter().map(|s| s.parse().unwrap()).collect();
         assert_eq!(shortcut_text(&chord, true), "Cmd+Alt+K,Cmd+,");
         let keys = Keys::altium();
         let save = keys.shortcut_or("app.save", Context::Pcb, "Ctrl+S");

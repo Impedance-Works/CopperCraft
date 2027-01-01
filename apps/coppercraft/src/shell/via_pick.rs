@@ -322,6 +322,7 @@ mod tests {
     #[test]
     fn another_board_uses_its_own_via_rule() {
         let mut s = board_shell();
+        s.via_sync_board(0);
         s.opts.via_diameter = "0.8mm".into();
         s.opts.via_hole = "0.4mm".into();
         s.session.run("pcb.board.add", json!({"name": "B2"})).unwrap();

@@ -1661,7 +1661,7 @@ mod tests {
         assert!(matches!(shell.tool, super::super::tools::Tool::Via));
         shell.key_command("edit.properties");
         assert!(shell.opts.paused);
-        assert!(!shell.opts.focus);
+        assert!(shell.opts.focus, "Tab goes to the via's diameter");
         shell.dispatch("app.cancel");
         assert!(!shell.opts.paused);
         assert!(!shell.opts.focus);
