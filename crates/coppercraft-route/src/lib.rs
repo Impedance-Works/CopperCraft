@@ -57,7 +57,7 @@ pub use push::{Dragged, ends, new_clash, push_aside};
 pub use room::{ARC_TOLERANCE, Room, extent};
 pub use pair::{Pair, PairEnd, PairOptions, PairRoute, PairRules, Skew, pair_end, pair_rules, pair_width_limits, pairs, route_pair, skew};
 pub use skew_sites::{SkewSite, skew_sites};
-pub use stitch::{Anchor, Teardrop, TeardropOptions, Teardrops, ViaSpec, preferred_via, shield, stitch, stitching_vias, teardrops, teardrops_gone, teardrops_in_scope};
+pub use stitch::{Anchor, Teardrop, TeardropOptions, Teardrops, ViaSpec, preferred_via, preferred_via_for, shield, stitch, stitching_vias, teardrops, teardrops_gone, teardrops_in_scope};
 pub use tune::pattern;
 pub use tune::group_limits::{GroupLimits, InterBlock, PairLimits, group_limits};
 pub use tune::intra::{IntraSuggestion, suggest_intra};

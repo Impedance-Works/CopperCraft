@@ -862,8 +862,8 @@ pub struct BoardCache {
     shown: Vec<bool>,
     /// Where names on tracks and pads can go, by primitive.
     free: std::cell::RefCell<std::collections::HashMap<usize, track_names::Covers>>,
-    /// The board on the graphics card, once it was drawn there; `Some(None)` when it does not fit.
-    kept: Option<Option<Box<gpu::Kept>>>,
+    /// The board on the graphics card, once it was drawn there, or why it is not.
+    kept: Option<Result<Box<gpu::Kept>, gpu::Plain>>,
 }
 
 impl BoardCache {

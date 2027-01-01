@@ -213,7 +213,7 @@ pub enum Fit {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum DocKey {
     Design(DocKind, u64),
-    Part(DocKind, String),
+    Part(DocKind, u64),
     Erc,
     Drc(coppercraft_model::Id),
     Gerber(std::path::PathBuf),
@@ -433,7 +433,7 @@ impl LayerViews {
 pub struct Shell {
     session: Session,
     docs: Vec<Doc>,
-    closed_part_tabs: Vec<(String, DocKind)>,
+    closed_part_tabs: Vec<(u64, DocKind)>,
     document_changes: coppercraft_engine::DocumentChanges,
     document_change_revision: Option<(u64, u64)>,
     active: usize,
@@ -930,8 +930,8 @@ impl Shell {
             "view.zoom_in" => self.docs[self.active].zoom *= 1.25,
             "view.zoom_out" => self.docs[self.active].zoom /= 1.25,
             "pcb.layer.next_signal" if self.kind() == DocKind::Pcb => self.active_layer = (self.active_layer + 1) % self.layers.len(),
-            "window.next_document" if self.doc_open() => self.active = (self.active + 1) % self.docs.len(),
-            "window.previous_document" if self.doc_open() => self.active = (self.active + self.docs.len() - 1) % self.docs.len(),
+            "window.next_document" if self.doc_open() => self.activate_doc((self.active + 1) % self.docs.len()),
+            "window.previous_document" if self.doc_open() => self.activate_doc((self.active + self.docs.len() - 1) % self.docs.len()),
             // Cmd+Q, File > Exit and the Dock's Quit close the window as its red button does.
             "app.exit" => self.guard(recovery::After::Window),
             // Shift+C, Clear Filter: lift the SCH Filter or Find Similar mask, the net highlight and the selection.
@@ -986,6 +986,10 @@ impl Shell {
         self.tune_keep_left();
         if !self.doc_open() {
             ui.weak("No document is open. Open a sheet or board from the Projects panel.");
+            return;
+        }
+        if self.st_is(self.active) {
+            self.st_props(ui);
             return;
         }
         // Board Planning Mode shows its regions, not the copper options.
@@ -1124,8 +1128,10 @@ fn show_entries(ui: &mut egui::Ui, entries: &[outline::Node], chosen: &mut Optio
                     ui.painter().line(vec![pos2(tip - 4.0, cy - 4.0), pos2(tip, cy), pos2(tip - 4.0, cy + 4.0)], Stroke::new(1.2, solidcraft_theme::Tokens::get().form_dim));
                     let _ = egui::containers::menu::SubMenu::new().show(ui, &row, |ui| show_entries(ui, &e.children, chosen, keys, context, open));
                 } else if let Some(c) = &e.command {
+                    let ticked = open.contains(c) || frame_times::ticked(c);
                     let row = soon::menu_row(ui, width, e.attr("icon"), &e.label, e.accel, shortcut(c, e.attr("path")).as_deref(), built(c));
-                    if open.contains(c) || frame_times::ticked(c) {
+                    if ticked {
+                        row.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, built(c), true, &e.label));
                         let m = pos2(row.rect.left() + 14.0, row.rect.center().y);
                         ui.painter().line(vec![m + vec2(-5.0, 0.0), m + vec2(-1.5, 3.5), m + vec2(5.0, -4.0)], Stroke::new(1.8, solidcraft_theme::Tokens::get().accent));
                     }

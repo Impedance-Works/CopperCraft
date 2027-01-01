@@ -19,14 +19,15 @@ coppercraft-model = { path = "../coppercraft-model" }
 coppercraft-parts = { path = "../coppercraft-parts" }
 coppercraft-render = { path = "../coppercraft-render" }
 bytemuck = { version = "1", features = ["derive"] }
+coppercraft-shapes = { path = "../coppercraft-shapes" }
 egui = { workspace = true }
 egui-wgpu = { version = "0.37", default-features = false }
 earcutr = "0.4"
 image = { version = "0.25", default-features = false, features = ["png"] }
+pollster = "1"
 rstar = "0.12"
 
 [dev-dependencies]
-pollster = "1"
 serde_json = { workspace = true }
 wgpu = "30"
 

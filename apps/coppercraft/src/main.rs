@@ -34,9 +34,7 @@ fn window() -> eframe::Result {
     let result = eframe::run_native("CopperCraft", splash::native_options(splash), Box::new(move |cc| {
         shell::fps_paint::FpsPaint::install(cc);
         // The switch is for comparing the two, and for a graphics driver that draws boards wrong.
-        if let (None, Some(gpu)) = (std::env::var_os("COPPERCRAFT_PLAIN_BOARDS"), &cc.wgpu_render_state) {
-            coppercraft_view::gpu::install(&cc.egui_ctx, gpu.target_format);
-        }
+        coppercraft_view::gpu::start(&cc.egui_ctx, cc.wgpu_render_state.as_ref(), std::env::var_os("COPPERCRAFT_PLAIN_BOARDS").is_some());
         Ok(Box::new(splash::Boot::new(&cc.egui_ctx, open, splash, inbox)))
     }));
     #[cfg(target_os = "macos")]

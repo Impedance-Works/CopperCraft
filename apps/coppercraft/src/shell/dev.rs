@@ -570,6 +570,7 @@ impl Shell {
             let Some(f) = self.dev.fps.as_mut() else { return };
             let canvas = stats(&mut f.canvas);
             eprintln!("fps stages ms {}", super::stages::take(f.frames.len()));
+            eprintln!("fps boards drawn {}", coppercraft_view::gpu::plain(ctx).map_or("on the graphics card", |p| p.why()));
             eprintln!(
                 "fps {} {kind} frames {} frame ms {} canvas ms {canvas}{} op ms {} passes {:.2}",
                 f.mode,

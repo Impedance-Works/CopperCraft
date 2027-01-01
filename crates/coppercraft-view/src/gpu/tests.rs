@@ -10,7 +10,7 @@ fn keep<'a>(c: &'a mut BoardCache, b: &pcb::Board) -> &'a mut Kept {
     if c.kept.is_none() {
         c.kept = Some(Kept::build(c, b).map(Box::new));
     }
-    c.kept.as_mut().unwrap().as_mut().unwrap()
+    c.kept.as_mut().unwrap().as_mut().ok().unwrap()
 }
 
 /// What `kept` has for the graphics card is what `new`, built from nothing, has, in the colours too.
@@ -43,9 +43,9 @@ fn compare(kept: &mut Kept, new: &mut Kept, cache: &BoardCache, step: &str) {
 /// [`compare`] for the caches themselves, putting together what is not there yet.
 pub(crate) fn same_as_new(kept: &mut BoardCache, new: &mut BoardCache, b: &pcb::Board, step: &str) {
     keep(kept, b);
-    let Some(Some(mut k)) = kept.kept.take() else { panic!("{step}: does not fit") };
+    let Some(Ok(mut k)) = kept.kept.take() else { panic!("{step}: does not fit") };
     compare(&mut k, keep(new, b), kept, step);
-    kept.kept = Some(Some(k));
+    kept.kept = Some(Ok(k));
 }
 
 /// The example board with a pour on both sides and one of everything else that is drawn.
@@ -68,16 +68,16 @@ fn a_drag_sends_only_what_moved() {
     let b = &s.project.boards[0];
     let mut cache = BoardCache::build(1, b);
     keep(&mut cache, b);
-    let parts = |c: &BoardCache| -> Vec<(Of, *const Upload)> { c.kept.as_ref().unwrap().as_ref().unwrap().parts.iter().map(|p| (p.0, Arc::as_ptr(&p.1.marks))).collect() };
+    let parts = |c: &BoardCache| -> Vec<(Of, *const Upload)> { c.kept.as_ref().unwrap().as_ref().ok().unwrap().parts.iter().map(|p| (p.0, Arc::as_ptr(&p.1.marks))).collect() };
     let before = parts(&cache);
-    for p in &cache.kept.as_ref().unwrap().as_ref().unwrap().parts {
+    for p in &cache.kept.as_ref().unwrap().as_ref().ok().unwrap().parts {
         [&p.1.marks, &p.1.points, &p.1.tris].iter().for_each(|u| u.as_if_sent());
     }
     let p = s.preview("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": r1}], "dx": "1mm", "dy": "0mm", "mode": "ignore"})).unwrap();
     assert!(cache.update(2, &p.boards[0]));
     assert!(cache.kept.is_some(), "a drag put the whole board together again");
     assert_eq!(parts(&cache), before, "a drag makes no new buffers");
-    let kept = cache.kept.as_ref().unwrap().as_ref().unwrap();
+    let kept = cache.kept.as_ref().unwrap().as_ref().ok().unwrap();
     let (sent, all) = kept.parts.iter().fold((0, 0), |(sent, all), (_, p)| (sent + p.marks.waiting() + p.points.waiting() + p.tris.waiting(), all + p.shapes.bytes()));
     assert!(sent > 0 && sent < all / 4, "{sent} of {all} bytes");
 }
@@ -94,7 +94,7 @@ fn a_still_view_makes_nothing_and_a_highlight_only_colours() {
         let xf = Xf { screen: Pos2::new(400.0, 300.0), centre: middle(b), zoom };
         let mut out = ctx.run_ui(Default::default(), |ui| crate::board_cached(ui.painter(), &xf, &mut cache, b, &looks, pcb::Layer::Copper(0), lit));
         out.textures_delta.clear();
-        let all = cache.kept.as_ref().unwrap().as_ref().unwrap();
+        let all = cache.kept.as_ref().unwrap().as_ref().ok().unwrap();
         let parts = all.parts.iter().map(|p| Arc::as_ptr(&p.1.marks)).collect::<Vec<_>>();
         let inks = all.parts.iter().flat_map(|p| p.1.inked.iter().map(|i| Arc::as_ptr(&i.marks))).collect::<HashSet<_>>();
         (parts, inks)
@@ -113,7 +113,7 @@ fn a_still_view_makes_nothing_and_a_highlight_only_colours() {
 fn a_board_too_far_out_or_too_big_is_left_to_egui() {
     let far = pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(0, 0), b: pt(FURTHEST + 1_000, 0), width: 1_000 };
     let b = pcb::Board { items: vec![pcb::Item { id: Id(1), origin: None, net: None, kind: far }.into()], ..Default::default() };
-    assert!(Kept::build(&BoardCache::build(1, &b), &b).is_none());
+    assert_eq!(Kept::build(&BoardCache::build(1, &b), &b).err(), Some(Plain::Far));
 }
 
 /// A note two metres long does not send the board to egui, and what is far out is where it belongs.
@@ -123,7 +123,7 @@ fn a_track_four_metres_long_is_drawn_to_its_ends() {
     let long = pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(-end, 0), b: pt(end, 0), width: 1_000_000 };
     let b = pcb::Board { items: vec![pcb::Item { id: Id(1), origin: None, net: None, kind: long }.into()], ..Default::default() };
     let mut cache = BoardCache::build(1, &b);
-    assert!(Kept::build(&cache, &b).is_some());
+    assert!(Kept::build(&cache, &b).is_ok());
     let Some(mut card) = Card::new() else { return eprintln!("no graphics card here: nothing was drawn") };
     let ctx = egui::Context::default();
     install(&ctx, FORMAT);

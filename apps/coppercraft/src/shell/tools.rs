@@ -3,6 +3,7 @@
 
 mod draw;
 mod drag;
+pub(super) use drag::LengthFeedback;
 
 use super::{DocKind, Shell};
 use crate::view::{self, on_board};
@@ -124,6 +125,7 @@ pub struct Opts {
     wire_width: String,
     wire_color: String,
     pub width: String,
+    /// Via tool sizes as typed; empty follows the RoutingVias rule for the net under the pointer.
     pub via_diameter: String,
     pub via_hole: String,
     pub search: String,
@@ -131,6 +133,12 @@ pub struct Opts {
     pub width_set: bool,
     /// Via (diameter, hole) chosen while routing (Shift+V); None follows the Routing Via rule.
     pub route_via: Option<(Coord, Coord)>,
+    /// The board the via sizes were picked on; another board follows its own rule.
+    pub via_board: Option<usize>,
+    /// Choose Via Size opened from the Via tool.
+    pub via_size_pick: Option<super::size_pick::SizePick>,
+    /// The rule's via size last looked up; see `via_rule_size`.
+    pub via_rule: std::cell::RefCell<Option<super::via_pick::RuleSize>>,
     /// Routing corner style, an index into boardtools::CORNERS.
     pub corner: u8,
     /// Space while routing: the other leg of each corner comes first.
@@ -190,7 +198,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { power_net: "GND".into(), label: "NET1".into(), increment_label: false, label_font: Default::default(), label_justify: Default::default(), wire_width: "Small".into(), wire_color: String::new(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), width_set: false, route_via: None, corner: 0, route_flip: false, arc_radius: None, bottom: false, mirror: (false, false), corner_radius: "0mm".into(), pour_net: None, text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, last_pick: None, focus: false, search_focus: false, paused: false, pointer: None, paused_layer: None, route_mode: 0, pair: Default::default(), plain_move: false, shift: false, carry: 0, preview_plain: false, drag_refused: None, drag_feedback: None, drag_drop_feedback: None, boxsel: None, ctrl: false, pick_list: None, hold: Default::default() }
+        Self { power_net: "GND".into(), label: "NET1".into(), increment_label: false, label_font: Default::default(), label_justify: Default::default(), wire_width: "Small".into(), wire_color: String::new(), width: "0.25mm".into(), via_diameter: String::new(), via_hole: String::new(), search: String::new(), width_set: false, route_via: None, via_board: None, via_size_pick: None, via_rule: Default::default(), corner: 0, route_flip: false, arc_radius: None, bottom: false, mirror: (false, false), corner_radius: "0mm".into(), pour_net: None, text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, last_pick: None, focus: false, search_focus: false, paused: false, pointer: None, paused_layer: None, route_mode: 0, pair: Default::default(), plain_move: false, shift: false, carry: 0, preview_plain: false, drag_refused: None, drag_feedback: None, drag_drop_feedback: None, boxsel: None, ctrl: false, pick_list: None, hold: Default::default() }
     }
 }
 
@@ -344,7 +352,13 @@ impl Shell {
                 return true;
             }
             "edit.delete" => {
-                if !self.session.selection.is_empty() {
+                let selected = self.selected_sheet_entry().map(|(sheet, symbol, index, _, entry)| (sheet, symbol, index, entry.name.clone()));
+                if let Some((sheet, symbol, index, name)) = selected {
+                    let p = json!({"sheet": sheet, "id": symbol, "entry": name, "index": index});
+                    if self.engine("sch.sheet_entry.remove", p).is_some() {
+                        self.st.selected_entry = None;
+                    }
+                } else if !self.session.selection.is_empty() {
                     self.engine_start("edit.delete", json!({}));
                 }
                 return true;
@@ -356,6 +370,7 @@ impl Shell {
             _ => return false,
         };
         self.opts.resume();
+        self.opts.via_size_pick = None;
         self.tool = tool;
         true
     }
@@ -369,6 +384,11 @@ impl Shell {
     /// the next leaves the tool. With the select tool Esc clears the selection.
     pub(super) fn cancel(&mut self) {
         if self.poly_drop() || self.tune_drop() {
+            return;
+        }
+        if self.st.entry_drag.take().is_some() {
+            (self.drag, self.drag_view, self.opts.drag_refused) = (None, None, None);
+            self.clear_drag_feedback();
             return;
         }
         self.st.selected_entry = None;
@@ -410,6 +430,7 @@ impl Shell {
             Tool::Select => {
                 self.set_net_hl(None);
                 let _ = self.session.run("edit.select", json!({"items": []}));
+                self.cross_frame();
             }
             _ => self.tool = Tool::Select,
         }
@@ -630,6 +651,10 @@ impl Shell {
                 self.tool = Tool::Select;
             }
             Tool::Via => {
+                // A click beside the open size list only closes it.
+                if self.opts.via_size_pick.take().is_some() {
+                    return;
+                }
                 // A via on copper of one net takes it, in the open none; on two or more nets a list asks.
                 self.via_place(board, at);
             }

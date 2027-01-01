@@ -591,6 +591,46 @@ fn parts_without_a_number_do_not_share_their_pins() {
     assert!(violations(&mut s, "pin_on_two_nets").is_empty());
 }
 
+#[test]
+fn a_supply_on_a_port_or_sheet_entry_explains_the_unspecified_type_or_power_port() {
+    let port_hint = "a supply goes through a port whose I/O Type is Unspecified, or joins by a power port of the same name";
+    let entry_hint = "a supply goes through a sheet entry whose I/O Type is Unspecified, or joins by a power port of the same name";
+    let mut s = top();
+    pin_wire(&mut s);
+    kind_of(&mut s, "R1", "1", PinType::Power);
+    let p = pin(&s, "1");
+    s.run("sch.place.port", json!({"sheet": 0, "at": [p.0 - 3000 * MIL, p.1], "io": "input", "name": "SUP"})).unwrap();
+    let v = violations(&mut s, "connection_problem");
+    assert_eq!(v.len(), 1, "{v:?}");
+    assert!(v[0]["message"].as_str().unwrap().contains("input port SUP") && v[0]["message"].as_str().unwrap().ends_with("shares a net with Power pin R1.1"), "{}", v[0]);
+    assert!(v[0]["fix"].as_str().unwrap().starts_with(port_hint), "{}", v[0]);
+
+    let mut s = top();
+    let sym = child(&mut s);
+    s.run("sch.sheet_entry.set", json!({"sheet": 0, "id": sym["id"], "entry": 0, "io": "output"})).unwrap();
+    let at = s.project.sheets[0].items.iter().find_map(|i| if let sch::Kind::SheetSymbol(ss) = &i.kind { Some(coppercraft_connect::entry_point(ss, &ss.entries[0])) } else { None }).unwrap();
+    pin_wire(&mut s);
+    kind_of(&mut s, "R1", "1", PinType::Power);
+    let p = pin(&s, "1");
+    let end = (p.0 - 3000 * MIL, p.1);
+    s.run("sch.place.wire", json!({"sheet": 0, "points": [[end.0, end.1], [at.x, end.1]]})).unwrap();
+    s.run("sch.place.wire", json!({"sheet": 0, "points": [[at.x, end.1], [at.x, at.y]]})).unwrap();
+    let v = violations(&mut s, "connection_problem");
+    assert_eq!(v.len(), 1, "{v:?}");
+    assert!(v[0]["message"].as_str().unwrap().contains("output sheet entry IN of sheet symbol Sub") && v[0]["message"].as_str().unwrap().ends_with("shares a net with Power pin R1.1"), "{}", v[0]);
+    assert!(v[0]["fix"].as_str().unwrap().starts_with(entry_hint), "{}", v[0]);
+
+    let mut s = top();
+    pin_wire(&mut s);
+    kind_of(&mut s, "R1", "1", PinType::Output);
+    let p = pin(&s, "1");
+    s.run("sch.place.port", json!({"sheet": 0, "at": [p.0 - 3000 * MIL, p.1], "io": "input", "name": "SIG"})).unwrap();
+    let v = violations(&mut s, "connection_problem");
+    assert_eq!(v.len(), 1, "{v:?}");
+    assert!(v[0]["message"].as_str().unwrap().contains("input port SIG") && v[0]["message"].as_str().unwrap().ends_with("shares a net with Output pin R1.1"), "{}", v[0]);
+    assert!(!v[0]["fix"].as_str().unwrap().contains("a supply goes through"), "{}", v[0]);
+}
+
 /// Joined by place, W0 would join D0 to D3. Altium does so with labelled wires, and that is a short.
 #[test]
 fn a_bus_that_would_be_shorted_is_said_with_what_to_do() {

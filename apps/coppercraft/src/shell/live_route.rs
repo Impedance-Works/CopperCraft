@@ -156,6 +156,7 @@ impl Shell {
     /// or track end under it (Some(None) for copper on no net).
     pub(super) fn live_click(&mut self, at: Point, copper: Option<Option<String>>) {
         let Some(board) = self.board_index() else { return };
+        self.via_sync_board(board);
         // A click beside the open size list only closes it.
         if self.live.as_mut().is_some_and(|l| l.pick.take().is_some()) {
             return;

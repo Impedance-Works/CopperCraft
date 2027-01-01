@@ -165,6 +165,17 @@ impl Pipelines {
     }
 }
 
+/// Make the pipelines for `format`; false when the driver does not take them.
+pub(super) fn prepared(device: &wgpu::Device, format: wgpu::TextureFormat, kept: &mut CallbackResources) -> bool {
+    let wrong = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let made = Pipelines::new(device, format);
+    let good = pollster::block_on(wrong.pop()).is_none();
+    if good {
+        kept.insert(made);
+    }
+    good
+}
+
 impl CallbackTrait for Board {
     fn prepare(&self, device: &wgpu::Device, queue: &wgpu::Queue, screen: &ScreenDescriptor, _: &mut wgpu::CommandEncoder, kept: &mut CallbackResources) -> Vec<wgpu::CommandBuffer> {
         if kept.get::<Pipelines>().is_none() {

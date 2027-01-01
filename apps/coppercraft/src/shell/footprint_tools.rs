@@ -158,7 +158,9 @@ impl Shell {
     /// one undo step. One open on its own closes. Returns the copy's name.
     fn fp_take_copy(&mut self, part: &str, shown: &str) -> Option<String> {
         let v = self.engine("part.footprint.copy", json!({"part": part, "edits": footprint::is_footprint(shown)}))?;
-        self.closed_part_tabs.retain(|(id, _)| id != part);
+        if let Some(key) = self.session.editing.iter().find(|p| p.id.eq_ignore_ascii_case(part)).map(|p| p.key()) {
+            self.closed_part_tabs.retain(|(id, _)| *id != key);
+        }
         Some(v["footprint"].as_str().unwrap_or_default().to_string())
     }
 
@@ -232,6 +234,7 @@ impl Shell {
 
     pub(super) fn fp_answer(&mut self, mut a: Ask) {
         let id = footprint::id_of(&a.name);
+        let key = self.session.editing.iter().find(|p| p.id.eq_ignore_ascii_case(&id)).map(|p| p.key());
         let with = |key: &str, v: &str| {
             let mut p = a.which.clone();
             p[key] = json!(v.trim());
@@ -246,8 +249,7 @@ impl Shell {
                 if self.pn.fp_asked.remove(&id) {
                     self.pn.fp_asked.insert(new.clone());
                 }
-                // The tab goes by the name, so the active one has to be found again.
-                let shown = self.docs.get(self.active).is_some_and(|d| matches!(&d.key, super::DocKey::Part(_, p) if p.eq_ignore_ascii_case(&id)));
+                let shown = key.is_some_and(|k| self.docs.get(self.active).is_some_and(|d| matches!(&d.key, super::DocKey::Part(_, key) if *key == k)));
                 if shown && !self.home.active { self.lib_show(&new, DocKind::Pcb) } else { self.rebuild_docs() }
             }),
             What::Copy => self.engine("footprint.open", with("as", &a.to)).map(|v| self.lib_show(v["part"].as_str().unwrap_or_default(), DocKind::Pcb)),

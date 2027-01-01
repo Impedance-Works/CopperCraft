@@ -4,7 +4,7 @@
 //! A part holds what one layer paints together: simple shapes as [`Mark`]s, which the shader draws
 //! with soft edges at any zoom, and poured copper, regions and TrueType text as triangles. Colours
 //! are kept apart from the shapes, since a highlight or a dimmed layer changes only them.
-//! Where there is no graphics card ([`install`]), or the board does not fit in its buffers,
+//! Where there is no graphics card ([`start`]), or the board does not fit in its buffers,
 //! [`super::board_draw`] draws it with egui's painter as before.
 
 mod paint;
@@ -18,8 +18,53 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// Why boards are drawn with egui's painter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Plain {
+    Asked,
+    NoCard,
+    Refused,
+    Far,
+    Big,
+}
+
+impl Plain {
+    pub fn why(self) -> &'static str {
+        match self {
+            Self::Asked => "COPPERCRAFT_PLAIN_BOARDS is set",
+            Self::NoCard => "the window has no graphics card",
+            Self::Refused => "the graphics driver refused the shaders",
+            Self::Far => "something on the board is more than 2.1 m from the origin",
+            Self::Big => "the board is too big for the graphics card's buffers",
+        }
+    }
+}
+
+/// Draw the boards of `ctx` on the graphics card of `state`, unless `asked` not to or it cannot.
+pub fn start(ctx: &egui::Context, state: Option<&egui_wgpu::RenderState>, asked: bool) {
+    let refused = |s: &egui_wgpu::RenderState| !paint::prepared(&s.device, s.target_format, &mut s.renderer.write().callback_resources);
+    match state {
+        _ if asked => say(ctx, Plain::Asked),
+        None => say(ctx, Plain::NoCard),
+        Some(s) if refused(s) => say(ctx, Plain::Refused),
+        Some(s) => install(ctx, s.target_format),
+    }
+}
+
+/// Log why boards are drawn without the graphics card, once until the reason is another.
+fn say(ctx: &egui::Context, why: Plain) {
+    if ctx.data_mut(|d| std::mem::replace(d.get_temp_mut_or_insert_with(egui::Id::unique("boards without the graphics card"), || None), Some(why))) != Some(why) {
+        eprintln!("boards are drawn without the graphics card: {}", why.why());
+    }
+}
+
+/// Why the last board of `ctx` that was not drawn on the graphics card was not.
+pub fn plain(ctx: &egui::Context) -> Option<Plain> {
+    ctx.data(|d| d.get_temp::<Option<Plain>>(egui::Id::unique("boards without the graphics card"))).flatten()
+}
+
 /// Draw the boards of `ctx` on its graphics card, whose pictures are in `format`.
-pub fn install(ctx: &egui::Context, format: wgpu::TextureFormat) {
+fn install(ctx: &egui::Context, format: wgpu::TextureFormat) {
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique("boards on the graphics card"), format));
 }
 
@@ -80,6 +125,8 @@ struct Fill {
 }
 
 type Bounds = coppercraft_model::geom::Rect;
+/// What [`drill`] gives.
+type Hole = (Point, Coord, Option<(Point, Point)>);
 
 /// What is painted together.
 #[derive(Clone, Default, Debug, PartialEq)]
@@ -118,6 +165,11 @@ impl Shapes {
         for (i, a) in ring.iter().enumerate() {
             self.mark(*a, ring[(i + 1) % ring.len()], 0.0, 0.0, LINE, 0.0);
         }
+    }
+
+    fn hole(&mut self, of: u32, (at, across, slot): Hole) {
+        let (a, b) = slot.unwrap_or((at, at));
+        self.run(of, Ink::Copper, |s| s.mark(a, b, 0.0, across as f64 / 2.0, 0, 0.0));
     }
 
     fn fill(&mut self, of: u32, ink: Ink, t: &Tess) {
@@ -410,12 +462,12 @@ fn named_from(k: &pcb::Kind) -> Option<f32> {
 }
 
 impl Kept {
-    /// The board of `cache` put together; none when a graphics card could not take it.
-    fn build(cache: &BoardCache, b: &pcb::Board) -> Option<Self> {
+    /// The board of `cache` put together, or why a graphics card could not take it.
+    fn build(cache: &BoardCache, b: &pcb::Board) -> Result<Self, Plain> {
         let far = |r: Bounds| !r.is_empty() && [r.min.x, r.min.y, r.max.x, r.max.y].iter().any(|v| v.abs() > FURTHEST);
         let env = cache.tree.root().envelope();
         if !cache.prims.is_empty() && far(Bounds::new(pt(env.lower()[0], env.lower()[1]), pt(env.upper()[0], env.upper()[1]))) || far(cache.shape.pts.iter().copied().collect()) {
-            return None;
+            return Err(Plain::Far);
         }
         let mut of: Vec<Of> = vec![Of::Ground, Of::Edges];
         for (l, prims) in &cache.layers {
@@ -438,13 +490,13 @@ impl Kept {
         };
         let most = budget::largest() / 2;
         if shapes.iter().any(|s| s.bytes() > most) || shapes.iter().map(Shapes::bytes).sum::<usize>() > 2 * most {
-            return None;
+            return Err(Plain::Big);
         }
         let parts = of.into_iter().zip(shapes).map(|(of, s)| (of, Part::new(s, &lost))).collect();
         let sided = cache.prims.iter().any(|p| matches!(&p.1, pcb::Kind::Pad(pad) if pad.mid.is_some() || pad.bottom.is_some()));
         let mut named: Vec<(f32, u32)> = cache.prims.iter().enumerate().filter_map(|(i, p)| Some((named_from(&p.1)?, i as u32))).collect();
         named.sort_by(|a, b| a.0.total_cmp(&b.0));
-        Some(Self { parts, side: cache.side, sided, named, lit: vec![], count: 0, lost })
+        Ok(Self { parts, side: cache.side, sided, named, lit: vec![], count: 0, lost })
     }
 
     /// The number `lit` goes by: the same while the same things stand out.
@@ -479,7 +531,7 @@ impl Kept {
         if !part.replace(of, &new) {
             return false;
         }
-        hole.is_none_or(|(at, across)| self.part(Of::Holes(now.0)).is_some_and(|p| p.replace(of, &holed(of, at, across))))
+        hole.is_none_or(|hole| self.part(Of::Holes(now.0)).is_some_and(|p| p.replace(of, &holed(of, hole))))
     }
 
     /// Put the parts that are drawn from the whole board together again.
@@ -503,9 +555,10 @@ impl Kept {
     }
 }
 
-fn holed(of: u32, at: Point, across: Coord) -> Shapes {
+/// The [`drill`]ed hole of primitive `of`, round or a slot.
+fn holed(of: u32, hole: Hole) -> Shapes {
     let mut s = Shapes::default();
-    s.run(of, Ink::Copper, |s| s.mark(at, at, 0.0, across as f64 / 2.0, 0, 0.0));
+    s.hole(of, hole);
     s
 }
 
@@ -549,8 +602,8 @@ fn shapes(cache: &Source, b: &pcb::Board, of: Of) -> Shapes {
             }
         }
         Of::Holes(l) => {
-            for (i, (at, across)) in on(l).filter_map(|i| Some((i, drill(&cache.prims[i].1)?))) {
-                s.run(i as u32, Ink::Copper, |s| s.mark(at, at, 0.0, across as f64 / 2.0, 0, 0.0));
+            for (i, hole) in on(l).filter_map(|i| Some((i, drill(&cache.prims[i].1)?))) {
+                s.hole(i as u32, hole);
             }
         }
         Of::Bodies(l) => bodies(b).filter(|x| x.0 == l).for_each(|(_, n, ring)| s.run(n, Ink::Copper, |s| s.ring(&ring))),
@@ -565,18 +618,12 @@ const FEW: usize = 2048;
 pub(super) fn draw(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &pcb::Board, looks: &Looks, lit: Lit) -> bool {
     let Some(format) = format(p.ctx()) else { return false };
     let mut kept = match cache.kept.take() {
-        Some(Some(k)) if !k.lost.load(Ordering::Relaxed) && (k.side == cache.side || !k.sided) => k,
-        // Too big for the graphics card, as it was the last time.
-        Some(None) => {
-            cache.kept = Some(None);
-            return false;
-        }
+        Some(Ok(k)) if !k.lost.load(Ordering::Relaxed) && (k.side == cache.side || !k.sided) => k,
+        // Not for the graphics card, as the last time.
+        Some(Err(why)) => return plainly(p.ctx(), cache, why),
         _ => match Kept::build(cache, b) {
-            Some(k) => Box::new(k),
-            None => {
-                cache.kept = Some(None);
-                return false;
-            }
+            Ok(k) => Box::new(k),
+            Err(why) => return plainly(p.ctx(), cache, why),
         },
     };
     let point = p.ctx().pixels_per_point();
@@ -660,8 +707,15 @@ pub(super) fn draw(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &pcb::
         let drilled = names.iter().copied().filter(|&i| drill(&cache.prims[i].1).is_some() && looks.visible(cache.prims[i].0) && opacity(&cache.prims[i].1) > 0.0);
         super::board_draw::net_labels(p, xf, b, cache, drilled.map(bright), &[], &|l| looks.label_ink(l));
     }
-    cache.kept = Some(Some(kept));
+    cache.kept = Some(Ok(kept));
     true
+}
+
+/// Leave the board to egui's painter because of `why`.
+fn plainly(ctx: &egui::Context, cache: &mut BoardCache, why: Plain) -> bool {
+    say(ctx, why);
+    cache.kept = Some(Err(why));
+    false
 }
 
 /// The primitives in `view` big enough on the screen to have a name on them, in board order.

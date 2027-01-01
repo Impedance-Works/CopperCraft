@@ -61,7 +61,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("only", Kind::Any, false, "List of family path prefixes to write; default all."),
         ] }),
         "library.search" => Some(const { &[
-            p("query", Kind::Text, false, "Words to search for in ids, part numbers, descriptions and parameters; default none."),
+            p("query", Kind::Text, false, "Words to search for in ids, part numbers, descriptions and parameters; equal terms like PMOS and P-channel find the same parts; default none."),
             p("package", Kind::Text, false, "Word of the footprint name to match; default any."),
             p("category", Kind::Text, false, "Category to match, such as Resistor or Capacitor; default any."),
             p("trust", Kind::Choice(&["verified", "reference-checked", "reference_checked", "unverified"]), false, "Trust level to match; default any."),
