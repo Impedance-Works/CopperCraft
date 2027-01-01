@@ -47,6 +47,26 @@ fn an_oversized_footprint_refuses_the_library_import_and_pairing() {
     assert!(e.contains("Big.kicad_mod") && e.contains("limit") && e.contains("import again"), "{e}");
 }
 
+#[test]
+fn a_library_still_imports_its_other_parts_when_one_footprint_is_too_large() {
+    let dir = std::env::temp_dir().join(format!("coppercraft-kicad-import-large-mixed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let symbols = dir.join("Small.kicad_sym");
+    let sym = |name: &str, fp: &str| format!(r#"(symbol "{name}" (property "Reference" "R") (property "Value" "{name}") (property "Footprint" "{fp}") (symbol "{name}_1_1" (pin passive line (at 0 3.81 270) (length 1.27) (name "~") (number "1")) (pin passive line (at 0 -3.81 90) (length 1.27) (name "~") (number "2"))))"#);
+    std::fs::write(&symbols, format!("(kicad_symbol_lib (version 20241209) {} {})", sym("Good", "Fix:Good"), sym("Bad", "Fix:Big"))).unwrap();
+    std::fs::write(dir.join("Good.kicad_mod"), MOD).unwrap();
+    let big = dir.join("Big.kicad_mod");
+    let file = std::fs::File::create(&big).unwrap();
+    file.set_len(crate::util::MAX_FILE_BYTES + 1).unwrap();
+    drop(file);
+    let r = import(&symbols, std::slice::from_ref(&dir), &Options::default()).unwrap();
+    let ids: Vec<&str> = r.parts.iter().map(|p| p.part.id.as_str()).collect();
+    assert_eq!(ids.len(), 1, "{ids:?} {:?}", r.skipped);
+    assert!(r.skipped.iter().any(|(n, why)| n == "Bad" && why.contains("Big.kicad_mod") && why.contains("limit")), "{:?}", r.skipped);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 const SYM: &str = r##"(kicad_symbol_lib (version 20241209) (generator "x")
   (symbol "R" (pin_numbers (hide yes)) (pin_names (offset 0))
     (property "Reference" "R" (at 2 0 90))
