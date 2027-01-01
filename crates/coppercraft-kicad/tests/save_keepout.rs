@@ -48,7 +48,6 @@ fn a_moved_rule_area_keeps_its_footprint_setting() {
         assert!(saved.contains(&format!("(tracks not_allowed)\n\t\t\t(vias allowed)\n\t\t\t(pads allowed)\n\t\t\t(copperpour allowed)\n\t\t\t(footprints {footprints})")), "{saved}");
         // The other one is as it was, to the byte.
         assert!(saved.contains(&zone(901, "allowed", "not_allowed")), "{saved}");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 
@@ -110,7 +109,6 @@ fn save_keepout_edit(n: u32, keepout: &str, edit: &dyn Fn(&mut Project, Id)) -> 
     let to2 = dir.join("again");
     let s2 = save_into(&again.project, &to.join("small.kicad_pro"), &again.read, &to2).unwrap();
     let stable = std::fs::read_to_string(to2.join("small.kicad_pcb")).unwrap();
-    std::fs::remove_dir_all(&dir).unwrap();
     (s, text, again.project, s2, stable)
 }
 
@@ -311,7 +309,6 @@ fn save_multilayer_keepout_edit(n: u32, keepout: &str, edit: &dyn Fn(&mut Projec
     let to2 = dir.join("again");
     let s2 = save_into(&again.project, &to.join("small.kicad_pro"), &again.read, &to2).unwrap();
     let stable = std::fs::read_to_string(to2.join("small.kicad_pcb")).unwrap();
-    std::fs::remove_dir_all(&dir).unwrap();
     (s, text, again.project, s2, stable)
 }
 

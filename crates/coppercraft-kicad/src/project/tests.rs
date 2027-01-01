@@ -4,7 +4,6 @@ use super::{Imported, import_project};
 use coppercraft_model::pcb::{Kind, Layer};
 use coppercraft_model::geom::{mm, pt};
 use coppercraft_model::rules::RuleKind;
-use std::path::PathBuf;
 
 const LAYERS: &str = "(layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (1 \"F.Mask\" user) (3 \"B.Mask\" user) (5 \"F.SilkS\" user) (7 \"B.SilkS\" user) (25 \"Edge.Cuts\" user))";
 const OUTLINE: &str = "(gr_rect (start 0 0) (end 30 20) (stroke (width 0.1) (type solid)) (fill no) (layer \"Edge.Cuts\") (uuid \"00000000-0000-4000-8000-00000000000e\"))";
@@ -13,22 +12,17 @@ fn board(version: u32, body: &str) -> String {
     format!("(kicad_pcb\n (version {version})\n (generator \"test\")\n (general (thickness 1.6))\n {LAYERS}\n {OUTLINE}\n {body}\n)\n")
 }
 
-fn dir() -> PathBuf {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let d = std::env::temp_dir().join(format!("coppercraft-kicad-odd-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-    std::fs::create_dir_all(&d).unwrap();
-    d
+fn dir() -> tempfile::TempDir {
+    tempfile::tempdir().unwrap()
 }
 
 /// What opening `files` gives, asked for by the first one's name.
 fn open(files: &[(&str, &str)]) -> Result<Imported, String> {
     let d = dir();
     for (name, text) in files {
-        std::fs::write(d.join(name), text).unwrap();
+        std::fs::write(d.path().join(name), text).unwrap();
     }
-    let r = import_project(&d.join(files[0].0));
-    std::fs::remove_dir_all(&d).ok();
+    let r = import_project(&d.path().join(files[0].0));
     r
 }
 
@@ -53,25 +47,25 @@ fn sparse(path: &std::path::Path) {
 #[test]
 fn files_over_the_size_limit_are_refused_before_reading() {
     let d = dir();
-    let board = d.join("b.kicad_pcb");
+    let board = d.path().join("b.kicad_pcb");
     sparse(&board);
     let e = import_project(&board).unwrap_err();
     assert!(e.contains("b.kicad_pcb") && e.contains(&(crate::util::MAX_FILE_BYTES + 1).to_string()) && e.contains("limit") && e.contains("import again"), "{e}");
-    let board = d.join("p.kicad_pcb");
+    let board = d.path().join("p.kicad_pcb");
     sparse(&board);
-    sparse(&d.join("p.kicad_pro"));
+    sparse(&d.path().join("p.kicad_pro"));
     let e = import_project(&board).unwrap_err();
     assert!(e.contains("p.kicad_pro") && e.contains("too large") && e.contains(&format!("{} bytes", crate::util::MAX_FILE_BYTES)), "{e}");
-    let sheet = d.join("s.kicad_sch");
+    let sheet = d.path().join("s.kicad_sch");
     sparse(&sheet);
     let e = import_project(&sheet).unwrap_err();
     assert!(e.contains("s.kicad_sch") && e.contains("too large"), "{e}");
-    std::fs::remove_dir_all(&d).ok();
 }
 
 #[test]
 fn rules_nested_sheets_and_project_folders_respect_the_size_limit() {
-    let d = dir();
+    let tmp = dir();
+    let d = tmp.path().to_path_buf();
     let pcb = d.join("b.kicad_pcb");
     std::fs::write(&pcb, board(20_260_206, "")).unwrap();
     sparse(&d.join("b.kicad_dru"));
@@ -163,15 +157,14 @@ fn what_is_not_a_project_is_refused_with_what_to_give() {
     refused(&[("a.txt", "")], &["give its .kicad_pro, .kicad_pcb or top .kicad_sch file"]);
     refused(&[("a.kicad_pro", "{}")], &["neither a board (a.kicad_pcb) nor a schematic (a.kicad_sch)", "put them back"]);
     let d = dir();
-    assert!(import_project(&d).unwrap_err().contains("holds no .kicad_pro"));
+    assert!(import_project(d.path()).unwrap_err().contains("holds no .kicad_pro"));
     for n in ["a", "b"] {
-        std::fs::write(d.join(n).with_extension("kicad_pro"), "{}").unwrap();
+        std::fs::write(d.path().join(n).with_extension("kicad_pro"), "{}").unwrap();
     }
-    assert!(import_project(&d).unwrap_err().contains("holds 2 KiCad projects"));
-    std::fs::remove_file(d.join("b.kicad_pro")).unwrap();
-    std::fs::write(d.join("a.kicad_pcb"), board(20_260_206, "")).unwrap();
-    assert_eq!(import_project(&d).unwrap().project.boards.len(), 1);
-    std::fs::remove_dir_all(&d).ok();
+    assert!(import_project(d.path()).unwrap_err().contains("holds 2 KiCad projects"));
+    std::fs::remove_file(d.path().join("b.kicad_pro")).unwrap();
+    std::fs::write(d.path().join("a.kicad_pcb"), board(20_260_206, "")).unwrap();
+    assert_eq!(import_project(d.path()).unwrap().project.boards.len(), 1);
 }
 
 #[test]
@@ -408,17 +401,16 @@ const MINI_SHEET: &str = "(kicad_sch (version 20260306) (generator \"test\") (uu
 #[test]
 fn cut_off_files_never_panic() {
     let d = dir();
-    let pcb = d.join("b.kicad_pcb");
+    let pcb = d.path().join("b.kicad_pcb");
     for n in 0..=MINI_BOARD.len() {
         std::fs::write(&pcb, &MINI_BOARD[..n]).unwrap();
         let _ = import_project(&pcb);
     }
-    let sch = d.join("s.kicad_sch");
+    let sch = d.path().join("s.kicad_sch");
     for n in 0..=MINI_SHEET.len() {
         std::fs::write(&sch, &MINI_SHEET[..n]).unwrap();
         let _ = import_project(&sch);
     }
-    std::fs::remove_dir_all(&d).ok();
 }
 
 #[test]
@@ -426,7 +418,7 @@ fn byte_mutated_files_never_panic() {
     let d = dir();
     let pattern = b"()\\\"\xff9";
     for (name, text) in [("b.kicad_pcb", MINI_BOARD), ("s.kicad_sch", MINI_SHEET)] {
-        let path = d.join(name);
+        let path = d.path().join(name);
         let original = text.as_bytes();
         for i in 0..original.len() {
             let mut bytes = original.to_vec();
@@ -435,30 +427,28 @@ fn byte_mutated_files_never_panic() {
             let _ = import_project(&path);
         }
     }
-    std::fs::remove_dir_all(&d).ok();
 }
 
 #[test]
 fn folders_and_non_utf8_files_are_refused_in_plain_words() {
     let d = dir();
-    let pcb = d.join("b.kicad_pcb");
+    let pcb = d.path().join("b.kicad_pcb");
     std::fs::write(&pcb, board(20_260_206, "")).unwrap();
-    std::fs::create_dir(d.join("b.kicad_pro")).unwrap();
+    std::fs::create_dir(d.path().join("b.kicad_pro")).unwrap();
     let e = import_project(&pcb).unwrap_err();
     assert!(e.contains("b.kicad_pro") && e.contains("folder") && e.contains("move"), "{e}");
-    std::fs::remove_dir(d.join("b.kicad_pro")).unwrap();
+    std::fs::remove_dir(d.path().join("b.kicad_pro")).unwrap();
     std::fs::write(&pcb, [0xffu8, 0xfe, 0x00]).unwrap();
     let e = import_project(&pcb).unwrap_err();
     assert!(e.contains("b.kicad_pcb") && e.contains("UTF-8") && e.contains("backup"), "{e}");
     std::fs::write(&pcb, board(20_260_206, "")).unwrap();
-    std::fs::create_dir(d.join("b.kicad_dru")).unwrap();
+    std::fs::create_dir(d.path().join("b.kicad_dru")).unwrap();
     let e = import_project(&pcb).unwrap_err();
     assert!(e.contains("b.kicad_dru") && e.contains("folder"), "{e}");
-    std::fs::remove_dir(d.join("b.kicad_dru")).unwrap();
-    std::fs::create_dir(d.join("b.kicad_sch")).unwrap();
+    std::fs::remove_dir(d.path().join("b.kicad_dru")).unwrap();
+    std::fs::create_dir(d.path().join("b.kicad_sch")).unwrap();
     let r = import_project(&pcb).unwrap();
     assert!(warned(&r, "b.kicad_sch") && warned(&r, "folder"), "{:?}", r.warnings);
-    std::fs::remove_dir_all(&d).ok();
 }
 
 #[test]
@@ -564,9 +554,8 @@ fn a_text_on_edge_cuts_is_a_mark_in_the_profile() {
     let layers: Vec<Layer> = b.items.iter().filter_map(|i| if let Kind::Text(t) = &i.kind { Some(t.layer) } else { None }).collect();
     assert_eq!(layers, [Layer::OUTLINE_MARKS]);
     let d = dir();
-    let files = crate::write_project(&r.project, &d, "out").unwrap();
+    let files = crate::write_project(&r.project, d.path(), "out").unwrap();
     let written = std::fs::read_to_string(&files.boards[0]).unwrap();
-    std::fs::remove_dir_all(&d).ok();
     let at = written.find("\"ROUTE OUT\"").unwrap();
     assert!(written[at..].split("(uuid").next().unwrap().contains("(layer \"Edge.Cuts\")"), "{written}");
 }

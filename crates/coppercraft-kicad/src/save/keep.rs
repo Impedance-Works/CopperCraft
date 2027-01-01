@@ -387,10 +387,10 @@ mod tests {
     use crate::project::import_project;
     use crate::save::save_into;
 
-    fn temp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("coppercraft-kicad-keep-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        dir
+    fn temp(name: &str) -> (tempfile::TempDir, PathBuf) {
+        let tmp = tempfile::Builder::new().prefix(name).tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
+        (tmp, dir)
     }
 
     fn read_all(dir: &Path) -> BTreeMap<String, Vec<u8>> {
@@ -409,7 +409,7 @@ mod tests {
 
     #[test]
     fn a_packed_project_comes_back_as_it_was() {
-        let dir = temp("roundtrip");
+        let (_tmp, dir) = temp("roundtrip");
         let src = dir.join("project");
         std::fs::create_dir_all(src.join("sub")).unwrap();
         let texts: [(&str, &[u8]); 3] = [
@@ -435,12 +435,11 @@ mod tests {
         let again = dir.join("again");
         pack(&source, &read, &again).unwrap();
         assert_eq!(std::fs::read(&again).unwrap(), first);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn changed_and_missing_sources_are_refused() {
-        let dir = temp("refuse");
+        let (_tmp, dir) = temp("refuse");
         let src = dir.join("project");
         std::fs::create_dir_all(&src).unwrap();
         let (a, b) = (src.join("a.txt"), src.join("b.txt"));
@@ -465,12 +464,11 @@ mod tests {
         let out = dir.join("out");
         let e = unpack(&kept, &out).unwrap_err();
         assert!(e.contains("a.txt") && !out.exists(), "{e}");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn changed_sheet_fingerprints_update_the_archive_and_outside_paths_are_refused() {
-        let dir = temp("sheet-fingerprints");
+        let (_tmp, dir) = temp("sheet-fingerprints");
         let src = dir.join("project");
         std::fs::create_dir_all(src.join("sub")).unwrap();
         let (pro, sheet): (&[u8], &[u8]) = (b"{\"meta\":{}}\n", b"(kicad_sch)\n");
@@ -513,12 +511,11 @@ mod tests {
         let e = pack(&from, &with_outside, &kept).unwrap_err();
         assert!(e.contains("not a path within the project's folder"), "{e}");
         assert_eq!(std::fs::read(&kept).unwrap(), second, "an outside path keeps the old archive");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_changed_or_added_settings_file_is_refused() {
-        let dir = temp("settings");
+        let (_tmp, dir) = temp("settings");
         let src = dir.join("project");
         std::fs::create_dir_all(&src).unwrap();
         let pro = src.join("p.kicad_pro");
@@ -545,12 +542,11 @@ mod tests {
         let added = dir.join("added");
         let e = pack(&pro, &bare, &added).unwrap_err();
         assert!(e.contains("p.ccset") && !added.exists(), "{e}");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn paths_outside_the_folder_are_refused() {
-        let dir = temp("paths");
+        let (_tmp, dir) = temp("paths");
         let src = dir.join("project");
         std::fs::create_dir_all(&src).unwrap();
         let from = src.join("p.kicad_pro");
@@ -568,12 +564,11 @@ mod tests {
             assert!(e.contains(name) && !out.exists(), "{e}");
             std::fs::remove_file(&kept).unwrap();
         }
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn only_the_projects_own_files_are_kept() {
-        let dir = temp("own");
+        let (_tmp, dir) = temp("own");
         let src = dir.join("project");
         for inner in [".git", "gerbers", "sheets"] {
             std::fs::create_dir_all(src.join(inner)).unwrap();
@@ -609,12 +604,11 @@ mod tests {
         let again = dir.join("again");
         pack(&from, &read, &again).unwrap();
         assert_eq!(std::fs::read(&again).unwrap(), std::fs::read(&kept).unwrap());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn nested_local_libraries_are_kept() {
-        let dir = temp("nested-libs");
+        let (_tmp, dir) = temp("nested-libs");
         let src = dir.join("project");
         std::fs::create_dir_all(src.join("libs/nested.pretty/parts")).unwrap();
         std::fs::create_dir_all(src.join("libs/symbols")).unwrap();
@@ -660,7 +654,6 @@ mod tests {
         let again = dir.join("again");
         pack(&from, &read, &again).unwrap();
         assert_eq!(std::fs::read(&again).unwrap(), std::fs::read(&kept).unwrap());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(unix)]
@@ -668,7 +661,7 @@ mod tests {
     fn linked_tables_refuse_an_incomplete_archive() {
         use std::os::unix::fs::symlink;
         for table in ["sym-lib-table", "fp-lib-table", "design-block-lib-table"] {
-            let dir = temp(&format!("linked-table-{table}"));
+            let (_tmp, dir) = temp(&format!("linked-table-{table}"));
             let src = dir.join("project");
             std::fs::create_dir_all(&src).unwrap();
             let (pro, table_text): (&[u8], &[u8]) = (b"{}\n", b"(library_table)\n");
@@ -685,13 +678,12 @@ mod tests {
             let e = pack(&src.join("p.kicad_pro"), &read, &kept).unwrap_err();
             assert!(e.starts_with("nothing was written") && e.contains(table) && e.contains("link"), "{table}: {e}");
             assert_eq!(std::fs::read(&kept).unwrap(), b"old\n", "{table}: an incomplete archive was written");
-            std::fs::remove_dir_all(dir).unwrap();
         }
     }
 
     #[test]
     fn local_design_blocks_are_kept() {
-        let dir = temp("design-blocks");
+        let (_tmp, dir) = temp("design-blocks");
         let src = dir.join("project");
         std::fs::create_dir_all(src.join("libs/blocks.kicad_blocks/amp.kicad_block")).unwrap();
         std::fs::create_dir_all(src.join("libs/blocks.kicad_blocks/sym.kicad_block")).unwrap();
@@ -755,12 +747,11 @@ mod tests {
         let again = dir.join("again");
         pack(&from, &read, &again).unwrap();
         assert_eq!(std::fs::read(&again).unwrap(), std::fs::read(&kept).unwrap());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn design_block_copy_and_pack_roundtrip_skip_unrelated_files() {
-        let dir = temp("design-block-roundtrip");
+        let (_tmp, dir) = temp("design-block-roundtrip");
         let from = super::small::project(&dir);
         let root = from.parent().unwrap();
         let table = b"(design_block_lib_table\n  (version 7)\n  (lib (name \"blocks\")(type \"KiCad\")(uri \"${KIPRJMOD}/libs/blocks.kicad_blocks\")(options \"\")(descr \"\"))\n  (lib (name \"sub\")(type \"KiCad\")(uri \"${KIPRJMOD}/private\")(options \"\")(descr \"\"))\n)\n";
@@ -845,12 +836,11 @@ mod tests {
         let again = dir.join("again.cckicad");
         pack(&source, &i.read, &again).unwrap();
         assert_eq!(std::fs::read(&again).unwrap(), std::fs::read(&kept).unwrap());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn unrelated_files_and_project_folder_uris_are_not_design_blocks() {
-        let dir = temp("design-block-unrelated");
+        let (_tmp, dir) = temp("design-block-unrelated");
         let src = dir.join("project");
         std::fs::create_dir_all(src.join("root.kicad_block")).unwrap();
         std::fs::create_dir_all(src.join("sub/amp.kicad_block")).unwrap();
@@ -885,7 +875,6 @@ mod tests {
         let again = dir.join("again");
         pack(&from, &read, &again).unwrap();
         assert_eq!(std::fs::read(&again).unwrap(), std::fs::read(&kept).unwrap());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(any(unix, windows))]
@@ -915,7 +904,7 @@ mod tests {
         use std::ffi::OsString;
         use std::os::unix::ffi::OsStringExt;
 
-        let dir = temp("lossy-library");
+        let (_tmp, dir) = temp("lossy-library");
         let src = dir.join("project");
         let lib = src.join("libs/nonutf8.pretty");
         let first_name = OsString::from_vec(b"part\xff.kicad_mod".to_vec());
@@ -929,7 +918,6 @@ mod tests {
             // APFS on macOS refuses names that are not UTF-8 text with EILSEQ; Linux filesystems accept them.
             #[cfg(target_vendor = "apple")]
             if e.raw_os_error() == Some(libc::EILSEQ) {
-                let _ = std::fs::remove_dir_all(&dir);
                 coppercraft_skips::skip("colliding_lossy_library_filenames_are_refused_or_kept_faithfully", "a filesystem that accepts non-UTF-8 file names");
                 return;
             }
@@ -972,7 +960,6 @@ mod tests {
                 assert!(payloads.iter().any(|b| b.as_slice() == second_bytes), "second library file was lost: {payloads:?}");
             }
         }
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(unix)]
@@ -981,7 +968,7 @@ mod tests {
         use std::ffi::OsString;
         use std::os::unix::ffi::OsStringExt;
 
-        let dir = temp("lossy-design-block");
+        let (_tmp, dir) = temp("lossy-design-block");
         let from = super::small::project(&dir);
         let src = from.parent().unwrap();
         let table = b"(design_block_lib_table\n  (version 7)\n  (lib (name \"blocks\")(type \"KiCad\")(uri \"${KIPRJMOD}/libs/blocks.kicad_blocks\")(options \"\")(descr \"\"))\n)\n";
@@ -997,7 +984,6 @@ mod tests {
                 // APFS on macOS refuses names that are not UTF-8 text with EILSEQ; Linux filesystems accept them.
                 #[cfg(target_vendor = "apple")]
                 if e.raw_os_error() == Some(libc::EILSEQ) {
-                    let _ = std::fs::remove_dir_all(&dir);
                     coppercraft_skips::skip("non_utf8_design_block_names_copy_exactly_and_are_refused_by_pack", "a filesystem that accepts non-UTF-8 file names");
                     return;
                 }
@@ -1017,12 +1003,11 @@ mod tests {
         let e = pack(&from, &i.read, &kept).unwrap_err();
         assert!(e.starts_with("nothing was written") && e.contains("not UTF-8"), "{e}");
         assert_eq!(std::fs::read(&kept).unwrap(), b"old\n");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_failed_unpack_leaves_nothing_behind() {
-        let dir = temp("part");
+        let (_tmp, dir) = temp("part");
         std::fs::create_dir_all(&dir).unwrap();
         let kept = dir.join("kept");
         let files: [(&str, &[u8]); 3] = [("a", b"one"), ("a/b", b"two"), ("p.kicad_pro", b"{}\n")];
@@ -1039,24 +1024,22 @@ mod tests {
         assert!(!out.exists());
         let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(left, [std::ffi::OsString::from("kept")]);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_newer_format_is_refused() {
-        let dir = temp("newer");
+        let (_tmp, dir) = temp("newer");
         std::fs::create_dir_all(&dir).unwrap();
         let kept = dir.join("kept");
         std::fs::write(&kept, "{\"format\":\"cckicad 2\"}\n").unwrap();
         let out = dir.join("out");
         let e = unpack(&kept, &out).unwrap_err();
         assert!(e.contains("newer") && e.contains("cckicad 2") && !out.exists(), "{e}");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn packing_twice_gives_the_same_bytes() {
-        let dir = temp("same");
+        let (_tmp, dir) = temp("same");
         let src = dir.join("project");
         std::fs::create_dir_all(&src).unwrap();
         std::fs::write(src.join("a.txt"), "one\n").unwrap();
@@ -1069,12 +1052,11 @@ mod tests {
         pack(&from, &read, &one).unwrap();
         pack(&from, &read, &two).unwrap();
         assert_eq!(std::fs::read(&one).unwrap(), std::fs::read(&two).unwrap());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_saved_unpacked_project_is_the_same() {
-        let dir = temp("save");
+        let (_tmp, dir) = temp("save");
         let from = super::small::project(&dir);
         let i = import_project(&from).unwrap();
         let kept = dir.join("kept");
@@ -1085,6 +1067,5 @@ mod tests {
         save_into(&i.project, &from, &i.read, &one).unwrap();
         save_into(&i.project, &source, &i.read, &two).unwrap();
         assert_eq!(read_all(&one), read_all(&two));
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }

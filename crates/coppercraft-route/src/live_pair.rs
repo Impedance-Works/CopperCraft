@@ -5,7 +5,7 @@
 //! click is a corner, a layer change drops a pair of vias, and every click can be taken back.
 
 use crate::pair::{coupled_gap, limits, max_uncoupled, profile_of, rules_with};
-use crate::pair_lead::Lead;
+use crate::pair_lead::{Lead, Toward};
 use crate::pair_ends::{Miss, OwnEnd, ends_at, layer_title, mid, net_at, own_ends, pad_net};
 use crate::pair_steer::{CLICK, MOVE};
 use crate::pair_style::first_via;
@@ -193,7 +193,7 @@ fn only_net(board: &Board, net: NetId) -> Board {
 }
 
 /// Leads worked out before, by everything they depend on.
-pub(crate) type LeadKey = ([Point; 2], [Coord; 4], bool, u64, Vec<usize>);
+pub(crate) type LeadKey = ([Point; 2], [Coord; 4], Option<Toward>, bool, u64, Vec<usize>);
 
 /// What the rules ask of the pair on one layer. The board does not change while it is routed.
 #[derive(Debug, Clone, Copy)]

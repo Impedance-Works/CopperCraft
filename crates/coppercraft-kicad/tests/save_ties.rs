@@ -70,8 +70,6 @@ fn marks(c: &Case) -> Vec<(String, Option<String>)> {
     } else {
         coppercraft_skips::skip("save_ties: the check in KiCad", "kicad-cli");
     }
-    std::fs::remove_dir_all(to).unwrap();
-    std::fs::remove_dir_all(&c.dir).unwrap();
     marks
 }
 
