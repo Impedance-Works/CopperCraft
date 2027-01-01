@@ -5,6 +5,7 @@ use super::prop_rows as rows;
 use super::tools::Tool;
 use super::{Shell, prefs};
 use crate::view;
+use coppercraft_engine::line_up::Hold;
 use coppercraft_keymap::Context;
 use coppercraft_model::geom::Coord;
 use coppercraft_model::pcb;
@@ -27,6 +28,7 @@ enum Icon {
 
 const MODE_TILES: [(&str, Icon); 5] = [("Around", Icon::Walk), ("Push", Icon::Push), ("Hug", Icon::Hug), ("Stop", Icon::Stop), ("Ignore", Icon::Ignore)];
 const CORNER_TILES: [(&str, Icon); 5] = [("45°", Icon::D45), ("45° arc", Icon::Arc45), ("90°", Icon::D90), ("90° arc", Icon::Arc90), ("Any", Icon::Any)];
+const HOLD_TILES: [(&str, Icon); 3] = [("45°", Icon::D45), ("90°", Icon::D90), ("Any", Icon::Any)];
 
 fn with_key(tip: &str, chord: Option<&str>) -> String {
     match chord {
@@ -266,6 +268,19 @@ impl Shell {
         });
         if let Some(n) = layer_picked {
             self.route_layer_picked(n);
+        }
+    }
+
+    /// The corner style drawn outlines keep (pours, board shape and area tools): 45, 90 or any.
+    pub(super) fn hold_props(&mut self, ui: &mut Ui) {
+        let key = self.keys.shortcut("edit.cycle_corner_mode", Context::Pcb);
+        let holds = [Hold::Eighths, Hold::Quarters, Hold::Any];
+        let at = holds.iter().position(|h| *h == self.corner_hold()).unwrap_or(0);
+        let tips: Vec<String> = holds.iter().map(|h| with_key(h.name(), key.as_deref())).collect();
+        let copper = self.layers.get(self.active_layer).map_or(view::palette().selected(), |l| l.color);
+        caption(ui, "Corners", key.as_deref());
+        if let Some(i) = tile_row(ui, &HOLD_TILES, at, &tips, copper) {
+            self.set_corner_hold(holds[i]);
         }
     }
 

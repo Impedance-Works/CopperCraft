@@ -3,7 +3,7 @@
 ## Pours
 
 **Ground pour (optional).** `pcb.pour.add {"board": 0, "net": "GND", "layer": "bottom", "points": [[0, 0], ["25mm", 0], ["25mm", "15mm"], [0, "15mm"]]}`
-fills at once (thermal spokes to GND pads). The net must already be on the board (a pour removes islands touching no copper of
+fills at once (thermal spokes to GND pads). Without `name` it is called the next `Polygon N` above every pour name already in use on the board. The net must already be on the board (a pour removes islands touching no copper of
 its net, so a new net would pour nothing); a fill that comes out empty has a `warning` saying why. Leave out `net` for a No Net pour,
 or set `"settings": {"remove_islands": false}` for a plane on a net with no copper yet. After moving copper run `pcb.pour.repour {"board": 0}` (pcb.drc never repours: it lists `stale_pours` and reports each as a violation, found by a hash of what the pour was poured from, so a check stays fast). While any pour is out of date the result also has `stale_note`, even with the UnpouredPolygon rule off: the old copper still counts as a connection, so repour and check again before trusting a clean result.
 `unrouted` also lists vias of a net that reach none of its pads (a stitching via cut off from its plane or pour, or vias joined only to each other): join them with a track or a pour and repour, or delete them. It also lists each piece of a pour whose island removal is off that touches no copper of its own net, with its location and the pour's name: turn island removal on or connect it (on an internal plane island removal does nothing: join the piece to the net with a via or pad, or move what cuts it off).
@@ -28,7 +28,7 @@ finish with `pcb.pour.repour {"board": 0}` before you check or export. `pcb.pour
 `pcb.place.keepout.arc` / `pcb.place.keepout.full_circle` make keepout bands; `pcb.place.slot {"at", "length", "width", "plated"}` is a routed slot;
 `pcb.place.text_frame {"a", "b", "text"}` wraps text inside a rectangle, on any `layer` that takes text (default top_silk; `margin` 0 or more); `pcb.place.room {"a", "b", "name", "parts": ["U1", "C1"]}` makes a named placement room on one side (`side`, default top; `name` cannot be blank) that holds those parts: `pcb.drc` reports a `room` violation for each one not wholly inside it. It is stored as a RoomDefinition rule of that name (it is in `rules.list`, and goes to Altium as a room); change its parts with `rules.set {"name", "scope1": "InComponent('U1') or InComponent('C2')"}`, and set its value CONFINEMENTSTYLE to ConfineOut to keep them out instead. Without `parts` the room holds the component class of the same name: `pcb.component_class.set {"name": "Power", "components": ["U1", "C1"]}` fills it, and until that class exists the room is only drawn and `pcb.drc` gives an `unchecked_scope` warning.
 `pcb.tools.convert.create_region_from_selected_primitives` / `create_board_cutout_from_selected_primitives` / `create_polygon_from_selected_primitives`
-turn selected tracks and arcs forming a closed loop (or `"items": [ids]`) into a region, board cutout or filled pour; the originals stay.
+turn selected tracks and arcs forming a closed loop (or `"items": [ids]`) into a region, board cutout or filled pour; the originals stay, and the pour gets the next `Polygon N` name.
 
 ## Stitching and teardrops
 

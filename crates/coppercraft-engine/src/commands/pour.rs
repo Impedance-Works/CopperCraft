@@ -287,7 +287,17 @@ fn outline(points: Vec<P>) -> Result<Vec<coppercraft_model::geom::Point>> {
     Ok(points.into_iter().map(P::pt).collect())
 }
 
-cmd!(PCB_POUR_ADD, "pcb.pour.add", "Polygon Pour", "Add a copper pour (a filled area, usually a ground plane) on net `net` inside the outline `points`, and fill it at once. Copper of other nets is kept clear by the Clearance rule for the pour (`InPolygon`) and each object, or by `settings.clearance` where that is wider; pads of the net join with thermal spokes unless `settings.connect` is \"direct\". It is poured before every other pour and takes the copper where they overlap, except that one drawn round other pours goes just below those; `order` (lower pours first) puts it at that place, before a pour that has it already, which moves down. No other pour is repoured: `stale_pours` lists those to repour with pcb.pour.repour. Returns the filled area and the number of separate copper islands.", edits: true,
+/// A name for a new pour: `Polygon N` with `N` one above every such name in use on `b`, so two
+/// pours never share a name after one is deleted.
+pub(super) fn new_name(b: &pcb::Board) -> String {
+    let used = b.items.iter().chain(&b.shelved).filter_map(|i| match &i.kind {
+        pcb::Kind::Pour(p) => p.name.strip_prefix("Polygon ")?.parse::<u64>().ok(),
+        _ => None,
+    });
+    format!("Polygon {}", used.max().map_or(1, |n| n + 1))
+}
+
+cmd!(PCB_POUR_ADD, "pcb.pour.add", "Polygon Pour", "Add a copper pour (a filled area, usually a ground plane) on net `net` inside the outline `points`, and fill it at once. Copper of other nets is kept clear by the Clearance rule for the pour (`InPolygon`) and each object, or by `settings.clearance` where that is wider; pads of the net join with thermal spokes unless `settings.connect` is \"direct\". It is poured before every other pour and takes the copper where they overlap, except that one drawn round other pours goes just below those; `order` (lower pours first) puts it at that place, before a pour that has it already, which moves down. Its name is `name` when given, else the next `Polygon N` above those in use. No other pour is repoured: `stale_pours` lists those to repour with pcb.pour.repour. Returns the filled area and the number of separate copper islands.", edits: true,
     example: json!({"board": 0, "net": "GND", "layer": "bottom", "points": [[0, 0], ["25mm", 0], ["25mm", "15mm"], [0, "15mm"]], "settings": {"clearance": "0.3mm", "connect": "relief", "spoke_width": "0.3mm", "remove_islands": true}}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -298,8 +308,10 @@ cmd!(PCB_POUR_ADD, "pcb.pour.add", "Polygon Pour", "Add a copper pour (a filled 
         let layer = copper_layer(b, &a.layer)?;
         let settings = apply(b, &pcb::PourSettings::default(), &a.settings)?;
         let net = pour_net(b, a.net, a.settings.remove_islands.unwrap_or(true))?;
-        let count = b.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pour(_))).count();
-        let name = a.name.unwrap_or_else(|| format!("Polygon {}", count + 1));
+        let name = match a.name {
+            Some(name) => name,
+            None => new_name(b),
+        };
         let pour = pcb::Pour { name, layer, outline: outline(a.points)?, net, order: a.order.unwrap_or(0), remove_islands: a.settings.remove_islands.unwrap_or(true), settings, fill: Default::default(), poured: 0 };
         b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Pour(pour) }.into());
         match a.order {
@@ -467,6 +479,10 @@ pub(crate) fn stale_violations(s: &Session, board: usize, stale: &[u64]) -> Vec<
         }))
     }).collect()
 }
+
+#[cfg(test)]
+#[path = "pour_naming_tests.rs"]
+mod naming_tests;
 
 #[cfg(test)]
 mod tests {

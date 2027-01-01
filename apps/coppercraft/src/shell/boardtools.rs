@@ -233,6 +233,7 @@ impl Shell {
                     // A pour goes on a copper layer, or the top layer when the active layer is not copper (board_finish).
                     self.tool_layer(ui, "The copper layer the pour goes on", |l| matches!(l, pcb::Layer::Copper(_) | pcb::Layer::Plane(_)));
                 });
+                rows::section(ui, |ui| self.hold_props(ui));
                 self.pour_props(ui);
             });
             self.opts.pour_net = net;
