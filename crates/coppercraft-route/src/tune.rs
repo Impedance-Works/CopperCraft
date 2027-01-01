@@ -334,7 +334,11 @@ fn along(board: &Board, ix: &Index, (s, net): (&Seg, NetId), partner: Option<(&S
     let margin = u.max(if style == Style::Trombone { u } else { amp }) + w + d / 2.0;
     let ((lo, hi), taken) = stretch(board, ix, s, net, partner, (lo, hi), local(al.from).0);
     let why = taken.first().map_or(String::new(), |j| format!(" (on track {}, {})", al.track.0, j.what));
-    let short = || format!("track {} is too short for bumps {} apart (pick a longer track, or lower the gap){why}", al.track.0, mm(u));
+    let short = || match partner {
+        // This track alone would do: what is short is the other half beside it.
+        Some((q, qn)) if l - 2.0 * margin >= u => format!("{} runs straight beside track {} for only {} (track {}), too short for bumps {} apart (pick a track where both run straight, or lower the gap){why}", board.net_name(qn).unwrap_or("the other half"), al.track.0, mm(q.a.distance(q.b)), q.id.0, mm(u)),
+        _ => format!("track {} is too short for bumps {} apart (pick a longer track, or lower the gap){why}", al.track.0, mm(u)),
+    };
     if hi - lo - 2.0 * margin < u {
         return Err(short());
     }
@@ -828,6 +832,16 @@ mod tests {
         assert!((t[0].after - mm(22.0)).abs() < 1000, "{}", t[0].after);
         let e = tune_pair(&b, NetId(0), NetId(1), &TuneOptions { target: mm(20.0), ..opts.clone() }).unwrap_err();
         assert!(e.contains("skew tuning"), "{e}");
+    }
+
+    #[test]
+    fn pair_tuning_blames_the_partner_when_it_is_the_one_in_short_pieces() {
+        let mut b = board();
+        b.items.pop();
+        track(&mut b, 2, 1, pt(mm(9.0), mm(0.4)), pt(mm(9.8), mm(0.4)));
+        let opts = TuneOptions { target: mm(22.0), along: Some(Along { track: Id(1), from: pt(mm(3.0), 0), to: pt(mm(17.0), 0), side: None }), ..Default::default() };
+        let e = tune_pair(&b, NetId(0), NetId(1), &opts).unwrap_err();
+        assert!(e.starts_with("D- runs straight beside track 1 for only 0.800mm (track 2)"), "{e}");
     }
 
     /// The path joins up from end to end, turns smoothly at every arc, and as points near it.

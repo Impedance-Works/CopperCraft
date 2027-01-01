@@ -38,6 +38,8 @@ mod gate_tests;
 #[cfg(test)]
 mod pair_grid_tests;
 #[cfg(test)]
+mod pair_in_line_tests;
+#[cfg(test)]
 mod pair_tests;
 #[cfg(test)]
 mod pair_via_tests;
