@@ -316,7 +316,7 @@ mod tests {
                 id: Id(i as u64 + 2), origin: None, style: Default::default(),
                 kind: Kind::Wire { points: vec![a, b], style: Default::default() },
             }));
-            let sheet = Sheet { items, ..Default::default() };
+            let sheet = Sheet { items: items.into_iter().map(Into::into).collect(), ..Default::default() };
             let Kind::Port(p) = &sheet.items[0].kind else { unreachable!() };
             let wire_end = crate::contact::port_wire_ends(&sheet).get(&Id(1)).copied();
             let s = p.shape_with(wire_end);

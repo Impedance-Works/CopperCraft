@@ -629,8 +629,8 @@ mod tests {
         let rid = s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [20 * G, 10 * G], "designator": "R2", "rotation": 90})).unwrap()["id"].as_u64().unwrap();
         let item = s.project.sheets[0].items.iter().find(|i| i.id.0 == rid).unwrap();
         let sch::Kind::Component(c) = &item.kind else { unreachable!() };
-        for p in c.symbol.pins.iter() {
-            let at = c.placement.apply(p.hot());
+        let ends: Vec<Point> = c.symbol.pins.iter().map(|p| c.placement.apply(p.hot())).collect();
+        for at in ends {
             let top_bottom = label(&mut s, at, json!({}));
             assert_eq!(style(&s, top_bottom), (0.0, sch::Justify::BottomLeft));
         }
