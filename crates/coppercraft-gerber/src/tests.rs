@@ -938,7 +938,7 @@ fn a_dimension_in_a_turned_or_bottom_part_plots_as_the_same_one_on_the_board() {
         let silk = |b: &Board| {
             let files = render(b, &Options::default());
             // The draws alone: a part's carry its designator as an attribute.
-            let mut draws: Vec<String> = files.iter().filter(|(name, _)| name.ends_with("legend.gbr") || name.ends_with(".gto") || name.ends_with(".gbo") || name.ends_with(".GTO") || name.ends_with(".GBO"))
+            let mut draws: Vec<String> = files.iter().filter(|(name, _)| name.ends_with("_Silkscreen.gbr"))
                 .flat_map(|(name, text)| text.lines().filter(|l| l.ends_with("D01*") || l.ends_with("D02*")).map(move |l| format!("{name} {l}"))).collect();
             draws.sort();
             draws
