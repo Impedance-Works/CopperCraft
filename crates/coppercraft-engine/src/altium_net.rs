@@ -153,7 +153,9 @@ fn dropped([b, t, r]: [&Value; 3], h: Option<&Value>) -> Option<String> {
     if [t, r].iter().all(|v| v.is_object() || v.is_null()) {
         let keys: BTreeSet<&String> = [b, t, r].into_iter().filter_map(Value::as_object).flat_map(|m| m.keys()).collect();
         // Altium has whole points only, so its files have this for the size it is here.
-        let rounded = |k: &str| k == "size" && written(&serde_json::json!({ k: r[k] }), &serde_json::json!({ k: t[k] }));
+        // A text that names no font is written in Altium's default one.
+        let default_font = |k: &str| k == "font" && r[k].is_null() && t[k] == serde_json::json!({ "kind": "true_type", "family": "Times New Roman" });
+        let rounded = |k: &str| k == "size" && written(&serde_json::json!({ k: r[k] }), &serde_json::json!({ k: t[k] })) || default_font(k);
         return keys.into_iter().filter(|k| !rounded(k)).find_map(|k| inner(k, [&b[k], &t[k], &r[k]], h.map(|h| &h[k])));
     }
     let null = Value::Null;

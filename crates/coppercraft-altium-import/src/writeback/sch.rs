@@ -457,7 +457,7 @@ fn same_part(a: &Component, b: &Component) -> bool {
     &same == b
 }
 
-/// Write the fonts of a part's shown texts and pins that differ from `a`'s.
+/// Write the fonts of a part's designator and comment settings and of its pins that differ from `a`'s.
 fn part_fonts(doc: &mut SchDoc, i: usize, a: &Component, b: &Component, left: &mut Vec<&'static str>) {
     use coppercraft_model::part_text::{self, COMMENT_TEXT, DESIGNATOR_TEXT};
     for (key, designator) in [(DESIGNATOR_TEXT, true), (COMMENT_TEXT, false)] {
@@ -475,27 +475,6 @@ fn part_fonts(doc: &mut SchDoc, i: usize, a: &Component, b: &Component, left: &m
             (Some(k), false) => left.extend(fonts::set_key(doc, k, "FONTID", &now, None).err()),
             (Some(k), true) => doc.objects_mut()[k].remove("FONTID"),
             (None, _) => left.push("fonts of part texts the part does not store"),
-        }
-    }
-    if a.shown != b.shown {
-        for t in b.shown.iter().flatten() {
-            let old = a.shown.as_ref().and_then(|l| l.iter().find(|p| p.name.eq_ignore_ascii_case(&t.name))).map(|p| p.font.clone()).unwrap_or(None);
-            if old == t.font {
-                continue;
-            }
-            let child = doc.children(i).find(|&k| {
-                let r = &doc.objects()[k];
-                if t.name.eq_ignore_ascii_case("Designator") {
-                    r.kind() == Some(T::Designator)
-                } else {
-                    r.kind() == Some(T::Parameter) && r.get_str("NAME").is_some_and(|n| n.eq_ignore_ascii_case(&t.name))
-                }
-            });
-            match (child, &t.font) {
-                (Some(k), Some(f)) => left.extend(fonts::set_key(doc, k, "FONTID", f, None).err()),
-                (Some(k), None) => doc.objects_mut()[k].remove("FONTID"),
-                (None, _) => left.push("fonts of parameters the part does not store"),
-            }
         }
     }
     if a.symbol.pins.len() == b.symbol.pins.len() && a.symbol.pins.iter().zip(&b.symbol.pins).any(|(p, q)| p.number_font != q.number_font || p.name_font != q.name_font) {
