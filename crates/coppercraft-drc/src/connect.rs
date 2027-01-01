@@ -301,9 +301,9 @@ impl Ctx<'_> {
                 let pour_name = if p.name.is_empty() { item.id.0.to_string() } else { format!("{:?}", p.name) };
                 let rule = rule.map_or("PlaneConnect (Altium's default)".to_string(), |r| label(r, ""));
                 let message = if inside.iter().all(|&b| b) {
-                    format!("{rule}: {} on {net_name} joins pour {pour_name} directly; the rule asks for {spokes} thermal spokes", o.key)
+                    format!("{rule}: {} on net {net_name} joins pour {pour_name} directly; the rule asks for {spokes} thermal spokes", o.key)
                 } else {
-                    format!("{rule}: {} on {net_name} joins pour {pour_name} with {good} thermal spoke(s) of at least {}, the rule asks for {asked}; move the copper that blocks a spoke, add a track to the pad, connect it solid, or relax the rule's Conductors",
+                    format!("{rule}: {} on net {net_name} joins pour {pour_name} with {good} thermal spoke(s) of at least {}, the rule asks for {asked}; move the copper that blocks a spoke, add a track to the pad, connect it solid, or relax the rule's Conductors",
                         o.key, mm_str(conductor_width))
                 };
                 found.push(Violation { kind: Kind::PolygonConnect, message, at, items: vec![o.key.clone(), ItemRef::Item(item.id)] });
@@ -661,5 +661,24 @@ mod tests {
         b.items.push(split.into());
         coppercraft_pour::repour_all(&mut b).unwrap();
         assert!(connects(&b).is_empty(), "{:?}", connects(&b));
+    }
+
+    #[test]
+    fn a_starved_relief_names_its_net_once() {
+        let mut b = board();
+        b.nets[0].name = "GND".into();
+        let pcb::Kind::Pad(pad) = &mut b.items[1].kind else { unreachable!() };
+        pad.shape = PadShape::Rect;
+        pad.size = pt(mm(2.0), mm(2.0));
+        pad.angle = 45.0;
+        let outline = coppercraft_model::outline::oriented_box(pad.at, pad.size.x, pad.size.y, pad.angle);
+        let gap = coppercraft_pour::offset_pad_border(&outline, 254_000);
+        let pcb::Kind::Pour(pour) = &mut b.items[0].kind else { unreachable!() };
+        pour.fill = vec![Polygon { outline: pour.outline.clone(), holes: vec![gap] }].into();
+        let v = connects(&b);
+        assert_eq!(v.len(), 1, "{v:?}");
+        let msg = &v[0].message;
+        assert!(msg.contains("on net GND") && !msg.contains("net GND on GND"), "{msg}");
+        assert_eq!(msg.matches("GND").count(), 1, "{msg}");
     }
 }

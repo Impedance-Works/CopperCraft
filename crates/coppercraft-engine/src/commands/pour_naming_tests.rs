@@ -1,3 +1,4 @@
+use super::free_name;
 use crate::Session;
 use coppercraft_model::geom::pt;
 use coppercraft_model::pcb;
@@ -52,14 +53,19 @@ fn a_new_pour_takes_the_next_name_above_every_pour_in_use() {
     let mut s = board("B");
     let first = add(&mut s, 0, None, "top", 2_000_000);
     assert_eq!(name_of(&s, 0, first), "Polygon 1");
-    assert_eq!(name_of(&s, 0, add(&mut s, 0, None, "top", 2_000_000)), "Polygon 2");
+    let id = add(&mut s, 0, None, "top", 2_000_000);
+    assert_eq!(name_of(&s, 0, id), "Polygon 2");
     s.run("pcb.pour.remove", json!({"board": 0, "id": first})).unwrap();
-    assert_eq!(name_of(&s, 0, add(&mut s, 0, None, "top", 2_000_000)), "Polygon 3", "no two pours share a name after a delete");
-    assert_eq!(name_of(&s, 0, add(&mut s, 0, Some("GND plane"), "top", 2_000_000)), "GND plane", "a given name is left alone");
-    assert_eq!(name_of(&s, 0, add(&mut s, 0, None, "top", 2_000_000)), "Polygon 4");
+    let id = add(&mut s, 0, None, "top", 2_000_000);
+    assert_eq!(name_of(&s, 0, id), "Polygon 3", "no two pours share a name after a delete");
+    let id = add(&mut s, 0, Some("GND plane"), "top", 2_000_000);
+    assert_eq!(name_of(&s, 0, id), "GND plane", "a given name is left alone");
+    let id = add(&mut s, 0, None, "top", 2_000_000);
+    assert_eq!(name_of(&s, 0, id), "Polygon 4");
     let shelved = add(&mut s, 0, None, "top", 2_000_000);
     s.run("pcb.tools.polygon_pours.shelve_selected", json!({"board": 0, "ids": [shelved]})).unwrap();
-    assert_eq!(name_of(&s, 0, add(&mut s, 0, None, "top", 2_000_000)), "Polygon 6", "a shelved pour's name is still in use");
+    let id = add(&mut s, 0, None, "top", 2_000_000);
+    assert_eq!(name_of(&s, 0, id), "Polygon 6", "a shelved pour's name is still in use");
 }
 
 #[test]
@@ -120,26 +126,19 @@ fn an_exploded_pour_takes_a_free_name() {
 }
 
 #[test]
-fn a_name_another_pour_has_is_refused_for_a_new_or_renamed_pour() {
+fn a_given_name_is_kept_also_when_another_pour_has_it_and_no_name_stays_no_name() {
     let mut s = board("B");
-    let first = add(&mut s, 0, None, "top", 2_000_000);
+    add(&mut s, 0, Some("GND"), "top", 2_000_000);
     let second = add(&mut s, 0, Some("GND"), "bottom", 2_000_000);
-    let e = s.run("pcb.pour.add", json!({"board": 0, "layer": "top", "points": area(2_000_000), "name": "Polygon 1", "settings": {"remove_islands": false}})).unwrap_err().to_string();
-    assert!(e.contains("\"Polygon 1\"") && e.contains(&format!("id {first}")) && e.contains("choose another name"), "{e}");
-    assert_eq!(names(&s, 0), ["GND", "Polygon 1"]);
-    let e = s.run("pcb.pour.set", json!({"board": 0, "id": second, "name": "Polygon 1"})).unwrap_err().to_string();
-    assert!(e.contains("\"Polygon 1\"") && e.contains(&format!("id {first}")) && e.contains("rename that one first"), "{e}");
-    s.run("pcb.pour.set", json!({"board": 0, "id": second, "name": "GND"})).unwrap();
-    s.run("pcb.pour.set", json!({"board": 0, "id": second, "name": "GND plane"})).unwrap();
-    assert_eq!(name_of(&s, 0, second), "GND plane");
-    s.run("pcb.tools.polygon_pours.shelve_selected", json!({"board": 0, "ids": [first]})).unwrap();
-    let e = s.run("pcb.pour.set", json!({"board": 0, "id": second, "name": "Polygon 1"})).unwrap_err().to_string();
-    assert!(e.contains("\"Polygon 1\"") && e.contains(&format!("id {first}")), "{e}");
-    let e = s.run("pcb.pour.add", json!({"board": 0, "layer": "top", "points": area(2_000_000), "name": "Polygon 1", "settings": {"remove_islands": false}})).unwrap_err().to_string();
-    assert!(e.contains("already called \"Polygon 1\""), "{e}");
+    assert_eq!(names(&s, 0), ["GND", "GND"]);
     let third = add(&mut s, 0, None, "top", 2_000_000);
-    let e = s.run("pcb.pour.set", json!({"board": 0, "ids": [second, third], "name": "Shared"})).unwrap_err().to_string();
-    assert!(e.contains("several pours") && e.contains("Shared"), "{e}");
+    s.run("pcb.pour.set", json!({"board": 0, "id": third, "name": "GND"})).unwrap();
+    s.run("pcb.pour.set", json!({"board": 0, "ids": [second, third], "name": "Shared"})).unwrap();
+    assert_eq!((name_of(&s, 0, second), name_of(&s, 0, third)), ("Shared".to_string(), "Shared".to_string()));
+    let b = &*s.project.boards[0];
+    assert_eq!(free_name(b, "Shared"), "Polygon 1");
+    s.run("pcb.pour.set", json!({"board": 0, "id": third, "name": ""})).unwrap();
+    assert_eq!(free_name(&s.project.boards[0], ""), "", "a KiCad zone without a name copies without one");
 }
 
 #[test]

@@ -119,8 +119,8 @@ impl Shell {
     /// Show what is in the way on the status bar, or clear that line when the way is open again.
     fn note_blocker(&mut self, by: Option<String>) {
         match by {
-            Some(by) => self.notice = format!("{BLOCKED}{by}"),
-            None if self.notice.starts_with(BLOCKED) => self.notice.clear(),
+            Some(by) => self.notice_progress(format!("{BLOCKED}{by}")),
+            None if self.notice.starts_with(BLOCKED) => self.clear_notice(),
             None => {}
         }
     }
@@ -148,8 +148,9 @@ impl Shell {
             _ => {
                 let top = self.layers.iter().find(|l| l.id == pcb::Layer::Copper(0)).map_or("Top Layer", |l| l.name);
                 // In the status bar too: the Log is not open as a rule.
-                self.notice_progress(format!("Pick {top} to route: {}{NOT_COPPER}", now.name));
+                let line = format!("Pick {top} to route: {}{NOT_COPPER}", now.name);
                 self.messages.push(format!("{} is not a copper layer: pick {top} or another copper layer to route on, or use Place > Line for a plain line", now.name));
+                self.notice_progress(line);
                 return None;
             }
         }

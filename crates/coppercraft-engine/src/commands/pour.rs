@@ -320,34 +320,11 @@ pub(super) fn new_name(b: &pcb::Board) -> String {
     format!("Polygon {}", used.max().map_or(1, |n| n + 1))
 }
 
-/// Another pour on `b` (shelved ones too) already called `name`, apart from `except`.
-fn taken_name(b: &pcb::Board, name: &str, except: &[Id]) -> Option<Id> {
-    b.items.iter().chain(&b.shelved).find_map(|i| match &i.kind {
-        pcb::Kind::Pour(p) if p.name == name && !except.contains(&i.id) => Some(i.id),
-        _ => None,
-    })
-}
-
 /// A name for a pour copied, split or exploded onto `b`: its own when that name is free there,
-/// else the next `Polygon N` above those in use.
+/// else the next `Polygon N` above those in use. A pour without a name stays without one.
 pub(super) fn free_name(b: &pcb::Board, wanted: &str) -> String {
-    if taken_name(b, wanted, &[]).is_none() { wanted.to_string() } else { new_name(b) }
-}
-
-/// The refusal for a name another pour already has, naming it and the fix.
-fn name_taken(b: &pcb::Board, name: &str, other: Id) -> Error {
-    let (layer, net) = b.items.iter().chain(&b.shelved).find(|i| i.id == other).and_then(|i| match &i.kind {
-        pcb::Kind::Pour(p) => Some((p.layer.title(b.stack.copper_count().max(2)), p.net.or(i.net).and_then(|n| b.net_name(n)).unwrap_or("no net").to_string())),
-        _ => None,
-    }).unwrap_or_else(|| ("unknown layer".into(), "no net".into()));
-    Error::Refused(format!("a pour is already called {name:?} (id {}, {layer}, {net}): choose another name, or rename that one first with pcb.pour.set (id {})", other.0, other.0))
-}
-
-fn name_of(b: &pcb::Board, id: Id) -> Option<&str> {
-    b.items.iter().find(|i| i.id == id).and_then(|i| match &i.kind {
-        pcb::Kind::Pour(p) => Some(p.name.as_str()),
-        _ => None,
-    })
+    let taken = b.items.iter().chain(&b.shelved).any(|i| matches!(&i.kind, pcb::Kind::Pour(p) if p.name == wanted));
+    if taken && !wanted.is_empty() { new_name(b) } else { wanted.to_string() }
 }
 
 cmd!(PCB_POUR_ADD, "pcb.pour.add", "Polygon Pour", "Add a copper pour (a filled area, usually a ground plane) on net `net` inside the outline `points`, and fill it at once. Copper of other nets is kept clear by the Clearance rule for the pour (`InPolygon`) and each object, or by `settings.clearance` where that is wider; pads of the net join with thermal spokes unless `settings.connect` is \"direct\". A pour joins the finished fill of a pour of its own net on its layer that is poured before it in the pour order, where the two fills overlap or touch. It is poured before every other pour and takes the copper where they overlap, except that one drawn round other pours goes just below those, and one that joins a filled pour of its net, with no other net's pour there, just below that; `order` (lower pours first) puts it at that place, before a pour that has it already, which moves down. Its name is `name` when given, else the next `Polygon N` above those in use (shelved pours count). A given name another pour already has is refused. No other pour is repoured: `stale_pours` lists those to repour with pcb.pour.repour. Returns the filled area and the number of separate copper islands.", edits: true,
@@ -360,15 +337,7 @@ cmd!(PCB_POUR_ADD, "pcb.pour.add", "Polygon Pour", "Add a copper pour (a filled 
         let b = board_mut(s, a.board)?;
         let layer = copper_layer(b, &a.layer)?;
         let settings = apply(b, &pcb::PourSettings::default(), &a.settings)?;
-        let name = match a.name {
-            Some(name) => {
-                if let Some(other) = taken_name(b, &name, &[]) {
-                    return Err(name_taken(b, &name, other));
-                }
-                name
-            }
-            None => new_name(b),
-        };
+        let name = a.name.unwrap_or_else(|| new_name(b));
         let net = pour_net(b, a.net, a.settings.remove_islands.unwrap_or(true))?;
         let pour = pcb::Pour { name, layer, outline: outline(a.points)?, net, order: a.order.unwrap_or(0), remove_islands: a.settings.remove_islands.unwrap_or(true), settings, fill: Default::default(), poured: 0 };
         b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Pour(pour) }.into());
@@ -412,7 +381,7 @@ cmd!(PCB_POUR_REPOUR, "pcb.pour.repour", "Repour", "Recompute the fill of pour `
         Ok(out)
     });
 
-cmd!(PCB_POUR_SET, "pcb.pour.set", "Pour Properties", "Change pour `id`, or several with `ids` (all but `points`): its `name`, `net`, `layer`, outline `points`, `order` (lower pours first), `remove_islands` or `settings` (saved with the pour), and refill it. A `name` another pour already has (shelved ones count) is refused, and so is one name for several pours that it would change. In the app the fill waits for a repour, and `stale_pours` names the pour. A new `order` never refills anything: `stale_pours` lists the pours it put out of date, for pcb.pour.repour. When it refills, `shrunk` lists every pour left with less than half the copper it had, empty or not, with its `before_mm2` and `after_mm2`.", edits: true,
+cmd!(PCB_POUR_SET, "pcb.pour.set", "Pour Properties", "Change pour `id`, or several with `ids` (all but `points`): its `name`, `net`, `layer`, outline `points`, `order` (lower pours first), `remove_islands` or `settings` (saved with the pour), and refill it. In the app the fill waits for a repour, and `stale_pours` names the pour. A new `order` never refills anything: `stale_pours` lists the pours it put out of date, for pcb.pour.repour. When it refills, `shrunk` lists every pour left with less than half the copper it had, empty or not, with its `before_mm2` and `after_mm2`.", edits: true,
     example: json!({"board": 0, "id": 50, "net": "GND", "remove_islands": false}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -429,18 +398,6 @@ cmd!(PCB_POUR_SET, "pcb.pour.set", "Pour Properties", "Change pour `id`, or seve
         let outline = a.points.map(outline).transpose()?;
         for id in &ids {
             pour_mut(b, *id)?;
-        }
-        if let Some(name) = &a.name {
-            if ids.len() > 1 {
-                if ids.iter().any(|id| name_of(b, Id(*id)).is_some_and(|old| old != name.as_str())) {
-                    return Err(Error::Refused(format!("one name for several pours would give them all the name {name:?}: rename them one at a time, or leave `name` out")));
-                }
-            } else if let Some(id) = ids.first().copied()
-                && name_of(b, Id(id)).is_some_and(|old| old != name.as_str())
-                && let Some(other) = taken_name(b, name, &[Id(id)])
-            {
-                return Err(name_taken(b, name, other));
-            }
         }
         let was = if refill { Some(b.clone()) } else { None };
         if let Some(n) = a.order {

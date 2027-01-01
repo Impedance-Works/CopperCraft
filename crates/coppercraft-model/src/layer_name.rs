@@ -17,6 +17,33 @@ pub fn shown_in(text: &str) -> String {
     SILK.iter().fold(text.to_string(), |t, (stored, _, shown)| t.replace(stored, shown))
 }
 
+/// A DRC message as waivers compare it: today's layer names, and a net named once. Results used to
+/// say "Pad R1-2, net GND on GND"; they say "Pad R1-2 on net GND" now, and a waiver saved with the
+/// old words still holds.
+pub fn same_words(message: &str) -> String {
+    let mut text = shown_in(message).replace(" on net ", " on ");
+    let mut from = 0;
+    while let Some(i) = text[from..].find(", net ").map(|i| i + from) {
+        let name = i + ", net ".len();
+        let end = text[name..].find([' ', ',', ';', ')']).map_or(text.len(), |e| e + name);
+        let net = text[name..end].trim_end_matches([':', '.']).to_string();
+        let end = name + net.len();
+        let rest = format!("{}{}", &text[..i], &text[end..]);
+        let ends = |at: usize| rest[at..].chars().next().is_none_or(|c| [' ', ',', ';', ':', ')', '.'].contains(&c));
+        let said = |lead: &str| {
+            let word = format!("{lead}{net}");
+            rest.match_indices(&word).any(|(at, _)| ends(at + word.len()))
+        };
+        if !net.is_empty() && (said("net ") || said(" on ") || said("(")) {
+            text = rest;
+            from = i;
+        } else {
+            from = end;
+        }
+    }
+    text
+}
+
 /// The query functions whose one argument names a layer (from `query.rs`).
 const LAYER_FUNCS: [&str; 2] = ["OnLayer", "Layer"];
 
@@ -149,6 +176,19 @@ impl StackLayer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_waiver_saved_with_the_old_words_still_matches_and_another_net_does_not() {
+        let same = |a: &str, b: &str| same_words(a) == same_words(b);
+        let (old, new) = ("Relief (PolygonConnect): Pad R1-2 on GND joins pour \"GND\" directly", "Relief (PolygonConnect): Pad R1-2 on net GND joins pour \"GND\" directly");
+        assert!(same(old, new) && !same(old, &new.replace("net GND", "net VCC")));
+        let (old, new) = ("Width (Width): Track 7 (Top Overlay), net GND on GND is 0.1 mm wide", "Width (Width): Track 7 (Top Silkscreen) on net GND is 0.1 mm wide");
+        assert!(same(old, new) && !same(old, &new.replace("0.1", "0.2")));
+        // A net said nowhere else stays part of the message: another net is another violation.
+        let gap = "Clearance: Via 4, net GND and Track 9, net VCC are 0.1 mm apart";
+        assert_eq!(same_words(gap), gap);
+        assert!(!same(gap, "Clearance: Via 4, net GND and Track 9, net VIN are 0.1 mm apart"));
+    }
 
     #[test]
     fn only_the_silkscreen_layers_are_shown_under_another_name() {

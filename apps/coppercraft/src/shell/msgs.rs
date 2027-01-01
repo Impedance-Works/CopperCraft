@@ -672,6 +672,25 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_warning_line_goes_on_the_next_command_or_time_and_the_warnings_stay() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        let warns = serde_json::json!({"warnings": ["first", "second"]});
+        shell.transfer_warnings("Exported", "Export", &warns);
+        assert_eq!(shell.notice, "Exported with 2 warnings: see Messages");
+        let rows = shell.messages.design_len();
+        shell.dispatch("app.cancel");
+        assert!(shell.notice.is_empty(), "{}", shell.notice);
+        assert_eq!(shell.messages.design_len(), rows, "the warnings stay in Messages");
+        shell.transfer_warnings("Exported", "Export", &warns);
+        shell.notice_since = std::time::Instant::now().checked_sub(NOTICE_TIME + std::time::Duration::from_millis(1));
+        let mut out = ctx.run_ui(Default::default(), |ui| shell.status_bar(ui));
+        out.textures_delta.clear();
+        assert!(shell.notice.is_empty(), "{}", shell.notice);
+        assert_eq!(shell.messages.design_len(), rows + 2, "the warnings stay in Messages");
+    }
+
+    #[test]
     fn a_refused_export_says_why_and_a_clean_one_clears_the_status_line() {
         let mut shell = crate::shell::Shell::new(&egui::Context::default(), None);
         let dir = std::env::temp_dir().join(format!("cc-refused-{}", std::process::id()));

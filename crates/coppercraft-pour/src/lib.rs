@@ -603,7 +603,7 @@ fn stamps(book: &Book, pours: &[usize], s: &Settings, by_layer: &Layered) -> Vec
 
 /// ` (layer, net)` to tell pour `item` from another pour of the same name on `board`, or empty when
 /// its name is unique (or it has none).
-pub fn same_name_extra(board: &Board, item: &Item, p: &Pour) -> String {
+pub fn same_name_extra(board: &Board, item: &Item, p: &coppercraft_model::pcb::Pour) -> String {
     if p.name.is_empty() {
         return String::new();
     }

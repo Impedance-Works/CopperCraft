@@ -6,7 +6,7 @@ use super::board_mut;
 use super::drc_report::item_words;
 use crate::{Command, Error, params};
 use coppercraft_drc::Violation;
-use coppercraft_model::layer_name::shown_in;
+use coppercraft_model::layer_name::same_words;
 use coppercraft_model::pcb::{Board, BoardOptions, DrcWaiver};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -57,12 +57,12 @@ pub(crate) fn split(b: &Board, found: Vec<Violation>) -> Found {
     // By the message in today's words: one saved before a layer's shown name changed still holds.
     let mut by_message: HashMap<String, Vec<usize>> = HashMap::new();
     for (i, w) in waivers.iter().enumerate() {
-        by_message.entry(shown_in(&w.message)).or_default().push(i);
+        by_message.entry(same_words(&w.message)).or_default().push(i);
     }
     let mut used = vec![false; waivers.len()];
     let mut out = Found::default();
     for v in found {
-        let hit = by_message.get(&shown_in(&v.message)).and_then(|list| {
+        let hit = by_message.get(&same_words(&v.message)).and_then(|list| {
             let items = sorted(v.items.iter().map(|i| i.to_string()).collect());
             list.iter().copied().find(|&i| waivers[i].accepts(&kind_text(&v), &items, &v.message))
         });
@@ -142,7 +142,7 @@ fn who(i: usize, n: usize, v: &Named) -> String {
 }
 
 fn same(a: &DrcWaiver, b: &DrcWaiver) -> bool {
-    a.kind == b.kind && a.items == b.items && shown_in(&a.message) == shown_in(&b.message)
+    a.kind == b.kind && a.items == b.items && same_words(&a.message) == same_words(&b.message)
 }
 
 cmd!(PCB_DRC_WAIVE, "pcb.drc.waive", "Waive Violation", "Accept one design rule violation, or a list of them, with the reason. Pass each as pcb.drc returned it (its `kind`, `items` and `message`), either one or a list in `violation`, or a list in `violations`. pcb.drc then lists them under `waived` with the reason and no longer counts them. All of a list are waived in one undo step; if one cannot be waived, nothing changes and the refusal says which. The waiver is saved with the board and holds only for this violation as it was measured: if the objects or the distance change, the violation is reported again. Fix the board or the rule when you can; waive only what the board's fab or datasheet allows.", edits: true,
