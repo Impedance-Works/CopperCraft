@@ -1,10 +1,11 @@
 //! Nets of an imported Altium design that have a power port and a port (or the sheet entry made
 //! from it) on one sheet while another sheet has that power port: Altium may keep such a net to
-//! that sheet while CopperCraft joins every power port of its name.
+//! that sheet while CopperCraft joins every power port of its name. The board tells whether
+//! Altium did keep it apart.
 
 use crate::build::{Strength, Uf};
 use crate::spelling::fold;
-use crate::{NetScope, net_scope};
+use crate::{Net, NetScope, channels, net_scope};
 use coppercraft_model::sch::Kind;
 use coppercraft_model::{Id, Project};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -19,6 +20,16 @@ pub(super) struct Scope<'a> {
     pub entries: &'a [(usize, usize, String, usize, bool)],
     pub entry_ports: &'a [(usize, String, usize, bool)],
     pub root_name: &'a HashMap<usize, String>,
+}
+
+/// Whether a project can have nets that [`find`] looks for.
+pub(super) fn might(project: &Project) -> bool {
+    project.sheets_from_altium()
+        && !matches!(net_scope(project), NetScope::StrictHierarchical | NetScope::KiCad)
+        && project.sheets.iter().any(|s| {
+            s.items.iter().any(|i| matches!(i.kind, Kind::PowerPort(_)))
+                && s.items.iter().any(|i| matches!(&i.kind, Kind::Port(_)) || matches!(&i.kind, Kind::SheetSymbol(ss) if !ss.entries.is_empty()))
+        })
 }
 
 /// Each net with both a power port and a port (or a sheet entry made from one) on one sheet, by
@@ -83,4 +94,36 @@ pub(super) fn find(uf: &mut Uf, s: &Scope) -> Vec<(String, Vec<String>)> {
         found.entry(name).or_default().extend(both.into_iter().map(|si| s.project.sheets[si].name.clone()));
     }
     found.into_iter().map(|(name, sheets)| (name, sheets.into_iter().collect())).collect()
+}
+
+/// What the board says of each net [`find`] found: those whose pads are on two or more board nets,
+/// with their sheets and the board nets; those no board pad can tell about, with their sheets; and
+/// whether there was a board.
+pub(super) fn resolve(found: Vec<(String, Vec<String>)>, nets: &[Net], design: &channels::Design) -> (Vec<(String, Vec<String>, Vec<String>)>, Vec<(String, Vec<String>)>, bool) {
+    let boards = &design.project.boards;
+    if found.is_empty() {
+        return (vec![], vec![], !boards.is_empty());
+    }
+    let shared = crate::board_names::shared_pads(design, nets, boards);
+    let (mut apart, mut unknown) = (vec![], vec![]);
+    for (name, sheets) in found {
+        let Some(k) = nets.iter().position(|n| n.name == name) else {
+            unknown.push((name, sheets));
+            continue;
+        };
+        let mut theirs = BTreeSet::new();
+        for (b, map) in boards.iter().zip(&shared) {
+            for &(ours, board_net) in map.keys() {
+                if ours == k && let Some(n) = b.nets.get(board_net) {
+                    theirs.insert(n.name.clone());
+                }
+            }
+        }
+        match theirs.len() {
+            0 => unknown.push((name, sheets)),
+            1 => {}
+            _ => apart.push((name, sheets, theirs.into_iter().collect())),
+        }
+    }
+    (apart, unknown, !boards.is_empty())
 }

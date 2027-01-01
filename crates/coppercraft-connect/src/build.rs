@@ -526,7 +526,8 @@ pub(crate) fn compile(design: &channels::Design, every: bool) -> (Netlist, board
     out.sort_by(|a, b| a.name.cmp(&b.name));
     joints::split_pins(&out, &mut warnings, &mut about);
     about.extend(noted.into_iter().filter_map(|(w, issue, n)| Some((w, (issue, root_name.get(&uf.find(n))?.clone())))));
-    let port_scope = port_scope::find(&mut uf, &port_scope::Scope { from_altium: by_place, project, names: &names, items: &item_nodes, port_nodes: &port_nodes, entries: &entries, entry_ports: &ports, root_name: &root_name });
+    let found = port_scope::find(&mut uf, &port_scope::Scope { from_altium: by_place, project, names: &names, items: &item_nodes, port_nodes: &port_nodes, entries: &entries, entry_ports: &ports, root_name: &root_name });
+    let (port_scope, port_scope_unknown, port_scope_has_board) = port_scope::resolve(found, &out, design);
     let entries = entry_nodes.into_iter().map(|(key, n)| {
         let root = uf.find(n);
         (key, (root, root_name.get(&root).cloned()))
@@ -574,6 +575,6 @@ pub(crate) fn compile(design: &channels::Design, every: bool) -> (Netlist, board
         }
     }
     let rightful = rightful.into_iter().filter_map(|(root, names)| Some((root_name.get(&root)?.clone(), names.into_iter().flat_map(|(name, si)| [Some(channels::net_name(&name, suffix_of(si))), design.instances[si].altium_net_name(&name), Some(name)]).flatten().collect()))).collect();
-    let netlist = Netlist { nets: out, warnings, about, items, loose_labels, port_groups, entries, params, directives, bus_directives, drawn: design.instances.iter().map(|i| i.sheet).collect(), first_channel: joints::first_channels(design), drawn_names: design.drawn_names(), places, unsure, altium_differs, port_scope };
+    let netlist = Netlist { nets: out, warnings, about, items, loose_labels, port_groups, entries, params, directives, bus_directives, drawn: design.instances.iter().map(|i| i.sheet).collect(), first_channel: joints::first_channels(design), drawn_names: design.drawn_names(), places, unsure, altium_differs, port_scope, port_scope_unknown, port_scope_has_board };
     (netlist, rightful)
 }

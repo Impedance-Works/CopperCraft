@@ -371,7 +371,7 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
     out.warnings.extend(sheets_in_doubt(&out.project));
     out.warnings.extend(top::choose(&mut out.project, path, &symbols));
     file.iter().for_each(|prj| prj.settle_scope(&mut out.project));
-    let sheets = out.project.clone();
+    let mut sheets = out.project.clone();
     let design = coppercraft_connect::channels::parts(&sheets);
     let part_of_it = coppercraft_connect::top::only(std::borrow::Cow::Borrowed(&sheets));
     let unsure: Vec<String> = out.project.boards.iter_mut().flat_map(|b| params_from_schematic(&part_of_it.sheets, b)).collect();
@@ -380,16 +380,12 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
     out.warnings.extend(other_channel_names(&design, &out.project.boards));
     // The words of a text come from the whole project.
     out.warnings.extend((0..out.project.boards.len()).filter_map(|i| wrapped::warning(&out.project, i)));
+    sheets.boards.clone_from(&out.project.boards);
     let design = coppercraft_connect::channels::expand(&sheets);
-    out.project.net_names = coppercraft_connect::board_names::find(&design, &out.project.boards);
-    let has_power_and_port = !matches!(coppercraft_connect::net_scope(&out.project), coppercraft_connect::NetScope::StrictHierarchical | coppercraft_connect::NetScope::KiCad)
-        && out.project.sheets.iter().any(|s| {
-            s.items.iter().any(|i| matches!(i.kind, Kind::PowerPort(_)))
-                && s.items.iter().any(|i| matches!(&i.kind, Kind::Port(_)) || matches!(&i.kind, Kind::SheetSymbol(ss) if !ss.entries.is_empty()))
-        });
-    if has_power_and_port {
-        out.warnings.extend(coppercraft_connect::netlist(&out.project).port_scope_warnings());
-    }
+    let report = coppercraft_connect::board_names::report(&design, &out.project.boards);
+    out.project.net_names = report.names;
+    out.warnings.extend(report.warnings);
+    out.info.extend(report.info);
     let unmatched = coppercraft_connect::variants::resolve(&mut out.project, &unique_ids);
     out.warnings.extend(unmatched.into_iter().map(|(v, n)| format!("variant {v} names {n}, which is no part of the design: that entry is kept and applies to nothing")));
     if !unsure.is_empty() {
