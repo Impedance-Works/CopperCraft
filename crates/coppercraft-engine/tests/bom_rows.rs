@@ -511,3 +511,36 @@ fn every_line_has_a_status_and_says_what_the_variant_changed() {
     assert_eq!(problem(&t, "several_part_numbers")["details"], json!(["R1, R2: INVENTED-2, RC0603FR-0710KL"]), "{t}");
     assert!(!t["problems"].to_string().contains("no_supplier_number"), "a bill without the column does not ask for it: {t}");
 }
+
+#[test]
+fn a_star_placeholder_is_an_empty_value_and_a_missing_part_number() {
+    let mut s = design();
+    set(&mut s, "R1", "Value", "*");
+    set(&mut s, "R1", "MPN", "*");
+    update(&mut s);
+    let t = bom(&mut s, &["Designator", "Value", "MPN"], json!({}));
+    assert_eq!(cells(&t, "R1"), ["", ""], "{t}");
+    assert!(problem(&t, "no_part_number")["parts"].as_array().unwrap().contains(&json!("R1")), "{t}");
+    assert!(t["warnings"].to_string().contains("no Comment for R1"), "{t}");
+}
+
+#[test]
+fn a_part_left_off_is_no_error_when_deleted_from_the_schematic() {
+    let mut s = design();
+    lite_without_r2(&mut s);
+    delete(&mut s, "R2");
+    let t = bom(&mut s, &["Designator"], json!({"variant": "Lite"}));
+    assert!(!t["problems"].to_string().contains("not_in_schematic") && t["errors"] == 0, "R2 is not bought by Lite: {t}");
+    let base = bom(&mut s, &["Designator"], json!({"variant": ""}));
+    assert_eq!(problem(&base, "not_in_schematic")["parts"], json!(["R2"]), "{base}");
+}
+
+#[test]
+fn a_no_bom_part_with_an_alternate_footprint_does_not_stop_the_bill() {
+    let mut s = design();
+    part(&mut s, "R1", |c| c.attrs.kind = sch::PartType::StandardNoBom);
+    s.run("project.variant.add", json!({"name": "Lite"})).unwrap();
+    s.run("project.variant.alternate", json!({"variant": "Lite", "designator": "R1", "part": "RES-0805"})).unwrap();
+    let t = bom(&mut s, &["Designator"], json!({"variant": "Lite"}));
+    assert!(!t["problems"].to_string().contains("alternate_footprint") && t["errors"] == 0, "R1 is not in the BOM: {t}");
+}
