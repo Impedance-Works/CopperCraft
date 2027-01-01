@@ -91,6 +91,12 @@ cmd!(SCH_PLACE_PART, "sch.place.part", "Part", "Place a part from the library. T
         #[derive(Deserialize)]
         struct A { sheet: usize, part: String, at: P, #[serde(default)] rotation: f64, #[serde(default)] mirror: bool, designator: Option<String>, value: Option<String>, #[serde(default)] params: Vec<Param>, mpn: Option<String>, manufacturer: Option<String>, unit: Option<u32>, #[serde(default)] inline: bool }
         let a: A = params("sch.place.part", v)?;
+        if a.designator.as_deref().is_some_and(|d| d.trim().is_empty()) {
+            return Err(Error::Refused("a `designator` cannot be empty; leave it out for the part's prefix with \"?\"".into()));
+        }
+        if a.params.iter().any(|p| p.name.trim().is_empty()) {
+            return Err(Error::Refused("give each parameter in `params` a name, such as \"Tolerance\"".into()));
+        }
         let part = s.library.get(&a.part).cloned().ok_or_else(|| Error::Refused(format!("no part `{}` in the library (try library.search)", a.part)))?;
         let ps = schematic_part_params(&part, a.value, a.params, a.mpn, a.manufacturer);
         let designator = a.designator.unwrap_or(format!("{}?", part.prefix));

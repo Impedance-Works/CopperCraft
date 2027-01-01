@@ -44,6 +44,12 @@ cmd!(BLANKET, "sch.place.directives.blanket", "Blanket", "Place a blanket: a das
             }
             _ => return Err(Error::Refused("give the blanket corners `a` and `b`, or a polygon `points`".into())),
         };
+        if coppercraft_model::geom::on_one_line(&points) {
+            return Err(Error::Refused("the blanket has no area: give corners or `points` that are not in a line".into()));
+        }
+        if a.params.keys().any(|k| k.trim().is_empty()) {
+            return Err(Error::Refused("give each parameter in `params` a name, such as \"ClassName\"".into()));
+        }
         let mut ps: Vec<Param> = vec![];
         let mut put = |n: &str, val: String| ps.push(Param { name: n.into(), value: val });
         if let Some(c) = a.class.filter(|c| !c.trim().is_empty()) {
@@ -680,6 +686,16 @@ mod tests {
             let r = s.run("sch.place.directives.blanket", json!({"sheet": 0, "a": [x, "800mil"], "b": ["1550mil", "1200mil"]})).unwrap();
             assert_eq!(s.run("sch.blanket.nets", json!({"sheet": 0, "id": r["id"]})).unwrap()["nets"].as_array().unwrap().iter().filter(|n| n.as_str().unwrap().contains("SIG")).count(), 2);
         }
+    }
+
+    #[test]
+    fn a_self_crossing_blanket_with_area_is_placed() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        let crossed = json!([[0, 0], ["1000mil", "1000mil"], [0, "1000mil"], ["1000mil", 0]]);
+        s.run("sch.place.directives.blanket", json!({"sheet": 0, "points": crossed})).unwrap();
+        let line = json!([[0, 0], ["1000mil", 0], ["2000mil", 0]]);
+        assert!(s.run("sch.place.directives.blanket", json!({"sheet": 0, "points": line})).is_err());
     }
 
     #[test]
