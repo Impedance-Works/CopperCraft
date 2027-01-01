@@ -788,6 +788,70 @@ fn a_merge_driver_that_moved_is_found_again_and_another_is_left_alone() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// The program named by a merge driver command is read whole, quoted or not, with spaces.
+#[test]
+fn a_driver_command_line_is_read_with_quotes_and_spaces() {
+    assert_eq!(program_in("'/path with spaces/coppercraft-cli' merge-driver %O %A %B"), Some("/path with spaces/coppercraft-cli"));
+    assert_eq!(program_in("\"C:/Program Files/CopperCraft/coppercraft-cli.exe\" merge-driver %O %A %B"), Some("C:/Program Files/CopperCraft/coppercraft-cli.exe"));
+    assert_eq!(program_in("coppercraft-cli merge-driver %O %A %B"), Some("coppercraft-cli"));
+    assert_eq!(config_value("\tdriver = \"'C:/Program Files/x/coppercraft-cli.exe' merge-driver %O %A %B\"").as_deref(), Some("'C:/Program Files/x/coppercraft-cli.exe' merge-driver %O %A %B"));
+    assert_eq!(config_value("\tdriver = \\\"C:\\\\Program Files\\\\x\\\\coppercraft-cli.exe\\\" merge-driver %O %A %B").as_deref(), Some("\"C:\\Program Files\\x\\coppercraft-cli.exe\" merge-driver %O %A %B"));
+}
+
+#[test]
+fn a_missing_merge_driver_is_written_and_one_that_is_there_is_left_byte_for_byte() {
+    let (d, r) = repo_without_driver("driver-once");
+    let config = d.join(".git/config");
+    assert!(r.install_merge_driver().unwrap(), "missing driver is written");
+    let text = std::fs::read_to_string(&config).unwrap();
+    assert!(text.contains("merge-driver %O %A %B"), "{text}");
+    assert_eq!(git_cli(&d, &["config", "merge.coppercraft.driver"]), driver_command());
+    let mtime = std::fs::metadata(&config).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    assert!(!r.install_merge_driver().unwrap(), "a driver whose program is there is left alone");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), text);
+    assert_eq!(std::fs::metadata(&config).unwrap().modified().unwrap(), mtime, ".git/config was written again");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_driver_section_without_a_driver_gets_one() {
+    let (d, r) = repo_without_driver("driver-key-missing");
+    let config = d.join(".git/config");
+    let base = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{base}[merge \"coppercraft\"]\n\tname = Mine\n")).unwrap();
+    assert!(r.install_merge_driver().unwrap());
+    let text = std::fs::read_to_string(&config).unwrap();
+    assert!(text.contains("\tname = Mine\n") && text.contains("merge-driver %O %A %B"), "{text}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_merge_driver_command_with_a_path_that_has_spaces_is_left_alone_until_its_program_is_gone() {
+    let (d, r) = repo_without_driver("driver-spaces");
+    let config = d.join(".git/config");
+    let bin = d.join("bin dir/coppercraft-cli");
+    std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    let set = |cmd: &str| git_cli(&d, &["config", "merge.coppercraft.driver", cmd]);
+    let get = || git_cli(&d, &["config", "merge.coppercraft.driver"]);
+    for quote in ['\'', '"'] {
+        std::fs::write(&bin, "#!/bin/sh\n").unwrap();
+        let own = format!("{quote}{}{quote} merge-driver %O %A %B", bin.display());
+        set(&own);
+        let text = std::fs::read_to_string(&config).unwrap();
+        let mtime = std::fs::metadata(&config).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        assert!(!r.install_merge_driver().unwrap(), "program there ({quote})");
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), text);
+        assert_eq!(std::fs::metadata(&config).unwrap().modified().unwrap(), mtime, "config written again ({quote})");
+        assert_eq!(get(), own, "another program left alone ({quote})");
+        std::fs::remove_file(&bin).unwrap();
+        assert!(r.install_merge_driver().unwrap(), "program gone ({quote})");
+        assert_eq!(get(), driver_command(), "program gone ({quote})");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// A release commits its ignored outputs folder; later revisions keep those files, other
 /// outputs stay ignored, and the release tags are listed newest first.
 #[test]
