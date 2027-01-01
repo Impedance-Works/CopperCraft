@@ -2,7 +2,8 @@
 //! shape moves with its splits, every edit undoes, and bad lines are refused with the fix.
 
 use coppercraft_engine::Session;
-use coppercraft_model::geom::mm;
+use coppercraft_model::geom::{mm, pt};
+use coppercraft_model::pcb;
 use serde_json::json;
 
 fn session() -> Session {
@@ -68,6 +69,17 @@ fn split_name_move_and_undo() {
     refused(&mut s, "pcb.board.split_line.remove", json!({"id": 1}), "no split lines");
     s.run("edit.undo", json!({"steps": 2})).unwrap();
     assert_eq!(s.run("pcb.board.regions", json!({})).unwrap()["regions"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn moving_the_shape_moves_cutouts_drawn_as_regions() {
+    let mut s = session();
+    s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["60mm", "30mm"]})).unwrap();
+    let id = s.run("pcb.place.region", json!({"kind": "board_cutout", "points": [["10mm", "10mm"], ["20mm", "10mm"], ["20mm", "20mm"], ["10mm", "20mm"]]})).unwrap()["id"].as_u64().unwrap();
+    s.run("pcb.design.board_shape.move_board_shape", json!({"by": ["5mm", "-2mm"]})).unwrap();
+    let item = s.project.boards[0].items.iter().find(|i| i.id.0 == id).unwrap();
+    let pcb::Kind::Region { polygon, .. } = &item.kind else { panic!("not a region") };
+    assert_eq!(polygon.outline[0], pt(mm(15.0), mm(8.0)));
 }
 
 #[test]
