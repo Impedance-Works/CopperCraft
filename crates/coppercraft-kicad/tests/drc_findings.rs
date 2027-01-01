@@ -106,7 +106,7 @@ fn a_keepout_writes_only_what_it_keeps_out() {
     let area = |id| item(id, pcb::Kind::Region { layer: Layer::Copper(0), polygon: Polygon::new(square(pt(mm(10.0), mm(10.0)), 5.0).to_vec()), kind: RegionKind::KeepOut });
     let track = line(Layer::Copper(0), pt(mm(11.0), mm(12.0)), pt(mm(14.0), mm(12.0)));
     let mut p = project(vec![], vec![area(7), track]);
-    p.boards[0].keepout_kinds = vec![KeepOutKinds { id: Id(7), kinds: vec![KeptOut::Via] }];
+    p.boards[0].keepout_kinds = vec![KeepOutKinds { id: Id(7), kinds: vec![KeptOut::Via], owner: coppercraft_model::pcb::KeepOutOwner::Board }];
     let (text, found) = checked(&p, "kinds");
     for flag in ["(vias not_allowed)", "(tracks allowed)", "(pads allowed)", "(copperpour allowed)", "(footprints allowed)"] {
         assert!(text.contains(flag), "{flag}");

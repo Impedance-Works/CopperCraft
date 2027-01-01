@@ -5,7 +5,7 @@ use crate::{Id, Origin, Param};
 use coppercraft_geom::{Arc, BoardPlacement, Coord, Point, Polygon};
 use coppercraft_rules::query::{names_net, rename_nets};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// A board layer. Copper layers are numbered from the top: `Copper(0)` is the top layer and
 /// `Copper(n - 1)` the bottom, so stacks of any depth need no renumbering.
@@ -1184,19 +1184,56 @@ pub struct Stripped {
 pub struct KeepOutKinds {
     pub id: Id,
     pub kinds: Vec<KeptOut>,
+    /// Whose keepout `id` is: a footprint keeps its library's item ids, so several parts and the
+    /// board itself may have one with the same id.
+    #[serde(default, skip_serializing_if = "KeepOutOwner::is_unknown")]
+    pub owner: KeepOutOwner,
+}
+
+impl KeepOutKinds {
+    /// The kinds `all` records for the keepout `item` of part `component`'s footprint, or for a free
+    /// one of the board; none for one that keeps out everything.
+    pub fn find(all: &[Self], component: Option<Id>, item: Id) -> Option<&[KeptOut]> {
+        let owner = KeepOutOwner::of(component);
+        all.iter().find(|k| k.id == item && k.owner == owner).map(|k| &*k.kinds)
+    }
+
+    /// Part `component` is getting the footprint `new` for `old`. A keepout keeps its kinds when the
+    /// new footprint has the same one: any other with its id keeps everything out.
+    pub fn footprint_replaced(all: &mut Vec<Self>, component: Id, old: &Footprint, new: &Footprint) {
+        all.retain(|k| {
+            let find = |f: &Footprint| f.items.iter().find(|i| i.id == k.id).map(|i| i.kind.clone());
+            k.owner != KeepOutOwner::Component(component) || find(old).is_some_and(|i| find(new) == Some(i))
+        });
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeepOutOwner {
+    /// Not said, as by versions before 0.3. Reading a board finds the owner, or drops the entry.
+    #[default]
+    Unknown,
+    /// A free object of the board.
+    Board,
+    /// The footprint of the part with this id.
+    Component(Id),
+}
+
+impl KeepOutOwner {
+    fn is_unknown(&self) -> bool {
+        *self == Self::Unknown
+    }
+
+    /// The owner of an item of the part with id `component`, or of the board with none.
+    pub fn of(component: Option<Id>) -> Self {
+        component.map_or(Self::Board, Self::Component)
+    }
 }
 
 /// Whether a keepout that keeps out `kinds` of object only (none for all) keeps out `kind`.
 pub fn keeps_out(kinds: Option<&[KeptOut]>, kind: KeptOut) -> bool {
     kinds.is_none_or(|kinds| kinds.contains(&kind))
-}
-
-/// Whether a placed footprint's keepout `item` takes the kinds recorded for its id. A footprint
-/// keeps its library's item ids, so a board keepout may have the same one: the kinds are then the
-/// board's. Only an import records kinds, so a footprint's keepout has its own when it was imported,
-/// copies of the part included.
-pub fn part_takes_kinds(item: &Item, id_of_a_board_keepout: bool) -> bool {
-    item.origin.is_some() && !id_of_a_board_keepout
 }
 
 /// A track (`id`) with settings of its own in its Altium file that this model does not hold, such as
@@ -1363,12 +1400,44 @@ impl Board {
         self.nets.get(id.0 as usize).map(|n| n.name.as_str())
     }
 
-    /// The kinds of object the keepout `item` keeps out; none for one that keeps out everything.
-    /// `of_part` says it is a placed footprint's, which may have the id of a board keepout: see
-    /// [`part_takes_kinds`].
-    pub fn kept_out(&self, item: &Item, of_part: bool) -> Option<&[KeptOut]> {
-        let kinds = &self.keepout_kinds.iter().find(|k| k.id == item.id)?.kinds;
-        (!of_part || part_takes_kinds(item, self.items.iter().any(|i| i.id == item.id && i.is_keepout()))).then_some(kinds)
+    /// The kinds of object the keepout `item` keeps out, of the footprint of part `component` or a
+    /// free one of the board; none for one that keeps out everything.
+    pub fn kept_out(&self, component: Option<Id>, item: Id) -> Option<&[KeptOut]> {
+        KeepOutKinds::find(&self.keepout_kinds, component, item)
+    }
+
+    /// Every keepout of the board and its parts, with its owner.
+    fn keepouts(&self) -> impl Iterator<Item = (KeepOutOwner, &Item)> {
+        let free = self.items.iter().chain(&self.shelved).map(|i| (KeepOutOwner::Board, &**i));
+        let parts = self.components.iter().flat_map(|c| c.footprint.items.iter().map(|i| (KeepOutOwner::Component(c.id), i)));
+        free.chain(parts).filter(|(_, i)| i.is_keepout())
+    }
+
+    /// Give each [`KeepOutKinds`] that names no owner the only keepout with its id. One that several
+    /// have is dropped, so each of them keeps everything out, whichever of them is deleted later.
+    pub fn own_keepout_kinds(&mut self) {
+        if self.keepout_kinds.iter().all(|k| k.owner != KeepOutOwner::Unknown) {
+            return;
+        }
+        let mut owners: HashMap<Id, Option<KeepOutOwner>> = HashMap::new();
+        for (owner, i) in self.keepouts() {
+            owners.entry(i.id).and_modify(|o| *o = None).or_insert(Some(owner));
+        }
+        self.keepout_kinds.retain_mut(|k| {
+            if k.owner == KeepOutOwner::Unknown {
+                k.owner = owners.get(&k.id).copied().flatten().unwrap_or_default();
+            }
+            k.owner != KeepOutOwner::Unknown
+        });
+    }
+
+    /// Drop the [`KeepOutKinds`] of keepouts that are no longer there.
+    pub fn prune_keepout_kinds(&mut self) {
+        if self.keepout_kinds.is_empty() {
+            return;
+        }
+        let there: HashSet<(KeepOutOwner, Id)> = self.keepouts().map(|(o, i)| (o, i.id)).collect();
+        self.keepout_kinds.retain(|k| there.contains(&(k.owner, k.id)));
     }
 
     /// The stack's finished thickness ([`LayerStack::thickness`]).

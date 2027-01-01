@@ -4,7 +4,7 @@ use super::board::{Key, key, net_of, same_edge};
 use super::item::Log;
 use super::told::{self, Kinds, Unwritten};
 use coppercraft_model::geom::{Arc, Point, Polygon};
-use coppercraft_model::pcb::{Board, Body, COMPONENT_KIND, Component, Edge, Item, Kind, Layer, ModelPlacement, PICK_AND_PLACE, Pad, PadShape, Pour, PourConnect, Text};
+use coppercraft_model::pcb::{Board, Body, COMPONENT_KIND, Component, Edge, Item, KeepOutOwner, Kind, Layer, ModelPlacement, PICK_AND_PLACE, Pad, PadShape, Pour, PourConnect, Text};
 use coppercraft_model::{Id, Origin, Param, Project};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -503,7 +503,7 @@ pub(super) fn board(was: &Board, now: &Board, again: &Board, log: &Log, r: &mut 
     let mut there: HashMap<Nth, &Component> = again.components.iter().filter_map(|c| Some((n.next(&c.origin)?, &**c))).collect();
     // By their KiCad ids: ours are others when the file was changed since it was imported.
     let before: HashMap<Key, &Component> = was.components.iter().filter_map(|c| Some((key(&c.origin)?, &**c))).collect();
-    let mut inner = vec![];
+    let (mut inner, mut of_parts) = (vec![], HashMap::new());
     for c in &now.components {
         if c.origin.as_ref().is_some_and(|o| refused.contains(&o.stream)) {
             continue;
@@ -529,7 +529,9 @@ pub(super) fn board(was: &Board, now: &Board, again: &Board, log: &Log, r: &mut 
         ids.insert(c.id, twin.id);
         let was = key(&c.origin).and_then(|k| before.get(&k).copied()).unwrap_or(c);
         r.differs(told::PART.other, String::new(), who.clone(), &part(was, c, twin));
-        inner.extend(items.compare(c.footprint.items.iter(), twin.footprint.items.iter(), &who, Some([was, c, twin]), r));
+        let found = items.compare(c.footprint.items.iter(), twin.footprint.items.iter(), &who, Some([was, c, twin]), r);
+        of_parts.extend(found.iter().map(|(&ours, &file)| ((c.id, ours), file)));
+        inner.extend(found);
     }
     // An item of a part can have the id of something on the board, which is the one that is meant.
     inner.into_iter().for_each(|(ours, file)| { ids.entry(ours).or_insert(file); });
@@ -570,7 +572,7 @@ pub(super) fn board(was: &Board, now: &Board, again: &Board, log: &Log, r: &mut 
     left.into_iter().for_each(|c| r.say(told::PART.left, c.designator.clone(), "was taken out here and is still in the KiCad file"));
     shape(now, again, r);
     order(now, again, &ids, r);
-    rest(was, now, again, &ids, r);
+    rest(was, now, again, (&ids, &of_parts), r);
 }
 
 /// The pours keep the gap to the board's edge that they were read with, and KiCad's zones follow the rule.
@@ -635,7 +637,7 @@ fn settings(of: &str, [was, now, again]: [&Value; 3], done: &[&str], r: &mut Rep
 }
 
 /// What a board has besides its objects.
-fn rest(was: &Board, now: &Board, again: &Board, ids: &HashMap<Id, Id>, r: &mut Report) {
+fn rest(was: &Board, now: &Board, again: &Board, (ids, of_parts): (&HashMap<Id, Id>, &HashMap<(Id, Id), Id>), r: &mut Report) {
     const DONE: [&str; 17] = ["pad_classes", "rules", "classes", "stack", "stackup", "fab", "id", "file", "outline", "cutouts", "nets", "components", "items", "unions", "stripped", "keepout_kinds", "not_held"];
     let json = |b: &Board| {
         // The objects are compared already, and are the most of it.
@@ -654,17 +656,21 @@ fn rest(was: &Board, now: &Board, again: &Board, ids: &HashMap<Id, Id>, r: &mut 
     if unions(now, &to) != unions(again, &|i| Some(*i)) {
         r.say(told::UNIONS, "unions", "which objects are in a union is not the same in KiCad's groups");
     }
-    let kinds = |b: &Board, map: &dyn Fn(&Id) -> Option<Id>| {
-        let mut all: Vec<(Id, Vec<String>)> = b.keepout_kinds.iter().filter_map(|k| {
+    let kinds = |b: &Board, map: &dyn Fn(KeepOutOwner, Id) -> Option<(KeepOutOwner, Id)>| {
+        let mut all: Vec<((KeepOutOwner, Id), Vec<String>)> = b.keepout_kinds.iter().filter_map(|k| {
             let mut kinds: Vec<String> = k.kinds.iter().map(|x| format!("{x:?}")).collect();
             kinds.sort();
             kinds.dedup();
-            Some((map(&k.id)?, kinds))
+            Some((map(k.owner, k.id)?, kinds))
         }).collect();
         all.sort();
         all
     };
-    if kinds(now, &to) != kinds(again, &|i| Some(*i)) {
+    let there = |owner, id| match owner {
+        KeepOutOwner::Component(c) => Some((KeepOutOwner::Component(to(&c)?), *of_parts.get(&(c, id))?)),
+        owner => Some((owner, to(&id)?)),
+    };
+    if kinds(now, &there) != kinds(again, &|owner, id| Some((owner, id))) {
         r.say(told::KEEPOUTS, "keepouts", "what a keepout keeps out is not the same in the KiCad file");
     }
     let stripped = |b: &Board, map: &dyn Fn(&Id) -> Option<Id>| {

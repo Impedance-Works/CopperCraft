@@ -403,7 +403,7 @@ fn board_text(board: &pcb::Board) -> Result<String, Error> {
         doc.line("stripped", x)?;
     }
     let mut kinds: Vec<&pcb::KeepOutKinds> = board.keepout_kinds.iter().collect();
-    kinds.sort_by_key(|k| k.id);
+    kinds.sort_by_key(|k| (k.id, k.owner));
     for k in kinds {
         doc.line("keepout_kinds", k)?;
     }
@@ -791,6 +791,7 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
         let mut fit = fit.into_iter();
         b.tunings.retain(|_| fit.next() == Some(true));
     }
+    b.own_keepout_kinds();
     // The outer layers always have their pads: older versions could leave a flag there.
     if !b.stripped.is_empty() {
         let cu: Vec<pcb::Layer> = b.stack.layers.iter().filter(|l| matches!(l.kind, pcb::StackKind::Signal | pcb::StackKind::Plane)).filter_map(|l| l.layer).collect();

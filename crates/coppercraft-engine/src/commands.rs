@@ -628,6 +628,7 @@ cmd!(EDIT_DELETE, "edit.delete", "Delete", "Delete `items`, or the selection. On
             b.items.retain(|i| !gone.contains(&i.id) && !drops.contains(&i.id));
             b.components.retain(|c| !gone.contains(&c.id));
             b.arrays.retain(|a| !gone.contains(&a.id));
+            b.prune_keepout_kinds();
             n += before - b.items.len() - b.components.len() - b.arrays.len();
             removed.insert(board, gone.union(&drops).copied().collect());
         }

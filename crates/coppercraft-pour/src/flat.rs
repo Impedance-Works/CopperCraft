@@ -145,7 +145,7 @@ pub fn flatten_on(board: &Board, tol: Coord, want: impl Fn(usize) -> bool) -> Ve
                 Some(c) => &board.components[c].footprint.items[p.index],
                 None => &board.items[p.index],
             };
-            if !keeps_out(board.kept_out(item, p.component.is_some()), KeptOut::Copper) {
+            if !keeps_out(board.kept_out(p.component.map(|c| board.components[c].id), item.id), KeptOut::Copper) {
                 return;
             }
         }

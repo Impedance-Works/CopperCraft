@@ -220,8 +220,8 @@ cmd!(EXPLODE, "pcb.tools.convert.explode_component_to_free_primitives", "Explode
                 }
             }
             for k in &mut b.keepout_kinds {
-                if let Some((_, new)) = moved.iter().find(|(old, _)| *old == k.id) {
-                    k.id = *new;
+                if k.owner == pcb::KeepOutOwner::Component(comp) && let Some((_, new)) = moved.iter().find(|(old, _)| *old == k.id) {
+                    (k.id, k.owner) = (*new, pcb::KeepOutOwner::Board);
                 }
             }
             b.stripped.retain(|x| x.id != comp && moved.iter().all(|(old, _)| x.id != *old));
@@ -232,6 +232,7 @@ cmd!(EXPLODE, "pcb.tools.convert.explode_component_to_free_primitives", "Explode
         let b = board_mut(s, a.board)?;
         let gone: Vec<Id> = comps.iter().map(|&k| b.components[k].id).collect();
         b.components.retain(|c| !gone.contains(&c.id));
+        b.prune_keepout_kinds();
         s.selection.retain(|x| !matches!(x, Sel::Board { id, .. } if gone.iter().any(|g| g.0 == *id)));
         Ok(json!({"exploded": out}))
     });
@@ -391,8 +392,9 @@ mod tests {
         let c = &mut *b.components[k];
         c.footprint.items.push(pcb::Item { id: via_id, origin: None, net: None, kind: Kind::Via(pcb::Via { at: pt(0, 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }) });
         c.footprint.items.push(pcb::Item { id: keep_id, origin: None, net: None, kind: Kind::Track { layer: Layer::KeepOut, a: pt(0, 0), b: pt(mm(1.0), 0), width: mm(0.2) } });
+        let owner = pcb::KeepOutOwner::Component(c.id);
         b.stripped.push(Stripped { id: via_id, pad: None, layers: vec![Layer::Copper(1)] });
-        b.keepout_kinds.push(pcb::KeepOutKinds { id: keep_id, kinds: vec![KeptOut::Via] });
+        b.keepout_kinds.push(pcb::KeepOutKinds { id: keep_id, kinds: vec![KeptOut::Via], owner });
         let r = s.run("pcb.tools.convert.explode_component_to_free_primitives", json!({"designators": ["R3"]})).unwrap();
         let ids: Vec<u64> = r["exploded"]["R3"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap()).collect();
         let b = &s.project.boards[0];
@@ -400,7 +402,7 @@ mod tests {
         assert_eq!(b.stripped_layers(via.id, None), [Layer::Copper(1)]);
         assert!(!b.stripped.iter().any(|x| x.id == via_id), "the old footprint item id is gone");
         let keep = ids.iter().filter_map(|id| b.items.iter().find(|i| i.id.0 == *id)).find(|i| matches!(&i.kind, Kind::Track { layer: Layer::KeepOut, .. })).unwrap();
-        assert!(b.keepout_kinds.iter().any(|k| k.id == keep.id && k.kinds == vec![KeptOut::Via]));
+        assert_eq!(b.kept_out(None, keep.id), Some(&[KeptOut::Via][..]));
         assert!(!b.keepout_kinds.iter().any(|k| k.id == keep_id), "the old keepout item id is gone");
     }
 

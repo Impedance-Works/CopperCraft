@@ -438,7 +438,7 @@ fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
         &|b| b.pad_classes.push(pcb::PadClass { name: "P".into(), pads: vec![] }),
         &|b| b.polygon_classes.push(pcb::PolygonClass { name: "P".into(), polygons: vec![] }),
         &|b| b.layer_pairs.push((57, 58)),
-        &|b| b.keepout_kinds.push(pcb::KeepOutKinds { id: Id(900), kinds: vec![] }),
+        &|b| b.keepout_kinds.push(pcb::KeepOutKinds { id: Id(900), owner: crate::pcb::KeepOutOwner::Board, kinds: vec![] }),
         &|b| b.not_held.push("w".into()),
     ];
     let newest: [Edit; 2] = [
@@ -1332,4 +1332,23 @@ fn a_pattern_that_lost_copper_in_a_merge_opens_as_tracks() {
     let less: String = text.lines().filter(|l| !l.starts_with(r#"{"item":{"id":2,"#)).map(|l| format!("{l}\n")).collect();
     let b = read_board(&less).unwrap();
     assert_eq!((b.items.len(), b.tunings.len()), (2, 0));
+}
+
+/// Entries of 0.2 named no owner. One goes to the only keepout with its id; with two, neither has it.
+#[test]
+fn a_keepout_entry_keeps_its_owner_and_an_old_one_gets_the_only_one() {
+    use pcb::{KeepOutKinds, KeepOutOwner, KeptOut};
+    let area = |id| pcb::Item { id: Id(id), origin: None, net: None, kind: pcb::Kind::Region { layer: pcb::Layer::Copper(0), polygon: Default::default(), kind: pcb::RegionKind::KeepOut } };
+    let part = |id, items| pcb::Component { id: Id(id), origin: None, designator: format!("U{id}"), placement: Default::default(), footprint: pcb::Footprint { items, ..Default::default() }, params: vec![], unique_id: String::new(), locked: false, part: String::new() }.into();
+    let mut b = pcb::Board { items: vec![area(1).into(), area(2).into()], components: vec![part(10, vec![area(2), area(3)])], ..Default::default() };
+    let entry = |id, owner| KeepOutKinds { id: Id(id), kinds: vec![KeptOut::Via], owner };
+    b.keepout_kinds = vec![entry(1, KeepOutOwner::Unknown), entry(2, KeepOutOwner::Unknown), entry(3, KeepOutOwner::Unknown)];
+    b.own_keepout_kinds();
+    assert_eq!(b.keepout_kinds, [entry(1, KeepOutOwner::Board), entry(3, KeepOutOwner::Component(Id(10)))]);
+    // Saved and read as written, and the format says an older version would lose whose they are.
+    b.keepout_kinds = vec![entry(2, KeepOutOwner::Board), entry(2, KeepOutOwner::Component(Id(10)))];
+    let text = write_board(&b).unwrap();
+    assert!(text.contains("\"format\":\"ccpcb 6\""), "{text}");
+    let back = read_board(&text).unwrap();
+    assert_eq!((&back.keepout_kinds, write_board(&back).unwrap()), (&b.keepout_kinds, text));
 }

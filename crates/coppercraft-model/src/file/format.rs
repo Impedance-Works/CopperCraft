@@ -62,7 +62,9 @@ pub(super) fn of_board(b: &pcb::Board) -> &'static str {
         pcb::Kind::Text(t) => t.width.is_some(),
         _ => false,
     };
-    if b.items.iter().chain(&b.shelved).any(|i| new(i)) || b.components.iter().any(|c| c.footprint.items.iter().any(new)) {
+    // An older version would drop whose keepout an entry is, and give it to every one with its id.
+    let of_a_part = b.keepout_kinds.iter().any(|k| matches!(k.owner, pcb::KeepOutOwner::Component(_)));
+    if of_a_part || b.items.iter().chain(&b.shelved).any(|i| new(i)) || b.components.iter().any(|c| c.footprint.items.iter().any(new)) {
         return BOARD_FORMAT;
     }
     if !b.tunings.is_empty() {

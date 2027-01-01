@@ -73,7 +73,7 @@ impl Ctx<'_> {
                 None => return,
             };
             let key = comp.map_or(ItemRef::Item(item.id), |c| ItemRef::Part { designator: c.designator.clone(), id: item.id });
-            zones.push(Zone { layers, geos, line, key, part: comp.map(|c| c.designator.clone()), net: net_of(item).and_then(|n| board.net_name(n)), only: board.kept_out(item, comp.is_some()) });
+            zones.push(Zone { layers, geos, line, key, part: comp.map(|c| c.designator.clone()), net: net_of(item).and_then(|n| board.net_name(n)), only: board.kept_out(comp.map(|c| c.id), item.id) });
         };
         for item in &board.items {
             add(self, item, Place::FREE, None);
@@ -420,7 +420,7 @@ mod tests {
         other.rules.push(r);
         assert!(ids(&other).is_empty(), "{:?}", found(&other));
         // A keepout for vias, or on the copper's own net, lets these in.
-        b.keepout_kinds = vec![KeepOutKinds { id: Id(1), kinds: vec![KeptOut::Via] }];
+        b.keepout_kinds = vec![KeepOutKinds { id: Id(1), kinds: vec![KeptOut::Via], owner: KeepOutOwner::Board }];
         assert!(ids(&b).is_empty());
         b.keepout_kinds.clear();
         b.items[0].net = Some(NetId(0));
@@ -482,18 +482,29 @@ mod tests {
         };
         assert_eq!(inside(&b), [1, 2, 3, 4, 6, 7]);
         for (kind, ids) in [(KeptOut::Via, &[1][..]), (KeptOut::Track, &[2, 3]), (KeptOut::Copper, &[4]), (KeptOut::SmdPad, &[6]), (KeptOut::ThroughPad, &[7])] {
-            b.keepout_kinds = vec![KeepOutKinds { id: Id(5), kinds: vec![kind] }];
+            b.keepout_kinds = vec![KeepOutKinds { id: Id(5), kinds: vec![kind], owner: KeepOutOwner::Board }];
             assert_eq!(inside(&b), ids, "{kind:?}");
         }
         // What another keepout keeps out changes nothing here.
         b.keepout_kinds[0].id = Id(99);
         assert_eq!(inside(&b).len(), 6);
-        // A part's keepout can have the id of a board keepout. The kinds are then the board's.
+        // A part's keepout can have the id of a board keepout, and another part's too: each has its own.
         let polygon = coppercraft_geom::Polygon { outline: square(at(30.0), mm(2.0)), holes: vec![] };
         b.components.push(part("U1", pt(0, 0), vec![Item { id: Id(5), origin: None, net: None, kind: pcb::Kind::Region { layer: top, polygon, kind: RegionKind::KeepOut } }]).into());
         b.items.push(Item { id: Id(8), origin: None, net: None, kind: pcb::Kind::Track { layer: top, a: at(30.0), b: at(30.5), width: mm(0.2) } }.into());
-        b.keepout_kinds = vec![KeepOutKinds { id: Id(5), kinds: vec![KeptOut::Via] }];
+        b.keepout_kinds = vec![KeepOutKinds { id: Id(5), kinds: vec![KeptOut::Via], owner: KeepOutOwner::Board }];
         assert_eq!(inside(&b), [1, 8]);
+        let polygon = coppercraft_geom::Polygon { outline: square(at(50.0), mm(2.0)), holes: vec![] };
+        b.components.push(part("U2", pt(0, 0), vec![Item { id: Id(5), origin: None, net: None, kind: pcb::Kind::Region { layer: top, polygon, kind: RegionKind::KeepOut } }]).into());
+        b.items.push(Item { id: Id(9), origin: None, net: None, kind: pcb::Kind::Track { layer: top, a: at(50.0), b: at(50.5), width: mm(0.2) } }.into());
+        for (k, id) in [20, 21].into_iter().enumerate() {
+            let mut c = (*b.components[k]).clone();
+            c.id = Id(id);
+            b.components[k] = c.into();
+        }
+        let entry = |owner, kind| KeepOutKinds { id: Id(5), kinds: vec![kind], owner };
+        b.keepout_kinds = vec![entry(KeepOutOwner::Component(Id(20)), KeptOut::Via), entry(KeepOutOwner::Component(Id(21)), KeptOut::Track)];
+        assert_eq!(inside(&b), [1, 2, 3, 4, 6, 7, 9], "the board's keeps everything out, U1's vias and U2's tracks");
     }
 
     #[test]

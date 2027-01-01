@@ -4,7 +4,7 @@
 mod common;
 use common::*;
 use coppercraft_model::geom::{Point, Polygon, mm, pt};
-use coppercraft_model::pcb::{self, Board, Edge, KeepOutKinds, KeptOut, Layer, Net, NetId, RegionKind};
+use coppercraft_model::pcb::{self, Board, Edge, KeepOutKinds, KeepOutOwner, KeptOut, Layer, Net, NetId, RegionKind};
 use coppercraft_model::{Id, Project};
 
 fn item(id: u64, net: Option<NetId>, kind: pcb::Kind) -> pcb::Item {
@@ -40,8 +40,8 @@ fn mixed() -> Project {
         area(11, Layer::Copper(0), None, 30.0),
     ];
     let kinds = vec![
-        KeepOutKinds { id: Id(7), kinds: vec![KeptOut::Track] },
-        KeepOutKinds { id: Id(9), kinds: vec![KeptOut::Via, KeptOut::Copper] },
+        KeepOutKinds { id: Id(7), kinds: vec![KeptOut::Track], owner: KeepOutOwner::Board },
+        KeepOutKinds { id: Id(9), kinds: vec![KeptOut::Via, KeptOut::Copper], owner: KeepOutOwner::Board },
     ];
     project(items, kinds)
 }
@@ -118,7 +118,7 @@ fn kicad_not_allowed(cli: &std::path::Path, p: &Project, tag: &str) -> Vec<Strin
 /// One keepout for VDD with one track inside, of either VDD (allowed) or SIG (forbidden).
 fn one_track(net: NetId) -> Project {
     let track = item(8, Some(net), pcb::Kind::Track { layer: Layer::Copper(0), a: pt(mm(11.0), mm(14.0)), b: pt(mm(17.0), mm(14.0)), width: mm(0.25) });
-    project(vec![area(7, Layer::Copper(0), Some(NetId(0)), 10.0), track], vec![KeepOutKinds { id: Id(7), kinds: vec![KeptOut::Track] }])
+    project(vec![area(7, Layer::Copper(0), Some(NetId(0)), 10.0), track], vec![KeepOutKinds { id: Id(7), kinds: vec![KeptOut::Track], owner: KeepOutOwner::Board }])
 }
 
 #[test]
@@ -149,22 +149,20 @@ fn a_shared_keepout_id_leaves_each_keepout_its_own_setting() {
         let back = coppercraft_kicad::project::import_project(&files.boards[0]).unwrap().project;
         std::fs::remove_dir_all(dir).ok();
         let b = &back.boards[0];
-        let takes = |i: &pcb::Item, of_part| [KeptOut::Track, KeptOut::Via].map(|k| pcb::keeps_out(b.kept_out(i, of_part), k));
-        let board: Vec<_> = b.items.iter().filter(|i| i.is_keepout()).map(|i| takes(i, false)).collect();
-        let parts: Vec<_> = b.components.iter().flat_map(|c| &c.footprint.items).filter(|i| i.is_keepout()).map(|i| takes(i, true)).collect();
-        (board, parts, back)
+        let takes = |part, i: &pcb::Item| [KeptOut::Track, KeptOut::Via].map(|k| pcb::keeps_out(b.kept_out(part, i.id), k));
+        let board: Vec<_> = b.items.iter().filter(|i| i.is_keepout()).map(|i| takes(None, i)).collect();
+        let parts: Vec<_> = b.components.iter().flat_map(|c| c.footprint.items.iter().filter(|i| i.is_keepout()).map(move |i| takes(Some(c.id), i))).collect();
+        (board, parts)
     };
-    let vias = vec![KeepOutKinds { id: Id(7), kinds: vec![KeptOut::Via] }];
-    let mut p = project(vec![area(7, Layer::Copper(0), None, 5.0)], vias.clone());
-    p.boards[0].components.push(part(20, 20.0, area(7, Layer::Copper(0), None, 0.0)).into());
-    let (board, parts, _) = read_back(&p, "keepout-shared");
-    assert_eq!((board, parts), (vec![[false, true]], vec![[true, true]]));
-
-    // Two copies of an imported part, whose own kinds are recorded, both keep them.
-    let mut imported = area(7, Layer::Copper(0), None, 0.0);
-    imported.origin = Some(coppercraft_model::Origin { file: "a.kicad_pcb".into(), stream: "u".into(), index: 0 });
-    let mut p = project(vec![], vias);
-    p.boards[0].components = vec![part(20, 5.0, imported.clone()).into(), part(21, 20.0, imported).into()];
-    let (_, parts, _) = read_back(&p, "keepout-copies");
-    assert_eq!(parts, [[false, true], [false, true]]);
+    let of = |part: u64, kind| KeepOutKinds { id: Id(7), kinds: vec![kind], owner: KeepOutOwner::Component(Id(part)) };
+    let shared = || area(7, Layer::Copper(0), None, 0.0);
+    // The board's keeps everything out; two copies of a part, and then two other footprints, have its id.
+    let mut p = project(vec![area(7, Layer::Copper(0), None, 5.0)], vec![of(20, KeptOut::Via), of(21, KeptOut::Via)]);
+    p.boards[0].components = vec![part(20, 20.0, shared()).into(), part(21, 35.0, shared()).into()];
+    assert_eq!(read_back(&p, "keepout-copies"), (vec![[true, true]], vec![[false, true], [false, true]]));
+    p.boards[0].keepout_kinds = vec![of(20, KeptOut::Via), of(21, KeptOut::Track)];
+    assert_eq!(read_back(&p, "keepout-two"), (vec![[true, true]], vec![[false, true], [true, false]]));
+    // And the board's for some kinds leaves a part's for everything as it was.
+    p.boards[0].keepout_kinds = vec![KeepOutKinds { owner: KeepOutOwner::Board, ..of(0, KeptOut::Via) }];
+    assert_eq!(read_back(&p, "keepout-board"), (vec![[false, true]], vec![[true, true], [true, true]]));
 }

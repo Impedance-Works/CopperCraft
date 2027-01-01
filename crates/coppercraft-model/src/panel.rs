@@ -6,7 +6,7 @@
 
 use crate::classes::pad_part;
 use crate::pairs::scoped_pairs;
-use crate::pcb::{Board, ComponentClass, DiffPair, Edge, EmbeddedBoard, Item, KeepOutKinds, Kind, NetClass, NetId, PadClass, PairClass, PolygonClass, Stripped};
+use crate::pcb::{Board, ComponentClass, DiffPair, Edge, EmbeddedBoard, Item, KeepOutKinds, KeepOutOwner, Kind, NetClass, NetId, PadClass, PairClass, PolygonClass, Stripped};
 use crate::frame::Fields;
 use crate::{Id, Origin, PartRef, Project};
 use coppercraft_geom::{Arc, Placement, Point, Polygon, Rect, pt};
@@ -428,8 +428,8 @@ pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
                 c.placement.at = xf.apply(c.placement.at);
                 c.placement.rotation = (c.placement.rotation + xf.rotation).rem_euclid(360.0);
                 for it in &mut c.footprint.items {
-                    // A via with removed pads inside a part, or a keepout for some kinds: its record follows it to the copy.
-                    if child.stripped.iter().any(|s| s.id == it.id && s.pad.is_none()) || child.keepout_kinds.iter().any(|k| k.id == it.id) {
+                    // A via with removed pads inside a part: its record follows it to the copy.
+                    if child.stripped.iter().any(|s| s.id == it.id && s.pad.is_none()) {
                         let new = id();
                         ids.insert(it.id, new);
                         it.id = new;
@@ -446,7 +446,13 @@ pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
                 out.items.push(Item { id: new, origin: it.origin.clone(), net: it.net.map(net), kind }.into());
             }
             // Inner pads removed on the board stay removed on its copies.
-            out.keepout_kinds.extend(child.keepout_kinds.iter().filter_map(|k| Some(KeepOutKinds { id: *ids.get(&k.id)?, ..k.clone() })));
+            out.keepout_kinds.extend(child.keepout_kinds.iter().filter_map(|k| {
+                let (id, owner) = match k.owner {
+                    KeepOutOwner::Component(c) => (k.id, KeepOutOwner::Component(*ids.get(&c)?)),
+                    owner => (*ids.get(&k.id)?, owner),
+                };
+                Some(KeepOutKinds { id, owner, kinds: k.kinds.clone() })
+            }));
             out.stripped.extend(child.stripped.iter().filter_map(|s| Some(Stripped { id: *ids.get(&s.id)?, ..s.clone() })));
         }
     }
