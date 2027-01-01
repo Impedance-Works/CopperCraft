@@ -20,6 +20,7 @@ mod altium_sheet_unit;
 mod altium_usb_hub;
 mod altium_writeback_warnings;
 mod bad_input_board_edit;
+mod bad_input_library;
 mod bad_input_pcb_place;
 mod bare_copper;
 mod blind_drill;

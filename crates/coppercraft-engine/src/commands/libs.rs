@@ -456,7 +456,7 @@ fn changed_library_paths(dir: &Path, pin: &LibraryPin) -> Result<BTreeSet<String
     Ok(tracked.split('\0').chain(untracked.split('\0')).filter(|path| !is_folder(path)).map(str::to_string).collect())
 }
 
-cmd!(LIB_COMMIT, "library.commit", "Commit Library", "Share the parts you made or edited in a pinned library (library.create_part with `library`, or part.save of one of its parts): commits its .cclib files and the 3D models they name in the checkout with `message` (default lists the parts), pushes the commit to the repository's branch (`branch`, default its default branch) and moves the project's pin to it, so every project that updates the library gets the parts. `models` lists the model files in the commit; `models_missing` those that are not there, are no STEP file or lie outside the checkout, so others will not have them. Refused, changing nothing, when there is nothing to commit, when the repository has newer commits than the pin (library.update with apply first; your edits stay), or when git cannot push. An address that was not added or agreed to on this computer is refused before anything is contacted, as in library.update: when the user says yes to it, give exactly that address as `approve_address`.", edits: true, effect: Files,
+cmd!(LIB_COMMIT, "library.commit", "Commit Library", "Share the parts you made or edited in a pinned library (library.create_part with `library`, or part.save of one of its parts): commits its .cclib files and the 3D models they name in the checkout with `message` (default lists the parts), pushes the commit to the repository's branch (`branch`, default its default branch) and moves the project's pin to it, so every project that updates the library gets the parts. `models` lists the model files in the commit; `models_missing` those that are not there, are no STEP file or lie outside the checkout, so others will not have them. Refused, changing nothing, when there is nothing to commit, when a library file cannot be read, when the repository has newer commits than the pin (library.update with apply first; your edits stay), or when git cannot push. An address that was not added or agreed to on this computer is refused before anything is contacted, as in library.update: when the user says yes to it, give exactly that address as `approve_address`.", edits: true, effect: Files,
     example: json!({"name": "team-parts", "message": "Add USB2514B-I/M2"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -1316,6 +1316,46 @@ mod tests {
         assert_eq!(u.library.get("TEAM-R1").unwrap().mpn, "R-ONE-B");
         assert_eq!(u.library.get("TEAM-R2").unwrap().mpn, "R-TWO-B");
         assert!(u.library_clashes.is_empty(), "{:?}", u.library_clashes);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn an_update_whose_old_pin_has_no_library_file_refuses() {
+        let (root, work) = remote("missing-old");
+        let url = root.join("team.git").to_string_lossy().to_string();
+        let mut s = crate::session();
+        s.cache = root.join("cache");
+        s.run("library.add", json!({"name": "team", "url": url, "path": "parts.cclib"})).unwrap();
+        let old_rev = s.project.libraries[0].rev.clone();
+        sh(&work, &["rm", "-q", "parts.cclib"]);
+        sh(&work, &["commit", "-q", "-m", "remove library"]);
+        sh(&work, &["push", "-q", "origin", "HEAD:main"]);
+        s.project.libraries[0].rev = git_out(&work, &["rev-parse", "HEAD"]);
+        let e = s.run("library.update", json!({"name": "team", "rev": old_rev})).unwrap_err().to_string();
+        assert!(e.contains("no `parts.cclib`"), "{e}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_pinned_part_may_share_an_id_with_a_project_part_and_names_the_clash() {
+        let (root, _) = remote("pinned-clash");
+        let url = root.join("team.git").to_string_lossy().to_string();
+        let proj = root.join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        let mut s = crate::session();
+        s.cache = root.join("cache");
+        s.run("project.save", json!({"path": proj.join("p.ccprj")})).unwrap();
+        s.run("library.add", json!({"name": "team", "url": url, "path": "parts.cclib"})).unwrap();
+        let mut ours = soic8("OURS-LDO");
+        ours["id"] = json!("SHARED-ID");
+        s.run("library.create_part", ours).unwrap();
+        let mut theirs = soic8("THEIRS-LDO");
+        theirs["id"] = json!("SHARED-ID");
+        theirs["library"] = json!("team");
+        let r = s.run("library.create_part", theirs).unwrap();
+        assert_eq!(r["id"], "SHARED-ID", "{r}");
+        assert!(r["warnings"].to_string().contains("SHARED-ID") && r["warnings"].to_string().contains("team"), "{r}");
+        assert!(s.project_parts.contains(&"SHARED-ID".to_string()));
         std::fs::remove_dir_all(root).ok();
     }
 }
