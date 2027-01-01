@@ -201,6 +201,25 @@ fn a_keepout_for_some_kinds_only_cuts_the_copper_it_forbids() {
     assert!(!fills(None), "a keepout for everything keeps the pour out");
 }
 
+// A placed footprint keeps its library's item ids, so its keepout can have the id of a board keepout
+// whose kinds an import recorded.
+#[test]
+fn a_footprint_keepout_does_not_take_the_kinds_of_a_board_keepout_with_its_id() {
+    use coppercraft_model::pcb::{Component, Footprint, KeepOutKinds, KeptOut};
+    let square = |x: f64| coppercraft_geom::Polygon::new(vec![pt(mm(x), mm(4.0)), pt(mm(x + 2.0), mm(4.0)), pt(mm(x + 2.0), mm(6.0)), pt(mm(x), mm(6.0))]);
+    let keepout = |x| Kind::Region { layer: Layer::Copper(0), polygon: square(x), kind: RegionKind::KeepOut };
+    let mut b = plain();
+    let pour = add_pour(&mut b, Layer::Copper(0), Some(NetId(0)), pt(0, 0), pt(mm(20.0), mm(10.0)));
+    track(&mut b, Layer::Copper(0), Some(NetId(0)), pt(mm(1.0), mm(1.0)), pt(mm(19.0), mm(1.0)), mm(0.2));
+    let id = next_id(&b);
+    b.items.push(Item { id, origin: None, net: None, kind: keepout(3.0) }.into());
+    b.keepout_kinds = vec![KeepOutKinds { id, kinds: vec![KeptOut::Via] }];
+    let footprint = Footprint { items: vec![Item { id, origin: None, net: None, kind: keepout(0.0) }], ..Default::default() };
+    b.components.push(Component { id: Id(id.0 + 1), origin: None, designator: "U1".into(), placement: coppercraft_model::geom::BoardPlacement { at: pt(mm(12.0), 0), ..Default::default() }, footprint, params: vec![], unique_id: String::new(), locked: false, part: String::new() }.into());
+    repour_all(&mut b).unwrap();
+    assert!(!inside(stored(&b, pour), pt(mm(13.0), mm(5.0))), "the part's keepout keeps the pour out");
+}
+
 #[test]
 fn narrow_sliver_is_removed() {
     // A pour 10 x 10 mm on net A with a B track running 0.4 mm inside its top edge: the strip
