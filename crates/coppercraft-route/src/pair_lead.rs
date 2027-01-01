@@ -3,7 +3,7 @@
 
 use crate::index::{Field, Index, Ob, Wall};
 use crate::pair_ends::mid;
-use crate::pair_shape::{SQUARE, along, clean, half_pitch, unit};
+use crate::pair_shape::{SQUARE, along, clean, half_pitch, step, unit};
 use crate::shove::length;
 use crate::{Corner, search};
 use coppercraft_drc::Info;
@@ -72,6 +72,18 @@ pub(crate) struct Lead {
     pub in_line: bool,
 }
 
+impl Lead {
+    /// Where the pair, half its pitch being `s`, sets off for `to`: at `e`, or before that when it
+    /// would run past `to` and have to come back.
+    pub fn off(&self, to: Point, s: f64) -> Point {
+        let u = unit(self.g, self.e);
+        let v = to - self.g;
+        let (on, over) = (v.x as f64 * u.0 + v.y as f64 * u.1, v.y as f64 * u.0 - v.x as f64 * u.1);
+        let free = on - over.abs();
+        if free <= 0.0 || free >= self.g.distance(self.e) { self.e } else { along(self.g, u, free.max(AFTER * s)) }
+    }
+}
+
 /// Where a pair comes from (or goes to) as it nears two ends that lie in line with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Toward {
@@ -96,9 +108,15 @@ impl Toward {
     }
 }
 
+/// How far the pair goes on, in half pitches, from where it comes together to a bend of 45 degrees.
+pub(crate) const AFTER: f64 = 0.45;
+
+/// A direction to leave in, and whether it is one of the [`COMPASS`].
+type Dir = ((f64, f64), bool);
+
 /// The two ways from `a` to `b` with one 45 degree bend, seen along `u`: straight first, then
 /// slanted first.
-fn bends(a: Point, b: Point, u: (f64, f64), compass: bool) -> Vec<Vec<Point>> {
+fn bends(a: Point, b: Point, (u, compass): Dir) -> Vec<Vec<Point>> {
     if compass {
         let mut c = search::corner_paths(a, b, Corner::D45);
         c.reverse();
@@ -114,8 +132,9 @@ fn bends(a: Point, b: Point, u: (f64, f64), compass: bool) -> Vec<Vec<Point>> {
 
 /// A track from `a` to `b`, arriving along `u`: with one bend, straight when that is short, or
 /// (`walk`) around what is in the way, and clean as it goes on to `on`. Best it does not turn by more
-/// than 45 degrees as it arrives. Err(true): there is a way around, but it is not clean.
-fn track(f: &Field, a: Point, [b, on]: [Point; 2], u: (f64, f64), compass: bool, walk: bool) -> Result<Vec<Point>, bool> {
+/// than 45 degrees as it arrives, nor makes a step of less than `small`. Err(true): there is a way around, but it is not clean.
+fn track(f: &Field, a: Point, [b, on]: [Point; 2], dir: Dir, walk: bool, small: Coord) -> Result<Vec<Point>, bool> {
+    let u = dir.0;
     let turn = |p: &[Point]| {
         let n = p.len();
         let d = unit(p[n - 2], p[n - 1]);
@@ -126,8 +145,8 @@ fn track(f: &Field, a: Point, [b, on]: [Point; 2], u: (f64, f64), compass: bool,
     if a == b {
         return Ok(vec![a]);
     }
-    let mut ways = bends(a, b, u, compass);
-    ways.sort_by_key(|p| turn(p) < 0.5);
+    let mut ways = bends(a, b, dir);
+    ways.sort_by_key(|p| (turn(p) < 0.5, step(&[p, &[on][..]].concat(), small).is_some()));
     // At an angle of its own only as far as it is still at the pad.
     if a.distance(b) <= 2.0 * f.width as f64 {
         ways.push(vec![a, b]);
@@ -148,17 +167,17 @@ fn track(f: &Field, a: Point, [b, on]: [Point; 2], u: (f64, f64), compass: bool,
 
 /// Both tracks to their sides of `g`: the positive first, and if the other then has no way, the
 /// other first. `near`: that one first instead. Err as in [`track`].
-fn both(lane: &Lane, ends: [Point; 2], to: [[Point; 2]; 2], u: (f64, f64), compass: bool, walk: bool, near: usize) -> Result<[Vec<Point>; 2], bool> {
+fn both(lane: &Lane, ends: [Point; 2], to: [[Point; 2]; 2], dir: Dir, walk: bool, small: Coord, near: usize) -> Result<[Vec<Point>; 2], bool> {
     for first in [near, 1 - near] {
         let second = 1 - first;
-        let a = match track(&lane.track(first, lane.walls), ends[first], to[first], u, compass, walk) {
+        let a = match track(&lane.track(first, lane.walls), ends[first], to[first], dir, walk, small) {
             Ok(a) => a,
             Err(false) => continue,
             bent => return bent.map(|_| Default::default()),
         };
         let mut walls = lane.walls.to_vec();
         walls.extend(lane.wall(first, &a));
-        match track(&lane.track(second, &walls), ends[second], to[second], u, compass, walk) {
+        match track(&lane.track(second, &walls), ends[second], to[second], dir, walk, small) {
             Err(false) => {}
             b => return b.map(|b| if first == 0 { [a, b] } else { [b, a] }),
         }
@@ -170,26 +189,30 @@ fn both(lane: &Lane, ends: [Point; 2], to: [[Point; 2]; 2], u: (f64, f64), compa
 /// coming together as near the pads as there is room, but not nearer than `gather`. With `hard` a
 /// track may also walk around things on its way, and the two may change sides by passing around
 /// each other's pad. With `toward` only the ways straight out of two ends in line with it, the
-/// further track around the nearer end.
-pub(crate) fn leads(lane: &Lane, ends: [Point; 2], gather: Coord, hard: bool, toward: Option<Toward>) -> Vec<Lead> {
+/// further track around the nearer end. `turned`: the pads stand at an angle off the 45s, and the way
+/// square to them is as good as any. `line`: only the ways where the pair then runs straight to there,
+/// coming together in front of it instead of half way between the two ends.
+pub(crate) fn leads(lane: &Lane, ends: [Point; 2], gather: Coord, hard: bool, toward: Option<Toward>, (turned, line): (bool, Option<Point>)) -> Vec<Lead> {
     let s = half_pitch(lane.width, lane.gap);
     let (v, m) = (ends[1] - ends[0], mid(ends));
     let h = v.length() / 2.0;
     if h < 1.0 {
         return vec![];
     }
-    let mut dirs: Vec<((f64, f64), bool)> = COMPASS.iter().map(|&(x, y)| (unit(Point::default(), pt(x * 1_000_000, y * 1_000_000)), true)).collect();
+    // Told where to come together, the tracks keep apart until there.
+    let small = if gather > 0 { 0 } else { lane.width };
+    let mut dirs: Vec<Dir> = COMPASS.iter().map(|&(x, y)| (unit(Point::default(), pt(x * 1_000_000, y * 1_000_000)), true)).collect();
     let axis = unit(ends[0], ends[1]);
     if !dirs.iter().any(|(d, _)| (d.0 * axis.0 + d.1 * axis.1).abs() < 1e-3) {
         dirs.extend([((-axis.1, axis.0), false), ((axis.1, -axis.0), false)]);
     }
     let none = |o: &Ob| (lane.skip)(o) || o.net.is_some_and(|n| lane.nets.contains(&n));
     let fat = Field::new(lane.ix, lane.layer, 2 * lane.width + lane.gap, lane.infos[0], Some(lane.nets[0]), &none, lane.walls);
-    let step = (s / 2.0).max(50_000.0);
+    let pace = (s / 2.0).max(50_000.0);
     let mut out = vec![];
     for (u, compass) in dirs {
-        // Square to the two ends, where that is off the 45s, only when no other way has room.
-        if !compass && !out.is_empty() {
+        // Square to two ends that only happen to lie like that when no other way has room.
+        if !compass && !turned && (line.is_some() || !out.is_empty()) {
             break;
         }
         // How much of the spacing lies across the direction; the sign says which side is which.
@@ -209,20 +232,41 @@ pub(crate) fn leads(lane: &Lane, ends: [Point; 2], gather: Coord, hard: bool, to
             let off = |end: Point, side: f64| (end.x - m.x) as f64 * n.0 + (end.y - m.y) as f64 * n.1 - side;
             let near = usize::from(in_line && (v.x as f64 * u.0 + v.y as f64 * u.1) > 0.0);
             // No bend but the ones at the pads, where the pair stands in front of them.
-            let on = toward.filter(|t| t.fixed).map(|t| off(t.at, 0.0)).filter(|o| o.abs() <= h);
-            let shifts = if let Some(on) = on {
+            let on_line = toward.filter(|t| t.fixed).map(|t| t.at).or(line).map(|p| off(p, 0.0)).filter(|o| o.abs() <= if in_line { h } else { 2.0 * h });
+            let ahead = |p: Point| (p.x - m.x) as f64 * u.0 + (p.y - m.y) as f64 * u.1;
+            // As far as the track that has to move over most needs for that, and before the pointer.
+            let (nearest, last) = match line.zip(on_line) {
+                Some((p, o)) => ((0..2).map(|i| ahead(ends[i]) + (off(ends[i], if i == 0 { side } else { -side }) - o).abs()).fold(0.0, f64::max), ahead(p) - AFTER * s),
+                None if line.is_some() => continue,
+                None => (nearest, f64::MAX),
+            };
+            let mut shifts = if let Some(on) = on_line {
                 vec![on]
             } else if hard || in_line { vec![0.0, off(ends[0], side), off(ends[1], -side)] } else { vec![0.0] };
             let mut from = vec![0; shifts.len()];
-            for (k, i) in (0..24).flat_map(|k| (0..shifts.len()).map(move |i| (k, i))) {
+            // A way with a small step in it, used if a little further on there is none without.
+            let mut spare: Option<(usize, Lead)> = None;
+            let (mut k, mut next) = (0, 0);
+            while k < 24 && spare.as_ref().is_none_or(|s| k < s.0 + 4) {
+                let (at, i) = (k, next);
+                next += 1;
+                if i >= shifts.len() {
+                    (k, next) = (k + 1, 0);
+                    continue;
+                }
+                let k = at;
                 if k < from[i] {
                     continue;
                 }
                 // Out of time for this move: what was found so far has to do.
                 if lane.ix.spent() {
+                    out.extend(spare.map(|s| s.1));
                     return out;
                 }
-                let t = nearest.max(gather as f64) + k as f64 * step;
+                let t = nearest.max(gather as f64) + k as f64 * pace;
+                if t > last {
+                    break;
+                }
                 let (m, shift) = (along(m, n, shifts[i]), shifts[i]);
                 let (g, e) = (along(m, u, t), along(m, u, t + s + 10_000.0));
                 if !fat.clear(g, e) {
@@ -239,7 +283,7 @@ pub(crate) fn leads(lane: &Lane, ends: [Point; 2], gather: Coord, hard: bool, to
                         continue;
                     }
                     walks += 1;
-                    both(lane, ends, [[to[0], on[0]], [to[1], on[1]]], u, compass, walk && walks <= if in_line { 8 } else { 3 }, near)
+                    both(lane, ends, [[to[0], on[0]], [to[1], on[1]]], (u, compass), walk && walks <= if in_line { 8 } else { 3 }, small, near)
                 };
                 let paths = match paths {
                     Ok(p) => p,
@@ -257,9 +301,23 @@ pub(crate) fn leads(lane: &Lane, ends: [Point; 2], gather: Coord, hard: bool, to
                     continue;
                 }
                 let len = length(&paths[0]).max(length(&paths[1]));
-                out.push(Lead { g, e, left, paths, len, in_line });
-                break;
+                let small = (0..2).find_map(|i| step(&whole(i), small));
+                let lead = Lead { g, e, left, paths, len, in_line };
+                let Some(d) = small else {
+                    spare = None;
+                    out.push(lead);
+                    break;
+                };
+                // With the pair that much to the side this track runs straight, and the other takes
+                // the step on its pad.
+                let aside = shift - (d.x as f64 * n.0 + d.y as f64 * n.1);
+                if on_line.is_none() && shifts.len() < 6 && shifts.iter().all(|s| (s - aside).abs() > 100.0) {
+                    shifts.push(aside);
+                    from.push(k);
+                }
+                spare.get_or_insert((k, lead));
             }
+            out.extend(spare.map(|s| s.1));
         }
     }
     out

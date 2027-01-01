@@ -84,6 +84,111 @@ fn two_pads_not_quite_in_line_start_with_clean_corners() {
     assert!(bad.is_empty(), "{}: {bad:#?}", bad.len());
 }
 
+/// How far the two tracks run back on themselves, and the small steps to one side in them.
+fn wasted(c: &PairProposal) -> (f64, usize) {
+    let line = |t: &[Seg]| t.iter().map(|s| s.a).chain(t.last().map(|s| s.b)).collect::<Vec<_>>();
+    let both = [line(&c.pos.tracks), line(&c.neg.tracks)];
+    let steps = both.iter().filter(|p| crate::pair_shape::step(p, c.pos.tracks.first().map_or(0, |t| t.width)).is_some()).count();
+    (both.iter().map(|p| crate::pair_shape::detour(p)).fold(0.0, f64::max), steps)
+}
+
+/// Two vias neither level nor at 45 degrees to each other, all open around them, and the pointer on
+/// rings around both.
+#[test]
+fn a_start_in_the_open_goes_straight_for_the_pointer() {
+    let (mut bad, mut seen) = (vec![], 0);
+    for ends in [[p(16.41, 10.26), p(15.0, 10.0)], [p(15.0, 10.0), p(16.41, 10.26)], [p(15.1, 8.72), p(15.0, 10.0)], [p(15.0, 11.2), p(15.6, 10.1)]] {
+        let mut b = bare();
+        ends.iter().enumerate().for_each(|(i, e)| round(&mut b, i as u32, *e, 0.4));
+        for ring in [0.9, 1.5, 2.5, 4.0] {
+            for k in 0..48 {
+                let a = f64::from(k) * std::f64::consts::TAU / 48.0;
+                let at = crate::pair_ends::mid(ends) + p(ring * a.cos(), ring * a.sin());
+                let opts = SteerOptions { width: Some(mm(0.089)), gap: Some(mm(0.179)), ..Default::default() };
+                let mut r = InteractivePair::start(&b, &PairStart::At(ends[0]), Some(Layer::Copper(0)), opts).unwrap();
+                let c = r.move_to(at);
+                let (back, steps) = wasted(&c);
+                seen += 1;
+                // In line with the two, the further track has to come round the nearer via.
+                let axis = ends[1] - ends[0];
+                let along = (axis.dot(at - crate::pair_ends::mid(ends)) as f64).abs() / axis.length() / (ring * 1e6);
+                // Nearer than the two are to each other, there is no room to come together in front of it.
+                let most = if along > 0.7 { 1.2e6 } else if ring * 1e6 < axis.length() { 0.65e6 } else { 0.1e6 };
+                // The further track passes the nearer via a little beside the line to the pointer.
+                let steps = if along > 0.99 { 0 } else { steps };
+                let list = ugly(&c, false, 0.2e6);
+                if !list.is_empty() || steps > 0 || back > most || c.pos.tracks.is_empty() {
+                    bad.push(format!("{ends:?} {ring} {}: back {back:.0} along {along:.2} steps {steps} reached {} {list:?} {:?}", k as f64 * 7.5, c.reached, [&c.pos.tracks, &c.neg.tracks].map(|t| t.iter().map(|s| s.a).chain(t.last().map(|s| s.b)).map(|q| (q.x / 1000, q.y / 1000)).collect::<Vec<_>>())));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} of {seen}: {bad:#?}", bad.len());
+}
+
+/// Two pads one behind the other in line with the pair: the further track passes the nearer pad, and
+/// where it joins the pair there is no step narrower than the track.
+#[test]
+fn a_finish_on_pads_in_line_has_no_small_step() {
+    let mut bad = vec![];
+    for size in [0.5, 0.508, 0.52, 0.6] {
+        let mut b = bare();
+        for r in b.rules.iter_mut().filter(|r| matches!(r.kind(), RuleKind::Clearance)) {
+            r.set("GAP", "0.254mm");
+            r.set("GENERICCLEARANCE", "0.254mm");
+        }
+        for (net, x) in [(0, 20.0), (1, 21.016)] {
+            round(&mut b, net, p(x, 12.0), size);
+        }
+        for (net, y) in [(0, 6.0), (1, 7.016)] {
+            round(&mut b, net, p(8.0, y), size);
+        }
+        for via in [p(14.0, 7.5), p(15.0, 9.0), p(13.0, 5.0)] {
+            let opts = SteerOptions { width: Some(mm(0.254)), gap: Some(mm(0.254)), ..Default::default() };
+            let mut r = InteractivePair::start(&b, &PairStart::At(p(8.0, 6.0)), Some(Layer::Copper(0)), opts).unwrap();
+            r.aim(via);
+            r.fix();
+            let c = r.aim(p(20.0, 12.0));
+            let list = ugly(&c, true, 0.51e6);
+            if !r.landing() || wasted(&c).1 > 0 || !list.is_empty() {
+                bad.push(format!("{size} {via:?} lands {} {list:?} {:?}", r.landing(), [&c.pos.tracks, &c.neg.tracks].map(|t| t.iter().map(|s| s.a).chain(t.last().map(|s| s.b)).map(|q| (q.x / 1000, q.y / 1000)).collect::<Vec<_>>())));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}: {bad:#?}", bad.len());
+}
+
+/// Side by side pads and the pointer a little above them: no track dips in first to go up after.
+#[test]
+fn a_start_beside_the_pointer_does_not_dip() {
+    let mut b = bare();
+    for (net, y) in [(0, 10.0), (1, 11.626)] {
+        round(&mut b, net, p(5.0, y), 0.8);
+    }
+    for up in [-1.3, -0.8, -0.3, 0.3, 0.8, 1.3] {
+        let opts = SteerOptions { width: Some(mm(0.4)), gap: Some(mm(0.4)), ..Default::default() };
+        let mut r = InteractivePair::start(&b, &PairStart::At(p(5.0, 10.0)), Some(Layer::Copper(0)), opts).unwrap();
+        let c = r.move_to(p(17.2, 10.813 + up));
+        assert!(c.reached, "{up}");
+        assert!(wasted(&c).0 < 0.35e6, "{up}: {:?} {:?} {:?}", wasted(&c), c.pos.tracks, c.neg.tracks);
+    }
+}
+
+/// A part turned by 30 degrees: the pair leaves square to its pads, as they stand.
+#[test]
+fn a_turned_part_starts_square_to_its_pads() {
+    let mut b = bare();
+    let (sin, cos) = 30f64.to_radians().sin_cos();
+    let at = |x: f64, y: f64| p(15.0 + x * cos - y * sin, 10.0 + x * sin + y * cos);
+    for (net, y) in [(0, -0.25), (1, 0.25)] {
+        add(&mut b, net, Kind::Pad(Pad { name: "1".into(), at: at(0.0, y), angle: 30.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: p(1.2, 0.3), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) }));
+    }
+    let mut r = InteractivePair::start(&b, &PairStart::At(at(0.0, -0.25)), Some(Layer::Copper(0)), opts(Mode::Walkaround)).unwrap();
+    let c = r.move_to(at(5.0, 0.0));
+    let on = |t: &[Seg]| t.iter().any(|s| { let v = s.b - s.a; (v.x as f64 * sin - v.y as f64 * cos).abs() < 0.02 * v.length() });
+    assert!(on(&c.pos.tracks) && on(&c.neg.tracks), "{:?} {:?}", c.pos.tracks, c.neg.tracks);
+}
+
 /// Small numbers that look random and are the same on every run.
 struct Dice(u64);
 impl Dice {

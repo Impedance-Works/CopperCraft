@@ -6,14 +6,15 @@ use crate::live_pair::{Goal, Head, InteractivePair, LeadKey, Run};
 use crate::pair_lead::{Lane, Lead, Toward, leads};
 use crate::pair_ends::mid;
 use crate::pair_path::joined;
-use crate::pair_shape::{along, clean, flat, half_pitch, turns, unit};
+use crate::pair_shape::{along, clean, detour, flat, half_pitch, turns, unit};
 use crate::search::{self, Piece};
 use crate::shove::DEPTH;
 use crate::{Corner, ItemRef, Mode, NewVia, Pushed};
 use coppercraft_drc::world::Shape;
 use coppercraft_geom::{Coord, Point};
 use coppercraft_model::pcb;
-use std::collections::HashSet;
+use std::cell::OnceCell;
+use std::collections::{HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
@@ -159,9 +160,10 @@ impl InteractivePair {
         walls.extend(self.own_copper());
         walls.extend(self.goal_vias(goal));
         let gone = |o: &Ob| o.src.is_some_and(|s| self.st.moved.items.contains(&s));
-        let all = |_: &Ob| true;
+        // Through everything, but not through each other's pads.
+        let others = |o: &Ob| o.net != Some(self.pair.pos) && o.net != Some(self.pair.neg);
         if self.opts.mode == Mode::Ignore {
-            let mut head = self.steer(goal, &Way { skip: &all, walls: &[], stuck: vec![] });
+            let mut head = self.steer(goal, &Way { skip: &others, walls: &[], stuck: vec![] });
             let lane = self.lane(&head.run, &gone, &walls);
             let mut hits = vec![];
             for (i, list) in self.pieces(&head.run).iter().flatten().enumerate() {
@@ -244,7 +246,7 @@ impl InteractivePair {
         if let Some(l) = self.cache.borrow().get(&key) {
             return l.clone();
         }
-        let find = || Rc::new(leads(&Lane { sag: 0, ..self.lane(run, way.skip, way.walls) }, ends, gather, hard, toward));
+        let find = || Rc::new(leads(&Lane { sag: 0, ..self.lane(run, way.skip, way.walls) }, ends, gather, hard, toward, (self.turned(ends), None)));
         // Most clicks need this once, and every move after it. Were it part of the first move, it
         // would be cut short there, and on each move after that again. What is pushed away differs
         // from move to move, so that is part of each.
@@ -262,6 +264,11 @@ impl InteractivePair {
             self.cache.borrow_mut().insert(key, l.clone());
         }
         l
+    }
+
+    /// One of `ends` is a pad at an angle off the 45s.
+    fn turned(&self, ends: [Point; 2]) -> bool {
+        self.own.iter().any(|o| o.turned && ends.contains(&o.at))
     }
 
     /// What stands on the board for `way`, as a hash.
@@ -283,30 +290,55 @@ impl InteractivePair {
         // Where the pair is as it nears the ends it starts from, and those it finishes on.
         let out_to = Toward::of(run.ends, target, false);
         let from = run.centre.last().copied().unwrap_or(mid(run.ends));
-        let mut best: Option<Head> = None;
+        let mut best: Option<(f64, Head)> = None;
+        // The less the better: how far the tracks run back on themselves, and what is missing to the
+        // target. A way that is no nearer than the start is none.
+        let score = |h: &Head| {
+            let short = if h.reached { 0.0 } else { h.end.distance(target) };
+            let none = match goal {
+                Goal::Ends(_) => !h.reached,
+                Goal::At(p) => !h.reached && short >= self.st.end.distance(p),
+            };
+            self.wasted(&h.run) + 3.0 * short + if none { 1e12 } else { 0.0 }
+        };
         'ways: for hard in [false, true] {
             let at = |ends, toward: Option<Toward>| [Some(self.leads(run, ends, way, (gather, hard), None)), toward.map(|t| self.leads(run, ends, way, (gather, false), Some(t)))];
             let outs = run.centre.is_empty().then(|| at(run.ends, out_to));
             let ins = if let Goal::Ends(e) = goal { Some(at(e, Toward::of(e, from, true))) } else { None };
-            for (out, into) in self.ways(run, outs.as_ref(), ins.as_ref(), target).into_iter().take(TRIES) {
+            let mut ways: VecDeque<_> = self.ways(run, outs.as_ref(), ins.as_ref(), target).into_iter().take(TRIES).collect();
+            // Instead of a way that runs to one side and back: straight to the pointer, where the
+            // pair can come together in front of it. Looked for when it is wanted.
+            let mut ahead = outs.is_some() && !hard && matches!(goal, Goal::At(_));
+            let line = OnceCell::new();
+            while let Some((out, into)) = ways.pop_front() {
                 let head = self.leg(run, out, into, target, way);
-                if head.reached {
-                    // Never over its own copper: that is no way at all.
-                    if self.doubles(&head.run) {
-                        continue;
-                    }
+                // Never over its own copper: that is no way at all.
+                if head.reached && self.doubles(&head.run) {
+                    continue;
+                }
+                let score = score(&head);
+                if head.reached && score < run.width as f64 {
                     return head;
                 }
-                if best.as_ref().is_none_or(|b| head.end.distance(target) < b.end.distance(target)) {
-                    best = Some(head);
+                if best.as_ref().is_none_or(|b| score < b.0) {
+                    best = Some((score, head));
                 }
                 if self.r.ix.spent() {
                     break 'ways;
                 }
+                if std::mem::take(&mut ahead) {
+                    let lane = Lane { sag: 0, ..self.lane(run, way.skip, way.walls) };
+                    let found = line.get_or_init(|| [Some(Rc::new(leads(&lane, run.ends, gather, false, None, (self.turned(run.ends), Some(target))))), None]);
+                    self.ways(run, Some(found), None, target).into_iter().rev().for_each(|w| ways.push_front(w));
+                }
             }
-            if matches!(goal, Goal::At(_)) && best.is_some() {
+            if best.as_ref().is_some_and(|b| b.1.reached || matches!(goal, Goal::At(_))) {
                 break;
             }
+        }
+        let best = best.map(|b| b.1);
+        if let Some(head) = best.clone().filter(|b| b.reached) {
+            return head;
         }
         if self.r.ix.spent() {
             self.r.ix.allow(Some(LAST));
@@ -344,6 +376,13 @@ impl InteractivePair {
         };
         // Apart is worse than together, but in line with the ends it is no way round.
         let apart = |l: Option<&Lead>| l.map_or(0.0, |l| l.len * if l.in_line { 1.0 } else { 1.5 });
+        // Where each track runs past a way out or in, from the pads.
+        let lanes = |l: &Lead, to: Point| {
+            let d = unit(l.g, l.e);
+            let side = (-d.1, d.0);
+            let on = |k: f64| along(l.off(to, s), side, if l.left { k } else { -k });
+            [[&l.paths[0][..], &[on(s)]].concat(), [&l.paths[1][..], &[on(-s)]].concat()]
+        };
         let n = run.centre.len();
         let mut list = vec![];
         let all = |l: Option<&'a Leads>| l.map_or(vec![None], |l| l.iter().flatten().flat_map(|l| l.iter()).map(Some).collect());
@@ -363,6 +402,17 @@ impl InteractivePair {
                 if let Some(i) = into {
                     cost += turn(unit(i.e, i.g), at, i.e);
                 }
+                // No track runs off to where it then has to come back from, if another way spares that.
+                let (a, b) = (out.map(|l| lanes(l, to)), into.map(|l| lanes(l, l.e)));
+                for i in 0..2 {
+                    let mut path = a.as_ref().map_or(vec![at], |a| a[i].clone());
+                    let off = path[path.len() - 1] - out.map_or(at, |l| l.off(to, s));
+                    match &b {
+                        Some(b) => path.extend(b[i].iter().rev()),
+                        None => path.push(target + off),
+                    }
+                    cost += 2.0 * detour(&path);
+                }
                 list.push((cost, out, into));
             }
         }
@@ -374,7 +424,8 @@ impl InteractivePair {
     fn leg(&self, from: &Run, out: Option<&Lead>, into: Option<&Lead>, target: Point, way: &Way) -> Head {
         let mut run = from.clone();
         if let Some(l) = out {
-            (run.lead, run.centre, run.left) = (Some(l.clone()), vec![l.g, l.e], l.left);
+            let to = into.map_or(target, |i| i.e);
+            (run.lead, run.centre, run.left) = (Some(l.clone()), vec![l.g, l.off(to, half_pitch(run.width, run.gap))], l.left);
         }
         let to = into.map_or(target, |i| i.e);
         let nets = [Some(self.pair.pos), Some(self.pair.neg)];
@@ -550,6 +601,11 @@ impl InteractivePair {
             return head(best);
         }
         head(upto(set_off, 0.0))
+    }
+
+    /// How far the two tracks of a run go back on themselves.
+    fn wasted(&self, run: &Run) -> f64 {
+        self.pieces(run).map_or(0.0, |p| joined(p).iter().map(|p| detour(p)).sum())
     }
 
     /// Both tracks of a run look right and keep clear of everything and of each other. `placed` is a

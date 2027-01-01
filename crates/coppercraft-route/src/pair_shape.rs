@@ -42,6 +42,20 @@ pub(crate) fn clean(path: &[Point], width: Coord) -> bool {
     turns(path) && segs.iter().enumerate().all(|(i, a)| segs[i + 1..].iter().all(|b| dot(a.2, b.2) > -0.7 || !near(a.0, a.1, b.0, b.1)))
 }
 
+/// The first small step to one side in a track that goes on as before, how far it moves: no more
+/// than `width`. One right at the start, on the pad, is not seen.
+pub(crate) fn step(path: &[Point], width: Coord) -> Option<Point> {
+    path.windows(4).find(|w| w[1].distance(w[2]) < width as f64 && dot(unit(w[0], w[1]), unit(w[2], w[3])) > 0.99).map(|w| w[2] - w[1])
+}
+
+/// How far a track goes back on itself, left and right and up and down: what it moves one way that
+/// it has to move the other way again.
+pub(crate) fn detour(path: &[Point]) -> f64 {
+    let Some((a, b)) = path.first().zip(path.last()) else { return 0.0 };
+    let all: Coord = path.windows(2).map(|w| (w[1].x - w[0].x).abs() + (w[1].y - w[0].y).abs()).sum();
+    (all - (b.x - a.x).abs() - (b.y - a.y).abs()) as f64
+}
+
 /// A centreline moved sideways by `s` (positive: left). None when a segment is too short for its
 /// corners, so that a track would fold back on itself.
 pub(crate) fn beside(centre: &[Point], s: f64) -> Option<Vec<Point>> {
