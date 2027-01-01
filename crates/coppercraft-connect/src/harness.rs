@@ -737,16 +737,27 @@ mod tests {
     }
 
     #[test]
+    fn a_harness_named_only_by_a_port_leaves_the_nets_as_they_are() {
+        let mut p = one_sheet();
+        {
+            let s = &mut *p.sheets[0];
+            push(s, Kind::Port(sch::Port { at: pt(mil(2500.0), mil(1500.0)), name: "SPI0".into(), io: PortIo::Bidirectional, width: mil(100.0), height: mil(100.0), vertical: false, ..Default::default() }));
+            label(s, (800.0, 1800.0), "SCK");
+        }
+        p.sheets[0].imported = 1;
+        let n = netlist(&p);
+        assert_eq!((n.net_of("R1", "2"), n.net_of("R2", "1")), (Some("SCK"), Some("SCK")), "{:#?}", n.nets);
+        assert!(!n.net_of("R3", "1").is_some_and(|net| net.starts_with("SPI0.")), "{:#?}", n.nets);
+    }
+
+    /// A net label on the harness names it, and so its signals.
+    #[test]
     fn altium_harness_nets_take_the_harness_and_entry_names() {
         let make = |imported: bool| {
             let mut p = one_sheet();
             {
                 let s = &mut *p.sheets[0];
-                for item in &mut s.items {
-                    if let Kind::SignalHarness { name, .. } = &mut item.kind {
-                        *name = "SPI0".into();
-                    }
-                }
+                label(s, (2500.0, 1500.0), "SPI0");
                 label(s, (800.0, 1800.0), "SCK");
             }
             if imported {

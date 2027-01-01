@@ -74,7 +74,9 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
     let from_altium = project.sheets_from_altium();
     let mut harness_named: HashMap<usize, (String, usize)> = HashMap::new();
     for (group, names) in &hz.names {
-        let mut list: Vec<naming::Name> = names.iter().map(|(si, s, n)| (*s, n.as_str(), *si)).collect();
+        // Only a harness that a net label (or its own name) names gives its signals their names, as
+        // on Altium's boards: one known by its ports and sheet entries alone leaves them as they are.
+        let mut list: Vec<naming::Name> = names.iter().filter(|x| x.1 == Strength::Label).map(|(si, s, n)| (*s, n.as_str(), *si)).collect();
         naming.sort(&mut list);
         if let Some(&(_, name, si)) = list.first() {
             harness_named.insert(*group, (name.to_string(), si));
