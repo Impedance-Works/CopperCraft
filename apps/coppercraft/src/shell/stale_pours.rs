@@ -12,8 +12,12 @@ use serde_json::json;
 /// and one at a time; the last count stands until the next is ready.
 #[derive(Default)]
 pub(super) struct StalePours {
-    counted: Option<(Shared<pcb::Board>, Vec<Id>)>,
-    job: Option<(Shared<pcb::Board>, Job<Vec<Id>>)>,
+    counted: Option<(Shared<pcb::Board>, Vec<Id>, Vec<Id>)>,
+    job: Option<(Shared<pcb::Board>, Job<(Vec<Id>, Vec<Id>)>)>,
+    fresh: bool,
+    /// How often the pours' order was worked out, for tests.
+    #[cfg(test)]
+    pub(super) order_work: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl StalePours {
@@ -21,11 +25,19 @@ impl StalePours {
     fn count(&mut self, b: &Shared<pcb::Board>, ctx: &egui::Context) -> &[Id] {
         if let Some(done) = self.job.as_mut().and_then(|j| j.1.poll_done()) {
             // A count that failed is not tried again on the same board.
-            self.counted = self.job.take().map(|(board, _)| (board, done.unwrap_or_default()));
+            let (stale, order) = done.unwrap_or_default();
+            self.counted = self.job.take().map(|(board, _)| (board, stale, order));
+            self.fresh = true;
         }
         if self.job.is_none() && self.counted.as_ref().is_none_or(|c| !Shared::same(&c.0, b)) {
             let board = b.clone();
-            self.job = Some((b.clone(), Job::start("Checking pours", ctx, move |_| coppercraft_pour::stale(&board))));
+            #[cfg(test)]
+            let work = self.order_work.clone();
+            self.job = Some((b.clone(), Job::start("Checking pours", ctx, move |_| {
+                #[cfg(test)]
+                work.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                coppercraft_pour::stale_and_order(&board)
+            })));
         }
         self.counted.as_ref().filter(|c| c.0.id == b.id).map_or(&[], |c| &c.1)
     }
@@ -39,6 +51,21 @@ impl StalePours {
     pub(super) fn now(&self, b: &Shared<pcb::Board>) -> Option<&[Id]> {
         self.counted.as_ref().filter(|c| Shared::same(&c.0, b)).map(|c| &c.1[..])
     }
+
+    /// The board's pours in pour order, when that was worked out for the board as it is.
+    pub(super) fn order(&self, b: &Shared<pcb::Board>) -> Option<&[Id]> {
+        self.counted.as_ref().filter(|c| Shared::same(&c.0, b)).map(|c| &c.2[..])
+    }
+
+    /// Whether the pours of `b` are being checked now.
+    pub(super) fn pending(&self, b: &Shared<pcb::Board>) -> bool {
+        self.job.as_ref().is_some_and(|j| Shared::same(&j.0, b))
+    }
+
+    /// Whether a check just finished, so what shows its result is worked out again.
+    pub(super) fn took(&mut self) -> bool {
+        std::mem::take(&mut self.fresh)
+    }
 }
 
 impl Shell {
@@ -46,6 +73,9 @@ impl Shell {
         let Some(board) = self.command_board() else { return };
         let Some(b) = self.session.project.boards.get(board) else { return };
         let stale: Vec<Id> = self.stale_pours.count(b, ui.ctx()).to_vec();
+        if self.stale_pours.took() {
+            self.pn.props = None;
+        }
         if let Some(old) = self.stale_pours.now(b) {
             self.poly.poured(old);
         }
@@ -202,6 +232,81 @@ mod tests {
         let said = ask("command.script", json!({"steps": [{"command": "pcb.route.interactive", "params": route("20mm", "25mm")}]}));
         assert_eq!(said["results"][0]["stale_pours"], json!([pour]));
         assert!(s.session.watches_pours, "the window's own edits still skip it");
+    }
+
+    #[test]
+    fn stale_marks_follow_an_edit_an_undo_and_a_repour() {
+        let ctx = egui::Context::default();
+        let (mut s, track) = board(&ctx);
+        s.jobs.wait_not_at_all();
+        let pour = s.session.project.boards[0].items.iter().find(|i| matches!(i.kind, pcb::Kind::Pour(_))).unwrap().id.0;
+        let drc_flags = |s: &mut Shell| -> usize {
+            let v = s.session.run("pcb.drc", json!({"board": 0})).unwrap();
+            v["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == "pour_out_of_date").count()
+        };
+        s.session.run("edit.select", json!({"items": [Sel::Board { board: 0, id: track }]})).unwrap();
+        s.dispatch("edit.delete");
+        assert_eq!(count(&ctx, &mut s).as_deref(), Some("Pours out of date: 1"));
+        assert!(s.stale_pours.has(&s.session.project.boards[0], pour));
+        assert_eq!(drc_flags(&mut s), 1);
+        s.dispatch("edit.undo");
+        assert_eq!(count(&ctx, &mut s), None);
+        assert!(!s.stale_pours.has(&s.session.project.boards[0], pour));
+        assert_eq!(drc_flags(&mut s), 0);
+        s.dispatch("edit.redo");
+        assert_eq!(count(&ctx, &mut s).as_deref(), Some("Pours out of date: 1"));
+        s.dispatch("pcb.tools.polygon_pours.repour_modified");
+        bar(&ctx, &mut s, vec![]);
+        assert_eq!(count(&ctx, &mut s), None);
+        assert!(!s.stale_pours.has(&s.session.project.boards[0], pour));
+        assert_eq!(drc_flags(&mut s), 0);
+    }
+
+    #[test]
+    fn stale_order_is_worked_out_once_over_frames_and_a_panel_click() {
+        let ctx = egui::Context::default();
+        let mut s = Shell::new(&ctx, None);
+        let mut run = |id: &str, v| s.session.run(id, v).unwrap();
+        run("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["40mm", "30mm"]}));
+        for i in 0..12 {
+            let (x0, x1) = (format!("{}mm", 1 + i * 3), format!("{}mm", 3 + i * 3));
+            run("pcb.pour.add", json!({"board": 0, "layer": 0, "net": format!("POUR{i}"), "points": [[x0.as_str(), "1mm"], [x1.as_str(), "1mm"], [x1.as_str(), "29mm"], [x0.as_str(), "29mm"]], "settings": {"remove_islands": false}}));
+        }
+        run("pcb.place.via", json!({"board": 0, "at": ["0.5mm", "15mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "SIG"}));
+        run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["0mm", "15mm"], ["40mm", "15mm"]], "width": "0.25mm", "net": "SIG"}));
+        assert_eq!(coppercraft_pour::stale(&s.session.project.boards[0]).len(), 12, "every pour is out of date");
+        s.rebuild_docs();
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).unwrap();
+        s.home.active = false;
+        s.jobs.wait_not_at_all();
+        use std::sync::atomic::Ordering;
+        s.stale_pours.order_work.store(0, Ordering::Relaxed);
+        // Several frames start one background check and keep its answer.
+        for _ in 0..3 {
+            bar(&ctx, &mut s, vec![]);
+        }
+        let over_frames = s.stale_pours.order_work.load(Ordering::Relaxed);
+        assert_eq!(over_frames, 1, "the pours and their order are checked once");
+        // One click in the PCB panel selects a pour; Properties asks for its order.
+        let screen = |w: f32, h: f32| Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h)));
+        let mut panel = |s: &mut Shell, events: Vec<egui::Event>| -> Vec<(String, egui::Rect)> {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: screen(320.0, 900.0), events, ..Default::default() }, |ui| s.pn_pcb(ui));
+            out.textures_delta.clear();
+            fake::text(&out.shapes)
+        };
+        let shown = panel(&mut s, vec![]);
+        let at = shown.iter().find(|t| t.0 == "POUR0").unwrap_or_else(|| panic!("no POUR0 in {:?}", shown.iter().map(|t| &t.0).collect::<Vec<_>>())).1;
+        for events in fake::click(at.center()) {
+            panel(&mut s, events);
+        }
+        assert_eq!(s.session.selection.len(), 1, "the panel click picked the pour: {:?}", s.session.selection);
+        for _ in 0..4 {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: screen(360.0, 900.0), ..Default::default() }, |ui| s.view_props(ui));
+            out.textures_delta.clear();
+        }
+        assert_eq!(s.stale_pours.order_work.load(Ordering::Relaxed), over_frames, "the click reuses the background order");
+        let order = s.prop("order");
+        assert!(order.as_deref().is_some_and(|s| s.ends_with(" of 12")), "{order:?}");
     }
 
     #[test]
