@@ -1,0 +1,159 @@
+name: Beta
+
+# A beta of staging: the three packages, built the quick way (Apple Silicon only on the Mac), signed and
+# published as a dated prerelease that installed copies on the beta channel are offered. The newest ten stay.
+# Every night this starts one if staging has moved, and one can be started by hand on staging.
+#
+# The keys are in the `beta` environment, which only runs on the staging branch can use. No pull request starts
+# this. GitHub takes schedules and the Run button from main, so both work once main has this file.
+on:
+  schedule:
+    - cron: '0 15 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: beta-${{ github.event_name }}
+  cancel-in-progress: false
+
+jobs:
+  # A schedule runs on main, so it only asks for a run on staging.
+  start:
+    name: Start a beta if staging moved
+    if: github.repository == 'Impedance-Works/CopperCraft' && github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 scripts/ci/betas.py start
+
+  version:
+    name: Choose the version
+    if: github.repository == 'Impedance-Works/CopperCraft' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      build: ${{ steps.version.outputs.build }}
+      date: ${{ steps.version.outputs.date }}
+      time: ${{ steps.version.outputs.time }}
+    steps:
+      - name: Only staging has betas
+        if: github.ref != 'refs/heads/staging'
+        run: |
+          echo "::error::Start this workflow on the staging branch."
+          exit 1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: version
+        env:
+          PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
+        run: |
+          if [ -z "$PUBLIC_KEY" ]; then
+            echo "::error::A beta needs the repository variable SPARKLE_PUBLIC_KEY, so that installed copies can update."
+            exit 1
+          fi
+          build=$(python3 scripts/ci/build_number.py)
+          printf '%s\n' "build=$build" "date=${build%.*}" "time=$(date -u +%H%M)" >>"$GITHUB_OUTPUT"
+
+  packages:
+    name: Package
+    needs: version
+    uses: ./.github/workflows/packages.yml
+    with:
+      version: ${{ needs.version.outputs.build }}
+      build: ${{ needs.version.outputs.build }}
+      time: ${{ needs.version.outputs.time }}
+      channel: staging
+      beta-date: ${{ needs.version.outputs.date }}
+      quick: true
+
+  # The only job that sees a key. It compiles nothing.
+  sign:
+    name: Sign
+    needs: [version, packages]
+    if: github.ref == 'refs/heads/staging'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: beta
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          path: dist
+          merge-multiple: true
+
+      - name: Sign the packages and the feed that names them
+        env:
+          SPARKLE_SIGNING_KEY: ${{ secrets.SPARKLE_SIGNING_KEY }}
+          DOWNLOADS_ADDRESS: https://downloads.coppercraft.app
+          TAG: v${{ needs.version.outputs.build }}-beta
+        run: |
+          if [ -z "$SPARKLE_SIGNING_KEY" ]; then
+            echo "::error::The beta environment has no SPARKLE_SIGNING_KEY, and a beta is never published unsigned."
+            exit 1
+          fi
+          bash scripts/ci/sign_feed.sh dist
+
+      # Linux copies update with apt, which has a list and a key of its own.
+      - name: Sign the apt list
+        env:
+          DOWNLOADS_APT_SIGNING_KEY: ${{ secrets.DOWNLOADS_APT_SIGNING_KEY }}
+          TAG: v${{ needs.version.outputs.build }}-beta
+        run: python3 scripts/ci/apt_repository.py dist "$TAG" staging
+
+      - name: Check the addresses
+        env:
+          DOWNLOADS_ADDRESS: https://downloads.coppercraft.app
+          TAG: v${{ needs.version.outputs.build }}-beta
+        run: |
+          python3 scripts/ci/check_feed.py dist "$TAG"
+          (cd dist && sha256sum -- * >../SHA256SUMS && mv ../SHA256SUMS .)
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: beta
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    name: Publish the beta
+    needs: [version, sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: beta
+          path: dist
+
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v${{ needs.version.outputs.build }}-beta
+        run: python3 scripts/ci/betas.py publish dist "$TAG" "$GITHUB_SHA"
