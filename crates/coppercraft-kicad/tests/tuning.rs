@@ -84,7 +84,6 @@ impl Draw {
         let edge = "(gr_rect (start 0 0) (end 40 40) (stroke (width 0.05) (type solid)) (fill no) (layer \"Edge.Cuts\") (uuid \"00000000-0000-4000-9000-000000000001\"))";
         std::fs::write(&file, format!("(kicad_pcb (version 20260206) (generator \"pcbnew\") (generator_version \"10.0\") (general (thickness 1.6)) (paper \"A4\") (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user))\n{edge}\n{})\n", self.0)).unwrap();
         let read = import_project(&file).unwrap();
-        std::fs::remove_dir_all(&dir).ok();
         read
     }
 }
@@ -231,7 +230,6 @@ fn it_can_be_changed_and_written_again() {
     let file = coppercraft_kicad::write_project(&s.project, &dir, "out").unwrap().boards[0].clone();
     let text = std::fs::read_to_string(&file).unwrap();
     let back = import_project(&file).unwrap();
-    std::fs::remove_dir_all(&dir).ok();
     assert!(!text.contains("(generated"));
     assert_eq!(copper(&back.project.boards[0]).len(), copper(&s.project.boards[0]).len());
     let long = |b: &Board| coppercraft_drc::net_length(b, b.items.iter().find(|i| matches!(i.kind, Kind::Track { .. })).unwrap().net.unwrap());

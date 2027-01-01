@@ -1059,6 +1059,24 @@ fn what_a_line_says_of_an_object_stays_with_it() {
     }
 }
 
+/// A part's keepout has its footprint's id, which the board's and another part's may have too:
+/// each line stays its owner's, and follows a part that gets a new id.
+#[test]
+fn a_parts_keepout_line_stays_with_the_part() {
+    let file = |lines: &str| format!("{{\"format\":\"ccprj 1\",\"name\":\"P\"}}\n{{\"item\":{{\"id\":1,\"text\":\"a\"}}}}\n{lines}");
+    let part = |name: &str| format!("{{\"component\":{{\"id\":2,\"text\":\"{name}\"}}}}\n{{\"keepout_kinds\":{{\"id\":1,\"kinds\":[\"via\"],\"owner\":{{\"component\":2}}}}}}\n");
+    let board = "{\"keepout_kinds\":{\"id\":1,\"kinds\":[\"track\"],\"owner\":\"board\"}}\n";
+    let m = crate::merge::merge(&file(board), &file(&(part("ours") + board)), &file(&(part("theirs") + board)));
+    assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+    let lines: Vec<serde_json::Value> = m.text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let mut parts: Vec<_> = lines.iter().filter(|l| !l["component"].is_null()).map(|l| l["component"]["id"].as_u64()).collect();
+    let mut owners: Vec<_> = lines.iter().filter_map(|l| l["keepout_kinds"]["owner"]["component"].as_u64()).map(Some).collect();
+    parts.sort();
+    owners.sort();
+    assert_eq!((parts.len(), &owners), (2, &parts), "{}", m.text);
+    assert_eq!(lines.iter().filter(|l| l["keepout_kinds"]["owner"] == "board").count(), 1);
+}
+
 /// What a save or an export that was stopped left behind is not recorded, and a user's file of
 /// nearly such a name is.
 #[test]

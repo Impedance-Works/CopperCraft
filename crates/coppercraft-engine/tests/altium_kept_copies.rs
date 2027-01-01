@@ -73,9 +73,9 @@ fn the_project_alone_exports_the_same_on_the_corpus() {
     if sources.is_empty() {
         sources = corpus_files(&["pcbdoc"]);
     }
-    let root = std::env::temp_dir().join(format!("cc-kept-copies-{}", std::process::id()));
     for source in sources {
-        let _ = std::fs::remove_dir_all(&root);
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
         let mut s = coppercraft_engine::session();
         s.altium_originals = Some(root.join("first"));
         s.run("project.import_altium", json!({"path": source})).unwrap();
@@ -107,18 +107,17 @@ fn the_project_alone_exports_the_same_on_the_corpus() {
 
         std::fs::remove_dir_all(root.join("altium")).unwrap();
         times.clear();
-        let mut s = open(&root, "other");
+        let mut s = open(root, "other");
         let r = timed(&mut s, &mut times, "export", "export.altium", json!({"dir": root.join("c")}));
         assert!(from_the_copy(&r, &was) == was, "the export says something else");
         let n = same(&r["files"], &root.join("a"), &root.join("c"), true);
-        let mut s = open(&root, "third");
+        let mut s = open(root, "third");
         edit(&mut s);
         let r = s.run("export.altium", json!({"dir": root.join("d")})).unwrap();
         assert!(from_the_copy(&r, &edited) == edited, "the export says something else");
         same(&r["files"], &root.join("b"), &root.join("d"), false);
         println!("kept: from the copies {}; {n} files the same, also with edits", times.join(", "));
     }
-    let _ = std::fs::remove_dir_all(PathBuf::from(&root));
 }
 
 /// `r` as an export from the originals into the folder of `other` says it.

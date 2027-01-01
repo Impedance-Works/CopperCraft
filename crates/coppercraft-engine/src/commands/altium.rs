@@ -251,9 +251,8 @@ mod tests {
     /// A part made from a pin table goes out as a SchLib and PcbLib and comes back the same.
     #[test]
     fn a_made_part_exports_to_altium_and_imports_back() {
-        let d = std::env::temp_dir().join(format!("coppercraft-lib-export-altium-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path().to_path_buf();
         let mut s = crate::session();
         s.run("project.new", json!({"name": "Ex"})).unwrap();
         let e = s.run("library.export.altium", json!({"dir": d.join("out")})).unwrap_err().to_string();
@@ -289,7 +288,6 @@ mod tests {
         let e = s.run("library.export.altium", json!({"dir": "out2", "library": d.join("back.cclib"), "parts": ["ATTINY85-20SU", "NO-SUCH"]})).unwrap_err().to_string();
         assert!(e.contains("NO-SUCH") && !e.contains("ATTINY85-20SU,"), "{e}");
         assert!(!d.join("out2").exists());
-        std::fs::remove_dir_all(d).ok();
     }
 
     #[test]

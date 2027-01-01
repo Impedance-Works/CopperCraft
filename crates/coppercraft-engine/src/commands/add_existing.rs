@@ -56,7 +56,12 @@ pub(crate) fn each_reference(p: &mut Project, follow: &mut impl FnMut(u64) -> Id
             }
         }
         b.stripped.iter_mut().for_each(|x| x.id = follow(x.id.0));
-        b.keepout_kinds.iter_mut().for_each(|x| x.id = follow(x.id.0));
+        for x in &mut b.keepout_kinds {
+            x.id = follow(x.id.0);
+            if let coppercraft_model::pcb::KeepOutOwner::Component(c) = &mut x.owner {
+                *c = follow(c.0);
+            }
+        }
         b.own_settings.iter_mut().for_each(|x| x.id = follow(x.id.0));
         b.unions.iter_mut().flat_map(|u| &mut u.members).for_each(|m| *m = follow(m.0));
         b.tunings.iter_mut().flat_map(|t| &mut t.lanes).flat_map(|l| &mut l.members).for_each(|m| *m = follow(m.0));

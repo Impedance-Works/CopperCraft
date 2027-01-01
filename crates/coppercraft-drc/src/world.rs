@@ -5,7 +5,7 @@ use super::*;
 use crate::keepout::{Kept, keeps_out, kept_out, net_of};
 pub use crate::drills::Drill;
 pub use crate::SLACK;
-pub use crate::geom::{Geo as Shape, distance, distance_within};
+pub use crate::geom::{Geo as Shape, distance, distance_within, nearer};
 use coppercraft_model::copper::rule_layers;
 use coppercraft_rules::values::{DiffPairsRouting, LayerWidths};
 pub use shapes::Info;
@@ -100,7 +100,7 @@ fn keepouts(cx: &mut Ctx) -> Vec<KeepOut> {
     let mut add = |item: &Item, comp: Option<&Component>| {
         let place = comp.map_or(Place::FREE, Place::of);
         let key = || comp.map_or(ItemRef::Item(item.id), |c| ItemRef::Part { designator: c.designator.clone(), id: item.id });
-        let only = board.kept_out(item.id).map(|kinds| kinds.to_vec());
+        let only = board.kept_out(comp.map(|c| c.id), item.id).map(|kinds| kinds.to_vec());
         let (layers, rings, keep, net) = match keeps_out(item, place, &cx.copper) {
             Some((on, Kept::Area(area))) => {
                 let rings = std::iter::once(area.outline).chain(area.holes).collect::<Vec<_>>();

@@ -77,7 +77,6 @@ fn round_trip_groups(p: &Project, tag: &str) -> BTreeSet<Group> {
     let dir = temp_dir(tag);
     let files = coppercraft_kicad::write_project(p, &dir, "demo").unwrap();
     let back = coppercraft_kicad::project::import_project(&files.project).unwrap().project;
-    std::fs::remove_dir_all(&dir).ok();
     nets(&back).into_values().collect()
 }
 
@@ -92,7 +91,6 @@ fn slash_and_escaped_nets_keep_their_groups_through_a_round_trip() {
     let dir = temp_dir("slash-roundtrip");
     let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
     let back = coppercraft_kicad::project::import_project(&files.project).unwrap().project;
-    std::fs::remove_dir_all(&dir).ok();
     let want_groups: BTreeSet<Group> = want.into_values().collect();
     let got_groups: BTreeSet<Group> = nets(&back).into_values().collect();
     assert_eq!(got_groups, want_groups, "export and re-import merged the two nets: {:?}", nets(&back));

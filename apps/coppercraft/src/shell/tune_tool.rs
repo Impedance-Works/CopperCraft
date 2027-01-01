@@ -14,6 +14,7 @@
 //! Delete Pattern and Convert to Tracks.
 
 use super::Shell;
+use coppercraft_engine::Session;
 use super::prop_rows as rows;
 use super::tool_rows;
 use super::tools::{Click, Tool, len};
@@ -26,6 +27,7 @@ use egui::{Align2, Color32, FontId, Stroke, vec2};
 use serde_json::json;
 use solidcraft_theme::Tokens;
 use std::cell::RefCell;
+use std::time::Duration;
 
 const OK: Color32 = Color32::from_rgb(0x3C, 0xD0, 0x60);
 const SHORT: Color32 = Color32::from_rgb(0xFF, 0xB0, 0x30);
@@ -83,6 +85,49 @@ pub(super) struct PreviewKey {
     target: String,
     amplitude: String,
     gap: String,
+}
+
+impl PreviewKey {
+    /// Made for the same run, only with the cursor elsewhere: it may stand in until the one for
+    /// this cursor is ready. Anything else is stale, and neither drawn nor used.
+    fn same_run(&self, o: &Self) -> bool {
+        Self { at: o.at, ..self.clone() } == *o
+    }
+}
+
+/// The picked pattern's preview being worked out: its board, id, settings and revision.
+pub(super) type EditKey = (usize, u64, TuningSettings, (u64, u64));
+
+/// What the design says when the thread of a preview stops.
+const NO_ANSWER: &str = "the preview could not be worked out";
+
+/// Which side of the clicked track the cursor is on, once it is clearly off the centreline, and
+/// the track's width. None when the track is gone.
+fn side_of(b: &Board, s: &Start, at: Point) -> Option<(Option<i8>, Coord)> {
+    let (a, e, width) = b.items.iter().find(|i| i.id.0 == s.track).and_then(|i| if let pcb::Kind::Track { a, b, width, .. } = i.kind { Some((a, b, width)) } else { None })?;
+    let cross = (e.x - a.x) as f64 * (at.y - a.y) as f64 - (e.y - a.y) as f64 * (at.x - a.x) as f64;
+    let off = cross / a.distance(e).max(1.0);
+    Some(((off.abs() > width as f64).then_some(if off > 0.0 { 1 } else { -1 }), width))
+}
+
+/// What committing `params` would do, tried on `copy`.
+fn try_run(mut copy: Session, s: &Start, mode: Mode, params: serde_json::Value, side: Option<i8>, width: Coord) -> Preview {
+    let failed = |error: String, partner| Preview { width, after: s.before, partner, side, error: Some(error), ..Default::default() };
+    let Some(b) = copy.project.boards.get(s.board) else { return failed(NO_ANSWER.into(), None) };
+    // A rule target already met (within rounding, or already longer) is left alone when
+    // committed; do the same here.
+    let current = coppercraft_drc::net_length(b, s.net);
+    let partner = s.pair.as_ref().filter(|_| mode == Mode::Pair).map(|(_, other)| coppercraft_drc::net_length(b, *other));
+    if s.from == TargetFrom::Rules && rule_no_bumps(partner.map_or(current, |other| current.max(other)), s.target) {
+        return Preview { width, after: current, partner, side, ..Default::default() };
+    }
+    match copy.run("pcb.route.tune_length", params) {
+        Ok(r) => match copy.project.boards.get(s.board) {
+            Some(after) => preview_result(after, mode, s, &r, width, side),
+            None => failed(NO_ANSWER.into(), partner),
+        },
+        Err(e) => failed(e.to_string(), partner),
+    }
 }
 
 impl Default for Tune {
@@ -157,10 +202,18 @@ impl PatternAction {
 /// What `pcb.tuning.set` would draw for the picked pattern with its settings as they stand now.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub(super) struct EditPreview {
+    /// Only the pattern as it stands: the answer is not in yet.
+    pending: bool,
     settings: TuningSettings,
     revision: (u64, u64),
     paths: Vec<(Vec<Point>, Coord)>,
+    /// The longest net of the pattern, and its length: what the target is for.
+    net: String,
     length: Coord,
+    /// The other net of a pair, and its length.
+    partner: Option<(String, Coord)>,
+    /// The copper of the pattern alone.
+    pattern: Coord,
     target: Option<Coord>,
     tolerance: Coord,
     difference: Option<Coord>,
@@ -380,6 +433,44 @@ fn pattern_length(b: &Board, t: &Tuning) -> Coord {
     t.lanes.iter().map(|l| coppercraft_route::pattern::lane_length(b, l).round() as Coord).max().unwrap_or(0)
 }
 
+/// The name and length of the longest net of pattern `t`, and of a pair's other.
+fn net_lengths(b: &Board, t: &Tuning) -> (String, Coord, Option<(String, Coord)>) {
+    let mut nets: Vec<_> = t.lanes.iter().filter_map(|l| b.lane_on(l)?.0).map(|n| (n, coppercraft_drc::net_length(b, n))).collect();
+    nets.sort_by_key(|n| std::cmp::Reverse(n.1));
+    let named = |&(n, l): &(NetId, Coord)| (b.net_name(n).unwrap_or("?").to_string(), l);
+    let (name, length) = nets.first().map_or_else(|| ("?".to_string(), 0), named);
+    (name, length, nets.get(1).map(named))
+}
+fn readout(name: &str, now: Coord, target: Option<Coord>, partner: Option<(&str, Coord)>, units_mm: bool) -> String {
+    let mut text = format!("{name}  {}", length(now, units_mm));
+    if let Some(t) = target {
+        let diff = difference(now, t);
+        text += &format!(" / {}  {}{}", length(t, units_mm), if diff >= 0 { "+" } else { "" }, length(diff, units_mm));
+    }
+    if let Some((other, l)) = partner {
+        text += &format!("\n{other}  {}", length(l, units_mm));
+    }
+    text
+}
+
+/// The rows of a net's length, and of a pair's other net. On a pair the length says whose it is.
+fn length_rows(ui: &mut egui::Ui, name: &str, now: Coord, partner: Option<(&str, Coord)>, units_mm: bool) {
+    let ink = Tokens::get().text;
+    let own = match partner {
+        Some(_) => format!("{name} {}", length(now, units_mm)),
+        None => length(now, units_mm),
+    };
+    rows::say(ui, "Length", "The whole net", &own, ink);
+    if let Some((other, l)) = partner {
+        rows::say(ui, "Partner", "", &format!("{other} {}", length(l, units_mm)), ink);
+    }
+}
+
+/// How far a net is from its length to reach.
+fn difference_row(ui: &mut egui::Ui, diff: Coord, ok: bool, units_mm: bool) {
+    rows::say(ui, "Difference", "How far the net is from its length to reach", &format!("{}{}", if diff >= 0 { "+" } else { "" }, length(diff, units_mm)), if ok { OK } else { SHORT });
+}
+
 /// What a net is tuned to.
 #[derive(Debug, PartialEq)]
 struct Target {
@@ -543,6 +634,32 @@ fn preview_result(b: &Board, mode: Mode, s: &Start, r: &serde_json::Value, width
     Preview { paths, width, after, partner, side, error: None }
 }
 
+/// What `pcb.tuning.set` would draw with `params`, tried on `copy`; `v` is the pattern as it stands.
+fn try_edit(mut copy: Session, board: usize, id: u64, params: serde_json::Value, mut v: EditPreview) -> EditPreview {
+    match copy.run("pcb.tuning.set", params) {
+        Ok(r) => {
+            let p = &r["pattern"];
+            v.length = p["length"].as_i64().unwrap_or(v.length);
+            v.target = p["target"].as_i64().or(v.target);
+            v.tolerance = p["tolerance"].as_i64().unwrap_or(v.tolerance);
+            v.difference = p["difference"].as_i64();
+            v.amplitude = p["amplitude"].as_i64().unwrap_or(v.amplitude);
+            v.space = p["space"].as_i64().unwrap_or(v.space);
+            v.message = r["message"].as_str().map(str::to_string);
+            v.paths = Vec::new();
+            if let Some(b) = copy.project.boards.get(board)
+                && let Some(t) = b.tuning(Id(id))
+            {
+                (v.net, v.length, v.partner) = net_lengths(b, t);
+                v.pattern = pattern_length(b, t);
+                v.paths = tuning_paths(b, t);
+            }
+        }
+        Err(err) => v.error = Some(err.to_string()),
+    }
+    v
+}
+
 /// The `pcb.route.tune_length` params for a commit, with the same pattern options preview uses.
 fn tune_params(b: &Board, t: &Tune, s: &Start, at: Point, side: Option<i8>) -> serde_json::Value {
     let mut params = json!({
@@ -633,58 +750,66 @@ impl Shell {
             let p = &v["pattern"];
             let (len, target, diff) = (p["length"].as_i64().unwrap_or(0), p["target"].as_i64(), p["difference"].as_i64());
             let said = match (target, diff) {
-                (Some(t), Some(d)) => format!("pattern {id} is {} mm, {}{} the {} mm target", mm(len), if d >= 0 { "+" } else { "" }, mm(d), mm(t)),
-                _ => format!("pattern {id} is {} mm long", mm(len)),
+                (Some(t), Some(d)) => format!("pattern {id}: its net is {} mm, {}{} the {} mm target", mm(len), if d >= 0 { "+" } else { "" }, mm(d), mm(t)),
+                _ => format!("pattern {id}: its net is {} mm long", mm(len)),
             };
             shell.messages.push(format!("Length Tuning Pattern: {said}"));
         });
     }
 
-    /// What `pcb.tuning.set` would draw for a picked pattern with its current settings.
+    /// What `pcb.tuning.set` would draw for a picked pattern with its current settings. It is
+    /// worked out on a thread of its own: until it is ready this gives the last one made for the
+    /// pattern as the board stands, or the pattern as it stands.
     fn edit_preview(&self, e: &Edit) -> EditPreview {
         let revision = (self.session.edits, self.session.project_generation());
-        if let Some(v) = &*e.preview.borrow()
+        let keep = |(board, id, settings, made): EditKey, got: Option<EditPreview>| {
+            if (board, id, made) == (e.board, e.id, revision) {
+                let v = got.unwrap_or_else(|| EditPreview { settings, revision, error: Some(NO_ANSWER.into()), ..Default::default() });
+                *e.preview.borrow_mut() = Some(v);
+            }
+        };
+        let mut slot = self.tune.edit_try.borrow_mut();
+        if let Some((key, got)) = slot.take(Duration::ZERO) {
+            keep(key, got);
+        }
+        let last = e.preview.borrow().clone().filter(|v| v.revision == revision);
+        if let Some(v) = &last
+            && !v.pending
             && v.settings == e.settings
-            && v.revision == revision
         {
             return v.clone();
+        }
+        if slot.busy() && last.is_some() {
+            return last.unwrap_or_default();
         }
         let mut v = EditPreview { settings: e.settings.clone(), revision, amplitude: e.settings.amplitude, space: e.settings.space, ..Default::default() };
         let b = self.session.project.boards.get(e.board);
         if let Some(b) = b
             && let Some(t) = b.tuning(Id(e.id))
         {
-            v.length = pattern_length(b, t);
+            (v.net, v.length, v.partner) = net_lengths(b, t);
+            v.pattern = pattern_length(b, t);
             v.target = t.settings.target;
             v.tolerance = t.settings.tolerance;
-            v.difference = v.target.map(|x| v.length - x);
+            v.difference = v.target.map(|x| difference(v.length, x));
             // As it stands on the board: nothing to try out.
             if !matches!(self.tool, Tool::Tune(_)) && !e.target_changed && e.settings == t.settings {
                 *e.preview.borrow_mut() = Some(v.clone());
                 return v;
             }
+            v.paths = tuning_paths(b, t);
         }
-        let mut copy = self.session.clone();
-        match copy.run("pcb.tuning.set", edit_params(e)) {
-            Ok(r) => {
-                let p = &r["pattern"];
-                v.length = p["length"].as_i64().unwrap_or(v.length);
-                v.target = p["target"].as_i64().or(v.target);
-                v.tolerance = p["tolerance"].as_i64().unwrap_or(v.tolerance);
-                v.difference = p["difference"].as_i64();
-                v.amplitude = p["amplitude"].as_i64().unwrap_or(v.amplitude);
-                v.space = p["space"].as_i64().unwrap_or(v.space);
-                v.message = r["message"].as_str().map(str::to_string);
-                v.error = None;
-                v.paths = copy.project.boards.get(e.board).and_then(|b| b.tuning(Id(e.id)).map(|t| tuning_paths(b, t))).unwrap_or_default();
-            }
-            Err(err) => {
-                v.error = Some(err.to_string());
-                v.paths = b.and_then(|b| b.tuning(Id(e.id)).map(|t| tuning_paths(b, t))).unwrap_or_default();
-            }
+        let (board, id, params, base) = (e.board, e.id, edit_params(e), v.clone());
+        slot.start((board, id, e.settings.clone(), revision), || self.tune_worker(move |copy| try_edit(copy, board, id, params, base)));
+        if let Some((key, got)) = slot.take(self.tune.wait.0) {
+            keep(key, got);
         }
-        *e.preview.borrow_mut() = Some(v.clone());
-        v
+        let stored = e.preview.borrow().clone().filter(|p| p.revision == revision);
+        stored.unwrap_or_else(|| {
+            let v = EditPreview { pending: true, ..v };
+            *e.preview.borrow_mut() = Some(v.clone());
+            v
+        })
     }
 
     /// A click with a tuning tool. False when the tool is not one.
@@ -743,7 +868,8 @@ impl Shell {
                 }
             }
             Some(s) => {
-                let side = self.tune_preview(&t, at).and_then(|p| p.side);
+                // From the clicked point itself: no preview is waited for.
+                let side = side_of(b, &s, at).and_then(|x| x.0);
                 let params = tune_params(b, &t, &s, at, side);
                 let (name, tolerance) = (t.name(), s.tolerance);
                 let (target, source) = (s.target, s.source.clone());
@@ -816,32 +942,10 @@ impl Shell {
     /// clone nothing and it still draws and refuses exactly what the click will.
     fn tune_preview(&self, t: &Tune, at: Point) -> Option<Preview> {
         let s = t.start.as_ref()?;
-        let revision = (self.session.edits, self.session.project_generation());
-        if let Some((k, v)) = &*t.preview.borrow()
-            && k.start == (s.board, s.track, s.at)
-            && k.at == at
-            && k.revision == revision
-            && k.mode == t.mode
-            && k.style == t.style
-            && k.corners == t.corners
-            && k.miter == t.miter
-            && k.single_side == t.single_side
-            && k.target == t.target
-            && k.amplitude == t.amplitude
-            && k.gap == t.gap
-        {
-            return Some(v.clone());
-        }
-        let b = self.session.project.boards.get(s.board)?;
-        let (a, e, width) = b.items.iter().find(|i| i.id.0 == s.track).and_then(|i| if let pcb::Kind::Track { a, b, width, .. } = i.kind { Some((a, b, width)) } else { None })?;
-        // The side of the track the cursor is on, once it is clearly off the centreline.
-        let cross = (e.x - a.x) as f64 * (at.y - a.y) as f64 - (e.y - a.y) as f64 * (at.x - a.x) as f64;
-        let off = cross / a.distance(e).max(1.0);
-        let side = (off.abs() > width as f64).then_some(if off > 0.0 { 1 } else { -1 });
         let key = PreviewKey {
             start: (s.board, s.track, s.at),
             at,
-            revision,
+            revision: (self.session.edits, self.session.project_generation()),
             mode: t.mode,
             style: t.style,
             corners: t.corners,
@@ -851,34 +955,39 @@ impl Shell {
             amplitude: t.amplitude.clone(),
             gap: t.gap.clone(),
         };
-        // A rule target already met (within rounding, or already longer) is left alone when
-        // committed; do the same here.
-        let current = coppercraft_drc::net_length(b, s.net);
-        let partner_now = s.pair.as_ref().filter(|_| t.mode == Mode::Pair).map(|(_, other)| coppercraft_drc::net_length(b, *other));
-        let longest = partner_now.map_or(current, |other| current.max(other));
-        if s.from == TargetFrom::Rules && rule_no_bumps(longest, s.target) {
-            let v = Preview { width, after: current, partner: partner_now, side, ..Default::default() };
-            *t.preview.borrow_mut() = Some((key, v.clone()));
-            return Some(v);
-        }
-        let params = tune_params(b, t, s, at, side);
-        let mut copy = self.session.clone();
-        let v = match copy.run("pcb.route.tune_length", params) {
-            Ok(r) => {
-                let after_board = copy.project.boards.get(s.board)?;
-                preview_result(after_board, t.mode, s, &r, width, side)
+        let keep = |made: PreviewKey, got: Option<Preview>| {
+            if made.same_run(&key) {
+                let v = got.unwrap_or_else(|| Preview { after: s.before, error: Some(NO_ANSWER.into()), ..Default::default() });
+                *t.preview.borrow_mut() = Some((made, v));
             }
-            Err(e) => Preview {
-                width,
-                after: s.before,
-                partner: partner_now,
-                side,
-                error: Some(e.to_string()),
-                ..Default::default()
-            },
         };
-        *t.preview.borrow_mut() = Some((key, v.clone()));
-        Some(v)
+        let mut slot = self.tune.preview_try.borrow_mut();
+        if let Some((made, got)) = slot.take(Duration::ZERO) {
+            keep(made, got);
+        }
+        let ready = t.preview.borrow().as_ref().is_some_and(|(k, _)| *k == key);
+        if !ready && !slot.busy() {
+            let b = self.session.project.boards.get(s.board)?;
+            let (side, width) = side_of(b, s, at)?;
+            let (params, start, mode) = (tune_params(b, t, s, at, side), s.clone(), t.mode);
+            slot.start(key.clone(), || self.tune_worker(move |copy| try_run(copy, &start, mode, params, side, width)));
+            if let Some((made, got)) = slot.take(self.tune.wait.0) {
+                keep(made, got);
+            }
+        }
+        t.preview.borrow().as_ref().filter(|(k, _)| k.same_run(&key)).map(|(_, v)| v.clone())
+    }
+
+    /// The lengths written at the cursor while a placed pattern is edited.
+    fn edit_readout(&self, v: &EditPreview) -> String {
+        readout(&v.net, v.length, v.target, v.partner.as_ref().map(|(n, l)| (n.as_str(), *l)), self.units_mm)
+    }
+
+    /// The same for pattern `id` as it stands, as a test reads it.
+    #[cfg(test)]
+    pub(super) fn edit_text(&self, id: u64) -> String {
+        let Some(t) = self.session.project.boards[0].tuning(Id(id)) else { return String::new() };
+        self.edit_readout(&self.edit_preview(&Edit::new(0, id, t.settings.clone())))
     }
 
     /// Preview: the track under the cursor, or the growing accordion and the length gauge.
@@ -900,15 +1009,10 @@ impl Shell {
                     p.add(egui::Shape::line(path.iter().map(|q| xf.p(*q)).collect(), Stroke::new(xf.len(*width).max(1.5), on_board(MEANDER))));
                 }
             }
-            let target = v.target;
             let diff = v.difference.unwrap_or(0);
-            let ok = target.is_none() || diff.abs() <= v.tolerance.max(1_000);
+            let ok = v.target.is_none() || diff.abs() <= v.tolerance.max(1_000);
             let col = if ok && v.error.is_none() { OK } else { SHORT };
-            let name = b.tuning(Id(e.id)).and_then(|t| t.lanes.first()).and_then(|l| b.lane_on(l)).and_then(|x| x.0).and_then(|n| b.net_name(n)).unwrap_or("?");
-            let text = match target {
-                Some(t) => format!("{name}  {} / {} mm  {}{}", mm(v.length), mm(t), if diff >= 0 { "+" } else { "" }, mm(diff)),
-                None => format!("{name}  {} mm", mm(v.length)),
-            };
+            let text = self.edit_readout(&v);
             let font = FontId::monospace(12.0);
             let galley = p.layout_no_wrap(text, font, col);
             let at_px = c + vec2(16.0, 14.0);
@@ -927,20 +1031,15 @@ impl Shell {
             }
             return true;
         };
+        p.circle_stroke(xf.p(s.at), 4.0, Stroke::new(1.5, on_board(MEANDER)));
         let Some(v) = self.tune_preview(t, at) else { return true };
         for path in v.paths.iter().filter(|x| x.len() > 1) {
             p.add(egui::Shape::line(path.iter().map(|q| xf.p(*q)).collect(), Stroke::new(xf.len(v.width).max(1.5), on_board(MEANDER))));
         }
-        p.circle_stroke(xf.p(s.at), 4.0, Stroke::new(1.5, on_board(MEANDER)));
-        let diff = difference(v.after, s.target);
         let ok = within_target(v.after, s.target, s.tolerance);
         let col = if ok { OK } else { SHORT };
-        let name = b.net_name(s.net).unwrap_or("?");
-        let units_mm = self.units_mm;
-        let mut text = format!("{name}  {} / {}  {}{}", length(v.after, units_mm), length(s.target, units_mm), if diff >= 0 { "+" } else { "" }, length(diff, units_mm));
-        if let (Some(l), Some((_, other))) = (v.partner, &s.pair) {
-            text += &format!("\n{}  {}", b.net_name(*other).unwrap_or("?"), length(l, units_mm));
-        }
+        let partner = v.partner.zip(s.pair.as_ref()).map(|(l, (_, other))| (b.net_name(*other).unwrap_or("?"), l));
+        let text = readout(b.net_name(s.net).unwrap_or("?"), v.after, Some(s.target), partner, self.units_mm);
         let font = FontId::monospace(12.0);
         let galley = p.layout_no_wrap(text, font, col);
         let at_px = c + vec2(16.0, 14.0);
@@ -991,12 +1090,10 @@ impl Shell {
                 let ink = Tokens::get().text;
                 rows::section(ui, |ui| {
                     rows::say(ui, "Net", "", b.net_name(s.net).unwrap_or("?"), ink);
-                    rows::say(ui, "Length", "", &super::panels::len_text(after, mm), ink);
-                    if let (Some(l), Some((_, other))) = (partner, &s.pair) {
-                        rows::say(ui, "Partner", "", &format!("{} {}", b.net_name(*other).unwrap_or("?"), super::panels::len_text(l, mm)), ink);
-                    }
+                    let partner = partner.zip(s.pair.as_ref()).map(|(l, (_, other))| (b.net_name(*other).unwrap_or("?"), l));
+                    length_rows(ui, b.net_name(s.net).unwrap_or("?"), after, partner, mm);
                     rows::say(ui, "Target", &format!("From {}", s.source), &super::panels::len_text(s.target, mm), ink);
-                    rows::say(ui, "Difference", "How far the net is from its length to reach", &format!("{}{}", if diff >= 0 { "+" } else { "" }, super::panels::len_text(diff, mm)), if ok { OK } else { SHORT });
+                    difference_row(ui, diff, ok, mm);
                     rows::say(ui, "Tolerance", "The allowed difference", &s.tolerance.map_or("None (exact)".to_string(), |x| super::panels::len_text(x, mm)), ink);
                 });
             }
@@ -1082,7 +1179,8 @@ impl Shell {
                 if !names.is_empty() {
                     rows::say(ui, "Net", "", &names.join(", "), ink);
                 }
-                rows::say(ui, "Length", "", &super::panels::len_text(v.length, units_mm), ink);
+                length_rows(ui, &v.net, v.length, v.partner.as_ref().map(|(n, l)| (n.as_str(), *l)), units_mm);
+                rows::say(ui, "In Pattern", "The bumps alone", &length(v.pattern, units_mm), ink);
                 let target_now = if e.target_changed { e.settings.target } else { v.target.or(e.settings.target) };
                 let mut target = target_now.map(|x| format!("{}mm", mm(x))).unwrap_or_default();
                 if tool_rows::length(ui, "Target", "The length to reach. Changing it makes this length the target", &mut target, "From rules", units_mm)
@@ -1093,7 +1191,7 @@ impl Shell {
                 if let Some(target) = v.target {
                     let diff = v.difference.unwrap_or(v.length - target);
                     let ok = diff.abs() <= v.tolerance.max(1_000);
-                    rows::say(ui, "Difference", "How far the net is from its length to reach", &format!("{}{}", if diff >= 0 { "+" } else { "" }, super::panels::len_text(diff, units_mm)), if ok { OK } else { SHORT });
+                    difference_row(ui, diff, ok, units_mm);
                     rows::say(ui, "Tolerance", "The allowed difference", &super::panels::len_text(v.tolerance, units_mm), ink);
                 }
                 if let Some(note) = &v.message {
@@ -2609,3 +2707,7 @@ mod tests {
         assert!(t.start.is_none() && t.preview.borrow().is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "tune_preview_tests.rs"]
+mod preview_tests;
