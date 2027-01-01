@@ -507,7 +507,8 @@ pub(crate) fn stack_rows(d: &PcbDoc, cx: &Ctx) -> StackRead {
         let r = at.map(|i| &file.rows[i]);
         let mask = r.filter(|_| kind == StackKind::SolderMask);
         let thickness = if kind == StackKind::SolderMask { thick(out, r, name, 10_000) } else { 0 };
-        let l = StackLayer { layer: Some(cx.layer(al)), name: name.into(), kind, thickness, material: mask.and_then(|r| r.material.value.clone()).unwrap_or_default(), dielectric_constant: mask.and_then(|r| r.constant.value), ply: None, altium: None };
+        let old = || -> Option<String> { d.board()?.get(&format!("LAYER{}NAME", al.id()?)).map(|v| v.trim().to_string()).filter(|s| !s.is_empty()) };
+        let l = StackLayer { layer: Some(cx.layer(al)), name: r.and_then(|r| r.name.value.clone()).or_else(old).unwrap_or_else(|| name.into()), kind, thickness, material: mask.and_then(|r| r.material.value.clone()).unwrap_or_default(), dielectric_constant: mask.and_then(|r| r.constant.value), ply: None, altium: None };
         out.push(l, at);
     };
     side(&mut out, AL::TopOverlay, "Top Overlay", StackKind::Overlay);
@@ -670,6 +671,35 @@ pub(crate) fn write_layer_pairs(r: &mut PropRecord, b: &Board) {
     }
 }
 
+/// The names the board gives its mechanical layers, where they are not their usual ones.
+fn mechanical_names(d: &PcbDoc) -> BTreeMap<u8, String> {
+    let mut out = BTreeMap::new();
+    let Some(r) = d.board() else { return out };
+    for prefix in ["V9_STACK_LAYER", "LAYER_V8_"] {
+        let mut found = BTreeMap::new();
+        for i in 0.. {
+            let Some(id) = r.get(&format!("{prefix}{i}LAYERID")) else { break };
+            if let Ok(v) = id.trim().parse::<u32>()
+                && v & 0xFFFF_0000 == 0x0102_0000
+                && let Some(name) = r.get(&format!("{prefix}{i}NAME")).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+            {
+                found.insert((v & 0xFF) as u8, name);
+            }
+        }
+        if !found.is_empty() {
+            out = found;
+            break;
+        }
+    }
+    for n in 1..=16u8 {
+        if let Some(name) = r.get(&format!("LAYER{}NAME", 56 + n)).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            out.entry(n).or_insert(name);
+        }
+    }
+    out.retain(|n, name| *n <= 32 && *name != AL::Mechanical(*n).name());
+    out
+}
+
 /// What the board calls each part: the text of its designator. On a repeated sheet that is the
 /// channel's own name (J15A), and `SOURCEDESIGNATOR` is the one on the sheet (J15).
 pub(crate) fn names(d: &PcbDoc) -> Vec<Option<String>> {
@@ -697,7 +727,7 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
 /// and no pour has its hash. All else is the same.
 pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<String>, rev: u32, layer_pairs: Vec<(u8, u8)>) -> (Board, Vec<Id>) {
     let cx = Ctx { high: rev >= HIGH_REV, ..Ctx::new(file, d, &layer_pairs) };
-    let mut b = Board { id: id(project), name: crate::base_name(file).trim_end_matches(".PcbDoc").trim_end_matches(".pcbdoc").into(), file: file.into(), stack: stack(d, &cx, warnings), layer_pairs, imported: BOARD_REV, ..Default::default() };
+    let mut b = Board { id: id(project), name: crate::base_name(file).trim_end_matches(".PcbDoc").trim_end_matches(".pcbdoc").into(), file: file.into(), stack: stack(d, &cx, warnings), layer_pairs, mechanical_names: mechanical_names(d), imported: BOARD_REV, ..Default::default() };
 
     let waived = d.compound.stream("/WaivedViolations/Header").and_then(|h| Some(u32::from_le_bytes(h.get(..4)?.try_into().ok()?))).unwrap_or(0);
     if waived > 0 {
