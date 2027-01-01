@@ -33,7 +33,7 @@ fn crossed_pads_with_no_room_to_turn_over_are_named() {
     let mut s = board(true, true);
     let was = s.project.boards[0].clone();
     let e = route(&mut s).unwrap_err();
-    assert!(e.contains("U1.2 (D+)") && e.contains("U1.3 (D-)") && e.contains("the other way round"), "{e}");
+    assert!(e.contains("Pad U1-2 (D+)") && e.contains("Pad U1-3 (D-)") && e.contains("the other way round"), "{e}");
     assert_eq!(s.project.boards[0], was);
 }
 

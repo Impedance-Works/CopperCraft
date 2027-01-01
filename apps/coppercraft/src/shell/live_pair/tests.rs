@@ -478,3 +478,21 @@ fn redo_under_a_track_or_a_pair_brings_nothing_older_back() {
         assert!(if pair { s.live_pair.is_some() } else { s.live.is_some() }, "pair {pair}");
     }
 }
+
+#[test]
+fn a_click_between_or_beside_the_pads_starts_and_finishes_the_pair() {
+    for (x, y) in [(5.0, 20.0), (4.42, 20.25)] {
+        let mut s = shell();
+        click(&mut s, x, y);
+        assert!(s.live_pair.is_some(), "a start at {x},{y}: {:?}", said(&s));
+    }
+    let mut s = shell();
+    click(&mut s, 5.0, 20.0);
+    click(&mut s, 20.0, 20.0);
+    click(&mut s, 40.0, 20.0);
+    assert!(s.live_pair.is_none() && s.tool == Tool::Pair, "landed and waiting for the next: {:?}", said(&s));
+    let mut s = shell();
+    s.layers[0].visible = false;
+    click(&mut s, 5.0, 20.0);
+    assert!(s.live_pair.is_none(), "not on a hidden layer");
+}

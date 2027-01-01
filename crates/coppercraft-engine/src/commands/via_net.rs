@@ -48,8 +48,8 @@ pub fn touching_nets(b: &pcb::Board, at: Point, diameter: Coord) -> Vec<pcb::Net
                 return hit.then_some(p.net.or(net)).flatten();
             }
             pcb::Kind::Fill { layer, a, b, angle } => layer.is_copper() && touches_ring(at, &fill_ring(*a, *b, *angle), r),
-            pcb::Kind::Region { layer, polygon, .. } => layer.is_copper() && (polygon.contains(at) || touches_edge(at, &polygon.outline, r) || polygon.holes.iter().any(|h| touches_edge(at, h, r))),
-            pcb::Kind::Pour(p) => return p.fill.iter().any(|f| f.contains(at)).then_some(p.net).flatten(),
+            pcb::Kind::Region { layer, polygon, kind: pcb::RegionKind::Copper | pcb::RegionKind::Teardrop } => layer.is_copper() && (polygon.contains(at) || touches_edge(at, &polygon.outline, r) || polygon.holes.iter().any(|h| touches_edge(at, h, r))),
+            pcb::Kind::Pour(p) => return (p.layer.is_copper() && p.fill.iter().any(|f| f.contains(at))).then_some(p.net).flatten(),
             _ => false,
         };
         if hit { net } else { None }
@@ -147,6 +147,17 @@ mod tests {
     }
 
     #[test]
+    fn a_via_does_not_join_a_keepout_region() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["0mm", "5mm"], ["10mm", "5mm"]], "width": "0.25mm", "net": "VIN"})).unwrap();
+        s.run("pcb.place.region", json!({"board": 0, "kind": "keepout", "layer": 1, "points": [["2mm", "2mm"], ["8mm", "2mm"], ["8mm", "8mm"], ["2mm", "8mm"]], "net": "GND"})).unwrap();
+        let b = &s.project.boards[0];
+        let vin = b.nets.iter().position(|n| n.name == "VIN").map(|i| pcb::NetId(i as u32)).unwrap();
+        assert_eq!(super::touching_nets(b, pt(mm(5.0), mm(5.0)), mm(0.6)), [vin]);
+    }
+
+    #[test]
     fn a_via_misses_the_corner_of_a_round_pad_but_touches_a_rectangular_one() {
         let round = pad_board(simple_pad(PadShape::Round, (2.0, 2.0), 0.0, Layer::Copper(0)));
         let rect = pad_board(simple_pad(PadShape::Rect, (2.0, 2.0), 0.0, Layer::Copper(0)));
@@ -161,6 +172,32 @@ mod tests {
         let b = pad_board(simple_pad(PadShape::Rect, (2.0, 2.0), 45.0, Layer::Copper(0)));
         assert!(via_hits(&b, 1.35, 0.0), "inside the pad turned 45 degrees");
         assert!(!via_hits(&b, 0.95, 0.95), "outside its turned side, though inside the upright square");
+    }
+
+    #[test]
+    fn a_via_without_sizes_takes_the_routing_vias_rule() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("rules.set", json!({"board": 0, "name": "RoutingVias", "values": {"WIDTH": "0.5mm", "HOLEWIDTH": "0.3mm"}})).unwrap();
+        let size = |s: &Session| {
+            let b = &s.project.boards[0];
+            let pcb::Kind::Via(v) = &b.items.iter().rev().find(|i| matches!(i.kind, pcb::Kind::Via(_))).expect("a via").kind else { unreachable!() };
+            (v.diameter, v.hole)
+        };
+        s.run("pcb.place.via", json!({"board": 0, "at": ["5mm", "5mm"]})).unwrap();
+        assert_eq!(size(&s), (500_000, 300_000));
+        // A net class rule wins for a via on its net.
+        s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["0mm", "0mm"], ["10mm", "0mm"]], "width": "0.25mm", "net": "SIG"})).unwrap();
+        s.run("pcb.class.set", json!({"board": 0, "name": "Power", "nets": ["SIG"]})).unwrap();
+        s.run("rules.set", json!({"board": 0, "name": "PowerVia", "kind": "RoutingVias", "scope1": "InNetClass('Power')", "values": {"MINWIDTH": "0.8mm", "WIDTH": "0.8mm", "MINHOLEWIDTH": "0.4mm", "HOLEWIDTH": "0.4mm"}})).unwrap();
+        s.run("pcb.place.via", json!({"board": 0, "at": ["5mm", "0mm"]})).unwrap();
+        assert_eq!(size(&s), (800_000, 400_000));
+        // With no rule left the old defaults stay.
+        for name in ["PowerVia", "RoutingVias"] {
+            s.run("rules.delete", json!({"board": 0, "name": name})).unwrap();
+        }
+        s.run("pcb.place.via", json!({"board": 0, "at": ["5mm", "-5mm"]})).unwrap();
+        assert_eq!(size(&s), (600_000, 300_000));
     }
 
     #[test]

@@ -13,7 +13,7 @@ pub fn all() -> Vec<&'static Command> {
     vec![&PCB_STACKUP]
 }
 
-const FINISHES: &[(&str, &[&str])] = &[
+pub const FINISHES: &[(&str, &[&str])] = &[
     ("HASL lead-free", &["hasl lead-free", "hasl lead free", "lead-free hasl", "lead free hasl", "lf-hasl", "lf hasl", "hasl-lf", "hasl lf", "hal lead-free"]),
     ("HASL", &["hasl", "hasl leaded", "leaded hasl", "hal", "hal snpb"]),
     ("ENIG", &["enig", "immersion gold"]),
@@ -23,8 +23,8 @@ const FINISHES: &[(&str, &[&str])] = &[
     ("ENEPIG", &["enepig"]),
     ("None", &["none", "bare"]),
 ];
-const MASKS: &[&str] = &["Green", "Red", "Yellow", "Blue", "White", "Black", "Purple", "Matte black", "Matte green"];
-const SILKS: &[&str] = &["White", "Black", "Yellow"];
+pub const MASKS: &[&str] = &["Green", "Red", "Yellow", "Blue", "White", "Black", "Purple", "Matte black", "Matte green"];
+pub const SILKS: &[&str] = &["White", "Black", "Yellow"];
 
 fn pick(what: &str, v: &str, list: &[&str]) -> Result<String> {
     let k = v.trim().replace(['_', '-'], " ").to_ascii_lowercase();

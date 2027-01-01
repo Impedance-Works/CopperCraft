@@ -18,6 +18,7 @@ coppercraft-gerber = { path = "../coppercraft-gerber" }
 coppercraft-model = { path = "../coppercraft-model" }
 coppercraft-parts = { path = "../coppercraft-parts" }
 coppercraft-render = { path = "../coppercraft-render" }
+coppercraft-shapes = { path = "../coppercraft-shapes" }
 egui = { workspace = true }
 earcutr = "0.4"
 image = { version = "0.25", default-features = false, features = ["png"] }

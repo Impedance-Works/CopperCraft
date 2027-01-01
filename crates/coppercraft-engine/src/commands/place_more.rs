@@ -116,9 +116,11 @@ cmd!(FULL_CIRCLE, "pcb.place.arc.full_circle", "Full Circle", "Place a full circ
 
 /// A keepout region around an arc `width` wide, or a ring for a full circle.
 fn keepout_ring(arc: Arc, width: Coord) -> Polygon {
-    let (ro, ri) = (arc.radius + width / 2, (arc.radius - width / 2).max(1));
-    let outer = Arc { radius: ro, ..arc }.flatten(10_000);
-    let inner = Arc { radius: ri, ..arc }.flatten(10_000);
+    const ERR: Coord = 1_000;
+    const GROW: Coord = ERR + 2;
+    let (ro, ri) = (arc.radius + width / 2 + GROW, (arc.radius - width / 2 - GROW).max(1));
+    let outer = Arc { radius: ro, ..arc }.flatten(ERR);
+    let inner = Arc { radius: ri, ..arc }.flatten(ERR);
     if arc.is_circle() {
         let mut o = outer;
         let mut i = inner;
@@ -401,14 +403,14 @@ cmd!(CONVERT_CUTOUT, "pcb.tools.convert.create_board_cutout_from_selected_primit
         Ok(json!({"id": id.0}))
     }));
 
-cmd!(CONVERT_POLYGON, "pcb.tools.convert.create_polygon_from_selected_primitives", "Create Polygon From Selected Primitives", "Make a polygon pour from the selected tracks and arcs that form a closed loop on a copper layer (or from one selected fill or region), on the net they share, and fill it. It goes on top of the pour order, as pcb.pour.add does. The originals stay.", edits: true,
+cmd!(CONVERT_POLYGON, "pcb.tools.convert.create_polygon_from_selected_primitives", "Create Polygon From Selected Primitives", "Make a polygon pour from the selected tracks and arcs that form a closed loop on a copper layer (or from one selected fill or region), on the net they share, and fill it. It goes on top of the pour order, as pcb.pour.add does, and is named the next `Polygon N` above those in use. The originals stay.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| convert(s, "pcb.tools.convert.create_polygon_from_selected_primitives", v, |b, id, ring, l, net| {
         if !l.is_copper() {
             return Err(Error::Refused("a polygon pour goes on a copper layer: select objects on top, bottom or an inner copper layer".into()));
         }
-        let count = b.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pour(_))).count() + b.shelved.len();
-        let pour = pcb::Pour { name: format!("Polygon {}", count + 1), layer: l, outline: ring, net, order: 0, remove_islands: true, settings: Default::default(), fill: Default::default(), poured: 0 };
+        let name = super::pour::new_name(b);
+        let pour = pcb::Pour { name, layer: l, outline: ring, net, order: 0, remove_islands: true, settings: Default::default(), fill: Default::default(), poured: 0 };
         b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Pour(pour) }.into());
         coppercraft_pour::place(b, id);
         let set = coppercraft_pour::Settings::from_board(b);

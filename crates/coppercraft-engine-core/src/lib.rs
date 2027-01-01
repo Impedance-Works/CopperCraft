@@ -151,7 +151,7 @@ pub use turn::{Step, Turn};
 pub const UNDO_LIMIT: usize = 64;
 
 /// The commands [`Session::preview`] runs: drags and placements that change only the project.
-pub const PREVIEWS: &[&str] = &["edit.move", "pcb.drag", "pcb.text.move", "sch.component.set_param", "sch.drag", "sch.label.move", "sch.resize", "sch.wire.vertex", "sch.place.wire"];
+pub const PREVIEWS: &[&str] = &["edit.move", "pcb.drag", "pcb.text.move", "sch.component.set_param", "sch.drag", "sch.label.move", "sch.resize", "sch.wire.vertex", "sch.place.wire", "sch.sheet_entry.move"];
 
 /// Tells a design what a save called the things it wrote.
 pub type Tell = std::sync::Arc<dyn Fn(&mut Project) + Send + Sync>;

@@ -144,6 +144,7 @@ fn private_part(models: &Path) -> Part {
         datasheet: "https://example.com/zz100.pdf".into(), datasheet_rev: "B".into(),
         verified: Some(Verification { by: "Sam".into(), date: "2026-12-01".into(), against: "https://example.com/zz100.pdf rev B".into(), notes: SECRET.into() }),
         checked_against: SECRET.into(), model3d: model.to_string_lossy().into_owned(), source: format!("imported from {SECRET}"), units: vec![], footprint_source: Some(json!({"kind": SECRET})),
+        key: Default::default(),
     }
 }
 

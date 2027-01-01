@@ -22,6 +22,15 @@ impl Shell {
         self.export_look();
     }
 
+    /// Open the export window for the Gerber X2 menu, into `folder`.
+    pub(super) fn export_open_x2(&mut self, kind: &'static Kind, params: Value, folder: std::path::PathBuf) {
+        let project = self.project_file();
+        let mut win = ExportWindow::open(kind, project, Some(folder), params);
+        win.x2 = true;
+        self.export = Some(win);
+        self.export_look();
+    }
+
     pub(super) fn export_window(&mut self, ctx: &egui::Context) {
         let Some(mut win) = self.export.take() else { return };
         let act = win.show(ctx);
@@ -36,6 +45,9 @@ impl Shell {
     }
 
     fn export_remember(&mut self, kind: &Kind, folder: &Path) {
+        if self.export.as_ref().is_some_and(|w| w.x2) {
+            return;
+        }
         if let Some(key) = self.export_key(kind)
             && let Err(e) = prefs::set_export_folder(&key, folder)
         {
@@ -178,6 +190,11 @@ impl Shell {
             Ok(v) => Ok(listing(v)),
             Err(e) => Err(failed(e)),
         };
+        let x2 = self.export.as_ref().is_some_and(|w| w.x2);
+        let written = match &outcome {
+            Ok(list) if x2 && !list.warnings.iter().any(|w| super::msgs::short_warning(w).is_some()) => Some((list.files.len(), list.warnings.len())),
+            _ => None,
+        };
         // Stopped is a question in the window, not a failure to report.
         if !matches!(outcome, Err(State::Stopped { .. })) {
             self.engine_done(kind.command, before, result);
@@ -197,6 +214,13 @@ impl Shell {
         }
         if remember {
             self.export_remember(kind, folder);
+        }
+        if let Some((n, warnings)) = written {
+            let mut line = format!("Exported {} file{} to {}", n, if n == 1 { "" } else { "s" }, folder.display());
+            if warnings > 0 {
+                line.push_str(&format!(", {warnings} warning{}: see Messages", if warnings == 1 { "" } else { "s" }));
+            }
+            self.notice_action(line);
         }
     }
 }
@@ -503,5 +527,115 @@ mod tests {
         assert_eq!(win.folder.as_deref(), Some(b.as_path()));
         assert!(matches!(&win.state, State::Looking), "the older result changed the window");
         assert!(!a.exists() && !b.exists());
+    }
+
+    #[test]
+    fn gerber_x2_files_menu_writes_only_gerbers_and_drill_into_the_output_folder() {
+        let ctx = egui::Context::default();
+        let mut shell = board(&ctx);
+        shell.session.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        let root = std::env::temp_dir().join(format!("cc-export-run-gerber-x2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let project = root.join("p.ccprj");
+        shell.session.run("project.save", json!({"path": project})).unwrap();
+        let out = prefs::output_dir(&project);
+        shell.dispatch("app.fabrication_outputs.gerber_x2_files");
+        finish(&ctx, &mut shell);
+        let win = shell.export.as_ref().expect("the export window opens");
+        assert_eq!(win.kind.command, "export.gerbers");
+        assert_eq!(win.folder.as_deref(), Some(out.as_path()));
+        let mut listed: Vec<String> = match &win.state {
+            State::Ready(l) => l.files.iter().map(|f| f.name.replace('\\', "/")).collect(),
+            _ => panic!("the preview did not end ready"),
+        };
+        assert!(listed.iter().any(|n| n.ends_with(".gbr")), "{listed:?}");
+        assert!(listed.iter().any(|n| n.ends_with(".drl")), "{listed:?}");
+        assert!(listed.iter().all(|n| n.ends_with(".gbr") || n.ends_with(".drl") || n.ends_with(".gbrjob")), "only Gerbers and drill: {listed:?}");
+        assert!(!out.exists(), "the preview wrote nothing");
+        listed.sort();
+        shell.export_start(false);
+        finish(&ctx, &mut shell);
+        assert!(matches!(&shell.export.as_ref().expect("the window stays open").state, State::Done(_)));
+        assert_eq!(files_in(&out), listed, "the files are the Gerbers and drill the preview listed");
+        assert!(shell.notice.contains(&out.display().to_string()) && shell.notice.contains(&format!("{} files", listed.len())), "the status bar names the folder and count: {}", shell.notice);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn gerber_x2_files_keeps_the_short_circuit_warning() {
+        let ctx = egui::Context::default();
+        let mut shell = board(&ctx);
+        for (name, net) in [("1", "A"), ("2", "B")] {
+            shell.session.run("pcb.place.pad", json!({"board": 0, "at": ["20mm", "15mm"], "size": ["1mm", "1mm"], "shape": "round", "name": name, "net": net})).unwrap();
+        }
+        let root = std::env::temp_dir().join(format!("cc-export-run-gerber-x2-short-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let project = root.join("p.ccprj");
+        shell.session.run("project.save", json!({"path": project})).unwrap();
+        shell.dispatch("app.fabrication_outputs.gerber_x2_files");
+        finish(&ctx, &mut shell);
+        shell.export_start(false);
+        finish(&ctx, &mut shell);
+        assert!(matches!(&shell.export.as_ref().expect("the window stays open").state, State::Done(_)));
+        assert!(shell.notice.contains("1 short circuit"), "the short circuit warning stays in the status bar: {}", shell.notice);
+        assert!(shell.notice.contains("see Messages"), "{}", shell.notice);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn gerber_x2_files_leaves_the_file_export_folder_remembered() {
+        let ctx = egui::Context::default();
+        let mut shell = board(&ctx);
+        shell.session.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        let root = std::env::temp_dir().join(format!("cc-export-run-gerber-x2-remembers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let project = root.join("p.ccprj");
+        shell.session.run("project.save", json!({"path": project})).unwrap();
+        let key = format!("gerber {}", shell.session.path.as_ref().expect("the project is saved").display());
+        let chosen = root.join("chosen");
+        prefs::set_export_folder(&key, &chosen).unwrap();
+        shell.dispatch("app.export.gerber_files");
+        finish(&ctx, &mut shell);
+        let win = shell.export.as_ref().expect("the export window opens");
+        assert_eq!(win.folder.as_deref(), Some(chosen.as_path()));
+        shell.export_act(&ctx, Act::Close);
+        shell.dispatch("app.fabrication_outputs.gerber_x2_files");
+        finish(&ctx, &mut shell);
+        let out = prefs::output_dir(&project);
+        let win = shell.export.as_ref().expect("the export window opens");
+        assert_eq!(win.folder.as_deref(), Some(out.as_path()), "Gerber X2 Files still starts in Project Outputs");
+        shell.export_start(false);
+        finish(&ctx, &mut shell);
+        assert!(matches!(&shell.export.as_ref().expect("the window stays open").state, State::Done(_)));
+        assert_eq!(prefs::export_folder(&key).as_deref(), Some(chosen.as_path()), "Gerber X2 Files did not change the folder File > Export remembers");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_other_export_lines_are_unchanged() {
+        let ctx = egui::Context::default();
+        let mut shell = board(&ctx);
+        let root = std::env::temp_dir().join(format!("cc-export-run-other-outputs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let project = root.join("p.ccprj");
+        shell.session.run("project.save", json!({"path": project})).unwrap();
+        let out = prefs::output_dir(&project);
+        shell.dispatch("app.fabrication_outputs.gerber_files");
+        finish(&ctx, &mut shell);
+        assert!(shell.export.is_none(), "Gerber Files still runs the whole default job without the window");
+        let files = files_in(&out);
+        assert!(files.iter().any(|f| f.ends_with(".zip")), "the default job still writes its fab zip: {files:?}");
+        assert!(files.iter().any(|f| f.ends_with(".pdf") || f.ends_with(".csv") || f.ends_with(".xlsx")), "the default job still writes its other files: {files:?}");
+        shell.dispatch("app.export.gerber_files");
+        finish(&ctx, &mut shell);
+        let win = shell.export.as_ref().expect("the export window opens for File > Export");
+        assert_eq!(win.kind.id, "gerber");
+        let gerbers = root.join("gerbers");
+        assert_eq!(win.folder.as_deref(), Some(gerbers.as_path()));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

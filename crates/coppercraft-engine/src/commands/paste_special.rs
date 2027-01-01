@@ -26,7 +26,7 @@ fn on_layer(k: &mut pcb::Kind) -> Option<&mut pcb::Layer> {
     }
 }
 
-cmd!(PASTE_SPECIAL, "edit.paste_special", "Paste Special", "Paste a clipboard from edit.copy so its reference point (`at` of the clipboard, the middle unless the copy chose one) lands on `at`, with options. `keep_nets` (default true) false pastes board copper on no net. `keep_designators` (default false) true keeps R7 instead of giving R? (you then have duplicates to fix). `layer` moves every pasted board object that sits on one layer (tracks, arcs, fills, regions, text, pours) onto that layer, e.g. a top track pasted onto bottom. Otherwise the same as edit.paste, `inline` included.", edits: true,
+cmd!(PASTE_SPECIAL, "edit.paste_special", "Paste Special", "Paste a clipboard from edit.copy so its reference point (`at` of the clipboard, the middle unless the copy chose one) lands on `at`, with options. `keep_nets` (default true) false pastes board copper on no net. `keep_designators` (default false) true keeps R7 instead of giving R? (you then have duplicates to fix). `layer` moves every pasted board object that sits on one layer (tracks, arcs, fills, regions, text, pours) onto that layer, e.g. a top track pasted onto bottom. Otherwise the same as edit.paste, `inline` included, and a copied pour takes a new free name where its own is taken.", edits: true,
     example: json!({"clipboard": {"kind": "board", "at": [0, 0], "board_items": []}, "at": ["10mm", "10mm"], "board": 0, "keep_nets": false, "layer": "bottom"}),
     run: |s, v| {
         #[derive(Deserialize)]

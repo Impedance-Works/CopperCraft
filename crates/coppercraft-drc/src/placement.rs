@@ -2,7 +2,6 @@
 //! its room) and PermittedLayers (parts may sit only on the sides the rule allows).
 
 use super::*;
-use coppercraft_model::rules::{Expr, Func, query::Literal};
 
 impl Ctx<'_> {
     pub(crate) fn placement(&mut self, board: &Board) {
@@ -77,36 +76,11 @@ impl Ctx<'_> {
     /// have: that part of the scope matches no part, so the rule checks less than it says (a
     /// room made by pcb.place.room without `parts` checks nothing until its class exists).
     fn unchecked_scopes(&mut self) {
-        let has = |class: &String| self.board.component_classes.iter().any(|c| c.name.eq_ignore_ascii_case(class));
         for rule in self.rules.iter().filter(|r| scopes::used(r)) {
-            let (a, b) = rule.queries();
-            let mut classes = vec![];
-            component_classes(&a.expr, &mut classes);
-            component_classes(&b.expr, &mut classes);
-            classes.retain(|c| !has(c));
-            classes.dedup();
-            let Some(first) = classes.first() else { continue };
+            let Some(u) = scopes::missing_class_rule(rule, self.board) else { continue };
             let at = coppercraft_model::rooms::ring(rule).first().copied().unwrap_or(pt(0, 0));
-            let message = format!(
-                "{}: the scope names component class {}, which the board does not have, so it matches no part and this rule does not check those parts; make the class (pcb.component_class.set {{\"name\": \"{first}\", \"components\": [\"U1\", \"C1\"]}}) or change the scope (rules.set)",
-                label(rule, ""), classes.join(", ")
-            );
-            self.out.push(Violation { kind: Kind::UncheckedScope, message, at, items: vec![] });
+            self.out.push(Violation { kind: Kind::UncheckedScope, message: u.message(), at, items: vec![] });
         }
-    }
-}
-
-/// The component classes a scope names, other than Altium's own `All Components`.
-fn component_classes(e: &Expr, out: &mut Vec<String>) {
-    match e {
-        Expr::Call(Func::InComponentClass, args) => out.extend(args.first().filter(|a| !a.eq_ignore_ascii_case("All Components")).cloned()),
-        Expr::Cmp(property, _, Literal::Str(class)) if property.eq_ignore_ascii_case("ComponentClass") => out.push(class.clone()),
-        Expr::Not(a) => component_classes(a, out),
-        Expr::And(a, b) | Expr::Or(a, b) | Expr::Xor(a, b) => {
-            component_classes(a, out);
-            component_classes(b, out);
-        }
-        _ => {}
     }
 }
 

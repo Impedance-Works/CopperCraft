@@ -216,6 +216,39 @@ fn long_wires_join_along_their_whole_length() {
     assert!(n.warnings.is_empty(), "{:?}", n.warnings);
 }
 
+/// Hidden pins join by name; a name of only digits does not on a sheet made here, but an imported
+/// sheet keeps Altium's rule.
+#[test]
+fn hidden_pins_join_by_name_except_digit_names_on_a_sheet_made_here() {
+    let hidden = |name: &str, imported: u32, origin: bool| {
+        let mut s = named("Own");
+        s.imported = imported;
+        for (x, d) in [(1000.0, "R1"), (2000.0, "R2")] {
+            place(&mut s, "RES-0603", d, (x, 1000.0), 0.0);
+            let item = s.items.last_mut().unwrap();
+            let Kind::Component(c) = &mut item.kind else { unreachable!() };
+            let p = c.symbol.pins.iter_mut().find(|p| p.number == "1").unwrap();
+            (p.hidden, p.name) = (true, name.into());
+        }
+        if origin {
+            s.items[0].origin = Some(coppercraft_model::Origin { file: "Own.SchDoc".into(), stream: "1".into(), index: 0 });
+        }
+        let mut p = Project::new("t");
+        p.sheets.push(s.into());
+        netlist(&p)
+    };
+    let gnd = hidden("GND", 0, false);
+    assert_eq!(gnd.net_of("R1", "1"), Some("GND"));
+    assert_eq!(gnd.net_of("R1", "1"), gnd.net_of("R2", "1"));
+    let own = hidden("1", 0, false);
+    assert_eq!((own.net_of("R1", "1"), own.net_of("R2", "1")), (None, None));
+    for (imported, origin) in [(1, false), (0, true)] {
+        let old = hidden("1", imported, origin);
+        assert_eq!(old.net_of("R1", "1"), Some("1"));
+        assert_eq!(old.net_of("R1", "1"), old.net_of("R2", "1"), "imported {imported}, origin {origin}");
+    }
+}
+
 /// A net label named like a power port on the same sheet joins the power net.
 #[test]
 fn a_label_named_like_a_power_port_joins_it() {
