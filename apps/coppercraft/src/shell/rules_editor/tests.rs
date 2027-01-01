@@ -555,3 +555,18 @@ fn a_pair_width_typed_with_a_unit_is_read_as_that_unit() {
     assert_eq!(rule.get("BOTTOMLAYER_PREFWIDTH"), Some("0.22mm"));
     assert_eq!(rule.get("MOSTFREQGAP"), Some("0.16mm"));
 }
+
+#[test]
+fn a_pair_gap_is_set_once_for_every_layer_and_can_be_set_when_the_rule_has_none() {
+    let mut ui = Ui::new();
+    let mut rule = Rule::new(RuleKind::DiffPairsRouting, "Pairs", 1);
+    rule.set("TOPLAYER_PREFWIDTH", "0.21mm");
+    rule.set("MOSTFREQGAP", "0.163mm");
+    ui.open_rule(rule);
+    assert!(ui.shows("Min Gap") && ui.shows("Preferred Gap") && ui.shows("Max Gap"));
+    let cell = ui.at("0.163", PANE);
+    ui.retype(cell, "0.2");
+    let gap = ui.draft("Pairs").length("MOSTFREQGAP").unwrap().0;
+    assert!((gap - 200_000).abs() <= 1, "{gap}");
+    assert!(ui.draft("Pairs").get("MINLIMIT").is_none(), "looking at an empty box writes nothing");
+}

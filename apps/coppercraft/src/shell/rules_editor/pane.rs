@@ -55,13 +55,14 @@ impl PairCol {
     }
 }
 
-/// The columns a differential pair rule really stores: its layer widths and its gaps.
+/// The columns of a differential pair rule: the layer widths it stores (the preferred one always)
+/// and its gaps.
 fn pair_cols(r: &Rule) -> Vec<PairCol> {
     const WIDTHS: [(&str, &str); 3] = [("Min Width", "_MINWIDTH"), ("Preferred Width", "_PREFWIDTH"), ("Max Width", "_MAXWIDTH")];
     const GAPS: [(&str, &str); 3] = [("Min Gap", "MINLIMIT"), ("Preferred Gap", "MOSTFREQGAP"), ("Max Gap", "MAXLIMIT")];
     let stored = |suffix: &str| r.props().iter().any(|(k, _)| k.to_ascii_uppercase().ends_with(suffix));
-    let mut cols: Vec<PairCol> = WIDTHS.iter().filter(|(_, s)| stored(s)).map(|&(title, key)| PairCol { title, key, per_layer: true }).collect();
-    cols.extend(GAPS.iter().filter(|(_, k)| r.get(k).is_some()).map(|&(title, key)| PairCol { title, key, per_layer: false }));
+    let mut cols: Vec<PairCol> = WIDTHS.iter().filter(|(_, s)| *s == "_PREFWIDTH" || stored(s)).map(|&(title, key)| PairCol { title, key, per_layer: true }).collect();
+    cols.extend(GAPS.iter().map(|&(title, key)| PairCol { title, key, per_layer: false }));
     cols
 }
 
@@ -288,9 +289,6 @@ impl RulesEditor {
     /// The differential pair's widths and gaps: one row per copper layer and one for all of them.
     fn pair_table(&mut self, ui: &mut Ui, i: usize, board: &Board, mm: bool) {
         let cols = pair_cols(&self.draft[i]);
-        if cols.is_empty() {
-            return;
-        }
         let layers = pair_layers(board);
         let names = layers.iter().map(|l| l.0.to_string()).chain(std::iter::once("All layers".to_string()));
         let label_w = label_width(ui, names).min(118.0);
@@ -315,6 +313,12 @@ impl RulesEditor {
                     let id = format!("pair:{row}:{c}");
                     let nm = if all { pair_common(&self.draft[i], col, &layers) } else { pair_length(&self.draft[i], col, prefix) };
                     let shown = nm.map(|nm| pair_number(nm, mm)).unwrap_or_default();
+                    // The rule has one gap for every layer: it is set in the top row only.
+                    if !all && !col.per_layer {
+                        let (r, _) = ui.allocate_exact_size(vec2(cell_w, 26.0), Sense::hover());
+                        prop_rows::write_font(ui, r, r.left() + 6.0, &shown, FontId::proportional(12.0), Tokens::get().text_dim, cell_w - 6.0);
+                        continue;
+                    }
                     let mut buf = self.bufs.remove(&id).unwrap_or(shown);
                     let wrong = |buf: &str| !buf.trim().is_empty() && read_len(buf, mm).is_none();
                     let bad = wrong(&buf);
