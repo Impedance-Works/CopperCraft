@@ -6,7 +6,7 @@ use crate::shell::prop_rows::{self as rows, Shown};
 use crate::shell::Shell;
 use coppercraft_engine::commands::{NetInfo, NetValue};
 use egui::{Align, Color32, CursorIcon, FontId, Frame, Id, Layout, Rect, Role, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2};
-use serde_json::json;
+use serde_json::{Value, json};
 use solidcraft_theme::Tokens;
 
 /// The row being added: (is the net class, name, value).
@@ -164,14 +164,19 @@ fn inline_field(ui: &mut Ui, id: Id, shown: &str, rect: Rect, ink: Color32) -> O
     None
 }
 
-/// What the rows of the Net section change: a value to set, a parameter to remove, or a source to go to.
+/// What a row changes its value to, nothing to remove it. It goes to the row's own directive, as a
+/// net can have another with the same parameter.
+fn change(v: &NetValue, to: &str) -> Value {
+    json!({"sheet": v.sheet, "directive": v.item, "name": v.name, "old_value": v.value, "value": to})
+}
+
+/// What the rows of the Net section change: a value to set or remove, or a source to go to.
 struct NetCtx<'a> {
     sheet: usize,
     item: u64,
     base: Id,
     sheets: &'a [String],
-    set: Option<(String, String)>,
-    remove: Option<String>,
+    set: Option<Value>,
     jump: Option<(usize, u64)>,
 }
 
@@ -207,9 +212,9 @@ fn class_row(ui: &mut Ui, index: usize, v: &NetValue, cx: &mut NetCtx) {
         None => {
             let edit = if left_w > 4.0 { inline_field(ui, row_id.with("name"), &v.value, name_rect, own) } else { None };
             if remove_source(ui, src_rect, row_id) {
-                cx.remove = Some(v.name.clone());
+                cx.set = Some(change(v, ""));
             } else if let Some(text) = edit {
-                cx.set = Some((v.name.clone(), text));
+                cx.set = Some(change(v, &text));
             }
         }
         Some(why) => {
@@ -250,7 +255,7 @@ fn param_row(ui: &mut Ui, index: usize, v: &NetValue, note: Option<&str>, cx: &m
                 None => {
                     let at = ui.cursor().left_top();
                     if let Some(txt) = rows::field(ui, field_key.as_str(), field_w, Shown { value: &v.value, hint: "", unit: "" }) {
-                        cx.set = Some((v.name.clone(), txt));
+                        cx.set = Some(change(v, &txt));
                     }
                     let field = Rect::from_min_max(at, pos2(at.x + field_w, ui.min_rect().bottom()));
                     ui.interact(field, row_id.with("source"), Sense::hover()).on_hover_text(&v.source);
@@ -326,7 +331,8 @@ impl Shell {
         let names: Vec<String> = self.session.project.sheets.iter().map(|s| s.name.clone()).collect();
         let classes: Vec<usize> = info.values.iter().enumerate().filter(|(_, v)| is_class(v)).map(|(n, _)| n).collect();
         let params: Vec<NetValue> = info.values.iter().filter(|v| !is_class(v)).cloned().collect();
-        let mut cx = NetCtx { sheet, item: id, base, sheets: &names, set: None, remove: None, jump: None };
+        let mut added = None;
+        let mut cx = NetCtx { sheet, item: id, base, sheets: &names, set: None, jump: None };
         rows::section(ui, |ui| {
             rows::heading(ui, "Net");
             rows::row(ui, "Net Name", "", |ui| ui.label(&info.net));
@@ -347,7 +353,7 @@ impl Shell {
                 ui.label(rows::dim("None", rows::note_size(ui)));
             }
             if matches!(&adding, Some((true, ..))) {
-                add_form(ui, &mut adding, &focus, &mut cx.set);
+                add_form(ui, &mut adding, &focus, &mut added);
             }
         });
         rows::section(ui, |ui| {
@@ -365,15 +371,21 @@ impl Shell {
                 });
             }
             if matches!(&adding, Some((false, ..))) {
-                add_form(ui, &mut adding, &focus, &mut cx.set);
+                add_form(ui, &mut adding, &focus, &mut added);
             }
         });
         ui.data_mut(|d| d.insert_temp(slot, adding));
-        let NetCtx { set, remove, jump, .. } = cx;
-        if let Some((name, value)) = set {
-            self.engine("sch.tools.set_net_parameter", json!({"sheet": sheet, "item": id, "name": name, "value": value}));
-        } else if let Some(name) = remove {
-            self.engine("sch.tools.set_net_parameter", json!({"sheet": sheet, "item": id, "name": name, "value": ""}));
+        let NetCtx { set, jump, .. } = cx;
+        let add = |(name, value): (String, String)| {
+            let mut p = json!({"sheet": sheet, "item": id, "name": name, "value": value});
+            // One more class, beside those the net has.
+            if name == "ClassName" {
+                p["directive"] = json!("new");
+            }
+            p
+        };
+        if let Some(p) = set.or_else(|| added.map(add)) {
+            self.engine("sch.tools.set_net_parameter", p);
         } else if let Some((si, item)) = jump {
             self.nav_go(si, vec![item], true, true);
         }
@@ -383,6 +395,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::popout::fake;
 
     fn value(name: &str, source: &str, fixed: bool) -> NetValue {
         NetValue { name: name.into(), value: "x".into(), source: source.into(), fixed: fixed.then(|| "shared with other nets".into()), sheet: 0, item: 0 }
@@ -402,5 +415,95 @@ mod tests {
             assert_eq!(value_label(name), "Pair");
         }
         assert_eq!(value_label("Voltage"), "Voltage");
+    }
+
+    /// The Net section of a wire on the net SIG, drawn and clicked.
+    struct Panel {
+        ctx: egui::Context,
+        shell: Shell,
+        wire: u64,
+    }
+
+    impl Panel {
+        fn new() -> Self {
+            let ctx = fake::context();
+            let mut shell = Shell::new(&ctx, None);
+            let mut run = |id: &str, v: Value| shell.session.run(id, v).unwrap_or_else(|e| panic!("{id}: {e}"));
+            run("sch.sheet.add", json!({"name": "Top"}));
+            for (x, d) in [("1300mil", "R1"), ("2000mil", "R2")] {
+                run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [x, "1000mil"], "designator": d}));
+            }
+            let wire = run("sch.place.wire", json!({"sheet": 0, "points": [["1500mil", "1000mil"], ["1800mil", "1000mil"]]}))["id"].as_u64().unwrap();
+            run("sch.place.net_label", json!({"sheet": 0, "at": ["1600mil", "1000mil"], "text": "SIG"}));
+            run("sch.tools.set_net_parameter", json!({"net": "SIG", "name": "ClassName", "value": "Fast"}));
+            Panel { ctx, shell, wire }
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> Vec<(String, Rect)> {
+            let (shell, wire) = (&mut self.shell, self.wire);
+            fake::pass(&self.ctx, events, |ui| {
+                let nl = coppercraft_connect::netlist(&shell.session.project);
+                let info = coppercraft_engine::commands::net_info(&shell.session.project, &nl, 0, coppercraft_model::Id(wire)).unwrap();
+                shell.pn_sch_net(ui, 0, wire, &info);
+            }).0
+        }
+
+        fn at(&mut self, what: &str) -> Rect {
+            self.frame(vec![]);
+            let text = self.frame(vec![]);
+            text.iter().find(|t| t.0 == what).unwrap_or_else(|| panic!("no `{what}` in {text:#?}")).1
+        }
+
+        fn click(&mut self, p: egui::Pos2) {
+            for events in fake::click(p) {
+                self.frame(events);
+            }
+        }
+
+        /// The classes of SIG's directives, in the order they were placed.
+        fn classes(&self) -> Vec<&str> {
+            let sets = self.shell.session.project.sheets[0].items.iter().filter_map(|i| if let coppercraft_model::sch::Kind::ParameterSet(p) = &i.kind { Some(p) } else { None });
+            sets.flat_map(|p| &p.params).map(|p| p.value.as_str()).collect()
+        }
+
+        /// Click the x of the row that says `class`: the rightmost thing there that does something.
+        fn remove(&mut self, class: &str) {
+            let (row, before) = (self.at(class), self.classes().len());
+            let mut x = self.ctx.content_rect().right();
+            while self.classes().len() == before {
+                x -= REMOVE / 3.0;
+                assert!(x > row.right(), "no x in the row of {class}");
+                self.click(pos2(x, row.center().y));
+            }
+        }
+    }
+
+    #[test]
+    fn plus_adds_a_second_class_and_a_row_changes_only_its_own() {
+        let mut ui = Panel::new();
+        let title = ui.at("Net classes");
+        let mut x = ui.ctx.content_rect().right();
+        while !ui.frame(vec![]).iter().any(|t| t.0 == "OK") {
+            x -= REMOVE / 3.0;
+            assert!(x > title.right(), "no + in the heading");
+            ui.click(pos2(x, title.center().y));
+        }
+        ui.frame(vec![egui::Event::Text("Hot".into())]);
+        let ok = ui.at("OK").center();
+        ui.click(ok);
+        assert_eq!(ui.classes(), ["Fast", "Hot"]);
+
+        let hot = ui.at("Hot").center();
+        ui.click(hot);
+        let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        ui.frame(vec![key(egui::Key::A, egui::Modifiers::COMMAND)]);
+        ui.frame(vec![egui::Event::Text("Warm".into())]);
+        ui.frame(vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
+        assert_eq!(ui.classes(), ["Fast", "Warm"]);
+
+        ui.remove("Fast");
+        assert_eq!(ui.classes(), ["Warm"]);
+        ui.shell.engine("edit.undo", json!({})).unwrap();
+        assert_eq!(ui.classes(), ["Fast", "Warm"]);
     }
 }

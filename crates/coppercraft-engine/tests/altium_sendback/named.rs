@@ -810,3 +810,46 @@ fn what_the_next_export_removes_is_said_of_that_alone() {
     }
     assert_eq!(stays, ["compile_mask", "dimension", "harness_connector", "pour", "signal_harness"], "and these go: {goes:?}");
 }
+
+/// An object that an export cannot delete for what its record is: the list before a load does not
+/// say that it goes, and the export says that it is still there.
+#[test]
+fn what_cannot_be_deleted_in_the_file_is_not_said_to_go() {
+    let (mut s, dir) = drawn("removed-stuck");
+    run(&mut s, "sch.place.harness_connector", json!({"sheet": 0, "at": ["1000mil", "7000mil"], "type": "SPI", "entries": ["MOSI", "SCK"]}));
+    for x in [1200, 1400] {
+        run(&mut s, "pcb.place.region", json!({"board": 0, "kind": "copper", "layer": "top", "points": [[mil(x), "1100mil"], [mil(x + 100), "1100mil"], [mil(x + 100), "1200mil"]]}));
+    }
+    run(&mut s, "pcb.pour.add", json!({"board": 0, "layer": "bottom", "net": "CLK", "points": [[0, 0], ["25mm", 0], ["25mm", "15mm"]]}));
+    run(&mut s, "pcb.tools.polygon_pours.shelve_all_polygons", json!({}));
+    imported(&mut s, &dir);
+    in_altium(&dir, harness_by_number);
+    // The second record of the first region starts elsewhere.
+    let board = dir.join("altium/Board.PcbDoc");
+    let mut doc = coppercraft_altium::pcb::PcbDoc::read(&board).unwrap();
+    assert_eq!((doc.regions().len(), doc.shape_regions().len()), (2, 2));
+    assert!(doc.shape_regions_mut()[0].set_vertex(true, 0, 5e6, 5e6));
+    doc.write(&board).unwrap();
+    let region = |s: &Session, k: u32| s.project.boards[0].items.iter().find(|i| i.origin.as_ref().is_some_and(|o| o.stream == "Regions6" && o.index == k)).unwrap().id;
+    for (n, (what, goes)) in [("wire", false), ("region 0", false), ("region 1", true), ("shelved pour", false)].into_iter().enumerate() {
+        let mut s = opened(&dir);
+        match what {
+            "wire" => {
+                let id = find(&s, |k| matches!(k, sch::Kind::Wire { .. }));
+                s.project.sheets[0].items.retain(|i| i.id != id);
+            }
+            "shelved pour" => assert_eq!(s.project.boards[0].shelved.drain(..).count(), 1),
+            _ => {
+                let id = region(&s, what.ends_with('1').into());
+                s.project.boards[0].items.retain(|i| i.id != id);
+            }
+        }
+        in_altium(&dir, |d| revalue(d, "R1", &format!("{}M", n + 20)));
+        let r = run(&mut s, "project.altium_changes", json!({}))["here"].to_string();
+        assert!(r.contains("removed") || r.contains("shelved pours of board Board changed"), "{what}: {r}");
+        assert_eq!(r.contains("the next export removes it"), goes, "{what}: {r}");
+        run(&mut s, RELOAD, json!({"keep": true}));
+        let (_, warnings) = sent_back(&mut s, &dir);
+        assert_eq!(warnings.contains("still in the") || warnings.contains("were not written back (deletions"), !goes, "{what}: {warnings}");
+    }
+}

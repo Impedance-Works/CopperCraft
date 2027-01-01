@@ -165,6 +165,15 @@ pub(super) fn property(name: &str, value: &str, at: Node, hide: bool, look: Node
     if hide { n.child(node("hide").atom("yes")).child(look) } else { n.child(look) }
 }
 
+fn class_look() -> Node {
+    effects(0, &TextFont::Stroke, None, "")
+}
+
+/// A net class given by the directive or label at `at`.
+pub(super) fn net_class(class: &str, at: Point, pg: Page) -> Node {
+    property("Netclass", class, pg.at(at, 0.0), false, class_look())
+}
+
 /// The nodes that say what the plain object `i` is, without ids. None for what KiCad does not have,
 /// and for parts, ports and sheet symbols, which are more than one node says.
 pub(super) fn plain(i: &Item, pg: Page) -> Vec<Node> {
@@ -190,11 +199,9 @@ pub(super) fn plain(i: &Item, pg: Page) -> Vec<Node> {
         Kind::Shape(x) => shape(x, s, pg).into_iter().collect(),
         Kind::TextFrame(f) => vec![text_box(f, pg)],
         Kind::ParameterSet(p) if p.params.iter().any(|q| q.name == "ClassName") => {
-            let class = p.params.iter().find(|q| q.name == "ClassName").map_or("", |q| q.value.as_str());
             let angle = norm_angle(quarter(p.angle) - 90.0);
-            let look = effects(0, &TextFont::Stroke, None, "");
-            vec![node("directive_label").str("").child(node("length").num(2.54)).child(node("shape").atom("round")).child(pg.at(p.at, angle)).child(look.clone())
-                .child(property("Netclass", class, pg.at(p.at, 0.0), false, look))]
+            let label = node("directive_label").str("").child(node("length").num(2.54)).child(node("shape").atom("round")).child(pg.at(p.at, angle)).child(class_look());
+            vec![p.params.iter().filter(|q| q.name == "ClassName").fold(label, |n, q| n.child(net_class(&q.value, p.at, pg)))]
         }
         Kind::Blanket(b) => {
             let points: Vec<Point> = b.points.iter().chain(b.points.first()).copied().collect();
