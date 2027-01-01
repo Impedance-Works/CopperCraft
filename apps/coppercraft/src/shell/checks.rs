@@ -647,18 +647,21 @@ impl Shell {
         self.engine("sch.place.no_erc", json!({"sheet": si, "at": [at.x, at.y], "violation": violation}));
     }
 
-    /// File > Fabrication Outputs: the default job (Gerbers, drill, job file, BOM, pick and place)
-    /// into the output folder (Preferences > Outputs) of the saved project, or a folder you pick if it is not saved.
+    /// The project's output folder (Preferences > Outputs), or a folder you pick if the project
+    /// is not saved yet.
+    fn output_folder(&mut self) -> Option<std::path::PathBuf> {
+        match &self.session.path {
+            // The project is a folder, or a .ccprj inside one: outputs go in that folder.
+            Some(p) => Some(super::prefs::output_dir(p)),
+            None => crate::shell::dialog::FileDialog::new().set_title("Folder for fabrication outputs (save the project to use Project Outputs)").pick_folder(),
+        }
+    }
+
+    /// File > Fabrication Outputs > Gerber Files: the default job (Gerbers, drill, job file, BOM,
+    /// pick and place and the drawings) into the project's output folder.
     pub(super) fn fab_outputs(&mut self, board: usize) {
         let from = self.messages.len();
-        let dir = match &self.session.path {
-            // The project is a folder, or a .ccprj inside one: outputs go in that folder.
-            Some(p) => super::prefs::output_dir(p),
-            None => match crate::shell::dialog::FileDialog::new().set_title("Folder for fabrication outputs (save the project to use Project Outputs)").pick_folder() {
-                Some(d) => d,
-                None => return,
-            },
-        };
+        let Some(dir) = self.output_folder() else { return };
         self.engine_job("outjob.run", json!({"board": board, "dir": dir}), move |shell, v| match v {
             Some(v) => shell.fab_outputs_done(board, from, &v),
             // Not in `engine`, because the Export Set tab shows its own runs' errors.
@@ -680,6 +683,13 @@ impl Shell {
         }
         self.transfer_warnings("Exported", "Fabrication Outputs", v);
         self.messages.set_doc_from(from, &self.board_doc(board));
+    }
+
+    /// File > Fabrication Outputs > Gerber X2 Files: the board's Gerber X2 and drill files only,
+    /// ahead of writing them in the export window, into the project's output folder.
+    pub(super) fn gerber_x2_files(&mut self, board: usize) {
+        let Some(dir) = self.output_folder() else { return };
+        self.export_open_into(&super::export_window::KINDS[1], json!({"board": board, "x2": true}), dir);
     }
 
     /// Show the schematic sheet with `at` in the middle, reopening its tab if needed.
