@@ -126,4 +126,9 @@ Guard: <the test>; limit that can be lowered: <name, from, to>
   still be scrolling when the picture is taken, so `perf.py` reports a difference one build also has with
   itself. Look at the pictures (`--keep`) before believing it.
 - **A drag that grabs nothing times nothing.** The app says `nothing to drag`; give `--at`.
+- **Boards are drawn from buffers kept on the graphics card** (`crates/coppercraft-view/src/gpu.rs`), so what
+  a board costs to show is in the `gpu` stage, not in `drawing` or `triangles`. Start the app with
+  `COPPERCRAFT_PLAIN_BOARDS=1` to have egui draw them as it does where there is no graphics card: for
+  comparing the two, or when a driver draws boards wrong. Both must give the same picture;
+  `BOARD_PICTURES=<a folder> cargo test -p coppercraft-view gpu` saves pairs to look at.
 - **Stripped builds** give a profile with no names, and `perf.py` runs on a Mac only: build there.
