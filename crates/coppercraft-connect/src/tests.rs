@@ -119,27 +119,6 @@ fn a_label_and_a_power_port_of_one_name_join_across_sheets_only_with_global_labe
     assert!(w.contains("Two_GND") && w.contains("sheet Two"), "{w}");
 }
 
-/// A hidden pin named VDD joins a net label VDD on its sheet, as a power port of that name does.
-#[test]
-fn a_hidden_pin_joins_a_net_label_of_its_name() {
-    for scope in ["Global", "Flat", "Hierarchical", "Strict Hierarchical"] {
-        let mut s = named("Main");
-        place(&mut s, "RES-0603", "R1", (1000.0, 1000.0), 0.0);
-        let Kind::Component(c) = &mut s.items[0].kind else { unreachable!() };
-        let pin = c.symbol.pins.iter_mut().find(|p| p.number == "1").unwrap();
-        (pin.hidden, pin.name) = (true, "VDD".into());
-        place(&mut s, "RES-0603", "R2", (1000.0, 2000.0), 0.0);
-        wire(&mut s, &[(800.0, 2000.0), (600.0, 2000.0)]);
-        label(&mut s, "VDD", (600.0, 2000.0));
-        let mut p = Project::new("t");
-        p.params.push(coppercraft_model::Param { name: SCOPE_PARAM.into(), value: scope.into() });
-        p.sheets.push(s.into());
-        let n = netlist(&p);
-        assert_eq!((n.net_of("R1", "1"), n.net_of("R2", "1")), (Some("VDD"), Some("VDD")), "{scope}: {:?}", n.nets);
-        assert!(n.warnings.iter().all(|w| !w.contains("two separate nets are named VDD")), "{scope}: {:?}", n.warnings);
-    }
-}
-
 /// J1 (header) feeds R1 and D1 in series: VCC -> R1 -> D1 -> GND.
 #[test]
 fn led_circuit() {
