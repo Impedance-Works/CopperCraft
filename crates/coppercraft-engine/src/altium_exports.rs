@@ -765,13 +765,12 @@ fn alike(ours: &Project, sent: &Project, theirs: &Project, ids: &HashMap<u64, u6
 /// Documents with an id in `aside` are not taken as written by the export.
 pub fn start_from(all: &[Export], from: Option<bool>, ours: &Project, base: &mut Project, theirs: &Project, same: impl Fn(&Project) -> HashMap<u64, u64>, next: &mut u64, aside: &[Id]) -> Start {
     let mut ids = same(base);
-    let Some(mut read) = all.iter().map(|e| e.project(ours, next)).collect::<Option<Vec<Project>>>().filter(|r| !r.is_empty()) else { return Start { ids, asks: vec![], drawn: Drawn::new(), unsure: vec![] } };
-    if !aside.is_empty() {
-        for p in &mut read {
-            p.sheets.retain(|s| !aside.contains(&s.id));
-            p.boards.retain(|b| !aside.contains(&b.id));
-        }
-    }
+    let others = |mut p: Project| {
+        p.sheets.retain(|s| !aside.contains(&s.id));
+        p.boards.retain(|b| !aside.contains(&b.id));
+        p
+    };
+    let Some(read) = all.iter().map(|e| e.project(ours, next).map(others)).collect::<Option<Vec<Project>>>().filter(|r| !r.is_empty()) else { return Start { ids, asks: vec![], drawn: Drawn::new(), unsure: vec![] } };
     let last = all.len() - 1;
     // What of an export is just where it was put.
     let found = |e: &Project, base: &Project, ids: &HashMap<u64, u64>| {
@@ -793,11 +792,7 @@ pub fn start_from(all: &[Export], from: Option<bool>, ours: &Project, base: &mut
     let (mut given, mut likely) = (None, HashSet::new());
     let range = if from.is_some() { last } else { all.len() };
     for k in if from == Some(true) { last..all.len() } else { 0..range }.rev() {
-        let whole = all[k].whole(ours, next).map(|mut w| {
-            w.sheets.retain(|s| !aside.contains(&s.id));
-            w.boards.retain(|b| !aside.contains(&b.id));
-            w
-        });
+        let whole = all[k].whole(ours, next).map(others);
         let seen = whole.as_ref().map(|w| altium_whole::seen_in(base, w, theirs)).unwrap_or_default();
         if k == last {
             likely = seen.keys().copied().collect();

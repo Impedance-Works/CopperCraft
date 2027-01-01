@@ -165,7 +165,13 @@ fn waivable() -> Vec<(&'static str, Fixture)> {
         ("floating_directive", |s| set(s, (2000 * MIL, 4000 * MIL), json!({"Width": "10mil"}))),
         ("net_parameter_no_name", |s| {
             let p = pin_wire(s);
-            set(s, (p.0 - 1000 * MIL, p.1), json!({"": "5"}));
+            // The command refuses an empty name; a file can still hold one.
+            set(s, (p.0 - 1000 * MIL, p.1), json!({"Width": "5"}));
+            for item in &mut s.project.sheets[0].items {
+                if let sch::Kind::ParameterSet(x) = &mut item.kind {
+                    x.params[0].name = String::new();
+                }
+            }
         }),
         ("net_parameter_no_value", |s| {
             let p = pin_wire(s);

@@ -6,7 +6,7 @@ use crate::altium_merge::{Ask, Both, Sides, line_up, rows, together};
 use crate::{no_params, Command, Error, Session, params};
 use coppercraft_altium_import::{Imported, import, still_listed};
 use coppercraft_connect::top::top_sheet;
-use coppercraft_model::{AltiumLink, Project};
+use coppercraft_model::{AltiumLink, Origin, Project};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -44,8 +44,11 @@ pub struct Look {
 }
 
 /// What is known of a design here, as it was imported, and as its files are now.
-fn both_sides(p: &Project, base: Project, now: Project, exports: &[Export], from_export: Option<bool>, mine: bool) -> Result<(Sides, Both, Vec<String>, Vec<String>), String> {
-    let s = line_up(p, base, now, exports, from_export, mine)?;
+fn both_sides(p: &Project, base: Project, now: &Imported, exports: &[Export], from_export: Option<bool>, mine: bool) -> Result<(Sides, Both, Vec<String>, Vec<String>), String> {
+    let mut s = line_up(p, base, now.project.clone(), exports, from_export, mine)?;
+    let stays = |o: &Option<Origin>| o.as_ref().is_some_and(|o| now.stays(o));
+    s.left.extend(s.quiet.sheets.iter().flat_map(|x| &x.items).filter(|i| stays(&i.origin)).map(|i| i.id));
+    s.left.extend(s.quiet.boards.iter().flat_map(|x| &x.items).filter(|i| stays(&i.origin)).map(|i| i.id));
     let [(there, theirs), (mine, here)] = s.rows();
     let mut both = together(&s, &mine, &there)?;
     keep_top(&mut both.project, &s.base, &s.ours, &s.theirs);
@@ -73,28 +76,26 @@ fn if_from_export(ours: &Project, kept: &Project, other: Result<(Sides, Both, Ve
 }
 
 impl Look {
-    fn at(p: &Project, who: &Holder, link: &AltiumLink, store: Option<&Path>, from_export: Option<bool>, mine: bool) -> crate::Result<Look> {
+    fn at(p: &Project, who: &Holder, link: &AltiumLink, store: Option<&Path>, from_export: Option<bool>) -> crate::Result<Look> {
         let refused = |e: coppercraft_altium_import::Error| Error::Refused(format!("could not read the Altium files at {}: {e}. If Altium is still saving, try again in a moment", link.path.display()));
         let now = import(&link.path).map_err(refused)?;
         let base = match store.and_then(|s| link.kept(s)) {
-            Some(file) => import(&file).inspect(|_| if let Some(s) = store { link.used(s) }).map_err(|e| format!("the copy of the files as they were imported could not be read ({e})")).and_then(|i| i.read_otherwise(p).map_or(Ok(i.project), Err)),
+            Some(file) => import(&file).inspect(|_| if let Some(s) = store { link.used(s) }).map_err(|e| format!("the copy of the files as they were imported could not be read ({e})")).and_then(|i| i.read_otherwise(p).map_or(Ok(()), Err).map(|()| (i.as_read_now(p), i.project))),
             None => Err("CopperCraft has no copy of the files as they were imported".to_string()),
         };
         let all = store.map(|s| exports_of(p, who, link, s)).unwrap_or_default();
         let another = store.zip(now.project.altium.as_ref()).is_some_and(|(s, l)| of_another(&all, &l.files, who, link, s));
         let from_export = from_export.or(another.then_some(false));
-        let looked = |mine: bool| base.clone().and_then(|base| {
+        let looked = |mine: bool| base.clone().and_then(|(ours, base)| {
+            let p = &*ours;
             let again = (from_export.is_none() && !all.is_empty()).then(|| base.clone());
-            let found = both_sides(p, base, now.project.clone(), &all, from_export, mine)?;
+            let found = both_sides(p, base, &now, &all, from_export, mine)?;
             let open = |_: &Project| found.1.clashes.is_empty() && !found.0.unsure.is_empty();
-            let otherwise = again.filter(open).map(|base| if_from_export(p, &found.1.project, both_sides(p, base, now.project.clone(), &all, Some(true), mine)));
+            let otherwise = again.filter(open).map(|base| if_from_export(p, &found.1.project, both_sides(p, base, &now, &all, Some(true), mine)));
             Ok((found, otherwise.unwrap_or_default()))
         });
-        let sides = match looked(mine) {
-            Ok(v) => Ok(v),
-            Err(why) if !mine => looked(true).or(Err(why)),
-            Err(why) => Err(why),
-        };
+        // What may be a document made here is taken as another beside it only when it must be.
+        let sides = looked(false).or_else(|why| looked(true).or(Err(why)));
         Ok(match sides {
             Ok(((s, both, theirs, here), otherwise)) => Look { sides: Some((s, both)), now, theirs, here: Some(here), why: None, otherwise },
             Err(why) => Look { sides: None, now, theirs: vec![], here: None, why: Some(why), otherwise: vec![] },
@@ -166,7 +167,7 @@ fn changed(p: &Project) -> crate::Result<(AltiumLink, Vec<String>)> {
 /// The Altium files as they are now, in the ids of `p` where that can be worked out: what a
 /// comparison with `p` starts from. `who` is the [`holder`] of `p`.
 pub fn altium_now(p: &Project, who: &Holder, store: Option<&Path>) -> crate::Result<Project> {
-    let look = Look::at(p, who, &changed(p)?.0, store, None, false)?;
+    let look = Look::at(p, who, &changed(p)?.0, store, None)?;
     Ok(look.sides.map_or(look.now.project, |(s, _)| s.theirs))
 }
 
@@ -216,7 +217,7 @@ fn changes(s: &Session) -> crate::Result<Value> {
         Ok(f) => f,
     };
     let unkept = crate::altium_kept::ready(s);
-    let mut look = Look::at(&s.project, &holder(s), link, s.altium_originals.as_deref(), None, false)?;
+    let mut look = Look::at(&s.project, &holder(s), link, s.altium_originals.as_deref(), None)?;
     let next = match &look.here {
         Some(h) if h.is_empty() => "project.reload_altium {} loads Altium's version; nothing was changed here",
         _ if look.can_keep() => "project.reload_altium {\"keep\": true} loads Altium's version and keeps the changes here; {\"keep\": false} drops them",
@@ -276,7 +277,7 @@ cmd!(PROJECT_RELOAD_ALTIUM, "project.reload_altium", "Load Changes From Altium",
         let a: A = params("project.reload_altium", v)?;
         let (link, files) = changed(&s.project)?;
         let unkept = crate::altium_kept::ready(s);
-        let look = Look::at(&s.project, &holder(s), &link, s.altium_originals.as_deref(), a.from_export, false)?;
+        let look = Look::at(&s.project, &holder(s), &link, s.altium_originals.as_deref(), a.from_export)?;
         let untouched = look.here.as_ref().is_some_and(Vec::is_empty);
         match a.keep {
             None if !untouched => {

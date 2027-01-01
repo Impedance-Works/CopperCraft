@@ -22,6 +22,9 @@ fn project_dir(s: &Session) -> Option<PathBuf> {
 
 /// Add the sheets of `path` to the project and place a sheet symbol for the first on `sheet`.
 fn place_from(s: &mut Session, sheet: usize, at: Value, path: &Path) -> Result<(Value, usize, Value)> {
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case(coppercraft_parts::cclib::EXT)) {
+        return Err(Error::Refused(format!("{} is a parts library (.cclib), not a sheet; give a .ccsch or a project whose first sheet is used", path.display())));
+    }
     let r = s.run_within("project.add_existing_to_project", json!({"path": path}))?;
     let Some(child) = r["sheets"].get(0).and_then(Value::as_u64).map(|i| i as usize) else {
         return Err(Error::Refused(format!("{} has no schematic sheet; pick a .ccsch file", path.display())));
