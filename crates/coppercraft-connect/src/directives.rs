@@ -5,8 +5,8 @@ use super::{entry_point, port_ends};
 use coppercraft_model::contact::CONTACT_REACH;
 use coppercraft_model::geom::{Point, distance_to_segment};
 use coppercraft_model::impedance;
-use coppercraft_model::pcb::{Board, RuleKind};
-use coppercraft_model::pairs;
+use coppercraft_model::pairs::{self, Pair};
+use coppercraft_model::pcb::{Board, Rule, RuleKind};
 use coppercraft_model::rules::{ObjectInfo, ObjectKind};
 use coppercraft_model::sch::{Blanket, Item, Kind, Sheet};
 use coppercraft_model::{Id, Param, Project};
@@ -115,75 +115,112 @@ impl ObjectInfo for Mark {
     }
 }
 
-fn pair_classes(board: &Board, pair: &str) -> Vec<String> {
-    std::iter::once("All Differential Pairs".to_string())
-        .chain(board.pair_classes.iter().filter(|c| c.pairs.iter().any(|p| p.eq_ignore_ascii_case(pair))).map(|c| c.name.clone()))
-        .collect()
-}
-
-fn net_mark(board: &Board, net: &str) -> Mark {
-    let classes = board.classes.iter().filter(|c| c.nets.iter().any(|n| n.eq_ignore_ascii_case(net))).map(|c| c.name.clone()).collect();
-    let pair = pairs::diff_pairs(board).into_iter().find(|p| {
-        board.net_name(p.pos).is_some_and(|n| n.eq_ignore_ascii_case(net)) || board.net_name(p.neg).is_some_and(|n| n.eq_ignore_ascii_case(net))
-    }).map(|p| p.name);
-    let pair_classes = pair.as_deref().map_or_else(Vec::new, |p| pair_classes(board, p));
-    Mark { net: Some(net.to_string()), classes, pair, pair_classes }
-}
-
-fn pair_mark(board: &Board, pair: &str) -> Mark {
-    Mark { net: None, classes: vec![], pair: Some(pair.to_string()), pair_classes: pair_classes(board, pair) }
-}
-
-fn class_mark(class: &str) -> Mark {
-    Mark { net: None, classes: vec![class.to_string()], pair: None, pair_classes: vec![] }
-}
-
-fn rule_targets(board: &Board, marks: &[Mark]) -> Vec<f64> {
-    if marks.is_empty() {
-        return vec![];
-    }
-    let mut out = vec![];
-    for rule in board.rules.iter().filter(|r| r.enabled()) {
-        if !matches!(rule.kind(), RuleKind::Width | RuleKind::DiffPairsRouting) {
-            continue;
-        }
-        let Some(name) = rule.get("IMPEDANCEPROFILE") else { continue };
-        let Some(p) = board.impedance.iter().find(|p| p.name.eq_ignore_ascii_case(name)) else { continue };
-        if p.differential && p.target > 0.0 && p.target.is_finite() && marks.iter().any(|m| rule.applies(m, None)) {
-            out.push(p.target);
+/// The names of the classes each member is in, by the member's name in small letters.
+fn classes_of<'a>(classes: impl Iterator<Item = (&'a str, &'a [String])>) -> HashMap<String, Vec<String>> {
+    let mut out: HashMap<String, Vec<String>> = HashMap::new();
+    for (class, members) in classes {
+        for member in members.iter().map(|m| m.to_ascii_lowercase()).collect::<HashSet<_>>() {
+            out.entry(member).or_default().push(class.to_string());
         }
     }
     out
 }
 
-fn board_target(project: &Project, nets: &BTreeSet<String>, classes: &BTreeSet<String>, pairs_wanted: &BTreeSet<String>) -> Option<f64> {
-    if nets.is_empty() && classes.is_empty() && pairs_wanted.is_empty() {
-        return None;
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Of {
+    Net,
+    Class,
+    Pair,
+}
+
+/// What one board says about impedance, worked out once for all the marks of a sheet: a class can
+/// have hundreds of nets, and many marks can name it.
+struct BoardRules<'a> {
+    board: &'a Board,
+    /// The rules that name a differential impedance profile, with its value.
+    rules: Vec<(&'a Rule, f64)>,
+    pairs: Vec<Pair>,
+    pair_of: HashMap<String, usize>,
+    net_classes: HashMap<String, Vec<String>>,
+    pair_classes: HashMap<String, Vec<String>>,
+    /// Which of `rules` each net, class or pair asked about so far has.
+    found: HashMap<(Of, String), BTreeSet<usize>>,
+}
+
+impl<'a> BoardRules<'a> {
+    /// None when no rule of `board` can give a mark a value, before any of its nets are looked at.
+    fn new(board: &'a Board) -> Option<Self> {
+        let rules: Vec<(&Rule, f64)> = board.rules.iter().filter(|r| r.enabled() && matches!(r.kind(), RuleKind::Width | RuleKind::DiffPairsRouting)).filter_map(|r| {
+            let name = r.get("IMPEDANCEPROFILE")?;
+            let p = board.impedance.iter().find(|p| p.name.eq_ignore_ascii_case(name))?;
+            (p.differential && p.target > 0.0 && p.target.is_finite()).then_some((r, p.target))
+        }).collect();
+        if rules.is_empty() {
+            return None;
+        }
+        let pairs = pairs::diff_pairs(board);
+        let mut pair_of = HashMap::new();
+        for (i, p) in pairs.iter().enumerate() {
+            for net in [p.pos, p.neg].into_iter().filter_map(|n| board.net_name(n)) {
+                pair_of.entry(net.to_ascii_lowercase()).or_insert(i);
+            }
+        }
+        let net_classes = classes_of(board.classes.iter().map(|c| (c.name.as_str(), c.nets.as_slice())));
+        let pair_classes = classes_of(board.pair_classes.iter().map(|c| (c.name.as_str(), c.pairs.as_slice())));
+        Some(BoardRules { board, rules, pairs, pair_of, net_classes, pair_classes, found: HashMap::new() })
     }
-    let mut targets: Vec<f64> = vec![];
-    for board in &project.boards {
-        let mut marks: Vec<Mark> = vec![];
+
+    fn mark(&self, of: Of, name: &str) -> Mark {
+        let key = name.to_ascii_lowercase();
+        let pair = match of {
+            Of::Net => self.pair_of.get(&key).map(|&i| self.pairs[i].name.clone()),
+            Of::Class => None,
+            Of::Pair => Some(name.to_string()),
+        };
+        let pair_classes = pair.iter().flat_map(|p| {
+            std::iter::once("All Differential Pairs".to_string()).chain(self.pair_classes.get(&p.to_ascii_lowercase()).into_iter().flatten().cloned())
+        }).collect();
+        let classes = match of {
+            Of::Net => self.net_classes.get(&key).cloned().unwrap_or_default(),
+            Of::Class => vec![name.to_string()],
+            Of::Pair => vec![],
+        };
+        Mark { net: (of == Of::Net).then(|| name.to_string()), classes, pair, pair_classes }
+    }
+
+    /// Which of the rules apply to the net, class or pair `name`, or to a net in it.
+    fn applying(&mut self, of: Of, name: &str) -> BTreeSet<usize> {
+        let key = (of, name.to_string());
+        if let Some(found) = self.found.get(&key) {
+            return found.clone();
+        }
+        let board = self.board;
+        let nets: Vec<&str> = match of {
+            Of::Net => vec![],
+            Of::Class => board.classes.iter().find(|c| c.name.eq_ignore_ascii_case(name)).map_or_else(Vec::new, |c| c.nets.iter().map(String::as_str).collect()),
+            Of::Pair => self.pairs.iter().filter(|p| p.name.eq_ignore_ascii_case(name)).flat_map(|p| [p.pos, p.neg]).filter_map(|n| board.net_name(n)).collect(),
+        };
+        let mark = self.mark(of, name);
+        let mut out: BTreeSet<usize> = self.rules.iter().enumerate().filter(|(_, (rule, _))| rule.applies(&mark, None)).map(|(i, _)| i).collect();
         for net in nets {
-            marks.push(net_mark(board, net));
+            out.extend(self.applying(Of::Net, net));
         }
-        for class in classes {
-            marks.push(class_mark(class));
-            if let Some(c) = board.classes.iter().find(|c| c.name.eq_ignore_ascii_case(class)) {
-                marks.extend(c.nets.iter().map(|n| net_mark(board, n)));
+        self.found.insert(key, out.clone());
+        out
+    }
+}
+
+/// The one impedance that the boards' rules give these nets, classes and pairs.
+fn board_target(boards: &mut [BoardRules], nets: &BTreeSet<String>, classes: &BTreeSet<String>, pairs_wanted: &BTreeSet<String>) -> Option<f64> {
+    let mut targets: Vec<f64> = vec![];
+    for board in boards {
+        let mut applying = BTreeSet::new();
+        for (of, names) in [(Of::Net, nets), (Of::Class, classes), (Of::Pair, pairs_wanted)] {
+            for name in names {
+                applying.extend(board.applying(of, name));
             }
         }
-        for pair in pairs_wanted {
-            marks.push(pair_mark(board, pair));
-            for p in pairs::diff_pairs(board).into_iter().filter(|p| p.name.eq_ignore_ascii_case(pair)) {
-                if let Some(n) = board.net_name(p.pos) {
-                    marks.push(net_mark(board, n));
-                }
-                if let Some(n) = board.net_name(p.neg) {
-                    marks.push(net_mark(board, n));
-                }
-            }
-        }
-        for z in rule_targets(board, &marks) {
+        for z in applying.into_iter().map(|i| board.rules[i].1) {
             if !targets.iter().any(|x: &f64| (x - z).abs() < 1e-6) {
                 targets.push(z);
             }
@@ -227,13 +264,16 @@ fn set_nets(project: &Project, netlist: &super::Netlist, sheet: usize, item: &It
     nets
 }
 
-fn item_target(project: &Project, netlist: &super::Netlist, sheet: usize, item: &Item) -> Option<String> {
+fn item_target(project: &Project, netlist: &super::Netlist, sheet: usize, item: &Item, boards: &mut [BoardRules]) -> Option<String> {
     let mut classes = BTreeSet::new();
     let mut pairs_wanted = BTreeSet::new();
     let nets = match &item.kind {
         Kind::ParameterSet(p) if p.is_diff_pair() => {
             if let Some(v) = impedance::param_label(&p.params) {
                 return Some(v);
+            }
+            if boards.is_empty() {
+                return None;
             }
             add_params(&p.params, &mut classes, &mut pairs_wanted);
             set_nets(project, netlist, sheet, item, p.at)
@@ -242,12 +282,19 @@ fn item_target(project: &Project, netlist: &super::Netlist, sheet: usize, item: 
             if let Some(v) = impedance::param_label(&b.params) {
                 return Some(v);
             }
+            if boards.is_empty() {
+                return None;
+            }
             add_params(&b.params, &mut classes, &mut pairs_wanted);
             nets_in(project, netlist, sheet, item.id)
         }
         _ => return None,
     };
-    board_target(project, &nets, &classes, &pairs_wanted).map(impedance::target_label)
+    board_target(boards, &nets, &classes, &pairs_wanted).map(impedance::target_label)
+}
+
+fn board_rules(project: &Project) -> Vec<BoardRules<'_>> {
+    project.boards.iter().filter_map(|b| BoardRules::new(b)).collect()
 }
 
 /// The impedance value shown inside the differential pair mark `id` on `sheet`, if one is known:
@@ -256,14 +303,18 @@ fn item_target(project: &Project, netlist: &super::Netlist, sheet: usize, item: 
 pub fn diff_pair_value(project: &Project, netlist: &super::Netlist, sheet: usize, id: Id) -> Option<String> {
     let sh = project.sheets.get(sheet)?;
     let item = sh.items.iter().find(|i| i.id == id)?;
-    item_target(project, netlist, sheet, item)
+    item_target(project, netlist, sheet, item, &mut board_rules(project))
 }
 
 /// The value for every differential pair mark on `sheet`, by item id. Marks with no value are left out.
 pub fn diff_pair_values(project: &Project, netlist: &super::Netlist, sheet: usize) -> HashMap<u64, String> {
     let Some(sh) = project.sheets.get(sheet) else { return Default::default() };
-    sh.items.iter().filter(|i| matches!(&i.kind, Kind::ParameterSet(p) if p.is_diff_pair()) || matches!(&i.kind, Kind::Blanket(b) if b.is_diff_pair()))
-        .filter_map(|i| Some((i.id.0, item_target(project, netlist, sheet, i)?))).collect()
+    let marks: Vec<&Item> = sh.items.iter().map(|i| &**i).filter(|i| matches!(&i.kind, Kind::ParameterSet(p) if p.is_diff_pair()) || matches!(&i.kind, Kind::Blanket(b) if b.is_diff_pair())).collect();
+    if marks.is_empty() {
+        return Default::default();
+    }
+    let mut boards = board_rules(project);
+    marks.into_iter().filter_map(|i| Some((i.id.0, item_target(project, netlist, sheet, i, &mut boards)?))).collect()
 }
 
 #[cfg(test)]
@@ -458,5 +509,109 @@ mod tests {
         let mut p = project_with(pair_set(pt(0, 0), vec![]));
         p.boards.push(board_with_rules(vec![], vec![]).into());
         assert_eq!(super::diff_pair_value(&p, &nl, 0, Id(1)), None, "no rule");
+    }
+
+    /// The plain way to the same answer: every net, class and pair looked up by itself.
+    fn plain_target(board: &Board, net: Option<&str>, classes: &[&str], wanted: Option<&str>) -> Option<f64> {
+        use coppercraft_model::pairs::diff_pairs;
+        let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+        let in_pair_classes = |pair: &str| {
+            let named = board.pair_classes.iter().filter(|c| c.pairs.iter().any(|p| same(p, pair))).map(|c| c.name.clone());
+            std::iter::once("All Differential Pairs".to_string()).chain(named).collect::<Vec<_>>()
+        };
+        let net_mark = |net: &str| {
+            let pair = diff_pairs(board).into_iter().find(|p| [p.pos, p.neg].iter().any(|&n| board.net_name(n).is_some_and(|n| same(n, net)))).map(|p| p.name);
+            super::Mark {
+                net: Some(net.to_string()),
+                classes: board.classes.iter().filter(|c| c.nets.iter().any(|n| same(n, net))).map(|c| c.name.clone()).collect(),
+                pair_classes: pair.as_deref().map_or_else(Vec::new, in_pair_classes),
+                pair,
+            }
+        };
+        let mut marks: Vec<super::Mark> = net.into_iter().map(net_mark).collect();
+        for class in classes {
+            marks.push(super::Mark { net: None, classes: vec![class.to_string()], pair: None, pair_classes: vec![] });
+            marks.extend(board.classes.iter().find(|c| same(&c.name, class)).into_iter().flat_map(|c| &c.nets).map(|n| net_mark(n)));
+        }
+        if let Some(pair) = wanted {
+            marks.push(super::Mark { net: None, classes: vec![], pair: Some(pair.to_string()), pair_classes: in_pair_classes(pair) });
+            let nets = diff_pairs(board).into_iter().filter(|p| same(&p.name, pair)).flat_map(|p| [p.pos, p.neg]);
+            marks.extend(nets.filter_map(|n| board.net_name(n)).map(net_mark));
+        }
+        let mut targets: Vec<f64> = board.rules.iter().filter(|r| r.enabled() && marks.iter().any(|m| r.applies(m, None)))
+            .filter_map(|r| board.impedance.iter().find(|p| p.differential && Some(p.name.as_str()) == r.get("IMPEDANCEPROFILE"))).map(|p| p.target).collect();
+        targets.sort_by(f64::total_cmp);
+        targets.dedup();
+        if let [one] = targets[..] { Some(one) } else { None }
+    }
+
+    /// A sheet's marks share one look at each board, which must give what asking mark by mark does.
+    #[test]
+    fn many_marks_on_a_big_board_get_the_same_values_as_one_by_one() {
+        use coppercraft_model::pcb::{Net, NetClass, PairClass};
+        let class = |name: &str, nets: &[String]| NetClass { name: name.into(), nets: nets.to_vec() };
+        let names: Vec<String> = (0..40).flat_map(|i| [format!("L{i}_P"), format!("L{i}_N"), format!("S{i}")]).collect();
+        let profile = |name: &str, differential, target| ImpedanceProfile { name: name.into(), differential, target, ..Default::default() };
+        let mut off = rule("100R", "All", 7);
+        off.set("ENABLED", "FALSE");
+        let board = Board {
+            nets: names.iter().map(|n| Net { name: n.clone() }).collect(),
+            // The first pair has a name of its own; the others are found by their nets' names.
+            pairs: vec![DiffPair { name: "Clock".into(), positive: "L0_P".into(), negative: "L1_N".into() }],
+            classes: vec![class("Fast", &names[..60]), class("Slow", &names[60..].iter().map(|n| n.to_lowercase()).collect::<Vec<_>>()), class("Mixed", &names[30..90]), class("FAST", &names[90..]), class("Plain", &[names[2].clone()])],
+            pair_classes: vec![PairClass { name: "Memory".into(), pairs: vec!["l5".into(), "L25".into(), "clock".into()] }],
+            rules: vec![
+                rule("90R", "InNetClass('Fast') And InAnyDifferentialPair", 1),
+                rule("85R", "InDifferentialPairClass('Memory')", 2),
+                rule("100R", "InDifferentialPair('L30')", 3),
+                rule("100R", "InNet('S35')", 4),
+                rule("50R", "All", 5),
+                rule("Missing", "All", 6),
+                off,
+            ],
+            impedance: vec![profile("90R", true, 90.0), profile("85R", true, 85.0), profile("100R", true, 100.0), profile("50R", false, 50.0)],
+            ..Default::default()
+        };
+        // One mark on each net, then marks that name a class or a pair, some of them on a net too.
+        let mut asked: Vec<(Option<String>, Vec<&str>, Option<String>)> = names.iter().map(|n| (Some(n.clone()), vec![], None)).collect();
+        for classes in [vec!["Fast"], vec!["fast"], vec!["Slow"], vec!["Mixed"], vec!["Plain"], vec!["Nowhere"], vec!["Plain", "Slow"]] {
+            asked.push((None, classes.clone(), None));
+            asked.push((Some("L30_P".into()), classes, None));
+        }
+        asked.extend((0..40).map(|i| (None, vec![], Some(format!("l{i}")))));
+        asked.extend(["Clock", "CLOCK", "Nowhere"].map(|p| (Some("S35".into()), vec![], Some(p.to_string()))));
+
+        let param = |name: &str, value: &str| Param { name: name.into(), value: value.into() };
+        let mut nl = crate::Netlist::default();
+        let marks = asked.iter().enumerate().map(|(i, (net, classes, pair))| {
+            if let Some(net) = net {
+                nl.directives.insert((0, Id(i as u64 + 1)), net.clone());
+            }
+            let params = classes.iter().map(|c| param("ClassName", c)).chain(pair.iter().map(|p| param("DifferentialPair", p))).collect();
+            pair_set(pt(i as i64 * 1000 * MIL, 0), params)
+        }).collect();
+        let mut p = Project::new("T");
+        p.sheets.push(sheet(marks).into());
+        let want: std::collections::HashMap<u64, String> = asked.iter().enumerate().filter_map(|(i, (net, classes, pair))| {
+            Some((i as u64 + 1, coppercraft_model::impedance::target_label(plain_target(&board, net.as_deref(), classes, pair.as_deref())?)))
+        }).collect();
+        for value in ["85Ω", "90Ω", "100Ω"] {
+            assert!(want.values().any(|v| v == value), "no mark shows {value}");
+        }
+        assert!(want.len() < asked.len(), "some marks have no value");
+        p.boards.push(board.into());
+        assert_eq!(super::diff_pair_values(&p, &nl, 0), want);
+        for i in 0..asked.len() as u64 {
+            assert_eq!(super::diff_pair_value(&p, &nl, 0, Id(i + 1)), want.get(&(i + 1)).cloned());
+        }
+    }
+
+    #[test]
+    fn a_board_whose_rules_give_no_differential_impedance_is_not_looked_through() {
+        let profiles = || vec![ImpedanceProfile { name: "50R".into(), target: 50.0, ..Default::default() }, ImpedanceProfile { name: "90R".into(), differential: true, target: 90.0, ..Default::default() }];
+        let looked = |rules| super::BoardRules::new(&board_with_rules(rules, profiles())).is_some();
+        assert!(looked(vec![rule("90R", "All", 1)]));
+        assert!(!looked(vec![]));
+        assert!(!looked(vec![rule("50R", "All", 1), rule("Missing", "All", 2)]));
     }
 }
