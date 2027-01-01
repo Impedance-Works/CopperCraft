@@ -61,6 +61,95 @@ fn example() -> coppercraft_engine::Session {
     s
 }
 
+/// `b` with slots, lying four ways.
+fn slotted(b: &pcb::Board) -> pcb::Board {
+    let mut b = b.clone();
+    for (n, angle) in [0.0, 30.0, 90.0, 135.0].into_iter().enumerate() {
+        let hole = pcb::Hole { diameter: 600_000, slot: Some(1_800_000), plated: true };
+        let pad = pcb::Pad {
+            name: n.to_string(), at: pt(4_000_000 + 4_000_000 * n as Coord, 7_500_000), angle, layer: pcb::Layer::MultiLayer, shape: pcb::PadShape::Round,
+            size: pt(2_600_000, 1_400_000), bottom: None, mid: None, expansion: Default::default(), hole: Some(hole), net: None,
+        };
+        b.items.push(pcb::Item { id: Id(900_000 + n as u64), origin: None, net: None, kind: pcb::Kind::Pad(pad) }.into());
+    }
+    b
+}
+
+/// A slot is drilled from end to end, and a slot that turns or grows is sent again as it is now.
+#[test]
+fn a_slot_is_a_slot_on_the_graphics_card() {
+    let mut b = slotted(&pcb::Board::default());
+    let mut cache = BoardCache::build(1, &b);
+    let holes = |c: &mut BoardCache, b: &pcb::Board| keep(c, b).part(Of::Holes(pcb::Layer::MultiLayer)).unwrap().shapes.marks.clone();
+    let first = holes(&mut cache, &b)[0];
+    assert_eq!((first.a, first.b, first.round), ([3_400_000, 7_500_000], [4_600_000, 7_500_000], 300_000.0));
+    let pcb::Kind::Pad(pad) = &mut b.items[0].kind else { panic!() };
+    (pad.angle, pad.hole.as_mut().unwrap().slot) = (90.0, Some(2_000_000));
+    assert!(cache.update(2, &b) && cache.kept.is_some(), "put together again for one pad");
+    let now = holes(&mut cache, &b)[0];
+    assert_eq!((now.a, now.b), ([4_000_000, 6_800_000], [4_000_000, 8_200_000]));
+}
+
+/// The same picture, pixel for pixel, at the origin and 0.8 m from it, zoomed in and moved by parts
+/// of a pixel: nothing shakes.
+#[test]
+fn nothing_shakes_far_from_the_origin() {
+    let Some(mut card) = Card::new() else { return eprintln!("no graphics card here: nothing was compared") };
+    let ctx = egui::Context::default();
+    install(&ctx, FORMAT);
+    let looks = [LayerLook::new(pcb::Layer::Copper(0), Color32::WHITE, true)];
+    let away = 32_768.0; // mil, so that the centre of the view is exact in both places
+    let board = |mil: f32| {
+        let o = mil as Coord * crate::NM_PER_MIL as Coord;
+        let track = |id, x, y| pcb::Item { id: Id(id), origin: None, net: None, kind: pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(o - 90_001, o + 7), b: pt(o + x, o + y), width: 25_003 } };
+        pcb::Board { items: vec![track(1, 80_003, 40_009).into(), track(2, 10_001, -90_011).into()], ..Default::default() }
+    };
+    for step in 0..8 {
+        let mut at = |mil: f32| {
+            let (b, by) = (board(mil), step as f32 / 256.0);
+            let (xf, mut cache) = (Xf { screen: Pos2::new(100.0, 100.0), centre: Pos2::new(mil + by, mil), zoom: 20.0 }, BoardCache::build(1, &b));
+            card.picture(&ctx, vec2(200.0, 200.0), 2.0, |p| crate::board_cached(p, &xf, &mut cache, &b, &looks, pcb::Layer::Copper(0), None))
+        };
+        let (near, far) = (at(0.0), at(away));
+        assert!(near.pixels().any(|p| p.0[0] > 200));
+        assert_eq!(apart(&near, &far, 1), 0.0, "step {step}");
+    }
+}
+
+/// Nothing holds on to a board's buffers once its cache is gone.
+#[test]
+fn a_closed_board_leaves_the_graphics_card() {
+    let s = example();
+    let b = &s.project.boards[0];
+    let (ctx, looks, mut cache) = (egui::Context::default(), looks(b), BoardCache::build(1, b));
+    install(&ctx, FORMAT);
+    let xf = Xf { screen: Pos2::new(400.0, 300.0), centre: middle(b), zoom: 0.5 };
+    let frame = |cache: Option<&mut BoardCache>| {
+        let mut cache = cache;
+        ctx.run_ui(Default::default(), |ui| if let Some(c) = &mut cache { crate::board_cached(ui.painter(), &xf, c, b, &looks, pcb::Layer::Copper(0), None) }).textures_delta.clear();
+    };
+    frame(Some(&mut cache));
+    let held: Vec<_> = keep(&mut cache, b).parts.iter().flat_map(|p| [&p.1.marks, &p.1.points, &p.1.tris, &p.1.inked[0].marks].map(Arc::downgrade)).collect();
+    assert!(held.iter().all(|u| u.strong_count() > 0));
+    cache.leave_graphics_card();
+    frame(None);
+    assert!(held.iter().all(|u| u.strong_count() == 0));
+}
+
+#[test]
+fn a_board_left_to_egui_says_why_until_it_is_gone() {
+    let b = pcb::Board { items: vec![pcb::Item { id: Id(1), origin: None, net: None, kind: pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(0, 0), b: pt(FURTHEST + 1_000, 0), width: 1_000 } }.into()], ..Default::default() };
+    let (ctx, mut cache) = (egui::Context::default(), BoardCache::build(1, &b));
+    install(&ctx, FORMAT);
+    let xf = Xf { screen: Pos2::ZERO, centre: Pos2::ZERO, zoom: 0.1 };
+    ctx.run_ui(Default::default(), |ui| crate::board_cached(ui.painter(), &xf, &mut cache, &b, &[], pcb::Layer::Copper(0), None)).textures_delta.clear();
+    assert_eq!(plain(&ctx), Some(Plain::Far));
+    (0..3).for_each(|_| ctx.run_ui(Default::default(), |_| ()).textures_delta.clear());
+    assert_eq!(plain(&ctx), None);
+    start(&ctx, None, false);
+    assert_eq!(plain(&ctx), Some(Plain::NoCard));
+}
+
 #[test]
 fn a_drag_sends_only_what_moved() {
     let mut s = example();
@@ -217,8 +306,7 @@ fn apart(a: &RgbaImage, b: &RgbaImage, most: u8) -> f64 {
 #[test]
 fn the_graphics_card_draws_what_egui_draws() {
     let Some(mut card) = Card::new() else { return eprintln!("no graphics card here: nothing was compared") };
-    let s = example();
-    let b = &s.project.boards[0];
+    let b = &slotted(&example().project.boards[0]);
     let net = b.items.iter().find_map(|i| i.net);
     let size = vec2(800.0, 600.0);
     // One for both: laid out names are kept from one picture to the next.

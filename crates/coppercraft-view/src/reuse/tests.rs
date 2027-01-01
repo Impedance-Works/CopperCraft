@@ -75,6 +75,62 @@ fn a_kept_cache_is_the_one_built_from_nothing() {
     check(&board(&s), "undo a delete");
 }
 
+/// Edits in no order: whatever was dragged, dropped, left with Esc, deleted, added, routed, undone
+/// or redone, what is held for the graphics card is what building from nothing gives.
+#[test]
+fn edits_at_random_leave_no_old_copper() {
+    let mut s = coppercraft_engine::session();
+    s.run_script(&serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap()).unwrap();
+    for layer in ["top", "bottom"] {
+        s.run("pcb.pour.add", json!({"board": 0, "net": "GND", "layer": layer, "points": [["1mm", "1mm"], ["24mm", "1mm"], ["24mm", "14mm"], ["1mm", "14mm"]]})).unwrap();
+    }
+    let board = |s: &coppercraft_engine::Session| (*s.project.boards[0]).clone();
+    let (mut kept, mut key, mut last) = (BoardCache::default(), 0, board(&s));
+    same_as_new(&mut kept, &mut key, &last, "start");
+    let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut roll = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    let mut seen = [0; 7];
+    for step in 0..250 {
+        let b = &s.project.boards[0];
+        let ids: Vec<Id> = b.items.iter().map(|i| i.id).chain(b.components.iter().map(|c| c.id)).collect();
+        let on = json!([{"in": "board", "board": 0, "id": ids[roll(ids.len())]}]);
+        let mut mm = |most: usize| format!("{}mm", roll(most * 10) as f64 / 10.0 - if most < 10 { most as f64 / 2.0 } else { 0.0 });
+        let (dx, dy, x, y, to_x, to_y) = (mm(6), mm(6), mm(24), mm(14), mm(24), mm(14));
+        let layer = ["top", "bottom"][roll(2)];
+        let drag = json!({"items": on, "dx": dx, "dy": dy, "mode": "ignore"});
+        let what = roll(seen.len());
+        // An edit may be refused, such as a move onto itself: the board is then as it was.
+        let (done, now) = match what {
+            0 => match s.preview("pcb.drag", drag) {
+                Ok(p) => (true, (*p.boards[0]).clone()),
+                Err(_) => (false, board(&s)),
+            },
+            _ => {
+                let done = match what {
+                    1 => s.run("pcb.drag", drag).is_ok(),
+                    2 => ids.len() > 12 && s.run("edit.delete", json!({"items": on})).is_ok(),
+                    3 => s.run("pcb.place.line", json!({"board": 0, "layer": layer, "points": [[x, y], [to_x, to_y]], "width": "0.2mm"})).is_ok(),
+                    4 => s.run("pcb.place.via", json!({"board": 0, "at": [x, y], "net": "GND", "diameter": "0.6mm", "hole": "0.3mm"})).is_ok(),
+                    5 => s.undo().is_some(),
+                    _ => s.redo().is_some(),
+                };
+                (done, board(&s))
+            }
+        };
+        seen[what] += usize::from(done);
+        if now != last {
+            same_as_new(&mut kept, &mut key, &now, &format!("step {step}, edit {what}"));
+            last = now;
+        }
+    }
+    assert!(seen.iter().all(|n| *n > 5), "{seen:?}");
+}
+
 #[test]
 fn a_drag_cuts_no_pour_again() {
     let mut s = coppercraft_engine::session();

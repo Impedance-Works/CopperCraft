@@ -585,6 +585,11 @@ impl BoardCache {
     pub fn used_layers(&self) -> Vec<pcb::Layer> {
         self.layers.iter().map(|l| l.0).collect()
     }
+
+    /// Let go of what it has on the graphics card; it is put there again when it is next drawn.
+    pub fn leave_graphics_card(&mut self) {
+        self.kept = None;
+    }
 }
 
 /// Which copper of a through-hole pad shows while a layer is worked on: the bottom's from the bottom,

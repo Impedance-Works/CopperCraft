@@ -51,16 +51,19 @@ pub fn start(ctx: &egui::Context, state: Option<&egui_wgpu::RenderState>, asked:
     }
 }
 
-/// Log why boards are drawn without the graphics card, once until the reason is another.
+/// Note why a board is drawn without the graphics card, and log it when it is not what it was.
 fn say(ctx: &egui::Context, why: Plain) {
-    if ctx.data_mut(|d| std::mem::replace(d.get_temp_mut_or_insert_with(egui::Id::unique("boards without the graphics card"), || None), Some(why))) != Some(why) {
+    let now = (why, ctx.cumulative_frame_nr());
+    let was = ctx.data_mut(|d| std::mem::replace(d.get_temp_mut_or_insert_with(egui::Id::unique("boards without the graphics card"), || None), Some(now)));
+    if was.is_none_or(|(was, _)| was != why) {
         eprintln!("boards are drawn without the graphics card: {}", why.why());
     }
 }
 
-/// Why the last board of `ctx` that was not drawn on the graphics card was not.
+/// Why a board of this frame or the last is drawn without the graphics card; none when none is.
 pub fn plain(ctx: &egui::Context) -> Option<Plain> {
-    ctx.data(|d| d.get_temp::<Option<Plain>>(egui::Id::unique("boards without the graphics card"))).flatten()
+    let (why, at) = ctx.data(|d| d.get_temp::<Option<(Plain, u64)>>(egui::Id::unique("boards without the graphics card"))).flatten()?;
+    (matches!(why, Plain::Asked | Plain::NoCard | Plain::Refused) || at + 1 >= ctx.cumulative_frame_nr()).then_some(why)
 }
 
 /// Draw the boards of `ctx` on its graphics card, whose pictures are in `format`.
