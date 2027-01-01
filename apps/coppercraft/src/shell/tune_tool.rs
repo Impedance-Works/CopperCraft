@@ -63,6 +63,8 @@ pub struct Tune {
     pub gap: String,
     /// A placed pattern picked up to change its shape in place.
     pub edit: Option<Edit>,
+    /// Why the last click was refused, shown on the drawing until one works.
+    pub refused: Option<String>,
     /// The last preview: what it was made for and what it gave.
     pub(super) preview: RefCell<Option<(PreviewKey, Preview)>>,
 }
@@ -86,7 +88,7 @@ pub(super) struct PreviewKey {
 impl Default for Tune {
     fn default() -> Self {
         let form = coppercraft_route::PatternOptions::default();
-        Self { mode: Mode::default(), style: Default::default(), corners: form.corners, miter: form.miter, single_side: form.single_side, start: None, target: String::new(), amplitude: String::new(), gap: String::new(), edit: None, preview: RefCell::new(None) }
+        Self { mode: Mode::default(), style: Default::default(), corners: form.corners, miter: form.miter, single_side: form.single_side, start: None, target: String::new(), amplitude: String::new(), gap: String::new(), edit: None, refused: None, preview: RefCell::new(None) }
     }
 }
 
@@ -700,6 +702,7 @@ impl Shell {
         }
         let units_mm = self.units_mm;
         let mut t = (**t).clone();
+        t.refused = None;
         let b = &self.session.project.boards[board];
         match t.start.clone() {
             None => {
@@ -714,11 +717,10 @@ impl Shell {
                     return true;
                 }
                 let Some((track, _, _, _, net)) = track_at(b, at, tol, &|l| self.can_pick(l)) else {
-                    self.messages.push(format!("{}: click a track of the net to tune", t.name()));
-                    return true;
+                    return self.tune_refused(t, "click a track of the net to tune".into());
                 };
                 match target_for(b, net, &t.target, t.mode) {
-                    Err(e) => self.messages.push(format!("{}: {e}", t.name())),
+                    Err(e) => return self.tune_refused(t, e),
                     Ok(Target { length: target, tolerance, source, pair, from }) => {
                         let before = coppercraft_drc::net_length(b, net);
                         let name = b.net_name(net).unwrap_or("?").to_string();
@@ -727,13 +729,13 @@ impl Shell {
                             && coppercraft_drc::net_length(b, *other) >= target
                         {
                             let o = b.net_name(*other).unwrap_or("?");
-                            self.messages.push(format!("{}: {o} is already {}, not shorter than the {} target ({source}); pair tuning lengthens both nets of {pn}, so type a longer Target, or even them with Interactive Skew Tuning", t.name(), length(coppercraft_drc::net_length(b, *other), units_mm), length(target, units_mm)));
-                            return true;
+                            let why = format!("{o} is already {}, not shorter than the {} target ({source}); pair tuning lengthens both nets of {pn}, so type a longer Target, or even them with Interactive Skew Tuning", length(coppercraft_drc::net_length(b, *other), units_mm), length(target, units_mm));
+                            return self.tune_refused(t, why);
                         }
                         if before >= target {
                             let fix = if t.mode == Mode::Pair { "type a longer Target" } else { "click the shorter net" };
-                            self.messages.push(format!("{}: {name} is already {}, not shorter than its {} target ({source}); {fix}", t.name(), length(before, units_mm), length(target, units_mm)));
-                            return true;
+                            let why = format!("{name} is already {}, not shorter than its {} target ({source}); {fix}", length(before, units_mm), length(target, units_mm));
+                            return self.tune_refused(t, why);
                         }
                         t.start = Some(Start { board, track, net, at, target, tolerance, source, from, before, pair });
                         *t.preview.borrow_mut() = None;
@@ -751,8 +753,19 @@ impl Shell {
                 {
                     actuals.push((b.net_name(*other).unwrap_or("?").to_string(), coppercraft_drc::net_length(b, *other)));
                 }
+                // The tool first: a quick job answers at once, and may set why it was refused.
+                t.start = None;
+                *t.preview.borrow_mut() = None;
+                self.tool = Tool::Tune(Box::new(t));
                 self.engine_job("pcb.route.tune_length", params, move |shell, r| {
-                    let Some(r) = r else { return };
+                    let Some(r) = r else {
+                        // The engine's reason is the last message; show it where the click was.
+                        let why = shell.messages.items.last().map(|m| m.text.clone());
+                        if let Tool::Tune(t) = &mut shell.tool {
+                            t.refused = why;
+                        }
+                        return;
+                    };
                     let mut said = vec![];
                     let mut tuned = false;
                     for d in r["tuned"].as_array().into_iter().flatten() {
@@ -783,10 +796,17 @@ impl Shell {
                     }
                     shell.messages.push(format!("{name}: {}", said.join("; ")));
                 });
-                t.start = None;
-                *t.preview.borrow_mut() = None;
+                return true;
             }
         }
+        self.tool = Tool::Tune(Box::new(t));
+        true
+    }
+
+    /// A tuning click that did nothing: why, in the log and on the drawing.
+    fn tune_refused(&mut self, mut t: Tune, why: String) -> bool {
+        self.messages.push(format!("{}: {why}", t.name()));
+        t.refused = Some(why);
         self.tool = Tool::Tune(Box::new(t));
         true
     }
@@ -869,6 +889,10 @@ impl Shell {
         p.line_segment([c - vec2(0.0, 6.0), c + vec2(0.0, 6.0)], Stroke::new(1.0, on_board(Color32::WHITE)));
         let Some(board) = self.board_index() else { return true };
         let Some(b) = self.session.project.boards.get(board) else { return true };
+        if let Some(why) = &t.refused {
+            let area = super::docking::bar_area(p.clip_rect());
+            super::pair_hud::refusal(p, area.bottom() - 16.0, why);
+        }
         if let Some(e) = &t.edit {
             let v = self.edit_preview(e);
             for (path, width) in &v.paths {
@@ -1483,6 +1507,30 @@ mod tests {
         }
         s.session.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["0mm", "0mm"], ["40mm", "0mm"]], "width": "0.2mm", "net": "A"})).unwrap();
         s
+    }
+
+    #[test]
+    fn a_refused_tuning_click_says_why_on_the_drawing_until_one_works() {
+        let mut s = shell_with_track();
+        let ctx = egui::Context::default();
+        s.dispatch("pcb.route.tune_length");
+        set_tune(&mut s, |t| t.target = "1mm".into());
+        let tol = 100_000;
+        s.tune_click(pt(20_000_000, 0), Click::Left, tol);
+        let why = tool_tune(&s).refused.expect("why is on the drawing");
+        assert!(why.contains("already"), "{why}");
+        assert!(all_messages(&s).contains(&why), "and in the log");
+        set_tune(&mut s, |t| {
+            t.target = "45mm".into();
+            t.miter = 1000.0;
+        });
+        s.tune_click(pt(20_000_000, 0), Click::Left, tol);
+        assert_eq!(tool_tune(&s).refused, None, "a click that works takes it away");
+        // What the engine refuses at the second click is shown the same way.
+        s.tune_click(pt(25_000_000, 3_000_000), Click::Left, tol);
+        wait_for_job(&mut s, &ctx, "the refusal");
+        let why = tool_tune(&s).refused.expect("why is on the drawing");
+        assert!(why.contains("miter"), "{why}");
     }
 
     fn shell_with_bent_track() -> Shell {
