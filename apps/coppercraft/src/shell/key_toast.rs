@@ -125,7 +125,12 @@ impl Shell {
         let gap = if lead.size().x > 0.0 { 8.0 } else { 0.0 };
         let w = 32.0 + icon_w + lead.size().x + gap + dot.size().x + gap + keys.size().x;
         let h = 32.0;
-        let pill = Rect::from_center_size(pos2(rect.center().x, rect.bottom() - 20.0 - h / 2.0), vec2(w.min(rect.width() - 24.0), h));
+        // The pair tool has its keys and its refusals along the bottom: the pill goes above both.
+        let floor = match self.tool {
+            super::tools::Tool::Pair => super::docking::bar_area(rect).bottom() - 128.0,
+            _ => rect.bottom() - 20.0,
+        };
+        let pill = Rect::from_center_size(pos2(rect.center().x, floor - h / 2.0), vec2(w.min(rect.width() - 24.0), h));
         let (fill, edge) = if error { (Color32::from_rgba_unmultiplied(120, 24, 28, 200), Color32::from_rgba_unmultiplied(230, 90, 90, 160)) } else { (Color32::from_rgba_unmultiplied(18, 20, 24, 190), Color32::from_rgba_unmultiplied(255, 255, 255, 40)) };
         painter.rect(pill, h / 2.0, fade(fill), Stroke::new(1.0, fade(edge)), StrokeKind::Inside);
         let mut x = pill.left() + 16.0;
