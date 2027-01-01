@@ -228,6 +228,11 @@ impl Pin {
         let digits = !self.name.is_empty() && self.name.chars().all(|c| c.is_ascii_digit());
         (!digits || imported).then_some(self.name.as_str()).filter(|n| !n.is_empty())
     }
+    /// Whether this hidden pin joins no net on a sheet made here but would join every other of its
+    /// name in Altium or KiCad. A new file for either shows it, which keeps it apart.
+    pub fn joins_only_elsewhere(&self) -> bool {
+        self.power_net_on(false).is_none() && self.power_net_on(true).is_some()
+    }
     /// The net a hidden pin joins by name, as Altium's rule has it: its Connect To net, else its own
     /// name. None for a shown pin and for a hidden pin with neither, which connects to nothing.
     pub fn power_net(&self) -> Option<&str> {
