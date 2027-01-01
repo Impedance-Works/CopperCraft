@@ -367,3 +367,38 @@ fn pours_of_one_net_on_another_layer_do_not_join() {
     assert!(mm2(&b, top) > 90.0);
     assert!(stored(&b, bottom).is_empty(), "copper on another layer does not join it");
 }
+
+/// A new pour beside one of its net is placed after it so its fill joins, overlapping or just
+/// touching, instead of ending empty.
+#[test]
+fn a_new_pour_beside_one_of_its_net_is_placed_after_it() {
+    for start in [5.0, 10.0] {
+        let mut b = plain();
+        let left = add_pour(&mut b, TOP, Some(NetId(1)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+        track(&mut b, TOP, Some(NetId(1)), pt(mm(1.0), mm(1.0)), pt(mm(2.0), mm(1.0)), mm(0.2));
+        let s = Settings::from_board(&b);
+        repour(&mut b, left, &s).unwrap();
+        let right = add_pour(&mut b, TOP, Some(NetId(1)), pt(mm(start), 0), pt(mm(start + 10.0), mm(10.0)));
+        place(&mut b, right);
+        repour_all(&mut b).unwrap();
+        assert_eq!(pour_ids(&b), [left, right], "start {start}");
+        assert!(mm2(&b, left) > 90.0 && mm2(&b, right) > 90.0, "start {start}: left {} right {}", mm2(&b, left), mm2(&b, right));
+        settled(&b);
+    }
+}
+
+/// The middle of a self-crossing star winds twice, so a pour there is inside though an even-odd
+/// test would put it outside: it fills before the star whatever the numbers say.
+#[test]
+fn a_pour_in_the_middle_of_a_seven_pointed_star_fills_before_it() {
+    let mut b = plain();
+    let outer = add(&mut b, TOP, 0, [0.0, 0.0, 1.0, 1.0], 0);
+    edit(&mut b, outer, |p| p.outline = (0..7).map(|k| Point::polar(Point::ZERO, mm(10.0), 90.0 + k as f64 * 720.0 / 7.0)).collect());
+    let inner = add(&mut b, TOP, 1, [-0.5, -0.5, 0.5, 0.5], 1);
+    assert_eq!((pour_ids(&b), enclosed(&b)), (vec![inner, outer], [(inner, vec![outer])].into()));
+    let stuck = blocked(&b);
+    assert!(stuck.is_empty(), "{stuck:?}");
+    repour_all(&mut b).unwrap();
+    settled(&b);
+    assert!(mm2(&b, inner) > 0.5 && mm2(&b, outer) > 50.0, "inner {} outer {}", mm2(&b, inner), mm2(&b, outer));
+}

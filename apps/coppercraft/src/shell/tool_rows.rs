@@ -34,6 +34,11 @@ pub(super) fn text(ui: &mut Ui, label: &str, tip: &str, value: &mut String, hint
     })
 }
 
+/// How a length box shows `value`: in the board's unit, or as typed when it is no length.
+pub(super) fn shown_length(value: &str, mm: bool) -> String {
+    tools::len(&with_unit(value, mm)).map_or_else(|| value.to_string(), |l| len_text(l, mm))
+}
+
 /// A length the tool uses as it is typed, shown in millimetres or mils. A bare number is in that
 /// unit; the edge is red while the text is no length. `hint` is what an empty box means.
 pub(super) fn length(ui: &mut Ui, label: &str, tip: &str, value: &mut String, hint: &str, mm: bool) -> bool {
@@ -44,7 +49,7 @@ pub(super) fn length(ui: &mut Ui, label: &str, tip: &str, value: &mut String, hi
 pub(super) fn length_focus(ui: &mut Ui, label: &str, tip: &str, value: &mut String, hint: &str, mm: bool, focus: bool) -> bool {
     rows::row(ui, label, tip, |ui| {
         let id = rows::window_id(ui, Id::unique(("tool-length", label)));
-        let shown = || tools::len(value).map_or_else(|| value.clone(), |l| len_text(l, mm));
+        let shown = || shown_length(value, mm);
         let mut typed = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(shown);
         let wrong = !typed.trim().is_empty() && tools::len(&with_unit(&typed, mm)).is_none();
         let r = rows::entry(ui, vec2(ui.available_width(), rows::CONTROL), &mut typed, hint, wrong);
@@ -86,7 +91,14 @@ fn angle_value(t: &str) -> Option<f64> {
 pub(super) fn pair_focus(ui: &mut Ui, label: &str, tip: &str, value: &mut String, hint: &str, mm: bool, focus: bool) -> bool {
     rows::row(ui, label, tip, |ui| {
         let id = rows::window_id(ui, Id::unique(("tool-pair", label)));
-        let mut typed = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| value.clone());
+        let shown = || {
+            let (x, y) = super::pad_array::pair(value);
+            match y {
+                Some(y) => format!("{}, {}", shown_length(x, mm), shown_length(y, mm)),
+                None => shown_length(x, mm),
+            }
+        };
+        let mut typed = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(shown);
         let ok = |s: &str| {
             let (x, y) = super::pad_array::pair(s);
             let one = |t: &str| tools::len(&with_unit(t, mm)).is_some();

@@ -897,7 +897,8 @@ impl Shell {
                 }
                 return;
             }
-            "app.fabrication_outputs.gerber_files" | "app.fabrication_outputs.gerber_x2_files" => return self.fab_outputs(board),
+            "app.fabrication_outputs.gerber_files" => return self.fab_outputs(board),
+            "app.fabrication_outputs.gerber_x2_files" => return self.gerber_x2_files(board),
             "app.fabrication_outputs.gerber_setup" => return self.output_setup("gerber"),
             "app.fabrication_outputs.nc_drill_setup" => return self.output_setup("nc_drill"),
             "app.smart_pdf" => return self.smart_pdf(board),
