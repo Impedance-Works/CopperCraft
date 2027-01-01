@@ -49,6 +49,7 @@ mod drc_report;
 mod edit_builtin_footprint;
 mod effects;
 mod stale_note;
+mod stale_selection;
 mod unknown_options;
 mod erc_options;
 mod example_sheets;
