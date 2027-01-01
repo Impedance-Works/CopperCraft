@@ -51,6 +51,28 @@ pub fn pin_ends(c: &sch::Component) -> impl Iterator<Item = Point> + '_ {
     c.symbol.pins.iter().filter(|p| !p.hidden && (p.part == 0 || p.part == c.part)).map(|p| c.placement.apply(p.hot()))
 }
 
+/// Whether `at` is the wiring end of a visible pin whose body is to its right.
+pub fn on_left_pin(sheet: &sch::Sheet, at: Point) -> bool {
+    sheet.items.iter().any(|i| match &i.kind {
+        sch::Kind::Component(c) => c.symbol.pins.iter().filter(|p| !p.hidden && (p.part == 0 || p.part == c.part)).any(|p| {
+            let (body, hot) = (c.placement.apply(p.at), c.placement.apply(p.hot()));
+            let (dx, dy) = (body.x - hot.x, body.y - hot.y);
+            hot == at && dx > 0 && dx.abs() >= dy.abs()
+        }),
+        _ => false,
+    })
+}
+
+/// The angle and justification a net label placed at `at` gets. On the wiring end of a pin
+/// whose body is to the right, with no angle or justification given, it sits at 0, bottom right,
+/// so its text runs away from the part; any angle or justification given is kept.
+pub fn net_label_place(sheet: Option<&sch::Sheet>, at: Point, angle: Option<f64>, justify: Option<sch::Justify>) -> (f64, sch::Justify) {
+    if angle.is_none() && justify.is_none() && sheet.is_some_and(|s| on_left_pin(s, at)) {
+        return (0.0, sch::Justify::BottomRight);
+    }
+    (angle.unwrap_or(0.0), justify.unwrap_or_default())
+}
+
 /// Every electrical point of a sheet item: pin ends, wire ends and corners, port ends, the hot
 /// spots of power ports, net labels, junctions and sheet entries.
 pub fn item_points(i: &sch::Item) -> Vec<(Point, Hot)> {
@@ -496,6 +518,51 @@ mod tests {
         let tee = tee.unwrap();
         assert!(tee.contains(&pt(4 * G, 2 * G)), "the T follows the wire: {tee:?}");
         assert!(orthogonal(&tee));
+    }
+
+    #[test]
+    fn net_labels_on_a_left_pin_run_away_from_the_part() {
+        let mut s = session();
+        let id = s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [10 * G, 10 * G], "designator": "R1"})).unwrap()["id"].as_u64().unwrap();
+        let item = s.project.sheets[0].items.iter().find(|i| i.id.0 == id).unwrap();
+        let sch::Kind::Component(c) = &item.kind else { unreachable!() };
+        let ends: Vec<Point> = c.symbol.pins.iter().map(|p| c.placement.apply(p.hot())).collect();
+        let (left, right) = (ends[0], ends[1]);
+        let label = |s: &Session, at: Point, extra: serde_json::Value| {
+            let mut p = json!({"sheet": 0, "at": [at.x, at.y], "text": "N"});
+            p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            s.run("sch.place.net_label", p).unwrap()["id"].as_u64().unwrap()
+        };
+        let style = |s: &Session, id: u64| {
+            let item = s.project.sheets[0].items.iter().find(|i| i.id.0 == id).unwrap();
+            let sch::Kind::NetLabel(l) = &item.kind else { unreachable!() };
+            (l.angle, l.justify)
+        };
+        // Left pin: bottom right at 0. Right pin: as it always was.
+        let l = label(&s, left, json!({}));
+        assert_eq!(style(&s, l), (0.0, sch::Justify::BottomRight));
+        let r = label(&s, right, json!({}));
+        assert_eq!(style(&s, r), (0.0, sch::Justify::BottomLeft));
+        // A turned label (or an explicit angle) keeps its angle and default justification.
+        let turned = label(&s, left, json!({"angle": 90}));
+        assert_eq!(style(&s, turned), (90.0, sch::Justify::BottomLeft));
+        // An explicit justification wins, even the default one.
+        let just = label(&s, left, json!({"justify": "bottom_left"}));
+        assert_eq!(style(&s, just), (0.0, sch::Justify::BottomLeft));
+        // The left end of a wire going right stays bottom left.
+        let a = pt(20 * G, 20 * G);
+        s.run("sch.place.wire", json!({"sheet": 0, "points": [[a.x, a.y], [a.x + 5 * G, a.y]]})).unwrap();
+        let wire = label(&s, a, json!({}));
+        assert_eq!(style(&s, wire), (0.0, sch::Justify::BottomLeft));
+        // Top and bottom pins stay bottom left too.
+        let rid = s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [20 * G, 10 * G], "designator": "R2", "rotation": 90})).unwrap()["id"].as_u64().unwrap();
+        let item = s.project.sheets[0].items.iter().find(|i| i.id.0 == rid).unwrap();
+        let sch::Kind::Component(c) = &item.kind else { unreachable!() };
+        for p in c.symbol.pins.iter() {
+            let at = c.placement.apply(p.hot());
+            let top_bottom = label(&s, at, json!({}));
+            assert_eq!(style(&s, top_bottom), (0.0, sch::Justify::BottomLeft));
+        }
     }
 
     #[test]

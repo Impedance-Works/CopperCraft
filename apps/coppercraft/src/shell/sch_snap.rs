@@ -166,6 +166,13 @@ impl Shell {
         self.ssnap.turn.rem_euclid(360.0)
     }
 
+    /// The angle and justification the net label tool places at `at`; the preview and the click
+    /// both take them from here.
+    pub(super) fn sch_label_place(&self, at: Point) -> (f64, coppercraft_model::sch::Justify) {
+        let angle = self.sch_label_angle();
+        sch_snap::net_label_place(self.snap_sheet(), at, (angle != 0.0).then_some(angle), self.opts.label_justify)
+    }
+
     /// The selection on the active sheet, as item ids.
     fn snap_ids(&self) -> Vec<Id> {
         let si = self.sheet_index();
@@ -321,6 +328,34 @@ mod tests {
             sch::Kind::Component(c) if i.id.0 == id => Some(c.clone()),
             _ => None,
         }).unwrap()
+    }
+
+    #[test]
+    fn a_net_label_preview_and_click_agree_on_a_left_pin() {
+        let mut s = shell();
+        let si = s.sheet_index().unwrap();
+        let id = s.session.run("sch.place.part", json!({"sheet": si, "part": "RES-0603", "at": ["2000mil", "2000mil"], "designator": "R1"})).unwrap()["id"].as_u64().unwrap();
+        let c = part(&s, id);
+        let pins: Vec<(Point, bool)> = c.symbol.pins.iter().map(|p| {
+            let (body, hot) = (c.placement.apply(p.at), c.placement.apply(p.hot()));
+            (hot, body.x > hot.x)
+        }).collect();
+        let left = pins.iter().find(|(_, l)| *l).unwrap().0;
+        let label = |s: &Shell| sheet(s).items.iter().find_map(|i| if let sch::Kind::NetLabel(l) = &i.kind { Some((l.angle, l.justify)) } else { None }).unwrap();
+        s.opts.label = "SIG".into();
+        s.dispatch("sch.place.net_label");
+        let shown = s.sch_label_place(left);
+        assert_eq!(shown, (0.0, sch::Justify::BottomRight));
+        s.tool_click(left, Click::Left, TOL);
+        assert_eq!(label(&s), shown, "the click places what the preview showed");
+        s.dispatch("edit.undo");
+        // Turned with Space: the label keeps the default justification.
+        s.ssnap.turn = 0.0;
+        s.dispatch("edit.rotate");
+        let shown = s.sch_label_place(left);
+        assert_eq!(shown, (90.0, sch::Justify::BottomLeft));
+        s.tool_click(left, Click::Left, TOL);
+        assert_eq!(label(&s), shown, "a turned label is placed as shown");
     }
 
     #[test]
