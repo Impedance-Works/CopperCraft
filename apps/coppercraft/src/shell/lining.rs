@@ -98,7 +98,7 @@ impl Shell {
         }
         // A drawn corner takes the middle of a pad only when it is right there: pours are drawn over pads.
         let hit = if !grid_tool {
-            o.object(b, raw, tol, &seen)
+            if self.tool == Tool::Via { o.object_via(b, raw, tol, &seen) } else { o.object(b, raw, tol, &seen) }
         } else if corner.is_some() {
             o.object(b, raw, 0, &seen).filter(|(at, _)| at.distance(raw) <= self.lining.reach as f64)
         } else {
