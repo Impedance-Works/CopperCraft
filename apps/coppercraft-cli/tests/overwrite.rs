@@ -124,3 +124,56 @@ fn a_deleted_sheet_file_is_in_the_trash() {
     assert_eq!(files(&dir.join("data/Trash/files"))["Power.ccsch"], was);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A library that is already in the folder, with no project beside it, is never lost: its parts stay
+/// in it, and one that differs from the design's stops the conversion, `--overwrite` or not.
+#[test]
+fn convert_keeps_the_parts_of_a_library_already_there() {
+    let dir = std::env::temp_dir().join(format!("coppercraft-cli-convert-lib-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    let cli = |args: &[&str]| cli_in(&dir.join("home"), args);
+    let run = |s: &mut coppercraft_engine::Session, id: &str, v: serde_json::Value| -> serde_json::Value { s.run(id, v).unwrap_or_else(|e| panic!("{id}: {e}")) };
+    // Two Altium designs of the same name, each with a part of its own.
+    let design = |at: &str, part: &str| {
+        let mut made = coppercraft_engine::session();
+        run(&mut made, "project.new", json!({"name": "Mine"}));
+        run(&mut made, "sch.sheet.add", json!({"name": "Main"}));
+        run(&mut made, "sch.place.part", json!({"sheet": 0, "part": part, "at": ["1000mil", "1000mil"]}));
+        run(&mut made, "export.altium", json!({"dir": dir.join(at)}));
+        dir.join(at).join("Mine.PrjPcb").to_string_lossy().into_owned()
+    };
+    let (first, second) = (design("first", "CAP-0603"), design("second", "RES-0603"));
+    let folder = dir.join("converted");
+    let (ok, text) = cli(&["convert", &first, &folder.to_string_lossy()]);
+    assert!(ok, "{text}");
+    let library = folder.join("Mine.cclib");
+    let was = std::fs::read_to_string(&library).unwrap();
+    // Only the library is left in the folder.
+    for f in std::fs::read_dir(&folder).unwrap().flatten().map(|e| e.path()).filter(|p| p.is_file() && *p != library) {
+        std::fs::remove_file(f).unwrap();
+    }
+
+    let (ok, text) = cli(&["convert", &second, &folder.to_string_lossy()]);
+    assert!(ok, "{text}");
+    let both = std::fs::read_to_string(&library).unwrap();
+    assert!(both.contains("CAP-0603") && both.contains("RES-0603"), "{both}");
+
+    // The user's own change to a part the design also has.
+    let changed = both.replace("\"description\":\"", "\"description\":\"mine ");
+    assert_ne!(changed, both, "{both}");
+    std::fs::write(&library, &changed).unwrap();
+    for f in std::fs::read_dir(&folder).unwrap().flatten().map(|e| e.path()).filter(|p| p.is_file() && *p != library) {
+        std::fs::remove_file(f).unwrap();
+    }
+    for args in [vec!["convert", &second], vec!["convert", &second, "--overwrite"]] {
+        let folder = folder.to_string_lossy();
+        let mut args = args;
+        args.insert(2, &folder);
+        let (ok, text) = cli(&args);
+        assert!(!ok && text.contains("already has a part"), "{args:?}: {text}");
+        assert_eq!(std::fs::read_to_string(&library).unwrap(), changed, "{args:?}");
+    }
+    assert!(was.contains("CAP-0603"));
+    std::fs::remove_dir_all(&dir).ok();
+}

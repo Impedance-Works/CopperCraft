@@ -275,16 +275,17 @@ fn a_part_left_out_of_kicads_position_files_is_left_out_here() {
 
 #[test]
 fn dimensions_in_a_part_are_drawn() {
-    let part = |d: &str, side: &str, at: &str, layer: &str, n: u32| {
+    // KiCad keeps a dimension where it is on the board, also in a part.
+    let part = |d: &str, side: &str, at: &str, layer: &str, n: u32, ends: &str| {
         let u = |k: u32| format!("00000000-0000-4000-9000-{:012}", n * 10 + k);
         format!(r#"(footprint "lib:X" (layer "{side}.Cu") (uuid "{}") (at {at}) (property "Reference" "{d}" (at 0 0 0) (layer "{side}.SilkS") (uuid "{}") (effects (font (size 1 1) (thickness 0.15))))
-         (dimension (type aligned) (layer "{layer}") (uuid "{}") (pts (xy -1 0) (xy 3 0)) (height 1)
+         (dimension (type aligned) (layer "{layer}") (uuid "{}") (pts {ends}) (height 1)
           (format (prefix "") (suffix "") (units 3) (units_format 1) (precision 4))
           (style (thickness 0.1) (arrow_length 1.27) (text_position_mode 0) (arrow_direction outward) (extension_height 0.58642) (extension_offset 0.5) (keep_text_aligned yes))
           (gr_text "4 mm" (at 1 1 0) (layer "{layer}") (uuid "{}") (effects (font (size 1 1) (thickness 0.15)))))
          (pad "1" smd rect (at -1 0) (size 1 1) (layers "{side}.Cu" "{side}.Mask") (uuid "{}")))"#, u(0), u(1), u(2), u(3), u(4))
     };
-    let r = one(&format!("{}{}", part("U1", "F", "20 10 90", "Dwgs.User", 1), part("U2", "B", "30 10", "B.SilkS", 2)));
+    let r = one(&format!("{}{}", part("U1", "F", "20 10 90", "Dwgs.User", 1, "(xy 20 11) (xy 20 7)"), part("U2", "B", "30 10", "B.SilkS", 2, "(xy 29 10) (xy 33 10)")));
     assert!(!warned(&r, "dimensions drawn in a part are left out"), "{:?}", r.warnings);
     let b = &r.project.boards[0];
     let dims = |d: &str| {
@@ -554,11 +555,20 @@ fn read_code128(widths: &[i64]) -> String {
         WIDTHS128.split(' ').position(|p| p == w).unwrap_or_else(|| panic!("no Code 128 symbol: {w}"))
     }).collect();
     let (&check, data) = values.split_last().unwrap();
-    assert_eq!(data[0], 104, "start B");
     assert_eq!(check, (data[0] + data.iter().enumerate().map(|(i, v)| i * v).sum::<usize>()) % 103, "check symbol");
-    data[1..].iter().map(|&v| {
-        assert!(v < 95, "{v}");
-        char::from(32 + u8::try_from(v).unwrap())
+    // Set C holds two digits a symbol; 99 and 100 change the set.
+    let mut pairs = data[0] == 105;
+    assert!(pairs || data[0] == 104, "start B or C");
+    data[1..].iter().map(|&v| match (pairs, v) {
+        (false, 99) | (true, 100) => {
+            pairs = !pairs;
+            String::new()
+        }
+        (true, v) => format!("{v:02}"),
+        (false, v) => {
+            assert!(v < 95, "{v}");
+            char::from(32 + u8::try_from(v).unwrap()).to_string()
+        }
     }).collect()
 }
 

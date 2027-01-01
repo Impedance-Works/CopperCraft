@@ -3,11 +3,11 @@
 use super::board::Cx;
 use super::graphic::{Frame, cell_areas};
 use super::layers::names;
-use super::text::yes;
+use super::text::{Style, yes};
 use crate::import::{child_text, num};
 use crate::sexpr::Node;
-use coppercraft_model::geom::{mm, pt};
-use coppercraft_model::pcb::{Item, Kind, RegionKind, Text, TextFont};
+use coppercraft_model::geom::{Point, mm, pt};
+use coppercraft_model::pcb::{Item, Kind, RegionKind, TextFont};
 
 const CODE128: [&str; 103] = [
     "11011001100",
@@ -180,34 +180,36 @@ impl Cx<'_> {
             self.notes.note("a barcode with no size is left out", who);
             return vec![];
         }
-        if yes(n, "knockout") {
-            self.notes.note("a knockout barcode is drawn as its bars and not as a cutout", who);
-        }
         let text = self.resolve(child_text(n, "text").unwrap_or(""), who);
         let kind = child_text(n, "type").unwrap_or("qr");
-        let grid = match modules(kind, &text) {
+        // KiCad keeps a barcode where it is on the board, also in a part: the part's place, turn and
+        // side say nothing of it. One on a back layer is seen from the back, all of it.
+        let centre = pt(mm(point.0), mm(-point.1));
+        let back = name.starts_with("B.");
+        let from_middle = |p: Point| centre + pt(if back { -p.x } else { p.x }, p.y).rotated(angle);
+        let on_board = |p: Point| frame.place.unapply(from_middle(p));
+        let grid = if yes(n, "knockout") { Err("CopperCraft cannot yet draw a knockout barcode") } else { modules(kind, &text) };
+        let grid = match grid {
             Ok(bars) => vec![bars],
             Err(why) => {
                 // Each is named with where it is in KiCad, whose Y is down the page.
-                let at = frame.place.apply(frame.local(point));
                 let part = if who.is_empty() { String::new() } else { format!(" of {who}") };
-                let at = format!("{kind} barcode{part} at {}, {} mm", at.x as f64 / 1e6, -at.y as f64 / 1e6);
+                let at = format!("{kind} barcode{part} at {}, {} mm", centre.x as f64 / 1e6, -centre.y as f64 / 1e6);
                 self.notes.fab(&format!("the {at} is left out: {why}"), who);
                 return vec![];
             }
         };
-        let centre = frame.local(point);
-        let layer = frame.layer(layer);
-        let mut out: Vec<Item> = cell_areas(&grid, (width, height), centre, angle).into_iter().map(|polygon| {
-            self.item(uuid, Kind::Region { layer, polygon, kind: RegionKind::Copper }, None)
+        let placed = frame.layer(layer);
+        let mut out: Vec<Item> = cell_areas(&grid, (width, height), Point::ZERO, 0.0).into_iter().map(|mut polygon| {
+            polygon.outline.iter_mut().for_each(|p| *p = on_board(*p));
+            self.item(uuid, Kind::Region { layer: placed, polygon, kind: RegionKind::Copper }, None)
         }).collect();
         let height_of_text = mm(child_text(n, "text_height").and_then(|t| t.parse().ok()).unwrap_or(1.27));
         if !yes(n, "hide") && !text.trim().is_empty() && height_of_text > 0 {
-            let below = height / 2 + height_of_text + height_of_text / 2;
-            let at = centre + pt(0, -below).rotated(angle);
-            let stroke = (height_of_text as f64 * 0.15).round() as i64;
-            let t = Text { layer, at, text, height: height_of_text, width: None, stroke, angle, mirror: false, font: TextFont::Stroke, text_box: None };
-            out.push(self.item(uuid, Kind::Text(t), None));
+            // KiCad's letters are an eighth of their height wide, centred with their top 1 mm under the bars.
+            let s = Style { height: height_of_text, width: height_of_text, stroke: height_of_text / 8, font: TextFont::Stroke, across: 0, up: -1, mirror: back, keep: None };
+            let top = from_middle(pt(0, -(height / 2 + mm(1.0))));
+            out.extend(self.lines(&[&text], &s, (top, angle), None, (frame, layer), uuid));
         }
         out
     }
@@ -244,14 +246,37 @@ fn code39(text: &str) -> Vec<bool> {
     bits
 }
 
-/// A Code 128-B barcode's modules, with its check symbol and stop.
+/// The symbols of a Code 128 barcode for printable ASCII: letters in set B, and runs of digits two
+/// to a symbol in set C where that is shorter, as KiCad chooses them.
+fn code128_symbols(text: &[u8]) -> Vec<usize> {
+    let digits = |from: usize| text[from..].iter().take_while(|b| b.is_ascii_digit()).count();
+    let mut pairs = digits(0) >= 2;
+    let mut codes = vec![if pairs { 105 } else { 104 }];
+    let mut i = 0;
+    while i < text.len() {
+        let run = digits(i);
+        if pairs && run >= 2 {
+            codes.push(usize::from((text[i] - b'0') * 10 + (text[i + 1] - b'0')));
+            i += 2;
+        } else if pairs {
+            codes.push(100);
+            pairs = false;
+        } else if (i + run == text.len() && run >= 2 && run.is_multiple_of(2)) || (i + run < text.len() && run >= 4) {
+            codes.push(99);
+            pairs = true;
+        } else {
+            codes.push(usize::from(text[i] - b' '));
+            i += 1;
+        }
+    }
+    codes
+}
+
+/// A Code 128 barcode's modules, with its start, check symbol and stop.
 fn code128(text: &str) -> Vec<bool> {
-    let mut codes = vec![104usize];
-    codes.extend(text.bytes().map(|b| usize::from(b - 32)));
-    let sum: usize = codes.iter().enumerate().skip(1).map(|(i, c)| i * c).sum();
-    codes.push((104 + sum) % 103);
-    let mut bits: Vec<bool> = "11010010000".chars().map(|b| b == '1').collect();
-    bits.extend(codes.iter().skip(1).flat_map(|&c| CODE128[c].chars().map(|b| b == '1')));
-    bits.extend("1100011101011".chars().map(|b| b == '1'));
-    bits
+    let codes = code128_symbols(text.as_bytes());
+    let sum: usize = codes.iter().enumerate().map(|(i, c)| i.max(1) * c).sum();
+    let start = if codes[0] == 105 { "11010011100" } else { "11010010000" };
+    let rest = codes.iter().copied().skip(1).chain([sum % 103]).map(|c| CODE128[c]);
+    [start].into_iter().chain(rest).chain(["1100011101011"]).flat_map(|p| p.chars().map(|b| b == '1')).collect()
 }

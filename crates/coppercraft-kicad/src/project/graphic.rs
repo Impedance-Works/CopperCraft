@@ -27,6 +27,12 @@ impl Frame {
         pt(mm(p.0), mm(if self.place.mirror { p.1 } else { -p.1 }))
     }
 
+    /// A point KiCad gives where it is on the board, also in a part, as it does for barcodes and
+    /// dimensions; in the part's own directions.
+    pub fn from_board(&self, p: Xy) -> Point {
+        self.place.unapply(pt(mm(p.0), mm(-p.1)))
+    }
+
     /// An angle on the board, as KiCad gives it for pads and texts too, in ours.
     pub fn angle(&self, a: f64) -> f64 {
         let o = self.place.rotation;

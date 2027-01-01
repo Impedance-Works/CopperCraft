@@ -29,7 +29,7 @@ pub(crate) fn inset(height: i64, width: i64, stroke: i64, up: i64) -> Point {
 pub(super) struct Style {
     pub height: i64,
     pub width: i64,
-    stroke: i64,
+    pub stroke: i64,
     pub font: TextFont,
     /// -1 left, 0 centred, 1 right.
     pub across: i64,
@@ -37,7 +37,7 @@ pub(super) struct Style {
     pub up: i64,
     pub mirror: bool,
     /// The direction the file gives when placement is turned for KiCad's readable part text.
-    keep: Option<f64>,
+    pub keep: Option<f64>,
 }
 
 pub(super) fn yes(n: &Node, name: &str) -> bool {

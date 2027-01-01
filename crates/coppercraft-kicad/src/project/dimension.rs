@@ -22,16 +22,16 @@ impl Cx<'_> {
             return None;
         };
         let layer = frame.layer(layer);
-        let points: Vec<Point> = xy_list(n).into_iter().map(|p| frame.local(p)).collect();
+        let points: Vec<Point> = xy_list(n).into_iter().map(|p| frame.from_board(p)).collect();
         let [a, b] = points[..] else {
             self.notes.note("a dimension with no two ends is left out", who);
             return None;
         };
         let text = n.find("gr_text");
-        let label = text.and_then(|t| t.find("at")).map(|t| frame.local((num(t, 0), num(t, 1))));
+        let label = text.and_then(|t| t.find("at")).map(|t| frame.from_board((num(t, 0), num(t, 1))));
         let kind = child_text(n, "type").unwrap_or("aligned");
         let mut d = match kind {
-            "orthogonal" => Dimension { angle: number(Some(n), "orientation").unwrap_or(0.0) * 90.0, ..Dimension::new(DimKind::Linear, layer, vec![a, b]) },
+            "orthogonal" => Dimension { angle: frame.angle(number(Some(n), "orientation").unwrap_or(0.0) * 90.0), ..Dimension::new(DimKind::Linear, layer, vec![a, b]) },
             "radial" => Dimension { label_at: label, ..Dimension::new(DimKind::Radial, layer, vec![a, b]) },
             "leader" => Dimension::new(DimKind::Leader, layer, [Some(a), Some(b), label].into_iter().flatten().collect()),
             "center" => Dimension::new(DimKind::Center, layer, vec![a, b]),
