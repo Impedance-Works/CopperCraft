@@ -882,6 +882,10 @@ fn compare(prop: &str, op: CmpOp, lit: &Literal, o: &dyn ObjectInfo) -> bool {
         CmpOp::Ne => !any_ci(l, s),
         _ => l.iter().any(|v| cmp_str(v)),
     };
+    let built_in = |has: bool, name: &str, l: &[String]| {
+        let hit = l.iter().any(|v| if op == CmpOp::Ne { eq_ci(v, s) } else { cmp_str(v) }) || (has && if op == CmpOp::Ne { eq_ci(name, s) } else { cmp_str(name) });
+        if op == CmpOp::Ne { !hit } else { hit }
+    };
     // A panel copy's own name or its board's.
     let either = |own: Option<&str>, board: Option<&str>| match op {
         CmpOp::Ne => own.is_some_and(cmp_str) && board.is_none_or(cmp_str),
@@ -897,9 +901,9 @@ fn compare(prop: &str, op: CmpOp, lit: &Literal, o: &dyn ObjectInfo) -> bool {
             }
         }
         "net" => either(o.net(), o.net_on_board()),
-        "netclass" => list(o.net_classes()),
+        "netclass" => built_in(o.net().is_some(), "All Nets", o.net_classes()),
         "component" | "designator" => either(o.component(), o.component_on_board()),
-        "componentclass" => list(o.component_classes()),
+        "componentclass" => built_in(o.component().is_some(), "All Components", o.component_classes()),
         "layer" => match op {
             CmpOp::Eq => o.layer().is_some_and(|l| layer_eq(l, s)),
             CmpOp::Ne => !o.layer().is_some_and(|l| layer_eq(l, s)),
