@@ -8,7 +8,8 @@ use crate::{Command, Error, params};
 use coppercraft_drc::GroupNet;
 use coppercraft_model::pcb::{Board, NetId};
 use coppercraft_model::progress;
-use coppercraft_route::{InterBlock, IntraSuggestion, PairLimits, Run, RunSelector, TuneOptions, group_limits, suggest_intra};
+use coppercraft_route::{InterBlock, IntraSuggestion, PairLimits, Run, RunSelector, TuneOptions, group_limits, suggest_intra_for};
+use std::cell::OnceCell;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -289,6 +290,7 @@ cmd!(PCB_TUNING_SUGGEST, "pcb.tuning.suggest", "Suggest Tuning", "Report where t
             };
             let mut suggestions = vec![];
             let total = pairs.len();
+            let selector = OnceCell::new();
             if total == 0 && !progress::report("Suggesting skew tuning (0 of 0 pairs done)", 0, 0) {
                 return Err(Error::Refused("cancelled".into()));
             }
@@ -297,7 +299,7 @@ cmd!(PCB_TUNING_SUGGEST, "pcb.tuning.suggest", "Suggest Tuning", "Report where t
                 if !progress::report(&step, i, total) {
                     return Err(Error::Refused("cancelled".into()));
                 }
-                match suggest_intra(b, pair.pair.pos, pair.pair.neg, &TuneOptions::default()) {
+                match suggest_intra_for(b, pair, &selector, &TuneOptions::default()) {
                     Ok(list) => suggestions.extend(list.into_iter().map(|s| intra_suggestion(b, a.board, pair, s))),
                     Err(reason) if a.pair.is_some() => return Err(Error::Refused(reason)),
                     Err(reason) => suggestions.push(intra_pair_error(b, a.board, pair, reason)),

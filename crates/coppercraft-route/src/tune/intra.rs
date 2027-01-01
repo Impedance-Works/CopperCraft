@@ -7,6 +7,7 @@
 //! `target` is the lane's current length plus that suggestion's own `amount`, not a total
 //! accumulated with earlier suggestions. Nothing on the board is changed.
 
+use std::cell::OnceCell;
 use super::TuneOptions;
 use super::group_limits::{PairLimits, group_limits};
 use super::runs::{RouteDirection, Run, RunSelector};
@@ -66,6 +67,12 @@ pub fn suggest_intra(board: &Board, pos: NetId, neg: NetId, opts: &TuneOptions) 
             let (p, n) = (board.net_name(pos).unwrap_or("?"), board.net_name(neg).unwrap_or("?"));
             format!("{p} and {n} are not a differential pair on the board (define the pair in the Differential Pairs Editor first)")
         })?;
+    suggest_intra_for(board, pair, &OnceCell::new(), opts)
+}
+
+/// [`suggest_intra`] for `pair` of limits the caller has worked out, which are those of `board`.
+/// `selector` is built when a pair first needs it and shared by the caller's later pairs.
+pub fn suggest_intra_for<'a>(board: &'a Board, pair: &PairLimits, selector: &OnceCell<RunSelector<'a>>, opts: &TuneOptions) -> Result<Vec<IntraSuggestion>, String> {
     if !pair.intra_unresolved.is_empty() {
         return Err(format!("cannot suggest bumps for pair {}: the pair's own length limit cannot be resolved: {}", pair.pair.name, pair.intra_unresolved.join("; ")));
     }
@@ -85,7 +92,7 @@ pub fn suggest_intra(board: &Board, pos: NetId, neg: NetId, opts: &TuneOptions) 
         ));
     }
     let sites = skew_sites(board, pair.pair.pos, pair.pair.neg)?;
-    let selector = RunSelector::new(board);
+    let selector = selector.get_or_init(|| RunSelector::new(board));
     let out = place_sites(net, current, goal, sites, current >= partner_len, |net, at, layer, target, direction| {
         selector.select_directed(net, None, Some((at, layer)), target, opts, direction)
     });
