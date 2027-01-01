@@ -1026,14 +1026,14 @@ impl Board {
                 true $(&& self.$f == o.$f)*
             }};
         }
-        same!(id name file stack stackup layer_pairs outline cutouts nets classes component_classes pairs pair_classes pad_classes polygon_classes schematic_constraints options rules fab arrays copied unions tunings stripped keepout_kinds own_settings shelved tables impedance imported not_held)
+        same!(id name file stack stackup layer_pairs mechanical_names outline cutouts nets classes component_classes pairs pair_classes pad_classes polygon_classes schematic_constraints options rules fab arrays copied unions tunings stripped keepout_kinds own_settings shelved tables impedance imported not_held)
     }
 
     /// The board with none of its parts and copper, not even for a moment: a copy of a big one takes long.
     pub fn bare(&self) -> Board {
         Board {
             components: vec![], items: vec![], shelved: vec![], id: self.id, name: self.name.clone(), file: self.file.clone(), stack: self.stack.clone(),
-            stackup: self.stackup.clone(), layer_pairs: self.layer_pairs.clone(), outline: self.outline.clone(), cutouts: self.cutouts.clone(), nets: self.nets.clone(),
+            stackup: self.stackup.clone(), layer_pairs: self.layer_pairs.clone(), mechanical_names: self.mechanical_names.clone(), outline: self.outline.clone(), cutouts: self.cutouts.clone(), nets: self.nets.clone(),
             classes: self.classes.clone(), component_classes: self.component_classes.clone(), pairs: self.pairs.clone(), pair_classes: self.pair_classes.clone(),
             pad_classes: self.pad_classes.clone(), polygon_classes: self.polygon_classes.clone(), schematic_constraints: self.schematic_constraints.clone(),
             options: self.options.clone(), rules: self.rules.clone(), fab: self.fab.clone(), arrays: self.arrays.clone(), copied: self.copied.clone(),
@@ -1056,6 +1056,9 @@ pub struct Board {
     /// them. None is the usual pair, the courtyards ([`Layer::COURTYARD`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub layer_pairs: Vec<(u8, u8)>,
+    /// Names of mechanical layers that are not their usual `Mechanical n`, by layer number.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mechanical_names: BTreeMap<u8, String>,
     pub outline: Vec<Edge>,
     #[serde(default)]
     pub cutouts: Vec<Vec<Edge>>,

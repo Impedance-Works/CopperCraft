@@ -116,9 +116,11 @@ cmd!(FULL_CIRCLE, "pcb.place.arc.full_circle", "Full Circle", "Place a full circ
 
 /// A keepout region around an arc `width` wide, or a ring for a full circle.
 fn keepout_ring(arc: Arc, width: Coord) -> Polygon {
-    let (ro, ri) = (arc.radius + width / 2, (arc.radius - width / 2).max(1));
-    let outer = Arc { radius: ro, ..arc }.flatten(10_000);
-    let inner = Arc { radius: ri, ..arc }.flatten(10_000);
+    const ERR: Coord = 1_000;
+    const GROW: Coord = ERR + 2;
+    let (ro, ri) = (arc.radius + width / 2 + GROW, (arc.radius - width / 2 - GROW).max(1));
+    let outer = Arc { radius: ro, ..arc }.flatten(ERR);
+    let inner = Arc { radius: ri, ..arc }.flatten(ERR);
     if arc.is_circle() {
         let mut o = outer;
         let mut i = inner;

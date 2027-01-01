@@ -113,3 +113,17 @@ fn a_new_file_has_the_mechanical_layers_in_use_on() {
     p.boards[0].layer_pairs.clear();
     assert_eq!(on(&p), (vec![1], vec![1]));
 }
+
+/// Each mechanical layer has one row in a new file, not one for its older keys and another for its own.
+#[test]
+fn a_new_file_has_one_row_for_each_mechanical_layer() {
+    let (p, _dir, _) = board("rows");
+    let files = render_new(&p).unwrap().0;
+    let doc = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
+    let r = doc.board().unwrap();
+    let ids: Vec<u32> = (0..).map_while(|n| Some(r.get(&format!("LAYER_V8_{n}LAYERID"))?.parse::<u32>().unwrap())).filter(|id| id >> 16 == 0x0102).collect();
+    let mut once = ids.clone();
+    once.sort();
+    once.dedup();
+    assert_eq!(ids, once, "one row per mechanical layer: {ids:?}");
+}

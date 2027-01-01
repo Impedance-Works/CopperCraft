@@ -161,13 +161,19 @@ impl Shell {
     /// A magnet along the line of the last piece of the track being routed (Snap To Axes, off
     /// with Ctrl): near it the end sits exactly on it, ahead, and the grid counts along it only.
     fn straight_on(&self, raw: Point, grid: Coord) -> Option<(Point, Guide)> {
-        let l = self.live.as_ref().filter(|_| super::board_props::snap().axes && matches!(self.tool, Tool::Route { .. }))?;
-        let (from, way) = (l.route().anchor(), l.route().heading()?);
+        if !super::board_props::snap().axes {
+            return None;
+        }
+        // The track or pair in hand: where it goes on from, which way, and where its head is now.
+        let (from, way, corner, end) = match &self.tool {
+            Tool::Route { .. } => self.live.as_ref().and_then(|l| Some((l.route().anchor(), l.route().heading()?, l.route().corner(), l.end())))?,
+            Tool::Pair => self.live_pair.as_ref().and_then(|l| Some((l.pair().anchor(), l.pair().heading()?, l.pair().options().corner, l.prop.end)))?,
+            _ => return None,
+        };
         // A way within half a degree of 45 degree steps is that step; others need any angle.
         let angle = (way.y as f64).atan2(way.x as f64).to_degrees();
         let step = (angle / 45.0).round();
         let exact = (angle - step * 45.0).abs() < 0.5;
-        let corner = l.route().corner();
         let legal = match corner {
             coppercraft_route::Corner::Any => true,
             coppercraft_route::Corner::D90 | coppercraft_route::Corner::Arc90 => exact && step.rem_euclid(2.0) == 0.0,
@@ -178,7 +184,7 @@ impl Shell {
         let along = |p: Point| (p.x - from.x) as f64 * ux + (p.y - from.y) as f64 * uy;
         let away = |p: Point| ((p.x - from.x) as f64 * uy - (p.y - from.y) as f64 * ux).abs();
         // It lets go a little further out than it catches, so the end does not flicker.
-        let on_now = along(l.end()) > 0.0 && away(l.end()) < 2.0;
+        let on_now = along(end) > 0.0 && away(end) < 2.0;
         let reach = if on_now { self.lining.reach } else { self.lining.reach * 3 / 4 };
         if !legal || away(raw) > reach as f64 || along(raw) <= 0.0 {
             return None;

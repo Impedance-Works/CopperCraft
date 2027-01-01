@@ -89,7 +89,9 @@ impl Shell {
             && self.session.editing.iter().any(|p| p.id == id)
             && ![DocKind::Schematic, DocKind::Pcb].iter().any(|k| self.document_changed(*k, page))
         {
-            self.closed_part_tabs.retain(|(p, _)| p != from);
+            if let Some(key) = self.session.editing.iter().find(|p| p.id == from).map(|p| p.key()) {
+                self.closed_part_tabs.retain(|(k, _)| *k != key);
+            }
             self.engine("part.close", json!({"part": from}));
             self.lib_show(&id, kind);
         }
@@ -168,16 +170,14 @@ impl Shell {
 
     fn schlib_answer(&mut self, mut p: Prompt) {
         let kind = self.docs.get(self.active).map_or(DocKind::Schematic, |d| d.kind);
+        let key = self.session.editing.iter().find(|d| d.id == p.part).map(|d| d.key());
         let done = match &p.to {
             Some(to) => self.engine("part.rename", json!({"part": p.part, "to": to.trim()})).map(|v| {
                 let id = v["part"].as_str().unwrap_or_default().to_string();
-                for (hidden, _) in self.closed_part_tabs.iter_mut().filter(|(h, _)| *h == p.part) {
-                    hidden.clone_from(&id);
-                }
                 self.lib_show(&id, kind);
             }),
             None => self.engine("part.delete", json!({"part": p.part})).map(|_| {
-                self.closed_part_tabs.retain(|(id, _)| *id != p.part);
+                self.closed_part_tabs.retain(|(id, _)| Some(*id) != key);
                 self.rebuild_docs();
                 if self.pn_none_open() {
                     self.home_show();
