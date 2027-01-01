@@ -180,6 +180,17 @@ fn a_fixed_track_behind_the_partner_refuses_the_shove() {
 }
 
 #[test]
+fn a_pair_gap_does_not_refuse_a_drag_near_the_other_halfs_pad() {
+    let (mut s, p, _, _) = fixed_pair_board(mm(12.0), mm(3.0));
+    pad(&mut s, "USB_N", (0, mm(0.5)));
+    let items = [json!({"in": "board", "board": 0, "id": p})];
+    let r = s
+        .run("pcb.drag", json!({"items": items, "dx": 0, "dy": mm(0.05), "mode": "shove"}))
+        .expect("0.223 mm from the other half's pad clears the 0.15 mm rule, and the pair gap is between tracks");
+    assert_eq!(r["moved"], 2, "{r}");
+}
+
+#[test]
 fn random_small_drags_keep_nets_gap_and_pick_order() {
     let mut bad: Vec<String> = vec![];
     for k in 0..25_u64 {
