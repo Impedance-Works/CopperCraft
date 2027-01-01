@@ -180,7 +180,7 @@ fn an_unreadable_corner_value_stays_unless_the_outline_changes() {
 
 #[test]
 fn editing_the_outline_back_replaces_an_unreadable_zero_corner() {
-    let (_, src) = board("unreadable-zero", 0);
+    let (_, _dir, src) = board("unreadable-zero", 0);
     let mut d = PcbDoc::read(&src).unwrap();
     d.board_records_mut().first_mut().unwrap().set("VX0", "not a length");
     d.to_compound().write(&src).unwrap();
