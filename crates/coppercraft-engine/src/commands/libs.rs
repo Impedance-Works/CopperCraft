@@ -1384,7 +1384,7 @@ mod tests {
         replaced["replace"] = json!(true);
         assert_eq!(s.run("library.create_part", replaced).unwrap()["id"], "SHARED-ID");
         let team = coppercraft_parts::cclib::load(&s.cache.join("team/parts.cclib")).unwrap();
-        let held: Vec<&str> = team.parts.iter().filter(|p| p.id.eq_ignore_ascii_case("SHARED-ID")).map(|p| p.mpn.as_str()).collect();
+        let held: Vec<&str> = team.iter().filter(|p| p.id.eq_ignore_ascii_case("SHARED-ID")).map(|p| p.mpn.as_str()).collect();
         assert_eq!(held, ["THEIRS-REPLACED"], "the library holds one SHARED-ID, replaced in place");
         std::fs::remove_dir_all(root).ok();
     }
