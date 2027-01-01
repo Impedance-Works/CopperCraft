@@ -176,11 +176,9 @@ impl InteractivePair {
         others.sort_by_cached_key(|&c| moved(c) as i64);
         others.retain(|&c| moved(c) <= step + spacing / 2.0);
         let now = self.run_ends(&self.st.run).unwrap_or(self.st.run.ends);
-        // Where there was no room a move ago, look less hard: a failed place costs the most.
-        let most = if ride.blocked.is_some() { TRIES / 2 } else { TRIES };
         let (mut why, mut tries) = (None, 0);
         for c in present.into_iter().flatten().chain(others) {
-            if tries == most {
+            if tries == TRIES {
                 break;
             }
             let ways = match self.orders(spots(c), now) {

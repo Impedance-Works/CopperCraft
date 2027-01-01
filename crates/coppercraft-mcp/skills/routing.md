@@ -75,7 +75,7 @@ pair on the other outer layer; `ties` in the result lists them and their length 
 Steer both tracks of a pair corner by corner with
 `pcb.route.diff_pair {"from": "J1", "to_points": [["12mm", "8mm"], "via:bottom", ["20mm", "8mm"], "via:top", "U1"]}`:
 a point is a corner of the line half way between the two, `"via"` drops two vias together (`"via:bottom"` names the
-layer) and the width and gap of the new layer hold from there, a pad or part finishes it, `"flip"` puts the bend at
+layer; `"vias:bottom@x,y,x,y"` puts the positive and the negative via at exactly those nanometres) and the width and gap of the new layer hold from there, a pad or part finishes it, `"flip"` puts the bend at
 the other end and `"back"` takes the last corner or layer change back. The vias go where the pair is on its way to
 the point before them. Settings hold from the stop they stand at: `"width:0.2mm"`, `"gap:0.15mm"` (`"width:rule"`
 goes back), `"via_size:0.45mm/0.2mm"`, `"via_spacing:0.6mm"`, `"gather:1mm"` (how far from the pads the two come together),
