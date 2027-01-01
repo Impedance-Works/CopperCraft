@@ -1156,7 +1156,9 @@ mod tests {
         assert!(s.job_running());
         finish(&ctx, &mut s, false);
         assert!(s.session.dirty && !s.rec.may_close);
-        assert_eq!(s.notice, "Save failed: see Messages");
+        // The reason itself, where it fits on the line (the words are the system's own on Windows).
+        let why = s.notice.strip_prefix("Save failed: ").expect("it says the save failed");
+        assert!(why == "see Messages" || s.messages.last().is_some_and(|m| m.to_string().contains(why)), "{why}");
         assert_eq!(s.rec.problem, s.messages.last().cloned(), "the question says why");
         assert!(s.rec.problem.is_some() && s.rec.closing.is_some());
         assert!(s.session.project.sheets.iter().any(|x| x.name == "First"));
