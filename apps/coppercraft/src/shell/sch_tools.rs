@@ -9,6 +9,7 @@ use super::tools::{Click, len, tidy, xy};
 use super::Shell;
 use crate::view;
 use coppercraft_engine::commands::{NO_ERC_RULES, PASTE_ARRAY_LIMIT, paste_array_copies};
+use coppercraft_engine::sch_snap::{PortHold, port_place};
 use coppercraft_keymap::Context;
 use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::sch;
@@ -184,6 +185,8 @@ pub struct State {
     pub tool: Option<Tool>,
     port: String,
     port_io: usize,
+    /// Which end the Port tool holds on its point; None follows a wire or pin under it.
+    pub(super) port_hold: Option<PortHold>,
     entry: String,
     entry_io: usize,
     /// The sheet a new sheet symbol stands for.
@@ -234,7 +237,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        Self { tool: None, port: "Port1".into(), port_io: 0, entry: "Entry1".into(), entry_io: 1, child: None, selected_entry: None, entry_drag: None, part_text: None, menu: None, hierarchy_parents: Default::default(), text: "Text".into(), dir: 0, harness_type: "SPI".into(), harness_signals: "SCK, MOSI, MISO, CS".into(), harness_side: 0, harness_entry: "SIG1".into(), harness_name: String::new(), frame_text: "Note text".into(), pset_name: String::new(), pset_class: "Power".into(), pair_neg: false, no_erc_rule: 0, blanket_pairs: false, blanket_imp: String::new(), smart: Default::default(), count: 4, step: [0, -100], cols: 1, col_step: 100, increment: 1, direction: 0, fit: true, paste_ghost: None, array_ghost: None, sheet_sync: None }
+        Self { tool: None, port: "Port1".into(), port_io: 0, port_hold: None, entry: "Entry1".into(), entry_io: 1, child: None, selected_entry: None, entry_drag: None, part_text: None, menu: None, hierarchy_parents: Default::default(), text: "Text".into(), dir: 0, harness_type: "SPI".into(), harness_signals: "SCK, MOSI, MISO, CS".into(), harness_side: 0, harness_entry: "SIG1".into(), harness_name: String::new(), frame_text: "Note text".into(), pset_name: String::new(), pset_class: "Power".into(), pair_neg: false, no_erc_rule: 0, blanket_pairs: false, blanket_imp: String::new(), smart: Default::default(), count: 4, step: [0, -100], cols: 1, col_step: 100, increment: 1, direction: 0, fit: true, paste_ghost: None, array_ghost: None, sheet_sync: None }
     }
 }
 
@@ -406,6 +409,9 @@ impl Shell {
         if tool == Tool::SheetSymbol {
             self.st.child = None;
         }
+        if tool == Tool::Port {
+            self.st.port_hold = None;
+        }
         self.st.tool = Some(tool);
         true
     }
@@ -554,7 +560,11 @@ impl Shell {
         }
         match tool {
             Tool::Port => {
-                let p = json!({"sheet": sheet, "at": [at.x, at.y], "name": self.st.port, "io": IOS[self.st.port_io], "width": sch::Port::fit_width(&self.st.port)});
+                let port = self.sch_port(at);
+                let mut p = json!({"sheet": sheet, "at": [at.x, at.y], "name": port.name, "io": IOS[self.st.port_io], "width": port.width});
+                if let Some(hold) = self.st.port_hold {
+                    p["hold"] = json!(hold.name());
+                }
                 if self.engine("sch.place.port", p).is_some() {
                     self.st.port = next_name_by(&self.st.port, super::prefs::auto_increment().0);
                 }
@@ -682,7 +692,9 @@ impl Shell {
 
     /// The port the Port tool would place at `at`, as `sch.place.port` makes it.
     fn sch_port(&self, at: Point) -> sch::Port {
-        sch::Port { at, name: self.st.port.clone(), io: PORT_IOS[self.st.port_io], width: sch::Port::fit_width(&self.st.port), height: 100 * MIL, ..Default::default() }
+        let width = sch::Port::fit_width(&self.st.port);
+        let at = port_place(self.snap_sheet(), at, width, false, self.st.port_hold);
+        sch::Port { at, name: self.st.port.clone(), io: PORT_IOS[self.st.port_io], width, height: 100 * MIL, ..Default::default() }
     }
 
     /// Share the snapped placement between the preview and the click.
@@ -1034,7 +1046,7 @@ impl Shell {
             _ => "",
         };
         let next = match &tool {
-            Tool::Port => "Click the sheet to place the port, or press Esc to stop.".into(),
+            Tool::Port => "Click the sheet to place the port, or press Esc to stop. X swaps the end the port is held by.".into(),
             Tool::SheetEntry => "Click a sheet symbol edge to add an entry there, or press Esc to stop.".into(),
             Tool::SheetSymbol => "Click the sheet to place the sheet symbol, or press Esc to stop.".into(),
             Tool::BusEntry => "Click the sheet to place the bus entry, or press Esc to stop.".into(),
@@ -1606,6 +1618,52 @@ mod tests {
             let gap = coppercraft_model::sch_look::TEXT_GAP;
             assert_eq!(expected.text_place(gap), placed.text_place(gap), "{io:?}");
         }
+    }
+
+    #[test]
+    fn port_preview_and_click_agree_on_a_wire_going_right() {
+        use super::*;
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.active = shell.docs.iter().position(|doc| doc.sheet().is_some()).unwrap();
+        let si = shell.sheet_index().unwrap();
+        let at = coppercraft_model::geom::pt(2000 * MIL, 2000 * MIL);
+        shell.session.run("sch.place.wire", json!({"sheet": si, "points": [[at.x, at.y], [at.x + 1000 * MIL, at.y]]})).unwrap();
+        shell.st.port = "LONG_NAME".into();
+        shell.dispatch("sch.place.port");
+        let shown = shell.sch_port(at);
+        assert_eq!(shown.at, at - coppercraft_model::geom::pt(shown.width, 0), "the preview holds the right end on the wire");
+        assert!(shell.sch_tool_click(at, Click::Left));
+        let placed = shell.session.project.sheets[si].items.iter().rev().find_map(|i| if let sch::Kind::Port(p) = &i.kind { Some(p.clone()) } else { None }).unwrap();
+        assert_eq!(placed, shown, "the click places what the preview showed");
+        assert_eq!(shell.st.port, super::next_name_by("LONG_NAME", super::super::prefs::auto_increment().0), "the name still counts up");
+    }
+
+    #[test]
+    fn x_swaps_the_port_end_while_the_port_tool_is_on() {
+        use super::*;
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.active = shell.docs.iter().position(|doc| doc.sheet().is_some()).unwrap();
+        let si = shell.sheet_index().unwrap();
+        let at = coppercraft_model::geom::pt(2000 * MIL, 2000 * MIL);
+        shell.session.run("sch.place.wire", json!({"sheet": si, "points": [[at.x, at.y], [at.x + 1000 * MIL, at.y]]})).unwrap();
+        shell.st.port = "SIG".into();
+        shell.dispatch("sch.place.port");
+        shell.opts.pointer = Some(at);
+        assert_eq!(shell.sch_port(at).at, at - coppercraft_model::geom::pt(shell.sch_port(at).width, 0));
+        shell.dispatch("edit.mirror_x");
+        let left = shell.sch_port(at);
+        assert_eq!(left.at, at, "X swaps the held end by hand");
+        assert!(shell.sch_tool_click(at, Click::Left));
+        let placed = shell.session.project.sheets[si].items.iter().rev().find_map(|i| if let sch::Kind::Port(p) = &i.kind { Some(p.clone()) } else { None }).unwrap();
+        assert_eq!(placed, left, "the click places the end X chose");
+        shell.dispatch("edit.mirror_x");
+        let right = shell.sch_port(at);
+        assert_eq!(right.at, at - coppercraft_model::geom::pt(right.width, 0), "X swaps back");
+        shell.dispatch("app.cancel");
+        shell.dispatch("sch.place.port");
+        assert_eq!(shell.st.port_hold, None, "leaving the tool forgets the hand choice");
+        let again = shell.sch_port(at);
+        assert_eq!(again.at, at - coppercraft_model::geom::pt(again.width, 0), "it follows the wire again");
     }
 
     #[test]

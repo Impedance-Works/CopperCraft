@@ -155,18 +155,23 @@ cmd!(SCH_SHEET_SET, "sch.sheet.set", "Sheet Options", "Set a sheet's name, paper
 
 // ---- ports and sheet symbols
 
-cmd!(SCH_PORT, "sch.place.port", "Port", "Place a port named `name`. `io` is unspecified, input, output or bidirectional. A horizontal port connects at its left end `at` and its right end (`width` further); a vertical one at `at` and `width` above it. `width` defaults to fit the name (at least 400mil, in 100mil steps). Ports join the sheet entry of the same name on the sheet above, and with scope Global they join by name everywhere. An overbar (active low) is written `~{FAULT}`, `~FAULT` for the whole name, or Altium's `F\\A\\U\\L\\T\\` or `/F/A/U/L/T`.", edits: true,
+cmd!(SCH_PORT, "sch.place.port", "Port", "Place a port named `name`. `io` is unspecified, input, output or bidirectional. `hold` says which end sits on `at`: \"left\" (the usual end) or \"right\" (the far end: the right end of a horizontal port, the top of a vertical one). Left out, the right end is held at a wire end or a visible pin's wiring end whose wire or pin body runs to the right of `at` (with no wire to the left), so the port lies off it; otherwise the left end is held. A horizontal port runs `width` from its left end to its right; a vertical one `width` from its bottom end to its top. `width` defaults to fit the name (at least 400mil, in 100mil steps). Ports join the sheet entry of the same name on the sheet above, and with scope Global they join by name everywhere. An overbar (active low) is written `~{FAULT}`, `~FAULT` for the whole name, or Altium's `F\\A\\U\\L\\T\\` or `/F/A/U/L/T`.", edits: true,
     example: json!({"sheet": 1, "at": ["500mil", "1000mil"], "name": "SIG", "io": "bidirectional"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { sheet: usize, at: P, name: String, #[serde(default)] io: sch::PortIo, width: Option<Len>, height: Option<Len>, #[serde(default)] vertical: bool }
+        struct A { sheet: usize, at: P, name: String, #[serde(default)] io: sch::PortIo, width: Option<Len>, height: Option<Len>, #[serde(default)] vertical: bool, hold: Option<String> }
         let a: A = params("sch.place.port", v)?;
         if a.name.trim().is_empty() {
             return Err(Error::Refused("a port needs a name".into()));
         }
         let (width, height) = (a.width.map_or_else(|| sch::Port::fit_width(&a.name), |l| l.0), a.height.map_or(mil(100.0), |l| l.0));
         if width <= 0 || height <= 0 { return Err(Error::Refused("the port's `width` and `height` must be more than 0".into())); }
-        push_sch(s, a.sheet, sch::Kind::Port(sch::Port { at: a.at.pt(), name: a.name, io: a.io, width, height, vertical: a.vertical, ..Default::default() }))
+        let hold = match a.hold.as_deref() {
+            Some(s) => Some(crate::sch_snap::PortHold::parse(s).ok_or_else(|| Error::Refused(format!("`hold` is \"left\" or \"right\", not \"{s}\"")))?),
+            None => None,
+        };
+        let at = crate::sch_snap::port_place(s.project.sheets.get(a.sheet).map(|x| &**x), a.at.pt(), width, a.vertical, hold);
+        push_sch(s, a.sheet, sch::Kind::Port(sch::Port { at, name: a.name, io: a.io, width, height, vertical: a.vertical, ..Default::default() }))
     });
 
 /// The sheet index for a `child_sheet` given as an index or a name.
