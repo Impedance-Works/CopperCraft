@@ -981,7 +981,8 @@ impl Shell {
             }
         }
         bar.push(split());
-        bar.push(text("Save", "Write the part into its .cclib library; placing the part then uses this version (Ctrl+S)", "part.save"));
+        let save_key = self.keys.shortcut_or("app.save", self.context(), "Ctrl+S");
+        bar.push(text("Save", &format!("Write the part into its .cclib library; placing the part then uses this version ({save_key})"), "part.save"));
         if !coppercraft_engine::commands::footprint::is_footprint(&part.id) {
             bar.push((Cell::new(Face::Text("Contribute..."), "Contribute...", "Send this part to a shared library, with nothing of this project in it"), Act::Contribute));
         }
