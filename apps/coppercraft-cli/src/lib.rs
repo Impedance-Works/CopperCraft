@@ -23,6 +23,7 @@ const HELP: &str = concat!("coppercraft-cli <command>
   netlist <project>          the schematic's nets
   convert <x.PrjPcb|x.SchDoc|x.PcbDoc|x.kicad_pro|x.kicad_pcb|x.kicad_sch> <out-dir> [--overwrite]
         import an Altium or KiCad design and write it as a .ccprj project in <out-dir>
+        (a KiCad design keeps its KiCad files beside the project for a later export)
   lib import-kicad <symbols.kicad_sym> <footprints.pretty>... [--out <library.cclib>] [--only <name>]... [--footprint <name>]
         convert a KiCad symbol library and its footprint folders into one unverified .cclib file
         (--out defaults to ./<symbol library name>.cclib; --only picks symbols by name; --footprint forces one footprint)
@@ -77,14 +78,60 @@ pub fn main() -> ExitCode {
     }
 }
 
-/// Pull `--name value` out of the arguments.
+/// Pull `--name value` or `--name=value` out of the arguments.
 fn flag(args: &mut Vec<String>, name: &str) -> Result<Option<String>, String> {
+    let eq = format!("{name}=");
+    if let Some(i) = args.iter().position(|a| a.starts_with(&eq)) {
+        let value = args.remove(i);
+        let value = value[eq.len()..].to_string();
+        return if value.is_empty() { Err(format!("{name} needs a value: write `{name} <value>`, or leave {name} out")) } else { Ok(Some(value)) };
+    }
     let Some(i) = args.iter().position(|a| a == name) else { return Ok(None) };
     args.remove(i);
     if args.get(i).is_none_or(|v| v.starts_with("--")) {
         return Err(format!("{name} needs a value: write `{name} <value>`, or leave {name} out"));
     }
     Ok(Some(args.remove(i)))
+}
+
+/// Refuse what a command does not take, rather than letting a mistyped option do nothing.
+fn check_extra(cmd: &str, args: &[String]) -> Result<(), String> {
+    let (used, takes) = match cmd {
+        "run" => (2, "run <script.json> [--open <project>] [--save <project>] [--overwrite] [--strict] [--timing]"),
+        "do" => (3, "do <command> [params-json] [--open <project>] [--save <project>] [--overwrite]"),
+        "commands" => (1, "commands [--json]"),
+        "netlist" => (2, "netlist <project>"),
+        "convert" => (3, "convert <file> <out-dir> [--overwrite]"),
+        "merge-driver" => (4, "merge-driver <base> <ours> <theirs>"),
+        _ => return Ok(()),
+    };
+    match args.get(used) {
+        Some(a) => Err(format!("{cmd} does not take `{a}`: use {takes}")),
+        None => Ok(()),
+    }
+}
+
+/// Refuse options a `lib` subcommand does not take.
+fn check_lib_extra(sub: &str, args: &[String], footprint: Option<&String>) -> Result<(), String> {
+    if sub == "generate" {
+        if let Some(a) = args.get(2) {
+            return Err(format!("lib generate does not take `{a}`: use --out <dir> and --only <prefix>"));
+        }
+        return Ok(());
+    }
+    if sub == "import-altium" {
+        if let Some(f) = footprint {
+            return Err(format!("lib import-altium does not take `--footprint {f}`: --footprint is for lib import-kicad"));
+        }
+        if let Some(a) = args.iter().skip(2).find(|a| a.starts_with("--")) {
+            return Err(format!("lib import-altium does not take `{a}`: give files, --out <library.cclib> or --only <name>"));
+        }
+        return Ok(());
+    }
+    if let Some(a) = args.iter().skip(2).find(|a| a.starts_with("--")) {
+        return Err(format!("lib import-kicad does not take `{a}`: give a symbol file, footprint folders, --out <library.cclib>, --only <name> or --footprint <name>"));
+    }
+    Ok(())
 }
 
 fn session(open: Option<String>) -> Result<Session, String> {
@@ -135,6 +182,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         print!("{HELP}");
         return Ok(());
     };
+    check_extra(&cmd, &args)?;
     match cmd.as_str() {
         "run" => {
             let path = args.get(1).ok_or("run needs a script file")?;
@@ -250,6 +298,10 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             let first_copies = coppercraft_engine::altium_kept::first_copies(&to);
             let uncopied = coppercraft_engine::altium_kept::before_save(&mut s, &to);
             let written = save(&s.project, std::path::Path::new(out)).map_err(|e| format!("{out}: {e}"))?;
+            s.path = Some(written.clone());
+            let mut kept = json!({});
+            coppercraft_engine::commands::kicad_keep::after_save(&s, None, &mut kept);
+            warnings(&kept);
             // The project does not say which folder of this computer it came from.
             if let Some(Err(e)) = s.project.altium.as_ref().map(|l| l.remember(&coppercraft_engine::altium_originals(), &written)) {
                 eprintln!("warning: where the Altium files are could not be kept ({e}): give project.find_altium that place as `source`");
@@ -283,6 +335,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
                 while let Some(o) = flag(&mut args, "--only")? {
                     only.push(o);
                 }
+                check_lib_extra(&sub, &args, None)?;
                 let r = coppercraft_engine::session().run("library.generate.standard", json!({"out": out, "only": only})).map_err(|e| e.to_string())?;
                 for f in r["manifest"]["files"].as_array().into_iter().flatten() {
                     eprintln!("{:>5} parts {:>4} footprints  {}", f["parts"], f["footprints"], f["path"].as_str().unwrap_or_default());
@@ -298,6 +351,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             if sub == "import-altium" {
                 let files: Vec<&String> = args[2..].iter().collect();
                 let Some(first) = files.first() else { return Err("lib import-altium needs at least one file: lib import-altium Parts.SchLib Parts.PcbLib (or a .IntLib, or a .PrjPcb to harvest a design's parts)".into()) };
+                check_lib_extra(&sub, &args, footprint.as_ref())?;
                 let out = out.unwrap_or_else(|| format!("{}.cclib", std::path::Path::new(first).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "library".into())));
                 let mut s = coppercraft_engine::session();
                 let r = s.run("library.import.altium", json!({"files": files, "out": out, "only": only})).map_err(|e| e.to_string())?;
@@ -310,6 +364,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
                 return Ok(());
             }
             let (Some(symbols), true) = (args.get(2), args.len() > 3) else { return Err("lib import-kicad needs a symbol file and at least one footprint folder: lib import-kicad Device.kicad_sym Resistor_SMD.pretty".into()) };
+            check_lib_extra(&sub, &args, None)?;
             let footprints: Vec<&String> = args[3..].iter().collect();
             let out = out.unwrap_or_else(|| format!("{}.cclib", std::path::Path::new(symbols).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "library".into())));
             let mut params = json!({"symbols": symbols, "footprints": footprints, "out": out, "only": only});

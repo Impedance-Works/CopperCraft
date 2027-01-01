@@ -192,7 +192,7 @@ pub(crate) fn keep(s: &Session) -> Option<String> {
 }
 
 /// Keep or bring along the kept KiCad files after a save, and tell what could not be kept.
-pub(crate) fn after_save(s: &Session, from: Option<&Path>, out: &mut Value) {
+pub fn after_save(s: &Session, from: Option<&Path>, out: &mut Value) {
     if s.project.kicad.is_some() {
         if let Some((old, new)) = from
             .and_then(coppercraft_model::file::kept_kicad_path)

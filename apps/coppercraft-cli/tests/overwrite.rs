@@ -102,6 +102,35 @@ fn convert_keeps_the_altium_files_as_they_were_read() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// `convert` keeps the KiCad files as they were read, so a later export still starts from them.
+#[test]
+fn convert_keeps_the_kicad_files_as_they_were_read() {
+    let dir = std::env::temp_dir().join(format!("coppercraft-cli-convert-kicad-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    let cli = |args: &[&str]| cli_in(&dir.join("home"), args);
+    let run = |s: &mut coppercraft_engine::Session, id: &str, v: serde_json::Value| -> serde_json::Value { s.run(id, v).unwrap_or_else(|e| panic!("{id}: {e}")) };
+    let kicad = dir.join("kicad");
+    let mut made = coppercraft_engine::session();
+    run(&mut made, "pcb.board.add", json!({"name": "B"}));
+    run(&mut made, "export.kicad", json!({"dir": &kicad, "name": "Mine"}));
+    let source = kicad.join("Mine.kicad_pro");
+    let was = files(&kicad);
+    let folder = dir.join("converted");
+    let (ok, text) = cli(&["convert", &source.to_string_lossy(), &folder.to_string_lossy()]);
+    assert!(ok, "{text}");
+    let converted = std::fs::read_dir(&folder).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "ccprj")).unwrap();
+    assert!(converted.with_extension("cckicad").is_file(), "the KiCad files are kept beside the converted project");
+    std::fs::remove_dir_all(&kicad).unwrap();
+    let mut s = coppercraft_engine::session();
+    run(&mut s, "project.open", json!({"path": &converted}));
+    let out = dir.join("exported");
+    let r = run(&mut s, "export.kicad", json!({"dir": &out}));
+    assert_eq!(r["kept_original"], json!(true), "{r}");
+    assert_eq!(std::fs::read(out.join("Mine.kicad_pcb")).unwrap(), was["Mine.kicad_pcb"], "the board comes back as it was read");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// `delete_file` moves the sheet's file to the system's own Trash, here one in a home of the test's.
 #[cfg(target_os = "linux")]
 #[test]
