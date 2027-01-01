@@ -145,6 +145,18 @@ pub fn of_part(id: &str) -> Option<(&'static Generic, Option<&'static Choice>)> 
     Some((generic, c.map(|j| &generic.choices[j])))
 }
 
+/// A plain single-value part: no MPN, and an id of `RES-`, `CAP-` or `LED-` then a size and a
+/// value, such as `RES-1210-10k`. It still loads and places by id, and shows under All libraries,
+/// but the Generic parts view does not list it on its own.
+pub fn is_single_value(part: &crate::Part) -> bool {
+    if !part.mpn.trim().is_empty() {
+        return false;
+    }
+    let rest = ["RES-", "CAP-", "LED-"].into_iter().find_map(|p| part.id.strip_prefix(p));
+    let Some((size, value)) = rest.and_then(|r| r.split_once('-')) else { return false };
+    !size.is_empty() && size.chars().all(|c| c.is_ascii_digit()) && !value.is_empty()
+}
+
 fn searchable(g: &Generic) -> String {
     let mut s = format!("{} {} {}", g.name, g.kind, g.words.join(" ")).to_lowercase();
     for c in &g.choices {

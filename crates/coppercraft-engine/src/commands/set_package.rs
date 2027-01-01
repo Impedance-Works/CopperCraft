@@ -9,7 +9,7 @@ use coppercraft_model::{Param, param, sch};
 use coppercraft_parts::Part;
 use coppercraft_parts::generics::{self, Choice, Generic};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub fn all() -> Vec<&'static Command> {

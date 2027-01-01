@@ -355,6 +355,9 @@ impl Shell {
     }
 
     pub(super) fn handle_keys(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.pn.generic_pick = None;
+        }
         if ctx.input(|i| i.pointer.any_pressed()) {
             self.keys.pcb_tab_selection = None;
         }
