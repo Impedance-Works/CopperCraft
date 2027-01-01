@@ -467,9 +467,11 @@ impl Shell {
             *per_rule.entry(class.clone()).or_default() += 1;
             // In plain words, with what the check wrote in full under it.
             let full = x["message"].as_str().unwrap_or_default();
-            let m = self.messages.note(sev, Kind::Drc, &class, words.get(full).cloned().unwrap_or_else(|| full.into()));
+            let said = self.for_people(&words.get(full).cloned().unwrap_or_else(|| full.into()));
+            let detail = self.for_people(full);
+            let m = self.messages.note(sev, Kind::Drc, &class, said);
             m.at = Some((board, at));
-            m.detail = full.into();
+            m.detail = detail;
             m.source = "Design Rule Check".into();
         }
         // The summary rows say what ran; the DRC chip counts only the violations above.
@@ -519,7 +521,7 @@ impl Shell {
         self.session.project.boards.get(board).map(|b| b.name.clone()).unwrap_or_default()
     }
 
-    /// Fix text from the engine with command ids turned into menu paths (or titles).
+    /// Engine text with command ids turned into menu paths (and shortcuts). A command with no menu item is named by its title; an unknown id stays.
     pub(super) fn for_people(&self, text: &str) -> String {
         super::summary::for_people(text, |id| {
             let menu = super::summary::menu_id(id);
@@ -546,7 +548,7 @@ impl Shell {
 
     fn check_done(&mut self, board: usize, v: &serde_json::Value) {
         let doc = self.board_doc(board);
-        self.messages.check_again("Check Design for Fabrication", Some(&doc));
+        self.messages.check_again("Check Design for Fabrication", None);
         let from = self.messages.len();
         let checks: Vec<&serde_json::Value> = v["checks"].as_array().into_iter().flatten().collect();
         let failing: Vec<&&serde_json::Value> = checks.iter().filter(|c| c["ok"] != true).collect();
@@ -555,24 +557,30 @@ impl Shell {
         let text = if ready { "Ready to order: every blocking check passes".to_string() } else { format!("Not ready to order: {blocking} blocking check(s) fail") };
         self.messages.note(if ready { Sev::Info } else { Sev::Error }, Kind::Drc, "", text).source = "Check Design for Fabrication".into();
         for c in failing {
-            let warn = if c["blocking"] == true { "" } else { " (warning)" };
-            let fix = self.for_people(c["fix"].as_str().unwrap_or(""));
             let name = c["name"].as_str().unwrap_or("?").to_string();
-            let sev = if warn.is_empty() { Sev::Error } else { Sev::Warning };
-            let m = self.messages.note(sev, Kind::Drc, &name, format!("{name}: {} problem(s)", c["count"]));
-            m.detail = format!("Fix: {fix}");
+            let sev = if c["blocking"] == true { Sev::Error } else { Sev::Warning };
+            let title = c["title"].as_str().filter(|s| !s.is_empty()).map_or_else(|| format!("{name}: {} problem(s)", c["count"]), str::to_string);
+            let advice = c["advice"].as_str().filter(|s| !s.is_empty()).or_else(|| c["fix"].as_str()).unwrap_or("");
+            let advice = self.for_people(advice);
+            let text = if advice.is_empty() { self.for_people(&title) } else { format!("{} {}", self.for_people(&title), advice) };
+            let m = self.messages.note(sev, Kind::Drc, &name, text);
+            m.detail = if advice.is_empty() { String::new() } else { format!("Fix: {advice}") };
             m.source = "Check Design for Fabrication".into();
-            let details: Vec<&serde_json::Value> = c["details"].as_array().into_iter().flatten().collect();
-            for d in details.iter().take(10) {
-                let at = d["at"]["x"].as_i64().map(|x| (board, Point { x, y: d["at"]["y"].as_i64().unwrap_or(0) }));
-                let fix = d["fix"].as_str().map(|f| format!("Fix: {}", self.for_people(f))).unwrap_or_default();
-                let m = self.messages.note(sev, Kind::Drc, &name, d["message"].as_str().or(d.as_str()).unwrap_or("").to_string());
-                (m.at, m.detail, m.source) = (at, fix, "Check Design for Fabrication".into());
-            }
-            // The check lists only the first of many: `count` is all of them.
-            let count = c["count"].as_u64().unwrap_or(0) as usize;
-            if count > 10 {
-                self.messages.note(Sev::Info, Kind::Drc, &name, format!("and {} more", count - 10)).source = "Check Design for Fabrication".into();
+            // Details that are only part names are already in the sentence above.
+            if !matches!(name.as_str(), "mpn" | "lcsc" | "value" | "annotated") {
+                let details: Vec<&serde_json::Value> = c["details"].as_array().into_iter().flatten().collect();
+                for d in details.iter().take(10) {
+                    let at = d["at"]["x"].as_i64().map(|x| (board, Point { x, y: d["at"]["y"].as_i64().unwrap_or(0) }));
+                    let fix = d["fix"].as_str().map(|f| format!("Fix: {}", self.for_people(f))).unwrap_or_default();
+                    let text = self.for_people(d["message"].as_str().or(d.as_str()).unwrap_or(""));
+                    let m = self.messages.note(sev, Kind::Drc, &name, text);
+                    (m.at, m.detail, m.source) = (at, fix, "Check Design for Fabrication".into());
+                }
+                // The check lists only the first of many: `count` is all of them.
+                let count = c["count"].as_u64().unwrap_or(0) as usize;
+                if count > 10 {
+                    self.messages.note(Sev::Info, Kind::Drc, &name, format!("and {} more", count - 10)).source = "Check Design for Fabrication".into();
+                }
             }
         }
         self.messages.set_doc_from(from, &doc);
@@ -611,7 +619,7 @@ impl Shell {
             let sev = if level.blocking() { Sev::Error } else { Sev::Warning };
             let rule = x["title"].as_str().map_or_else(|| super::keys::humanize(x["kind"].as_str().unwrap_or("?")), String::from);
             let target = erc_target(&self.session.project, x);
-            let message = coppercraft_engine::commands::drc_report::erc_message(x);
+            let message = self.for_people(&coppercraft_engine::commands::drc_report::erc_message(x));
             let m = self.messages.note(sev, Kind::Erc, &rule, message);
             m.detail = fix.trim_start_matches("; ").to_string();
             m.source = "Electrical Rules Check".into();
@@ -929,4 +937,48 @@ mod tests {
         assert!(marks[1].area.is_empty());
         assert_eq!(marks[1].messages, ["No area"]);
     }
+    #[test]
+    fn a_design_check_sentence_names_parts_and_a_new_run_replaces_the_old_rows() {
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.session.run("pcb.board.add", json!({"name": "One"})).unwrap();
+        shell.session.run("pcb.board.add", json!({"name": "Two"})).unwrap();
+        let v = json!({"ready": false, "checks": [{
+            "name": "mpn", "ok": false, "blocking": false, "count": 2, "details": ["C1", "C10"], "fix": "sch.set_param {}",
+            "title": "2 parts have no MPN, so the assembler can't buy them: C1, C10",
+            "advice": "Open the BOM and fill in the MPN column, or set the part to Do Not Fit."
+        }]});
+        shell.check_done(0, &v);
+        let rows: Vec<_> = shell.messages.items.iter().filter(|m| m.source == "Check Design for Fabrication").collect();
+        assert!(rows.iter().any(|m| m.text.starts_with("2 parts have no MPN, so the assembler can't buy them: C1, C10") && m.text.contains("Open the BOM")), "{:?}", rows.iter().map(|m| &m.text).collect::<Vec<_>>());
+        assert!(rows.iter().any(|m| m.detail.contains("Open the BOM") && m.detail.contains("MPN")), "{:?}", rows.iter().map(|m| &m.detail).collect::<Vec<_>>());
+        assert!(!rows.iter().any(|m| m.text == "C1" || m.text == "mpn: 2 problem(s)" || m.text.starts_with("and ")), "{:?}", rows.iter().map(|m| &m.text).collect::<Vec<_>>());
+        let first = rows.len();
+        shell.check_done(1, &v);
+        let now: Vec<_> = shell.messages.items.iter().filter(|m| m.source == "Check Design for Fabrication").collect();
+        assert_eq!(now.len(), first, "the old run's rows are gone");
+        assert!(now.iter().all(|m| m.doc == "Two"), "{:?}", now.iter().map(|m| &m.doc).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn engine_command_ids_read_as_menu_paths_or_titles() {
+        let shell = Shell::new(&egui::Context::default(), None);
+        let mut seen = 0;
+        for c in shell.session.commands() {
+            let id = c.id;
+            let menu = super::super::summary::menu_id(id);
+            let path = super::super::guide::menu_path(&shell.ui.pcb_menus, menu).or_else(|| super::super::guide::menu_path(&shell.ui.sch_menus, menu));
+            let text = format!("use {id} now");
+            let said = shell.for_people(&text);
+            match path {
+                Some(p) => assert!(said.starts_with(&format!("use {}", p.join(" > "))), "{id}: {said}"),
+                None => assert!(said.starts_with(&format!("use {}", c.title)), "{id} has no menu item, so its title: {said}"),
+            }
+            seen += 1;
+        }
+        assert!(seen > 200, "{seen}");
+        assert!(shell.for_people("move one of them (pcb.move)").starts_with("move one of them (Edit > Move > Move"));
+        assert!(shell.for_people("set it (sch.set_param {\"name\": \"MPN\"})").starts_with("set it (Edit > Properties"));
+        assert_eq!(shell.for_people("unknown.cmd stays"), "unknown.cmd stays");
+    }
+
 }

@@ -192,10 +192,11 @@ fn reach(i: &Item, place: Place) -> Rect {
     }
 }
 
-/// A part's pads and silkscreen outline in its footprint's frame, without the items `skip` takes.
+/// A part's pads and silkscreen outline in its footprint's frame, without `skip` or its callout lines.
 fn body(c: &Component, skip: impl Fn(&Item) -> bool) -> Rect {
+    let callouts: HashSet<Id> = super::callout::lines(c).map(|i| i.id).collect();
     let mut r = Rect::EMPTY;
-    for i in c.footprint.items.iter().filter(|i| !skip(i)) {
+    for i in c.footprint.items.iter().filter(|i| !skip(i) && !callouts.contains(&i.id)) {
         r = r.union(match &i.kind {
             Kind::Pad(p) => coppercraft_parts::tidy::pad_rect(p),
             Kind::Track { layer, a, b, .. } if overlay(*layer) => Rect::new(*a, *b),
@@ -488,6 +489,27 @@ impl Space {
             let hides = t.what == What::Opening || t.what == What::Body && t.part != me && !self.round(t, &[me]);
             if hides && t.hull.distance(h) <= t.half as f64 {
                 *on.entry(t.part).or_insert(true) &= t.what == What::Opening;
+            }
+            false
+        });
+        on.into_iter().collect()
+    }
+
+    /// The same as [`Space::under`] by the glyph outlines of text `t` at `place`, not the box round it.
+    pub(super) fn under_text(&self, side: usize, t: &Text, place: Place, area: &Hull, me: usize) -> Vec<(usize, bool)> {
+        let placed = place.text(t);
+        let half = if placed.font.is_stroke() { placed.stroke / 2 } else { 0 };
+        let glyphs: Vec<Hull> = coppercraft_shapes::font::board_text(&placed).into_iter().map(|(a, b)| Hull::of(&[a, b])).collect();
+        if glyphs.is_empty() {
+            return self.under(side, area, me);
+        }
+        let s = &self.sides[side];
+        let mut on = BTreeMap::new();
+        s.grid.any_candidate(area.bbox, |i, _| {
+            let thing = &s.things[i];
+            let hides = thing.what == What::Opening || thing.what == What::Body && thing.part != me && !self.round(thing, &[me]);
+            if hides && glyphs.iter().any(|g| thing.hull.distance(g) <= (thing.half + half) as f64) {
+                *on.entry(thing.part).or_insert(true) &= thing.what == What::Opening;
             }
             false
         });
