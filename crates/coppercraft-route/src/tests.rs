@@ -437,6 +437,12 @@ fn a_footprint_keepout_does_not_take_the_kinds_of_a_board_keepout_with_its_id() 
     b.components.push(Component { id: Id(id.0 + 1), origin: None, designator: "U1".into(), placement: Default::default(), footprint, params: vec![], unique_id: String::new(), locked: false, part: String::new() }.into());
     let prop = route(&b, Mode::Stop).move_to(p(25.0, 10.0));
     assert!(!prop.reached && prop.blocked == vec![ItemRef::Part { designator: "U1".into(), id }], "{prop:?}");
+    // The other way round: the board's keeps everything out, and the part's only vias.
+    b.keepout_kinds[0].owner = coppercraft_model::pcb::KeepOutOwner::Component(Id(id.0 + 1));
+    b.items.pop();
+    b.items.push(keepout(id, p(15.0, 10.0)).into());
+    let prop = route(&b, Mode::Stop).move_to(p(25.0, 10.0));
+    assert!(!prop.reached && prop.blocked == vec![ItemRef::Item(id)], "{prop:?}");
 }
 
 /// Everything drawn on the KeepOut layer keeps tracks as far off as the rule check asks.

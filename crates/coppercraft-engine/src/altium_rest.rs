@@ -331,10 +331,11 @@ mod tests {
             libraries: vec![LibraryPin { name: "L".into(), url: String::new(), rev: String::new(), path: String::new() }],
             harness_types: vec![sch::HarnessType { name: "H".into(), signals: vec![] }],
             models: vec![Model::new(Id(40), "M".into(), vec![])].into(),
-            // These eight are not in the `.ccprj`: a load keeps ours, and a picture shown on a
+            // These nine are not in the `.ccprj`: a load keeps ours, and a picture shown on a
             // sheet is told of by the object that shows it.
             logo: Default::default(),
             logo_missing: false,
+            unowned_kinds: vec![],
             images: Default::default(),
             change_orders: Default::default(),
             templates: Default::default(),

@@ -1413,22 +1413,36 @@ impl Board {
         free.chain(parts).filter(|(_, i)| i.is_keepout())
     }
 
-    /// Give each [`KeepOutKinds`] that names no owner the only keepout with its id. One that several
-    /// have is dropped, so each of them keeps everything out, whichever of them is deleted later.
-    pub fn own_keepout_kinds(&mut self) {
+    /// Give each [`KeepOutKinds`] that names no owner the keepout with its id, or each of them when
+    /// they are the same keepout in copies of one footprint. One that different keepouts have is
+    /// dropped, so each of them keeps everything out, and its id is returned.
+    pub fn own_keepout_kinds(&mut self) -> Vec<Id> {
+        let mut dropped = vec![];
         if self.keepout_kinds.iter().all(|k| k.owner != KeepOutOwner::Unknown) {
-            return;
+            return dropped;
         }
-        let mut owners: HashMap<Id, Option<KeepOutOwner>> = HashMap::new();
+        let entries = std::mem::take(&mut self.keepout_kinds);
+        let mut having: HashMap<Id, Vec<(KeepOutOwner, &Kind)>> = HashMap::new();
         for (owner, i) in self.keepouts() {
-            owners.entry(i.id).and_modify(|o| *o = None).or_insert(Some(owner));
+            having.entry(i.id).or_default().push((owner, &i.kind));
         }
-        self.keepout_kinds.retain_mut(|k| {
-            if k.owner == KeepOutOwner::Unknown {
-                k.owner = owners.get(&k.id).copied().flatten().unwrap_or_default();
+        let footprints: HashMap<KeepOutOwner, &str> = self.components.iter().map(|c| (KeepOutOwner::Component(c.id), c.footprint.name.as_str())).collect();
+        let mut owned = vec![];
+        for k in entries {
+            if k.owner != KeepOutOwner::Unknown {
+                owned.push(k);
+                continue;
             }
-            k.owner != KeepOutOwner::Unknown
-        });
+            let Some(all @ [(owner, kind), others @ ..]) = having.get(&k.id).map(Vec::as_slice) else { continue };
+            let copies = footprints.get(owner).is_some_and(|name| others.iter().all(|(o, other)| footprints.get(o) == Some(name) && other == kind));
+            if others.is_empty() || copies {
+                owned.extend(all.iter().map(|&(owner, _)| KeepOutKinds { owner, ..k.clone() }));
+            } else {
+                dropped.push(k.id);
+            }
+        }
+        self.keepout_kinds = owned;
+        dropped
     }
 
     /// Drop the [`KeepOutKinds`] of keepouts that are no longer there.
