@@ -895,6 +895,21 @@ mod tests {
         let r = item_box(&make(vec![Shape::Text(text)]));
         assert!(r.contains(want.min) && r.contains(want.max), "{r:?} misses {want:?}");
     }
+
+    #[test]
+    fn only_templates_with_a_place_for_notes_show_them() {
+        let list = built_in();
+        let shows = |name: &str| find(&list, name).unwrap().shows_notes();
+        assert!(shows("Column"));
+        assert!(!shows("CopperCraft") && !shows("Standard") && !shows("None"));
+        let mut t = find(&list, "Standard").unwrap().clone();
+        let note_text = |text: &str| Object::Text { id: Id::default(), at: Point::ZERO, text: text.into(), size: 1, justify: Default::default(), style: Default::default(), fit: 0 };
+        t.objects.push(note_text("{Note1}"));
+        assert!(t.shows_notes(), "a text with the first note is a place for notes");
+        t.objects.pop();
+        t.objects.push(note_text("{Notes}"));
+        assert!(!t.shows_notes(), "an unnumbered field is not a note");
+    }
 }
 
 #[cfg(test)]

@@ -163,7 +163,7 @@ cmd!(SLICE_TRACKS, "edit.slice_tracks", "Slice Tracks", "Cut every straight trac
         if cuts.is_empty() {
             return Err(Error::Refused("the line crosses no track: draw it across the tracks to cut".into()));
         }
-        if gap > 0 && cuts.iter().any(|(_, at, p, q)| dist(*at, *p) * 2.0 <= gap as f64 || dist(*at, *q) * 2.0 <= gap as f64) {
+        if gap > 0 && cuts.iter().any(|(_, at, p, q)| gap as f64 >= dist(*at, *p).max(dist(*at, *q)) * 2.0) {
             return Err(Error::Refused(format!("gap {:.3} mm is too long for the track it would cut: use a smaller gap, or leave it out", gap as f64 / 1e6)));
         }
         let mut made = vec![];
@@ -245,5 +245,15 @@ mod tests {
         let t = tracks(&s);
         assert!(t.contains(&(0, 0, mm(4.5), 0)) && t.contains(&(mm(5.5), 0, mm(10.0), 0)), "{t:?}");
         assert!(s.run("edit.slice_tracks", json!({"board": 0, "a": ["20mm", 0], "b": ["30mm", 0]})).is_err());
+    }
+
+    #[test]
+    fn slice_with_a_gap_longer_than_a_short_half_keeps_the_long_one() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.place.line", json!({"board": 0, "points": [[0, 0], ["5mm", 0]], "width": "0.25mm", "layer": 0})).unwrap();
+        let r = s.run("edit.slice_tracks", json!({"board": 0, "a": ["4.9mm", "-1mm"], "b": ["4.9mm", "1mm"], "gap": "0.4mm"})).unwrap();
+        assert_eq!(r["cut"], 1, "{r}");
+        assert_eq!(tracks(&s), [(0, 0, mm(4.7), 0)]);
     }
 }

@@ -336,6 +336,11 @@ pub fn render_with(project: &Project, parts: &[coppercraft_parts::Part], source:
     } else {
         added.none();
     }
+    // Those of every sheet file, before any new object gets one.
+    for (r, name) in rel.iter().zip(&names).filter(|(r, _)| ext(r) == "schdoc") {
+        let doc = coppercraft_altium::sch::SchDoc::read(&src_dir.join(r)).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?;
+        added.uses(sch::unique_ids(&doc));
+    }
     // The sheets as the import read them, for the part parameters it gave each board.
     let mut sheets: Vec<coppercraft_model::Shared<coppercraft_model::sch::Sheet>> = vec![];
     if !project.variants.is_empty() || rel.iter().any(|r| ext(r) == "pcbdoc") {
@@ -789,7 +794,8 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
         warn(report, format!("{count} keep the shape the Altium file has on the bottom, which is not the one here: {names}. An older CopperCraft read a rounded bottom wrong, so if this board was imported by one, import it again before making fab files. If you changed the bottom here, change it in Altium too"));
     }
     for (stream, n) in skipped {
-        warn(report, format!("{n} edited {stream} objects are not written back yet (pad slots are not)"));
+        let why = if stream == "Dimensions6" { "dimensions are not: change them in Altium" } else { "pad slots are not" };
+        warn(report, format!("{n} edited {stream} objects are not written back yet ({why})"));
     }
     // Before the deletions, while the records are where the import found them.
     let (unflagged, unsure) = write_pad_flags(board, &reference, doc, &cv, &cur, &old, report);

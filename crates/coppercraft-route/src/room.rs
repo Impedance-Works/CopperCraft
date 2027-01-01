@@ -28,12 +28,14 @@ fn bounds(lines: &Lines) -> Option<Rect> {
 
 /// Whether `kind` can be in the way of copper on the layers `on`. Pours are poured again round what moves.
 fn matters(kind: &pcb::Kind, on: impl Fn(pcb::Layer) -> bool) -> bool {
+    // What is drawn on the KeepOut layer is a keepout on every copper layer, not copper of its own.
+    let drawn = |layer: pcb::Layer| on(layer) || layer == pcb::Layer::KeepOut;
     match kind {
-        pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } | pcb::Kind::Fill { layer, .. } => on(*layer),
+        pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } | pcb::Kind::Fill { layer, .. } => drawn(*layer),
         pcb::Kind::Text(t) => on(t.layer),
         pcb::Kind::Dimension(d) => on(d.layer),
-        pcb::Kind::Region { kind: pcb::RegionKind::Copper | pcb::RegionKind::Teardrop, layer, .. } => on(*layer),
-        pcb::Kind::Pour(_) => false,
+        pcb::Kind::Region { kind: pcb::RegionKind::Copper | pcb::RegionKind::Teardrop, layer, .. } => drawn(*layer),
+        pcb::Kind::Pour(p) => p.layer == pcb::Layer::KeepOut,
         _ => true,
     }
 }
