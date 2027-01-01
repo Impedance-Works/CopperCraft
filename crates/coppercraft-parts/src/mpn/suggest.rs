@@ -140,7 +140,9 @@ fn states(p: &Part, word: &str) -> bool {
     p.params.iter().map(|q| &q.value).chain([&p.description]).any(|text| {
         let text: String = text.to_lowercase().split_whitespace().collect();
         text.match_indices(word).any(|(i, _)| {
-            !(word.starts_with(digit) && text[..i].ends_with(digit)) && !(word.ends_with(digit) && text[i + word.len()..].starts_with(digit))
+            let longer_before = word.starts_with(digit) && text[..i].ends_with(digit);
+            let longer_after = word.ends_with(digit) && text[i + word.len()..].starts_with(digit);
+            !(longer_before || longer_after)
         })
     })
 }
