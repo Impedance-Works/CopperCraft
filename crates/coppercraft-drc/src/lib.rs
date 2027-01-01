@@ -195,6 +195,13 @@ pub fn evaluated_rules(board: &Board) -> Vec<(RuleKind, String)> {
     effective_rules(board).iter().filter(|r| r.enabled() && !silent(r) && !vias::by_template(r) && checks(&r.kind())).map(|r| (r.kind(), r.name().to_string())).collect()
 }
 
+/// How many rules a run checks: the enabled rules of kinds the checker reads, which is the length
+/// of [`evaluated_rules`]. Rules switched off, rules that check nothing and kinds DRC does not read
+/// are not counted.
+pub fn checked_rule_count(board: &Board) -> usize {
+    evaluated_rules(board).len()
+}
+
 /// The rule guides routing, but DRC reports nothing under it.
 fn silent(r: &Rule) -> bool {
     r.get("DRCCHECK") == Some("FALSE")

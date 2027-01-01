@@ -127,3 +127,25 @@ fn copper_on_no_net_is_under_the_un_routed_net_rule() {
     assert_eq!(rows[0]["count"].as_u64().unwrap(), 1 + of("unrouted"));
     assert!(!std::fs::read_to_string(r["path"].as_str().unwrap()).unwrap().contains("No Net Constraint"));
 }
+
+/// The result, the report and the message count the same rules: the enabled rules the check ran,
+/// including defaults and every matching rule, not the board's whole rule list.
+#[test]
+fn the_result_the_report_and_the_checked_rule_count_agree() {
+    let mut s = session();
+    s.run("rules.set", json!({"board": 0, "kind": "Clearance", "name": "Mains", "values": {"GAP": "3mm"}})).unwrap();
+    s.run("pcb.place.room", json!({"board": 0, "name": "Away", "a": ["2mm", "2mm"], "b": ["20mm", "15mm"]})).unwrap();
+    let board = &s.project.boards[0];
+    let checked = coppercraft_drc::checked_rule_count(board);
+    assert!(checked > 0 && checked < board.rules.len(), "{checked} of {} rules", board.rules.len());
+    let drc = s.run("pcb.drc", json!({"board": 0, "limit": 0})).unwrap();
+    assert_eq!(drc["rules_checked"].as_u64(), Some(checked as u64), "{drc}");
+    assert_eq!(drc["rules"].as_array().unwrap().len(), checked);
+    assert_eq!(coppercraft_engine::commands::drc_report::checked_count(&drc), checked);
+    let dir = std::env::temp_dir().join(format!("cc-rule-count-{}.html", std::process::id()));
+    let r = s.run("pcb.drc.report", json!({"board": 0, "path": dir})).unwrap();
+    assert_eq!(r["rules_checked"].as_u64(), Some(checked as u64), "{r}");
+    let html = std::fs::read_to_string(r["path"].as_str().unwrap()).unwrap();
+    assert!(html.contains(&format!("in {checked} rule(s)")), "{html}");
+    let _ = std::fs::remove_file(r["path"].as_str().unwrap());
+}

@@ -229,6 +229,7 @@ impl Shell {
         let total = report.found();
         let label = report.count_label();
         let rules = report.summary();
+        let checked = if report.erc { rules.len() } else { report.evaluated.len() };
         let listed = report.rows.len();
         let mut jump = None;
         egui::ScrollArea::vertical().id_salt("drc-report").auto_shrink([false, false]).show(ui, |ui| {
@@ -237,13 +238,13 @@ impl Shell {
             egui::Frame::NONE.fill(t.file_surface).stroke(egui::Stroke::new(1.0, t.file_border)).corner_radius(t.radius_md).inner_margin(t.space_16).show(ui, |ui| {
                 ui.set_width(w - 2.0 * t.space_16 - 2.0);
                 ui.label(RichText::new(if report.erc { "Electrical Rules Check Report" } else { "Design Rule Verification Report" }).size(t.font_heading).strong().color(t.text));
-                ui.label(RichText::new(format!("{}  ·  {}  ·  {} rule{}", report.board_name, report.date, rules.len(), if rules.len() == 1 { "" } else { "s" })).size(t.font_small).color(t.text_dim));
-                if total == 0 && !report.erc && rules.is_empty() {
+                ui.label(RichText::new(format!("{}  ·  {}  ·  {} rule{}", report.board_name, report.date, checked, if checked == 1 { "" } else { "s" })).size(t.font_small).color(t.text_dim));
+                if total == 0 && !report.erc && checked == 0 {
                     ui.label(RichText::new("No rules were checked: every design rule is turned off, so nothing was verified").strong().color(t.error));
                 } else if total == 0 {
-                    ui.label(RichText::new(if report.erc { "ERC passed: 0 violations".to_string() } else { format!("DRC passed: {} rule(s) checked, 0 violations", rules.len()) }).strong().color(pass));
+                    ui.label(RichText::new(if report.erc { "ERC passed: 0 violations".to_string() } else { format!("DRC passed: {checked} rule(s) checked, 0 violations") }).strong().color(pass));
                 } else {
-                    ui.label(RichText::new(format!("{} finished: {label} violation(s) in {} rule(s)", if report.erc { "ERC" } else { "DRC" }, rules.len())).strong().color(t.error));
+                    ui.label(RichText::new(format!("{} finished: {label} violation(s) in {checked} rule(s)", if report.erc { "ERC" } else { "DRC" })).strong().color(t.error));
                 }
                 if listed < total {
                     ui.label(RichText::new(format!("Stopped listing early: showing {listed} of {total}. Board Options sets the limit; Reports > Design Rule Check writes them all.")).color(warn));
