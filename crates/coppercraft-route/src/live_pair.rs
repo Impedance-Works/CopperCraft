@@ -167,6 +167,8 @@ pub(crate) struct State {
     pub done: bool,
     /// The cursor when the vias this layer starts on were dropped.
     pub dropped: Option<Point>,
+    /// The way it was going when riding vias were placed there.
+    pub way: Option<(f64, f64)>,
 }
 
 /// Where the head goes.
@@ -237,6 +239,8 @@ pub struct InteractivePair {
     pub(crate) grace: Cell<(u8, usize)>,
     /// What is left of [`crate::pair_steer::PRESS`] for this layer change.
     pub(crate) press: usize,
+    /// Vias on the pointer, not yet placed (pair_ride.rs).
+    pub(crate) riding: Option<crate::pair_ride::Ride>,
     /// The flag that tells finding its own way to stop.
     pub(crate) stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
@@ -319,7 +323,7 @@ impl InteractivePair {
         let own_items = board.items.iter().enumerate().filter(|(_, it)| mine(it)).map(|(i, _)| i).collect();
         let before = [pair.pos, pair.neg].map(|net| only_net(board, net));
         let mid = mid(ends);
-        let mut p = InteractivePair { r, pair, opts, neg_infos, asks: vec![OnceCell::new(); n], via_infos, via, own, carried: None, own_items, before, st: State { end: mid, ..Default::default() }, undo: vec![], head: Head::default(), cursor: None, cache: RefCell::default(), placed: RefCell::default(), work: Cell::default(), grace: Cell::default(), press: 0, stop: None };
+        let mut p = InteractivePair { r, pair, opts, neg_infos, asks: vec![OnceCell::new(); n], via_infos, via, own, carried: None, own_items, before, st: State { end: mid, ..Default::default() }, undo: vec![], head: Head::default(), cursor: None, cache: RefCell::default(), placed: RefCell::default(), work: Cell::default(), grace: Cell::default(), press: 0, riding: None, stop: None };
         p.carried = laid(board, &p.pair, ends).map(|(w, g)| (layer, w, g));
         p.open(layer, ends);
         p
@@ -436,7 +440,7 @@ impl InteractivePair {
     pub fn move_to(&mut self, p: Point) -> PairProposal {
         self.cursor = Some(p);
         if !self.st.done {
-            self.head = self.plan_back(self.goal(p), MOVE);
+            self.head = self.plan_back(self.goal(self.straight_on(p)), MOVE);
         }
         self.proposal()
     }
@@ -449,7 +453,7 @@ impl InteractivePair {
         self.settle();
         self.move_to(p);
         if self.head.cut {
-            self.head = self.plan_back(self.goal(p), CLICK);
+            self.head = self.plan_back(self.goal(self.straight_on(p)), CLICK);
             self.head.cut = false;
         }
         self.proposal()
@@ -463,7 +467,7 @@ impl InteractivePair {
     /// short because a move may not take longer is looked for again first.
     pub fn fix(&mut self) -> bool {
         if let Some(p) = self.cursor.filter(|_| self.head.cut && !self.st.done) {
-            self.head = self.plan_back(self.goal(p), CLICK);
+            self.head = self.plan_back(self.goal(self.straight_on(p)), CLICK);
         }
         self.take_back();
         let head = std::mem::take(&mut self.head);
@@ -521,7 +525,8 @@ impl InteractivePair {
     }
     fn layer_by(&self, step: usize) -> Layer {
         let w = &self.r.ix.world.layers;
-        let mut next = (1..w.len()).map(|k| w[(self.st.run.layer + k * step) % w.len()]);
+        let on = w.iter().position(|&l| l == self.target_layer()).unwrap_or(self.st.run.layer);
+        let mut next = (1..w.len()).map(|k| w[(on + k * step) % w.len()]);
         next.find(|&l| crate::signal(&self.r.board, l).is_ok()).unwrap_or(self.layer())
     }
     /// The head ends on copper of the pair, or the pair is finished: a click there ends it.

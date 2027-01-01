@@ -46,7 +46,15 @@ impl LivePair {
         self.r.pair()
     }
 
+    fn riding(&self) -> bool {
+        self.r.pair().riding().is_some()
+    }
+
     fn refresh(&mut self) {
+        if let Some(at) = self.cursor.filter(|_| self.riding()) {
+            self.prop = self.r.ride_to(at);
+            return;
+        }
         self.placed = self.r.pair().placed();
         self.prop = match self.cursor {
             Some(at) => self.r.show(at),
@@ -57,24 +65,52 @@ impl LivePair {
     fn follow(&mut self, at: Point) {
         if self.pick.is_none() && self.cursor != Some(at) {
             self.cursor = Some(at);
-            self.prop = self.r.show(at);
+            self.prop = if self.riding() { self.r.ride_to(at) } else { self.r.show(at) };
         }
     }
 
     /// Why, when the click could keep nothing.
     fn click(&mut self, at: Point) -> Option<String> {
         self.cursor = Some(at);
+        if self.riding() {
+            self.prop = self.r.ride_to(at);
+            if !self.r.ride_place() {
+                return self.r.pair().riding().and_then(|r| r.2).map(|b| b.why.clone());
+            }
+            self.cursor = None;
+            self.refresh();
+            return None;
+        }
         let kept = self.r.click(at);
         self.refresh();
         (!kept && !self.prop.reached).then(|| "no way on from here: Backspace takes the last corner back, + and - change layer, Shift+R changes how it deals with what is in the way".into())
     }
 
-    /// Two vias where the head is, and on along `to`.
+    /// Two vias to `to` on the pointer; a click places them.
     fn change_layer(&mut self, to: Layer) -> Result<(), String> {
-        self.r.change_layer(to)?;
-        self.cursor = None;
-        self.refresh();
+        let riding = self.riding();
+        self.r.ride(to)?;
+        if !self.riding() {
+            self.refresh();
+        } else if self.cursor.is_none() {
+            let end = self.r.pair().anchor();
+            self.prop = self.r.ride_to(end);
+        } else if !riding {
+            self.prop = self.r.pair().proposal();
+        } else {
+            self.refresh();
+        }
         Ok(())
+    }
+
+    /// Vias on the pointer come off. False when there were none.
+    fn ride_off(&mut self) -> bool {
+        let riding = self.riding();
+        if riding {
+            self.r.ride_off();
+            self.refresh();
+        }
+        riding
     }
 
     fn set(&mut self, stop: &str) -> Result<(), String> {
@@ -85,6 +121,9 @@ impl LivePair {
 
     /// Take the last click back; a setting changed since stays. False when there is none.
     fn back(&mut self) -> bool {
+        if self.ride_off() {
+            return true;
+        }
         let back = self.r.back();
         self.refresh();
         back
@@ -144,7 +183,7 @@ impl Shell {
 
     /// Make the pair's layer the current one.
     fn pair_layer_shown(&mut self) {
-        let on = self.live_pair.as_ref().map(|l| l.pair().layer());
+        let on = self.live_pair.as_ref().map(|l| l.pair().target_layer());
         if let Some(i) = self.layers.iter().position(|l| Some(l.id) == on) {
             self.active_layer = i;
         }
@@ -228,7 +267,7 @@ impl Shell {
 
     /// A layer picked anywhere, as on its tab, is a layer change for the pair.
     fn pair_follow_layer(&mut self) {
-        let Some(on) = self.live_pair.as_ref().map(|l| l.pair().layer()) else { return };
+        let Some(on) = self.live_pair.as_ref().map(|l| l.pair().target_layer()) else { return };
         let to = self.layers[self.active_layer].id;
         if to == on || !self.layers.iter().any(|l| l.id == on) {
             return;
@@ -250,6 +289,9 @@ impl Shell {
     /// the same stops, so its copper is checked against the board; a pair the board does not take
     /// stays on screen, with the reason.
     pub(super) fn pair_commit(&mut self) {
+        if let Some(l) = &mut self.live_pair {
+            l.ride_off();
+        }
         let Some(l) = self.live_pair.as_mut().filter(|l| !l.placed.is_empty()) else {
             self.live_pair = None;
             return;
@@ -274,10 +316,17 @@ impl Shell {
         self.pair_layer_shown();
     }
 
-    /// Two vias at the cursor, and carry on on `to`.
+    /// Esc with vias on the pointer takes only them off.
+    pub(super) fn pair_ride_off(&mut self) -> bool {
+        let off = self.live_pair.as_mut().is_some_and(LivePair::ride_off);
+        self.pair_layer_shown();
+        off
+    }
+
+    /// Two vias to `to` on the pointer.
     pub(super) fn pair_layer(&mut self, to: Layer) {
         let Some(l) = &mut self.live_pair else { return };
-        if to != l.pair().layer()
+        if to != l.pair().target_layer()
             && let Err(e) = l.change_layer(to)
         {
             self.pair_refused(format!("no layer change: {e}"));
@@ -334,7 +383,12 @@ impl Shell {
     /// Space: the bend at the other end of the leg.
     pub(super) fn pair_flip(&mut self) {
         if let Some(l) = &mut self.live_pair {
-            l.r.flip();
+            // With vias on the pointer the key turns them.
+            if l.riding() {
+                l.r.ride_turn();
+            } else {
+                l.r.flip();
+            }
             l.refresh();
         }
     }

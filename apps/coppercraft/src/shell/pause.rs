@@ -57,7 +57,7 @@ impl Shell {
 
     /// The layer of the track or pair under way.
     fn routing_layer(&self) -> Option<Layer> {
-        self.live.as_ref().map(|l| l.route().layer()).or_else(|| self.live_pair.as_ref().map(|l| l.pair().layer()))
+        self.live.as_ref().map(|l| l.route().layer()).or_else(|| self.live_pair.as_ref().map(|l| l.pair().target_layer()))
     }
 
     /// The copper layer the paused track carries on on, and every one there is.

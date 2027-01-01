@@ -390,7 +390,11 @@ impl Shell {
             Tool::Shape { points, rect: false } | Tool::Pour { points } if !points.is_empty() => self.board_finish(),
             Tool::Shape { points, rect: true } if !points.is_empty() => self.tool = Tool::Shape { points: vec![], rect: true },
             Tool::Arrange { corner: Some(_) } => self.tool = Tool::Arrange { corner: None },
-            Tool::Pair if self.live_pair.is_some() => self.pair_finish(),
+            Tool::Pair if self.live_pair.is_some() => {
+                if !self.pair_ride_off() {
+                    self.pair_finish();
+                }
+            }
             Tool::DiffPair { from: Some(_) } => self.tool = Tool::DiffPair { from: None },
             Tool::Tune(t) if t.start.is_some() || t.edit.is_some() => self.tool = Tool::Tune(Box::new(t.dropped())),
             Tool::Plan(super::planning::PlanTool::Split { a: Some(_) }) => self.tool = Tool::Plan(super::planning::PlanTool::Split { a: None }),

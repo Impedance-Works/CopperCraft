@@ -78,6 +78,7 @@ mod pair_boards;
 mod pair_copper;
 mod pair_find;
 mod pair_random;
+mod pair_ride;
 mod panel_rules;
 mod part_create_warnings;
 mod part_items;

@@ -175,6 +175,9 @@ fn paired_vias_at_a_live_corner_and_undo_keep_both_nets_and_no_stub() {
     let corner = shown(&live(&s).placed);
     s.pair_move(p(20.0, 26.0));
     assert!(s.pair_key("view.switch_layer.next_layer"));
+    // The vias ride with the pointer: nothing is placed until a click.
+    assert!(live(&s).pair().riding().is_some() && live(&s).placed.pos.vias.is_empty(), "{:?}", said(&s));
+    click(&mut s, 20.0, 26.0);
     assert_eq!(live(&s).pair().layer(), Layer::Copper(2), "{:?}", said(&s));
     assert_eq!((live(&s).placed.pos.vias.len(), live(&s).placed.neg.vias.len()), (1, 1), "one via on each net: {:?}", said(&s));
     // Undo while the pair is still live takes back the layer change, vias and all, and keeps the corner.
@@ -186,6 +189,7 @@ fn paired_vias_at_a_live_corner_and_undo_keep_both_nets_and_no_stub() {
     // Again, and on to U1 on the inner layer.
     s.pair_move(p(20.0, 26.0));
     assert!(s.pair_key("view.switch_layer.next_layer"));
+    click(&mut s, 20.0, 26.0);
     assert_eq!(live(&s).pair().layer(), Layer::Copper(2), "{:?}", said(&s));
     assert_eq!((live(&s).placed.pos.vias.len(), live(&s).placed.neg.vias.len()), (1, 1));
     click(&mut s, 28.0, 26.0);
@@ -348,6 +352,8 @@ fn a_layer_tab_takes_the_pair_along_and_says_why_when_it_cannot() {
         s.layers[s.active_layer].id
     };
     assert_eq!(tab(&mut s, Layer::Copper(2)), Layer::Copper(2));
+    // With the mouse alone: a tab, then a click where the vias go.
+    click(&mut s, 20.0, 20.0);
     assert_eq!((live(&s).pair().layer(), live(&s).placed.pos.vias.len()), (Layer::Copper(2), 1), "{:?}", said(&s));
     let plane = s.layers.iter().map(|l| l.id).find(|l| !matches!(l, Layer::Copper(_))).unwrap();
     assert_eq!(tab(&mut s, plane), Layer::Copper(2), "back to the layer the pair is on");
@@ -425,7 +431,9 @@ fn the_routing_keys_work_on_a_pair_in_both_keymaps() {
                 x += 3.0;
                 s.pair_move(p(x, 20.0));
                 press(s, key);
-                assert_eq!(live(s).pair().layer(), Layer::Copper(n), "{key} {preset:?} {layers}: {}", said(s));
+                assert_eq!(live(s).pair().target_layer(), Layer::Copper(n), "{key} {preset:?} {layers}: {}", said(s));
+                click(s, x, 20.0);
+                assert!(live(s).pair().riding().is_none(), "{key}: placed {}", said(s));
                 assert_eq!(s.layers[s.active_layer].id, Layer::Copper(n), "{key}");
             };
             for &n in signal.iter().skip(1) {
@@ -495,4 +503,17 @@ fn a_click_between_or_beside_the_pads_starts_and_finishes_the_pair() {
     s.layers[0].visible = false;
     click(&mut s, 5.0, 20.0);
     assert!(s.live_pair.is_none(), "not on a hidden layer");
+}
+
+#[test]
+fn backspace_takes_riding_vias_off_and_leaves_the_corners() {
+    let mut s = started();
+    click(&mut s, 14.0, 24.0);
+    s.pair_move(p(20.0, 24.0));
+    let before = (live(&s).pair().layer(), live(&s).pair().anchor(), shown(&live(&s).placed));
+    assert!(s.pair_key("view.switch_layer.next_layer"));
+    assert!(live(&s).pair().riding().is_some(), "{}", said(&s));
+    assert!(s.pair_key("place.backspace"));
+    assert!(live(&s).pair().riding().is_none());
+    assert_eq!((live(&s).pair().layer(), live(&s).pair().anchor(), shown(&live(&s).placed)), before);
 }

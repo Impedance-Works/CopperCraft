@@ -26,7 +26,7 @@ const LEAVE: i64 = 1_500_000;
 const AWAY: f64 = 500_000.0;
 
 /// The two vias of a layer change, positive first, and their ground vias.
-type Place = ([Point; 2], Vec<Point>);
+pub(crate) type Place = ([Point; 2], Vec<Point>);
 
 impl InteractivePair {
     /// Centre to centre distance of the two vias of a layer change.
@@ -227,7 +227,7 @@ impl InteractivePair {
 
     /// Which via at which of the `spots`, with the places of their ground vias: only where each has
     /// room as the net it is on. What is in the way when there is no such order.
-    fn orders(&self, spots: [Point; 2], now: [Point; 2]) -> Result<Vec<Place>, String> {
+    pub(crate) fn orders(&self, spots: [Point; 2], now: [Point; 2]) -> Result<Vec<Place>, String> {
         // Each track to the via on its side first: the other way they have to cross.
         let far = |e: &[Point; 2]| now[0].distance(e[0]) + now[1].distance(e[1]);
         let mut both = [spots, [spots[1], spots[0]]];
@@ -246,7 +246,7 @@ impl InteractivePair {
 
     /// Bring both tracks to vias at one of the places `ways` and drop them there. False when they do
     /// not get there.
-    fn land(&mut self, ways: Vec<Place>, next: usize) -> bool {
+    pub(crate) fn land(&mut self, ways: Vec<Place>, next: usize) -> bool {
         for (ends, ground) in ways {
             // The tracks to the vias keep clear of the ground vias as well.
             let kept = self.st.ground.len();
@@ -366,7 +366,7 @@ impl InteractivePair {
 
     /// Room on every layer for the two vias (and their ground vias, which it returns), or what is
     /// in the way.
-    fn room(&self, spots: [Point; 2], axis: (f64, f64)) -> Result<Vec<Point>, String> {
+    pub(crate) fn room(&self, spots: [Point; 2], axis: (f64, f64)) -> Result<Vec<Point>, String> {
         let mut walls = self.r.walls_of(&self.st.moved);
         walls.extend(self.own_copper());
         let nets = [self.pair.pos, self.pair.neg];
@@ -395,7 +395,7 @@ impl InteractivePair {
     }
 
     /// Every layer as a via of `net` sees it.
-    fn fields<'a>(&'a self, net: NetId, info: &'a coppercraft_drc::Info, gone: &'a dyn Fn(&Ob) -> bool, walls: &'a [Wall]) -> Vec<Field<'a>> {
+    pub(crate) fn fields<'a>(&'a self, net: NetId, info: &'a coppercraft_drc::Info, gone: &'a dyn Fn(&Ob) -> bool, walls: &'a [Wall]) -> Vec<Field<'a>> {
         (0..self.r.ix.world.layers.len()).map(|l| Field::new(&self.r.ix, l, self.via.0, info, Some(net), gone, walls)).collect()
     }
 

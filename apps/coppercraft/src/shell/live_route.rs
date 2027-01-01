@@ -247,7 +247,7 @@ impl Shell {
 
     /// Keep the track to the cursor, drop a via and carry on on copper layer `to(now)`.
     pub(super) fn route_layer_to(&mut self, to: impl Fn(u8) -> u8) {
-        if let Some(pcb::Layer::Copper(now)) = self.live_pair.as_ref().map(|l| l.pair().layer()) {
+        if let Some(pcb::Layer::Copper(now)) = self.live_pair.as_ref().map(|l| l.pair().target_layer()) {
             return self.pair_layer(pcb::Layer::Copper(to(now)));
         }
         let Some(l) = &mut self.live else { return };
