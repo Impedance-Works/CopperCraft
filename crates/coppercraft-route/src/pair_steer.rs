@@ -309,8 +309,12 @@ impl InteractivePair {
         let mut tried: Vec<(Option<Lead>, Option<Lead>)> = vec![];
         'ways: for hard in [false, true] {
             let at = |ends, toward: Option<Toward>| [Some(self.leads(run, ends, way, (gather, hard), None)), toward.map(|t| self.leads(run, ends, way, (gather, false), Some(t)))];
-            let outs = run.centre.is_empty().then(|| at(run.ends, out_to));
             let ins = if let Goal::Ends(e) = goal { Some(at(e, Toward::of(e, from, true))) } else { None };
+            // No way in: then no way out is worth looking for.
+            if ins.as_ref().is_some_and(|l| l.iter().flatten().all(|l| l.is_empty())) {
+                continue;
+            }
+            let outs = run.centre.is_empty().then(|| at(run.ends, out_to));
             let mut ways: VecDeque<_> = self.ways(run, outs.as_ref(), ins.as_ref(), target).into_iter().take(TRIES).collect();
             // Instead of a way that runs to one side and back: straight to the pointer, where the
             // pair can come together in front of it. Looked for when it is wanted.
