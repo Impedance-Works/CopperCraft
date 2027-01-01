@@ -140,11 +140,11 @@ fn a_variant_leaves_a_part_out_if_any_level_does_and_says_when_it_puts_one_back(
     let dir = temp_dir("variants-levels");
     let (mut top, mut mid, mut leaf) = (page::Page::new(), page::Page::new(), page::Page::new());
     let root = format!("/{}", top.id);
-    let m = top.sheet("M", "mid.kicad_sch", (30.0, 10.0), &instance(&root, "(in_bom no)"), &[]);
+    let m = top.sheet("M", "mid.kicad_sch", (30.0, 10.0), &instance(&root, "(in_bom no) (dnp yes) (on_board no)"), &[]);
     let below = format!("{root}/{m}");
     let l = mid.sheet("L", "leaf.kicad_sch", (30.0, 10.0), &instance(&below, "(in_bom yes) (in_pos_files no)"), &[]);
     // R1: both the inner sheet and the part say in, the outer sheet says out.
-    leaf.part("R", (10.0, 11.0), 1, "", &[(&format!("{below}/{l}"), "R1", "(variant (name \"V\") (in_bom yes) (in_pos_files yes))")]);
+    leaf.part("R", (10.0, 11.0), 1, "", &[(&format!("{below}/{l}"), "R1", "(variant (name \"V\") (dnp no) (in_bom yes) (in_pos_files yes))")]);
     // R2: out of the BOM in the design, put back by the variant.
     top.part("R", (10.0, 21.0), 1, "(in_bom no)", &[(&root, "R2", "(variant (name \"V\") (in_bom yes))")]);
     std::fs::create_dir_all(&dir).unwrap();
@@ -156,6 +156,8 @@ fn a_variant_leaves_a_part_out_if_any_level_does_and_says_when_it_puts_one_back(
     let v = got.project.variants.iter().find(|v| v.name == "V").unwrap();
     let names = |list: &[PartRef]| list.iter().map(|r| r.was().to_string()).collect::<Vec<_>>();
     assert_eq!((names(&v.not_in_bom), names(&v.not_in_pos_files)), (vec!["R1".to_string()], vec!["R1".to_string()]));
+    // The outer sheet's "not fitted" wins over the part; its word on the board counts for nothing.
+    assert_eq!((names(&v.not_fitted), names(&v.not_on_board)), (vec!["R1".to_string()], vec![]));
     let told: Vec<&String> = got.warnings.iter().filter(|w| w.contains("puts a part back")).collect();
     assert!(told.len() == 1 && told[0].contains("R2") && !told[0].contains("R1"), "{:?}", got.warnings);
     std::fs::remove_dir_all(dir).unwrap();

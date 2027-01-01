@@ -637,11 +637,12 @@ fn sheet_off(u: &Use, name: &str) -> bool {
 /// For the BOM, the position files and the board, in `name`: whether the variant itself leaves
 /// `unit` of `p` out, and whether it puts back what the design leaves out, which our lists
 /// cannot hold. As KiCad has it, a variant takes the place of the setting at its own level, and
-/// the part is left out if any level leaves it out.
+/// the part is left out if any level leaves it out. What a variant of a sheet symbol says about
+/// the board counts for nothing in KiCad.
 fn variant_flags(p: &Placed, unit: &Unit, u: &Use, name: &str) -> [(bool, bool); 3] {
     let own = (p.out, unit.variants.as_slice());
-    let levels = || u.levels.iter().map(|(_, out, nodes)| (*out, nodes.as_slice())).chain([own]);
     [(0, "in_bom"), (1, "in_pos_files"), (2, "on_board")].map(|(i, word)| {
+        let levels = || u.levels.iter().map(|(_, out, nodes)| (*out, if i == 2 { &[][..] } else { nodes.as_slice() })).chain([own]);
         let said = |nodes: &[Node]| nodes.iter().filter(|v| child_text(v, "name") == Some(name)).filter_map(|v| child_text(v, word)).next_back().map(|x| x == "no");
         let left = levels().any(|(_, nodes)| said(nodes) == Some(true));
         let before = levels().any(|(out, _)| out[i]);
