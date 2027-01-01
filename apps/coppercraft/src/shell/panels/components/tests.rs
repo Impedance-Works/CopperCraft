@@ -41,6 +41,7 @@ fn a_package_is_named_without_its_details() {
 #[test]
 fn the_list_is_made_again_only_when_something_it_shows_changes() {
     let (ctx, mut s) = shell();
+    s.pn.lib_scope.clear();
     s.opts.search = "RES-0603".into();
     let count = |s: &mut Shell| words(&ctx, s).into_iter().find(|t| t.ends_with(" parts")).unwrap();
     let before = count(&mut s);
@@ -55,6 +56,7 @@ fn the_list_is_made_again_only_when_something_it_shows_changes() {
 #[test]
 fn filters_libraries_and_folders_narrow_the_list() {
     let (ctx, mut s) = shell();
+    s.pn.lib_scope.clear();
     let all = s.session.library.parts.len();
     assert!(words(&ctx, &mut s).contains(&format!("{all} parts")), "every part is listed, with no limit");
     s.pn.lib_filter.category = "Resistor".into();
@@ -76,6 +78,7 @@ fn filters_libraries_and_folders_narrow_the_list() {
 #[test]
 fn a_part_that_is_not_verified_says_so_in_its_row_and_its_details() {
     let (ctx, mut s) = shell();
+    s.pn.lib_scope.clear();
     let part = s.session.library.parts.iter().find(|p| p.trust() == Trust::Unverified).unwrap().id.clone();
     s.opts.search = part.clone();
     s.pn.lib_pick = Some(part);
@@ -122,6 +125,55 @@ fn place_part_puts_the_keyboard_in_the_search() {
     s.dispatch("sch.place.part");
     assert!(matches!(s.tool, Tool::Select));
     assert!(focused(&mut s), "the search has the keyboard after P,P");
+}
+
+#[test]
+fn the_components_panel_opens_on_the_generic_parts() {
+    let (ctx, mut s) = shell();
+    let shown = words(&ctx, &mut s);
+    assert_eq!(s.pn.lib_scope, "Generic parts");
+    let n = coppercraft_parts::generics::all().len();
+    let count = format!("{n} generic parts");
+    assert!(shown.iter().any(|w| w.as_str() == count), "{shown:?}");
+    assert!(shown.iter().any(|w| w.as_str() == "By kind"), "{shown:?}");
+    assert!(shown.iter().any(|w| w.as_str() == "Resistor"));
+    assert!(shown.iter().any(|w| w.as_str() == "Passives"));
+    assert!(!shown.iter().any(|w| w.as_str() == "Diode"), "the other kinds start closed");
+    assert!(!shown.iter().any(|w| w.as_str() == "RP2040"), "manufacturer parts start closed");
+}
+
+#[test]
+fn the_count_line_names_generics_and_manufacturer_parts() {
+    let (ctx, mut s) = shell();
+    s.opts.search = "npn".into();
+    let shown = words(&ctx, &mut s);
+    assert!(shown.iter().any(|w| w.contains("generic") && w.contains("manufacturer")), "{shown:?}");
+    assert!(shown.iter().any(|w| w.as_str() == "Best match first"), "{shown:?}");
+    s.opts.search = "RP2040".into();
+    let shown = words(&ctx, &mut s);
+    assert!(shown.iter().any(|w| w.contains("manufacturer part")), "{shown:?}");
+}
+
+#[test]
+fn a_search_finds_a_manufacturer_part_in_the_first_view() {
+    let (ctx, mut s) = shell();
+    s.opts.search = "RP2040".into();
+    let shown = words(&ctx, &mut s);
+    assert_eq!(s.pn.lib_scope, "Generic parts");
+    assert!(shown.iter().any(|w| w.as_str() == "RP2040"), "{shown:?}");
+}
+
+#[test]
+fn a_resistor_placed_from_the_program_gets_no_mpn() {
+    use crate::shell::tools::Click;
+    let (_ctx, mut s) = shell();
+    s.pn_place("RES-0603".into());
+    let ghost = s.pn_place_ghost(s.session.library.get("RES-0603").unwrap(), Default::default()).unwrap();
+    assert!(!ghost.params.iter().any(|p| p.name.eq_ignore_ascii_case("MPN")), "{:?}", ghost.params);
+    s.tool_click(coppercraft_model::geom::pt(50_800_000, 50_800_000), Click::Left, 100_000);
+    let placed = s.session.project.sch_components().last().expect("the placed resistor").1;
+    assert!(!placed.params.iter().any(|p| p.name.eq_ignore_ascii_case("MPN")), "{:?}", placed.params);
+    assert!(!placed.params.iter().any(|p| p.name.eq_ignore_ascii_case("Manufacturer")), "{:?}", placed.params);
 }
 
 #[test]

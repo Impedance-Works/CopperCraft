@@ -648,7 +648,7 @@ impl Shell {
             clean: None,
             kicad_saved: None,
             glide: None,
-            pn: Default::default(),
+            pn: panels::State::new(),
             net_len: Default::default(),
             bom: Default::default(),
             oj: Default::default(),

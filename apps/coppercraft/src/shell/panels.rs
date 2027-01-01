@@ -11,6 +11,7 @@ mod fp_wizard;
 pub(super) use fp_wizard::{Wizard, draw_land};
 mod impedance;
 mod components;
+mod generics;
 mod libfilter;
 mod libs_window;
 mod library;
@@ -195,6 +196,8 @@ pub struct State {
     pub fpm: Option<super::fp_manager::FpManager>,
     /// What the Components panel worked out, and which of its folds are open.
     comps: components::Panel,
+    /// The Generic parts view: what is picked there and the packages and pinouts chosen so far.
+    gen: generics::State,
     lib_filter: coppercraft_parts::Filter,
     /// The parameter names the library's parts have, for the parameter filter (with that size too).
     lib_params: Option<(usize, Vec<String>)>,
@@ -238,6 +241,14 @@ pub struct State {
 type NamesKey = ((Option<std::path::PathBuf>, Vec<(u64, String)>), coppercraft_model::file::DocNames);
 
 impl State {
+    /// A new panels state: the Components panel opens on the generic parts.
+    pub(super) fn new() -> Self {
+        let mut s = Self::default();
+        s.lib_scope = generics::SCOPE.to_string();
+        s.lib_closed = generics::default_closed();
+        s
+    }
+
     /// Drop what was worked out from the project as it was.
     pub(super) fn forget(&mut self) {
         (self.nav_cache, self.net_cache, self.pnp_table, self.checked) = (None, None, None, None);

@@ -599,7 +599,7 @@ impl Shell {
             Tool::PlacePart { part, rotation } => {
                 // The pins, not the origin, land on the grid; X and Y mirror in place.
                 let pl = self.sch_part_placement(&part, rotation, at);
-                let p = json!({"sheet": sheet, "part": part, "at": [pl.at.x, pl.at.y], "rotation": pl.rotation, "mirror": pl.mirror, "value": self.pn_place_value(), "designator": self.pn_place_designator(), "inline": true});
+                let p = json!({"sheet": sheet, "part": part, "at": [pl.at.x, pl.at.y], "rotation": pl.rotation, "mirror": pl.mirror, "value": self.pn_place_value(), "designator": self.pn_place_designator(), "inline": true, "find_mpn": false});
                 if self.engine("sch.place.part", p).is_some() {
                     self.pn_placed();
                 }
