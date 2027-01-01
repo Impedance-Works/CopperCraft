@@ -329,7 +329,7 @@ pub fn sch_label_at(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<String> 
             Some(format!("C:{name}"))
         } else {
             // A shown parameter: `P:<item id>|<parameter>`.
-            coppercraft_model::params::component_params(c).into_iter().find(|(_, l)| hit(system, l)).map(|(n, _)| format!("P:{}|{n}", i.id.0))
+            coppercraft_model::params::component_params(c).into_iter().find(|(n, l)| hit(&coppercraft_model::params::shown_font(c, n, system), l)).map(|(n, _)| format!("P:{}|{}", i.id.0, n))
         }
     })
 }
