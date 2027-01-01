@@ -195,12 +195,18 @@ impl Shell {
         let on = l.r.layer();
         // Copper under the click on other layers only is passed by: the track is not joined to it.
         let under = copper.is_some() && !self.copper_reaches(at, on);
-        self.note_blocker(by);
+        self.note_blocker(by.clone());
         let Some(l) = &mut self.live else { return };
         let b = &self.session.project.boards[board];
         // Ending on copper of another net would short them: refuse, and say how.
         if let (Some(Some(there)), Some(here)) = (&copper, prop.net.and_then(|n| b.net_name(n))) && there != here {
             self.messages.push(format!("that copper is on {there} and this track is on {here}: end on {here} copper or in empty space (right click)"));
+            return;
+        }
+        // Nothing fits even here: a click keeps nothing, so say what is in the way.
+        if !prop.reached && prop.end == l.r.anchor() {
+            let by = by.map_or_else(|| "no room for the track here".to_string(), |by| format!("{BLOCKED}{by}, so no track fits here"));
+            self.messages.push(format!("{by}: try a narrower width (Shift+W), another layer, or start somewhere else"));
             return;
         }
         l.r.fix();
@@ -769,12 +775,8 @@ mod tests {
         s.live_move(end);
         s.live_click(end, None);
         s.live_finish();
-        let routed = |s: &Shell| s.session.project.boards[0].items.iter().any(|i| i.net.is_some() && matches!(i.kind, pcb::Kind::Track { .. }));
-        if !routed(&s) {
-            let said = s.messages.last().map(|m| m.to_string()).unwrap_or_default();
-            assert!(said.contains("blocked") && said.contains("track"), "{said}");
-        } else {
-            assert!(s.session.project.boards[0].items.iter().any(|i| i.net.is_some() && matches!(i.kind, pcb::Kind::Track { a, b, .. } if a == start || b == start)), "{:?}", items(&s));
-        }
+        let routed = s.session.project.boards[0].items.iter().any(|i| i.net.is_some() && matches!(i.kind, pcb::Kind::Track { .. }));
+        let said = s.messages.last().map(|m| m.to_string()).unwrap_or_default();
+        assert!(!routed && said.starts_with("blocked by ") && said.contains("no track fits here"), "{said}");
     }
 }
