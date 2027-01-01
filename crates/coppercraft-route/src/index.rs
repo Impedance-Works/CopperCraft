@@ -276,6 +276,8 @@ pub(crate) struct Field<'a> {
     pub own: Option<&'a dyn Fn(&Ob) -> bool>,
     /// Obstacles measured so far: what the time of a search goes to.
     pub looked: Cell<usize>,
+    /// How much under its gap copper may measure before it is too close.
+    pub slack: Coord,
     /// What [`Gaps`] knows `info` as.
     number: usize,
     /// The same for each wall asked about so far.
@@ -285,7 +287,7 @@ pub(crate) struct Field<'a> {
 
 impl<'a> Field<'a> {
     pub fn new(ix: &'a Index, layer: usize, width: Coord, info: &'a Info, net: Option<NetId>, skip: &'a dyn Fn(&Ob) -> bool, walls: &'a [Wall]) -> Field<'a> {
-        Field { ix, layer, width, info, net, skip, walls, own: None, looked: Cell::new(0), number: ix.gaps.borrow_mut().number(info), wall_numbers: RefCell::default(), hulls: RefCell::default() }
+        Field { ix, layer, width, info, net, skip, walls, own: None, looked: Cell::new(0), slack: ROUNDING, number: ix.gaps.borrow_mut().number(info), wall_numbers: RefCell::default(), hulls: RefCell::default() }
     }
 
     fn see(&self, o: &Ob) -> bool {
@@ -332,7 +334,7 @@ impl<'a> Field<'a> {
     fn least(&self, k: Key) -> f64 {
         let gap = self.gap(k);
         let copper = !matches!(k, Key::Ob(i) if self.ix.obs[i].info.is_none());
-        (if copper && gap > ROUNDING { gap - ROUNDING } else { gap }) as f64
+        (if copper && gap > self.slack { gap - self.slack } else { gap }) as f64
     }
 
     /// Whether `cap` is too close to a key.
