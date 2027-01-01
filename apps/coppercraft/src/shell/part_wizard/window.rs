@@ -403,8 +403,8 @@ impl Wizard {
     }
 
     /// The footprint's pin count follows the pin table until it is typed.
-    fn count_pins(&mut self) {
-        if self.pins_auto && fields_of(self.generator).iter().any(|f| f.0 == "pins") {
+    pub(super) fn count_pins(&mut self) {
+        if self.pins_auto && self.generator_name() != "usbc" && fields_of(self.generator).iter().any(|f| f.0 == "pins") {
             let n = self.pins.count();
             if n > 0 {
                 self.vals.insert("pins".into(), n.to_string());

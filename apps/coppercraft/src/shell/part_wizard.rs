@@ -92,7 +92,10 @@ fn fields_of(i: usize) -> Vec<(&'static str, String, String)> {
     if !ipc {
         return gen_fields(name).iter().map(|(k, l, d)| (*k, (*l).to_string(), (*d).to_string())).collect();
     }
-    let ex: Value = coppercraft_parts::ipc::KINDS.iter().find(|k| k.0 == name).and_then(|k| serde_json::from_str(k.2).ok()).unwrap_or_default();
+    let mut ex: Value = coppercraft_parts::ipc::KINDS.iter().find(|k| k.0 == name).and_then(|k| serde_json::from_str(k.2).ok()).unwrap_or_default();
+    if let Some(o) = ex.as_object_mut() {
+        o.remove("name");
+    }
     let mut v = Vec::new();
     for &key in coppercraft_parts::ipc::fields(name) {
         if key == "ep" {

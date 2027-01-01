@@ -22,7 +22,7 @@ pub fn guess(package: &str) -> Option<Guess> {
     let token: String = up.split(['_', ' ', '(']).next()?.to_string();
     let parts: Vec<&str> = token.split('-').filter(|s| !s.is_empty()).collect();
     let family = *parts.first()?;
-    let num = |i: usize| parts.get(i).and_then(|s| s.parse::<usize>().ok());
+    let num = |i: usize| parts.get(i).and_then(|s| s.trim_end_matches(|c: char| c.is_ascii_alphabetic()).parse::<usize>().ok());
     let g = |kind, pins| Some(Guess { kind, pins, body, size: None });
     if matches!(family, "0201" | "0402" | "0603" | "0805" | "1206" | "1210" | "2010" | "2512") {
         return Some(Guess { kind: "chip", pins: None, body: None, size: Some(family.to_string()) });
@@ -71,6 +71,9 @@ mod tests {
         let g = guess("VQFN-36-EP(6x6)").unwrap();
         assert_eq!((g.kind, g.pins, g.body), ("qfn", Some(36), Some((6.0, 6.0))));
         assert_eq!(guess("SOT-23-5").unwrap().pins, Some(5));
+        assert_eq!(guess("SOT-23-5L").unwrap().pins, Some(5));
+        assert_eq!(guess("SOT-23-6L").unwrap().pins, Some(6));
+        assert_eq!(guess("SOT23-5L").unwrap().pins, Some(5));
         assert_eq!(guess("SOT-23").unwrap(), Guess { kind: "sot23", pins: Some(3), body: None, size: None });
         assert_eq!(guess("SOT-223").unwrap().kind, "sot223");
         let q = guess("LQFP-48(7x7)").unwrap();

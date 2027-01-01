@@ -12,6 +12,22 @@ fn form_values_read_as_datasheet_numbers() {
     assert_eq!(dim_text(&json!([2.9, 3.1])), "2.9, 3.1");
 }
 
+/// A USB-C's package pin count is 16 whatever the merged contact labels in its pin table say;
+/// and the example part's name is not carried into every new USB-C footprint.
+#[test]
+fn the_usbc_wizard_keeps_its_package_pin_count_and_default_name() {
+    let pins: Vec<Value> = ["A1B12", "A4B9", "B8", "A5", "B7", "A6", "A7", "B6", "A8", "B5", "B4A9", "B1A12", "S1"].iter().map(|n| json!({"number": n, "name": "P"})).collect();
+    let mut w = Wizard::from_params(&json!({"mpn": "USB-C", "pins": pins}));
+    w.generator = ipc_choice("usbc").unwrap();
+    w.reset_vals();
+    w.count_pins();
+    let p = w.params();
+    assert_eq!(p["footprint"]["dims"]["pins"], json!(16));
+    assert!(p["footprint"]["dims"].get("name").is_none(), "{p}");
+    let (part, _) = coppercraft_engine::commands::library::build_part(&coppercraft_engine::session(), &p).unwrap();
+    assert_eq!(part.footprint.name, "USB_C_Receptacle_16P");
+}
+
 /// Look Up on a QFN, then the datasheet's numbers: the form makes an IPC QFN part.
 #[test]
 fn a_looked_up_qfn_becomes_an_ipc_part() {
