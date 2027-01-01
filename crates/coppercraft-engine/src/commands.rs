@@ -589,7 +589,10 @@ struct Targets {
     items: Option<Vec<Sel>>,
 }
 
+/// The items a command acts on: `items` as sent, all of which must exist, or else what is
+/// selected, less anything that has gone since (undo leaves the selection as it was).
 fn targets(s: &Session, t: Targets) -> Result<Vec<Sel>> {
+    let stale = t.items.is_none();
     let items = t.items.unwrap_or_else(|| s.selection.clone());
     if items.is_empty() {
         return Err(Error::Refused("nothing selected".into()));
@@ -597,44 +600,46 @@ fn targets(s: &Session, t: Targets) -> Result<Vec<Sel>> {
     // What is inside a part that is itself in the list goes with the part.
     let whole: HashSet<Sel> = items.iter().copied().filter(|x| matches!(x, Sel::Board { .. })).collect();
     let mut seen: HashSet<Sel> = HashSet::with_capacity(items.len());
-    let mut sheets: HashMap<usize, Option<HashSet<Id>>> = HashMap::new();
-    let mut boards: HashMap<usize, Option<HashSet<Id>>> = HashMap::new();
+    // A few items are looked up one by one: listing every id of a large board costs more.
+    let few = items.len() <= 16;
+    let mut sheets: HashMap<usize, HashSet<Id>> = HashMap::new();
+    let mut boards: HashMap<usize, HashSet<Id>> = HashMap::new();
     let mut out = Vec::with_capacity(items.len());
     for sel in items.iter().copied() {
         let inside = matches!(sel, Sel::Part { board, id, .. } if whole.contains(&Sel::Board { board, id }));
         if inside || !seen.insert(sel) {
             continue;
         }
-        match sel {
-            Sel::Sheet { sheet, id } => {
-                let ids = sheets.entry(sheet).or_insert_with(|| s.project.sheets.get(sheet).map(|sh| sh.items.iter().map(|i| i.id).collect()));
-                match ids {
-                    Some(ids) if ids.contains(&Id(id)) => {}
-                    Some(_) => return Err(Error::Refused(format!("no item {id} on sheet {sheet} (inspect.list lists them)"))),
-                    None => return Err(Error::Refused(format!("no sheet {sheet} (the project has {})", s.project.sheets.len()))),
+        let missing = match sel {
+            Sel::Sheet { sheet, id } => match s.project.sheets.get(sheet) {
+                Some(sh) => {
+                    let mut ids = sh.items.iter().map(|i| i.id);
+                    let found = if few { ids.any(|x| x == Id(id)) } else { sheets.entry(sheet).or_insert_with(|| ids.collect()).contains(&Id(id)) };
+                    (!found).then(|| Error::Refused(format!("no item {id} on sheet {sheet} (inspect.list lists them)")))
                 }
-            }
-            Sel::Board { board, id } => {
-                let ids = boards.entry(board).or_insert_with(|| {
-                    s.project.boards.get(board).map(|b| {
-                        b.items.iter().map(|i| i.id)
-                            .chain(b.components.iter().map(|c| c.id))
-                            .chain(b.arrays.iter().map(|a| a.id))
-                            .chain(b.shelved.iter().map(|i| i.id))
-                            .collect()
-                    })
-                });
-                match ids {
-                    Some(ids) if ids.contains(&Id(id)) => {}
-                    Some(_) => return Err(Error::Refused(format!("no item {id} on board {board} (inspect.list lists them)"))),
-                    None => return Err(Error::Refused(format!("no board {board} (the project has {})", s.project.boards.len()))),
+                None => Some(Error::Refused(format!("no sheet {sheet} (the project has {})", s.project.sheets.len()))),
+            },
+            Sel::Board { board, id } => match s.project.boards.get(board) {
+                Some(b) => {
+                    let mut ids = b.items.iter().map(|i| i.id)
+                        .chain(b.components.iter().map(|c| c.id))
+                        .chain(b.arrays.iter().map(|a| a.id))
+                        .chain(b.shelved.iter().map(|i| i.id));
+                    let found = if few { ids.any(|x| x == Id(id)) } else { boards.entry(board).or_insert_with(|| ids.collect()).contains(&Id(id)) };
+                    (!found).then(|| Error::Refused(format!("no item {id} on board {board} (inspect.list lists them)")))
                 }
-            }
-            Sel::Part { board, id, item } => {
-                part_item(s, board, id, item)?;
-            }
+                None => Some(Error::Refused(format!("no board {board} (the project has {})", s.project.boards.len()))),
+            },
+            Sel::Part { board, id, item } => part_item(s, board, id, item).err(),
+        };
+        match missing {
+            None => out.push(sel),
+            Some(e) if !stale => return Err(e),
+            Some(_) => {}
         }
-        out.push(sel);
+    }
+    if out.is_empty() {
+        return Err(Error::Refused("nothing selected".into()));
     }
     Ok(out)
 }

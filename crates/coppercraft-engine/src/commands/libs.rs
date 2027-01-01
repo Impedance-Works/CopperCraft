@@ -1337,7 +1337,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pinned_part_may_share_an_id_with_a_project_part_and_names_the_clash() {
+    fn a_pinned_part_the_project_would_hide_is_refused() {
         let (root, _) = remote("pinned-clash");
         let url = root.join("team.git").to_string_lossy().to_string();
         let proj = root.join("proj");
@@ -1348,14 +1348,14 @@ mod tests {
         s.run("library.add", json!({"name": "team", "url": url, "path": "parts.cclib"})).unwrap();
         let mut ours = soic8("OURS-LDO");
         ours["id"] = json!("SHARED-ID");
-        s.run("library.create_part", ours).unwrap();
         let mut theirs = soic8("THEIRS-LDO");
         theirs["id"] = json!("SHARED-ID");
         theirs["library"] = json!("team");
-        let r = s.run("library.create_part", theirs).unwrap();
-        assert_eq!(r["id"], "SHARED-ID", "{r}");
-        assert!(r["warnings"].to_string().contains("SHARED-ID") && r["warnings"].to_string().contains("team"), "{r}");
-        assert!(s.project_parts.contains(&"SHARED-ID".to_string()));
+        s.run("library.create_part", ours).unwrap();
+        let e = s.run("library.create_part", theirs).unwrap_err().to_string();
+        assert!(e.contains("would hide") && e.contains("SHARED-ID") && e.contains("team"), "{e}");
+        let team = coppercraft_parts::cclib::load(&s.cache.join("team/parts.cclib")).unwrap();
+        assert!(!team.iter().any(|p| p.id == "SHARED-ID"), "nothing was written");
         std::fs::remove_dir_all(root).ok();
     }
 
@@ -1371,18 +1371,21 @@ mod tests {
         s.run("library.add", json!({"name": "team", "url": url, "path": "parts.cclib"})).unwrap();
         let mut ours = soic8("OURS-LDO");
         ours["id"] = json!("SHARED-ID");
-        s.run("library.create_part", ours).unwrap();
         let mut theirs = soic8("THEIRS-LDO");
         theirs["id"] = json!("SHARED-ID");
         theirs["library"] = json!("team");
         s.run("library.create_part", theirs.clone()).unwrap();
-        let e = s.run("library.create_part", theirs).unwrap_err().to_string();
-        assert!(e.contains("team") && e.contains("SHARED-ID") && e.contains("already has a part"), "{e}");
         let mut replaced = soic8("THEIRS-REPLACED");
         replaced["id"] = json!("shared-id");
         replaced["library"] = json!("team");
         replaced["replace"] = json!(true);
-        assert_eq!(s.run("library.create_part", replaced).unwrap()["id"], "SHARED-ID");
+        assert_eq!(s.run("library.create_part", replaced.clone()).unwrap()["id"], "SHARED-ID");
+        let r = s.run("library.create_part", ours).unwrap();
+        assert!(r["warnings"].to_string().contains("SHARED-ID") && r["warnings"].to_string().contains("team"), "{r}");
+        let e = s.run("library.create_part", theirs).unwrap_err().to_string();
+        assert!(e.contains("team") && e.contains("SHARED-ID") && e.contains("already has a part"), "{e}");
+        let e = s.run("library.create_part", replaced).unwrap_err().to_string();
+        assert!(e.contains("would hide"), "{e}");
         let team = coppercraft_parts::cclib::load(&s.cache.join("team/parts.cclib")).unwrap();
         let held: Vec<&str> = team.iter().filter(|p| p.id.eq_ignore_ascii_case("SHARED-ID")).map(|p| p.mpn.as_str()).collect();
         assert_eq!(held, ["THEIRS-REPLACED"], "the library holds one SHARED-ID, replaced in place");
