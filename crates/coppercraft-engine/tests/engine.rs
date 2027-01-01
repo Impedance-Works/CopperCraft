@@ -36,6 +36,7 @@ mod contribute;
 mod convert_parity;
 mod copper_text;
 mod diff_pair;
+mod diff_pair_crossed;
 mod discard_changes;
 mod dot_text;
 mod drag_needed;
