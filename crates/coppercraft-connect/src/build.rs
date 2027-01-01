@@ -139,10 +139,13 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                         }
                         if let Some(net) = pin.power_net() {
                             // Hidden power pins join their Connect To net, or the net named
-                            // after them, as in Altium.
+                            // after them, as in Altium, and a net label of that name on their
+                            // sheet joins too.
                             let key = if scope == NetScope::StrictHierarchical { (Strength::Power, format!("/{}", fold(net))) } else { (Strength::Power, fold(net)) };
                             let g = group(&mut uf, &mut global, key);
                             uf.join(n, g);
+                            let l = group(&mut uf, &mut global, (Strength::Label, label_key(si, net)));
+                            uf.join(n, l);
                             names.push((n, Strength::Power, net.to_string(), si));
                         }
                         pins.push((n, PinRef { designator: c.designator.clone(), pin: pin.number.clone() }));
