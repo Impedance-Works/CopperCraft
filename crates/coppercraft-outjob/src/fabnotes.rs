@@ -62,9 +62,7 @@ fn drill_table(text: &str) -> Vec<(String, f64, usize)> {
             tools.push((t.to_string(), d.parse().unwrap_or(0.0), 0));
         } else if body && l.starts_with('T') {
             cur = tools.iter().position(|x| x.0 == l);
-        } else if body && (l.starts_with('X') || l.starts_with('Y'))
-            && let Some(i) = cur
-        {
+        } else if body && let Some(i) = cur && (l.starts_with('X') || l.starts_with('Y') || l == "M15") {
             tools[i].2 += 1;
         }
     }
@@ -197,5 +195,30 @@ mod material_tests {
             assert!(readme(&board, &[], &[]).contains(&format!("Material          {want}\n")), "{want}");
             assert!(crate::pdfs::notes(&board)[0].starts_with(&format!("Material {want}, ")), "{want}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use coppercraft_geom::{Point, mm, pt};
+    use coppercraft_model::pcb::{Hole, Item, Layer, Pad, PadShape};
+
+    #[test]
+    fn the_drill_table_counts_routed_slots() {
+        let pad = |at: Point, dia: Coord, slot: Option<Coord>, plated: bool| {
+            let hole = Hole { diameter: mm(dia), slot: slot.map(mm), plated };
+            Item { id: Default::default(), origin: None, net: None, kind: Kind::Pad(Pad { name: "1".into(), at, angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(3.0), mm(2.0)), bottom: None, mid: None, expansion: Default::default(), hole: Some(hole), net: None }) }
+        };
+        let mut b = Board::default();
+        b.items = vec![pad(pt(mm(5.0), mm(5.0)), 0.8, Some(2.0), false), pad(pt(mm(10.0), mm(5.0)), 1.0, None, true)].into_iter().map(Into::into).collect();
+        let plots = coppercraft_gerber::plot(&b, &coppercraft_gerber::Options::default());
+        let drills: Vec<&coppercraft_gerber::Plot> = plots.iter().filter(|p| p.name.ends_with(".drl")).collect();
+        let notes = readme(&b, &drills, &[]);
+        let row = |kind: &str, t: &str, d: f64, n: usize| format!("{kind:<6} {t:<5} {d:>9.3} {n:>6}");
+        assert!(notes.contains("Min hole          0.8 mm"), "{notes}");
+        assert!(notes.contains(&row("NPTH", "T1", 0.8, 1)), "{notes}");
+        assert!(notes.contains(&row("PTH", "T1", 1.0, 1)), "{notes}");
+        assert!(notes.contains(&format!("{:<6} {:<5} {:>9} {:>6}", "Total", "", "", 2)), "{notes}");
     }
 }
