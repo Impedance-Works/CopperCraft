@@ -4,6 +4,7 @@ use super::*;
 
 impl Shell {
     pub(super) fn status_bar(&mut self, ui: &mut egui::Ui) {
+        self.age_notice(ui.ctx());
         self.drop_old_layer_notice();
         if self.home.active {
             ui.horizontal(|ui| {

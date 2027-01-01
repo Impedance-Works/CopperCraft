@@ -508,6 +508,19 @@ fn square(lo: f64, hi: f64) -> Vec<Edge> {
 }
 
 #[test]
+fn an_unnumbered_pad_is_named_in_words_in_a_violation() {
+    let mut b = board();
+    b.outline = square(0.0, 20.0);
+    let it = pad(1, "", None, (30.0, 5.0));
+    let comp = Component { id: Id(9), origin: None, designator: "J1".into(), placement: Default::default(), footprint: pcb::Footprint { items: vec![it], ..Default::default() }, params: vec![], unique_id: String::new(), locked: false, part: String::new() };
+    b.components.push(comp.into());
+    let v: Vec<Violation> = check(&b).into_iter().filter(|v| v.kind == Kind::EdgeClearance && v.message.contains("off the board")).collect();
+    assert_eq!(v.len(), 1, "{v:?}");
+    assert!(v[0].message.contains("A pad of J1 that has no number is off the board"), "{}", v[0].message);
+    assert!(v[0].items.contains(&ItemRef::Pad { designator: "J1".into(), pad: String::new() }), "the result keeps its pad fields");
+}
+
+#[test]
 fn copper_off_the_board_or_inside_a_cutout_is_reported() {
     let mut b = board();
     b.outline = square(0.0, 20.0);

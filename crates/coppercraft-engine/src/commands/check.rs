@@ -661,7 +661,7 @@ pub(super) fn design_check(s: &Session, board: usize, variant: Option<&str>, lim
     // The part's own parameters in the base design: the board's when it is on the board, else the schematic's.
     let own_params = |l: &coppercraft_outjob::Line| {
         let c = l.index.map(|i| &*b.components[i]);
-        let k = c.map_or_else(|| design.project.sch_components().map(|(_, k)| k).find(|k| k.designator == l.designator), sch_parts.of);
+        let k = c.map_or_else(|| design.project.sch_components().map(|(_, k)| k).find(|k| k.designator == l.designator), |c| sch_parts.of(c));
         coppercraft_outjob::built_params(&l.designator, c.map_or(&[] as &[coppercraft_model::Param], |c| c.params.as_slice()), k, None)
     };
     // The variant whose field it is when `l` lacks `n`: it fits an alternate, or empties the part's own.

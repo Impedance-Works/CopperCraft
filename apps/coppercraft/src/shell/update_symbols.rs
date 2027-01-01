@@ -285,7 +285,7 @@ impl Shell {
     }
 
     fn say(&mut self, line: &str) {
-        self.notice = line.into();
+        self.notice_action(line);
         self.messages.push(line.into());
     }
 

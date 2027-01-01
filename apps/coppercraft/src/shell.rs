@@ -440,8 +440,14 @@ pub struct Shell {
     messages: msgs::Msgs,
     msg_view: msgs::View,
     msg_lists: msgs_panel::Lists,
-    /// The status bar's line about the last import or export, empty when there is nothing to say.
+    /// The status bar's line: the last import's or export's, an action's answer, or a tool's
+    /// progress; empty when there is nothing to say.
     notice: String,
+    /// What the notice is for: one-action notices go at the next successful action or time out.
+    notice_kind: msgs::NoticeKind,
+    notice_since: Option<std::time::Instant>,
+    /// The action a failure notice came from, such as "Save".
+    notice_error_of: Option<String>,
     log_view: msgs::LogView,
     /// What the panels that come forward by themselves saw last frame (shell/autopanel.rs).
     auto: autopanel::Auto,
@@ -620,6 +626,9 @@ impl Shell {
             msg_view: Default::default(),
             msg_lists: Default::default(),
             notice: String::new(),
+            notice_kind: msgs::NoticeKind::Sticky,
+            notice_since: None,
+            notice_error_of: None,
             log_view: Default::default(),
             auto: Default::default(),
             layers: default_layers(),
@@ -738,8 +747,14 @@ impl Shell {
 
     /// Every menu item, tool and shortcut ends here.
     pub fn dispatch(&mut self, command: &str) {
+        let said = (self.notice.clone(), self.notice_since);
+        let last = self.messages.items.last().map_or(0, |m| m.no);
         self.run_command(command);
         self.bar_started(command);
+        let failed = self.messages.items.iter().skip_while(|m| m.no <= last).any(|m| m.sev == msgs::Sev::Error);
+        if (self.notice.clone(), self.notice_since) == said && !failed {
+            self.action_succeeded();
+        }
     }
 
     /// Shell-level commands run now; the rest are logged until the engine (day 8) owns them.

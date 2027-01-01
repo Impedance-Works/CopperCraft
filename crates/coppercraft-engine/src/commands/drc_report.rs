@@ -62,7 +62,7 @@ pub struct Row {
 pub(super) fn item_words(o: &Value) -> Option<String> {
     let part = |p: &Value| p["designator"].as_str().unwrap_or("?").to_string();
     if let Some(p) = o.get("pad") {
-        Some(format!("{}.{}", part(p), p["pad"].as_str().unwrap_or("?")))
+        Some(coppercraft_drc::names::pad_name(&part(p), p["pad"].as_str().unwrap_or("?")))
     } else if let Some(p) = o.get("part") {
         Some(format!("{} item {}", part(p), p["id"]))
     } else {

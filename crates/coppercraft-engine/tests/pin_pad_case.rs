@@ -76,7 +76,7 @@ fn a_pad_on_a_wrong_net_is_still_found_and_put_right() {
     let mut s = board();
     rename(&mut s, ["a5", "b5"], ["B5", "A5"]);
     let d = mismatches(&mut s);
-    assert!(d.len() == 2 && d.iter().any(|d| d == "R1.A5 is on MID on the board but IN in the schematic"), "{d:?}");
+    assert!(d.len() == 2 && d.iter().any(|d| d == "Pad R1-A5 is on MID on the board but IN in the schematic"), "{d:?}");
     run(&mut s, "pcb.update_from_schematic", json!({}));
     assert_eq!(nets(&s), on([("B5", Some("MID")), ("A5", Some("IN"))]));
     assert_eq!(mismatches(&mut s), Vec::<String>::new());

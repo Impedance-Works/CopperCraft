@@ -92,7 +92,7 @@ fn stop_mode_refuses_naming_the_blocker_and_changes_nothing() {
     part(&mut s, "U1", p(15.0, 10.0), 1, 2.0, false);
     let before = s.project.clone();
     let err = s.run("pcb.route", json!({"from": "R1.1", "to": "R2.1", "mode": "stop"})).unwrap_err().to_string();
-    assert!(err.contains("U1.1") && err.contains("shove"), "{err}");
+    assert!(err.contains("Pad U1-1") && err.contains("shove"), "{err}");
     assert_eq!(s.project, before);
 }
 
@@ -388,7 +388,7 @@ fn dragging_into_a_pad_in_push_mode_is_refused_and_changes_nothing() {
     let a = track(&mut s, 0, &[p(12.0, 8.0), p(18.0, 8.0)]);
     let before = s.project.clone();
     let err = s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": a[0]}], "dx": 0, "dy": "2mm", "mode": "shove"})).unwrap_err().to_string();
-    assert!(err.contains("U1.1") && err.contains("cannot be pushed"), "{err}");
+    assert!(err.contains("Pad U1-1") && err.contains("cannot be pushed"), "{err}");
     assert_eq!(s.project, before);
     // Without Push Obstacles the drag goes through as before (DRC shows the clash).
     s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": a[0]}], "dx": 0, "dy": "2mm"})).unwrap();
@@ -559,7 +559,7 @@ fn fanout_keeps_its_via_out_of_a_slot_of_the_same_net() {
     assert_eq!(hole_errors(&s), Vec::<String>::new(), "{r}");
     let why = r["skipped"][0]["why"].as_str().unwrap();
     assert_eq!(r["skipped"][0]["pad"], "U1.2", "{r}");
-    assert!(why.contains("the hole of J1.1 (B)") && why.contains("HoleToHoleClearance"), "{why}");
+    assert!(why.contains("the hole of Pad J1-1 (B)") && why.contains("HoleToHoleClearance"), "{why}");
 }
 
 /// A round through-hole pad of the same net where the pad's via would go.
@@ -605,7 +605,7 @@ fn fanout_vias_of_one_command_keep_clear_of_each_other() {
 fn a_routed_via_keeps_clear_of_holes_of_its_own_net() {
     let mut s = session();
     let err = s.run("pcb.route.interactive", json!({"from": "R1.1", "to_points": [["24.6mm", "10mm"], "via", ["25mm", "15mm"]]})).unwrap_err().to_string();
-    assert!(err.contains("the hole of R2.1 (A)"), "{err}");
+    assert!(err.contains("the hole of Pad R2-1 (A)"), "{err}");
     s.run("pcb.route.interactive", json!({"from": "R1.1", "to_points": ["R2.1", "via", ["25mm", "15mm"]]})).unwrap();
     assert!(via_spots(&s).is_empty() && hole_errors(&s).is_empty());
 }

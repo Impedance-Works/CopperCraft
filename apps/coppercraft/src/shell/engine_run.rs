@@ -176,11 +176,12 @@ impl Shell {
         let save = ["project.save", "project.save_as", "project.save_copy"].contains(&id);
         match result {
             Ok(v) => {
+                self.action_succeeded();
                 if save {
                     self.save_succeeded();
                     if let Some(note) = v["note"].as_str() {
                         let note = self.for_people(note);
-                        self.notice = note.clone();
+                        self.notice_action(note.clone());
                         self.messages.note(msgs::Sev::Info, msgs::Kind::General, "", note).source = "Save".into();
                     }
                     // A copy is not the project that is open, so it stays off the Home list.
