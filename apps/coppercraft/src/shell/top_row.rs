@@ -291,9 +291,9 @@ fn tab_area(ui: &mut Ui, rect: Rect, id: impl std::hash::Hash + std::fmt::Debug,
         if resp.clicked() {
             let view = out.inner_rect;
             let target = if to_right {
-                tabs.iter().find(|tab| tab.right() > view.right() + 0.5).map(|tab| offset + (tab.right() - view.right()) + 2.0)
+                tabs.inner.iter().find(|tab| tab.right() > view.right() + 0.5).map(|tab| offset + (tab.right() - view.right()) + 2.0)
             } else {
-                tabs.iter().rev().find(|tab| tab.left() < view.left() - 0.5).map(|tab| offset - (view.left() - tab.left()) - 2.0)
+                tabs.inner.iter().rev().find(|tab| tab.left() < view.left() - 0.5).map(|tab| offset - (view.left() - tab.left()) - 2.0)
             };
             if let Some(x) = target {
                 ui.ctx().data_mut(|d| d.insert_temp(key, x.clamp(0.0, max)));

@@ -311,6 +311,7 @@ impl Shell {
         let ink = |i: usize, _| checked.found[shown[i]].waived.is_some().then(|| Tokens::get().form_dim) as Option<Color32>;
         let (mut act, mut waiving) = (None, None);
         let mut sel = self.pn.rules.picked.clone();
+        let picked = sel.clone();
         let mut anchor = self.pn.rules.anchor;
         let mut row = |_: &mut Ui, i: usize, r: &egui::Response| {
             let (at, f) = (shown[i], &checked.found[shown[i]]);
@@ -368,7 +369,6 @@ impl Shell {
                 }
             });
         };
-        let picked = sel.clone();
         // Room for the hint (two lines in a narrow panel) or the reason, and for what the list leaves out.
         let under = if wide { CONTROL + 10.0 } else { 2.0 * CONTROL + 14.0 } + if checked.total() > checked.found.len() - checked.waived { CONTROL } else { 0.0 };
         let height = (bottom - ui.cursor().top() - under).max(3.0 * ROW).min((shown.len() + 1) as f32 * ROW);

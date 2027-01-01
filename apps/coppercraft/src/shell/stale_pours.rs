@@ -301,7 +301,7 @@ mod tests {
         }
         assert_eq!(s.session.selection.len(), 1, "the panel click picked the pour: {:?}", s.session.selection);
         for _ in 0..4 {
-            let mut out = ctx.run_ui(egui::RawInput { screen_rect: screen(360.0, 900.0), ..Default::default() }, |ui| s.view_props(ui));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: screen(360.0, 900.0), ..Default::default() }, |ui| { s.view_props(ui); });
             out.textures_delta.clear();
         }
         assert_eq!(s.stale_pours.order_work.load(Ordering::Relaxed), over_frames, "the click reuses the background order");

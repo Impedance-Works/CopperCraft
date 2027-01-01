@@ -553,9 +553,23 @@ pub(super) fn save(s: &mut Session, id: &str, replace: bool) -> Result<Value> {
     Ok(out)
 }
 
+/// The id of the open footprint that `which` (the params of `footprint.rename`) names, if it is open.
+pub fn open_id(s: &Session, which: &Value) -> Option<String> {
+    let w: Which = params("footprint.open", which.clone()).ok()?;
+    let i = unsaved(s, &w.footprint).or_else(|| {
+        let path = file_of(&find(s, &w).ok()?).ok()?;
+        open_from(s, &path).into_iter().find(|&i| is_footprint(&s.editing[i].id) && s.editing[i].footprint.name.eq_ignore_ascii_case(bare(w.footprint.trim())))
+    })?;
+    Some(s.editing[i].id.clone())
+}
+
 /// Give the footprint open on its own at `editing[i]` the name `to`, with all that goes by its id.
 fn rename_open(s: &mut Session, i: usize, to: &str) {
-    let (p, id) = (&mut s.editing[i], id_of(to));
+    let p = &mut s.editing[i];
+    // A new name is free everywhere. With only its capitals changed it keeps its `#2`.
+    let old = id_of(&p.footprint.name);
+    let twin = if p.footprint.name.eq_ignore_ascii_case(to) { p.id.get(old.len()..).unwrap_or_default() } else { "" };
+    let id = id_of(to) + twin;
     let was = std::mem::replace(&mut p.id, id.clone());
     p.footprint.name = to.into();
     s.update_saved_part(&was, |q| (q.id, q.footprint.name) = (id.clone(), to.into()));
@@ -608,10 +622,14 @@ cmd!(FOOTPRINT_RENAME, "footprint.rename", "Rename Footprint", "Rename a library
         for i in open_from(s, &path) {
             let p = &mut s.editing[i];
             let linked = changed.iter().any(|q| q.id == p.id);
-            if !p.footprint.name.eq_ignore_ascii_case(&old) || !(linked || p.id.eq_ignore_ascii_case(&id_of(&old))) { continue }
-            p.footprint.name = to.clone();
-            let id = p.id.clone();
-            if linked { s.update_saved_part(&id, |q| q.footprint.name = to.clone()) } else { rename_open(s, i, &to) }
+            if !p.footprint.name.eq_ignore_ascii_case(&old) || !(linked || is_footprint(&p.id)) { continue }
+            if linked {
+                p.footprint.name = to.clone();
+                let id = p.id.clone();
+                s.update_saved_part(&id, |q| q.footprint.name = to.clone());
+            } else {
+                rename_open(s, i, &to);
+            }
         }
         reload(s, &path, &changed);
         s.follow_models(moved);

@@ -70,7 +70,7 @@ pub(super) fn length_focus(ui: &mut Ui, label: &str, tip: &str, value: &mut Stri
 /// An angle in degrees counter-clockwise the tool uses, with a degree sign beside it. `hint` is
 /// what an empty box means.
 pub(super) fn angle(ui: &mut Ui, label: &str, tip: &str, value: &mut f64, hint: &str) -> bool {
-    let shown = format!("{}", (value * 1000.0).round() / 1000.0);
+    let shown = format!("{}", (*value * 1000.0).round() / 1000.0);
     let edited = rows::row(ui, label, tip, |ui| rows::field(ui, ("tool-angle", label), ui.available_width(), rows::Shown { value: &shown, hint, unit: "\u{b0}" }));
     let Some(a) = edited.as_deref().and_then(angle_value) else { return false };
     *value = a.rem_euclid(360.0);

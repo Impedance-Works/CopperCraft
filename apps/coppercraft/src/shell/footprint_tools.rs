@@ -233,27 +233,29 @@ impl Shell {
     }
 
     pub(super) fn fp_answer(&mut self, mut a: Ask) {
-        let id = footprint::id_of(&a.name);
-        let key = self.session.editing.iter().find(|p| p.id.eq_ignore_ascii_case(&id)).map(|p| p.key());
+        // Another library's footprint of the same name can be open too: only this library's own counts.
+        let id = footprint::open_id(&self.session, &a.which);
+        let key = self.session.editing.iter().find(|p| Some(&p.id) == id.as_ref()).map(|p| p.key());
         let with = |key: &str, v: &str| {
             let mut p = a.which.clone();
             p[key] = json!(v.trim());
             p
         };
         let done = match a.what {
-            What::Rename => self.engine("footprint.rename", with("to", &a.to)).map(|v| {
-                let new = footprint::id_of(v["footprint"].as_str().unwrap_or_default());
-                if let Some(from) = self.pn.fp_from.remove(&id) {
+            What::Rename => self.engine("footprint.rename", with("to", &a.to)).map(|_| {
+                let new = self.session.editing.iter().find(|p| Some(p.key()) == key).map(|p| p.id.clone());
+                let (Some(id), Some(new)) = (&id, new) else { return self.rebuild_docs() };
+                if let Some(from) = self.pn.fp_from.remove(id) {
                     self.pn.fp_from.insert(new.clone(), from);
                 }
-                if self.pn.fp_asked.remove(&id) {
+                if self.pn.fp_asked.remove(id) {
                     self.pn.fp_asked.insert(new.clone());
                 }
                 let shown = key.is_some_and(|k| self.docs.get(self.active).is_some_and(|d| matches!(&d.key, super::DocKey::Part(_, key) if *key == k)));
                 if shown && !self.home.active { self.lib_show(&new, DocKind::Pcb) } else { self.rebuild_docs() }
             }),
             What::Copy => self.engine("footprint.open", with("as", &a.to)).map(|v| self.lib_show(v["part"].as_str().unwrap_or_default(), DocKind::Pcb)),
-            What::Delete => self.fp_delete(&a, &id),
+            What::Delete => self.fp_delete(&a, id),
             What::InUse => {
                 self.pn_show_parts(&a.library, &a.parts);
                 Some(())
@@ -266,8 +268,7 @@ impl Shell {
     }
 
     /// Close the footprint if it is open, then take it out of its library.
-    fn fp_delete(&mut self, a: &Ask, id: &str) -> Option<()> {
-        let open = self.session.editing.iter().find(|p| p.id.eq_ignore_ascii_case(id)).map(|p| p.id.clone());
+    fn fp_delete(&mut self, a: &Ask, open: Option<String>) -> Option<()> {
         let shown = self.pe_active().is_some_and(|(p, _)| Some(&p.id) == open.as_ref());
         if let Some(open) = &open {
             self.engine("part.close", json!({"part": open}))?;
@@ -393,6 +394,34 @@ mod tests {
         let a = s.pn.fp_ask.take().unwrap();
         assert!(a.error.contains("used by A, B"), "{}", a.error);
         assert_eq!(tabs(&s), ["LAND Footprint"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rename_and_delete_act_on_the_tab_of_their_own_library() {
+        let (mut s, dir) = bench("own-library");
+        let mut twin = s.session.library.get("A").unwrap().clone();
+        twin.id = "TWIN".into();
+        twin.footprint.items.pop();
+        let team = dir.join("team.cclib");
+        coppercraft_parts::cclib::save(&team, &[twin]).unwrap();
+        s.session.run("library.add", json!({"path": team})).unwrap();
+        s.lib_edit_footprint("A");
+        s.lib_edit_footprint("TWIN");
+        let ids = |s: &Shell| s.session.editing.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&s), ["footprint:LAND", "footprint:LAND#2"]);
+        let team = team.display().to_string();
+        let ask = |what, name: &str| Ask::new(what, name, json!({"footprint": name, "library": team}), false, "team", &[]);
+        // A refused delete closes neither.
+        s.fp_answer(ask(What::Delete, "LAND"));
+        assert!(s.pn.fp_ask.take().is_some_and(|a| a.error.contains("used by TWIN")));
+        assert_eq!(ids(&s), ["footprint:LAND", "footprint:LAND#2"]);
+        let mut a = ask(What::Rename, "LAND");
+        a.to = "TEAM-LAND".into();
+        s.fp_answer(a);
+        assert!(s.pn.fp_ask.is_none());
+        assert_eq!(ids(&s), ["footprint:LAND", "footprint:TEAM-LAND"]);
+        assert_eq!(s.pe_active().unwrap().0.id, "footprint:TEAM-LAND", "the renamed tab stays in front");
         let _ = std::fs::remove_dir_all(dir);
     }
 
