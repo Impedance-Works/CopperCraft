@@ -45,6 +45,7 @@ impl Shell {
             yes: "Remove",
             run: remove_command(kind, i, None),
             reload: None,
+            other: None,
             then: None,
         });
     }
@@ -82,6 +83,7 @@ impl Shell {
             yes: "Delete File",
             run: remove_command(kind, i, Some(&file.path)),
             reload: None,
+            other: None,
             then: None,
         });
     }

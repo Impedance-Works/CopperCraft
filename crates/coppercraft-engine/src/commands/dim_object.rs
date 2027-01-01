@@ -59,7 +59,7 @@ fn apply(s: &Session, board: usize, d: &mut Dimension, look: Look) -> crate::Res
         d.layer = l;
     }
     if let Some(u) = look.unit {
-        d.unit = DimUnit::parse(&u).ok_or_else(|| Error::Refused(format!("unit `{u}` is not one (use mm, mil or in)")))?;
+        d.unit = DimUnit::parse(&u).ok_or_else(|| Error::Refused(format!("unit `{u}` is not one (use mm, cm, mil or in)")))?;
     }
     if let Some(f) = look.format {
         d.format = DimFormat::parse(&f).ok_or_else(|| Error::Refused(format!("format `{f}` is not one (use plain for the number alone, unit for `25.40 mm` or brackets for `25.40 (mm)`)")))?;

@@ -9,14 +9,21 @@
 //! that, and to a new number after.
 
 use super::{BOARD_FORMAT, PROJECT_FORMAT, SHEET_FORMAT};
+use crate::dimension::DimUnit;
 use crate::{Project, pcb, sch};
 
 /// `ccprj 2`: the font new text starts with.
 ///
 /// `ccprj 3`: the KiCad files it came from, and which of its 3D models are theirs.
+///
+/// `ccprj 4`: what an imported board calls the nets that CopperCraft names otherwise. Older versions
+/// refuse that line anyway; the number makes them say that a newer version is needed.
 pub(super) fn of_project(p: &Project) -> &'static str {
-    if p.kicad.is_some() || p.models.iter().any(|m| m.kicad.is_some()) {
+    if !p.net_names.is_empty() {
         return PROJECT_FORMAT;
+    }
+    if p.kicad.is_some() || p.models.iter().any(|m| m.kicad.is_some()) {
+        return "ccprj 3";
     }
     if p.font.is_default() { "ccprj 1" } else { "ccprj 2" }
 }
@@ -54,10 +61,14 @@ pub(super) fn of_sheet(s: &sch::Sheet) -> &'static str {
 ///
 /// `ccpcb 5`: length tuning patterns.
 ///
-/// `ccpcb 6`: board text with a width of its own.
+/// `ccpcb 6`: a dimension in centimetres, and board text with a width of its own.
 pub(super) fn of_board(b: &pcb::Board) -> &'static str {
-    let wide = |i: &pcb::Item| matches!(&i.kind, pcb::Kind::Text(t) if t.width.is_some());
-    if b.items.iter().chain(&b.shelved).any(|i| wide(i)) || b.components.iter().any(|c| c.footprint.items.iter().any(wide)) {
+    let new = |i: &pcb::Item| match &i.kind {
+        pcb::Kind::Dimension(d) => d.unit == DimUnit::Cm,
+        pcb::Kind::Text(t) => t.width.is_some(),
+        _ => false,
+    };
+    if b.items.iter().chain(&b.shelved).any(|i| new(i)) || b.components.iter().any(|c| c.footprint.items.iter().any(new)) {
         return BOARD_FORMAT;
     }
     if !b.tunings.is_empty() {

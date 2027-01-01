@@ -144,7 +144,7 @@ impl InteractivePair {
     }
 
     fn lane<'a>(&'a self, run: &Run, skip: &'a dyn Fn(&Ob) -> bool, walls: &'a [Wall]) -> Lane<'a> {
-        Lane { ix: &self.r.ix, layer: run.layer, width: run.width, gap: run.gap, infos: [&self.r.infos[run.layer], &self.neg_infos[run.layer]], nets: [self.pair.pos, self.pair.neg], skip, walls }
+        Lane { ix: &self.r.ix, layer: run.layer, width: run.width, gap: run.gap, infos: [&self.r.infos[run.layer], &self.neg_infos[run.layer]], nets: [self.pair.pos, self.pair.neg], skip, walls, sag: if run.round.is_some() { 1000 } else { 0 } }
     }
 
     /// Around everything, up to the first thing in the way, or through (by the mode).
@@ -238,7 +238,7 @@ impl InteractivePair {
         if let Some(l) = self.cache.borrow().get(&key) {
             return l.clone();
         }
-        let l = Rc::new(leads(&self.lane(run, way.skip, way.walls), ends, gather, hard));
+        let l = Rc::new(leads(&Lane { sag: 0, ..self.lane(run, way.skip, way.walls) }, ends, gather, hard));
         // Cut short, it is tried again on the next move.
         if !self.r.ix.spent() {
             self.cache.borrow_mut().insert(key, l.clone());
@@ -377,6 +377,9 @@ impl InteractivePair {
                 }
                 run.centre = search::dedup([base.clone(), found.path.clone(), into.map_or(vec![], |i| vec![i.g])].concat());
                 run.tail = into.cloned();
+                if self.opts.mode != Mode::Ignore {
+                    self.fit(&mut run, &lane);
+                }
                 let end = *found.path.last().unwrap_or(&start);
                 let good = turns(&run.centre) && self.check(&run, &lane, &placed);
                 if good && (found.reached || into.is_none()) {
@@ -496,11 +499,14 @@ impl InteractivePair {
             }
             Run { centre: search::dedup(c), tail: None, ..(*run).clone() }
         };
-        let fits = |r: &Run| turns(&r.centre) && self.check(r, lane, placed);
+        let fits = |r: &mut Run| {
+            self.fit(r, lane);
+            turns(&r.centre) && self.check(r, lane, placed)
+        };
         let head = |r: Run| Head { end: *r.centre.last().unwrap_or(&self.st.end), run: r, blocked: self.r.keys(&found.blockers), ..Default::default() };
         for k in (set_off..full.len()).rev() {
-            let whole = upto(k, 0.0);
-            if !fits(&whole) {
+            let mut whole = upto(k, 0.0);
+            if !fits(&mut whole) {
                 continue;
             }
             let (mut lo, mut hi, mut best) = (0.0, 1.0, whole);
@@ -510,8 +516,8 @@ impl InteractivePair {
                         break;
                     }
                     let t = (lo + hi) / 2.0;
-                    let r = upto(k, t);
-                    if fits(&r) { (lo, best) = (t, r) } else { hi = t }
+                    let mut r = upto(k, t);
+                    if fits(&mut r) { (lo, best) = (t, r) } else { hi = t }
                 }
             }
             return head(best);

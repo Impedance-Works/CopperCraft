@@ -118,8 +118,9 @@ cmd!(SELECT_NET_BY_LAYER, "pcb.tools.select_net_by_layer", "Select Net By Layer"
         Ok(json!({"net": name, "layer": label, "ids": ids}))
     });
 
-/// Per net: total routed length and its share on each layer, tracks, arcs and vias.
-fn length_rows(b: &pcb::Board, only: &[String]) -> Vec<Value> {
+/// Per net: total routed length and its share on each layer, tracks, arcs and vias, and the
+/// estimated time through them where the stack allows. With the rows, why any has no time.
+fn length_rows(b: &pcb::Board, only: &[String]) -> (Vec<Value>, Option<String>) {
     #[derive(Default)]
     struct Row {
         total: f64,
@@ -149,15 +150,30 @@ fn length_rows(b: &pcb::Board, only: &[String]) -> Vec<Value> {
         r.total += len;
         *r.layers.entry(l).or_default() += len;
     }
-    let mut out: Vec<(f64, Value)> = b.nets.iter().zip(rows).filter(|(n, r)| (only.is_empty() || only.contains(&n.name)) && (r.total > 0.0 || r.vias > 0)).map(|(n, r)| {
+    let listed: Vec<(usize, Row)> = rows.into_iter().enumerate().filter(|(i, r)| (only.is_empty() || only.contains(&b.nets[*i].name)) && (r.total > 0.0 || r.vias > 0)).collect();
+    let delays = coppercraft_drc::net_delays_each(b, listed.iter().map(|(i, _)| pcb::NetId(*i as u32)));
+    // Each reason once, with the nets it takes the time from.
+    let mut missing: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    let mut out: Vec<(f64, Value)> = listed.into_iter().zip(delays).map(|((i, r), delay)| {
+        let name = &b.nets[i].name;
         let layers: serde_json::Map<String, Value> = r.layers.iter().map(|(l, x)| (layer_label(b, *l), json!(mm(*x)))).collect();
-        (r.total, json!({"net": n.name, "length_mm": mm(r.total), "layers": layers, "tracks": r.tracks, "arcs": r.arcs, "vias": r.vias}))
+        let mut row = json!({"net": name, "length_mm": mm(r.total), "layers": layers, "tracks": r.tracks, "arcs": r.arcs, "vias": r.vias});
+        match delay {
+            Ok(d) => row["delay_ps"] = json!((d.ps * 1e3).round() / 1e3),
+            Err(why) => missing.entry(why).or_default().push(name),
+        }
+        (r.total, row)
     }).collect();
     out.sort_by(|x, y| y.0.total_cmp(&x.0));
-    out.into_iter().map(|(_, v)| v).collect()
+    let note = missing.into_iter().map(|(why, nets)| {
+        let more = nets.len().saturating_sub(5);
+        let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+        format!("no delay_ps for {}{more}: {why}", nets[..nets.len().min(5)].join(", "))
+    }).collect::<Vec<_>>().join("; ");
+    (out.into_iter().map(|(_, v)| v).collect(), (!note.is_empty()).then_some(note))
 }
 
-cmd!(NET_LENGTH_REPORT, "pcb.tools.net_length_report", "Net Length Report", "A table of routed length per net, longest first: the total in mm, how much of it runs on each layer, and its tracks, arcs and vias. Only nets with routing are listed; give `nets` to list some of them. The length adds up every track and arc. Length and Matched Lengths rules measure something else: the shortest way along the copper from pad to pad, via heights included, so loops and loose ends count here but not there.", edits: false, effect: Reads,
+cmd!(NET_LENGTH_REPORT, "pcb.tools.net_length_report", "Net Length Report", "A table of routed length per net, longest first: the total in mm, how much of it runs on each layer, and its tracks, arcs and vias, with `delay_ps`, the estimated signal time in picoseconds. Only nets with routing are listed; give `nets` to list some of them. The length adds up every track and arc. Length and Matched Lengths rules measure something else: the shortest way along the copper from pad to pad, via heights included, so loops and loose ends count here but not there. The time counts tracks at the speed of their layer and width and vias through the dielectrics between their layers, an estimate that ignores a via's own capacitance; a net whose time cannot be worked out (a dielectric without a Dk, say) is listed without `delay_ps`, and `delay_note` says why and how to fix it.", edits: false, effect: Reads,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -167,8 +183,12 @@ cmd!(NET_LENGTH_REPORT, "pcb.tools.net_length_report", "Net Length Report", "A t
         if let Some(n) = a.nets.iter().find(|n| b.net(n).is_none()) {
             return Err(Error::Refused(format!("no net {n} on the board (net names are case sensitive)")));
         }
-        let rows = length_rows(b, &a.nets);
-        Ok(json!({"board": a.board, "routed_nets": rows.len(), "nets": rows}))
+        let (rows, note) = length_rows(b, &a.nets);
+        let mut out = json!({"board": a.board, "routed_nets": rows.len(), "nets": rows});
+        if let Some(note) = note {
+            out["delay_note"] = json!(note);
+        }
+        Ok(out)
     });
 
 cmd!(EQUALIZE_NET_LENGTHS, "pcb.tools.equalize_net_lengths", "Equalize Net Lengths", "Bring routed nets (`nets`, or those of the selection) up to the length of the longest of them by adding accordion meanders to their straight tracks, as Interactive Length Tuning does one net at a time. `amplitude`, `spacing` and `corners` (\"rounded\" by default, \"45\" or \"mitered_lines\" for 45 degree lines, \"mitered_arcs\" or \"square\") are as there. A net with no room for meanders is reported in `short` with how much it still lacks: tune it by hand with Interactive Length Tuning (pcb.route.tune_length), after making room.", edits: true,
@@ -312,7 +332,7 @@ mod tests {
         let vbus = nets.iter().find(|n| n["net"] == "VBUS").unwrap();
         let total = vbus["length_mm"].as_f64().unwrap();
         let parts: f64 = vbus["layers"].as_object().unwrap().values().map(|x| x.as_f64().unwrap()).sum();
-        assert!((total - parts).abs() < 0.01 && vbus["vias"] == 2, "{vbus}");
+        assert!((total - parts).abs() < 0.01 && vbus["vias"] == 2 && vbus["delay_ps"].as_f64().is_some_and(|x| x > 0.0), "{vbus}");
         // Longest first.
         assert!(nets.windows(2).all(|w| w[0]["length_mm"].as_f64() >= w[1]["length_mm"].as_f64()));
         assert!(s.run("pcb.tools.net_length_report", json!({"nets": ["NOPE"]})).is_err());
@@ -325,6 +345,62 @@ mod tests {
             Ok(r) => assert!(!r["tuned"].as_array().unwrap().is_empty() || r["hint"].is_string(), "{r}"),
             Err(e) => assert!(e.to_string().contains("Interactive Length Tuning"), "{e}"),
         }
+    }
+
+    #[test]
+    fn net_length_report_without_a_dk_keeps_the_lengths() {
+        let mut s = usb_led();
+        let full = s.run("pcb.tools.net_length_report", json!({})).unwrap();
+        assert!(full.get("delay_note").is_none(), "{full}");
+        for l in &mut s.project.boards[0].stack.layers {
+            l.dielectric_constant = None;
+        }
+        let r = s.run("pcb.tools.net_length_report", json!({})).unwrap();
+        let (nets, was) = (r["nets"].as_array().unwrap(), full["nets"].as_array().unwrap());
+        assert_eq!(nets.len(), was.len(), "{r}");
+        assert!(nets.iter().zip(was).all(|(n, w)| n["length_mm"] == w["length_mm"] && n.get("delay_ps").is_none()), "{r}");
+        let note = r["delay_note"].as_str().unwrap();
+        assert!(note.contains("no delay_ps for ") && note.contains("has no Dk: set it with pcb.stackup.layer"), "{note}");
+    }
+
+    #[test]
+    fn one_net_without_a_delay_leaves_the_others_theirs() {
+        use coppercraft_model::Id;
+        use coppercraft_model::geom::{mm, pt};
+        use coppercraft_model::pcb::{Board, Item, Kind, Layer, LayerStack, Net, NetId, Pad, PadShape, StackKind, StackLayer, Via};
+        let row = |n| StackLayer { layer: Some(Layer::Copper(n)), name: format!("L{n}"), kind: StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
+        let diel = |i, dk| StackLayer { layer: None, name: format!("D{i}"), kind: StackKind::Dielectric, thickness: mm(0.2), material: String::new(), dielectric_constant: dk, ply: None, altium: None };
+        let pad = |x: f64, y: f64, layer: Layer| Kind::Pad(Pad { name: "1".into(), at: pt(mm(x), mm(y)), angle: 0.0, layer, shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None });
+        let track = |layer: u8, a: (f64, f64), b: (f64, f64)| Kind::Track { layer: Layer::Copper(layer), a: pt(mm(a.0), mm(a.1)), b: pt(mm(b.0), mm(b.1)), width: mm(0.2) };
+        let via = Kind::Via(Via { at: pt(mm(5.0), mm(5.0)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(3), mask: Default::default() });
+        let list = vec![
+            (0u32, pad(0.0, 0.0, Layer::Copper(0))),
+            (0, pad(10.0, 0.0, Layer::Copper(0))),
+            (0, track(0, (0.0, 0.0), (10.0, 0.0))),
+            (1, pad(0.0, 5.0, Layer::Copper(0))),
+            (1, pad(10.0, 5.0, Layer::Copper(3))),
+            (1, track(0, (0.0, 5.0), (5.0, 5.0))),
+            (1, via),
+            (1, track(3, (5.0, 5.0), (10.0, 5.0))),
+        ];
+        let mut s = usb_led();
+        // A via through D1, whose Dk is not given; TOP stays on D0, which is.
+        s.project.boards[0] = Board {
+            nets: vec![Net { name: "TOP".into() }, Net { name: "THROUGH".into() }],
+            stack: LayerStack { layers: vec![row(0), diel(0, Some(4.2)), row(1), diel(1, None), row(2), diel(2, Some(4.2)), row(3)] },
+            items: list.into_iter().enumerate().map(|(i, (net, kind))| Item { id: Id(i as u64 + 1), origin: None, net: Some(NetId(net)), kind }.into()).collect(),
+            ..Default::default()
+        }.into();
+        let r = s.run("pcb.tools.net_length_report", json!({})).unwrap();
+        let row = |r: &Value, n: &str| r["nets"].as_array().unwrap().iter().find(|x| x["net"] == n).unwrap().clone();
+        assert!(row(&r, "THROUGH").get("delay_ps").is_none() && (row(&r, "THROUGH")["length_mm"].as_f64().unwrap() - 10.0).abs() < 0.01, "{r}");
+        let note = r["delay_note"].as_str().unwrap();
+        assert!(note.starts_with("no delay_ps for THROUGH: dielectric \"D1\" has no Dk"), "{note}");
+        s.project.boards[0].stack.layers[3].dielectric_constant = Some(4.2);
+        let full = s.run("pcb.tools.net_length_report", json!({})).unwrap();
+        assert_eq!(row(&r, "TOP"), row(&full, "TOP"), "{r} {full}");
+        assert_eq!(row(&r, "THROUGH")["length_mm"], row(&full, "THROUGH")["length_mm"]);
+        assert!(row(&full, "THROUGH")["delay_ps"].as_f64().is_some_and(|x| x > 0.0), "{full}");
     }
 
     #[test]

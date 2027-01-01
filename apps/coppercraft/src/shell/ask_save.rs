@@ -729,6 +729,48 @@ mod tests {
     }
 
     #[test]
+    fn locks_on_two_files_are_listed_and_esc_cancels_the_question() {
+        let root = temp("open-locks");
+        let ctx = egui::Context::default();
+        let mut shell = kicad_shell(&ctx, &root, "A");
+        edit(&mut shell.session);
+        shell.session.run("pcb.impedance.profile", json!({"name": "50R", "target": 50})).unwrap();
+        for name in ["A.kicad_pcb", "A.ccset"] {
+            std::fs::write(root.join("A").join(format!("~{name}.lck")), "").unwrap();
+        }
+        let before = files(&root);
+        let heard = hear_save(&mut shell);
+        assert!(shell.ask_save.open, "the Save window opens");
+        continue_into_kicad(&ctx, &mut shell);
+        finish(&ctx, &mut shell);
+        assert_eq!(heard.get(), None, "the save waits for the open files' answer");
+        assert_eq!(shell.asking(), Some("KiCad Files Are Open"));
+        confirm_frame(&ctx, &mut shell, vec![]);
+        let seen = confirm_frame(&ctx, &mut shell, vec![]);
+        for want in ["A.kicad_pcb", "A.ccset", "their lock files", "close them in KiCad", "Save Anyway"] {
+            assert!(seen.iter().any(|t| t.0.contains(want)), "{want} in {seen:?}");
+        }
+        assert!(!seen.iter().any(|t| t.0.contains("even_if_open")), "a parameter name is shown to the person: {seen:?}");
+        let key = Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        confirm_frame(&ctx, &mut shell, vec![key]);
+        assert_eq!(shell.asking(), None, "Esc closes the question");
+        assert_eq!(heard.get(), Some(false), "Esc does not save");
+        assert_eq!(files(&root), before, "Esc wrote nothing");
+        assert!(shell.ask_save.answer_for(&shell.session).is_none(), "Esc records no answer");
+
+        let heard = hear_save(&mut shell);
+        assert!(shell.ask_save.open, "the Save window asks again");
+        continue_into_kicad(&ctx, &mut shell);
+        finish(&ctx, &mut shell);
+        assert_eq!(shell.asking(), Some("KiCad Files Are Open"));
+        confirm_click(&ctx, &mut shell, "Save Anyway");
+        finish(&ctx, &mut shell);
+        assert_eq!(heard.get(), Some(true), "Save Anyway saves");
+        assert_ne!(files(&root), before, "the KiCad files were written");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn save_into_the_kicad_files_writes_them_and_tells_the_caller() {
         let root = temp("kicad");
         let ctx = egui::Context::default();
