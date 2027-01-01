@@ -115,7 +115,8 @@ fn add_new_lines(saved: &str, parts: &[Part]) -> String {
 
 #[test]
 fn built_in_ids_stay_put() {
-    let parts = Library::default().parts;
+    let mut parts = Library::default().parts;
+    parts.extend_from_slice(coppercraft_parts::generics::later());
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(LIST);
     let saved = std::fs::read_to_string(&path).unwrap();
     if std::env::var("COPPERCRAFT_WRITE_BUILTIN_IDS").is_ok_and(|v| v == "1") {
