@@ -55,7 +55,7 @@ fn as_read(was: &Item, now: &Item, r: &Record, kept: &mut BTreeSet<String>) -> I
 
 /// The object `was`, which record `r` gives today, as revision `rev` of the import read it, to
 /// compare `now` with. None when that is the same, and an error when `now` cannot be compared.
-pub(super) fn as_imported(was: &Item, now: &Item, r: &Record, rev: u32, kept: &mut BTreeSet<String>) -> Result<Option<Item>, String> {
+pub(super) fn as_imported(was: &Item, now: &Item, r: &Record, rev: u32, templated: bool, kept: &mut BTreeSet<String>) -> Result<Option<Item>, String> {
     if rev < crate::sch::POINTS_REV && let Some((fewer, all)) = with_fewer_points(was, r) {
         if line(&fewer.kind) != line(&now.kind) {
             return Err(format!("a wire of {all} points was changed here, but an older CopperCraft did not read all of them. The SchDoc keeps its own: import it again, then change it"));
@@ -64,7 +64,9 @@ pub(super) fn as_imported(was: &Item, now: &Item, r: &Record, rev: u32, kept: &m
         return Ok(Some(fewer));
     }
     let mut read = (rev < crate::sch::LOOKS_REV).then(|| as_read(was, now, r, kept));
-    if rev < crate::sch::FRAMES_REV && matches!(was.kind, Kind::TextFrame(_)) {
+    // A template's frame that is one here was given its box again, with all of it read.
+    let boxed_again = templated && matches!(now.kind, Kind::TextFrame(_));
+    if rev < crate::sch::FRAMES_REV && !boxed_again && matches!(was.kind, Kind::TextFrame(_)) {
         read = Some(without_box(read.unwrap_or_else(|| was.clone()), now, r));
     }
     Ok(read)

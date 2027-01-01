@@ -71,7 +71,6 @@ fn own_settings(board: &Board, p: &Pour, net: Option<NetId>) -> Option<String> {
     let own: Vec<String> = [
         s.clearance.filter(|c| gap.map_or(*c != rules.clearance, |g| *c > g)).map(|c| mm("clearance", c)),
         s.edge_clearance.filter(|c| *c != rules.edge_clearance).map(|c| mm("clearance to the board edge", c)),
-        s.min_width.filter(|w| *w != rules.min_width).map(|w| mm("smallest width", w)),
         differs(s.pads, &[Joins::Pad, Joins::SmdPad]).then(|| "pad connection".into()),
         differs(s.vias, &[Joins::Via]).then(|| "via connection".into()),
     ].into_iter().flatten().collect();

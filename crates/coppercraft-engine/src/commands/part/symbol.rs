@@ -8,7 +8,7 @@ pub(super) fn all() -> Vec<&'static Command> {
 
 // ---- symbol
 
-cmd!(PART_PIN_ADD, "part.pin.add", "Place Pin", "Add a pin to an open part's symbol. `at` is the electrical end where wires connect; `side` (left, right, top, bottom) or `angle` says which way the pin points out of the body (0 right, 90 up, 180 left, 270 down). `number` (not empty) defaults to the next free number (`increment`, a non-zero step from the highest pin number, default 1; negative counts down from the lowest); `type` is in, out, bidir, power, passive (default), open_collector, open_emitter or hiz; `length` defaults to 200 mil; `hidden` hides a pin (such as a supply pin joined by name). `unit` (from 1) puts it on that unit of a multi-unit part.", edits: true,
+cmd!(PART_PIN_ADD, "part.pin.add", "Place Pin", "Add a pin to an open part's symbol. `at` is the electrical end where wires connect; `side` (left, right, top, bottom) or `angle` says which way the pin points out of the body (0 right, 90 up, 180 left, 270 down). `number` (not empty) defaults to the next free number (`increment`, a non-zero step from the highest pin number, default 1; negative counts down from the lowest); `type` is in, out, bidir, power, passive (default), open_collector, open_emitter or hiz; `length` defaults to 200 mil; `hidden` hides a pin (such as a supply pin joined by name; a hidden pin named only digits joins no net by name on a sheet made here). `unit` (from 1) puts it on that unit of a multi-unit part.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "at": ["-300mil", "0mil"], "side": "left", "name": "A", "type": "passive"}),
     run: |s, v| {
         #[derive(Deserialize)]

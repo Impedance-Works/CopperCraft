@@ -43,7 +43,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         "sch.component.not_on_board" => Some(const { &[
             p("designators", Kind::Any, true, "List of designators of parts not on the board."),
             p("clear", Kind::Yes, false, "Put the parts back on the board; default false."),
-            p("type", Kind::Text, false, "Component type to set, such as Graphical or Mechanical."),
+            p("type", Kind::Text, false, "Component type to set: Graphical (no BOM, not on the board) or Mechanical (in the BOM, not on the board)."),
         ] }),
         "sch.update_from_pcb" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),
@@ -317,6 +317,20 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("entry", Kind::Whole, true, "Zero-based index of the entry."),
             p("name", Kind::Text, false, "New entry name."),
             p("io", Kind::Choice(&["unspecified", "output", "input", "bidirectional", "off_sheet"]), false, "New direction."),
+        ] }),
+        "sch.sheet_entry.move" => Some(const { &[
+            p("sheet", Kind::Whole, true, "Sheet index."),
+            p("id", Kind::Whole, true, "Object id of the sheet symbol."),
+            p("entry", Kind::Text, true, "Name of the entry to move."),
+            p("index", Kind::Whole, false, "Zero-based index of the entry, for when two share the name; default the first with that name."),
+            p("side", Kind::Choice(&["left", "right", "top", "bottom"]), true, "Side of the symbol the entry moves to."),
+            p("offset", Kind::Length, true, "Distance from the symbol's top along a side, or from its left edge on top or bottom."),
+        ] }),
+        "sch.sheet_entry.remove" => Some(const { &[
+            p("sheet", Kind::Whole, true, "Sheet index."),
+            p("id", Kind::Whole, true, "Object id of the sheet symbol."),
+            p("entry", Kind::Text, true, "Name of the entry to remove."),
+            p("index", Kind::Whole, false, "Zero-based index of the entry, for when two share the name; default the first with that name."),
         ] }),
         "sch.design.synchronize_sheet_entries_and_ports" => Some(const { &[
             p("sheet", Kind::Whole, false, "Sheet index to limit to."),

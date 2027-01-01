@@ -1005,7 +1005,7 @@ fn add(doc: &mut SchDoc, old: &[Record], kids: &[Vec<usize>], refs: &[(usize, &I
         return Ok(());
     }
     if let Kind::CompileMask { a, b } = it {
-        let mut r = super::new::mask_record(*a, *b);
+        let mut r = super::new::mask_record(*a, *b, &coppercraft_model::sch::Style::default());
         fresh(&mut r, ids, seed);
         doc.header.records.push(r);
         return Ok(());
@@ -1226,6 +1226,13 @@ pub(crate) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
     let mut reference = crate::sch::sheet(&mut scratch, doc, file, &mut vec![]);
     // As the import did: a path to another folder is not in the project, and is no edit.
     coppercraft_model::altium_link::plain_symbols(&mut reference, &BTreeMap::new());
+    let older = (1..crate::sch::SPECIAL_REV).contains(&sheet.imported);
+    let adjusted = older.then(|| {
+        let mut s = sheet.clone();
+        crate::sch::sheet_specials(&mut s, &reference, imported);
+        s
+    });
+    let sheet = adjusted.as_ref().unwrap_or(sheet);
     report.warnings.extend(sheet_warnings(file, sheet));
     let key = |it: &Item| match &it.origin {
         Some(Origin { file: f, stream, index }) if f == file => Some((stream.clone(), *index as usize)),
@@ -1242,6 +1249,7 @@ pub(crate) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
         }
     }
     let before = doc.header.records.clone();
+    let template = crate::sch::of_template(&before[1..]);
     let mut seen = BTreeSet::new();
     let mut stuck: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     let mut kept = BTreeSet::new();
@@ -1339,7 +1347,7 @@ pub(crate) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
             report.warnings.push(still_the_old(file, c, "no part can be drawn anew in a sheet whose harness records point at other objects"));
             continue;
         }
-        let as_read = if k.0 == "FileHeader" { older::as_imported(was, it, &doc.objects()[k.1], sheet.imported, &mut kept) } else { Ok(None) };
+        let as_read = if k.0 == "FileHeader" { older::as_imported(was, it, &doc.objects()[k.1], sheet.imported, template.contains(&(k.1 as u32)), &mut kept) } else { Ok(None) };
         let was = match &as_read {
             Ok(older) => older.as_ref().unwrap_or(was),
             Err(why) => {
@@ -1448,7 +1456,6 @@ pub(crate) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
             *map.entry("FileHeader".into()).or_default() += n;
         }
     }
-    let template = crate::sch::of_template(&before[1..]);
     let lies: BTreeMap<(String, usize), usize> = older::order(&reference.items, sheet.imported, &template).enumerate().filter_map(|(n, it)| Some((key(it)?, n))).collect();
     let restacked = super::stacking::changed(&sheet.items, |n, it| key(it).filter(|_| !again.contains_key(&n)).and_then(|k| lies.get(&k).copied()));
     if !restacked.is_empty() {

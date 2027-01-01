@@ -11,7 +11,7 @@ pub(crate) fn object_id(stream: &str) -> &'static str {
         "Pads6" => "Pad",
         "Fills6" => "Fill",
         "Texts6" => "Text",
-        "Regions6" => "Region",
+        "Regions6" | "ShapeBasedRegions6" => "Region",
         "ComponentBodies6" => "ComponentBody",
         "Components6" => "Component",
         _ => "",
@@ -30,6 +30,9 @@ pub(super) fn remove_at<T>(v: &mut Vec<T>, gone: &BTreeSet<usize>) {
 /// Header counts follow when the document is encoded.
 pub(super) fn delete(doc: &mut PcbDoc, stream: &str, idx: &[usize]) {
     let gone: BTreeSet<usize> = idx.iter().copied().collect();
+    // A region in both streams is one object: its information is numbered once, with the shape
+    // based stream, which deletes after Regions6.
+    let paired = stream == "Regions6" && !doc.shape_regions().is_empty();
     match stream {
         "Tracks6" => remove_at(doc.tracks_mut(), &gone),
         "Arcs6" => remove_at(doc.arcs_mut(), &gone),
@@ -48,7 +51,9 @@ pub(super) fn delete(doc: &mut PcbDoc, stream: &str, idx: &[usize]) {
         }
         _ => return,
     }
-    close_up(doc, object_id(stream), &gone);
+    if !paired {
+        close_up(doc, object_id(stream), &gone);
+    }
 }
 
 /// Records `gone` of kind `object` ("Track", "Rule") were removed: give every record that names

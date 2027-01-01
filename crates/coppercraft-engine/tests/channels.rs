@@ -967,7 +967,7 @@ fn constraints_that_leave_a_net_still_in_use_are_named() {
     let r = update(&mut s);
     assert_eq!((class(&s, "Power"), scope(&s, "Supply").as_str()), (vec!["VCCA".to_string()], "InNet('VCCA')"), "{r}");
     let w = warnings(&r);
-    assert!(w.len() == 1 && ["class Power", "rule Supply", "VCCA but not A, which R5.2 is on", "add A to the class", "rules.set"].iter().all(|t| w[0].contains(t)), "{w:?}");
+    assert!(w.len() == 1 && ["class Power", "rule Supply", "VCCA but not A, which Pad R5-2 is on", "add A to the class", "rules.set"].iter().all(|t| w[0].contains(t)), "{w:?}");
     assert_eq!(warnings(&update(&mut s)), [""; 0]);
 }
 

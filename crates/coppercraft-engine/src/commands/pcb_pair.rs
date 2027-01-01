@@ -3,7 +3,7 @@
 
 use super::board::{LayerArg, layer};
 use super::design::board_pad;
-use super::pcb_route::{blocked, layer_name, mm, repour_crossed, via_size};
+use super::pcb_route::{blocked, blocked_message, layer_name, mm, repour_crossed, via_size};
 use super::{Len, P, board_mut, parse_len};
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::geom::Point;
@@ -168,6 +168,8 @@ struct Steer {
     ground_vias: bool,
     #[serde(default)]
     partial: bool,
+    #[serde(default)]
+    straight_on: bool,
 }
 
 impl Steer {
@@ -284,7 +286,7 @@ fn crossed(b: &pcb::Board, pair: &coppercraft_route::Pair, starts: [Point; 2], e
     }
     let pad = |at: Point, net: pcb::NetId| {
         let part = b.components.iter().find_map(|c| c.footprint.items.iter().find_map(|i| match &i.kind {
-            pcb::Kind::Pad(p) if p.net.or(i.net) == Some(net) && c.placement.apply(p.at) == at => Some(format!("{}.{}", c.designator, p.name)),
+            pcb::Kind::Pad(p) if p.net.or(i.net) == Some(net) && c.placement.apply(p.at) == at => Some(coppercraft_drc::names::pad_name(&c.designator, &p.name)),
             _ => None,
         }));
         format!("{} ({})", part.unwrap_or_else(|| format!("the pad at {}", mm(at))), b.net_name(net).unwrap_or("?"))
@@ -335,7 +337,7 @@ fn through(b: &pcb::Board, r: &mut InteractivePair, a: &Steer) -> Result<Went> {
         }
         let last = r.aim(at);
         if !last.reached && !a.partial {
-            let by = blocked(b, &last.blocked);
+            let by = blocked_message(b, &last.blocked);
             if by.is_empty() && let Some(why) = crossed(b, r.pair(), last.starts, r.lands_at(at)) {
                 return Err(Error::Refused(format!("pair {} could not reach {what} on {}: {why}", r.pair().name, layer_name(b, last.layer))));
             }
@@ -372,6 +374,7 @@ fn steer(s: &mut Session, a: Steer) -> Result<Value> {
         gather: a.gather.map(|w| w.0),
         arc_radius: a.arc_radius.map(|w| w.0),
         ground_vias: a.ground_vias,
+        straight_on: a.straight_on,
     };
     let mut r = InteractivePair::start(b, &start_of(b, &a)?, l, opts).map_err(Error::Refused)?;
     let Went { stuck, found } = through(b, &mut r, &a)?;
@@ -449,7 +452,7 @@ fn lay(s: &mut Session, board: usize, pair: &coppercraft_route::Pair, out: &Pair
     }))
 }
 
-cmd!(PCB_ROUTE_DIFF_PAIR, "pcb.route.diff_pair", "Interactive Differential Pair Routing", "Route a differential pair (USB D+ and D-) the way a person steers it with the mouse: both tracks go together from `from` to each of `to_points` in turn, at the width and gap the pair's rule or impedance profile gives on each layer. `from` is a pad (\"J1.2\"), both pads, a part (\"J1\"), or a point [x, y] on a pad, a via or the end of an unfinished pair, so a pair stopped half way can be carried on. A stop is a point (a corner), a pad or part to finish on, \"via\" to drop two vias together and carry on one layer down (\"via:bottom\" names the layer), \"flip\" to put the bend at the other end, \"back\" to take the last corner or layer change back, or \"auto\" before the pad or part to finish on: the pair then finds its own way there over the whole board, changing layer where it must and as thin and with vias as small as its rules allow where it does not fit otherwise, and `found` gives the stops it took, to use or change in another call. The vias go where the pair is on its way to the point before them. A setting may also be a stop and holds from there on: \"width:0.2mm\", \"gap:0.15mm\", \"via_size:0.45mm/0.2mm\", \"via_spacing:0.6mm\", \"gather:1mm\" (how far from the pads the two tracks come together), \"mode:shove\", \"corner:arc45\", \"ground_vias:on\"; the same names set them from the start. `mode` is walkaround, shove, hug_push (around things, pushing only where there is no way around), stop or ignore (straight over other copper, which `blocked` then names). With `partial` a stop that cannot be reached is taken as far as it goes, and the next tried from there, instead of refused. The result has both lengths, the mismatch, the impedance against its target, how far the two run apart at pads and vias, `ends`, where to carry on from, in `thin` each stretch it laid thinner than its layer's usual width on its own (unless `width` or a \"width:\" stop asked for it), with layer, width, length, from and to, and in `warnings` the sizes asked for that a rule does not allow. Before it stays, the whole pair and all it pushed are checked against the board: a clearance, a short or an open end refuses it and changes nothing. Without `to_points`, but with `to`, it routes from part to part by itself, as pcb.route.auto_route.pair does.", edits: true,
+cmd!(PCB_ROUTE_DIFF_PAIR, "pcb.route.diff_pair", "Interactive Differential Pair Routing", "Route a differential pair (USB D+ and D-) the way a person steers it with the mouse: both tracks go together from `from` to each of `to_points` in turn, at the width and gap the pair's rule or impedance profile gives on each layer. `from` is a pad (\"J1.2\"), both pads, a part (\"J1\"), or a point [x, y] on a pad, a via or the end of an unfinished pair, so a pair stopped half way can be carried on: it keeps the width and gap those tracks have, unless `width` or `gap` is given. A stop is a point (a corner), a pad or part to finish on, \"via\" to drop two vias together and carry on one layer down (\"via:bottom\" names the layer), \"flip\" to put the bend at the other end (with `straight_on` true, as the app routes by hand, each leg carries straight on from the one before where it can, and a flip is for the next corner only), \"back\" to take the last corner or layer change back, or \"auto\" before the pad or part to finish on: the pair then finds its own way there over the whole board, changing layer where it must and as thin and with vias as small as its rules allow where it does not fit otherwise, and `found` gives the stops it took, to use or change in another call. The vias go where the pair is on its way to the point before them. A setting may also be a stop and holds from there on: \"width:0.2mm\", \"gap:0.15mm\", \"via_size:0.45mm/0.2mm\", \"via_spacing:0.6mm\", \"gather:1mm\" (how far from the pads the two tracks come together), \"mode:shove\", \"corner:arc45\", \"ground_vias:on\"; the same names set them from the start. `mode` is walkaround, shove, hug_push (around things, pushing only where there is no way around), stop or ignore (straight over other copper, which `blocked` then names). With `partial` a stop that cannot be reached is taken as far as it goes, and the next tried from there, instead of refused. The result has both lengths, the mismatch, the impedance against its target, how far the two run apart at pads and vias, `ends`, where to carry on from, in `thin` each stretch it laid thinner than its layer's usual width on its own (unless `width` or a \"width:\" stop asked for it), with layer, width, length, from and to, and in `warnings` the sizes asked for that a rule does not allow. Before it stays, the whole pair and all it pushed are checked against the board: a clearance, a short or an open end refuses it and changes nothing. Without `to_points`, but with `to`, it routes from part to part by itself, as pcb.route.auto_route.pair does.", edits: true,
     example: json!({"board": 0, "from": "J1", "to_points": [["12mm", "8mm"], "via:bottom", ["20mm", "8mm"], "via:top", "U1"], "pair": "D", "mode": "walkaround"}),
     run: |s, v| {
         if v.get("to_points").is_none() && v.get("to").is_some() {

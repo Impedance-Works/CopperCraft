@@ -87,7 +87,7 @@ pub fn sections(params: &[Param]) -> String {
 
 /// The project file `bytes` with the levels and matrix set in `params` written into their lines.
 /// Every other byte is kept. What the project leaves at its default is not written over a file that
-/// says otherwise: the names of those kinds come back, to warn about. A matrix row still at Altium's
+/// says otherwise: the names of those kinds come back, to warn about. A matrix cell still at Altium's
 /// default is nobody's choice, so it is not one of them.
 pub fn patch(bytes: &[u8], params: &[Param]) -> (Vec<u8>, Vec<&'static str>) {
     let o = ErcOptions::from_params(params);
@@ -115,7 +115,7 @@ pub fn patch(bytes: &[u8], params: &[Param]) -> (Vec<u8>, Vec<&'static str>) {
         let (at, prefix) = if section.eq_ignore_ascii_case(LEVELS) { (0, "Type") } else if section.eq_ignore_ascii_case(MATRIX) { (1, "L") } else { (2, "") };
         let entry = line.split_once('=').filter(|_| at < 2).and_then(|(k, v)| Some((k, v.trim(), numbered(k, prefix)?)));
         let new = entry.and_then(|(k, was, n)| {
-            let set = if at == 0 { levels.remove(&n) } else { rows.remove(&n).filter(|r| matrix_set || same_row(r, was) || !same_row(&stock[usize::from(n) - 1], was) && { left.push("the connection matrix"); false }) };
+            let set = if at == 0 { levels.remove(&n) } else { rows.remove(&n).filter(|r| matrix_set || same_row(r, was) || chosen(r, was, &stock[usize::from(n) - 1]) && { left.push("the connection matrix"); false }) };
             if set.is_none() && at == 0 && let Some(kind) = KINDS.iter().find(|x| x.altium == n) && level(was).is_some_and(|l| l != kind.level.unwrap_or(Level::Error)) {
                 left.push(kind.name);
             }
@@ -164,6 +164,12 @@ fn same_row(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
 }
 
+/// Whether `was` differs from `r` at a cell that is not at Altium's stock: a choice of the file.
+fn chosen(r: &str, was: &str, stock: &str) -> bool {
+    let cell = |s: &str, i: usize| s.as_bytes().get(i).map(|c| c.to_ascii_uppercase());
+    (0..r.len().max(was.len()).max(stock.len())).any(|i| cell(r, i) != cell(was, i) && cell(was, i) != cell(stock, i))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,15 +207,34 @@ mod tests {
         assert_eq!(set, [("Type9", Level::Fatal), ("connection_problem", Level::NoReport), ("duplicate_nets", Level::Fatal), ("net_short", Level::NoReport), ("unannotated", Level::Error)]);
         assert_eq!((o.matrix[0][0], o.matrix[0][16], o.matrix[1][2]), (Level::Warning, Level::Fatal, Level::Warning));
         // A file with neither section gets the defaults. Altium's own levels store nothing, and its
-        // matrix is kept: it says nothing of an open supply pin, where ours warns.
+        // matrix is kept: it says nothing of an open supply pin, where ours warns, and it warns of
+        // an IO pin on a supply, where ours does not.
         assert_eq!(opened(b"[Design]\nVersion=1.0\n"), ErcOptions::default());
         let mut stock = ErcOptions::default();
         stock.set_slots(7, UNCONNECTED, Level::NoReport);
+        stock.set_pins(PinType::Io, PinType::Power, Level::Warning);
         let was = file("\n", "Type1=1\nType12=2\nType14=1\nType59=0\n", "NNNNNNNNNNNWNNNWW");
-        assert_eq!(opened(&was), stock);
-        assert_eq!(opened(&was).pins(PinType::Power, PinType::Power), Level::NoReport);
+        let read = opened(&was);
+        assert_eq!(read, stock);
+        assert_eq!(read.pins(PinType::Io, PinType::Power), Level::Warning);
+        assert_eq!(read.pins(PinType::Power, PinType::Power), Level::NoReport);
         // A project imported before that cell differed stores no matrix: the file's stays, unremarked.
         assert_eq!(patch(&was, &[]), (was.clone(), vec![]));
+    }
+
+    #[test]
+    fn a_file_that_only_keeps_altiums_io_power_default_is_not_remarked() {
+        // A file exported here before the default changed holds IO against Power at Altium's Warning.
+        let mut o = ErcOptions::default();
+        o.set_pins(PinType::Io, PinType::Power, Level::Warning);
+        let was = sections(&params(&o)).into_bytes();
+        let (now, left) = patch(&was, &[]);
+        assert_eq!(now, was);
+        assert!(!left.contains(&"the connection matrix"), "{left:?}");
+        // A cell the file chose elsewhere is still named.
+        o.set_pins(PinType::Passive, PinType::Passive, Level::Error);
+        let was = sections(&params(&o)).into_bytes();
+        assert!(patch(&was, &[]).1.contains(&"the connection matrix"));
     }
 
     #[test]

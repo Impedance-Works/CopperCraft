@@ -8,7 +8,7 @@ use coppercraft_model::sch::*;
 use crate::pictures;
 use coppercraft_model::pcb::TextFont;
 use coppercraft_model::{Param, Project};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 fn c(r: &Record, k: &str) -> i64 {
     r.coord(k).map(mil_e5_to_nm).unwrap_or(0)
@@ -309,11 +309,15 @@ pub(crate) const PAPER_COLOR: i64 = 16_317_695;
 /// Bumped when the importer starts keeping something write-back would otherwise remove or move
 /// (1: a sheet's pictures, `=CurrentDate` and `=CurrentTime`; a board's courtyards on Mechanical
 /// 15 and 16, which change places when a part is on the bottom; 2: see [`LOOKS_REV`]; 3: see [`NAMES_REV`];
-/// 4: see [`PAPER_REV`]; 5: see [`POINTS_REV`]; 6: see [`TEMPLATE_REV`]).
+/// 4: see [`PAPER_REV`]; 5: see [`POINTS_REV`]; 6: see [`TEMPLATE_REV`]); 7 is taken by another
+/// branch; 8: see [`SPECIAL_REV`]; 9: see [`FRAMES_REV`]).
 pub(crate) const IMPORT_REV: u32 = FRAMES_REV;
 /// The [`IMPORT_REV`] from which a template's text frames and notes keep their boxes, and whether
 /// a frame wraps and clips is read.
-pub(crate) const FRAMES_REV: u32 = TEMPLATE_REV + 1;
+pub(crate) const FRAMES_REV: u32 = SPECIAL_REV + 1;
+/// The [`IMPORT_REV`] from which special strings such as `=Title` and `=ProjectName` stay as typed
+/// in free texts and in a part's own texts. 7 is taken by another branch.
+pub const SPECIAL_REV: u32 = 8;
 /// The [`IMPORT_REV`] from which a sheet's template lies under what was drawn on the sheet, as in
 /// the file, and not over it.
 pub(crate) const TEMPLATE_REV: u32 = POINTS_REV + 1;
@@ -331,7 +335,7 @@ pub(crate) const LOOKS_REV: u32 = 2;
 
 /// Altium's special strings: a text that is `=Name` shows the sheet's parameter Name, else the
 /// project's (names in any case), or `*` when there is none, as Altium does.
-fn special(t: &str, sheet: &[Param], project: &[Param], file: &str, project_name: &str) -> String {
+pub(crate) fn special(t: &str, sheet: &[Param], project: &[Param], file: &str, project_name: &str) -> String {
     let Some(name) = t.strip_prefix('=').filter(|n| !n.is_empty() && !n.contains(' ')) else { return t.to_string() };
     // Altium stores `*` for a field it fills in when it prints (document and project names), so that is not an answer.
     let find = |ps: &[Param]| ps.iter().find(|p| p.name.eq_ignore_ascii_case(name) && p.value != "*").map(|p| p.value.clone());
@@ -341,6 +345,41 @@ fn special(t: &str, sheet: &[Param], project: &[Param], file: &str, project_name
         .or_else(|| name.eq_ignore_ascii_case("ProjectName").then(|| project_name.to_string()))
         // Altium fills the date and time in when it prints, so they stay a special string to resolve then.
         .unwrap_or_else(|| if coppercraft_model::params::live(name).is_some() { t.to_string() } else { "*".into() })
+}
+
+/// Give `was`, a sheet imported before [`SPECIAL_REV`], the special strings that `fresh` has where
+/// `was` holds exactly the words the older import made of them: no edit made here. A text that is
+/// anything else stays the change somebody made.
+pub fn sheet_specials(was: &mut Sheet, fresh: &Sheet, project: &Project) {
+    let pname = if project.name.is_empty() { String::new() } else { format!("{}.PrjPcb", project.name) };
+    let file = fresh.file.as_str();
+    let items: HashMap<(&str, u32), &Item> = fresh.items.iter().filter_map(|i| Some(((i.origin.as_ref()?.stream.as_str(), i.origin.as_ref()?.index), &**i))).collect();
+    for it in &mut was.items {
+        let Some(f) = it.origin.as_ref().and_then(|o| items.get(&(o.stream.as_str(), o.index))).copied() else { continue };
+        match (&mut it.kind, &f.kind) {
+            (Kind::Text(a), Kind::Text(b)) => {
+                if a.text == special(&b.text, &fresh.params, &project.params, file, &pname) {
+                    a.text.clone_from(&b.text);
+                }
+            }
+            (Kind::Text(a), Kind::TextFrame(b)) => {
+                // A template's frame, which the older import made into plain text.
+                if a.text == special(&b.text, &fresh.params, &project.params, file, &pname) {
+                    a.text.clone_from(&b.text);
+                }
+            }
+            (Kind::Shape(Shape::Text(a)), Kind::Shape(Shape::Text(b))) if a.text == special(&b.text, &fresh.params, &project.params, file, &pname) => a.text.clone_from(&b.text),
+            (Kind::Component(a), Kind::Component(b)) => {
+                let sheet: Vec<Param> = b.params.iter().chain(&fresh.params).cloned().collect();
+                for (x, y) in a.symbol.shapes.iter_mut().zip(&b.symbol.shapes) {
+                    if let (Shape::Text(t), Shape::Text(u)) = (x, y) && t.text == special(&u.text, &sheet, &project.params, file, &pname) {
+                        t.text.clone_from(&u.text);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// A text frame or note, which keeps its box, a note also its paper, folded corner and author.
@@ -551,31 +590,17 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
     }
     attach_to_blankets(&mut sh.items);
     let pname = if project.name.is_empty() { String::new() } else { format!("{}.PrjPcb", project.name) };
-    // Special strings (=Title) show their parameter's value.
-    let template = of_template(objs);
+    // Special strings (=Title) stay as typed, so a new file has them again; a parameter that
+    // names another part parameter, or one of the sheet or project, keeps its value.
     for it in &mut sh.items {
-        let of_template = it.origin.as_ref().is_some_and(|o| o.stream == "FileHeader" && template.contains(&o.index));
-        match &mut it.kind {
-            Kind::Text(t) | Kind::Shape(Shape::Text(t)) => t.text = special(&t.text, &sh.params, &project.params, file, &pname),
-            Kind::TextFrame(f) if of_template => f.text = special(&f.text, &sh.params, &project.params, file, &pname),
-            // A part's own texts and `=Name` parameters naming none of its own (a title block
-            // drawn as a part) show the sheet's or the project's parameter.
-            Kind::Component(c) => {
-                let sheet: Vec<Param> = c.params.iter().chain(&sh.params).cloned().collect();
-                for s in &mut c.symbol.shapes {
-                    if let Shape::Text(t) = s {
-                        t.text = special(&t.text, &sheet, &project.params, file, &pname);
-                    }
-                }
-                let own: Vec<Param> = c.params.clone();
-                for p in &mut c.params {
-                    let named = p.value.strip_prefix('=').map(str::trim).unwrap_or("");
-                    if !named.is_empty() && coppercraft_model::param(&own, named).is_none() && !coppercraft_model::params::BUILT_IN.iter().any(|b| b.eq_ignore_ascii_case(named)) {
-                        p.value = special(&p.value, &sh.params, &project.params, file, &pname);
-                    }
+        if let Kind::Component(c) = &mut it.kind {
+            let own: Vec<Param> = c.params.clone();
+            for p in &mut c.params {
+                let named = p.value.strip_prefix('=').map(str::trim).unwrap_or("");
+                if !named.is_empty() && coppercraft_model::param(&own, named).is_none() && !coppercraft_model::params::BUILT_IN.iter().any(|b| b.eq_ignore_ascii_case(named)) {
+                    p.value = special(&p.value, &sh.params, &project.params, file, &pname);
                 }
             }
-            _ => {}
         }
     }
     // Harness objects live in /FileHeader in old files and in /Additional in new ones.
@@ -802,6 +827,17 @@ mod tests {
             _ => None,
         }).unwrap();
         assert_eq!(power, &sheet.system_font);
+    }
+
+    #[test]
+    fn imported_ports_keep_a_fixed_style_not_automatic() {
+        let table = fonts(None);
+        for style in 0i64..=7 {
+            let port = regular_port(&rec(&format!("|RECORD=18|STYLE={style}|")), &table);
+            let want = [PortStyle::None, PortStyle::Left, PortStyle::Right, PortStyle::LeftRight][(style % 4) as usize];
+            assert_eq!((port.style, port.vertical, port.style_code()), (want, style >= 4, style), "STYLE {style}");
+            assert!(!port.style.is_auto(), "STYLE {style}");
+        }
     }
 
     fn doc_of(records: &[&str]) -> coppercraft_altium::sch::SchDoc {

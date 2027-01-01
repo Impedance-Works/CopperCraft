@@ -1,9 +1,10 @@
 //! Text frames and notes of a sheet's template, which were imported as plain text without their box.
 
-use crate::sch::FRAMES_REV;
+use crate::sch::{FRAMES_REV, SPECIAL_REV, special};
 use coppercraft_model::sch::{Justify, Kind, Sheet, Text, TextFrame};
 use coppercraft_model::geom::pt;
 use coppercraft_model::Project;
+use std::collections::BTreeSet;
 use std::path::Path;
 
 /// The text an older import made of a template's frame `f`: no box, hanging from its top left.
@@ -18,8 +19,9 @@ fn may_be_flat(s: &Sheet) -> bool {
 
 /// Give each text of `ours` that is still exactly what an older import made of a frame of `fresh`
 /// its box back. One moved, edited or recoloured since stays as it is. How many were given one.
-pub(crate) fn box_again(ours: &mut Sheet, fresh: &Sheet) -> usize {
+pub(crate) fn box_again(ours: &mut Sheet, fresh: &Sheet, project: &Project) -> usize {
     let mut done = 0;
+    let pname = if project.name.is_empty() { String::new() } else { format!("{}.PrjPcb", project.name) };
     for i in 0..ours.items.len() {
         let old = &ours.items[i];
         let Kind::Text(t) = &old.kind else { continue };
@@ -27,7 +29,12 @@ pub(crate) fn box_again(ours: &mut Sheet, fresh: &Sheet) -> usize {
         let Kind::TextFrame(f) = &new.kind else { continue };
         // The old text had the frame's text colour, or the border's where the file names none.
         let colour = old.style.color == f.color || f.color == Some(0) && old.style.color == f.style.border_color;
-        if *t != flat(f) || !colour || old.style.fill != f.style.fill_color || (old.style.dash, old.style.hollow) != (new.style.dash, new.style.hollow) {
+        // Imports before [`SPECIAL_REV`] showed `=Name` as the parameter's value.
+        let mut was = flat(f);
+        if ours.imported < SPECIAL_REV && t.text == special(&f.text, &fresh.params, &project.params, &fresh.file, &pname) {
+            was.text.clone_from(&t.text);
+        }
+        if *t != was || !colour || old.style.fill != f.style.fill_color || (old.style.dash, old.style.hollow) != (new.style.dash, new.style.hollow) {
             continue;
         }
         let item = &mut ours.items[i];
@@ -39,12 +46,16 @@ pub(crate) fn box_again(ours: &mut Sheet, fresh: &Sheet) -> usize {
 }
 
 /// [`box_again`] for a sheet from before [`FRAMES_REV`], and give its other frames what that
-/// import did not read of them, so that comparing it with `fresh` lists no change.
-pub(crate) fn as_read_now(ours: &mut Sheet, fresh: &Sheet) {
-    box_again(ours, fresh);
+/// import did not read of them, so that comparing it with `fresh` lists no change. A frame of the
+/// template, the objects `template`, is one given its box again with all of it read.
+pub(crate) fn as_read_now(ours: &mut Sheet, fresh: &Sheet, project: &Project, template: &BTreeSet<u32>) {
+    box_again(ours, fresh, project);
     for i in 0..ours.items.len() {
         let old = &ours.items[i];
         let Kind::TextFrame(a) = &old.kind else { continue };
+        if old.origin.as_ref().is_some_and(|o| o.stream == "FileHeader" && template.contains(&o.index)) {
+            continue;
+        }
         let Some(Kind::TextFrame(b)) = old.origin.as_ref().and_then(|o| fresh.items.iter().find(|n| n.origin.as_ref() == Some(o))).map(|n| &n.kind) else { continue };
         let (no_wrap, clip) = (a.style.no_wrap || b.style.no_wrap, a.style.clip || b.style.clip);
         if (no_wrap, clip) != (a.style.no_wrap, a.style.clip)
@@ -88,7 +99,7 @@ pub fn box_again_from(ours: &mut Project, prj: &Path) -> usize {
         let Ok(doc) = coppercraft_altium::sch::SchDoc::read(doc) else { continue };
         let fresh = crate::sch::sheet(&mut scratch, &doc, name, &mut vec![]);
         let mut sheet = (*ours.sheets[k]).clone();
-        let boxed = box_again(&mut sheet, &fresh);
+        let boxed = box_again(&mut sheet, &fresh, &scratch);
         if boxed > 0 {
             *ours.sheets[k] = sheet;
             done += boxed;

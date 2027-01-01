@@ -12,6 +12,7 @@ use coppercraft_model::{Id, pcb};
 use egui::{Color32, Sense, Stroke, vec2};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 /// One pour as the manager shows it.
 #[derive(Clone)]
@@ -35,13 +36,17 @@ pub struct PourMgr {
     checked: BTreeSet<u64>,
     /// The row dragged by its handle, and the row it would drop on.
     drag: Option<(usize, usize)>,
-    /// The rows for (board, Session::edits): the out-of-date check is too slow for every frame.
-    cache: Option<(usize, u64, Vec<Row>)>,
+    /// The rows for (board, Session::edits, project generation): the out-of-date check is too
+    /// slow for every frame.
+    cache: Option<(usize, u64, u64, Vec<Row>)>,
+    /// The pour order for the same board state, worked out with the status bar's background check.
+    order: Option<((usize, u64, u64), Rc<Vec<Id>>)>,
 }
 
 impl PourMgr {
     pub(super) fn forget(&mut self) {
         self.cache = None;
+        self.order = None;
     }
 
     /// Another project's pours: no row is ticked or dragged. Undo keeps the ticks.
@@ -52,11 +57,37 @@ impl PourMgr {
 }
 
 impl Shell {
+    /// The board's pours in pour order, worked out once for each board state. The status bar's
+    /// check works it out in the background; while it is still going no order is worked out here,
+    /// so a click in a panel never waits on it.
+    pub(super) fn pour_order(&mut self, board: usize) -> Rc<Vec<Id>> {
+        let key = (board, self.session.edits, self.session.project_generation());
+        if let Some((k, ids)) = &self.align.pours.order
+            && *k == key
+        {
+            return ids.clone();
+        }
+        let Some(b) = self.session.project.boards.get(board) else { return Rc::new(vec![]) };
+        if let Some(ids) = self.stale_pours.order(b) {
+            let ids = Rc::new(ids.to_vec());
+            self.align.pours.order = Some((key, ids.clone()));
+            return ids;
+        }
+        if self.stale_pours.pending(b) {
+            return Rc::new(vec![]);
+        }
+        #[cfg(test)]
+        self.stale_pours.order_work.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let ids = Rc::new(coppercraft_pour::pour_ids(b));
+        self.align.pours.order = Some((key, ids.clone()));
+        ids
+    }
+
     /// The board's pours in pour order, then the shelved ones.
     pub(super) fn pour_rows(&mut self, board: usize) -> Vec<Row> {
-        let edits = self.session.edits;
-        if let Some((b, e, rows)) = &self.align.pours.cache
-            && (*b, *e) == (board, edits)
+        let (edits, generation) = (self.session.edits, self.session.project_generation());
+        if let Some((b, e, g, rows)) = &self.align.pours.cache
+            && (*b, *e, *g) == (board, edits, generation)
         {
             return rows.clone();
         }
@@ -83,13 +114,15 @@ impl Shell {
                 area: v["area_mm2"].as_f64().unwrap_or(0.0),
             })
             .collect();
-        self.align.pours.cache = Some((board, edits, rows.clone()));
+        self.align.pours.cache = Some((board, edits, generation, rows.clone()));
         rows
     }
 
     /// Move the pour in row `from` to row `to` of the pour order, in one undo step.
     pub(super) fn pour_move(&mut self, board: usize, from: usize, to: usize) {
-        let mut ids: Vec<u64> = self.pour_rows(board).iter().filter(|r| r.state != "shelved").map(|r| r.id).collect();
+        // Worked out here when the background check is still going: a move is never dropped.
+        let Some(b) = self.session.project.boards.get(board) else { return };
+        let mut ids: Vec<u64> = self.stale_pours.order(b).map_or_else(|| coppercraft_pour::pour_ids(b), <[Id]>::to_vec).iter().map(|i| i.0).collect();
         if from == to || from >= ids.len() || to >= ids.len() {
             return;
         }

@@ -51,7 +51,7 @@ impl InteractiveRoute {
     pub(crate) fn describe_clash(&self, c: &HoleClash) -> String {
         let net = c.net.and_then(|n| self.board.net_name(n)).map(|n| format!(" ({n})")).unwrap_or_default();
         let how = if c.distance <= 0.0 { "overlap".to_string() } else { format!("be {:.3} mm from", to_mm(c.distance.round() as Coord)) };
-        let whose = if c.key == ItemRef::Item(Id::default()) { "a via of this route".to_string() } else { format!("{}{net}", c.key) };
+        let whose = if c.key == ItemRef::Item(Id::default()) { "a via of this route".to_string() } else if let ItemRef::Pad { designator, pad } = &c.key { format!("{}{net}", coppercraft_drc::names::pad_name(designator, pad)) } else { format!("{}{net}", c.key) };
         format!("its hole would {how} the hole of {whose}, and the HoleToHoleClearance rule asks for {:.3} mm", to_mm(c.gap))
     }
 }

@@ -324,6 +324,21 @@ fn what_is_not_built_is_under_coming_soon() {
 }
 
 #[test]
+fn the_layer_stack_tab_shows_no_board_part_in_properties() {
+    let mut s = board();
+    pick(&mut s, &[VIA]);
+    assert!(has(&words(&mut s), "Solder mask"), "the via is in Properties on its board");
+    s.st_open(0);
+    assert!(s.st_is(s.active));
+    let shown = words(&mut s);
+    assert!(has(&shown, "Nothing selected"), "{:?}", shown.iter().map(|t| &t.0).collect::<Vec<_>>());
+    assert!(!has(&shown, "Solder mask"), "a board part is still shown on the Layer Stack tab");
+    let board = s.docs.iter().position(|d| d.board() == Some(0)).expect("the board's tab");
+    s.active = board;
+    assert!(has(&words(&mut s), "Solder mask"), "the part comes back on the board's tab");
+}
+
+#[test]
 fn the_board_says_what_is_on_it() {
     let mut s = board();
     let shown = words(&mut s);
@@ -520,4 +535,61 @@ fn a_layer_is_named_once_the_boards_layers_are_read() {
     crate::shell::sync_layers(&mut s.layers, &mut s.active_layer, tabs, 4);
     let shown = words(&mut s);
     assert!(has(&shown, "Bottom Layer") && !has(&shown, "Copper(3)"), "{shown:?}");
+}
+
+/// The value is drawn by the Comment text while the part has no comment of its own, so the eye
+/// beside Value follows and changes that text, which comes back where it was.
+#[test]
+fn the_eye_beside_value_says_what_the_sheet_shows() {
+    use super::Ed;
+    use coppercraft_model::{param, params::component_params};
+    let part = |s: &Shell, id: u64| {
+        let item = s.session.project.sheets[0].items.iter().find(|i| i.id.0 == id).unwrap();
+        let sch::Kind::Component(c) = &item.kind else { unreachable!() };
+        c.clone()
+    };
+    for (comment, moved) in [(None, false), (None, true), (Some("=Value"), false), (Some("Pull-up"), false)] {
+        let mut s = shell(DocKind::Schematic);
+        s.session.run("project.new", json!({"name": "Eye"})).unwrap();
+        s.session.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.session.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1", "value": "10k"})).unwrap();
+        if let Some(c) = comment {
+            s.session.run("sch.component.set_param", json!({"designator": "R1", "name": "Comment", "value": c})).unwrap();
+        }
+        let id = s.session.project.sheets[0].items.iter().find(|i| matches!(&i.kind, sch::Kind::Component(c) if c.designator == "R1")).unwrap().id.0;
+        if moved {
+            let sch::Kind::Component(c) = &mut s.session.project.sheets[0].items.iter_mut().find(|i| i.id.0 == id).unwrap().kind else { unreachable!() };
+            let by_hand = coppercraft_model::part_text::PartText { at: Some(pt(5 * MM, 6 * MM)), angle: 90.0, size: 3 * MM, ..Default::default() };
+            coppercraft_model::part_text::set(c, coppercraft_model::part_text::COMMENT_TEXT, &by_hand);
+        }
+        s.session.selection = vec![Sel::Sheet { sheet: 0, id }];
+        // Whether the eye is open, and every text that draws the value, with its place.
+        let now = |s: &mut Shell| {
+            let v = s.view().unwrap();
+            let eye = v.common.iter().chain(v.groups.iter().flat_map(|g| &g.rows)).find(|r| r.prop == "value").unwrap().ed == Ed::Eyed(true);
+            s.pn.props = Some(v);
+            let c = part(s, id);
+            let room = sch::LabelRoom::new(&s.session.project.sheets[0]);
+            let item = s.session.project.sheets[0].items.iter().find(|i| i.id.0 == id).unwrap();
+            let sch::Kind::Component(placed) = &item.kind else { unreachable!() };
+            let drawn: Vec<sch::LabelPlace> = room.labels(placed).1.into_iter().chain(component_params(&c).into_iter().map(|(_, l)| l)).filter(|l| l.text == "10k").collect();
+            (eye, drawn)
+        };
+        let (open, before) = now(&mut s);
+        assert_eq!((open, before.len()), if comment == Some("Pull-up") { (false, 0) } else { (true, 1) }, "{comment:?}");
+        let mut place = before.first().cloned();
+        let mut on = open;
+        for _ in 0..4 {
+            s.set_prop("value", serde_json::Value::Null);
+            on = !on;
+            let (eye, drawn) = now(&mut s);
+            assert_eq!((eye, drawn.len()), (on, usize::from(on)), "{comment:?} {moved}");
+            if let Some(l) = drawn.into_iter().next() {
+                let first = place.get_or_insert_with(|| l.clone());
+                assert_eq!((l.at, l.anchor, l.size, l.angle), (first.at, first.anchor, first.size, first.angle), "{comment:?} {moved}: the value came back somewhere else");
+            }
+        }
+        let c = part(&s, id);
+        assert_eq!((param(&c.params, "Comment"), param(&c.params, "Value")), (comment, Some("10k")));
+    }
 }

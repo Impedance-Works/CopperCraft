@@ -23,7 +23,7 @@
  JLCPCB's BOM is Comment, Designator, Footprint, LCSC Part # and its CPL Designator, Mid X, Mid Y, Layer, Rotation;
  PCBWay's BOM carries Mfg Part # from `MPN`. A column written `Header=Source` (`LCSC Part #=LCSC`) takes its header
  and its values from different names. Put a part's LCSC number in an `LCSC` parameter (`sch.set_param`);
- without one the BOM warns and the assembler matches by value and footprint; starter parts whose MPN maps to a
+ without one the BOM warns and the assembler matches by value and footprint (`design.check` also warns `mpn`, non-blocking); starter parts whose MPN maps to a
  confirmed JLCPCB number get the `LCSC` parameter when placed, and `design.check` lists the rest (check `lcsc`,
  non-blocking, on a board with JLCPCB rules; check `value`, also non-blocking, lists parts with no Value). Look numbers up at jlcpcb.com/parts by MPN. The JLCPCB job's CPL
  has `"jlcpcb": true`: Mid X/Y are the middle of each part's pads, rotations carry per-package offsets for

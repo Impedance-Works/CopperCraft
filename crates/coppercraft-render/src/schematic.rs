@@ -75,6 +75,9 @@ pub fn sheet_extent(sheet: &sch::Sheet) -> Rect {
             sch::Kind::Component(c) => {
                 r.add(c.placement.at);
                 c.symbol.pins.iter().for_each(|p| r.add(c.placement.apply(p.hot())));
+                if let Some(b) = sch::empty_symbol_box(c) {
+                    r = r.union(b);
+                }
             }
             sch::Kind::NetLabel(l) => r.add(l.at),
             sch::Kind::PowerPort(p) => {
@@ -143,7 +146,7 @@ pub fn sheet_png(project: &coppercraft_model::Project, i: usize, size: u32) -> R
     let (w, h) = (pm.width() as f32, pm.height() as f32);
     let mut v = View::fit(&mut pm, extent, (MARGIN_PX, MARGIN_PX, w - 2.0 * MARGIN_PX, h - 2.0 * MARGIN_PX), true, false).with_images(images);
     let values = sheet_diff_pair_values(project, i);
-    draw_sheet_with(&mut v, sheet, &values);
+    draw_sheet_with_params(&mut v, sheet, &values, &coppercraft_model::params::project_scope(project, sheet));
     draw_port_xrefs(&mut v, project, i);
     encode(&pm)
 }
@@ -185,18 +188,29 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
 
 /// [`draw_sheet`] with the impedance values of differential pair marks, by item id.
 pub fn draw_sheet_with(v: &mut View, sheet: &sch::Sheet, diff_pairs: &std::collections::HashMap<u64, String>) {
+    draw_sheet_with_params(v, sheet, diff_pairs, &[]);
+}
+
+/// [`draw_sheet_with`] with the project's parameters, so `=Name` text shows them too.
+pub fn draw_sheet_with_params(v: &mut View, sheet: &sch::Sheet, diff_pairs: &std::collections::HashMap<u64, String>, project_params: &[coppercraft_model::Param]) {
+    let scopes: [&[coppercraft_model::Param]; 2] = [&sheet.params, project_params];
     v.box_bottom = true;
     let thin = v.len(THIN).max(v.px(1.0));
     let room = sch::LabelRoom::new(sheet);
     let bare_pin_lines = coppercraft_model::contact::bare_pin_lines(sheet);
+    let port_wires = coppercraft_model::contact::port_wire_ends(sheet);
     for item in &sheet.items {
         if in_first_pass(&item.kind) {
             v.canvas.layer(Some(pdf_layer(&item.kind)));
         }
         v.tint = item_tint(item);
         match &item.kind {
-            sch::Kind::Component(c) => component(v, c, room.labels(c), &sheet.system_font),
-            sch::Kind::Shape(s) => sheet_shape(v, s, &sheet.params),
+            sch::Kind::Component(c) => component(v, c, room.labels(c), &sheet.system_font, &scopes),
+            sch::Kind::Shape(s) => sheet_shape(v, s, &scopes),
+            sch::Kind::TextFrame(f) if coppercraft_model::params::reference_name(&f.text).is_some() => {
+                let text = coppercraft_model::params::special(&f.text, &scopes);
+                text_frame(v, &sch::TextFrame { text, ..f.clone() })
+            }
             sch::Kind::TextFrame(f) => text_frame(v, f),
             sch::Kind::Image(m) => image(v, m, thin),
             sch::Kind::Blanket(bl) => blanket(v, bl, thin, &sheet.system_font, diff_pairs.get(&item.id.0).map(String::as_str)),
@@ -258,10 +272,11 @@ pub fn draw_sheet_with(v: &mut View, sheet: &sch::Sheet, diff_pairs: &std::colle
             }
             sch::Kind::PowerPort(pp) => power_port(v, pp, thin),
             sch::Kind::Port(p) => {
-                let r = p.shape();
+                let wire_end = port_wires.get(&item.id).copied();
+                let r = p.shape_with(wire_end);
                 v.fill(&[&r], PORT_FILL, 255);
                 v.polyline(&r, thin, PORT_LINE, 255, true);
-                let (at, angle, anchor) = p.text_place(look::TEXT_GAP);
+                let (at, angle, anchor) = p.text_place_with(wire_end, look::TEXT_GAP);
                 // The item's colour is the outline's.
                 v.tint.color = None;
                 v.name_in(&p.font.face, sch::LabelPlace { text: p.name.clone(), at, anchor: (anchor, 0.5), size: p.font.height(), angle, flipped: false }, thin, p.text_color.unwrap_or(PORT_TEXT));
@@ -281,7 +296,7 @@ pub fn draw_sheet_with(v: &mut View, sheet: &sch::Sheet, diff_pairs: &std::colle
                     v.name_in(&e.font.face, sch::LabelPlace { text: e.name.clone(), at: el.text_at, anchor: el.anchor, size: h, angle: el.angle, flipped: false }, thin, ENTRY_LINE);
                 }
             }
-            sch::Kind::Text(t) => v.text_in(&t.font, &coppercraft_model::params::special(&t.text, &[&sheet.params]), t.at, look::text_height(t.size), t.angle, sch::justify_anchor(t.justify), thin, DESIGNATOR),
+            sch::Kind::Text(t) => v.text_in(&t.font, &coppercraft_model::params::special(&t.text, &scopes), t.at, look::text_height(t.size), t.angle, sch::justify_anchor(t.justify), thin, DESIGNATOR),
             sch::Kind::ParameterSet(p) => parameter_set(v, p, thin, &sheet.system_font, diff_pairs.get(&item.id.0).map(String::as_str)),
             sch::Kind::Component(_) | sch::Kind::Shape(_) | sch::Kind::TextFrame(_) | sch::Kind::CompileMask { .. } | sch::Kind::Blanket(_) | sch::Kind::Image(_) => {}
         }
@@ -381,4 +396,26 @@ pub(super) fn label(v: &mut View, font: &coppercraft_model::pcb::TextFont, l: &s
     v.as_is = l.flipped;
     v.text_in(font, &l.text, l.at, l.size, angle, anchor, width, rgb);
     v.as_is = false;
+}
+
+#[cfg(test)]
+mod frame_text_tests {
+    use coppercraft_model::sch::{Kind, Sheet, TextFrame};
+    use coppercraft_model::{Id, Param, Project, geom::pt};
+
+    fn drawn(text: &str) -> Vec<u8> {
+        let mut p = Project::new("P");
+        let mut s = Sheet::new(Id(1), "Main", "Main.SchDoc".into());
+        s.params.push(Param { name: "Title".into(), value: "Carrier".into() });
+        let frame = TextFrame { a: pt(2_540_000, 2_540_000), b: pt(25_400_000, 10_160_000), text: text.into(), size: 2_540_000, border: true, fill: false, note: false, author: String::new(), font: Default::default(), color: None, style: Default::default() };
+        s.items.push(coppercraft_model::sch::Item { id: Id(2), origin: None, style: Default::default(), kind: Kind::TextFrame(frame) }.into());
+        p.sheets.push(s.into());
+        super::sheet_png(&p, 0, 600).unwrap()
+    }
+
+    #[test]
+    fn a_text_frame_that_is_a_special_string_draws_its_value() {
+        assert_eq!(drawn("=Title"), drawn("Carrier"));
+        assert_ne!(drawn("=Title"), drawn("Another"));
+    }
 }
