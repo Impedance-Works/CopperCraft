@@ -91,7 +91,7 @@ pub(in crate::shell) struct Panel {
     picked: Kept<(String, Seen), Option<Rc<Picked>>>,
     used: Kept<(String, (u64, u64), u64), Vec<Use>>,
     filters: bool,
-    details: bool,
+    pub(super) details: bool,
     places: bool,
     /// The value typed for the picked part, with its id.
     typed: (String, String),
@@ -439,7 +439,7 @@ impl Shell {
         });
     }
 
-    fn comps_rows(&mut self, ui: &mut Ui, list: &Listing) -> Option<Clicked> {
+    fn comps_rows(&self, ui: &mut Ui, list: &Listing) -> Option<Clicked> {
         let placing = if let Tool::PlacePart { part, .. } = &self.tool { Some(part.clone()) } else { None };
         let repeats = self.pn.comps.repeats.now();
         let mut out = None;
@@ -468,7 +468,6 @@ impl Shell {
                     out = Some(Clicked::PickGeneric(name.clone()));
                 }
                 if r.drag_started() && let Some(chosen) = id() {
-                    super::generics::remember_placed(&self.session, &mut self.pn.generic, &chosen);
                     egui::DragAndDrop::set_payload(ui.ctx(), PartDrag(chosen));
                 }
                 if r.dragged() && let Some(at) = ui.ctx().pointer_latest_pos() {
@@ -604,6 +603,7 @@ impl Shell {
     pub(super) fn comps_used_where(&mut self, ui: &mut Ui, key: String, act: &mut Option<Do>, hit: impl Fn(&str) -> bool) {
         let s = &self.session;
         let used = self.pn.comps.used.get_with((key, s.document_change_revision(), s.project_generation()), |_| {
+            let hit = &hit;
             let on = |sheet: usize| s.project.sheets[sheet].items.iter().filter_map(move |i| match &i.kind {
                 sch::Kind::Component(c) if hit(&c.lib_ref) => Some(Use { sheet, id: i.id.0, designator: sch::part_designator(c), on: s.project.sheets[sheet].name.clone() }),
                 _ => None,
