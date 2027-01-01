@@ -7,8 +7,8 @@ use coppercraft_model::pcb::{Item, Kind, Layer, Net, NetId, Stripped};
 
 #[test]
 fn flagged_mid_layers_have_no_via_pad_and_no_copper_in_the_gerber() {
-    let dir = std::env::temp_dir().join(format!("coppercraft-via-pads-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     let mut doc = PcbDoc::from_compound(Compound::default());
     doc.board_records_mut().push(PropRecord::from_pairs(&[("LAYER1NEXT", "2"), ("LAYER2NEXT", "3"), ("LAYER3NEXT", "32"), ("LAYER32NEXT", "0")]));
     // One via with layer 2 flagged, one with the flag bytes but no header, one plain.
@@ -27,7 +27,6 @@ fn flagged_mid_layers_have_no_via_pad_and_no_copper_in_the_gerber() {
     let src = dir.join("Board.PcbDoc");
     doc.to_compound().write(&src).unwrap();
     let p = coppercraft_altium_import::import(&src).unwrap().project;
-    std::fs::remove_dir_all(&dir).ok();
     let b = &p.boards[0];
     let vias: Vec<_> = b.items.iter().filter(|i| matches!(i.kind, Kind::Via(_))).collect();
     assert_eq!((vias.len(), b.stripped.len()), (3, 1));
@@ -48,8 +47,8 @@ fn flagged_mid_layers_have_no_via_pad_and_no_copper_in_the_gerber() {
 /// there, the pad shorted the pin to the copper around it.
 #[test]
 fn flagged_mid_layers_have_no_through_hole_pad_and_go_back_into_the_file() {
-    let dir = std::env::temp_dir().join(format!("coppercraft-removed-pads-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     let mut doc = PcbDoc::from_compound(Compound::default());
     doc.board_records_mut().push(PropRecord::from_pairs(&[("LAYER1NEXT", "2"), ("LAYER2NEXT", "3"), ("LAYER3NEXT", "32"), ("LAYER32NEXT", "0")]));
     doc.components_mut().push(PropRecord::from_pairs(&[("X", "0mil"), ("Y", "0mil"), ("LAYER", "TOP"), ("ROTATION", "0"), ("PATTERN", "J")]));
@@ -138,15 +137,14 @@ fn flagged_mid_layers_have_no_through_hole_pad_and_go_back_into_the_file() {
         assert!(coppercraft_altium_import::board_read_otherwise(rev, &p).is_some_and(|w| w.contains("import it again")));
     }
     assert_eq!(coppercraft_altium_import::board_read_otherwise(b.imported, &p), None);
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// A new file holds the removed pads of through vias as Altium writes them: the flags, and an entry
 /// of 9 bytes with the via's diameter. Vias with all their pads have neither.
 #[test]
 fn a_new_file_has_the_removed_pads_of_through_vias() {
-    let dir = std::env::temp_dir().join(format!("coppercraft-new-via-pads-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     let mut doc = PcbDoc::from_compound(Compound::default());
     doc.board_records_mut().push(PropRecord::from_pairs(&[("LAYER1NEXT", "2"), ("LAYER2NEXT", "3"), ("LAYER3NEXT", "32"), ("LAYER32NEXT", "0")]));
     // The plain ones and the last, which is buried, come after a flagged one, whose record is not theirs.
@@ -192,15 +190,14 @@ fn a_new_file_has_the_removed_pads_of_through_vias() {
     for k in [1, 3, 4] {
         assert!(doc.vias()[k] == other.vias()[k], "via {k} changed");
     }
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// Written over its original, a via that was there gets the flags but not the entry Altium has with
 /// them, unless it had one. What Altium makes of that is not known, so the export says it once.
 #[test]
 fn pads_removed_from_the_vias_of_an_original_may_come_back_in_altium() {
-    let dir = std::env::temp_dir().join(format!("coppercraft-old-via-pads-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     let mut doc = PcbDoc::from_compound(Compound::default());
     doc.board_records_mut().push(PropRecord::from_pairs(&[("LAYER1NEXT", "2"), ("LAYER2NEXT", "3"), ("LAYER3NEXT", "32"), ("LAYER32NEXT", "0")]));
     // Three with all their pads, in the two lengths real files have, one with a pad removed as Altium
@@ -247,5 +244,4 @@ fn pads_removed_from_the_vias_of_an_original_may_come_back_in_altium() {
     assert_eq!(out.vias().iter().map(|v| (v.unused_layer_ids(), v.main().len())).collect::<Vec<_>>(), [(vec![2], 316), (vec![], 321), (vec![2, 3], 321), (vec![2, 3], 330), (vec![2], 321)]);
     let (_, said) = write(&[(4, &[l1, l2])]);
     assert!(said.len() == 1 && said[0].contains("inner pads of 1 via may"), "{said:?}");
-    std::fs::remove_dir_all(&dir).ok();
 }
