@@ -88,7 +88,7 @@ cmd!(BREAK_TRACK, "edit.move.break_track", "Break Track", "Break straight track 
         Ok(json!({"items": [a.item, new.0], "corner": [corner.x, corner.y]}))
     });
 
-cmd!(DRAG_TRACK_END, "edit.move.drag_track_end", "Drag Track End", "Move the track end nearest `at` (within `tolerance`, default 0.25 mm) to `to`. Every other track end at that same point on that layer moves with it, so the tracks stay joined. A track squeezed to no length goes, unless it was already a dot elsewhere. Give `layer` to pick the layer when tracks on several layers share the point (Edit > Move > Drag Track End).", edits: true,
+cmd!(DRAG_TRACK_END, "edit.move.drag_track_end", "Drag Track End", "Move the track end nearest `at` (within `tolerance`, default 0.25 mm) to `to`. Every other track end at that same point on that layer moves with it, so the tracks stay joined. A track squeezed to no length goes, unless it was a dot before the drag. Give `layer` to pick the layer when tracks on several layers share the point (Edit > Move > Drag Track End).", edits: true,
     example: json!({"board": 0, "at": ["10mm", "5mm"], "to": ["12mm", "5mm"]}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -101,8 +101,8 @@ cmd!(DRAG_TRACK_END, "edit.move.drag_track_end", "Drag Track End", "Move the tra
         let (q, to, tol) = (a.at.pt(), a.to.pt(), tol as f64);
         let b = board_mut(s, a.board)?;
         let only = a.layer.as_ref().map(|l| super::board::layer(b, l)).transpose()?;
-        // Zero-length tracks that are not at the dragged end are not this drag's to remove.
-        let dots: Vec<(u64, Point)> = b.items.iter().filter_map(|i| if let pcb::Kind::Track { a, b, .. } = i.kind && a == b { Some((i.id.0, a)) } else { None }).collect();
+        // A dot of copper that was there before is not this drag's to remove.
+        let dots = super::drag::dots(b);
         let end = b
             .items
             .iter()
@@ -133,11 +133,8 @@ cmd!(DRAG_TRACK_END, "edit.move.drag_track_end", "Drag Track End", "Move the tra
                 }
             }
         }
-        // A track squeezed to nothing goes, unless it was already a dot that stayed put.
-        b.items.retain(|i| match &i.kind {
-            pcb::Kind::Track { a, b, .. } if a == b => dots.iter().any(|&(id, p)| id == i.id.0 && p == *a),
-            _ => true,
-        });
+        // A track squeezed to nothing goes.
+        b.items.retain(|i| !matches!(&i.kind, pcb::Kind::Track { a, b, .. } if a == b) || dots.contains(&i.id));
         moved.retain(|id| b.items.iter().any(|i| i.id.0 == *id));
         Ok(json!({"moved": moved, "from": [at.x, at.y], "to": [to.x, to.y]}))
     });
