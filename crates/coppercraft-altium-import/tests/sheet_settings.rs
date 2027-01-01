@@ -17,10 +17,8 @@ fn param(name: &str, value: &str) -> Param {
     Param { name: name.into(), value: value.into() }
 }
 
-fn folder(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("cc-sheet-settings-{}-{name}", std::process::id()));
-    _ = std::fs::remove_dir_all(&dir);
-    dir
+fn folder(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(name).tempdir().unwrap()
 }
 
 /// A sheet with a wire and three parameters, as read from a new Altium file.
@@ -72,7 +70,8 @@ fn head(d: &SchDoc) -> &Record {
 
 #[test]
 fn sheet_parameters_are_changed_renamed_added_and_deleted() {
-    let dir = folder("params");
+    let tmp = folder("params");
+    let dir = tmp.path().to_path_buf();
     let (mut p, src) = original(&dir.join("in"));
     let before = SchDoc::read(&dir.join("in/Top.SchDoc")).unwrap();
     // Title changes, Revision gets another name, Drawn goes and two come.
@@ -89,12 +88,12 @@ fn sheet_parameters_are_changed_renamed_added_and_deleted() {
     let (read, doc, report) = back(&p, &src, &dir.join("fewer"));
     assert_eq!((read.sheets[0].params.clone(), report.warnings), (vec![param("Drawn", "me")], vec![]));
     assert_eq!(doc.objects().len(), before.objects().len() - 2);
-    _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn paper_border_and_zones_are_written() {
-    let dir = folder("paper");
+    let tmp = folder("paper");
+    let dir = tmp.path().to_path_buf();
     let (mut p, src) = original(&dir.join("in"));
     let sheet = &mut p.sheets[0];
     (sheet.size, sheet.template) = (pt(420_000_000, 297_000_000), "Edge Border".into());
@@ -113,12 +112,12 @@ fn paper_border_and_zones_are_written() {
     let h = head(&doc);
     assert_eq!((h.get("USECUSTOMSHEET"), h.get("SHEETSTYLE"), h.get_i64("WORKSPACEORIENTATION")), (None, None, Some(1)));
     assert_eq!((read.sheets[0].size, &*read.sheets[0].template, h.get("BORDERON")), (pt(A4.y, A4.x), "None", None));
-    _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn what_altium_has_no_place_for_is_named() {
-    let dir = folder("named");
+    let tmp = folder("named");
+    let dir = tmp.path().to_path_buf();
     let (mut p, src) = original(&dir.join("in"));
     let sheet = &mut p.sheets[0];
     sheet.template = "Compact".into();
@@ -128,7 +127,6 @@ fn what_altium_has_no_place_for_is_named() {
     for what in ["no sheet template Compact", "its own standard title block", "border colour, hidden reference zones"] {
         assert!(all.contains(what), "{what}: {all}");
     }
-    _ = std::fs::remove_dir_all(&dir);
 }
 
 fn font(points: i64, family: &str, bold: bool) -> Font {
@@ -173,7 +171,8 @@ fn with_fonts(dir: &Path) -> (Project, PathBuf) {
 
 #[test]
 fn fonts_of_ports_power_ports_and_sheet_symbols_are_written() {
-    let dir = folder("fonts");
+    let tmp = folder("fonts");
+    let dir = tmp.path().to_path_buf();
     let (mut p, src) = with_fonts(&dir);
     assert_eq!(fonts(&p.sheets[0]).len(), 5);
     let want: Vec<Font> = (0..5).map(|k| font(8 + k, "Arial", k % 2 == 0)).collect();
@@ -189,13 +188,13 @@ fn fonts_of_ports_power_ports_and_sheet_symbols_are_written() {
     export_new(&p, &dir.join("new")).unwrap();
     let read = import(&dir.join("new/P.PrjPcb")).unwrap().project;
     assert_eq!((fonts(&read.sheets[0]), &read.sheets[0].system_font), (want, &p.sheets[0].system_font));
-    _ = std::fs::remove_dir_all(&dir);
 }
 
 /// In Altium an object that names no font has the system font. Here it keeps the one it had.
 #[test]
 fn a_new_system_font_changes_no_other_font() {
-    let dir = folder("system");
+    let tmp = folder("system");
+    let dir = tmp.path().to_path_buf();
     let (mut p, src) = with_fonts(&dir);
     let before = fonts(&p.sheets[0]);
     p.sheets[0].system_font = font(14, "JetBrains Mono", false);
@@ -213,7 +212,6 @@ fn a_new_system_font_changes_no_other_font() {
     assert_eq!(all[0], font(20, "Arial", true));
     assert_eq!(all[1..5], before[1..]);
     assert_eq!(all[5], font(9, "Arial", false));
-    _ = std::fs::remove_dir_all(&dir);
 }
 
 /// On every public sheet: a parameter changed, one added, the paper made larger, and the system font
@@ -247,9 +245,9 @@ fn corpus_sheet_settings_reach_the_file() {
     for s in &p.sheets {
         // Sheets may sit in folders below the project.
         let (name, bytes) = files.iter().find(|(n, _)| Path::new(&n.replace('\\', "/")).ends_with(s.file.replace('\\', "/"))).unwrap();
-        let dir = folder("corpus");
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("One.SchDoc");
+        let tmp = folder("corpus");
+    let dir = tmp.path().to_path_buf();
+            let file = dir.join("One.SchDoc");
         std::fs::write(&file, bytes).unwrap();
         let read = import(&file).unwrap().project;
         let now = SchDoc::read(&file).unwrap();
@@ -264,7 +262,6 @@ fn corpus_sheet_settings_reach_the_file() {
             println!("{}: other records, parameters, paper, fonts, system font as wanted: {found:?}", s.file);
             wrong += 1;
         }
-        _ = std::fs::remove_dir_all(&dir);
     }
     println!("{sheets} sheets, {wrong} wrong");
     assert_eq!(wrong, 0);
@@ -304,7 +301,8 @@ fn find(dir: &Path, ext: &str) -> Vec<PathBuf> {
 /// the usual ones; a sheet from an import that did not read them leaves the file's alone.
 #[test]
 fn paper_colour_and_a_title_block_without_a_border_are_read() {
-    let dir = folder("paper-colour");
+    let tmp = folder("paper-colour");
+    let dir = tmp.path().to_path_buf();
     let mut p = Project::new("P");
     let mut sheet = Sheet { id: Id(1), name: "Top".into(), file: "Top.SchDoc".into(), size: A4, template: "Standard".into(), ..Default::default() };
     (sheet.frame.sheet_color, sheet.frame.hide_border) = (Some(0x0010_2030), true);
@@ -329,5 +327,4 @@ fn paper_colour_and_a_title_block_without_a_border_are_read() {
     let (usual, _, _) = back(&usual, &src, &dir.join("usual"));
     assert_eq!(of(&usual), ("Standard".to_string(), None, false));
     assert_eq!(coppercraft_altium_import::sheet_read_otherwise(3, &usual), None, "nothing here was read otherwise");
-    _ = std::fs::remove_dir_all(&dir);
 }

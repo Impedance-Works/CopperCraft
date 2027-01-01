@@ -40,11 +40,9 @@ fn written(p: &Project) -> (PcbDoc, Report) {
 
 /// The board as it comes back from the files written for it.
 fn back(p: &Project, name: &str) -> Board {
-    let dir = std::env::temp_dir().join(format!("coppercraft-free-{}-{name}", std::process::id()));
-    std::fs::remove_dir_all(&dir).ok();
-    export_new(p, &dir).unwrap();
-    let b = coppercraft_altium_import::import(&dir.join("B.PcbDoc")).unwrap().project.boards[0].clone();
-    std::fs::remove_dir_all(&dir).ok();
+    let dir = tempfile::Builder::new().prefix(name).tempdir().unwrap();
+    export_new(p, dir.path()).unwrap();
+    let b = coppercraft_altium_import::import(&dir.path().join("B.PcbDoc")).unwrap().project.boards[0].clone();
     (*b).clone()
 }
 
