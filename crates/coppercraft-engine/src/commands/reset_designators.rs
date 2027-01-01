@@ -25,12 +25,19 @@ fn reset(s: &mut Session, mut pick: impl FnMut(usize, usize, &sch::Component) ->
     for (si, sheet) in s.project.sheets.iter_mut().enumerate() {
         for (i, item) in sheet.items.iter_mut().enumerate() {
             let sch::Kind::Component(c) = &mut item.kind else { continue };
-            let Some(new) = unnumbered(&c.designator) else { continue };
+            let new = unnumbered(&c.designator);
+            let named: Vec<String> = c.attrs.channels.values().filter(|ch| ch.designator != c.designator).map(|ch| ch.designator.clone()).collect();
+            if new.is_none() && named.is_empty() {
+                continue;
+            }
             if super::annotate::locked(c) {
                 continue;
             }
             if pick(si, i, c) {
-                changed.push(std::mem::replace(&mut c.designator, new));
+                match new {
+                    Some(new) => changed.push(std::mem::replace(&mut c.designator, new)),
+                    None => changed.extend(named),
+                }
                 c.attrs.channels.clear();
             }
         }
@@ -167,6 +174,14 @@ mod tests {
     fn resetting_designators_takes_back_every_channel_of_a_repeated_sheet() {
         let mut s = repeated_sheet("R10", "R20");
         assert_eq!(expanded_names(&s), ["R10", "R20"]);
+        s.run("sch.tools.annotation.reset_schematic_designators", json!({})).unwrap();
+        assert_eq!(expanded_names(&s), ["R?", "R?"]);
+    }
+
+    #[test]
+    fn resetting_takes_back_a_numbered_channel_when_the_drawn_part_is_already_unnumbered() {
+        let mut s = repeated_sheet("R?", "R20");
+        assert_eq!(expanded_names(&s), ["R20", "R?"]);
         s.run("sch.tools.annotation.reset_schematic_designators", json!({})).unwrap();
         assert_eq!(expanded_names(&s), ["R?", "R?"]);
     }

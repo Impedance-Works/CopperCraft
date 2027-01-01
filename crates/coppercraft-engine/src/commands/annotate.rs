@@ -169,7 +169,30 @@ pub fn run(s: &mut Session, v: Value) -> Result<Value, Error> {
             c.attrs.channels = old_channels;
         }
     }
+    if !o.preview {
+        clear_channels(s, &o);
+    }
     Ok(json!({"annotated": plan.len(), "changes": changes, "preview": o.preview}))
+}
+
+fn clear_channels(s: &mut Session, o: &Opts) {
+    let in_scope = |si: usize| o.sheets.is_empty() || o.sheets.contains(&si);
+    for (si, sheet) in s.project.sheets.iter_mut().enumerate().filter(|(si, _)| in_scope(*si)) {
+        for item in &mut sheet.items {
+            let sch::Kind::Component(c) = &mut item.kind else { continue };
+            if locked(c) || c.attrs.channels.is_empty() {
+                continue;
+            }
+            let drop = match o.only {
+                Only::All => true,
+                Only::Unannotated => !c.designator.is_empty() && !c.designator.ends_with('?') && c.attrs.channels.values().any(|ch| ch.designator.ends_with('?')),
+                Only::Reset => c.designator.contains('?') && c.attrs.channels.values().any(|ch| ch.designator != c.designator),
+            };
+            if drop {
+                c.attrs.channels.clear();
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -273,8 +296,34 @@ mod tests {
     #[test]
     fn annotating_a_part_of_a_repeated_sheet_numbers_every_channel() {
         let mut s = repeated_sheet("R?", "R?");
+        s.run("sch.tools.annotate", json!({"preview": true})).unwrap();
+        assert_eq!(expanded_names(&s), ["R?", "R?"], "a preview changes nothing");
         s.run("sch.tools.annotate", json!({})).unwrap();
         assert_eq!(expanded_names(&s), ["R1.1", "R1.2"]);
+    }
+
+    #[test]
+    fn forced_annotation_drops_channel_names_even_when_the_drawn_name_stays() {
+        let mut p = repeated_sheet("R10", "R20");
+        p.run("sch.tools.annotate", json!({"only": "all", "preview": true})).unwrap();
+        assert_eq!(expanded_names(&p), ["R10", "R20"], "a preview changes nothing");
+        let mut s = repeated_sheet("R1", "R20");
+        s.run("sch.tools.annotation.force_annotate_all_schematics", json!({})).unwrap();
+        assert_eq!(expanded_names(&s), ["R1.1", "R1.2"]);
+    }
+
+    #[test]
+    fn annotating_an_unnumbered_channel_keeps_the_drawn_number() {
+        let mut s = repeated_sheet("R10", "R?");
+        s.run("sch.tools.annotate", json!({})).unwrap();
+        assert_eq!(expanded_names(&s), ["R10.1", "R10.2"]);
+    }
+
+    #[test]
+    fn resetting_with_annotate_unnumbers_the_drawn_part_and_its_channels() {
+        let mut s = repeated_sheet("R?", "R20");
+        s.run("sch.tools.annotate", json!({"only": "reset"})).unwrap();
+        assert_eq!(expanded_names(&s), ["R?", "R?"]);
     }
 
     #[test]
