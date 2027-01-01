@@ -990,6 +990,24 @@ mod tests {
         assert_eq!(on(&s), Layer::Mechanical(1), "the footprint's layer is kept too");
     }
 
+    #[test]
+    fn switching_back_to_a_footprint_tab_keeps_its_own_layer() {
+        use coppercraft_model::pcb::Layer;
+        let mut r = Rig::new(DocKind::Pcb);
+        r.s.active_layer = r.s.layers.iter().position(|l| l.id == Layer::Copper(1)).unwrap();
+        r.s.dispatch("app.new.library.pcb_library");
+        let footprint = r.s.active;
+        assert_eq!(r.s.layers[r.s.active_layer].id, Layer::TopOverlay);
+        r.s.active_layer = r.s.layers.iter().position(|l| l.id == Layer::Mechanical(1)).unwrap();
+        let board = r.s.docs.iter().position(|d| d.board().is_some()).unwrap();
+        r.s.show_doc(board);
+        r.frame(vec![]);
+        assert_eq!(r.s.layers[r.s.active_layer].id, Layer::Copper(1), "the board keeps its own layer");
+        r.s.show_doc(footprint);
+        r.frame(vec![]);
+        assert_eq!(r.s.layers[r.s.active_layer].id, Layer::Mechanical(1), "the footprint keeps its own layer");
+    }
+
     fn open_right_click(s: &mut Shell, d: &str) -> String {
         s.session.editing.clear();
         s.messages.items.clear();
