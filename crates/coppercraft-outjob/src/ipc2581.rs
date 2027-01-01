@@ -259,7 +259,7 @@ fn chain(edges: &[Edge]) -> Option<(Point, Vec<Step>)> {
         };
         steps.push((at, arc));
     }
-    Some((start, steps))
+    near(at, start).then_some((start, steps))
 }
 
 fn profile_polygon(tag: &str, start: Point, steps: &[Step]) -> String {
@@ -723,6 +723,19 @@ mod tests {
         assert_eq!(utc(1_798_156_800), "2026-12-25T00:00:00");
         assert_eq!(utc(1_798_156_800 + 86_399), "2026-12-25T23:59:59");
         assert_eq!(utc(1_798_156_800 + 86_400), "2026-12-26T00:00:00");
+    }
+
+    #[test]
+    fn an_open_outline_is_refused() {
+        use coppercraft_geom::{mm, pt};
+        use coppercraft_model::pcb::Edge;
+        let r = [pt(0, 0), pt(mm(20.0), 0), pt(mm(20.0), mm(20.0)), pt(0, mm(20.0))];
+        let outline = (0..3).map(|i| Edge::Line { a: r[i], b: r[i + 1] }).collect();
+        let mut project = Project::new("P");
+        project.boards.push(Board { name: "B".into(), outline, ..Default::default() }.into());
+        let mut warnings = vec![];
+        let e = write(&project, 0, None, "2026-12-25T00:00:00", &mut warnings).unwrap_err();
+        assert!(e.contains("not one closed loop"), "{e}");
     }
 
     #[test]
