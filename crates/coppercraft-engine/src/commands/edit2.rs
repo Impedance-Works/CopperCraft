@@ -28,9 +28,10 @@ pub(super) struct Clip {
     /// since one board's numbers mean other nets on another board.
     #[serde(default)]
     pub nets: Vec<String>,
-    /// The sheet or board it was copied from, so a paste without one goes back there.
+    /// The id of the sheet or board it was copied from, so a paste without one goes back there
+    /// even after another document is added or removed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<usize>,
+    pub source: Option<Id>,
     /// The bottom copper layer's index on the board the objects came from, which says which side
     /// its `Copper` layers were on: another board may have more or fewer of them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -78,10 +79,10 @@ pub(super) fn collect(s: &Session, items: &[Sel]) -> Result<Clip> {
         };
         if clip.kind.is_empty() {
             clip.kind = kind.into();
-            clip.source = Some(match sel {
-                Sel::Sheet { sheet, .. } => sheet,
-                Sel::Board { board, .. } | Sel::Part { board, .. } => board,
-            });
+            clip.source = match sel {
+                Sel::Sheet { sheet, .. } => s.project.sheets.get(sheet).map(|x| x.id),
+                Sel::Board { board, .. } | Sel::Part { board, .. } => s.project.boards.get(board).map(|x| x.id),
+            };
         } else if clip.kind != kind {
             return Err(Error::Refused("the selection mixes schematic and board objects; copy them one editor at a time".into()));
         }
@@ -235,7 +236,7 @@ pub(super) fn insert(s: &mut Session, mut clip: Clip, delta: Point, target: usiz
 /// that is here, else the first.
 pub(super) fn place_on(s: &Session, clip: &Clip, sheet: Option<usize>, board: Option<usize>) -> usize {
     let chosen = if clip.kind == "board" { board } else { sheet };
-    chosen.or(clip.source.filter(|&i| if clip.kind == "board" { i < s.project.boards.len() } else { i < s.project.sheets.len() })).unwrap_or(0)
+    chosen.or_else(|| clip.source.and_then(|id| if clip.kind == "board" { s.project.boards.iter().position(|b| b.id == id) } else { s.project.sheets.iter().position(|x| x.id == id) })).unwrap_or(0)
 }
 
 /// A paste command's reply, with `insert`'s warning when there is one.
@@ -681,6 +682,23 @@ mod tests {
         let clip = s.run("edit.copy", json!({"items": [{"in": "board", "board": 1, "id": via}]})).unwrap()["clipboard"].clone();
         s.run("edit.paste", json!({"clipboard": clip, "at": ["20mm", "20mm"]})).unwrap();
         assert_eq!((s.project.boards[0].items.len(), s.project.boards[1].items.len()), (0, 2));
+        s.run("edit.paste_array", json!({"clipboard": clip, "at": ["30mm", "30mm"], "count": 1})).unwrap();
+        s.run("edit.paste_special", json!({"clipboard": clip, "at": ["40mm", "40mm"]})).unwrap();
+        assert_eq!((s.project.boards[0].items.len(), s.project.boards[1].items.len()), (0, 4), "Paste Array and Paste Special use the same sheet or board");
+    }
+
+    #[test]
+    fn paste_goes_back_to_its_sheet_after_another_is_removed() {
+        let mut s = crate::session();
+        for name in ["A", "B", "C"] {
+            s.run("sch.sheet.add", json!({"name": name})).unwrap();
+        }
+        let id = s.run("sch.place.net_label", json!({"sheet": 1, "at": ["1000mil", "1000mil"], "text": "B"})).unwrap()["id"].as_u64().unwrap();
+        let clip = s.run("edit.copy", json!({"items": [{"in": "sheet", "sheet": 1, "id": id}]})).unwrap()["clipboard"].clone();
+        s.run("sch.sheet.remove", json!({"sheet": 0})).unwrap();
+        s.run("edit.paste", json!({"clipboard": clip, "at": ["2000mil", "2000mil"]})).unwrap();
+        assert_eq!(s.project.sheets.iter().map(|x| x.items.len()).collect::<Vec<_>>(), [2, 0], "B got the copy, C did not");
+        assert_eq!(s.selection, vec![Sel::Sheet { sheet: 0, id: s.project.sheets[0].items[1].id.0 }]);
     }
 
     #[test]
@@ -909,15 +927,19 @@ mod tests {
             all.into_iter().filter(|l| !l.text.is_empty()).map(|l| sch::label_rect(&l)).collect()
         };
         const X0: i64 = 25_400_000;
-        for axis in ["x", "y"] {
+        for (turn, axis) in [(0.0, "x"), (0.0, "y"), (90.0, "x"), (90.0, "y")] {
             let (mut s, id) = make();
+            let item = json!([{"in": "sheet", "sheet": 0, "id": id}]);
+            if turn != 0.0 {
+                s.run("edit.rotate", json!({"items": item, "angle": turn, "about": ["1000mil", "1000mil"]})).unwrap();
+            }
             let before = boxes(&s);
-            s.run("edit.mirror", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}], "axis": axis, "about": ["1000mil", "1000mil"]})).unwrap();
+            s.run("edit.mirror", json!({"items": item, "axis": axis, "about": ["1000mil", "1000mil"]})).unwrap();
             let after = boxes(&s);
-            assert_eq!(after.len(), before.len(), "{axis}");
+            assert_eq!(after.len(), before.len(), "{axis} at {turn}");
             for (a, b) in before.iter().zip(&after) {
                 let want = if axis == "x" { Rect::new(pt(2 * X0 - a.max.x, a.min.y), pt(2 * X0 - a.min.x, a.max.y)) } else { Rect::new(pt(a.min.x, 2 * X0 - a.max.y), pt(a.max.x, 2 * X0 - a.min.y)) };
-                assert_eq!(*b, want, "{axis}: text box {a:?} became {b:?}");
+                assert_eq!(*b, want, "{axis} at {turn}: text box {a:?} became {b:?}");
             }
         }
     }
