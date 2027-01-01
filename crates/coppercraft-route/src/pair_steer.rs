@@ -292,14 +292,17 @@ impl InteractivePair {
         let from = run.centre.last().copied().unwrap_or(mid(run.ends));
         let mut best: Option<(f64, Head)> = None;
         // The less the better: how far the tracks run back on themselves, and what is missing to the
-        // target. A way that is no nearer than the start is none.
+        // target. One that gets there comes before one that does not, but for a near miss that spares a
+        // loop, and one that is no nearer than the start is none.
+        let s = half_pitch(run.width, run.gap);
         let score = |h: &Head| {
             let short = if h.reached { 0.0 } else { h.end.distance(target) };
             let none = match goal {
                 Goal::Ends(_) => !h.reached,
                 Goal::At(p) => !h.reached && short >= self.st.end.distance(p),
             };
-            self.wasted(&h.run) + 3.0 * short + if none { 1e12 } else { 0.0 }
+            let missed = if none { 1e12 } else if h.reached { 0.0 } else if short > 4.0 * s { 1e10 } else { 8.0 * s };
+            self.wasted(&h.run) + 3.0 * short + missed
         };
         'ways: for hard in [false, true] {
             let at = |ends, toward: Option<Toward>| [Some(self.leads(run, ends, way, (gather, hard), None)), toward.map(|t| self.leads(run, ends, way, (gather, false), Some(t)))];
@@ -411,7 +414,7 @@ impl InteractivePair {
                         Some(b) => path.extend(b[i].iter().rev()),
                         None => path.push(target + off),
                     }
-                    cost += 2.0 * detour(&path);
+                    cost += if into.is_none() { 2.0 * detour(&path) } else { 0.0 };
                 }
                 list.push((cost, out, into));
             }
@@ -450,19 +453,40 @@ impl InteractivePair {
             let tries = self.set_offs(&base, to, half_pitch(run.width, run.gap), &fat);
             for (flip, first) in tries {
                 let straight = first.is_empty();
-                let mut found = self.walk(&fat, first.last().copied().unwrap_or(start), to, flip);
-                if !straight {
-                    found.path.splice(0..0, [vec![start], first].concat());
+                let walk = |to: Point| {
+                    let mut found = self.walk(&fat, first.last().copied().unwrap_or(start), to, flip);
+                    if !straight {
+                        found.path.splice(0..0, [vec![start], first.clone()].concat());
+                    }
+                    found
+                };
+                let fits = |run: &mut Run, path: &[Point]| {
+                    run.centre = search::dedup([&base[..], path, &into.map_or(vec![], |i| vec![i.g])].concat());
+                    run.tail = into.cloned();
+                    if self.opts.mode != Mode::Ignore {
+                        self.fit(run, &lane);
+                    }
+                    turns(&run.centre) && self.check(run, &lane, &placed)
+                };
+                let mut found = walk(to);
+                let mut good = fits(&mut run, &found.path);
+                if let Some(i) = into.filter(|_| found.reached && !good) {
+                    // Turning right where the two part for the last pads leaves the inside track no
+                    // room: that bend goes a little before them.
+                    for by in [2.0, 5.0].map(|k| along(i.e, unit(i.g, i.e), k * half_pitch(run.width, run.gap))) {
+                        if good || self.r.ix.spent() || !fat.clear(i.e, by) {
+                            break;
+                        }
+                        let mut before = walk(by);
+                        before.path.push(i.e);
+                        if before.reached && fits(&mut run, &before.path) {
+                            (good, found) = (true, before);
+                        }
+                    }
                 }
-                run.centre = search::dedup([base.clone(), found.path.clone(), into.map_or(vec![], |i| vec![i.g])].concat());
-                run.tail = into.cloned();
-                if self.opts.mode != Mode::Ignore {
-                    self.fit(&mut run, &lane);
-                }
-                let end = *found.path.last().unwrap_or(&start);
-                let good = turns(&run.centre) && self.check(&run, &lane, &placed);
+                let end = into.map_or(*found.path.last().unwrap_or(&start), |_| target);
                 if good && (found.reached || into.is_none()) {
-                    return Head { run, blocked: self.r.keys(&found.blockers), reached: found.reached, lands: into.is_some(), end: into.map_or(end, |_| target), ..Default::default() };
+                    return Head { run, blocked: self.r.keys(&found.blockers), reached: found.reached, lands: into.is_some(), end, ..Default::default() };
                 }
                 if into.is_none() {
                     let head = self.shorten(&run, &base, (&lane, &placed), &found);

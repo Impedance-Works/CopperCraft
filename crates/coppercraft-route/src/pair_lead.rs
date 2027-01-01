@@ -274,7 +274,8 @@ pub(crate) fn leads(lane: &Lane, ends: [Point; 2], gather: Coord, hard: bool, to
                 }
                 let to = [along(g, n, side), along(g, n, -side)];
                 let on = [along(e, n, side), along(e, n, -side)];
-                let walk = hard || in_line;
+                // To spare a small step simple ways do: walking costs much.
+                let walk = (hard || in_line) && spare.is_none();
                 let paths = if aligned && t == 0.0 && shift == 0.0 {
                     Ok([vec![ends[0]], vec![ends[1]]])
                 } else {

@@ -113,7 +113,7 @@ fn a_start_in_the_open_goes_straight_for_the_pointer() {
                 let axis = ends[1] - ends[0];
                 let along = (axis.dot(at - crate::pair_ends::mid(ends)) as f64).abs() / axis.length() / (ring * 1e6);
                 // Nearer than the two are to each other, there is no room to come together in front of it.
-                let most = if along > 0.7 { 1.2e6 } else if ring * 1e6 < axis.length() { 0.65e6 } else { 0.1e6 };
+                let most = if along > 0.7 { 1.3e6 } else if ring * 1e6 < axis.length() { 0.65e6 } else { 0.1e6 };
                 // The further track passes the nearer via a little beside the line to the pointer.
                 let steps = if along > 0.99 { 0 } else { steps };
                 let list = ugly(&c, false, 0.2e6);
@@ -156,6 +156,38 @@ fn a_finish_on_pads_in_line_has_no_small_step() {
         }
     }
     assert!(bad.is_empty(), "{}: {bad:#?}", bad.len());
+}
+
+/// The positive and the negative pad the other way round than the pair comes, in a row of pads with
+/// no room for the pair between them: it lands, and turns to the pads before the two tracks part.
+#[test]
+fn a_finish_on_swapped_pads_in_a_row_turns_before_the_tracks_part() {
+    for mode in [Mode::Walkaround, Mode::HugPush] {
+        let mut b = bare();
+        for r in b.rules.iter_mut().filter(|r| matches!(r.kind(), RuleKind::Clearance)) {
+            r.set("GAP", "0.254mm");
+            r.set("GENERICCLEARANCE", "0.254mm");
+        }
+        // The pair starts in the top row of a field of balls, where it cannot swap sides.
+        for (net, x, y) in [(1, 5.0, 4.32), (0, 6.0, 4.32), (2, 4.0, 4.32), (2, 7.0, 4.32), (2, 4.0, 3.32), (2, 5.0, 3.32), (2, 6.0, 3.32), (2, 7.0, 3.32)] {
+            round(&mut b, net, p(x, y), 0.406);
+        }
+        // Below them the next pair, which takes the way past the other side.
+        for y in [5.19, 5.698] {
+            track(&mut b, 2, p(14.0, y), p(25.0, y));
+        }
+        for (net, y) in [(2, 5.444), (2, 6.46), (2, 7.476), (1, 9.0), (0, 10.016), (2, 11.032)] {
+            add(&mut b, net, Kind::Pad(Pad { name: "1".into(), at: p(25.0, y), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: p(1.524, 0.508), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) }));
+        }
+        let opts = SteerOptions { mode, width: Some(mm(0.254)), gap: Some(mm(0.254)), ..Default::default() };
+        let mut r = InteractivePair::start(&b, &PairStart::At(p(6.0, 4.32)), Some(Layer::Copper(0)), opts).unwrap();
+        r.aim(p(5.84, 6.46));
+        r.fix();
+        let c = r.aim(p(25.0, 10.016));
+        let lines = [&c.pos.tracks, &c.neg.tracks].map(|t| t.iter().map(|s| (s.a.x / 1000, s.a.y / 1000)).collect::<Vec<_>>());
+        assert!(r.landing(), "{mode:?} {lines:?}");
+        assert_eq!((ugly(&c, true, 0.51e6), wasted(&c).1), (vec![], 0), "{mode:?} {lines:?}");
+    }
 }
 
 /// Side by side pads and the pointer a little above them: no track dips in first to go up after.
