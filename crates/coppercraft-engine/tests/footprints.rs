@@ -235,6 +235,9 @@ fn a_library_copy_that_changed_since_is_not_saved_over() {
     run(&mut b.s, "part.open", json!({"part": "A"}));
     run(&mut b.s, "part.pad.add", json!({"part": "A", "at": [0, "2mm"], "size": ["1mm", "1mm"]}));
     run(&mut b.s, "part.save", json!({"part": "A"}));
+    // Opening it again must not put a second copy of the same saved footprint beside the first.
+    has(&refused(&mut b.s, "footprint.open", json!({"footprint": "LAND", "part": "A"})), &["LAND", "changed", "part.close"]);
+    assert_eq!(b.s.editing.iter().filter(|p| p.id.starts_with("footprint:")).count(), 1);
     has(&refused(&mut b.s, "footprint.save", json!({"footprint": "LAND"})), &["changed", "replace"]);
     assert_eq!(pads(&b.lib().parts[0].footprint), 3);
     run(&mut b.s, "footprint.save", json!({"footprint": "LAND", "replace": true}));

@@ -429,6 +429,15 @@ cmd!(FOOTPRINT_OPEN, "footprint.open", "Edit Footprint", "Open a library footpri
             out["already_open"] = json!(true);
             return Ok(out);
         }
+        // Two open copies of one saved footprint would overwrite each other.
+        let same_place = |p: &coppercraft_parts::Part| match (super::part_fp::save_path(s, &p.id), target.as_deref()) {
+            (Some(a), Some(b)) => same_file(&a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if let Some(open) = s.editing.iter().find(|p| is_footprint(&p.id) && p.footprint.name.eq_ignore_ascii_case(&e.footprint.name) && same_place(p)) {
+            return Err(Error::Refused(format!("{} is open and changed in its library since; save or close that one first (part.close {{\"part\": \"{}\"}})", e.footprint.name, open.id)));
+        }
         let base = id_of(&e.footprint.name);
         let mut part = stand_in(e.footprint.clone());
         if s.editing.iter().any(|p| p.id.eq_ignore_ascii_case(&base)) {

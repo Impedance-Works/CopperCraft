@@ -321,7 +321,7 @@ impl Shell {
                     Style::Row => Look::Row { dirty: self.document_changed(self.docs[i].kind, self.docs[i].page) },
                 };
                 let (resp, shown, closed) = tab(ui, types[i], &labels[i], on(i), fill, true, look);
-                let resp = match self.doc_origin(i) {
+                let resp = match resp.hovered().then(|| self.doc_origin(i)).flatten() {
                     Some(from) => resp.on_hover_text(format!("{}\nFrom {from}", self.docs[i].name)),
                     None => resp,
                 };
