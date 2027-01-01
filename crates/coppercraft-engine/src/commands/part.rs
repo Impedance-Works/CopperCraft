@@ -166,6 +166,17 @@ pub(super) fn next_item_id(f: &pcb::Footprint) -> u64 {
     f.items.iter().map(|i| i.id.0).max().unwrap_or(0) + 1
 }
 
+/// Whether a part has nothing in it yet: no pins, symbol graphics, footprint or 3D body.
+fn empty(p: &Part) -> bool {
+    p.pins().next().is_none()
+        && p.symbol.shapes.is_empty()
+        && p.units.iter().all(|u| u.shapes.is_empty())
+        && p.footprint.name.is_empty()
+        && p.footprint.items.is_empty()
+        && p.footprint.bodies.is_empty()
+        && p.model3d.trim().is_empty()
+}
+
 /// Pins with no pad of the same number and named pads with no pin, and the warning that names
 /// them (None when they match, or when the part has no pads yet).
 fn pin_pad_mismatch(p: &Part) -> (Vec<String>, Vec<String>, Option<String>) {
@@ -369,7 +380,7 @@ pub(super) fn summary(p: &Part) -> Value {
     json!({"part": p.id, "pins": p.pins().count(), "units": p.unit_count(), "shapes": p.symbol.shapes.len(), "pads": pads(&p.footprint).count(), "footprint": p.footprint.name, "verified": p.trust().label()})
 }
 
-cmd!(PART_NEW, "part.new", "New Component", "Start a new, empty part in the symbol and footprint editor. It has no footprint. Add pins (part.pin.add) and body graphics (part.shape.add), then choose a footprint from the library (part.footprint.use), generate one from the datasheet (part.footprint.generate) or draw one (part.pad.add, part.pad.array), then part.save. It can be saved and placed without one; Update PCB leaves it off the board until it has one.", edits: true,
+cmd!(PART_NEW, "part.new", "New Component", "Start a new, empty part in the symbol and footprint editor. It has no footprint. Add pins (part.pin.add) and body graphics (part.shape.add), then choose a footprint from the library (part.footprint.use), generate one from the datasheet (part.footprint.generate) or draw one (part.pad.add, part.pad.array), then part.save. A part with no pins (a screw, spacer, heat sink, logo or fiducial) can be saved once it has a symbol drawing, a footprint or a 3D body. It can be saved and placed without a footprint; Update PCB leaves it off the board until it has one.", edits: true,
     example: json!({"id": "MY-SENSOR", "prefix": "U", "description": "Humidity sensor"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -618,7 +629,7 @@ cmd!(PART_PARAM_REMOVE, "part.param.remove", "Remove Component Parameter", "Remo
         Ok(out)
     });
 
-cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib library: the file it was opened from, `path` if given, or the project's own library (<project>.cclib). The library then holds the saved version, so the next sch.place.part uses it. Edited parts are saved Unverified. Other parts in that library naming the same footprint share it, so they take the saved footprint too and turn Unverified (`shared_updated`, open ones included unless their own footprint has edits; part.footprint.users lists them first, and part.footprint.copy keeps the change to this part). A footprint this part no longer uses stays in the library for other parts (`left_in_library`; footprint.delete removes it). Components already placed keep their copy until pcb.tools.update_footprint_from_library. Refuses when saving would give that file a second part with the same MPN (the library would hold one component twice; `allow_duplicate_mpn: true` saves anyway, for variants such as two packages under one MPN). Re-saving a part that already shared its MPN there, and a match in another library, only warn (`duplicate_mpn`).", edits: false, effect: Files,
+cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib library: the file it was opened from, `path` if given, or the project's own library (<project>.cclib). The library then holds the saved version, so the next sch.place.part uses it. Edited parts are saved Unverified. A part with no pins (a screw, spacer, heat sink, logo or fiducial) is saved when it has a symbol drawing, a footprint or a 3D body; one with nothing in it is refused. Its footprint's named pads get a `warning` when the symbol has no pins for them. Other parts in that library naming the same footprint share it, so they take the saved footprint too and turn Unverified (`shared_updated`, open ones included unless their own footprint has edits; part.footprint.users lists them first, and part.footprint.copy keeps the change to this part). A footprint this part no longer uses stays in the library for other parts (`left_in_library`; footprint.delete removes it). Components already placed keep their copy until pcb.tools.update_footprint_from_library. Refuses when saving would give that file a second part with the same MPN (the library would hold one component twice; `allow_duplicate_mpn: true` saves anyway, for variants such as two packages under one MPN). Re-saving a part that already shared its MPN there, and a match in another library, only warn (`duplicate_mpn`).", edits: false, effect: Files,
     example: json!({"part": "RES-0603-WIDE"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -628,10 +639,10 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
         if super::footprint::is_footprint(&part.id) {
             return super::footprint::save(s, &part.id, false);
         }
-        if part.pins().next().is_none() {
-            return Err(Error::Refused(format!("`{}` has no pins; add some with part.pin.add before saving", part.id)));
+        if empty(&part) {
+            return Err(Error::Refused(format!("{} has nothing in it yet: draw a symbol, add pins or choose a footprint first", part.id)));
         }
-        if let Some(n) = part.units.iter().position(|u| u.pins.is_empty()) {
+        if part.pins().next().is_some() && let Some(n) = part.units.iter().position(|u| u.pins.is_empty()) {
             return Err(Error::Refused(format!("unit {} of `{}` has no pins; add some (part.pin.add with \"unit\": {}) or remove it (part.unit.remove)", n + 1, part.id, n + 1)));
         }
         let (missing, _, mismatch) = pin_pad_mismatch(&part);

@@ -360,14 +360,15 @@ pub fn describe(p: &Project, r: &SchRef) -> String {
     }
 }
 
-/// Placed components with nothing to put on a board, each said once. Drawings with no pins are not parts.
+/// Placed components with nothing to put on a board, each said once. An imported drawing with no pins is not a part.
 fn no_footprints(s: &Session) -> Vec<ErcViolation> {
     const KIND: &str = "no_footprint";
     let mut said = HashSet::new();
     let sheets = coppercraft_connect::compiled(&s.project);
     sheets.sheets.iter().enumerate().flat_map(|(si, sheet)| sheet.items.iter().map(move |i| (si, i))).filter_map(|(si, item)| {
         let sch::Kind::Component(c) = &item.kind else { return None };
-        if c.symbol.pins.is_empty() || !c.attrs.kind.on_board() || !super::choosefp::no_footprint(s, c) {
+        let imported_drawing = c.symbol.pins.is_empty() && item.origin.is_some();
+        if imported_drawing || !c.attrs.kind.on_board() || !super::choosefp::no_footprint(s, c) {
             return None;
         }
         // The units of one part share a footprint; unnumbered parts cannot be told apart by name.
