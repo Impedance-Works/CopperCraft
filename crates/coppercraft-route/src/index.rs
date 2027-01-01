@@ -309,7 +309,7 @@ impl<'a> Field<'a> {
         !(self.skip)(o) || self.own.is_some_and(|f| f(o))
     }
 
-    /// The clearance to keep from a key, widened to a pair's room when the two are its halves.
+    /// The clearance to keep from a key, widened to a pair's room when the two are tracks or arcs of its halves.
     pub fn gap(&self, k: Key) -> Coord {
         // Copper may not touch a keepout (DRC flags within 1 nm).
         if matches!(k, Key::Ob(i) if self.ix.obs[i].info.is_none() && matches!(self.ix.obs[i].zone, Some(Keep::Out))) {
@@ -327,11 +327,12 @@ impl<'a> Field<'a> {
             return gap;
         }
         let other = match k {
-            Key::Ob(i) if self.ix.obs[i].info.is_some() => self.ix.obs[i].net,
-            Key::Wall(i) => self.walls[i].net,
-            _ => None,
+            Key::Ob(i) => self.ix.obs[i].info.map(|n| (&self.ix.world.infos[n], self.ix.obs[i].net)),
+            Key::Wall(i) => Some((&self.walls[i].info, self.walls[i].net)),
         };
-        let (Some(a), Some(b)) = (self.net, other) else { return gap };
+        // As in DRC, the gap of a pair is between its tracks and arcs, not its pads, vias or pours.
+        let line = |i: &Info| matches!(i.kind, ObjectKind::Track | ObjectKind::Arc);
+        let Some((Some(a), Some(b))) = other.filter(|(o, _)| line(self.info) && line(o)).map(|(_, net)| (self.net, net)) else { return gap };
         let layer = self.ix.world.layers.get(self.layer).copied();
         if a == b {
             return gap;
