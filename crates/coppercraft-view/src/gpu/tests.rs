@@ -231,6 +231,25 @@ fn a_track_four_metres_long_is_drawn_to_its_ends() {
     }
 }
 
+/// A dot drawn as a circle as wide as it is round is full, at its middle too; a ring keeps its hole.
+#[test]
+fn a_dot_drawn_as_a_circle_is_full() {
+    let Some(mut card) = Card::new() else { return eprintln!("no graphics card here: nothing was drawn") };
+    let ctx = egui::Context::default();
+    install(&ctx, FORMAT);
+    let looks = [LayerLook::new(pcb::Layer::Copper(0), Color32::WHITE, true)];
+    for (width, middle) in [(1_000_000, 255), (400_000, 0)] {
+        let dot = pcb::Kind::Arc { layer: pcb::Layer::Copper(0), center: pt(0, 0), radius: 500_000, start: 0.0, sweep: 360.0, width };
+        let b = pcb::Board { items: vec![pcb::Item { id: Id(1), origin: None, net: None, kind: dot }.into()], ..Default::default() };
+        let mut cache = BoardCache::build(1, &b);
+        // Forty pixels to a millimetre, the middle of the dot in the middle of a pixel.
+        let xf = Xf { screen: Pos2::new(50.5, 50.5), centre: Pos2::ZERO, zoom: 1.016 };
+        let drawn = card.picture(&ctx, vec2(100.0, 100.0), 1.0, |p| crate::board_cached(p, &xf, &mut cache, &b, &looks, pcb::Layer::Copper(0), None));
+        let at = |x: u32| drawn.get_pixel(x, 50).0[0];
+        assert_eq!((at(50), at(70), at(99)), (middle, 255, 0), "{width} nm wide");
+    }
+}
+
 fn middle(b: &pcb::Board) -> Pos2 {
     let edge: Bounds = coppercraft_render::board_shape(b).iter().flat_map(|p| p.outline.iter().copied()).collect();
     let mil = |v: Coord| v as f32 / crate::NM_PER_MIL;

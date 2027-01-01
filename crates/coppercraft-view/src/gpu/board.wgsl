@@ -152,7 +152,10 @@ fn shape_fs(in: Shape) -> @location(0) vec4<f32> {
         let end = vec2<f32>(cos(in.box.y), sin(in.box.y));
         let p = vec2<f32>(q.x, abs(q.y));
         if p.y * end.x <= p.x * end.y || in.box.y >= 3.1415926 {
-            d = abs(length(p) - in.box.x) - r;
+            // A hole under a pixel wide hides only so much; a dot drawn as a wide circle has none.
+            let gap = in.box.x - r;
+            let hole = clamp(0.5 + gap - length(p), 0.0, 1.0) * clamp(2.0 * gap, 0.0, 1.0);
+            d = max(length(p) - in.box.x - r, hole - 0.5);
         } else {
             d = length(p - end * in.box.x) - r;
         }
