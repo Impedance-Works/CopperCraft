@@ -98,6 +98,8 @@ pub(super) struct State {
     asked: Option<String>,
     /// The nets selected or under the pointer when they were last followed.
     followed: Vec<NetId>,
+    /// The selected ones among them: a new selection moves on even from a pick.
+    picked: Vec<NetId>,
     suggestions: Vec<TuneSuggestion>,
     viable: Vec<usize>,
     selected: Option<usize>,
@@ -207,15 +209,18 @@ impl Shell {
         if self.job_running() || self.tune_suggest.stopping.is_some() {
             return;
         }
-        let in_hand = self.tune_suggest_in_hand();
+        let (picked, in_hand) = self.tune_suggest_in_hand();
         let centre = self.docs.get(self.active).map_or_else(Point::default, |d| pt(mil(f64::from(d.centre.x)), mil(f64::from(d.centre.y))));
         let asked = self.tune_suggest.asked.take();
         self.tune_suggest.at = asked.clone();
         self.tune_suggest.followed.clone_from(&in_hand);
+        self.tune_suggest.picked = picked;
+        // Worked out once for a state of the board: an edit drops them with the answers.
+        let known = self.tune_suggest.targets.clone();
         let mut copy = self.session.clone();
         let work = move |worker: &Worker<Found>| {
             worker.watch(|| {
-                let targets = copy.project.boards.get(key.board).map(|b| hand::targets(b, key.mode, centre)).unwrap_or_default();
+                let targets = if known.is_empty() { copy.project.boards.get(key.board).map(|b| hand::targets(b, key.mode, centre)).unwrap_or_default() } else { known };
                 let at = asked.or_else(|| hand::held(&targets, &in_hand).or_else(|| targets.first()).map(|t| t.name.clone()));
                 let mut params = json!({"board": key.board, "mode": key.mode.name()});
                 if let Some(at) = &at {
@@ -258,32 +263,41 @@ impl Shell {
         *s.preview.borrow_mut() = None;
     }
 
-    /// The nets of what is selected on the board, then the net under the pointer.
-    fn tune_suggest_in_hand(&self) -> Vec<NetId> {
-        let Some(board) = self.tune_suggest.key.map(|k| k.board) else { return Vec::new() };
-        let Some(b) = self.session.project.boards.get(board) else { return Vec::new() };
+    /// The nets of what is selected on the board, and those with the net under the pointer after them.
+    fn tune_suggest_in_hand(&self) -> (Vec<NetId>, Vec<NetId>) {
+        let Some(board) = self.tune_suggest.key.map(|k| k.board) else { return Default::default() };
+        let Some(b) = self.session.project.boards.get(board) else { return Default::default() };
         let mut nets = Vec::new();
         // A few picked things name a pair; a box over half the board does not.
         let picked: Vec<Id> = self.session.selection.iter().take(9).filter_map(|s| if let Sel::Board { board: k, id } = *s { (k == board).then_some(Id(id)) } else { None }).collect();
         if !picked.is_empty() && picked.len() < 9 {
             nets.extend(b.items.iter().filter(|i| picked.contains(&i.id)).filter_map(|i| i.net));
         }
+        let selected = nets.clone();
         nets.extend(self.hover_net.as_deref().and_then(|n| b.net(n)));
-        nets
+        (selected, nets)
     }
 
-    /// Show another target when what is in hand moves to one.
+    /// Show another target when what is in hand moves to one. A suggestion that is picked, or one
+    /// Tab is still looking for, stays under the pointer's moves: a new selection, Esc or Tab leaves it.
     fn tune_suggest_follow(&mut self) {
         if self.tune_suggest.targets.is_empty() {
             return;
         }
-        let in_hand = self.tune_suggest_in_hand();
+        let (picked, in_hand) = self.tune_suggest_in_hand();
         if in_hand.is_empty() || in_hand == self.tune_suggest.followed {
             return;
         }
-        let to = hand::held(&self.tune_suggest.targets, &in_hand).map(|t| t.name.clone());
-        self.tune_suggest.followed = in_hand;
-        if let Some(to) = to.filter(|to| Some(to) != self.tune_suggest.at.as_ref()) {
+        let s = &mut self.tune_suggest;
+        let held = s.selected.is_some() || (s.select_first && !s.dismissed);
+        let new_pick = !picked.is_empty() && picked != s.picked;
+        s.followed.clone_from(&in_hand);
+        s.picked.clone_from(&picked);
+        if held && !new_pick {
+            return;
+        }
+        let to = hand::held(&s.targets, if held { &picked } else { &in_hand }).map(|t| t.name.clone());
+        if let Some(to) = to.filter(|to| Some(to) != s.at.as_ref()) {
             self.tune_suggest_go(to, false);
         }
     }
@@ -588,9 +602,11 @@ impl Shell {
         if !self.tune_suggest_takes_tab() || self.tune_suggest.dismissed {
             return false;
         }
-        if self.tune_suggest.selected.is_none() && self.tune_suggest.suggestions.is_empty() && self.tune_suggest.error.is_none() {
+        let asked = self.tune_suggest.select_first && (self.tune_suggest.wanted || self.tune_suggest.looking.is_some());
+        if !asked && self.tune_suggest.selected.is_none() && self.tune_suggest.suggestions.is_empty() && self.tune_suggest.error.is_none() {
             return false;
         }
+        self.tune_suggest.select_first = false;
         self.tune_suggest.dismissed = true;
         self.tune_suggest.selected = None;
         *self.tune_suggest.preview.borrow_mut() = None;
@@ -633,6 +649,12 @@ impl Shell {
         let viable = suggestions.iter().filter(|s| s.viable()).count();
         let current_pair = self.tune_suggest_current_pair();
         let current_group = self.tune_suggest_current_group();
+        let more = hand::after(&self.tune_suggest.targets, self.tune_suggest.at.as_deref()).is_some();
+        let next = match (more, self.tune_suggest.key.map(|k| k.mode)) {
+            (false, _) => "",
+            (true, Some(ReportMode::Inter)) => " Tab: next group.",
+            (true, _) => " Tab: next pair.",
+        };
         let mut toggled = None;
         let mut fix_all = false;
         prop_rows::section(ui, |ui| {
@@ -643,7 +665,7 @@ impl Shell {
                 return;
             }
             if let Some(e) = &error {
-                prop_rows::note(ui, &format!("Suggestions: {e}"));
+                prop_rows::note(ui, &format!("Suggestions: {e}{next}"));
                 return;
             }
             if let Some(line) = &looking {
@@ -1531,7 +1553,17 @@ pub(super) mod tests {
         }
         assert_eq!(s.tune_suggest.at.as_deref(), Some(other), "Tab takes the next pair over its limit");
         assert_eq!(s.tune_suggest.kept.len(), 2);
+        // A picked suggestion does not go with the pointer.
+        let picked = s.selected_tuning_suggestion();
+        assert!(picked.is_some(), "Tab picked a suggestion");
         s.hover_net = Some(format!("{first}_N"));
+        s.tune_suggest_frame();
+        assert_eq!(s.tune_suggest.at.as_deref(), Some(other), "the pointer took the picked pair away");
+        assert_eq!(s.selected_tuning_suggestion(), picked);
+        press(&ctx, &mut s, UiKey::Escape);
+        s.hover_net = None;
+        s.tune_suggest_frame();
+        s.hover_net = Some(format!("{first}_P"));
         s.tune_suggest_frame();
         assert_eq!(s.tune_suggest.at.as_deref(), Some(first.as_str()), "back to the pair under the pointer");
         assert!(!s.tune_suggest.wanted && s.tune_suggest.looking.is_none(), "kept, so not looked for again");
