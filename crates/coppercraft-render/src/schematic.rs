@@ -69,12 +69,20 @@ pub(super) const THIN: Coord = look::LINE_W;
 /// The area a sheet's objects cover.
 pub fn sheet_extent(sheet: &sch::Sheet) -> Rect {
     let mut r = Rect::EMPTY;
+    let words = |text: &str, at: Point, size: Coord, angle: f64, justify: sch::Justify| {
+        let (angle, anchor) = sch::upright(angle, sch::justify_anchor(justify));
+        sch::label_rect(&sch::LabelPlace { text: text.into(), at, anchor, size: look::text_height(size), angle, flipped: false })
+    };
     for item in &sheet.items {
         match &item.kind {
             sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => points.iter().for_each(|q| r.add(*q)),
             sch::Kind::Component(c) => {
-                r.add(c.placement.at);
-                c.symbol.pins.iter().for_each(|p| r.add(c.placement.apply(p.hot())));
+                r = r.union(sch::component_extent(c));
+                for s in &c.symbol.shapes {
+                    if let sch::Shape::Text(t) = s && !t.text.is_empty() && !t.text.contains(".Designator") {
+                        r = r.union(words(&t.text, c.placement.apply(t.at), t.size, t.angle + c.placement.rotation, t.justify));
+                    }
+                }
             }
             sch::Kind::NetLabel(l) => r.add(l.at),
             sch::Kind::PowerPort(p) => {
@@ -96,7 +104,12 @@ pub fn sheet_extent(sheet: &sch::Sheet) -> Rect {
                 r.add(*a);
                 r.add(*b);
             }
-            sch::Kind::Shape(s) => r = r.union(s.bbox()),
+            sch::Kind::Shape(s) => {
+                r = r.union(s.bbox());
+                if let sch::Shape::Text(t) = s && !t.text.is_empty() {
+                    r = r.union(words(&t.text, t.at, t.size, t.angle, t.justify));
+                }
+            }
             sch::Kind::TextFrame(f) => {
                 let (lo, hi) = f.shown_box();
                 r = r.union(Rect::new(lo, hi));
@@ -359,4 +372,39 @@ pub(super) fn label(v: &mut View, font: &coppercraft_model::pcb::TextFont, l: &s
     v.as_is = l.flipped;
     v.text_in(font, &l.text, l.at, l.size, angle, anchor, width, rgb);
     v.as_is = false;
+}
+
+#[cfg(test)]
+mod extent_tests {
+    use super::*;
+    use coppercraft_model::Id;
+    use coppercraft_model::geom::pt;
+
+    fn sheet_of(kind: sch::Kind) -> sch::Sheet {
+        sch::Sheet { items: vec![sch::Item { id: Id(1), origin: None, style: Default::default(), kind }.into()], ..Default::default() }
+    }
+
+    #[test]
+    fn sheet_extent_holds_parts_and_leaves_out_hidden_pins() {
+        let pin = |hidden, at| sch::Pin {
+            number: "1".into(), name: String::new(), at, length: 0, angle: 0.0, electrical: sch::PinType::Passive, hidden,
+            hide_number: true, hide_name: true, part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None,
+        };
+        let body = sch::Shape::Rect { a: pt(-20_000_000, -10_000_000), b: pt(20_000_000, 10_000_000), width: 254_000, filled: false };
+        let shape = vec![body];
+        for placement in [coppercraft_model::geom::Placement::default(), coppercraft_model::geom::Placement { at: pt(100_000_000, 50_000_000), rotation: 90.0, mirror: true }] {
+            let c = sch::Component {
+                designator: "U1".into(), part: 1, part_count: 1, placement, symbol: sch::Symbol { pins: vec![pin(false, pt(0, 0)), pin(true, pt(1_000_000_000, 0))], shapes: shape.clone(), ..Default::default() },
+                lib_ref: "U".into(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default(),
+            };
+            let e = sheet_extent(&sheet_of(sch::Kind::Component(c)));
+            let f = |q: coppercraft_model::geom::Point| placement.apply(q);
+            for q in [pt(-20_000_000, -10_000_000), pt(20_000_000, 10_000_000), pt(20_000_000, -10_000_000), pt(-20_000_000, 10_000_000)] {
+                assert!(e.contains(f(q)), "{e:?} misses the symbol at {:?}", f(q));
+            }
+            assert!(!e.contains(f(pt(1_000_000_000, 0))), "{e:?} includes a hidden pin");
+        }
+        let note = sch::Shape::Text(sch::Text { at: pt(0, 0), text: "A long note on the sheet".into(), size: 1_800_000, angle: 0.0, justify: sch::Justify::BottomLeft, font: Default::default() });
+        assert!(sheet_extent(&sheet_of(sch::Kind::Shape(note))).max.x > 10_000_000);
+    }
 }
