@@ -8,7 +8,6 @@
 //! half its spokes are left, as Altium's planes are.
 
 use super::*;
-use crate::connected::{Piece, join_copies, join_touching};
 use coppercraft_model::rules::values::{self, Joins};
 use coppercraft_pour::Connect;
 
@@ -114,52 +113,40 @@ fn entry_width(o: &Obj, kind: ObjectKind) -> Coord {
 
 impl Ctx<'_> {
     /// Copper of the pad's net that joins it to the pour or other copper of the net: each track,
-    /// arc, via or region touching the pad that leaves it and reaches other copper counts as many
-    /// entries as its width is spokes wide.
+    /// arc, via or region touching the pad that leaves it, and from which a pad, via or poured
+    /// copper can be reached without the pad, counts as many entries as it is spokes wide.
     fn connecting_entries(&self, pad: &Obj, pos: usize, spoke_width: Coord) -> usize {
         let Some(net) = pad.net else { return 0 };
-        let all: Vec<usize> = (0..self.objs.len()).filter(|&i| {
-            let o = &self.objs[i];
-            o.net == Some(net) && o.owner != pad.owner
-        }).collect();
-        if all.is_empty() {
-            return 0;
-        }
-        let mut uf = Uf::new(all.len());
-        let whole = |o: &Obj| self.infos[o.info].kind != ObjectKind::Polygon && !self.unplated.contains(&o.owner);
-        join_copies(&mut uf, all.iter().enumerate().filter(|(_, i)| whole(&self.objs[**i])).map(|(k, &i)| (self.objs[i].owner, k)));
-        join_touching(&mut uf, all.iter().enumerate().map(|(k, &i)| Piece { at: k, layer: self.objs[i].layer, group: (), geo: &self.objs[i].geo }).collect());
-        let mut first: HashMap<usize, usize> = HashMap::new();
-        let mut shared: HashSet<usize> = HashSet::new();
-        for (k, &i) in all.iter().enumerate() {
-            let root = uf.find(k);
-            match first.get(&root) {
-                Some(&was) if was != self.objs[i].owner => {
-                    shared.insert(root);
-                }
-                Some(_) => {}
-                None => {
-                    first.insert(root, self.objs[i].owner);
-                }
-            }
-        }
-        let mut pieces: HashMap<usize, (usize, bool, Coord)> = HashMap::new();
-        for (k, &i) in all.iter().enumerate() {
-            let o = &self.objs[i];
-            let kind = self.infos[o.info].kind;
-            if o.layer != pos || !matches!(kind, ObjectKind::Track | ObjectKind::Arc | ObjectKind::Fill | ObjectKind::Region | ObjectKind::Via) {
+        let of_net: Vec<&Obj> = self.objs.iter().filter(|o| o.net == Some(net) && o.owner != pad.owner).collect();
+        let kind = |o: &Obj| self.infos[o.info].kind;
+        let touching = |o: &Obj| {
+            let near = o.geo.bbox.inflate(TOUCH as Coord);
+            of_net.iter().copied().filter(|q| q.layer == o.layer && near.intersects(&q.geo.bbox) && geom::touches(&o.geo, &q.geo, TOUCH)).collect::<Vec<_>>()
+        };
+        let mut entries: HashMap<usize, usize> = HashMap::new();
+        for o in &of_net {
+            let wide = (entry_width(o, kind(o)) / spoke_width.max(1)) as usize;
+            let counts = matches!(kind(o), ObjectKind::Track | ObjectKind::Arc | ObjectKind::Fill | ObjectKind::Region | ObjectKind::Via);
+            if o.layer != pos || !counts || wide == 0 || entries.contains_key(&o.owner) || !o.geo.bbox.inflate(TOUCH as Coord).intersects(&pad.geo.bbox)
+                || !geom::touches(&o.geo, &pad.geo, TOUCH) || kind(o) != ObjectKind::Via && !leaves_pad(&o.geo, &pad.geo) {
                 continue;
             }
-            if !crate::geom::touches(&o.geo, &pad.geo, TOUCH) {
-                continue;
+            // A via goes on from any layer. The way ends at the first thing that is no track.
+            let mut ways: Vec<&Obj> = of_net.iter().copied().filter(|q| q.owner == o.owner).collect();
+            let mut seen = HashSet::from([o.owner]);
+            'way: while let Some(at) = ways.pop() {
+                for q in touching(at) {
+                    if seen.insert(q.owner) {
+                        if !matches!(kind(q), ObjectKind::Track | ObjectKind::Arc) {
+                            entries.insert(o.owner, wide);
+                            break 'way;
+                        }
+                        ways.push(q);
+                    }
+                }
             }
-            let leaves = kind == ObjectKind::Via || leaves_pad(&o.geo, &pad.geo);
-            let root = uf.find(k);
-            let entry = pieces.entry(o.owner).or_insert((root, false, entry_width(o, kind)));
-            entry.1 |= leaves;
         }
-        let spoke = spoke_width.max(1);
-        pieces.into_values().filter(|&(root, leaves, _)| leaves && shared.contains(&root)).map(|(_, _, width)| (width.max(0) / spoke) as usize).sum()
+        entries.into_values().sum()
     }
 
     /// How many of a pad's spoke directions run into another pad of its footprint, or the
@@ -248,14 +235,15 @@ impl Ctx<'_> {
                 if good >= asked || plane && 2 * good >= asked || least.is_some() && inside.iter().all(|&b| b) {
                     continue;
                 }
-                // A track, arc, via or region of the net that leaves the pad and reaches the pour
-                // or other copper of the net is an entry too, as wide as it is.
-                let total = good + self.connecting_entries(o, pos, conductor_width);
-                if total >= asked || plane && 2 * total >= asked {
+                // Such a rule is KiCad's: it leaves a pad the pour does not reach to the check for
+                // unrouted nets, and counts the net's tracks and vias on the pad as spokes.
+                let routed = |q: &&Obj| q.layer == pos && q.net == o.net && q.owner != o.owner && matches!(self.infos[q.info].kind, ObjectKind::Track | ObjectKind::Arc | ObjectKind::Via)
+                    && q.geo.bbox.intersects(&o.geo.bbox) && distance(&q.geo, &o.geo).0 <= 0.0;
+                if least.is_some() && (good == 0 || good + self.objs.iter().filter(routed).count() >= asked) {
                     continue;
                 }
-                // KiCad leaves a pad the pour does not reach to the check for unrouted nets.
-                if least.is_some() && good == 0 {
+                let total = good + if least.is_none() { self.connecting_entries(o, pos, conductor_width) } else { 0 };
+                if total >= asked || plane && 2 * total >= asked {
                     continue;
                 }
                 // A spoke the pad's own footprint is in the way of cannot be had; anything else
@@ -418,7 +406,7 @@ mod tests {
             b.rules[0].set("MINIMUMENTRIES", least);
             assert_eq!(connects(&b).len(), told, "{least}: {:?}", connects(&b));
         }
-        b.items.push(Item { id: Id(6), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Track { layer: Layer::Copper(0), a: pt(mm(10.0), mm(10.0)), b: pt(mm(13.0), mm(10.0)), width: mm(0.3) } }.into());
+        b.items.push(track(6, 0, (10.0, 10.0), (10.0, 10.2)).into());
         assert!(connects(&b).is_empty(), "{:?}", connects(&b));
         b.items.pop();
         b.items.push(track(6, 1, (10.8, 9.2), (10.8, 10.8)).into());
