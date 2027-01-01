@@ -274,7 +274,7 @@ impl LabelRoom {
         for (da, dn, ka, kn) in sides {
             let d = LabelPlace { at: da, anchor: dn, ..base.0.clone() };
             let k = base.1.clone().map(|v| LabelPlace { at: ka, anchor: kn, ..v });
-            if clear_d(&d) && k.as_ref().is_none_or(|k| clear_k(k)) {
+            if clear_d(&d) && k.as_ref().is_none_or(&clear_k) {
                 return (LabelPlace { at: da + d0, ..d }, k.map(|k| LabelPlace { at: ka + k0, ..k }));
             }
         }
