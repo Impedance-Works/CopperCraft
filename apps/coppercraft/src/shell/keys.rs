@@ -163,7 +163,7 @@ pub(super) fn shortcut_text(keys: &[Stroke], mac: bool) -> String {
                 "RIGHT" | "ARROWRIGHT" => "Right",
                 _ => "",
             };
-            let text = if name.is_empty() { raw } else { format!("{}{name}", &raw[..at]) };
+            let text = if name.is_empty() { raw.clone() } else { format!("{}{name}", &raw[..at]) };
             // Cmd+Tab belongs to macOS, and Cmd+W closes the document: those strokes use Control.
             let control = key == "TAB" || (key == "W" && !s.shift && !s.alt);
             if mac && s.ctrl && !control { text.replacen("Ctrl+", "Cmd+", 1) } else { text }
