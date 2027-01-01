@@ -94,6 +94,9 @@ impl BoardCache {
             if let Some((now, _)) = now {
                 self.tree.insert(now);
             }
+            if let Some(Some(kept)) = &mut self.kept && !kept.change(i, &self.prims[i], &prim, self.tess[i].as_ref()) {
+                self.kept = None;
+            }
             self.prims[i] = prim;
         }
         self.free.get_mut().clear();
@@ -105,7 +108,12 @@ impl BoardCache {
                 from.clone_from(b);
             }
         }
+        let edges = std::mem::take(&mut self.edges);
         self.shape_up(b);
+        if let Some(Some(mut kept)) = self.kept.take_if(|k| k.is_some()) {
+            kept.reshape(self, b, edges != self.edges);
+            self.kept = Some(Some(kept));
+        }
         true
     }
 

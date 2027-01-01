@@ -1,0 +1,272 @@
+use super::*;
+use crate::{LayerLook, Owner, layer_color, palette};
+use coppercraft_model::Id;
+use egui::{Pos2, Vec2, vec2};
+use image::RgbaImage;
+use serde_json::json;
+use std::collections::HashSet;
+
+fn keep<'a>(c: &'a mut BoardCache, b: &pcb::Board) -> &'a mut Kept {
+    if c.kept.is_none() {
+        c.kept = Some(Kept::build(c, b).map(Box::new));
+    }
+    c.kept.as_mut().unwrap().as_mut().unwrap()
+}
+
+/// What `kept` has for the graphics card is what `new`, built from nothing, has, in the colours too.
+fn compare(kept: &mut Kept, new: &mut Kept, cache: &BoardCache, step: &str) {
+    let of = |k: &Kept| {
+        let mut of: Vec<String> = k.parts.iter().map(|p| format!("{:?}", p.0)).collect();
+        of.sort();
+        of
+    };
+    assert_eq!(of(kept), of(new), "{step}: parts");
+    assert_eq!(kept.named, new.named, "{step}: names");
+    let inks = Inks::new(Color32::RED, Color32::GRAY, (Color32::BLUE, Some(0.5)));
+    for (of, new) in &mut new.parts {
+        let part = kept.part(*of).unwrap();
+        assert!(part.shapes == new.shapes, "{step}: shapes of {of:?}");
+        let bytes = |p: &Part| [&p.marks, &p.points, &p.tris].map(|u| u.unsent().unwrap());
+        assert!(bytes(part) == bytes(new), "{step}: bytes of {of:?}");
+        assert!(part.chunks.iter().zip(&new.chunks).all(|(a, b)| a.union(*b) == *a), "{step}: bounds of {of:?}");
+        if matches!(of, Of::Layer(..)) {
+            let lost = Arc::default();
+            let ink = |p: &mut Part| {
+                let (a, b) = p.ink(inks, &lost, |i| if cache.prims[i as usize].2.is_some() { 1.0 } else { 0.5 });
+                [a, b].map(|u| u.unsent().unwrap())
+            };
+            assert!(ink(part) == ink(new), "{step}: colours of {of:?}");
+        }
+    }
+}
+
+/// [`compare`] for the caches themselves, putting together what is not there yet.
+pub(crate) fn same_as_new(kept: &mut BoardCache, new: &mut BoardCache, b: &pcb::Board, step: &str) {
+    keep(kept, b);
+    let Some(Some(mut k)) = kept.kept.take() else { panic!("{step}: does not fit") };
+    compare(&mut k, keep(new, b), kept, step);
+    kept.kept = Some(Some(k));
+}
+
+/// The example board with a pour on both sides and one of everything else that is drawn.
+fn example() -> coppercraft_engine::Session {
+    let mut s = coppercraft_engine::session();
+    s.run_script(&serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap()).unwrap();
+    for layer in ["top", "bottom"] {
+        s.run("pcb.pour.add", json!({"board": 0, "net": "GND", "layer": layer, "points": [["1mm", "1mm"], ["24mm", "1mm"], ["24mm", "14mm"], ["1mm", "14mm"]]})).unwrap();
+    }
+    s.run("pcb.place.text", json!({"board": 0, "layer": "top_overlay", "at": ["2mm", "12mm"], "text": "Rev A", "height": "1mm"})).unwrap();
+    s.run("pcb.place.arc", json!({"board": 0, "layer": "top_overlay", "centre": ["20mm", "4mm"], "radius": "2mm", "start": 0, "end": 270, "width": "0.2mm"})).unwrap();
+    s.run("pcb.place.line", json!({"board": 0, "layer": "top", "net": "GND", "points": [["3mm", "3mm"], ["6mm", "3mm"], ["8mm", "5mm"]], "width": "0.3mm"})).unwrap();
+    s
+}
+
+#[test]
+fn a_drag_sends_only_what_moved() {
+    let mut s = example();
+    let r1 = s.project.boards[0].components.iter().find(|c| c.designator == "R1").unwrap().id;
+    let b = &s.project.boards[0];
+    let mut cache = BoardCache::build(1, b);
+    keep(&mut cache, b);
+    let parts = |c: &BoardCache| -> Vec<(Of, *const Upload)> { c.kept.as_ref().unwrap().as_ref().unwrap().parts.iter().map(|p| (p.0, Arc::as_ptr(&p.1.marks))).collect() };
+    let before = parts(&cache);
+    for p in &cache.kept.as_ref().unwrap().as_ref().unwrap().parts {
+        [&p.1.marks, &p.1.points, &p.1.tris].iter().for_each(|u| u.as_if_sent());
+    }
+    let p = s.preview("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": r1}], "dx": "1mm", "dy": "0mm", "mode": "ignore"})).unwrap();
+    assert!(cache.update(2, &p.boards[0]));
+    assert!(cache.kept.is_some(), "a drag put the whole board together again");
+    assert_eq!(parts(&cache), before, "a drag makes no new buffers");
+    let kept = cache.kept.as_ref().unwrap().as_ref().unwrap();
+    let (sent, all) = kept.parts.iter().fold((0, 0), |(sent, all), (_, p)| (sent + p.marks.waiting() + p.points.waiting() + p.tris.waiting(), all + p.shapes.bytes()));
+    assert!(sent > 0 && sent < all / 4, "{sent} of {all} bytes");
+}
+
+#[test]
+fn a_still_view_makes_nothing_and_a_highlight_only_colours() {
+    let s = example();
+    let b = &s.project.boards[0];
+    let mut cache = BoardCache::build(1, b);
+    let ctx = egui::Context::default();
+    install(&ctx, wgpu::TextureFormat::Bgra8Unorm);
+    let looks = looks(b);
+    let mut draw = |zoom: f32, lit: Option<pcb::NetId>| {
+        let xf = Xf { screen: Pos2::new(400.0, 300.0), centre: middle(b), zoom };
+        let mut out = ctx.run_ui(Default::default(), |ui| crate::board_cached(ui.painter(), &xf, &mut cache, b, &looks, pcb::Layer::Copper(0), lit));
+        out.textures_delta.clear();
+        let all = cache.kept.as_ref().unwrap().as_ref().unwrap();
+        let parts = all.parts.iter().map(|p| Arc::as_ptr(&p.1.marks)).collect::<Vec<_>>();
+        let inks = all.parts.iter().flat_map(|p| p.1.inked.iter().map(|i| Arc::as_ptr(&i.marks))).collect::<HashSet<_>>();
+        (parts, inks)
+    };
+    let net = b.items.iter().find_map(|i| i.net);
+    assert!(net.is_some());
+    let first = draw(0.5, None);
+    assert_eq!(draw(3.0, None), first, "zooming makes nothing");
+    let lit = draw(3.0, net);
+    assert_eq!(lit.0, first.0, "a highlight makes no shapes");
+    assert!(lit.1.len() > first.1.len());
+    assert_eq!(draw(3.0, None).1, lit.1, "going back to what was shown colours nothing");
+}
+
+#[test]
+fn a_board_too_far_out_or_too_big_is_left_to_egui() {
+    let far = pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(0, 0), b: pt(FURTHEST + 1_000, 0), width: 1_000 };
+    let b = pcb::Board { items: vec![pcb::Item { id: Id(1), origin: None, net: None, kind: far }.into()], ..Default::default() };
+    assert!(Kept::build(&BoardCache::build(1, &b), &b).is_none());
+}
+
+fn middle(b: &pcb::Board) -> Pos2 {
+    let edge: Bounds = coppercraft_render::board_shape(b).iter().flat_map(|p| p.outline.iter().copied()).collect();
+    let mil = |v: Coord| v as f32 / crate::NM_PER_MIL;
+    Pos2::new(mil((edge.min.x + edge.max.x) / 2), mil((edge.min.y + edge.max.y) / 2))
+}
+
+fn looks(b: &pcb::Board) -> Vec<LayerLook> {
+    let cache = BoardCache::build(0, b);
+    let mut layers: Vec<pcb::Layer> = cache.layers.iter().map(|l| l.0).collect();
+    layers.sort();
+    layers.into_iter().map(|l| LayerLook::new(l, layer_color(l, 2), true)).collect()
+}
+
+/// A graphics card drawing into a picture.
+struct Card {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    renderer: egui_wgpu::Renderer,
+}
+
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+impl Card {
+    /// None on a computer without one.
+    fn new() -> Option<Self> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).ok()?;
+        let renderer = egui_wgpu::Renderer::new(&device, FORMAT, Default::default());
+        Some(Self { device, queue, renderer })
+    }
+
+    /// What `paint` draws in a window of `size` points.
+    fn picture(&mut self, ctx: &egui::Context, size: Vec2, scale: f32, paint: impl FnMut(&egui::Painter)) -> RgbaImage {
+        let mut paint = paint;
+        let info = egui::ViewportInfo { native_pixels_per_point: Some(scale), ..Default::default() };
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, size)), viewports: [(egui::ViewportId::ROOT, info)].into_iter().collect(), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| paint(ui.painter()));
+        for (id, deltas) in &out.textures_delta.set {
+            deltas.iter().for_each(|d| self.renderer.update_texture(&self.device, &self.queue, *id, d));
+        }
+        let jobs = ctx.tessellate(std::mem::take(&mut out.shapes), out.pixels_per_point);
+        out.textures_delta.clear();
+        let [width, height] = [size.x, size.y].map(|v| (v * scale) as u32);
+        let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: [width, height], pixels_per_point: scale };
+        let extent = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
+        let target = self.device.create_texture(&wgpu::TextureDescriptor { label: None, size: extent, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: FORMAT, usage, view_formats: &[] });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let mut commands = self.renderer.update_buffers(&self.device, &self.queue, &mut encoder, &jobs, &screen);
+        let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &target.create_view(&Default::default()), resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store }, depth_slice: None })],
+            ..Default::default()
+        });
+        self.renderer.render(&mut pass.forget_lifetime(), &jobs, &screen);
+        let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let bytes = self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: u64::from(row * height), usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None };
+        encoder.copy_texture_to_buffer(target.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &bytes, layout }, extent);
+        commands.push(encoder.finish());
+        self.queue.submit(commands);
+        bytes.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        self.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let all = bytes.slice(..).get_mapped_range().unwrap();
+        let rows: Vec<u8> = all.chunks(row as usize).flat_map(|r| &r[..width as usize * 4]).copied().collect();
+        RgbaImage::from_raw(width, height, rows).unwrap()
+    }
+}
+
+/// How many of 10,000 pixels are further apart than `most` (of 255) in any colour.
+fn apart(a: &RgbaImage, b: &RgbaImage, most: u8) -> f64 {
+    let far = a.pixels().zip(b.pixels()).filter(|(a, b)| (0..3).any(|i| a.0[i].abs_diff(b.0[i]) > most)).count();
+    far as f64 * 1e4 / f64::from(a.width() * a.height())
+}
+
+/// Both ways of drawing give the same picture but for the softness of edges: at any zoom and screen,
+/// with a net standing out, layers dimmed, from below.
+#[test]
+fn the_graphics_card_draws_what_egui_draws() {
+    let Some(mut card) = Card::new() else { return eprintln!("no graphics card here: nothing was compared") };
+    let s = example();
+    let b = &s.project.boards[0];
+    let net = b.items.iter().find_map(|i| i.net);
+    let size = vec2(800.0, 600.0);
+    // One for both: laid out names are kept from one picture to the next.
+    let ctx = egui::Context::default();
+    install(&ctx, FORMAT);
+    let keep = std::env::var_os("BOARD_PICTURES");
+    let mut wrong = vec![];
+    for scale in [1.0, 2.0] {
+        for (view, zoom) in [0.05, 0.4, 1.0, 4.0, 20.0].into_iter().enumerate() {
+            for (how, active, lit, dim) in [("plain", pcb::Layer::Copper(0), None, 1.0), ("net", pcb::Layer::Copper(0), net, 1.0), ("below", pcb::Layer::Copper(31), None, 0.4)] {
+                let mut looks = looks(b);
+                looks.iter_mut().filter(|l| l.layer != active).for_each(|l| l.dim = dim);
+                let xf = Xf { screen: Pos2::new(401.3, 299.6), centre: middle(b) + vec2(1.37, -2.11), zoom };
+                let mut cache = BoardCache::build(1, b);
+                let mut draw = |on_card: bool| {
+                    card.picture(&ctx, size, scale, |p| {
+                        p.rect_filled(p.clip_rect(), 0.0, palette().board());
+                        if on_card {
+                            crate::board_cached(p, &xf, &mut cache, b, &looks, active, lit);
+                        } else {
+                            crate::board(p, &xf, b, &looks, active, lit);
+                        }
+                    })
+                };
+                let (egui, ours) = (draw(false), draw(true));
+                let name = format!("{how}-{view}-at-{scale}");
+                let (edges, far) = (apart(&egui, &ours, 40), apart(&egui, &ours, 120));
+                eprintln!("{name}: {edges:.1} and {far:.1} of 10,000 pixels");
+                if let Some(to) = &keep {
+                    egui.save(std::path::Path::new(to).join(format!("{name}-egui.png"))).unwrap();
+                    ours.save(std::path::Path::new(to).join(format!("{name}-card.png"))).unwrap();
+                }
+                if edges > 60.0 || far > 5.0 {
+                    wrong.push(name);
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "look at these with BOARD_PICTURES=<a folder>: {wrong:?}");
+}
+
+/// After the graphics card was lost, the board is there again a frame later.
+#[test]
+fn a_new_graphics_card_gets_the_board_again() {
+    let (Some(mut first), Some(mut second)) = (Card::new(), Card::new()) else { return eprintln!("no graphics card here: nothing was tried") };
+    let s = example();
+    let b = &s.project.boards[0];
+    let (looks, mut cache) = (looks(b), BoardCache::build(1, b));
+    let xf = Xf { screen: Pos2::new(200.0, 150.0), centre: middle(b), zoom: 0.4 };
+    let mut draw = |card: &mut Card, times: usize| {
+        let ctx = egui::Context::default();
+        install(&ctx, FORMAT);
+        (0..times).map(|_| card.picture(&ctx, vec2(400.0, 300.0), 1.0, |p| crate::board_cached(p, &xf, &mut cache, b, &looks, pcb::Layer::Copper(0), None))).last().unwrap()
+    };
+    let before = draw(&mut first, 1);
+    assert_eq!(apart(&before, &draw(&mut second, 2), 0), 0.0);
+    assert!(before.pixels().any(|p| p.0[0] > 100));
+}
+
+/// A highlight of parts as the app makes one.
+#[test]
+fn the_same_highlight_keeps_its_number() {
+    let s = example();
+    let b = &s.project.boards[0];
+    let mut cache = BoardCache::build(1, b);
+    let owners: HashSet<Owner> = cache.owners.iter().take(3).copied().collect();
+    let kept = keep(&mut cache, b);
+    let (all, some) = (Lit { net: None, ids: None, rest: 0.2 }, Lit { net: None, ids: Some(&owners), rest: 0.2 });
+    let (a, b) = (kept.highlight(&all), kept.highlight(&some));
+    assert_ne!(a, b);
+    assert_eq!((kept.highlight(&all), kept.highlight(&some)), (a, b));
+}

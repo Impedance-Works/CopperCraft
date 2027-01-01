@@ -6,7 +6,8 @@ use serde_json::{Value, json};
 fn same_as_new(kept: &mut BoardCache, key: &mut u64, b: &pcb::Board, step: &str) {
     *key += 1;
     assert!(kept.update(*key, b), "{step}: nothing was rebuilt");
-    let new = BoardCache::build(*key, b);
+    let mut new = BoardCache::build(*key, b);
+    super::super::gpu::tests::same_as_new(kept, &mut new, b, step);
     assert!(kept.prims == new.prims, "{step}: primitives");
     assert!(kept.tess == new.tess, "{step}: triangles");
     assert!(kept.owners == new.owners, "{step}: owners");

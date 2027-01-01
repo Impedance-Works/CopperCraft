@@ -12,6 +12,7 @@ mod words;
 mod sheet_draw;
 mod layers;
 mod board_draw;
+pub mod gpu;
 mod reuse;
 mod find;
 
@@ -854,6 +855,8 @@ pub struct BoardCache {
     shown: Vec<bool>,
     /// Where names on tracks and pads can go, by primitive.
     free: std::cell::RefCell<std::collections::HashMap<usize, track_names::Covers>>,
+    /// The board on the graphics card, once it was drawn there; `Some(None)` when it does not fit.
+    kept: Option<Option<Box<gpu::Kept>>>,
 }
 
 impl BoardCache {
@@ -977,13 +980,17 @@ fn entry(i: usize, k: &pcb::Kind, t: Option<&Tess>) -> Option<(Entry, Coord)> {
 }
 
 impl BoardCache {
+    /// The primitives whose bounds meet `view` (board space), in no order.
+    fn within(&self, view: coppercraft_model::geom::Rect) -> impl Iterator<Item = usize> + '_ {
+        self.tree.locate_in_envelope_intersecting(&rstar::AABB::from_corners([view.min.x, view.min.y], [view.max.x, view.max.y])).map(|e| e.data)
+    }
+
     /// The primitives whose bounds meet `view` (board space), in board order; also marks them
     /// in `shown` for the per-layer passes.
     fn cull(&mut self, view: coppercraft_model::geom::Rect) -> Vec<usize> {
-        let env = rstar::AABB::from_corners([view.min.x, view.min.y], [view.max.x, view.max.y]);
         self.shown.clear();
         self.shown.resize(self.prims.len(), false);
-        let mut out: Vec<usize> = self.tree.locate_in_envelope_intersecting(&env).map(|e| e.data).collect();
+        let mut out: Vec<usize> = self.within(view).collect();
         out.sort_unstable();
         for &i in &out {
             self.shown[i] = true;

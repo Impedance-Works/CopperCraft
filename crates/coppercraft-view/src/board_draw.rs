@@ -1,6 +1,7 @@
 //! Drawing a board: copper, pads, vias, drills and the net names on them.
 
 use super::*;
+use super::palette::Palette;
 
 /// Every primitive on the board with its layer, footprints included, in board space.
 pub(super) fn primitives(b: &pcb::Board, special: bool) -> Vec<Prim> {
@@ -68,15 +69,82 @@ pub(super) fn bounds(k: &pcb::Kind, t: Option<&Tess>) -> coppercraft_model::geom
 pub fn board<'a>(p: &egui::Painter, xf: &Xf, b: &pcb::Board, layers: &[LayerLook], active: pcb::Layer, lit: impl Into<Lit<'a>>) {
     let mut cache = BoardCache::default();
     cache.update(0, b);
-    board_cached(p, xf, &mut cache, b, layers, active, lit);
+    painted(p, xf, &mut cache, b, &Looks::new(layers, active), lit.into());
 }
 
-/// [`board`] from a cache built from `b`: only primitives inside the painter's clip rectangle
-/// are drawn.
+/// How each layer of a board is drawn while `active` is worked on, and in what order.
+pub(super) struct Looks<'a> {
+    layers: &'a [LayerLook],
+    pub palette: &'static Palette,
+    pub active: pcb::Layer,
+    pub order: Vec<pcb::Layer>,
+    from_below: bool,
+}
+
+impl<'a> Looks<'a> {
+    fn new(layers: &'a [LayerLook], active: pcb::Layer) -> Self {
+        let order = paint_order(layers.iter().map(|l| l.layer).collect(), active);
+        let from_below = bottom_side(active) || outer_copper(active, &order) == Some(true);
+        Self { layers, palette: palette(), active, order, from_below }
+    }
+
+    fn of(&self, l: pcb::Layer) -> Option<&LayerLook> {
+        self.layers.iter().find(|x| x.layer == l)
+    }
+
+    pub fn visible(&self, l: pcb::Layer) -> bool {
+        self.of(l).is_none_or(|x| x.visible)
+    }
+
+    pub fn color(&self, l: pcb::Layer) -> Color32 {
+        self.of(l).map_or(self.palette.metal(), |x| x.color)
+    }
+
+    fn dim(&self, l: pcb::Layer) -> f32 {
+        self.of(l).map_or(1.0, |x| x.dim)
+    }
+
+    /// The layers drawn over the `n`th.
+    pub fn later(&self, n: usize) -> Vec<pcb::Layer> {
+        self.order[n + 1..].iter().copied().filter(|l| self.visible(*l)).collect()
+    }
+
+    /// What is on `l` is drawn in.
+    pub fn inks(&self, l: pcb::Layer) -> gpu::Inks {
+        // Bottom overlay, paste, mask and courtyards read dimmed through the board while working from the
+        // top, as in Altium, so the far side's silk does not mix with top copper into a red ghost.
+        let far = bottom_side(l) && !self.from_below;
+        let (sheer, solid) = LayerLook::dimmed(self.color(l), self.dim(l) * if far { 0.35 } else { 1.0 }, self.palette.dim_ground(far));
+        // Masks and paste lie over the copper of their side, which has to show through them.
+        let over = matches!(l, pcb::Layer::TopSolder | pcb::Layer::BottomSolder | pcb::Layer::TopPaste | pcb::Layer::BottomPaste);
+        let pour = self.palette.pour(self.dim(l) >= 1.0);
+        // How strong a pour is says how far it is dimmed.
+        gpu::Inks::new(if over { sheer } else { solid }, self.palette.metal(), (if pour.is_some() { self.color(l) } else { sheer }, pour))
+    }
+
+    /// Net names, to read on the copper they are written on, and how strong they are.
+    pub fn label_ink(&self, l: pcb::Layer) -> (Color32, f32) {
+        match l {
+            pcb::Layer::MultiLayer => (self.palette.words_on(self.palette.metal()), 1.0),
+            l => (self.palette.words_on(LayerLook::dimmed(self.color(l), self.dim(l), self.palette.dim_ground(false)).1), self.dim(l) * f32::from(self.color(l).a()) / 255.0),
+        }
+    }
+}
+
+/// [`board`] from a cache built from `b`: on the graphics card where the window has one
+/// ([`gpu::install`]), else only the primitives inside the painter's clip rectangle are drawn.
 pub fn board_cached<'a>(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &pcb::Board, layers: &[LayerLook], active: pcb::Layer, lit: impl Into<Lit<'a>>) {
-    let lit = lit.into();
-    let palette = palette();
+    let (looks, lit) = (Looks::new(layers, active), lit.into());
     cache.side = PadSide::of(b, Some(active));
+    if !gpu::draw(p, xf, cache, b, &looks, lit) {
+        painted(p, xf, cache, b, &looks, lit);
+    }
+}
+
+/// [`board_cached`] with egui's painter.
+fn painted(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &pcb::Board, looks: &Looks, lit: Lit) {
+    let palette = looks.palette;
+    cache.side = PadSide::of(b, Some(looks.active));
     if !cache.edges.is_empty() {
         // Its cutouts are open: the workspace shows through them.
         p.add(cache.shape.mesh(xf, palette.board()));
@@ -85,36 +153,22 @@ pub fn board_cached<'a>(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &
     let clip = p.clip_rect();
     let mut sink = Sink::new(p);
     let on_screen = cache.cull([xf.world(clip.left_top()), xf.world(clip.right_bottom())].into_iter().collect());
-    let visible = |l: pcb::Layer| layers.iter().find(|x| x.layer == l).is_none_or(|x| x.visible);
-    let color = |l: pcb::Layer| layers.iter().find(|x| x.layer == l).map(|x| x.color).unwrap_or(palette.metal());
-    let order = paint_order(layers.iter().map(|l| l.layer).collect(), active);
-    let bottom = bottom_side;
-    let from_below = bottom(active) || outer_copper(active, &order) == Some(true);
+    let visible = |l: pcb::Layer| looks.visible(l);
     let show_holes = visible(pcb::Layer::MultiLayer);
     let bright = |i: usize| (i, lit.fade(cache.owners[i], cache.prims[i].2));
     let drawn = on_screen.iter().filter(|&&i| visible(cache.prims[i].0));
     let coarse = budget::heavy(cache.load).then(|| budget::Coarse::of(xf, drawn.map(|&i| (&cache.prims[i].1, cache.tess[i].as_ref(), cache.across[i])))).flatten();
-    let dim = |l: pcb::Layer| layers.iter().find(|x| x.layer == l).map_or(1.0, |x| x.dim);
-    // Net names, to read on the copper they are written on.
-    let label_ink = |l| match l {
-        pcb::Layer::MultiLayer => (palette.words_on(palette.metal()), 1.0),
-        l => (palette.words_on(LayerLook::dimmed(color(l), dim(l), palette.dim_ground(false)).1), dim(l) * f32::from(color(l).a()) / 255.0),
-    };
-    for (n, &l) in order.iter().enumerate() {
+    let label_ink = |l| looks.label_ink(l);
+    for (n, &l) in looks.order.iter().enumerate() {
         if !visible(l) {
             continue;
         }
-        // Bottom overlay, paste, mask and courtyards read dimmed through the board while working from the
-        // top, as in Altium, so the far side's silk does not mix with top copper into a red ghost.
-        let far = bottom(l) && !from_below;
-        let (sheer, solid) = LayerLook::dimmed(color(l), dim(l) * if far { 0.35 } else { 1.0 }, palette.dim_ground(far));
-        // Masks and paste lie over the copper of their side, which has to show through them.
-        let over = matches!(l, pcb::Layer::TopSolder | pcb::Layer::BottomSolder | pcb::Layer::TopPaste | pcb::Layer::BottomPaste);
+        let inks = looks.inks(l);
         let Some((_, indices)) = cache.layers.iter().find(|x| x.0 == l) else { continue };
         let pads_start = indices.partition_point(|&i| !matches!(cache.prims[i].1, pcb::Kind::Pad(_) | pcb::Kind::Via(_)));
         let (traces, pads) = indices.split_at(pads_start);
-        sink.pour = palette.pour(dim(l) >= 1.0);
-        let later: Vec<pcb::Layer> = order[n + 1..].iter().copied().filter(|l| visible(*l)).collect();
+        sink.pour = inks.pour.1;
+        let later = looks.later(n);
         for group in [traces, pads] {
             let shown = || group.iter().copied().filter(|&i| cache.shown[i]);
             for i in shown() {
@@ -122,13 +176,7 @@ pub fn board_cached<'a>(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &
                 let a = opacity(k);
                 let tess = cache.tess[i].as_ref();
                 if a > 0.0 && !coarse.is_some_and(|d| d.leaves_out(xf, k, cache.across[i])) {
-                    let c = match k {
-                        // How strong it is says how far it is dimmed.
-                        pcb::Kind::Pour(_) if sink.pour.is_some() => color(l),
-                        pcb::Kind::Pour(_) => sheer,
-                        _ if over => sheer,
-                        _ => solid,
-                    };
+                    let c = if matches!(k, pcb::Kind::Pour(_)) { inks.pour.0 } else { inks.copper };
                     let (k, fade) = (cache.side.see(k), lit.fade(cache.owners[i], *net) * a);
                     match coarse {
                         Some(d) => d.prim(&mut sink, xf, &k, tess, c, fade),
@@ -150,7 +198,7 @@ pub fn board_cached<'a>(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &
             for body in c.footprint.bodies.iter().filter(|x| x.outline.len() > 2) {
                 let l = if pl.mirror { body.layer.other_side(flip) } else { body.layer };
                 if visible(l) {
-                    p.add(closed_line(body.outline.iter().map(|q| xf.p(pl.apply(*q))), Stroke::new(1.0, color(l))));
+                    p.add(closed_line(body.outline.iter().map(|q| xf.p(pl.apply(*q))), Stroke::new(1.0, looks.color(l))));
                 }
             }
         }
@@ -183,7 +231,7 @@ pub(super) fn drill(kind: &pcb::Kind) -> Option<(Point, Coord)> {
 /// Net names on copper, Altium style: pad number and net inside pads, the net along tracks and
 /// inside vias, each only when it is big enough on screen to read. Each of `prims` (by its place in
 /// `cache`) comes with how bright it is; the layers in `over` are drawn over them.
-fn net_labels(p: &egui::Painter, xf: &Xf, b: &pcb::Board, cache: &BoardCache, prims: impl Iterator<Item = (usize, f32)>, over: &[pcb::Layer], layer_ink: &dyn Fn(pcb::Layer) -> (Color32, f32)) {
+pub(super) fn net_labels(p: &egui::Painter, xf: &Xf, b: &pcb::Board, cache: &BoardCache, prims: impl Iterator<Item = (usize, f32)>, over: &[pcb::Layer], layer_ink: &dyn Fn(pcb::Layer) -> (Color32, f32)) {
     let on = |f: &std::sync::atomic::AtomicBool| f.load(std::sync::atomic::Ordering::Relaxed);
     let numbers = on(&SHOW_PAD_NUMBERS);
     let name = |n: Option<pcb::NetId>, k: &pcb::Kind| {
@@ -270,6 +318,13 @@ fn net_labels(p: &egui::Painter, xf: &Xf, b: &pcb::Board, cache: &BoardCache, pr
     }
 }
 
+/// The fill of poured copper drawn in `c`: as see-through as the colour set has it (`pour`), else
+/// opaque and a little darker than the tracks.
+pub(super) fn pour_fill(pour: Option<f32>, c: Color32) -> Color32 {
+    let [r, g, b, _] = c.gamma_multiply(0.75).to_array();
+    pour.map_or(Color32::from_rgba_premultiplied(r, g, b, c.a()), |strength| c.gamma_multiply(strength))
+}
+
 impl Sink {
     /// Shapes in a group: enough that a group is worth a thread, few enough to spread a view.
     const GROUP: usize = 1024;
@@ -283,11 +338,8 @@ impl Sink {
         Self { shapes: vec![], mesh: Default::default(), clip, metal: palette.metal(), pour: palette.pour(true) }
     }
 
-    /// The fill of poured copper drawn in `c`: as see-through as the colour set has it, else opaque
-    /// and a little darker than the tracks.
     pub(super) fn pour_fill(&self, c: Color32) -> Color32 {
-        let [r, g, b, _] = c.gamma_multiply(0.75).to_array();
-        self.pour.map_or(Color32::from_rgba_premultiplied(r, g, b, c.a()), |strength| c.gamma_multiply(strength))
+        pour_fill(self.pour, c)
     }
 
     fn clip_rect(&self) -> egui::Rect {

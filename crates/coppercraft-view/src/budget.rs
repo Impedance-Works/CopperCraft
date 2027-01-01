@@ -19,6 +19,11 @@ pub fn set_largest(bytes: u64) {
     LARGEST.store(bytes, Ordering::Relaxed);
 }
 
+/// See [`set_largest`].
+pub(super) fn largest() -> usize {
+    LARGEST.load(Ordering::Relaxed) as usize
+}
+
 /// The vertices and indices a frame may hold, with an eighth to spare.
 pub fn room() -> (usize, usize) {
     let bytes = (LARGEST.load(Ordering::Relaxed) / 16 * 7) as usize;
