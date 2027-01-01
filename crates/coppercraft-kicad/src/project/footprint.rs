@@ -11,7 +11,7 @@ use super::unused::point;
 use crate::import::{child_text, model_or_why_board, num};
 use crate::sexpr::Node;
 use coppercraft_model::geom::{BoardPlacement, Polygon};
-use coppercraft_model::pcb::{Body, COMPONENT_KIND, Component, Edge, Footprint, Item, Kind, Layer, RegionKind};
+use coppercraft_model::pcb::{Body, COMPONENT_KIND, Component, Edge, Footprint, Item, KeepOutOwner, Kind, Layer, RegionKind};
 use coppercraft_model::sch::PartType;
 use coppercraft_model::{Id, Origin, Param};
 
@@ -80,7 +80,9 @@ impl Cx<'_> {
         let id = self.project.new_id();
         let first = self.unused.len();
         self.part_says(n, &designator);
+        let kept = self.keepouts.len();
         let (items, edges, models) = self.part_items(n, &frame, &who);
+        self.keepouts[kept..].iter_mut().for_each(|k| k.owner = KeepOutOwner::Component(id));
         self.unused[first..].iter_mut().for_each(|u| u.id = id);
         let bodies = self.bodies(models);
         let locked = child_text(n, "locked") == Some("yes") || matches!(n, Node::List(v) if v.iter().any(|c| matches!(c, Node::Atom(a) if a == "locked")));

@@ -257,7 +257,8 @@ impl Shell {
             }
             // Read for each step: a `view:` before it changes how far a click reaches.
             let zoom = self.docs.get(self.active).map(|d| d.zoom).unwrap_or(0.1);
-            let tol = (8.0 / zoom * crate::view::NM_PER_MIL) as coppercraft_model::geom::Coord;
+            let nm = crate::view::NM_PER_MIL;
+            let tol = (8.0 / zoom * nm).clamp(1.0, FAR as f32 * nm) as coppercraft_model::geom::Coord;
             if let Err(why) = self.dev_step(c.trim(), &mut steps, tol) {
                 return self.dev_refuse(why);
             }
@@ -289,6 +290,8 @@ impl Shell {
         let all = [
             (self.board_open.busy(ctx), OPENING),
             (self.job_running(), "a background task"),
+            // Taken in by the tool as it draws.
+            (matches!(self.tool, super::tools::Tool::Tune(_)) && (self.tune.preview_try.borrow().busy() || self.tune.edit_try.borrow().busy()), "a tuning preview"),
             (self.oj.checking(), "the export set check"),
             (self.sheet_marks.busy(), "the sheet marks"),
             (self.blocked.busy(), "the marks of the poured copper"),
@@ -761,6 +764,16 @@ mod tests {
         run(&mut s, "view:2000,2000,3;cmd:pcb.route.interactive;2040,2000");
         let pad = coppercraft_model::geom::pt(50_800_000, 50_800_000);
         assert!(matches!(&s.tool, Tool::Route { points, .. } if points.first().is_some_and(|p| *p != pad)), "the start jumped to the pad");
+    }
+
+    #[test]
+    fn a_click_after_a_tiny_view_zoom_still_reaches_the_pad() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
+        s.session.run("pcb.place.pad", serde_json::json!({"board": 0, "name": "1", "at": ["2000mil", "2000mil"], "size": ["0.5mm", "0.5mm"], "shape": "round", "net": "A"})).expect("place the pad");
+        run(&mut s, "view:2000,2000,1e-30;2040,2000");
+        assert!(s.dev.refused.is_none(), "{:?}", s.dev.refused);
+        assert!(!s.session.selection.is_empty(), "the click picked nothing");
     }
 
     #[test]

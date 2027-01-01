@@ -97,9 +97,9 @@ fn anchor_justification((x, y): (f64, f64)) -> i64 {
     k(y) * 3 + k(x)
 }
 
-pub(super) const BODY: i64 = 11_599_871;
+pub(in crate::writeback) const BODY: i64 = 11_599_871;
 
-pub(super) const LINE: i64 = 128;
+pub(in crate::writeback) const LINE: i64 = 128;
 
 const BLUE: i64 = 8_388_608;
 
@@ -180,15 +180,26 @@ pub(super) struct W {
 }
 
 impl W {
-    /// Font id (from 1) for text `size` nanometres high in the schematic default (Times New
-    /// Roman): Altium sizes are points of 10 mil.
-    pub(super) fn font(&mut self, size: i64) -> i64 {
-        self.font_in(size, &coppercraft_model::pcb::TextFont::Stroke, false)
-    }
     /// The font id for a port's, sheet symbol's or the sheet's own font: the first, which is the
     /// system font, for one that has none.
     fn own_font(&mut self, font: &coppercraft_model::sch::Font) -> i64 {
         if font.is_default() { 1 } else { self.font_in(font.height(), &font.face, false) }
+    }
+    /// The font id for text `size` in `font`, else in the sheet's system face, which is how a text
+    /// that names none is drawn.
+    pub(super) fn text_font(&mut self, size: i64, font: Option<&coppercraft_model::pcb::TextFont>) -> i64 {
+        match font {
+            Some(f) => self.font_in(size, f, false),
+            None => {
+                let points = ((size as f64 / 254_000.0).round() as i64).max(1);
+                self.face(Face { points, underline: false, rotation: 0, ..self.fonts[0].clone() })
+            }
+        }
+    }
+    /// The font id for a pin's number or name.
+    pub(super) fn pin_font(&mut self, size: i64, font: Option<&coppercraft_model::pcb::TextFont>) -> i64 {
+        let size = if size > 0 { size } else { self.fonts[0].points * 254_000 };
+        self.text_font(size, font)
     }
     /// [`W::font`] in `font`: a bundled family under the name Altium knows it by.
     fn font_in(&mut self, size: i64, font: &coppercraft_model::pcb::TextFont, underline: bool) -> i64 {
@@ -331,7 +342,8 @@ impl W {
         // comment drawn there is the Comment parameter, else the Value.
         let (auto_d, auto_k) = room.labels(c);
         let drawn = if coppercraft_model::param(&c.params, "Comment").is_some_and(|v| !v.is_empty()) { "Comment" } else { "Value" };
-        let shown = |name: &str| c.shown.as_ref().and_then(|l| l.iter().find(|t| t.name.eq_ignore_ascii_case(name)));
+        let list = super::super::shown::texts(c);
+        let shown = |name: &str| list.as_ref().and_then(|l| l.iter().find(|t| t.name.eq_ignore_ascii_case(name)));
         // Text placed or sized by hand is written as it draws, not as it was imported.
         let by_hand = |name: &str| {
             use coppercraft_model::part_text::{self, COMMENT_TEXT, DESIGNATOR_TEXT};
@@ -343,9 +355,21 @@ impl W {
             let t = part_text::get(c, key);
             t.at.is_some() || t.auto || t.size > 0
         };
+        let chosen_face = |name: &str| -> Option<coppercraft_model::pcb::TextFont> {
+            use coppercraft_model::part_text::{self, COMMENT_TEXT, DESIGNATOR_TEXT};
+            let key = match () {
+                _ if name.eq_ignore_ascii_case("Designator") => DESIGNATOR_TEXT,
+                _ if name.eq_ignore_ascii_case(drawn) || name.eq_ignore_ascii_case("Comment") => COMMENT_TEXT,
+                _ => return None,
+            };
+            let font = part_text::get(c, key).font;
+            (!font.is_default()).then_some(font)
+        };
         let place = |w: &mut W, r: R, name: &str| -> R {
+            let chosen = chosen_face(name);
             if let Some(t) = shown(name).filter(|_| !by_hand(name)) {
-                let (font, way) = (w.font(t.size), quarter(f.angle(t.angle)));
+                let font = t.font.as_ref().or(chosen.as_ref());
+                let (font, way) = (w.text_font(t.size, font), quarter(f.angle(t.angle)));
                 let font = w.turned(font, turn(way));
                 return r.at(f.p(t.at)).int("ORIENTATION", way).int("JUSTIFICATION", justification(t.justify)).s("FONTID", font).flag("SHOWNAME", t.show_name);
             }
@@ -357,18 +381,13 @@ impl W {
             };
             match auto {
                 Some(l) => {
-                    let (font, way) = (w.font(l.size), quarter(l.angle));
+                    let (font, way) = (w.text_font(l.size, chosen.as_ref()), quarter(l.angle));
                     let font = w.turned(font, turn(way));
                     r.at(l.at).int("ORIENTATION", way).int("JUSTIFICATION", anchor_justification(l.anchor)).s("FONTID", font)
                 }
                 None => r.at(pl.at).s("FONTID", 1).flag("ISHIDDEN", true),
             }
         };
-        for key in [coppercraft_model::part_text::DESIGNATOR_TEXT, coppercraft_model::part_text::COMMENT_TEXT] {
-            if !coppercraft_model::part_text::get(c, key).font.is_default() {
-                *self.skipped.entry("fonts chosen for part texts").or_default() += 1;
-            }
-        }
         let d = R::new(T::Designator).s("OWNERINDEX", me).s("OWNERPARTID", -1).s("NAME", "Designator").s("COLOR", BLUE).s("READONLYSTATE", 1).s("INDEXINSHEET", -1).s("UNIQUEID", self.unique("", &format!("{seed}/designator"))).text("TEXT", &c.designator);
         let d = place(self, d, "Designator").done();
         self.push(d);
@@ -388,16 +407,41 @@ impl W {
         if !c.footprints.is_empty() {
             let list = self.push(R::new(T::ImplementationList).s("OWNERINDEX", me).done()) - 1;
             for (k, fp) in c.footprints.iter().enumerate() {
-                let r = R::new(T::Implementation).s("OWNERINDEX", list).text("MODELNAME", fp).s("MODELTYPE", "PCBLIB").s("DATAFILECOUNT", 1).text("MODELDATAFILEENTITY0", fp).s("MODELDATAFILEKIND0", "PCBLib").flag("ISCURRENT", k == 0);
-                let r = r.s("INDEXINSHEET", -1).s("UNIQUEID", self.unique("", &format!("{seed}/footprint/{k}")));
+                let r = footprint_link(list, fp, k == 0).s("UNIQUEID", self.unique("", &format!("{seed}/footprint/{k}")));
                 let link = self.push(r.done()) - 1;
-                // Its pin map, empty as pin 1 is pad 1, and its parameters.
-                for t in [T::MapDefinerList, T::ImplParams] {
-                    self.push(R::new(t).s("OWNERINDEX", link).done());
+                for r in link_records(link) {
+                    self.push(r);
                 }
             }
         }
     }
+}
+
+/// The link of part model list `list` to footprint `fp`.
+fn footprint_link(list: usize, fp: &str, current: bool) -> R {
+    R::new(T::Implementation).s("OWNERINDEX", list).text("MODELNAME", fp).s("MODELTYPE", "PCBLIB").s("DATAFILECOUNT", 1).text("MODELDATAFILEENTITY0", fp).s("MODELDATAFILEKIND0", "PCBLib").flag("ISCURRENT", current).s("INDEXINSHEET", -1)
+}
+
+/// What stands under footprint link `link`: its pin map, empty as pin 1 is pad 1, and its parameters.
+fn link_records(link: usize) -> [Record; 2] {
+    [T::MapDefinerList, T::ImplParams].map(|t| R::new(t).s("OWNERINDEX", link).done())
+}
+
+/// A model list for a part in a file that has none, its link to footprint `fp` and what is under that.
+pub(in crate::writeback) fn footprint_records(fp: &str) -> [Record; 4] {
+    let [map, params] = link_records(1);
+    [R::new(T::ImplementationList).s("OWNERINDEX", 0).done(), footprint_link(0, fp, true).done(), map, params]
+}
+
+/// A hidden parameter for the part with record `part`, without a name yet.
+pub(in crate::writeback) fn param_record(part: &Record) -> Record {
+    let mut r = R::new(T::Parameter).s("OWNERINDEX", 0).s("OWNERPARTID", -1).s("COLOR", BLUE).flag("ISHIDDEN", true).done();
+    for k in ["LOCATION.X", "LOCATION.X_FRAC", "LOCATION.Y", "LOCATION.Y_FRAC"] {
+        if let Some(v) = part.get(k) {
+            r.set(k, v.to_vec());
+        }
+    }
+    r
 }
 
 /// An object's own colour as Altium numbers it, else `usual`.
@@ -419,6 +463,8 @@ pub(super) fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file:
     // The header record, then the sheet record (object 0), filled in once the fonts are known.
     w.push(R(vec![]).done());
     w.push(R::new(T::Sheet).done());
+    // Parts keep their ids, so nothing drawn before them gets one of those.
+    w.ids.extend(sheet.items.iter().filter_map(|i| if let Kind::Component(c) = &i.kind { Some(&c.unique_id) } else { None }).filter(|id| !id.is_empty()).map(|id| altium_id(id)));
     let room = LabelRoom::new(sheet);
     for (n, it) in sheet.items.iter().enumerate() {
         let seed = format!("{file}/{n}");

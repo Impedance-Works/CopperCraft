@@ -621,3 +621,19 @@ fn stitching_keeps_hole_to_hole_clearance() {
     assert_eq!(r["dropped_by_drc"], 0, "{r}");
     assert_eq!(hole_errors(&s), Vec::<String>::new());
 }
+
+/// A script recorded before routing by mouse carried straight on gives the copper it always did:
+/// "flip" keeps the straight leg first for every later point.
+#[test]
+fn a_recorded_route_with_a_flip_gives_the_same_copper() {
+    let mut s = session();
+    s.run("pcb.route.interactive", json!({"from": "R1.1", "to_points": [["8mm", "12mm"], "flip", ["12mm", "15mm"], ["18mm", "13mm"], "R2.1"]})).unwrap();
+    let mut got: Vec<(Point, Point)> = s.project.boards[0].items.iter().filter_map(|i| match i.kind {
+        Kind::Track { a, b, .. } => Some(if a.x <= b.x { (a, b) } else { (b, a) }),
+        _ => None,
+    }).collect();
+    got.sort_by_key(|(a, b)| (a.x, a.y, b.x, b.y));
+    let corners = [(5.0, 10.0), (10.0, 15.0), (16.0, 15.0), (18.0, 13.0), (22.0, 13.0), (25.0, 10.0)];
+    let want: Vec<(Point, Point)> = corners.windows(2).map(|w| (p(w[0].0, w[0].1), p(w[1].0, w[1].1))).collect();
+    assert_eq!(got, want);
+}

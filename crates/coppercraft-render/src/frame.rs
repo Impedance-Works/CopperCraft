@@ -18,7 +18,8 @@ pub fn draw_page(v: &mut View, project: &Project, i: usize) {
     for p in &prims {
         shape(v, p);
     }
-    crate::draw_sheet(v, &project.sheets[i]);
+    let values = crate::sheet_diff_pair_values(project, i);
+    crate::draw_sheet_with(v, &project.sheets[i], &values);
     crate::draw_port_xrefs(v, project, i);
     for p in &prims {
         match p {

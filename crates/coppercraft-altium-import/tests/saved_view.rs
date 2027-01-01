@@ -7,8 +7,8 @@ use coppercraft_model::pcb::{Kind, Layer};
 
 #[test]
 fn special_strings_and_hidden_layers_come_in_and_go_back_unchanged() {
-    let dir = std::env::temp_dir().join(format!("coppercraft-saved-view-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
     let mut doc = PcbDoc::from_compound(Compound::default());
     let view = "RENAMED=Altium Standard 2D`CFG2D.TOGGLELAYERS.SET=Signal.All~-1_Mechanical.All~-1_Mechanical.Exclude~ClassName=TLayerHash,16908301=1,16908303=1_Internal.All~-1_Standard.All~0_Standard.Include~ClassName=TLayerHash,16973830=1,16973837=1,16973839=1`CFG2D.OTHER=1";
     doc.board_records_mut().push(PropRecord::from_pairs(&[("LAYER1NEXT", "32"), ("LAYER32NEXT", "0"), ("2DCONFIGURATION", view), ("TOGGLELAYERS", "0000")]));
@@ -42,5 +42,4 @@ fn special_strings_and_hidden_layers_come_in_and_go_back_unchanged() {
     assert_eq!(board.get("TOGGLELAYERS").as_deref(), Some("0000"));
     let texts: Vec<_> = out.texts().iter().map(|t| out.text_string(t)).collect();
     assert!(texts.iter().any(|t| t.as_str() == ".Designator"), "{texts:?}");
-    std::fs::remove_dir_all(&dir).ok();
 }

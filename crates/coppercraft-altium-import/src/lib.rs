@@ -7,7 +7,8 @@ pub(crate) use coppercraft_model::altium_link::{base_name, document};
 use coppercraft_model::pcb::Board;
 use coppercraft_model::sch::{Kind, Sheet};
 use coppercraft_model::{Id, Origin, Param, Project, Shared};
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 mod erc_levels;
@@ -30,6 +31,20 @@ mod wrapped;
 pub use pcb::{DIMENSION_REV, ISLANDS_REV, OWN_REV, board};
 pub use tuning::TUNING_REV;
 pub use sch::sheet;
+
+/// `data` made smaller, for [`unpack`].
+pub fn pack(data: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut z = flate2::write::ZlibEncoder::new(vec![], flate2::Compression::fast());
+    // Neither fails, as they write to memory.
+    _ = z.write_all(data);
+    z.finish().unwrap_or_default()
+}
+
+/// What [`pack`] made smaller, or None when it is not whole.
+pub fn unpack(data: &[u8]) -> Option<Vec<u8>> {
+    coppercraft_altium::read_unpacked(flate2::read::ZlibDecoder::new(data), "", 4 << 30).ok()
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -59,6 +74,8 @@ pub enum Error {
     LayerCount { board: String, now: usize, file: String, was: usize },
     #[error("{layer} is a signal layer on board {board} and an internal plane in {file}: writing back keeps the original's layers, and Altium would read copper drawn there as gaps in the plane (nothing was written); make {layer} a plane again (pcb.stackup.layer), or to keep it write new Altium files instead: run export.altium with \"new_files\": true")]
     PlaneMadeSignal { board: String, layer: String, file: String },
+    #[error("{0} would not be in the Altium files, though the design here has it and it was not deleted (nothing was written). This is a fault in CopperCraft and not in your design: save the project and report it. To get Altium files until it is fixed, write new ones: run export.altium with \"new_files\": true")]
+    Missing(String),
 }
 
 /// An imported project, and what could not be brought across.
@@ -70,6 +87,12 @@ pub struct Imported {
     pub info: Vec<String>,
     /// Boards an older import read otherwise in a way the project does not show: the file, and why.
     misplaced: Vec<(String, String)>,
+    /// The graphics of each sheet's template: the file, and which of its objects they are.
+    templates: Vec<(String, BTreeSet<u32>)>,
+    /// Sheets no object of which an export can delete.
+    fixed: Vec<String>,
+    /// The regions of each board that an export cannot delete, as their other copy is not found.
+    alone: Vec<(String, BTreeSet<usize>)>,
 }
 
 impl Imported {
@@ -78,6 +101,25 @@ impl Imported {
     pub fn read_otherwise(&self, ours: &Project) -> Option<String> {
         let older = |file: &str| ours.boards.iter().any(|b| b.imported < pcb::PADS_REV && base_name(&b.file).eq_ignore_ascii_case(base_name(file)));
         self.misplaced.iter().find(|(file, _)| older(file)).map(|(_, why)| why.clone())
+    }
+
+    /// Whether an export over these files leaves the object at `o` there, with a warning, when it is
+    /// deleted here, for what its record is and not for its kind.
+    pub fn stays(&self, o: &Origin) -> bool {
+        o.stream == "FileHeader" && self.fixed.contains(&o.file) || o.stream == "Regions6" && self.alone.iter().any(|(f, r)| *f == o.file && r.contains(&(o.index as usize)))
+    }
+
+    /// `ours`, an older import of the same files, with the sheets' templates where this one has
+    /// them: what is only read otherwise is no change made there.
+    pub fn as_read_now<'a>(&self, ours: &'a Project) -> Cow<'a, Project> {
+        let mut ours = Cow::Borrowed(ours);
+        for k in 0..ours.sheets.len() {
+            let s = &ours.sheets[k];
+            if (1..sch::TEMPLATE_REV).contains(&s.imported) && let Some((_, t)) = self.templates.iter().find(|(f, _)| *f == s.file) {
+                sch::template_under(&mut ours.to_mut().sheets[k], t);
+            }
+        }
+        ours
     }
 }
 
@@ -112,6 +154,8 @@ pub fn sheet_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
         sch::NAMES_REV => shared_name(fresh),
         sch::PAPER_REV => paper(fresh),
         sch::POINTS_REV => unread_points(fresh),
+        // See [`Imported::as_read_now`].
+        sch::TEMPLATE_REV => None,
         _ => Some(OTHERWISE.into()),
     })
 }
@@ -295,6 +339,8 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
             let s = sheet(&mut out.project, &doc, &name, &mut out.warnings);
             special.extend(sch::special_types(&doc, &s));
             symbols.extend(sch::symbol_ids(&doc, &s));
+            out.fixed.extend(writeback::owned_elsewhere(&doc).then(|| name.clone()));
+            out.templates.push((name.clone(), sch::of_template(doc.objects())));
             out.project.sheets.push(s.into());
             spent[1] += m.elapsed();
         } else {
@@ -308,6 +354,7 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
             for (n, what) in pcb::planes_filled(&b).into_iter().zip(["", " area"]).filter(|(n, _)| *n > 0) {
                 out.info.push(format!("{name}: {n} internal plane{what}{} filled from the plane rules (Altium stores no fill for planes)", if n == 1 { " was" } else { "s were" }));
             }
+            out.alone.push((name.clone(), writeback::without_copy(&doc, &b)));
             out.misplaced.extend(pcb::misplaced(&doc, &b).map(|why| (name.clone(), why)));
             out.project.boards.push(b.into());
             spent[3] += m.elapsed();
@@ -333,6 +380,8 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
     out.warnings.extend(other_channel_names(&design, &out.project.boards));
     // The words of a text come from the whole project.
     out.warnings.extend((0..out.project.boards.len()).filter_map(|i| wrapped::warning(&out.project, i)));
+    let design = coppercraft_connect::channels::expand(&sheets);
+    out.project.net_names = coppercraft_connect::board_names::find(&design, &out.project.boards);
     let unmatched = coppercraft_connect::variants::resolve(&mut out.project, &unique_ids);
     out.warnings.extend(unmatched.into_iter().map(|(v, n)| format!("variant {v} names {n}, which is no part of the design: that entry is kept and applies to nothing")));
     if !unsure.is_empty() {
@@ -567,12 +616,12 @@ mod channel_params_tests {
 
     #[test]
     fn documents_are_found_whatever_the_case_of_their_name() {
-        let dir = std::env::temp_dir().join(format!("cc-doc-case-{}", std::process::id()));
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
         std::fs::create_dir_all(dir.join("Sheets")).unwrap();
         std::fs::write(dir.join("Sheets/Power_Management.SchDoc"), b"x").unwrap();
         assert!(document(&dir, "sheets\\POWER_Management.schdoc").is_file());
         assert!(!document(&dir, "sheets\\Other.SchDoc").exists());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

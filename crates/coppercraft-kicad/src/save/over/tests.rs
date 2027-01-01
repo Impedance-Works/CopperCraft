@@ -9,22 +9,14 @@ use coppercraft_model::pcb::{Kind, Layer};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
-static TEST_NEXT: AtomicUsize = AtomicUsize::new(0);
-
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+#[allow(dead_code)]
+struct Dir(PathBuf, tempfile::TempDir);
 
 /// The small project in a new folder, imported.
 fn bench(tag: &str) -> (Dir, PathBuf, Project, Fingerprints) {
-    let dir = Dir(std::env::temp_dir().join(format!("cc-kicad-over-test-{tag}-{}-{}", std::process::id(), TEST_NEXT.fetch_add(1, Ordering::Relaxed))));
-    let _ = std::fs::remove_dir_all(&dir.0);
+    let t = tempfile::Builder::new().prefix(tag).tempdir().unwrap();
+    let dir = Dir(t.path().to_path_buf(), t);
     let from = small::project(&dir.0);
     let imported = import_project(&from).unwrap();
     (dir, from, imported.project, imported.read)
@@ -369,6 +361,9 @@ fn open_file_locks_stop_a_save_until_even_if_open() {
     let r = save(true).unwrap();
     assert!(r.files.contains(&board) && r.files.contains(&set), "{:?}", r.files);
     assert!(board.exists() && set.exists(), "the requested files were not written");
+    let written = std::fs::read_to_string(&board).unwrap();
+    assert!(written.contains("(at 104 118 0)"), "the moved text was not written: {written}");
+    assert_eq!(std::fs::read(&set).unwrap(), sidecar_setting("mine", 1), "the .ccset does not hold the setting that was written");
     assert!(!last_temp().exists(), "the temporary folder is gone");
 }
 

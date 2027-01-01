@@ -33,7 +33,7 @@ use coppercraft_model::flip::Flip;
 use coppercraft_model::geom::{Arc, BoardPlacement, Placement, Point, Polygon, pt};
 use coppercraft_model::pcb::{Board, COMPONENT_HEIGHT, COMPONENT_KIND, Item, Kind, Layer, NetId, Pad, PadShape, Pour, RegionKind, StackKind, VIA_REV};
 use coppercraft_model::sch::Sheet;
-use coppercraft_model::{Origin, Project, Shared};
+use coppercraft_model::{Id, Origin, Project, Shared};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -42,10 +42,12 @@ mod connect;
 mod copper;
 mod ends;
 mod fonts;
+mod net;
 mod nets;
 mod new;
 mod older;
 mod outline;
+mod part_edits;
 mod part_texts;
 mod parts;
 mod planes;
@@ -54,7 +56,9 @@ mod sch;
 mod settings;
 mod setup;
 mod shapes;
+mod shown;
 mod stack_v8;
+mod stacking;
 mod tunings;
 mod fields;
 mod carry;
@@ -63,6 +67,8 @@ mod adding;
 mod removing;
 
 pub use planes::NewPlanes;
+pub use stacking::Cover;
+pub use part_edits::{IN_FILE, is_replaced};
 pub use new::{Models, export_library, export_new, export_new_unless, export_new_with, render_library, render_new, render_new_with, there_and_back};
 use fields::{bars, corner, fields, fmt_float, fmt_mil, other_fields_differ, param, put, put_component, put_component_props, same_on_every_layer, set_bool, set_net, set_text_string, shape_code, special_text, true_type};
 use carry::{carry, copper_keepouts, move_keepout, turn, v7_name};
@@ -71,6 +77,8 @@ use pour_records::{VERTEX_KEYS, add_pour, as_written, blind_in_bottom_part, corn
 use adding::add_new;
 use removing::{close_up, delete, mid_ids, put_pad_flags, remove_at, removed_pads, warn_full_pads, write_pad_flags};
 pub(crate) use removing::object_id;
+pub(crate) use sch::owned_elsewhere;
+pub(crate) use shapes::without_copy;
 
 /// Whether schematic part `c` has no comment of its own to write, but a value to show as one.
 fn needs_comment(c: &coppercraft_model::sch::Component) -> bool {
@@ -92,6 +100,10 @@ pub struct Report {
     pub unwritten: Vec<Unwritten>,
     /// The boards written new with internal planes, whose copper Altium makes by rules of its own.
     pub planes: Vec<NewPlanes>,
+    /// The objects of the document being written that a warning says are left out.
+    left: BTreeSet<Id>,
+    /// What the design has and no file would, with nothing in `warnings` about it.
+    missing: Vec<String>,
 }
 
 /// An edit that was not written.
@@ -104,6 +116,11 @@ pub struct Unwritten {
 }
 
 impl Report {
+    /// Refuse the export when something would go missing without a word.
+    fn whole(&self) -> Result<(), Error> {
+        crate::pcb::some_of(&self.missing).map_or(Ok(()), |(_, names)| Err(Error::Missing(names)))
+    }
+
     /// Record edits to `part` of `file` that were not written, as (object, what), with one warning.
     fn lost(&mut self, file: &str, part: &str, edits: Vec<(String, String)>) {
         if edits.is_empty() {
@@ -217,6 +234,7 @@ pub fn render_with(project: &Project, parts: &[coppercraft_parts::Part], source:
     let mut changed_params = vec![];
     // The variants as the .PrjPcb has them.
     let mut file_variants = None;
+    let mut said = BTreeSet::new();
     // The .PrjPcb with the net options and the check levels written into it.
     let mut project_file = None;
     let mut outside = Vec::new();
@@ -240,10 +258,11 @@ pub fn render_with(project: &Project, parts: &[coppercraft_parts::Part], source:
             }
             let (patched, left) = erc_levels::patch(&scoped, &project.params);
             if !left.is_empty() {
-                changed_params.push(format!("{}: the .PrjPcb has its own setting for {}, and this project uses the default, so the file keeps what it had: to change it there, set the level you want with sch.erc.set_level or sch.erc.set_matrix and export again", file_name(source), left.join(", ")));
+                changed_params.push(format!("{}: the .PrjPcb has its own setting for {}, and this project uses the default, so the file keeps what it had: to have the default there too, set it in Altium under Project Options", file_name(source), left.join(", ")));
             }
             project_file = Some(patched);
             // The file names parts; the project says which they are now.
+            said = prj.named().iter().flat_map(|n| n.1.split('\\')).filter(|i| !i.is_empty()).map(str::to_string).collect();
             file_variants = Some((std::mem::take(&mut was.variants), prj.unique_ids()));
             for d in prj.documents() {
                 let slashed = d.replace('\\', "/");
@@ -331,6 +350,7 @@ pub fn render_with(project: &Project, parts: &[coppercraft_parts::Part], source:
     let whole = ext(source) == "prjpcb";
     let has: Vec<String> = if whole { names.clone() } else { project.sheets.iter().map(|s| s.file.clone()).chain(project.boards.iter().map(|b| b.file.clone())).collect() };
     let mut added = new::added::Added::new(project, &has);
+    added.said = said;
     if whole {
         report.warnings.extend(added.other_names());
     } else {
@@ -419,6 +439,7 @@ pub fn render_with(project: &Project, parts: &[coppercraft_parts::Part], source:
     report.files = files.iter().map(|f| f.0.clone()).collect();
     let mut out = (files, report);
     new::alternates::finish(project, Some(source), parts, &mut out)?;
+    out.1.whole()?;
     Ok(out)
 }
 
@@ -576,6 +597,8 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
     // [`pours_to_repour`].
     let read = |doc: &PcbDoc| crate::pcb::unpoured(&mut Project::new("reference"), doc, file, &mut vec![], board.imported, board.layer_pairs.clone()).0;
     let mut reference = read(doc);
+    let design = board;
+    report.left.clear();
     // Renumber first, so what follows compares like with like.
     let plan = nets::plan(board, &reference, file);
     nets::apply(&plan, board, doc, file, report);
@@ -868,6 +891,8 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
         setup::write_stack(board, doc, file, report);
         setup::check_profiles(board, &reference, file, report);
     }
+    let left = std::mem::take(&mut report.left);
+    net::board(design, &read(doc), &reference, file, known, &left, report);
 }
 
 /// The component that owns record `i` of a primitive stream.

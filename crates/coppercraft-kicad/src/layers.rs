@@ -1,8 +1,8 @@
 //! Board layer naming: the model's layers to KiCad's.
 
 use coppercraft_model::Id;
-use coppercraft_model::pcb::{Board, KeptOut, Kind, Layer, RegionKind, StackKind};
-use std::collections::{BTreeSet, HashMap};
+use coppercraft_model::pcb::{Board, KeepOutKinds, KeptOut, Kind, Layer, RegionKind, StackKind};
+use std::collections::BTreeSet;
 
 /// The copper stack of one board and the names its layers get.
 #[derive(Debug, Clone)]
@@ -13,7 +13,7 @@ pub struct LayerMap {
     pub total: usize,
     pub edge_free: bool,
     /// Keepouts that keep out some kinds of copper only.
-    pub(crate) kept: HashMap<Id, Vec<KeptOut>>,
+    pub(crate) kept: Vec<KeepOutKinds>,
     /// Mechanical layers go by the names an import gave them, not by their numbers.
     pub imported: bool,
 }
@@ -67,23 +67,20 @@ fn item_layers(k: &Kind, f: &mut impl FnMut(Layer)) {
     }
 }
 
-fn kept_of(b: &Board) -> HashMap<Id, Vec<KeptOut>> {
-    b.keepout_kinds.iter().map(|k| (k.id, k.kinds.clone())).collect()
-}
-
 impl LayerMap {
-    /// The kinds of copper the region `id` keeps out: pours alone for a cutout.
-    pub fn kept_out(&self, id: Id, kind: RegionKind) -> &[KeptOut] {
+    /// The kinds of copper the region `item` of part `component`'s footprint, or a free one of the
+    /// board, keeps out: pours alone for a cutout.
+    pub fn kept_out(&self, component: Option<Id>, item: Id, kind: RegionKind) -> &[KeptOut] {
         const ALL: &[KeptOut] = &[KeptOut::Via, KeptOut::Track, KeptOut::Copper, KeptOut::SmdPad, KeptOut::ThroughPad];
         match kind {
             RegionKind::Cutout => &[KeptOut::Copper],
-            _ => self.kept.get(&id).map_or(ALL, Vec::as_slice),
+            _ => KeepOutKinds::find(&self.kept, component, item).unwrap_or(ALL),
         }
     }
 
     /// This map with the keepout kinds of `b`, another state of the same board.
     pub fn for_board(&self, b: &Board) -> LayerMap {
-        LayerMap { kept: kept_of(b), ..self.clone() }
+        LayerMap { kept: b.keepout_kinds.clone(), ..self.clone() }
     }
 
     /// Whether to put right what KiCad's design check calls broken. Only for new files: a save over
@@ -118,8 +115,7 @@ impl LayerMap {
             copper.push((Layer::Copper(1), "B.Cu".into(), false, None));
         }
         let edge_free = b.outline.is_empty() && b.cutouts.iter().all(|c| c.is_empty());
-        let kept = kept_of(b);
-        LayerMap { copper, total, edge_free, kept, imported: false }
+        LayerMap { copper, total, edge_free, kept: b.keepout_kinds.clone(), imported: false }
     }
 
     /// The KiCad names of all copper layers including padding inner layers, top to bottom, with

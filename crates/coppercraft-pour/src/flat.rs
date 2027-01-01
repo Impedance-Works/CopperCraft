@@ -140,6 +140,15 @@ pub fn flatten_on(board: &Board, tol: Coord, want: impl Fn(usize) -> bool) -> Ve
     let copper = Copper::of(board);
     let mut out = vec![];
     each_piece(board, &copper, want, |p| {
+        if p.role == Role::KeepOut {
+            let item = match p.component {
+                Some(c) => &board.components[c].footprint.items[p.index],
+                None => &board.items[p.index],
+            };
+            if !keeps_out(board.kept_out(p.component.map(|c| board.components[c].id), item.id), KeptOut::Copper) {
+                return;
+            }
+        }
         // A plane's fill passes over the pads listed on it, but they stay part of its stamp: saved
         // planes are still up to date. So do the pads that a non-plated hole takes all of.
         let drilled = p.role == Role::Pad && p.bare && !matches!(copper.0[p.on[0]], Layer::Plane(_));

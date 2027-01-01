@@ -79,7 +79,7 @@ impl Shell {
             if let Some(r) = hover.and_then(|q| view::hovered_label(&self.sheet_cache, sh, q, tol)) {
                 view::text_mark(p, xf, r, faint);
             } else if entry_hover.is_none()
-                && let Some(h) = hover.and_then(|q| view::pick_sheet(sh, q, tol)).filter(|h| !ids.contains(h))
+                && let Some(h) = hover.and_then(|q| view::pick_sheet_cached(sh, q, tol, &self.sheet_cache)).filter(|h| !ids.contains(h))
             {
                 view::sheet_glow(p, xf, &self.sheet_cache, sh, &[h], faint, 2.0);
             }

@@ -77,7 +77,13 @@ impl Shape {
     }
     fn resolve(&self, p: &Part) -> Result<Vec<Point>> {
         match (&self.rect, &self.outline, &self.from) {
-            (Some([a, b]), None, None) => Ok(corners([a.pt(), b.pt()].into_iter().collect())),
+            (Some([a, b]), None, None) => {
+                let (a, b) = (a.pt(), b.pt());
+                if a.x == b.x || a.y == b.y {
+                    return Err(Error::Refused("`rect` needs two corners that differ both ways".into()));
+                }
+                Ok(corners([a, b].into_iter().collect()))
+            }
             (None, Some(o), None) if o.len() >= 3 => Ok(o.iter().map(|q| q.pt()).collect()),
             (None, Some(_), None) => Err(Error::Refused("`outline` needs at least 3 points".into())),
             (None, None, from) => outline_from(p, from.as_deref().unwrap_or("auto")),
@@ -102,7 +108,7 @@ fn body_index(p: &Part, n: Option<usize>) -> Result<usize> {
     Ok(n - 1)
 }
 
-cmd!(PART_BODY_ADD, "part.body.add", "Place 3D Body", "Add an extruded 3D body to an open part's footprint, as Place > 3D Body in the PCB library editor does: the package's outline, `height` above the board (from the datasheet's package drawing) and `standoff` (the gap under the body, default 0). The outline is `rect` ([a, b] corners), `outline` (3 or more points), or taken from the footprint with `from`: assembly (Mechanical 13), silk, pads or courtyard; with none of these it is the assembly drawing if there is one, else the silk outline, else the pads. `layer` (default assembly, Mechanical 13) is a mechanical layer. The 3D view, STEP export and the DRC height checks use the body. The part turns Unverified. Returns the `bodies`, numbered from 1.", edits: true,
+cmd!(PART_BODY_ADD, "part.body.add", "Place 3D Body", "Add an extruded 3D body to an open part's footprint, as Place > 3D Body in the PCB library editor does: the package's outline, `height` above the board (from the datasheet's package drawing) and `standoff` (the gap under the body, zero or more, default 0). The outline is `rect` ([a, b] corners), `outline` (3 or more points), or taken from the footprint with `from`: assembly (Mechanical 13), silk, pads or courtyard; with none of these it is the assembly drawing if there is one, else the silk outline, else the pads. `layer` (default assembly, Mechanical 13) is a mechanical layer. The 3D view, STEP export and the DRC height checks use the body. The part turns Unverified. Returns the `bodies`, numbered from 1.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "rect": [["-0.8mm", "-0.4mm"], ["0.8mm", "0.4mm"]], "height": "0.45mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -110,6 +116,9 @@ cmd!(PART_BODY_ADD, "part.body.add", "Place 3D Body", "Add an extruded 3D body t
         let a: A = params("part.body.add", v)?;
         if a.height.0 <= 0 {
             return Err(Error::Refused("`height` is the body's height above the board, more than 0 (take it from the datasheet's package drawing)".into()));
+        }
+        if a.standoff.is_some_and(|l| l.0 < 0) {
+            return Err(Error::Refused("`standoff` is the gap under the body, zero or more (leave it out for 0)".into()));
         }
         let layer = a.layer.as_deref().map(fp_layer).transpose()?.unwrap_or(pcb::Layer::Mechanical(13));
         let p = super::part::draw(s, &a.part)?;
@@ -120,7 +129,7 @@ cmd!(PART_BODY_ADD, "part.body.add", "Place 3D Body", "Add an extruded 3D body t
         Ok(out)
     });
 
-cmd!(PART_BODY_SET, "part.body.set", "3D Body Properties", "Change a 3D body of an open part (`body`, numbered from 1, default 1): `height`, `standoff`, `layer`, the outline (`rect`, `outline` or `from`, as part.body.add), and where its STEP model sits: `offset` ([x, y] of the model origin), `angle` (degrees about Z), `rotation` ([x, y, z] degrees about the model's own axes), `dz` (height of the model origin above the body's layer) and `scale` ([x, y, z] along the model's own axes, 1 for its real size; negative mirrors it). Only the fields you give change. The part turns Unverified.", edits: true,
+cmd!(PART_BODY_SET, "part.body.set", "3D Body Properties", "Change a 3D body of an open part (`body`, numbered from 1, default 1): `height`, `standoff` (zero or more), `layer`, the outline (`rect`, `outline` or `from`, as part.body.add), and where its STEP model sits: `offset` ([x, y] of the model origin), `angle` (degrees about Z), `rotation` ([x, y, z] degrees about the model's own axes), `dz` (height of the model origin above the body's layer) and `scale` ([x, y, z] along the model's own axes, 1 for its real size; negative mirrors it). Only the fields you give change. The part turns Unverified.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "body": 1, "height": "0.5mm", "dz": "0mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -128,6 +137,9 @@ cmd!(PART_BODY_SET, "part.body.set", "3D Body Properties", "Change a 3D body of 
         let a: A = params("part.body.set", v)?;
         if a.height.is_some_and(|h| h.0 <= 0) {
             return Err(Error::Refused("`height` is more than 0".into()));
+        }
+        if a.standoff.is_some_and(|l| l.0 < 0) {
+            return Err(Error::Refused("`standoff` is the gap under the body, zero or more".into()));
         }
         if a.scale.is_some_and(|k| k.contains(&0.0)) {
             return Err(Error::Refused("`scale` has no 0 in it: [1, 1, 1] is the model's real size".into()));

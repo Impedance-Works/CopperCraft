@@ -14,16 +14,29 @@ pub(super) fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv
     let mut fresh = Fresh::new(doc, known);
     for it in board.items.iter().filter(|it| it.origin.is_none()) {
         match &it.kind {
-            Kind::Pour(p) => add_pour(doc, cv, p, it.net, Some(known.stale.contains(&it.id)), file, report),
+            Kind::Pour(p) => {
+                if !add_pour(doc, cv, p, it.net, Some(known.stale.contains(&it.id)), file, report) {
+                    report.left.insert(it.id);
+                }
+            }
             Kind::Region { layer, polygon, kind } if copper::add_region(doc, cv, None, *layer, polygon, *kind, cv.net(it.net)) => {
                 known.keep_out(doc, it);
                 *report.added.entry("Regions6".into()).or_default() += 1;
             }
-            Kind::Region { .. } => regions += 1,
-            Kind::Dimension(_) => dimensions += 1,
+            Kind::Region { .. } => {
+                regions += 1;
+                report.left.insert(it.id);
+            }
+            Kind::Dimension(_) => {
+                dimensions += 1;
+                report.left.insert(it.id);
+            }
             _ => {
                 match add_item(doc, cv, it, None, removed.get(&it.id), file, &mut fresh) {
-                    Err(e) => report.warnings.push(format!("{file}: a new {} was not written: {e}", kind_name(&it.kind))),
+                    Err(e) => {
+                        report.warnings.push(format!("{file}: a new {} was not written: {e}", kind_name(&it.kind)));
+                        report.left.insert(it.id);
+                    }
                     Ok(flagged) => {
                         rules.fill(doc, it, None);
                         unflagged.extend((!flagged).then_some(it.id));
@@ -43,8 +56,8 @@ pub(super) fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv
         }
     }
     for it in board.shelved.iter().filter(|it| it.origin.is_none()) {
-        if let Kind::Pour(p) = &it.kind {
-            add_pour(doc, cv, p, it.net, None, file, report);
+        if let Kind::Pour(p) = &it.kind && !add_pour(doc, cv, p, it.net, None, file, report) {
+            report.left.insert(it.id);
         }
     }
     for c in &board.components {
@@ -56,6 +69,7 @@ pub(super) fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv
                 let ci = doc.components().len();
                 if ci >= 0xFFFF {
                     report.warnings.push(format!("{file}: {} was not written: the file has no room for more components", c.designator));
+                    report.left.insert(c.id);
                     continue;
                 }
                 report.warnings.extend(bars(file, c));
@@ -78,6 +92,7 @@ pub(super) fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv
             }
             if matches!(it.kind, Kind::Region { .. } | Kind::Pour(_)) {
                 regions += 1;
+                report.left.insert(it.id);
                 continue;
             }
             match add_item(doc, cv, it, Some(owner), removed.get(&it.id), file, &mut fresh) {
@@ -86,7 +101,10 @@ pub(super) fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv
                     unflagged.extend((!flagged).then_some(it.id));
                     *report.added.entry(stream_of(&it.kind).into()).or_default() += 1;
                 }
-                Err(e) => report.warnings.push(format!("{file}: a {} of {} was not written: {e}", kind_name(&it.kind), c.designator)),
+                Err(e) => {
+                    report.warnings.push(format!("{file}: a {} of {} was not written: {e}", kind_name(&it.kind), c.designator));
+                    report.left.insert(it.id);
+                }
             }
         }
     }

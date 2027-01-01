@@ -13,7 +13,6 @@ fn class(name: &str, parts: &[&str]) -> ComponentClass {
 /// A board file with Altium's superclasses, a net class and two component classes, one of them
 /// carrying a field the model does not hold.
 fn hand_made(dir: &Path) -> (PathBuf, PcbDoc) {
-    std::fs::create_dir_all(dir).unwrap();
     let src = dir.join("Board.PcbDoc");
     let mut doc = PcbDoc::from_compound(Compound::default());
     doc.board_records_mut().push(PropRecord::from_pairs(&[("LAYER1NEXT", "32"), ("LAYER32NEXT", "0")]));
@@ -31,8 +30,8 @@ fn hand_made(dir: &Path) -> (PathBuf, PcbDoc) {
     (src, doc)
 }
 
-fn scratch(name: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("coppercraft-classes-{name}-{}", std::process::id()))
+fn scratch(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(name).tempdir().unwrap()
 }
 
 fn render(q: &Project, src: &Path) -> Vec<u8> {
@@ -47,7 +46,8 @@ fn records(doc: &PcbDoc) -> Vec<(String, i64, Vec<String>)> {
 
 #[test]
 fn component_classes_come_in_and_an_untouched_file_goes_back_byte_for_byte() {
-    let dir = scratch("same");
+    let tmp = scratch("same");
+    let dir = tmp.path().to_path_buf();
     let (src, _) = hand_made(&dir);
     let original = std::fs::read(&src).unwrap();
     let p = coppercraft_altium_import::import(&src).unwrap().project;
@@ -55,12 +55,12 @@ fn component_classes_come_in_and_an_untouched_file_goes_back_byte_for_byte() {
     assert_eq!(b.component_classes, [class("Supply", &["U1", "C1"]), class("Radio", &["U2"])]);
     assert_eq!(b.classes.iter().map(|c| (c.name.as_str(), c.nets.len())).collect::<Vec<_>>(), [("Power", 2)]);
     assert!(render(&p, &src) == original, "an untouched board changed");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
 fn an_edited_made_and_deleted_component_class_is_written_and_read_back() {
-    let dir = scratch("edit");
+    let tmp = scratch("edit");
+    let dir = tmp.path().to_path_buf();
     let (src, doc) = hand_made(&dir);
     let p = coppercraft_altium_import::import(&src).unwrap().project;
     // Supply loses C1 and gains two parts, Radio goes, Sensors is new.
@@ -90,13 +90,13 @@ fn an_edited_made_and_deleted_component_class_is_written_and_read_back() {
     assert_eq!(back.boards[0].classes, p.boards[0].classes);
     // What was read back writes the same bytes again.
     assert!(render(&back, &out) == std::fs::read(&out).unwrap(), "the written file does not round trip");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// The same for net classes: Power loses a net, and Slow is new.
 #[test]
 fn an_edited_and_made_net_class_is_written_and_read_back() {
-    let dir = scratch("nets");
+    let tmp = scratch("nets");
+    let dir = tmp.path().to_path_buf();
     let (src, _) = hand_made(&dir);
     let mut q = coppercraft_altium_import::import(&src).unwrap().project;
     let slow = coppercraft_model::pcb::NetClass { name: "Slow".into(), nets: vec!["GND".into()] };
@@ -105,13 +105,13 @@ fn an_edited_and_made_net_class_is_written_and_read_back() {
     let out = dir.join("out.PcbDoc");
     std::fs::write(&out, render(&q, &src)).unwrap();
     assert_eq!(coppercraft_altium_import::import(&out).unwrap().project.boards[0].classes, q.boards[0].classes);
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// A board read before component classes were (import revision 3) holds none of the file's.
 #[test]
 fn an_older_import_keeps_the_files_component_classes_or_is_refused() {
-    let dir = scratch("old");
+    let tmp = scratch("old");
+    let dir = tmp.path().to_path_buf();
     let (src, _) = hand_made(&dir);
     let original = std::fs::read(&src).unwrap();
     let mut q = coppercraft_altium_import::import(&src).unwrap().project;
@@ -136,14 +136,14 @@ fn an_older_import_keeps_the_files_component_classes_or_is_refused() {
     q.boards[0].component_classes[0].components.push("U6".into());
     std::fs::write(&bare, render(&q, &bare)).unwrap();
     assert_eq!(coppercraft_altium_import::import(&bare).unwrap().project.boards[0].component_classes, q.boards[0].component_classes);
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// Text that is not plain ASCII goes out with its `%UTF8%` twin, as Altium writes it, in a
 /// changed class and a new one.
 #[test]
 fn names_that_are_not_ascii_get_their_utf8_twin() {
-    let dir = scratch("utf8");
+    let tmp = scratch("utf8");
+    let dir = tmp.path().to_path_buf();
     let (src, _) = hand_made(&dir);
     let mut q = coppercraft_altium_import::import(&src).unwrap().project;
     q.boards[0].component_classes = vec![class("Supply", &["U1", "\u{b5}C_RST"]), class("Radio", &["U2"]), class("\u{3a9} parts", &["R\u{e9}1"])];
@@ -163,13 +163,13 @@ fn names_that_are_not_ascii_get_their_utf8_twin() {
     plain.boards[0].component_classes[0].components[1] = "C1".into();
     std::fs::write(&out, render(&plain, &out)).unwrap();
     assert_eq!(coppercraft_altium_import::import(&out).unwrap().project.boards[0].component_classes, plain.boards[0].component_classes);
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// A board made here exports its component classes to a new file, and they read back.
 #[test]
 fn a_new_file_gets_the_boards_component_classes() {
-    let dir = scratch("new");
+    let tmp = scratch("new");
+    let dir = tmp.path().to_path_buf();
     let (src, _) = hand_made(&dir);
     let mut q = coppercraft_altium_import::import(&src).unwrap().project;
     q.boards[0].component_classes.push(class("Sensors", &["U5"]));
@@ -179,14 +179,14 @@ fn a_new_file_gets_the_boards_component_classes() {
     let pcb = if pcb.is_absolute() { pcb } else { fresh.join(pcb) };
     let back = coppercraft_altium_import::import(&pcb).unwrap().project;
     assert_eq!(back.boards[0].component_classes, q.boards[0].component_classes);
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// Differential pair classes come in with their pairs' names, stay in the file as they were, and
 /// go into a new file.
 #[test]
 fn differential_pair_classes_come_in_and_go_back() {
-    let dir = scratch("pairs");
+    let tmp = scratch("pairs");
+    let dir = tmp.path().to_path_buf();
     let (src, mut doc) = hand_made(&dir);
     doc.classes_mut().push(PropRecord::from_pairs(&[("NAME", "All Differential Pairs"), ("KIND", "6"), ("SUPERCLASS", "TRUE")]));
     doc.classes_mut().push(PropRecord::from_pairs(&[("NAME", "MGT"), ("KIND", "6"), ("SUPERCLASS", "FALSE"), ("M0", "RX0"), ("M1", "TX0")]));
@@ -200,12 +200,12 @@ fn differential_pair_classes_come_in_and_go_back() {
     let report = coppercraft_altium_import::writeback::export_new(&p, &fresh).unwrap();
     let pcb = report.files.iter().find(|f| f.to_ascii_lowercase().ends_with(".pcbdoc")).unwrap();
     assert_eq!(coppercraft_altium_import::import(&fresh.join(pcb)).unwrap().project.boards[0].pair_classes, want);
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
 fn pad_and_polygon_classes_come_in_and_go_back() {
-    let dir = scratch("pads");
+    let tmp = scratch("pads");
+    let dir = tmp.path().to_path_buf();
     let (src, mut doc) = hand_made(&dir);
     doc.classes_mut().push(PropRecord::from_pairs(&[("NAME", "Hot"), ("KIND", "3"), ("SUPERCLASS", "FALSE"), ("M0", "U1-3"), ("M1", "U2-1")]));
     doc.classes_mut().push(PropRecord::from_pairs(&[("NAME", "All Polygons"), ("KIND", "7"), ("SUPERCLASS", "TRUE")]));
@@ -236,5 +236,4 @@ fn pad_and_polygon_classes_come_in_and_go_back() {
     let pcb = report.files.iter().find(|f| f.to_ascii_lowercase().ends_with(".pcbdoc")).unwrap();
     let new = coppercraft_altium_import::import(&fresh.join(pcb)).unwrap().project;
     assert_eq!((&new.boards[0].pad_classes[..], &new.boards[0].polygon_classes[..]), (&pads[..], &polygons[..]));
-    std::fs::remove_dir_all(&dir).ok();
 }

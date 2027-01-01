@@ -33,6 +33,7 @@ cmd!(SCH_PARAMS_SHOW, "sch.parameters.show", "Show Or Hide Part Text", "Show or 
         if let Some(i) = a.sheet.filter(|&i| i >= s.project.sheets.len()) {
             return Err(Error::Refused(format!("no sheet {i} (the project has {} sheets)", s.project.sheets.len())));
         }
+        super::comp_params::check_designators(s, a.designators.as_deref())?;
         let selected: Vec<(usize, u64)> = if a.selection {
             s.selection.iter().filter_map(|x| if let Sel::Sheet { sheet, id } = x { Some((*sheet, *id)) } else { None }).collect()
         } else {
@@ -188,5 +189,16 @@ mod tests {
         }
         assert!(s.selection.is_empty());
         assert_eq!((has_text(&s, "R1"), has_text(&s, "R2")), before);
+    }
+
+    #[test]
+    fn bad_designators_are_refused() {
+        let mut s = three_parts();
+        let before = s.project.clone();
+        for ds in [json!([]), json!(["R9"])] {
+            let e = s.run("sch.parameters.show", json!({"name": "Tolerance", "visible": false, "designators": ds})).unwrap_err().to_string();
+            assert!(e.contains("empty") || e.contains("R9"), "{ds}: {e}");
+            assert_eq!(s.project, before);
+        }
     }
 }

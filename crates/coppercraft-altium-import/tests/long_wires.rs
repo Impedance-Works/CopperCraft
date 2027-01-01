@@ -11,10 +11,8 @@ use std::path::{Path, PathBuf};
 
 const STEP: i64 = 2_540_000;
 
-fn folder(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("cc-long-wires-{}-{name}", std::process::id()));
-    _ = std::fs::remove_dir_all(&dir);
-    dir
+fn folder(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(name).tempdir().unwrap()
 }
 
 /// Stairs of `n` points, half a unit off Altium's grid so that they need their `_FRAC` parts.
@@ -36,7 +34,7 @@ fn outline(n: usize) -> Shape {
 
 /// A part whose one pin ends at `at`, with an outline of 120 points.
 fn part(id: u64, designator: &str, at: Point) -> Item {
-    let pin = Pin { number: "1".into(), name: "1".into(), at: pt(0, 0), length: STEP, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_name: false, hide_number: false, part: 1, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None };
+    let pin = Pin { number: "1".into(), name: "1".into(), at: pt(0, 0), length: STEP, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_name: false, hide_number: false, part: 1, number_size: 0, name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None };
     let mut c = Component { designator: designator.into(), part: 1, part_count: 1, placement: Placement::default(), symbol: Default::default(), lib_ref: "TP".into(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default() };
     c.placement.at = at - pin.hot();
     c.symbol.pins.push(pin);
@@ -115,7 +113,8 @@ fn unchanged(p: &Project, src: &Path) -> Report {
 #[test]
 fn a_wire_of_any_length_is_read_whole_and_joins_its_pins() {
     for n in [50, 51, 120] {
-        let dir = folder(&format!("read-{n}"));
+        let tmp = folder(&format!("read-{n}"));
+    let dir = tmp.path().to_path_buf();
         let (mut p, src) = original(n, &dir);
         in_altiums_form(&SchDoc::read(&dir.join("Top.SchDoc")).unwrap(), &[n, n]);
         assert_eq!((points(&p, false), points(&p, true)), (vec![stairs(n, 10)], vec![stairs(n, 100)]));
@@ -125,13 +124,13 @@ fn a_wire_of_any_length_is_read_whole_and_joins_its_pins() {
         let nets = coppercraft_connect::netlist(&p).nets;
         assert!(nets.iter().any(|net| net.pins.len() == 2), "TP2 is on the last point of {n}");
         assert!(unchanged(&p, &src).warnings.is_empty());
-        _ = std::fs::remove_dir_all(&dir);
     }
 }
 
 #[test]
 fn an_edited_or_new_long_wire_is_written_whole() {
-    let dir = folder("edit");
+    let tmp = folder("edit");
+    let dir = tmp.path().to_path_buf();
     for (from, to) in [(120, 120), (120, 60), (120, 50), (60, 120), (50, 51), (30, 120), (51, 2)] {
         let (mut p, src) = original(from, &dir.join(format!("{from}-{to}")));
         set_points(&mut p, |w| *w = stairs(to, w[0].y / STEP + 3));
@@ -140,14 +139,14 @@ fn an_edited_or_new_long_wire_is_written_whole() {
         in_altiums_form(&doc, &[to, to, 70]);
         assert_eq!((points(&read, false), points(&read, true)), (points(&p, false), points(&p, true)), "{from} to {to}: {:?}", report.warnings);
     }
-    _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Before `POINTS_REV` only the first 50 points were read. That is no edit, so the file keeps its
 /// wire, whichever version imported it.
 #[test]
 fn an_older_import_does_not_cut_the_wire_in_the_file() {
-    let dir = folder("older");
+    let tmp = folder("older");
+    let dir = tmp.path().to_path_buf();
     let (read, src) = original(120, &dir);
     for rev in 1..5 {
         let mut older = read.clone();
@@ -179,26 +178,26 @@ fn an_older_import_does_not_cut_the_wire_in_the_file() {
     let mut short = read;
     set_points(&mut short, |w| w.truncate(50));
     assert_eq!(sheet_read_otherwise(4, &short), None);
-    _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A new wire can be made as a copy of a long one in the file, and has none of its points.
 #[test]
 fn a_new_wire_beside_a_long_one_has_only_its_own_points() {
-    let dir = folder("copy");
+    let tmp = folder("copy");
+    let dir = tmp.path().to_path_buf();
     let (mut p, src) = original(60, &dir);
     let new = vec![pt(10 * STEP, 5 * STEP), pt(20 * STEP, 5 * STEP)];
     p.sheets[0].items.push(wire(90, new.clone(), false).into());
     let (read, doc, _) = back(&p, &src, &dir.join("out"));
     in_altiums_form(&doc, &[60, 60, 2]);
     assert_eq!(points(&read, false)[1], new);
-    _ = std::fs::remove_dir_all(&dir);
 }
 
 /// An older CopperCraft wrote `LOCATIONCOUNT=60` with `X51`. It is read, and written right once edited.
 #[test]
 fn a_long_wire_from_an_older_export_is_read_and_put_right() {
-    let dir = folder("plain");
+    let tmp = folder("plain");
+    let dir = tmp.path().to_path_buf();
     let (whole, src) = original(60, &dir);
     let file = dir.join("Top.SchDoc");
     let mut doc = SchDoc::read(&file).unwrap();
@@ -218,7 +217,6 @@ fn a_long_wire_from_an_older_export_is_read_and_put_right() {
     let (read, doc, _) = back(&p, &src, &dir.join("out"));
     in_altiums_form(&doc, &[60, 60]);
     assert_eq!((points(&read, false), points(&read, true)), (points(&p, false), points(&p, true)));
-    _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A sheet with one wire between two pins, as Altium writes it: without its coordinates of 0.
@@ -242,7 +240,8 @@ fn on_the_edge(wire_points: &[Point], dir: &Path) -> (Project, PathBuf) {
 #[test]
 fn a_wire_on_the_sheets_edge_keeps_its_points_and_nets() {
     let at = |p: &[(i64, i64)]| p.iter().map(|p| pt(p.0 * STEP, p.1 * STEP)).collect::<Vec<_>>();
-    let dir = folder("edge");
+    let tmp = folder("edge");
+    let dir = tmp.path().to_path_buf();
     for (n, w) in [at(&[(20, 10), (0, 10), (0, 30), (20, 30)]), at(&[(20, 10), (0, 10)]), at(&[(20, 10), (20, 30), (0, 30)]), at(&[(10, 20), (10, 0), (30, 0), (30, 20)]), at(&[(20, 10), (0, 10), (0, 0)])].into_iter().enumerate() {
         let (p, src) = on_the_edge(&w, &dir.join(format!("{n}")));
         assert_eq!(points(&p, false), std::slice::from_ref(&w));
@@ -282,5 +281,4 @@ fn a_wire_on_the_sheets_edge_keeps_its_points_and_nets() {
             assert!(report.warnings.iter().any(|w| w.contains("changed here") && w.contains("import it again")), "{n} {rev}: {:?}", report.warnings);
         }
     }
-    _ = std::fs::remove_dir_all(&dir);
 }

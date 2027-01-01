@@ -5,7 +5,7 @@
 //! click is a corner, a layer change drops a pair of vias, and every click can be taken back.
 
 use crate::pair::{coupled_gap, limits, max_uncoupled, profile_of, rules_with};
-use crate::pair_lead::Lead;
+use crate::pair_lead::{Lead, Toward};
 use crate::pair_ends::{Miss, OwnEnd, ends_at, layer_title, mid, net_at, own_ends, pad_net};
 use crate::pair_steer::{CLICK, MOVE};
 use crate::pair_style::first_via;
@@ -118,6 +118,8 @@ pub(crate) struct Run {
     pub gap: Coord,
     /// The radius of its corners when they are arcs. What was laid keeps its own.
     pub round: Option<Coord>,
+    /// Corners of the centreline that stay sharp: an arc there would run into something.
+    pub sharp: Vec<Point>,
     /// Where the two tracks start, positive first.
     pub ends: [Point; 2],
     pub lead: Option<Lead>,
@@ -191,7 +193,7 @@ fn only_net(board: &Board, net: NetId) -> Board {
 }
 
 /// Leads worked out before, by everything they depend on.
-pub(crate) type LeadKey = ([Point; 2], [Coord; 4], bool, u64, Vec<usize>);
+pub(crate) type LeadKey = ([Point; 2], [Coord; 4], Option<Toward>, bool, u64, Vec<usize>);
 
 /// What the rules ask of the pair on one layer. The board does not change while it is routed.
 #[derive(Debug, Clone, Copy)]
@@ -568,7 +570,9 @@ impl InteractivePair {
             Proposal { moved: vec![], ..new[i].clone() }.apply(&mut b, &mut std::iter::empty());
             b
         });
-        let apart = coppercraft_drc::pair_apart(&sides[0].items, &sides[1].items, &|l| w.layer_pos(l).map(|l| self.asks(l).coupled));
+        let pos_pads = coppercraft_drc::net_pads(&sides[0], self.pair.pos);
+        let neg_pads = coppercraft_drc::net_pads(&sides[1], self.pair.neg);
+        let apart = coppercraft_drc::pair_apart_with_pads(&sides[0].items, &sides[1].items, &pos_pads, &neg_pads, &|l| w.layer_pos(l).map(|l| self.asks(l).coupled));
         let [p, n] = [0, 1].map(|i| coppercraft_drc::net_length(&sides[i], [self.pair.pos, self.pair.neg][i]));
         PairNumbers {
             width,
