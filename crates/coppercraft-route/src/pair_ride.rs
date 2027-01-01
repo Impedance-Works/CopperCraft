@@ -7,6 +7,7 @@ use crate::live_pair::{InteractivePair, PairProposal, State};
 use crate::pair_ends::mid;
 use crate::pair_shape::{along, unit};
 use crate::pair_steer::PRESS;
+use crate::pair_vias::nearest_first;
 use coppercraft_drc::ItemRef;
 use coppercraft_geom::{Point, Rect};
 use coppercraft_model::pcb::{Kind, Layer};
@@ -137,26 +138,25 @@ impl InteractivePair {
         let spots = |spread: f64| [1.0, -1.0].map(|side| along(at, (cos, sin), side * spacing * spread / 2.0));
         let spreads = if self.opts.via_spacing.is_some() { 1 } else { SPREADS.len() };
         let now = self.run_ends(&self.st.run).unwrap_or(self.st.run.ends);
-        let mut why = None;
+        // Whether any spacing had room for the vias themselves.
+        let mut roomy = false;
         for &spread in &SPREADS[..spreads] {
-            let done = self.orders(spots(spread), now).and_then(|ways| {
-                let ends = ways[0].0;
-                self.drop_at(ends, ride.next).map(|()| ends)
-            });
-            match done {
-                Ok(ends) => {
-                    (ride.spots, ride.blocked) = (ends, None);
-                    return;
-                }
-                Err(e) => {
-                    why.get_or_insert(e);
-                }
+            let Ok(ways) = self.orders(spots(spread), now) else { continue };
+            roomy = true;
+            let ends = ways[0].0;
+            if self.drop_at(ends, ride.next).is_ok() {
+                (ride.spots, ride.blocked) = (ends, None);
+                return;
             }
         }
-        ride.spots = spots(1.0);
-        let (why, at) = match self.in_way(ride.spots) {
+        ride.spots = nearest_first(spots(1.0), now);
+        // Copper is named only when neither way round has room: else it is the tracks that cannot
+        // get there.
+        let hit = if roomy { None } else { self.in_way(ride.spots) };
+        let (why, at) = match hit {
             Some((name, at)) => (format!("too close to {name}"), Some(at)),
-            None => (why.unwrap_or_else(|| "no room for two vias here".into()), None),
+            None if roomy => ("no way to bring both tracks to vias here".into(), None),
+            None => (self.orders(ride.spots, now).err().unwrap_or_else(|| "no room for two vias here".into()), None),
         };
         ride.blocked = Some(Blocked { why, at });
     }

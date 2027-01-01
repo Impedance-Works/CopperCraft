@@ -63,8 +63,8 @@ fn sweep(s: &coppercraft_engine::Session, place: [(f64, f64); 3], (dx, dy): (i64
         .map(|i| {
             t.ride_to(at(i));
             let blocked = t.pair().riding().unwrap().2;
-            // Every refusal here is copper in the way, and says which.
-            assert!(blocked.is_none_or(|b| b.why.starts_with("too close to ") && b.at.is_some()), "{blocked:?}");
+            // A refusal names the copper in the way, or says that the tracks cannot get there.
+            assert!(blocked.is_none_or(|b| b.why.starts_with("too close to ") == b.at.is_some() && (b.at.is_some() || b.why.starts_with("no way "))), "{blocked:?}");
             (i, at(i), spots(&t))
         })
         .collect();
@@ -147,4 +147,51 @@ fn no_room_places_nothing_and_the_same_layer_takes_the_vias_off() {
     t.ride(Layer::Copper(0)).unwrap();
     assert!(t.pair().riding().is_none());
     assert_eq!(t.pair().anchor(), anchor);
+}
+
+/// The clearances, shorts and hole gaps the whole rule check finds broken.
+fn broken(s: &mut coppercraft_engine::Session) -> usize {
+    let all = s.run("pcb.drc", json!({"board": 0, "limit": 0})).unwrap();
+    all["violations"].as_array().unwrap().iter().filter(|v| !v["kind"].as_str().unwrap().to_lowercase().contains("unrouted")).count()
+}
+
+#[test]
+fn what_is_shown_red_breaks_a_rule_and_the_next_place_past_it_does_not() {
+    let s = board();
+    let b = &s.project.boards[0];
+    let mut seen = 0;
+    for (name, place) in PLACES {
+        let (x, y) = place[0];
+        for way in [(1, 0), (0, 1)] {
+            let swept = sweep(&s, place, way, 0..41);
+            let mut t = started(&s, place);
+            let (dia, hole) = t.pair().via();
+            // The nets of the two vias, positive first.
+            let nets = [t.pair().pair().pos, t.pair().pair().neg];
+            let (cx, cy) = place[2];
+            t.show(p(cx, cy));
+            t.ride(BOTTOM).unwrap();
+            for w in swept.windows(2) {
+                if w[0].2.is_some() == w[1].2.is_some() {
+                    continue;
+                }
+                let (bad, good) = if w[0].2.is_none() { (&w[0], &w[1]) } else { (&w[1], &w[0]) };
+                for (at, refused) in [(bad.1, true), (good.1, false)] {
+                    t.ride_to(at);
+                    let (_, spots, blocked) = t.pair().riding().unwrap();
+                    if refused && blocked.is_none_or(|b| b.at.is_none()) {
+                        continue;
+                    }
+                    let mut c = s.clone();
+                    let before = broken(&mut c);
+                    for (at, net) in spots.iter().zip(nets) {
+                        c.run("pcb.place.via", json!({"board": 0, "at": [at.x, at.y], "diameter": dia, "hole": hole, "net": b.net_name(net)})).unwrap();
+                    }
+                    assert_eq!(broken(&mut c) > before, refused, "{name} {way:?} at {at:?}, refused {refused}");
+                    seen += usize::from(refused);
+                }
+            }
+        }
+    }
+    assert!(seen >= 2, "only {seen} red places checked");
 }

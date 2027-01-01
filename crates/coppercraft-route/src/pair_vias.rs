@@ -237,11 +237,9 @@ impl InteractivePair {
     /// room as the net it is on. What is in the way when there is no such order.
     pub(crate) fn orders(&self, spots: [Point; 2], now: [Point; 2]) -> Result<Vec<Place>, String> {
         // Each track to the via on its side first: the other way they have to cross.
-        let far = |e: &[Point; 2]| now[0].distance(e[0]) + now[1].distance(e[1]);
-        let mut both = [spots, [spots[1], spots[0]]];
-        both.sort_by(|a, b| far(a).total_cmp(&far(b)));
+        let near = nearest_first(spots, now);
         let (mut ways, mut why) = (vec![], None);
-        for ends in both {
+        for ends in [near, [near[1], near[0]]] {
             match self.room(ends, unit(ends[1], ends[0])) {
                 Ok(ground) => ways.push((ends, ground)),
                 Err(e) => {
@@ -456,4 +454,11 @@ fn close(a: Point, b: Point) -> bool {
 fn nudges() -> Vec<Point> {
     let ring = |r: i64| [(1, 0), (0, 1), (-1, 0), (0, -1), (1, 1), (-1, 1), (-1, -1), (1, -1)].map(|(x, y)| pt(x * r, y * r));
     [vec![Point::default()], [100_000, 200_000, 300_000].into_iter().flat_map(ring).collect()].concat()
+}
+
+/// `spots` the way round that has each track go to the via on its side, from `now`.
+pub(crate) fn nearest_first(spots: [Point; 2], now: [Point; 2]) -> [Point; 2] {
+    let far = |e: [Point; 2]| now[0].distance(e[0]) + now[1].distance(e[1]);
+    let other = [spots[1], spots[0]];
+    if far(other) < far(spots) { other } else { spots }
 }
