@@ -654,7 +654,7 @@ pub fn write_with(project: &Project, bi: usize, variant: Option<&str>, when: &st
                 let _ = write!(holes.entry((d.span, net)).or_default(), "<Hole name=\"H{}\" diameter=\"{}\" platingStatus=\"{plating}\" plusTol=\"0.0\" minusTol=\"0.0\" {}/>", k + 1, mm(d.dia), xy(d.at));
             }
             Some((a, b)) => {
-                let len = ((b.x - a.x) as f64).hypot((b.y - a.y) as f64).round() as Coord + d.dia;
+                let len = d.slot_len;
                 let ang = ((b.y - a.y) as f64).atan2((b.x - a.x) as f64).to_degrees();
                 let mid = Point { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
                 let _ = write!(
