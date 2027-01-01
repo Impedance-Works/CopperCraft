@@ -15,7 +15,7 @@ impl Ctx<'_> {
             if p.remove_islands || p.net.or(item.net).is_none() {
                 return None;
             }
-            let name = if p.name.is_empty() { item.id.0.to_string() } else { format!("{:?}", p.name) };
+            let name = if p.name.is_empty() { item.id.0.to_string() } else { format!("{:?}{}", p.name, coppercraft_pour::same_name_extra(self.board, item, p)) };
             // A repour never removes copper from a plane, so island removal is no help there.
             let plane = matches!(p.layer, Layer::Plane(_)) || coppercraft_model::copper::plane(self.board, p.layer).is_some();
             let help = if plane { "join it to the net with a via or pad of that net, or move what cuts it off" } else { "turn island removal on (pcb.pour.set) or connect it" };
