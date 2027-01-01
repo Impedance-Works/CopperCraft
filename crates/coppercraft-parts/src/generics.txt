@@ -6,6 +6,8 @@
 #   package | part id
 #   package | part id | pinout | datasheet the pinout was read from
 #
+# `part id, older id`: the first is placed; a part with the older id still counts as this choice.
+#
 # A package with more than one pinout is never filled in by itself: the user chooses. `later` is the
 # part to place when the choice is left for later: a symbol with no footprint. Never change or reuse
 # a part id: saved projects hold them.
@@ -54,28 +56,111 @@ Diode ; rectifier
   SMA | D-SMA
   SMB | D-SMB
   SMC | D-SMC
+  MiniMELF (SOD-80) | D-MINIMELF
+  DO-35, axial | D-DO-35
+  DO-41, axial | D-DO-41
+  SOT-23 | D-SOT23-A-NC-K | 1 A, 2 NC, 3 K | onsemi 98ASB42226B (case 318), style 8
+  SOT-23 | D-SOT23-NC-K-A | 1 NC, 2 K, 3 A | onsemi 98ASB42226B (case 318), style 18
+  SOT-323 | D-SOT323-A-NC-K | 1 A, 2 NC, 3 K | onsemi 98ASB42819B (case 419), style 2
+  later | DIODE-LATER
+Schottky diode ; rectifier
+  SOD-323 | SCHOTTKY-SOD-323
+  SOD-123 | SCHOTTKY-SOD-123
+  SMA | SCHOTTKY-SMA
+  SMB | SCHOTTKY-SMB
+  SMC | SCHOTTKY-SMC
+  MiniMELF (SOD-80) | SCHOTTKY-MINIMELF
+  DO-35, axial | SCHOTTKY-DO-35
+  DO-41, axial | SCHOTTKY-DO-41
+  SOT-23 | SCHOTTKY-SOT23-A-NC-K | 1 A, 2 NC, 3 K | onsemi 98ASB42226B (case 318), style 8
+  SOT-23 | SCHOTTKY-SOT23-NC-K-A | 1 NC, 2 K, 3 A | onsemi 98ASB42226B (case 318), style 18
+  SOT-323 | SCHOTTKY-SOT323-A-NC-K | 1 A, 2 NC, 3 K | onsemi 98ASB42819B (case 419), style 2
+  later | SCHOTTKY-LATER
+Zener diode ; voltage clamp
+  SOD-323 | ZENER-SOD-323
+  SOD-123 | ZENER-SOD-123
+  SMA | ZENER-SMA
+  SMB | ZENER-SMB
+  SMC | ZENER-SMC
+  MiniMELF (SOD-80) | ZENER-MINIMELF
+  DO-35, axial | ZENER-DO-35
+  DO-41, axial | ZENER-DO-41
+  SOT-23 | ZENER-SOT23-A-NC-K | 1 A, 2 NC, 3 K | onsemi 98ASB42226B (case 318), style 8
+  SOT-23 | ZENER-SOT23-NC-K-A | 1 NC, 2 K, 3 A | onsemi 98ASB42226B (case 318), style 18
+  SOT-323 | ZENER-SOT323-A-NC-K | 1 A, 2 NC, 3 K | onsemi 98ASB42819B (case 419), style 2
+  later | ZENER-LATER
+TVS diode, one way ; esd surge protection unidirectional
+  SOD-323 | TVS-SOD-323
+  SOD-123 | TVS-SOD-123
+  SMA | TVS-SMA
+  SMB | TVS-SMB
+  SMC | TVS-SMC
+TVS diode, two way ; esd surge protection bidirectional
+  SOD-323 | TVS-BI-SOD-323
+  SOD-123 | TVS-BI-SOD-123
+  SMA | TVS-BI-SMA
+  SMB | TVS-BI-SMB
+  SMC | TVS-BI-SMC
+Dual diode, in series ; pair
+  SOT-23 | DUAL-SERIES-SOT23-A-K-KA | 1 A, 2 K, 3 KA | onsemi 98ASB42226B (case 318), style 11
+  SOT-23 | DUAL-SERIES-SOT23-K-A-KA | 1 K, 2 A, 3 KA | onsemi 98ASB42226B (case 318), style 19
+  SOT-323 | DUAL-SERIES-SOT323-A-K-KA | 1 A, 2 K, 3 KA | onsemi 98ASB42819B (case 419), style 9
+  SOT-323 | DUAL-SERIES-SOT323-K-A-KA | 1 K, 2 A, 3 KA | onsemi 98ASB42819B (case 419), style 10
+  later | DUAL-SERIES-LATER
+Dual diode, common cathode ; pair
+  SOT-23 | DUAL-CC-SOT23 | 1 A1, 2 A2, 3 K | onsemi 98ASB42226B (case 318), style 9
+  SOT-323 | DUAL-CC-SOT323 | 1 A1, 2 A2, 3 K | onsemi 98ASB42819B (case 419), style 5
+Dual diode, common anode ; pair
+  SOT-23 | DUAL-CA-SOT23 | 1 K1, 2 K2, 3 A | onsemi 98ASB42226B (case 318), style 12
+  SOT-323 | DUAL-CA-SOT323 | 1 K1, 2 K2, 3 A | onsemi 98ASB42819B (case 419), style 4
 
 [Transistors]
 NPN transistor ; bjt bipolar
-  SOT-23 | SOT23-NPN | 1 B, 2 E, 3 C | onsemi 98ASB42226B (case 318), style 6
+  SOT-23 | SOT23-NPN-BEC, SOT23-NPN | 1 B, 2 E, 3 C | onsemi 98ASB42226B (case 318), style 6
   SOT-23 | SOT23-NPN-EBC | 1 E, 2 B, 3 C | onsemi 98ASB42226B (case 318), style 7
+  SOT-323 | SOT323-NPN-BEC | 1 B, 2 E, 3 C | onsemi 98ASB42819B (case 419), style 3
+  SOT-323 | SOT323-NPN-EBC | 1 E, 2 B, 3 C | onsemi 98ASB42819B (case 419), style 6
+  SOT-223 | SOT223-NPN-BCE | 1 B, 2 C, 3 E | onsemi 98ASB42680B (case 318E), style 1
+  TO-92 | TO92-NPN-EBC | 1 E, 2 B, 3 C | onsemi 98ASB42022B (case 29), style 1
+  TO-92 | TO92-NPN-CBE | 1 C, 2 B, 3 E | onsemi 98ASB42022B (case 29), style 17
+  TO-92 | TO92-NPN-ECB | 1 E, 2 C, 3 B | onsemi 98ASB42022B (case 29), style 14
   later | NPN-LATER
 PNP transistor ; bjt bipolar
   SOT-23 | SOT23-PNP-BEC | 1 B, 2 E, 3 C | onsemi 98ASB42226B (case 318), style 6
   SOT-23 | SOT23-PNP-EBC | 1 E, 2 B, 3 C | onsemi 98ASB42226B (case 318), style 7
+  SOT-323 | SOT323-PNP-BEC | 1 B, 2 E, 3 C | onsemi 98ASB42819B (case 419), style 3
+  SOT-323 | SOT323-PNP-EBC | 1 E, 2 B, 3 C | onsemi 98ASB42819B (case 419), style 6
+  SOT-223 | SOT223-PNP-BCE | 1 B, 2 C, 3 E | onsemi 98ASB42680B (case 318E), style 1
+  TO-92 | TO92-PNP-EBC | 1 E, 2 B, 3 C | onsemi 98ASB42022B (case 29), style 1
+  TO-92 | TO92-PNP-CBE | 1 C, 2 B, 3 E | onsemi 98ASB42022B (case 29), style 17
+  TO-92 | TO92-PNP-ECB | 1 E, 2 C, 3 B | onsemi 98ASB42022B (case 29), style 14
   later | PNP-LATER
 N-channel MOSFET ; nmos fet
-  SOT-23 | SOT23-NMOS | 1 G, 2 S, 3 D | onsemi 98ASB42226B (case 318), style 21
+  SOT-23 | SOT23-NMOS-GSD, SOT23-NMOS | 1 G, 2 S, 3 D | onsemi 98ASB42226B (case 318), style 21
   SOT-23 | SOT23-NMOS-GDS | 1 G, 2 D, 3 S | onsemi 98ASB42226B (case 318), style 24
   SOT-23 | SOT23-NMOS-DSG | 1 D, 2 S, 3 G | onsemi 98ASB42226B (case 318), style 10
   SOT-23 | SOT23-NMOS-SDG | 1 S, 2 D, 3 G | onsemi 98ASB42226B (case 318), style 13
+  SOT-323 | SOT323-NMOS-GSD | 1 G, 2 S, 3 D | onsemi 98ASB42819B (case 419), style 8
+  SOT-223 | SOT223-NMOS-GDS | 1 G, 2 D, 3 S | onsemi 98ASB42680B (case 318E), style 3
+  DPAK (TO-252) | TO252-NMOS-GDS | 1 G, 2 D, 3 S | onsemi 98AON10527D (case 369C), style 2
+  D2PAK (TO-263) | TO263-NMOS-GDS | 1 G, 2 D, 3 S | onsemi 98ASB42761B (case 418B), style 2
+  TO-220 | TO220-NMOS-GDS | 1 G, 2 D, 3 S | onsemi 98ASB42148B (case 221A), style 5
   later | NMOS-LATER
 P-channel MOSFET ; pmos fet
   SOT-23 | SOT23-PMOS-GSD | 1 G, 2 S, 3 D | onsemi 98ASB42226B (case 318), style 21
   SOT-23 | SOT23-PMOS-GDS | 1 G, 2 D, 3 S | onsemi 98ASB42226B (case 318), style 24
   SOT-23 | SOT23-PMOS-DSG | 1 D, 2 S, 3 G | onsemi 98ASB42226B (case 318), style 10
   SOT-23 | SOT23-PMOS-SDG | 1 S, 2 D, 3 G | onsemi 98ASB42226B (case 318), style 13
+  SOT-323 | SOT323-PMOS-GSD | 1 G, 2 S, 3 D | onsemi 98ASB42819B (case 419), style 8
+  SOT-223 | SOT223-PMOS-GDS | 1 G, 2 D, 3 S | onsemi 98ASB42680B (case 318E), style 3
+  DPAK (TO-252) | TO252-PMOS-GDS | 1 G, 2 D, 3 S | onsemi 98AON10527D (case 369C), style 2
+  D2PAK (TO-263) | TO263-PMOS-GDS | 1 G, 2 D, 3 S | onsemi 98ASB42761B (case 418B), style 2
+  TO-220 | TO220-PMOS-GDS | 1 G, 2 D, 3 S | onsemi 98ASB42148B (case 221A), style 5
   later | PMOS-LATER
+Dual NPN transistor ; bjt bipolar pair
+  SOT-363 | SOT363-DUAL-NPN | 1 E2, 2 B2, 3 C1, 4 E1, 5 B1, 6 C2 | onsemi 98ASB42985B (case 419B), style 1
+Dual N-channel MOSFET ; nmos fet pair
+  SOT-363 | SOT363-DUAL-NMOS | 1 S1, 2 G1, 3 D2, 4 S2, 5 G2, 6 D1 | onsemi 98ASB42985B (case 419B), style 26
 
 [LEDs]
 LED ; light
@@ -87,22 +172,40 @@ LED ; light
 
 [Regulators]
 Fixed regulator ; ldo linear voltage
-  SOT-23 | LDO-SOT23-3 | 1 GND, 2 OUT, 3 IN | Microchip MCP1700, 20001826 pin table
+  SOT-23 | LDO-SOT23-3-GND-OUT-IN, LDO-SOT23-3 | 1 GND, 2 OUT, 3 IN | Microchip MCP1700, 20001826 pin table
   SOT-23 | LDO-SOT23-3-OUT-IN-GND | 1 OUT, 2 IN, 3 GND | TI LM3480, SNVS011H pin functions
   SOT-89 | REG-SOT89-GND-IN-OUT | 1 GND, 2 IN, 3 OUT | Microchip MCP1700, 20001826 pin table
+  SOT-89 | REG-SOT89-OUT-GND-IN | 1 OUT, 2 GND, 3 IN | onsemi MC78L00A, pin connections
   SOT-223 | REG-SOT223-GND-OUT-IN | 1 GND, 2 OUT, 3 IN | TI LM1117, SNOS412Q table 6-1
   SOT-223 | REG-SOT223-IN-GND-OUT | 1 IN, 2 GND, 3 OUT | TI LM2940-N, SNVS769J pin functions
   DPAK (TO-252) | REG-TO252-GND-OUT-IN | 1 GND, 2 OUT, 3 IN | TI LM1117, SNOS412Q table 6-1
+  D2PAK (TO-263) | REG-TO263-GND-OUT-IN | 1 GND, 2 OUT, 3 IN | TI LM1117, SNOS412Q table 6-1
+  D2PAK (TO-263) | REG-TO263-IN-GND-OUT | 1 IN, 2 GND, 3 OUT | TI LM2940-N, SNVS769J pin functions
+  TO-220 | REG-TO220-IN-GND-OUT | 1 IN, 2 GND, 3 OUT | TI LM7805, SNOSBT0L pin functions
+  TO-220 | REG-TO220-GND-OUT-IN | 1 GND, 2 OUT, 3 IN | TI LM1117, SNOS412Q table 6-1
+  TO-92 | REG-TO92-OUT-GND-IN | 1 OUT, 2 GND, 3 IN | onsemi MC78L00A, pin connections
   later | REG-LATER
 Adjustable regulator ; ldo linear voltage
   SOT-223 | REG-SOT223-ADJ-OUT-IN | 1 ADJ, 2 OUT, 3 IN | TI LM1117, SNOS412Q table 6-1
   DPAK (TO-252) | REG-TO252-ADJ-OUT-IN | 1 ADJ, 2 OUT, 3 IN | TI LM1117, SNOS412Q table 6-1
+  D2PAK (TO-263) | REG-TO263-ADJ-OUT-IN | 1 ADJ, 2 OUT, 3 IN | TI LM1117, SNOS412Q table 6-1
+  TO-220 | REG-TO220-ADJ-OUT-IN | 1 ADJ, 2 OUT, 3 IN | TI LM317, SLVS044Z pin functions
   later | REG-ADJ-LATER
+Negative regulator ; linear voltage
+  D2PAK (TO-263) | REG-NEG-TO263-GND-IN-OUT | 1 GND, 2 IN, 3 OUT | onsemi MC7900, pin connections
+  TO-220 | REG-NEG-TO220-GND-IN-OUT | 1 GND, 2 IN, 3 OUT | onsemi MC7900, pin connections
 Regulator with enable ; ldo linear voltage
   SOT-23-5 | LDO-SOT23-5 | 1 IN, 2 GND, 3 EN, 4 NC, 5 OUT | TI TLV755P, SBVS320D table 4-1
   SOT-23-5 | LDO-SOT23-5-OUT-GND-IN-NC-EN | 1 OUT, 2 GND, 3 IN, 4 NC, 5 EN | TI TPS709A, SBVS186H table 5-1
   SOT-23-5 | LDO-SOT23-5-GND-IN-OUT-NC-EN | 1 GND, 2 IN, 3 OUT, 4 NC, 5 EN | TI TPS709B, SBVS186H table 5-1
   later | LDO-EN-LATER
+Shunt reference ; voltage reference adjustable zener
+  SOT-23 | SHUNT-SOT23-K-REF-A | 1 K, 2 REF, 3 A | TI TL431, SLVS543S table 5-1
+  SOT-23 | SHUNT-SOT23-REF-K-A | 1 REF, 2 K, 3 A | TI TL432, SLVS543S table 5-1
+  SOT-89 | SHUNT-SOT89-REF-A-K | 1 REF, 2 A, 3 K | TI TL431, SLVS543S table 5-1
+  SOT-89 | SHUNT-SOT89-K-A-REF | 1 K, 2 A, 3 REF | TI TL432, SLVS543S table 5-1
+  TO-92 | SHUNT-TO92-REF-A-K | 1 REF, 2 A, 3 K | onsemi TL431, pin connections
+  later | SHUNT-LATER
 
 [Op-amps, logic and ICs]
 Op-amp, dual ; opamp amplifier

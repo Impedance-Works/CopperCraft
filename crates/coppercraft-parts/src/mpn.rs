@@ -26,7 +26,7 @@ pub fn mpn_for(part_id: &str, value: &str) -> Option<(&'static str, String)> {
             };
             ("Diodes Inc", format!("AP2112K-{code}TRG1"))
         }
-        "LDO-SOT23-3" => {
+        "LDO-SOT23-3" | "LDO-SOT23-3-GND-OUT-IN" => {
             let code = match volts(v)? {
                 x if (x - 1.8).abs() < 0.01 => "18",
                 x if (x - 2.5).abs() < 0.01 => "25",
@@ -36,8 +36,8 @@ pub fn mpn_for(part_id: &str, value: &str) -> Option<(&'static str, String)> {
             };
             ("Microchip", format!("MCP1700T-{code}02E/TT"))
         }
-        "SOT23-NPN" => ("onsemi", "MMBT3904LT1G".into()),
-        "SOT23-NMOS" => ("onsemi", "2N7002LT1G".into()),
+        "SOT23-NPN" | "SOT23-NPN-BEC" => ("onsemi", "MMBT3904LT1G".into()),
+        "SOT23-NMOS" | "SOT23-NMOS-GSD" => ("onsemi", "2N7002LT1G".into()),
         "SW-TACT-6MM" => ("Omron", "B3F-1000".into()),
         "USB-C-16P" => ("HRO", "TYPE-C-31-M-12".into()),
         // Abracon ABM8, 3.2 x 2.5 mm, 18 pF load, 20 ppm.

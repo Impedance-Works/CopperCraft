@@ -286,7 +286,9 @@ fn make_plans(s: &Session, all: &[Target], generic: &'static Generic, package: &
         let first = first_component(s, t);
         let cur = current_choice(&first.lib_ref, generic);
         let choice = pick_choice(generic, package, pinout, cur)?;
-        let part = s.library.get(&choice.part).cloned().ok_or_else(|| Error::Refused(format!("no part `{}` in the library (try library.search)", choice.part)))?;
+        // An older part of this very choice stays as it is.
+        let id = if cur.is_some_and(|c| c.part == choice.part) { &first.lib_ref } else { &choice.part };
+        let part = s.library.get(id).cloned().ok_or_else(|| Error::Refused(format!("no part `{id}` in the library (try library.search)")))?;
         let map = pin_map(s, &netlist, t, &part)?;
         let pkg = cur.map(|c| c.package.clone()).unwrap_or_else(|| footprint_package(s, first));
         let units = t.units.iter().map(|&(si, id, _)| {

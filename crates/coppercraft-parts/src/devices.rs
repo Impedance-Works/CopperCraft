@@ -69,7 +69,7 @@ pub(crate) fn pnp_symbol(b: &str, c: &str, e: &str) -> Symbol {
 }
 
 /// Anode left (pin 2), cathode right (pin 1) like the footprints; `schottky` adds the S bar ends.
-fn diode_symbol(schottky: bool) -> Symbol {
+pub(crate) fn diode_symbol(schottky: bool) -> Symbol {
     let mut shapes = vec![Shape::Polygon { points: vec![mils(-40.0, 50.0), mils(-40.0, -50.0), mils(40.0, 0.0)], width: LINE, filled: true }, Shape::Line { a: mils(40.0, 50.0), b: mils(40.0, -50.0), width: LINE }];
     if schottky {
         shapes.push(Shape::Polyline { points: vec![mils(40.0, 50.0), mils(60.0, 50.0), mils(60.0, 40.0)], width: LINE });

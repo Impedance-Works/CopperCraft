@@ -1,6 +1,7 @@
 //! The generic parts: one entry for each kind of part, over the library parts that its packages
 //! and pinouts place. `generics.txt` holds the list.
 
+mod diodes;
 mod parts;
 #[cfg(test)]
 mod tests;
@@ -27,6 +28,8 @@ pub struct Generic {
 pub struct Choice {
     pub package: String,
     pub part: String,
+    /// Parts this choice used to place. Saved projects hold them, so they still count as this choice.
+    pub older: Vec<String>,
     /// Empty when the package has only one pinout and the line names none.
     pub pinout: String,
     /// Empty when the line names no datasheet.
@@ -42,6 +45,12 @@ struct Table {
 fn table() -> &'static Table {
     static CACHE: OnceLock<Table> = OnceLock::new();
     CACHE.get_or_init(|| parse(include_str!("generics.txt")))
+}
+
+/// `parts` is the part to place, then any older ids of the same choice.
+fn choice(package: &str, parts: &str, pinout: &str, source: &str) -> Choice {
+    let mut ids = parts.split(',').map(|s| s.trim().to_string());
+    Choice { package: package.into(), part: ids.next().unwrap_or_default(), older: ids.collect(), pinout: pinout.into(), source: source.into() }
 }
 
 fn parse(text: &str) -> Table {
@@ -77,11 +86,11 @@ fn parse(text: &str) -> Table {
                         }
                         g.later = Some(part.to_string());
                     } else {
-                        g.choices.push(Choice { package: package.to_string(), part: part.to_string(), pinout: String::new(), source: String::new() });
+                        g.choices.push(choice(package, part, "", ""));
                     }
                 }
                 [package, part, pinout, source] if !package.is_empty() && !part.is_empty() => {
-                    g.choices.push(Choice { package: package.to_string(), part: part.to_string(), pinout: pinout.to_string(), source: source.to_string() });
+                    g.choices.push(choice(package, part, pinout, source));
                 }
                 _ => panic!("generics.txt line {n}: cannot read `{raw}`"),
             }
@@ -105,7 +114,9 @@ fn parse(text: &str) -> Table {
     for (i, g) in generics.iter().enumerate() {
         by_name.entry(g.name.to_lowercase()).or_insert(i);
         for (j, c) in g.choices.iter().enumerate() {
-            by_part.entry(c.part.to_lowercase()).or_insert((i, Some(j)));
+            for id in std::iter::once(&c.part).chain(&c.older) {
+                by_part.entry(id.to_lowercase()).or_insert((i, Some(j)));
+            }
         }
         if let Some(id) = &g.later {
             by_part.entry(id.to_lowercase()).or_insert((i, None));
@@ -141,6 +152,10 @@ fn searchable(g: &Generic) -> String {
         s.push_str(&c.package.to_lowercase());
         s.push(' ');
         s.push_str(&c.part.to_lowercase());
+        for id in &c.older {
+            s.push(' ');
+            s.push_str(&id.to_lowercase());
+        }
     }
     if let Some(l) = &g.later {
         s.push(' ');

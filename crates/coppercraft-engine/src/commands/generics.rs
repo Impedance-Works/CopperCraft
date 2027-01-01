@@ -94,7 +94,7 @@ mod tests {
         let packages = npn["packages"].as_array().unwrap();
         let sot23 = packages.iter().find(|p| p["package"] == "SOT-23").unwrap_or_else(|| panic!("no SOT-23 in {}", npn));
         let pinouts = sot23["pinouts"].as_array().unwrap();
-        assert!(pinouts.iter().any(|p| p["part"] == "SOT23-NPN" && p["pinout"] == "1 B, 2 E, 3 C" && p["source"].as_str().is_some_and(|s| s.contains("onsemi"))), "{pinouts:?}");
+        assert!(pinouts.iter().any(|p| p["part"] == "SOT23-NPN-BEC" && p["pinout"] == "1 B, 2 E, 3 C" && p["source"].as_str().is_some_and(|s| s.contains("onsemi"))), "{pinouts:?}");
         assert!(pinouts.iter().any(|p| p["part"] == "SOT23-NPN-EBC" && p["pinout"] == "1 E, 2 B, 3 C"), "{pinouts:?}");
     }
 

@@ -28,7 +28,10 @@ fn every_part_id_exists_and_is_listed_once() {
     for g in all() {
         for c in &g.choices {
             assert!(lib.get(&c.part).is_some(), "{}: no part {}", g.name, c.part);
-            assert!(seen.insert(c.part.to_lowercase()), "part {} listed twice", c.part);
+            for id in std::iter::once(&c.part).chain(&c.older) {
+                assert!(lib.get(id).is_some(), "{}: no part {id}", g.name);
+                assert!(seen.insert(id.to_lowercase()), "part {id} listed twice");
+            }
         }
         if let Some(id) = &g.later {
             assert!(lib.get(id).is_some(), "{}: no later part {id}", g.name);
@@ -73,7 +76,7 @@ fn every_pinout_matches_its_symbol_and_footprint() {
             let part = lib.get(&c.part).unwrap_or_else(|| panic!("{}: no part {}", g.name, c.part));
             let mut want = pinout_pairs(&c.pinout);
             want.sort();
-            let mut got: Vec<(String, String)> = part.symbol.pins.iter().map(|p| (p.number.clone(), p.name.clone())).collect();
+            let mut got: Vec<(String, String)> = part.pins().map(|p| (p.number.clone(), p.name.clone())).collect();
             got.sort();
             assert_eq!(got.len(), want.len(), "{} works out {} pins", c.part, want.len());
             for ((gnum, gname), (wnum, wname)) in got.iter().zip(&want) {
@@ -85,6 +88,30 @@ fn every_pinout_matches_its_symbol_and_footprint() {
                 assert!(pads.contains(&number.as_str()), "{}: no pad {number}", c.part);
             }
         }
+    }
+}
+
+/// An older part of a choice differs from the one placed now only in its pads, never its pins.
+#[test]
+fn an_older_part_has_the_same_pins() {
+    let lib = Library::default();
+    let mut found = 0;
+    for c in all().iter().flat_map(|g| &g.choices) {
+        for id in &c.older {
+            assert_eq!(lib.get(id).unwrap().symbol.pins, lib.get(&c.part).unwrap().symbol.pins, "{id} and {}", c.part);
+            found += 1;
+        }
+    }
+    assert!(found > 0);
+}
+
+/// A generic with two pinouts in one package can leave the choice for later; no other offers to.
+#[test]
+fn only_a_choice_of_pinouts_can_be_left_for_later() {
+    for g in all() {
+        let mut packages = HashSet::new();
+        let open = g.choices.iter().any(|c| !packages.insert(c.package.as_str()));
+        assert!(!open || g.later.is_some(), "{} has a package with two pinouts and no later part", g.name);
     }
 }
 
@@ -105,7 +132,7 @@ fn lookup_and_search_ignore_case_and_match_generic_ids() {
     assert!(by_name("NPN TRANSISTOR").is_some());
     let (g, c) = of_part("sot23-npn").expect("SOT23-NPN belongs to a generic");
     assert_eq!(g.name, "NPN transistor");
-    assert_eq!(c.expect("a choice").part, "SOT23-NPN");
+    assert_eq!(c.expect("a choice").part, "SOT23-NPN-BEC");
     let (g, c) = of_part("npn-later").expect("NPN-LATER belongs to a generic");
     assert_eq!(g.name, "NPN transistor");
     assert!(c.is_none());
@@ -120,8 +147,8 @@ fn lookup_and_search_ignore_case_and_match_generic_ids() {
 #[test]
 fn choose_follows_the_package_and_pinout_rules() {
     let npn = by_name("NPN transistor").unwrap();
-    assert_eq!(choose(npn, "SOT-23", "1 B, 2 E, 3 C").unwrap().part, "SOT23-NPN");
-    assert_eq!(choose(npn, "sot-23", "1b2e3c").unwrap().part, "SOT23-NPN");
+    assert_eq!(choose(npn, "SOT-23", "1 B, 2 E, 3 C").unwrap().part, "SOT23-NPN-BEC");
+    assert_eq!(choose(npn, "sot-23", "1b2e3c").unwrap().part, "SOT23-NPN-BEC");
     assert_eq!(choose(npn, "SOT-23", "1 E, 2 B, 3 C").unwrap().part, "SOT23-NPN-EBC");
     let e = choose(npn, "SOT-23", "").unwrap_err();
     assert!(e.contains("NPN transistor") && e.contains("1 B, 2 E, 3 C") && e.contains("1 E, 2 B, 3 C"), "{e}");
@@ -145,8 +172,8 @@ fn choose_follows_the_package_and_pinout_rules() {
     let polar = by_name("Capacitor, polarised").unwrap();
     let e = choose(polar, "Radial", "").unwrap_err();
     assert!(e.contains("Radial, 5 mm can") && e.contains("Radial, 10 mm can"), "{e}");
-    let fixed = by_name("Fixed regulator").unwrap();
-    assert_eq!(choose(fixed, "SOT-89", "").unwrap().part, "REG-SOT89-GND-IN-OUT");
+    let pair = by_name("Dual diode, common cathode").unwrap();
+    assert_eq!(choose(pair, "SOT-23", "").unwrap().part, "DUAL-CC-SOT23");
     let header = by_name("Pin header").unwrap();
     let e = choose(header, "", "").unwrap_err();
     assert!(e.contains("Pin header") && e.contains("more"), "{e}");
