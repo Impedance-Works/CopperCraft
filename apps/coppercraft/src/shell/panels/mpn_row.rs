@@ -4,10 +4,10 @@ use crate::shell::prop_rows as rows;
 use crate::shell::props::{Field, Lists, MIXED, Set};
 use crate::shell::Shell;
 use coppercraft_engine::Sel;
-use coppercraft_model::Project;
 use coppercraft_model::sch;
 use egui::{Response, Ui};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 const NO_SUGGESTION: &str = "No MPN is known for this value and package. Type one from your distributor.";
 
@@ -38,7 +38,9 @@ pub(in crate::shell) fn finish_sheet(shell: &mut Shell, v: &mut crate::shell::pr
 }
 
 fn menu_button(ui: &mut Ui) -> Response {
-    rows::button(ui, "\u{25BE}", 13.0).on_hover_text("MPNs that fit this value and package")
+    let r = rows::button(ui, "  ", 13.0);
+    rows::chevron(ui, r.rect.center(), true, ui.visuals().text_color());
+    r.on_hover_text("MPNs that fit this value and package")
 }
 
 fn suggestion_text(s: &Value, on: bool) -> String {
@@ -118,44 +120,23 @@ pub(in crate::shell) fn row(ui: &mut Ui, id: &str, label: &str, tip: &str, f: &F
     })
 }
 
-fn components<'a>(p: &'a Project, items: &[Sel]) -> Vec<(usize, u64, &'a sch::Component)> {
-    super::generic_props::selected_components(p, items)
-}
-
-/// A typed MPN, an emptied box, or a picked suggestion, on all the selected components.
+/// A typed MPN, an emptied box, or a picked suggestion, on all the selected components in one step.
 pub(in crate::shell) fn picked(shell: &mut Shell, items: &[Sel], set: &Set) -> bool {
-    let comps: Vec<(usize, u64, String)> = components(&shell.session.project, items).into_iter().map(|(sheet, id, c)| (sheet, id, c.designator.clone())).collect();
-    if comps.is_empty() {
-        return false;
+    let mut ids: BTreeMap<usize, Vec<u64>> = BTreeMap::new();
+    for (sheet, id, _) in super::generic_props::selected_components(&shell.session.project, items) {
+        ids.entry(sheet).or_default().push(id);
     }
-    let mut names: Vec<String> = vec![];
-    for (_, _, d) in &comps {
-        if !names.iter().any(|n| n.eq_ignore_ascii_case(d)) {
-            names.push(d.clone());
-        }
+    let p = match &set.value {
+        Value::String(text) if !text.trim().is_empty() => json!({"mpn": text.trim()}),
+        Value::String(_) | Value::Null => json!({"clear": true}),
+        picked => picked.clone(),
+    };
+    // Nearly always one: a selection is of the sheet in view.
+    let any = !ids.is_empty();
+    for (sheet, ids) in ids {
+        let mut p = p.clone();
+        (p["sheet"], p["ids"]) = (json!(sheet), json!(ids));
+        shell.engine("sch.component.set_mpn", p);
     }
-    match &set.value {
-        Value::String(text) if !text.trim().is_empty() => {
-            shell.engine("sch.component.set_mpn", json!({"designators": names, "mpn": text.trim()}));
-        }
-        Value::String(_) | Value::Null => {
-            for (sheet, id, _) in &comps {
-                shell.engine("sch.component.remove_param", json!({"sheet": *sheet, "id": *id, "name": "MPN"}));
-            }
-        }
-        Value::Object(o) => {
-            let Some(mpn) = o.get("mpn").and_then(Value::as_str).map(str::trim).filter(|m| !m.is_empty()) else { return true };
-            let mut p = serde_json::Map::new();
-            p.insert("designators".into(), json!(names));
-            p.insert("mpn".into(), json!(mpn));
-            for key in ["manufacturer", "lcsc"] {
-                if let Some(v) = o.get(key).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty()) {
-                    p.insert(key.into(), json!(v));
-                }
-            }
-            shell.engine("sch.component.set_mpn", Value::Object(p));
-        }
-        _ => {}
-    }
-    true
+    any
 }

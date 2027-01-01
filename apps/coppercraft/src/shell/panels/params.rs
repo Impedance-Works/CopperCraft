@@ -38,7 +38,7 @@ fn lock_text(c: &Component, name: &str, locked: bool) -> Value {
 impl Shell {
     /// The folds of the schematic part `c`, which is `id` on `sheet`: its parameters, pins and links.
     pub(in crate::shell) fn pn_sch_params(&mut self, ui: &mut Ui, sheet: usize, id: u64, c: &Component) {
-        let own: Vec<&coppercraft_model::Param> = c.params.iter().filter(|p| !p.name.starts_with('_') && !p.name.eq_ignore_ascii_case("Comment") && !p.name.eq_ignore_ascii_case("MPN")).collect();
+        let own: Vec<&coppercraft_model::Param> = c.params.iter().filter(|p| !p.name.starts_with('_') && !p.name.eq_ignore_ascii_case("Comment")).collect();
         let mut out: Vec<(&str, Value)> = vec![];
         let set = |name: &str, key: &str, value: Value| ("sch.component.set_param", json!({"sheet": sheet, "id": id, "name": name, key: value}));
         let cells = &mut self.pn.cells;

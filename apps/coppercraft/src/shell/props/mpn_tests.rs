@@ -94,6 +94,7 @@ fn component_by_id(s: &Shell, id: u64) -> &sch::Component {
 fn typing_sets_the_mpn_and_escape_keeps_the_old_one() {
     let mut r = Rig::new(DocKind::Schematic);
     let first = pick_component(&mut r, 0);
+    r.s.session.run("sch.component.set_mpn", json!({"sheet": 0, "ids": [first], "clear": true})).unwrap();
     focus_mpn(&mut r);
     r.frame(vec![Event::Text("TYPED-MPN".into())]);
     r.press(Key::Enter);
@@ -104,10 +105,11 @@ fn typing_sets_the_mpn_and_escape_keeps_the_old_one() {
     assert_eq!(param(&component_by_id(&r.s, first).params, "MPN"), Some("TYPED-MPN"), "Escape puts the old text back");
 
     let second = pick_component(&mut r, 1);
+    let had = param(&component_by_id(&r.s, second).params, "MPN").map(str::to_string);
     focus_mpn(&mut r);
     r.frame(vec![Event::Text("DROPPED-MPN".into())]);
     r.press(Key::Escape);
-    assert_eq!(param(&component_by_id(&r.s, second).params, "MPN"), None);
+    assert_eq!(param(&component_by_id(&r.s, second).params, "MPN"), had.as_deref());
     assert!(!serde_json::to_string(&r.s.session.project).unwrap().contains("DROPPED-MPN"));
 }
 
@@ -171,4 +173,22 @@ fn suggestions_for_several_parts_need_one_library_part_and_value() {
     select(&mut s, sheet, &[a, b]);
     let _ = s.prop("mpn");
     assert!(s.pn.props.as_ref().is_some_and(|v| v.lists.mpns.as_ref().is_some_and(|l| !l.is_empty())));
+}
+
+#[test]
+fn emptying_the_box_takes_the_number_and_what_goes_with_it_away_in_one_step() {
+    let mut s = shell(DocKind::Schematic);
+    let (sheet, a) = place(&mut s, "RES-0603", "R1", "10k");
+    let (_, b) = place(&mut s, "RES-0603", "R2", "10k");
+    s.session.run("sch.component.set_mpn", json!({"designators": ["R1", "R2"], "mpn": "OLD-1", "lcsc": "C1"})).unwrap();
+    select(&mut s, sheet, &[a, b]);
+    let before = s.session.project.clone();
+    s.set_prop("mpn", json!(""));
+    for d in ["R1", "R2"] {
+        let c = component(&s, d);
+        assert_eq!((param(&c.params, "MPN"), param(&c.params, "LCSC")), (Some(""), Some("")));
+    }
+    assert_eq!(s.prop("mpn").as_deref(), Some(""));
+    s.dispatch("edit.undo");
+    assert_eq!(s.session.project, before);
 }

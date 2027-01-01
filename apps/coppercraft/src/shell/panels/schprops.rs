@@ -132,7 +132,7 @@ pub(in crate::shell) fn fields(item: &sch::Item, mm: bool, one: bool) -> Vec<Fie
                     f(g, "Pinout", "pinout", Ed::From(Of::Pinout), pinout);
                 }
             }
-            f(g, "MPN", "mpn", Ed::Mpn, coppercraft_model::param(&c.params, "MPN").unwrap_or_default().to_string());
+            f(g, "MPN", "mpn", Ed::Mpn, coppercraft_model::order::order_value(&c.params, "MPN").unwrap_or_default().to_string());
             f(g, "Description", "description", Ed::Text, c.description.clone());
             f(g, "Type", "type", Ed::Pick(PART_TYPES), lit(json!(c.attrs.kind.label())));
             f("Library", "Footprint", "footprint", if one { Ed::Opener } else { Ed::Text }, c.footprints.first().cloned().unwrap_or_default());

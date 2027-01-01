@@ -29,7 +29,7 @@ pub fn decided(part: &Part, value: &str) -> Result<(&'static str, String), &'sta
         return Err("its footprint or pinout is not the one the known MPN has");
     }
     if starter.category() == "Transistor" && !names(value, &mpn) {
-        return Err("its value does not name the part to order");
+        return Err("pick its MPN by hand: several transistors share this package and pinout");
     }
     Ok((manufacturer, mpn))
 }

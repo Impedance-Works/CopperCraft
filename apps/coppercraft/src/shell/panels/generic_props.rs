@@ -252,6 +252,9 @@ fn run(shell: &mut Shell, comps: &[(usize, u64, String)], package: Option<&str>,
 
 /// Pick a package or pinout for the generic components in `items`. False when this was not one.
 pub(in crate::shell) fn picked(shell: &mut Shell, items: &[Sel], set: &Set) -> bool {
+    if set.prop == "mpn" {
+        return super::mpn_row::picked(shell, items, set);
+    }
     if !matches!(set.prop.as_str(), "package" | "pinout") {
         return false;
     }

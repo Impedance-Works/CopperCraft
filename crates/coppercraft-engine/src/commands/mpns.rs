@@ -3,7 +3,8 @@
 use super::replace::Names;
 use super::sheets::set_param;
 use crate::{Command, Error, Result, Session, params};
-use coppercraft_model::{Param, param, sch};
+use coppercraft_model::order::{ORDER_FIELDS, order_value, set_order};
+use coppercraft_model::{param, sch};
 use coppercraft_parts::{Part, mpn};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -51,19 +52,6 @@ pub(super) fn order_kind(name: &str) -> Option<OrderKind> {
         Some(_) => Some(OrderKind::Other),
         None => super::replace::order_like(name).then_some(OrderKind::Other),
     }
-}
-
-fn order_value(params: &[Param], kind: OrderKind) -> Option<String> {
-    let name = match kind {
-        OrderKind::Mpn => "MPN",
-        OrderKind::Manufacturer => "Manufacturer",
-        OrderKind::Lcsc => "LCSC",
-        OrderKind::Other => return None,
-    };
-    if let Some(v) = param(params, name).map(str::trim).filter(|v| !v.is_empty()) {
-        return Some(v.to_string());
-    }
-    params.iter().find(|p| !p.name.starts_with('_') && !p.value.trim().is_empty() && order_kind(&p.name) == Some(kind)).map(|p| p.value.trim().to_string())
 }
 
 fn component_value(c: &sch::Component) -> String {
@@ -129,7 +117,7 @@ cmd!(LIB_MPNS, "library.mpns", "Suggested MPNs", "List the MPNs that fit a place
             };
             let p = placed_part(s, c);
             let value = component_value(c);
-            let current = order_value(&c.params, OrderKind::Mpn);
+            let current = order_value(&c.params, "MPN").map(str::to_string);
             (mpn::suggest(&s.library, &p, &value), current, Some(c.designator.clone()))
         };
         let mpns: Vec<Value> = got.iter().map(suggestion_json).collect();
@@ -169,50 +157,67 @@ fn matching(s: &Session, names: &[String]) -> Result<Vec<(usize, u64)>> {
     Ok(out)
 }
 
-cmd!(SCH_COMPONENT_SET_MPN, "sch.component.set_mpn", "Set MPN", "Set the MPN (manufacturer part number) on the placed schematic parts named by `designators`. `mpn` is required; `manufacturer` and `lcsc` are set when given. Only the order fields MPN, Manufacturer and LCSC change: the symbol, footprint, value and designator stay as they are, even when the MPN belongs to a library part with another footprint. Use library.mpns to see numbers that fit a part.", edits: true,
+cmd!(SCH_COMPONENT_SET_MPN, "sch.component.set_mpn", "Set MPN", "Set the MPN (manufacturer part number) on the placed schematic parts named by `designators`, or by `sheet` and `ids`; every unit of a part gets it. `manufacturer` and `lcsc` are set when given. A part that had another MPN loses the order fields that went with it and are not given (Manufacturer, LCSC, Supplier, Supplier PN), so nobody orders the old part: `cleared` names them. `clear` true, in place of `mpn`, takes the MPN and those fields away. Nothing else changes: the symbol, footprint, value and designator stay as they are, even when the MPN belongs to a library part with another footprint. Use library.mpns to see numbers that fit a part.", edits: true,
     example: json!({"designators": ["R1"], "mpn": "RC0603FR-0710KL", "manufacturer": "Yageo", "lcsc": "C98220"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A {
-            designators: Names,
+            #[serde(default, alias = "designator")]
+            designators: Option<Names>,
+            sheet: Option<usize>,
+            #[serde(default)]
+            ids: Vec<u64>,
+            #[serde(default)]
             mpn: String,
-            #[serde(default)]
             manufacturer: Option<String>,
-            #[serde(default)]
             lcsc: Option<String>,
+            #[serde(default)]
+            clear: bool,
         }
         let a: A = params("sch.component.set_mpn", v)?;
-        let names: Vec<String> = match a.designators {
-            Names::One(n) => vec![n],
-            Names::Many(n) => n,
-        };
-        if names.is_empty() {
-            return Err(Error::Refused("`designators` is empty; list the parts to give this MPN, such as [\"R1\"]".into()));
-        }
+        let names = match a.designators { Some(Names::One(n)) => vec![n], Some(Names::Many(n)) => n, None => vec![] };
         let value = a.mpn.trim();
-        if value.is_empty() {
-            return Err(Error::Refused("`mpn` is empty; give the manufacturer part number to set".into()));
+        if a.clear && (!value.is_empty() || a.manufacturer.is_some() || a.lcsc.is_some()) {
+            return Err(Error::Refused("`clear` takes the MPN away: give it without `mpn`, `manufacturer` and `lcsc`".into()));
         }
-        let list = matching(s, &names)?;
-        let mut changed = vec![];
-        for (si, id) in list {
-            let Some(item) = s.project.sheets.get_mut(si).and_then(|sh| sh.items.iter_mut().find(|it| it.id.0 == id)) else { continue };
-            let sch::Kind::Component(c) = &mut item.kind else { continue };
-            set_param(&mut c.params, "MPN", value.to_string());
-            if let Some(m) = &a.manufacturer {
-                set_param(&mut c.params, "Manufacturer", m.trim().to_string());
-            }
-            if let Some(l) = &a.lcsc {
-                set_param(&mut c.params, "LCSC", l.trim().to_string());
-            }
-            changed.push(c.designator.clone());
+        if !a.clear && value.is_empty() {
+            return Err(Error::Refused("`mpn` is empty; give the manufacturer part number to set, or `clear`: true to take the MPN away".into()));
         }
-        Ok(json!({"designators": changed, "mpn": value}))
+        let given = [("Manufacturer", &a.manufacturer), ("LCSC", &a.lcsc)];
+        let (mut changed, mut cleared) = (vec![], BTreeSet::new());
+        for t in super::replace::targets(s, &names, a.sheet, &a.ids)? {
+            for (si, id, _) in t.units {
+                let Some(item) = s.project.sheets.get_mut(si).and_then(|sh| sh.items.iter_mut().find(|it| it.id.0 == id)) else { continue };
+                let sch::Kind::Component(c) = &mut item.kind else { continue };
+                if a.clear || order_value(&c.params, "MPN").is_some_and(|old| !old.eq_ignore_ascii_case(value)) {
+                    for field in ORDER_FIELDS.into_iter().filter(|f| *f != "MPN") {
+                        if order_value(&c.params, field).is_some() {
+                            set_order(&mut c.params, field, "");
+                            if !given.iter().any(|(f, v)| *f == field && v.is_some()) {
+                                cleared.insert(field);
+                            }
+                        }
+                    }
+                }
+                set_order(&mut c.params, "MPN", value);
+                for (field, text) in given {
+                    if let Some(text) = text {
+                        set_order(&mut c.params, field, text.trim());
+                    }
+                }
+            }
+            changed.push(t.designator);
+        }
+        let mut out = json!({"designators": changed, "mpn": value});
+        if !cleared.is_empty() {
+            out["cleared"] = json!(cleared);
+        }
+        Ok(out)
     });
 
 /// The number to fill in for a placed part, given all its units, or why it is left as it is.
 fn number_for(units: &[&sch::Component], part: &Part, value: &str) -> std::result::Result<Auto, &'static str> {
-    if units.iter().any(|c| order_value(&c.params, OrderKind::Mpn).is_some()) {
+    if units.iter().any(|c| order_value(&c.params, "MPN").is_some()) {
         return Err("it already has an MPN");
     }
     if units.iter().any(|c| coppercraft_outjob::is_dnp(&c.params)) {

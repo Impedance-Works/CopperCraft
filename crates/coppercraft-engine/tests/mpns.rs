@@ -231,3 +231,46 @@ fn set_mpn_changes_only_the_order_fields_whatever_footprint_the_number_comes_fro
     assert_eq!(c.designator, before.designator);
     assert_eq!(param(&c.params, "Value"), Some("10k"));
 }
+
+#[test]
+fn a_new_mpn_takes_the_order_fields_of_the_old_one_away() {
+    let mut s = sheet();
+    place_resistor(&mut s, "R1", "10k");
+    run(&mut s, "sch.component.set_mpn", json!({"designators": ["R1"], "mpn": "OLD-1", "manufacturer": "Old", "lcsc": "C1"}));
+    // The same number again keeps what goes with it.
+    let r = run(&mut s, "sch.component.set_mpn", json!({"designators": ["R1"], "mpn": "OLD-1"}));
+    assert!(r.get("cleared").is_none(), "{r}");
+    assert_eq!(param(&part(&s, "R1").params, "LCSC"), Some("C1"));
+    let r = run(&mut s, "sch.component.set_mpn", json!({"designators": ["R1"], "mpn": "NEW-1", "manufacturer": "New"}));
+    assert_eq!(r["cleared"], json!(["LCSC"]), "{r}");
+    let c = part(&s, "R1");
+    assert_eq!((mpn(c), param(&c.params, "Manufacturer"), param(&c.params, "LCSC")), (Some("NEW-1"), Some("New"), Some("")));
+}
+
+#[test]
+fn clearing_an_mpn_known_by_another_name_lasts() {
+    let mut s = sheet();
+    place_resistor(&mut s, "R1", "10k");
+    run(&mut s, "sch.component.set_param", json!({"designator": "R1", "name": "Manufacturer Part Number", "value": "OLD-1"}));
+    assert_eq!(run(&mut s, "library.mpns", json!({"designator": "R1"}))["current"], "OLD-1");
+    run(&mut s, "sch.component.set_mpn", json!({"designators": ["R1"], "clear": true}));
+    assert!(run(&mut s, "library.mpns", json!({"designator": "R1"})).get("current").is_none());
+    let mut params = part(&s, "R1").params.clone();
+    coppercraft_model::order::fill_order(&mut params);
+    assert_eq!(param(&params, "MPN"), Some(""), "the BOM shows none either");
+    let e = s.run("sch.component.set_mpn", json!({"designators": ["R1"], "mpn": " "})).unwrap_err().to_string();
+    assert!(e.contains("clear"), "{e}");
+}
+
+#[test]
+fn an_unnumbered_part_is_set_by_its_id_alone() {
+    let mut s = sheet();
+    place_resistor(&mut s, "R?", "10k");
+    place_resistor(&mut s, "R?", "22k");
+    let ids: Vec<u64> = s.project.sheets[0].items.iter().filter(|i| matches!(i.kind, sch::Kind::Component(_))).map(|i| i.id.0).collect();
+    run(&mut s, "sch.component.set_mpn", json!({"sheet": 0, "ids": [ids[0]], "mpn": "ONE"}));
+    let set: Vec<Option<&str>> = s.project.sch_components().map(|c| mpn(c.1)).collect();
+    assert_eq!(set.iter().filter(|m| **m == Some("ONE")).count(), 1, "{set:?}");
+    let e = s.run("sch.component.set_mpn", json!({"designators": ["R?"], "mpn": "TWO"})).unwrap_err().to_string();
+    assert!(e.contains("not numbered"), "{e}");
+}

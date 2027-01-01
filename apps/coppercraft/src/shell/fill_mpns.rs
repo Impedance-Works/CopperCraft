@@ -93,7 +93,11 @@ fn filled_list(ui: &mut Ui, rows: &[Filled]) {
         }
         ui.end_row();
         for r in rows {
-            ui.label(r.designators.join(", "));
+            // Laid out here so a long list wraps and a short one stays in line with its row.
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let color = ui.visuals().text_color();
+            let names = ui.painter().layout(r.designators.join(", "), font, color, 260.0);
+            ui.label(names);
             ui.label(&r.value);
             ui.label(&r.package);
             ui.label(&r.mpn);

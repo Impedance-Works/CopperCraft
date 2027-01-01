@@ -195,10 +195,13 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("generic", Kind::Text, false, "Generic part name, such as \"Resistor\"; default the one each part belongs to."),
         ] }),
         "sch.component.set_mpn" => Some(const { &[
-            p("designators", Kind::Any, true, "Designator or list of designators of the parts to change."),
-            p("mpn", Kind::Text, true, "Manufacturer part number to set."),
-            p("manufacturer", Kind::Text, false, "Manufacturer name to set; default unchanged."),
-            p("lcsc", Kind::Text, false, "LCSC number to set; default unchanged."),
+            p("designators", Kind::Any, false, "Designator or list of designators of the parts to change."),
+            p("sheet", Kind::Whole, false, "Sheet index of the parts."),
+            p("ids", Kind::Any, false, "List of object ids to change; default none."),
+            p("mpn", Kind::Text, false, "Manufacturer part number to set; needed unless `clear` is true."),
+            p("manufacturer", Kind::Text, false, "Manufacturer name to set; default unchanged, or cleared when the MPN changes."),
+            p("lcsc", Kind::Text, false, "LCSC number to set; default unchanged, or cleared when the MPN changes."),
+            p("clear", Kind::Yes, false, "Take the MPN and the order fields that go with it away; default false."),
         ] }),
         "sch.component.fill_mpns" => Some(const { &[
             p("designators", Kind::Any, false, "Designator or list of designators to fill; default every part."),
