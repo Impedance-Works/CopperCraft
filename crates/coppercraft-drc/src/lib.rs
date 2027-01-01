@@ -47,7 +47,7 @@ pub use routing::acute_angles;
 pub use cut_off::{CutOff, cut_off};
 pub use live::LiveRats;
 pub use holds::{joins, parted};
-pub use rats::{Rat, open_nets, ratsnest, ratsnest_in_drag};
+pub use rats::{Rat, open_nets, pad_ratsnest, ratsnest, ratsnest_in_drag};
 pub use select::query;
 pub use world::Info;
 
