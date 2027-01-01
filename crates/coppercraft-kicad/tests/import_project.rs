@@ -533,3 +533,23 @@ fn an_unnamed_pad_keeps_its_clearance_and_zone_connection() {
     let gap = fill_gap(&pour.fill, pt(mm(5.0), -mm(10.0)), mm(1.0));
     assert!((gap - mm(0.7) as f64).abs() < mm(0.03) as f64, "the saved KiCad board keeps {gap} nm, not 700000");
 }
+
+/// Pads that share only what their name or their part leaves empty do not take one another's clearance.
+#[test]
+fn pads_with_no_name_or_part_keep_their_own_clearances_apart() {
+    let uuid = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
+    let pad = |name: &str, x: f64, net: &str, more: &str, n: u32| format!("(pad \"{name}\" smd rect (at {x} 0) (size 1 1) (layers \"F.Cu\" \"F.Mask\") (net \"{net}\") {more} (uuid \"{}\"))", uuid(n));
+    let part = |designator: &str, x: f64, pads: &str, n: u32| format!("(footprint \"X\" (layer \"F.Cu\") (uuid \"{}\") (at {x} 10) (property \"Reference\" \"{designator}\" (at 0 0 0) (layer \"F.SilkS\") (uuid \"{}\")) {pads})", uuid(n), uuid(n + 1));
+    let track = format!("(segment (start 15.95 9) (end 15.95 11) (width 0.2) (layer \"F.Cu\") (net \"A\") (uuid \"{}\"))", uuid(40));
+    let cases = [
+        // Two pads with no name on one part, one with a clearance of its own.
+        format!("{}{}", part("MH1", 15.0, &format!("{}{}", pad("", -10.0, "A", "(clearance 0.7)", 1), pad("", 0.0, "GND", "", 2)), 10), track),
+        // Pads with the same name on two parts that have no designator.
+        format!("{}{}{}", part("", 5.0, &pad("1", 0.0, "A", "(clearance 0.7)", 1), 10), part("", 15.0, &pad("1", 0.0, "GND", "", 2), 20), track),
+    ];
+    for (i, items) in cases.iter().enumerate() {
+        let b = made(&format!("no-own-name-{i}"), items, "", "", "");
+        let hits: Vec<_> = coppercraft_drc::check(&b).into_iter().filter(|v| v.kind == coppercraft_drc::Kind::Clearance).collect();
+        assert!(hits.is_empty(), "case {i}: a pad with no clearance of its own gets one of 0.7 mm: {hits:?}");
+    }
+}

@@ -21,7 +21,8 @@ struct Joins {
 /// Where a pad is: its net, point and copper layers.
 pub(super) type Spot = (Option<NetId>, Point, Vec<Layer>);
 
-type Said = (Option<i64>, Option<Joins>, Spot);
+/// What one pad says, and whether it has no name or its part none, which others of its like share.
+type Said = (Option<i64>, Option<Joins>, Spot, bool);
 
 #[derive(Default)]
 pub(super) struct Own {
@@ -70,7 +71,8 @@ impl Cx<'_> {
             self.notes.note("a pad's own clearance is kept for its main shape only, not for the copper drawn onto it", who);
         }
         let member = format!("{part}-{name}");
-        self.own.pads.entry(member).or_default().push((gap, joins, spot));
+        let weak = part.is_empty() || name.is_empty();
+        self.own.pads.entry(member).or_default().push((gap, joins, spot, weak));
     }
 
     /// The classes and rules of what the pads read say. No gap is below `least` millimetres.
@@ -78,8 +80,16 @@ impl Cx<'_> {
         let (mut gaps, mut ways): (BTreeMap<i64, Vec<String>>, BTreeMap<Joins, Vec<String>>) = Default::default();
         for (pad, said) in std::mem::take(&mut self.own.pads) {
             let who = pad.replacen('-', ".", 1);
+            let weak = said.iter().any(|s| s.3);
             // Pads of one name are one here.
-            if let Some(gap) = said.iter().filter_map(|s| s.0).max() {
+            if weak {
+                let gap = said[0].0;
+                if said.iter().any(|s| s.0 != gap) {
+                    self.notes.note("pads with no name, or of a part with none, have different clearances of their own, so none is kept; add a rule for them", &who);
+                } else if let Some(gap) = gap {
+                    gaps.entry(gap.max(nm(least))).or_default().push(pad.clone());
+                }
+            } else if let Some(gap) = said.iter().filter_map(|s| s.0).max() {
                 if said.iter().any(|s| s.0 != Some(gap)) {
                     self.notes.note("pads of one name have different clearances of their own, or only some have one, and all keep the largest", &who);
                 }
