@@ -430,6 +430,16 @@ impl Pieces {
         let near: Vec<Contour> = self.contours.iter().filter(|(r, ..)| r.meets(&b)).map(|(_, c, _)| c.clone()).collect();
         overlaps(sh, &union(&near))
     }
+
+    /// Whether `sh` and the contours share any area, or only touch along an edge or at a point.
+    pub fn meets(&self, sh: &Shape) -> bool {
+        let b = bounds(sh.iter().flatten());
+        if self.contours.iter().any(|(_, _, m)| m.is_some_and(|m| b.has(m) && inside(sh, m))) {
+            return true;
+        }
+        let near: Vec<Contour> = self.contours.iter().filter(|(r, ..)| r.meets(&b)).map(|(_, c, _)| c.clone()).collect();
+        !near.is_empty() && sh.intersects(&union(&near))
+    }
 }
 
 /// The mean of the vertices of a convex counter-clockwise contour, if that is strictly inside it.

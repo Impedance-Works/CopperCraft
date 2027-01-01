@@ -110,7 +110,7 @@ impl Keys {
             .filter(|b| path.is_none_or(|p| chord_text(&b.keys) != p))
             .collect();
         all.sort_by_key(|b| chord_text(&b.keys).contains(','));
-        all.into_iter().next().map(|b| shortcut_text(&b.keys))
+        all.into_iter().next().map(|b| shortcut_text(&b.keys, mac()))
     }
 
     /// The shortcut text a menu shows for a command in a context, e.g. "P,W" or "Page Up".
@@ -120,17 +120,32 @@ impl Keys {
             .iter()
             .filter(|b| b.command == command && (b.context == ctx || b.context == Context::Any))
             .max_by_key(|b| b.context != Context::Any)
-            .map(|b| shortcut_text(&b.keys))
+            .map(|b| shortcut_text(&b.keys, mac()))
+    }
+
+    /// A command's shown shortcut, or `fallback` (a stroke such as "Ctrl+C") when it has none.
+    pub fn shortcut_or(&self, command: &str, ctx: Context, fallback: &str) -> String {
+        self.shortcut(command, ctx).unwrap_or_else(|| {
+            let stroke: Stroke = fallback.parse().expect("a fallback stroke");
+            shortcut_text(std::slice::from_ref(&stroke), mac())
+        })
     }
 }
 
-/// A chord as people read it: named keys such as "Page Up" instead of "PAGEUP".
-fn shortcut_text(keys: &[Stroke]) -> String {
+/// Whether this build shows the Mac's Command key where the keymap says Ctrl.
+pub(super) fn mac() -> bool {
+    cfg!(target_os = "macos")
+}
+
+/// A chord as people read it: named keys such as "Page Up" instead of "PAGEUP", and Cmd in place
+/// of Ctrl on a Mac, except for the strokes that really need the Mac's Control key.
+pub(super) fn shortcut_text(keys: &[Stroke], mac: bool) -> String {
     keys.iter()
         .map(|s| {
             let raw = s.to_string();
             let at = raw.rfind('+').map_or(0, |i| i + 1);
-            let name = match &raw[at..] {
+            let key = &raw[at..];
+            let name = match key {
                 "PAGEUP" => "Page Up",
                 "PAGEDOWN" => "Page Down",
                 "HOME" => "Home",
@@ -148,7 +163,10 @@ fn shortcut_text(keys: &[Stroke]) -> String {
                 "RIGHT" | "ARROWRIGHT" => "Right",
                 _ => "",
             };
-            if name.is_empty() { raw } else { format!("{}{name}", &raw[..at]) }
+            let text = if name.is_empty() { raw.clone() } else { format!("{}{name}", &raw[..at]) };
+            // Cmd+Tab belongs to macOS, and Cmd+W closes the document: those strokes use Control.
+            let control = key == "TAB" || (key == "W" && !s.shift && !s.alt);
+            if mac && s.ctrl && !control { text.replacen("Ctrl+", "Cmd+", 1) } else { text }
         })
         .collect::<Vec<_>>()
         .join(",")
@@ -662,7 +680,10 @@ impl Shell {
         match self.keys.clip.clone() {
             Some(clip) if clip["kind"] == want => self.tool = super::tools::Tool::Paste { clip },
             Some(_) => self.messages.push(format!("Paste: the clipboard holds objects from the other editor, not a {want}")),
-            None => self.messages.push("Paste: nothing copied yet (select objects and press Ctrl+C)".into()),
+            None => {
+                let copy = self.keys.shortcut_or("edit.copy", self.context(), "Ctrl+C");
+                self.messages.push(format!("Paste: nothing copied yet (select objects and press {copy})"));
+            }
         }
     }
 
@@ -992,6 +1013,24 @@ mod tests {
         let cmd = egui::Modifiers { mac_cmd: true, command: true, ..Default::default() };
         assert_eq!(stroke_of(egui::Key::W, &cmd).to_string(), "Ctrl+F4");
         assert_eq!(stroke_of(egui::Key::W, &egui::Modifiers::CTRL).to_string(), "Ctrl+W");
+    }
+
+    #[test]
+    fn shown_shortcuts_use_cmd_on_a_mac_except_control_keys() {
+        let one = |text: &str, mac: bool| shortcut_text(std::slice::from_ref(&text.parse::<Stroke>().unwrap()), mac);
+        assert_eq!(one("Ctrl+Z", true), "Cmd+Z");
+        assert_eq!(one("Ctrl+Shift+S", true), "Cmd+Shift+S");
+        assert_eq!(one("Ctrl+Alt+S", true), "Cmd+Alt+S");
+        assert_eq!(one("Ctrl+PageUp", true), "Cmd+Page Up");
+        assert_eq!(one("Ctrl+Z", false), "Ctrl+Z");
+        assert_eq!(one("Ctrl+Tab", true), "Ctrl+Tab");
+        assert_eq!(one("Ctrl+Shift+Tab", true), "Ctrl+Shift+Tab");
+        assert_eq!(one("Ctrl+W", true), "Ctrl+W");
+        let chord: Vec<Stroke> = ["Ctrl+Alt+K", "Ctrl+,"].iter().map(|s| s.parse().unwrap()).collect();
+        assert_eq!(shortcut_text(&chord, true), "Cmd+Alt+K,Cmd+,");
+        let keys = Keys::altium();
+        let save = keys.shortcut_or("app.save", Context::Pcb, "Ctrl+S");
+        assert_eq!(save, if cfg!(target_os = "macos") { "Cmd+S" } else { "Ctrl+S" });
     }
 
     /// Choosing a menu item and typing its shortcut run the same command id, for every item of both menus.

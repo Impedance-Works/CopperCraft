@@ -34,6 +34,15 @@ pub(super) fn hits(part: &Part, symbol: bool, unit: u32, r: Rect, window: bool) 
 }
 
 impl PeState {
+    /// Put down a tool the tab does not have, as when a symbol's Pin tool meets a footprint tab.
+    pub(super) fn keep_tool(&mut self, symbol: bool) {
+        let tools: &[PeTool] = if symbol { &PeTool::SYMBOL } else { &PeTool::FOOTPRINT };
+        if !tools.contains(&self.tool) {
+            self.tool = PeTool::Select;
+            self.points.clear();
+        }
+    }
+
     /// The part canvas shows this document: a selection made on another one ends.
     pub(super) fn enter(&mut self, part: &str, symbol: bool) {
         if self.on.0 == part && self.on.1 == symbol {
@@ -42,6 +51,7 @@ impl PeState {
         if !self.on.0.is_empty() {
             self.sel.clear();
             self.drop_drag();
+            self.keep_tool(symbol);
         }
         self.on = (part.into(), symbol);
     }
@@ -281,6 +291,30 @@ mod tests {
         assert_eq!(s.pn.pe.sel.len(), 2, "touching takes the line too");
         s.dispatch("edit.delete");
         assert_eq!(part(&s).footprint.items.len(), 1);
+    }
+
+    #[test]
+    fn a_window_on_a_wide_footprint_pad_takes_its_real_outline() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.dispatch("app.new.library.pcb_library");
+        s.pe_run("part.pad.add", json!({"at": [0, 0], "size": ["4mm", "1mm"]})).unwrap();
+        s.dispatch("part.tool.select");
+        drag(&mut s, pt(-2_100_000, -600_000), pt(2_100_000, 600_000));
+        assert_eq!(s.pn.pe.sel.len(), 1, "the window fits the pad itself, not a 4 mm square");
+    }
+
+    #[test]
+    fn switching_part_tabs_drops_a_tool_the_tab_does_not_have() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.dispatch("app.new.library.schematic_library");
+        assert_eq!(s.pn.pe.tool, PeTool::Pin);
+        let ctx = egui::Context::default();
+        drop(super::super::tests::canvas(&mut s, &ctx, vec![]));
+        assert_eq!(s.pn.pe.tool, PeTool::Pin, "a new component keeps its Pin tool on its symbol tab");
+        let foot = s.docs.iter().position(|d| d.kind == crate::shell::DocKind::Pcb && d.page.part().is_some()).unwrap();
+        s.active = foot;
+        drop(super::super::tests::canvas(&mut s, &ctx, vec![]));
+        assert_eq!(s.pn.pe.tool, PeTool::Select, "the footprint tab has no Pin tool");
     }
 
     /// The real pointer on the drawn canvas, which had no answer to a drag at all.

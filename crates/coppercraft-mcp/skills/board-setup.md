@@ -42,8 +42,11 @@ those pours run to the edge). They follow a renamed part or pour, and no command
 the pads of parts are matched by a pad class, not free pads. `IsThruPin` is a pad with a hole; `IsThruVia` is a
 via from the top copper layer to the bottom one, so not a blind or buried one.
 To check a query before a rule uses it, `pcb.select.query {"board": 0, "query": "InNetClass('Power') and IsVia"}`
-selects what it matches (the PCB Filter panel) and lists matching component pads as `pads`. `"select": false`
-leaves the selection alone and returns every match in `items`; `"add": true` adds to the selection.
+selects what it matches (the PCB Filter panel), including a part's designator, comment or other text (hidden texts are
+not selected), and lists matching component pads as `pads`. Other graphics inside parts, such as silkscreen lines,
+are not selected and are counted in `footprint_primitives`. `"select": false` leaves the selection alone and returns
+every match in `items` (a part's text as `{"in": "part", "board": 0, "id": <part>, "item": <id>}`); `"add": true`
+adds to the selection.
 
 ## Update PCB
 
