@@ -448,6 +448,7 @@ mod tests {
     use super::super::{DocKind, Shell, tools::Tool};
     use coppercraft_model::geom::{Point, pt};
     use coppercraft_model::pcb;
+    use serde_json::json;
 
     fn p(x: f64, y: f64) -> Point {
         pt((x * 1e6) as i64, (y * 1e6) as i64)
@@ -599,6 +600,27 @@ mod tests {
                 assert!(s.tool_key("pcb.layer.next_signal"));
                 assert_eq!(s.live.as_ref().map(|l| l.r.layer()), Some(Layer::Copper(to)), "made here {made_here}: {:?}", s.messages.last());
             }
+        }
+    }
+
+    #[test]
+    fn a_route_left_out_beside_copper_says_why() {
+        let mut s = shell();
+        let start = p(10.0, 10.0);
+        s.session.run("pcb.place.pad", json!({"board": 0, "at": [start.x, start.y], "size": ["0.01mm", "0.01mm"], "name": "S", "net": "A", "layer": 0})).unwrap();
+        let y = start.y + 50_000 + 125_000;
+        s.session.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[9_500_000, y], [10_500_000, y]], "width": "0.25mm"})).unwrap();
+        let end = p(12.0, 10.0);
+        s.live_click(start, None);
+        s.live_move(end);
+        s.live_click(end, None);
+        s.live_finish();
+        let routed = |s: &Shell| s.session.project.boards[0].items.iter().any(|i| i.net.is_some() && matches!(i.kind, pcb::Kind::Track { .. }));
+        if !routed(&s) {
+            let said = s.messages.last().map(|m| m.to_string()).unwrap_or_default();
+            assert!(said.contains("blocked") && said.contains("track"), "{said}");
+        } else {
+            assert!(s.session.project.boards[0].items.iter().any(|i| i.net.is_some() && matches!(i.kind, pcb::Kind::Track { a, b, .. } if a == start || b == start)), "{:?}", items(&s));
         }
     }
 }

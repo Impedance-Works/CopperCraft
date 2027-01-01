@@ -637,3 +637,63 @@ fn a_recorded_route_with_a_flip_gives_the_same_copper() {
     let want: Vec<(Point, Point)> = corners.windows(2).map(|w| (p(w[0].0, w[0].1), p(w[1].0, w[1].1))).collect();
     assert_eq!(got, want);
 }
+
+/// A track of net A started just beside copper of its net or of no net, and ending in empty space
+/// or on another pad of its net: it is kept, or the command says what stopped it.
+#[test]
+fn a_track_beside_copper_is_kept_or_says_why() {
+    let start = p(10.0, 10.0);
+    for net_name in [Some("A"), None] {
+        for kind in ["pad", "track", "pour"] {
+            for end in ["free", "pad"] {
+                for delta in [0.01_f64, 0.1, 0.15, 0.2, 0.3] {
+                    let mut s = session();
+                    part(&mut s, "S", start, 0, 0.01, false);
+                    let y = start.y + mm(delta);
+                    match kind {
+                        "pad" => {
+                            let mut a = json!({"board": 0, "at": [start.x, y + mm(0.2)], "size": ["0.4mm", "0.4mm"], "name": "X"});
+                            if let Some(n) = net_name {
+                                a["net"] = json!(n);
+                            }
+                            s.run("pcb.place.pad", a).unwrap();
+                        }
+                        "track" => {
+                            let mut a = json!({"board": 0, "layer": 0, "points": [[9_500_000, y + mm(0.125)], [10_500_000, y + mm(0.125)]], "width": "0.25mm"});
+                            if let Some(n) = net_name {
+                                a["net"] = json!(n);
+                            }
+                            s.run("pcb.place.line", a).unwrap();
+                        }
+                        _ => {
+                            let mut a = json!({"board": 0, "layer": "top", "points": [[9_500_000, y], [10_500_000, y], [10_500_000, y + mm(1.0)], [9_500_000, y + mm(1.0)]], "settings": {"remove_islands": false}});
+                            if let Some(n) = net_name {
+                                a["net"] = json!(n);
+                            }
+                            s.run("pcb.pour.add", a).unwrap();
+                        }
+                    }
+                    let target = if end == "pad" { json!("R2.1") } else { json!([p(12.0, 10.0).x, p(12.0, 10.0).y]) };
+                    let label = format!("{kind} net {net_name:?} to {end} at {delta} mm");
+                    match s.run("pcb.route.interactive", json!({"board": 0, "from": [start.x, start.y], "layer": 0, "width": "0.25mm", "to_points": [target]})) {
+                        Ok(r) => {
+                            assert_eq!(r["reached"], json!(true), "{label}: {r}");
+                            assert!(!r["ids"].as_array().unwrap().is_empty(), "{label}: no track kept: {r}");
+                            let b = &s.project.boards[0];
+                            let net_a = b.net("A").unwrap();
+                            assert!(b.items.iter().any(|i| i.net == Some(net_a) && matches!(i.kind, Kind::Track { a, b, .. } if a == start || b == start)), "{label}: track gone: {r}");
+                        }
+                        Err(e) => {
+                            let why = e.to_string();
+                            assert!(net_name.is_none(), "{label}: same-net copper left the track out: {why}");
+                            assert!(why.contains("blocked by") && why.contains("the route stops at") && why.contains(kind), "{label}: left out without saying why: {why}");
+                            let b = &s.project.boards[0];
+                            let net_a = b.net("A").unwrap();
+                            assert!(!b.items.iter().any(|i| i.net == Some(net_a) && matches!(i.kind, Kind::Track { a, b, .. } if a == start || b == start)), "{label}: refused but left a track: {why}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
