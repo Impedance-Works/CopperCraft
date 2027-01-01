@@ -192,17 +192,17 @@ fn drops<'a>(board: &'a Board, copper: &[Layer], on: impl Fn(Id, NetId) -> bool,
     }).collect()
 }
 
-/// `nets` in order, to look one up for every item of a board: quicker than a hash, most of all for
-/// the one net of a deleted track.
-fn in_order(nets: impl IntoIterator<Item = NetId>) -> Vec<NetId> {
-    let mut nets: Vec<NetId> = nets.into_iter().collect();
-    nets.sort_unstable();
-    nets.dedup();
-    nets
+/// `all` in order, to look one up for every item of a board: quicker than a hash, most of all for
+/// one deleted track and its net.
+fn in_order<T: Ord>(all: impl IntoIterator<Item = T>) -> Vec<T> {
+    let mut all: Vec<T> = all.into_iter().collect();
+    all.sort_unstable();
+    all.dedup();
+    all
 }
 
-fn has(nets: &[NetId], net: NetId) -> bool {
-    nets.binary_search(&net).is_ok()
+fn has<T: Ord>(all: &[T], one: T) -> bool {
+    all.binary_search(&one).is_ok()
 }
 
 /// A track's or arc's layer, width and the box its copper is in.
@@ -322,14 +322,15 @@ pub fn teardrops_in_scope(board: &Board, objects: &[Anchor], nets: Option<&[NetI
 /// track at the wide end, is in it. One that a surviving track still uses stays.
 pub fn teardrops_gone(board: &Board, gone: &HashSet<Id>) -> Vec<Id> {
     let copper = layers(board);
+    let gone = in_order(gone.iter().copied());
     // Where copper goes, by net: no other region can lose its track or pad.
     let mut left: HashMap<NetId, Vec<(usize, Rect)>> = HashMap::new();
     let mut leaves = |net: NetId, bounds: Rect| left.entry(net).or_default().push((0, bounds.inflate(TOUCH as Coord)));
     let mut nets: Vec<NetId> = vec![];
-    for c in board.components.iter().filter(|c| gone.contains(&c.id)) {
+    for c in board.components.iter().filter(|c| has(&gone, c.id)) {
         nets.extend(c.footprint.items.iter().filter_map(|i| if let Kind::Pad(p) = &i.kind { p.net.or(i.net) } else { None }));
     }
-    for i in board.items.iter().filter(|i| gone.contains(&i.id)) {
+    for i in board.items.iter().filter(|i| has(&gone, i.id)) {
         match &i.kind {
             Kind::Pad(p) => nets.extend(p.net.or(i.net)),
             Kind::Via(_) => nets.extend(i.net),
@@ -341,18 +342,18 @@ pub fn teardrops_gone(board: &Board, gone: &HashSet<Id>) -> Vec<Id> {
     }
     let nets = in_order(nets);
     if !nets.is_empty() {
-        spots(board, &copper, |net| has(&nets, net)).iter().filter(|s| gone.contains(&s.owner)).for_each(|s| leaves(s.net, s.bounds()));
+        spots(board, &copper, |net| has(&nets, net)).iter().filter(|s| has(&gone, s.owner)).for_each(|s| leaves(s.net, s.bounds()));
     }
     if left.is_empty() {
         return vec![];
     }
     let left: HashMap<NetId, RectGrid> = left.into_iter().map(|(net, boxes)| (net, RectGrid::from_entries(CELL, boxes))).collect();
     let nets = in_order(left.keys().copied());
-    let drops = drops(board, &copper, |id, net| has(&nets, net) && !gone.contains(&id), |net, bounds| left[&net].any_candidate(bounds, |_, _| true));
+    let drops = drops(board, &copper, |id, net| has(&nets, net) && !has(&gone, id), |net, bounds| left[&net].any_candidate(bounds, |_, _| true));
     if drops.is_empty() {
         return vec![];
     }
     let nets = in_order(drops.iter().map(|d| d.net));
     let owners = owners(board, &copper, &spots(board, &copper, |net| has(&nets, net)), &drops);
-    drops.iter().zip(owners).filter(|(_, o)| o.known() && (o.tracks.iter().all(|t| gone.contains(t)) || o.ends.iter().all(|e| gone.contains(&e.0)))).map(|(d, _)| d.id).collect()
+    drops.iter().zip(owners).filter(|(_, o)| o.known() && (o.tracks.iter().all(|t| has(&gone, *t)) || o.ends.iter().all(|e| has(&gone, e.0)))).map(|(d, _)| d.id).collect()
 }
