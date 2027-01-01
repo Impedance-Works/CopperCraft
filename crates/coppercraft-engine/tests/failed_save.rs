@@ -202,3 +202,32 @@ fn a_project_without_its_logo_does_not_take_the_logo_it_is_saved_over() {
     let warnings: Vec<&str> = said["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap()).collect();
     assert!(warnings.iter().any(|w| w.contains("logo.png") && w.contains("project.logo")), "{warnings:?}");
 }
+
+/// A logo replaced by another window changes no other project file, and a save here must see it.
+#[test]
+fn a_logo_changed_by_another_window_is_seen_and_saved_over_only_when_asked() {
+    let dir = temp("logo-change");
+    let (mut a, file) = design(&dir.0);
+    let png = |tail: u8| {
+        let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x02\0\0\0\x01\x08\x02\0\0\0".to_vec();
+        b.push(tail);
+        b
+    };
+    let one = dir.0.join("one.png");
+    let two = dir.0.join("two.png");
+    std::fs::write(&one, png(1)).unwrap();
+    std::fs::write(&two, png(2)).unwrap();
+    run(&mut a, "project.logo", json!({"path": one}));
+    run(&mut a, "project.save", json!({}));
+    let mut b = coppercraft_engine::session();
+    run(&mut b, "project.open", json!({"path": file}));
+    run(&mut b, "project.logo", json!({"path": two}));
+    run(&mut b, "project.save", json!({}));
+    assert_eq!(std::fs::read(dir.0.join("logo.png")).unwrap(), png(2));
+    assert_eq!(a.changed_on_disk(), vec!["logo.png".to_string()]);
+    let e = a.run("project.save", json!({})).unwrap_err().to_string();
+    assert!(e.contains("logo.png") && e.contains("changed on disk"), "{e}");
+    run(&mut a, "project.save", json!({"overwrite": true}));
+    assert_eq!(std::fs::read(dir.0.join("logo.png")).unwrap(), png(1));
+    std::fs::remove_dir_all(&dir.0).ok();
+}
