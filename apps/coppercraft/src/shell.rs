@@ -981,6 +981,10 @@ impl Shell {
             ui.weak("No document is open. Open a sheet or board from the Projects panel.");
             return;
         }
+        if self.st_is(self.active) {
+            self.st_props(ui);
+            return;
+        }
         // Board Planning Mode shows its regions, not the copper options.
         if self.plan_props(ui) {
             return;

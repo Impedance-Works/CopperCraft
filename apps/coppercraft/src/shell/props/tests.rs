@@ -324,6 +324,21 @@ fn what_is_not_built_is_under_coming_soon() {
 }
 
 #[test]
+fn the_layer_stack_tab_shows_no_board_part_in_properties() {
+    let mut s = board();
+    pick(&mut s, &[VIA]);
+    assert!(has(&words(&mut s), "Solder mask"), "the via is in Properties on its board");
+    s.st_open(0);
+    assert!(s.st_is(s.active));
+    let shown = words(&mut s);
+    assert!(has(&shown, "Nothing selected"), "{:?}", shown.iter().map(|t| &t.0).collect::<Vec<_>>());
+    assert!(!has(&shown, "Solder mask"), "a board part is still shown on the Layer Stack tab");
+    let board = s.docs.iter().position(|d| d.board() == Some(0)).expect("the board's tab");
+    s.active = board;
+    assert!(has(&words(&mut s), "Solder mask"), "the part comes back on the board's tab");
+}
+
+#[test]
 fn the_board_says_what_is_on_it() {
     let mut s = board();
     let shown = words(&mut s);
