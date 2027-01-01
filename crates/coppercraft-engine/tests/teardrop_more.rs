@@ -258,3 +258,18 @@ fn selected_scope_works_on_an_elongated_pad_and_its_track() {
     assert_eq!(r["removed"].as_u64(), Some(1), "{r:#}");
     assert!(teardrops(&s).is_empty());
 }
+
+#[test]
+fn selecting_a_via_inside_a_pad_takes_its_teardrop() {
+    let mut s = coppercraft_engine::session();
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    s.run("pcb.place.pad", json!({"board": 0, "at": ["10mm", "10mm"], "size": ["1mm", "1mm"], "shape": "rect", "name": "1", "net": "A"})).unwrap();
+    let via = Id(s.run("pcb.place.via", json!({"board": 0, "at": ["10mm", "10mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "A"})).unwrap()["id"].as_u64().unwrap());
+    s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["10mm", "10mm"], ["18mm", "10mm"]], "width": "0.2mm", "net": "A"})).unwrap();
+    assert_eq!(s.run("pcb.teardrops", json!({"board": 0})).unwrap()["added"].as_u64(), Some(1));
+    let tear = teardrops(&s)[0];
+    s.run("edit.select", json!({"items": [{"in": "board", "board": 0, "id": via.0}]})).unwrap();
+    let r = s.run("pcb.teardrops", json!({"board": 0, "action": "remove", "scope": "selected"})).unwrap();
+    assert_eq!(r["removed"].as_u64(), Some(1), "{r:#}");
+    assert!(!has(&s, tear));
+}
