@@ -18,6 +18,7 @@ const MOST: P = (1, [10.0, -2.2, 20.0, 7.8], 7);
 const SOME: P = (1, [10.0, -6.0, 20.0, 4.0], 7);
 const AWAY: P = (2, [40.0, 0.0, 50.0, 10.0], 8);
 
+#[allow(dead_code)]
 struct Made {
     path: PathBuf,
     _dir: tempfile::TempDir,

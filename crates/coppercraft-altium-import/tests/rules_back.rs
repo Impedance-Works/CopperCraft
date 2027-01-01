@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 const FILE: &str = "Board.PcbDoc";
 
+#[allow(dead_code)]
 struct Dir(PathBuf, tempfile::TempDir);
 
 impl Dir {

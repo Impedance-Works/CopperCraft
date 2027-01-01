@@ -15,6 +15,7 @@ use std::path::PathBuf;
 const STEP: i64 = 254_000;
 
 /// An empty folder that is deleted when the test is done.
+#[allow(dead_code)]
 struct Folder(PathBuf, tempfile::TempDir);
 
 impl Folder {

@@ -19,6 +19,7 @@ const MIL: i32 = 10_000;
 const SIG: u32 = 7;
 const PAIR: u32 = 9;
 
+#[allow(dead_code)]
 struct Files(PathBuf, tempfile::TempDir);
 
 /// A fresh scratch folder.
