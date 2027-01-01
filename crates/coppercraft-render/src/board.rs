@@ -431,27 +431,29 @@ mod tests {
     #[test]
     fn a_slotted_hole_is_drawn_along_its_slot() {
         let mm = 1_000_000;
-        let pad = pcb::Pad {
-            name: "1".into(), at: pt(0, 0), angle: 0.0, layer: pcb::Layer::MultiLayer, shape: pcb::PadShape::Round,
-            size: pt(4 * mm, 4 * mm), bottom: None, mid: None, expansion: Default::default(),
-            hole: Some(pcb::Hole { diameter: mm, slot: Some(3 * mm), plated: false }), net: None,
-        };
-        let board = pcb::Board {
-            items: vec![pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind: pcb::Kind::Pad(pad.clone()) }.into()],
-            ..Default::default()
-        };
         let extent = Rect::new(pt(-2 * mm, -2 * mm), pt(2 * mm, 2 * mm));
         // One canvas unit to the nanometre, centred on zero.
         let area = (-2.0 * mm as f32, -2.0 * mm as f32, 4.0 * mm as f32, 4.0 * mm as f32);
-        let mut out = Marks::default();
-        let mut v = View::fit(&mut out, extent, area, false, false);
-        draw_board(&mut v, &board, None);
-        drop(v);
-        let (a, b) = coppercraft_shapes::hole_ends(pt(0, 0), 0.0, pad.hole.as_ref().unwrap());
-        let stroke = out.0.iter().find(|s| s.2 == 0x1A1A1A).expect("a slot is drawn from end to end, not as a round hole");
-        assert_eq!(stroke.0.len(), 2);
         let close = |p: Xy, q: Point| (p.0 - q.x as f32).abs() < 0.01 && (p.1 - q.y as f32).abs() < 0.01;
-        assert!((close(stroke.0[0], a) && close(stroke.0[1], b)) || (close(stroke.0[0], b) && close(stroke.0[1], a)), "{:?}", stroke.0);
-        assert!((stroke.1 - mm as f32).abs() < 0.01, "the slot is as wide as the hole: {}", stroke.1);
+        // A 1 mm wide hole slotted 3 mm long has its centre line 1 mm either side of the pad.
+        for (angle, a, b) in [(0.0, pt(-mm, 0), pt(mm, 0)), (90.0, pt(0, -mm), pt(0, mm))] {
+            let pad = pcb::Pad {
+                name: "1".into(), at: pt(0, 0), angle, layer: pcb::Layer::MultiLayer, shape: pcb::PadShape::Round,
+                size: pt(4 * mm, 4 * mm), bottom: None, mid: None, expansion: Default::default(),
+                hole: Some(pcb::Hole { diameter: mm, slot: Some(3 * mm), plated: false }), net: None,
+            };
+            let board = pcb::Board {
+                items: vec![pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind: pcb::Kind::Pad(pad) }.into()],
+                ..Default::default()
+            };
+            let mut out = Marks::default();
+            let mut v = View::fit(&mut out, extent, area, false, false);
+            draw_board(&mut v, &board, None);
+            drop(v);
+            let stroke = out.0.iter().find(|s| s.2 == 0x1A1A1A).expect("a slot is drawn from end to end, not as a round hole");
+            assert_eq!(stroke.0.len(), 2);
+            assert!((close(stroke.0[0], a) && close(stroke.0[1], b)) || (close(stroke.0[0], b) && close(stroke.0[1], a)), "{angle}: {:?}", stroke.0);
+            assert!((stroke.1 - mm as f32).abs() < 0.01, "the slot is as wide as the hole: {}", stroke.1);
+        }
     }
 }
