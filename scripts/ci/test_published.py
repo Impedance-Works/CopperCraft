@@ -1,5 +1,5 @@
 """The feed and the apt list that a release publishes for installed copies."""
-import contextlib, io, os, plistlib, shutil, subprocess, sys, tempfile, unittest
+import contextlib, hashlib, io, os, plistlib, shutil, subprocess, sys, tempfile, unittest
 from pathlib import Path
 from unittest import mock
 
@@ -57,6 +57,19 @@ class CheckFeed(Release):
         self.feed()
         (self.dist / "Packages").write_text(f"Filename: releases/download/{TAG}/{DEB}\nSize: 1\n")
         self.assertEqual(len(self.check()), 2, "no InRelease, and an address without /github/")
+
+    def test_a_release_needs_an_apt_list_of_its_own_version(self):
+        self.feed()
+        self.assertEqual(self.check(), [], "a beta may go without the list")
+        self.assertIn("DOWNLOADS_APT_SIGNING_KEY", check_feed.check(self.dist, TAG, ADDRESS, release=True)[0])
+        other = "CopperCraft-0.2.5-linux-amd64.deb"
+        (self.dist / other).write_bytes(b"older")
+        lists = (f"Filename: releases/download/{TAG}/github/{other}\nSize: 5\n"
+                 f"SHA256: {hashlib.sha256(b'older').hexdigest()}\n")
+        (self.dist / "Packages").write_text(lists)
+        (self.dist / "InRelease").write_text(f" {hashlib.sha256(lists.encode()).hexdigest()} \n")
+        self.assertEqual(check_feed.check(self.dist, TAG, ADDRESS), [])
+        self.assertIn(DEB, check_feed.check(self.dist, TAG, ADDRESS, release=True)[0])
 
     def test_a_mac_package_for_apple_silicon_only_is_not_offered_to_intel(self):
         arm = "CopperCraft-0.3.0-macos-arm64.zip"

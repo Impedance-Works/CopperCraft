@@ -12,8 +12,8 @@ use page::{Page, pin, symbol, uuid};
 
 /// What the check says, and what it says of the nets, when R1 of `page` is moved and the writer also does `damage`.
 fn checked(tag: &str, page: &Page, damage: impl Fn(&str) -> String) -> (Vec<String>, Vec<String>) {
-    let dir = std::env::temp_dir().join(format!("coppercraft-kicad-check-{tag}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::Builder::new().prefix(tag).tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     let pro = dir.join("p.kicad_pro");
     std::fs::write(&pro, "{}").unwrap();
     page.save(&dir.join("p.kicad_sch"), &[symbol("R", "", &[(0, pin("passive", 0.0, "~", "1", "") + &pin("passive", 4.0, "~", "2", ""))])]);
@@ -28,7 +28,6 @@ fn checked(tag: &str, page: &Page, damage: impl Fn(&str) -> String) -> (Vec<Stri
     let again = import_with(&pro, given).unwrap();
     let mut r = Report::new("p");
     sheets(&was, &now, &again, &done, &mut r);
-    std::fs::remove_dir_all(dir).unwrap();
     (r.out.iter().map(|u| format!("{}: {}", u.object, u.what)).collect(), r.nets)
 }
 

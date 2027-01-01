@@ -142,7 +142,7 @@ fn it_opens_once_after_an_update_and_over_no_question() {
     frame(&ctx, &mut s, vec![]);
     assert_eq!(step(&s), Some(0));
     assert!(s.updates.cards.updated.is_none(), "the card would say it again");
-    assert_eq!(prefs::get().notes_seen, release_notes::for_version(&crate::version_label()).unwrap().0.version);
+    assert_eq!(prefs::get().notes_seen, release_notes::for_version(crate::version::NUMBER).unwrap().0.version);
     s.whats_new.open = None;
     s.whats_new_due(release_notes::all(), Some("0.2.0"), "0.2.0");
     frame(&ctx, &mut s, vec![]);

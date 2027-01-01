@@ -21,6 +21,19 @@ pub fn all() -> Vec<&'static Command> {
     v
 }
 
+/// Check a part id is usable: not empty, without slashes or quotes, and not a footprint.
+pub(super) fn check_id(id: &str) -> Result<()> {
+    if id.trim().is_empty() || id.contains(['/', '\\', '"']) || super::footprint::is_footprint(id) {
+        return Err(Error::Refused("give the part a name without slashes or quotes (or a `footprint:` in front), such as \"MY-SENSOR\"".into()));
+    }
+    Ok(())
+}
+
+/// The id a built-in part's editable copy gets: `<id>-EDIT`, with slashes or quotes as `-`.
+fn edit_copy_id(id: &str) -> String {
+    format!("{id}-EDIT").replace(['/', '\\', '"'], "-")
+}
+
 /// The open part `id` (part.open or part.new first).
 pub fn open_part<'a>(s: &'a mut Session, id: &str) -> Result<&'a mut Part> {
     let names = s.editing.iter().map(|p| p.id.clone()).collect::<Vec<_>>().join(", ");
@@ -49,8 +62,6 @@ pub(super) fn draw<'a>(s: &'a mut Session, id: &str) -> Result<&'a mut Part> {
     }
     edit(s, id)
 }
-
-/// Every pin of every unit (the one symbol of an ordinary part).
 
 /// Run `f` on unit `unit` (from 1; 1 for an ordinary part) of an open part's symbol. `symbol` is
 /// kept equal to the first unit, as the .cclib format and placing expect.
@@ -87,19 +98,7 @@ fn side_angle(side: &str) -> Result<f64> {
 }
 
 fn pin_type(t: &str) -> Result<sch::PinType> {
-    use sch::PinType::*;
-    Ok(match t.to_ascii_lowercase().replace([' ', '-'], "_").as_str() {
-        "in" | "input" => Input,
-        "out" | "output" => Output,
-        "bidir" | "io" | "inout" => Io,
-        "power" | "power_in" | "pwr" => Power,
-        "power_out" | "power_output" => PowerOutput,
-        "passive" | "nc" | "" => Passive,
-        "open_collector" | "oc" => OpenCollector,
-        "open_emitter" | "oe" => OpenEmitter,
-        "hiz" | "hi_z" | "tristate" => HiZ,
-        t => return Err(Error::Refused(format!("`{t}` is not a pin type (use in, out, bidir, power, power_out, passive, open_collector, open_emitter or hiz)"))),
-    })
+    coppercraft_parts::pintable::pin_type(t).map_err(Error::Refused)
 }
 
 fn pad_shape(s: &str) -> Result<pcb::PadShape> {
@@ -126,6 +125,19 @@ pub(super) fn fp_layer(l: &str) -> Result<pcb::Layer> {
     })
 }
 
+/// The full turn, the default end angle of an arc or circle.
+pub(super) fn full() -> f64 {
+    360.0
+}
+
+/// Two different points `a` and `b` for a shape named `what`.
+pub(super) fn ends(a: Option<P>, b: Option<P>, what: &str) -> Result<(Point, Point)> {
+    match (a, b) {
+        (Some(x), Some(y)) if x.pt() != y.pt() => Ok((x.pt(), y.pt())),
+        _ => Err(Error::Refused(format!("a {what} needs two different points `a` and `b`"))),
+    }
+}
+
 pub(super) fn next_item_id(f: &pcb::Footprint) -> u64 {
     f.items.iter().map(|i| i.id.0).max().unwrap_or(0) + 1
 }
@@ -133,11 +145,11 @@ pub(super) fn next_item_id(f: &pcb::Footprint) -> u64 {
 /// Pins with no pad of the same number and named pads with no pin, and the warning that names
 /// them (None when they match, or when the part has no pads yet).
 fn pin_pad_mismatch(p: &Part) -> (Vec<String>, Vec<String>, Option<String>) {
-    let pins: std::collections::BTreeSet<&str> = p.pins().map(|x| x.number.as_str()).collect();
-    let names: std::collections::BTreeSet<&str> = pads(&p.footprint).map(|x| x.name.as_str()).filter(|n| !n.is_empty()).collect();
+    let has_pads = !p.footprint.pad_names().is_empty();
+    let (pins, names) = p.footprint.unpaired(p.pins().map(|x| x.number.as_str()));
     let order = |v: &mut Vec<String>| v.sort_by_key(|n| (n.parse::<u64>().unwrap_or(u64::MAX), n.clone()));
-    let mut no_pad: Vec<String> = pins.iter().filter(|n| !names.contains(*n)).map(|n| n.to_string()).collect();
-    let mut no_pin: Vec<String> = names.iter().filter(|n| !pins.contains(*n)).map(|n| n.to_string()).collect();
+    let mut no_pad: Vec<String> = pins.into_iter().map(str::to_string).collect();
+    let mut no_pin: Vec<String> = names.into_iter().map(str::to_string).collect();
     order(&mut no_pad);
     order(&mut no_pin);
     let mut said = vec![];
@@ -147,7 +159,7 @@ fn pin_pad_mismatch(p: &Part) -> (Vec<String>, Vec<String>, Option<String>) {
     if !no_pin.is_empty() {
         said.push(format!("pads with no pin: {} (they stay unconnected; renumber the pin or the pad so they match)", no_pin.join(", ")));
     }
-    let warning = (!said.is_empty() && !names.is_empty()).then(|| said.join("; "));
+    let warning = (!said.is_empty() && has_pads).then(|| said.join("; "));
     (no_pad, no_pin, warning)
 }
 
@@ -163,9 +175,9 @@ pub(super) fn next_number<'a>(names: impl Iterator<Item = &'a str>) -> String {
 /// Like [`next_number`] but `step` further on (Altium's Secondary increment); a negative step counts
 /// down from the lowest number instead, and never goes below 0.
 fn next_number_by<'a>(names: impl Iterator<Item = &'a str>, step: i64) -> String {
-    let numbers: Vec<i64> = names.filter_map(|n| n.parse::<i64>().ok()).collect();
+    let numbers: Vec<i128> = names.filter_map(|n| n.parse::<i128>().ok()).collect();
     let from = if step < 0 { numbers.iter().min() } else { numbers.iter().max() };
-    let next = if numbers.is_empty() { step.abs().max(1) } else { from.copied().unwrap_or(0) + step };
+    let next = if numbers.is_empty() { i128::from(step).abs().max(1) } else { from.copied().unwrap_or(0) + i128::from(step) };
     next.max(0).to_string()
 }
 
@@ -173,6 +185,10 @@ fn make_pad(name: String, at: Point, size: Point, shape: Option<&str>, hole: Opt
     if size.x <= 0 || size.y <= 0 {
         return Err(Error::Refused("pad size must be more than 0 both ways, such as [\"1mm\", \"1.5mm\"]".into()));
     }
+    if let Some(h) = hole && h < 0 {
+        return Err(Error::Refused(format!("a hole ({:.3} mm) must be more than 0; leave `hole` out or give 0 for a surface pad", h as f64 / 1e6)));
+    }
+    let hole = hole.filter(|h| *h > 0);
     if let Some(h) = hole.filter(|h| *h >= size.x.min(size.y)) {
         return Err(Error::Refused(format!("a {:.2} mm hole does not fit in a {:.2} x {:.2} mm pad; make the pad bigger or the hole smaller", h as f64 / 1e6, size.x as f64 / 1e6, size.y as f64 / 1e6)));
     }
@@ -311,9 +327,7 @@ cmd!(PART_NEW, "part.new", "New Component", "Start a new, empty part in the symb
         struct A { id: String, #[serde(default)] prefix: Option<String>, #[serde(default)] description: String, #[serde(default)] mpn: String }
         let a: A = params("part.new", v)?;
         let id = a.id.trim().to_string();
-        if id.is_empty() || id.contains(['/', '\\']) || super::footprint::is_footprint(&id) {
-            return Err(Error::Refused("give the part an `id` without slashes (or a `footprint:` in front), such as \"MY-SENSOR\"".into()));
-        }
+        check_id(&id)?;
         if s.editing.iter().any(|p| p.id.eq_ignore_ascii_case(&id)) || s.library.get(&id).is_some() {
             return Err(Error::Refused(format!("a part `{id}` already exists; part.open it to edit it, or choose another id")));
         }
@@ -329,7 +343,7 @@ cmd!(PART_NEW, "part.new", "New Component", "Start a new, empty part in the symb
         Ok(out)
     });
 
-cmd!(PART_OPEN, "part.open", "Edit Component", "Open a part in the symbol and footprint editor: a library part by id (`part`), or a part inside a .cclib file (`path`, with `part` naming it unless the file holds one). A built-in part opens as an editable copy named `as` (default <id>-EDIT), since built-ins cannot change; when <id>-EDIT was saved before, that copy opens in place (`existing_copy_of`), so its edits are kept. A project part is edited in place. Nothing changes until part.save.", edits: true,
+cmd!(PART_OPEN, "part.open", "Edit Component", "Open a part in the symbol and footprint editor: a library part by id (`part`), or a part inside a .cclib file (`path`, with `part` naming it unless the file holds one). A built-in part opens as an editable copy named `as` (without slashes or quotes; default <id>-EDIT, with any slash in <id> as -), since built-ins cannot change; when <id>-EDIT was saved before, that copy opens in place (`existing_copy_of`), so its edits are kept. A project part is edited in place. Nothing changes until part.save.", edits: true,
     example: json!({"part": "RES-0603", "as": "RES-0603-WIDE"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -338,31 +352,40 @@ cmd!(PART_OPEN, "part.open", "Edit Component", "Open a part in the symbol and fo
         let builtin = |s: &Session, id: &String| !s.project_parts.contains(id) && !s.pinned.contains_key(id);
         // A built-in already edited: its saved copy, not a fresh one whose save would replace it.
         let edited = a.part.as_deref().filter(|_| a.path.is_none() && a.new_id.is_none()).and_then(|id| s.library.get(id)).filter(|p| builtin(s, &p.id))
-            .and_then(|p| Some((p.id.clone(), s.library.get(&format!("{}-EDIT", p.id))?.id.clone())));
+            .and_then(|p| {
+                let copy = s.library.get(&edit_copy_id(&p.id)).or_else(|| s.library.get(&format!("{}-EDIT", p.id)))?;
+                Some((p.id.clone(), copy.id.clone()))
+            });
         let mut part = match (&a.part, &a.path) {
             (id, Some(path)) => {
                 let mut all = coppercraft_parts::cclib::load(path).map_err(|e| Error::Refused(format!("cannot read {}: {e}", path.display())))?;
                 let at = match id {
                     Some(id) => all.iter().position(|p| p.id.eq_ignore_ascii_case(id)).ok_or_else(|| Error::Refused(format!("{} has no part `{id}` (it has: {})", path.display(), all.iter().map(|p| p.id.as_str()).collect::<Vec<_>>().join(", "))))?,
                     None if all.len() == 1 => 0,
+                    None if all.is_empty() => return Err(Error::Refused(format!("{} holds no parts", path.display()))),
                     None => return Err(Error::Refused(format!("{} holds {} parts; say which with `part` ({})", path.display(), all.len(), all.iter().take(8).map(|p| p.id.as_str()).collect::<Vec<_>>().join(", ")))),
                 };
-                let p = all.swap_remove(at);
-                s.record_part_file(&p.id, path);
-                p
+                all.swap_remove(at)
             }
             (Some(id), None) => s.library.get(edited.as_ref().map_or(id, |e| &e.1)).cloned().ok_or_else(|| Error::Refused(format!("no part `{id}` in the library (try library.search)")))?,
             (None, None) => return Err(Error::Refused("give `part` (a library id) or `path` (a .cclib file)".into())),
         };
         let pinned = (a.path.is_none() && !s.project_parts.contains(&part.id)).then(|| s.pinned.get(&part.id).cloned()).flatten();
+        let builtin = a.path.is_none() && edited.is_none() && builtin(s, &part.id);
+        let new_id = a.new_id.as_deref().map(str::trim).map(str::to_string).or_else(|| builtin.then(|| edit_copy_id(&part.id)));
+        if let Some(id) = &new_id {
+            check_id(id)?;
+            if a.new_id.is_some() && s.library.get(id).is_some() {
+                return Err(Error::Refused(format!("the library already has `{id}`; pick another `as`")));
+            }
+        }
+        if let Some(path) = &a.path {
+            s.record_part_file(&part.id, path);
+        }
         if let Some((_, file)) = &pinned {
             s.record_part_file(&part.id, file);
         }
-        let builtin = a.path.is_none() && edited.is_none() && builtin(s, &part.id);
-        if let Some(id) = a.new_id.clone().or_else(|| builtin.then(|| format!("{}-EDIT", part.id))) {
-            if s.library.get(&id).is_some() && a.new_id.is_some() {
-                return Err(Error::Refused(format!("the library already has `{id}`; pick another `as`")));
-            }
+        if let Some(id) = new_id {
             if builtin {
                 s.copied_from.insert(id.clone(), part.id.clone());
             } else if a.path.is_none() {
@@ -410,20 +433,22 @@ cmd!(PART_GET, "part.get", "Component Details", "An open part as JSON: its pins,
         Ok(serde_json::to_value(&*p).unwrap_or_default())
     });
 
-cmd!(PART_SET, "part.set", "Component Properties", "Change an open part's fields: `id` (renames it), `prefix` (R, C, U), `value`, `mpn`, `manufacturer`, `description`, `datasheet`, `footprint` (a new name for this part's footprint, which then is its own copy; footprint.rename renames the one in the library for every part). Only the fields you give change.", edits: true,
+cmd!(PART_SET, "part.set", "Component Properties", "Change an open part's fields: `id` (renames it; its own id is allowed), `prefix` (R, C, U), `value`, `mpn`, `manufacturer`, `description`, `datasheet`, `footprint` (a new name for this part's footprint, which then is its own copy; footprint.rename renames the one in the library for every part). Only the fields you give change.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "description": "Resistor, 0603, wide pads", "value": "10k"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { part: String, id: Option<String>, prefix: Option<String>, value: Option<String>, mpn: Option<String>, manufacturer: Option<String>, description: Option<String>, datasheet: Option<String>, footprint: Option<String> }
         let a: A = params("part.set", v)?;
         super::footprint::needs_part(&a.part)?;
-        if let Some(id) = &a.id
-            && (s.library.get(id).is_some() || s.editing.iter().any(|p| p.id.eq_ignore_ascii_case(id)))
-        {
-            return Err(Error::Refused(format!("a part `{id}` already exists; choose another id")));
-        }
-        if a.id.as_deref().is_some_and(super::footprint::is_footprint) {
-            return Err(Error::Refused("a part's id cannot start with `footprint:`, which names a footprint on its own; choose another id".into()));
+        let current = open_part(s, &a.part)?.id.clone();
+        let new_id = a.id.as_deref().map(|id| id.trim().to_string());
+        if let Some(id) = &new_id {
+            check_id(id)?;
+            if !id.eq_ignore_ascii_case(&current)
+                && (s.library.get(id).is_some() || s.editing.iter().any(|p| p.id.eq_ignore_ascii_case(id) && !p.id.eq_ignore_ascii_case(&current)))
+            {
+                return Err(Error::Refused(format!("a part `{id}` already exists; choose another id")));
+            }
         }
         if let Some(name) = &a.footprint {
             let p = open_part(s, &a.part)?;
@@ -446,11 +471,12 @@ cmd!(PART_SET, "part.set", "Component Properties", "Change an open part's fields
                 None => p.params.push(Param { name: "Value".into(), value: v }),
             }
         }
-        if let Some(id) = a.id {
+        if let Some(id) = new_id {
             let old = std::mem::replace(&mut p.id, id.clone());
             let out = summary(p);
-            if let Some(from) = s.copied_from.get(&old).cloned() {
-                s.copied_from.insert(id, from);
+            if old != id {
+                if let Some(f) = s.part_files.remove(&old) { s.part_files.insert(id.clone(), f); }
+                if let Some(from) = s.copied_from.remove(&old) { s.copied_from.insert(id, from); }
             }
             return Ok(out);
         }
@@ -519,11 +545,22 @@ cmd!(PART_PARAM_REMOVE, "part.param.remove", "Remove Component Parameter", "Remo
         #[derive(Deserialize)]
         struct A { part: String, name: String }
         let a: A = params("part.param.remove", v)?;
+        let trimmed = a.name.trim();
         super::footprint::needs_part(&a.part)?;
         let p = open_part(s, &a.part)?;
-        let Some(i) = p.params.iter().position(|q| q.name.eq_ignore_ascii_case(a.name.trim())) else {
+        let found = if let Some(i) = p.params.iter().position(|q| q.name.eq_ignore_ascii_case(&a.name)) {
+            Some(i)
+        } else if !trimmed.is_empty() {
+            p.params.iter().position(|q| q.name.eq_ignore_ascii_case(trimmed))
+        } else {
+            p.params.iter().position(|q| q.name.trim().is_empty())
+        };
+        let Some(i) = found else {
+            if trimmed.is_empty() {
+                return Err(Error::Refused("the parameter needs a `name` (e.g. Tolerance)".into()));
+            }
             let names: Vec<&str> = p.params.iter().map(|q| q.name.as_str()).collect();
-            return Err(Error::Refused(format!("`{}` has no parameter `{}`; it has: {}", p.id, a.name, if names.is_empty() { "none (add one with part.param.set)".to_string() } else { names.join(", ") })));
+            return Err(Error::Refused(format!("`{}` has no parameter `{trimmed}`; it has: {}", p.id, if names.is_empty() { "none (add one with part.param.set)".to_string() } else { names.join(", ") })));
         };
         p.params.remove(i);
         let mut out = summary(p);
@@ -604,7 +641,9 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
                     q.models_mut().for_each(|m| if let Some(now) = moved.paths.get(m) { m.clone_from(now) });
                     coppercraft_parts::whole_paths(dir, q.models_mut());
                 }
+                let id = q.id.clone();
                 s.add_project_part(q);
+                s.mark_from_project(&id);
             }
             s.set_project_footprints(&path);
         }

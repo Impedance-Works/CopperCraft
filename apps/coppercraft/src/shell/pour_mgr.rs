@@ -43,6 +43,12 @@ impl PourMgr {
     pub(super) fn forget(&mut self) {
         self.cache = None;
     }
+
+    /// Another project's pours: no row is ticked or dragged. Undo keeps the ticks.
+    pub(super) fn untick(&mut self) {
+        self.checked.clear();
+        self.drag = None;
+    }
 }
 
 impl Shell {
@@ -384,6 +390,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_new_project_starts_with_no_pours_ticked() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
+        s.session.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["30mm", "20mm"]})).unwrap();
+        s.session.run("pcb.pour.add", json!({"board": 0, "net": "GND", "layer": "top", "points": [["2mm", "2mm"], ["20mm", "2mm"], ["20mm", "18mm"], ["2mm", "18mm"]], "settings": {"remove_islands": false}})).unwrap();
+        let id = s.pour_rows(0)[0].id;
+        s.pour_tick(id, true);
+        s.align.pours.drag = Some((0, 0));
+        s.new_project();
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
+        s.session.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["30mm", "20mm"]})).unwrap();
+        s.session.run("pcb.pour.add", json!({"board": 0, "net": "GND", "layer": "top", "points": [["2mm", "2mm"], ["20mm", "2mm"], ["20mm", "18mm"], ["2mm", "18mm"]], "settings": {"remove_islands": false}})).unwrap();
+        assert_eq!(s.pour_rows(0)[0].id, id, "the new project gives its pour the same id");
+        assert!(!s.align.pours.checked.contains(&id), "nothing is ticked in the new project");
+        assert!(s.align.pours.drag.is_none(), "no row is being dragged");
     }
 
     #[test]

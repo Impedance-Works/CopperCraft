@@ -265,7 +265,7 @@ pub fn describe(key: &str) -> &'static str {
         "terminal" => "terminal length on each end",
         "tab_w" => "tab lead width, b2",
         "ep" => "exposed pad [width, height]",
-        "paste" => "paste coverage of the exposed pad, 0.5 to 0.8",
+        "paste" => "paste coverage of the exposed pad, 0.3 to 1.0 (0.5 to 0.8 is usual)",
         "lead_overrides" => "leads that differ from the rest: [{pins: [3, 8], lead_w: [min, max], lead_len: [min, max]}]",
         "ep_name" => "exposed pad name: blank numbers it after the last pin (pins + 1), or give EP",
         "rows" => "rows of pins",
@@ -336,18 +336,9 @@ const YST310S: &str = r#"{"pins": 2, "pad_w": 1.0, "pad_h": 1.8, "gap_x": 1.5, "
 /// The dims keys a kind reads, in the order a form shows them.
 pub fn fields(kind: &str) -> &'static [&'static str] {
     match kind {
-        "chip" => &["size", "body_l", "body_w", "terminal"],
-        "soic" | "tssop" | "msop" | "sot23" => &["pins", "pitch", "span", "lead_len", "lead_w", "body_l", "body_w"],
-        "sot223" => &["pitch", "span", "lead_len", "lead_w", "tab_w", "body_l", "body_w"],
         "qfn" => &["pins", "pitch", "body", "lead_len", "lead_w", "ep", "paste", "ep_name"],
         "dfn" => &["pins", "pitch", "body_w", "body_l", "lead_len", "lead_w", "ep", "paste", "ep_name"],
-        "qfp" => &["pins", "pitch", "span", "lead_len", "lead_w", "body"],
-        "header" => &["pitch", "rows", "cols", "drill", "pad"],
-        "bga" => &["rows", "cols", "pitch", "ball", "body"],
-        "usbc" => &USBC_FIELDS,
-        "osccc" => &["pins", "pad_w", "pad_h", "pitch_x", "gap_x", "outer_x", "pitch_y", "gap_y", "outer_y", "body_l", "body_w", "name"],
-        "sodfl" => &["pad_w", "pad_h", "pitch_x", "gap_x", "outer_x", "body_l", "body_w", "name"],
-        _ => &[],
+        _ => dims_of(kind),
     }
 }
 

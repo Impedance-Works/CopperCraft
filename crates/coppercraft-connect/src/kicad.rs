@@ -542,6 +542,26 @@ fn other_names(best: &Name, names: &[&Name]) -> Vec<String> {
     names.iter().filter(same).map(|n| n.text.clone()).collect::<BTreeSet<_>>().into_iter().collect()
 }
 
+/// A free name for a net whose name another already took, give or take capitals; None while the
+/// name is still free itself.
+fn renamed(base: &str, taken: &mut HashMap<String, usize>) -> Option<String> {
+    let times = taken.entry(base.to_lowercase()).or_default();
+    *times += 1;
+    if *times < 2 {
+        return None;
+    }
+    let mut n = *times;
+    loop {
+        let candidate = format!("{base}_{n}");
+        let slot = taken.entry(candidate.to_lowercase()).or_default();
+        if *slot == 0 {
+            *slot = 1;
+            return Some(candidate);
+        }
+        n += 1;
+    }
+}
+
 pub(crate) fn netlist_of(design: &channels::Design) -> Netlist {
     let project = &*design.project;
     let mut c = Compiler { aliases: aliases(project), places: places(design), warnings: design.issues.iter().map(|i| i.message.clone()).collect(), ..Default::default() };
@@ -574,13 +594,11 @@ pub(crate) fn netlist_of(design: &channels::Design) -> Netlist {
     let mut nets = vec![];
     for (root, g) in &groups {
         let best = strongest(&g.names, |n| (deep(n), full(n)));
-        let mut name = best.map_or_else(|| from_pins(g), &full);
+        let base = best.map_or_else(|| from_pins(g), &full);
         // Net names here are one whatever their capitals.
-        let times = taken.entry(name.to_lowercase()).or_default();
-        *times += 1;
-        if *times > 1 {
-            let other = format!("{name}_{times}");
-            warnings.push(format!("two separate nets are named {name}, give or take capitals, so one is called {other}; rename one of them"));
+        let mut name = base.clone();
+        if let Some(other) = renamed(&base, &mut taken) {
+            warnings.push(format!("two separate nets are named {base}, give or take capitals, so one is called {other}; rename one of them"));
             about.insert(warnings[warnings.len() - 1].clone(), (NetIssue::Duplicate, other.clone()));
             name = other;
         }

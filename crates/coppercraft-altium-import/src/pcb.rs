@@ -2,6 +2,9 @@
 //! components; footprint primitives are moved into the footprint's own frame here.
 
 use crate::{id, origin};
+
+mod dimensions;
+
 use coppercraft_altium::pcb::{self as ap, Layer as AL, PcbDoc, Primitive, PropRecord};
 use coppercraft_model::flip::Flip;
 use coppercraft_model::geom::{Arc, BoardPlacement, Coord, Placement, Point, Polygon, pt};
@@ -221,22 +224,6 @@ pub(crate) fn not_held(d: &PcbDoc, file: &str, part: impl Fn(usize) -> String) -
     (!said.is_empty()).then(|| format!("{file}: {}. Do not make fab files from a board with them in CopperCraft yet", said.join("; ")))
 }
 
-/// The dimensions of the board, by layer: Altium keeps their lines and text in the dimension alone,
-/// so nothing of them is read.
-fn dimensions(d: &PcbDoc) -> Option<String> {
-    let Some(ap::Data::Rules(all)) = d.streams.get("Dimensions6") else { return None };
-    let mut on = BTreeMap::<Option<AL>, usize>::new();
-    for r in &all.items {
-        *on.entry(r.get("LAYER").and_then(|l| AL::from_v7_name(&l))).or_default() += 1;
-    }
-    let said: Vec<String> = on.iter().enumerate().map(|(i, (layer, n))| {
-        let what = if i > 0 { "" } else if *n == 1 { " dimension" } else { " dimensions" };
-        format!("{n}{what} on {}", layer.map_or("an unknown layer".into(), AL::name))
-    }).collect();
-    let (were, them) = if all.items.len() == 1 { ("was", "it") } else { ("were", "them") };
-    (!said.is_empty()).then(|| format!("{} {were} not imported, so Gerbers and drawings made here lack {them}: draw {them} again here if you need {them}. An Altium export that starts from the Altium originals, into another folder, keeps {them}", said.join(", ")))
-}
-
 /// What became of polygon `i`, which is not on copper and so is no pour here; `filled` when its
 /// regions were read as shapes. A hatched one is tracks and arcs, which are read as any others.
 fn off_copper(d: &PcbDoc, i: usize, filled: bool) -> &'static str {
@@ -389,6 +376,18 @@ fn region_polygon(r: &ap::Region) -> Polygon {
     Polygon { outline: ring(&r.outline(false)), holes: r.holes(false).unwrap_or_default().iter().map(|h| ring(h)).filter(|h| h.len() > 2).collect() }
 }
 
+/// What Altium poured for polygon `i` where the import keeps no fill: its hatch lines, at their
+/// widths, and its shape based regions (their arcs as chords). Only for telling whether it is out
+/// of date.
+pub(crate) fn unread_copper(d: &PcbDoc, i: usize) -> Vec<Polygon> {
+    let mine = |q: Option<u16>| q.map(usize::from) == Some(i);
+    let tracks = d.tracks().iter().filter(|t| mine(t.polygon())).map(|t| Kind::Track { layer: Layer::Copper(0), a: p(t.x1(), t.y1()), b: p(t.x2(), t.y2()), width: nm(t.width()) });
+    let arcs = d.arcs().iter().filter(|a| mine(a.polygon())).map(|a| Kind::Arc { layer: Layer::Copper(0), arc: Arc::from_angles(p(a.cx(), a.cy()), nm(a.radius()), a.start_angle(), a.end_angle()), width: nm(a.width()) });
+    let lines = tracks.chain(arcs).filter_map(|k| coppercraft_model::outline::item_rings(&k, 0)).flatten();
+    let shapes = d.shape_regions().iter().filter(|r| mine(r.polygon())).map(|r| ring(&r.outline(true)));
+    lines.chain(shapes).filter(|r| r.len() >= 3).map(Polygon::new).collect()
+}
+
 /// The farthest a corner may be from the origin: 10 m, in nm.
 const FARTHEST: f64 = 10_000_000_000.0;
 
@@ -439,11 +438,14 @@ pub(crate) fn damaged(file: &str, d: &PcbDoc) -> Option<crate::Error> {
 /// part's side ([`coppercraft_model::pcb::VIA_REV`]); 8 reads keepouts on copper layers;
 /// 9 reads solder mask openings ([`MASK_REV`]); 10: see [`NAMES_REV`]; 11: see [`PART_NAMES_REV`];
 /// 12: see [`SPLIT_REV`], [`HIGH_REV`] and [`TENT_REV`]; 13: see [`PADS_REV`]; 14: see [`ISLANDS_REV`];
-/// 15: see [`OWN_REV`]; 16: see [`crate::TUNING_REV`].
+/// 15: see [`OWN_REV`]; 16: see [`crate::TUNING_REV`]; 17: see [`DIMENSION_REV`]; 19: see
+/// [`CHANNEL_REV`].
 pub(crate) const BOARD_REV: u32 = CHANNEL_REV;
 /// The [`BOARD_REV`] from which a part whose record holds its sheet's name has its channel's
-/// ([`coppercraft_connect::channels::name_board`]). 17 and 18 are taken by other changes.
-pub(crate) const CHANNEL_REV: u32 = 19;
+/// ([`coppercraft_connect::channels::name_board`]). 18 is taken by another change.
+pub(crate) const CHANNEL_REV: u32 = DIMENSION_REV + 2;
+/// The [`BOARD_REV`] from which dimensions are read.
+pub const DIMENSION_REV: u32 = crate::TUNING_REV + 1;
 /// The [`BOARD_REV`] from which a board says which tracks have settings of their own in the file;
 /// those in a union from [`crate::TUNING_REV`].
 pub const OWN_REV: u32 = ISLANDS_REV + 1;
@@ -839,7 +841,11 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
     if askew > 0 {
         warnings.push(format!("{file}: {askew} slotted hole(s) are turned to an angle other than 0 or 90 degrees inside their pad, which is not imported: they were read as running along the pad, so check those slots before making drill files"));
     }
-    warnings.extend(dimensions(d).map(|w| format!("{file}: {w}")));
+    if rev >= DIMENSION_REV {
+        for (i, dim) in dimensions::read(&cx, d, warnings) {
+            put(&mut b, project, None, "Dimensions6", i, None, Kind::Dimension(dim));
+        }
+    }
     if rev >= MASK_REV {
         warnings.extend(crate::mask::not_kept(d).into_iter().map(|w| format!("{file}: {w}")));
     }
@@ -915,7 +921,7 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
                 }
             }
         }
-        let mut tx = Text { layer: cx.of(t), at: p(t.x(), t.y()), text, height: nm(t.height()), stroke: nm(t.stroke_width()), angle: norm(t.rotation()), mirror: t.mirrored(), font: font_of(t.true_type()), text_box: t.text_box().map(|(w, h, justify)| TextBox { width: nm(w), height: nm(h), justify }) };
+        let mut tx = Text { layer: cx.of(t), at: p(t.x(), t.y()), text, height: nm(t.height()), width: None, stroke: nm(t.stroke_width()), angle: norm(t.rotation()), mirror: t.mirrored(), font: font_of(t.true_type()), text_box: t.text_box().map(|(w, h, justify)| TextBox { width: nm(w), height: nm(h), justify }) };
         if let Some(c) = comp {
             let fr = &frames[c];
             tx.at = fr.p(tx.at);
@@ -971,7 +977,7 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
     b.own_settings = crate::mask::own_settings(d, &b);
     let partial = b.keepout_kinds.len();
     if partial > 0 {
-        warnings.push(format!("{file}: {partial} keepout(s) keep out only some kinds of object (such as vias, or pads) in Altium. The design rule check goes by that and a new Altium file keeps it, but pours and routing here stay out of them altogether"));
+        warnings.push(format!("{file}: {partial} keepout(s) keep out only some kinds of object (such as vias, or pads) in Altium. The design rule check, pours and routing go by that, and a new Altium file keeps it"));
     }
     for (i, (pr, fill)) in polys.iter().zip(fills).enumerate() {
         let name = pr.get("NAME").map(|n| polygon_name(&n)).unwrap_or_else(|| format!("Polygon {i}"));

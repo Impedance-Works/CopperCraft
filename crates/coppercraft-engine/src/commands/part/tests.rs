@@ -508,3 +508,39 @@ fn editing_a_builtin_makes_an_unverified_copy_that_placing_uses() {
     assert_eq!(pads(&s.library.get("RES-0603-EDIT").unwrap().footprint).find(|p| p.name == "2").unwrap().size.x, 1_200_000);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_pad_array_with_a_huge_count_is_refused_instead_of_overflowing() {
+    let mut s = crate::session();
+    s.run("part.new", json!({"id": "BIG"})).unwrap();
+    let huge = usize::MAX / 2 + 1;
+    let e = s.run("part.pad.array", json!({"part": "BIG", "at": [0, 0], "count": huge, "rows": 2, "row_pitch": ["1mm", 0], "pitch": ["1mm", 0], "size": ["1mm", "1mm"]})).unwrap_err().to_string();
+    assert!(e.contains("up to 1000 pads"), "{e}");
+    assert_eq!(pads(&s.editing[0].footprint).count(), 0);
+}
+
+#[test]
+fn a_pin_and_pad_differing_only_in_case_match() {
+    let (mut s, dir) = saved_project("part-case-pin-pad");
+    s.run("part.new", json!({"id": "CASE"})).unwrap();
+    s.run("part.pin.add", json!({"part": "CASE", "at": [0, 0], "number": "a5"})).unwrap();
+    s.run("part.pad.add", json!({"part": "CASE", "at": [0, 0], "name": "A5", "size": ["1mm", "1mm"]})).unwrap();
+    let saved = s.run("part.save", json!({"part": "CASE"})).unwrap();
+    assert!(saved.get("warning").is_none(), "{saved}");
+    s.run("part.pad.add", json!({"part": "CASE", "at": ["2mm", 0], "name": "B6", "size": ["1mm", "1mm"]})).unwrap();
+    let saved = s.run("part.save", json!({"part": "CASE"})).unwrap();
+    assert!(saved["warning"].as_str().is_some_and(|w| w.contains("pads with no pin: B6") && !w.contains("a5")), "{saved}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn removing_a_part_parameter_needs_a_name_and_trims_it() {
+    let mut s = crate::session();
+    s.run("part.new", json!({"id": "PT"})).unwrap();
+    s.run("part.param.set", json!({"part": "PT", "name": "Tolerance", "value": "1%"})).unwrap();
+    let e = s.run("part.param.remove", json!({"part": "PT", "name": "  "})).unwrap_err().to_string();
+    assert!(e.contains("name"), "{e}");
+    s.run("part.param.remove", json!({"part": "PT", "name": " Tolerance "})).unwrap();
+    let p = open_part(&mut s, "PT").unwrap();
+    assert!(coppercraft_model::param(&p.params, "Tolerance").is_none());
+}

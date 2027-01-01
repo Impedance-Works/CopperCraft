@@ -334,6 +334,10 @@ impl Shell {
             "view.switch_layer.previous_layer" | "view.switch_layer.previous_signal_layer" => l.pair().previous_layer(),
             "pcb.layer.flip" if l.pair().layer() == Layer::Copper(0) => Layer::Copper(last),
             "pcb.layer.flip" => Layer::Copper(0),
+            "view.switch_layer.top_layer" => Layer::Copper(self.end_signal_layer("top_layer").unwrap_or(0)),
+            "view.switch_layer.bottom_layer" => Layer::Copper(self.end_signal_layer("bottom_layer").unwrap_or(last)),
+            // Nothing older may come back under the pair.
+            "edit.redo" => return true,
             // Undo too takes one corner back while the pair is under way.
             "place.backspace" | "edit.undo" => {
                 self.pair_back();

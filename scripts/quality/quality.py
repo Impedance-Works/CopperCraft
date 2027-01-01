@@ -2,9 +2,9 @@
 """Code health checks: measures the Rust source without building it and says what got worse.
 
   quality.py compare --base REF --head REF [--clippy clippy.json] [--md out.md]
-  quality.py trend --head REF [--md out.md]          now, a day ago and a week ago
+  quality.py trend --head REF [--md out.md] [--alert-file FILE]   now, a day ago and a week ago
   cargo clippy ... --message-format=json | quality.py clippy > clippy.json
-  quality.py post --md out.md (--pr N | --issue TITLE) [--alert TEXT]
+  quality.py post --md out.md (--pr N | --issue TITLE) [--alert-file FILE]
 
 `compare` exits 1 only for the things limits.json forbids; the rest are warnings.
 Tests are never counted. Needs Python 3.9 and git, nothing else.

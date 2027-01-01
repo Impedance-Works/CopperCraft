@@ -3,6 +3,7 @@
 
 use coppercraft_altium::sch::Record;
 use coppercraft_model::geom::Point;
+use coppercraft_model::Shared;
 use coppercraft_model::sch::{Item, Kind, Sheet, SheetFrame};
 use std::collections::BTreeSet;
 
@@ -90,6 +91,16 @@ pub(super) fn frame_as_read(was: &SheetFrame, sheet: &Sheet, kept: &mut BTreeSet
         kept.extend(hidden.iter().filter(|h| h.1).map(|h| h.0.to_string()));
     }
     was
+}
+
+/// `items`, as read today, in the order that revision `rev` of the import had them in: before
+/// [`crate::sch::TEMPLATE_REV`] the objects `template` lay over what is drawn on the sheet.
+pub(super) fn order<'a>(items: &'a [Shared<Item>], rev: u32, template: &BTreeSet<u32>) -> impl Iterator<Item = &'a Shared<Item>> {
+    let mut all: Vec<_> = items.iter().collect();
+    if rev < crate::sch::TEMPLATE_REV {
+        all.sort_by_key(|i| (crate::sch::read_last(i), i.origin.as_ref().is_some_and(|o| o.stream == "FileHeader" && template.contains(&o.index))));
+    }
+    all.into_iter()
 }
 
 /// Whether the sheet's template is not the one the file gives, `now`. The older import called

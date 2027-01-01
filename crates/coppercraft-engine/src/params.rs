@@ -62,15 +62,15 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         "pcb.place.line" => Some(const { &[
             p("board", Kind::Whole, true, "Board index."),
             p("layer", Kind::Layer, true, "Copper layer by number (0 = top) or name."),
-            p("points", Kind::Points, true, "Track corners [x, y]; at least two."),
-            p("width", Kind::Length, true, "Track width."),
+            p("points", Kind::Points, true, "Track corners [x, y]; at least two different."),
+            p("width", Kind::Length, true, "Track width, above zero."),
             p("net", Kind::Net, false, "Net name; default no net."),
         ] }),
         "pcb.place.via" => Some(const { &[
             p("board", Kind::Whole, true, "Board index."),
             p("at", Kind::Point, true, "Via position [x, y]."),
-            p("diameter", Kind::Length, true, "Via pad diameter."),
-            p("hole", Kind::Length, true, "Drill hole diameter, smaller than the diameter."),
+            p("diameter", Kind::Length, true, "Via pad diameter, above zero."),
+            p("hole", Kind::Length, true, "Drill hole diameter, above zero and smaller than the diameter."),
             p("net", Kind::Net, false, "Net name; default the net of the copper it lands on, or \"\" for no net."),
         ] }),
         "edit.move" => Some(const { &[

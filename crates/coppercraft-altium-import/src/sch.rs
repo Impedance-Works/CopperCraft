@@ -309,8 +309,11 @@ pub(crate) const PAPER_COLOR: i64 = 16_317_695;
 /// Bumped when the importer starts keeping something write-back would otherwise remove or move
 /// (1: a sheet's pictures, `=CurrentDate` and `=CurrentTime`; a board's courtyards on Mechanical
 /// 15 and 16, which change places when a part is on the bottom; 2: see [`LOOKS_REV`]; 3: see [`NAMES_REV`];
-/// 4: see [`PAPER_REV`]; 5: see [`POINTS_REV`]).
-pub(crate) const IMPORT_REV: u32 = POINTS_REV;
+/// 4: see [`PAPER_REV`]; 5: see [`POINTS_REV`]; 6: see [`TEMPLATE_REV`]).
+pub(crate) const IMPORT_REV: u32 = TEMPLATE_REV;
+/// The [`IMPORT_REV`] from which a sheet's template lies under what was drawn on the sheet, as in
+/// the file, and not over it.
+pub(crate) const TEMPLATE_REV: u32 = POINTS_REV + 1;
 /// The [`IMPORT_REV`] from which the points of a wire after the 50th, and those at an x
 /// or y of 0, are read.
 pub(crate) const POINTS_REV: u32 = PAPER_REV + 1;
@@ -386,7 +389,6 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
     let mut masks_off = 0;
     let mut linked = 0;
     let pictures = d.compound.stream("/Storage").map(pictures::storage).unwrap_or_default();
-    let mut templates = vec![];
     for (i, r) in objs.iter().enumerate() {
         // Children are read with their parents.
         if r.owner_index().is_some() {
@@ -474,8 +476,33 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
             }
             Some(T::CompileMask) => Kind::CompileMask { a: at(r), b: corner(r) },
             Some(T::Blanket) => Kind::Blanket(Blanket { points: vertices(r), ..Default::default() }),
+            // The sheet's template (its own border and title block) is graphics owned by this record,
+            // which is the first of a sheet, so they lie under what was drawn on it.
             Some(T::Template) => {
-                templates.push(i);
+                for &k in &children[i] {
+                    let r = &objs[k];
+                    let kind = match (r.kind(), shape(r, &Frame::SHEET, &fonts)) {
+                        (Some(T::Image), _) => {
+                            let png = if flag(r, "EMBEDIMAGE") { pictures::find(&pictures, &text(r, "FILENAME")).and_then(pictures::to_png) } else { None };
+                            let Some(png) = png else {
+                                linked += 1;
+                                continue;
+                            };
+                            Kind::Image(coppercraft_model::sch::Image { a: at(r), b: corner(r), hash: project.add_image(png), keep_aspect: flag(r, "KEEPASPECT"), border: flag(r, "BORDERON") })
+                        }
+                        (Some(T::TextFrame | T::Note), _) => Kind::Text(text_frame(r, &fonts)),
+                        (_, Some(s)) => Kind::Shape(s),
+                        _ => {
+                            skipped += 1;
+                            continue;
+                        }
+                    };
+                    let mut style = style_of(r, matches!(kind, Kind::Shape(_) | Kind::Text(_)));
+                    if let Some(n) = r.get_i64("TEXTCOLOR") {
+                        style.color = Some(rgb(n));
+                    }
+                    sh.items.push(Item { id: id(project), origin: origin(file, "FileHeader", k), style, kind }.into());
+                }
                 continue;
             }
             Some(T::Sheet | T::Designator | T::HarnessConnector | T::SignalHarness) => continue,
@@ -512,33 +539,6 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
             _ => {}
         }
         sh.items.push(Item { id: id(project), origin: origin(file, "FileHeader", i), style, kind }.into());
-    }
-    // The sheet's template (its own border and title block) is graphics owned by a template record.
-    for &t in &templates {
-        for &k in &children[t] {
-            let r = &objs[k];
-            let kind = match (r.kind(), shape(r, &Frame::SHEET, &fonts)) {
-                (Some(T::Image), _) => {
-                    let png = if flag(r, "EMBEDIMAGE") { pictures::find(&pictures, &text(r, "FILENAME")).and_then(pictures::to_png) } else { None };
-                    let Some(png) = png else {
-                        linked += 1;
-                        continue;
-                    };
-                    Kind::Image(coppercraft_model::sch::Image { a: at(r), b: corner(r), hash: project.add_image(png), keep_aspect: flag(r, "KEEPASPECT"), border: flag(r, "BORDERON") })
-                }
-                (Some(T::TextFrame | T::Note), _) => Kind::Text(text_frame(r, &fonts)),
-                (_, Some(s)) => Kind::Shape(s),
-                _ => {
-                    skipped += 1;
-                    continue;
-                }
-            };
-            let mut style = style_of(r, matches!(kind, Kind::Shape(_) | Kind::Text(_)));
-            if let Some(n) = r.get_i64("TEXTCOLOR") {
-                style.color = Some(rgb(n));
-            }
-            sh.items.push(Item { id: id(project), origin: origin(file, "FileHeader", k), style, kind }.into());
-        }
     }
     // Newer files keep their blankets in /Additional.
     for (i, r) in d.additional.iter().flat_map(|a| a.records.iter().skip(1).enumerate()).filter(|(_, r)| r.kind() == Some(T::Blanket)) {
@@ -592,6 +592,34 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
         warnings.push(format!("{file}: {linked} images linked to a file on disk, or in a format CopperCraft cannot read (it reads embedded PNG, BMP and JPEG), were left out"));
     }
     sh
+}
+
+/// The objects of a SchDoc that are the graphics of its template.
+pub(crate) fn of_template(objs: &[Record]) -> BTreeSet<u32> {
+    let owner = |r: &Record| r.owner_index().and_then(|o| objs.get(o)).and_then(Record::kind);
+    objs.iter().enumerate().filter(|(_, r)| owner(r) == Some(T::Template)).map(|(i, _)| i as u32).collect()
+}
+
+/// Whether `i` was read after all that is drawn on the sheet itself, whatever its place in the file.
+pub(crate) fn read_last(i: &Item) -> bool {
+    matches!(i.kind, Kind::HarnessConnector(_) | Kind::SignalHarness { .. }) || i.origin.as_ref().is_some_and(|o| o.stream != "FileHeader")
+}
+
+/// Put the graphics of the template, the objects `template`, of a sheet from before [`TEMPLATE_REV`]
+/// under what was drawn on it. Not when something was sent to the other side of them since.
+pub(crate) fn template_under(s: &mut Sheet, template: &BTreeSet<u32>) {
+    let index = |i: &Item| i.origin.as_ref().filter(|o| o.stream == "FileHeader").map(|o| o.index);
+    let of = |i: &Item| index(i).is_some_and(|k| template.contains(&k));
+    let Some(first) = s.items.iter().position(|i| of(i)) else { return };
+    let (low, top) = s.items.split_at(first);
+    let as_read = low.iter().all(|i| i.origin.is_some() && !read_last(i)) && top.iter().all(|i| of(i) || i.origin.is_none() || read_last(i));
+    let graphics: Vec<_> = top.iter().filter(|i| of(i)).cloned().collect();
+    if !as_read || !graphics.is_sorted_by_key(|i| index(i)) {
+        return;
+    }
+    let at = low.iter().position(|i| index(i) > index(&graphics[0])).unwrap_or(first);
+    s.items.retain(|i| !of(i));
+    s.items.splice(at..at, graphics);
 }
 
 /// What the user should know of the compile masks (record 211): no real Altium file with one was
@@ -661,6 +689,15 @@ fn attach_to_blankets(items: &mut Vec<coppercraft_model::Shared<Item>>) {
     });
 }
 
+/// The LINEWIDTH a new signal harness has (Medium).
+pub(crate) const HARNESS_WIDTH: i64 = 2;
+
+/// A signal harness's line width, recorded unless it is the usual one.
+fn harness_width(r: &Record) -> Option<coppercraft_model::sch::LineWidth> {
+    let w = int(r, "LINEWIDTH").clamp(0, 3);
+    (w != HARNESS_WIDTH).then(|| coppercraft_model::sch::LineWidth::ALL[w as usize])
+}
+
 /// The harness connectors (215, with entries 216 and a type name 217 below them) and signal
 /// harnesses (218, with an optional name in a 217 below) among `objs`, as (record index, item,
 /// and for connectors the harness type with its signals). An entry or type with no OWNERINDEX
@@ -684,7 +721,7 @@ fn harnesses(objs: &[Record]) -> Vec<(usize, Kind, Option<(String, Vec<String>)>
             }
             Some(T::SignalHarness) => {
                 let name = kids(i, T::HarnessType).map(|k| text(k, "TEXT")).next().unwrap_or_default();
-                out.push((i, Kind::SignalHarness { points: vertices(r), name }, None));
+                out.push((i, Kind::SignalHarness { points: vertices(r), name, width: harness_width(r) }, None));
             }
             _ => {}
         }
@@ -837,7 +874,9 @@ mod tests {
         assert_eq!(c.size, pt(mil(600.0), mil(400.0)));
         assert_eq!((c.entries[1].name.as_str(), c.entries[1].offset), ("MOSI", mil(150.0)));
         assert_eq!(h[0].2, Some(("SPI".to_string(), vec!["SCK".to_string(), "MOSI".to_string()])));
-        let Kind::SignalHarness { points, name } = &h[1].1 else { panic!("harness") };
+        let Kind::SignalHarness { points, name, width } = &h[1].1 else { panic!("harness") };
+        // LINEWIDTH left out is Altium's zero, its smallest line.
+        assert_eq!(*width, Some(coppercraft_model::sch::LineWidth::Smallest));
         assert_eq!((points.len(), name.as_str()), (2, "SPI0"));
         assert_eq!(points[1], pt(mil(2200.0), mil(1800.0)));
     }
@@ -1013,6 +1052,14 @@ fn pin_font(r: &Record, fonts: &Fonts, conglom: &str, id: &str) -> i64 {
 
 /// The name of the parameter a pin owns for its Connect To net (used only while the pin is hidden).
 pub(crate) const HIDDEN_NET: &str = "HiddenNetName";
+
+/// The records among `children` of the pins that component record `i` shows, in order: those of
+/// the unit and display mode placed. [`component`] reads one pin of each.
+pub(crate) fn pins_drawn(objs: &[Record], children: impl Iterator<Item = usize>, i: usize) -> Vec<usize> {
+    let part = objs[i].get_i64("CURRENTPARTID").unwrap_or(1).max(1);
+    let mode = int(&objs[i], "DISPLAYMODE");
+    children.filter(|&k| objs[k].kind() == Some(T::Pin) && int(&objs[k], "OWNERPARTDISPLAYMODE") == mode && (int(&objs[k], "OWNERPARTID") <= 0 || int(&objs[k], "OWNERPARTID") == part)).collect()
+}
 
 /// Component record `i` with its children, drawing part `part` (default: the one placed).
 pub(crate) fn component(objs: &[Record], children: &[Vec<usize>], i: usize, fonts: &Fonts, part: Option<i64>) -> Component {

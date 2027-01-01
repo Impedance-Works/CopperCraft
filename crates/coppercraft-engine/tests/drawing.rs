@@ -58,7 +58,7 @@ fn drawing_shapes_place_move_turn_and_undo() {
     }
     assert_eq!(s.project.sheets[0].items.len(), n + 9);
 
-    // Shapes move and turn like everything else now.
+    // Shapes move and turn.
     let rect = ids[2].as_u64().unwrap();
     s.run("edit.move", json!({"items": [{"in": "sheet", "sheet": 0, "id": rect}], "dx": "100mil", "dy": "-100mil"})).unwrap();
     let sch::Kind::Shape(sch::Shape::Rect { a, b, .. }) = item(&s, &ids[2]) else { panic!() };
@@ -284,4 +284,24 @@ fn paste_array_direction_picks_which_way_names_count() {
         assert_eq!(names, want, "{direction}");
     }
     assert!(s.run("edit.paste_array", json!({"clipboard": clip, "at": [0, 0], "count": 1, "direction": "up"})).unwrap_err().to_string().contains("direction"));
+}
+
+#[test]
+fn a_line_needs_two_points_and_bad_input_changes_nothing() {
+    let mut s = led();
+    let before = s.project.clone();
+    for points in [json!([]), json!([["3000mil", "500mil"]])] {
+        let e = s.run("sch.place.drawing_tools.line", json!({"sheet": 0, "points": points})).unwrap_err().to_string();
+        assert!(e.contains("two or more"), "{e}");
+    }
+    let e = s.run("sch.place.power_port", json!({"sheet": 0, "at": ["3000mil", "3000mil"], "net": "VCC", "style": "star"})).unwrap_err().to_string();
+    assert!(e.contains("star"), "{e}");
+    assert_eq!(s.project, before, "a refused line or power port changes nothing");
+    let r = s.run("sch.place.power_port", json!({"sheet": 0, "at": ["3000mil", "3000mil"], "net": "VCC", "style": "arrow", "angle": 90})).unwrap();
+    let id = r["id"].as_u64().unwrap();
+    let sch::Kind::PowerPort(port) = item(&s, &r["id"]) else { panic!() };
+    assert_eq!((port.style, port.angle), (sch::PowerStyle::Arrow, 90.0));
+    s.run("edit.undo", json!({})).unwrap();
+    assert!(!s.project.sheets[0].items.iter().any(|i| i.id.0 == id));
+    assert_eq!(s.project, before, "undo puts the arrow power port back as it was");
 }

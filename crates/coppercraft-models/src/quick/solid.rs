@@ -8,7 +8,7 @@ use super::vec::{Frame, Knots, V, cross, dist, dot, mul, unit};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-type Read<T> = Result<T, &'static str>;
+pub(super) type Read<T> = Result<T, &'static str>;
 
 /// What a representation's numbers mean: millimetres and radians in one of its units.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -140,7 +140,7 @@ impl Shape<'_, '_> {
         Some(Surface::Spline(Net::new(knots, self.weighted(&rows.concat(), weights.as_deref())?)))
     }
 
-    fn surface(&self, id: u32) -> Option<Surface> {
+    fn surface(&self, id: u32, depth: usize) -> Option<Surface> {
         let e = self.file.get(id)?;
         let a = e.args();
         let frame = || self.frame(a.get(1)?.id()?);
@@ -154,7 +154,7 @@ impl Shape<'_, '_> {
             "DEGENERATE_TOROIDAL_SURFACE" if a.get(4)?.yes()? => Surface::Torus { at: frame()?, big: size(2)?, small: size(3)? },
             "SURFACE_OF_LINEAR_EXTRUSION" => Surface::Extruded { curve: self.curve(a.get(1)?.id()?, 0)?, along: self.vector(a.get(2)?.id()?)? },
             "SURFACE_OF_REVOLUTION" => Surface::Turned { curve: self.curve(a.get(1)?.id()?, 0)?, at: self.frame(a.get(2)?.id()?)? },
-            "RECTANGULAR_TRIMMED_SURFACE" => self.surface(a.get(1)?.id()?)?,
+            "RECTANGULAR_TRIMMED_SURFACE" if depth < 8 => self.surface(a.get(1)?.id()?, depth + 1)?,
             _ => self.net(&e)?,
         })
     }
@@ -271,7 +271,7 @@ impl Shape<'_, '_> {
             let plain = colour(*shell).or(own).unwrap_or(super::NO_COLOUR);
             for f in faces {
                 let outlines = f.outlines.iter().map(|o| join(o, &lines)).collect::<Read<Vec<_>>>()?;
-                let surface = self.surface(f.surface).ok_or("a surface of another kind")?;
+                let surface = self.surface(f.surface, 0).ok_or("a surface of another kind")?;
                 trim::face(&surface, &outlines, f.sense, tol, &mut out.soup)?;
                 out.colours.resize(out.soup.triangles.len(), colour(f.id).unwrap_or(plain));
             }
@@ -394,5 +394,19 @@ impl Edge {
         let last = out.len() - 1;
         (out[0], out[last]) = (p, q);
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Shape, Units};
+    use crate::quick::text::File;
+
+    #[test]
+    fn a_self_referencing_trimmed_surface_is_refused() {
+        let text = "ISO-10303-21;\nDATA;\n#10=RECTANGULAR_TRIMMED_SURFACE('',#10);\nENDSEC;\nEND-ISO-10303-21;\n";
+        let file = File::new(text).expect("the file's text");
+        let shape = Shape { file: &file, units: Units { length: 1000.0, angle: 1.0 } };
+        assert!(shape.surface(10, 0).is_none());
     }
 }

@@ -609,12 +609,25 @@ pub(crate) fn common(a: &str, b: &str) -> String {
 /// A net's name in a channel. The channel goes before `_P`/`_N` and `+`/`-`, so both sides of a
 /// differential pair still pair up by name.
 pub(crate) fn net_name(name: &str, suffix: &str) -> String {
-    before_side(name, suffix, &["_DP", "_DN", "_POS", "_NEG", "_P", "_N", "+", "-"])
+    before_side(name, suffix, &SIDES)
+}
+
+/// How the name of one side of a differential pair can end.
+const SIDES: [&str; 8] = ["_DP", "_DN", "_POS", "_NEG", "_P", "_N", "+", "-"];
+
+/// `name` without its side of a pair, and that side.
+pub(crate) fn split_side(name: &str) -> (&str, &str) {
+    name.split_at(side_at(name, &SIDES))
+}
+
+/// Where the first of `sides` that `name` ends in starts, or its end.
+fn side_at(name: &str, sides: &[&str]) -> usize {
+    let side = sides.iter().find(|s| name.len() > s.len() && name.is_char_boundary(name.len() - s.len()) && name[name.len() - s.len()..].eq_ignore_ascii_case(s));
+    name.len() - side.map_or(0, |s| s.len())
 }
 
 /// `name` with `suffix` after it, or before the first of `sides` that it ends in.
 pub(crate) fn before_side(name: &str, suffix: &str, sides: &[&str]) -> String {
-    let side = sides.iter().find(|s| name.len() > s.len() && name.is_char_boundary(name.len() - s.len()) && name[name.len() - s.len()..].eq_ignore_ascii_case(s));
-    let at = name.len() - if suffix.is_empty() { 0 } else { side.map_or(0, |s| s.len()) };
+    let at = if suffix.is_empty() { name.len() } else { side_at(name, sides) };
     format!("{}{suffix}{}", &name[..at], &name[at..])
 }

@@ -31,6 +31,8 @@ fn is_script(path: &Path) -> bool {
 /// Read a project, a lone document, a design of another tool or a command script into a new session.
 pub(super) fn read(path: &Path) -> Read {
     let mut s = coppercraft_engine::session();
+    // Its copies of Altium files are unpacked, or made, here and not while the window waits.
+    s.altium_originals = super::originals();
     if is_script(path) {
         let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
         let script: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
