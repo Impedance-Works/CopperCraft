@@ -10,8 +10,8 @@ use coppercraft_model::flip::Flip;
 use coppercraft_model::geom::{Arc, BoardPlacement, Coord, Placement, Point, Polygon, pt};
 use coppercraft_model::pcb::*;
 use coppercraft_model::{Id, Param, Project};
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, HashMap};
 
 pub(crate) fn nm(v: i32) -> Coord {
     ap::units_to_nm(v)
@@ -441,8 +441,11 @@ pub(crate) fn damaged(file: &str, d: &PcbDoc) -> Option<crate::Error> {
 /// 9 reads solder mask openings ([`MASK_REV`]); 10: see [`NAMES_REV`]; 11: see [`PART_NAMES_REV`];
 /// 12: see [`SPLIT_REV`], [`HIGH_REV`] and [`TENT_REV`]; 13: see [`PADS_REV`]; 14: see [`ISLANDS_REV`];
 /// 15: see [`OWN_REV`]; 16: see [`crate::TUNING_REV`]; 17: see [`DIMENSION_REV`];
-/// 18: see [`KEEPOUT_ARC_REV`].
-pub(crate) const BOARD_REV: u32 = KEEPOUT_ARC_REV;
+/// 18: see [`KEEPOUT_ARC_REV`]; 19 to 21 are changes not merged here yet; 22: see [`PART_PARAMS_REV`].
+pub(crate) const BOARD_REV: u32 = PART_PARAMS_REV;
+/// The [`BOARD_REV`] from which a part's parameters other than Comment and Description are read
+/// from PrimitiveParameters.
+pub const PART_PARAMS_REV: u32 = 22;
 /// The [`BOARD_REV`] from which a keepout arc on copper is read with room for its chords, so a
 /// chord never cuts into the true arc.
 pub const KEEPOUT_ARC_REV: u32 = DIMENSION_REV + 1;
@@ -944,7 +947,10 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
                 if rec.get_bool("NAMEON") == Some(false) {
                     continue;
                 }
-                text = b.components[c].designator.clone();
+                // A special string such as .Designator is kept as it was typed.
+                if !text.starts_with('.') {
+                    text = b.components[c].designator.clone();
+                }
             }
             if is_comment {
                 b.components[c].params.insert(0, Param { name: "Comment".into(), value: text.clone() });
@@ -1060,7 +1066,57 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
     if rev >= crate::TUNING_REV {
         crate::tuning::read(d, &mut b, project, file, warnings);
     }
+    if rev >= PART_PARAMS_REV {
+        read_primitive_parameters(d, &mut b);
+    }
     (b, made)
+}
+
+/// The part a list of PrimitiveParameters names: by its number when it exists, else by its unique
+/// id or the last part of the source unique id.
+pub(crate) fn primitive_part(head: &PropRecord, comps: &[PropRecord]) -> Option<usize> {
+    let id = head.get("PRIMITIVEID");
+    head.get("ID").and_then(|v| v.strip_prefix("Component#")?.trim().parse::<usize>().ok())
+        .filter(|&k| k < comps.len())
+        .or_else(|| id.as_deref().and_then(|id| comps.iter().position(|c| c.get("UNIQUEID").is_some_and(|u| u == id))))
+        .or_else(|| id.as_deref().and_then(|id| comps.iter().position(|c| c.get("SOURCEUNIQUEID").is_some_and(|s| s.rsplit('\\').next() == Some(id)))))
+}
+
+/// The parameters of each footprint that its record and texts do not carry, from
+/// PrimitiveParameters: a list for a part names its unique id, and sometimes its number too.
+fn read_primitive_parameters(d: &PcbDoc, b: &mut Board) {
+    let Some(ap::Data::Props(r)) = d.streams.get("PrimitiveParameters") else { return };
+    let raw = d.components();
+    let mut items = r.items.iter();
+    while let Some(head) = items.next() {
+        let n = head.get_i64("COUNT").unwrap_or(0).max(0) as usize;
+        let k = primitive_part(head, raw).filter(|&k| k < b.components.len());
+        for p in items.by_ref().take(n) {
+            let Some(k) = k else { continue };
+            let (Some(name), Some(value)) = (p.get("NAME"), p.get("VALUE")) else { continue };
+            if name.is_empty() || b.components[k].params.iter().any(|q| q.name.eq_ignore_ascii_case(&name)) {
+                continue;
+            }
+            b.components[k].params.push(Param { name, value });
+        }
+    }
+}
+
+/// Give `was`, a board imported before `.Designator` was kept as typed, the footprint text
+/// `fresh` has where `was` holds the designator the older import made of it: no edit made here.
+pub fn board_specials(was: &mut Board, fresh: &Board) {
+    let items: HashMap<(&str, u32), &Item> = fresh.components.iter().flat_map(|c| &c.footprint.items).filter_map(|i| { let o = i.origin.as_ref()?; Some(((o.stream.as_str(), o.index), i)) }).collect();
+    let comps: HashMap<(&str, u32), &Component> = fresh.components.iter().filter_map(|c| { let o = c.origin.as_ref()?; Some(((o.stream.as_str(), o.index), &**c)) }).collect();
+    for c in &mut was.components {
+        let Some(f) = c.origin.as_ref().and_then(|o| comps.get(&(o.stream.as_str(), o.index))).copied() else { continue };
+        for it in &mut c.footprint.items {
+            let Some(fi) = it.origin.as_ref().and_then(|o| items.get(&(o.stream.as_str(), o.index))).copied() else { continue };
+            let (Kind::Text(a), Kind::Text(b)) = (&mut it.kind, &fi.kind) else { continue };
+            if b.text.starts_with('.') && a.text == f.designator {
+                a.text.clone_from(&b.text);
+            }
+        }
+    }
 }
 
 /// The place in the pour order that polygon record `i` gives itself.

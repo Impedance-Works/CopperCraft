@@ -720,7 +720,9 @@ impl Shell {
         // being dragged or boxed.
         let hover = raw.filter(|_| self.tool == Tool::Select && self.drag.is_none() && self.opts.boxsel.is_none() && self.opts.carry == 0 && (resp.hovered() || self.dev.cursor.is_some()));
         self.pick_list_frame(&resp.ctx, p.clip_rect(), &xf, tol);
+        let timed = super::stages::time("selection");
         self.draw_selection(p, &xf, hover, tol);
+        drop(timed);
         self.poly_draw(p, &xf, hover, tol);
         self.tune_grips_draw(p, &xf, hover, tol);
         self.edit_overlay(p, &xf);
@@ -729,6 +731,7 @@ impl Shell {
         self.pair_sync();
         if let (Some(raw), Tool::Route { .. } | Tool::Pair, false) = (raw, &self.tool, self.opts.paused) {
             let at = self.tool_point(raw, tol);
+            let _t = super::stages::time("route");
             self.live_move(at);
             self.pair_move(at);
         }

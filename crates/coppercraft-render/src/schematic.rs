@@ -143,7 +143,7 @@ pub fn sheet_png(project: &coppercraft_model::Project, i: usize, size: u32) -> R
     let (w, h) = (pm.width() as f32, pm.height() as f32);
     let mut v = View::fit(&mut pm, extent, (MARGIN_PX, MARGIN_PX, w - 2.0 * MARGIN_PX, h - 2.0 * MARGIN_PX), true, false).with_images(images);
     let values = sheet_diff_pair_values(project, i);
-    draw_sheet_with(&mut v, sheet, &values);
+    draw_sheet_with_params(&mut v, sheet, &values, &coppercraft_model::params::project_scope(project, sheet));
     draw_port_xrefs(&mut v, project, i);
     encode(&pm)
 }
@@ -185,6 +185,12 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
 
 /// [`draw_sheet`] with the impedance values of differential pair marks, by item id.
 pub fn draw_sheet_with(v: &mut View, sheet: &sch::Sheet, diff_pairs: &std::collections::HashMap<u64, String>) {
+    draw_sheet_with_params(v, sheet, diff_pairs, &[]);
+}
+
+/// [`draw_sheet_with`] with the project's parameters, so `=Name` text shows them too.
+pub fn draw_sheet_with_params(v: &mut View, sheet: &sch::Sheet, diff_pairs: &std::collections::HashMap<u64, String>, project_params: &[coppercraft_model::Param]) {
+    let scopes: [&[coppercraft_model::Param]; 2] = [&sheet.params, project_params];
     v.box_bottom = true;
     let thin = v.len(THIN).max(v.px(1.0));
     let room = sch::LabelRoom::new(sheet);
@@ -196,8 +202,8 @@ pub fn draw_sheet_with(v: &mut View, sheet: &sch::Sheet, diff_pairs: &std::colle
         }
         v.tint = item_tint(item);
         match &item.kind {
-            sch::Kind::Component(c) => component(v, c, room.labels(c), &sheet.system_font),
-            sch::Kind::Shape(s) => sheet_shape(v, s, &sheet.params),
+            sch::Kind::Component(c) => component(v, c, room.labels(c), &sheet.system_font, &scopes),
+            sch::Kind::Shape(s) => sheet_shape(v, s, &scopes),
             sch::Kind::TextFrame(f) => text_frame(v, f),
             sch::Kind::Image(m) => image(v, m, thin),
             sch::Kind::Blanket(bl) => blanket(v, bl, thin, &sheet.system_font, diff_pairs.get(&item.id.0).map(String::as_str)),
@@ -283,7 +289,7 @@ pub fn draw_sheet_with(v: &mut View, sheet: &sch::Sheet, diff_pairs: &std::colle
                     v.name_in(&e.font.face, sch::LabelPlace { text: e.name.clone(), at: el.text_at, anchor: el.anchor, size: h, angle: el.angle, flipped: false }, thin, ENTRY_LINE);
                 }
             }
-            sch::Kind::Text(t) => v.text_in(&t.font, &coppercraft_model::params::special(&t.text, &[&sheet.params]), t.at, look::text_height(t.size), t.angle, sch::justify_anchor(t.justify), thin, DESIGNATOR),
+            sch::Kind::Text(t) => v.text_in(&t.font, &coppercraft_model::params::special(&t.text, &scopes), t.at, look::text_height(t.size), t.angle, sch::justify_anchor(t.justify), thin, DESIGNATOR),
             sch::Kind::ParameterSet(p) => parameter_set(v, p, thin, &sheet.system_font, diff_pairs.get(&item.id.0).map(String::as_str)),
             sch::Kind::Component(_) | sch::Kind::Shape(_) | sch::Kind::TextFrame(_) | sch::Kind::CompileMask { .. } | sch::Kind::Blanket(_) | sch::Kind::Image(_) => {}
         }
