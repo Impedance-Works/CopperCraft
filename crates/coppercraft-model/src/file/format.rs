@@ -34,8 +34,15 @@ pub(super) fn of_project(p: &Project) -> &'static str {
 /// `ccsch 3`: from KiCad, the names of a part in each channel of a repeated sheet, "unconnected"
 /// pins, and the library name of a pin set to another function. Without them the nets change. Also the fonts of [`for_fonts`].
 ///
-/// `ccsch 4`: a signal harness with a line width of its own.
+/// `ccsch 4`: a signal harness with a line width of its own, and fonts stored for shown part texts and pins.
 pub(super) fn of_sheet(s: &sch::Sheet) -> &'static str {
+    let fonted = s.items.iter().any(|i| match &i.kind {
+        sch::Kind::Component(c) => c.shown.iter().flatten().any(|t| t.font.is_some()) || c.symbol.pins.iter().any(|p| p.number_font.is_some() || p.name_font.is_some()),
+        _ => false,
+    });
+    if fonted {
+        return SHEET_FORMAT;
+    }
     let newest = |c: &sch::Component| !c.attrs.channels.is_empty() || c.symbol.pins.iter().any(|p| p.no_connect || p.own_name.is_some());
     if s.items.iter().any(|i| matches!(&i.kind, sch::Kind::SignalHarness { width: Some(_), .. })) {
         return SHEET_FORMAT;
@@ -68,7 +75,9 @@ pub(super) fn of_board(b: &pcb::Board) -> &'static str {
         pcb::Kind::Text(t) => t.width.is_some(),
         _ => false,
     };
-    if b.items.iter().chain(&b.shelved).any(|i| new(i)) || b.components.iter().any(|c| c.footprint.items.iter().any(new)) {
+    // An older version would drop whose keepout an entry is, and give it to every one with its id.
+    let of_a_part = b.keepout_kinds.iter().any(|k| matches!(k.owner, pcb::KeepOutOwner::Component(_)));
+    if of_a_part || b.items.iter().chain(&b.shelved).any(|i| new(i)) || b.components.iter().any(|c| c.footprint.items.iter().any(new)) {
         return BOARD_FORMAT;
     }
     if !b.tunings.is_empty() {

@@ -443,7 +443,7 @@ fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
         &|b| b.pad_classes.push(pcb::PadClass { name: "P".into(), pads: vec![] }),
         &|b| b.polygon_classes.push(pcb::PolygonClass { name: "P".into(), polygons: vec![] }),
         &|b| b.layer_pairs.push((57, 58)),
-        &|b| b.keepout_kinds.push(pcb::KeepOutKinds { id: Id(900), kinds: vec![] }),
+        &|b| b.keepout_kinds.push(pcb::KeepOutKinds { id: Id(900), owner: crate::pcb::KeepOutOwner::Board, kinds: vec![] }),
         &|b| b.not_held.push("w".into()),
     ];
     let newest: [Edit; 2] = [
@@ -483,7 +483,7 @@ fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
     ];
     let pin = sch::Pin {
         number: "1".into(), name: "A".into(), at: pt(0, 0), length: 0, angle: 0.0, electrical: sch::PinType::Passive, hidden: false, hide_number: false, hide_name: false,
-        part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None,
+        part: 0, number_size: 0, name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None,
     };
     let part = sch::Component {
         designator: "R1".into(), part: 1, part_count: 1, placement: Default::default(), symbol: sch::Symbol { pins: vec![pin], ..Default::default() }, lib_ref: "RES".into(),
@@ -688,6 +688,38 @@ fn schematic_text_fonts_round_trip_and_the_default_writes_none() {
     let lines: Vec<&str> = s.lines().filter(|l| l.contains("\"SDA\"") || l.contains("\"Note\"")).collect();
     assert_eq!((lines.len(), lines.iter().filter(|l| l.contains("Liberation Sans")).count()), (4, 2));
     assert_eq!(lines.iter().filter(|l| l.contains("\"font\"")).count(), 2, "the default font writes nothing: {lines:?}");
+}
+
+#[test]
+fn part_text_and_pin_fonts_round_trip_and_raise_the_sheet_format() {
+    let mut p = sample();
+    let serif = pcb::TextFont::TrueType { family: "Roboto".into(), bold: true, italic: false };
+    let mono = pcb::TextFont::TrueType { family: "JetBrains Mono".into(), bold: false, italic: false };
+    let pin = sch::Pin {
+        number: "1".into(), name: "A".into(), at: pt(0, 0), length: 0, angle: 0.0, electrical: sch::PinType::Passive, hidden: false, hide_number: false, hide_name: false,
+        part: 0, number_size: 0, name_size: 0, number_font: Some(mono.clone()), name_font: Some(serif.clone()), hidden_net: None, no_connect: false, own_name: None,
+    };
+    let shown = crate::params::ParamText { name: "Value".into(), at: pt(0, 0), size: 1_270_000, angle: 0.0, justify: Default::default(), show_name: false, font: Some(serif.clone()) };
+    let part = sch::Component {
+        designator: "R1".into(), part: 1, part_count: 1, placement: Default::default(), symbol: sch::Symbol { pins: vec![pin], ..Default::default() }, lib_ref: "RES".into(),
+        description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: Some(vec![shown]), attrs: Default::default(),
+    };
+    let id = p.new_id();
+    p.sheets[0].items.push(sch::Item { id, origin: None, style: Default::default(), kind: sch::Kind::Component(part) }.into());
+    let text = sheet_text(&p.sheets[0]).unwrap();
+    assert!(text.starts_with("{\"format\":\"ccsch 4\","), "{text}");
+    assert_eq!(text.matches("Roboto").count(), 2, "{text}");
+    assert_eq!(text.matches("JetBrains Mono").count(), 1, "{text}");
+    let back = parse_sheet(&text, "").unwrap();
+    assert_eq!(back, *p.sheets[0]);
+    assert_eq!(sheet_text(&back).unwrap(), text, "saving twice gives the same bytes");
+
+    // A sheet with no font stored writes none of the new fields and keeps the old number.
+    let mut plain = (*p.sheets[0]).clone();
+    plain.items.pop();
+    let old = sheet_text(&plain).unwrap();
+    assert!(old.starts_with("{\"format\":\"ccsch 1\","), "{old}");
+    assert!(!old.contains("Roboto") && !old.contains("JetBrains Mono"), "{old}");
 }
 
 #[test]
@@ -1026,6 +1058,36 @@ fn model_files_are_named_by_a_hash_worked_out_once() {
     assert_eq!(tree(&dir), before);
 }
 
+/// A project whose model files have other names than ours, such as a UUID each, opens with every
+/// model. A save gives each file the name of its content, once, and leaves no second copy.
+#[test]
+fn a_project_with_uuid_model_files_keeps_every_model() {
+    let dir = scratch("uuid-models");
+    let mut p = sample();
+    p.models.push(Model::new(Id(900), "{3F2504E0-4F89-41D3-9A0C-0305E82C3301}".into(), b"ISO-10303-21; two".to_vec()));
+    p.models.push(Model::new(Id(901), "LED.step".into(), b"ISO-10303-21; fake".to_vec()));
+    p.next_id = 902;
+    let header = save(&p, &dir).unwrap();
+    let saved = tree(&dir);
+    let models = |t: &BTreeMap<String, Vec<u8>>| t.keys().filter(|f| f.starts_with("models/")).cloned().collect::<Vec<_>>();
+    assert_eq!(models(&saved).len(), 2, "two models of the same content share a file");
+
+    let mut text = std::fs::read_to_string(&header).unwrap();
+    for (k, file) in models(&saved).into_iter().enumerate() {
+        let old = format!("models/9b2c7a10-5d1e-4c77-8f0{k}-2a6d1be0c4f{k}.step");
+        std::fs::rename(dir.join(&file), dir.join(&old)).unwrap();
+        text = text.replace(&file, &old);
+    }
+    std::fs::write(&header, text).unwrap();
+
+    let back = open(&header).unwrap();
+    assert_eq!(back.models, p.models, "every model is there, by name and content");
+    assert!(back.models.iter().all(|m| !m.missing()));
+    save(&back, &header).unwrap();
+    assert_eq!(tree(&dir), saved, "nothing lost, nothing twice");
+    assert_eq!(open(&header).unwrap(), p);
+}
+
 /// Where names ignore case (macOS, Windows) `Main` and `main` are one file: a new sheet "main"
 /// must not be written over the file that the removed "Main" keeps, nor go with it when that is deleted.
 #[test]
@@ -1356,4 +1418,67 @@ fn a_pattern_that_lost_copper_in_a_merge_opens_as_tracks() {
     let less: String = text.lines().filter(|l| !l.starts_with(r#"{"item":{"id":2,"#)).map(|l| format!("{l}\n")).collect();
     let b = read_board(&less).unwrap();
     assert_eq!((b.items.len(), b.tunings.len()), (2, 0));
+}
+
+/// Entries of 0.2 named no owner. One goes to the only keepout with its id; with two, neither has it.
+#[test]
+fn a_keepout_entry_keeps_its_owner_and_an_old_one_gets_the_only_one() {
+    use pcb::{KeepOutKinds, KeepOutOwner, KeptOut};
+    let area = |id| pcb::Item { id: Id(id), origin: None, net: None, kind: pcb::Kind::Region { layer: pcb::Layer::Copper(0), polygon: Default::default(), kind: pcb::RegionKind::KeepOut } };
+    let part = |id, items| pcb::Component { id: Id(id), origin: None, designator: format!("U{id}"), placement: Default::default(), footprint: pcb::Footprint { items, ..Default::default() }, params: vec![], unique_id: String::new(), locked: false, part: String::new() }.into();
+    let mut b = pcb::Board { items: vec![area(1).into(), area(2).into()], components: vec![part(10, vec![area(2), area(3)])], ..Default::default() };
+    let entry = |id, owner| KeepOutKinds { id: Id(id), kinds: vec![KeptOut::Via], owner };
+    b.keepout_kinds = vec![entry(1, KeepOutOwner::Unknown), entry(2, KeepOutOwner::Unknown), entry(3, KeepOutOwner::Unknown)];
+    b.own_keepout_kinds();
+    assert_eq!(b.keepout_kinds, [entry(1, KeepOutOwner::Board), entry(3, KeepOutOwner::Component(Id(10)))]);
+    // Saved and read as written, and the format says an older version would lose whose they are.
+    b.keepout_kinds = vec![entry(2, KeepOutOwner::Board), entry(2, KeepOutOwner::Component(Id(10)))];
+    let text = write_board(&b).unwrap();
+    assert!(text.contains("\"format\":\"ccpcb 6\""), "{text}");
+    let back = read_board(&text).unwrap();
+    assert_eq!((&back.keepout_kinds, write_board(&back).unwrap()), (&b.keepout_kinds, text));
+}
+
+#[test]
+fn an_old_boards_entries_go_to_every_copy_of_a_part_and_nothing_else_changes() {
+    use pcb::{KeepOutKinds, KeepOutOwner, KeptOut};
+    let area = |id| pcb::Item { id: Id(id), origin: None, net: None, kind: pcb::Kind::Region { layer: pcb::Layer::Copper(0), polygon: Default::default(), kind: pcb::RegionKind::KeepOut } };
+    let part = |id, footprint: &str, items| pcb::Component { id: Id(id), origin: None, designator: format!("U{id}"), placement: Default::default(), footprint: pcb::Footprint { name: footprint.into(), items, ..Default::default() }, params: vec![], unique_id: String::new(), locked: false, part: String::new() }.into();
+    let entry = |id, owner| KeepOutKinds { id: Id(id), kinds: vec![KeptOut::Via], owner };
+    // Id 2 is in two copies of one footprint, 3 in the board and a part, 4 in different footprints,
+    // 5 in two copies and on the board's shelf, 6 in two parts whose shapes differ.
+    let other = |id| pcb::Item { kind: pcb::Kind::Region { layer: pcb::Layer::Copper(1), polygon: Default::default(), kind: pcb::RegionKind::KeepOut }, ..area(id) };
+    let mut b = pcb::Board {
+        items: vec![area(1).into(), area(3).into()],
+        components: vec![part(10, "ANT", vec![area(2), area(3), area(5), area(6)]), part(11, "ANT", vec![area(2), area(5), other(6)]), part(12, "A", vec![area(4)]), part(13, "B", vec![area(4)])],
+        shelved: vec![area(5).into()],
+        ..Default::default()
+    };
+    b.keepout_kinds = [1, 2, 3, 4, 5, 6, 9].map(|id| entry(id, KeepOutOwner::Unknown)).into();
+    let old = write_board(&b).unwrap();
+    let new = write_board(&read_board(&old).unwrap()).unwrap();
+    let rest = |t: &str| t.lines().skip(1).filter(|l| !l.contains("keepout_kinds")).map(String::from).collect::<Vec<_>>();
+    assert_eq!(rest(&old), rest(&new));
+    assert_eq!(write_board(&read_board(&new).unwrap()).unwrap(), new);
+    let copies = [10, 11].map(|c| entry(2, KeepOutOwner::Component(Id(c))));
+    assert_eq!(read_board(&new).unwrap().keepout_kinds, [vec![entry(1, KeepOutOwner::Board)], copies.to_vec()].concat());
+    assert_eq!(b.own_keepout_kinds(), [Id(3), Id(4), Id(5), Id(6)]);
+    // Opening says which were dropped.
+    let file = std::env::temp_dir().join(format!("cc-unowned-{}.ccpcb", std::process::id()));
+    std::fs::write(&file, &old).unwrap();
+    let opened = open(&file);
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(opened.unwrap().unowned_kinds.iter().map(|(_, id)| *id).collect::<Vec<_>>(), [Id(3), Id(4), Id(5), Id(6)]);
+}
+
+#[test]
+fn a_new_footprint_with_ids_of_its_own_keeps_the_kinds_of_the_keepouts_it_still_has() {
+    use pcb::{KeepOutKinds, KeepOutOwner, KeptOut};
+    let area = |id, layer| pcb::Item { id: Id(id), origin: None, net: None, kind: pcb::Kind::Region { layer: pcb::Layer::Copper(layer), polygon: Default::default(), kind: pcb::RegionKind::KeepOut } };
+    let of = |items| pcb::Footprint { items, ..Default::default() };
+    let entry = |id, kind| KeepOutKinds { id: Id(id), kinds: vec![kind], owner: KeepOutOwner::Component(Id(1)) };
+    // Two alike keep their order, and the one whose layer changed loses its entry.
+    let mut all = vec![entry(2, KeptOut::Via), entry(3, KeptOut::Track), entry(4, KeptOut::Via)];
+    KeepOutKinds::footprint_replaced(&mut all, Id(1), &of(vec![area(2, 0), area(3, 0), area(4, 1)]), &of(vec![area(12, 0), area(13, 0), area(14, 2)]));
+    assert_eq!(all, [entry(12, KeptOut::Via), entry(13, KeptOut::Track)]);
 }

@@ -111,7 +111,6 @@ fn a_project_keeps_its_bytes() {
     let from = small::project(&dir);
     let now: Vec<String> = same(&from, &dir.join("new/folder")).into_keys().map(|p| p.to_string_lossy().replace('\\', "/")).collect();
     assert_eq!(now, ["fp-lib-table", "own.pretty/one.kicad_mod", "small.kicad_dru", "small.kicad_pcb", "small.kicad_pro", "small.kicad_sch", "sub/below.kicad_sch"]);
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -131,7 +130,6 @@ fn windows_line_ends_stay() {
     save_into(&p, &from, &i.read, &dir.join("edited")).unwrap();
     let text = std::fs::read_to_string(dir.join("edited/small.kicad_pcb")).unwrap();
     assert!(text.len() > small::board().len() && text.matches('\n').count() == text.matches("\r\n").count());
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -141,7 +139,6 @@ fn a_missing_board_or_sheet_stays_missing() {
         let from = small::project(&dir);
         std::fs::remove_file(from.with_file_name(gone)).unwrap();
         assert!(!same(&from, &dir.join("out")).contains_key(Path::new(gone)));
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 
@@ -154,7 +151,6 @@ fn a_sheet_outside_the_folder_is_refused() {
     let e = unedited(&from, &dir.join("out")).unwrap_err();
     assert!(e.contains("shared.kicad_sch is outside the project's folder") && !e.contains(&*dir.to_string_lossy()), "{e}");
     assert!(!dir.join("out").exists());
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -165,7 +161,6 @@ fn a_file_outside_the_folder_is_told_of() {
     edit(&from.with_file_name("fp-lib-table"), |t| t.replace("/own.pretty", "/../shared.pretty"));
     let s = unedited(&from, &dir.join("out")).unwrap();
     assert!(s.warnings.iter().any(|w| w.contains("../shared.pretty")), "{:?}", s.warnings);
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// Files of KiCad 8 and 9 keep their bytes, and are not changed into something neither KiCad wrote.
@@ -185,7 +180,6 @@ fn older_files_are_copied_but_not_changed() {
         let e = save_into(&p, &from, &i.read, &dir.join("edited")).unwrap_err();
         assert!(e.contains(&format!("KiCad {v} file")) && e.contains("open the project in KiCad 10"), "{e}");
         assert!(!dir.join("edited").exists());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 
@@ -194,7 +188,7 @@ fn the_originals_and_other_files_are_never_written_over() {
     let dir = temp_dir("over");
     let from = small::project(&dir);
     let (home, before) = (from.parent().unwrap().to_path_buf(), files(&dir));
-    for to in [home.clone(), home.join("copy"), home.join("sub/../sub"), home.join("not/there"), dir.clone()] {
+    for to in [home.clone(), home.join("copy"), home.join("sub/../sub"), home.join("not/there"), dir.to_path_buf()] {
         let e = unedited(&from, &to).unwrap_err();
         assert!(e.contains("original KiCad project"), "{e}");
     }
@@ -205,7 +199,6 @@ fn the_originals_and_other_files_are_never_written_over() {
     assert!(unedited(&from, &full.join("mine.txt")).is_err());
     std::fs::remove_dir_all(full).unwrap();
     assert!(files(&dir) == before);
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[cfg(unix)]
@@ -220,7 +213,6 @@ fn a_link_to_the_originals_is_seen_through() {
     std::os::unix::fs::symlink(home, home.join("own.pretty/back")).unwrap();
     let s = unedited(&from, &dir.join("out")).unwrap();
     assert!(s.files.len() == 7 && s.warnings.iter().any(|w| w.contains("is a link to a folder")), "{:?}", s.warnings);
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[cfg(unix)]
@@ -265,7 +257,6 @@ fn linked_libraries_blocks_and_tables_are_reported_and_left_out() {
         let text = String::from_utf8_lossy(bytes);
         assert!(!text.contains("OUTSIDE"), "outside contents were copied into {}: {text}", name.display());
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// A write that fails part way leaves no files, and nothing in the way of the next.
@@ -290,7 +281,6 @@ fn a_failed_write_leaves_nothing() {
     let to = dir.join("out");
     std::fs::create_dir_all(&to).unwrap();
     same(&from, &to);
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// The same for every project of the corpus in a format we read, with its files as they came.
@@ -330,7 +320,6 @@ fn the_corpus_keeps_its_bytes() {
                 bad.push(format!("save {}", kind.label()));
             }
         }
-        std::fs::remove_dir_all(dir).unwrap();
     }
     let counts: Vec<String> = [SaveFailure::FormatBoard, SaveFailure::FormatSheet, SaveFailure::Nets, SaveFailure::Stale, SaveFailure::UnsafeFolder, SaveFailure::MissingAsset, SaveFailure::Other]
         .into_iter().map(|k| format!("{} {}", k.label(), save_failed.get(&k).copied().unwrap_or(0))).collect();
@@ -349,7 +338,6 @@ fn save_errors_tell_the_board_and_sheet_formats_apart() {
     let e = save_into(&p, &from, &i.read, &dir.join("out")).unwrap_err();
     assert_eq!(save_error(&e), SaveFailure::FormatBoard, "{e}");
     assert!(!dir.join("out").exists());
-    std::fs::remove_dir_all(dir).unwrap();
 
     let dir = temp_dir("format-sheet");
     let from = small::project(&dir);
@@ -362,5 +350,4 @@ fn save_errors_tell_the_board_and_sheet_formats_apart() {
     let e = save_into(&p, &from, &i.read, &dir.join("out")).unwrap_err();
     assert_eq!(save_error(&e), SaveFailure::FormatSheet, "{e}");
     assert!(!dir.join("out").exists());
-    std::fs::remove_dir_all(dir).unwrap();
 }

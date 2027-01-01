@@ -11,7 +11,7 @@ use coppercraft_model::{Id, Param, Project};
 use std::path::PathBuf;
 
 fn pin(number: &str, part: u32) -> Pin {
-    Pin { number: number.into(), name: format!("P{number}"), at: pt(0, 0), length: 5_080_000, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None }
+    Pin { number: number.into(), name: format!("P{number}"), at: pt(0, 0), length: 5_080_000, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part, number_size: 0, name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None }
 }
 
 /// Unit `part` of a part with `units`: its own pins, and pin 14, which every unit shares.
@@ -26,11 +26,8 @@ fn sheet(file: &str, items: Vec<Item>) -> Sheet {
     Sheet { name: file.trim_end_matches(".SchDoc").into(), file: file.into(), size: pt(279_400_000, 215_900_000), items: items.into_iter().map(Into::into).collect(), ..Default::default() }
 }
 
-fn folder(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("coppercraft-units-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn folder(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(name).tempdir().unwrap()
 }
 
 /// The file named `file` in `dir` or a folder under it.
@@ -58,7 +55,8 @@ fn every_placed_unit_carries_the_pins_of_the_others() {
     let mut p = Project::new("P");
     p.sheets.push(sheet("A.SchDoc", vec![unit(1, "U1", (1, 2), &["1", "2"]), unit(2, "U2", (2, 2), &["3"])]).into());
     p.sheets.push(sheet("B.SchDoc", vec![unit(3, "U1", (2, 2), &["3"]), unit(4, "U3", (1, 3), &["7"])]).into());
-    let dir = folder("pins");
+    let tmp = folder("pins");
+    let dir = tmp.path().to_path_buf();
     let report = export_new(&p, &dir).unwrap();
     let own = |list: &[(i64, &str)]| list.iter().map(|&(u, n)| (u, n.to_string())).collect::<Vec<_>>();
     let whole = own(&[(0, "14"), (1, "1"), (1, "2"), (2, "3")]);
@@ -72,7 +70,6 @@ fn every_placed_unit_carries_the_pins_of_the_others() {
     let Kind::Component(c) = &back.sheets[0].items[0].kind else { panic!("no part") };
     assert_eq!(c.symbol.pins.iter().map(|p| (p.number.as_str(), p.part)).collect::<Vec<_>>(), [("1", 1), ("2", 1), ("14", 0)]);
     assert_eq!(c.symbol.shapes.len(), 1);
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Altium writes the letters Windows-1252 has as one byte each.
@@ -89,7 +86,8 @@ fn text_outside_ascii_survives() {
     let footprint = Footprint { name: "R\u{b1}1".into(), description: "\u{b1} 1%".into(), ..Default::default() };
     b.components.push(Placed { part: "1".into(), id: Id(20), origin: None, designator: "U1".into(), placement: BoardPlacement { at: pt(0, 0), rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false }.into());
     p.boards.push(b.into());
-    let dir = folder("text");
+    let tmp = folder("text");
+    let dir = tmp.path().to_path_buf();
     export_new(&p, &dir).unwrap();
     let sch = SchDoc::read(&dir.join("A.SchDoc")).unwrap();
     let part = sch.objects().iter().find(|r| r.kind() == Some(T::Component)).unwrap();
@@ -103,7 +101,6 @@ fn text_outside_ascii_survives() {
     let back = coppercraft_altium_import::import(&dir.join("P.PrjPcb")).unwrap().project;
     assert_eq!(back.params.iter().find(|p| p.name == "Note").map(|p| p.value.as_str()), Some(text));
     assert!(std::fs::read(dir.join("P.PrjPcb")).unwrap().starts_with(b"\xef\xbb\xbf[Design]"));
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Every real project: how many of the pins Altium keeps under its multi-unit parts are written.

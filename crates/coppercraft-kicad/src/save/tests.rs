@@ -159,7 +159,8 @@ fn said(src: &str, damage: Option<Hurt>) -> Result<Vec<String>, String> {
 
 /// What the save says after `edit`, when the writer also does `damage`.
 fn said_after(src: &str, edit: &dyn Fn(&mut Project), damage: Option<Hurt>) -> Result<Vec<String>, String> {
-    let dir = std::env::temp_dir().join(format!("coppercraft-kicad-damage-{}-{:?}", std::process::id(), std::thread::current().id()));
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     let from = small::project(&dir);
     std::fs::write(from.with_extension("kicad_pcb"), src).unwrap();
     // Every net is in a class.
@@ -176,7 +177,6 @@ fn said_of(dir: &Path, from: &Path, edit: &dyn Fn(&mut Project), damage: Option<
     DAMAGE.with(|d| *d.borrow_mut() = hurt);
     let r = save_into(&i.project, from, &i.read, &dir.join("out"));
     DAMAGE.with(|d| *d.borrow_mut() = None);
-    std::fs::remove_dir_all(dir).unwrap();
     r.map(|s| s.unwritten.iter().map(|u| format!("{}: {}", u.object, u.what)).collect())
 }
 
@@ -323,7 +323,8 @@ fn damage_to_the_rules_and_the_stack_is_named() {
     let mut missed = vec![];
     for (of, edit, damage) in files {
         for (name, f) in std::iter::once(("nothing", None)).chain(damage.into_iter().map(|(n, f)| (n, Some(f)))) {
-            let dir = std::env::temp_dir().join(format!("coppercraft-kicad-rule-damage-{}", std::process::id()));
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().to_path_buf();
             let from = small::project(&dir);
             for (ext, text) in [("kicad_pro", ruled::PRO), ("kicad_dru", ruled::DRU), ("kicad_pcb", &ruled::four())] {
                 std::fs::write(from.with_extension(ext), text).unwrap();

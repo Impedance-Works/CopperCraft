@@ -94,6 +94,9 @@ impl Shell {
         (self.live, self.drag, self.drag_view) = (None, None, None);
         self.tune.held = None;
         self.live_pair = None;
+        // An undo keeps the view: these go only with the project.
+        self.layer_views = Default::default();
+        self.pn.forget_view();
         self.clear_drag_feedback();
         self.tool = tools::Tool::Select;
         self.plan.forget();
@@ -107,7 +110,6 @@ impl Shell {
         self.sheet_cache = Default::default();
         self.bar = Default::default();
         self.board_cache = Default::default();
-        self.layer_views = Default::default();
         self.tiles.forget();
         self.board_pick_cache = Default::default();
         (self.cross.netlist, self.cross.drawn) = (None, None);

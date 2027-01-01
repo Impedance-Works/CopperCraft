@@ -10,13 +10,16 @@ impl Ctx<'_> {
         if of_kind(self.rules, &RuleKind::UnRoutedNet).is_empty() {
             return;
         }
-        let pours: HashMap<Id, String> = self.board.items.iter().filter_map(|item| {
+        let pours: HashMap<Id, (String, &str)> = self.board.items.iter().filter_map(|item| {
             let pcb::Kind::Pour(p) = &item.kind else { return None };
             if p.remove_islands || p.net.or(item.net).is_none() {
                 return None;
             }
             let name = if p.name.is_empty() { item.id.0.to_string() } else { format!("{:?}", p.name) };
-            Some((item.id, name))
+            // A repour never removes copper from a plane, so island removal is no help there.
+            let plane = matches!(p.layer, Layer::Plane(_)) || coppercraft_model::copper::plane(self.board, p.layer).is_some();
+            let help = if plane { "join it to the net with a via or pad of that net, or move what cuts it off" } else { "turn island removal on (pcb.pour.set) or connect it" };
+            Some((item.id, (name, help)))
         }).collect();
         if pours.is_empty() {
             return;
@@ -43,7 +46,7 @@ impl Ctx<'_> {
         let mut found = vec![];
         for (i, o) in self.objs.iter().enumerate() {
             let ItemRef::Item(id) = &o.key else { continue };
-            let Some(name) = pours.get(id) else { continue };
+            let Some((name, help)) = pours.get(id) else { continue };
             if self.infos[o.info].kind != ObjectKind::Polygon {
                 continue;
             }
@@ -56,7 +59,7 @@ impl Ctx<'_> {
             }
             let Some(rule) = applicable(self.rules, &RuleKind::UnRoutedNet, &self.infos[o.info], None) else { continue };
             let at = o.geo.bbox.centre();
-            let message = format!("{}: pour {name} has a piece at {:.3}, {:.3} mm that touches no copper of its own net; turn island removal on (pcb.pour.set) or connect it",
+            let message = format!("{}: pour {name} has a piece at {:.3}, {:.3} mm that touches no copper of its own net; {help}",
                 label(rule, ""), to_mm(at.x), to_mm(at.y));
             found.push(Violation { kind: Kind::Unrouted, message, at, items: vec![o.key.clone()] });
         }
@@ -189,5 +192,26 @@ mod tests {
         let v = unrouted(&b);
         assert_eq!(v.len(), 1, "{v:?}");
         assert_eq!(v[0].at, pt(mm(12.0), mm(2.0)));
+    }
+
+    #[test]
+    fn a_cut_off_plane_piece_is_not_told_to_remove_islands_and_clears_when_joined() {
+        use coppercraft_model::pcb::{LayerStack, StackKind, StackLayer, Via};
+        let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
+        let item = |id, kind| pcb::Item { id: Id(id), origin: None, net: Some(NetId(0)), kind };
+        let via = |id, x| item(id, pcb::Kind::Via(Via { at: pt(mm(x), mm(2.0)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }));
+        let pour = item(2, pcb::Kind::Pour(Pour { name: "GND".into(), layer: Layer::Plane(0), outline: rect(-1.0, -1.0, 14.0, 6.0).outline, net: Some(NetId(0)), order: 0, remove_islands: false, settings: Default::default(), fill: vec![rect(0.0, 0.0, 4.0, 4.0), rect(10.0, 0.0, 14.0, 4.0)].into(), poured: 0 }));
+        let mut b = with_items(vec![via(1, 1.0), pour.clone()]);
+        b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] };
+        let found = unrouted(&b);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let said = &found[0].message;
+        assert!(said.contains("via or pad") && !said.contains("island"), "{said}");
+        // What the advice says to do clears the report.
+        let stack = b.stack.clone();
+        let track = item(4, pcb::Kind::Track { layer: Layer::Copper(0), a: pt(mm(1.0), mm(2.0)), b: pt(mm(12.0), mm(2.0)), width: mm(0.25) });
+        let mut b = with_items(vec![via(1, 1.0), pour, via(3, 12.0), track]);
+        b.stack = stack;
+        assert!(unrouted(&b).is_empty(), "{:?}", unrouted(&b));
     }
 }

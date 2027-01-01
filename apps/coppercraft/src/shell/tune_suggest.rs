@@ -4,7 +4,7 @@
 //! never changes the board. The selected suggestion is exposed for the Enter and Fix All workers.
 
 use super::Shell;
-use super::jobs::Worker;
+use super::jobs::{Job, Worker};
 use super::prop_rows;
 use super::tools::Tool;
 pub(super) use super::tune_suggest_report::{ReportMode, at_text, mm};
@@ -17,11 +17,17 @@ use egui::{Align2, Color32, FontId, Stroke, vec2};
 use serde_json::{Value, json};
 use solidcraft_theme::Tokens;
 use std::cell::RefCell;
+use std::time::{Duration, Instant};
 
 const OK: Color32 = Color32::from_rgb(0x3C, 0xD0, 0x60);
 const SHORT: Color32 = Color32::from_rgb(0xFF, 0xB0, 0x30);
 const MEANDER: Color32 = Color32::from_rgb(0xF0, 0xF0, 0xF0);
 const GUIDE: Color32 = Color32::from_rgb(0x80, 0xC8, 0xFF);
+/// How long the board must be still after an edit before it is looked at again.
+const STILL: Duration = Duration::from_millis(300);
+
+/// What `pcb.tuning.suggest` said.
+type Answer = Result<Value, String>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Key {
@@ -65,7 +71,15 @@ struct PreviewKey {
 pub(super) struct State {
     show: bool,
     key: Option<Key>,
-    loading: bool,
+    /// The board as `key` names it has not been looked at yet.
+    wanted: bool,
+    /// Since when the board has been still; none for a look the user asked for, which starts at once.
+    still_since: Option<Instant>,
+    select_first: bool,
+    /// The search for `key`, on its own thread and a copy of the board: nothing waits for it.
+    looking: Option<Job<Answer>>,
+    /// A search that was told to stop and has not yet. The next waits for it, so they never pile up.
+    stopping: Option<Job<Answer>>,
     suggestions: Vec<TuneSuggestion>,
     viable: Vec<usize>,
     selected: Option<usize>,
@@ -98,57 +112,26 @@ impl Shell {
         self.tune_suggest_key_for(board, mode)
     }
 
+    /// Drop what is shown and tell a running search to stop.
     fn tune_suggest_clear(&mut self) {
-        let show = self.tune_suggest.show;
-        self.tune_suggest = State { show, ..Default::default() };
+        let old = std::mem::take(&mut self.tune_suggest);
+        let stopping = old.looking.inspect(Job::cancel).or(old.stopping);
+        self.tune_suggest = State { show: old.show, stopping, ..Default::default() };
     }
 
-    /// Read `pcb.tuning.suggest` for the active board and tuning mode, off the window's thread.
-    /// Read-only, so a cancelled or stale result touches nothing.
-    fn tune_suggest_reload(&mut self, select_first: bool) {
-        let Some((board, mode)) = self.tune_suggest_context() else {
-            self.tune_suggest_clear();
-            return;
-        };
-        let Some(key) = self.tune_suggest_key_for(board, mode) else {
-            self.tune_suggest_clear();
-            return;
-        };
-        if self.job_running() {
-            return;
-        }
+    /// Forget the old answer and look again at the board as it is: `now` when the user asked,
+    /// else once it has been still for a moment.
+    fn tune_suggest_reload(&mut self, select_first: bool, now: bool) {
+        self.tune_suggest_clear();
+        let Some(key) = self.tune_suggest_current_key() else { return };
         self.tune_suggest.key = Some(key);
-        self.tune_suggest.loading = true;
-        self.tune_suggest.suggestions.clear();
-        self.tune_suggest.viable.clear();
-        self.tune_suggest.selected = None;
-        self.tune_suggest.error = None;
-        *self.tune_suggest.preview.borrow_mut() = None;
-        let params = json!({"board": board, "mode": mode.name()});
-        let mut copy = self.session.clone();
-        let work = move |worker: &Worker<Result<Value, String>>| worker.watch(|| copy.run("pcb.tuning.suggest", params).map_err(|e| e.to_string()));
-        let done = move |shell: &mut Shell, got: Result<Result<Value, String>, String>| {
-            if shell.tune_suggest.key != Some(key) || shell.tune_suggest_current_key() != Some(key) {
-                return;
-            }
-            shell.tune_suggest.loading = false;
-            match got {
-                Ok(Ok(v)) => {
-                    let list = v.get("suggestions").and_then(Value::as_array).cloned().unwrap_or_default();
-                    shell.tune_suggest.suggestions = list.iter().filter_map(TuneSuggestion::parse).collect();
-                    shell.tune_suggest.viable = shell.tune_suggest.suggestions.iter().enumerate().filter(|(_, s)| s.viable()).map(|(i, _)| i).collect();
-                    shell.tune_suggest.dismissed = !select_first;
-                    if select_first && !shell.tune_suggest.viable.is_empty() {
-                        shell.tune_suggest.selected = Some(0);
-                    }
-                }
-                Ok(Err(e)) | Err(e) => {
-                    shell.tune_suggest.error = Some(e);
-                    shell.tune_suggest.dismissed = !select_first;
-                }
-            }
-        };
-        self.run_job("Suggest Tuning", true, work, done);
+        self.tune_suggest.wanted = true;
+        self.tune_suggest.select_first = select_first;
+        self.tune_suggest.still_since = (!now).then(Instant::now);
+        if now {
+            self.tune_suggest_frame();
+            self.tune_suggest_wait();
+        }
     }
 
     fn tune_suggest_sync(&mut self) {
@@ -160,18 +143,95 @@ impl Shell {
             return;
         };
         if self.tune_suggest.key != Some(key) {
-            self.tune_suggest_reload(false);
-        } else if self.tune_suggest.loading && !self.job_running() {
-            self.tune_suggest.loading = false;
-            self.tune_suggest.error = Some("cancelled".into());
+            self.tune_suggest_reload(false, false);
         }
+    }
+
+    /// Each frame: take a finished answer, and start the search that is due.
+    pub(super) fn tune_suggest_frame(&mut self) {
+        if self.tune_suggest.stopping.as_mut().is_some_and(|j| j.poll_done().is_some()) {
+            self.tune_suggest.stopping = None;
+        }
+        self.tune_suggest_sync();
+        if let Some(got) = self.tune_suggest.looking.as_mut().and_then(Job::poll_done) {
+            self.tune_suggest.looking = None;
+            self.tune_suggest_answer(got.and_then(|answer| answer));
+        }
+        self.tune_suggest_start();
+    }
+
+    fn tune_suggest_start(&mut self) {
+        let Some(key) = self.tune_suggest.key.filter(|_| self.tune_suggest.wanted) else { return };
+        let ctx = self.jobs.ctx().clone();
+        if let Some(since) = self.tune_suggest.still_since {
+            // Never in the middle of a drag.
+            if self.drag.is_some() || ctx.input(|i| i.pointer.any_down()) {
+                self.tune_suggest.still_since = Some(Instant::now());
+                return;
+            }
+            let left = STILL.saturating_sub(since.elapsed());
+            if !left.is_zero() {
+                ctx.request_repaint_after(left);
+                return;
+            }
+        }
+        if self.job_running() || self.tune_suggest.stopping.is_some() {
+            return;
+        }
+        let params = json!({"board": key.board, "mode": key.mode.name()});
+        let mut copy = self.session.clone();
+        let work = move |worker: &Worker<Answer>| worker.watch(|| copy.run("pcb.tuning.suggest", params).map_err(|e| e.to_string()));
+        self.tune_suggest.wanted = false;
+        self.tune_suggest.looking = Some(Job::start("Suggest Tuning", &ctx, work));
+    }
+
+    fn tune_suggest_answer(&mut self, got: Answer) {
+        let select_first = self.tune_suggest.select_first;
+        match got {
+            Ok(v) => {
+                let list = v.get("suggestions").and_then(Value::as_array).cloned().unwrap_or_default();
+                let s = &mut self.tune_suggest;
+                s.suggestions = list.iter().filter_map(TuneSuggestion::parse).collect();
+                s.viable = s.suggestions.iter().enumerate().filter(|(_, s)| s.viable()).map(|(i, _)| i).collect();
+                s.dismissed = !select_first;
+                if select_first && !s.viable.is_empty() {
+                    s.selected = Some(0);
+                }
+            }
+            Err(e) => {
+                self.tune_suggest.error = Some(e);
+                self.tune_suggest.dismissed = !select_first;
+            }
+        }
+    }
+
+    /// Tests look at the answer straight away, as they do for a task that holds the window.
+    fn tune_suggest_wait(&mut self) {
+        #[cfg(test)]
+        while self.jobs.waits() && !self.job_running() && (self.tune_suggest.wanted || self.tune_suggest.looking.is_some()) {
+            std::thread::sleep(Duration::from_millis(1));
+            self.tune_suggest_frame();
+        }
+    }
+
+    /// The line Properties shows while a search runs, with the pair or net it is at.
+    fn tune_suggest_looking(&self) -> Option<String> {
+        let s = &self.tune_suggest;
+        if !s.wanted && s.looking.is_none() {
+            return None;
+        }
+        let step = s.looking.as_ref().map(|j| j.progress().step).unwrap_or_default();
+        Some(match step.split_once(" for ") {
+            Some((_, at)) => format!("Looking at {at}..."),
+            None => "Looking for length tuning suggestions...".into(),
+        })
     }
 
     /// Turn the opt-in suggestion preview on or off from Properties.
     pub(super) fn tune_suggest_opt_in(&mut self, on: bool) {
         if on {
             self.tune_suggest.show = true;
-            self.tune_suggest_reload(true);
+            self.tune_suggest_reload(true, true);
         } else {
             self.tune_suggest.show = false;
             self.tune_suggest_clear();
@@ -316,7 +376,7 @@ impl Shell {
 
     fn tune_suggest_after_apply(&mut self) {
         if self.tune_suggest.show {
-            self.tune_suggest_reload(false);
+            self.tune_suggest_reload(false, false);
         } else {
             self.tune_suggest_clear();
         }
@@ -380,7 +440,11 @@ impl Shell {
 
     fn tune_suggest_cycle(&mut self) {
         self.tune_suggest_sync();
-        if !self.tune_suggest.show || self.tune_suggest.loading {
+        // Asking for a suggestion does not wait for the board to have been still.
+        self.tune_suggest.still_since = None;
+        self.tune_suggest_frame();
+        self.tune_suggest_wait();
+        if !self.tune_suggest.show || self.tune_suggest.wanted || self.tune_suggest.looking.is_some() {
             return;
         }
         let len = self.tune_suggest.viable.len();
@@ -452,7 +516,7 @@ impl Shell {
         }
         self.tune_suggest_sync();
         let show = self.tune_suggest.show;
-        let loading = self.tune_suggest.loading;
+        let looking = self.tune_suggest_looking();
         let error = self.tune_suggest.error.clone();
         let suggestions = self.tune_suggest.suggestions.clone();
         let selected = self.tune_suggest.selected.and_then(|i| self.tune_suggest.viable.get(i).copied());
@@ -472,8 +536,8 @@ impl Shell {
                 prop_rows::note(ui, &format!("Suggestions: {e}"));
                 return;
             }
-            if loading {
-                prop_rows::note(ui, "Looking for length tuning suggestions...");
+            if let Some(line) = &looking {
+                prop_rows::note(ui, line);
                 return;
             }
             if suggestions.is_empty() {
@@ -1266,7 +1330,7 @@ pub(super) mod tests {
         assert!(blocked.row_text().contains("no room"));
     }
     #[test]
-    fn suggestions_load_off_the_window_thread_and_cancel_changes_nothing() {
+    fn suggestions_load_without_holding_the_window_and_turning_them_off_stops_the_search() {
         let ctx = egui::Context::default();
         let mut s = inter_shell(&ctx);
         s.tune_tool("pcb.route.tune_length");
@@ -1274,17 +1338,65 @@ pub(super) mod tests {
         let edits = s.session.edits;
         s.jobs.wait_not_at_all();
         s.tune_suggest_opt_in(true);
-        assert!(s.job_running(), "the suggestion report runs as a background job");
-        assert_eq!(s.session.project, before, "loading the report changes nothing");
-        s.job_cancel();
-        assert!(!s.job_running());
-        assert_eq!(s.session.project, before);
-        assert_eq!(s.session.edits, edits);
+        assert!(!s.job_running(), "the window takes input while the search runs");
+        assert!(s.tune_suggest.looking.is_some() && s.tune_suggest.suggestions.is_empty());
+        assert!(s.tune_suggest_looking().is_some(), "Properties says it is looking");
+        s.tune_suggest_opt_in(false);
+        assert!(s.tune_suggest.looking.is_none() && s.tune_suggest_looking().is_none());
+        frames(&mut s, &ctx, "the stopped search", |s| s.tune_suggest.stopping.is_some());
+        assert!(s.tune_suggest.suggestions.is_empty(), "a stopped search says nothing");
         s.tune_suggest_opt_in(true);
-        wait_for_job(&mut s, &ctx, "the suggestion report");
+        frames(&mut s, &ctx, "the suggestion report", |s| s.tune_suggest.wanted || s.tune_suggest.looking.is_some());
         assert_eq!(s.tune_suggest.viable.len(), 2, "{:?}", s.tune_suggest.suggestions);
         assert_eq!(s.session.project, before);
         assert_eq!(s.session.edits, edits);
+    }
+
+    fn frames(s: &mut Shell, ctx: &egui::Context, what: &str, busy: impl Fn(&Shell) -> bool) {
+        let start = std::time::Instant::now();
+        while busy(s) {
+            assert!(start.elapsed().as_secs() < 60, "{what} never finished: {:?}", s.messages.last());
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| s.jobs_frame(ui.ctx()));
+            out.textures_delta.clear();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn turning_it_off_and_on_again_never_stacks_searches() {
+        let ctx = egui::Context::default();
+        let mut s = inter_shell(&ctx);
+        s.tune_tool("pcb.route.tune_length");
+        s.jobs.wait_not_at_all();
+        s.tune_suggest_opt_in(true);
+        for _ in 0..20 {
+            s.tune_suggest_opt_in(false);
+            s.tune_suggest_opt_in(true);
+            s.tune_suggest_frame();
+            let state = &s.tune_suggest;
+            assert!(!(state.looking.is_some() && state.stopping.is_some()), "a second search started before the first had stopped");
+        }
+        frames(&mut s, &ctx, "the last search", |s| s.tune_suggest.wanted || s.tune_suggest.looking.is_some() || s.tune_suggest.stopping.is_some());
+        assert_eq!(s.tune_suggest.viable.len(), 2);
+    }
+
+    #[test]
+    fn an_edit_drops_the_running_search_and_the_next_waits_for_a_still_board() {
+        let ctx = egui::Context::default();
+        let mut s = inter_shell(&ctx);
+        s.tune_tool("pcb.route.tune_length");
+        s.jobs.wait_not_at_all();
+        s.tune_suggest_opt_in(true);
+        assert!(s.tune_suggest.looking.is_some());
+        s.session.run("pcb.outline.rect", json!({"board": 0, "a": ["-10mm", "-10mm"], "b": ["60mm", "30mm"]})).unwrap();
+        let edited = std::time::Instant::now();
+        s.tune_suggest_frame();
+        assert!(s.tune_suggest.looking.is_none(), "the old answer is not wanted");
+        assert!(s.tune_suggest.wanted && s.tune_suggest.suggestions.is_empty());
+        frames(&mut s, &ctx, "the new search", |s| s.tune_suggest.wanted || s.tune_suggest.looking.is_some());
+        assert!(edited.elapsed() >= STILL, "it started while the board was still changing");
+        assert_eq!(s.tune_suggest.key.map(|k| k.edits), Some(s.session.edits));
+        assert_eq!(s.tune_suggest.viable.len(), 2);
     }
 
     #[test]

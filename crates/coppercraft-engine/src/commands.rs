@@ -7,6 +7,7 @@ use coppercraft_model::geom::{BoardPlacement, Coord, Point, pt};
 use coppercraft_model::{Id, pcb, sch};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// A length: nanometres, or a string with a unit.
@@ -414,6 +415,7 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         let warnings: Vec<String> = s.project_lib_path().filter(|f| f.is_file()).and_then(|f| coppercraft_parts::cclib::load(&f).err().map(|e| format!("cannot read {}: {e}. Its parts are not loaded, and saving is refused while the design uses parts: mend the file or move it elsewhere", f.display()))).into_iter()
             .chain(s.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok()).and_then(|f| coppercraft_model::change_order::load(&f).err().map(|e| format!("cannot read the change orders: {e}. The design is open without them: mend {} or move it elsewhere", coppercraft_model::change_order::path_of(&f).display()))))
             .chain(coppercraft_model::file::missing_pictures(&s.project).into_iter().map(|(file, on)| missing_picture(&file, &on)))
+            .chain(s.project.unowned_kinds.iter().map(|(board, id)| format!("board {board}: different keepouts share id {}, so the saved choice of what one of them keeps out is not used: each of them keeps everything out", id.0)))
             .chain(unmatched.into_iter().map(|(v, n)| format!("variant {v} names {n}, which is no part of the design: that entry applies to nothing (design.check lists it)")))
             .chain(s.project.models.iter().filter(|m| m.missing()).map(|m| format!("the file of 3D model {} is missing (models/{}.step in the project's folder): its parts are drawn with a plain body. Put the file back and open the project again, or give the parts another model", m.name, m.sha256())))
             .chain(clashes)
@@ -588,14 +590,59 @@ struct Targets {
     items: Option<Vec<Sel>>,
 }
 
+/// The items a command acts on: `items` as sent, all of which must exist, or else what is
+/// selected, less anything that has gone since (undo leaves the selection as it was).
 fn targets(s: &Session, t: Targets) -> Result<Vec<Sel>> {
+    let stale = t.items.is_none();
     let items = t.items.unwrap_or_else(|| s.selection.clone());
     if items.is_empty() {
         return Err(Error::Refused("nothing selected".into()));
     }
     // What is inside a part that is itself in the list goes with the part.
-    let whole = |x: &Sel| matches!(*x, Sel::Part { board, id, .. } if items.contains(&Sel::Board { board, id }));
-    Ok(items.iter().copied().filter(|x| !whole(x)).collect())
+    let whole: HashSet<Sel> = items.iter().copied().filter(|x| matches!(x, Sel::Board { .. })).collect();
+    let mut seen: HashSet<Sel> = HashSet::with_capacity(items.len());
+    // A few items are looked up one by one: listing every id of a large board costs more.
+    let few = items.len() <= 16;
+    let mut sheets: HashMap<usize, HashSet<Id>> = HashMap::new();
+    let mut boards: HashMap<usize, HashSet<Id>> = HashMap::new();
+    let mut out = Vec::with_capacity(items.len());
+    for sel in items.iter().copied() {
+        let inside = matches!(sel, Sel::Part { board, id, .. } if whole.contains(&Sel::Board { board, id }));
+        if inside || !seen.insert(sel) {
+            continue;
+        }
+        let missing = match sel {
+            Sel::Sheet { sheet, id } => match s.project.sheets.get(sheet) {
+                Some(sh) => {
+                    let mut ids = sh.items.iter().map(|i| i.id);
+                    let found = if few { ids.any(|x| x == Id(id)) } else { sheets.entry(sheet).or_insert_with(|| ids.collect()).contains(&Id(id)) };
+                    (!found).then(|| Error::Refused(format!("no item {id} on sheet {sheet} (inspect.list lists them)")))
+                }
+                None => Some(Error::Refused(format!("no sheet {sheet} (the project has {})", s.project.sheets.len()))),
+            },
+            Sel::Board { board, id } => match s.project.boards.get(board) {
+                Some(b) => {
+                    let mut ids = b.items.iter().map(|i| i.id)
+                        .chain(b.components.iter().map(|c| c.id))
+                        .chain(b.arrays.iter().map(|a| a.id))
+                        .chain(b.shelved.iter().map(|i| i.id));
+                    let found = if few { ids.any(|x| x == Id(id)) } else { boards.entry(board).or_insert_with(|| ids.collect()).contains(&Id(id)) };
+                    (!found).then(|| Error::Refused(format!("no item {id} on board {board} (inspect.list lists them)")))
+                }
+                None => Some(Error::Refused(format!("no board {board} (the project has {})", s.project.boards.len()))),
+            },
+            Sel::Part { board, id, item } => part_item(s, board, id, item).err(),
+        };
+        match missing {
+            None => out.push(sel),
+            Some(e) if !stale => return Err(e),
+            Some(_) => {}
+        }
+    }
+    if out.is_empty() {
+        return Err(Error::Refused("nothing selected".into()));
+    }
+    Ok(out)
 }
 
 cmd!(EDIT_DELETE, "edit.delete", "Delete", "Delete `items`, or the selection. On a panel an embedded board array is one item, by its id: every copy goes, the panel's rails, slots and tabs stay.", edits: true,
@@ -628,6 +675,7 @@ cmd!(EDIT_DELETE, "edit.delete", "Delete", "Delete `items`, or the selection. On
             b.items.retain(|i| !gone.contains(&i.id) && !drops.contains(&i.id));
             b.components.retain(|c| !gone.contains(&c.id));
             b.arrays.retain(|a| !gone.contains(&a.id));
+            b.prune_keepout_kinds();
             n += before - b.items.len() - b.components.len() - b.arrays.len();
             removed.insert(board, gone.union(&drops).copied().collect());
         }
@@ -957,6 +1005,9 @@ cmd!(SCH_NET_LABEL, "sch.place.net_label", "Net Label", "Place a net label: `tex
         #[derive(Deserialize)]
         struct A { sheet: usize, at: P, text: String, #[serde(default)] angle: f64, font: Option<String>, bold: Option<bool>, italic: Option<bool>, #[serde(default)] justify: sch::Justify }
         let a: A = params("sch.place.net_label", v)?;
+        if a.text.trim().is_empty() {
+            return Err(Error::Refused("a net label needs `text`: the name of the net".into()));
+        }
         let font = board::font_arg(&Default::default(), a.font.as_deref(), a.bold, a.italic)?;
         push_sch(s, a.sheet, sch::Kind::NetLabel(sch::Label { at: a.at.pt(), text: a.text, angle: a.angle, size: 0, justify: a.justify, font }))
     });
@@ -967,6 +1018,9 @@ cmd!(SCH_POWER, "sch.place.power_port", "Power Port", "Place a power port on net
         #[derive(Deserialize)]
         struct A { sheet: usize, at: P, net: String, #[serde(default)] style: sch::PowerStyle, #[serde(default)] angle: f64 }
         let a: A = params("sch.place.power_port", v)?;
+        if a.net.trim().is_empty() {
+            return Err(Error::Refused("a power port needs a `net` name, such as \"GND\"".into()));
+        }
         push_sch(s, a.sheet, sch::Kind::PowerPort(sch::PowerPort { at: a.at.pt(), net: a.net, style: a.style, angle: a.angle, show_net: true, label: Point::ZERO, ..Default::default() }))
     });
 
@@ -1015,7 +1069,15 @@ pub(crate) fn set_sch_param(s: &mut Session, sheet: usize, id: u64, name: &str, 
     let item = s.project.sheets.get(sheet).ok_or_else(|| Error::Refused(format!("no sheet {sheet}")))?.items.iter().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id} on sheet {sheet}")))?;
     let sch::Kind::Component(c) = &item.kind else { return Err(Error::Refused("not a component".into())) };
     let (lib, des, multi) = (c.lib_ref.clone(), c.designator.clone(), c.part_count > 1);
-    let name = sheets::canonical(name);
+    let trimmed = name.trim();
+    let stored = c.params.iter().find(|p| p.name.eq_ignore_ascii_case(name))
+        .or_else(|| c.params.iter().find(|p| !trimmed.is_empty() && p.name.trim().eq_ignore_ascii_case(trimmed)))
+        .or_else(|| if trimmed.is_empty() { c.params.iter().find(|p| p.name.trim().is_empty()) } else { None })
+        .map(|p| p.name.clone());
+    if trimmed.is_empty() && stored.is_none() {
+        return Err(Error::Refused("the parameter needs a `name` (e.g. Value or MPN)".into()));
+    }
+    let name = stored.unwrap_or_else(|| sheets::canonical(name));
     let hit = |it: &sch::Item| it.id == Id(id) || (multi && matches!(&it.kind, sch::Kind::Component(u) if u.designator == des && u.lib_ref == lib && u.part_count > 1));
     edit_sch_items(s, hit, |it| {
         if let sch::Kind::Component(u) = &mut it.kind {
@@ -1092,13 +1154,14 @@ cmd!(PCB_TRACK, "pcb.place.line", "Track", "Place tracks along `points` on a cop
         #[derive(Deserialize)]
         struct A { board: usize, layer: board::LayerArg, points: Vec<P>, width: Len, net: Option<String> }
         let a: A = params("pcb.place.line", v)?;
-        if a.points.len() < 2 {
-            return Err(Error::Refused("a track needs two points".into()));
-        }
         if a.width.0 <= 0 {
             return Err(Error::Refused("a track needs a width above zero, e.g. \"width\": \"0.25mm\"".into()));
         }
-        let ids: Vec<Id> = (1..a.points.len()).map(|_| s.project.new_id()).collect();
+        let segs: Vec<(Point, Point)> = a.points.windows(2).map(|w| (w[0].pt(), w[1].pt())).filter(|(p, q)| p != q).collect();
+        if segs.is_empty() {
+            return Err(Error::Refused("a track needs two different `points`".into()));
+        }
+        let ids: Vec<Id> = segs.iter().map(|_| s.project.new_id()).collect();
         let b = board_mut(s, a.board)?;
         let layer = board::copper_layer(b, &a.layer).map_err(|e| match board::layer(b, &a.layer) {
             Ok(_) => Error::Refused(format!("{e}; to draw a plain line on that layer use pcb.place.drawing_line")),
@@ -1106,8 +1169,8 @@ cmd!(PCB_TRACK, "pcb.place.line", "Track", "Place tracks along `points` on a cop
         })?;
         coppercraft_route::signal(b, layer).map_err(Error::Refused)?;
         let net = net_of(b, a.net);
-        for (w, id) in a.points.windows(2).zip(&ids) {
-            b.items.push(pcb::Item { id: *id, origin: None, net, kind: pcb::Kind::Track { layer, a: w[0].pt(), b: w[1].pt(), width: a.width.0 } }.into());
+        for ((p, q), id) in segs.into_iter().zip(&ids) {
+            b.items.push(pcb::Item { id: *id, origin: None, net, kind: pcb::Kind::Track { layer, a: p, b: q, width: a.width.0 } }.into());
         }
         Ok(json!({"ids": ids.iter().map(|i| i.0).collect::<Vec<_>>()}))
     });
@@ -1118,11 +1181,14 @@ cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. `diameter` and `hole
         #[derive(Deserialize)]
         struct A { board: usize, at: P, diameter: Len, hole: Len, net: Option<String> }
         let a: A = params("pcb.place.via", v)?;
-        if a.diameter.0 <= 0 || a.hole.0 <= 0 {
-            return Err(Error::Refused("a via needs a diameter and a hole above zero, e.g. \"diameter\": \"0.6mm\" and \"hole\": \"0.3mm\"".into()));
+        if a.diameter.0 <= 0 {
+            return Err(Error::Refused("a via needs a diameter above zero, e.g. \"diameter\": \"0.6mm\"".into()));
+        }
+        if a.hole.0 <= 0 {
+            return Err(Error::Refused("a via needs a hole above zero, e.g. \"hole\": \"0.3mm\"".into()));
         }
         if a.hole.0 >= a.diameter.0 {
-            return Err(Error::Refused(format!("the hole ({:.3} mm) must be smaller than the diameter ({:.3} mm): make `diameter` bigger or `hole` smaller", a.hole.0 as f64 / 1e6, a.diameter.0 as f64 / 1e6)));
+            return Err(Error::Refused(format!("the via hole ({:.3} mm) must be smaller than its diameter ({:.3} mm): make `hole` smaller or `diameter` bigger", a.hole.0 as f64 / 1e6, a.diameter.0 as f64 / 1e6)));
         }
         let (id, refill, listed) = (s.project.new_id(), s.refill_pours, s.lists_stale_pours());
         let b = board_mut(s, a.board)?;
@@ -1252,4 +1318,15 @@ mod tests {
             assert!((c.example)().is_object(), "{}", c.id);
         }
     }
+    #[test]
+    fn a_parameter_needs_a_name() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [0, 0], "designator": "R1"})).unwrap();
+        let before = s.project.clone();
+        let e = s.run("sch.set_param", json!({"designator": "R1", "name": "  ", "value": "x"})).unwrap_err().to_string();
+        assert!(e.contains("name"), "{e}");
+        assert_eq!(s.project, before);
+    }
+
 }

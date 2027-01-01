@@ -10,8 +10,8 @@ fn part() -> Component {
         placement: Placement { at: pt(25_400_000, 25_400_000), rotation: 90.0, mirror: false },
         symbol: Symbol {
             pins: vec![
-                Pin { number: "1".into(), name: "A".into(), at: pt(-2_540_000, 0), length: 2_540_000, angle: 180.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None },
-                Pin { number: "2".into(), name: "B".into(), at: pt(2_540_000, 0), length: 2_540_000, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None },
+                Pin { number: "1".into(), name: "A".into(), at: pt(-2_540_000, 0), length: 2_540_000, angle: 180.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None },
+                Pin { number: "2".into(), name: "B".into(), at: pt(2_540_000, 0), length: 2_540_000, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None },
             ],
             shapes: vec![Shape::Rect { a: pt(-2_540_000, -1_016_000), b: pt(2_540_000, 1_016_000), width: 254_000, filled: false }],
             ..Default::default()
@@ -517,7 +517,8 @@ fn an_untouched_project_name_label_is_not_written_back() {
 #[test]
 fn a_sheet_from_an_older_import_is_refused_and_nothing_written() {
     let bytes = sheet_doc(&one_sheet(vec![]), &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut Links::default(), &mut Report::default()).unwrap();
-    let dir = std::env::temp_dir().join(format!("coppercraft-old-import-{}", std::process::id()));
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     std::fs::create_dir_all(&dir).unwrap();
     let (source, out) = (dir.join("Main.SchDoc"), dir.join("out"));
     std::fs::write(&source, bytes).unwrap();
@@ -530,7 +531,6 @@ fn a_sheet_from_an_older_import_is_refused_and_nothing_written() {
     let err = crate::writeback::export(&p, &source, &out).unwrap_err().to_string();
     assert!(err.contains("import it again first"), "{err}");
     assert!(!out.exists(), "nothing was written");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

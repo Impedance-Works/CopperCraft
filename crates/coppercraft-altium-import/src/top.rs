@@ -96,7 +96,8 @@ mod tests {
 
     #[test]
     fn the_structure_file_names_the_top() {
-        let dir = std::env::temp_dir().join(format!("cc-top-{}", std::process::id()));
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("P.PrjPcbStructure"), "Record=TopLevelDocument|FileName=Sheets\\Main.SchDoc\r\nRecord=SheetSymbol|SourceDocument=Main.SchDoc\r\n").unwrap();
         let (mut p, symbols) = project();
@@ -105,7 +106,6 @@ mod tests {
         std::fs::write(dir.join("P.PrjPcbStructure"), "Record=TopLevelDocument|FileName=Child.SchDoc\n").unwrap();
         let (mut q, _) = project();
         let none = choose(&mut q, &dir.join("P.PrjPcb"), &symbols);
-        std::fs::remove_dir_all(dir).unwrap();
         assert_eq!(top(&p), Some("Main"));
         assert!(said.unwrap().contains("in no netlist, BOM or board: Old."));
         assert_eq!((top(&q), none), (None, None));

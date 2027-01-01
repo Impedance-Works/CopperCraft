@@ -11,7 +11,12 @@ pub const NO_ERC_REACH: Point = Point { x: 1_524_000, y: 762_000 };
 
 /// The box the capitals of a placed label cover, at the widths of Arial's letters.
 pub fn label_rect(l: &LabelPlace) -> coppercraft_geom::Rect {
-    label_rect_wide(l, (text_ems(&l.text) * EM * l.size as f64) as i64)
+    label_rect_font(&crate::pcb::TextFont::Stroke, l)
+}
+
+/// [`label_rect`] for letters in `font`: measured in the font they are drawn in.
+pub fn label_rect_font(font: &crate::pcb::TextFont, l: &LabelPlace) -> coppercraft_geom::Rect {
+    label_rect_wide(l, font_width::width(&l.text, font, l.size))
 }
 
 /// [`label_rect`] for letters that measure `width` in the font they are drawn in.
@@ -36,7 +41,7 @@ pub fn text_baseline(at: Point, anchor: (f64, f64), h: i64, angle: f64) -> Point
 pub(super) fn power_rect(pp: &PowerPort, at: Point, anchor: (f64, f64)) -> coppercraft_geom::Rect {
     let h = pp.font.height();
     let at = if pp.font.face.is_stroke() { at } else { text_baseline(at, anchor, h, 0.0) };
-    text_rect(&parse_overbar(&pp.net).0, at, anchor, h, 0.0)
+    text_rect_font(&pp.font.face, &parse_overbar(&pp.net).0, at, anchor, h, 0.0)
 }
 
 /// Helvetica advance widths for ASCII 32..=126 in 1/1000 em (Arial's are the same).
@@ -60,10 +65,10 @@ pub const DESCENT: f64 = 0.212;
 /// descent, not the em. Arial's em is this fraction of it.
 pub const EM: f64 = 1.0 / 1.117;
 
-/// The box the capitals of `text` cover in a font of size `h`, anchored as drawn: `anchor` is the
+/// The box the capitals of `text` cover in `font` at size `h`, anchored as drawn: `anchor` is the
 /// fraction of its width and capital height on `at`.
-pub(super) fn text_rect(text: &str, at: Point, anchor: (f64, f64), h: i64, angle: f64) -> coppercraft_geom::Rect {
-    caps_rect((text_ems(text) * EM * h as f64) as i64, at, anchor, h, angle)
+pub(super) fn text_rect_font(font: &crate::pcb::TextFont, text: &str, at: Point, anchor: (f64, f64), h: i64, angle: f64) -> coppercraft_geom::Rect {
+    caps_rect(font_width::width(text, font, h), at, anchor, h, angle)
 }
 
 fn caps_rect(w: i64, at: Point, anchor: (f64, f64), h: i64, angle: f64) -> coppercraft_geom::Rect {

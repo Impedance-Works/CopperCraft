@@ -390,7 +390,7 @@ fn keepout_restrictions_keep_tracks_and_vias_out() {
     let mut b = board();
     let id = Id(next_id(&b));
     b.items.push(Item { id, origin: None, net: None, kind: region(Layer::Copper(0), p(15.0, 10.0)) }.into());
-    b.keepout_kinds = vec![KeepOutKinds { id, kinds: vec![KeptOut::Track] }];
+    b.keepout_kinds = vec![KeepOutKinds { id, kinds: vec![KeptOut::Track], owner: coppercraft_model::pcb::KeepOutOwner::Board }];
     let prop = route(&b, Mode::Stop).move_to(p(25.0, 10.0));
     assert!(!prop.reached && prop.blocked == vec![ItemRef::Item(id)], "{prop:?}");
     b.keepout_kinds[0].kinds = vec![KeptOut::Via];
@@ -406,7 +406,7 @@ fn keepout_restrictions_keep_tracks_and_vias_out() {
     let mut b = board();
     let id = Id(next_id(&b));
     b.items.push(Item { id, origin: None, net: None, kind: region(Layer::Copper(1), p(12.0, 10.0)) }.into());
-    b.keepout_kinds = vec![KeepOutKinds { id, kinds: vec![KeptOut::Via] }];
+    b.keepout_kinds = vec![KeepOutKinds { id, kinds: vec![KeptOut::Via], owner: coppercraft_model::pcb::KeepOutOwner::Board }];
     let mut r = route(&b, Mode::Stop);
     r.move_to(p(12.0, 10.0));
     assert!(r.switch_layer().unwrap_err().contains("no room for a via"), "a via is kept out");
@@ -426,17 +426,23 @@ fn keepout_restrictions_keep_tracks_and_vias_out() {
 
 /// A placed footprint keeps its library's item ids, which a board keepout may also have.
 #[test]
-fn a_footprint_keepout_with_the_id_of_a_board_keepout_keeps_everything_out() {
+fn a_footprint_keepout_does_not_take_the_kinds_of_a_board_keepout_with_its_id() {
     use coppercraft_model::pcb::{Component, Footprint, KeepOutKinds, KeptOut};
     let keepout = |id, at| Item { id, origin: None, net: None, kind: Kind::Region { layer: Layer::Copper(0), polygon: coppercraft_geom::Polygon::new(square(at, 1.5)), kind: coppercraft_model::pcb::RegionKind::KeepOut } };
     let mut b = board();
     let id = Id(next_id(&b));
     b.items.push(keepout(id, p(15.0, 3.0)).into());
-    b.keepout_kinds = vec![KeepOutKinds { id, kinds: vec![KeptOut::Via] }];
+    b.keepout_kinds = vec![KeepOutKinds { id, kinds: vec![KeptOut::Via], owner: coppercraft_model::pcb::KeepOutOwner::Board }];
     let footprint = Footprint { items: vec![keepout(id, p(15.0, 10.0))], ..Default::default() };
     b.components.push(Component { id: Id(id.0 + 1), origin: None, designator: "U1".into(), placement: Default::default(), footprint, params: vec![], unique_id: String::new(), locked: false, part: String::new() }.into());
     let prop = route(&b, Mode::Stop).move_to(p(25.0, 10.0));
     assert!(!prop.reached && prop.blocked == vec![ItemRef::Part { designator: "U1".into(), id }], "{prop:?}");
+    // The other way round: the board's keeps everything out, and the part's only vias.
+    b.keepout_kinds[0].owner = coppercraft_model::pcb::KeepOutOwner::Component(Id(id.0 + 1));
+    b.items.pop();
+    b.items.push(keepout(id, p(15.0, 10.0)).into());
+    let prop = route(&b, Mode::Stop).move_to(p(25.0, 10.0));
+    assert!(!prop.reached && prop.blocked == vec![ItemRef::Item(id)], "{prop:?}");
 }
 
 /// Everything drawn on the KeepOut layer keeps tracks as far off as the rule check asks.
@@ -476,7 +482,7 @@ fn shapes_on_the_keepout_layer_are_obstacles() {
         rule.set("GAP", "0mm");
         other.rules.push(rule);
         assert!(straight(&other), "{what:?}");
-        b.keepout_kinds = vec![coppercraft_model::pcb::KeepOutKinds { id, kinds: vec![coppercraft_model::pcb::KeptOut::Via] }];
+        b.keepout_kinds = vec![coppercraft_model::pcb::KeepOutKinds { id, kinds: vec![coppercraft_model::pcb::KeptOut::Via], owner: coppercraft_model::pcb::KeepOutOwner::Board }];
         assert!(straight(&b), "{what:?}");
     }
 }
@@ -811,3 +817,5 @@ fn stop_rounds_a_tracks_corner() {
 fn ignore_rounds_a_tracks_corner() {
     rounds_a_track_corner(Mode::Ignore);
 }
+
+mod straight_on;

@@ -236,11 +236,11 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         ] }),
         "rules.set" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),
-            p("name", Kind::Text, true, "Rule name."),
+            p("name", Kind::Text, true, "Rule name; not empty."),
             p("kind", Kind::Text, false, "Rule kind, such as Clearance; needed for a new rule."),
             p("scope1", Kind::Text, false, "Scope query for the first object."),
             p("scope2", Kind::Text, false, "Scope query for the second object."),
-            p("priority", Kind::Whole, false, "Priority, where 1 wins."),
+            p("priority", Kind::Whole, false, "Priority, 1 or more where 1 wins."),
             p("enabled", Kind::Yes, false, "Turn the rule on or off."),
             p("comment", Kind::Text, false, "Note about the rule."),
             p("values", Kind::Any, false, "Object of Altium keys to values; needed for a new rule."),
@@ -256,7 +256,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         ] }),
         "rules.replace" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),
-            p("rules", Kind::Any, true, "List of rules, each a list of Altium KEY=VALUE strings."),
+            p("rules", Kind::Any, true, "List of rules, each a list of Altium KEY=VALUE strings with a NAME and RULEKIND."),
         ] }),
         "rules.import" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),

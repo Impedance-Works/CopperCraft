@@ -24,6 +24,9 @@ pub(super) struct Clip {
     pub board_items: Vec<pcb::Item>,
     #[serde(default)]
     pub components: Vec<pcb::Component>,
+    /// What the copied keepouts keep out, when not everything.
+    #[serde(default)]
+    pub keepout_kinds: Vec<pcb::KeepOutKinds>,
     /// The names of the copied copper's nets: every net number in the clipboard indexes this list,
     /// since one board's numbers mean other nets on another board.
     #[serde(default)]
@@ -66,7 +69,7 @@ fn bind_nets(i: &mut pcb::Item, names: &[String], b: &mut pcb::Board) -> bool {
 }
 
 pub(super) fn collect(s: &Session, items: &[Sel]) -> Result<Clip> {
-    let mut clip = Clip { kind: String::new(), at: Point::ZERO, sheet_items: vec![], board_items: vec![], components: vec![], nets: vec![], last_copper: None };
+    let mut clip = Clip { kind: String::new(), at: Point::ZERO, sheet_items: vec![], board_items: vec![], components: vec![], keepout_kinds: vec![], nets: vec![], last_copper: None };
     let mut bounds = Rect::EMPTY;
     for &sel in items {
         let kind = match sel {
@@ -92,10 +95,12 @@ pub(super) fn collect(s: &Session, items: &[Sel]) -> Result<Clip> {
                 if let Some(c) = b.components.iter().find(|c| c.id == Id(id)) {
                     let mut c = (**c).clone();
                     c.footprint.items.iter_mut().for_each(|i| name_nets(i, b, &mut clip.nets));
+                    clip.keepout_kinds.extend(b.keepout_kinds.iter().filter(|k| k.owner == pcb::KeepOutOwner::Component(c.id)).cloned());
                     clip.components.push(c);
                 } else {
                     let mut i = (**b.items.iter().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id} on board {board}")))?).clone();
                     name_nets(&mut i, b, &mut clip.nets);
+                    clip.keepout_kinds.extend(b.kept_out(None, i.id).map(|kinds| pcb::KeepOutKinds { id: i.id, kinds: kinds.to_vec(), owner: pcb::KeepOutOwner::Board }));
                     clip.board_items.push(i);
                 }
             }
@@ -153,11 +158,28 @@ pub(super) fn onto_stack(clip: &mut Clip, b: &pcb::Board, chosen: bool) -> Resul
     Ok(())
 }
 
+/// The offset from `from` to `to`, or a refusal when it is beyond the coordinate range.
+pub(super) fn shift(to: Point, from: Point) -> Result<Point> {
+    match (to.x.checked_sub(from.x), to.y.checked_sub(from.y)) {
+        (Some(x), Some(y)) => Ok(pt(x, y)),
+        _ => Err(Error::Refused("the paste point and the clipboard's `at` are beyond the coordinate range; give `at` nearer the clipboard's reference point".into())),
+    }
+}
+
 /// Add the clipboard's objects to sheet or board `target`, moved by `delta`. Returns them, and a
 /// warning when some had to be left on no net.
 pub(super) fn insert(s: &mut Session, mut clip: Clip, delta: Point, target: usize) -> Result<(Vec<Sel>, Option<&'static str>)> {
     if clip.kind == "board" {
+        if s.project.boards.get(target).is_none() {
+            return Err(Error::Refused(format!("no board {target} to paste on (pcb.board.add first, or give `board`)")));
+        }
         onto_stack(&mut clip, board_mut(s, target)?, false)?;
+    } else if clip.kind == "sheet" {
+        if s.project.sheets.get(target).is_none() {
+            return Err(Error::Refused(format!("no sheet {target} to paste on (sch.sheet.add first, or give `sheet`)")));
+        }
+    } else {
+        return Err(Error::Refused(format!("this is not a CopperCraft clipboard (kind `{}`); use the JSON edit.copy returned", clip.kind)));
     }
     let mut out = vec![];
     let mut named = true;
@@ -176,21 +198,30 @@ pub(super) fn insert(s: &mut Session, mut clip: Clip, delta: Point, target: usiz
         }
         "board" => {
             for mut item in clip.board_items {
+                let kinds = pcb::KeepOutKinds::find(&clip.keepout_kinds, None, item.id).map(<[_]>::to_vec);
                 item.id = s.project.new_id();
+                if let Some(kinds) = kinds {
+                    board_mut(s, target)?.keepout_kinds.push(pcb::KeepOutKinds { id: item.id, kinds, owner: pcb::KeepOutOwner::Board });
+                }
                 item.origin = None;
                 named &= bind_nets(&mut item, &clip.nets, board_mut(s, target)?);
                 out.push(Sel::Board { board: target, id: item.id.0 });
                 board_mut(s, target)?.items.push(item.into());
             }
             for mut c in clip.components {
+                let was = pcb::KeepOutOwner::Component(c.id);
                 c.id = s.project.new_id();
+                let mut kinds: Vec<_> = clip.keepout_kinds.iter().filter(|k| k.owner == was).map(|k| pcb::KeepOutKinds { owner: pcb::KeepOutOwner::Component(c.id), ..k.clone() }).collect();
                 c.origin = None;
                 c.locked = false;
                 let new = unannotated(&c.designator);
                 rename(&mut c, new);
                 super::silk::callout::strip(&mut c);
+                let was: Vec<_> = c.footprint.items.iter().map(|i| i.id).collect();
                 s.project.own_items(&mut c.footprint);
+                pcb::KeepOutKinds::follow(&mut kinds, c.id, &was, &c.footprint.items);
                 let b = board_mut(s, target)?;
+                b.keepout_kinds.extend(kinds);
                 for i in &mut c.footprint.items {
                     named &= bind_nets(i, &clip.nets, b);
                 }
@@ -200,7 +231,7 @@ pub(super) fn insert(s: &mut Session, mut clip: Clip, delta: Point, target: usiz
                 board_mut(s, target)?.components.push(c.into());
             }
         }
-        k => return Err(Error::Refused(format!("this is not a CopperCraft clipboard (kind `{k}`); use the JSON edit.copy returned"))),
+        _ => unreachable!(),
     }
     let out_of_range = std::cell::Cell::new(false);
     let translate = |p: Point| {
@@ -248,7 +279,7 @@ cmd!(EDIT_COPY, "edit.copy", "Copy", "Copy `items` (or the selection) and return
         Ok(json!({"count": items.len(), "clipboard": clip}))
     });
 
-cmd!(EDIT_PASTE, "edit.paste", "Paste", "Paste a clipboard from edit.copy so its middle lands on `at`. Everything gets a new id and the new objects become the selection. Schematic parts get the designator `R?` (annotate again); board footprints lose their schematic link; nets are kept by name, and added to the board if it has not got them. Goes to the sheet or board the objects came from unless `sheet` or `board` says otherwise. With `inline` true a two-pin part that lands on a wire with both pins sits in line with it, as in sch.place.part, and `wires_split` says which wire was cut.", edits: true,
+cmd!(EDIT_PASTE, "edit.paste", "Paste", "Paste a clipboard from edit.copy so its middle lands on `at`. Everything gets a new id and the new objects become the selection. Schematic parts get the designator `R?` (annotate again); board footprints lose their schematic link and come out unlocked; nets are kept by name, and added to the board if it has not got them. Goes to the sheet or board the objects came from unless `sheet` or `board` says otherwise. With `inline` true a two-pin part that lands on a wire with both pins sits in line with it, as in sch.place.part, and `wires_split` says which wire was cut.", edits: true,
     example: json!({"clipboard": {"kind": "sheet", "at": [0, 0], "sheet_items": []}, "at": ["2000mil", "1000mil"], "sheet": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -258,7 +289,7 @@ cmd!(EDIT_PASTE, "edit.paste", "Paste", "Paste a clipboard from edit.copy so its
         let raw = a.clipboard.get("clipboard").cloned().unwrap_or(a.clipboard);
         let clip: Clip = params("edit.paste", raw)?;
         let target = if clip.kind == "board" { a.board } else { a.sheet }.unwrap_or(0);
-        let delta = a.at.pt() - clip.at;
+        let delta = shift(a.at.pt(), clip.at)?;
         let before = s.project.clone();
         let (new, warning) = insert(s, clip, delta, target)?;
         s.selection = new.clone();
@@ -681,6 +712,31 @@ mod tests {
         assert_eq!(s.run("edit.paste_special", json!({"clipboard": clip, "at": ["40mm", "5mm"]})).unwrap()["pasted"], 1);
         assert_eq!(s.project.boards[0].components.len(), 4);
         assert!(s.project.boards[0].components.iter().filter(|c| c.id.0 != id).all(|c| !c.locked));
+    }
+
+    /// Copies of a part share its footprint's item ids: each still has what its keepout keeps out.
+    #[test]
+    fn copies_of_a_part_keep_what_its_keepout_keeps_out() {
+        use coppercraft_model::pcb::{self, KeepOutKinds, KeepOutOwner, KeptOut};
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        let id = s.run("pcb.place.footprint", json!({"board": 0, "part": "RES-0603", "at": [0, 0], "designator": "R1"})).unwrap()["id"].as_u64().unwrap();
+        let area = s.project.new_id();
+        let b = &mut s.project.boards[0];
+        let kind = pcb::Kind::Region { layer: pcb::Layer::Copper(0), polygon: Default::default(), kind: pcb::RegionKind::KeepOut };
+        b.components[0].footprint.items.push(pcb::Item { id: area, origin: None, net: None, kind });
+        b.keepout_kinds.push(KeepOutKinds { id: area, kinds: vec![KeptOut::Via], owner: KeepOutOwner::Component(Id(id)) });
+        s.run("edit.duplicate", json!({"items": [{"in": "board", "board": 0, "id": id}], "offset": ["10mm", "0mm"]})).unwrap();
+        let clip = s.run("edit.copy", json!({"items": [{"in": "board", "board": 0, "id": id}]})).unwrap()["clipboard"].clone();
+        s.run("edit.paste", json!({"clipboard": clip, "at": ["30mm", "5mm"]})).unwrap();
+        let kept = |s: &Session| {
+            let b = &s.project.boards[0];
+            b.components.iter().map(|c| c.footprint.items.iter().find(|i| i.is_keepout()).and_then(|i| b.kept_out(Some(c.id), i.id)).map(<[_]>::to_vec)).collect::<Vec<_>>()
+        };
+        assert_eq!(kept(&s), vec![Some(vec![KeptOut::Via]); 3]);
+        // A deleted part takes its entry with it.
+        s.run("edit.delete", json!({"items": [{"in": "board", "board": 0, "id": id}]})).unwrap();
+        assert_eq!((kept(&s).len(), s.project.boards[0].keepout_kinds.len()), (2, 2));
     }
 
     #[test]
