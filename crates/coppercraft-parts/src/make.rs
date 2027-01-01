@@ -271,6 +271,7 @@ pub fn check_pins(pins: &[PinSpec], footprint: &Footprint) -> Result<(), String>
     let mut uniq_pads = pads.clone();
     uniq_pads.sort();
     uniq_pads.dedup();
+    uniq_pads.retain(|n| !n.is_empty());
     let missing_pad: Vec<&str> = pins.iter().map(|p| p.number.as_str()).filter(|n| !pads.contains(n)).collect();
     let unused: Vec<&str> = uniq_pads.iter().copied().filter(|n| !pins.iter().any(|p| p.number == *n)).collect();
     if let Some(d) = pins.iter().enumerate().find_map(|(i, p)| pins[..i].iter().any(|q| q.number == p.number).then_some(&p.number)) {
@@ -374,6 +375,13 @@ mod tests {
         let s = symbol_from_pins(&p);
         let angle = |n: &str| s.pins.iter().find(|x| x.number == n).unwrap().angle;
         assert_eq!((angle("1"), angle("2"), angle("3"), angle("4")), (90.0, 270.0, 180.0, 0.0));
+    }
+
+    #[test]
+    fn unnamed_pads_are_not_missing_pins() {
+        let p = crate::generate::usb_c_16p();
+        let pins: Vec<PinSpec> = p.symbol.pins.iter().map(|q| PinSpec { number: q.number.clone(), name: q.name.clone(), kind: Kind2::Passive, side: None }).collect();
+        assert!(check_pins(&pins, &p.footprint).is_ok(), "{:?}", check_pins(&pins, &p.footprint).err());
     }
 
     #[test]
