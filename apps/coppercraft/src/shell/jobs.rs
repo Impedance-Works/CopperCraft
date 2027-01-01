@@ -164,6 +164,11 @@ impl<T: Send + 'static> Job<T> {
         Update::Done(Err(format!("{} stopped unexpectedly. Try again.", self.shared.title)))
     }
 
+    /// Tell the work to stop (`Worker::cancelled`); `poll` still says when it has.
+    pub fn cancel(&self) {
+        self.shared.cancel.store(true, Ordering::Relaxed);
+    }
+
     /// The next thing the job sent, if any. Never waits. After `Done` there is nothing more.
     pub fn poll(&mut self) -> Option<Update<T>> {
         if self.over {
@@ -188,7 +193,6 @@ impl<T: Send + 'static> Job<T> {
     }
 
     /// What the job says it is doing, for one that shows it in its own place.
-    #[cfg_attr(not(windows), allow(dead_code, reason = "only updates on Windows are shown so"))]
     pub fn progress(&self) -> Progress {
         self.shared.progress()
     }
@@ -297,6 +301,12 @@ impl Jobs {
         Self { ctx: ctx.clone(), running: None, patience: if cfg!(test) { Duration::MAX } else { Duration::from_millis(40) } }
     }
 
+    /// Whether tests wait for a task, so they can look at its result straight away.
+    #[cfg(test)]
+    pub(super) fn waits(&self) -> bool {
+        !self.patience.is_zero()
+    }
+
     /// The window's context, to start a [`Job`] of one's own with.
     pub(super) fn ctx(&self) -> &egui::Context {
         &self.ctx
@@ -398,6 +408,7 @@ impl Shell {
         let over = self.job_poll();
         super::popout::set_busy(ctx, !over);
         self.tune_poll(ctx);
+        self.tune_suggest_frame();
         if over {
             return;
         }
