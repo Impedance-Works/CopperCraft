@@ -520,11 +520,11 @@ mod tests {
         r.manufacturer = "Test Maker".into();
         r.datasheet = "https://example.com/r.pdf".into();
         let parts = vec![r, generate::pin_header(1, 4), multi::dual_opamp()];
-        let dir = std::env::temp_dir().join(format!("cc-libexport-{}", std::process::id()));
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
         let report = export_library(&parts, &Models::new(), "Test Lib", &dir).unwrap();
         assert_eq!(report.files, ["Test Lib.SchLib", "Test Lib.PcbLib"]);
         let h = crate::library::harvest(&[dir.join("Test Lib.SchLib"), dir.join("Test Lib.PcbLib")], &[]).unwrap();
-        std::fs::remove_dir_all(&dir).ok();
         assert!(h.skipped.is_empty(), "{:?}", h.skipped);
         assert_eq!(h.parts.len(), parts.len());
         for p in &parts {
@@ -600,10 +600,10 @@ mod tests {
         let mut part = coppercraft_parts::generate::chip("R", "0603").unwrap();
         let text = Text { layer: Layer::Mechanical(15), at: Point::ZERO, text: ".designator".into(), height: 1_000_000, width: None, stroke: 100_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
         part.footprint.items.insert(0, Item { id: Id(0), origin: None, net: None, kind: Kind::Text(text) });
-        let dir = std::env::temp_dir().join(format!("cc-libexport-labels-{}", std::process::id()));
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
         export_library(&[part], &Models::new(), "L", &dir).unwrap();
         let h = crate::library::harvest(&[dir.join("L.SchLib"), dir.join("L.PcbLib")], &[]).unwrap();
-        std::fs::remove_dir_all(&dir).ok();
         let mut texts: Vec<_> = h.parts[0].footprint.items.iter().filter_map(|i| if let Kind::Text(t) = &i.kind { Some((t.text.as_str(), t.layer)) } else { None }).collect();
         texts.sort();
         assert_eq!(texts, [(".Designator", Layer::TopOverlay), (".designator", Layer::Mechanical(15))]);
@@ -612,14 +612,13 @@ mod tests {
     #[test]
     fn an_export_that_cannot_be_written_whole_is_refused_and_touches_nothing() {
         use coppercraft_parts::generate;
-        let dir = std::env::temp_dir().join(format!("cc-libexport-refuse-{}", std::process::id()));
-        std::fs::remove_dir_all(&dir).ok();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
         std::fs::create_dir_all(dir.join("L.PcbLib")).unwrap();
         std::fs::write(dir.join("L.SchLib"), b"keep me").unwrap();
         let e = export_library(&[generate::chip("R", "0603").unwrap()], &Models::new(), "L", &dir).unwrap_err().to_string();
         assert!(e.contains("folder is in the way"), "{e}");
         assert_eq!(std::fs::read(dir.join("L.SchLib")).unwrap(), b"keep me");
-        std::fs::remove_dir_all(&dir).ok();
 
         // Two parts that share a footprint name but not its pads, and a pin the binary record cannot hold.
         let a = generate::chip("R", "0603").unwrap();

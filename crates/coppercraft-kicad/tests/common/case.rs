@@ -1,7 +1,7 @@
 //! The small project, imported and ready to be edited and saved.
 #![allow(dead_code)]
 
-use super::common::temp_dir;
+use super::common::{TempDir, temp_dir};
 use super::small::{self, uid};
 use coppercraft_kicad::project::{Fingerprints, import_project};
 use coppercraft_model::Project;
@@ -9,7 +9,7 @@ use coppercraft_model::pcb::{Board, Component, Item};
 use std::path::PathBuf;
 
 pub struct Case {
-    pub dir: PathBuf,
+    pub dir: TempDir,
     pub from: PathBuf,
     pub p: Project,
     /// The files as the import read them.

@@ -41,15 +41,13 @@ fn board() -> Vec<u8> {
 }
 
 /// The board written back after `edit`.
-fn edited(name: &str, edit: impl FnOnce(&mut coppercraft_model::pcb::Board)) -> PcbDoc {
-    let dir = std::env::temp_dir().join(format!("coppercraft-references-{}-{name}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let src = dir.join("Board.PcbDoc");
+fn edited(_name: &str, edit: impl FnOnce(&mut coppercraft_model::pcb::Board)) -> PcbDoc {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("Board.PcbDoc");
     std::fs::write(&src, board()).unwrap();
     let mut p = import(&src).unwrap().project;
     edit(&mut p.boards[0]);
     let (files, _) = render(&p, &src).unwrap();
-    std::fs::remove_dir_all(&dir).ok();
     PcbDoc::from_bytes(&files[0].1).unwrap()
 }
 
@@ -165,10 +163,10 @@ fn dimensions_left_out_are_said_by_kind_and_layer() {
             raw
         });
         c.streams.iter_mut().find(|s| s.path == "/Dimensions6/Data").unwrap().data = data.collect();
-        let src = std::env::temp_dir().join(format!("coppercraft-measured-{}-{name}.PcbDoc", std::process::id()));
+        let dir = tempfile::Builder::new().prefix(name).tempdir().unwrap();
+        let src = dir.path().join("Board.PcbDoc");
         std::fs::write(&src, PcbDoc::from_compound(c).to_bytes().unwrap()).unwrap();
         let warnings = import(&src).unwrap().warnings;
-        std::fs::remove_file(&src).ok();
         let kept = "An Altium export that starts from the Altium originals, into another folder, keeps ";
         assert!(warnings.iter().filter(|w| w.contains("dimension")).all(|w| w.ends_with(&format!("{kept}{}", if records.len() == 1 { "it" } else { "them" }))), "{warnings:?}");
         warnings.into_iter().filter(|w| w.contains("dimension")).map(|w| w.split_once(": ").unwrap().1.split_once(", so Gerbers").unwrap().0.to_string()).collect::<Vec<_>>()

@@ -194,7 +194,8 @@ mod tests {
     /// there, not read whole, and a damaged one counts too.
     #[test]
     fn the_copies_are_unpacked_up_to_one_limit() {
-        let dir = std::env::temp_dir().join(format!("cc-kept-limit-{}", std::process::id()));
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
         let (altium, cc) = (dir.join("altium"), dir.join("cc"));
         std::fs::create_dir_all(&altium).unwrap();
         let files = ["Main.SchDoc", "Power.SchDoc", "Usb.SchDoc"].map(|f| altium.join(f));
@@ -221,6 +222,5 @@ mod tests {
         std::fs::write(&main, &whole[..whole.len() - 8]).unwrap();
         assert!(get("Main.SchDoc", &left).unwrap_err().contains("damaged"));
         assert_eq!(left.get(), 1 << 20);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }
