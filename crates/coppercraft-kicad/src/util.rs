@@ -233,8 +233,8 @@ mod tests {
 
     #[test]
     fn size_limits_are_checked_at_the_boundary_and_sizes_read_plainly() {
-        let dir = std::env::temp_dir().join(format!("coppercraft-kicad-limit-edge-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("f.kicad_sym");
         std::fs::write(&file, "ok").unwrap();
@@ -251,7 +251,6 @@ mod tests {
         std::fs::write(&bad, [0xffu8]).unwrap();
         let e = read_text_within(&bad, 10).unwrap_err();
         assert!(e.contains("bad.kicad_mod") && e.contains("UTF-8"), "{e}");
-        std::fs::remove_dir_all(&dir).ok();
         assert_eq!(shown_size(0), "0 bytes");
         assert_eq!(shown_size(1023), "1023 bytes");
         assert_eq!(shown_size(1024), "1.0 KB (1024 bytes)");

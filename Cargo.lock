@@ -894,6 +894,7 @@ dependencies = [
  "i_overlay",
  "image",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 
@@ -1054,6 +1055,7 @@ dependencies = [
  "image",
  "libc",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 

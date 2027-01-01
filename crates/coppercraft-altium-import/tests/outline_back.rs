@@ -302,7 +302,7 @@ fn corpus_cutouts_come_and_go() {
         let (now, r) = written(&p, &file);
         assert!(!r.warnings.iter().any(|w| w.contains("not written")), "board {n}: {:?}", r.warnings.len());
         assert!(rest(&was) == rest(&now), "board {n}: a record of something else changed");
-        let dir = tempfile::Builder::new().prefix(format!("corpus-{n}")).tempdir().unwrap();
+        let dir = tempfile::Builder::new().prefix(&format!("corpus-{n}")).tempdir().unwrap();
         let src = dir.path().join("B.PcbDoc");
         now.to_compound().write(&src).unwrap();
         let there = import(&src).unwrap().project;

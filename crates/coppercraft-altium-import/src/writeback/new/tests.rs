@@ -517,7 +517,8 @@ fn an_untouched_project_name_label_is_not_written_back() {
 #[test]
 fn a_sheet_from_an_older_import_is_refused_and_nothing_written() {
     let bytes = sheet_doc(&one_sheet(vec![]), &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut Links::default(), &mut Report::default()).unwrap();
-    let dir = std::env::temp_dir().join(format!("coppercraft-old-import-{}", std::process::id()));
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     std::fs::create_dir_all(&dir).unwrap();
     let (source, out) = (dir.join("Main.SchDoc"), dir.join("out"));
     std::fs::write(&source, bytes).unwrap();
@@ -530,7 +531,6 @@ fn a_sheet_from_an_older_import_is_refused_and_nothing_written() {
     let err = crate::writeback::export(&p, &source, &out).unwrap_err().to_string();
     assert!(err.contains("import it again first"), "{err}");
     assert!(!out.exists(), "nothing was written");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

@@ -108,7 +108,7 @@ fn the_islands_of_a_polygon_are_read_and_written() {
 /// not gain Altium's dead copper removal because CopperCraft's default flag for islands is set.
 #[test]
 fn a_no_net_pour_written_back_does_not_remove_dead_copper() {
-    let (_, src) = board("no-net-dead");
+    let (_, src, _dir) = board("no-net-dead");
     let mut d = PcbDoc::read(&src).unwrap();
     d.polygons_mut()[0].remove("REMOVEDEAD");
     d.to_compound().write(&src).unwrap();
@@ -119,7 +119,6 @@ fn a_no_net_pour_written_back_does_not_remove_dead_copper() {
     let (files, _) = render(&p, &src).unwrap();
     let d = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
     assert_eq!(d.polygons()[0].get_bool("REMOVEDEAD"), Some(false), "Altium keeps its copper");
-    std::fs::remove_dir_all(src.parent().unwrap()).unwrap();
 }
 
 /// A new pour keeps its smallest island in a new Altium file, and that file says nothing about it
@@ -282,7 +281,7 @@ fn real_pours_keep_their_arcs() {
 #[test]
 fn a_new_file_names_the_pours_whose_own_settings_it_leaves_out() {
     let named = |name: &str, settings: PourSettings, rules: &[(RuleKind, &str, &str)]| {
-        let (mut p, src, _dir) = board("own-settings");
+        let (mut p, _src, _dir) = board("own-settings");
             pour(&mut p).settings = settings;
         pour(&mut p).name = name.into();
         p.boards[0].rules = rules.iter().map(|(kind, key, value)| {

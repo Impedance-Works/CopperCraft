@@ -64,7 +64,8 @@ fn files_over_the_size_limit_are_refused_before_reading() {
 
 #[test]
 fn rules_nested_sheets_and_project_folders_respect_the_size_limit() {
-    let d = dir();
+    let tmp = dir();
+    let d = tmp.path().to_path_buf();
     let pcb = d.join("b.kicad_pcb");
     std::fs::write(&pcb, board(20_260_206, "")).unwrap();
     sparse(&d.join("b.kicad_dru"));

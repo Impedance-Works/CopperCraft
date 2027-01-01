@@ -32,8 +32,8 @@ fn symbol_and_footprint_files_over_the_size_limit_are_refused_before_reading() {
 
 #[test]
 fn an_oversized_footprint_refuses_the_library_import_and_pairing() {
-    let dir = std::env::temp_dir().join(format!("coppercraft-kicad-import-large-foot-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     std::fs::create_dir_all(&dir).unwrap();
     let symbols = dir.join("Small.kicad_sym");
     std::fs::write(&symbols, r#"(kicad_symbol_lib (version 20241209) (symbol "R" (property "Reference" "R") (property "Value" "R") (property "Footprint" "Fix:Big") (symbol "R_1_1" (pin passive line (at 0 3.81 270) (length 1.27) (name "~") (number "1")) (pin passive line (at 0 -3.81 90) (length 1.27) (name "~") (number "2")))))"#).unwrap();
@@ -45,7 +45,6 @@ fn an_oversized_footprint_refuses_the_library_import_and_pairing() {
     assert!(e.contains("Big.kicad_mod") && e.contains("limit") && e.contains("import again"), "{e}");
     let e = pair(&symbols, "R", &footprint).map(|_| ()).unwrap_err();
     assert!(e.contains("Big.kicad_mod") && e.contains("limit") && e.contains("import again"), "{e}");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 const SYM: &str = r##"(kicad_symbol_lib (version 20241209) (generator "x")

@@ -190,7 +190,7 @@ fn removed_via_pads_are_written_into_the_via_records() {
     let w = pads(&report.warnings);
     assert!(w.len() == 1 && w[0].contains("2 vias or through-hole pads"), "{w:?}");
     let pcb = report.files.iter().map(PathBuf::from).find(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("PcbDoc"))).unwrap();
-    let pcb = if pcb.is_absolute() { pcb } else { fresh.join(pcb) };
+    let pcb = if pcb.is_absolute() { pcb } else { fresh.join(pcb).to_path_buf() };
     let back = coppercraft_altium_import::import(&pcb).unwrap().project;
     assert_eq!(removed(&back.boards[0]), vec![Vec::<Layer>::new(); 5]);
 }

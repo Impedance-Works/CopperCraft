@@ -5,7 +5,7 @@ use coppercraft_altium::ole::{Compound, Stream};
 use coppercraft_altium::pcb::{Data, PcbDoc, PropRecord, Primitive, Record, build};
 use coppercraft_altium_import::{import, writeback::render};
 use coppercraft_model::pcb::{Net, NetId};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn framed(payload: &[u8]) -> Vec<u8> {
     [&(payload.len() as u32).to_le_bytes()[..], payload].concat()
