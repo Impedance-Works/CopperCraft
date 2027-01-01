@@ -361,16 +361,12 @@ fn words(text: &str, field: &str) -> Result<String> {
 }
 
 /// Write the entries `choose` makes from the comments there are, then answer with the comment.
-fn write(s: &mut Session, choose: impl FnOnce(&Project, &[Comment]) -> Result<(String, Vec<Entry>)>) -> Result<Value> {
+fn write(s: &mut Session, choose: impl FnOnce(&Project, &[Comment]) -> Result<Vec<Entry>>) -> Result<Value> {
     let path = project_file(s)?;
     let first = !review::path_of(&path).exists();
-    let mut on = String::new();
-    review::update(&path, |file| {
-        let (id, entries) = choose(&s.project, &review::comments(&file.entries)).map_err(Failed)?;
-        on = id;
-        Ok::<_, Failed>(entries)
-    })
-    .map_err(|e| e.0)?;
+    let added = review::update(&path, |file| choose(&s.project, &review::comments(&file.entries)).map_err(Failed)).map_err(|e| e.0)?;
+    // The comment written to: the one the first entry belongs to, or is.
+    let on = added.first().map(|e| if e.comment.is_empty() { e.id.clone() } else { e.comment.clone() }).unwrap_or_default();
     // A new file: set git up to keep the lines of both sides when it merges two copies.
     if first {
         vcs::merge_comments(&path);
@@ -405,7 +401,7 @@ fn status(s: &mut Session, which: Which, author: Option<String>, to: Status, not
     write(s, |_, all| {
         let c = find(all, &which)?;
         step(c, to)?;
-        Ok((c.id.clone(), vec![Entry::new(&by, &c.id, What::Status { status: to, note: note.trim().into() })]))
+        Ok(vec![Entry::new(&by, &c.id, What::Status { status: to, note: note.trim().into() })])
     })
 }
 
@@ -473,7 +469,7 @@ cmd!(ADD, "review.add", "Add Comment", "Leave a review comment on a sheet or boa
             let id = comment.id.clone();
             let mut entries = vec![comment];
             entries.extend(shapes.into_iter().map(|m| drawn(&by, &id, m)));
-            Ok((id, entries))
+            Ok(entries)
         })
     });
 
@@ -486,11 +482,11 @@ cmd!(REPLY, "review.reply", "Reply", "Answer a review comment (`comment` is its 
         let (by, text) = (name(a.author)?, words(&a.text, "text")?);
         write(s, |_, all| {
             let c = find(all, &a.comment)?;
-            Ok((c.id.clone(), vec![Entry::new(&by, &c.id, What::Reply { text })]))
+            Ok(vec![Entry::new(&by, &c.id, What::Reply { text })])
         })
     });
 
-cmd!(ACCEPT, "review.accept", "Accept", "Say that you will do what an open review comment asks. Do it, check it, then mark it done with review.done.", edits: false, effect: Files,
+cmd!(ACCEPT, "review.accept", "Accept", "Say that you will do what an open review comment asks. Do it, check it, then mark it done with review.done. `comment` is its number or id; give the id if the project may have been pulled or merged since review.list, as numbers can then shift.", edits: false, effect: Files,
     example: json!({"comment": 1}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -499,7 +495,7 @@ cmd!(ACCEPT, "review.accept", "Accept", "Say that you will do what an open revie
         status(s, a.comment, a.author, Status::Accepted, a.note)
     });
 
-cmd!(DECLINE, "review.decline", "Decline", "Say that a review comment will not be done, and why (`reason`, required).", edits: false, effect: Files,
+cmd!(DECLINE, "review.decline", "Decline", "Say that a review comment will not be done, and why (`reason`, required). `comment` is its number or id; give the id if the project may have been pulled or merged since review.list, as numbers can then shift.", edits: false, effect: Files,
     example: json!({"comment": 1, "reason": "R4 is already as close as the courtyard allows."}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -509,7 +505,7 @@ cmd!(DECLINE, "review.decline", "Decline", "Say that a review comment will not b
         status(s, a.comment, a.author, Status::Declined, reason)
     });
 
-cmd!(DONE, "review.done", "Mark Done", "Mark an accepted review comment done, with a line on what changed (`note`, required). Check the change first: the person reviews it and closes or reopens the comment.", edits: false, effect: Files,
+cmd!(DONE, "review.done", "Mark Done", "Mark an accepted review comment done, with a line on what changed (`note`, required). Check the change first: the person reviews it and closes or reopens the comment. `comment` is its number or id; give the id if the project may have been pulled or merged since review.list, as numbers can then shift.", edits: false, effect: Files,
     example: json!({"comment": 1, "note": "Moved R4 and R5 1 mm left; DRC is clean."}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -560,7 +556,7 @@ cmd!(MARKUP, "review.markup", "Markup", "Draw on the design for a review comment
             for shape in a.shapes {
                 entries.push(drawn(&by, &c.id, shape.shape(d)?));
             }
-            Ok((c.id.clone(), entries))
+            Ok(entries)
         })
     });
 

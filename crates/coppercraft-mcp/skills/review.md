@@ -10,6 +10,10 @@ report to your user, not to do.
 
 ## Work through the comments
 
+Numbers follow the order the comments were made, so a Git pull or merge that brings in other people's comments can
+shift them. If the project may have been pulled or merged since you listed, give accept, done and decline (and the
+others) the comment's `id` from `review.list` instead: `{"comment": "<id>"}`.
+
 1. `review.list {"status": "todo"}`: the open and accepted ones, oldest first, each with its number, text, sheet or
    board, position, object, net, thread and markup.
 2. `screenshot {"comment": 1}`: a close-up of the place with the reviewer's drawing on it. Read it before acting on

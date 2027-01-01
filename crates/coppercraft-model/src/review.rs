@@ -326,11 +326,44 @@ fn add_lines<E: From<std::io::Error>>(project: &Path, choose: impl FnOnce(&str) 
     Ok(())
 }
 
+/// How far ahead of this clock an entry's time may be and still be followed.
+const FOLLOWED_AHEAD_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// The milliseconds an entry id starts with.
+fn ms_of(id: &str) -> Option<u64> {
+    u64::from_str_radix(id.get(..12)?, 16).ok()
+}
+
+/// Entries take effect in the order of their ids, which start with the writer's clock. So that a
+/// step made after reading the file also sorts after it, each new id is moved past the latest one
+/// there (`at` keeps the real time). An id more than a day ahead of this clock is not followed, or
+/// one computer set to 2099 would carry every later id with it: its status steps then stay in
+/// effect over later ones until this time catches up.
+fn after(have: &[Entry], new: &mut [Entry]) {
+    let Some(now) = new.first().and_then(|e| ms_of(&e.id)) else { return };
+    let mut next = have.iter().filter_map(|e| ms_of(&e.id)).filter(|&ms| ms <= now + FOLLOWED_AHEAD_MS).max().map_or(0, |ms| ms + 1);
+    let mut renamed = std::collections::HashMap::new();
+    for e in new {
+        // A comment drawn on in the same step is referred to by the id it had.
+        if let Some(id) = renamed.get(&e.comment) {
+            e.comment = String::clone(id);
+        }
+        let Some(ms) = ms_of(&e.id) else { continue };
+        if ms < next {
+            let id = format!("{next:012x}{}", &e.id[12..]);
+            renamed.insert(std::mem::replace(&mut e.id, id.clone()), id);
+        }
+        next = ms.max(next) + 1;
+    }
+}
+
 /// Add the entries that `choose` makes from what the file already holds.
 pub fn update<E: From<std::io::Error>>(project: &Path, choose: impl FnOnce(&Loaded) -> Result<Vec<Entry>, E>) -> Result<Vec<Entry>, E> {
     let mut added = vec![];
     add_lines(project, |have| {
-        added = choose(&parse(have)?)?;
+        let file = parse(have)?;
+        added = choose(&file)?;
+        after(&file.entries, &mut added);
         added.iter().map(|e| serde_json::to_string(e).map_err(|e| E::from(invalid(e.to_string())))).collect()
     })?;
     Ok(added)
@@ -444,6 +477,33 @@ mod tests {
         let got = load(&project).unwrap();
         assert_eq!((got.entries.len(), got.unreadable), (200, 0));
         assert_eq!(std::fs::read_to_string(path_of(&project)).unwrap().lines().count(), 201);
+    }
+
+    #[test]
+    fn a_later_step_wins_over_one_from_a_clock_that_is_ahead() {
+        let d = dir("clock");
+        let project = d.0.join("Demo.ccprj");
+        let ahead = |mut e: Entry, ms: u64| {
+            e.id = format!("{:012x}{}", ms_of(&e.id).unwrap() + ms, &e.id[12..]);
+            e
+        };
+        let step = |c: &str, status| Entry::new("Reviewer", c, What::Status { status, note: String::new() });
+        let c = comment("one");
+        add(&project, c.clone());
+        add(&project, ahead(step(&c.id, Status::Done), 2 * 60 * 1000));
+        add(&project, step(&c.id, Status::Open));
+        let now = |project: &Path| comments(&load(project).unwrap().entries)[0].status;
+        assert_eq!(now(&project), Status::Open);
+        // A comment drawn on in one step keeps its shape when its id is moved on.
+        let two = comment("two");
+        let shape = Entry::new("Reviewer", &two.id, What::Markup { shape: Markup::Arrow { a: pt(0, 0), b: pt(5, 5) } });
+        update(&project, |_| Ok::<_, std::io::Error>(vec![two, shape])).unwrap();
+        assert_eq!(comments(&load(&project).unwrap().entries)[1].markup.len(), 1);
+        // Years ahead is not followed.
+        add(&project, ahead(step(&c.id, Status::Closed), 70 * 365 * 24 * 60 * 60 * 1000));
+        let added = update(&project, |_| Ok::<_, std::io::Error>(vec![step(&c.id, Status::Open)])).unwrap();
+        assert!(ms_of(&added[0].id).unwrap() < ms_of(&comment("now").id).unwrap() + FOLLOWED_AHEAD_MS);
+        assert_eq!(now(&project), Status::Closed);
     }
 
     #[test]
