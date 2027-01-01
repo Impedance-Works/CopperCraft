@@ -4,7 +4,7 @@ use crate::sexpr::{Node, node};
 use crate::fields::{Field, TEXT_MM, field};
 use crate::harness::Bridges;
 use crate::labels::{self, UnderPorts, Written};
-use crate::symbols::{SymLib, justify_str, power_points_down, shape_nodes, text_node};
+use crate::symbols::{SymLib, justify_str, pins_apart, power_points_down, shape_nodes, text_node};
 use crate::util::*;
 use coppercraft_connect::channels::{Design, LeftOff, Repeat, expand, left_off, port_name, repeat_port, symbol_name};
 use coppercraft_connect::{NetScope, Netlist, child_sheet, effective_scope, entry_point, hierarchical, port_ends, repeat_net};
@@ -391,6 +391,7 @@ enum Fit {
 /// One drawn sheet while it is written.
 struct Writing<'a> {
     si: usize,
+    /// Whether the sheet came from Altium or KiCad.
     imported: bool,
     pg: Page,
     uses: &'a [Use],
@@ -446,8 +447,8 @@ pub(crate) fn part_fields(c: &Component, value: &str, shown: (LabelPlace, Option
     (Some(&name).filter(|l| shows(l)).map(field), text.filter(shows).map(|l| (holder(c, value, &l.text).to_string(), l.text.clone(), field(&l))))
 }
 
-fn component_node(ctx: &mut Ctx, pg: &Page, seed: &str, c: &Component, shown: (LabelPlace, Option<LabelPlace>), refs: &[(&str, &str)], fit: Fit, imported: bool) -> (Node, String) {
-    let sym = ctx.symlib.component(c, imported);
+fn component_node(ctx: &mut Ctx, pg: &Page, seed: &str, c: &Component, shown: (LabelPlace, Option<LabelPlace>), refs: &[(&str, &str)], fit: Fit) -> (Node, String) {
+    let sym = ctx.symlib.component(c);
     let (x, y) = pg.p(c.placement.at);
     let (rot, mir) = orientation(c.placement.mirror, c.placement.rotation);
     let value = param(&c.params, "Value").or_else(|| param(&c.params, "Comment")).unwrap_or(&c.lib_ref).to_string();
@@ -536,7 +537,7 @@ fn part_node(ctx: &mut Ctx, w: &Writing, id: Id, c: &Component, room: &LabelRoom
         LeftOff::All => Fit::NotFitted,
         _ => Fit::Fitted,
     };
-    let (n, sym) = component_node(ctx, &w.pg, &seed, c, room.labels(c), &refs, fit, w.imported);
+    let (n, sym) = component_node(ctx, &w.pg, &seed, &pins_apart(c, w.imported), room.labels(c), &refs, fit);
     for (path, _) in refs.iter().filter(|_| named.is_some()) {
         ctx.fields.entry(format!("{path}/{}", uuid(&seed))).or_insert_with(|| crate::fields::of_symbol(&n));
     }

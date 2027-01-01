@@ -24,9 +24,7 @@ impl W {
     pub(super) fn unit(&mut self, me: usize, symbol: &Symbol, unit: u32, multi: bool, f: &Frame, seed: &str) {
         for (k, p) in symbol.pins.iter().enumerate() {
             let electrical = [PinType::Input, PinType::Io, PinType::Output, PinType::OpenCollector, PinType::Passive, PinType::HiZ, PinType::OpenEmitter, PinType::Power].iter().position(|&t| t == if p.electrical == PinType::PowerOutput { PinType::Power } else { p.electrical }).unwrap_or(4); // Altium has no Power Output
-            // A hidden pin that makes no net here but would join one by Altium's rule is written shown.
-            let joins = p.hidden_net.as_deref().map_or(!p.name.is_empty(), |n| !n.is_empty());
-            let hidden = p.hidden && (self.imported || p.power_net_on(false).is_some() || !joins);
+            let hidden = p.hidden && (self.library || self.imported || !p.joins_only_elsewhere());
             let conglom = quarter(f.angle(p.angle)) | if hidden { 4 } else { 0 } | if p.hide_name { 0 } else { 8 } | if p.hide_number { 0 } else { 16 };
             let part = if p.part == 0 && !multi { unit } else { p.part };
             let (at, length) = self.ends.pin(f.p(p.at), f.p(p.hot()), super::super::ends::way(conglom));

@@ -7,7 +7,18 @@ use coppercraft_model::geom::{Arc, Coord, Placement, Point};
 use coppercraft_model::sch::{Component, Justify, PinType, PowerStyle, Shape, Text, component_labels, pin_label};
 use coppercraft_model::sch_look::TEXT_H;
 use coppercraft_model::Param;
+use std::borrow::Cow;
 use std::collections::HashMap;
+
+/// The part `c` with the hidden power pins shown that join no net on a sheet made here, and that
+/// KiCad would join to every other of their name. A part on an `imported` sheet stays as it is.
+pub fn pins_apart(c: &Component, imported: bool) -> Cow<'_, Component> {
+    let apart = |p: &coppercraft_model::sch::Pin| p.electrical == PinType::Power && p.joins_only_elsewhere();
+    if imported || !c.symbol.pins.iter().any(apart) { return Cow::Borrowed(c) }
+    let mut c = c.clone();
+    c.symbol.pins.iter_mut().filter(|p| apart(p)).for_each(|p| p.hidden = false);
+    Cow::Owned(c)
+}
 
 pub type PtFn<'a> = &'a dyn Fn(Point) -> (f64, f64);
 
@@ -232,13 +243,13 @@ impl SymLib {
     }
 
     /// The library name for a component's symbol, adding it when it is new.
-    pub fn component(&mut self, c: &Component, imported: bool) -> String {
-        let key = format!("{}|{}|{:?}|{imported}", c.lib_ref, c.part_count, c.symbol);
+    pub fn component(&mut self, c: &Component) -> String {
+        let key = format!("{}|{}|{:?}", c.lib_ref, c.part_count, c.symbol);
         if let Some(n) = self.by_key.get(&key) {
             return n.clone();
         }
         let name = self.unique_name(if c.lib_ref.is_empty() { "Symbol" } else { &c.lib_ref });
-        let node = build_component(&name, c, imported);
+        let node = build_component(&name, c);
         self.entries.push(Entry { name: name.clone(), node });
         self.by_key.insert(key, name.clone());
         name
@@ -274,7 +285,7 @@ fn prop_shown(name: &str, value: &str, f: &Field) -> Node {
     node("property").str(name).str(value).child(at_angle(mm(f.at.x), mm(f.at.y), f.angle)).child(effects(f.size, Some(&f.justify), false))
 }
 
-fn build_component(name: &str, c: &Component, imported: bool) -> Node {
+fn build_component(name: &str, c: &Component) -> Node {
     let id = |p: Point| (mm(p.x), mm(p.y));
     let units = c.part_count.max(1);
     let upright = Placement::default();
@@ -282,7 +293,7 @@ fn build_component(name: &str, c: &Component, imported: bool) -> Node {
     let (reference, value) = component_labels(&Component { placement: upright, shown: None, params, ..c.clone() });
     let value = value.unwrap_or_else(|| reference.clone());
     // KiCad shows the numbers, or the names, of every pin of a symbol or of none.
-    let pins = || c.symbol.pins.iter().filter(|p| !pin_hidden(p, imported));
+    let pins = || c.symbol.pins.iter().filter(|p| !p.hidden);
     let hide = || node("hide").atom("yes");
     let no_numbers = pins().next().is_some() && pins().all(|p| p.hide_number);
     let no_names = pins().next().is_some() && pins().all(|p| pin_label(&c.symbol, p, &upright).is_none());
@@ -304,26 +315,21 @@ fn build_component(name: &str, c: &Component, imported: bool) -> Node {
     }
     // Pins that belong to every unit of a part with several are drawn on each: KiCad's unit 0.
     let shared = |p: &&coppercraft_model::sch::Pin| units > 1 && p.part == 0;
-    common = common.children(c.symbol.pins.iter().filter(shared).map(|p| pin_node(p, imported)));
+    common = common.children(c.symbol.pins.iter().filter(shared).map(pin_node));
     if !c.symbol.shapes.is_empty() || c.symbol.pins.iter().any(|p| shared(&p)) {
         sym = sym.child(common);
     }
     for u in 1..=units {
         let mut un = node("symbol").str(&format!("{name}_{u}_1"));
         for p in c.symbol.pins.iter().filter(|p| p.part == u || (u == 1 && !shared(p) && (p.part == 0 || p.part > units))) {
-            un = un.child(pin_node(p, imported));
+            un = un.child(pin_node(p));
         }
         sym = sym.child(un);
     }
     sym.child(node("embedded_fonts").atom("no"))
 }
 
-fn pin_hidden(p: &coppercraft_model::sch::Pin, imported: bool) -> bool {
-    let joins = p.electrical == PinType::Power && !p.no_connect && !p.name.is_empty() && p.name != "~";
-    p.hidden && (imported || p.power_net_on(false).is_some() || !joins)
-}
-
-fn pin_node(p: &coppercraft_model::sch::Pin, imported: bool) -> Node {
+fn pin_node(p: &coppercraft_model::sch::Pin) -> Node {
     let pe = || effects(1.27, None, false);
     let mut n = node("pin")
         .atom(if p.no_connect { "no_connect" } else { pin_type(p.electrical) })
@@ -331,7 +337,7 @@ fn pin_node(p: &coppercraft_model::sch::Pin, imported: bool) -> Node {
         // KiCad's pin position is the wire end, and its angle points from there to the body.
         .child(at_angle(mm(p.hot().x), mm(p.hot().y), norm_angle(p.angle + 180.0)))
         .child(node("length").num(mm(p.length)));
-    if pin_hidden(p, imported) {
+    if p.hidden {
         n = n.child(node("hide").atom("yes"));
     }
     let name = if p.name.is_empty() { "" } else { &p.name };
