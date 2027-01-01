@@ -211,8 +211,13 @@ impl FrameTimes {
         }
 
         let (now, avg, min, max) = numbers.map_or((0.0, 0.0, 0.0, 0.0), |s| (s.now, s.avg, s.min, s.max));
-        let line = format!("now{now:>6.1} avg{avg:>6.1} min{min:>6.1} max{max:>6.1} ms");
-        p.text(pos2(box_rect.left() + PAD, plot.bottom() + GAP), Align2::LEFT_TOP, line, FontId::monospace(t.font_micro), t.text);
+        // A column each, so a number is read with the name before it and nothing moves as they change.
+        for (i, (name, ms)) in [("now", now), ("avg", avg), ("min", min), ("max", max)].into_iter().enumerate() {
+            let decimals = if ms < 100.0 { 1 } else { 0 };
+            let unit = if i == 3 { " ms" } else { "" };
+            let at = pos2(plot.left() + i as f32 * plot.width() / 4.0, plot.bottom() + GAP);
+            p.text(at, Align2::LEFT_TOP, format!("{name} {ms:.decimals$}{unit}"), FontId::monospace(t.font_micro), t.text);
+        }
 
         if !self.demo && !self.headless
             && let Some(ptr) = p.ctx().pointer_hover_pos().filter(|q| box_rect.contains(*q))
