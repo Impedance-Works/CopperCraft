@@ -1,7 +1,10 @@
 """Checks what is about to be published for installed copies: every address in feed.xml and in Packages is one
 that the download address serves, and names a file in <dist> with that size.
 
-  DOWNLOADS_ADDRESS=https://... check_feed.py <dist> <tag>
+  DOWNLOADS_ADDRESS=https://... check_feed.py <dist> <tag> [release]
+
+With `release`, the apt list must be there and name this version's Linux package: Linux copies are
+offered nothing from a release without one.
 """
 import hashlib, os, re, sys
 import xml.etree.ElementTree as ET
@@ -14,7 +17,7 @@ NAME = re.compile(r"CopperCraft-[\w.-]+\.(?:zip|exe|deb)")
 FIRST_BUILD = 11
 
 
-def check(dist, tag, address):
+def check(dist, tag, address, release=False):
     """What is wrong, a line each."""
     wrong = []
     prefix = f"releases/download/{tag}/github/"
@@ -53,9 +56,14 @@ def check(dist, tag, address):
     lists = [name for name in ("Packages", "InRelease") if (dist / name).is_file()]
     if len(lists) == 1:
         wrong.append(f"apt needs both Packages and InRelease, and only {lists[0]} is there")
+    if release and not lists:
+        wrong.append("there is no apt list, so Linux copies would not be offered this release: is the secret DOWNLOADS_APT_SIGNING_KEY set?")
     if "Packages" in lists:
         fields = dict(re.findall(r"^(Filename|Size|SHA256): (.+)$", (dist / "Packages").read_text(), re.M))
         deb = file_at(fields.get("Filename", ""), fields.get("Size"), "Packages")
+        ours = f"CopperCraft-{tag.removeprefix('v')}-linux-amd64.deb"
+        if release and deb and deb.name != ours:
+            wrong.append(f"Packages names {deb.name}, not {ours}")
         if deb and hashlib.sha256(deb.read_bytes()).hexdigest() != fields.get("SHA256"):
             wrong.append(f"Packages gives another checksum for {deb.name}")
         listed = f" {hashlib.sha256((dist / 'Packages').read_bytes()).hexdigest()} "
@@ -65,7 +73,7 @@ def check(dist, tag, address):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
+    if len(sys.argv) < 3 or sys.argv[3:] not in ([], ["release"]):
         sys.exit(__doc__)
-    problems = check(Path(sys.argv[1]), sys.argv[2], os.environ["DOWNLOADS_ADDRESS"])
+    problems = check(Path(sys.argv[1]), sys.argv[2], os.environ["DOWNLOADS_ADDRESS"], bool(sys.argv[3:]))
     sys.exit("\n".join(f"::error::{line}" for line in problems) if problems else None)

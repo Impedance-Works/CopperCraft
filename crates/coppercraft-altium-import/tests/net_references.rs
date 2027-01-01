@@ -3,7 +3,8 @@
 
 use coppercraft_altium::ole::{Compound, Stream};
 use coppercraft_altium::pcb::{Data, PcbDoc, PropRecord, Primitive, Record, build};
-use coppercraft_altium_import::{import, writeback::render};
+use coppercraft_altium_import::import;
+use coppercraft_altium_import::writeback::{render, render_new};
 use coppercraft_model::pcb::{Net, NetId};
 use std::path::{Path, PathBuf};
 
@@ -118,6 +119,38 @@ fn names_follow_a_rename_in_place() {
 #[test]
 fn constraints_that_are_not_read_still_refuse() {
     let (_dir, src) = board("constraints", &[("ConstraintManager", framed(&wide("eJwDAAAAAAE=")))]);
-    let e = edited(&src, &[(1, "VCC"), (2, "SIG")]).err().expect("refused");
+    let e = edited(&src, &[(1, "VCC"), (2, "SIG")]).map(|_| ()).expect_err("refused");
     assert!(e.contains("ConstraintManager"), "{e}");
+    assert!(e.contains("net GND was deleted here") && e.contains("project.reload_altium") && e.contains("\"new_files\": true"), "{e}");
+}
+
+/// Nets in another order, with no name changed, are named too.
+#[test]
+fn a_refusal_names_nets_that_only_moved() {
+    let (_dir, src) = board("order", &[("ConstraintManager", framed(&wide("eJwDAAAAAAE=")))]);
+    let e = edited(&src, &[(0, "GND"), (2, "SIG"), (1, "VCC")]).map(|_| ()).expect_err("refused");
+    assert!(e.contains("net VCC has another place") && e.contains("net SIG has another place") && !e.contains("GND"), "{e}");
+}
+
+/// A class of xSignals that names a changed net: a delete is refused by the class's name, and a
+/// rename is written with a warning, as only the class keeps the old name.
+#[test]
+fn an_xsignal_class_that_names_a_changed_net_is_named() {
+    let class = |board_name: &str| board(board_name, &[("SignalClasses", PropRecord::from_pairs(&[("NAME", "FAST"), ("M0", "VCC")]).raw().to_vec())]);
+    let e = edited(&class("xsignal-delete").1, &[(0, "GND"), (2, "SIG")]).map(|_| ()).expect_err("refused");
+    assert!(e.contains("net VCC was deleted here") && e.contains("xSignal classes FAST"), "{e}");
+    // Both ways out that the refusal names work: undo the change, or write new files.
+    let (_dir, src) = class("xsignal-ways-out");
+    let p = import(&src).unwrap().project;
+    let mut without = p.clone();
+    without.boards[0].nets.remove(1);
+    for i in &mut without.boards[0].items {
+        i.net = i.net.filter(|n| n.0 != 1).map(|n| NetId(n.0.min(1)));
+    }
+    assert!(render(&without, &src).is_err() && render(&p, &src).is_ok() && render_new(&without).is_ok());
+    let (_dir, src) = class("xsignal-rename");
+    let mut p = import(&src).unwrap().project;
+    p.boards[0].nets[1].name = "3V3".into();
+    let (_, report) = render(&p, &src).unwrap();
+    assert!(report.warnings.iter().any(|w| w.contains("net VCC was renamed 3V3 here") && w.contains("xSignal class FAST")), "{:?}", report.warnings);
 }

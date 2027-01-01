@@ -19,8 +19,8 @@ use coppercraft_model::pcb::{Board, Component as PcbComponent, Edge, Item, Kind 
 use coppercraft_model::sch::{Component, Justify, Kind, LabelRoom, PinType, PortIo, PowerStyle, Shape, Sheet, Side, Style};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use sheet_records::{Face, Frame, HEADER, LINE, R, W, from_top, ink, quarter, sheet_doc};
-pub(super) use sheet_records::justification;
+use sheet_records::{Face, Frame, HEADER, R, W, from_top, ink, quarter, sheet_doc};
+pub(super) use sheet_records::{BODY, LINE, footprint_records, justification, param_record};
 
 /// Write `project` as new Altium files into `dir`: `<name>.PrjPcb`, its SchDocs and PcbDocs.
 pub fn export_new(project: &Project, dir: &Path) -> Result<Report, Error> {
@@ -131,6 +131,7 @@ pub fn render_new_with(project: &Project, parts: &[coppercraft_parts::Part]) -> 
     report.files = files.iter().map(|(f, _)| f.clone()).collect();
     let mut out = (files, report);
     alternates::finish(project, None, parts, &mut out)?;
+    out.1.whole()?;
     Ok(out)
 }
 

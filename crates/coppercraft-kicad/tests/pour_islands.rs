@@ -5,6 +5,7 @@ mod common;
 
 use common::temp_dir;
 use coppercraft_kicad::project::import_project;
+use coppercraft_model::geom::{mm, pt};
 use coppercraft_model::pcb::{Board, Kind, Layer};
 
 fn board(test: &str, body: &str) -> Board {
@@ -62,6 +63,25 @@ fn a_zone_that_joins_nothing_keeps_its_copper() {
     near("TOPONLY", Layer::Copper(0), &[43.6]);
     // The pad is on the top, so on the bottom nothing joins.
     near("TOPONLY", Layer::Copper(1), &[43.6, 91.6]);
+}
+
+#[test]
+fn rule_areas_keep_out_only_the_pours_they_forbid() {
+    let area = |n: usize, [x0, y0, x1, y1]: [f64; 4], tracks: &str, vias: &str, pours: &str| {
+        format!("(zone (net 0) (net_name \"\") (layer \"F.Cu\") {} (name \"R{n}\") (hatch edge 0.5) (keepout (tracks {tracks}) (vias {vias}) (pads allowed) (copperpour {pours}) (footprints allowed)) (polygon (pts (xy {x0} {y0}) (xy {x1} {y0}) (xy {x1} {y1}) (xy {x0} {y1}))))\n", uuid(n))
+    };
+    let mut body = format!("(gr_rect (start 0 0) (end 60 20) (stroke (width 0.1) (type default)) (fill no) (layer \"Edge.Cuts\") {})\n", uuid(1));
+    body += &zone(2, "P", "\"F.Cu\"", [2.0, 2.0, 58.0, 18.0]);
+    body += &pad(3, 4.0, 10.0, "P");
+    body += &area(10, [10.0, 6.0, 20.0, 14.0], "allowed", "not_allowed", "allowed");
+    body += &area(20, [25.0, 6.0, 35.0, 14.0], "allowed", "allowed", "not_allowed");
+    body += &area(30, [40.0, 6.0, 50.0, 14.0], "not_allowed", "not_allowed", "not_allowed");
+    let b = board("rule-areas", &body);
+    let pour = b.items.iter().find_map(|i| if let Kind::Pour(p) = &i.kind && p.name == "P" { Some(p) } else { None }).expect("the pour");
+    let has = |x: f64, y: f64| pour.fill.iter().any(|g| g.contains(pt(mm(x), -mm(y))));
+    assert!(has(15.0, 10.0), "a rule area for vias only lets the pour in");
+    assert!(!has(30.0, 10.0), "a rule area for pours keeps the pour out");
+    assert!(!has(45.0, 10.0), "a rule area for everything keeps the pour out");
 }
 
 #[test]

@@ -56,11 +56,34 @@ fn a_part_with_one_edit_that_cannot_be_written_still_gets_the_others() {
     set(c, "Note", "a|b");
     let r = export(&p, &src, &dir.join("out")).unwrap();
     let named: Vec<&String> = r.warnings.iter().filter(|w| w.contains("part R7")).collect();
-    assert!(named.len() == 1 && ["locks", "added, deleted and renamed parameters", "a | or a line break"].iter().all(|w| named[0].contains(w)), "{:?}", r.warnings);
+    assert!(named.len() == 1 && ["locks", "a | or a line break"].iter().all(|w| named[0].contains(w)) && !named[0].contains("parameters"), "{:?}", r.warnings);
     assert!(!named[0].contains("no longer meet"), "it is where its wires are");
     let mut back = import(&dir.join("out/P.PrjPcb")).unwrap().project;
     let c = part(&mut back, 0);
-    assert_eq!((c.placement.at, c.placement.rotation, c.designator.as_str(), value(c, "Value").as_str(), value(c, "Note").as_str()), (at, 90.0, "R7", "22k", "none"));
+    assert_eq!((c.placement.at, c.placement.rotation, c.designator.as_str(), value(c, "Value").as_str(), value(c, "Note").as_str(), value(c, "Extra").as_str()), (at, 90.0, "R7", "22k", "none", "1"));
+}
+
+#[test]
+fn a_part_loses_a_parameter_gets_another_and_has_another_footprint() {
+    let tmp = folder("records");
+    let dir = tmp.path().to_path_buf();
+    let (mut p, src) = original(&dir.join("in"));
+    let c = part(&mut p, 0);
+    c.params.retain(|p| p.name != "Note");
+    c.params.extend([("Rated", "50V"), ("Shelf", "A3"), ("_Footprint", "R0603")].map(|(n, v)| Param { name: n.into(), value: v.into() }));
+    (c.footprints, c.description) = (vec!["R0603".into()], "A bigger one".into());
+    let r = export(&p, &src, &dir.join("out")).unwrap();
+    assert!(!r.warnings.iter().any(|w| w.contains("part R1")), "{:?}", r.warnings);
+    let mut back = import(&dir.join("out/P.PrjPcb")).unwrap().project;
+    let c = part(&mut back, 0);
+    let mut names: Vec<_> = c.params.iter().filter(|p| !p.name.starts_with('_')).map(|p| (p.name.as_str(), p.value.as_str())).collect();
+    names.sort_unstable();
+    assert_eq!(names, [("Comment", "=Value"), ("Rated", "50V"), ("Shelf", "A3"), ("Value", "10k")], "with the Comment a new file gives a part");
+    assert_eq!((c.footprints.as_slice(), c.description.as_str()), (["R0603".to_string()].as_slice(), "A bigger one"));
+    // Only what was asked: every other record is there as it was, and every owner is a record before its own.
+    let [was, now] = ["in", "out"].map(|d| SchDoc::read(&dir.join(d).join("Top.SchDoc")).unwrap());
+    assert_eq!(now.objects().len(), was.objects().len() + 1);
+    assert!(now.objects().iter().enumerate().all(|(k, r)| r.owner_index().is_none_or(|o| o < k)));
 }
 
 #[test]

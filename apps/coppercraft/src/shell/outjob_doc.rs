@@ -851,6 +851,129 @@ mod tests {
         assert!(s.docs.iter().all(|d| d.page.output_job().is_none()));
     }
 
+    fn outjob_test_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("cc-outjob-once-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn shell_with_job(ctx: &egui::Context, tag: &str, file: &str, text: &str) -> (Shell, PathBuf) {
+        let dir = outjob_test_dir(tag);
+        let mut s = Shell::new(ctx, None);
+        s.engine_now("project.save", json!({"path": dir.join("P.ccprj")})).unwrap();
+        let dir = project_dir(s.session.path.as_deref()).expect("the project folder");
+        let job = dir.join(file);
+        std::fs::write(&job, text).unwrap();
+        s.open_outjob(job.clone());
+        (s, job)
+    }
+
+    fn canvas_texts(ctx: &egui::Context, s: &mut Shell) -> Vec<String> {
+        crate::shell::bom_tests::painted(ctx, egui::vec2(1280.0, 800.0), |ui| {
+            s.oj_canvas(ui);
+        }).into_iter().map(|t| t.0).collect()
+    }
+
+    fn props_texts(ctx: &egui::Context, s: &mut Shell) -> Vec<String> {
+        crate::shell::bom_tests::painted(ctx, egui::vec2(1280.0, 800.0), |ui| {
+            s.oj_props(ui);
+        }).into_iter().map(|t| t.0).collect()
+    }
+
+    #[test]
+    fn a_bad_or_missing_export_set_is_read_once_and_read_again_when_fixed() {
+        let ctx = egui::Context::default();
+        let (mut s, job) = shell_with_job(&ctx, "bad", "P.ccoutjob", "not an export set\n");
+        let texts = canvas_texts(&ctx, &mut s);
+        assert!(texts.iter().any(|t| t.contains("could not be read")), "{texts:?}");
+        assert_eq!(s.oj.reads(&job), 1);
+        canvas_texts(&ctx, &mut s);
+        assert_eq!(s.oj.reads(&job), 1, "the unchanged bad file was read again");
+
+        std::thread::sleep(POLL + std::time::Duration::from_millis(20));
+        std::fs::write(&job, OutJob::default_fab("P").to_text()).unwrap();
+        let texts = canvas_texts(&ctx, &mut s);
+        assert!(texts.iter().any(|t| t.contains("Gerber")), "{texts:?}");
+        assert_eq!(s.oj.reads(&job), 2);
+
+        std::thread::sleep(POLL + std::time::Duration::from_millis(20));
+        std::fs::write(&job, "{\"format\": \"wrong\"}\n").unwrap();
+        let texts = canvas_texts(&ctx, &mut s);
+        assert!(texts.iter().any(|t| t.contains("could not be read")), "{texts:?}");
+        assert_eq!(s.oj.reads(&job), 3);
+
+        std::thread::sleep(POLL + std::time::Duration::from_millis(20));
+        std::fs::remove_file(&job).unwrap();
+        let texts = canvas_texts(&ctx, &mut s);
+        assert!(texts.iter().any(|t| t.contains("could not be read")), "{texts:?}");
+        assert_eq!(s.oj.reads(&job), 4);
+
+        std::thread::sleep(POLL + std::time::Duration::from_millis(20));
+        std::fs::write(&job, OutJob::default_fab("P").to_text()).unwrap();
+        let texts = canvas_texts(&ctx, &mut s);
+        assert!(texts.iter().any(|t| t.contains("Gerber")), "{texts:?}");
+        assert_eq!(s.oj.reads(&job), 5);
+        let _ = std::fs::remove_dir_all(job.parent().unwrap());
+    }
+
+    #[test]
+    fn the_properties_panel_uses_the_same_cached_file() {
+        let ctx = egui::Context::default();
+        let (mut s, job) = shell_with_job(&ctx, "props", "P.ccoutjob", &OutJob::default_fab("P").to_text());
+        let texts = canvas_texts(&ctx, &mut s);
+        assert!(texts.iter().any(|t| t.contains("Gerber")), "{texts:?}");
+        assert_eq!(s.oj.reads(&job), 1);
+
+        s.oj.selected = Some((job.clone(), "Fabrication/Gerber".into()));
+        let texts = props_texts(&ctx, &mut s);
+        assert!(texts.iter().any(|t| t == "Gerber"), "{texts:?}");
+        assert_eq!(s.oj.reads(&job), 1);
+
+        s.engine("outjob.output.rename", json!({"job": &job, "output": "Fabrication/Gerber", "name": "Props Renamed"}));
+        s.oj.selected = Some((job.clone(), "Fabrication/Props Renamed".into()));
+        let texts = props_texts(&ctx, &mut s);
+        assert!(texts.iter().any(|t| t == "Props Renamed"), "{texts:?}");
+        assert_eq!(s.oj.reads(&job), 2);
+        let _ = std::fs::remove_dir_all(job.parent().unwrap());
+    }
+
+    #[test]
+    fn editing_one_export_set_leaves_another_read_cached() {
+        let ctx = egui::Context::default();
+        let dir = outjob_test_dir("two");
+        let mut s = Shell::new(&ctx, None);
+        s.engine_now("project.save", json!({"path": dir.join("P.ccprj")})).unwrap();
+        let dir = project_dir(s.session.path.as_deref()).expect("the project folder");
+        let a = dir.join("A.ccoutjob");
+        let b = dir.join("B.ccoutjob");
+        let mut ja = OutJob::default_fab("P");
+        ja.name = "Alpha Job".into();
+        let mut jb = OutJob::default_fab("P");
+        jb.name = "Beta Job".into();
+        std::fs::write(&a, ja.to_text()).unwrap();
+        std::fs::write(&b, jb.to_text()).unwrap();
+
+        s.open_outjob(a.clone());
+        assert!(canvas_texts(&ctx, &mut s).iter().any(|t| t.contains("Alpha Job")));
+        s.open_outjob(b.clone());
+        assert!(canvas_texts(&ctx, &mut s).iter().any(|t| t.contains("Beta Job")));
+        assert_eq!((s.oj.reads(&a), s.oj.reads(&b)), (1, 1));
+
+        s.engine("outjob.output.rename", json!({"job": "B.ccoutjob", "output": "Fabrication/Gerber", "name": "Beta Gerber"}));
+        assert!(canvas_texts(&ctx, &mut s).iter().any(|t| t.contains("Beta Gerber")));
+        assert_eq!((s.oj.reads(&a), s.oj.reads(&b)), (1, 2));
+
+        s.open_outjob(a.clone());
+        assert!(canvas_texts(&ctx, &mut s).iter().any(|t| t.contains("Alpha Job")));
+        assert_eq!((s.oj.reads(&a), s.oj.reads(&b)), (1, 2));
+
+        s.engine("outjob.output.rename", json!({"job": &a, "output": "Fabrication/Gerber", "name": "Alpha Gerber"}));
+        assert!(canvas_texts(&ctx, &mut s).iter().any(|t| t.contains("Alpha Gerber")));
+        assert_eq!((s.oj.reads(&a), s.oj.reads(&b)), (2, 2));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn adding_an_output_job_does_not_file_its_message_under_the_last_check() {
         let ctx = fake::context();
@@ -871,6 +994,78 @@ mod tests {
         s.messages.check_again("Design Rule Check", Some("Main.ccpcb"));
         assert!(s.messages.items.iter().any(|m| m.text.contains("added to the project")), "a later DRC run keeps it");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_refused_edit_or_undo_does_not_read_the_file_again() {
+        let ctx = egui::Context::default();
+        let (mut s, job) = shell_with_job(&ctx, "refused", "P.ccoutjob", &OutJob::default_fab("P").to_text());
+        assert!(canvas_texts(&ctx, &mut s).iter().any(|t| t.contains("Gerber")));
+        assert_eq!(s.oj.reads(&job), 1);
+
+        assert!(s.engine("outjob.output.rename", json!({"job": &job, "output": "Fabrication/Nope", "name": "X"})).is_none());
+        assert!(canvas_texts(&ctx, &mut s).iter().any(|t| t.contains("Gerber")));
+        assert_eq!(s.oj.reads(&job), 1, "a refused edit read the file again");
+
+        s.dispatch("edit.undo");
+        assert!(s.messages.last().is_some_and(|m| m.contains("nothing to undo")), "{:?}", s.messages.last());
+        assert!(canvas_texts(&ctx, &mut s).iter().any(|t| t.contains("Gerber")));
+        assert_eq!(s.oj.reads(&job), 1, "a refused undo read the file again");
+        let _ = std::fs::remove_dir_all(job.parent().unwrap());
+    }
+
+    #[test]
+    fn an_undo_refused_after_an_outside_write_does_not_read_the_file_again() {
+        let ctx = egui::Context::default();
+        let (mut s, job) = shell_with_job(&ctx, "undo-outside", "P.ccoutjob", &OutJob::default_fab("P").to_text());
+        assert!(canvas_texts(&ctx, &mut s).iter().any(|t| t.contains("Gerber")));
+        assert_eq!(s.oj.reads(&job), 1);
+
+        s.engine("outjob.output.rename", json!({"job": &job, "output": "Fabrication/Gerber", "name": "Edited Gerber"}));
+        assert!(canvas_texts(&ctx, &mut s).iter().any(|t| t.contains("Edited Gerber")));
+        assert_eq!(s.oj.reads(&job), 2);
+
+        std::thread::sleep(POLL + std::time::Duration::from_millis(20));
+        let mut changed = OutJob::parse(&std::fs::read_to_string(&job).unwrap()).unwrap();
+        changed.name = "Outside After Edit".into();
+        std::fs::write(&job, changed.to_text()).unwrap();
+        assert!(canvas_texts(&ctx, &mut s).iter().any(|t| t.contains("Outside After Edit")));
+        assert_eq!(s.oj.reads(&job), 3);
+
+        s.dispatch("edit.undo");
+        assert!(s.messages.last().is_some_and(|m| m.contains("changed outside")), "{:?}", s.messages.last());
+        assert!(canvas_texts(&ctx, &mut s).iter().any(|t| t.contains("Outside After Edit")));
+        assert_eq!(s.oj.reads(&job), 3, "a refused undo read the file again");
+        let _ = std::fs::remove_dir_all(job.parent().unwrap());
+    }
+
+    #[test]
+    fn cancelling_a_rename_leaves_the_file_and_its_cached_read_alone() {
+        let ctx = fake::context();
+        let original = OutJob::default_fab("P").to_text();
+        let (mut s, job) = shell_with_job(&ctx, "cancel-rename", "P.ccoutjob", &original);
+        let texts = crate::shell::bom_tests::painted(&ctx, egui::vec2(1600.0, 1000.0), |ui| {
+            s.oj_canvas(ui);
+        }).into_iter().map(|t| t.0).collect::<Vec<_>>();
+        assert!(texts.iter().any(|t| t.contains("Gerber")), "{texts:?}");
+        assert_eq!(s.oj.reads(&job), 1);
+
+        s.oj.rename = Some((job.clone(), "Fabrication/Gerber".into(), "Cancelled Gerber".into(), false));
+        let frame = |s: &mut Shell, events| fake::pass(&ctx, events, |ui| s.oj_rename_window(ui.ctx())).0;
+        frame(&mut s, vec![]);
+        let text = frame(&mut s, vec![]);
+        let at = text.iter().find(|t| t.0 == "Cancel").expect("the Cancel button").1.center();
+        for events in fake::click(at) {
+            frame(&mut s, events);
+        }
+        assert!(s.oj.rename.is_none());
+        assert_eq!(std::fs::read_to_string(&job).unwrap(), original);
+        let texts = crate::shell::bom_tests::painted(&ctx, egui::vec2(1600.0, 1000.0), |ui| {
+            s.oj_canvas(ui);
+        }).into_iter().map(|t| t.0).collect::<Vec<_>>();
+        assert!(texts.iter().any(|t| t.contains("Gerber")) && !texts.iter().any(|t| t.contains("Cancelled Gerber")), "{texts:?}");
+        assert_eq!(s.oj.reads(&job), 1);
+        let _ = std::fs::remove_dir_all(job.parent().unwrap());
     }
 
     #[test]

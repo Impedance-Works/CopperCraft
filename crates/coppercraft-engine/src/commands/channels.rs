@@ -5,6 +5,7 @@ use crate::{Error, Session};
 use coppercraft_connect::channel_names::is_channel_name;
 use coppercraft_connect::channels::{self, linked_item};
 use coppercraft_model::{Id, Project, pcb, sch};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// A part the board should have, with the name its channel gives it.
@@ -37,12 +38,51 @@ pub(super) fn wanted(design: &channels::Design) -> Vec<Want> {
     out
 }
 
+/// The project without the parts Altium's sheets hold but never numbered, such as spares in a
+/// corner, and how many there are. Its board was made without them. Refused for any other part
+/// with no number, which the board needs to have one.
+pub(super) fn numbered(project: &Project, board: usize) -> Result<(Cow<'_, Project>, usize), Error> {
+    let bare = |i: &sch::Item| matches!(&i.kind, sch::Kind::Component(c) if c.designator.ends_with('?'));
+    let there = coppercraft_connect::top::only(Cow::Borrowed(project));
+    let components = || project.boards.get(board).into_iter().flat_map(|b| &b.components);
+    let altium = |o: &Option<coppercraft_model::Origin>| o.as_ref().is_some_and(coppercraft_model::Origin::is_altium);
+    let from_altium = components().any(|c| altium(&c.origin));
+    // One that the board has lost its number since.
+    let linked: HashSet<Id> = components().filter_map(|c| c.part.rsplit('/').next()?.parse().ok().map(Id)).collect();
+    let uids: HashSet<&str> = components().filter_map(|c| c.unique_id.rsplit('\\').next()).filter(|u| !u.is_empty()).collect();
+    let spare_part = |i: &sch::Item, c: &sch::Component| from_altium && altium(&i.origin) && !linked.contains(&i.id) && !uids.contains(c.unique_id.as_str());
+    let new: Vec<&str> = there.sheets.iter().flat_map(|s| &s.items).filter(|i| bare(i)).filter_map(|i| if let sch::Kind::Component(c) = &i.kind { (!spare_part(i, c)).then_some(c.designator.as_str()) } else { None }).collect();
+    if !new.is_empty() {
+        return Err(Error::Refused(format!("annotate first: {} not numbered", new.join(", "))));
+    }
+    let spare = there.sheets.iter().flat_map(|s| &s.items).filter(|i| bare(i)).count();
+    if spare == 0 {
+        return Ok((Cow::Borrowed(project), 0));
+    }
+    let mut p = project.clone();
+    p.sheets.iter_mut().filter(|s| s.items.iter().any(|i| bare(i))).for_each(|s| s.items.retain(|i| !bare(i)));
+    Ok((Cow::Owned(p), spare))
+}
+
+/// The pins (designator, number) of parts on the board that no pad there is for.
+pub(super) fn pins_without_pads<'a>(board: &pcb::Board, parts: &'a [sch::Component]) -> HashSet<(&'a str, &'a str)> {
+    let mut pins: HashMap<&str, HashSet<&str>> = HashMap::new();
+    for part in parts {
+        pins.entry(&part.designator).or_default().extend(part.symbol.pins.iter().map(|p| p.number.as_str()));
+    }
+    board.components.iter().filter_map(|c| pins.get_key_value(c.designator.as_str()).map(|own| (c, own))).flat_map(|(c, (&designator, pins))| {
+        let with_pad: HashSet<&str> = c.footprint.pins_of_pads(pins.iter().copied()).into_values().collect();
+        pins.iter().filter(move |p| !with_pad.contains(**p)).map(move |p| (designator, *p)).collect::<Vec<_>>()
+    }).collect()
+}
+
 /// The part as a board gets it: a comment that names a parameter (`=Value`) as the text it shows,
 /// which is what Altium's boards hold. One that leads nowhere is left out, so the board keeps its
-/// own, and comes back beside the part.
+/// own, and comes back beside the part. `*` is what Altium's sheets hold for no comment.
 pub(super) fn with_shown_comment(part: &sch::Component) -> (sch::Component, Option<String>) {
     use coppercraft_model::params::{comment, reference_name};
     let mut out = part.clone();
+    out.params.retain(|p| !p.name.eq_ignore_ascii_case("Comment") || p.value != "*");
     let Some(k) = out.params.iter().position(|p| p.name.eq_ignore_ascii_case("Comment") && reference_name(&p.value).is_some()) else { return (out, None) };
     match comment(part).filter(|c| c != "*" && reference_name(c).is_none()) {
         Some(shown) => out.params[k].value = shown,

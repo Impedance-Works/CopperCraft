@@ -62,7 +62,7 @@ pub const SHEET_EXT: &str = "ccsch";
 pub const BOARD_EXT: &str = "ccpcb";
 /// The newest formats of a project, a sheet and a board. A file has the lowest number that keeps
 /// all it holds: see [`format`].
-pub const PROJECT_FORMAT: &str = "ccprj 3";
+pub const PROJECT_FORMAT: &str = "ccprj 4";
 pub const SHEET_FORMAT: &str = "ccsch 4";
 pub const BOARD_FORMAT: &str = "ccpcb 6";
 
@@ -121,6 +121,7 @@ enum ProjectLine {
     Variant(StoredVariant),
     Library(LibraryPin),
     HarnessType(crate::sch::HarnessType),
+    NetName(crate::NetName),
     Sheet(DocRef),
     Board(DocRef),
     Model(ModelRef),
@@ -598,6 +599,9 @@ fn render(project: &Project, prev: &Previous, listed: &[String], dir: &Path, loc
     for t in &project.harness_types {
         head.line("harness_type", t)?;
     }
+    for n in &project.net_names {
+        head.line("net_name", n)?;
+    }
     let (mut files, mut missing) = (BTreeMap::new(), BTreeSet::new());
     let (sheet_paths, board_paths) = doc_paths(project, prev, listed, Some(dir));
     let keeps = prev.keeps(dir);
@@ -815,6 +819,7 @@ fn parse_project(read: Read, dir: &Path, header: &str, header_name: &str) -> Res
             ProjectLine::Variant(v) => p.variants.push(v),
             ProjectLine::Library(v) => p.libraries.push(v),
             ProjectLine::HarnessType(v) => p.harness_types.push(v),
+            ProjectLine::NetName(v) => p.net_names.push(v),
             ProjectLine::Sheet(r) => match read_text_if_present(read, dir, &r.path)? {
                 Some(text) => {
                     let (sheet, was) = parse_merged_sheet(&text, &r.path)?;
@@ -988,7 +993,7 @@ pub fn canonical(text: &str) -> Result<String, Error> {
 /// The largest Id in use, so a project opened from one hands out fresh ids.
 fn max_id(p: &Project) -> u64 {
     let sch = p.sheets.iter().flat_map(|s| std::iter::once(s.id).chain(s.items.iter().map(|i| i.id)));
-    let pcb = p.boards.iter().flat_map(|b| std::iter::once(b.id).chain(b.components.iter().map(|c| c.id)).chain(b.items.iter().chain(&b.shelved).map(|i| i.id))
+    let pcb = p.boards.iter().flat_map(|b| std::iter::once(b.id).chain(b.components.iter().flat_map(|c| std::iter::once(c.id).chain(c.footprint.items.iter().map(|i| i.id)))).chain(b.items.iter().chain(&b.shelved).map(|i| i.id))
         .chain(b.arrays.iter().map(|a| a.id)).chain(b.unions.iter().map(|u| u.id)).chain(b.tunings.iter().map(|t| t.id)).chain(b.tables.iter().map(|t| t.id)));
     sch.chain(pcb).chain(p.models.iter().map(|m| m.id)).map(|i| i.0).max().unwrap_or(0)
 }
