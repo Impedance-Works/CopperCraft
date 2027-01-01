@@ -746,17 +746,11 @@ mod tests {
     use serde_json::json;
     use std::path::PathBuf;
 
-    struct Dir(PathBuf);
-    impl Drop for Dir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    #[allow(dead_code)]
+    struct Dir(PathBuf, tempfile::TempDir);
     fn dir(name: &str) -> Dir {
-        let d = std::env::temp_dir().join(format!("coppercraft-extra-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        Dir(d)
+        let t = tempfile::Builder::new().prefix(name).tempdir().unwrap();
+        Dir(t.path().to_path_buf(), t)
     }
 
     fn save(e: &Extra, file: &std::path::Path) {

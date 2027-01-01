@@ -220,7 +220,8 @@ mod tests {
 
     #[test]
     fn a_file_over_the_limit_is_refused_before_reading() {
-        let path = std::env::temp_dir().join(format!("coppercraft-kicad-limit-{}", std::process::id()));
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("limit");
         let file = std::fs::File::create(&path).unwrap();
         file.set_len(11).unwrap();
         drop(file);
@@ -228,13 +229,12 @@ mod tests {
         assert!(error.contains(&path.display().to_string()) && error.contains("11 bytes") && error.contains("10 bytes") && error.contains("limit") && error.contains("import again"), "{error}");
         std::fs::write(&path, "ok").unwrap();
         assert_eq!(read_text_within(&path, 2).unwrap(), "ok");
-        std::fs::remove_file(&path).ok();
     }
 
     #[test]
     fn size_limits_are_checked_at_the_boundary_and_sizes_read_plainly() {
-        let dir = std::env::temp_dir().join(format!("coppercraft-kicad-limit-edge-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("f.kicad_sym");
         std::fs::write(&file, "ok").unwrap();
@@ -251,7 +251,6 @@ mod tests {
         std::fs::write(&bad, [0xffu8]).unwrap();
         let e = read_text_within(&bad, 10).unwrap_err();
         assert!(e.contains("bad.kicad_mod") && e.contains("UTF-8"), "{e}");
-        std::fs::remove_dir_all(&dir).ok();
         assert_eq!(shown_size(0), "0 bytes");
         assert_eq!(shown_size(1023), "1023 bytes");
         assert_eq!(shown_size(1024), "1.0 KB (1024 bytes)");

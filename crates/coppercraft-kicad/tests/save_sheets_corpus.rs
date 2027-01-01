@@ -109,9 +109,6 @@ fn the_corpus_takes_edits_of_its_sheets() {
                 }
             }
         }
-        if std::env::var_os("COPPERCRAFT_KEEP").is_none() {
-            let _ = std::fs::remove_dir_all(&dir);
-        }
     }
     println!("{run} projects run, {sheets} sheets edited, {skipped} skipped as they have no sheets, {unread} not imported, {} failures", failed.len());
     assert!(failed.is_empty(), "{}", failed.join("\n"));

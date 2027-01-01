@@ -290,6 +290,8 @@ impl Shell {
         let all = [
             (self.board_open.busy(ctx), OPENING),
             (self.job_running(), "a background task"),
+            // Taken in by the tool as it draws.
+            (matches!(self.tool, super::tools::Tool::Tune(_)) && (self.tune.preview_try.borrow().busy() || self.tune.edit_try.borrow().busy()), "a tuning preview"),
             (self.oj.checking(), "the export set check"),
             (self.sheet_marks.busy(), "the sheet marks"),
             (self.blocked.busy(), "the marks of the poured copper"),

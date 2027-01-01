@@ -8,7 +8,8 @@ use std::path::Path;
 /// `L.ccprj` is in the folder with no name, and its copies are as safe there.
 #[test]
 fn copies_in_the_working_folder_stay() {
-    let root = std::env::temp_dir().join(format!("cc-kept-here-{}", std::process::id()));
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
     std::fs::create_dir_all(root.join("cc")).unwrap();
     std::env::set_current_dir(root.join("cc")).unwrap();
     let [link, old] = ["Main.SchDoc", "Old.SchDoc"].map(|f| {
@@ -20,5 +21,4 @@ fn copies_in_the_working_folder_stay() {
     // Each save adds to what is there.
     assert!(listed(&link, here) && listed(&old, here));
     std::env::set_current_dir(std::env::temp_dir()).unwrap();
-    std::fs::remove_dir_all(root).unwrap();
 }
