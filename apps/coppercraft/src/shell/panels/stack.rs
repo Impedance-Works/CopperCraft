@@ -22,6 +22,8 @@ const GAP: f32 = 16.0;
 /// The widest the page is drawn, and when the board settings go on a second line.
 const MAX_WIDTH: f32 = 1130.0;
 const WIDE: f32 = 960.0;
+/// From this width the finish and the two colours fit on one line.
+const FAB_ROW: f32 = 720.0;
 /// A card's inner margin and edge.
 const CARD: egui::Margin = egui::Margin { left: 18, right: 18, top: 14, bottom: 14 };
 const EDGE: f32 = 1.0;
@@ -153,16 +155,13 @@ fn stack_fields(ui: &mut Ui, b: &pcb::Board, bi: usize, mm: bool, ops: &mut Ops,
 /// room to type another value.
 fn fab_field(ui: &mut Ui, bi: usize, key: &'static str, label: &str, now: Option<&str>, choices: &[&str], ops: &mut Ops) {
     let saved = now.unwrap_or("");
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        ui.label(prop_rows::dim(label, prop_rows::text_size(ui)));
-        let hint = if now.is_some() { "" } else { "Nothing set" };
-        let Some(v) = prop_rows::combo(ui, ("stack-fab", bi, key), 136.0, Shown { value: saved, hint, unit: "" }, choices) else { return };
-        let v = v.trim();
-        if !v.is_empty() && !v.eq_ignore_ascii_case(saved) {
-            ops.push(("pcb.stackup", json!({"board": bi, key: v})));
-        }
-    });
+    ui.label(prop_rows::dim(label, prop_rows::text_size(ui)));
+    let hint = if now.is_some() { "" } else { "Nothing set" };
+    let Some(v) = prop_rows::combo(ui, ("stack-fab", bi, key), 136.0, Shown { value: saved, hint, unit: "" }, choices) else { return };
+    let v = v.trim();
+    if !v.is_empty() && !v.eq_ignore_ascii_case(saved) {
+        ops.push(("pcb.stackup", json!({"board": bi, key: v})));
+    }
 }
 
 /// The surface finish, solder mask and silkscreen colours the fab notes name.
@@ -172,20 +171,25 @@ fn fab_fields(ui: &mut Ui, b: &pcb::Board, bi: usize, width: f32, ops: &mut Ops)
         s.filter(|v| !v.trim().is_empty())
     }
     let finishes: Vec<&str> = FINISHES.iter().map(|f| f.0).collect();
-    let mut rows = |ui: &mut Ui| {
-        fab_field(ui, bi, "finish", "Surface finish", set(fab.map(|f| f.finish.as_str())), &finishes, ops);
-        fab_field(ui, bi, "mask", "Solder mask", set(fab.map(|f| f.mask.as_str())), MASKS, ops);
-        fab_field(ui, bi, "silk", "Silkscreen", set(fab.map(|f| f.silk.as_str())), SILKS, ops);
-    };
-    if width >= WIDE {
+    let fields = [
+        ("finish", "Surface finish", set(fab.map(|f| f.finish.as_str())), finishes.as_slice()),
+        ("mask", "Solder mask", set(fab.map(|f| f.mask.as_str())), MASKS),
+        ("silk", "Silkscreen", set(fab.map(|f| f.silk.as_str())), SILKS),
+    ];
+    if width >= FAB_ROW {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 16.0;
-            rows(ui);
+            for (key, label, now, choices) in fields {
+                fab_field(ui, bi, key, label, now, choices, ops);
+                ui.add_space(8.0);
+            }
         });
     } else {
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 6.0;
-            rows(ui);
+        // In two columns, so the boxes line up.
+        egui::Grid::new(("stack-fab-rows", bi)).num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+            for (key, label, now, choices) in fields {
+                fab_field(ui, bi, key, label, now, choices, ops);
+                ui.end_row();
+            }
         });
     }
 }
