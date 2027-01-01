@@ -793,7 +793,11 @@ pub fn start_from(all: &[Export], from: Option<bool>, ours: &Project, base: &mut
     let (mut given, mut likely) = (None, HashSet::new());
     let range = if from.is_some() { last } else { all.len() };
     for k in if from == Some(true) { last..all.len() } else { 0..range }.rev() {
-        let whole = all[k].whole(ours, next);
+        let whole = all[k].whole(ours, next).map(|mut w| {
+            w.sheets.retain(|s| !aside.contains(&s.id));
+            w.boards.retain(|b| !aside.contains(&b.id));
+            w
+        });
         let seen = whole.as_ref().map(|w| altium_whole::seen_in(base, w, theirs)).unwrap_or_default();
         if k == last {
             likely = seen.keys().copied().collect();

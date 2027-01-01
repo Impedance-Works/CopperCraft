@@ -467,6 +467,24 @@ fn another_top_2_in_altium_is_not_the_sheet_made_here() {
     }
 }
 
+/// Files that came from an export keep a sheet made here beside a same-named export in them too.
+#[test]
+fn an_ambiguous_sheet_is_kept_beside_altiums_when_the_files_come_from_the_export() {
+    let b = bench("aside-export", &["A"]);
+    let mut s = b.open();
+    s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+    framed(&mut s, 1, &[("R77", 1000)], "mine");
+    s.run("export.altium", json!({"dir": b.root.join("out")})).unwrap();
+    foreign_top_2(&b, &[("R5", 2000)]);
+    let r = changes(&mut s);
+    assert_eq!(r["can_keep"], true, "{r:#}");
+    let r = s.run("project.reload_altium", json!({"keep": true, "from_export": true})).unwrap();
+    let now = held(&s.project);
+    assert_eq!(s.project.sheets.len(), 3, "{r:#} {now:?}");
+    assert!(now.iter().any(|x| x.contains("R77") && x.contains("mine")), "{now:?}");
+    assert!(now.iter().any(|x| x.contains("R5") && x.contains("theirs")), "{now:?}");
+}
+
 /// When an exported sheet may be another in Altium, taking Altium's drops the one made here.
 #[test]
 fn taking_altiums_sheet_drops_the_one_made_here() {
