@@ -4,7 +4,7 @@
 
 use super::*;
 use super::connected::{Piece, join_copies, join_touching};
-use super::rats::{nearest_piece, spanning};
+use super::rats::{lines, nearest_piece, spanning};
 use coppercraft_model::Shared;
 
 /// The ratsnest of the last board asked for, and what helps to work out the next one.
@@ -19,6 +19,8 @@ pub struct LiveRats {
     base: Option<Board>,
     moved: Option<HashSet<NetId>>,
     still: Option<Still>,
+    /// The layers a line is not to end on, see [`Self::hide`].
+    hidden: Vec<Layer>,
     /// How often the copper that stays still has been joined up.
     #[cfg(test)]
     built: usize,
@@ -195,7 +197,8 @@ impl Still {
 
     /// The lines of the nets on `b`. With `dragged`, the objects in it count as joined to the
     /// pours they are in ([`ratsnest_in_drag`]).
-    fn lines(&self, b: &Board, dragged: Option<&HashSet<Id>>) -> Vec<Rat> {
+    fn lines(&self, b: &Board, dragged: Option<&HashSet<Id>>, hidden: &[Layer]) -> Vec<Rat> {
+        let layers = Copper::of(b).0;
         let (moved, mut unplated) = copper(b, &self.nets, |id| self.moving.contains(&id));
         unplated.extend(&self.unplated);
         let still = self.copper.len();
@@ -223,7 +226,7 @@ impl Still {
         order.sort_by_key(|&i| all(i).owner);
         spanning(&pads, order.into_iter().map(|i| {
             let c = all(i);
-            (uf.find(i), Some(c.net), c.owner, c.kind, c.pad, &c.geo)
+            (uf.find(i), Some(c.net), c.owner, c.kind, c.pad, !hidden.contains(&layers[c.layer]), &c.geo)
         }))
     }
 
@@ -277,6 +280,14 @@ impl LiveRats {
         self.lines().filter(|_| !self.drag && self.board.as_ref() == Some(board))
     }
 
+    /// Have lines end on copper that is not on these layers, where an island has such copper:
+    /// they are the ones the caller does not draw.
+    pub fn hide(&mut self, hidden: Vec<Layer>) {
+        if self.hidden != hidden {
+            *self = LiveRats { hidden, ..Default::default() };
+        }
+    }
+
     /// The ratsnest of `b`. `before` is the board as it was at the start of the drag `b` shows.
     pub fn update(&mut self, b: &Board, before: Option<&Board>) -> &[Rat] {
         // Until something has moved, the drag shows the board itself.
@@ -288,7 +299,7 @@ impl LiveRats {
             self.base = before.cloned();
         }
         if self.partial(b, before).is_none() {
-            self.lines = before.map_or_else(|| ratsnest(b), |old| ratsnest_in_drag(b, old));
+            self.lines = lines(b, before, false, &self.hidden);
             self.still = None;
             self.moved = before.and_then(|old| changed(old, b)).map(|c| c.nets);
         }
@@ -328,7 +339,7 @@ impl LiveRats {
             let still = self.still.as_ref()?;
             // What is kept may cover more nets than changed: their lines come out again, the same.
             self.lines.retain(|r| !still.nets.contains(&r.net));
-            self.lines.extend(still.lines(b, dragged.as_ref().map(|c| &c.ids)));
+            self.lines.extend(still.lines(b, dragged.as_ref().map(|c| &c.ids), &self.hidden));
             self.lines.sort_by_key(|r| r.net);
         }
         self.moved = dragged.map(|c| c.nets);

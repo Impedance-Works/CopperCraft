@@ -184,6 +184,7 @@ impl Shell {
                         }
                         if self.pn.show.rats {
                             let _t = stages::time("ratsnest");
+                            self.rats.hide(super::pickable::undrawn(&self.layers, self.active_layer, &self.pn.show));
                             viewcmds::draw_rats(&p, &xf, board, checks::rats(&mut self.rats, board, self.drag_view.as_ref().and(self.session.project.boards.get(bi)).map(|b| &**b)));
                         }
                         if let Some((_, marks)) = self.drc.as_ref().filter(|d| d.0 == bi) {

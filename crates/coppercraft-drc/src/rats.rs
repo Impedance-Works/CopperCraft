@@ -17,19 +17,19 @@ pub struct Rat {
 
 /// The connections still to route on a board, shortest first within each net.
 pub fn ratsnest(board: &Board) -> Vec<Rat> {
-    lines(board, None, false)
+    lines(board, None, false, &[])
 }
 
 /// [`ratsnest`] with each line from a pad to a pad, for a tool that works on the pads.
 pub fn pad_ratsnest(board: &Board) -> Vec<Rat> {
-    lines(board, None, true)
+    lines(board, None, true, &[])
 }
 
 /// [`ratsnest`] while a drag is under way that started at `before`. The fills on `board` are still
 /// the ones of before the drag, with the old gaps in them, so what has moved inside a pour of its
 /// own net counts as joined to the nearest piece of it, as it will be once the pour is filled again.
 pub fn ratsnest_in_drag(board: &Board, before: &Board) -> Vec<Rat> {
-    lines(board, Some(before), false)
+    lines(board, Some(before), false, &[])
 }
 
 /// What to tell the user before `board` goes to a fab with connections still to route: how many
@@ -146,7 +146,9 @@ fn join(net: NetId, islands: &[Island], out: &mut Vec<Rat>) {
     }
 }
 
-fn lines(board: &Board, before: Option<&Board>, pads_only: bool) -> Vec<Rat> {
+/// The lines of `board`, as [`ratsnest`] or, with `before`, [`ratsnest_in_drag`] has them, each
+/// ending on copper that is not on a `hidden` layer where its island has some.
+pub(crate) fn lines(board: &Board, before: Option<&Board>, pads_only: bool, hidden: &[Layer]) -> Vec<Rat> {
     let cx = Ctx::flatten(board, &[]);
     let objs = &cx.objs;
     let mut uf = cx.copper_islands();
@@ -156,19 +158,19 @@ fn lines(board: &Board, before: Option<&Board>, pads_only: bool) -> Vec<Rat> {
     let mut uf = cx.touching(uf);
     let pads: Vec<(usize, NetId)> = cx.pad_islands(&mut uf).into_iter().filter_map(|(root, i)| Some((root, objs[i].net?))).collect();
     let copper = objs.iter().enumerate().filter(|(_, o)| o.net.is_some() && (o.is_pad || !pads_only));
-    spanning(&pads, copper.map(|(i, o)| (uf.find(i), o.net, o.owner, cx.infos[o.info].kind, o.is_pad, &o.geo)))
+    spanning(&pads, copper.map(|(i, o)| (uf.find(i), o.net, o.owner, cx.infos[o.info].kind, o.is_pad, !hidden.contains(&cx.copper.0[o.layer]), &o.geo)))
 }
 
-/// One piece of copper for [`spanning`]: its island, net, object, kind, whether it is a pad, and
-/// its shape.
-pub(crate) type Copper<'a> = (usize, Option<NetId>, usize, ObjectKind, bool, &'a Geo);
+/// One piece of copper for [`spanning`]: its island, net, object, kind, whether it is a pad,
+/// whether it is on a layer that is shown, and its shape.
+pub(crate) type Piece<'a> = (usize, Option<NetId>, usize, ObjectKind, bool, bool, &'a Geo);
 
 /// The lines that join the islands of each net. `pads` has each pad's island and net, in the order
 /// of the pads; `copper` the pieces in the order of their objects.
-pub(crate) fn spanning<'a>(pads: &[(usize, NetId)], copper: impl Iterator<Item = Copper<'a>>) -> Vec<Rat> {
+pub(crate) fn spanning<'a>(pads: &[(usize, NetId)], copper: impl Iterator<Item = Piece<'a>>) -> Vec<Rat> {
     // Per net, its islands in the order their pads come, each with its ends.
     let mut places: HashMap<(NetId, usize), usize> = HashMap::new();
-    let mut islands: Vec<(NetId, Vec<(usize, End)>)> = vec![];
+    let mut islands: Vec<(NetId, Vec<(usize, End, bool)>)> = vec![];
     for &(root, net) in pads {
         places.entry((net, root)).or_insert_with(|| {
             islands.push((net, vec![]));
@@ -179,18 +181,23 @@ pub(crate) fn spanning<'a>(pads: &[(usize, NetId)], copper: impl Iterator<Item =
     let mut seen = std::collections::HashSet::new();
     let open: std::collections::HashSet<NetId> = islands.iter().filter(|(n, _)| !seen.insert(*n)).map(|(n, _)| *n).collect();
     places.retain(|(n, _), _| open.contains(n));
-    for (root, net, owner, kind, pad, geo) in copper {
+    for (root, net, owner, kind, pad, seen, geo) in copper {
         if let Some(&k) = net.and_then(|n| places.get(&(n, root))) {
             for end in End::of(kind, pad, geo) {
-                // A via or a through pad is there once on each layer.
-                if islands[k].1.last() != Some(&(owner, end)) {
-                    islands[k].1.push((owner, end));
+                // A via or a through pad is there once on each layer, and shown if any is.
+                match islands[k].1.last_mut() {
+                    Some(last) if (last.0, last.1) == (owner, end) => last.2 |= seen,
+                    _ => islands[k].1.push((owner, end, seen)),
                 }
             }
         }
     }
     let mut nets: std::collections::BTreeMap<NetId, Vec<Island>> = Default::default();
-    for (net, ends) in islands.into_iter().filter(|(n, _)| open.contains(n)) {
+    for (net, mut ends) in islands.into_iter().filter(|(n, _)| open.contains(n)) {
+        // A line into empty space says nothing: end on what can be seen, where something can.
+        if ends.iter().any(|e| e.2) {
+            ends.retain(|e| e.2);
+        }
         nets.entry(net).or_default().push(Island::new(ends.into_iter().map(|e| e.1).collect()));
     }
     let mut out = vec![];

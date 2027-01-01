@@ -265,6 +265,7 @@ impl Shell {
                 view::board_cached(&p, &xf, cache, &shown, &looks, layers[*layer].id, self.pn.lit(bi, self.net_hl.filter(|h| h.0 == bi).map(|h| h.1)));
                 super::blocked_pours::draw(&p, &xf, &self.blocked.of(&project.boards[bi], p.ctx()), layers);
                 if show.rats {
+                    rats.hide(super::pickable::undrawn(layers, *layer, show));
                     viewcmds::draw_rats(&p, &xf, board, checks::rats(rats, board, None));
                 }
                 if let Some((_, marks)) = self.drc.as_ref().filter(|d| d.0 == bi) {

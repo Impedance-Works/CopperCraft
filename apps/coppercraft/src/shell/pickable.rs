@@ -2,7 +2,7 @@
 //! cycling, the overlap list, hover, snapping and drags all ask it.
 
 use super::Shell;
-use super::panels::Show;
+use super::panels::{Show, SingleStyle};
 use coppercraft_engine::Sel;
 use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::pcb::Layer;
@@ -14,6 +14,14 @@ use serde_json::json;
 pub(super) fn pickable(layers: &[super::Layer], active: usize, s: &Show, l: Layer) -> bool {
     let current = l == Layer::MultiLayer || layers.get(active).is_some_and(|x| x.id == l);
     (current || !s.single) && layers.iter().find(|x| x.id == l).is_none_or(|x| x.visible)
+}
+
+/// The copper layers of which nothing is drawn: those switched off, and in single layer mode the
+/// other layers when it hides them. A connection line does not end on what is on these.
+pub(super) fn undrawn(layers: &[super::Layer], active: usize, s: &Show) -> Vec<Layer> {
+    let alone = s.single && s.single_style == SingleStyle::Hide;
+    let other = |x: &super::Layer| layers.get(active).is_none_or(|a| a.id != x.id);
+    layers.iter().filter(|x| matches!(x.id, Layer::Copper(_)) && (!x.visible || (alone && other(x)))).map(|x| x.id).collect()
 }
 
 impl Shell {
@@ -101,6 +109,15 @@ mod tests {
             })
             .collect();
         assert_eq!(seen, [(true, SingleStyle::Hide, 1), (true, SingleStyle::GrayScale, 2), (true, SingleStyle::Monochrome, 3), (false, SingleStyle::Hide, 0)]);
+    }
+
+    #[test]
+    fn connection_lines_may_end_on_grey_copper_but_not_on_hidden_copper() {
+        styles(|s, _, style| {
+            on(s, Layer::Copper(0));
+            let want: &[Layer] = if style == SingleStyle::Hide { &[Layer::Copper(1)] } else { &[] };
+            assert_eq!(super::undrawn(&s.layers, s.active_layer, &s.pn.show), want, "{style:?}");
+        });
     }
 
     #[test]
