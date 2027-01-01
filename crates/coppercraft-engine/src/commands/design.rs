@@ -89,7 +89,7 @@ cmd!(LIB_SEARCH, "library.search", "Search Parts", "Search the parts library by 
         }).collect()))
     });
 
-cmd!(SCH_PLACE_PART, "sch.place.part", "Part", "Place a library part by id, or a generic part by name (library.generics lists them) with its `package` and `pinout`; a package with more than one pinout needs the pinout from the datasheet of the part you will buy, and `pinout: \"later\"` draws the sheet now with no footprint until its package and pinout are chosen before the board. The designator defaults to the part's prefix and `?` (annotate later). `mpn` (and `manufacturer`) give the orderable part number when the library has none for this value; `find_mpn` false leaves out the maker number and manufacturer filled in for a value; `params` ([{\"name\", \"value\"}]) sets any other parameter. Both win over the library's own. With `inline` true a two-pin part that lands on a wire with both pins sits in line with it: the piece of wire between its pins is taken out, unless something else joins the wire there, and `wires_split` says which wire was cut and the ids left. Without it the wire stays and `warnings` says the part is shorted out. `shorted` names a part whose pins a wire still joins. Headers and connectors, whose pins point the same way, are never cut into a wire.", edits: true,
+cmd!(SCH_PLACE_PART, "sch.place.part", "Part", "Place a library part by id, or a generic part by name (library.generics lists them) with its `package` and `pinout`; a package with more than one pinout needs the pinout from the datasheet of the part you will buy, and `pinout: \"later\"` draws the sheet now with no footprint until its package and pinout are chosen before the board. The designator defaults to the part's prefix and `?` (annotate later). `mpn` (and `manufacturer`) give the orderable part number when the library has none for this value; `find_mpn` false leaves out the MPN and manufacturer filled in for a value; `params` ([{\"name\", \"value\"}]) sets any other parameter. Both win over the library's own. With `inline` true a two-pin part that lands on a wire with both pins sits in line with it: the piece of wire between its pins is taken out, unless something else joins the wire there, and `wires_split` says which wire was cut and the ids left. Without it the wire stays and `warnings` says the part is shorted out. `shorted` names a part whose pins a wire still joins. Headers and connectors, whose pins point the same way, are never cut into a wire.", edits: true,
     example: json!({"sheet": 0, "part": "RES-0603", "at": ["1500mil", "1200mil"], "rotation": 0, "designator": "R1", "value": "12k 1%", "mpn": "RC0603FR-0712KL", "manufacturer": "Yageo"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -154,9 +154,9 @@ pub fn schematic_part_params(part: &coppercraft_parts::Part, value: Option<Strin
     set_param(&mut ps, "Verified", part.trust().label().into());
     if !part.datasheet.is_empty() && !has_datasheet(&ps) { set_param(&mut ps, "Datasheet", part.datasheet.clone()) }
     let value = ps.iter().find(|p| p.name.eq_ignore_ascii_case("Value")).map(|p| p.value.as_str()).unwrap_or_default();
-    if find_mpn && !ps.iter().any(|p| p.name.eq_ignore_ascii_case("MPN") && !p.value.is_empty()) && let Some((maker, mpn)) = coppercraft_parts::mpn::mpn_for(&part.id, value) {
+    if find_mpn && !ps.iter().any(|p| p.name.eq_ignore_ascii_case("MPN") && !p.value.is_empty()) && let Some((manufacturer, mpn)) = coppercraft_parts::mpn::mpn_for(&part.id, value) {
         ps.push(Param { name: "MPN".into(), value: mpn });
-        if !ps.iter().any(|p| p.name.eq_ignore_ascii_case("Manufacturer")) { ps.push(Param { name: "Manufacturer".into(), value: maker.into() }) }
+        if !ps.iter().any(|p| p.name.eq_ignore_ascii_case("Manufacturer")) { ps.push(Param { name: "Manufacturer".into(), value: manufacturer.into() }) }
     }
     if !ps.iter().any(|p| p.name.eq_ignore_ascii_case("LCSC") && !p.value.is_empty()) && let Some(mpn) = ps.iter().find(|p| p.name.eq_ignore_ascii_case("MPN")) && let Some(c) = coppercraft_parts::lcsc::lcsc_for(&mpn.value) {
         ps.retain(|p| !p.name.eq_ignore_ascii_case("LCSC"));

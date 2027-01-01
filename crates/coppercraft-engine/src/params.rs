@@ -99,7 +99,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("params", Kind::Any, false, "[{name, value}] parameter overrides; default none."),
             p("mpn", Kind::Text, false, "Manufacturer part number; default the library part's."),
             p("manufacturer", Kind::Text, false, "Manufacturer name; default the library part's."),
-            p("find_mpn", Kind::Yes, false, "Fill in a maker number and manufacturer for a value the library has none for; default true."),
+            p("find_mpn", Kind::Yes, false, "Fill in an MPN and manufacturer for a value the library has none for; default true."),
             p("unit", Kind::Whole, false, "Unit number of a multi-unit part; default the next unit not yet placed."),
             p("inline", Kind::Yes, false, "Sit a two-pin part in line with a wire it lands on; default false."),
         ] }),

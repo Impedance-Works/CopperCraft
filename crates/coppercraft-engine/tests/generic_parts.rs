@@ -26,16 +26,16 @@ fn sheet() -> Session {
 }
 
 #[test]
-fn a_generic_part_places_its_library_part_with_value_and_maker_number() {
+fn a_generic_part_places_its_library_part_with_value_and_mpn() {
     let mut s = sheet();
     let r = run(&mut s, "sch.place.part", json!({"sheet": 0, "part": "Resistor", "package": "0603", "at": [0, 0], "designator": "R1", "value": "10k"}));
     assert_eq!(r["part"], "RES-0603", "{r}");
     let c = component(&s, "R1");
     assert_eq!(c.lib_ref, "RES-0603");
     assert_eq!(param(c, "Value"), Some("10k"));
-    let (maker, mpn) = coppercraft_parts::mpn::mpn_for("RES-0603", "10k").expect("an automatic maker number for RES-0603 10k");
+    let (manufacturer, mpn) = coppercraft_parts::mpn::mpn_for("RES-0603", "10k").expect("an automatic MPN for RES-0603 10k");
     assert_eq!(param(c, "MPN"), Some(mpn.as_str()));
-    assert_eq!(param(c, "Manufacturer"), Some(maker));
+    assert_eq!(param(c, "Manufacturer"), Some(manufacturer));
 
     let mut s = sheet();
     let r = run(&mut s, "sch.place.part", json!({"sheet": 0, "part": "Resistor", "package": "0603", "at": [0, 0], "designator": "R2", "value": "10k", "find_mpn": false}));
@@ -90,7 +90,7 @@ fn later_places_a_symbol_that_needs_its_package_and_pinout_before_the_board() {
     let up = run(&mut s, "pcb.update_from_schematic", json!({}));
     assert_eq!(up["no_footprint"], json!(["Q1"]), "{up}");
     let fix = up["no_footprint_fix"].as_str().unwrap();
-    for part in ["Q1 has no package and pinout yet", "sch.component.set_package", "library.generics", "NPN transistor"] {
+    for part in ["the package and pinout of Q1", "sch.component.set_package", "library.generics", "NPN transistor"] {
         assert!(fix.contains(part), "{part}: {up}");
     }
     assert!(s.project.boards[0].components.is_empty(), "the board stays empty");

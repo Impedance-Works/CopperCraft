@@ -180,7 +180,7 @@ cmd!(FOOTPRINT_SET, "sch.tools.footprint_manager.set", "Set Footprint", "Give co
         let a: A = params("sch.tools.footprint_manager.set", v)?;
         let selected = selected_footprint_parts(s, &a.designators)?;
         if let Some((c, _)) = selected.iter().find(|(c, _)| super::choosefp::later_generic(c).is_some()) {
-            return Err(Error::Refused(super::choosefp::choose_footprint(s, c)));
+            return Err(Error::Refused(format!("{}: {}", super::choosefp::lacking(c, &c.designator), super::choosefp::choose_footprint(s, c))));
         }
         let want = a.footprint.trim();
         let from = match &a.library {

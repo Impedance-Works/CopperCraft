@@ -175,7 +175,7 @@ pub(super) fn choose_footprint(s: &Session, c: &sch::Component) -> String {
     // A channel's part (R1.2) is chosen for by the name it is drawn with.
     let name = super::channels::drawn(&s.project, &c.designator);
     if let Some(g) = later_generic(c) {
-        return format!("{}: choose them with sch.component.set_package {{\"designators\": [\"{name}\"], \"package\": ..., \"pinout\": ...}}; library.generics {{\"query\": \"{}\"}} lists the packages and pinouts", lacking(c, &name), g.name);
+        return format!("choose the package and pinout of {name} with sch.component.set_package {{\"designators\": [\"{name}\"], \"package\": ..., \"pinout\": ...}}; library.generics {{\"query\": \"{}\"}} lists them", g.name);
     }
     let here = format!("sch.tools.footprint_manager.set {{\"designators\": [\"{}\"], \"footprint\": a footprint name}} (Tools > Footprint Manager) chooses one for {name} only", name);
     if s.library.get(&c.lib_ref).is_none() { return here }
