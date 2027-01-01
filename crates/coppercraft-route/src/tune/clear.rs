@@ -3,7 +3,7 @@
 use super::shape::CHORD;
 use super::{Path, Piece, Seg, off_line, own, straight, touching};
 use crate::index::{Field, Index, Key, Ob};
-use coppercraft_drc::world::{Info, Shape, distance};
+use coppercraft_drc::world::{Info, SLACK, Shape, distance};
 use coppercraft_geom::{Coord, Point, Rect};
 use coppercraft_model::pcb::{Board, NetId};
 use coppercraft_model::rules::ObjectKind;
@@ -12,6 +12,10 @@ use std::cell::OnceCell;
 /// How much nearer to other copper whole nanometres may bring a piece than the track it replaces
 /// was. With [`CHORD`] that is a tenth of what the rule check lets pass.
 const ROUNDING: Coord = 10;
+/// What copper may measure under its clearance: the rule check's own slack, less what drawing arcs
+/// as chords and in whole nanometres may take of it. So a gap the rule check passes is no reason
+/// to refuse a bump, and no bump is drawn that it reports.
+const ALLOWED: Coord = SLACK as Coord - CHORD - ROUNDING;
 
 /// The bumps of `path` as lines with their width, arcs as chords.
 pub(super) fn bumps_of<'a>(s: &'a Seg, path: &'a [Piece]) -> impl Iterator<Item = Planned> + 'a {
@@ -70,7 +74,9 @@ fn keeps(board: &Board, ix: &Index, (s, net, skip): (&Seg, NetId, Option<usize>)
     let info = was.info.get_or_init(|| ix.world.info(board, ObjectKind::Track, Some(net), Some(s.layer), None));
     let moving = |o: &Ob| skip.is_some() && o.src == skip;
     let field = || {
-        Field::new(ix, s.layer, s.width - 2 * ROUNDING, info, Some(net), &moving, &[])
+        let mut f = Field::new(ix, s.layer, s.width - 2 * ROUNDING, info, Some(net), &moving, &[]);
+        f.slack = ALLOWED;
+        f
     };
     let f = field();
     let mine = own(s, net);
@@ -81,7 +87,7 @@ fn keeps(board: &Board, ix: &Index, (s, net, skip): (&Seg, NetId, Option<usize>)
         let new = Shape::capsule(a, b, s.width);
         ix.near(s.layer, Rect::new(a, b).inflate(s.width / 2 + gap)).all(|i| {
             let o = &ix.obs[i];
-            o.net != Some(mate) || o.src.is_none() || moving(o) || distance(&new, &o.shape).0 >= (gap - 2 * ROUNDING) as f64 || no_worse(ix, s, net, (a, b), Key::Ob(i), was)
+            o.net != Some(mate) || o.src.is_none() || moving(o) || distance(&new, &o.shape).0 >= (gap - ALLOWED) as f64 || no_worse(ix, s, net, (a, b), Key::Ob(i), was)
         })
     });
     let end = |p: Point| Shape::capsule(p, p, s.width);

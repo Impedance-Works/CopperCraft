@@ -22,10 +22,11 @@ pub use shape::{Corners, Path, Piece};
 use crate::index::{Index, Ob};
 use clear::{Planned, apart, bumps_of, clear};
 use coppercraft_drc::net_length;
-use coppercraft_drc::world::{Shape, distance};
+use coppercraft_drc::world::{SLACK, Shape, distance};
 use coppercraft_geom::{Coord, Point, Rect, pt};
 use coppercraft_model::Id;
 use coppercraft_model::pcb::{self, Board, NetId};
+use coppercraft_model::rules::ObjectKind;
 use coppercraft_model::tuning::TuningCorners;
 use serde::Serialize;
 use shape::{Bend, Bumps, CHORD, Frame, Pattern, Place, corner_ways, length, solve};
@@ -487,6 +488,32 @@ pub fn tune_length_with(board: &Board, net: NetId, opts: &TuneOptions, form: &Pa
 
 /// [`tune_length_with`]; `size` is the advice about the size of the bumps when they do not fit.
 fn attempt(board: &Board, ix: &Index, net: NetId, opts: &TuneOptions, form: &PatternOptions, size: &str) -> Result<Tuned, Short> {
+    meanders(board, ix, net, opts, form, size).map_err(|e| match crowded(board, ix, net) {
+        // Its tracks are closer to the other half than they may be: no pattern can help.
+        Some(why) => Short { why, have: e.have },
+        None => e,
+    })
+}
+
+/// That the tracks of `net` run closer to its differential pair partner than the clearance rule
+/// allows, with both distances.
+fn crowded(board: &Board, ix: &Index, net: NetId) -> Option<String> {
+    let pair = coppercraft_drc::diff_pairs(board).into_iter().find(|p| p.pos == net || p.neg == net)?;
+    let mate = if pair.pos == net { pair.neg } else { pair.pos };
+    let info = |n, l| ix.world.info(board, ObjectKind::Track, Some(n), Some(l), None);
+    let capsule = |s: &Seg| Shape::capsule(s.a, s.b, s.width);
+    let theirs = segs(board, ix, mate);
+    let (have, want) = segs(board, ix, net).iter().flat_map(|a| theirs.iter().filter(|b| b.layer == a.layer).map(move |b| (a, b))).find_map(|(a, b)| {
+        let (have, want) = (distance(&capsule(a), &capsule(b)).0, ix.world.clearance(&info(net, a.layer), &info(mate, b.layer)) as f64);
+        (have + SLACK < want).then_some((have, want))
+    })?;
+    let name = |n| board.net_name(n).unwrap_or("?");
+    let mm = |v: f64| format!("{:.4}mm", v / 1e6);
+    Some(format!("{} runs {} from {}, its pair partner, and the clearance rule asks for {}: move the two further apart first", name(net), mm(have), name(mate), mm(want)))
+}
+
+/// The meanders [`attempt`] draws.
+fn meanders(board: &Board, ix: &Index, net: NetId, opts: &TuneOptions, form: &PatternOptions, size: &str) -> Result<Tuned, Short> {
     form.check().map_err(|why| Short { why, have: None })?;
     let name = board.net_name(net).unwrap_or("?").to_string();
     let mm = |c: Coord| format!("{:.3}mm", c as f64 / 1e6);
