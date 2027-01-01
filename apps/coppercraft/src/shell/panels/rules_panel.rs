@@ -161,9 +161,10 @@ impl Shell {
 
     fn rule_classes(&mut self, ui: &mut Ui, bi: usize, height: f32) {
         let list = self.classes_kept(bi);
-        section(ui, "Rule classes", None, None);
+        let checked = coppercraft_drc::checked_rule_count(&self.session.project.boards[bi]);
+        section(ui, &format!("Rule classes ({checked} checked)"), None, None);
         let known = self.checked_now(bi).is_some();
-        let cols = [Col { title: "Class", width: 0.0, right: false }, Col { title: "Rules", width: 44.0, right: true }, Col { title: "Violations", width: 64.0, right: true }];
+        let cols = [Col { title: "Class", width: 0.0, right: false }, Col { title: "All rules", width: 58.0, right: true }, Col { title: "Violations", width: 64.0, right: true }];
         let cell = |i: usize, c: usize| {
             let class = &list[i];
             match c {
@@ -187,7 +188,7 @@ impl Shell {
     fn rules_in(&mut self, ui: &mut Ui, bi: usize, height: f32) {
         let list = self.classes_kept(bi);
         let class = list.iter().find(|c| c.name == self.pn.rules.class).unwrap_or(&list[0]);
-        let title = if class.name.is_empty() { "Rules".into() } else { format!("Rules in {}", class.name) };
+        let title = if class.name.is_empty() { "Rules (all)".into() } else { format!("Rules in {} (all)", class.name) };
         section(ui, &title, Some(class.rules.len()), None);
         let (b, mm) = (&self.session.project.boards[bi], self.units_mm);
         // One rule is the one meant.
@@ -569,5 +570,28 @@ mod tests {
         click(&ctx, &mut shell, "Width");
         text(&ctx, &mut shell);
         assert_eq!(kept(&shell).1.len(), 25_000);
+    }
+
+    #[test]
+    fn the_message_the_report_and_the_panel_count_the_same_checked_rules() {
+        let ctx = egui::Context::default();
+        let mut shell = too_close(&ctx);
+        shell.engine("rules.set", json!({"board": 0, "kind": "Clearance", "name": "Mains", "values": {"GAP": "3mm"}})).unwrap();
+        shell.engine("pcb.place.room", json!({"board": 0, "name": "Away", "a": ["2mm", "2mm"], "b": ["20mm", "15mm"]})).unwrap();
+        shell.run_drc_then(0, false, |_, _| {});
+        let checked = coppercraft_drc::checked_rule_count(&shell.session.project.boards[0]);
+        let drc = shell.session.run("pcb.drc", json!({"board": 0, "limit": 0})).unwrap();
+        assert_eq!(drc["rules_checked"].as_u64(), Some(checked as u64), "{drc}");
+        let said = shell.messages.items.iter().filter(|m| m.kind == crate::shell::msgs::Kind::Drc && m.text.starts_with("DRC finished")).map(|m| m.text.clone()).last().unwrap_or_else(|| panic!("no DRC summary"));
+        assert!(said.contains(&format!("of {checked} rules")), "{said}");
+        let path = std::env::temp_dir().join(format!("cc-rule-count-panel-{}.html", std::process::id()));
+        let r = shell.session.run("pcb.drc.report", json!({"board": 0, "path": path})).unwrap();
+        assert_eq!(r["rules_checked"].as_u64(), Some(checked as u64), "{r}");
+        let html = std::fs::read_to_string(r["path"].as_str().unwrap()).unwrap();
+        assert!(html.contains(&format!("in {checked} rule(s)")), "{html}");
+        let panel = text(&ctx, &mut shell);
+        assert!(panel.contains(&format!("Rule classes ({checked} checked)")), "{panel}");
+        assert!(panel.contains("All rules"), "{panel}");
+        let _ = std::fs::remove_file(r["path"].as_str().unwrap());
     }
 }

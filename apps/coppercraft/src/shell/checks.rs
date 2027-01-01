@@ -473,7 +473,7 @@ impl Shell {
             m.source = "Design Rule Check".into();
         }
         // The summary rows say what ran; the DRC chip counts only the violations above.
-        let checked = coppercraft_engine::commands::drc_report::evaluated(v).map_or(per_rule.len(), |c| c.len());
+        let checked = coppercraft_engine::commands::drc_report::checked_count(v);
         // A capped list: the counts are the true ones, and the text says it stopped.
         let listed: usize = per_rule.values().sum();
         for (class, n) in coppercraft_engine::commands::drc_report::totals(v) {
@@ -481,7 +481,7 @@ impl Shell {
         }
         let count: usize = per_rule.values().sum();
         let stopped = (listed < count).then(|| format!("DRC stopped listing early: {listed}+ violation(s) ({count} found), showing {listed} of {count}. Board Options sets the limit; the report file lists all."));
-        let text = if count == 0 && checked == 0 { "No rules were checked: every design rule is turned off".to_string() } else if count == 0 { format!("DRC passed: {checked} rule(s) checked, 0 violations") } else { format!("DRC finished: {count} violation(s) in {} of {} rules", per_rule.len(), checked.max(per_rule.len())) };
+        let text = if count == 0 && checked == 0 { "No rules were checked: every design rule is turned off".to_string() } else if count == 0 { format!("DRC passed: {checked} rule(s) checked, 0 violations") } else { format!("DRC finished: {count} violation(s) in {} of {checked} rules", per_rule.len()) };
         let mut text = stopped.unwrap_or(text);
         if let Some(note) = v["stale_note"].as_str() {
             text = format!("{text}. {note}");
