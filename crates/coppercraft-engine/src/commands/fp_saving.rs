@@ -186,6 +186,7 @@ pub(super) fn pad_changes(a: &Pad, b: &Pad) -> Vec<PadChange> {
     if a.at != b.at { add("position", (None, moved(Point { x: b.at.x - a.at.x, y: b.at.y - a.at.y }))) }
     stack_changes(&mut out, true, a.bottom, b.bottom);
     stack_changes(&mut out, false, a.mid, b.mid);
+    let mut add = |what, (was, now)| out.push((what, was, now));
     if a.layer != b.layer { add("layer", (Some(a.layer.title(2)), b.layer.title(2))) }
     // None: the board's rule decides.
     let own = |v: Option<Coord>, other: Option<Coord>| v.map_or("by the rule".to_string(), |v| format!("{} mm", both(v, other.unwrap_or(v)).0));
