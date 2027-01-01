@@ -311,7 +311,7 @@ fn panel_agrees(mut s: Shell, id: u64) {
     let own = super::super::panels::len_text(own, s.units_mm);
     let seen = panel(&mut s);
     let after = |label: &str| seen.iter().skip_while(|t| *t != label).nth(1).cloned().unwrap_or_default();
-    assert_eq!(after("Length"), net, "{seen:?}");
+    assert!(after("Length").ends_with(&net), "{net}: {seen:?}");
     assert_eq!(after("In Pattern"), own, "{seen:?}");
     assert!(after("Difference").ends_with(&diff), "{diff}: {seen:?}");
     for n in p["nets"].as_array().unwrap().iter().skip(1) {
@@ -390,4 +390,25 @@ fn a_pending_slow_check_asks_for_the_frame_that_takes_its_answer() {
     let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
     assert_eq!(delay, std::time::Duration::ZERO, "the check waits with the pointer at rest, so the window must ask for another frame");
     drop(tell);
+}
+
+/// A pair's length is its longest net's, so that is the net named beside it, also when the
+/// pattern's first lane is on the shorter one.
+#[test]
+fn a_pair_names_the_net_whose_length_it_shows() {
+    let (mut s, id) = pair_shell_selected();
+    // Copper added to D- after the tuning: it is now the longer net.
+    s.session.run("pcb.place.pad", json!({"board": 0, "name": "c", "at": ["20mm", "7mm"], "size": ["0.25mm", "0.25mm"], "shape": "round", "net": "D-"})).unwrap();
+    s.session.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["20mm", "9.6mm"], ["20mm", "7mm"]], "width": "0.2mm", "net": "D-"})).unwrap();
+    s.rebuild_docs();
+    let b = &s.session.project.boards[0];
+    let first = b.tuning(Id(id)).and_then(|t| b.lane_on(&t.lanes[0])).and_then(|l| l.0).unwrap();
+    assert_eq!(b.net_name(first), Some("D+"), "the first lane is the shorter net's");
+    let seen = panel(&mut s);
+    let after = |label: &str| seen.iter().skip_while(|t| *t != label).nth(1).cloned().unwrap_or_default();
+    assert!(after("Length").starts_with("D- "), "{seen:?}");
+    assert!(after("Partner").starts_with("D+ "), "{seen:?}");
+    let text = s.edit_text(id);
+    let lines: Vec<_> = text.lines().collect();
+    assert!(lines[0].starts_with("D- ") && lines[1].starts_with("D+ "), "{text}");
 }

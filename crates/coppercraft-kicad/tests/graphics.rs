@@ -68,5 +68,4 @@ fn lines_and_arcs_off_copper_are_still_there_after_kicad_opens_the_board() {
         coppercraft_skips::skip("lines_and_arcs_off_copper_are_still_there_after_kicad_opens_the_board", "kicad-cli");
     }
     assert_eq!(ours, want, "as we wrote it");
-    std::fs::remove_dir_all(&dir).ok();
 }
