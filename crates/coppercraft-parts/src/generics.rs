@@ -239,6 +239,9 @@ pub fn choose<'a>(generic: &'a Generic, package: &str, pinout: &str) -> Result<&
     }
     let key = pinout_key(pinout);
     let hits: Vec<&Choice> = lines.iter().copied().filter(|c| pinout_key(&c.pinout) == key).collect();
+    if hits.is_empty() && lines.iter().all(|c| c.pinout.is_empty()) {
+        return Err(format!("{name} {pkg} has one pinout, so there is none to choose: leave `pinout` out"));
+    }
     match hits.as_slice() {
         [one] => Ok(one),
         [] => Err(format!("{name} {pkg}: no pinout `{}`; give one of: {}", pinout.trim(), options(&pinouts(lines)))),

@@ -132,6 +132,8 @@ fn choose_follows_the_package_and_pinout_rules() {
     let res = by_name("Resistor").unwrap();
     assert_eq!(choose(res, "0603", "").unwrap().part, "RES-0603");
     assert_eq!(choose(res, "0603 (1608 metric)", "").unwrap().part, "RES-0603");
+    let e = choose(res, "0603", "1 B, 2 E, 3 C").unwrap_err();
+    assert!(e.contains("leave `pinout` out"), "{e}");
     let enable = by_name("Regulator with enable").unwrap();
     let e = choose(enable, "SOT-23", "1 IN, 2 GND, 3 EN, 4 NC, 5 OUT").unwrap_err();
     assert!(e.contains("SOT-23-5"), "SOT-23 does not fit SOT-23-5: {e}");
