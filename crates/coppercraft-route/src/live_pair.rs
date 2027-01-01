@@ -440,7 +440,7 @@ impl InteractivePair {
         }
         self.take_back();
         let head = std::mem::take(&mut self.head);
-        let same = head.run.centre == self.st.run.centre && head.run.alone.is_none();
+        let same = head.run.centre == self.st.run.centre && head.run.sharp == self.st.run.sharp && head.run.alone.is_none();
         if self.st.done || same {
             self.settle();
             return false;
