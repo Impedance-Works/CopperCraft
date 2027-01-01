@@ -142,8 +142,8 @@ pub(super) struct State {
     /// The Properties of the selected pattern (tune_select.rs).
     pub picked: Option<super::tune_select::Picked>,
     pub styles: std::collections::HashMap<(usize, u64), super::tune_select::Styles>,
-    /// Why the last change to a picked pattern was refused: board, pattern, how it stays, why.
-    pub refused: Option<(usize, u64, coppercraft_model::tuning::TuningSettings, String)>,
+    /// The last change to a picked pattern, where it was refused.
+    pub refused: Option<super::tune_select::Refused>,
 }
 
 fn left(a: Point, b: Point) -> (f64, f64) {

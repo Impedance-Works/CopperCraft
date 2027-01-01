@@ -762,7 +762,7 @@ impl Shell {
                 // The panel says why; what only a script could change is left to Messages.
                 let why = shell.messages.last().map(|w| w.split(" (set ").next().unwrap_or(w).to_string());
                 let stays = shell.session.project.boards.get(board).and_then(|b| b.tuning(Id(id))).map(|t| t.settings.clone());
-                shell.tune.refused = why.zip(stays).map(|(why, stays)| (board, id, stays, why));
+                shell.tune.refused = why.zip(stays).map(|(why, stays)| super::tune_select::Refused { board, id, stays, why });
                 return;
             };
             shell.tune_styled(board, id);
@@ -1195,9 +1195,9 @@ impl Shell {
         }).unwrap_or_default();
         let units_mm = self.units_mm;
         // Why the last change was refused, until the pattern is something else.
-        let refused = self.tune.refused.as_ref().filter(|r| (r.0, r.1) == (e.board, e.id)).filter(|r| {
-            self.session.project.boards.get(e.board).and_then(|b| b.tuning(Id(e.id))).is_some_and(|t| t.settings == r.2)
-        }).map(|r| r.3.clone());
+        let refused = self.tune.refused.as_ref().filter(|r| (r.board, r.id) == (e.board, e.id)).filter(|r| {
+            self.session.project.boards.get(e.board).and_then(|b| b.tuning(Id(e.id))).is_some_and(|t| t.settings == r.stays)
+        }).map(|r| r.why.clone());
         tool_rows::panel(ui, title, help, |ui| {
             rows::section(ui, |ui| {
                 let ink = Tokens::get().text;

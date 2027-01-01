@@ -9,6 +9,15 @@ use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::tuning::{TuningSettings, TuningSize, TuningStyle};
 use coppercraft_route::pattern::run_ends;
 
+/// A refused change: the pattern, how it stays, and why.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Refused {
+    pub board: usize,
+    pub id: u64,
+    pub stays: TuningSettings,
+    pub why: String,
+}
+
 /// The settings on show for the selected pattern, and what they were when it was selected.
 #[derive(Debug)]
 pub(super) struct Picked {
