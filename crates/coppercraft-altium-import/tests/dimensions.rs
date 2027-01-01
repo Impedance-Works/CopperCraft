@@ -187,3 +187,17 @@ fn a_leader_with_bends_comes_back_as_one_dimension() {
     let back = import(&dir.join("fresh/Board.PcbDoc")).unwrap().project;
     assert_eq!(dimensions(&back).iter().map(|d| (d.kind, d.points.clone(), d.text.clone())).collect::<Vec<_>>(), [(DimKind::Leader, vec![pt(100 * MIL, 100 * MIL), pt(300 * MIL, 200 * MIL), pt(500 * MIL, 200 * MIL)], "R1".to_string())]);
 }
+
+/// A leader whose last point doubles back past its last bend keeps the note on the bend's side.
+#[test]
+fn a_bent_leaders_note_is_on_the_side_of_its_last_bend() {
+    let bent = record(4, &[("TEXTFORMAT", "R1"), ("SHAPE", "NONE"), ("DOT", "FALSE"), ("REFERENCE0POINTX", "500mil"), ("REFERENCE0POINTY", "100mil"), ("REFERENCE1POINTX", "700mil"), ("REFERENCE1POINTY", "300mil"), ("REFERENCE2POINTX", "600mil"), ("REFERENCE2POINTY", "300mil")]);
+    let (_dir, src) = file("bent-note", &[bent]);
+    let dir = src.parent().unwrap().parent().unwrap().to_path_buf();
+    let p = import(&src).unwrap().project;
+    export_new(&p, &dir.join("fresh")).unwrap();
+    let doc = PcbDoc::read(&dir.join("fresh/Board.PcbDoc")).unwrap();
+    let Some(Data::Rules(all)) = doc.streams.get("Dimensions6") else { panic!("no dimension record") };
+    let text_x = all.items[0].get("TEXT1X").and_then(|v| coppercraft_altium::pcb::units::parse_length(&v)).expect("text x");
+    assert!(coppercraft_altium::pcb::units_to_nm(text_x) < 600 * MIL, "the note sits left of its text point at 600mil, not past the bend at 700mil: {:?}", all.items[0].get("TEXT1X"));
+}

@@ -172,8 +172,9 @@ fn leader(d: &Dimension) -> Option<Own> {
         return None;
     }
     let wide = d.text.chars().count() as i64 * d.text_height + 2 * MARGIN;
-    // Past the end, away from the tip.
-    let x = if end.x < tip.x { end.x - wide } else { end.x + MARGIN };
+    // Past the end, away from the last bend: the same side the drawing puts the shelf on.
+    let prev = d.points[d.points.len() - 2];
+    let x = if end.x < prev.x { end.x - wide } else { end.x + MARGIN };
     let text = (pt(x, end.y - d.text_height * 2 / 3 + MARGIN), 0.0);
     Some(Own { code: 4, line: (tip, end), height: "500mil", position: "UniDirectional", format: d.text.clone(), unit: "Mils", prefix: String::new(), suffix: String::new(), text })
 }
