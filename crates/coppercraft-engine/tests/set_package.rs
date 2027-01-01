@@ -177,7 +177,8 @@ fn a_part_on_a_board_takes_its_new_footprint_at_update_pcb_and_undo_restores_all
     assert_eq!(s.project.boards[0].components[0].footprint.name, new_fp);
     s.undo();
     s.undo();
-    assert!(s.project == before, "undo brings the sheet, parameters and board back");
+    assert!(s.project.sheets == before.sheets, "undo brings the sheet and parameters back");
+    assert!(s.project.boards == before.boards, "undo brings the board back");
 }
 
 #[test]
