@@ -58,6 +58,9 @@ use std::rc::Rc;
 /// What was worked out last, or why it could not be, with the key it was worked out for.
 type Kept<K, T> = Option<(K, Result<T, String>)>;
 
+/// A table of parts and the notes that go with it.
+type BillAndNotes = (Rc<super::bom_table::Bill>, Vec<String>);
+
 /// A click on row `i` of `n` rows, keyed by `key`: Cmd/Ctrl adds or takes it out, Shift takes the
 /// run from the row picked last without Shift (or Cmd/Ctrl), and a plain click picks it alone.
 pub(in crate::shell) fn pick_rows<K: Ord + Clone>(sel: &mut BTreeSet<K>, anchor: &mut Option<K>, n: usize, key: impl Fn(usize) -> K, i: usize, held: Modifiers) {
@@ -190,7 +193,7 @@ pub struct State {
     /// The Pick and Place window is open.
     pnp_open: bool,
     /// Its table, keyed by the edit count, the project and the request that made it.
-    pnp_table: Kept<(u64, u64, String), (Rc<super::bom_table::Bill>, Vec<String>)>,
+    pnp_table: Kept<(u64, u64, String), BillAndNotes>,
     pnp_drawn: super::bom_table::Table,
     /// Dev hook commands to run after the clicks.
     later: Vec<String>,
