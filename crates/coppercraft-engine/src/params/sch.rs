@@ -43,7 +43,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         "sch.component.not_on_board" => Some(const { &[
             p("designators", Kind::Any, true, "List of designators of parts not on the board."),
             p("clear", Kind::Yes, false, "Put the parts back on the board; default false."),
-            p("type", Kind::Text, false, "Component type to set, such as Graphical or Mechanical."),
+            p("type", Kind::Text, false, "Component type to set: Graphical (no BOM, not on the board) or Mechanical (in the BOM, not on the board)."),
         ] }),
         "sch.update_from_pcb" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),
