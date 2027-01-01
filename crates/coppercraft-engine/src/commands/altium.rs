@@ -150,18 +150,12 @@ cmd!(EXPORT_ALTIUM, "export.altium", "Altium Project", "Write the design back as
             "unwritten": r.unwritten.iter().map(|u| json!({"file": u.file, "object": u.object, "what": u.what})).collect::<Vec<_>>() }))
     });
 
-/// Copy what an export is about to replace in `dir` into a new folder of backups, but for the files
-/// that are still as an export wrote them.
+/// Copy what an export is about to replace in `dir` into a new folder of backups.
 fn keep_replaced<'a>(s: &Session, dir: &std::path::Path, files: impl Iterator<Item = &'a str>) -> Result<std::path::PathBuf, Error> {
     let store = s.altium_originals.as_ref().ok_or_else(|| Error::Refused("nothing was written: there is no folder here to keep a backup of the files that would be replaced; give another `dir`".into()))?;
-    let mut made = crate::altium_exports::made(store);
-    made.extend_from_slice(&s.altium_made);
     let mut old = vec![];
     for rel in files {
         let file = dir.join(rel);
-        if crate::altium_exports::mark(&file).is_some_and(|m| made.contains(&m)) {
-            continue;
-        }
         match std::fs::read(&file) {
             Ok(bytes) => old.push((rel.into(), bytes)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
