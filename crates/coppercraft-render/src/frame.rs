@@ -19,7 +19,8 @@ pub fn draw_page(v: &mut View, project: &Project, i: usize) {
         shape(v, p);
     }
     let values = crate::sheet_diff_pair_values(project, i);
-    crate::draw_sheet_with(v, &project.sheets[i], &values);
+    let sheet = &project.sheets[i];
+    crate::draw_sheet_with_params(v, sheet, &values, &coppercraft_model::params::project_scope(project, sheet));
     crate::draw_port_xrefs(v, project, i);
     for p in &prims {
         match p {

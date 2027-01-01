@@ -386,9 +386,8 @@ pub(super) fn put_component_props(doc: &mut PcbDoc, i: usize, c: &coppercraft_mo
         set_bool(&mut doc.components_mut()[i], "LOCKED", c.locked);
         any = true;
     }
-    let other = |c: &coppercraft_model::pcb::Component| c.params.iter().filter(|p| !["Comment", "Description", COMPONENT_KIND, COMPONENT_HEIGHT].iter().any(|n| p.name.eq_ignore_ascii_case(n))).map(|p| (p.name.clone(), p.value.clone())).collect::<Vec<_>>();
-    if other(c) != other(was) || (param(c, "Comment").is_none() && param(was, "Comment").is_some()) {
-        report.warnings.push(format!("{file}: parameters of {} other than Comment and Description are not written back to the PcbDoc yet (they live on the schematic: change them there)", c.designator));
+    if param(c, "Comment").is_none() && param(was, "Comment").is_some() {
+        report.warnings.push(format!("{file}: the Comment of {} was removed here, which is not written back to the PcbDoc: clear its text in Altium", c.designator));
     }
     any |= put_part_type(&mut doc.components_mut()[i], c, was, file, report);
     // A part added again under its old name can come with a new part on the sheet.
