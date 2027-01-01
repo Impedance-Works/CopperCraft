@@ -3,7 +3,7 @@
 use super::*;
 
 pub(super) fn all() -> Vec<&'static Command> {
-    vec![&PART_PAD_ADD, &PART_PAD_ARRAY, &PART_PAD_SET, &PART_PADS_SET, &PART_PAD_REMOVE, &PART_GRAPHIC_ADD, &PART_COURTYARD_FIT, &PART_FOOTPRINT_GENERATE, &PART_SYMBOL_FROM_PINS]
+    vec![&PART_PAD_ADD, &PART_PAD_ARRAY, &PART_PAD_SET, &PART_PADS_SET, &PART_PAD_REMOVE, &PART_GRAPHIC_ADD, &PART_COURTYARD_FIT, &PART_SILK_TRIM, &PART_FOOTPRINT_GENERATE, &PART_SYMBOL_FROM_PINS]
 }
 
 // ---- footprint
@@ -282,7 +282,7 @@ cmd!(PART_GRAPHIC_ADD, "part.graphic.add", "Place Footprint Graphic", "Draw on a
         Ok(json!({"ids": ids}))
     });
 
-cmd!(PART_COURTYARD_FIT, "part.courtyard.fit", "Fit Courtyard", "Replace an open part's courtyard with a rectangle around its pads and silk, plus `margin` (default 0.25 mm, the IPC nominal), and keep the silk off the pads.", edits: true,
+cmd!(PART_COURTYARD_FIT, "part.courtyard.fit", "Fit Courtyard", "Replace an open part's courtyard with a rectangle around its pads and its body outline (on an assembly or fabrication layer, or a 3D body), or around its silkscreen outline when nothing else shows the body; pin 1 marks do not count. `margin` is the space kept beyond that (default 0.25 mm, the IPC nominal). It changes only the courtyard, leaving silkscreen as it is.", edits: true,
     example: json!({"part": "RES-0603-WIDE"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -290,19 +290,27 @@ cmd!(PART_COURTYARD_FIT, "part.courtyard.fit", "Fit Courtyard", "Replace an open
         let a: A = params("part.courtyard.fit", v)?;
         let p = edit(s, &a.part)?;
         p.footprint.items.retain(|i| !matches!(&i.kind, pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } if *layer == pcb::Layer::COURTYARD));
-        let r: Rect = coppercraft_parts::tidy::courtyard_rect(&p.footprint);
+        let r: Rect = coppercraft_parts::tidy::fit_courtyard_rect(&p.footprint, a.margin.map_or(coppercraft_parts::tidy::COURTYARD_EXCESS, |m| m.0));
         if r.is_empty() {
-            return Err(Error::Refused(format!("`{}` has no pads or silk to fit a courtyard around; add pads first", p.id)));
+            return Err(Error::Refused(format!("`{}` has no pads or body outline to fit a courtyard around; add pads first", p.id)));
         }
-        let extra = a.margin.map_or(0, |m| m.0 - coppercraft_parts::tidy::COURTYARD_EXCESS);
-        let r = r.inflate(extra);
-        coppercraft_parts::tidy::clip_silk(&mut p.footprint, coppercraft_parts::tidy::MASK_EXPANSION + coppercraft_parts::tidy::SILK_TO_MASK);
         let c = [r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)];
         for k in 0..4 {
             let id = next_item_id(&p.footprint);
             p.footprint.items.push(pcb::Item { id: Id(id), origin: None, net: None, kind: pcb::Kind::Track { layer: pcb::Layer::COURTYARD, a: c[k], b: c[(k + 1) % 4], width: coppercraft_parts::tidy::COURTYARD_LINE } });
         }
         Ok(json!({"courtyard": [[r.min.x, r.min.y], [r.max.x, r.max.y]]}))
+    });
+
+cmd!(PART_SILK_TRIM, "part.silk.trim", "Trim Silkscreen", "Cut silkscreen lines off the pads of an open part's footprint, where they come within the silk-to-mask clearance of a pad (as a fab clips them). Returns `removed`, the length of silk taken away in nanometres. The part turns Unverified.", edits: true,
+    example: json!({"part": "RES-0603-WIDE"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { part: String }
+        let a: A = params("part.silk.trim", v)?;
+        let p = edit(s, &a.part)?;
+        let removed = coppercraft_parts::tidy::trim_silk(&mut p.footprint, coppercraft_parts::tidy::MASK_EXPANSION + coppercraft_parts::tidy::SILK_TO_MASK);
+        Ok(json!({"removed": removed}))
     });
 
 cmd!(PART_FOOTPRINT_GENERATE, "part.footprint.generate", "Footprint Wizard", "Replace an open part's footprint with one worked out from the datasheet's package numbers by the IPC-7351B equations: pads, silk clear of the pads, pin 1 mark and the IPC courtyard. `density` is the IPC level: A (most copper, for hand soldering or wave), B (nominal, the default) or C (least, for dense boards); it sets the solder fillets and the courtyard excess. `kind` is chip, soic, tssop, msop, sot23, sot223, qfn, dfn, qfp, header or bga, or usbc for a 16 pin USB-C receptacle, which takes every number as the manufacturer's land drawing gives it (library.footprints shows an example with every key). `dims` holds the drawing's numbers in mm as [min, max] (or one number): pins, pitch, span (lead tip to tip), lead_len, lead_w, body, body_l, body_w, ep (exposed pad [w, h], numbered after the last lead as datasheets do, or `ep_name` such as \"EP\"), paste (exposed pad paste share, default 0.6); chip takes `size` like \"0603\". Missing numbers fall back to the JEDEC outline and are listed in the result. The numbers used are kept in the part for review, and the part stays Unverified until checked against the datasheet. Crystals and oscillators take kind osccc: the datasheet's recommended land as drawn (pins 4 or 2, pad_w, pad_h, pitch_x or gap_x, pitch_y or gap_y, body_l, body_w), and flat-lead diodes take kind sodfl the same way (pad 1 the cathode).", edits: true,
