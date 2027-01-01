@@ -175,6 +175,66 @@ fn parts_of_different_generics_show_no_generic_rows() {
 }
 
 #[test]
+fn transistors_in_different_packages_wait_for_a_common_package_before_a_pinout() {
+    let mut s = shell(DocKind::Schematic);
+    let a = choice("NPN transistor", "SOT23-NPN-BEC");
+    let b = choice("NPN transistor", "SOT323-NPN-EBC");
+    let (sheet, id1) = place(&mut s, &a.part, "Q1", None);
+    let (_, id2) = place(&mut s, &b.part, "Q2", None);
+    s.session.selection = vec![Sel::Sheet { sheet, id: id1 }, Sel::Sheet { sheet, id: id2 }];
+    assert_eq!(s.prop("package").as_deref(), Some(MIXED));
+    assert_eq!(s.prop("pinout"), None, "no pinout list until the packages agree");
+    s.set_prop("package", json!(b.package));
+    assert_eq!(s.prop("package").as_deref(), Some(b.package.as_str()));
+    assert_eq!(s.prop("pinout").as_deref(), Some(CHOOSE_PINOUT), "the new package needs its pinout");
+    s.set_prop("pinout", json!(b.pinout));
+    assert_eq!(component(&s, "Q1").lib_ref, b.part);
+    assert_eq!(component(&s, "Q2").lib_ref, b.part);
+}
+
+#[test]
+fn a_resistor_selected_with_a_wire_keeps_its_package_row() {
+    let mut s = shell(DocKind::Schematic);
+    let old = choice("Resistor", "RES-0603");
+    let new = choice("Resistor", "RES-0805");
+    let (sheet, id) = place(&mut s, &old.part, "R1", Some("10k"));
+    let wire = s.session.run("sch.place.wire", json!({"sheet": sheet, "points": [["100mil", "100mil"], ["200mil", "100mil"]]})).unwrap()["id"].as_u64().unwrap();
+    s.session.selection = vec![Sel::Sheet { sheet, id }, Sel::Sheet { sheet, id: wire }];
+    assert_eq!(s.prop("package").as_deref(), Some(old.package.as_str()));
+    s.set_prop("package", json!(new.package));
+    assert_eq!(component(&s, "R1").lib_ref, new.part);
+}
+
+#[test]
+fn a_waiting_package_goes_when_nothing_is_selected() {
+    let mut s = shell(DocKind::Schematic);
+    let npn = generics::by_name("NPN transistor").unwrap();
+    let (package, _) = multi_pinout_package("NPN transistor");
+    let (sheet, id) = place(&mut s, npn.later.as_ref().unwrap(), "Q1", None);
+    select(&mut s, sheet, id);
+    s.set_prop("package", json!(package));
+    assert_eq!(s.prop("pinout").as_deref(), Some(CHOOSE_PINOUT));
+    s.session.selection.clear();
+    let _ = words(&mut s);
+    select(&mut s, sheet, id);
+    assert_eq!(s.prop("package").as_deref(), Some(CHOOSE_PACKAGE));
+}
+
+/// The title and the rows agree on what a part is when its two ids differ.
+#[test]
+fn the_title_names_a_generic_only_when_it_has_the_rows() {
+    let mut s = shell(DocKind::Schematic);
+    let (sheet, id) = place(&mut s, "RES-0603", "R1", Some("10k"));
+    select(&mut s, sheet, id);
+    assert!(words(&mut s).iter().any(|w| w.0.starts_with("Resistor, on sheet")));
+    let sch::Kind::Component(c) = &mut s.session.project.sheets[sheet].items.iter_mut().find(|i| i.id.0 == id).unwrap().kind else { unreachable!() };
+    (c.lib_ref, c.attrs.design_item_id) = ("RES".into(), "RES-0603".into());
+    s.session.edits += 1;
+    assert_eq!(s.prop("package"), None);
+    assert!(words(&mut s).iter().any(|w| w.0.starts_with("RES-0603, on sheet")), "{:?}", words(&mut s));
+}
+
+#[test]
 fn the_note_about_the_board_comes_and_goes_with_update_pcb() {
     let mut s = shell(DocKind::Schematic);
     let old = choice("Resistor", "RES-0603");

@@ -39,6 +39,12 @@ use std::collections::BTreeMap;
 
 pub const FORMAT: &str = "ccoutjob 1";
 
+/// How serious a missing manufacturer part number is, for the BOM and the design check alike:
+/// a warning, because the bare board can still be made without one.
+pub fn missing_mpn_level() -> &'static str {
+    "warning"
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("io: {0}")]

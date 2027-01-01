@@ -286,7 +286,7 @@ cmd!(SCH_COMPONENT_SET_PARAM, "sch.component.set_param", "Set Component Paramete
         Ok(json!({"sheet": si, "id": id.0, "designator": c.designator, "name": name, "value": coppercraft_model::params::value_of(c, &name), "visible": visible}))
     });
 
-cmd!(SCH_COMPONENT_SET_PIN, "sch.component.set_pin", "Show Or Hide Pin", "Hide or show one pin of a placed schematic part, as the eye in the Pins list of its Properties does. Name the part by `sheet` and `id` or by `designator`, and the pin by its number `pin`. A hidden pin is not drawn but stays in the netlist; only this placed part changes, not its library part.", edits: true,
+cmd!(SCH_COMPONENT_SET_PIN, "sch.component.set_pin", "Show Or Hide Pin", "Hide or show one pin of a placed schematic part, as the eye in the Pins list of its Properties does. Name the part by `sheet` and `id` or by `designator`, and the pin by its number `pin`. A hidden pin is not drawn but still joins by name, except that on a sheet made here a name of only digits joins no net; only this placed part changes, not its library part.", edits: true,
     example: json!({"designator": "U1", "pin": "8", "hidden": true}),
     run: |s, v| {
         #[derive(Deserialize)]

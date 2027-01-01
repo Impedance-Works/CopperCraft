@@ -198,9 +198,14 @@ pub(super) fn name_in(p: &egui::Painter, xf: &Xf, font: &coppercraft_model::pcb:
 
 /// Draw a port in `style`: its outline and its name.
 pub fn port(p: &egui::Painter, xf: &Xf, port: &sch::Port, style: &sch::Style) {
-    let outline: Vec<Pos2> = port.shape().iter().map(|q| xf.p(*q)).collect();
+    port_with(p, xf, port, style, None);
+}
+
+/// [`port`] with the end a wire meets (`true` at its `at` end, `false` at its far end).
+pub fn port_with(p: &egui::Painter, xf: &Xf, port: &sch::Port, style: &sch::Style, wire_end: Option<bool>) {
+    let outline: Vec<Pos2> = port.shape_with(wire_end).iter().map(|q| xf.p(*q)).collect();
     p.add(Shape::convex_polygon(outline, fill_rgb(style.fill.unwrap_or(PORT_FILL)), Stroke::new(1.0 + glow_px(), rgb(style.color.unwrap_or(PORT_LINE)))));
-    let (at, angle, anchor) = port.text_place(look::TEXT_GAP);
+    let (at, angle, anchor) = port.text_place_with(wire_end, look::TEXT_GAP);
     name_in(p, xf, &port.font.face, sch::LabelPlace { text: port.name.clone(), at, anchor: (anchor, 0.5), size: port.font.height(), angle, flipped: false }, rgb(port.text_color.unwrap_or(PORT_TEXT)));
 }
 
@@ -295,6 +300,7 @@ pub(super) fn sheet_items(
     let clip = p.clip_rect().expand(margin);
     let view: coppercraft_model::geom::Rect = [xf.world(clip.left_top()), xf.world(clip.right_bottom())].into_iter().collect();
     let colors = if highlight_ids.is_none() { cache.colors.as_ref() } else { None };
+    let scopes: [&[coppercraft_model::Param]; 2] = [&sheet.params, &cache.scope];
     no_erc_items(p, xf, cache, sheet, &view, highlight_ids);
     for idx in harness_look::draw_order(&sheet.items) {
         let item = &sheet.items[idx];
@@ -321,7 +327,7 @@ pub(super) fn sheet_items(
             sch::Kind::NoErc { at, violation } => no_erc(p, xf.p(*at), xf.len(NO_ERC_R), violation.is_some(), 1.5),
             sch::Kind::NetLabel(l) => net_label_in(p, xf, l, rgb(item.style.color.unwrap_or(NET_LABEL)), cache.bare_pin_lines.get(&item.id).copied()),
             sch::Kind::PowerPort(pp) => power_port_in(p, xf, pp, rgb(item.style.color.unwrap_or(POWER))),
-            sch::Kind::Port(port) => self::port(p, xf, port, &item.style),
+            sch::Kind::Port(port) => self::port_with(p, xf, port, &item.style, cache.port_wires.get(&item.id).copied()),
             sch::Kind::SheetSymbol(s) => {
                 let r = egui::Rect::from_two_pos(xf.p(s.at), xf.p(s.at + coppercraft_model::geom::pt(s.size.x, -s.size.y)));
                 p.rect(r, 0.0, fill_rgb(SHEET_FILL), Stroke::new(1.0 + glow_px(), rgb(SHEET_LINE)), egui::StrokeKind::Middle);
@@ -339,9 +345,9 @@ pub(super) fn sheet_items(
                 }
             }
             sch::Kind::HarnessConnector(c) => harness_connector(p, xf, c, cache.harness.get(&item.id), &sheet.system_font),
-            sch::Kind::Text(t) => free_text(p, xf, t, &coppercraft_model::params::special(&t.text, &[&sheet.params]), rgb(item.style.color.unwrap_or(DESIGNATOR))),
-            sch::Kind::Shape(s) => sheet_shape(p, xf, s, &sheet.params),
-            sch::Kind::Component(c) => component(p, xf, c, cache.labels.get(idx).cloned().flatten().unwrap_or_else(|| sch::component_labels(c)), &sheet.system_font),
+            sch::Kind::Text(t) => free_text(p, xf, t, &coppercraft_model::params::special(&t.text, &scopes), rgb(item.style.color.unwrap_or(DESIGNATOR))),
+            sch::Kind::Shape(s) => sheet_shape(p, xf, s, &scopes),
+            sch::Kind::Component(c) => component_with(p, xf, c, cache.labels.get(idx).cloned().flatten().unwrap_or_else(|| sch::component_labels(c)), &sheet.system_font, &scopes),
             sch::Kind::TextFrame(f) => text_frame(p, xf, f),
             sch::Kind::Image(m) => picture(p, xf, m),
             sch::Kind::ParameterSet(ps) => {
@@ -462,7 +468,7 @@ pub(super) fn pin_line(p: &egui::Painter, a: Pos2, b: Pos2, s: Stroke) {
 
 /// A drawing shape placed on a sheet: blue outline, pale fill only when `filled` (a symbol's
 /// shapes use the body colours instead, see [`shape`]). `=Name` text shows that one of `params`.
-fn sheet_shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape, params: &[coppercraft_model::Param]) {
+fn sheet_shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape, scopes: &[&[coppercraft_model::Param]]) {
     let line = |w: Coord| xf.stroke(w, 1.0, rgb(DRAWING));
     let open = |pts: &[Point], w: Coord| sheet_line(p, pts.iter().map(|q| xf.p(*q)), false, line(w));
     let ring = |pts: Vec<Point>, w: Coord, filled: bool| {
@@ -484,7 +490,7 @@ fn sheet_shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape, params: &[coppercraft
             *centre + coppercraft_model::geom::pt((radius.x as f64 * t.cos()) as Coord, (radius.y as f64 * t.sin()) as Coord)
         }).collect(), *width, *filled),
         sch::Shape::Text(t) => {
-            let t = sch::Text { text: coppercraft_model::params::special(&t.text, &[params]), ..t.clone() };
+            let t = sch::Text { text: coppercraft_model::params::special(&t.text, scopes), ..t.clone() };
             shape(p, xf, &sch::Shape::Text(t), sch::Style::default(), &|q| q, 0.0, "");
         }
     }
@@ -695,12 +701,28 @@ pub(super) fn shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape, style: sch::Styl
 
 /// `pins` is the sheet's system font, which pin names and numbers are drawn in.
 pub(super) fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component, labels: (sch::LabelPlace, Option<sch::LabelPlace>), pins: &sch::Font) {
+    component_with(p, xf, c, labels, pins, &[]);
+}
+
+fn component_with(p: &egui::Painter, xf: &Xf, c: &sch::Component, labels: (sch::LabelPlace, Option<sch::LabelPlace>), pins: &sch::Font, scopes: &[&[coppercraft_model::Param]]) {
     let f = |q: Point| c.placement.apply(q);
     for (i, s) in c.symbol.shapes.iter().enumerate() {
         // The designator and comment are placed by `sch::component_labels`, clear of the pins.
-        if !matches!(s, sch::Shape::Text(t) if t.text.contains(".Designator")) {
-            shape(p, xf, s, c.symbol.style(i), &f, c.placement.rotation, &c.designator);
+        if matches!(s, sch::Shape::Text(t) if t.text.contains(".Designator")) {
+            continue;
         }
+        let resolved = match s {
+            sch::Shape::Text(t) => {
+                let mut all = vec![&c.params[..]];
+                all.extend_from_slice(scopes);
+                sch::Shape::Text(sch::Text { text: coppercraft_model::params::special(&t.text, &all), ..t.clone() })
+            }
+            other => other.clone(),
+        };
+        shape(p, xf, &resolved, c.symbol.style(i), &f, c.placement.rotation, &c.designator);
+    }
+    if c.symbol.pins.is_empty() && c.symbol.shapes.is_empty() {
+        shape(p, xf, &sch::empty_symbol_shape(), sch::Style::default(), &f, c.placement.rotation, &c.designator);
     }
     let hidden_too = SHOW_HIDDEN_PINS.load(std::sync::atomic::Ordering::Relaxed);
     for pin in c.symbol.pins.iter().filter(|pin| (!pin.hidden || hidden_too) && (pin.part == 0 || pin.part == c.part)) {

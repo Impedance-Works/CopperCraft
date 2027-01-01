@@ -1224,6 +1224,13 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
     let mut reference = crate::sch::sheet(&mut scratch, doc, file, &mut vec![]);
     // As the import did: a path to another folder is not in the project, and is no edit.
     coppercraft_model::altium_link::plain_symbols(&mut reference, &BTreeMap::new());
+    let older = (1..crate::sch::SPECIAL_REV).contains(&sheet.imported);
+    let adjusted = older.then(|| {
+        let mut s = sheet.clone();
+        crate::sch::sheet_specials(&mut s, &reference, imported);
+        s
+    });
+    let sheet = adjusted.as_ref().unwrap_or(sheet);
     report.warnings.extend(sheet_warnings(file, sheet));
     let key = |it: &Item| match &it.origin {
         Some(Origin { file: f, stream, index }) if f == file => Some((stream.clone(), *index as usize)),

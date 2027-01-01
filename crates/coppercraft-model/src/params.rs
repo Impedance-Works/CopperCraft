@@ -98,7 +98,20 @@ pub fn reference_name(value: &str) -> Option<&str> {
 pub fn special(text: &str, scopes: &[&[Param]]) -> String {
     let Some(n) = reference_name(text) else { return text.to_string() };
     // Altium stores `*` for the fields it fills in when it prints, so that is not a value.
-    scopes.iter().find_map(|s| param(s, n)).filter(|v| *v != "*").map(str::to_string).or_else(|| live(n)).unwrap_or_else(|| "*".into())
+    scopes.iter().find_map(|s| s.iter().find(|p| p.name.eq_ignore_ascii_case(n) && p.value != "*")).map(|p| p.value.clone()).or_else(|| live(n)).unwrap_or_else(|| "*".into())
+}
+
+/// The parameters a sheet's text can show besides its own: the project's, then the document and
+/// project names Altium fills in for `=DocumentName` and `=ProjectName`.
+pub fn project_scope(project: &crate::Project, sheet: &crate::sch::Sheet) -> Vec<Param> {
+    let mut out = project.params.clone();
+    let project_name = if project.name.is_empty() { String::new() } else { format!("{}.PrjPcb", project.name) };
+    for (name, value) in [("DocumentName", sheet.file.as_str()), ("ProjectName", project_name.as_str())] {
+        if !value.is_empty() && !out.iter().any(|p| p.name.eq_ignore_ascii_case(name) && p.value != "*") {
+            out.push(Param { name: name.into(), value: value.into() });
+        }
+    }
+    out
 }
 
 /// The special strings Altium fills in when it prints: `CurrentDate` and `CurrentTime`, where this

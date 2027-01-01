@@ -337,6 +337,8 @@ impl Shell {
 
     /// The sheet's Properties.
     pub(super) fn sheet_panel(&mut self, ui: &mut Ui) {
+        // Shown while nothing is selected: a package waiting for its pinout goes with the selection.
+        self.pn.generic_pick = None;
         let mut run: Run = vec![];
         rows::body(ui, |ui| self.sheet_rows(ui, &mut run));
         for (id, params) in run {
@@ -426,13 +428,14 @@ impl Shell {
     /// Units, the grid and what points snap to: editor preferences, not part of the design.
     fn sheet_grid_rows(&mut self, ui: &mut Ui) {
         let mm = self.units_mm;
+        let mut saved = Ok(());
         if let Some(mm) = rows::row(ui, "Units", "", |ui| rows::segmented(ui, ui.available_width(), mm, &[(true, "mm", "Millimetres"), (false, "mil", "Thousandths of an inch")])) {
             self.units_mm = mm;
+            saved = prefs::set_units(mm);
         }
         if let Some(nm) = self.step_row(ui, "Grid", "Snap Grid", prefs::sheet_grid(), prefs::SHEET_STEPS) {
             self.vw_set_grid(nm);
         }
-        let mut saved = Ok(());
         if let Some(on) = rows::toggle(ui, "Show grid", "Draw the grid lines on sheets (Visible Grid)", prefs::sheet_grid_visible()) {
             saved = prefs::set_sheet_grid_visible(on);
         }

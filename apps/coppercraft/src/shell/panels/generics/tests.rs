@@ -153,3 +153,13 @@ fn a_search_fills_package_and_value_once_and_a_hand_choice_stays() {
     assert_eq!(chosen_id(&s.session, &s.pn.generic, cap).as_deref(), Some("CAP-0402"));
     assert_eq!(s.pn.generic.values.get("Capacitor").map(String::as_str), Some("100n"));
 }
+
+#[test]
+fn a_pick_in_the_list_follows_the_package_it_is_changed_to() {
+    let (_ctx, mut s) = shell();
+    let res = generics::by_name("Resistor").unwrap();
+    s.pn_place("RES-0603".into());
+    assert_eq!(s.pn.lib_pick.as_deref(), Some("RES-0603"));
+    s.generic_pick_package(res, "RES-0603", "0805 (2012 metric)");
+    assert_eq!(s.pn.lib_pick.as_deref(), Some("RES-0805"), "the picked part of the list is the new package");
+}

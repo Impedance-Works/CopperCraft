@@ -18,7 +18,7 @@ A KiCad project, schematic, board or rules file over 1 GB is refused before it i
 
 Starting from an Altium design: `project.import_altium {"path": "design.PrjPcb"}` (or one .SchDoc/.PcbDoc) loads it
 as the open project, then `project.save {"path": "design.ccprj"}` (an imported project has no path yet, so give one). From a shell: `coppercraft-cli convert design.PrjPcb out/`. Board parts take their
-parameters from the schematic part with the same designator (a PcbDoc holds only the comment and description). The import fills no library: its
+parameters from the schematic part with the same designator (the comment, description and footprint parameters a PcbDoc itself holds are kept). The import fills no library: its
 `warnings` names the parts missing, and after `project.save`, `library.import.altium {"files": "design.PrjPcb"}` adds them (in the app: File > Import > Altium Library...).
 `warnings` also names each imported Altium net with both a power port and a port (or the sheet entry made from it) on one sheet that the board puts on more than one net, where Altium kept it apart (one line over five), saying to rename that power port or remove the port. A net no board pad can tell, or an import with no board, gives one line in `info` instead.
 When the Altium files change after the import (someone goes on in Altium), `project.altium_changes {}` says so: `state` is `same`, `changed`,
@@ -37,9 +37,10 @@ Vias and pads keep the sides Altium leaves bare of solder mask, and go back the 
 Regions and fills that Altium leaves bare of mask, or puts paste on, come in with an area on the solder mask or paste layer beside them. It is an object of its own:
 moving, turning, mirroring or copying the copper takes it along (edit.move, pcb.drag, edit.rotate, edit.mirror, edit.copy, edit.duplicate), but edit.delete and edit.align do not, so list both there. Deleting it covers the copper in Altium too; a change to its shape is not written back.
 Where the solder mask or paste rule is switched off in Altium, each pad keeps the expansion Altium last worked out as its own, and `warnings` says so.
-Polygon pours keep Altium's stored fill, and their neck width as the pour's `min_width`. A hatched polygon, or one that does not pour over
+Polygon pours keep Altium's stored fill (also where the file keeps it only as shape-based regions), and their neck width as the pour's `min_width`. A hatched polygon's copper is its hatching lines, each at its own width, and is kept as its fill too. A hatched polygon, or one that does not pour over
 its own net, is named in `warnings`: its copper is right as imported, but `pcb.pour.repour` fills it solid and joins its net. A repour leaves out pieces below the smallest island the polygon has in Altium
 (`min_island_mm2` in the settings of `pcb.pour.set`; 0 keeps all), and the dead copper of a No Net polygon set to remove it. The smallest island goes back to Altium when exported, for new and edited pours. Internal planes have none, so they are filled from the plane rules, keeping
 every copper neck as Altium does (also on repour). `info` in the result lists notes that need no action, such as how many planes were filled.
 A hidden pin joins the net in its Altium Connect To setting (`hidden_net` on the pin), else the net of its own name.
+Sheets imported from Altium or KiCad keep that rule (told from what a saved project holds: `imported` above 0 on the sheet, the origin of one of its objects, or KiCad net scope). On a sheet made in CopperCraft, a hidden pin whose name is only digits, such as `1`, joins no net by its name, so `sch.erc` reports it unconnected unless it is marked no-connect.
 A project imported by an older version keeps the pin's own name: import it again to get the setting.

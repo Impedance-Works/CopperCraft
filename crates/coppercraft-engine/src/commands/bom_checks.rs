@@ -145,7 +145,7 @@ fn other_footprints(s: &Session, project: &Project, board: Option<&Board>, rows:
     let index = Index::new(&design);
     let parts = Parts::new(&design, &index, board);
     swapped.into_iter().filter_map(|(l, alt)| {
-        let placed = board.and_then(|b| b.components.get(l.index));
+        let placed = board.and_then(|b| l.index.and_then(|i| b.components.get(i)));
         let sch = match placed {
             Some(c) => parts.of(c),
             None => design.project.sch_components().map(|(_, c)| c).find(|c| c.designator == l.designator),

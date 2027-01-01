@@ -124,9 +124,7 @@ pub(in crate::shell) fn finish_sheet(shell: &mut Shell, v: &mut View, sel: &[Sel
         return;
     }
     let Some((generic, _)) = generics::of_part(&comps[0].2.lib_ref) else { strip_rows(v); return };
-    if comps.len() != sel.len()
-        || comps.iter().any(|&(_, _, c)| generics::of_part(&c.lib_ref).is_none_or(|(g, _)| g.name != generic.name))
-    {
+    if comps.iter().any(|&(_, _, c)| generics::of_part(&c.lib_ref).is_none_or(|(g, _)| g.name != generic.name)) {
         strip_rows(v);
         return;
     }
@@ -152,6 +150,11 @@ pub(in crate::shell) fn finish_sheet(shell: &mut Shell, v: &mut View, sel: &[Sel
         (v.lists.pinouts, v.lists.pinout_tips) = pinouts(generic, pkg);
     } else if let Some(pkg) = common_package(&comps) {
         (v.lists.pinouts, v.lists.pinout_tips) = pinouts(generic, &pkg);
+    } else {
+        // Parts in different packages share no pinout list: choosing a package comes first.
+        for grp in v.groups.iter_mut().filter(|g| g.one == "Component") {
+            grp.rows.retain(|r| r.prop != "pinout");
+        }
     }
     if let [Sel::Sheet { sheet, id }] = *sel && comps.len() == 1 {
         let c = comps[0].2;

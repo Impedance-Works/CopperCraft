@@ -415,7 +415,7 @@ impl Shell {
             return;
         }
         if let (Run::Pours(board), "order", Some(Sel::Board { id, .. })) = (&g.run, set.prop.as_str(), one) {
-            let from = self.pour_rows(*board).iter().position(|r| r.id == id);
+            let from = self.session.project.boards.get(*board).and_then(|b| coppercraft_pour::pour_ids(b).iter().position(|i| i.0 == id));
             if let (Some(from), Some(to)) = (from, set.value.as_u64()) {
                 self.pour_move(*board, from, to as usize);
             }

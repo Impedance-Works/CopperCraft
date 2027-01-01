@@ -157,10 +157,17 @@ fn records(d: &PcbDoc) -> &[ap::PropRecord] {
 }
 
 /// The primitive stream and index record `r` is about.
-fn target(r: &ap::PropRecord) -> Option<(&'static str, u32)> {
+fn target(d: &PcbDoc, r: &ap::PropRecord) -> Option<(&'static str, u32)> {
     let of = r.get("PRIMITIVEOBJECTID")?;
-    let stream = ["Regions6", "Fills6", "Tracks6", "Arcs6"].into_iter().find(|s| crate::writeback::object_id(s).eq_ignore_ascii_case(&of))?;
-    Some((stream, r.get_i64("PRIMITIVEINDEX")?.try_into().ok()?))
+    let index: u32 = r.get_i64("PRIMITIVEINDEX")?.try_into().ok()?;
+    if of.eq_ignore_ascii_case("Region") {
+        if (index as usize) < d.regions().len() {
+            return Some(("Regions6", index));
+        }
+        return ((index as usize) < d.shape_regions().len()).then_some(("ShapeBasedRegions6", index));
+    }
+    let stream = ["Fills6", "Tracks6", "Arcs6"].into_iter().find(|s| crate::writeback::object_id(s).eq_ignore_ascii_case(&of))?;
+    Some((stream, index))
 }
 
 /// The free copper tracks of `b`, just read from `d`, that the file has more to say of than a track
@@ -168,7 +175,7 @@ fn target(r: &ap::PropRecord) -> Option<(&'static str, u32)> {
 /// Not the union of a length tuning pattern: that is looked after with the pattern.
 pub(crate) fn own_settings(d: &PcbDoc, b: &Board) -> Vec<OwnSettings> {
     let plain = |r: &ap::PropRecord| r.get("TYPE").as_deref() == Some("Mask") && MODES.iter().all(|m| r.get(m).is_none_or(|m| m.eq_ignore_ascii_case("None")));
-    let set: BTreeSet<u32> = records(d).iter().filter(|r| !plain(r)).filter_map(target).filter(|t| t.0 == "Tracks6").map(|t| t.1).collect();
+    let set: BTreeSet<u32> = records(d).iter().filter(|r| !plain(r)).filter_map(|r| target(d, r)).filter(|t| t.0 == "Tracks6").map(|t| t.1).collect();
     let tuned: BTreeSet<u32> = d.smart_unions().iter().filter(|r| crate::tuning::lanes_of(r) > 0).filter_map(crate::tuning::union_of).collect();
     let own = |i: &Item| {
         let o = i.origin.as_ref().filter(|o| o.stream == "Tracks6")?;
@@ -188,7 +195,7 @@ pub(crate) fn left_bare(d: &PcbDoc, b: &Board) -> (Vec<Bare>, Option<String>) {
     let mode = |r: &ap::PropRecord, k: usize| r.get(MODES[k]).filter(|m| !m.eq_ignore_ascii_case("None"));
     let open: Vec<_> = records(d).iter().enumerate().filter(|(_, r)| r.get("TYPE").as_deref() == Some("Mask") && (0..2).any(|k| mode(r, k).is_some()))
         // A keepout is not plotted, whatever its record says.
-        .filter(|(_, r)| target(r).is_none_or(|(s, i)| !crate::keepout::flagged(d, s, i as usize))).collect();
+        .filter(|(_, r)| target(d, r).is_none_or(|(s, i)| !crate::keepout::flagged(d, s, i as usize))).collect();
     if open.is_empty() {
         return Default::default();
     }
@@ -200,7 +207,7 @@ pub(crate) fn left_bare(d: &PcbDoc, b: &Board) -> (Vec<Bare>, Option<String>) {
     let last = d.copper_layers().len().max(2) as u8 - 1;
     let (mut out, mut lost) = (vec![], BTreeMap::<String, usize>::new());
     for (n, r) in open {
-        let Some(&(item, comp)) = target(r).and_then(|t| at.get(&t)) else {
+        let Some(&(item, comp)) = target(d, r).and_then(|t| at.get(&t)) else {
             *lost.entry(r.get("PRIMITIVEOBJECTID").unwrap_or_default().to_lowercase()).or_default() += 1;
             continue;
         };
@@ -228,7 +235,7 @@ pub(crate) fn left_bare(d: &PcbDoc, b: &Board) -> (Vec<Bare>, Option<String>) {
 
 /// The primitive whose opening is `i` in [`OPENINGS`].
 pub(crate) fn opens(d: &PcbDoc, i: usize) -> Option<(&'static str, usize)> {
-    target(records(d).get(i / 2)?).map(|(s, k)| (s, k as usize))
+    target(d, records(d).get(i / 2)?).map(|(s, k)| (s, k as usize))
 }
 
 /// Cover opening `i` with mask again, or leave its paste out.
