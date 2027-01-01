@@ -202,6 +202,12 @@ fn a_part_on_another_sheet_is_set_and_taken_back_in_the_same_undo_step() {
     let b = s.session.run("sch.place.part", p).expect("R2 places")["id"].as_u64().expect("an id");
     select(&mut s, sheet, &[a]);
     s.session.selection.push(Sel::Sheet { sheet: 1, id: b });
+    // Not numbered yet, so only the ids tell them apart.
+    for sh in &mut s.session.project.sheets {
+        for i in &mut sh.items {
+            if let sch::Kind::Component(c) = &mut i.kind { c.designator = "R?".into() }
+        }
+    }
     let before = s.session.project.clone();
     s.set_prop("mpn", json!("X1"));
     for (sheet, id) in [(sheet, a), (1, b)] {

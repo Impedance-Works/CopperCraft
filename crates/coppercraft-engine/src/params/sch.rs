@@ -198,6 +198,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("designators", Kind::Any, false, "Designator or list of designators of the parts to change."),
             p("sheet", Kind::Whole, false, "Sheet index of the parts."),
             p("ids", Kind::Any, false, "List of object ids to change; default none."),
+            p("items", Kind::Any, false, "List of {sheet, id} of the parts to change, on any sheets; default none."),
             p("mpn", Kind::Text, false, "Manufacturer part number to set; needed unless `clear` is true."),
             p("manufacturer", Kind::Text, false, "Manufacturer name to set; default unchanged, or cleared when the MPN changes."),
             p("lcsc", Kind::Text, false, "LCSC number to set; default unchanged, or cleared when the MPN changes."),

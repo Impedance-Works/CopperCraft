@@ -16,6 +16,8 @@ pub struct Suggestion {
     /// The id of the library part this number belongs to, when there is one.
     pub part: Option<String>,
     pub trust: Trust,
+    /// What it has better than the part states, as `Voltage 50V, more than 16V`.
+    pub better: Option<String>,
 }
 
 /// The manufacturer and MPN that the value, package and pinout of `part` decide, or why none does.
@@ -38,17 +40,20 @@ pub fn decided(part: &Part, value: &str) -> Result<(&'static str, String), &'sta
     Ok((manufacturer, mpn))
 }
 
-/// The MPNs known to fit `part` with `value`: the one they decide first, then library parts.
+/// The MPNs known to fit `part` with `value`: the one they decide first, then library parts, and
+/// last those with a better rating than the part states.
 pub fn suggest(library: &Library, part: &Part, value: &str) -> Vec<Suggestion> {
     let mut out: Vec<Suggestion> = vec![];
     if let Ok((manufacturer, mpn)) = decided(part, value) {
         let lcsc = lcsc::lcsc_for(&mpn).map(str::to_string);
-        out.push(Suggestion { mpn, manufacturer: manufacturer.to_string(), lcsc, description: String::new(), part: None, trust: Trust::Unverified });
+        out.push(Suggestion { mpn, manufacturer: manufacturer.to_string(), lcsc, description: String::new(), part: None, trust: Trust::Unverified, better: None });
     }
     if value.trim().is_empty() {
         return out;
     }
-    for p in library.parts.iter().filter(|p| !p.mpn.trim().is_empty() && fits(part, p) && value_fits(value, p) && (names(value, &p.mpn) || ratings_fit(part, value, p))) {
+    let fitting = || library.parts.iter().filter(|p| !p.mpn.trim().is_empty() && fits(part, p) && value_fits(value, p));
+    let exact = fitting().filter(|p| names(value, &p.mpn) || ratings_fit(part, value, p)).map(|p| (p, None));
+    for (p, better) in exact.chain(fitting().filter_map(|p| Some((p, Some(better_ratings(part, value, p)?))))) {
         let mpn = p.mpn.trim();
         match out.iter_mut().find(|x| x.mpn.eq_ignore_ascii_case(mpn)) {
             Some(known) if known.part.is_none() => {
@@ -64,6 +69,7 @@ pub fn suggest(library: &Library, part: &Part, value: &str) -> Vec<Suggestion> {
                 description: p.description.clone(),
                 part: Some(p.id.clone()),
                 trust: p.trust(),
+                better,
             }),
         }
     }
@@ -114,11 +120,15 @@ fn plain(rating: &str) -> String {
     }
 }
 
+/// The number of a [`plain`] rating in its base unit.
+fn rating_number(plain: &str) -> Option<f64> {
+    parse_value(plain.trim_end_matches(['%', 'v', 'w', 'f']), 'Ω').filter(|n| n.is_finite())
+}
+
 /// Whether two ratings are the same, however each is written: `100mW` is `0.1 W`.
 fn same_rating(a: &str, b: &str) -> bool {
     let (a, b) = (plain(a), plain(b));
-    let number = |s: &str| parse_value(s.trim_end_matches(['%', 'v', 'w', 'f']), 'Ω').filter(|n| n.is_finite());
-    a == b || matches!((number(&a), number(&b)), (Some(x), Some(y)) if (x - y).abs() <= 1e-6 * x.abs().max(y.abs()))
+    a == b || matches!((rating_number(&a), rating_number(&b)), (Some(x), Some(y)) if (x - y).abs() <= 1e-6 * x.abs().max(y.abs()))
 }
 
 /// Whether two parts state the same ratings, so that one MPN can be offered for both.
@@ -129,12 +139,41 @@ pub fn same_ratings(a: &[Param], b: &[Param]) -> bool {
     })
 }
 
-/// Whether `p` has each rating `part` states. One that only repeats the value, as the voltage of a
-/// regulator does, asks for nothing more.
+/// Whether `p` has the rating `own`. One that only repeats the value, as the voltage of a regulator
+/// does, asks for nothing more.
+fn rating_fits(name: &str, own: &str, value: &str, p: &Part) -> bool {
+    plain(own) == plain(value) || rating(&p.params, name).map_or_else(|| states(p, &plain(own)), |r| same_rating(own, r))
+}
+
+/// Whether `p` has each rating `part` states.
 fn ratings_fit(part: &Part, value: &str, p: &Part) -> bool {
-    RATINGS.iter().filter_map(|name| Some((name, rating(&part.params, name)?))).all(|(name, own)| {
-        plain(own) == plain(value) || rating(&p.params, name).map_or_else(|| states(p, &plain(own)), |r| same_rating(own, r))
-    })
+    RATINGS.iter().filter_map(|name| Some((name, rating(&part.params, name)?))).all(|(name, own)| rating_fits(name, own, value, p))
+}
+
+/// What `p` has better than `part` states, when it has all the rest as stated: a higher voltage or
+/// power, or a tighter tolerance. None when nothing is better or anything is worse or unknown.
+fn better_ratings(part: &Part, value: &str, p: &Part) -> Option<String> {
+    let unit = |s: &str| s.chars().last().filter(|c| !c.is_ascii_digit());
+    let mut better = vec![];
+    for name in RATINGS {
+        let Some(own) = rating(&part.params, name) else { continue };
+        if rating_fits(name, own, value, p) {
+            continue;
+        }
+        let has = rating(&p.params, name)?;
+        let (a, b) = (plain(own), plain(has));
+        if unit(&a).is_some_and(|u| unit(&b).is_some_and(|v| u != v)) {
+            return None;
+        }
+        let (a, b) = (rating_number(&a)?, rating_number(&b)?);
+        let word = match name {
+            "Voltage" | "Power" if b > a => "more",
+            "Tolerance" if b < a => "tighter",
+            _ => return None,
+        };
+        better.push(format!("{name} {has}, {word} than {own}"));
+    }
+    (!better.is_empty()).then(|| better.join("; "))
 }
 
 /// Whether the MPN the value decides has the ratings `part` states, as far as the starter parts
@@ -303,7 +342,7 @@ mod tests {
         let mut r = part("RES-0603");
         add(&mut r, "Tolerance", "5%");
         assert!(decided(&r, "10k").is_err(), "a 1 % resistor was suggested for a 5 % part");
-        assert!(offered(&r, "10k").is_empty(), "{:?}", offered(&r, "10k"));
+        assert!(suggest(&Library::default(), &r, "10k").iter().all(|x| x.better.is_some()), "only offered as a tighter one");
         r.params.retain(|q| q.name != "Tolerance");
         add(&mut r, "Tolerance", "1%");
         assert_eq!(decided(&r, "10.7k").ok().map(|x| x.1), Some("RC0603FR-0710K7L".to_string()));
@@ -312,6 +351,37 @@ mod tests {
         r.params.retain(|q| q.name != "Power");
         add(&mut r, "Power", "1W");
         assert!(decided(&r, "10k").is_err() && decided(&r, "10.7k").is_err(), "a 0603 resistor was suggested for 1 W");
+    }
+
+    #[test]
+    fn a_better_rating_is_listed_after_the_exact_ones_and_says_so() {
+        let add = |p: &mut Part, name: &str, value: &str| p.params.push(Param { name: name.into(), value: value.into() });
+        let better = |p: &Part, value: &str| suggest(&Library::default(), p, value).into_iter().map(|x| (x.mpn, x.better)).collect::<Vec<_>>();
+        let mut c = part("CAP-0603");
+        add(&mut c, "Voltage", "16V");
+        add(&mut c, "Dielectric", "X7R");
+        assert!(decided(&c, "100n").is_err(), "filling in by itself stays exact");
+        assert_eq!(better(&c, "100n"), [("GRM188R71H104KA93D".to_string(), Some("Voltage 50V, more than 16V".to_string()))]);
+        c.params.retain(|q| q.name != "Dielectric");
+        add(&mut c, "Dielectric", "C0G");
+        assert!(better(&c, "100n").is_empty(), "the dielectric must still match");
+
+        let mut r = part("RES-0603");
+        add(&mut r, "Tolerance", "5%");
+        assert_eq!(better(&r, "10k"), [("RC0603FR-0710KL".to_string(), Some("Tolerance 1%, tighter than 5%".to_string()))]);
+        add(&mut r, "Power", "1W");
+        assert!(better(&r, "10k").is_empty(), "better in one and worse in another");
+
+        // An exact one comes first, whatever the order in the library.
+        let mut lib = Library { base: 0, parts: vec![] };
+        for (mpn, volts) in [("BIG", "50V"), ("SAME", "16V"), ("SMALL", "10V")] {
+            let mut p = Part { id: mpn.into(), mpn: mpn.into(), ..part("CAP-0603") };
+            p.params = vec![Param { name: "Value".into(), value: "33n".into() }, Param { name: "Voltage".into(), value: volts.into() }];
+            lib.add([p]);
+        }
+        let mut c = part("CAP-0603");
+        add(&mut c, "Voltage", "16V");
+        assert_eq!(suggest(&lib, &c, "33n").iter().map(|x| x.mpn.as_str()).collect::<Vec<_>>(), ["SAME", "BIG"]);
     }
 
     #[test]

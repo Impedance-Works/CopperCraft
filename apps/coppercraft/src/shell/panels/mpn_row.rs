@@ -8,7 +8,6 @@ use coppercraft_model::sch;
 use egui::{Response, Ui};
 use solidcraft_theme::Tokens;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 
 const NO_SUGGESTION: &str = "No MPN is known for this value and package. Type one from your distributor.";
 
@@ -63,7 +62,8 @@ fn suggestion_text(s: &Value, on: bool) -> String {
     if on {
         head.push_str("  (in use)");
     }
-    if desc.is_empty() { head } else { format!("{head}\n{desc}") }
+    let lines = [head.as_str(), desc, s["better"].as_str().unwrap_or_default()];
+    lines.into_iter().filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
 }
 
 fn picked_value(s: &Value) -> Option<Value> {
@@ -135,30 +135,13 @@ pub(in crate::shell) fn picked(shell: &mut Shell, items: &[Sel], set: &Set) -> b
     if comps.is_empty() {
         return false;
     }
-    let p = match &set.value {
+    let mut p = match &set.value {
         Value::String(text) if !text.trim().is_empty() => json!({"mpn": text.trim()}),
         Value::String(_) | Value::Null => json!({"clear": true}),
         picked => picked.clone(),
     };
-    // Numbered parts go by designator so one call, and one undo, covers every sheet they are on.
-    let mut names: Vec<String> = vec![];
-    let mut ids: BTreeMap<usize, Vec<u64>> = BTreeMap::new();
-    for (sheet, id, c) in comps {
-        if c.designator.ends_with('?') {
-            ids.entry(sheet).or_default().push(id);
-        } else if !names.iter().any(|d| d.eq_ignore_ascii_case(c.designator.as_str())) {
-            names.push(c.designator.clone());
-        }
-    }
-    if !names.is_empty() {
-        let mut p = p.clone();
-        p["designators"] = json!(names);
-        shell.engine("sch.component.set_mpn", p);
-    }
-    for (sheet, ids) in ids {
-        let mut p = p.clone();
-        (p["sheet"], p["ids"]) = (json!(sheet), json!(ids));
-        shell.engine("sch.component.set_mpn", p);
-    }
+    // One call, and so one undo step, whatever sheets they are on.
+    p["items"] = comps.iter().map(|&(sheet, id, _)| json!({"sheet": sheet, "id": id})).collect();
+    shell.engine("sch.component.set_mpn", p);
     true
 }
