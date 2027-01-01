@@ -243,7 +243,8 @@ cmd!(SCH_SHEET_SYMBOL, "sch.place.sheet_symbol", "Sheet Symbol", "Place a sheet 
         let rows = entries.iter().filter(|e| e.side == sch::Side::Left).count().max(entries.iter().filter(|e| e.side == sch::Side::Right).count());
         let given_size = a.size.map(P::pt);
         if let Some(p) = given_size && (p.x <= 0 || p.y <= 0) { return Err(Error::Refused("the symbol's `size` must be more than 0 both ways".into())); }
-        let size = given_size.unwrap_or_else(|| pt(mil(2000.0), mil((200.0 * (rows as f64 + 1.0)).max(800.0))));
+        let reach = |upright: bool| entries.iter().filter(|e| matches!(e.side, sch::Side::Left | sch::Side::Right) == upright).map(|e| e.offset).max().unwrap_or(0);
+        let size = given_size.unwrap_or_else(|| pt(mil(2000.0).max(reach(false)), mil((200.0 * (rows as f64 + 1.0)).max(800.0)).max(reach(true))));
         for e in &entries {
             let limit = if matches!(e.side, sch::Side::Left | sch::Side::Right) { size.y } else { size.x };
             if e.offset < 0 || e.offset > limit { return Err(Error::Refused(format!("entry {}: offset is outside the symbol (0 to {limit} nm)", e.name))); }
@@ -1151,5 +1152,19 @@ mod tests {
         s.run("sch.place.port", json!({"sheet": 2, "at": [0, 0], "name": "SDA", "io": "input"})).unwrap();
         let r = s.run("sch.design.create_symbol_from_sheet", json!({"sheet": 0, "at": ["3000mil", "3000mil"], "child_sheet": "Other"})).unwrap();
         assert_eq!(r["entries"], 1);
+    }
+
+    #[test]
+    fn a_sheet_symbol_without_size_grows_to_fit_its_entries() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+        let r = s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": [0, 0], "name": "Sub", "file": "Sub.ccsch", "entries": [
+            {"name": "BOT", "side": "bottom", "offset": "2500mil"},
+            {"name": "LOW", "side": "left", "offset": "1500mil"},
+        ]})).unwrap();
+        let item = s.project.sheets[0].items.iter().find(|i| i.id.0 == r["id"].as_u64().unwrap()).unwrap();
+        let sch::Kind::SheetSymbol(ss) = &item.kind else { panic!() };
+        assert!(ss.size.x >= coppercraft_model::geom::mil(2500.0), "{:?}", ss.size);
+        assert!(ss.size.y >= coppercraft_model::geom::mil(1500.0), "{:?}", ss.size);
     }
 }
