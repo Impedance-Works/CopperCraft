@@ -220,6 +220,26 @@ fn a_footprint_keepout_does_not_take_the_kinds_of_a_board_keepout_with_its_id() 
     assert!(!inside(stored(&b, pour), pt(mm(13.0), mm(5.0))), "the part's keepout keeps the pour out");
 }
 
+// Copies of one footprint keep its item ids, and so the kinds recorded for their keepout.
+#[test]
+fn copies_of_a_footprint_keepout_keep_its_kinds() {
+    use coppercraft_model::pcb::{Component, Footprint, KeepOutKinds, KeptOut};
+    let square = coppercraft_geom::Polygon::new(vec![pt(mm(0.0), mm(4.0)), pt(mm(2.0), mm(4.0)), pt(mm(2.0), mm(6.0)), pt(mm(0.0), mm(6.0))]);
+    let kind = Kind::Region { layer: Layer::Copper(0), polygon: square, kind: RegionKind::KeepOut };
+    let mut b = plain();
+    let pour = add_pour(&mut b, Layer::Copper(0), Some(NetId(0)), pt(0, 0), pt(mm(20.0), mm(10.0)));
+    track(&mut b, Layer::Copper(0), Some(NetId(0)), pt(mm(1.0), mm(1.0)), pt(mm(19.0), mm(1.0)), mm(0.2));
+    let id = next_id(&b);
+    b.keepout_kinds = vec![KeepOutKinds { id, kinds: vec![KeptOut::Via] }];
+    let footprint = Footprint { name: "MOD".into(), items: vec![Item { id, origin: None, net: None, kind }], ..Default::default() };
+    for (i, (designator, x)) in [("U1", 2.0), ("U2", 12.0)].into_iter().enumerate() {
+        b.components.push(Component { id: Id(id.0 + 1 + i as u64), origin: None, designator: designator.into(), placement: coppercraft_model::geom::BoardPlacement { at: pt(mm(x), 0), ..Default::default() }, footprint: footprint.clone(), params: vec![], unique_id: String::new(), locked: false, part: String::new() }.into());
+    }
+    repour_all(&mut b).unwrap();
+    assert!(inside(stored(&b, pour), pt(mm(3.0), mm(5.0))), "the first part's keepout lets the pour through");
+    assert!(inside(stored(&b, pour), pt(mm(13.0), mm(5.0))), "the second part's keepout lets the pour through");
+}
+
 #[test]
 fn narrow_sliver_is_removed() {
     // A pour 10 x 10 mm on net A with a B track running 0.4 mm inside its top edge: the strip
