@@ -181,7 +181,10 @@ impl Shell {
             },
             "edit.paste_special" | "edit.paste_array" => match self.board_clip() {
                 Some(_) => self.bpaste.win = Some(if command == "edit.paste_special" { Win::Special } else { Win::Array }),
-                None => self.messages.push("Paste: copy something on the board first (select it and press Ctrl+C)".into()),
+                None => {
+                    let copy = self.keys.shortcut_or("edit.copy", self.context(), "Ctrl+C");
+                    self.messages.push(format!("Paste: copy something on the board first (select it and press {copy})"));
+                }
             },
             _ => return false,
         }

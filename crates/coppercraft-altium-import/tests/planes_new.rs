@@ -348,6 +348,28 @@ fn the_origin_and_the_names_of_the_dielectrics_are_in_a_new_file() {
     assert_eq!((origin(&back), gaps(&back)), (pt(nm(1250), -nm(300)), gaps(&p)));
 }
 
+/// The names of the solder masks and the mechanical layers come back too.
+#[test]
+fn mask_and_mechanical_layer_names_are_in_a_new_file() {
+    let mut p = read(folder("names").path(), &original());
+    let mut n = 0;
+    for l in p.boards[0].stack.layers.iter_mut() {
+        if matches!(l.kind, StackKind::SolderMask) {
+            n += 1;
+            l.name = format!("Resist {n}");
+        }
+    }
+    p.boards[0].mechanical_names.insert(1, "Assembly".into());
+    p.boards[0].mechanical_names.insert(17, "Panel marks".into());
+    let (doc, _, back) = there_and_back("names-back", &p);
+    let named = |p: &Project| p.boards[0].stack.layers.iter().filter(|l| l.kind == StackKind::SolderMask).map(|l| l.name.clone()).collect::<Vec<_>>();
+    assert_eq!(named(&back), named(&p));
+    assert_eq!(back.boards[0].mechanical_names, p.boards[0].mechanical_names);
+    let row = |id: &str| doc.board().unwrap().get(id);
+    assert_eq!((row("LAYER37NAME").as_deref(), row("LAYER38NAME").as_deref()), (Some("Resist 1"), Some("Resist 2")));
+    assert_eq!(row("LAYER57NAME").as_deref(), Some("Assembly"));
+}
+
 /// The board as if made here: its second plane has a pour of GND and one of VCC on it, the first none.
 fn made(name: &str) -> Project {
     let mut p = read(folder(name).path(), &original());

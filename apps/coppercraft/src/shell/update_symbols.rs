@@ -1,8 +1,8 @@
 //! Placed parts brought up to date with their library, through the Review Changes
 //! dialog (eco.rs): Update Symbols From Libraries, Update From PCB Libraries, Update Footprint
-//! From Library, and the offer after a footprint is saved. The comparison and the change are
-//! library.update_symbols and pcb.tools.update_footprint_from_library; here their answers become
-//! the lines of the list.
+//! From Library, and the offer after a part or footprint is saved. The comparison and the change
+//! are library.update_symbols, pcb.tools.update_footprint_from_library and library.update_placed;
+//! here their answers become the lines of the list.
 
 use super::eco::Line;
 use super::Shell;
@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 pub const COMMAND: &str = "sch.tools.update_from_libraries";
 const FOOTPRINTS: &str = "pcb.tools.update_footprint_from_library";
+const UPDATE_PLACED: &str = "library.update_placed";
 
 /// What the change order updates.
 #[derive(Clone)]
@@ -19,6 +20,8 @@ pub enum Job {
     Symbols(Option<Vec<String>>),
     /// The footprints of these board parts (board, designator): from `part`, else each from its own.
     Footprints { part: Option<String>, placed: Vec<(usize, String)> },
+    /// Everything placed from a saved part: its symbols on the sheets and footprints on the board.
+    Saved { part: String, symbols: Vec<String>, placed: Vec<(usize, String)> },
 }
 
 /// What can be left out of the update on its own: one component, or for a footprint chosen on the
@@ -66,10 +69,16 @@ impl LibraryUpdate {
     }
 
     fn command_allowing(&self, allow: bool) -> (&'static str, Value) {
-        let on = self.targets.iter().filter(|t| t.on);
+        let on: Vec<&Target> = self.targets.iter().filter(|t| t.on).collect();
+        let pins = allow && !self.wiring().is_empty();
         match &self.job {
-            Job::Symbols(_) => ("library.update_symbols", json!({"designators": on.map(|t| &t.name).collect::<Vec<_>>(), "apply": true, "allow_pin_changes": allow && !self.wiring().is_empty()})),
-            Job::Footprints { part, .. } => (FOOTPRINTS, footprints(part.as_deref(), on.flat_map(|t| &t.placed), false)),
+            Job::Symbols(_) => ("library.update_symbols", json!({"designators": on.iter().map(|t| &t.name).collect::<Vec<_>>(), "apply": true, "allow_pin_changes": pins})),
+            Job::Footprints { part, .. } => (FOOTPRINTS, footprints(part.as_deref(), on.iter().flat_map(|t| &t.placed), false)),
+            Job::Saved { part, symbols, .. } => {
+                let designators: Vec<&str> = on.iter().filter(|t| symbols.contains(&t.name)).map(|t| t.name.as_str()).collect();
+                let placed: Vec<Value> = on.iter().flat_map(|t| &t.placed).map(|(board, d)| json!({"board": board, "designator": d})).collect();
+                (UPDATE_PLACED, json!({"part": part, "designators": designators, "placed": placed, "apply": true, "allow_pin_changes": pins}))
+            }
         }
     }
 }
@@ -146,7 +155,15 @@ fn footprint_lines(e: &Value, d: &str) -> Vec<Line> {
     out.extend(list(e, "pads_removed").map(|p| line("Remove Pad", format!("{d}.{p}"), "")));
     out.extend(list(e, "pads_added").map(|p| line("Add Pad", format!("{d}.{p}"), "")));
     for p in e["pads_changed"].as_array().into_iter().flatten() {
-        out.push(line("Change Pad", format!("{d}.{}", text(&p["pad"])), list(p, "changes").collect::<Vec<_>>().join(", ")));
+        let object = format!("{d}.{}", text(&p["pad"]));
+        let details: Vec<&str> = list(p, "details").collect();
+        if details.is_empty() {
+            out.push(line("Change Pad", object, list(p, "changes").collect::<Vec<_>>().join(", ")));
+        } else {
+            for detail in details {
+                out.push(line("Change Pad", object.clone(), detail));
+            }
+        }
     }
     out.extend(flagged(e, "Change Footprint", d, &[("graphics_changed", "silkscreen or other drawing"), ("bodies_changed", "3D body"), ("model_added", "3D model")]));
     let new = e["new_footprint"].as_str();
@@ -160,30 +177,20 @@ fn footprint_lines(e: &Value, d: &str) -> Vec<Line> {
     out
 }
 
-/// The list, its warnings and the targets, or why there is none.
-pub type Found = Result<(Vec<Line>, Vec<String>, LibraryUpdate), String>;
-
-/// The list, warnings and targets for `job`, from the engine's preview. Changes nothing.
-pub fn preview(s: &mut Session, job: &Job) -> Found {
-    let (id, params) = match job {
-        Job::Symbols(d) => ("library.update_symbols", json!({"designators": d})),
-        Job::Footprints { part, placed } => (FOOTPRINTS, footprints(part.as_deref(), placed.iter(), true)),
-    };
-    let v = s.run(id, params).map_err(|e| e.to_string())?;
-    let mut targets: Vec<(Target, Vec<Line>)> = vec![];
-    for e in v["changes"].as_array().into_iter().flatten() {
+/// Add the lines and targets for one engine answer's `changes`.
+fn collect_changes(s: &Session, targets: &mut Vec<(Target, Vec<Line>)>, changes: &Value, symbols: bool) {
+    for e in changes.as_array().into_iter().flatten() {
         let d = text(&e["designator"]);
-        let (name, placed, (lines, wiring)) = match job {
-            Job::Symbols(_) => (d.to_string(), None, symbol_lines(e)),
-            Job::Footprints { .. } => {
-                let board = e["board"].as_u64().unwrap_or(0) as usize;
-                let shown = match s.project.boards.get(board) {
-                    Some(b) if s.project.boards.len() > 1 => format!("{d} on {}", b.name),
-                    _ => d.to_string(),
-                };
-                let lines = footprint_lines(e, &shown);
-                (e["schematic_part"].as_str().map_or(shown, |p| format!("{p} on the schematic")), Some((board, d.to_string())), (lines, false))
-            }
+        let (name, placed, (lines, wiring)) = if symbols {
+            (d.to_string(), None, symbol_lines(e))
+        } else {
+            let board = e["board"].as_u64().unwrap_or(0) as usize;
+            let shown = match s.project.boards.get(board) {
+                Some(b) if s.project.boards.len() > 1 => format!("{d} on {}", b.name),
+                _ => d.to_string(),
+            };
+            let lines = footprint_lines(e, &shown);
+            (e["schematic_part"].as_str().map_or(shown, |p| format!("{p} on the schematic")), Some((board, d.to_string())), (lines, false))
         };
         let i = targets.iter().position(|(t, _)| t.name == name).unwrap_or_else(|| {
             targets.push((Target { name, placed: vec![], wiring: false, on: true }, vec![]));
@@ -199,10 +206,46 @@ pub fn preview(s: &mut Session, job: &Job) -> Found {
             }
         }
     }
+}
+
+/// The list, its warnings and the targets, or why there is none.
+pub type Found = Result<(Vec<Line>, Vec<String>, LibraryUpdate), String>;
+
+/// The list, warnings and targets for `job`, from the engine's preview. Changes nothing.
+pub fn preview(s: &mut Session, job: &Job) -> Found {
+    let (id, params) = match job {
+        Job::Symbols(d) => ("library.update_symbols", json!({"designators": d})),
+        Job::Footprints { part, placed } => (FOOTPRINTS, footprints(part.as_deref(), placed.iter(), true)),
+        Job::Saved { part, symbols, placed } => {
+            let placed: Vec<Value> = placed.iter().map(|(b, d)| json!({"board": b, "designator": d})).collect();
+            (UPDATE_PLACED, json!({"part": part, "designators": symbols, "placed": placed, "apply": false}))
+        }
+    };
+    let v = s.run(id, params).map_err(|e| e.to_string())?;
+    let mut targets: Vec<(Target, Vec<Line>)> = vec![];
+    match job {
+        Job::Symbols(_) => collect_changes(s, &mut targets, &v["changes"], true),
+        Job::Footprints { .. } => collect_changes(s, &mut targets, &v["changes"], false),
+        Job::Saved { .. } => {
+            for (key, symbols) in [("symbols", true), ("footprints", false)] {
+                if let Some(changes) = v.get(key).and_then(|x| x.get("changes")) {
+                    collect_changes(s, &mut targets, changes, symbols);
+                }
+            }
+        }
+    }
     targets.sort_by(|(a, _), (b, _)| (a.name.len(), &a.name).cmp(&(b.name.len(), &b.name)));
-    let mut notes: Vec<String> = list(&v, "warnings").map(String::from).collect();
-    let mut missing: Vec<&str> = list(&v, "missing_parts").collect();
-    missing.extend(v["missing"].as_array().into_iter().flatten().filter(|m| m["chosen_part"].is_null() && m["parts"].is_null()).map(|m| text(&m["designator"])));
+    let subjects: Vec<&Value> = match job {
+        Job::Saved { .. } => ["symbols", "footprints"].iter().filter_map(|k| v.get(*k)).collect(),
+        _ => vec![&v],
+    };
+    let mut notes: Vec<String> = vec![];
+    let mut missing: Vec<&str> = vec![];
+    for sub in subjects {
+        notes.extend(list(sub, "warnings").map(String::from));
+        missing.extend(list(sub, "missing_parts"));
+        missing.extend(sub["missing"].as_array().into_iter().flatten().filter(|m| m["chosen_part"].is_null() && m["parts"].is_null()).map(|m| text(&m["designator"])));
+    }
     if !missing.is_empty() {
         notes.push(format!("Not checked, in no library: {}", missing.join(", ")));
     }
@@ -237,12 +280,12 @@ impl Shell {
 
     /// The change order with only the components placed from part `id`.
     pub(super) fn usym_for_part(&mut self, id: &str) {
-        let placed = self.session.project.sch_components().filter(|(_, c)| c.lib_ref.eq_ignore_ascii_case(id)).map(|(_, c)| c.designator.clone()).collect();
+        let placed = coppercraft_engine::commands::libupdate::placed_symbols(&self.session, id);
         self.open_eco_library(Job::Symbols(Some(placed)));
     }
 
     fn say(&mut self, line: &str) {
-        self.notice = line.into();
+        self.notice_action(line);
         self.messages.push(line.into());
     }
 
@@ -278,6 +321,7 @@ impl Shell {
                     Job::Symbols(None) => "Nothing to update: every symbol already matches its library part",
                     Job::Symbols(Some(_)) => "Nothing to update: the symbols of the chosen parts already match the library",
                     Job::Footprints { .. } => "Nothing to update: the footprints already match the library",
+                    Job::Saved { .. } => "Nothing to update: the placed parts already match the library",
                 };
                 shell.say(line);
                 shell.messages.extend(notes.iter().cloned());
@@ -324,6 +368,22 @@ mod tests {
 
     fn lines(shell: &Shell) -> Vec<(&str, &str, String)> {
         shell.eco.list.rows.iter().map(|r| (r.line.action.as_str(), r.line.object.as_str(), r.line.detail())).collect()
+    }
+
+    /// Save the built-in part as it is edited and take the Update From Library offer.
+    fn open_saved(shell: &mut Shell) {
+        let fp = shell.session.library.get("RES-0603").unwrap().footprint.name.clone();
+        shell.lib_saved("RES-0603", &json!({"footprint": fp}));
+        shell.dispatch("part.update_placed");
+    }
+
+    fn change_symbol(shell: &mut Shell) {
+        library_part(shell).symbol.pins[0].name = "A".into();
+    }
+
+    fn remove_pad_2(shell: &mut Shell) {
+        let gone = |p: &coppercraft_model::pcb::Item| matches!(&p.kind, coppercraft_model::pcb::Kind::Pad(p) if p.name == "2");
+        library_part(shell).footprint.items.retain(|i| !gone(i));
     }
 
     #[test]
@@ -380,11 +440,95 @@ mod tests {
         shell.eco.set(&[r2], false);
         assert!(shell.eco.list.rows.iter().all(|r| r.on == r.line.object.starts_with("R1")), "the lines of one part go together");
         shell.eco_execute();
-        assert!(shell.eco.done);
+        assert!(shell.eco.open && !shell.eco.done, "what was left unticked stays open");
+        assert!(lines(&shell).iter().all(|l| l.1.starts_with("R2")), "only R2 is left: {:?}", lines(&shell));
         let has: Vec<bool> = shell.session.project.boards[0].components.iter().map(|c| c.footprint.items.iter().any(gone)).collect();
         assert_eq!(has, [false, true]);
         shell.session.run("edit.undo", json!({})).unwrap();
         assert_eq!(shell.session.project, before);
+    }
+
+    #[test]
+    fn a_saved_part_lists_only_the_symbol_when_only_the_symbol_changed() {
+        let (mut shell, _) = placed();
+        change_symbol(&mut shell);
+        open_saved(&mut shell);
+        assert!(shell.eco.open);
+        let all = lines(&shell);
+        assert!(all.iter().any(|l| l.0 == "Rename Pin"), "{all:?}");
+        assert!(all.iter().all(|l| !l.0.contains("Footprint") && !l.0.contains("Pad")), "no footprint lines: {all:?}");
+    }
+
+    #[test]
+    fn a_saved_part_lists_only_the_footprint_when_only_the_footprint_changed() {
+        let (mut shell, _) = placed();
+        remove_pad_2(&mut shell);
+        open_saved(&mut shell);
+        assert!(shell.eco.open);
+        let all = lines(&shell);
+        assert!(all.iter().any(|l| l.0 == "Remove Pad"), "{all:?}");
+        assert!(all.iter().all(|l| !l.0.contains("Symbol") && !l.0.contains("Pin")), "no symbol lines: {all:?}");
+    }
+
+    #[test]
+    fn a_saved_part_lists_both_when_symbol_and_footprint_changed() {
+        let (mut shell, _) = placed();
+        change_symbol(&mut shell);
+        remove_pad_2(&mut shell);
+        open_saved(&mut shell);
+        assert!(shell.eco.open);
+        let all = lines(&shell);
+        assert!(all.iter().any(|l| l.0 == "Rename Pin") && all.iter().any(|l| l.0 == "Remove Pad"), "{all:?}");
+    }
+
+    #[test]
+    fn a_saved_part_with_nothing_changed_says_so() {
+        let (mut shell, _) = placed();
+        open_saved(&mut shell);
+        assert!(!shell.eco.open && shell.notice.starts_with("Nothing to update"), "{}", shell.notice);
+    }
+
+    #[test]
+    fn a_full_update_closes_the_window_and_a_part_left_out_stays_open() {
+        let (mut shell, _) = placed();
+        change_symbol(&mut shell);
+        remove_pad_2(&mut shell);
+        let before = shell.session.project.clone();
+        open_saved(&mut shell);
+        shell.eco_execute();
+        assert!(!shell.eco.open && shell.eco.done, "a full update closes the window");
+        let sch = shell.session.project.sch_components().find(|(_, c)| c.designator == "R1").unwrap().1;
+        assert_eq!(sch.symbol.pins[0].name.as_str(), "A");
+        assert!(shell.session.project.boards[0].components.iter().all(|c| c.footprint.items.iter().all(|i| !matches!(&i.kind, coppercraft_model::pcb::Kind::Pad(p) if p.name == "2"))));
+
+        shell.session.run("edit.undo", json!({})).unwrap();
+        assert_eq!(shell.session.project, before, "one undo takes both updates back");
+        remove_pad_2(&mut shell);
+        open_saved(&mut shell);
+        let r2 = shell.eco.list.rows.iter().position(|r| r.line.object.starts_with("R2")).unwrap();
+        shell.eco.set(&[r2], false);
+        shell.eco_execute();
+        assert!(shell.eco.open && !shell.eco.done, "a partial update stays open");
+        assert!(lines(&shell).iter().all(|l| l.1.starts_with("R2")) && !lines(&shell).is_empty(), "what is left is shown: {:?}", lines(&shell));
+    }
+
+    #[test]
+    fn a_pad_change_is_named_with_its_old_and_new_value() {
+        let (mut shell, _) = placed();
+        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Pcb).unwrap();
+        for i in &mut library_part(&mut shell).footprint.items {
+            if let coppercraft_model::pcb::Kind::Pad(p) = &mut i.kind
+                && p.name == "1"
+            {
+                p.expansion.paste = Some(-100_000);
+            }
+        }
+        shell.dispatch("pcb.tools.update_from_pcb_libraries");
+        assert!(shell.eco.open);
+        let all = lines(&shell);
+        let changed: Vec<_> = all.iter().filter(|l| l.0 == "Change Pad").collect();
+        assert_eq!(changed.len(), 2, "{all:?}");
+        assert!(changed.iter().all(|l| l.2 == "paste expansion by the rule to -0.1 mm"), "{all:?}");
     }
 
     #[test]

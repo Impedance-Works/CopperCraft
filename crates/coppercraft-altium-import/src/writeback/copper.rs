@@ -59,6 +59,7 @@ impl Known {
     /// Of a board written from scratch: everything becomes new.
     pub fn forget(board: &mut Board) -> Known {
         let (mut keepouts, mut texts) = (BTreeSet::new(), BTreeSet::new());
+        let band = board.imported >= crate::pcb::KEEPOUT_ARC_REV;
         let free = board.items.iter_mut().chain(&mut board.shelved).map(|i| &mut **i);
         for it in board.components.iter_mut().flat_map(|c| &mut c.footprint.items).chain(free) {
             let Some(from) = it.origin.take() else { continue };
@@ -66,7 +67,7 @@ impl Known {
                 texts.insert(it.id);
             }
             if let Kind::Region { layer, polygon, kind: RegionKind::KeepOut } = &it.kind
-                && let Some(kind) = keepout::drawn(&from.stream, *layer, polygon)
+                && let Some(kind) = keepout::drawn(&from.stream, *layer, polygon, band)
             {
                 it.kind = kind;
                 keepouts.insert(it.id);

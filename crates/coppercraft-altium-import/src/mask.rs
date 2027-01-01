@@ -77,6 +77,33 @@ pub(crate) fn tent_by_rule(d: &PcbDoc, b: &mut Board) -> Option<String> {
     Some(format!("a solder mask rule covers what it applies to with mask (Tented). {n} via(s) that follow it were covered here. Pads, and vias with a mask setting of their own, keep their own setting: check the solder mask files against Altium"))
 }
 
+/// A via whose mask expansion is the value its rule gives, and which follows the rule, is written
+/// with that value as its own where Altium needs a covered via to have one. Read again, it follows
+/// the rule as it did before.
+pub(crate) fn rule_mask_not_manual(b: &mut Board) {
+    let rules = Expansions::of(b);
+    let same = |i: &Item, part: Option<&Component>| match &i.kind {
+        Kind::Via(v) => {
+            let Some(exp) = v.mask.expansion else { return false };
+            let Some(rule) = rules.of_rules(i, part).mask else { return false };
+            ap::nm_to_units(exp) == ap::nm_to_units(rule.max(-v.diameter))
+        }
+        _ => false,
+    };
+    let free: Vec<usize> = b.items.iter().enumerate().filter(|(_, i)| same(i, None)).map(|(k, _)| k).collect();
+    let parts: Vec<(usize, usize)> = b.components.iter().enumerate().flat_map(|(c, part)| part.footprint.items.iter().enumerate().filter_map(move |(k, i)| same(i, Some(&**part)).then_some((c, k)))).collect();
+    for k in free {
+        if let Kind::Via(v) = &mut b.items[k].kind {
+            v.mask.expansion = None;
+        }
+    }
+    for (c, k) in parts {
+        if let Kind::Via(v) = &mut b.components[c].footprint.items[k].kind {
+            v.mask.expansion = None;
+        }
+    }
+}
+
 /// Altium keeps in each pad and via the expansion it last worked out from the rules, and its own
 /// fab files use that where the rule is now switched off. No enabled rule gives it here, so each
 /// takes it as its own. Returns what to tell the user.
@@ -130,10 +157,17 @@ fn records(d: &PcbDoc) -> &[ap::PropRecord] {
 }
 
 /// The primitive stream and index record `r` is about.
-fn target(r: &ap::PropRecord) -> Option<(&'static str, u32)> {
+fn target(d: &PcbDoc, r: &ap::PropRecord) -> Option<(&'static str, u32)> {
     let of = r.get("PRIMITIVEOBJECTID")?;
-    let stream = ["Regions6", "Fills6", "Tracks6", "Arcs6"].into_iter().find(|s| crate::writeback::object_id(s).eq_ignore_ascii_case(&of))?;
-    Some((stream, r.get_i64("PRIMITIVEINDEX")?.try_into().ok()?))
+    let index: u32 = r.get_i64("PRIMITIVEINDEX")?.try_into().ok()?;
+    if of.eq_ignore_ascii_case("Region") {
+        if (index as usize) < d.regions().len() {
+            return Some(("Regions6", index));
+        }
+        return ((index as usize) < d.shape_regions().len()).then_some(("ShapeBasedRegions6", index));
+    }
+    let stream = ["Fills6", "Tracks6", "Arcs6"].into_iter().find(|s| crate::writeback::object_id(s).eq_ignore_ascii_case(&of))?;
+    Some((stream, index))
 }
 
 /// The free copper tracks of `b`, just read from `d`, that the file has more to say of than a track
@@ -141,7 +175,7 @@ fn target(r: &ap::PropRecord) -> Option<(&'static str, u32)> {
 /// Not the union of a length tuning pattern: that is looked after with the pattern.
 pub(crate) fn own_settings(d: &PcbDoc, b: &Board) -> Vec<OwnSettings> {
     let plain = |r: &ap::PropRecord| r.get("TYPE").as_deref() == Some("Mask") && MODES.iter().all(|m| r.get(m).is_none_or(|m| m.eq_ignore_ascii_case("None")));
-    let set: BTreeSet<u32> = records(d).iter().filter(|r| !plain(r)).filter_map(target).filter(|t| t.0 == "Tracks6").map(|t| t.1).collect();
+    let set: BTreeSet<u32> = records(d).iter().filter(|r| !plain(r)).filter_map(|r| target(d, r)).filter(|t| t.0 == "Tracks6").map(|t| t.1).collect();
     let tuned: BTreeSet<u32> = d.smart_unions().iter().filter(|r| crate::tuning::lanes_of(r) > 0).filter_map(crate::tuning::union_of).collect();
     let own = |i: &Item| {
         let o = i.origin.as_ref().filter(|o| o.stream == "Tracks6")?;
@@ -161,7 +195,7 @@ pub(crate) fn left_bare(d: &PcbDoc, b: &Board) -> (Vec<Bare>, Option<String>) {
     let mode = |r: &ap::PropRecord, k: usize| r.get(MODES[k]).filter(|m| !m.eq_ignore_ascii_case("None"));
     let open: Vec<_> = records(d).iter().enumerate().filter(|(_, r)| r.get("TYPE").as_deref() == Some("Mask") && (0..2).any(|k| mode(r, k).is_some()))
         // A keepout is not plotted, whatever its record says.
-        .filter(|(_, r)| target(r).is_none_or(|(s, i)| !crate::keepout::flagged(d, s, i as usize))).collect();
+        .filter(|(_, r)| target(d, r).is_none_or(|(s, i)| !crate::keepout::flagged(d, s, i as usize))).collect();
     if open.is_empty() {
         return Default::default();
     }
@@ -173,7 +207,7 @@ pub(crate) fn left_bare(d: &PcbDoc, b: &Board) -> (Vec<Bare>, Option<String>) {
     let last = d.copper_layers().len().max(2) as u8 - 1;
     let (mut out, mut lost) = (vec![], BTreeMap::<String, usize>::new());
     for (n, r) in open {
-        let Some(&(item, comp)) = target(r).and_then(|t| at.get(&t)) else {
+        let Some(&(item, comp)) = target(d, r).and_then(|t| at.get(&t)) else {
             *lost.entry(r.get("PRIMITIVEOBJECTID").unwrap_or_default().to_lowercase()).or_default() += 1;
             continue;
         };
@@ -201,7 +235,7 @@ pub(crate) fn left_bare(d: &PcbDoc, b: &Board) -> (Vec<Bare>, Option<String>) {
 
 /// The primitive whose opening is `i` in [`OPENINGS`].
 pub(crate) fn opens(d: &PcbDoc, i: usize) -> Option<(&'static str, usize)> {
-    target(records(d).get(i / 2)?).map(|(s, k)| (s, k as usize))
+    target(d, records(d).get(i / 2)?).map(|(s, k)| (s, k as usize))
 }
 
 /// Cover opening `i` with mask again, or leave its paste out.

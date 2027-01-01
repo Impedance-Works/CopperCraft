@@ -57,16 +57,20 @@ fn re_route_item(s: &mut Session, v: Value, cmd: &str) -> Result<Value> {
     // The part pads the run touches; it must join exactly two.
     let (ps, at) = (pieces(b, a.board), copper(b));
     let mut pads = BTreeSet::new();
+    let mut shown = std::collections::BTreeMap::new();
     for (k, (p, d)) in ps.iter().enumerate() {
         let (Some(_), Some(At::Pad(ci, ii))) = (p.pad, at.get(k).copied()) else { continue };
         let touched = ps.iter().any(|(q, _)| matches!(q.sel, Some(Sel::Board { id, .. }) if run.contains(&id)) && q.touches(p));
         if let (true, pcb::Kind::Pad(pd)) = (touched, &b.components[ci].footprint.items[ii].kind) {
-            pads.insert(format!("{d}.{}", pd.name));
+            let key = format!("{d}.{}", pd.name);
+            shown.insert(key.clone(), coppercraft_drc::names::pad_name(d.as_str(), &pd.name));
+            pads.insert(key);
         }
     }
     let pads: Vec<String> = pads.into_iter().collect();
     let [from, to] = pads.as_slice() else {
-        return Err(Error::Refused(format!("the copper run touches {} part pads ({}): re-route works on a run between two pads", pads.len(), if pads.is_empty() { "none".to_string() } else { pads.join(", ") })));
+        let labels: Vec<String> = pads.iter().map(|p| shown.get(p).cloned().unwrap_or_else(|| p.clone())).collect();
+        return Err(Error::Refused(format!("the copper run touches {} part pads ({}): re-route works on a run between two pads", pads.len(), if pads.is_empty() { "none".to_string() } else { labels.join(", ") })));
     };
     let (from, to) = (from.clone(), to.clone());
     let drops = coppercraft_route::teardrops_gone(b, &run.iter().map(|id| Id(*id)).collect());

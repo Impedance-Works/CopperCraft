@@ -52,10 +52,7 @@ fn check_free(s: &Session, id: &str) -> Result<()> {
 
 /// The designators placed from part `id`, or given its footprint, each once.
 fn placed(s: &Session, id: &str) -> Vec<String> {
-    let mut v: Vec<String> = s.project.sch_components().filter(|(_, c)| c.lib_ref.eq_ignore_ascii_case(id) || choosefp::chosen_id(c).is_some_and(|f| f.eq_ignore_ascii_case(id))).map(|(_, c)| c.designator.clone()).collect();
-    v.sort();
-    v.dedup();
-    v
+    super::libupdate::placed_symbols(s, id)
 }
 
 cmd!(PART_RENAME, "part.rename", "Rename Component", "Rename a part to `to` (its own name is allowed), in its library and in the editor if it is open. The components placed from it on the schematic follow (`placed`), so they stay linked. Edits not saved yet stay unsaved. The library file is written at once, so undo does not rename it back: rename it again. Built-in parts cannot be renamed; copy one with part.copy.", edits: true,
@@ -131,7 +128,8 @@ cmd!(PART_COPY, "part.copy", "Copy Component", "Open a copy of a part under a ne
             s.record_part_file(&to, &file);
         }
         let mpn = from.mpn.clone();
-        let copy = Part { id: to, mpn: String::new(), verified: None, checked_against: String::new(), ..from.clone() };
+        let mut copy = Part { id: to, mpn: String::new(), verified: None, checked_against: String::new(), ..from.clone() };
+        copy.rekey();
         let mut out = part::summary(&copy);
         out["copy_of"] = json!(from.id);
         if !mpn.is_empty() {

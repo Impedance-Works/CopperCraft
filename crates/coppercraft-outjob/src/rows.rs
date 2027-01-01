@@ -35,8 +35,9 @@ pub struct Line {
     pub fitted: bool,
     /// False for a part whose Type keeps it out of the BOM, such as Standard (No BOM).
     pub in_bom: bool,
-    /// This part's place in `board.components` (0 on a schematic-only line): designators can repeat.
-    pub index: usize,
+    /// This part's place in `board.components`; None for a part only on the schematic (a Mechanical
+    /// part that is not on the board). Designators can repeat.
+    pub index: Option<usize>,
     /// The part as the base design has it, when the variant changes its parameters.
     pub base: Option<Box<Line>>,
 }
@@ -300,11 +301,34 @@ impl Rows {
 
     /// Add the line `make` gives for the variant, with the base design's when the variant changes it.
     fn push(&mut self, designator: &str, make: &dyn Fn(Option<&Variant>) -> Line) {
-        let mut line = make(self.variant.as_ref());
-        if self.variant.iter().any(|v| v.overrides.iter().any(|(d, _)| d == designator)) {
+        self.lines.push(Self::line_in(self.variant.as_ref(), designator, make));
+    }
+
+    /// The line `make` gives for `variant`, with the base design's when the variant changes it.
+    fn line_in(variant: Option<&Variant>, designator: &str, make: &dyn Fn(Option<&Variant>) -> Line) -> Line {
+        let mut line = make(variant);
+        if variant.is_some_and(|v| v.overrides.iter().any(|(d, _)| d == designator)) {
             line.base = Some(Box::new(make(None)));
         }
-        self.lines.push(line);
+        line
+    }
+
+    /// A line from the schematic part `k` alone, as a project without a board builds every part.
+    fn sheet_line(k: &sch::Component, var: Option<&Variant>, off: &HashSet<&str>) -> Line {
+        let mut params = built_params(&k.designator, &k.params, Some(k), var);
+        if param(&params, "Value").is_none() {
+            params.push(Param { name: "Value".into(), value: k.lib_ref.clone() });
+        }
+        Line {
+            designator: k.designator.clone(),
+            fitted: !off.contains(k.designator.as_str()) && !is_dnp(&params),
+            params,
+            footprint: k.footprints.first().cloned().unwrap_or_default(),
+            description: var.map_or(k.description.as_str(), |v| v.description(&k.designator, &k.description)).to_string(),
+            in_bom: k.attrs.kind.in_bom(),
+            index: None,
+            base: None,
+        }
     }
 
     /// A project without a board takes its bill from the schematic, one line per part.
@@ -316,22 +340,24 @@ impl Rows {
             if !seen.insert(k.designator.as_str()) {
                 continue;
             }
-            self.push(&k.designator, &|var| {
-                let mut params = built_params(&k.designator, &k.params, Some(k), var);
-                if param(&params, "Value").is_none() {
-                    params.push(Param { name: "Value".into(), value: k.lib_ref.clone() });
-                }
-                Line {
-                    designator: k.designator.clone(),
-                    fitted: !off.contains(k.designator.as_str()) && !is_dnp(&params),
-                    params,
-                    footprint: k.footprints.first().cloned().unwrap_or_default(),
-                    description: var.map_or(k.description.as_str(), |v| v.description(&k.designator, &k.description)).to_string(),
-                    in_bom: k.attrs.kind.in_bom(),
-                    index: 0,
-                    base: None,
-                }
-            });
+            self.push(&k.designator, &|var| Self::sheet_line(k, var, &off));
+        }
+    }
+
+    /// A part bought but kept off the board (Mechanical) still has a line in the bill.
+    fn off_board_lines(&mut self, project: &Project, parts: &Parts, def: Option<&StoredVariant>, placed: &HashSet<&str>) {
+        let mut extra: Vec<(&str, &sch::Component)> = parts.by_name.iter()
+            .filter(|(d, k)| !placed.contains(**d) && k.attrs.kind.in_bom() && !k.attrs.kind.on_board())
+            .map(|(d, k)| (*d, *k)).collect();
+        if extra.is_empty() {
+            return;
+        }
+        let sheet_variant = def.map(|d| parts.index.view(project, d, None));
+        let left_off = sheet_variant.as_ref().map(|v| v.not_fitted.clone()).unwrap_or_default();
+        let off: HashSet<&str> = left_off.iter().map(String::as_str).collect();
+        extra.sort_by_cached_key(|(d, _)| designator_key(d));
+        for (d, k) in extra {
+            self.lines.push(Self::line_in(sheet_variant.as_ref(), d, &|var| Self::sheet_line(k, var, &off)));
         }
     }
 
@@ -380,11 +406,12 @@ impl Rows {
                     footprint: c.footprint.name.clone(),
                     description: { let own = sch.map_or("", |k| &k.description); var.map_or(own, |v| v.description(d, own)).to_string() },
                     in_bom: sch.map(|k| k.attrs.kind).or(c.kind()).is_none_or(sch::PartType::in_bom),
-                    index,
+                    index: Some(index),
                     base: None,
                 }
             });
         }
+        self.off_board_lines(project, parts, def, &placed);
         const UPDATE: &str = "run Update PCB (pcb.update_from_schematic)";
         self.findings.extend([
             gone.done("not_in_schematic", "error", "Deleted from the schematic but still on the board, so this BOM still buys it", &format!("To take it off the board {UPDATE}; to keep it, put the part back in the schematic")),
@@ -394,8 +421,9 @@ impl Rows {
         ].into_iter().flatten());
         // Parts that would be bought and fitted but are on no board, so a bill taken from the board
         // leaves them out: a part with no footprint (a symbol-only library part) never reaches it.
+        // Mechanical parts are not missed: they have a line of their own above.
         let mut missing: Vec<&str> = parts.by_name.iter()
-            .filter(|(d, k)| !d.ends_with('?') && !placed.contains(**d) && k.attrs.kind.in_bom() && !is_dnp(&k.params))
+            .filter(|(d, k)| !d.ends_with('?') && !placed.contains(**d) && k.attrs.kind.in_bom() && k.attrs.kind.on_board() && !is_dnp(&k.params))
             .map(|(d, _)| *d).collect();
         if let Some(def) = def.filter(|_| !missing.is_empty()) {
             // By the schematic's names: the board may not have those of a new channel yet.
@@ -412,9 +440,9 @@ impl Rows {
         self.lines.iter().filter(|l| !l.fitted).map(|l| l.designator.clone()).collect()
     }
 
-    /// The lines by place in `board.components`.
+    /// The lines of parts on the board, by their place in `board.components`.
     pub(crate) fn by_index(&self) -> Vec<&Line> {
-        let mut all: Vec<&Line> = self.lines.iter().collect();
+        let mut all: Vec<&Line> = self.lines.iter().filter(|l| l.index.is_some()).collect();
         all.sort_by_key(|l| l.index);
         all
     }

@@ -391,6 +391,32 @@ fn a_value_changed_after_an_export_stays_on_a_sheet_used_twice() {
     changed_after_export("twice-value", true, "22k", "27k");
 }
 
+/// A value changed on a sheet used twice, exported over the originals, loads back with it kept.
+#[test]
+fn a_value_on_a_sheet_used_twice_loads_after_export() {
+    let b = two_sheets("twice-value-kept", true);
+    let mut s = b.open();
+    s.run("sch.set_param", json!({"designator": "R1", "name": "Value", "value": "22k"})).unwrap();
+    b.to_altium(&mut s, false);
+    let r = s.run("project.reload_altium", json!({"keep": true})).unwrap();
+    assert_eq!(value_of(&s, "R1").as_deref(), Some("22k"), "{r:#}");
+}
+
+/// A part swapped here and updated on the board loads back after an export over the originals.
+#[test]
+fn a_part_swapped_on_the_board_loads_after_export() {
+    let b = Bench::new("swapped-board");
+    let mut s = b.open();
+    let want = s.library.get("RES-0805").unwrap().footprint.name.clone();
+    s.run("sch.component.replace", json!({"designator": "R1", "part": "RES-0805", "connections": "leave"})).unwrap();
+    s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+    b.to_altium(&mut s, false);
+    let r = s.run("project.reload_altium", json!({"keep": true})).unwrap();
+    let parts: Vec<_> = s.project.boards[0].components.iter().filter(|c| c.designator == "R1").collect();
+    assert_eq!(parts.len(), 1, "{r:#}");
+    assert_eq!(parts[0].footprint.name, want, "{r:#}");
+}
+
 /// A part added on a sheet used twice loads back after the export, also when it could not be
 /// copied from a part already there.
 #[test]
@@ -421,4 +447,15 @@ fn a_part_that_could_not_be_redrawn_loads_after_export() {
 #[test]
 fn a_value_changed_after_an_export_stays_on_a_hierarchical_sheet() {
     changed_after_export("hier-value", false, "33k", "39k");
+}
+
+/// A value changed on a hierarchical sheet, exported over the originals, loads back with it kept.
+#[test]
+fn a_value_on_a_hierarchical_sheet_loads_after_export() {
+    let b = two_sheets("hier-value-kept", false);
+    let mut s = b.open();
+    s.run("sch.set_param", json!({"designator": "R1", "name": "Value", "value": "33k"})).unwrap();
+    b.to_altium(&mut s, false);
+    let r = s.run("project.reload_altium", json!({"keep": true})).unwrap();
+    assert_eq!(value_of(&s, "R1").as_deref(), Some("33k"), "{r:#}");
 }
