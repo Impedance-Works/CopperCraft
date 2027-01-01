@@ -124,8 +124,7 @@ pub fn plot(board: &Board, opts: &Options) -> Vec<Plot> {
         c.shift(pt(-o.x, -o.y));
     }
     let n = c.copper.len();
-    // The job file names a layer's kind only: "Copper" of "Copper,L1,Top".
-    let gerber = |suffix: &str, text: String, function: &str, polarity: &'static str| Plot { name: format!("{stem}-{suffix}.gbr"), text, function: function.split(',').next().unwrap_or("").into(), polarity: Some(polarity) };
+    let gerber = |suffix: &str, text: String, function: &str, polarity: &'static str| Plot { name: format!("{stem}-{suffix}.gbr"), text, function: function.into(), polarity: Some(polarity) };
     let copper = || c.copper.par_iter().enumerate().map(|(i, prims)| {
         let (suffix, side) = match i {
             0 => ("F_Cu".to_string(), "Top"),
