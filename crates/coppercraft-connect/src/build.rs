@@ -106,6 +106,7 @@ pub(crate) fn compile(design: &channels::Design, every: bool) -> (Netlist, board
 
     for (si, sheet) in project.sheets.iter().enumerate() {
         let own_names = names.len();
+        let imported = sheet.is_imported();
         // Every connectable thing on this sheet: (node, kind of contact).
         let mut wires: Vec<(usize, &[Point])> = vec![];
         let mut label_nodes: HashMap<usize, coppercraft_model::Id> = HashMap::new();
@@ -140,12 +141,14 @@ pub(crate) fn compile(design: &channels::Design, every: bool) -> (Netlist, board
                         }
                         let n = uf.add();
                         let at = c.placement.apply(pin.hot());
-                        // A hidden pin with no net to join is not connected to anything.
-                        if pin.hidden && pin.power_net().is_none() {
+                        let named = pin.power_net_on(imported);
+                        // A hidden pin with no net to join (a name of only digits on a sheet made
+                        // here, say) is not connected to anything.
+                        if pin.hidden && named.is_none() {
                             pins.push((n, PinRef { designator: c.designator.clone(), pin: pin.number.clone() }));
                             continue;
                         }
-                        if let Some(net) = pin.power_net() {
+                        if let Some(net) = named {
                             // Hidden power pins join their Connect To net, or the net named
                             // after them, as in Altium.
                             let key = if scope == NetScope::StrictHierarchical { (Strength::Power, format!("/{}", fold(net))) } else { (Strength::Power, fold(net)) };
