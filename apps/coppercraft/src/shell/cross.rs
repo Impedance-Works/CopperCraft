@@ -215,6 +215,7 @@ impl Shell {
             self.cross.doc = old;
         }
         self.active = i;
+        self.fp_own_layer();
         self.cross_frame();
     }
 
