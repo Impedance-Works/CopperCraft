@@ -1175,3 +1175,15 @@ fn ipc2581_draws_an_arc_too_short_to_have_two_ends_as_a_dot() {
     let none = ipc(&led_project()).0.matches("<Arc ").count();
     assert_eq!((arcs(0.000_002), arcs(90.0).0), ((none, true), none + 1));
 }
+
+/// A plated slot turned off the axes is copper drawn as a stroke, but its hole is still on the
+/// slot's net.
+#[test]
+fn ipc2581_keeps_a_net_on_a_turned_slot() {
+    let mut s = coppercraft_engine::session();
+    s.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
+    s.run("pcb.place.slot", serde_json::json!({"board": 0, "at": ["12mm", "3mm"], "length": "4mm", "width": "1mm", "angle": 30, "plated": true, "net": "GND"})).unwrap();
+    let x = crate::ipc2581::write(&s.project, 0, None, "2026-12-23T00:00:00", &mut vec![]).unwrap();
+    let rout = x.split("<LayerFeature layerRef=\"Rout\">").nth(1).expect("no Rout layer").split("</LayerFeature>").next().unwrap();
+    assert!(rout.contains("<SlotCavity ") && rout.contains("<Set net=\"GND\">"), "{rout}");
+}
