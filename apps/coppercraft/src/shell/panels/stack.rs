@@ -168,7 +168,9 @@ fn fab_field(ui: &mut Ui, bi: usize, key: &'static str, label: &str, now: Option
 /// The surface finish, solder mask and silkscreen colours the fab notes name.
 fn fab_fields(ui: &mut Ui, b: &pcb::Board, bi: usize, width: f32, ops: &mut Ops) {
     let fab = b.fab.as_ref();
-    let set = |s: Option<&str>| s.filter(|v| !v.trim().is_empty());
+    fn set(s: Option<&str>) -> Option<&str> {
+        s.filter(|v| !v.trim().is_empty())
+    }
     let finishes: Vec<&str> = FINISHES.iter().map(|f| f.0).collect();
     let mut rows = |ui: &mut Ui| {
         fab_field(ui, bi, "finish", "Surface finish", set(fab.map(|f| f.finish.as_str())), &finishes, ops);
