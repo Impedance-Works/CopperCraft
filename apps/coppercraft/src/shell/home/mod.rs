@@ -1260,7 +1260,7 @@ mod tests {
         assert_eq!(home.recent(), [a.clone(), b.clone()], "a bad line or a repeat was listed");
         assert_eq!((home.opened.get(&a), home.opened.get(&b)), (Some(&100), Some(&400)));
         assert_eq!(home.pinned, [a.clone()], "a repeated pin was kept twice");
-        home.toggle_pin(&a);
+        home.set_pin(&a, false);
         assert!(home.pinned.is_empty(), "unpinning left a repeated pin");
         let written = std::fs::read_to_string(data.join("recent.txt")).unwrap();
         assert_eq!(written.lines().count(), 2, "{written}");

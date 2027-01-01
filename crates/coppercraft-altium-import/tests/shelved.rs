@@ -198,7 +198,7 @@ fn copper_beside_a_hatch_line_or_shape_region_past_the_outline_is_named() {
 /// reach past the polygon's outline.
 #[test]
 fn copper_beside_the_arc_of_a_shape_region_past_the_outline_is_named() {
-    let (src, _) = synthetic("past-arc", "FALSE");
+    let (src, _, _dir) = synthetic("past-arc", "FALSE");
     let mut doc = PcbDoc::read(&src).unwrap();
     doc.regions_mut().clear();
     // A 100 mil round fill at x = 1000 mil: its arc reaches x = 1100 mil, past the outline at 1000.
