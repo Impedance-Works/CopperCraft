@@ -15,7 +15,7 @@ use coppercraft_altium_import::{import, on_grid, writeback::is_replaced};
 use coppercraft_model::altium_link::EXPORTS;
 use coppercraft_model::file::{read_board, read_sheet, write_board, write_sheet};
 use coppercraft_model::geom::Point;
-use coppercraft_model::pcb::{Board, COMPONENT_HEIGHT, Component, Kind, NetId};
+use coppercraft_model::pcb::{Board, COMPONENT_HEIGHT, Component, KeepOutKinds, Kind, NetId};
 use coppercraft_model::{AltiumLink, Id, Param, Project, Shared, param, sch};
 use coppercraft_vcs::{pcb_object, sch_object};
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
@@ -668,16 +668,21 @@ fn items_of_parts(p: &mut Project, ours: &Project, next: &mut u64) {
     p.boards.iter().flat_map(|b| b.items.iter().chain(&b.shelved).map(|i| i.id).chain(b.components.iter().map(|c| c.id))).for_each(|i| { taken.insert(i); });
     let here: HashMap<Id, &Shared<Component>> = ours.boards.iter().flat_map(|b| &b.components).map(|c| (c.id, c)).collect();
     let kinds = |c: &Component| c.footprint.items.iter().map(|i| pcb_object(&i.kind)).collect::<Vec<_>>();
-    for c in p.boards.iter_mut().flat_map(|b| b.components.iter_mut()) {
-        let like = here.get(&c.id);
-        let own: HashSet<Id> = like.iter().flat_map(|o| &o.footprint.items).map(|i| i.id).collect();
-        let by_place = like.filter(|o| kinds(o) == kinds(c) && !c.footprint.items.iter().all(|i| own.contains(&i.id)));
-        for (k, i) in c.footprint.items.iter_mut().enumerate() {
-            if let Some(o) = by_place {
-                i.id = o.footprint.items[k].id;
-            } else if !own.contains(&i.id) && !taken.insert(i.id) {
-                (i.id, *next) = (Id(*next), *next + 1);
+    for b in &mut p.boards {
+        let b = &mut **b;
+        for c in &mut b.components {
+            let like = here.get(&c.id);
+            let own: HashSet<Id> = like.iter().flat_map(|o| &o.footprint.items).map(|i| i.id).collect();
+            let by_place = like.filter(|o| kinds(o) == kinds(c) && !c.footprint.items.iter().all(|i| own.contains(&i.id)));
+            let was: Vec<Id> = c.footprint.items.iter().map(|i| i.id).collect();
+            for (k, i) in c.footprint.items.iter_mut().enumerate() {
+                if let Some(o) = by_place {
+                    i.id = o.footprint.items[k].id;
+                } else if !own.contains(&i.id) && !taken.insert(i.id) {
+                    (i.id, *next) = (Id(*next), *next + 1);
+                }
             }
+            KeepOutKinds::follow(&mut b.keepout_kinds, c.id, &was, &c.footprint.items);
         }
     }
 }
