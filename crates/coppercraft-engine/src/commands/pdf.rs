@@ -80,12 +80,13 @@ cmd!(EXPORT_PDF_ASSEMBLY, "export.pdf.assembly", "Assembly Drawing PDF", "Write 
         write(&target(s, a.path, &format!("{}-Assembly.pdf", p.name), &["pdf"]), &bytes, warnings)
     });
 
-cmd!(EXPORT_PDF_FAB_DRAWING, "export.pdf.fab_drawing", "Fabrication Drawing PDF", "Write the fabrication drawing of board `board` to a PDF: the outline with its overall dimensions and a symbol on every hole, the drill table, the layer stackup, and notes (material, finish, mask and silk colours, the fab rules template in force and its minimums). `path` is a .pdf file or a folder, relative to the project's folder; default `Project Outputs/<project>-Fab-Drawing.pdf`.", edits: false, effect: Files,
+cmd!(EXPORT_PDF_FAB_DRAWING, "export.pdf.fab_drawing", "Fabrication Drawing PDF", "Write the fabrication drawing of board `board` to a PDF: the outline with its overall dimensions and a symbol on every hole, the drill table, the layer stackup, and notes (material, finish, mask and silk colours, the fab rules template in force and its minimums). `path` is a .pdf file or a folder, relative to the project's folder; default `Project Outputs/<project>-Fab-Drawing.pdf`. `variant`, if given, must be one the project has; the drawing is the same for all of them.", edits: false, effect: Files,
     example: json!({"board": 0, "path": "Project Outputs"}),
     run: |s, v| {
         let a: A = params("export.pdf.fab_drawing", v)?;
         super::needs::ready(s)?;
         let p = document_project(s);
+        coppercraft_outjob::Rows::build(&p, None, a.variant.as_deref()).map_err(|e| Error::Refused(e.to_string()))?;
         let bytes = coppercraft_outjob::pdfs::fab_drawing(&p, a.board, &coppercraft_outjob::today()).map_err(Error::Refused)?;
         write(&target(s, a.path, &format!("{}-Fab-Drawing.pdf", p.name), &["pdf"]), &bytes, vec![])
     });
@@ -144,6 +145,8 @@ mod tests {
         assert!(r["path"].as_str().unwrap().ends_with("docs/fab.pdf"));
         assert!(coppercraft_render::pdf::text(&std::fs::read(dir.join("docs/fab.pdf")).unwrap()).contains("(B) Tj"));
         assert!(s.run("export.pdf.assembly", json!({"board": 4})).unwrap_err().to_string().contains("no board 4"));
+        let e = s.run("export.pdf.fab_drawing", json!({"board": 0, "variant": "Nope"})).unwrap_err().to_string();
+        assert!(e.contains("Nope") && e.contains("no variants"), "{e}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

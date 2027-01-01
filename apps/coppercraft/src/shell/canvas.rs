@@ -159,13 +159,13 @@ impl Shell {
                             return board_open::notice(ui, rect, &board.name);
                         }
                         if ready == Some(true) {
-                            let left = self.layers.iter().filter(|l| !l.visible).map(|l| l.id).collect();
+                            self.layer_views.note(&self.layers);
                             if sync_layers(&mut self.layers, &mut self.active_layer, view::board_layers(board, &self.board_cache.used_layers()), board.stack.copper_count()) {
                                 // Panels already drawn this frame named the layers as they were.
                                 ui.ctx().request_repaint();
                             }
                             recolor_layers(ui.ctx(), &mut self.layers, board.stack.copper_count());
-                            self.layer_views.open(&mut self.layers, left, board);
+                            self.layer_views.open(&mut self.layers, board);
                         }
                         let looks = panels::layer_looks(&self.layers, self.active_layer, &self.pn.show);
                         // A net under the pointer while one is being picked only dims the others, so they can still be found.

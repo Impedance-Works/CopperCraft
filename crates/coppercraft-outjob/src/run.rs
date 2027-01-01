@@ -452,6 +452,12 @@ pub fn variants_exist(job: &OutJob, project: &Project, only: Option<&str>) -> Re
 
 /// [`run`], with `made` making the check reports and `open` finding the nets the fab outputs warn of.
 pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &Path, only: Option<&str>, made: &Made, open: &OpenNets) -> Result<Report> {
+    if let Some(want) = only {
+        let names: Vec<&str> = job.containers.iter().flat_map(|c| std::iter::once(c.name.as_str()).chain(c.outputs.iter().map(|o| o.name.as_str()))).collect();
+        if !names.iter().any(|n| n.eq_ignore_ascii_case(want)) {
+            return Err(Error::NoOutput(want.into(), if names.is_empty() { "the job has no containers or outputs".into() } else { format!("use one of {}", names.join(", ")) }));
+        }
+    }
     variants_exist(job, project, only)?;
     // A project with no board yet still makes its schematic outputs (BOM, netlist, PDF, ERC) on a
     // blank board.
@@ -496,6 +502,7 @@ pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &
     let suffix = board_suffix(whole, board_index);
     let ctx = Ctx { project: &project.name, board: suffix.as_deref().unwrap_or(&board.name), variant: variant.unwrap_or(""), date: today(), drawn: &drawn, beside: vec![], open, spool_in: Path::new("") };
     let mut report = Report::default();
+    let mut ready = vec![];
     let (mut number, total) = (0usize.., job.containers.iter().flat_map(|c| c.outputs.iter().filter(move |o| selected(c, o, only))).count());
     for c in &job.containers {
         let chosen: Vec<&Output> = c.outputs.iter().filter(|o| selected(c, o, only)).collect();
@@ -531,6 +538,10 @@ pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &
             let files = generate(&on_one_origin(o, &from.boards[bi], &origins(&whole_job), &mut warnings), from, (!boardless).then_some(bi), variant, &ctx, &mut warnings, made)?;
             generated.push((o, files, variant, warnings));
         }
+        ready.push((c, folder, generated));
+    }
+    // Make every output before writing any container, so a refusal late in the job writes nothing.
+    for (c, folder, generated) in ready {
         report.outputs.extend(write_container(c, &folder, generated)?);
     }
     Ok(report)
@@ -549,6 +560,7 @@ mod zip_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn the_header_date_and_time_are_both_utc() {
@@ -559,6 +571,16 @@ mod tests {
 
     #[test]
     fn an_empty_file_template_falls_back_to_the_expanded_default_name() {
+        let drawn = Drawn::default();
+        let open = |_: &Board| None;
+        let ctx = Ctx { project: "Board", board: "Board", variant: "", date: "2026-12-29".into(), drawn: &drawn, beside: vec![], open: &open, spool_in: Path::new("") };
+        assert_eq!(file_name("{variant}", "{project}-BOM.csv", &ctx), "Board-BOM.csv");
+        assert_eq!(file_name("/", "{project}-BOM.csv", &ctx), "Board-BOM.csv");
+        assert_eq!(file_name("out/custom.csv", "{project}-BOM.csv", &ctx), "custom.csv");
+    }
+
+    #[test]
+    fn a_file_template_that_expands_to_nothing_uses_the_expanded_default() {
         let drawn = Drawn::default();
         let open = |_: &Board| None;
         let ctx = Ctx { project: "Board", board: "Board", variant: "", date: "2026-12-29".into(), drawn: &drawn, beside: vec![], open: &open, spool_in: Path::new("") };
@@ -582,6 +604,24 @@ mod tests {
         assert_eq!(first, root.join("Fab/Main1"));
         assert_eq!(other, root.join("Fab/Main2"));
         // The editor shows a container's folder with the same function.
+        assert_eq!(container_folder("Fab/{board}", "P", "Main", "", "", board_suffix(&p, 1).as_deref()), PathBuf::from("Fab/Main2"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_board_template_keeps_boards_of_the_same_name_apart() {
+        let mut s = coppercraft_engine::session();
+        s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
+        let p = s.project;
+        let mut job = OutJob::new("t");
+        job.containers.push(Container { name: "Docs".into(), folder: "Fab/{board}".into(), zip: false, outputs: vec![Output::new("N", Kind::Netlist(Default::default()))], extra: Default::default() });
+        let root = std::env::temp_dir().join(format!("coppercraft-outjob-dupboards-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let first = run(&job, &p, 0, &root, None).unwrap().outputs[0].path.clone();
+        let other = run(&job, &p, 1, &root, None).unwrap().outputs[0].path.clone();
+        assert_eq!(first, root.join("Fab/Main1"));
+        assert_eq!(other, root.join("Fab/Main2"));
         assert_eq!(container_folder("Fab/{board}", "P", "Main", "", "", board_suffix(&p, 1).as_deref()), PathBuf::from("Fab/Main2"));
         let _ = std::fs::remove_dir_all(&root);
     }

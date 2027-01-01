@@ -51,7 +51,11 @@ pub fn get(c: &Component, name: &str) -> PartText {
 /// system font.
 pub fn drawn_font(c: &Component, name: &str, system: &TextFont) -> TextFont {
     let chosen = get(c, name).font;
-    if chosen.is_default() { system.clone() } else { chosen }
+    if !chosen.is_default() {
+        return chosen;
+    }
+    let shown = if name == DESIGNATOR_TEXT { "Designator" } else if name == COMMENT_TEXT { "Comment" } else { name };
+    crate::params::shown_font(c, shown, system)
 }
 
 pub fn set(c: &mut Component, name: &str, t: &PartText) {
@@ -150,7 +154,7 @@ pub(crate) fn styled(c: &Component, name: &str, drawn: LabelPlace, auto: impl Fn
         l.size = t.size;
     }
     if let Some(at) = t.at {
-        let p = ParamText { name: String::new(), at, size: l.size, angle: t.angle, justify: t.justify, show_name: false };
+        let p = ParamText { name: String::new(), at, size: l.size, angle: t.angle, justify: t.justify, show_name: false, font: None };
         // The words are the label's own; only the place comes from the stored text.
         l = crate::params::text_place(c, &p, l.text.clone());
     }
