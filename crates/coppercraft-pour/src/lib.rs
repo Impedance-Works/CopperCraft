@@ -19,7 +19,7 @@ mod rings;
 mod stitch;
 mod tiles;
 pub use geo::added;
-pub use joined::unjoined;
+pub use joined::{fills_join, unjoined};
 pub use kept::kept_off;
 pub use order::{Blocked, Rivals, arrange, blocked, enclosed, inner_first, place, place_at, rivals, set_orders, smallest_first, touched, unblock};
 pub use plane::{claim_order, plane_relief, resplit};
@@ -940,7 +940,9 @@ fn fill_of(book: &Book, idx: usize, layer: usize, s: &Settings, cu: &[Cu]) -> Ve
     let same = |c: &Cu| net.is_some() && c.net == net;
     let clear = |c: &Cu| gaps.to(c) as f64;
     let islands = s.remove_islands && p.remove_islands && net.is_some();
+    let is_pour = |c: &Cu| c.item.is_some_and(|i| board.items.get(i).is_some_and(|it| matches!(it.kind, Kind::Pour(_))));
     let mut own: Vec<Contour> = vec![];
+    let mut joined: Vec<Contour> = vec![];
     let mut cuts: Vec<(&Cu, f64)> = vec![];
     let mut reliefs: Vec<(&Cu, Connect)> = vec![];
     for c in cu.iter().filter(|c| c.layer == layer && !c.drilled && c.item.is_none_or(|i| !later(i)) && near.holds(&c.geo)) {
@@ -952,7 +954,7 @@ fn fill_of(book: &Book, idx: usize, layer: usize, s: &Settings, cu: &[Cu]) -> Ve
             _ if !same(c) || connect == Connect::None => cuts.push((c, clear(c))),
             _ => {
                 if islands {
-                    c.geo.grown(0.0, tolf, &mut own);
+                    c.geo.grown(0.0, tolf, if is_pour(c) { &mut joined } else { &mut own });
                 }
                 if let Connect::Relief { .. } = connect {
                     reliefs.push((c, connect));
@@ -970,7 +972,8 @@ fn fill_of(book: &Book, idx: usize, layer: usize, s: &Settings, cu: &[Cu]) -> Ve
 
     if islands {
         let own = geo::Pieces::new(own);
-        fill.retain(|sh| own.overlap(sh));
+        let joined = geo::Pieces::new(joined);
+        fill.retain(|sh| own.overlap(sh) || joined.meets(sh));
     }
     let least = p.settings.min_island.unwrap_or(0) as f64;
     fill.into_iter().map(|sh| (geo::area(&sh), sh)).filter(|(a, _)| *a > 0.0 && *a >= least).map(|(_, sh)| to_polygon(sh)).collect()

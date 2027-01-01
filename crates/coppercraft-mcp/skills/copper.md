@@ -4,7 +4,10 @@
 
 **Ground pour (optional).** `pcb.pour.add {"board": 0, "net": "GND", "layer": "bottom", "points": [[0, 0], ["25mm", 0], ["25mm", "15mm"], [0, "15mm"]]}`
 fills at once (thermal spokes to GND pads). The net must already be on the board (a pour removes islands touching no copper of
-its net, so a new net would pour nothing); a fill that comes out empty has a `warning` saying why. Leave out `net` for a No Net pour,
+its net, so a new net would pour nothing); a fill that comes out empty has a `warning` saying why. A pour joins the finished fill of
+a pour of its own net on its layer that is poured before it in the pour order, where the two fills overlap or touch. If another pour of
+its net is poured after it, its fill stays empty and the warning says to move it below that pour with `pcb.pour.reorder`, then repour.
+Leave out `net` for a No Net pour,
 or set `"settings": {"remove_islands": false}` for a plane on a net with no copper yet. After moving copper run `pcb.pour.repour {"board": 0}` (pcb.drc never repours: it lists `stale_pours` and reports each as a violation, found by a hash of what the pour was poured from, so a check stays fast). While any pour is out of date the result also has `stale_note`, even with the UnpouredPolygon rule off: the old copper still counts as a connection, so repour and check again before trusting a clean result.
 `unrouted` also lists vias of a net that reach none of its pads (a stitching via cut off from its plane or pour, or vias joined only to each other): join them with a track or a pour and repour, or delete them. It also lists each piece of a pour whose island removal is off that touches no copper of its own net, with its location and the pour's name: turn island removal on or connect it (on an internal plane island removal does nothing: join the piece to the net with a via or pad, or move what cuts it off).
 `pcb.tools.polygon_pours.repour_modified {"board": 0}` repours only the stale pours (in the app a click on "Pours out of date: N" in the status bar runs it); `shelve_selected` / `shelve_all_polygons` put pours aside
