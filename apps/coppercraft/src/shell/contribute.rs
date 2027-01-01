@@ -4,6 +4,7 @@
 
 use super::fp_choose::Target;
 use super::jobs::Job;
+use super::sheet_marks::capital;
 use super::{Shell, dialog, msgs, soon};
 use coppercraft_engine::commands::contribute::address;
 use coppercraft_engine::commands::libs::is_folder;
@@ -162,7 +163,7 @@ fn lines(found: &Value) -> Vec<Line> {
         out.push(line(Sign::Stop, &name, why, button));
     }
     // What a row above does not say already.
-    for w in list(found, "warnings").filter_map(Value::as_str).filter(|w| !w.contains("no datasheet link is sent; ") && !w.contains("same maker's part number")) {
+    for w in list(found, "warnings").filter_map(Value::as_str).filter(|w| !w.contains("no datasheet link is sent; ") && !w.contains("same MPN")) {
         let (name, why) = w.split_once(": ").filter(|(id, _)| parts.iter().any(|p| p["part"] == *id)).unwrap_or(("Please check", w));
         out.push(line(Sign::Note, name, why.split("; part.set").next().unwrap_or(why).into(), None));
     }
@@ -272,7 +273,7 @@ impl Shell {
             Act::Close => self.align.contribute = None,
             Act::AddLibrary => {
                 self.align.contribute = None;
-                self.pn_add_library();
+                self.pn.libs_open = true;
             }
             Act::ChooseFootprint(id) => self.choose_footprint(Target::Part(id)),
             Act::CheckNow(id) => self.pe_check_open(&id),
@@ -559,11 +560,6 @@ fn preview(ui: &mut Ui, c: &Contribute, s: &Session) {
     if !exact.is_empty() {
         egui::CollapsingHeader::new("The exact lines").id_salt("contribute_lines").show(ui, |ui| ui.add(Label::new(RichText::new(exact.join("\n")).monospace().size(11.0)).wrap()));
     }
-}
-
-fn capital(s: &str) -> String {
-    let mut c = s.chars();
-    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
 #[cfg(test)]

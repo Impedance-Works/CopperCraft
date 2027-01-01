@@ -508,3 +508,107 @@ fn editing_a_builtin_makes_an_unverified_copy_that_placing_uses() {
     assert_eq!(pads(&s.library.get("RES-0603-EDIT").unwrap().footprint).find(|p| p.name == "2").unwrap().size.x, 1_200_000);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_pad_array_with_a_huge_count_is_refused_instead_of_overflowing() {
+    let mut s = crate::session();
+    s.run("part.new", json!({"id": "BIG"})).unwrap();
+    let huge = usize::MAX / 2 + 1;
+    let e = s.run("part.pad.array", json!({"part": "BIG", "at": [0, 0], "count": huge, "rows": 2, "row_pitch": ["1mm", 0], "pitch": ["1mm", 0], "size": ["1mm", "1mm"]})).unwrap_err().to_string();
+    assert!(e.contains("up to 1000 pads"), "{e}");
+    assert_eq!(pads(&s.editing[0].footprint).count(), 0);
+}
+
+#[test]
+fn a_pin_and_pad_differing_only_in_case_match() {
+    let (mut s, dir) = saved_project("part-case-pin-pad");
+    s.run("part.new", json!({"id": "CASE"})).unwrap();
+    s.run("part.pin.add", json!({"part": "CASE", "at": [0, 0], "number": "a5"})).unwrap();
+    s.run("part.pad.add", json!({"part": "CASE", "at": [0, 0], "name": "A5", "size": ["1mm", "1mm"]})).unwrap();
+    let saved = s.run("part.save", json!({"part": "CASE"})).unwrap();
+    assert!(saved.get("warning").is_none(), "{saved}");
+    s.run("part.pad.add", json!({"part": "CASE", "at": ["2mm", 0], "name": "B6", "size": ["1mm", "1mm"]})).unwrap();
+    let saved = s.run("part.save", json!({"part": "CASE"})).unwrap();
+    assert!(saved["warning"].as_str().is_some_and(|w| w.contains("pads with no pin: B6") && !w.contains("a5")), "{saved}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn removing_a_part_parameter_needs_a_name_and_trims_it() {
+    let mut s = crate::session();
+    s.run("part.new", json!({"id": "PT"})).unwrap();
+    s.run("part.param.set", json!({"part": "PT", "name": "Tolerance", "value": "1%"})).unwrap();
+    let e = s.run("part.param.remove", json!({"part": "PT", "name": "  "})).unwrap_err().to_string();
+    assert!(e.contains("name"), "{e}");
+    s.run("part.param.remove", json!({"part": "PT", "name": " Tolerance "})).unwrap();
+    let p = open_part(&mut s, "PT").unwrap();
+    assert!(coppercraft_model::param(&p.params, "Tolerance").is_none());
+}
+
+/// Fit Courtyard changes only the courtyard, leaves silkscreen byte for byte, and undo puts the old
+/// courtyard back.
+#[test]
+fn fit_courtyard_leaves_silkscreen_alone_and_undo_restores_everything() {
+    let mut s = crate::session();
+    s.run("part.new", json!({"id": "SILK"})).unwrap();
+    s.run("part.pad.add", json!({"part": "SILK", "at": [0, 0], "size": ["1mm", "1mm"], "name": "1"})).unwrap();
+    s.run("part.courtyard.fit", json!({"part": "SILK"})).unwrap();
+    s.run("part.graphic.add", json!({"part": "SILK", "shape": "line", "a": ["-2mm", 0], "b": ["2mm", 0], "layer": "silk"})).unwrap();
+    let before = s.editing[0].footprint.clone();
+    let off_courtyard = |fp: &pcb::Footprint| fp.items.iter().filter(|i| !matches!(&i.kind, pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } if *layer == pcb::Layer::COURTYARD)).cloned().collect::<Vec<_>>();
+    let r = s.run("part.courtyard.fit", json!({"part": "SILK"})).unwrap();
+    assert_eq!(r["courtyard"], json!([[-2_250_000, -750_000], [2_250_000, 750_000]]));
+    assert_eq!(off_courtyard(&s.editing[0].footprint), off_courtyard(&before), "silkscreen changed");
+    s.run("edit.undo", json!({})).unwrap();
+    assert_eq!(s.editing[0].footprint, before, "undo did not put everything back");
+}
+
+#[test]
+fn a_dot_outside_the_body_does_not_grow_the_courtyard() {
+    let mut s = crate::session();
+    for (id, body) in [
+        ("DOT-A", json!({"part": "DOT-A", "shape": "rect", "a": ["-1mm", "-0.5mm"], "b": ["1mm", "0.5mm"], "layer": "assembly"})),
+        ("DOT-F", json!({"part": "DOT-F", "shape": "rect", "a": ["-1mm", "-0.5mm"], "b": ["1mm", "0.5mm"], "layer": "mechanical1"})),
+        ("DOT-3", json!({"part": "DOT-3", "height": "1mm", "rect": [["-1mm", "-0.5mm"], ["1mm", "0.5mm"]]})),
+    ] {
+        s.run("part.new", json!({"id": id})).unwrap();
+        s.run("part.pad.add", json!({"part": id, "at": [0, 0], "size": ["1mm", "1mm"], "name": "1"})).unwrap();
+        if id == "DOT-3" {
+            s.run("part.body.add", body).unwrap();
+        } else {
+            s.run("part.graphic.add", body).unwrap();
+        }
+        s.run("part.graphic.add", json!({"part": id, "shape": "region", "layer": "silk", "points": [["4mm", "-0.2mm"], ["5mm", "-0.2mm"], ["5mm", "0.2mm"], ["4mm", "0.2mm"]]})).unwrap();
+        let r = s.run("part.courtyard.fit", json!({"part": id})).unwrap();
+        assert_eq!(r["courtyard"], json!([[-1_250_000, -750_000], [1_250_000, 750_000]]), "{id}: {r}");
+    }
+    // With no other body drawing, the silk outline counts but its pin 1 dot still does not.
+    s.run("part.new", json!({"id": "DOT-S"})).unwrap();
+    s.run("part.pad.add", json!({"part": "DOT-S", "at": [0, 0], "size": ["1mm", "1mm"], "name": "1"})).unwrap();
+    s.run("part.graphic.add", json!({"part": "DOT-S", "shape": "rect", "a": ["-2mm", "-1mm"], "b": ["2mm", "1mm"], "layer": "silk"})).unwrap();
+    s.run("part.graphic.add", json!({"part": "DOT-S", "shape": "region", "layer": "silk", "points": [["4mm", "-0.2mm"], ["5mm", "-0.2mm"], ["5mm", "0.2mm"], ["4mm", "0.2mm"]]})).unwrap();
+    let r = s.run("part.courtyard.fit", json!({"part": "DOT-S"})).unwrap();
+    assert_eq!(r["courtyard"], json!([[-2_250_000, -1_250_000], [2_250_000, 1_250_000]]));
+}
+
+#[test]
+fn a_footprint_with_pads_only_gets_a_courtyard_around_its_pads() {
+    let mut s = crate::session();
+    s.run("part.new", json!({"id": "PADS-ONLY"})).unwrap();
+    s.run("part.pad.add", json!({"part": "PADS-ONLY", "at": ["-1mm", 0], "size": ["1mm", "1mm"], "name": "1"})).unwrap();
+    s.run("part.pad.add", json!({"part": "PADS-ONLY", "at": ["1mm", 0], "size": ["1mm", "1mm"], "name": "2"})).unwrap();
+    let r = s.run("part.courtyard.fit", json!({"part": "PADS-ONLY"})).unwrap();
+    assert_eq!(r["courtyard"], json!([[-1_750_000, -750_000], [1_750_000, 750_000]]));
+}
+
+#[test]
+fn trimming_silk_says_how_much_it_removed() {
+    let mut s = crate::session();
+    s.run("part.new", json!({"id": "TRIM"})).unwrap();
+    s.run("part.pad.add", json!({"part": "TRIM", "at": [0, 0], "size": ["1mm", "1mm"], "name": "1"})).unwrap();
+    s.run("part.graphic.add", json!({"part": "TRIM", "shape": "line", "a": ["-2mm", 0], "b": ["2mm", 0], "layer": "silk"})).unwrap();
+    let r = s.run("part.silk.trim", json!({"part": "TRIM"})).unwrap();
+    assert!(r["removed"].as_i64().unwrap() > 0, "{r}");
+    let items = &s.editing[0].footprint.items;
+    assert_eq!(items.iter().filter(|i| matches!(&i.kind, pcb::Kind::Track { layer: pcb::Layer::TopOverlay, .. })).count(), 2, "the line is cut at the pad");
+}

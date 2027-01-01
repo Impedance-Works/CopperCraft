@@ -1,6 +1,6 @@
 //! A board's copper layers by position, top to bottom, and the names rule scopes know them by.
 
-use crate::pcb::{Board, Item, Layer, StackKind, Via};
+use crate::pcb::{Board, Item, Layer, LayerStack, StackKind, Via};
 
 /// The copper layers, top to bottom, never none: a board with no stack has two.
 pub fn layers(board: &Board) -> Vec<Layer> {
@@ -71,6 +71,51 @@ pub fn set_plane(b: &mut Board, p: usize, plane: bool) {
     }
     b.stripped.iter_mut().flat_map(|s| &mut s.layers).for_each(to);
     b.options.iter_mut().flat_map(|o| &mut o.hidden_layers).for_each(to);
+}
+
+/// The copper layers of `stack`, top to bottom, each with its name. A board with no stack has two.
+fn rows(stack: &LayerStack) -> Vec<(Layer, &str)> {
+    let mut out: Vec<(Layer, &str)> = stack.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).enumerate().map(|(i, l)| (l.layer.unwrap_or(Layer::Copper(i as u8)), l.name.as_str())).collect();
+    (out.len()..2).for_each(|i| out.push((Layer::Copper(i as u8), "")));
+    out
+}
+
+/// What each copper layer of `from` is called in `to`: the outer layers stay outside, and an inner
+/// one goes where its name is, or else stays in its place.
+fn moved(from: &LayerStack, to: &LayerStack) -> Vec<(Layer, Layer)> {
+    let (old, new) = (rows(from), rows(to));
+    let (n, m) = (old.len(), new.len());
+    let place = |p: usize, name: &str| {
+        if p == 0 {
+            return Some(0);
+        }
+        if p + 1 == n {
+            return Some(m - 1);
+        }
+        (1..m - 1).find(|&q| !name.is_empty() && new[q].1.eq_ignore_ascii_case(name)).or(Some(p).filter(|&p| p + 1 < m))
+    };
+    old.iter().enumerate().filter_map(|(p, &(l, name))| Some((l, new[place(p, name)?].0))).collect()
+}
+
+/// The copper layers of `to` that are one of `from`'s.
+pub fn kept(from: &LayerStack, to: &LayerStack) -> Vec<Layer> {
+    moved(from, to).into_iter().map(|m| m.1).collect()
+}
+
+/// The layers `hidden` on a board with stack `from`, as the stack `to` numbers them. A layer `to`
+/// does not have stays listed, so it is still hidden if it comes back.
+pub fn carry_hidden(hidden: &[Layer], from: &LayerStack, to: &LayerStack) -> Vec<Layer> {
+    let (moved, old, new) = (moved(from, to), rows(from), rows(to));
+    let mut out = vec![];
+    for &l in hidden {
+        let now = match moved.iter().find(|m| m.0 == l) {
+            Some(m) => Some(m.1),
+            // Gone, and its number is another layer's now.
+            None => Some(l).filter(|l| !old.iter().any(|r| r.0 == *l) || !new.iter().any(|r| r.0 == *l)),
+        };
+        out.extend(now.filter(|l| !out.contains(l)));
+    }
+    out
 }
 
 /// Whether a via goes right through the board, from the first copper layer to the last. One that

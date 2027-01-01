@@ -165,6 +165,7 @@ cmd!(SCH_PORT, "sch.place.port", "Port", "Place a port named `name`. `io` is uns
             return Err(Error::Refused("a port needs a name".into()));
         }
         let (width, height) = (a.width.map_or_else(|| sch::Port::fit_width(&a.name), |l| l.0), a.height.map_or(mil(100.0), |l| l.0));
+        if width <= 0 || height <= 0 { return Err(Error::Refused("the port's `width` and `height` must be more than 0".into())); }
         push_sch(s, a.sheet, sch::Kind::Port(sch::Port { at: a.at.pt(), name: a.name, io: a.io, width, height, vertical: a.vertical, ..Default::default() }))
     });
 
@@ -175,6 +176,19 @@ fn find_sheet(s: &Session, v: &Value) -> Result<usize> {
         Value::String(name) => s.project.sheets.iter().position(|x| x.name.eq_ignore_ascii_case(name)).ok_or_else(|| Error::Refused(format!("no sheet named `{name}`"))),
         _ => Err(Error::Refused("`child_sheet` is a sheet index or name".into())),
     }
+}
+
+/// The ports on `sheet`, one for each name.
+fn unique_ports(sheet: &sch::Sheet) -> Vec<(String, sch::PortIo)> {
+    let mut seen: Vec<(String, sch::PortIo)> = vec![];
+    for item in &sheet.items {
+        if let sch::Kind::Port(p) = &item.kind
+            && !seen.iter().any(|(n, _)| *n == p.name)
+        {
+            seen.push((p.name.clone(), p.io));
+        }
+    }
+    seen
 }
 
 /// The ending of a sheet's file: Altium's in a design that came from Altium and goes back there.
@@ -200,7 +214,7 @@ cmd!(SCH_SHEET_SYMBOL, "sch.place.sheet_symbol", "Sheet Symbol", "Place a sheet 
         if a.create_child && file.is_empty() {
             file = file_name(&s.project, coppercraft_connect::channels::symbol_name(&name));
         }
-        let mut entries: Vec<sch::SheetEntry> = a.entries.into_iter().map(EntryArgs::entry).collect();
+        let mut entries: Vec<sch::SheetEntry> = a.entries.into_iter().map(EntryArgs::entry).collect::<Result<Vec<_>>>()?;
         if let Some(c) = &a.child_sheet {
             let ci = find_sheet(s, c)?;
             if ci == a.sheet {
@@ -214,14 +228,7 @@ cmd!(SCH_SHEET_SYMBOL, "sch.place.sheet_symbol", "Sheet Symbol", "Place a sheet 
                 file = child.file.clone();
             }
             if entries.is_empty() {
-                let mut seen: Vec<(String, sch::PortIo)> = vec![];
-                for item in &child.items {
-                    if let sch::Kind::Port(p) = &item.kind
-                        && !seen.iter().any(|(n, _)| *n == p.name)
-                    {
-                        seen.push((p.name.clone(), p.io));
-                    }
-                }
+                let seen = unique_ports(child);
                 let (mut left, mut right) = (0, 0);
                 for (n, io) in seen {
                     let (side, slot) = if io == sch::PortIo::Output { (sch::Side::Right, &mut right) } else { (sch::Side::Left, &mut left) };
@@ -230,11 +237,18 @@ cmd!(SCH_SHEET_SYMBOL, "sch.place.sheet_symbol", "Sheet Symbol", "Place a sheet 
                 }
             }
         }
-        if name.is_empty() {
+        if name.trim().is_empty() {
             return Err(Error::Refused("give a `child_sheet`, or a `name` for the symbol".into()));
         }
         let rows = entries.iter().filter(|e| e.side == sch::Side::Left).count().max(entries.iter().filter(|e| e.side == sch::Side::Right).count());
-        let size = a.size.map(P::pt).unwrap_or_else(|| pt(mil(2000.0), mil((200.0 * (rows as f64 + 1.0)).max(800.0))));
+        let given_size = a.size.map(P::pt);
+        if let Some(p) = given_size && (p.x <= 0 || p.y <= 0) { return Err(Error::Refused("the symbol's `size` must be more than 0 both ways".into())); }
+        let reach = |upright: bool| entries.iter().filter(|e| matches!(e.side, sch::Side::Left | sch::Side::Right) == upright).map(|e| e.offset).max().unwrap_or(0);
+        let size = given_size.unwrap_or_else(|| pt(mil(2000.0).max(reach(false)), mil((200.0 * (rows as f64 + 1.0)).max(800.0)).max(reach(true))));
+        for e in &entries {
+            let limit = if matches!(e.side, sch::Side::Left | sch::Side::Right) { size.y } else { size.x };
+            if e.offset < 0 || e.offset > limit { return Err(Error::Refused(format!("entry {}: offset is outside the symbol (0 to {limit} nm)", e.name))); }
+        }
         let n = entries.len();
         let r = push_sch(s, a.sheet, sch::Kind::SheetSymbol(sch::SheetSymbol { at: a.at.pt(), size, name, file, entries, ..Default::default() }))?;
         if a.create_child {
@@ -295,8 +309,9 @@ fn left() -> sch::Side {
     sch::Side::Left
 }
 impl EntryArgs {
-    fn entry(self) -> sch::SheetEntry {
-        sch::SheetEntry { name: self.name, side: self.side, offset: self.offset.0, io: self.io, ..Default::default() }
+    fn entry(self) -> Result<sch::SheetEntry> {
+        if self.name.trim().is_empty() { return Err(Error::Refused("a sheet entry needs a name".into())); }
+        Ok(sch::SheetEntry { name: self.name, side: self.side, offset: self.offset.0, io: self.io, ..Default::default() })
     }
 }
 
@@ -306,16 +321,17 @@ cmd!(SCH_SHEET_ENTRY, "sch.place.sheet_entry", "Sheet Entry", "Add an entry to t
         #[derive(Deserialize)]
         struct A { sheet: usize, id: u64, #[serde(flatten)] e: EntryArgs }
         let a: A = params("sch.place.sheet_entry", v)?;
-        let item = sheet_mut(s, a.sheet)?.items.iter_mut().find(|i| i.id == Id(a.id)).ok_or_else(|| Error::Refused(format!("no item {}", a.id)))?;
+        let e = a.e.entry()?;
+        let item = sheet_mut(s, a.sheet)?.items.iter_mut().find(|i| i.id == Id(a.id)).ok_or_else(|| Error::Refused(format!("no item {} on sheet {}", a.id, a.sheet)))?;
         let sch::Kind::SheetSymbol(ss) = &mut item.kind else { return Err(Error::Refused(format!("item {} is not a sheet symbol", a.id))) };
-        if ss.entries.iter().any(|e| e.name == a.e.name) {
-            return Err(Error::Refused(format!("the symbol already has an entry {}", a.e.name)));
+        if ss.entries.iter().any(|x| x.name.eq_ignore_ascii_case(&e.name)) {
+            return Err(Error::Refused(format!("the symbol already has an entry {}", e.name)));
         }
-        let limit = if matches!(a.e.side, sch::Side::Left | sch::Side::Right) { ss.size.y } else { ss.size.x };
-        if a.e.offset.0 < 0 || a.e.offset.0 > limit {
+        let limit = if matches!(e.side, sch::Side::Left | sch::Side::Right) { ss.size.y } else { ss.size.x };
+        if e.offset < 0 || e.offset > limit {
             return Err(Error::Refused(format!("offset is outside the symbol (0 to {limit} nm)")));
         }
-        ss.entries.push(a.e.entry());
+        ss.entries.push(e);
         Ok(json!({}))
     });
 
@@ -408,17 +424,7 @@ cmd!(SCH_SYNC_ENTRIES, "sch.design.synchronize_sheet_entries_and_ports", "Synchr
             }
         }
         for (si, id, ci) in symbols {
-            let ports: Vec<(String, sch::PortIo)> = {
-                let mut seen: Vec<(String, sch::PortIo)> = vec![];
-                for it in &s.project.sheets[ci].items {
-                    if let sch::Kind::Port(p) = &it.kind
-                        && !seen.iter().any(|(n, _)| *n == p.name)
-                    {
-                        seen.push((p.name.clone(), p.io));
-                    }
-                }
-                seen
-            };
+            let ports = unique_ports(&s.project.sheets[ci]);
             let Some(sch::Kind::SheetSymbol(ss)) = s.project.sheets[si].items.iter().find(|i| i.id == id).map(|i| i.kind.clone()) else { continue };
             let missing_entries: Vec<_> = ports.iter().filter(|(n, _)| !ss.entries.iter().any(|e| coppercraft_connect::channels::port_name(&e.name) == *n)).cloned().collect();
             for (n, _) in missing_entries.iter().filter(|_| a.report_only || !want_entries) {
@@ -520,11 +526,13 @@ cmd!(SCH_TEXT, "sch.place.text", "Text", "Place a text string. `size` is its hei
         #[derive(Deserialize)]
         struct A { sheet: usize, at: P, text: String, size: Option<Len>, #[serde(default)] angle: f64, font: Option<String>, bold: Option<bool>, italic: Option<bool> }
         let a: A = params("sch.place.text", v)?;
+        if a.text.trim().is_empty() { return Err(Error::Refused("give `text`, the words to place".into())); }
+        let size = a.size.map_or(coppercraft_model::sch_look::TEXT_H, |l| l.0);
+        if size <= 0 { return Err(Error::Refused("the text `size` must be more than 0, such as \"1.8mm\"".into())); }
         let font = super::board::font_arg(&Default::default(), a.font.as_deref(), a.bold, a.italic)?;
-        push_sch(s, a.sheet, sch::Kind::Text(sch::Text { at: a.at.pt(), text: a.text, size: a.size.map_or(coppercraft_model::sch_look::TEXT_H, |l| l.0), angle: a.angle, justify: sch::Justify::BottomLeft, font }))
+        push_sch(s, a.sheet, sch::Kind::Text(sch::Text { at: a.at.pt(), text: a.text, size, angle: a.angle, justify: sch::Justify::BottomLeft, font }))
     });
 
-/// Sets `key` (font, bold or italic) of a schematic text's font; false for any other key.
 /// Set a wire or bus `width` or `colour`. The kind's default width is stored as nothing,
 /// so a wire left at Small keeps the file line it had.
 fn line_prop(style: &mut sch::LineStyle, default: sch::LineWidth, key: &str, v: &Value) -> Result<()> {
@@ -564,6 +572,7 @@ pub(super) fn colour(v: &Value) -> Result<Option<u32>> {
     coppercraft_model::sch_look::parse_hex6(&t).map(Some).ok_or_else(|| Error::Refused(format!("colour `{t}` is not six hex digits like FFCC00")))
 }
 
+/// Sets `key` (font, bold or italic) of a schematic text's font; false for any other key.
 fn set_font(font: &mut coppercraft_model::pcb::TextFont, key: &str, v: &Value) -> Result<bool> {
     *font = match key {
         "font" => super::board::font_arg(font, Some(&val::<String>("font", v)?), None, None)?,
@@ -706,7 +715,7 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                 }
                 _ => return Err(unknown("harness connector", "type, side, width, height, at, rename_entry as [from, to]")),
             },
-            sch::Kind::SignalHarness { points, name } => match key.as_str() {
+            sch::Kind::SignalHarness { points, name, .. } => match key.as_str() {
                 "name" | "text" => *name = val("name", val_)?,
                 "at" => {
                     let to = at_of(val_)?;
@@ -734,10 +743,7 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                 _ => return Err(unknown("no-ERC marker", "violation, at")),
             },
             sch::Kind::Component(c) => {
-                let text: String = match val_ {
-                    Value::String(t) => t.clone(),
-                    other => other.to_string(),
-                };
+                let text = val_.as_str().map_or_else(|| val_.to_string(), str::to_string);
                 match key.as_str() {
                     "at" => c.placement.at = at_of(val_)?,
                     "angle" | "rotation" => c.placement.rotation = val::<f64>("rotation", val_)?.rem_euclid(360.0),
@@ -796,10 +802,7 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                 "at" => p.at = at_of(val_)?,
                 // Any other name is one of its parameters; an empty value removes it.
                 _ => {
-                    let text: String = match val_ {
-                        Value::String(t) => t.clone(),
-                        other => other.to_string(),
-                    };
+                    let text = val_.as_str().map_or_else(|| val_.to_string(), str::to_string);
                     p.params.retain(|q| !q.name.eq_ignore_ascii_case(name));
                     if !text.is_empty() {
                         p.params.push(coppercraft_model::Param { name: name.to_string(), value: text });
@@ -811,10 +814,7 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                 "name" | "text" => bl.name = val("name", val_)?,
                 // Any other name is one of its parameters; an empty value removes it.
                 _ => {
-                    let text: String = match val_ {
-                        Value::String(t) => t.clone(),
-                        other => other.to_string(),
-                    };
+                    let text = val_.as_str().map_or_else(|| val_.to_string(), str::to_string);
                     bl.params.retain(|q| !q.name.eq_ignore_ascii_case(name));
                     if !text.is_empty() {
                         bl.params.push(coppercraft_model::Param { name: name.to_string(), value: text });
@@ -1152,5 +1152,19 @@ mod tests {
         s.run("sch.place.port", json!({"sheet": 2, "at": [0, 0], "name": "SDA", "io": "input"})).unwrap();
         let r = s.run("sch.design.create_symbol_from_sheet", json!({"sheet": 0, "at": ["3000mil", "3000mil"], "child_sheet": "Other"})).unwrap();
         assert_eq!(r["entries"], 1);
+    }
+
+    #[test]
+    fn a_sheet_symbol_without_size_grows_to_fit_its_entries() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+        let r = s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": [0, 0], "name": "Sub", "file": "Sub.ccsch", "entries": [
+            {"name": "BOT", "side": "bottom", "offset": "2500mil"},
+            {"name": "LOW", "side": "left", "offset": "1500mil"},
+        ]})).unwrap();
+        let item = s.project.sheets[0].items.iter().find(|i| i.id.0 == r["id"].as_u64().unwrap()).unwrap();
+        let sch::Kind::SheetSymbol(ss) = &item.kind else { panic!() };
+        assert!(ss.size.x >= coppercraft_model::geom::mil(2500.0), "{:?}", ss.size);
+        assert!(ss.size.y >= coppercraft_model::geom::mil(1500.0), "{:?}", ss.size);
     }
 }

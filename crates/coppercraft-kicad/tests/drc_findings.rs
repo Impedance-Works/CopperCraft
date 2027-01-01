@@ -66,7 +66,6 @@ fn checked(p: &Project, tag: &str) -> (String, Vec<String>) {
         let json: serde_json::Value = serde_json::from_str(&json).unwrap();
         ["violations", "unconnected_items", "schematic_parity"].iter().flat_map(|list| json[list].as_array().unwrap()).map(|v| v["type"].as_str().unwrap().to_string()).collect()
     });
-    std::fs::remove_dir_all(&dir).ok();
     (text, found.unwrap_or_default())
 }
 
@@ -106,7 +105,7 @@ fn a_keepout_writes_only_what_it_keeps_out() {
     let area = |id| item(id, pcb::Kind::Region { layer: Layer::Copper(0), polygon: Polygon::new(square(pt(mm(10.0), mm(10.0)), 5.0).to_vec()), kind: RegionKind::KeepOut });
     let track = line(Layer::Copper(0), pt(mm(11.0), mm(12.0)), pt(mm(14.0), mm(12.0)));
     let mut p = project(vec![], vec![area(7), track]);
-    p.boards[0].keepout_kinds = vec![KeepOutKinds { id: Id(7), kinds: vec![KeptOut::Via] }];
+    p.boards[0].keepout_kinds = vec![KeepOutKinds { id: Id(7), kinds: vec![KeptOut::Via], owner: coppercraft_model::pcb::KeepOutOwner::Board }];
     let (text, found) = checked(&p, "kinds");
     for flag in ["(vias not_allowed)", "(tracks allowed)", "(pads allowed)", "(copperpour allowed)", "(footprints allowed)"] {
         assert!(text.contains(flag), "{flag}");
@@ -204,7 +203,6 @@ fn a_symbol_names_the_library_footprint_its_board_part_uses() {
     let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
     let board = std::fs::read_to_string(&files.boards[0]).unwrap();
     let sheets: String = files.schematics.iter().map(|f| std::fs::read_to_string(f).unwrap()).collect();
-    std::fs::remove_dir_all(&dir).ok();
     for name in ["demo:R_0805", "demo:R_0805_2"] {
         assert!(board.contains(&format!("(footprint \"{name}\"")), "{name} on the board: {:?}", files.footprints);
         assert!(sheets.contains(&format!("\"{name}\"")), "{name} on the sheet");
@@ -320,7 +318,7 @@ fn a_footprint_has_the_fields_of_its_symbol() {
 #[test]
 fn kicad_is_given_no_limit_the_board_does_not_have() {
     let via = |at: Point, diameter: i64| pcb::Item { net: Some(NetId(0)), ..item(0, pcb::Kind::Via(pcb::Via { at, diameter, hole: mm(0.2), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() })) };
-    let text = item(0, pcb::Kind::Text(pcb::Text { at: pt(mm(30.0), mm(30.0)), text: "C1".into(), height: mm(0.5), stroke: mm(0.05), angle: 0.0, layer: Layer::TopOverlay, mirror: false, font: Default::default(), text_box: Default::default() }));
+    let text = item(0, pcb::Kind::Text(pcb::Text { at: pt(mm(30.0), mm(30.0)), text: "C1".into(), height: mm(0.5), width: None, stroke: mm(0.05), angle: 0.0, layer: Layer::TopOverlay, mirror: false, font: Default::default(), text_box: Default::default() }));
     // A ring a nanometre under KiCad's least, as sizes from mils come out.
     let under = via(pt(mm(10.0), mm(10.0)), mm(0.4) - 2);
     let mut p = project(vec![], vec![under, text]);

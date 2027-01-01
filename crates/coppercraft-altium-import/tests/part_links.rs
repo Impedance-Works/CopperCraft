@@ -40,15 +40,12 @@ fn sheet(file: &str, items: Vec<Item>) -> Sheet {
 /// The design written as new files: the warnings, each board record's (designator, id path,
 /// library reference), and the designs read back.
 fn round(name: &str, p: &Project) -> (Vec<String>, Vec<(String, String, String)>, Project) {
-    let dir = std::env::temp_dir().join(format!("coppercraft-links-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let report = coppercraft_altium_import::writeback::export_new(p, &dir).unwrap();
-    let doc = PcbDoc::read(&dir.join("B.PcbDoc")).unwrap();
+    let dir = tempfile::Builder::new().prefix(name).tempdir().unwrap();
+    let report = coppercraft_altium_import::writeback::export_new(p, dir.path()).unwrap();
+    let doc = PcbDoc::read(&dir.path().join("B.PcbDoc")).unwrap();
     let get = |c: &coppercraft_altium::pcb::PropRecord, k: &str| c.get(k).unwrap_or_default();
     let records = doc.components().iter().map(|c| (get(c, "SOURCEDESIGNATOR"), get(c, "SOURCEUNIQUEID"), get(c, "SOURCELIBREFERENCE"))).collect();
-    let back = coppercraft_altium_import::import(&dir.join("P.PrjPcb")).unwrap().project;
-    std::fs::remove_dir_all(&dir).unwrap();
+    let back = coppercraft_altium_import::import(&dir.path().join("P.PrjPcb")).unwrap().project;
     (report.warnings, records, back)
 }
 
@@ -182,11 +179,8 @@ fn over(p: &Project, source: &std::path::Path, to: &std::path::Path) -> (Vec<Str
     (doc.components().iter().map(|c| c.get("SOURCEUNIQUEID").unwrap_or_default()).collect(), r.warnings.into_iter().filter(|w| w.contains("Altium compiles") || w.contains("repeats a sheet")).collect())
 }
 
-fn folder(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("coppercraft-links-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn folder(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(name).tempdir().unwrap()
 }
 
 /// Without a sheet entry anywhere Altium compiles every sheet beside the others, and leaves the
@@ -196,7 +190,8 @@ fn the_symbols_are_in_a_path_only_when_the_design_follows_them() {
     let mut p = Project::new("P");
     p.sheets.push(sheet("Top.SchDoc", vec![part(3, "R1", "RES", "AAAAAAAA", (1, 1))]).into());
     p.boards.push(Board { name: "B".into(), file: "B.PcbDoc".into(), components: vec![placed(20, "R1", "3", "").into()], ..Default::default() }.into());
-    let dir = folder("flat");
+    let tmp = folder("flat");
+    let dir = tmp.path().to_path_buf();
     let at = |n: &str| dir.join(n);
     coppercraft_altium_import::writeback::export_new(&p, &at("a")).unwrap();
     let (a, b) = (at("a").join("P.PrjPcb"), at("b").join("P.PrjPcb"));
@@ -227,7 +222,6 @@ fn the_symbols_are_in_a_path_only_when_the_design_follows_them() {
     assert_eq!((paths[0].as_str(), said), ("\\AAAAAAAA", vec![]));
     assert!(paths[1].len() == 18 && paths[1].ends_with("\\CCCCCCCC"), "{paths:?}");
     assert_eq!(variation(&at("d").join("P.PrjPcb")), [format!("UniqueId={}", paths[1])]);
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// What Altium compiles otherwise is said when an edit brings it about, and in new files.
@@ -239,7 +233,8 @@ fn a_sheet_that_altium_leaves_out_or_has_once_is_said() {
     p.sheets.push(sheet("Child.SchDoc", vec![r(3, "R2")]).into());
     p.sheets.push(sheet("Power.SchDoc", vec![r(4, "R3")]).into());
     p.boards.push(Board { name: "B".into(), file: "B.PcbDoc".into(), ..Default::default() }.into());
-    let dir = folder("said");
+    let tmp = folder("said");
+    let dir = tmp.path().to_path_buf();
     let source = dir.join("a").join("P.PrjPcb");
     let about = |w: &[String]| w.iter().filter(|w| w.contains("Altium compiles") || w.contains("repeats a sheet")).cloned().collect::<Vec<_>>();
     assert_eq!(about(&coppercraft_altium_import::writeback::export_new(&p, &dir.join("a")).unwrap().warnings), [""; 0]);
@@ -267,7 +262,6 @@ fn a_sheet_that_altium_leaves_out_or_has_once_is_said() {
         let back = coppercraft_altium_import::import(&to.join("P.PrjPcb")).unwrap().project;
         assert_eq!(over(&back, &to.join("P.PrjPcb"), &dir.join("again")).1, [""; 0]);
     }
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// The projects of the test corpus, those in folders of their own too.
@@ -300,7 +294,7 @@ fn corpus_parts_keep_their_schematic_parts() {
         return;
     }
     for prj in files {
-        let Ok(imported) = coppercraft_altium_import::import(&prj) else { continue };
+        let imported = coppercraft_altium_import::import(&prj).unwrap_or_else(|_| panic!("project {projects} is not imported"));
         let mut p = imported.project;
         p.name = "P".into();
         p.models.clear();
@@ -351,6 +345,9 @@ fn corpus_parts_keep_their_schematic_parts() {
         parts += before.len();
     }
     println!("{projects} projects, {parts} parts");
+    if coppercraft_altium::corpus_dir().is_some() {
+        assert!(projects > 0, "no project in the corpus was imported");
+    }
 }
 
 /// On a repeated sheet Altium's board has two names for a part: the sheet's (C1) in the record and
@@ -368,9 +365,8 @@ fn channel_parts_keep_the_names_the_board_has() {
         b.components.push(c.into());
     }
     p.boards.push(b.into());
-    let dir = std::env::temp_dir().join(format!("coppercraft-links-names-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     coppercraft_altium_import::writeback::export_new(&p, &dir).unwrap();
     // As Altium has it: the record holds the name on the sheet.
     let (file, prj) = (dir.join("B.PcbDoc"), dir.join("P.PrjPcb"));
@@ -406,7 +402,6 @@ fn channel_parts_keep_the_names_the_board_has() {
     q.boards[0].components[1].designator = "C1D".into();
     let (sources, texts, _) = written(&q);
     assert_eq!((sources, texts), (own(["C7", "C1"]), own(["C7A", "C1D"])));
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A sheet nothing opens repeats a designator of the design with other parameters. The import takes
@@ -428,13 +423,12 @@ fn a_sheet_outside_the_design_does_not_change_a_board_parts_parameters() {
     b.components.push(placed(20, "R1", "4", "\\AAAAAAAA").into());
     b.components.push(placed(21, "R2", "5", "\\BBBBBBBB").into());
     p.boards.push(b.into());
-    let dir = std::env::temp_dir().join(format!("coppercraft-links-outside-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     coppercraft_altium_import::writeback::export_new(&p, &dir).unwrap();
     let src = dir.join("P.PrjPcb");
     let back = coppercraft_altium_import::import(&src).unwrap().project;
     let (_, report) = coppercraft_altium_import::writeback::render(&back, &src).unwrap();
-    std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(coppercraft_model::param(&back.params, coppercraft_connect::top::TOP_PARAM), Some("Top"));
     assert_eq!(coppercraft_model::param(&back.boards[0].components[0].params, "Power"), Some("2W"));
     assert!(!report.warnings.iter().any(|w| w.contains("parameters of")), "{:?}", report.warnings);

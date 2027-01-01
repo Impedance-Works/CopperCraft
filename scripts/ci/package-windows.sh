@@ -29,6 +29,10 @@ PYTHON
 python3 scripts/third_party.py "$work/licences" x86_64-pc-windows-gnu
 name=CopperCraft
 if [ -n "${BETA_DATE:-}" ]; then name="CopperCraft Beta"; fi
-makensis -V2 "-DLICENCES=$work/licences" "-DNAME=$name" "-DVERSION=$COPPERCRAFT_VERSION" "-DBINARIES=$binaries" "-DOUTPUT=$installer" "-DICON=$icon" \
+# Windows lists the version in Cargo.toml, not the name of the build.
+number=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\([0-9.]*\).*"/\1/p' Cargo.toml)
+# A build without its version resource must not go out.
+x86_64-w64-mingw32-windres -J coff -O rc "$binaries/coppercraft.exe" | grep -F "\"ProductVersion\", \"$number\"" >/dev/null
+makensis -V2 "-DLICENCES=$work/licences" "-DNAME=$name" "-DVERSION=$number" "-DBINARIES=$binaries" "-DOUTPUT=$installer" "-DICON=$icon" \
   packaging/windows/coppercraft.nsi
 x86_64-w64-mingw32-objdump -f "$installer" | grep -F 'file format pei-'

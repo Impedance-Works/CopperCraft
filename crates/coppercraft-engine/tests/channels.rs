@@ -231,7 +231,7 @@ fn bad_repeats_and_loops_are_refused_with_the_fix() {
 fn pin_references_split_at_the_last_dot() {
     let (mut s, _) = two_copies();
     update(&mut s);
-    // On the sheet R1.1 is pin 1 of the drawn R1, and R1.2.2 pin 2 of its second channel.
+    // On the sheet R1.1 is pin 1 of the drawn R1, and R1.2.1 pin 1 in its second channel.
     s.run("sch.place.no_erc", json!({"pin": "R1.1"})).unwrap();
     s.run("sch.place.no_erc", json!({"pin": "R1.2.1"})).unwrap();
     let marks: Vec<_> = s.project.sheets[1].items.iter().filter_map(|i| match &i.kind { coppercraft_model::sch::Kind::NoErc { at, .. } => Some(*at), _ => None }).collect();
@@ -360,6 +360,13 @@ fn lists_and_netlists_have_every_channel() {
     // GND passes both channels' power ports, which are one drawn object.
     let gnd = nav["nets"].as_array().unwrap().iter().find(|n| n["name"] == "GND").unwrap();
     let items = gnd["items"].as_array().unwrap();
+    assert!(!items.is_empty(), "{gnd}");
+    let power_ports = items.iter().filter(|i| {
+        let sheet = i["sheet"].as_u64().unwrap() as usize;
+        let id = coppercraft_model::Id(i["id"].as_u64().unwrap());
+        s.project.sheets[sheet].items.iter().any(|it| it.id == id && matches!(&it.kind, coppercraft_model::sch::Kind::PowerPort(p) if p.net == "GND"))
+    }).count();
+    assert_eq!(power_ports, 3, "{gnd}");
     assert!(items.iter().all(|i| i["sheet"].as_u64().unwrap() < 2 && items.iter().filter(|j| *j == i).count() == 1), "{gnd}");
     let r = s.run("reports.component_cross_reference", json!({})).unwrap();
     assert_eq!(r["rows"].as_array().unwrap().len(), 6, "{r}");
@@ -1014,7 +1021,7 @@ fn a_parameter_override_outlives_a_swap_and_the_update_in_new_channels() {
         r["rows"].as_array().unwrap().iter().filter(|r| r[0].as_str().unwrap().starts_with("R1.")).cloned().collect::<Vec<_>>()
     };
     assert_eq!(bom("Lite"), [json!(["R1.1", "LITE-1", ""]), json!(["R1.2", "LITE-1", ""])]);
-    assert!(bom("").iter().all(|r| r[1] != "LITE-1" && r[2] == ""));
+    assert_eq!(bom(""), [json!(["R1.1", "", ""]), json!(["R1.2", "", ""])]);
 }
 
 #[test]

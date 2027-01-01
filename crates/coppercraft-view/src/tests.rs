@@ -52,7 +52,7 @@ fn a_designator_is_grabbed_where_it_is_drawn() {
     let w = coppercraft_model::stroke_font::width_spaced("R12", H, false);
     // Degrees and side of the part, then which way its text runs and which way is up.
     for (rotation, bottom, along, up) in [(0.0, false, (1, 0), (0, 1)), (90.0, false, (0, 1), (-1, 0)), (180.0, false, (-1, 0), (0, -1)), (0.0, true, (1, 0), (0, -1))] {
-        let text = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: ".Designator".into(), height: H, stroke: H / 10, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+        let text = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: ".Designator".into(), height: H, width: None, stroke: H / 10, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
         let item = pcb::Item { id: coppercraft_model::Id(2), origin: None, net: None, kind: pcb::Kind::Text(text) };
         let at = pt(10 * H, 10 * H);
         let part = pcb::Component { part: Default::default(), id: coppercraft_model::Id(1), origin: None, designator: "R12".into(), placement: BoardPlacement { at, rotation, mirror: bottom }, footprint: pcb::Footprint { items: vec![item], ..Default::default() }, params: vec![], unique_id: String::new(), locked: false };
@@ -72,7 +72,7 @@ fn a_hidden_pin_number_is_not_drawn_on_the_canvas() {
     use coppercraft_model::sch::{Component, Pin, PinType, Symbol};
     let xf = Xf { screen: Pos2::new(250.0, 250.0), centre: Pos2::ZERO, zoom: 1.0 };
     let drawn = |hide_number| {
-        let pin = Pin { number: "7".into(), name: String::new(), at: pt(0, 0), length: 5_080_000, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_number, hide_name: true, part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None };
+        let pin = Pin { number: "7".into(), name: String::new(), at: pt(0, 0), length: 5_080_000, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_number, hide_name: true, part: 0, number_size: 0, name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None };
         let symbol = Symbol { pins: vec![pin], ..Default::default() };
         let c = Component { designator: "U1".into(), part: 1, part_count: 1, placement: Default::default(), symbol, lib_ref: String::new(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default() };
         scene(|p| component_ghost(p, &xf, &c, &Default::default())).len()
@@ -117,22 +117,6 @@ fn default_schematic_text_scales_within_a_raster_bucket() {
     }).drop_without_applying_deltas();
 }
 
-#[test]
-fn only_shared_symbol_endpoints_receive_joins() {
-    let pt = coppercraft_model::geom::pt;
-    let line = |a, b| sch::Shape::Line { a, b, width: 10 };
-    let symbol = sch::Symbol {
-        pins: vec![],
-        shapes: vec![
-            line(pt(0, 0), pt(50, 0)),
-            line(pt(50, 0), pt(100, 50)),
-            line(pt(110, 0), pt(150, 0)),
-        ],
-        ..Default::default()
-    };
-    assert_eq!(symbol_stroke_joins(&symbol), vec![(pt(50, 0), 10)]);
-}
-
 fn wire(id: u64, a: Point, b: Point) -> sch::Item {
     sch::Item { id: coppercraft_model::Id(id), origin: None, style: Default::default(), kind: sch::Kind::Wire { points: vec![a, b], style: Default::default() } }
 }
@@ -175,6 +159,51 @@ fn symbol_ellipse_uses_the_body_outline_color() {
     }).expect("symbol ellipse path");
     assert!(matches!(&path.stroke.color, egui::epaint::ColorMode::Solid(c) if *c == rgb(BODY_LINE)));
     assert_eq!(path.fill, fill_rgb(BODY_FILL));
+}
+
+#[test]
+fn a_symbol_bezier_is_drawn_as_its_curve() {
+    let xf = Xf { screen: Pos2::new(200.0, 200.0), centre: Pos2::ZERO, zoom: 1.0 };
+    let points = vec![pt(0, 0), pt(5_000_000, 10_000_000), pt(15_000_000, 10_000_000), pt(20_000_000, 0)];
+    let bezier = sch::Shape::Bezier { points: points.clone(), width: 254_000 };
+    let shapes = scene(|p| shape(p, &xf, &bezier, sch::Style::default(), &|q| q, 0.0, ""));
+    let path = shapes.iter().find_map(|s| match s { Shape::Path(path) => Some(path), _ => None }).expect("a bezier path");
+    let want: Vec<Pos2> = sch::bezier(&points).into_iter().map(|q| xf.p(q)).collect();
+    assert_eq!(path.points, want);
+    assert!(path.points.len() > points.len(), "the curve is not its control points");
+}
+
+#[test]
+fn a_symbol_rounded_rectangle_draws_its_round_corners() {
+    let xf = Xf { screen: Pos2::new(200.0, 200.0), centre: Pos2::ZERO, zoom: 1.0 };
+    let (a, b, radius) = (pt(0, 0), pt(10_000_000, 5_000_000), pt(1_000_000, 1_000_000));
+    let round = sch::Shape::RoundRect { a, b, radius, width: 254_000, filled: false };
+    let shapes = scene(|p| shape(p, &xf, &round, sch::Style::default(), &|q| q, 0.0, ""));
+    let path = shapes.iter().find_map(|s| match s { Shape::Path(path) => Some(path), _ => None }).expect("a rounded rectangle path");
+    let want: Vec<Pos2> = sch::round_rect(a, b, radius).into_iter().map(|q| xf.p(q)).collect();
+    assert_eq!(path.points, want);
+    assert!(path.points.len() > 4, "the corners are rounded");
+}
+
+#[test]
+fn a_filled_concave_polygon_is_filled_inside_its_outline() {
+    let mm = |v: i64| v * 1_000_000;
+    let xf = Xf { screen: Pos2::new(200.0, 200.0), centre: Pos2::ZERO, zoom: 0.1 };
+    let points = vec![pt(0, 0), pt(mm(10), 0), pt(mm(10), mm(10)), pt(mm(5), mm(3)), pt(0, mm(10))];
+    let sheet = sheet_of(vec![sch::Item { id: coppercraft_model::Id(1), origin: None, style: Default::default(), kind: sch::Kind::Shape(sch::Shape::Polygon { points, width: 254_000, filled: true }) }]);
+    let shapes = scene(|p| sheet_cached(p, &xf, &SheetCache::default(), &sheet));
+    let mesh = shapes.iter().find_map(|s| if let Shape::Mesh(m) = s { Some(m) } else { None }).expect("a filled mesh");
+    let area = |a: Pos2, b: Pos2, c: Pos2| (a.x - c.x) * (b.y - c.y) - (b.x - c.x) * (a.y - c.y);
+    let covered = |q: Point| {
+        let at = xf.p(q);
+        mesh.indices.chunks(3).any(|t| {
+            let [a, b, c] = [0, 1, 2].map(|k| mesh.vertices[t[k] as usize].pos);
+            let (d1, d2, d3) = (area(at, a, b), area(at, b, c), area(at, c, a));
+            (d1 >= 0.0 && d2 >= 0.0 && d3 >= 0.0) || (d1 <= 0.0 && d2 <= 0.0 && d3 <= 0.0)
+        })
+    };
+    assert!(covered(pt(mm(5), mm(1))), "inside the polygon");
+    assert!(!covered(pt(mm(5), mm(9))), "the notch stays empty");
 }
 
 #[test]
@@ -267,6 +296,210 @@ fn a_blanket_is_picked_by_its_flag_and_inside() {
 }
 
 #[test]
+fn a_differential_pair_directive_is_picked_on_its_mark_at_every_angle() {
+    let mil = 25_400;
+    let at = pt(1000 * mil, 1000 * mil);
+    for angle in [0.0, 90.0, 180.0, 270.0] {
+        let kind = sch::Kind::ParameterSet(sch::ParameterSet { at, angle, name: "DIFFPAIR".into(), ..Default::default() });
+        let sheet = sheet_of(vec![sch::Item { id: coppercraft_model::Id(8), origin: None, style: Default::default(), kind }]);
+        let [lower, upper] = coppercraft_model::sch_look::diff_pair(at, angle);
+        let boxed: coppercraft_model::geom::Rect = lower.iter().chain(upper.iter()).copied().collect();
+        assert_eq!(pick_sheet(&sheet, boxed.centre(), 0), Some(8), "the mark at {angle} degrees");
+    }
+    // A wire above the mark still wins on the wire itself.
+    let mark = sch::Kind::ParameterSet(sch::ParameterSet { at, angle: 0.0, name: "DIFFPAIR".into(), ..Default::default() });
+    let sheet = sheet_of(vec![
+        sch::Item { id: coppercraft_model::Id(8), origin: None, style: Default::default(), kind: mark },
+        wire(9, pt(1020 * mil, 1070 * mil), pt(1300 * mil, 1070 * mil)),
+    ]);
+    let on_wire = pt(1100 * mil, 1070 * mil);
+    let sch::Kind::ParameterSet(p) = &sheet.items[0].kind else { panic!("a parameter set") };
+    assert!(coppercraft_model::sch_look::parameter_set_box(p).contains(on_wire), "the point is over the mark too");
+    assert_eq!(pick_sheet(&sheet, on_wire, 0), Some(9), "the wire wins on itself");
+}
+
+#[test]
+fn a_differential_pair_value_is_cached_and_its_click_box_follows_the_rule_and_the_mark() {
+    let mil = 25_400;
+    let sheet = sheet_of(vec![
+        wire(1, pt(0, 0), pt(2000 * mil, 0)),
+        label(2, pt(0, 0), "D_P"),
+        net_pin(3, pt(0, 0), "R1"),
+        sch::Item { id: coppercraft_model::Id(4), origin: None, style: Default::default(), kind: sch::Kind::ParameterSet(sch::ParameterSet { at: pt(500 * mil, 0), angle: 0.0, name: "DIFFPAIR".into(), ..Default::default() }) },
+    ]);
+    let rule = |target: &str, priority: i64| {
+        let mut r = pcb::Rule::new(pcb::RuleKind::DiffPairsRouting, &format!("pair {priority}"), priority);
+        r.set_scope1("InDifferentialPair('D')");
+        r.set("IMPEDANCEPROFILE", target);
+        r
+    };
+    let board = |rules: Vec<pcb::Rule>| pcb::Board {
+        nets: vec![pcb::Net { name: "D_P".into() }, pcb::Net { name: "D_N".into() }],
+        pairs: vec![pcb::DiffPair { name: "D".into(), positive: "D_P".into(), negative: "D_N".into() }],
+        rules,
+        impedance: vec![
+            coppercraft_model::impedance::ImpedanceProfile { name: "90R".into(), differential: true, target: 90.0, ..Default::default() },
+            coppercraft_model::impedance::ImpedanceProfile { name: "100R".into(), differential: true, target: 100.0, ..Default::default() },
+        ],
+        ..Default::default()
+    };
+    let mut project = coppercraft_model::Project { sheets: vec![sheet.clone().into()], boards: vec![board(vec![rule("90R", 1)]).into()], ..Default::default() };
+    let nets = coppercraft_connect::netlist(&project);
+    let mut cache = SheetCache::default();
+    let value = |c: &SheetCache| c.diff_pair_values().get(&4).cloned();
+    cache.update_diff_pairs(1, &project, 0, None);
+    assert_eq!(value(&cache), None, "no netlist yet: the plain mark");
+    cache.update_diff_pairs(1, &project, 0, Some(&nets));
+    assert_eq!(value(&cache).as_deref(), Some("90Ω"));
+    // The longer mark reaches 248 mil from its anchor; the unvalued click box stops at 224.
+    let loner = pt(500 * mil + 240 * mil, 39 * mil);
+    assert_eq!(pick_sheet(&sheet, loner, 0), None);
+    assert_eq!(pick_sheet_cached(&sheet, loner, 0, &cache), Some(4));
+    // After an edit the value stays until the new netlist is in.
+    project.boards[0].rules = vec![rule("100R", 1)];
+    cache.update_diff_pairs(2, &project, 0, None);
+    assert_eq!(value(&cache).as_deref(), Some("90Ω"));
+    cache.update_diff_pairs(2, &project, 0, Some(&nets));
+    assert_eq!(value(&cache).as_deref(), Some("100Ω"));
+    // Two rules that agree still show one value; two that differ give the plain mark.
+    project.boards[0].rules.push(rule("100R", 2));
+    cache.update_diff_pairs(3, &project, 0, Some(&nets));
+    assert_eq!(value(&cache).as_deref(), Some("100Ω"));
+    project.boards[0].rules.push(rule("90R", 3));
+    cache.update_diff_pairs(4, &project, 0, Some(&nets));
+    assert_eq!(value(&cache), None);
+    assert_eq!(pick_sheet_cached(&sheet, loner, 0, &cache), None);
+    // Another sheet starts without this one's values.
+    project.boards[0].rules.truncate(1);
+    cache.update_diff_pairs(5, &project, 0, Some(&nets));
+    let other = sch::Sheet { id: coppercraft_model::Id(77), ..Default::default() };
+    project.sheets.push(other.into());
+    cache.update_diff_pairs(5, &project, 1, None);
+    assert!(cache.diff_pair_values().is_empty());
+}
+
+/// What the command places on a wire has no name, and is known by its parameters.
+#[test]
+fn the_pair_directive_the_command_places_on_a_wire_is_a_mark_with_its_words() {
+    let mil = 25_400;
+    for polarity in ["Positive", "Negative"] {
+        let mut s = coppercraft_engine::session();
+        s.run("sch.sheet.add", serde_json::json!({"name": "Main"})).unwrap();
+        s.project.sheets[0].items.push(net_pin(9_000, pt(1000 * mil, 1000 * mil), "R1").into());
+        let mut run = |id: &str, v: serde_json::Value| s.run(id, v).unwrap();
+        run("sch.place.wire", serde_json::json!({"sheet": 0, "points": [["1000mil", "1000mil"], ["3000mil", "1000mil"]]}));
+        run("sch.place.net_label", serde_json::json!({"sheet": 0, "at": ["2500mil", "1000mil"], "text": "DATA"}));
+        let r = run("sch.place.directives.differential_pair", serde_json::json!({"sheet": 0, "at": ["1500mil", "1000mil"], "name": "USB", "polarity": polarity}));
+        assert_eq!(r["net"], "DATA");
+        let id = r["id"].as_u64().unwrap();
+        let mut project = s.project.clone();
+        let set = |p: &mut coppercraft_model::Project, change: &dyn Fn(&mut sch::ParameterSet)| {
+            let i = p.sheets[0].items.iter_mut().find(|i| i.id.0 == id).unwrap();
+            if let sch::Kind::ParameterSet(set) = &mut i.kind { change(set) }
+        };
+        // Files and the Altium export have what they had.
+        set(&mut project, &|p| {
+            assert_eq!(p.name, "");
+            assert_eq!(p.params.iter().map(|q| (&*q.name, &*q.value)).collect::<Vec<_>>(), [("DifferentialPair", "USB"), ("Polarity", polarity)]);
+        });
+        let mut rule = pcb::Rule::new(pcb::RuleKind::DiffPairsRouting, "USB", 1);
+        rule.set_scope1("InDifferentialPair('USB')");
+        rule.set("IMPEDANCEPROFILE", "90R");
+        project.boards.push(pcb::Board {
+            nets: vec![pcb::Net { name: "DATA".into() }],
+            rules: vec![rule],
+            impedance: vec![coppercraft_model::impedance::ImpedanceProfile { name: "90R".into(), differential: true, target: 90.0, ..Default::default() }],
+            ..Default::default()
+        }.into());
+        let xf = Xf { screen: Pos2::new(200.0, 200.0), centre: Pos2::new(1500.0, 1000.0), zoom: 1.0 };
+        // Words in the sheet's font are text; the bold value in the mark is one filled mesh.
+        let drawn = |c: &SheetCache| {
+            let shapes = scene(|q| sheet_cached(q, &xf, c, &project.sheets[0]));
+            let words: Vec<String> = shapes.iter().filter_map(|s| if let Shape::Text(t) = s { Some(t.galley.text().to_string()) } else { None }).filter(|t| t.contains('=')).collect();
+            (words, shapes.iter().filter(|s| matches!(s, Shape::Mesh(_))).count())
+        };
+        let mut cache = SheetCache::default();
+        let told = ["DifferentialPair=USB".to_string(), format!("Polarity={polarity}")];
+        let (words, plain) = drawn(&cache);
+        assert_eq!(words, told);
+        cache.update_diff_pairs(1, &project, 0, Some(&coppercraft_connect::netlist(&project)));
+        assert_eq!(cache.diff_pair_values().get(&id).map(String::as_str), Some("90Ω"));
+        let (words, valued) = drawn(&cache);
+        assert_eq!((words, valued), (told.to_vec(), plain + 1), "the value is in the mark, the words stay");
+        // Above the ring of other directives, within the mark.
+        assert_eq!(pick_sheet_cached(&project.sheets[0], pt(1639 * mil, 1076 * mil), 0, &cache), Some(id));
+        // The picture has the same mark as for Altium's directive, and the words beside it.
+        let png = |p: &coppercraft_model::Project| coppercraft_render::sheet_png(p, 0, 900).unwrap();
+        let (mut bare, mut named) = (project.clone(), project.clone());
+        let hide = |p: &mut sch::ParameterSet| p.hidden = p.params.iter().map(|q| q.name.clone()).collect();
+        set(&mut bare, &hide);
+        set(&mut named, &|p| p.name = "DIFFPAIR".into());
+        assert!(png(&bare) == png(&named), "the mark with its value");
+        assert!(png(&project) != png(&bare), "the words");
+        let mut plain = project.clone();
+        plain.boards.clear();
+        assert!(png(&project) != png(&plain), "the value");
+    }
+}
+
+/// The words are past the mark's open end and never on its wire, whichever way it is turned.
+#[test]
+fn the_words_of_a_pair_mark_are_clear_of_the_mark_and_the_wire() {
+    use coppercraft_model::sch_look::{diff_pair, parameter_set_lines};
+    let q = |n: &str, v: &str| coppercraft_model::Param { name: n.into(), value: v.into() };
+    for (angle, along) in [(0.0, pt(1, 0)), (90.0, pt(0, 1)), (180.0, pt(-1, 0)), (270.0, pt(0, -1))] {
+        let p = sch::ParameterSet { angle, params: vec![q("DifferentialPair", "USB"), q("Polarity", "Positive")], ..Default::default() };
+        let mark: coppercraft_model::geom::Rect = diff_pair(p.at, angle).iter().flatten().copied().collect();
+        let lines = parameter_set_lines(&p, None, 2_540_000, true);
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].at.y > lines[1].at.y);
+        for l in &lines {
+            let r = sch::label_rect(l);
+            assert!(!r.intersects(&mark), "{angle}: {r:?} {mark:?}");
+            let wire = coppercraft_model::geom::Rect::new(p.at, pt(along.x * 100_000_000, along.y * 100_000_000));
+            assert!(!r.intersects(&wire), "{angle}: {r:?}");
+        }
+    }
+}
+
+#[test]
+fn a_directive_is_picked_over_a_blanket_under_it() {
+    let mil = 25_400;
+    let at = pt(1000 * mil, 1000 * mil);
+    let pair = sch::Kind::ParameterSet(sch::ParameterSet { at, angle: 0.0, name: "DIFFPAIR".into(), ..Default::default() });
+    let blanket = sch::Blanket { points: vec![pt(900 * mil, 900 * mil), pt(1500 * mil, 900 * mil), pt(1500 * mil, 1200 * mil), pt(900 * mil, 1200 * mil)], ..Default::default() };
+    let sheet = sheet_of(vec![
+        sch::Item { id: coppercraft_model::Id(1), origin: None, style: Default::default(), kind: pair },
+        sch::Item { id: coppercraft_model::Id(2), origin: None, style: Default::default(), kind: sch::Kind::Blanket(blanket) },
+    ]);
+    assert_eq!(pick_sheet(&sheet, pt(1120 * mil, 1038 * mil), 0), Some(1), "the directive wins");
+}
+
+#[test]
+fn a_harness_connector_is_picked_by_its_box() {
+    let mil = 25_400;
+    let c = sch::HarnessConnector {
+        at: pt(1000 * mil, 2000 * mil), size: pt(1000 * mil, 600 * mil), type_name: "SPI".into(),
+        side: sch::Side::Right, entries: vec![sch::HarnessEntry { name: "SCK".into(), offset: 200 * mil }], exit: None,
+    };
+    let item = sch::Item { id: coppercraft_model::Id(9), origin: None, style: Default::default(), kind: sch::Kind::HarnessConnector(c) };
+    let sheet = sheet_of(vec![item]);
+    let bounds = sheet_item_box(&sheet.items[0]);
+    assert_eq!(bounds, coppercraft_model::geom::Rect::new(pt(1000 * mil, 1400 * mil), pt(2000 * mil, 2000 * mil)));
+    assert_eq!(pick_sheet(&sheet, pt(1500 * mil, 1700 * mil), 0), Some(9));
+    assert_eq!(pick_sheet(&sheet, bounds.centre(), 0), Some(9));
+    assert_eq!(pick_sheet(&sheet, bounds.min - pt(mil, mil), 0), None);
+    // A signal harness at the exit is picked on its line, before the connector's box behind it,
+    // even when the connector is later in the list.
+    let mut with_line = sheet.clone();
+    let line = sch::Kind::SignalHarness { points: vec![pt(2000 * mil, 1700 * mil), pt(3000 * mil, 1700 * mil)], name: String::new(), width: None };
+    with_line.items.insert(0, sch::Item { id: coppercraft_model::Id(10), origin: None, style: Default::default(), kind: line }.into());
+    assert_eq!(pick_sheet(&with_line, pt(2000 * mil, 1700 * mil), 0), Some(10), "on the line where it leaves the box");
+    assert_eq!(pick_sheet(&with_line, pt(2100 * mil, 1700 * mil), 0), Some(10));
+    assert_eq!(pick_sheet(&with_line, pt(1500 * mil, 1700 * mil), 0), Some(9));
+}
+
+#[test]
 fn net_label_box_marks_the_connection_point() {
     let _held = NET_COLOURS.lock();
     let mil = 25_400;
@@ -303,6 +536,98 @@ fn net_label_box_marks_the_connection_point() {
         let r = shapes.iter().find_map(|s| if let Shape::Rect(r) = s { Some(r.rect) } else { None }).expect("a box");
         assert!((r.center() - xf.p(off[0])).length() < 0.6 && (r.width() - 7.0).abs() < 0.01);
     }
+}
+
+#[test]
+fn net_labels_on_bare_pins_get_a_line_under_the_name() {
+    let at = pt(0, 0);
+    let xf = Xf { screen: Pos2::new(500.0, 500.0), centre: Pos2::ZERO, zoom: 1.0 };
+    let faces = [pcb::TextFont::Stroke, pcb::TextFont::TrueType { family: "Liberation Sans".into(), bold: false, italic: false }];
+    let same = |p: Pos2, q: Pos2, a: Point, b: Point| ((p - xf.p(a)).length() < 0.01 && (q - xf.p(b)).length() < 0.01) || ((p - xf.p(b)).length() < 0.01 && (q - xf.p(a)).length() < 0.01);
+    for face in faces {
+        for angle in [0.0, 90.0, 180.0, 270.0] {
+            for justify in [sch::Justify::BottomLeft, sch::Justify::BottomRight] {
+                let l = sch::Label { at, text: "NET".into(), angle, size: 0, justify, font: face.clone() };
+                let sheet = sheet_of(vec![
+                    net_pin(1, at, "R1"),
+                    sch::Item { id: Id(2), origin: None, style: Default::default(), kind: sch::Kind::NetLabel(l.clone()) },
+                ]);
+                let lines = coppercraft_model::contact::bare_pin_lines(&sheet);
+                let [a, b] = lines.get(&Id(2)).copied().unwrap_or_else(|| panic!("no line for {angle} {justify:?} {face:?}"));
+                let (drawn, anchor) = l.readable();
+                let w = (sch::text_ems("NET") * sch::EM * l.height() as f64) as i64;
+                let dir = pt(1, 0).rotated(drawn);
+                let want = if anchor.0 == 0.0 { [l.at, l.at + dir * w] } else { [l.at - dir * w, l.at] };
+                assert_eq!([a, b], want, "{angle} {justify:?} {face:?}");
+                let project = coppercraft_model::Project { sheets: vec![sheet.clone().into()], ..Default::default() };
+                let mut cache = SheetCache::default();
+                cache.update(0, &project, 0, None, None);
+                let shapes = scene(|p| sheet_cached(p, &xf, &cache, &sheet));
+                // The default font is egui's on the canvas, so there the line is as long as the drawn name.
+                let [a, b] = if face.is_stroke() {
+                    let drawn = shapes.iter().find_map(|s| match s { Shape::Text(t) if t.galley.text() == "NET" => Some(t.galley.size().x), _ => None }).expect("the name");
+                    let h = l.height();
+                    l.underline_of((f64::from(drawn / xf.len(h)) * h as f64) as i64).unwrap()
+                } else {
+                    [a, b]
+                };
+                let stroke = shapes.iter().find_map(|s| match s {
+                    Shape::LineSegment { points, stroke } if same(points[0], points[1], a, b) => Some(stroke.clone()),
+                    _ => None,
+                }).unwrap_or_else(|| panic!("no canvas line for {angle} {justify:?} {face:?}"));
+                assert_eq!(stroke.color, rgb(NET_LABEL));
+                assert!(stroke.width < xf.len(254_000), "the line is thinner than a wire");
+            }
+        }
+    }
+}
+
+#[test]
+fn only_bare_pins_under_a_net_label_get_the_line() {
+    let mil = 25_400;
+    let at = pt(0, 0);
+    let with = |justify| sch::Item {
+        id: Id(2), origin: None, style: Default::default(),
+        kind: sch::Kind::NetLabel(sch::Label { at, text: "NET".into(), angle: 0.0, size: 0, justify, font: Default::default() }),
+    };
+    let wired = sheet_of(vec![net_pin(1, at, "R1"), wire(2, at, pt(100 * mil, 0)), with(sch::Justify::BottomLeft)]);
+    assert!(coppercraft_model::contact::bare_pin_lines(&wired).is_empty(), "a wire touches the pin");
+    let on_wire = sheet_of(vec![wire(1, pt(-100 * mil, 0), pt(100 * mil, 0)), with(sch::Justify::BottomLeft)]);
+    assert!(coppercraft_model::contact::bare_pin_lines(&on_wire).is_empty(), "the label is on a wire away from any pin");
+    let xf = Xf { screen: Pos2::new(500.0, 500.0), centre: Pos2::ZERO, zoom: 1.0 };
+    let canvas_underlines = |sheet: &sch::Sheet| {
+        let project = coppercraft_model::Project { sheets: vec![sheet.clone().into()], ..Default::default() };
+        let mut cache = SheetCache::default();
+        cache.update(0, &project, 0, None, None);
+        scene(|p| sheet_cached(p, &xf, &cache, sheet)).iter().filter(|s| matches!(s, Shape::LineSegment { stroke, .. } if stroke.color == rgb(NET_LABEL) && stroke.width < xf.len(254_000))).count()
+    };
+    assert_eq!(canvas_underlines(&wired), 0, "a wired pin draws no line");
+    assert_eq!(canvas_underlines(&on_wire), 0, "a label on a wire draws no line");
+    for justify in [sch::Justify::MiddleLeft, sch::Justify::MiddleCentre, sch::Justify::MiddleRight, sch::Justify::TopLeft, sch::Justify::TopCentre, sch::Justify::TopRight] {
+        let sheet = sheet_of(vec![net_pin(1, at, "R1"), with(justify)]);
+        assert!(coppercraft_model::contact::bare_pin_lines(&sheet).is_empty(), "{justify:?} gets no line");
+    }
+    let bare = sheet_of(vec![net_pin(1, at, "R1"), with(sch::Justify::BottomLeft)]);
+    assert!(coppercraft_model::contact::bare_pin_lines(&bare).contains_key(&Id(2)), "a bare pin gets a line");
+    assert_eq!(canvas_underlines(&bare), 1, "a bare pin draws the line");
+}
+
+#[test]
+fn a_no_erc_cross_sits_under_the_net_name_at_its_pin() {
+    let at = pt(0, 0);
+    let xf = Xf { screen: Pos2::new(500.0, 500.0), centre: Pos2::ZERO, zoom: 1.0 };
+    let sheet = sheet_of(vec![
+        net_pin(1, at, "R1"),
+        label(2, at, "NET"),
+        sch::Item { id: Id(3), origin: None, style: Default::default(), kind: sch::Kind::NoErc { at, violation: None } },
+    ]);
+    let project = coppercraft_model::Project { sheets: vec![sheet.clone().into()], ..Default::default() };
+    let mut cache = SheetCache::default();
+    cache.update(0, &project, 0, None, None);
+    let shapes = scene(|p| sheet_cached(p, &xf, &cache, &sheet));
+    let cross = shapes.iter().position(|s| matches!(s, Shape::LineSegment { stroke, .. } if stroke.color == Color32::RED)).expect("the cross");
+    let word = shapes.iter().position(|s| matches!(s, Shape::Text(t) if t.galley.text() == "NET")).expect("the name");
+    assert!(cross < word, "the name draws over the cross: {cross} then {word}");
 }
 
 #[test]
@@ -596,7 +921,7 @@ fn show_hidden_fields_writes_the_parameters_a_part_does_not_draw() {
     let (off, on) = (texts(&c, false), texts(&c, true));
     assert_eq!(on, off + 2, "Mfr and Tol appear");
     // A parameter the part already draws is not written twice.
-    let shown = vec![coppercraft_model::params::ParamText { name: "Mfr".into(), at: pt(0, 0), size: 1_270_000, angle: 0.0, justify: Default::default(), show_name: false }];
+    let shown = vec![coppercraft_model::params::ParamText { name: "Mfr".into(), at: pt(0, 0), size: 1_270_000, angle: 0.0, justify: Default::default(), show_name: false, font: None }];
     let c = part(Some(shown));
     assert_eq!(texts(&c, true), texts(&c, false) + 1, "only Tol is added");
     // View > Show Parameters off: Mfr goes, the designator and comment stay.
@@ -663,7 +988,7 @@ fn a_rotated_part_is_outlined_by_its_own_pads_not_an_axis_aligned_box() {
     assert_eq!(pick_board(&board, pt(fb.min.x, fb.max.y), 50_000), None);
     assert_eq!(pick_board(&board, c.placement.at, 50_000), Some(5));
     // A turned text outlines as its turned box.
-    let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "R203".into(), height: mm, stroke: mm / 10, angle: 23.0, mirror: false, font: Default::default(), text_box: None };
+    let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "R203".into(), height: mm, width: None, stroke: mm / 10, angle: 23.0, mirror: false, font: Default::default(), text_box: None };
     let r = text_ring(&t);
     let d = r[1] - r[0];
     assert!((((d.y as f64).atan2(d.x as f64).to_degrees()) - 23.0).abs() < 0.01, "{r:?}");
@@ -738,7 +1063,7 @@ fn pcb_labels_follow_copper_visibility_and_paint_order() {
 fn cached_picking_obeys_the_filter_and_tracks_edits() {
     let text = pcb::Text {
         layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "TEST".into(),
-        height: 1_000_000, stroke: 100_000, angle: 30.0, mirror: false, font: Default::default(), text_box: None,
+        height: 1_000_000, width: None, stroke: 100_000, angle: 30.0, mirror: false, font: Default::default(), text_box: None,
     };
     let mut board = pcb::Board {
         items: vec![pcb::Item { id: coppercraft_model::Id(11), origin: None, net: None, kind: pcb::Kind::Text(text) }.into()],
@@ -961,7 +1286,7 @@ fn the_text_hit_box_is_the_gerber_extent() {
     // Free text at several angles, mirrored or not: the app's hit and selection box is the
     // stroke extent the Gerber plots, grown by half the stroke, never the old centred guess.
     for (angle, mirror) in [(0.0, false), (90.0, false), (180.0, false), (270.0, true), (30.0, true)] {
-        let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(5_000_000, 2_000_000), text: "R12".into(), height: 1_000_000, stroke: 150_000, angle, mirror, font: Default::default(), text_box: None };
+        let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(5_000_000, 2_000_000), text: "R12".into(), height: 1_000_000, width: None, stroke: 150_000, angle, mirror, font: Default::default(), text_box: None };
         let g: coppercraft_model::geom::Rect = coppercraft_gerber::font::board_text(&t).into_iter().flat_map(|(a, b)| [a, b]).collect();
         let want = g.inflate(75_001);
         assert_eq!(text_box(&t), want, "{angle} {mirror}");
@@ -969,7 +1294,7 @@ fn the_text_hit_box_is_the_gerber_extent() {
         let b = pcb::Board { items: vec![pcb::Item { id: coppercraft_model::Id(7), origin: None, net: None, kind: pcb::Kind::Text(t) }].into_iter().map(Into::into).collect(), ..Default::default() };
         assert_eq!(board_item_box(&b, 7), Some(want));
     }
-    let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "R12".into(), height: 600_000, stroke: 0, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+    let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "R12".into(), height: 600_000, width: None, stroke: 0, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
     // It starts at the anchor and is one glyph height tall; three glyphs run past two cells.
     let r = text_box(&t);
     assert_eq!((r.min, r.max.y), (pt(-1, -1), 600_001));
@@ -1037,7 +1362,7 @@ fn seen_kind_matches_render_placed_for_every_footprint_primitive() {
             size: pt(mm, mm / 2), bottom: Some((pcb::PadShape::Round, pt(mm / 2, mm))), mid: None,
             expansion: Default::default(), hole: None, net: None,
         }),
-        pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(mm, mm), text: "TOP".into(), height: mm / 2, stroke: mm / 20, angle: 10.0, mirror: false, font: Default::default(), text_box: None }),
+        pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(mm, mm), text: "TOP".into(), height: mm / 2, width: None, stroke: mm / 20, angle: 10.0, mirror: false, font: Default::default(), text_box: None }),
         pcb::Kind::Via(pcb::Via { at: pt(mm, -mm), diameter: mm / 2, hole: mm / 4, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1), mask: Default::default() }),
     ];
     let items = kinds.into_iter().enumerate().map(|(n, kind)| pcb::Item { id: coppercraft_model::Id(n as u64 + 1), origin: None, net: None, kind }).collect();
@@ -1055,4 +1380,228 @@ fn seen_kind_matches_render_placed_for_every_footprint_primitive() {
         // `special = false` leaves both as typed.
         assert_eq!(seen, placed[i], "item {i}");
     }
+}
+
+/// The joints of sheet lines, at a zoom where a 10 mil line is 20 pixels wide.
+mod joints {
+    use super::*;
+
+    const MIL: Coord = 25_400;
+    const W: f32 = 20.0;
+
+    fn xf() -> Xf {
+        Xf { screen: Pos2::new(1000.0, 1000.0), centre: Pos2::new(0.0, 0.0), zoom: 2.0 }
+    }
+
+    fn mil(x: Coord, y: Coord) -> Point {
+        pt(x * MIL, y * MIL)
+    }
+
+    fn item(id: u64, kind: sch::Kind) -> sch::Item {
+        sch::Item { id: coppercraft_model::Id(id), origin: None, style: Default::default(), kind }
+    }
+
+    fn drawn_with(view: Xf, kinds: Vec<sch::Kind>, faint: bool) -> Vec<Shape> {
+        let sheet = sheet_of(kinds.into_iter().zip(1..).map(|(k, id)| item(id, k)).collect());
+        let project = coppercraft_model::Project { sheets: vec![sheet.clone().into()], ..Default::default() };
+        let mut cache = SheetCache::default();
+        cache.update(0, &project, 0, None, None);
+        scene(|p| {
+            let mut p = p.clone();
+            if faint {
+                p.multiply_opacity(0.6);
+            }
+            sheet_cached(&p, &view, &cache, &sheet);
+        })
+    }
+
+    fn drawn(kinds: Vec<sch::Kind>, faint: bool) -> Vec<Shape> {
+        drawn_with(xf(), kinds, faint)
+    }
+
+    /// The corners of every triangle painted for `shapes`.
+    fn triangles(shapes: &[Shape]) -> Vec<[Pos2; 3]> {
+        let options = egui::epaint::TessellationOptions { feathering: false, ..Default::default() };
+        let mut t = egui::epaint::Tessellator::new(1.0, options, [1, 1], vec![]);
+        let mut mesh = egui::Mesh::default();
+        shapes.iter().for_each(|s| t.tessellate_shape(s.clone(), &mut mesh));
+        mesh.indices.chunks_exact(3).map(|c| [0, 1, 2].map(|i| mesh.vertices[c[i] as usize].pos)).collect()
+    }
+
+    fn inked(shapes: &[Shape], q: Pos2) -> bool {
+        triangles(shapes).iter().any(|t| {
+            let side = |a: Pos2, b: Pos2| (b.x - a.x) * (q.y - a.y) - (b.y - a.y) * (q.x - a.x);
+            let s = [side(t[0], t[1]), side(t[1], t[2]), side(t[2], t[0])];
+            s.iter().all(|v| *v >= 0.0) || s.iter().all(|v| *v <= 0.0)
+        })
+    }
+
+    fn ground() -> sch::PowerPort {
+        sch::PowerPort { at: Point::ZERO, net: "GND".into(), style: sch::PowerStyle::SignalGround, angle: 270.0, ..Default::default() }
+    }
+
+    fn line_shape(a: Point, b: Point) -> sch::Shape {
+        sch::Shape::Line { a, b, width: 10 * MIL }
+    }
+
+    fn line(a: Point, b: Point) -> sch::Kind {
+        sch::Kind::Shape(line_shape(a, b))
+    }
+
+    #[test]
+    fn the_corners_of_a_ground_triangle_are_filled() {
+        let lines = look::power_port(&ground()).lines;
+        let shapes = drawn(vec![sch::Kind::PowerPort(ground())], false);
+        let mut corners = 0;
+        for (i, a) in lines.iter().enumerate() {
+            for b in &lines[i + 1..] {
+                for (at, from) in [(a[0], a[1]), (a[1], a[0])] {
+                    let Some(to) = [(b[0], b[1]), (b[1], b[0])].into_iter().find_map(|(x, y)| (x == at).then_some(y)) else { continue };
+                    let [at, from, to] = [at, from, to].map(|q| xf().p(q));
+                    let out = -((from - at).normalized() + (to - at).normalized()).normalized();
+                    assert!(inked(&shapes, at + out * 0.4 * W), "corner at {at:?}");
+                    corners += 1;
+                }
+            }
+        }
+        assert_eq!(corners, 3);
+    }
+
+    #[test]
+    fn a_wire_meeting_a_power_port_at_a_right_angle_fills_the_outer_corner() {
+        let wire = sch::Kind::Wire { points: vec![Point::ZERO, mil(300, 0)], style: Default::default() };
+        let shapes = drawn(vec![sch::Kind::PowerPort(ground()), wire], false);
+        assert!(inked(&shapes, xf().p(Point::ZERO) + vec2(-0.3 * W, -0.3 * W)));
+    }
+
+    #[test]
+    fn two_arcs_that_meet_have_no_gap() {
+        let arc = |start| sch::Kind::Shape(sch::Shape::Arc { arc: coppercraft_model::geom::Arc { centre: Point::ZERO, radius: 30 * MIL, start, sweep: 90.0 }, width: 10 * MIL });
+        let shapes = drawn(vec![arc(0.0), arc(90.0)], false);
+        assert!(inked(&shapes, xf().p(mil(0, 30)) + vec2(0.0, -0.45 * W)));
+    }
+
+    #[test]
+    fn a_needle_sharp_filled_polygon_stays_by_its_points() {
+        let points = vec![mil(-130, 70), mil(-55, 83), mil(-55, 95), mil(-18, 83), mil(20, 83), mil(2, 78), mil(20, 70), mil(-18, 76), mil(-55, 55), mil(-55, 70)];
+        let bounds = egui::Rect::from_points(&points.iter().map(|q| xf().p(*q)).collect::<Vec<_>>()).expand(W);
+        let polygon = sch::Shape::Polygon { points, width: 10 * MIL, filled: true };
+        let symbol = sch::Symbol { shapes: vec![polygon.clone()], ..Default::default() };
+        for (what, shapes) in [
+            ("on the sheet", drawn(vec![sch::Kind::Shape(polygon)], false)),
+            ("in a symbol", scene(|p| symbol_ghost(p, &xf(), &symbol, &Default::default(), false))),
+        ] {
+            let out: Vec<Pos2> = triangles(&shapes).into_iter().flatten().filter(|q| !bounds.contains(*q)).collect();
+            assert!(out.is_empty(), "{what}: ink at {out:?}, outside {bounds:?}");
+        }
+    }
+
+    #[test]
+    fn a_gap_in_a_drawing_stays_open_and_faint_ink_has_no_dots() {
+        let kinds = || vec![line(mil(-200, 0), mil(-20, 0)), line(mil(20, 0), mil(200, 0))];
+        assert!(!inked(&drawn(kinds(), false), xf().p(Point::ZERO)));
+        let discs = |faint| drawn(kinds(), faint).iter().filter(|s| matches!(s, Shape::Circle(_))).count();
+        assert_eq!((discs(false), discs(true)), (4, 0));
+    }
+
+    #[test]
+    fn a_symbol_arrow_line_turns_without_a_spike() {
+        let points = vec![mil(0, 0), mil(120, 0), mil(120, 120)];
+        let bounds = egui::Rect::from_points(&points.iter().map(|q| xf().p(*q)).collect::<Vec<_>>()).expand(W);
+        let polyline = sch::Shape::Polyline { points, width: 10 * MIL };
+        let symbol = sch::Symbol { shapes: vec![polyline.clone()], ..Default::default() };
+        let [at, from, to] = [mil(120, 0), mil(0, 0), mil(120, 120)].map(|q| xf().p(q));
+        let out = -((from - at).normalized() + (to - at).normalized()).normalized();
+        for (what, shapes) in [
+            ("on the sheet", drawn(vec![sch::Kind::Shape(polyline)], false)),
+            ("in a symbol", scene(|p| symbol_ghost(p, &xf(), &symbol, &Default::default(), false))),
+        ] {
+            let stray: Vec<Pos2> = triangles(&shapes).into_iter().flatten().filter(|q| !bounds.contains(*q)).collect();
+            assert!(stray.is_empty(), "{what}: ink at {stray:?}, outside {bounds:?}");
+            assert!(!inked(&shapes, at + out * 0.65 * W), "{what}: a mitered spike past the corner");
+        }
+    }
+
+    #[test]
+    fn symbol_lines_that_meet_fill_their_corner() {
+        let symbol = sch::Symbol { shapes: vec![line_shape(mil(0, 0), mil(100, 0)), line_shape(mil(100, 0), mil(100, 100))], ..Default::default() };
+        let shapes = scene(|p| symbol_ghost(p, &xf(), &symbol, &Default::default(), false));
+        let [at, from, to] = [mil(100, 0), mil(0, 0), mil(100, 100)].map(|q| xf().p(q));
+        let out = -((from - at).normalized() + (to - at).normalized()).normalized();
+        assert!(inked(&shapes, at + out * 0.4 * W), "the corner between two symbol lines");
+    }
+
+    #[test]
+    fn a_symbol_pin_rounds_only_its_connection_end() {
+        let pin = sch::Pin {
+            number: "1".into(), name: String::new(), at: Point::ZERO, length: 120 * MIL, angle: 0.0, electrical: sch::PinType::Passive, hidden: false,
+            hide_number: true, hide_name: true, part: 0, number_size: 0, name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None,
+        };
+        let symbol = sch::Symbol { pins: vec![pin], ..Default::default() };
+        let shapes = scene(|p| symbol_ghost(p, &xf(), &symbol, &Default::default(), false));
+        let (body, hot) = (xf().p(Point::ZERO), xf().p(mil(120, 0)));
+        let dir = (hot - body).normalized();
+        assert!(inked(&shapes, hot + dir * 0.4 * W), "the connection end is round");
+        assert!(!inked(&shapes, body - dir * 0.4 * W), "the body end stays flat");
+    }
+
+    #[test]
+    fn arrow_power_port_tips_are_filled_at_every_angle() {
+        for style in [sch::PowerStyle::Arrow, sch::PowerStyle::GostArrow] {
+            for angle in [0.0, 90.0, 180.0, 270.0] {
+                let port = sch::PowerPort { at: Point::ZERO, net: "VCC".into(), style, angle, ..Default::default() };
+                let stem = look::power_port(&port).lines[0];
+                let shapes = drawn(vec![sch::Kind::PowerPort(port)], false);
+                let (from, tip) = (xf().p(stem[0]), xf().p(stem[1]));
+                let out = (tip - from).normalized();
+                assert!(inked(&shapes, tip + out * 0.4 * W), "{style:?} at {angle}");
+            }
+        }
+    }
+
+    #[test]
+    fn thin_faint_and_distant_lines_skip_rounding() {
+        let kinds = || vec![line(mil(-200, 0), mil(200, 0))];
+        let discs = |view: Xf, faint: bool| drawn_with(view, kinds(), faint).iter().filter(|s| matches!(s, Shape::Circle(_))).count();
+        assert_eq!((discs(Xf { zoom: 0.2, ..xf() }, false), discs(Xf { zoom: 0.4, ..xf() }, false)), (0, 2));
+        let port = sch::Kind::PowerPort(sch::PowerPort { at: Point::ZERO, net: "VCC".into(), style: sch::PowerStyle::Arrow, ..Default::default() });
+        let port_discs = |faint| drawn(vec![port.clone()], faint).iter().filter(|s| matches!(s, Shape::Circle(_))).count();
+        assert!(port_discs(false) > 0 && port_discs(true) == 0, "faint power ports have no dots");
+        let skipped = scene(|p| {
+            let p = p.with_clip_rect(egui::Rect::from_min_size(Pos2::ZERO, vec2(100.0, 100.0)));
+            crate::sheet_draw::sheet_line(&p, [Pos2::new(900.0, 900.0), Pos2::new(1100.0, 900.0)], false, Stroke::new(W, Color32::BLACK));
+        });
+        assert!(skipped.is_empty(), "a line outside the view draws nothing: {skipped:?}");
+    }
+
+    #[test]
+    fn empty_and_collapsed_lines_draw_nothing_or_a_dot() {
+        let stroke = Stroke::new(W, Color32::BLACK);
+        let at = Pos2::new(900.0, 900.0);
+        let draw = |pts: Vec<Pos2>, closed: bool| scene(|p| crate::sheet_draw::sheet_line(p, pts.iter().copied(), closed, stroke));
+        assert!(draw(vec![], false).is_empty(), "no points, open");
+        assert!(draw(vec![], true).is_empty(), "no points, closed");
+        assert!(inked(&draw(vec![at], false), at), "one point leaves a round dot");
+        assert!(inked(&draw(vec![at, at], false), at), "two points at one place still draw there");
+        assert!(inked(&draw(vec![at], true), at), "a ring of one point leaves a dot too");
+    }
+}
+
+#[test]
+fn a_mirrored_parts_item_has_its_pad_sides_swapped() {
+    let mm = 1_000_000;
+    let pad = pcb::Kind::Pad(pcb::Pad {
+        name: "1".into(), at: pt(0, 0), angle: 0.0, layer: pcb::Layer::Copper(0), shape: pcb::PadShape::Rect, size: pt(mm, mm),
+        bottom: Some((pcb::PadShape::Round, pt(4 * mm, 4 * mm))), mid: None, expansion: Default::default(), hole: None, net: None,
+    });
+    let fp = pcb::Footprint { items: vec![pcb::Item { id: coppercraft_model::Id(3), origin: None, net: None, kind: pad }], ..Default::default() };
+    let c = pcb::Component {
+        part: Default::default(), id: coppercraft_model::Id(9), origin: None, designator: "U1".into(),
+        placement: coppercraft_model::geom::BoardPlacement { at: pt(0, 0), rotation: 0.0, mirror: true },
+        footprint: fp, params: vec![], unique_id: String::new(), locked: false,
+    };
+    let b = pcb::Board { components: vec![c.clone().into()], ..Default::default() };
+    let Some(pcb::Kind::Pad(p)) = part_item_of(&b, &c, 3) else { panic!("a pad") };
+    assert_eq!((p.shape, p.size), (pcb::PadShape::Round, pt(4 * mm, 4 * mm)));
+    assert_eq!(p.layer, pcb::Layer::Copper(1), "the pad is on the board's bottom copper");
 }

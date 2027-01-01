@@ -109,7 +109,7 @@ struct Side {
 
 pub(super) struct Space {
     sides: [Side; 2],
-    outline: Vec<Point>,
+    pub(super) outline: Vec<Point>,
     /// The holes cut in the board, each with its box.
     holes: Vec<(Rect, Vec<Point>)>,
     /// Each part's body and courtyard; none for a part that has nothing to stand on the board, or
@@ -172,6 +172,26 @@ pub(super) fn text_hull(t: &Text, place: Place) -> Option<Hull> {
     Some(if width(&there) > width(&here) { there } else { here })
 }
 
+/// About where an item of a part at `place` is on the board; nothing for a text.
+fn reach(i: &Item, place: Place) -> Rect {
+    match &i.kind {
+        Kind::Pad(p) => {
+            let size = p.bottom.map_or(p.size, |b| pt(p.size.x.max(b.1.x), p.size.y.max(b.1.y)));
+            let half = size.x.max(size.y);
+            corners(Rect::new(p.at - pt(half, half), p.at + pt(half, half))).map(|q| place.p(q)).into_iter().collect()
+        }
+        Kind::Via(v) => {
+            let q = place.p(v.at);
+            Rect::new(q - pt(v.diameter, v.diameter), q + pt(v.diameter, v.diameter))
+        }
+        Kind::Text(_) => Rect::EMPTY,
+        kind => Shape::of(kind, place).map_or(Rect::EMPTY, |(_, shape)| {
+            let (hulls, half, _) = pieces(shape);
+            hulls.iter().fold(Rect::EMPTY, |r, h| r.union(h.bbox)).inflate(half)
+        }),
+    }
+}
+
 /// A part's pads and silkscreen outline in its footprint's frame, without the items `skip` takes.
 fn body(c: &Component, skip: impl Fn(&Item) -> bool) -> Rect {
     let mut r = Rect::EMPTY;
@@ -187,6 +207,20 @@ fn body(c: &Component, skip: impl Fn(&Item) -> bool) -> Rect {
     r
 }
 
+/// The most a solder mask opening can grow past its pad or via.
+fn mask_growth(b: &Board) -> Coord {
+    fn own(i: &Item) -> Coord {
+        match &i.kind {
+            Kind::Pad(p) => p.expansion.mask.unwrap_or(0),
+            Kind::Via(v) => v.mask.expansion.unwrap_or(0),
+            _ => 0,
+        }
+    }
+    let rule = of_kind(&b.rules, &RuleKind::SolderMaskExpansion).iter().filter_map(|r| r.length("EXPANSION")).map(|l| l.0).max().unwrap_or(0);
+    let item = b.items.iter().map(|i| own(i)).chain(b.components.iter().flat_map(|c| c.footprint.items.iter()).map(|i| own(i))).max().unwrap_or(0);
+    rule.max(item).max(0)
+}
+
 /// Where on the board [`body`] is.
 pub(super) fn body_hull(c: &Component, skip: impl Fn(&Item) -> bool) -> Option<Hull> {
     let (r, place) = (body(c, skip), Place::of(c));
@@ -197,21 +231,47 @@ impl Space {
     /// Everything on the board but the footprint items in `skip` (texts to place and the lines of
     /// callouts), as part number and item id.
     pub(super) fn of(b: &Board, skip: &HashSet<(usize, Id)>) -> Space {
+        Space::build(b, skip, None)
+    }
+
+    /// Only what can lie under text in `areas`, for [`Space::under`] alone: far quicker than the
+    /// whole board, which a drag cannot afford on every move.
+    pub(super) fn around(b: &Board, areas: &[Rect]) -> Space {
+        Space::build(b, &HashSet::new(), Some(areas))
+    }
+
+    fn build(b: &Board, skip: &HashSet<(usize, Id)>, areas: Option<&[Rect]>) -> Space {
+        // Past a part's own reach by what a mask opening can grow.
+        let margin = mask_growth(b).max(mm(2.0)) + mm(1.0);
+        let near = |r: Rect| areas.is_none_or(|a| a.iter().any(|a| a.inflate(margin).intersects(&r)));
         let side = || Side { things: vec![], grid: RectGrid::new(mm(2.0)), bodies: RectGrid::new(mm(2.0)) };
         let widest = |kind: RuleKind, key: &str, usual: Coord| of_kind(&b.rules, &kind).iter().filter_map(|r| r.length(key)).map(|l| l.0).max().unwrap_or(usual);
         let silk_gap = widest(RuleKind::SilkToSilkClearance, "SILKTOSILKCLEARANCE", 254_000) + 6_000;
         let mask_gap = widest(RuleKind::SilkToSolderMaskClearance, "MINSILKSCREENTOMASKGAP", 150_000);
         let mut s = Space { sides: [side(), side()], outline: outline_ring(b), holes: vec![], bodies: vec![], frames: HashMap::new(), courtyards: vec![], silk_gap, down: HashMap::new(), near: HashMap::new() };
         let (layers, expansions) = (copper::layers(b), Expansions::of(b));
-        for i in &b.items {
+        let wanted = |i: &Item| areas.is_none() || !matches!(i.kind, Kind::Text(_));
+        for i in b.items.iter().filter(|i| wanted(i) && (areas.is_none() || near(reach(i, Place::FREE)))) {
             s.item(i, None, FREE, &layers, &expansions, mask_gap);
         }
         for (ci, c) in b.components.iter().enumerate() {
             let skipped = |i: &Item| skip.contains(&(ci, i.id));
-            c.footprint.items.iter().filter(|i| !skipped(i)).for_each(|i| s.item(i, Some(c), ci, &layers, &expansions, mask_gap));
+            if areas.is_some() {
+                let place = Place::of(c);
+                if !near(c.footprint.items.iter().filter(|i| wanted(i)).fold(Rect::EMPTY, |r, i| r.union(reach(i, place)))) {
+                    // Its number stays its own.
+                    s.bodies.push(None);
+                    s.courtyards.push(Hull::of(&[c.placement.at]));
+                    continue;
+                }
+            }
+            c.footprint.items.iter().filter(|i| !skipped(i) && wanted(i)).for_each(|i| s.item(i, Some(c), ci, &layers, &expansions, mask_gap));
             s.part(c, skipped);
         }
         s.frames(b);
+        if areas.is_some() {
+            return s;
+        }
         let cuts = b.cutouts.iter().map(|c| edge_ring(c)).chain(coppercraft_shapes::cutouts(b));
         s.holes = cuts.map(|r| (r.iter().copied().collect(), r)).collect();
         let cut: Vec<Hull> = s.holes.iter().map(|h| &h.1).chain([&s.outline]).flat_map(|r| edges(r)).collect();

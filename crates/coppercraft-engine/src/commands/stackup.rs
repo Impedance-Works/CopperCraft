@@ -43,15 +43,24 @@ fn finish(v: &str) -> Result<String> {
         .ok_or_else(|| Error::Refused(format!("unknown finish `{v}`: use one of {}", FINISHES.iter().map(|f| f.0).collect::<Vec<_>>().join(", "))))
 }
 
-/// "1oz", "0.5 oz", "35um", "0.035mm" or nanometres.
+/// "1oz", "0.5 oz", "35um", "0.035mm" or nanometres, always more than zero.
 pub(super) fn copper(v: &Value) -> Result<Coord> {
-    if let Some(s) = v.as_str()
+    let bad = || Error::Refused(format!("copper weight `{v}` must be more than zero: write it like \"1oz\" or \"35um\""));
+    let t = if let Some(s) = v.as_str()
         && let Some(n) = s.trim().to_ascii_lowercase().strip_suffix("oz")
     {
-        let oz: f64 = n.trim().parse().map_err(|_| Error::Refused(format!("copper weight `{s}`: write it like \"1oz\" or \"35um\"")))?;
-        return Ok((oz * 35_000.0).round() as Coord);
+        let oz: f64 = n.trim().parse().map_err(|_| bad())?;
+        if !oz.is_finite() || oz <= 0.0 {
+            return Err(bad());
+        }
+        (oz * 35_000.0).round() as Coord
+    } else {
+        serde_json::from_value::<Len>(v.clone()).map(|l| l.0).map_err(|_| bad())?
+    };
+    if t <= 0 {
+        return Err(bad());
     }
-    serde_json::from_value::<Len>(v.clone()).map(|l| l.0).map_err(|_| Error::Refused(format!("copper weight `{v}`: write it like \"1oz\" or \"35um\"")))
+    Ok(t)
 }
 
 fn oz(t: Coord) -> String {
@@ -141,27 +150,39 @@ pub(super) fn counted(b: &pcb::Board, m: usize) -> Vec<(String, StackKind)> {
 /// refused.
 fn set_layers(b: &mut pcb::Board, arg: LayersArg) -> Result<()> {
     let named = matches!(arg, LayersArg::List(_));
+    let m = match &arg {
+        LayersArg::Count(m) => *m,
+        LayersArg::List(v) => v.len(),
+    };
+    if !(2..=32).contains(&m) || m % 2 == 1 {
+        return Err(Error::Refused(format!("{m} copper layers: give an even count from 2 to 32 (fabs build 2, 4, 6...), top to bottom")));
+    }
     let list: Vec<(String, StackKind)> = match arg {
         LayersArg::Count(m) => counted(b, m),
         LayersArg::List(v) => v
             .into_iter()
             .map(|c| match c {
-                CuArg::Name(n) => Ok((n, StackKind::Signal)),
-                CuArg::Full { name, kind } => match kind.as_deref().map(|k| k.to_ascii_lowercase()) {
-                    None => Ok((name, StackKind::Signal)),
-                    Some(k) if k == "signal" || k == "sig" => Ok((name, StackKind::Signal)),
-                    Some(k) if k == "plane" => Ok((name, StackKind::Plane)),
-                    Some(k) => Err(Error::Refused(format!("layer `{name}` has kind `{k}`: use \"signal\" or \"plane\""))),
-                },
+                CuArg::Name(n) => Ok((n.trim().to_string(), StackKind::Signal)),
+                CuArg::Full { name, kind } => {
+                    let name = name.trim().to_string();
+                    match kind.as_deref().map(|k| k.to_ascii_lowercase()) {
+                        None => Ok((name, StackKind::Signal)),
+                        Some(k) if k == "signal" || k == "sig" => Ok((name, StackKind::Signal)),
+                        Some(k) if k == "plane" => Ok((name, StackKind::Plane)),
+                        Some(k) => Err(Error::Refused(format!("layer `{name}` has kind `{k}`: use \"signal\" or \"plane\""))),
+                    }
+                }
             })
             .collect::<Result<_>>()?,
     };
-    let m = list.len();
-    if !(2..=32).contains(&m) || m % 2 == 1 {
-        return Err(Error::Refused(format!("{m} copper layers: give an even count from 2 to 32 (fabs build 2, 4, 6...), top to bottom")));
-    }
     if let Some((n, _)) = list.iter().find(|(n, _)| n.trim().is_empty()) {
         return Err(Error::Refused(format!("a copper layer has an empty name `{n}`: name every layer")));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for (n, _) in &list {
+        if !seen.insert(n.to_ascii_lowercase()) {
+            return Err(Error::Refused(format!("two copper layers are called `{n}`: give each layer a name of its own")));
+        }
     }
     for (k, (n, kind)) in list.iter().enumerate() {
         if *kind == StackKind::Plane && (k == 0 || k + 1 == m) {
@@ -225,7 +246,7 @@ fn set_layers(b: &mut pcb::Board, arg: LayersArg) -> Result<()> {
     Ok(())
 }
 
-cmd!(PCB_STACKUP, "pcb.stackup", "Layer Stack", "Set what the fab builds: `layers`, the copper layers top to bottom (a count like 4, or names such as [\"Top Layer\", {\"name\": \"GND\", \"kind\": \"plane\"}, {\"name\": \"PWR\", \"kind\": \"plane\"}, \"Bottom Layer\"]; copper on the old bottom layer moves to the new one, and an inner layer's copper goes where its name goes: a new name renames the layer in that place, and an inner layer left out must be empty), finished `thickness` (\"1.6mm\"), `copper` weight of the outer layers (\"1oz\", \"2oz\", \"35um\") and of `inner_copper`, surface `finish` (HASL, HASL lead-free, ENIG, OSP...), solder `mask` and `silk` colours. With only `board` it returns the current stackup. `preset` puts a published stackup on the board (\"JLC04161H-7628\"), as pcb.stackup.apply does, before the other settings. It goes into the Gerber job file and the fab readme.", edits: true,
+cmd!(PCB_STACKUP, "pcb.stackup", "Layer Stack", "Set what the fab builds: `layers`, the copper layers top to bottom (a count like 4, or distinct names such as [\"Top Layer\", {\"name\": \"GND\", \"kind\": \"plane\"}, {\"name\": \"PWR\", \"kind\": \"plane\"}, \"Bottom Layer\"]; copper on the old bottom layer moves to the new one, and an inner layer's copper goes where its name goes: a new name renames the layer in that place, and an inner layer left out must be empty), finished `thickness` (\"1.6mm\"), `copper` weight of the outer layers (\"1oz\", \"2oz\", \"35um\") and of `inner_copper`, surface `finish` (HASL, HASL lead-free, ENIG, OSP...), solder `mask` and `silk` colours. With only `board` it returns the current stackup. `preset` puts a published stackup on the board (\"JLC04161H-7628\"), as pcb.stackup.apply does, before the other settings. It goes into the Gerber job file and the fab readme.", edits: true,
     example: json!({"board": 0, "thickness": "1.6mm", "copper": "1oz", "finish": "ENIG", "mask": "green", "silk": "white"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -250,6 +271,7 @@ cmd!(PCB_STACKUP, "pcb.stackup", "Layer Stack", "Set what the fab builds: `layer
             if inner.is_some() && n <= 2 {
                 return Err(Error::Refused(format!("the board has {n} copper layers and no inner ones; leave inner_copper out")));
             }
+            let old = b.thickness();
             for (k, l) in b.stack.layers.iter_mut().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).enumerate() {
                 let w = if k == 0 || k == n - 1 { outer } else { inner };
                 if let Some(w) = w {
@@ -260,7 +282,7 @@ cmd!(PCB_STACKUP, "pcb.stackup", "Layer Stack", "Set what the fab builds: `layer
                 }
             }
             // Keep the finished thickness (the asked one, or the old one) by resizing the dielectrics.
-            let want = a.thickness.map(|t| t.0).unwrap_or_else(|| b.thickness());
+            let want = a.thickness.map(|t| t.0).unwrap_or(old);
             if !(mm(0.2)..=mm(3.2)).contains(&want) {
                 return Err(Error::Refused(format!("board thickness {:.2} mm is outside 0.2 to 3.2 mm (1.6 mm is standard)", to_mm(want))));
             }
@@ -316,6 +338,17 @@ mod tests {
         assert!(s.run("pcb.stackup", json!({"board": 0, "thickness": "0.1mm"})).is_err());
         // A refused change leaves the board as it was.
         assert_eq!(s.run("pcb.stackup", json!({"board": 0})).unwrap()["thickness_mm"].as_f64(), Some(1.0));
+    }
+
+    #[test]
+    fn changing_copper_weight_alone_keeps_the_finished_thickness() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        let before = dielectrics(&s);
+        let r = s.run("pcb.stackup", json!({"board": 0, "copper": "2oz"})).unwrap();
+        assert_eq!((r["thickness_mm"].as_f64(), r["outer_copper"].as_str()), (Some(1.6), Some("2oz")), "{r}");
+        let after = dielectrics(&s);
+        assert!(after[0].0 < before[0].0, "the dielectric takes up the thicker copper: {before:?} to {after:?}");
     }
 
     #[test]
@@ -490,5 +523,24 @@ mod tests {
         assert!(e.contains("more than one") && e.contains("JLC04161H-3313"), "{e}");
         assert!(s.run("pcb.stackup", json!({"board": 0, "preset": "acme"})).unwrap_err().to_string().contains("JLC04161H-7628"));
         assert!(s.run("pcb.stackup", json!({"board": 0, "preset": "JLC06", "layers": 4})).is_err());
+    }
+    #[test]
+    fn a_huge_layer_count_is_refused_before_making_the_layers() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        let e = s.run("pcb.stackup", json!({"board": 0, "layers": usize::MAX})).unwrap_err().to_string();
+        assert!(e.contains("even count from 2 to 32"), "{e}");
+        assert_eq!(s.project.boards[0].stack.copper_count(), 2);
+    }
+
+    #[test]
+    fn copper_layers_need_distinct_names() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        for layers in [json!(["Top", "GND", "GND", "Bottom"]), json!(["Top", "GND", " gnd ", "Bottom"])] {
+            let e = s.run("pcb.stackup", json!({"board": 0, "layers": layers})).unwrap_err().to_string();
+            assert!(e.contains("two copper layers are called"), "{e}");
+            assert_eq!(s.project.boards[0].stack.copper_count(), 2);
+        }
     }
 }

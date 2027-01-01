@@ -28,9 +28,12 @@ impl W {
             let part = if p.part == 0 && !multi { unit } else { p.part };
             let (at, length) = self.ends.pin(f.p(p.at), f.p(p.hot()), super::super::ends::way(conglom));
             let mut r = R::new(T::Pin).owner(Some((me, part))).s("FORMALTYPE", 1).int("ELECTRICAL", electrical as i64).s("PINCONGLOMERATE", conglom).steps("PINLENGTH", length).steps("LOCATION.X", at.0).steps("LOCATION.Y", at.1).text("NAME", &p.name).text("DESIGNATOR", &p.number);
-            for (size, conglom, id) in [(p.number_size, "PINDESIGNATOR_POSITIONCONGLOMERATE", "DESIGNATOR_CUSTOMFONTID"), (p.name_size, "PINNAME_POSITIONCONGLOMERATE", "NAME_CUSTOMFONTID")] {
-                if size > 0 {
-                    let font = self.font(size);
+            for (size, face, conglom, id) in [
+                (p.number_size, p.number_font.as_ref(), "PINDESIGNATOR_POSITIONCONGLOMERATE", "DESIGNATOR_CUSTOMFONTID"),
+                (p.name_size, p.name_font.as_ref(), "PINNAME_POSITIONCONGLOMERATE", "NAME_CUSTOMFONTID"),
+            ] {
+                if size > 0 || face.is_some() {
+                    let font = self.pin_font(size, face);
                     r = r.int(conglom, 16).int(id, font);
                 }
             }
@@ -201,7 +204,7 @@ pub(super) fn schlib(parts: &[Part], places: &super::fit::Places, file: &str, re
             w.unit(0, &symbol(u), u, true, &Frame(place(u)), "");
         }
         for pin in (1..=units).flat_map(|u| p.unit(u).pins) {
-            sized += usize::from(pin.number_size > 0 || pin.name_size > 0);
+            sized += usize::from(pin.number_size > 0 || pin.name_size > 0 || pin.number_font.is_some() || pin.name_font.is_some());
             power_out += usize::from(pin.electrical == PinType::PowerOutput);
             nets += usize::from(pin.hidden && pin.hidden_net.is_some_and(|n| n != pin.name));
         }
@@ -238,7 +241,7 @@ pub(super) fn schlib(parts: &[Part], places: &super::fit::Places, file: &str, re
     }
     for (n, what) in [
         (off_grid, "pins off the 10 mil grid were written as text records, which Altium may not read in a library"),
-        (sized, "pins lose the text size set for their name or number (a library pin record has no place for it)"),
+        (sized, "pins lose the text size or font set for their name or number (a library pin record has no place for it)"),
         (nets, "hidden pins lose the net they connect to and join the net of their own name instead: set Connect To in Altium"),
         (power_out, "power output pins are written as power pins (Altium has no power output type)"),
     ] {
@@ -520,11 +523,11 @@ mod tests {
         r.manufacturer = "Test Maker".into();
         r.datasheet = "https://example.com/r.pdf".into();
         let parts = vec![r, generate::pin_header(1, 4), multi::dual_opamp()];
-        let dir = std::env::temp_dir().join(format!("cc-libexport-{}", std::process::id()));
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
         let report = export_library(&parts, &Models::new(), "Test Lib", &dir).unwrap();
         assert_eq!(report.files, ["Test Lib.SchLib", "Test Lib.PcbLib"]);
         let h = crate::library::harvest(&[dir.join("Test Lib.SchLib"), dir.join("Test Lib.PcbLib")], &[]).unwrap();
-        std::fs::remove_dir_all(&dir).ok();
         assert!(h.skipped.is_empty(), "{:?}", h.skipped);
         assert_eq!(h.parts.len(), parts.len());
         for p in &parts {
@@ -598,12 +601,12 @@ mod tests {
     fn a_designator_on_a_mechanical_layer_stays_beside_the_one_on_the_overlay() {
         use coppercraft_model::pcb::{Item, Kind, Layer, Text};
         let mut part = coppercraft_parts::generate::chip("R", "0603").unwrap();
-        let text = Text { layer: Layer::Mechanical(15), at: Point::ZERO, text: ".designator".into(), height: 1_000_000, stroke: 100_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+        let text = Text { layer: Layer::Mechanical(15), at: Point::ZERO, text: ".designator".into(), height: 1_000_000, width: None, stroke: 100_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
         part.footprint.items.insert(0, Item { id: Id(0), origin: None, net: None, kind: Kind::Text(text) });
-        let dir = std::env::temp_dir().join(format!("cc-libexport-labels-{}", std::process::id()));
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
         export_library(&[part], &Models::new(), "L", &dir).unwrap();
         let h = crate::library::harvest(&[dir.join("L.SchLib"), dir.join("L.PcbLib")], &[]).unwrap();
-        std::fs::remove_dir_all(&dir).ok();
         let mut texts: Vec<_> = h.parts[0].footprint.items.iter().filter_map(|i| if let Kind::Text(t) = &i.kind { Some((t.text.as_str(), t.layer)) } else { None }).collect();
         texts.sort();
         assert_eq!(texts, [(".Designator", Layer::TopOverlay), (".designator", Layer::Mechanical(15))]);
@@ -612,14 +615,13 @@ mod tests {
     #[test]
     fn an_export_that_cannot_be_written_whole_is_refused_and_touches_nothing() {
         use coppercraft_parts::generate;
-        let dir = std::env::temp_dir().join(format!("cc-libexport-refuse-{}", std::process::id()));
-        std::fs::remove_dir_all(&dir).ok();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
         std::fs::create_dir_all(dir.join("L.PcbLib")).unwrap();
         std::fs::write(dir.join("L.SchLib"), b"keep me").unwrap();
         let e = export_library(&[generate::chip("R", "0603").unwrap()], &Models::new(), "L", &dir).unwrap_err().to_string();
         assert!(e.contains("folder is in the way"), "{e}");
         assert_eq!(std::fs::read(dir.join("L.SchLib")).unwrap(), b"keep me");
-        std::fs::remove_dir_all(&dir).ok();
 
         // Two parts that share a footprint name but not its pads, and a pin the binary record cannot hold.
         let a = generate::chip("R", "0603").unwrap();

@@ -79,6 +79,16 @@ impl Instance {
     }
 }
 
+impl Instance {
+    /// What Altium can call the net `name` in this channel when the project's format puts the
+    /// channel right after a part's designator: `CLKB_P` beside R1B.
+    pub(crate) fn altium_net_name(&self, name: &str) -> Option<String> {
+        let channel = self.channel.as_ref().filter(|c| pieces(&c.format).is_some_and(|p| p.contains(&"$Component")))?;
+        let (base, side) = crate::channels::split_side(name);
+        Some(format!("{}{side}", channel.name(base)?))
+    }
+}
+
 /// `R1` for `R1.2` and for the nested `R1.2.1`.
 fn without_numbers(name: &str) -> &str {
     match name.rsplit_once('.') {

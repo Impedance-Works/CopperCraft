@@ -41,18 +41,6 @@ fn the_report_counts_match_pcb_drc() {
 }
 
 #[test]
-fn a_clean_board_says_it_passed() {
-    let mut s = coppercraft_engine::session();
-    s.run("pcb.board.add", json!({"name": "T"})).unwrap();
-    let dir = std::env::temp_dir().join(format!("cc-drc-report-ok-{}", std::process::id()));
-    let r = s.run("pcb.drc.report", json!({"board": 0, "path": dir})).unwrap();
-    assert_eq!(r["count"], 0);
-    let html = std::fs::read_to_string(r["path"].as_str().unwrap()).unwrap();
-    assert!(html.contains("DRC passed:") && html.contains("0 violations"));
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
 fn a_clean_board_lists_the_rules_it_passed_and_a_board_with_every_rule_off_never_passes() {
     let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "T"})).unwrap();
@@ -62,8 +50,9 @@ fn a_clean_board_lists_the_rules_it_passed_and_a_board_with_every_rule_off_never
     assert!(rules.len() >= 5, "a board with no rules still checks Altium's defaults: {rules:?}");
     let dir = std::env::temp_dir().join(format!("cc-drc-clean-{}", std::process::id()));
     let r = s.run("pcb.drc.report", json!({"board": 0, "path": dir})).unwrap();
+    assert_eq!(r["count"], 0);
     let html = std::fs::read_to_string(r["path"].as_str().unwrap()).unwrap();
-    assert!(html.contains("DRC passed:") && html.contains("rule(s) checked"), "{html}");
+    assert!(html.contains("DRC passed:") && html.contains("rule(s) checked") && html.contains("0 violations"), "{html}");
     assert!(html.contains("Clearance Constraint"), "clean rules are listed with 0");
     // Every checked rule switched off: nothing was verified, so it must not say passed.
     let off: Vec<_> = coppercraft_drc::effective_rules(&s.project.boards[0]).into_iter().map(|mut r| { r.set_enabled(false); r }).collect();

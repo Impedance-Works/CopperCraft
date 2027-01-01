@@ -164,9 +164,11 @@ impl Shell {
     pub(super) fn engine_done(&mut self, id: &str, before: (u64, u64), result: Outcome) -> Option<Value> {
         self.refresh_project_references(before.0, before.1);
         self.libraries_changed(id);
-        // An Export Set edit changes a file the editor keeps parsed: read that file again.
-        if id.starts_with("outjob.") && id != "outjob.run" {
-            let job = result.as_ref().ok().and_then(|v| v["job"].as_str()).map(std::path::Path::new);
+        // A successful Export Set edit changes a file the editor keeps parsed: read that file again.
+        if id.starts_with("outjob.") && id != "outjob.run"
+            && let Ok(v) = &result
+        {
+            let job = v["job"].as_str().map(std::path::Path::new);
             self.oj.jobs_changed(job);
         }
         // These have no dialog or tab of their own that says why they were refused.
@@ -176,6 +178,10 @@ impl Shell {
             Ok(v) => {
                 if save {
                     self.save_succeeded();
+                    if let Some(note) = v["note"].as_str() {
+                        self.notice = note.into();
+                        self.messages.note(msgs::Sev::Info, msgs::Kind::General, "", note.to_string()).source = "Save".into();
+                    }
                     // A copy is not the project that is open, so it stays off the Home list.
                     if id != "project.save_copy" && let Some(path) = v["path"].as_str() {
                         self.home_keep(std::path::Path::new(path));

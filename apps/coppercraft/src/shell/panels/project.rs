@@ -5,10 +5,10 @@ use crate::shell::{DocKind, Page, Shell};
 use coppercraft_model::file::{DocNames, doc_names};
 
 impl Shell {
-    /// The project's file names, cached until a document or the save path changes.
+    /// The project's file names, cached until the project name, a document or the save path changes.
     pub(in crate::shell) fn pn_names(&mut self) -> DocNames {
         let p = &self.session.project;
-        let key: Vec<(u64, String)> = p.sheets.iter().map(|s| (s.id.0, s.name.clone())).chain(p.boards.iter().map(|b| (b.id.0, b.name.clone()))).collect();
+        let key: Vec<(u64, String)> = p.sheets.iter().map(|s| (s.id.0, s.name.clone())).chain(p.boards.iter().map(|b| (b.id.0, b.name.clone()))).chain([(u64::MAX, p.name.clone())]).collect();
         let key = (self.session.path.clone(), key);
         match &self.pn.names {
             Some((k, n)) if *k == key => n.clone(),
@@ -88,7 +88,7 @@ impl Shell {
 
     /// No document tab is open (the editor keeps the first document behind an empty page).
     pub(in crate::shell) fn pn_none_open(&self) -> bool {
-        self.docs.iter().all(|d| d.page.design().is_some_and(|i| self.pn_doc_id(d.kind, i).is_some_and(|id| self.pn.closed.contains(&id))))
+        self.docs.iter().all(|d| d.sheet().or(d.board()).is_some_and(|i| self.pn_doc_id(d.kind, i).is_some_and(|id| self.pn.closed.contains(&id))))
     }
 
     pub(in crate::shell) fn pn_doc_id(&self, kind: DocKind, i: usize) -> Option<u64> {
@@ -130,5 +130,19 @@ mod tests {
         assert_eq!(super::trust_badge(Some("reference-checked")).0, "Reference-checked");
         assert_eq!(super::trust_badge(Some("no")).0, "Not verified");
         assert_eq!(super::trust_badge(None).0, "Not verified");
+    }
+
+    #[test]
+    fn a_new_project_with_the_same_documents_gets_its_own_file_names() {
+        let mut s = super::Shell::new(&egui::Context::default(), None);
+        assert_eq!(s.pn_names().project, "Untitled.ccprj");
+        let steps = serde_json::json!([
+            {"command": "project.new", "params": {"name": "Widget"}},
+            {"command": "sch.sheet.add", "params": {"name": "Sheet1"}},
+            {"command": "pcb.board.add", "params": {"name": "PCB1"}},
+        ]);
+        s.session.run_script(&steps).unwrap();
+        assert_eq!(s.session.project.name, "Widget");
+        assert_eq!(s.pn_names().project, "Widget.ccprj");
     }
 }

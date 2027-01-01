@@ -57,6 +57,7 @@ pub fn sample() -> Project {
     let mut p = Project::new("Demo");
     p.params.push(Param { name: "Revision".into(), value: "A".into() });
     p.harness_types.push(sch::HarnessType { name: "SPI".into(), signals: vec!["SCK".into(), "MOSI".into()] });
+    p.net_names.push(crate::NetName { sheets: "SCK".into(), board: "SPI0.SCK".into() });
     p.logo = b"\x89PNG not really".to_vec().into();
     for name in ["Power", "Power/IO: main"] {
         let id = p.new_id();
@@ -68,7 +69,7 @@ pub fn sample() -> Project {
             items: vec![
                 sch::Item { id: Id(100 + id.0), origin: None, style: Default::default(), kind: sch::Kind::Wire { points: vec![pt(0, 0), pt(mil(100.0), 0)], style: Default::default() } }.into(),
                 sch::Item { id: Id(200 + id.0), origin: None, style: Default::default(), kind: sch::Kind::Junction { at: pt(-5, 7) } }.into(),
-                sch::Item { id: Id(300 + id.0), origin: None, style: Default::default(), kind: sch::Kind::SignalHarness { points: vec![pt(0, 0), pt(mil(500.0), 0)], name: "SPI0".into() } }.into(),
+                sch::Item { id: Id(300 + id.0), origin: None, style: Default::default(), kind: sch::Kind::SignalHarness { points: vec![pt(0, 0), pt(mil(500.0), 0)], name: "SPI0".into(), width: None } }.into(),
                 sch::Item { id: Id(400 + id.0), origin: None, style: Default::default(), kind: sch::Kind::HarnessConnector(sch::HarnessConnector { at: pt(0, 0), size: pt(mil(1000.0), mil(600.0)), type_name: "SPI".into(), side: sch::Side::Right, entries: vec![sch::HarnessEntry { name: "SCK".into(), offset: mil(200.0) }], exit: None }) }.into(),
             ],
             params: vec![],
@@ -148,7 +149,7 @@ fn round_trips_through_files_beside_the_project() {
 #[test]
 fn project_font_round_trips() {
     let dir = scratch("font");
-    let mut p = sample();
+    let mut p = Project { net_names: vec![], ..sample() };
     p.font = pcb::TextFont::TrueType { family: "Roboto".into(), bold: true, italic: false };
     let header = save(&p, &dir).unwrap();
     assert_eq!(open(&header).unwrap(), p);
@@ -162,7 +163,7 @@ fn project_font_round_trips() {
 #[test]
 fn a_project_from_kicad_is_not_opened_by_a_version_that_would_drop_its_files() {
     let header = |p: &Project| render(p, &Previous::default(), &[], &scratch("fromkicad"), false).unwrap().header;
-    let mut p = sample();
+    let mut p = Project { net_names: vec![], ..sample() };
     p.kicad = Some(crate::KicadLink::default());
     assert!(header(&p).starts_with(r#"{"format":"ccprj 3","#), "{}", header(&p));
 }
@@ -177,7 +178,11 @@ fn lines_are_one_per_object_and_canonical() {
     assert_eq!(lines.len(), 1 + 2 + 2 + 3 + 1, "{pcb}");
     assert!(lines[5].starts_with(r#"{"component":{"id":11,"#), "{}", lines[5]);
     assert!(lines[8].contains(r#""origin":{"file":"a.PcbDoc","stream":"Tracks6/Data","index":3}"#), "{}", lines[8]);
-    assert!(r.header.starts_with("{\"format\":\"ccprj 1\",\"name\":\"Demo\",\"next_id\":1000}\n"), "{}", r.header);
+    assert!(r.header.starts_with("{\"format\":\"ccprj 4\",\"name\":\"Demo\",\"next_id\":1000}\n"), "{}", r.header);
+    // Without the names of an imported board's nets, 0.2 can read it.
+    let older = render(&Project { net_names: vec![], ..sample() }, &Previous::default(), &[], &scratch("render"), false).unwrap().header;
+    assert!(!older.contains("net_name"), "{older}");
+    assert!(older.starts_with("{\"format\":\"ccprj 1\","), "{older}");
 }
 
 #[test]
@@ -405,7 +410,7 @@ fn newer_files_are_refused_plainly() {
     std::fs::write(dir.join("x.ccprj"), "{\"format\":\"ccprj 9\",\"name\":\"x\",\"next_id\":1}\n").unwrap();
     let err = open(&dir.join("x.ccprj")).unwrap_err().to_string();
     assert!(err.contains("newer"), "{err}");
-    std::fs::write(dir.join("s.ccsch"), "{\"format\":\"ccsch 4\"}\n").unwrap();
+    std::fs::write(dir.join("s.ccsch"), "{\"format\":\"ccsch 5\"}\n").unwrap();
     let err = open(&dir.join("s.ccsch")).unwrap_err().to_string();
     assert!(err.contains("newer") && err.contains("update CopperCraft"), "{err}");
     std::fs::write(dir.join("s.ccsch"), "{\"format\":\"ccsch 0\"}\n").unwrap();
@@ -438,7 +443,7 @@ fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
         &|b| b.pad_classes.push(pcb::PadClass { name: "P".into(), pads: vec![] }),
         &|b| b.polygon_classes.push(pcb::PolygonClass { name: "P".into(), polygons: vec![] }),
         &|b| b.layer_pairs.push((57, 58)),
-        &|b| b.keepout_kinds.push(pcb::KeepOutKinds { id: Id(900), kinds: vec![] }),
+        &|b| b.keepout_kinds.push(pcb::KeepOutKinds { id: Id(900), owner: crate::pcb::KeepOutOwner::Board, kinds: vec![] }),
         &|b| b.not_held.push("w".into()),
     ];
     let newest: [Edit; 2] = [
@@ -478,12 +483,21 @@ fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
     ];
     let pin = sch::Pin {
         number: "1".into(), name: "A".into(), at: pt(0, 0), length: 0, angle: 0.0, electrical: sch::PinType::Passive, hidden: false, hide_number: false, hide_name: false,
-        part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None,
+        part: 0, number_size: 0, name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None,
     };
     let part = sch::Component {
         designator: "R1".into(), part: 1, part_count: 1, placement: Default::default(), symbol: sch::Symbol { pins: vec![pin], ..Default::default() }, lib_ref: "RES".into(),
         description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default(),
     };
+    // The library a part was placed from is safe to lose, so it does not raise the number.
+    let mut s = sheet.clone();
+    let mut c = part.clone();
+    c.attrs.library = "Built-in".into();
+    s.items.push(sch::Item { id: Id(902), origin: None, style: Default::default(), kind: sch::Kind::Component(c) }.into());
+    let text = sheet_text(&s).unwrap();
+    assert!(text.contains("\"library\":\"Built-in\""), "{text}");
+    assert_eq!(tag(&text), "ccsch 1");
+
     for (k, edit) in edits.iter().enumerate() {
         let mut s = sheet.clone();
         let mut c = part.clone();
@@ -492,6 +506,40 @@ fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
         let text = sheet_text(&s).unwrap();
         assert_eq!((tag(&text), sheet_text(&parse_sheet(&text, "s").unwrap()).unwrap()), ("ccsch 3".into(), text), "part {k}");
     }
+}
+
+#[test]
+fn a_dimension_in_centimetres_needs_the_newest_board_number() {
+    let board = |unit| {
+        let mut d = crate::dimension::Dimension::new(crate::dimension::DimKind::Linear, pcb::Layer::Mechanical(1), vec![]);
+        d.unit = unit;
+        let item = pcb::Item { id: Id(2), origin: None, net: None, kind: pcb::Kind::Dimension(d) };
+        board_text(&pcb::Board { id: Id(1), name: "B".into(), file: "B.ccpcb".into(), items: vec![item.into()], ..Default::default() }).unwrap()
+    };
+    let text = board(crate::dimension::DimUnit::Cm);
+    assert_eq!(tag(&text), "ccpcb 6");
+    assert_eq!(board_text(&parse_board(&text, "b").unwrap()).unwrap(), text);
+    assert_eq!(tag(&board(crate::dimension::DimUnit::Mm)), "ccpcb 1");
+}
+
+#[test]
+fn a_harness_width_of_its_own_needs_the_newest_sheet_number() {
+    let base = &*sample().sheets[0];
+    let with = |width| {
+        let mut s = base.clone();
+        s.items.push(sch::Item { id: Id(903), origin: None, style: Default::default(), kind: sch::Kind::SignalHarness { points: vec![pt(0, 0), pt(100, 0)], name: String::new(), width } }.into());
+        sheet_text(&s).unwrap()
+    };
+    let usual = with(None);
+    assert_eq!(tag(&usual), "ccsch 1");
+    assert!(!usual.lines().any(|l| l.contains("SignalHarness") && l.contains("width")), "{usual}");
+    let wide = with(Some(sch::LineWidth::Large));
+    assert_eq!(tag(&wide), SHEET_FORMAT);
+    assert_eq!(sheet_text(&parse_sheet(&wide, "s").unwrap()).unwrap(), wide);
+    // A newer font does not take the number back down.
+    let mut s = parse_sheet(&wide, "s").unwrap();
+    s.system_font.face = pcb::TextFont::TrueType { family: "Roboto".into(), bold: false, italic: false };
+    assert_eq!(tag(&sheet_text(&s).unwrap()), SHEET_FORMAT);
 }
 
 #[test]
@@ -570,7 +618,7 @@ fn seen_names_only_the_files_that_changed() {
 #[test]
 fn text_fonts_round_trip_and_stroke_text_writes_no_font() {
     let mut p = sample();
-    let text = |font: pcb::TextFont| pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "T".into(), height: 1_000_000, stroke: 150_000, angle: 0.0, mirror: false, font, text_box: None });
+    let text = |font: pcb::TextFont| pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "T".into(), height: 1_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font, text_box: None });
     let tt = pcb::TextFont::TrueType { family: "JetBrains Mono".into(), bold: false, italic: true };
     for font in [pcb::TextFont::Stroke, tt.clone()] {
         let id = p.new_id();
@@ -587,6 +635,25 @@ fn text_fonts_round_trip_and_stroke_text_writes_no_font() {
 }
 
 #[test]
+fn a_text_width_round_trips_and_raises_the_board_number_only_when_set() {
+    let board = |width| {
+        let mut b = pcb::Board::default();
+        b.items = vec![pcb::Item {
+            id: Id(1), origin: None, net: None,
+            kind: pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "W".into(), height: 1_000_000, width, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None }),
+        }.into()];
+        b
+    };
+    let plain = board_text(&board(None)).unwrap();
+    assert!(plain.starts_with(r#"{"format":"ccpcb 1","#) && !plain.contains("\"width\""), "{plain}");
+    assert_eq!(board_text(&parse_board(&plain, "b").unwrap()).unwrap(), plain);
+    let wide = board_text(&board(Some(2_000_000))).unwrap();
+    assert!(wide.starts_with(r#"{"format":"ccpcb 6","#) && wide.contains(r#""width":2000000"#), "{wide}");
+    assert_eq!(parse_board(&wide, "b").unwrap(), board(Some(2_000_000)));
+    assert_eq!(board_text(&parse_board(&wide, "b").unwrap()).unwrap(), wide);
+}
+
+#[test]
 fn a_font_the_last_release_lacks_raises_the_format_number() {
     let first = |s: &str| s.lines().next().unwrap().to_string();
     let tt = |family: &str| pcb::TextFont::TrueType { family: family.into(), bold: false, italic: false };
@@ -596,14 +663,14 @@ fn a_font_the_last_release_lacks_raises_the_format_number() {
         p.sheets[0].system_font.face = tt(family);
         p.boards[0].options = Some(pcb::BoardOptions { text_font: tt(family), ..Default::default() });
         let (s, b) = (sheet_text(&p.sheets[0]).unwrap(), board_text(&p.boards[0]).unwrap());
-        assert_eq!((first(&s).contains(SHEET_FORMAT), first(&b).contains("ccpcb 4")), (newest, newest), "{family}");
+        assert_eq!((first(&s).contains("ccsch 3"), first(&b).contains("ccpcb 4")), (newest, newest), "{family}");
         assert_eq!((parse_sheet(&s, "").unwrap(), parse_board(&b, "").unwrap()), ((*p.sheets[0]).clone(), (*p.boards[0]).clone()));
     }
     // Words that look like the setting are only words.
     p.sheets[0].system_font = Default::default();
     p.sheets[0].name = "\"family\":\"Roboto\"".into();
-    assert!(!first(&sheet_text(&p.sheets[0]).unwrap()).contains(SHEET_FORMAT));
-    assert!(!sheet.contains(SHEET_FORMAT) && !board.contains("ccpcb 4"));
+    assert!(!first(&sheet_text(&p.sheets[0]).unwrap()).contains("ccsch 3"));
+    assert!(!sheet.contains("ccsch 3") && !board.contains("ccpcb 4"));
 }
 
 #[test]
@@ -621,6 +688,38 @@ fn schematic_text_fonts_round_trip_and_the_default_writes_none() {
     let lines: Vec<&str> = s.lines().filter(|l| l.contains("\"SDA\"") || l.contains("\"Note\"")).collect();
     assert_eq!((lines.len(), lines.iter().filter(|l| l.contains("Liberation Sans")).count()), (4, 2));
     assert_eq!(lines.iter().filter(|l| l.contains("\"font\"")).count(), 2, "the default font writes nothing: {lines:?}");
+}
+
+#[test]
+fn part_text_and_pin_fonts_round_trip_and_raise_the_sheet_format() {
+    let mut p = sample();
+    let serif = pcb::TextFont::TrueType { family: "Roboto".into(), bold: true, italic: false };
+    let mono = pcb::TextFont::TrueType { family: "JetBrains Mono".into(), bold: false, italic: false };
+    let pin = sch::Pin {
+        number: "1".into(), name: "A".into(), at: pt(0, 0), length: 0, angle: 0.0, electrical: sch::PinType::Passive, hidden: false, hide_number: false, hide_name: false,
+        part: 0, number_size: 0, name_size: 0, number_font: Some(mono.clone()), name_font: Some(serif.clone()), hidden_net: None, no_connect: false, own_name: None,
+    };
+    let shown = crate::params::ParamText { name: "Value".into(), at: pt(0, 0), size: 1_270_000, angle: 0.0, justify: Default::default(), show_name: false, font: Some(serif.clone()) };
+    let part = sch::Component {
+        designator: "R1".into(), part: 1, part_count: 1, placement: Default::default(), symbol: sch::Symbol { pins: vec![pin], ..Default::default() }, lib_ref: "RES".into(),
+        description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: Some(vec![shown]), attrs: Default::default(),
+    };
+    let id = p.new_id();
+    p.sheets[0].items.push(sch::Item { id, origin: None, style: Default::default(), kind: sch::Kind::Component(part) }.into());
+    let text = sheet_text(&p.sheets[0]).unwrap();
+    assert!(text.starts_with("{\"format\":\"ccsch 4\","), "{text}");
+    assert_eq!(text.matches("Roboto").count(), 2, "{text}");
+    assert_eq!(text.matches("JetBrains Mono").count(), 1, "{text}");
+    let back = parse_sheet(&text, "").unwrap();
+    assert_eq!(back, *p.sheets[0]);
+    assert_eq!(sheet_text(&back).unwrap(), text, "saving twice gives the same bytes");
+
+    // A sheet with no font stored writes none of the new fields and keeps the old number.
+    let mut plain = (*p.sheets[0]).clone();
+    plain.items.pop();
+    let old = sheet_text(&plain).unwrap();
+    assert!(old.starts_with("{\"format\":\"ccsch 1\","), "{old}");
+    assert!(!old.contains("Roboto") && !old.contains("JetBrains Mono"), "{old}");
 }
 
 #[test]
@@ -855,8 +954,8 @@ fn pad_and_polygon_classes_are_one_stable_line_each() {
     // A file written before the number changed still opens; one from a later version is refused.
     let old = parse_board(&text.replacen("ccpcb 2", "ccpcb 1", 1), "board.ccpcb").unwrap();
     assert_eq!(board_text(&old).unwrap(), text);
-    let e = parse_board(&text.replacen("ccpcb 2", "ccpcb 6", 1), "board.ccpcb").unwrap_err().to_string();
-    assert!(e.contains("newer CopperCraft") && e.contains("`ccpcb 6`") && e.contains("`ccpcb 5`"), "{e}");
+    let e = parse_board(&text.replacen("ccpcb 2", "ccpcb 7", 1), "board.ccpcb").unwrap_err().to_string();
+    assert!(e.contains("newer CopperCraft") && e.contains("`ccpcb 7`") && e.contains("`ccpcb 6`"), "{e}");
 }
 
 /// A pad stays in its class only when it is still the same pad: same item id and geometry. A
@@ -957,6 +1056,36 @@ fn model_files_are_named_by_a_hash_worked_out_once() {
     let before = tree(&dir);
     save(&back, &header).unwrap();
     assert_eq!(tree(&dir), before);
+}
+
+/// A project whose model files have other names than ours, such as a UUID each, opens with every
+/// model. A save gives each file the name of its content, once, and leaves no second copy.
+#[test]
+fn a_project_with_uuid_model_files_keeps_every_model() {
+    let dir = scratch("uuid-models");
+    let mut p = sample();
+    p.models.push(Model::new(Id(900), "{3F2504E0-4F89-41D3-9A0C-0305E82C3301}".into(), b"ISO-10303-21; two".to_vec()));
+    p.models.push(Model::new(Id(901), "LED.step".into(), b"ISO-10303-21; fake".to_vec()));
+    p.next_id = 902;
+    let header = save(&p, &dir).unwrap();
+    let saved = tree(&dir);
+    let models = |t: &BTreeMap<String, Vec<u8>>| t.keys().filter(|f| f.starts_with("models/")).cloned().collect::<Vec<_>>();
+    assert_eq!(models(&saved).len(), 2, "two models of the same content share a file");
+
+    let mut text = std::fs::read_to_string(&header).unwrap();
+    for (k, file) in models(&saved).into_iter().enumerate() {
+        let old = format!("models/9b2c7a10-5d1e-4c77-8f0{k}-2a6d1be0c4f{k}.step");
+        std::fs::rename(dir.join(&file), dir.join(&old)).unwrap();
+        text = text.replace(&file, &old);
+    }
+    std::fs::write(&header, text).unwrap();
+
+    let back = open(&header).unwrap();
+    assert_eq!(back.models, p.models, "every model is there, by name and content");
+    assert!(back.models.iter().all(|m| !m.missing()));
+    save(&back, &header).unwrap();
+    assert_eq!(tree(&dir), saved, "nothing lost, nothing twice");
+    assert_eq!(open(&header).unwrap(), p);
 }
 
 /// Where names ignore case (macOS, Windows) `Main` and `main` are one file: a new sheet "main"
@@ -1235,6 +1364,25 @@ fn via_protection_types_are_read_and_say_what_the_mask_needs() {
     assert_eq!(P::VIa.openings(Sides { top: true, bottom: false }), Sides { top: true, bottom: false }, "the open side is kept");
 }
 
+/// The builds before net names, which read `ccprj 1` (0.2.0), `ccprj 2` (0.2.2) or `ccprj 3` (0.2.4), say that the file is
+/// newer instead of losing the names. They still read a project that has none.
+#[test]
+fn older_builds_refuse_a_project_with_net_names() {
+    let read = |p: &Project, reads: &str| -> Result<(ProjectHeader, Vec<ProjectLine>), Error> {
+        parse_doc(&render(p, &Previous::default(), &[], &scratch("render"), false).unwrap().header, reads, "Demo.ccprj")
+    };
+    let mut plain = Project { net_names: vec![], ..sample() };
+    for reads in ["ccprj 1", "ccprj 2", "ccprj 3"] {
+        let said = read(&sample(), reads).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(said.contains("Demo.ccprj was saved by a newer CopperCraft") && said.contains(&format!("format `ccprj 4`, this build reads `{reads}`")), "{said}");
+        assert!(read(&plain, reads).is_ok());
+    }
+    plain.font = pcb::TextFont::TrueType { family: "Roboto".into(), bold: false, italic: false };
+    assert!(read(&plain, "ccprj 1").is_err() && read(&plain, "ccprj 2").is_ok());
+    plain.kicad = Some(crate::KicadLink::default());
+    assert!(read(&plain, "ccprj 2").is_err() && read(&plain, "ccprj 3").is_ok());
+}
+
 /// A pattern's line: its settings, the run it replaced and the copper it owns.
 fn tuned_board() -> pcb::Board {
     use crate::tuning::*;
@@ -1270,4 +1418,67 @@ fn a_pattern_that_lost_copper_in_a_merge_opens_as_tracks() {
     let less: String = text.lines().filter(|l| !l.starts_with(r#"{"item":{"id":2,"#)).map(|l| format!("{l}\n")).collect();
     let b = read_board(&less).unwrap();
     assert_eq!((b.items.len(), b.tunings.len()), (2, 0));
+}
+
+/// Entries of 0.2 named no owner. One goes to the only keepout with its id; with two, neither has it.
+#[test]
+fn a_keepout_entry_keeps_its_owner_and_an_old_one_gets_the_only_one() {
+    use pcb::{KeepOutKinds, KeepOutOwner, KeptOut};
+    let area = |id| pcb::Item { id: Id(id), origin: None, net: None, kind: pcb::Kind::Region { layer: pcb::Layer::Copper(0), polygon: Default::default(), kind: pcb::RegionKind::KeepOut } };
+    let part = |id, items| pcb::Component { id: Id(id), origin: None, designator: format!("U{id}"), placement: Default::default(), footprint: pcb::Footprint { items, ..Default::default() }, params: vec![], unique_id: String::new(), locked: false, part: String::new() }.into();
+    let mut b = pcb::Board { items: vec![area(1).into(), area(2).into()], components: vec![part(10, vec![area(2), area(3)])], ..Default::default() };
+    let entry = |id, owner| KeepOutKinds { id: Id(id), kinds: vec![KeptOut::Via], owner };
+    b.keepout_kinds = vec![entry(1, KeepOutOwner::Unknown), entry(2, KeepOutOwner::Unknown), entry(3, KeepOutOwner::Unknown)];
+    b.own_keepout_kinds();
+    assert_eq!(b.keepout_kinds, [entry(1, KeepOutOwner::Board), entry(3, KeepOutOwner::Component(Id(10)))]);
+    // Saved and read as written, and the format says an older version would lose whose they are.
+    b.keepout_kinds = vec![entry(2, KeepOutOwner::Board), entry(2, KeepOutOwner::Component(Id(10)))];
+    let text = write_board(&b).unwrap();
+    assert!(text.contains("\"format\":\"ccpcb 6\""), "{text}");
+    let back = read_board(&text).unwrap();
+    assert_eq!((&back.keepout_kinds, write_board(&back).unwrap()), (&b.keepout_kinds, text));
+}
+
+#[test]
+fn an_old_boards_entries_go_to_every_copy_of_a_part_and_nothing_else_changes() {
+    use pcb::{KeepOutKinds, KeepOutOwner, KeptOut};
+    let area = |id| pcb::Item { id: Id(id), origin: None, net: None, kind: pcb::Kind::Region { layer: pcb::Layer::Copper(0), polygon: Default::default(), kind: pcb::RegionKind::KeepOut } };
+    let part = |id, footprint: &str, items| pcb::Component { id: Id(id), origin: None, designator: format!("U{id}"), placement: Default::default(), footprint: pcb::Footprint { name: footprint.into(), items, ..Default::default() }, params: vec![], unique_id: String::new(), locked: false, part: String::new() }.into();
+    let entry = |id, owner| KeepOutKinds { id: Id(id), kinds: vec![KeptOut::Via], owner };
+    // Id 2 is in two copies of one footprint, 3 in the board and a part, 4 in different footprints,
+    // 5 in two copies and on the board's shelf, 6 in two parts whose shapes differ.
+    let other = |id| pcb::Item { kind: pcb::Kind::Region { layer: pcb::Layer::Copper(1), polygon: Default::default(), kind: pcb::RegionKind::KeepOut }, ..area(id) };
+    let mut b = pcb::Board {
+        items: vec![area(1).into(), area(3).into()],
+        components: vec![part(10, "ANT", vec![area(2), area(3), area(5), area(6)]), part(11, "ANT", vec![area(2), area(5), other(6)]), part(12, "A", vec![area(4)]), part(13, "B", vec![area(4)])],
+        shelved: vec![area(5).into()],
+        ..Default::default()
+    };
+    b.keepout_kinds = [1, 2, 3, 4, 5, 6, 9].map(|id| entry(id, KeepOutOwner::Unknown)).into();
+    let old = write_board(&b).unwrap();
+    let new = write_board(&read_board(&old).unwrap()).unwrap();
+    let rest = |t: &str| t.lines().skip(1).filter(|l| !l.contains("keepout_kinds")).map(String::from).collect::<Vec<_>>();
+    assert_eq!(rest(&old), rest(&new));
+    assert_eq!(write_board(&read_board(&new).unwrap()).unwrap(), new);
+    let copies = [10, 11].map(|c| entry(2, KeepOutOwner::Component(Id(c))));
+    assert_eq!(read_board(&new).unwrap().keepout_kinds, [vec![entry(1, KeepOutOwner::Board)], copies.to_vec()].concat());
+    assert_eq!(b.own_keepout_kinds(), [Id(3), Id(4), Id(5), Id(6)]);
+    // Opening says which were dropped.
+    let file = std::env::temp_dir().join(format!("cc-unowned-{}.ccpcb", std::process::id()));
+    std::fs::write(&file, &old).unwrap();
+    let opened = open(&file);
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(opened.unwrap().unowned_kinds.iter().map(|(_, id)| *id).collect::<Vec<_>>(), [Id(3), Id(4), Id(5), Id(6)]);
+}
+
+#[test]
+fn a_new_footprint_with_ids_of_its_own_keeps_the_kinds_of_the_keepouts_it_still_has() {
+    use pcb::{KeepOutKinds, KeepOutOwner, KeptOut};
+    let area = |id, layer| pcb::Item { id: Id(id), origin: None, net: None, kind: pcb::Kind::Region { layer: pcb::Layer::Copper(layer), polygon: Default::default(), kind: pcb::RegionKind::KeepOut } };
+    let of = |items| pcb::Footprint { items, ..Default::default() };
+    let entry = |id, kind| KeepOutKinds { id: Id(id), kinds: vec![kind], owner: KeepOutOwner::Component(Id(1)) };
+    // Two alike keep their order, and the one whose layer changed loses its entry.
+    let mut all = vec![entry(2, KeptOut::Via), entry(3, KeptOut::Track), entry(4, KeptOut::Via)];
+    KeepOutKinds::footprint_replaced(&mut all, Id(1), &of(vec![area(2, 0), area(3, 0), area(4, 1)]), &of(vec![area(12, 0), area(13, 0), area(14, 2)]));
+    assert_eq!(all, [entry(12, KeptOut::Via), entry(13, KeptOut::Track)]);
 }

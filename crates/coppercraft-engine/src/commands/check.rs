@@ -16,6 +16,7 @@ mod markers;
 pub(super) use markers::rules as marker_rules;
 mod more;
 mod options;
+pub(super) use more::loc;
 pub use more::{NO_ERC_RULES, erc_with_suppressed, title};
 
 pub fn all() -> Vec<&'static Command> {
@@ -405,7 +406,7 @@ pub(super) fn erc_json(p: &Project, v: &[ErcViolation]) -> Value {
     json!({"count": v.len(), "errors": errors, "warnings": v.len() - errors, "violations": list})
 }
 
-cmd!(SCH_ERC, "sch.erc", "Electrical Rules Check", "Check the schematic: unnumbered or repeated designators, input pins connected to nothing, inputs and power pins nobody drives, outputs fighting, a net with two names or two nets with one, parts with no footprint; net labels, power ports, wire ends and directives on nothing; bus names, sheet symbols, ports and harnesses that do not add up; differential pairs with a side missing. The levels are the project's (sch.erc.options), Altium's to begin with (but an unwired supply pin warns), so some checks are off: to hear of every open pin give `unconnected_pin` a level with sch.erc.set_level, and `overlapping_text` and `overlapping_objects` to find things drawn on top of each other. Each violation has its `kind`, that kind in words (`title`), the items, where it is (`at`) and how to fix it. `show_suppressed: true` adds `suppressed`: what No ERC markers waive, so a waiver that hides a real mistake can be found. `show_not_reported: true` adds `not_reported`: what the checks and the pairs of types at No Report would say, so you can see what turning one on would bring. `types` on a violation names the row and column of the connection matrix that gave its level. `missing_sheets` names any sheet the project was opened without because its file was missing, whose parts and connections are not in this check.", edits: false, effect: Reads,
+cmd!(SCH_ERC, "sch.erc", "Electrical Rules Check", "Check the schematic: unnumbered or repeated designators, input pins connected to nothing, inputs and power pins nobody drives, outputs fighting, a net with two names or two nets with one, parts with no footprint; net labels, power ports, wire ends and directives on nothing; bus names, sheet symbols, ports and harnesses that do not add up; differential pairs with a side missing. The levels are the project's (sch.erc.options), based on Altium's (an unwired supply pin warns, an IO pin tied to a supply does not, while an output on a supply or two outputs still clash; an imported Altium project keeps its own matrix), so some checks are off: to hear of every open pin give `unconnected_pin` a level with sch.erc.set_level, and `overlapping_text` and `overlapping_objects` to find things drawn on top of each other. Each violation has its `kind`, that kind in words (`title`), the items, where it is (`at`) and how to fix it. `show_suppressed: true` adds `suppressed`: what No ERC markers waive, so a waiver that hides a real mistake can be found. `show_not_reported: true` adds `not_reported`: what the checks and the pairs of types at No Report would say, so you can see what turning one on would bring. `types` on a violation names the row and column of the connection matrix that gave its level. `missing_sheets` names any sheet the project was opened without because its file was missing, whose parts and connections are not in this check.", edits: false, effect: Reads,
     example: json!({}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -560,7 +561,7 @@ fn check(name: &'static str, blocking: bool, details: Vec<Value>, fix: &str) -> 
     Check { name, ok: details.is_empty(), blocking, count: details.len(), details, more: None, fix: if fix.is_empty() { String::new() } else { fix.into() } }
 }
 
-cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict on whether a board can be ordered: outline, ERC, DRC, unrouted connections, parts without an MPN, unnumbered designators, two parts sharing one designator, board out of step with the schematic (parts, pad nets, and a value, order number or DNP changed there since the last Update PCB), parts off the board, copper in keepouts, out-of-date polygon pours (which the fab exports refuse, on this board or one its panel embeds, whether or not DRC has the rule on), and net lengths against MatchedLengths rules, for net classes and differential pairs (`diff_pairs` lists each routed pair's lengths); it warns when an older CopperCraft imported the board, or one on the panel, from Altium and may have read it wrongly (`import_age`: import it again before making fab files, even when `ready` is true), a net has the same pins but another name on the board (`net_names`), a value is not its part number's, an alternate part has another footprint, the BOM uses a field only the board has, or a pair's width or gap differs from the DiffPairsRouting rule or it changes layer without a via pair. `ready` is true when every blocking check passes; each failing check says how to fix it. The part number, value and datasheet checks cover the active variant's alternate parts in place of the parts they replace. As in its BOM, a part number or value the variant gives counts, a Comment stands in for a missing Value, and a part that is not fitted (by the variant or a `DNP` parameter) needs none. `variant` checks another variant than the active one, by name (\"\" is the base design). Each check lists its first `limit` problems (50 when left out, 0 for all): `count` is how many there are, and `more` says when some are not listed.", edits: false, effect: Reads,
+cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict on whether a board can be ordered: outline, ERC, DRC, unrouted connections, parts without an MPN, unnumbered designators, two parts sharing one designator, board out of step with the schematic (parts, pad nets, and a value, order number or DNP changed there since the last Update PCB), parts off the board, copper in keepouts, out-of-date polygon pours (which the fab exports refuse, on this board or one its panel embeds, whether or not DRC has the rule on), and net lengths against MatchedLengths rules, for net classes and differential pairs (`diff_pairs` lists each routed pair's lengths); it warns when an older CopperCraft imported the board, or one on the panel, from Altium and may have read it wrongly (`import_age`: import it again before making fab files, even when `ready` is true), a net has the same pins but another name on the board (`net_names`), a value is not its part number's, an alternate part has another footprint, the BOM uses a field only the board has, or a pair's width or gap differs from the DiffPairsRouting rule or it changes layer without a via pair; a MatchedLengths rule it could not check is named with its reason and fix (`unchecked_lengths`). `ready` is true when every blocking check passes; each failing check says how to fix it. The part number, value and datasheet checks cover the active variant's alternate parts in place of the parts they replace. As in its BOM, a part number or value the variant gives counts, a Comment stands in for a missing Value, and a part that is not fitted (by the variant or a `DNP` parameter) needs none. `variant` checks another variant than the active one, by name (\"\" is the base design). Each check lists its first `limit` problems (50 when left out, 0 for all): `count` is how many there are, and `more` says when some are not listed.", edits: false, effect: Reads,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -588,17 +589,20 @@ pub(super) fn design_check(s: &Session, board: usize, variant: Option<&str>, lim
     checks.push(check("import_age", false, coppercraft_gerber::import_warnings(b).into_iter().map(Value::from).collect(), "import the Altium project again (project.import_altium) and use the new project, making again any changes made here since: checks and fab files of this one can be wrong"));
 
     // The parts the board should have, one for each channel of a repeated sheet.
-    let parts = coppercraft_connect::channels::parts(p).project;
+    let parts = coppercraft_connect::channels::expand(p).project;
     let e = erc_with_library(s);
     let (errs, warns): (Vec<_>, Vec<_>) = e.into_iter().partition(ErcViolation::blocking);
     checks.push(check("erc", true, errs.iter().map(|x| json!({"message": x.message, "fix": x.fix, "severity": x.severity})).collect(), "run sch.erc for item ids; fix each violation in the schematic"));
 
     let drc = super::design::drc(p, b).open;
+    let unchecked_lengths = coppercraft_drc::unchecked_lengths(b);
+    let length_labels: Vec<String> = unchecked_lengths.iter().map(coppercraft_drc::UncheckedRule::label).collect();
     let (unrouted, other): (Vec<_>, Vec<_>) = drc.into_iter().partition(|x| x.kind == coppercraft_drc::Kind::Unrouted);
     let (keepouts, other): (Vec<_>, Vec<_>) = other.into_iter().partition(|x| x.kind == coppercraft_drc::Kind::KeepOut);
     let (lengths, other): (Vec<_>, Vec<_>) = other.into_iter().partition(|x| x.kind == coppercraft_drc::Kind::MatchedLength);
     let (no_net, other): (Vec<_>, Vec<_>) = other.into_iter().partition(|x| x.kind == coppercraft_drc::Kind::NoNet);
-    let (overhang, other): (Vec<_>, Vec<_>) = other.into_iter().partition(|x| x.kind.severity() == "warning");
+    let is_unchecked_length = |x: &coppercraft_drc::Violation| x.kind == coppercraft_drc::Kind::UncheckedScope && length_labels.iter().any(|l| x.message.starts_with(l.as_str()));
+    let (overhang, other): (Vec<_>, Vec<_>) = other.into_iter().filter(|x| !is_unchecked_length(x)).partition(|x| x.kind.severity() == "warning");
     checks.push(check("drc", true, other.iter().map(|x| json!({"message": x.message, "at": x.at})).collect(), "run pcb.drc for locations; move parts or tracks apart, widen or shorten as the message says"));
     checks.push(check("unrouted", true, unrouted.iter().map(|x| json!(x.message)).collect(), "route the listed connections with pcb.route (or pcb.place.line and vias), or cover them with a pour on that net"));
     // As the fab exports, which refuse these whatever the UnpouredPolygon rule says.
@@ -653,8 +657,8 @@ pub(super) fn design_check(s: &Session, board: usize, variant: Option<&str>, lim
     no_mpn.sort_by_key(|c| json!(c.designator).to_string());
     checks.push(check("mpn", true, no_mpn.iter().map(|c| json!(named(c, "MPN"))).collect(), &fix(&no_mpn, "MPN", "set an orderable part number: sch.set_param {\"name\": \"MPN\", \"value\": ...} on the schematic part, then pcb.update_from_schematic")));
 
-    let mut unann: Vec<Value> = coppercraft_connect::top::only(std::borrow::Cow::Borrowed(p)).sch_components().map(|(_, c)| &c.designator).chain(b.components.iter().map(|c| &c.designator)).filter(|d| d.ends_with('?')).map(|d| json!(d)).collect();
-    unann.dedup();
+    let mut seen = HashSet::new();
+    let unann: Vec<Value> = coppercraft_connect::top::only(std::borrow::Cow::Borrowed(p)).sch_components().map(|(_, c)| &c.designator).chain(b.components.iter().map(|c| &c.designator)).filter(|d| d.ends_with('?') && seen.insert(d.as_str())).map(|d| json!(d)).collect();
     // JLCPCB matches parts by LCSC number; without one the assembler guesses from value and footprint.
     let jlc = b.fab.as_ref().and_then(|f| f.rules.as_ref()).is_some_and(|r| r.name.to_ascii_lowercase().contains("jlc"));
     // The BOM takes a number from `LCSC Part #` as well.
@@ -707,11 +711,13 @@ pub(super) fn design_check(s: &Session, board: usize, variant: Option<&str>, lim
         pairs.push(report);
     }
     checks.push(check("matched_lengths", true, unmatched, "lengthen each listed net to within the tolerance of the longest (route it with a small detour); for a pair, route it again with pcb.route.diff_pair so both run side by side"));
+    let not_checked: Vec<Value> = unchecked_lengths.into_iter().map(|u| json!(u.not_checked())).collect();
+    checks.push(check("unchecked_lengths", false, not_checked, "rewrite each rule's scope so CopperCraft can evaluate it (rules.set {\"name\": \"...\", \"scope1\": \"InNet('GND')\"}), or give the board what its scope names; for a delay rule give each dielectric a Dk (pcb.stackup.layer); then run design.check again"));
     checks.push(check("diff_pair_geometry", false, geometry, "route the pair again with pcb.route.diff_pair, which uses the DiffPairsRouting width and gap and changes layer through a via pair; or change the rule (rules.set DiffPairsRouting) if the stackup needs other numbers"));
 
     // Advice that does not block.
     checks.push(check("acute_angles", false, coppercraft_drc::acute_angles(b).iter().map(|x| json!({"message": x.message, "at": x.at})).collect(), "reroute each listed corner so the tracks meet at 90 degrees or more (two 45-degree bends); acid traps can over-etch"));
-    checks.push(check("erc_warnings", false, warns.iter().map(|x| json!(x.message)).collect(), ""));
+    checks.push(check("erc_warnings", false, warns.iter().map(|x| json!(format!("{}: {}", x.message, x.fix))).collect(), "run sch.erc for item ids"));
     let unverified: Vec<Value> = b.components.iter().filter(|c| c.footprint.name.to_ascii_lowercase().contains("verify") || c.footprint.description.to_ascii_lowercase().contains("verify")).map(|c| json!(format!("{}: footprint {} is drawn from memory; check it against the datasheet before ordering", c.designator, c.footprint.name))).collect();
     // Parts nobody checked against a datasheet (AGENTS.md rule 6), one line per library part
     // and status: one part's components differ when a footprint was chosen for some of them.
@@ -775,7 +781,7 @@ pub(super) fn design_check(s: &Session, board: usize, variant: Option<&str>, lim
     let ready = checks.iter().all(|c| c.ok || !c.blocking);
     let failing: Vec<&str> = checks.iter().filter(|c| !c.ok && c.blocking).map(|c| c.name).collect();
     let size = if b.outline.is_empty() { Value::Null } else {
-        let r: coppercraft_model::geom::Rect = b.outline.iter().flat_map(|e| match e { pcb::Edge::Line { a, b } => vec![*a, *b], pcb::Edge::Arc { arc } => { let r = arc.bbox(); vec![r.min, r.max] } }).collect();
+        let r = coppercraft_model::panel::outline_box(b);
         json!({"width_mm": to_mm(r.width()), "height_mm": to_mm(r.height())})
     };
     Ok(DesignCheck { ready, failing, board: json!({"name": b.name, "size": size, "components": b.components.len(), "copper_layers": b.stack.copper_count()}), fab: fab.map(|(v, _)| v), panel, diff_pairs: pairs, checks })
@@ -939,7 +945,7 @@ mod tests {
         s.run("sch.erc.set_matrix", json!({"a": "Output", "b": "Power", "level": "No Report"})).unwrap();
         let m = s.run("sch.erc.options", json!({})).unwrap();
         assert_eq!(m["matrix"][2], "NWEENEENEENEWNEEWN");
-        assert_eq!(m["matrix"][7].as_str(), Some("NWNENEENNEEENNEENW"), "{m}");
+        assert_eq!(m["matrix"][7].as_str(), Some("NNNENEENNEEENNEENW"), "{m}");
         assert_eq!(m["levels"]["unannotated"], "No Report");
         assert!(s.run("sch.erc.set_matrix", json!({"a": "Nope", "b": "Power", "level": "Error"})).is_err());
     }
@@ -1100,10 +1106,19 @@ mod tests {
         let k = kinds(&s.run("sch.erc", json!({})).unwrap());
         assert!(!k.contains(&"unannotated".into()) && !k.contains(&"duplicate_designator".into()), "{k:?}");
         // A single pin on a named net, then marked deliberately unused.
-        assert!(k.contains(&"single_pin_net".into()) || k.contains(&"unconnected_pin".into()));
-        let before = s.run("sch.erc", json!({})).unwrap()["count"].as_u64().unwrap();
+        s.run("sch.erc.set_level", json!({"kind": "single_pin_net", "level": "Warning"})).unwrap();
+        let pins = s.run("inspect.pins", json!({"designator": "C1"})).unwrap();
+        let at = pins["pins"].as_array().unwrap().iter().find(|p| p["pin"] == "1").unwrap()["at"].clone();
+        s.run("sch.place.net_label", json!({"sheet": 0, "at": [at["x"].clone(), at["y"].clone()], "text": "LONELY"})).unwrap();
+        let v = s.run("sch.erc", json!({})).unwrap();
+        let single: Vec<_> = v["violations"].as_array().unwrap().iter().filter(|x| x["kind"] == "single_pin_net").collect();
+        assert_eq!(single.len(), 1, "{v}");
+        assert!(single[0]["message"].as_str().unwrap().contains("LONELY"), "{v}");
+        let before = v["count"].as_u64().unwrap();
         s.run("sch.place.no_erc", json!({"pin": "C1.1"})).unwrap();
-        assert_eq!(s.run("sch.erc", json!({})).unwrap()["count"].as_u64().unwrap(), before - 1);
+        let after = s.run("sch.erc", json!({})).unwrap();
+        assert_eq!(after["count"].as_u64().unwrap(), before - 1, "{after}");
+        assert!(!after["violations"].as_array().unwrap().iter().any(|x| x["kind"] == "single_pin_net"), "{after}");
         assert!(s.run("sch.place.no_erc", json!({"pin": "Q9.1"})).unwrap_err().to_string().contains("Q9.1"));
     }
 
@@ -1124,6 +1139,38 @@ mod tests {
             assert!(failing.contains(&want), "{want} not in {failing:?}");
         }
         assert!(!failing.contains(&"outline"));
+    }
+
+    #[test]
+    fn annotated_check_counts_each_unannotated_designator_once() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"]})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "CAP-0603", "at": ["2000mil", "1000mil"]})).unwrap();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.place.footprint", json!({"part": "RES-0603", "at": ["10mm", "10mm"]})).unwrap();
+        let v = s.run("design.check", json!({})).unwrap();
+        let c = v["checks"].as_array().unwrap().iter().find(|c| c["name"] == "annotated").unwrap();
+        assert_eq!((c["count"].as_u64(), c["ok"].clone()), (Some(2), json!(false)), "{c}");
+        let details: Vec<&str> = c["details"].as_array().unwrap().iter().map(|d| d.as_str().unwrap()).collect();
+        assert_eq!(details, ["R?", "C?"], "{c}");
+    }
+
+    #[test]
+    fn design_check_ignores_compile_masked_parts_missing_from_the_board() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["4000mil", "1000mil"], "designator": "R2"})).unwrap();
+        let mask = s.run("sch.place.directives.compile_mask", json!({"sheet": 0, "a": ["3600mil", "500mil"], "b": ["4400mil", "1500mil"]})).unwrap();
+        assert_eq!(mask["parts"], json!(["R2"]), "{mask}");
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["40mm", "20mm"]})).unwrap();
+        s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+        assert!(!s.project.boards[0].components.iter().any(|c| c.designator == "R2"));
+        let v = s.run("design.check", json!({"board": 0})).unwrap();
+        let c = v["checks"].as_array().unwrap().iter().find(|c| c["name"] == "board_matches_schematic").unwrap();
+        assert_eq!((c["ok"].clone(), c["count"].clone()), (json!(true), json!(0)), "{c}");
     }
 
     #[test]
@@ -1275,6 +1322,17 @@ mod tests {
             *degree.entry(*b).or_insert(0) += 1;
         }
         assert!(degree.values().all(|d| *d == 2), "the outline is not one closed loop: {degree:?}");
+        let mut visited = std::collections::HashSet::new();
+        let mut todo = vec![edges[0].1];
+        while let Some(p) = todo.pop() {
+            for (i, (_, a, b)) in edges.iter().enumerate() {
+                if !visited.contains(&i) && (*a == p || *b == p) {
+                    visited.insert(i);
+                    todo.push(if *a == p { *b } else { *a });
+                }
+            }
+        }
+        assert_eq!(visited.len(), edges.len(), "the outline is not one closed loop: {} of {} segments connected", visited.len(), edges.len());
         let flashes = |suffix: &str| -> Vec<(i64, i64)> { ops(get(suffix)).into_iter().filter(|o| o.0 == '3').map(|o| o.2).collect() };
         let (top, bottom) = (flashes("F_Cu.gbr"), flashes("B_Cu.gbr"));
         let mm = |s: &str| (s.parse::<f64>().unwrap() * 1e6).round() as i64;

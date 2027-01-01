@@ -107,10 +107,6 @@ fn find_target(text: &str) -> Option<f64> {
     None
 }
 
-fn number_text(z: f64) -> String {
-    if z.fract() == 0.0 { format!("{}", z as i64) } else { format!("{z}") }
-}
-
 fn number_json(z: f64) -> Value {
     if z.fract() == 0.0 { json!(z as i64) } else { json!(z) }
 }
@@ -142,7 +138,7 @@ cmd!(PCB_IMPEDANCE_SUGGEST, "pcb.impedance.suggest", "Suggest Impedance Profiles
                 continue;
             }
             seen.push((target, differential));
-            let base = format!("{}{}", number_text(target), if differential { "R Diff" } else { "R" });
+            let base = format!("{}{}", number_json(target), if differential { "R Diff" } else { "R" });
             out.push(json!({
                 "target": number_json(target),
                 "differential": differential,

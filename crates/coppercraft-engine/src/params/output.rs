@@ -7,7 +7,9 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         "export.altium" => Some(const { &[
             p("dir", Kind::Text, true, "Folder to write the Altium files into."),
             p("source", Kind::Text, false, "Original Altium project or document to start from; default the file the design was imported from."),
-            p("new_files", Kind::Yes, false, "Write new files from this design alone; default false."),
+            p("new_files", Kind::Yes, false, "Write new files from this design alone, with the other files the project lists from its copies; default false."),
+            p("from_copy", Kind::Yes, false, "Write from the kept copy of the originals, without what was changed in Altium since; default false."),
+            p("overwrite", Kind::Yes, false, "Write over Altium files in `dir` that were changed since; default false."),
         ] }),
         "library.export.altium" => Some(const { &[
             p("dir", Kind::Text, true, "Folder to write the Altium library into."),
@@ -81,7 +83,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("board", Kind::Whole, false, "Board index; default 0."),
             p("dir", Kind::Text, false, "Folder to write the outputs into; default the project's Project Outputs folder."),
             p("job", Kind::Text, false, "Export Set file to run; default the built-in one."),
-            p("only", Kind::Text, false, "Name of one container or output to run; default all."),
+            p("only", Kind::Text, false, "Name of one container or output to run; default all. A name the job has not got is refused, naming the ones it has."),
             p("export_anyway", Kind::Yes, false, "Write the outputs even when there are errors; default false."),
         ] }),
         "outjob.setup" => Some(const { &[
@@ -158,7 +160,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         ] }),
         "library.create_part" => Some(const { &[
             p("mpn", Kind::Text, true, "Manufacturer part number."),
-            p("id", Kind::Text, false, "Part id; default made from the manufacturer part number."),
+            p("id", Kind::Text, false, "Part id without slashes or quotes; default made from the manufacturer part number."),
             p("manufacturer", Kind::Text, false, "Manufacturer name; default empty."),
             p("description", Kind::Text, false, "Description of the part; default empty."),
             p("value", Kind::Text, false, "Value parameter; default empty."),
@@ -173,8 +175,8 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("file", Kind::Text, false, "Library file in a folder library; default the library's own."),
         ] }),
         "library.import.kicad" => Some(const { &[
-            p("symbols", Kind::Any, true, "Path or list of paths of .kicad_sym files or folders of them."),
-            p("footprints", Kind::Any, false, "Path or list of paths of .pretty footprint folders."),
+            p("symbols", Kind::Any, true, "Path or list of paths of .kicad_sym files or folders of them; files over 1 GB are refused before reading."),
+            p("footprints", Kind::Any, false, "Path or list of paths of .pretty footprint folders; files over 1 GB are refused before reading."),
             p("out", Kind::Text, false, "Library file to add the parts to; default the project's own library."),
             p("only", Kind::Any, false, "List of symbol names to import; default all."),
             p("footprint", Kind::Text, false, "Footprint name for symbols that name none; default the symbol's own."),
@@ -209,13 +211,13 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("name", Kind::Text, false, "Library name; default taken from the file name."),
             p("url", Kind::Text, false, "Git address or local path of a repository; default a local file."),
             p("rev", Kind::Text, false, "Commit, tag or branch to use; default the repository's latest."),
-            p("use_library", Kind::Yes, false, "Use this library's copy when a part id clashes; default false."),
+            p("use_library", Kind::Yes, false, "Add despite a part id clash; the project copy wins and warnings names it; default false."),
         ] }),
         "library.update" => Some(const { &[
             p("name", Kind::Text, true, "Name of the pinned library to update."),
             p("rev", Kind::Text, false, "Commit, tag or branch to move to; default the repository's latest."),
             p("apply", Kind::Yes, false, "Check out the new commit and move the pin; default false."),
-            p("use_library", Kind::Yes, false, "Use this library's copy when a part id clashes; default false."),
+            p("use_library", Kind::Yes, false, "Apply despite a part id clash; the project copy wins and warnings names it; default false."),
             p("approve_address", Kind::Text, false, "Library address the user agreed to; default none."),
         ] }),
         "library.remove" => Some(const { &[
@@ -322,7 +324,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         "export.pdf.fab_drawing" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),
             p("path", Kind::Text, false, "PDF file or folder to write; default Project Outputs/<project>-Fab-Drawing.pdf."),
-            p("variant", Kind::Text, false, "Variant to build for; default the active variant."),
+            p("variant", Kind::Text, false, "Variant name to check against the project; the drawing is the same for all."),
         ] }),
         "export.ipc2581" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),

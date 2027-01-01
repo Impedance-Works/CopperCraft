@@ -51,7 +51,7 @@ fn drawing(a: &Symbol, b: &Symbol) -> Option<String> {
 fn part(a: &Component, b: &Component) -> Vec<String> {
     let mut out = fields_within(&json!(a), &json!(b), &["type", "designator", "part", "unique_id", "params", "attrs", "symbol", "shown"], NEAR);
     out.extend(other_params(&a.params, &b.params));
-    out.extend(fields_within(&json!(&a.attrs), &json!(&b.attrs), &["channels"], NEAR));
+    out.extend(fields_within(&json!(&a.attrs), &json!(&b.attrs), &["channels", "library"], NEAR));
     out.extend(drawing(&a.symbol, &b.symbol));
     let usual = a.shown.is_none() && a.symbol.shapes.iter().any(is_field);
     if !usual && !within(&json!(&a.shown), &json!(&b.shown), NEAR) { out.push("shown parameters".into()) }

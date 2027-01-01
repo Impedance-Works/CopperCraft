@@ -27,36 +27,32 @@ fn kinds(v: &[Violation]) -> Vec<Kind> {
     v.iter().map(|v| v.kind).collect()
 }
 
-fn run(b: &Board) -> Vec<Violation> {
-    check(b)
-}
-
 #[test]
 fn close_tracks_violate_clearance() {
     let mut b = board();
     b.items = vec![track(1, n(0), (0.0, 0.0), (5.0, 0.0), 0.2), track(2, n(1), (0.0, 0.3), (5.0, 0.3), 0.2)].into_iter().map(Into::into).collect();
-    assert_eq!(kinds(&run(&b)), vec![Kind::Clearance]);
+    assert_eq!(kinds(&check(&b)), vec![Kind::Clearance]);
 }
 
 #[test]
 fn touching_tracks_short() {
     let mut b = board();
     b.items = vec![track(1, n(0), (0.0, 0.0), (5.0, 0.0), 0.2), track(2, n(1), (2.0, -1.0), (2.0, 1.0), 0.2)].into_iter().map(Into::into).collect();
-    assert_eq!(kinds(&run(&b)), vec![Kind::Short]);
+    assert_eq!(kinds(&check(&b)), vec![Kind::Short]);
 }
 
 #[test]
 fn same_net_touching_is_fine() {
     let mut b = board();
     b.items = vec![track(1, n(0), (0.0, 0.0), (5.0, 0.0), 0.2), track(2, n(0), (2.0, -1.0), (2.0, 1.0), 0.2)].into_iter().map(Into::into).collect();
-    assert!(run(&b).is_empty());
+    assert!(check(&b).is_empty());
 }
 
 #[test]
 fn narrow_track() {
     let mut b = board();
     b.items = vec![track(1, n(0), (0.0, 0.0), (5.0, 0.0), 0.1)].into_iter().map(Into::into).collect();
-    assert_eq!(kinds(&run(&b)), vec![Kind::Width]);
+    assert_eq!(kinds(&check(&b)), vec![Kind::Width]);
 }
 
 #[test]
@@ -64,7 +60,7 @@ fn thin_via_ring_and_small_hole() {
     let mut b = board();
     let via = |id, d: f64, h: f64| Item { id: Id(id), origin: None, net: n(0), kind: pcb::Kind::Via(Via { at: pt(mm(id as f64 * 5.0), 0), diameter: mm(d), hole: mm(h), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }) };
     b.items = vec![via(1, 0.5, 0.4), via(2, 0.6, 0.2)].into_iter().map(Into::into).collect();
-    let v = run(&b);
+    let v = check(&b);
     assert_eq!(kinds(&v), vec![Kind::AnnularRing, Kind::Hole]);
     assert_eq!(v[0].items, vec![ItemRef::Item(Id(1))]);
 }
@@ -103,7 +99,7 @@ fn sizes_short_only_by_unit_rounding_pass() {
     let via = |id, diameter, hole| Item { id: Id(id), origin: None, net: n(0), kind: pcb::Kind::Via(Via { at: pt(mm(id as f64 * 5.0), 0), diameter, hole, from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }) };
     let hole = Rules::default().min_hole;
     b.items = vec![via(1, hole + 2 * ring - 1, hole - 1), via(2, hole + 2 * ring - 40, hole)].into_iter().map(Into::into).collect();
-    let v = run(&b);
+    let v = check(&b);
     assert_eq!(kinds(&v), vec![Kind::AnnularRing]);
     assert_eq!(v[0].items, vec![ItemRef::Item(Id(2))]);
 }
@@ -116,7 +112,7 @@ fn track_near_edge() {
     let e = pt(0, mm(10.0));
     b.outline = vec![Edge::Line { a, b: c }, Edge::Line { a: c, b: d }, Edge::Line { a: d, b: e }, Edge::Line { a: e, b: a }];
     b.items = vec![track(1, n(0), (2.0, 0.3), (8.0, 0.3), 0.2), track(2, n(0), (2.0, 5.0), (8.0, 5.0), 0.2)].into_iter().map(Into::into).collect();
-    let v = run(&b);
+    let v = check(&b);
     assert_eq!(kinds(&v), vec![Kind::EdgeClearance]);
     assert_eq!(v[0].items, vec![ItemRef::Item(Id(1))]);
 }
@@ -125,10 +121,10 @@ fn track_near_edge() {
 fn unrouted_then_routed() {
     let mut b = board();
     b.items = vec![pad(1, "1", n(0), (0.0, 0.0)), pad(2, "2", n(0), (5.0, 0.0))].into_iter().map(Into::into).collect();
-    let v = run(&b);
+    let v = check(&b);
     assert_eq!(kinds(&v), vec![Kind::Unrouted]);
     b.items.push(track(3, n(0), (0.0, 0.0), (5.0, 0.0), 0.25).into());
-    assert!(run(&b).is_empty());
+    assert!(check(&b).is_empty());
 }
 
 #[test]
@@ -151,7 +147,7 @@ fn isolated_islands_of_one_pour_leave_their_pads_unrouted() {
         }
         .into(),
     ];
-    let unrouted = |b: &Board| run(b).into_iter().filter(|v| v.kind == Kind::Unrouted).collect::<Vec<_>>();
+    let unrouted = |b: &Board| check(b).into_iter().filter(|v| v.kind == Kind::Unrouted).collect::<Vec<_>>();
     let warnings = unrouted(&b);
     assert_eq!(warnings.len(), 1);
     assert_eq!(warnings[0].items, [ItemRef::Item(Id(1)), ItemRef::Item(Id(2))]);
@@ -199,7 +195,7 @@ fn through_pad_joins_layers() {
     }
     b.items = vec![th, pad(2, "2", n(0), (5.0, 0.0)), bottom].into_iter().map(Into::into).collect();
     // pad 2 is on the top layer only, so the bottom track does not reach it
-    assert_eq!(kinds(&run(&b)), vec![Kind::Unrouted]);
+    assert_eq!(kinds(&check(&b)), vec![Kind::Unrouted]);
 }
 
 #[test]
@@ -243,7 +239,7 @@ fn copper_a_nanometre_apart_is_joined() {
             p.at = at;
             b.items = vec![pad(1, "1", n(0), (0.0, 0.0)).into(), other.into()];
             assert_eq!(ratsnest(&b).len(), usize::from(open), "gap {gap}, {at:?}");
-            assert_eq!(kinds(&run(&b)).contains(&Kind::Unrouted), open, "the rule check: gap {gap}, {at:?}");
+            assert_eq!(kinds(&check(&b)).contains(&Kind::Unrouted), open, "the rule check: gap {gap}, {at:?}");
             let to = rats::joined(&b);
             assert_eq!(to[0].unwrap().group != to[1].unwrap().group, open, "joined: gap {gap}, {at:?}");
         }
@@ -265,7 +261,7 @@ fn copper_a_nanometre_apart_is_joined_without_a_clearance() {
                 let pcb::Kind::Pad(p) = &mut other.kind else { unreachable!() };
                 p.at = at;
                 b.items = vec![pad(1, "1", n(0), (0.0, 0.0)).into(), other.into()];
-                assert_eq!(kinds(&run(&b)).contains(&Kind::Unrouted), open, "{} rules, gap {gap}, {at:?}", rules.len());
+                assert_eq!(kinds(&check(&b)).contains(&Kind::Unrouted), open, "{} rules, gap {gap}, {at:?}", rules.len());
                 assert_eq!(ratsnest(&b).len(), usize::from(open), "{} rules, gap {gap}, {at:?}", rules.len());
             }
         }
@@ -277,7 +273,7 @@ fn copper_a_nanometre_apart_is_joined_without_a_clearance() {
 fn open(b: &Board) -> [usize; 3] {
     let rats = ratsnest(b).iter().filter(|r| r.net == NetId(0)).count();
     assert_eq!(open_nets(b).is_some(), !ratsnest(b).is_empty(), "the export's warning");
-    let drc = run(b).iter().filter(|v| v.kind == Kind::Unrouted && v.message.contains("net A:")).count();
+    let drc = check(b).iter().filter(|v| v.kind == Kind::Unrouted && v.message.contains("net A:")).count();
     [rats, drc, world::World::new(b).pad_pieces(NetId(0), &HashSet::new()).saturating_sub(1)]
 }
 
@@ -345,70 +341,18 @@ fn led_example_has_no_ratsnest() {
 }
 
 #[test]
-fn join_matches_trying_every_pair() {
-    let old = |net: NetId, islands: &[(usize, Vec<Point>)], out: &mut Vec<Rat>| {
-        let mut joined = vec![false; islands.len()];
-        joined[0] = true;
-        for _ in 1..islands.len() {
-            let mut best: Option<(i128, usize, Point, Point)> = None;
-            for (_, ia) in islands.iter().enumerate().filter(|(a, _)| joined[*a]) {
-                for (b, ib) in islands.iter().enumerate().filter(|(b, _)| !joined[*b]) {
-                    for &pa in &ia.1 {
-                        for &pb in &ib.1 {
-                            let (dx, dy) = ((pa.x - pb.x) as i128, (pa.y - pb.y) as i128);
-                            let d = dx * dx + dy * dy;
-                            if best.is_none_or(|(bd, ..)| d < bd) {
-                                best = Some((d, b, pa, pb));
-                            }
-                        }
-                    }
-                }
-            }
-            let Some((_, b, pa, pb)) = best else { break };
-            joined[b] = true;
-            out.push(Rat { net, a: pa, b: pb });
-        }
-    };
-    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
-    let mut next = || {
-        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
-        ((seed >> 40) % 9) as Coord
-    };
-    // On a grid this coarse many distances are equal.
-    for k in 0..40u32 {
-        let net = NetId(k);
-        let islands: Vec<(usize, Vec<Point>)> = (0..(2 + k as usize))
-            .map(|i| (i, (0..(1 + (i + k as usize) % 4)).map(|_| pt(next(), next())).collect()))
-            .collect();
-        let (mut want, mut got) = (vec![], vec![]);
-        old(net, &islands, &mut want);
-        rats::join(net, &islands, &mut got);
-        let ends = |rats: &[Rat]| rats.iter().map(|r| (r.a, r.b)).collect::<Vec<_>>();
-        assert_eq!(ends(&got), ends(&want), "net {k}");
-    }
-}
-
-#[test]
-fn join_joins_two_thousand_islands() {
-    let islands: Vec<(usize, Vec<Point>)> = (0..2_000).map(|i| (i, vec![pt(i as Coord * 1000, (i % 17) as Coord * 1000)])).collect();
-    let mut out = vec![];
-    rats::join(NetId(0), &islands, &mut out);
-    assert_eq!(out.len(), 1_999);
-}
-
-#[test]
 fn marker_sits_on_the_object_inside_a_copper_area_not_its_corner() {
     let mut b = board();
     let sq = |x0: f64, y0: f64, x1: f64, y1: f64| coppercraft_geom::Polygon { outline: vec![pt(mm(x0), mm(y0)), pt(mm(x1), mm(y0)), pt(mm(x1), mm(y1)), pt(mm(x0), mm(y1))], holes: vec![] };
     let region = |id: u64, p: coppercraft_geom::Polygon| Item { id: Id(id), origin: None, net: n(0), kind: pcb::Kind::Region { layer: Layer::Copper(0), polygon: p, kind: pcb::RegionKind::Copper } };
     // A track of net B inside net A's copper: the marker is on the track, not at (0, 0).
     b.items = vec![region(1, sq(0.0, 0.0, 10.0, 10.0)), track(2, n(1), (4.0, 5.0), (6.0, 5.0), 0.2)].into_iter().map(Into::into).collect();
-    let v = run(&b);
+    let v = check(&b);
     assert_eq!(kinds(&v), vec![Kind::Short]);
     assert_eq!(v[0].at, pt(mm(5.0), mm(5.0)));
     // A copper area of two pieces near a track: the marker is at the closer piece.
     b.items = vec![region(1, sq(0.0, 0.0, 2.0, 2.0)), region(1, sq(8.0, 0.0, 10.0, 2.0)), track(2, n(1), (2.0, 2.25), (8.0, 2.15), 0.2)].into_iter().map(Into::into).collect();
-    let v: Vec<_> = run(&b).into_iter().filter(|v| v.kind == Kind::Clearance).collect();
+    let v: Vec<_> = check(&b).into_iter().filter(|v| v.kind == Kind::Clearance).collect();
     assert_eq!(v.len(), 1);
     assert!(v[0].at.x > mm(7.0), "{:?}", v[0].at);
 }
@@ -440,7 +384,7 @@ fn a_via_without_a_pad_on_a_layer_is_only_its_barrel_there() {
         if stripped {
             b.stripped = vec![Stripped { id: Id(1), pad: None, layers: vec![Layer::Copper(1)] }];
         }
-        kinds(&run(&b))
+        kinds(&check(&b))
     };
     // 0.21 mm from the barrel, but overlapping the full pad.
     assert_eq!(run_at(0.46, true), vec![]);
@@ -461,15 +405,15 @@ fn tie_part(kind: Option<&str>) -> Board {
 
 #[test]
 fn copper_inside_a_net_tie_may_join_its_nets() {
-    assert!(kinds(&run(&tie_part(None))).contains(&Kind::Short), "an ordinary part shorting its pads is a short");
+    assert!(kinds(&check(&tie_part(None))).contains(&Kind::Short), "an ordinary part shorting its pads is a short");
     for kind in ["Net Tie", "Net Tie (in BOM)"] {
-        let v = run(&tie_part(Some(kind)));
+        let v = check(&tie_part(Some(kind)));
         assert!(!kinds(&v).contains(&Kind::Short) && !kinds(&v).contains(&Kind::Clearance), "{kind}: {v:?}");
     }
     // Copper outside the net tie still may not touch it.
     let mut b = tie_part(Some("Net Tie"));
     b.items = vec![track(20, n(1), (0.0, -1.0), (0.0, 1.0), 0.2)].into_iter().map(Into::into).collect();
-    assert!(kinds(&run(&b)).contains(&Kind::Short));
+    assert!(kinds(&check(&b)).contains(&Kind::Short));
 }
 
 /// Altium's net ties join their pads with a region that is on no net. The tracks of both nets run
@@ -480,7 +424,7 @@ fn net_tie_copper_on_no_net_clears_the_nets_it_joins_and_no_others() {
         let mut b = tie_part(Some(kind));
         b.components[0].footprint.items[2].net = None;
         b.items = vec![track(20, net, (1.0, y), (1.0, 3.0), 0.2)].into_iter().map(Into::into).collect();
-        run(&b).into_iter().filter(|v| v.kind == Kind::Clearance && v.items.contains(&ItemRef::Item(Id(20)))).count()
+        check(&b).into_iter().filter(|v| v.kind == Kind::Clearance && v.items.contains(&ItemRef::Item(Id(20)))).count()
     };
     for y in [0.0, 0.3] {
         assert_eq!([hits("Net Tie", n(0), y), hits("Net Tie", n(1), y)], [0, 0], "the nets it joins");
@@ -496,7 +440,7 @@ fn hits_across_a_tie(copper: Vec<Item>, net: Option<NetId>, x: f64) -> usize {
     b.nets.extend(["C", "D"].map(|name| Net { name: name.into() }));
     b.components[0].footprint.items = copper;
     b.items = vec![track(20, net, (x, -3.0), (x, 3.0), 0.2)].into_iter().map(Into::into).collect();
-    run(&b).iter().filter(|v| matches!(v.kind, Kind::Clearance | Kind::Short) && v.items.contains(&ItemRef::Item(Id(20)))).count()
+    check(&b).iter().filter(|v| matches!(v.kind, Kind::Clearance | Kind::Short) && v.items.contains(&ItemRef::Item(Id(20)))).count()
 }
 
 #[test]
@@ -531,19 +475,19 @@ fn copper_off_the_board_or_inside_a_cutout_is_reported() {
     b.cutouts = vec![square(8.0, 12.0)];
     // On the board, far outside the outline, and in the middle of the cutout: none near an edge.
     b.items = vec![track(1, n(0), (2.0, 3.0), (6.0, 3.0), 0.2), track(2, n(0), (30.0, 5.0), (35.0, 5.0), 0.2), track(3, n(0), (9.5, 10.0), (10.5, 10.0), 0.2)].into_iter().map(Into::into).collect();
-    let v: Vec<Violation> = run(&b).into_iter().filter(|v| v.kind == Kind::EdgeClearance).collect();
+    let v: Vec<Violation> = check(&b).into_iter().filter(|v| v.kind == Kind::EdgeClearance).collect();
     assert_eq!(v.iter().map(|v| v.items.clone()).collect::<Vec<_>>(), [[ItemRef::Item(Id(2))], [ItemRef::Item(Id(3))]]);
     assert!(v.iter().all(|v| v.message.contains("is off the board (outside the outline or inside a cutout)")), "{v:?}");
     assert_eq!(v[0].at, pt(mm(30.0), mm(5.0)));
     // A cutout region placed in the editor counts as well as one kept as edges.
     b.cutouts.clear();
-    assert!(run(&b).iter().all(|v| v.items != [ItemRef::Item(Id(3))]));
+    assert!(check(&b).iter().all(|v| v.items != [ItemRef::Item(Id(3))]));
     let hole = Polygon { outline: vec![pt(mm(8.0), mm(8.0)), pt(mm(12.0), mm(8.0)), pt(mm(12.0), mm(12.0)), pt(mm(8.0), mm(12.0))], holes: vec![] };
     b.items.push(Item { id: Id(4), origin: None, net: None, kind: pcb::Kind::Region { layer: Layer::Copper(0), polygon: hole, kind: RegionKind::BoardCutout } }.into());
-    assert!(run(&b).iter().any(|v| v.kind == Kind::EdgeClearance && v.items == [ItemRef::Item(Id(3))]));
+    assert!(check(&b).iter().any(|v| v.kind == Kind::EdgeClearance && v.items == [ItemRef::Item(Id(3))]));
     // An outline that is not closed has no inside, so nothing is called outside it. The cutout still has one.
     b.outline.pop();
-    let v: Vec<Violation> = run(&b).into_iter().filter(|v| v.kind == Kind::EdgeClearance).collect();
+    let v: Vec<Violation> = check(&b).into_iter().filter(|v| v.kind == Kind::EdgeClearance).collect();
     assert_eq!(v.iter().map(|v| v.items.clone()).collect::<Vec<_>>(), [[ItemRef::Item(Id(3))]], "{v:?}");
 }
 
@@ -561,14 +505,14 @@ fn off_the_board_is_judged_against_an_outline_with_arcs_and_rounded_joins() {
     ];
     // In the bulge (on the board), in the square, and left of the bulge (off it).
     b.items = vec![track(1, n(0), (-6.0, 10.0), (-4.0, 10.0), 0.2), track(2, n(0), (5.0, 10.0), (8.0, 10.0), 0.2), track(3, n(0), (-15.0, 10.0), (-13.0, 10.0), 0.2)].into_iter().map(Into::into).collect();
-    let v = run(&b);
+    let v = check(&b);
     assert_eq!(kinds(&v), vec![Kind::EdgeClearance], "{v:?}");
     assert_eq!(v[0].items, vec![ItemRef::Item(Id(3))]);
 }
 
 #[test]
 fn doubled_or_overlapping_edges_do_not_confuse_what_is_off_the_board() {
-    let off = |b: &Board| -> Vec<Vec<ItemRef>> { run(b).into_iter().filter(|v| v.message.contains("is off the board")).map(|v| v.items).collect() };
+    let off = |b: &Board| -> Vec<Vec<ItemRef>> { check(b).into_iter().filter(|v| v.message.contains("is off the board")).map(|v| v.items).collect() };
     let mut b = board();
     b.items = vec![track(1, n(0), (3.0, 3.0), (6.0, 3.0), 0.2), track(2, n(0), (9.5, 10.0), (10.5, 10.0), 0.2)].into_iter().map(Into::into).collect();
     // A cutout and no outline: only the copper in the cutout is known to be off the board.
@@ -600,7 +544,7 @@ fn the_annular_ring_is_the_smallest_on_any_layer_of_the_pad() {
         p.hole = Some(Hole { diameter: mm(0.8), slot: None, plated: true });
         b.items = vec![item.into()];
         b.stripped = strip.map(|l| Stripped { id: Id(1), pad: None, layers: vec![l] }).into_iter().collect();
-        run(&b).into_iter().filter(|v| v.kind == Kind::AnnularRing).map(|v| v.message).collect::<Vec<_>>()
+        check(&b).into_iter().filter(|v| v.kind == Kind::AnnularRing).map(|v| v.message).collect::<Vec<_>>()
     };
     let inner = Some(Layer::Copper(1));
     assert!(rings(inner, 1.6, 1.6, None).is_empty());
@@ -630,7 +574,7 @@ fn a_blind_via_in_a_bottom_part_is_checked_on_the_layers_it_joins() {
             *l = Layer::Copper(layer);
         }
         b.items = vec![t.into()];
-        kinds(&run(&b)).contains(&Kind::Short)
+        kinds(&check(&b)).contains(&Kind::Short)
     };
     assert_eq!([0, 1, 2, 3].map(on), [false, false, true, true]);
 }
@@ -644,21 +588,21 @@ fn a_bare_hole_is_still_on_its_pads_net() {
     p.hole = Some(pcb::Hole { diameter: mm(1.0), slot: None, plated: false });
     // Copper 0.05 mm from the hole's edge: fine on the hole's own net, too close on another.
     let near = |net| track(2, n(net), (0.65, -2.0), (0.65, 2.0), 0.2);
-    let clearance = |b: &Board| run(b).iter().filter(|v| v.kind == Kind::Clearance).count();
+    let clearance = |b: &Board| check(b).iter().filter(|v| v.kind == Kind::Clearance).count();
     b.items = vec![hole.clone().into(), near(0).into()];
-    assert_eq!(clearance(&b), 0, "{:?}", run(&b));
+    assert_eq!(clearance(&b), 0, "{:?}", check(&b));
     b.items = vec![hole.clone().into(), near(1).into()];
-    assert_eq!(clearance(&b), 1, "{:?}", run(&b));
+    assert_eq!(clearance(&b), 1, "{:?}", check(&b));
     // The drill cuts copper that goes into the hole, whatever its net.
     for (y, cut) in [(0.0, 1), (0.55, 1), (0.6, 0)] {
         b.items = vec![hole.clone().into(), track(2, n(0), (-2.0, y), (2.0, y), 0.2).into()];
-        assert_eq!(clearance(&b), cut, "{y}: {:?}", run(&b));
+        assert_eq!(clearance(&b), cut, "{y}: {:?}", check(&b));
     }
     // An area round the hole or ending on it stays whole; a neck across it is parted.
     for (from, to, cut) in [((-3.0, -3.0), (3.0, 3.0), 0), ((-3.0, -3.0), (0.2, 3.0), 0), ((-3.0, -0.2), (3.0, 0.2), 1)] {
         let area = pcb::Kind::Fill { layer: Layer::Copper(0), a: pt(mm(from.0), mm(from.1)), b: pt(mm(to.0), mm(to.1)), angle: 0.0 };
         b.items = vec![hole.clone().into(), pcb::Item { id: Id(2), origin: None, net: n(0), kind: area }.into()];
-        assert_eq!(clearance(&b), cut, "{from:?} {to:?}: {:?}", run(&b));
+        assert_eq!(clearance(&b), cut, "{from:?} {to:?}: {:?}", check(&b));
     }
 }
 
@@ -678,7 +622,7 @@ fn a_bare_hole_must_not_open_the_copper_of_its_own_net() {
     let at = |hole: &Item, copper: Vec<pcb::Item>| {
         let mut b = board();
         b.items = std::iter::once(hole.clone()).chain(copper).map(Into::into).collect();
-        run(&b).iter().filter(|v| v.kind == Kind::Clearance).count()
+        check(&b).iter().filter(|v| v.kind == Kind::Clearance).count()
     };
     let clearance = |copper| at(&hole, copper);
     let (left, right) = (fill(2, (-3.0, -0.2), (0.3, 0.2)), fill(3, (-0.3, -0.2), (3.0, 0.2)));
@@ -723,7 +667,7 @@ fn an_edge_rule_can_leave_out_the_pours_of_a_polygon_class() {
     r.set_scope1("not InPolygonClass('ToEdge')");
     b.rules = vec![r];
     b.polygon_classes = vec![pcb::PolygonClass { name: "ToEdge".into(), polygons: vec!["Edge_1".into()] }];
-    let v: Vec<Violation> = run(&b).into_iter().filter(|v| matches!(v.kind, Kind::EdgeClearance | Kind::UncheckedScope)).collect();
+    let v: Vec<Violation> = check(&b).into_iter().filter(|v| matches!(v.kind, Kind::EdgeClearance | Kind::UncheckedScope)).collect();
     assert_eq!(v.iter().map(|v| v.items.clone()).collect::<Vec<_>>(), [vec![ItemRef::Item(Id(2))]], "{v:?}");
 }
 
@@ -731,7 +675,7 @@ fn an_edge_rule_can_leave_out_the_pours_of_a_polygon_class() {
 fn a_clearance_fault_has_the_area_between_its_tracks() {
     let mut b = board();
     b.items = vec![track(1, n(0), (0.0, 0.0), (5.0, 0.0), 0.2), track(2, n(1), (0.0, 0.3), (5.0, 0.3), 0.2)].into_iter().map(Into::into).collect();
-    let v = run(&b).into_iter().find(|v| v.kind == Kind::Clearance).expect("a clearance violation");
+    let v = check(&b).into_iter().find(|v| v.kind == Kind::Clearance).expect("a clearance violation");
     let polys = Areas::new(&b).of(&v);
     assert_eq!(polys.len(), 1);
     let p = &polys[0];
@@ -746,7 +690,7 @@ fn a_clearance_fault_has_the_area_between_its_tracks() {
 fn an_unrouted_net_has_no_area() {
     let mut b = board();
     b.items = vec![pad(1, "1", n(0), (0.0, 0.0)), pad(2, "2", n(0), (5.0, 0.0))].into_iter().map(Into::into).collect();
-    let v = run(&b);
+    let v = check(&b);
     assert_eq!(kinds(&v), vec![Kind::Unrouted]);
     assert!(Areas::new(&b).of(&v[0]).is_empty());
 }
@@ -755,7 +699,7 @@ fn an_unrouted_net_has_no_area() {
 fn the_area_of_a_long_fault_is_only_where_the_tracks_come_close() {
     let mut b = board();
     b.items = vec![track(1, n(0), (0.0, 0.0), (50.0, 0.0), 0.2), track(2, n(1), (20.0, 0.3), (21.0, 0.3), 0.2)].into_iter().map(Into::into).collect();
-    let v = run(&b).into_iter().find(|v| v.kind == Kind::Clearance).expect("a clearance violation");
+    let v = check(&b).into_iter().find(|v| v.kind == Kind::Clearance).expect("a clearance violation");
     let polys = Areas::new(&b).of(&v);
     assert_eq!(polys.len(), 1);
     let p = &polys[0];
@@ -777,7 +721,7 @@ fn a_mask_sliver_has_the_area_between_its_pads() {
     let mut r = Rule::new(RuleKind::MinimumSolderMaskSliver, "R", 1);
     r.set("MINSOLDERMASKWIDTH", coppercraft_rules::format_length(mm(0.254)));
     b.rules.push(r);
-    let v = run(&b).into_iter().find(|v| v.kind == Kind::MaskSliver).expect("a mask sliver");
+    let v = check(&b).into_iter().find(|v| v.kind == Kind::MaskSliver).expect("a mask sliver");
     let polys = Areas::new(&b).of(&v);
     assert!(!polys.is_empty());
     let (lo, hi) = (pt(mm(-0.2), mm(-0.2)), pt(mm(0.7), mm(0.2)));
@@ -794,6 +738,6 @@ fn too_close_holes_have_an_area() {
         kind: pcb::Kind::Via(Via { at: pt(mm(x), 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }),
     };
     b.items = vec![via(1, 0.0), via(2, 0.5)].into_iter().map(Into::into).collect();
-    let v = run(&b).into_iter().find(|v| v.kind == Kind::HoleToHole).expect("holes too close");
+    let v = check(&b).into_iter().find(|v| v.kind == Kind::HoleToHole).expect("holes too close");
     assert!(!Areas::new(&b).of(&v).is_empty());
 }

@@ -13,7 +13,9 @@ mod geom;
 mod hispeed;
 mod holds;
 mod holes;
+mod islands;
 mod keepout;
+pub use keepout::kept_out;
 mod length;
 mod live;
 mod material;
@@ -37,15 +39,16 @@ pub mod world;
 pub use area::Areas;
 pub use bodies::{BodyKind, BodyShape, Closest, body_clearance, judged_by_box};
 pub use coppercraft_model::pairs::{Pair, diff_pairs};
-pub use hispeed::{GroupNet, LengthGroup, length_groups, pair_apart, within_pair};
+pub use hispeed::{GroupNet, LengthGroup, PairPad, length_groups, net_pads, pair_apart, pair_apart_with_pads, unchecked_lengths, within_pair};
 pub use mfg::text_box;
 pub use near::check_near;
-pub use length::{Delay, net_delays, net_length};
+pub use length::{Delay, net_delays, net_delays_each, net_length};
 pub use routing::acute_angles;
+pub use scopes::UncheckedRule;
 pub use cut_off::{CutOff, cut_off};
 pub use live::LiveRats;
 pub use holds::{joins, parted};
-pub use rats::{Rat, open_nets, ratsnest, ratsnest_in_drag};
+pub use rats::{Rat, open_nets, pad_ratsnest, ratsnest, ratsnest_in_drag};
 pub use select::query;
 pub use world::Info;
 
@@ -856,6 +859,7 @@ impl<'a> Ctx<'a> {
         self.unrouted(board, &mut joined);
         self.find_stranded(board, &mut joined);
         self.no_net(board);
+        self.pour_islands(&mut joined);
     }
 
     fn unrouted(&mut self, board: &Board, uf: &mut Uf) {

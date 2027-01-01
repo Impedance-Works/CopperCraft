@@ -27,7 +27,7 @@ fn at(x: i64, row: i64) -> Point {
 }
 
 fn pin(number: &str, name: &str, at: Point) -> Pin {
-    Pin { number: number.into(), name: name.into(), at, length: 0, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None }
+    Pin { number: number.into(), name: name.into(), at, length: 0, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None }
 }
 
 fn part(designator: &str, pins: Vec<Pin>) -> Component {

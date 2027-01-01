@@ -526,6 +526,7 @@ pub const BUILT: &[&str] = &[
     "view.refresh",
     "view.full_screen",
     "view.status_bar",
+    "view.frame_times",
     "view.grid_menu",
     "view.grids.cycle_snap_grid",
     "view.grids.toggle_visible_grid",
@@ -597,8 +598,14 @@ pub const BUILT: &[&str] = &[
     "app.export.kicad",
 ];
 
+/// Built only in development and beta builds: a release leaves them out too.
+const DEV_ONLY: &[&str] = &["view.frame_times"];
+
+/// Built for a sheet only: a board still answers these with "coming soon".
+const SHEET_ONLY: &[&str] = &["edit.smart_paste"];
+
 pub fn is_built(command: &str) -> bool {
-    BUILT.contains(&command)
+    BUILT.contains(&command) && (!DEV_ONLY.contains(&command) || shown())
 }
 
 /// Whether a menu row for `command` works in the editor `context` stands for.
@@ -607,8 +614,8 @@ pub fn works(command: &str, context: Context) -> bool {
 }
 
 /// Whether `command` is built in the editor `context` stands for.
-pub fn is_built_in(command: &str, _context: Context) -> bool {
-    is_built(command)
+pub fn is_built_in(command: &str, context: Context) -> bool {
+    is_built(command) && !(context == Context::Pcb && SHEET_ONLY.contains(&command))
 }
 
 /// One menu row: optional icon, label, shortcut, and a Soon pill when the command is not built.

@@ -387,10 +387,18 @@ pub fn window_key(ui: &Ui, key: String) -> String {
 
 /// Put the keyboard in the [`field`] called `id`.
 pub fn focus_field(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug) {
-    ui.memory_mut(|m| m.request_focus(window_id(ui, Id::unique(("prop-field", id))).with("edit")));
+    // The id first: asking for the window inside `memory_mut` would wait for itself.
+    let id = window_id(ui, Id::unique(("prop-field", id))).with("edit");
+    ui.memory_mut(|m| m.request_focus(id));
+}
+
+/// Whether the box that just lost the keyboard was left with Esc, which drops what was typed.
+pub fn dropped(ui: &Ui) -> bool {
+    ui.input(|i| i.key_pressed(egui::Key::Escape))
 }
 
 /// A one-line box `width` wide that returns the new text once typing ends with a change.
+/// Esc drops what was typed.
 pub fn field(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, width: f32, shown: Shown) -> Option<String> {
     let id = window_id(ui, Id::unique(("prop-field", id)));
     let edit = id.with("edit");
@@ -407,10 +415,39 @@ pub fn field(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, width: f32
     }
     if r.lost_focus() {
         ui.data_mut(|d| d.remove::<String>(id));
-        return (text != shown.value).then_some(text);
+        return (!dropped(ui) && text != shown.value).then_some(text);
     }
     if !r.has_focus() {
         // Left while it was not on screen: what was half typed then is not its value.
+        ui.data_mut(|d| d.remove::<String>(id));
+    }
+    None
+}
+
+/// A [`field`] of several lines, the width of its row: it grows with its text up to `most` high and
+/// then scrolls. Enter starts a new line, leaving the box returns the text, and Esc drops it.
+pub fn lines_field(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, shown: Shown, most: f32) -> Option<String> {
+    let id = window_id(ui, Id::unique(("prop-field", id)));
+    let edit = id.with("edit");
+    let mut text = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| shown.value.to_string());
+    let focused = ui.memory(|m| m.has_focus(edit));
+    let (size, width) = (text_size(ui), ui.available_width());
+    // The frame stays put around the lines that scroll.
+    let mut frame = box_frame(focused, false, 10);
+    (frame.inner_margin.top, frame.inner_margin.bottom) = (7, 7);
+    let mut scroll = |ui: &mut Ui| {
+        egui::ScrollArea::vertical().id_salt(id).max_height(most).min_scrolled_height(most).show(ui, |ui| ui.add(lines_box(&mut text, shown.hint, focused, size, width - 22.0).frame(egui::Frame::NONE).id(edit))).inner
+    };
+    // Upright: in a row the box would sit in the middle of all the height it may grow to.
+    let r = frame.show(ui, |ui| ui.vertical(&mut scroll).inner).inner;
+    if r.has_focus() || r.changed() {
+        ui.data_mut(|d| d.insert_temp(id, text.clone()));
+    }
+    if r.lost_focus() {
+        ui.data_mut(|d| d.remove::<String>(id));
+        return (!dropped(ui) && text != shown.value).then_some(text);
+    }
+    if !r.has_focus() {
         ui.data_mut(|d| d.remove::<String>(id));
     }
     None

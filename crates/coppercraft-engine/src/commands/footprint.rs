@@ -34,12 +34,12 @@ pub(super) fn needs_part(id: &str) -> Result<()> {
 
 /// One footprint of a loaded library, and the parts that link to it.
 #[derive(Debug, Clone)]
-pub struct Entry {
+struct Entry {
     /// "Built-in", "Project", or the library's name in the project.
-    pub library: String,
-    pub file: Option<PathBuf>,
-    pub footprint: pcb::Footprint,
-    pub parts: Vec<String>,
+    library: String,
+    file: Option<PathBuf>,
+    footprint: pcb::Footprint,
+    parts: Vec<String>,
 }
 
 impl Entry {
@@ -61,7 +61,7 @@ pub struct Listed<'a> {
 
 /// Every footprint of the loaded libraries whose name `want` accepts, by name then library. Two
 /// in one library with the same name and other pads are two entries.
-pub fn entries(s: &Session, want: impl Fn(&str) -> bool) -> Vec<Entry> {
+fn entries(s: &Session, want: impl Fn(&str) -> bool) -> Vec<Entry> {
     listed(s, s.project_lib_path().as_deref(), true, want).into_iter().map(|e| Entry { library: e.library.into(), file: e.file.map(Path::to_path_buf), footprint: e.footprint.clone(), parts: e.parts.into_iter().map(String::from).collect() }).collect()
 }
 
@@ -678,8 +678,9 @@ cmd!(PART_FOOTPRINT_COPY, "part.footprint.copy", "Make a Copy for This Part Only
         let name = match a.name.as_deref().map(str::trim) {
             Some(n) => { check_free(s, n)?; n.to_string() }
             None => {
-                let first = format!("{old}-{id}");
-                std::iter::once(first.clone()).chain((2..).map(|k| format!("{first}-{k}"))).find(|n| check_free(s, n).is_ok() || check_name(n).is_err()).expect("a free name").replace(['~', '"'], "-")
+                let base = format!("{old}-{id}").replace(['/', '\\', '~', '"'], "-");
+                let base = if is_footprint(&base) { bare(&base).to_string() } else { base };
+                std::iter::once(base.clone()).chain((2..).map(|k| format!("{base}-{k}"))).find(|n| check_free(s, n).is_ok()).expect("a free name")
             }
         };
         let drawn = if a.edits {

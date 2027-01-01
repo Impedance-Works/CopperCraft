@@ -7,7 +7,13 @@ impl Shell {
         self.drop_old_layer_notice();
         if self.home.active {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(home_version_line()).size(12.5).color(solidcraft_theme::Tokens::get().file_dim));
+                ui.vertical(|ui| {
+                    let color = solidcraft_theme::Tokens::get().file_dim;
+                    ui.label(egui::RichText::new(home_version_line()).size(12.5).color(color));
+                    if let Some(built) = crate::version::built_line() {
+                        ui.label(egui::RichText::new(built).size(12.5).color(color));
+                    }
+                });
                 if !self.notice.is_empty() {
                     ui.separator();
                     ui.monospace(&self.notice);
@@ -120,6 +126,8 @@ impl Shell {
                     {
                         let _t = stages::time("view");
                         self.sheet_cache.update(key, project, si, committed, self.rep.marks.built());
+                        let nets = self.cross.netlist.as_ref().filter(|(edits, _)| *edits == self.session.edits).map(|(_, nets)| nets);
+                        self.sheet_cache.update_diff_pairs(self.session.edits, project, si, nets);
                     }
                     view::load_pictures(p.ctx(), &project.images);
                     let timed = stages::time("drawing");
@@ -151,13 +159,13 @@ impl Shell {
                             return board_open::notice(ui, rect, &board.name);
                         }
                         if ready == Some(true) {
-                            let left = self.layers.iter().filter(|l| !l.visible).map(|l| l.id).collect();
+                            self.layer_views.note(&self.layers);
                             if sync_layers(&mut self.layers, &mut self.active_layer, view::board_layers(board, &self.board_cache.used_layers()), board.stack.copper_count()) {
                                 // Panels already drawn this frame named the layers as they were.
                                 ui.ctx().request_repaint();
                             }
                             recolor_layers(ui.ctx(), &mut self.layers, board.stack.copper_count());
-                            self.layer_views.open(&mut self.layers, left, board);
+                            self.layer_views.open(&mut self.layers, board);
                         }
                         let looks = panels::layer_looks(&self.layers, self.active_layer, &self.pn.show);
                         // A net under the pointer while one is being picked only dims the others, so they can still be found.
@@ -213,6 +221,7 @@ impl Shell {
         self.plane_note_overlay(ui.ctx(), rect);
         self.chord_hint(ui.ctx(), rect.min + vec2(12.0, 44.0));
         self.key_toast(ui.ctx(), rect);
+        self.draw_frame_times(&p, free.unwrap_or(rect));
     }
 }
 

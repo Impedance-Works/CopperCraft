@@ -8,7 +8,7 @@ use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::pcb::{Kind, Layer};
 use coppercraft_model::Project;
 use coppercraft_gerber::Opener;
-use coppercraft_outjob::{Container, OutJob, Output};
+use coppercraft_outjob::{Container, OutJob, Output, csv_field};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::fmt::Write;
@@ -42,6 +42,16 @@ fn out_dir(s: &Session, dir: Option<PathBuf>) -> PathBuf {
     }
 }
 
+/// The units an option names: `mm` (the default) or `mil`.
+fn units(a: &A) -> Result<Option<coppercraft_outjob::Units>> {
+    match a.units.as_deref().map(str::to_ascii_lowercase).as_deref() {
+        None => Ok(None),
+        Some("mm") => Ok(Some(coppercraft_outjob::Units::Mm)),
+        Some("mil") | Some("mils") => Ok(Some(coppercraft_outjob::Units::Mil)),
+        Some(u) => Err(Error::Refused(format!("units `{u}` is not mm or mil"))),
+    }
+}
+
 /// Run one output kind through the Export Set runner into `dir`, loose files, no zip.
 fn one(project: &Project, board: usize, dir: PathBuf, name: &str, kind: coppercraft_outjob::Kind, preview: bool) -> Result<Value> {
     let mut job = OutJob::new(&project.name);
@@ -58,10 +68,11 @@ fn one(project: &Project, board: usize, dir: PathBuf, name: &str, kind: coppercr
     Ok(result)
 }
 
-cmd!(EXPORT_NC_DRILL, "export.nc_drill", "NC Drill Files", "Write the NC drill files of board `board` (Excellon, plated and non-plated holes in separate files, slots as routed slots) into `dir`, relative to the project's folder; default `Project Outputs`. Coordinates are relative to the board's user origin; `absolute: true` writes them from the board's absolute zero. The same files the Export Set puts in the fabrication zip. Refused when the Altium import could not hold a pad, via or hole of the board (pcb.drc lists them as import_loss), as the copper or holes would be wrong: make the files in Altium from the original project, or give `export_anyway: true` to write them as they are, with those in `warnings`. `list` gives each file written with its size and whether it replaces one in `dir`, and with `preview: true` nothing is written and `dir` is not made.", edits: false, effect: Files,
+cmd!(EXPORT_NC_DRILL, "export.nc_drill", "NC Drill Files", "Write the NC drill files of board `board` (Excellon, plated and non-plated holes in separate files, slots as routed slots) into `dir`, relative to the project's folder; default `Project Outputs`. Coordinates are relative to the board's user origin; `absolute: true` writes them from the board's absolute zero. `units`, if given, is mm or mil; the files are in millimetres. The same files the Export Set puts in the fabrication zip. Refused when the Altium import could not hold a pad, via or hole of the board (pcb.drc lists them as import_loss), as the copper or holes would be wrong: make the files in Altium from the original project, or give `export_anyway: true` to write them as they are, with those in `warnings`. `list` gives each file written with its size and whether it replaces one in `dir`, and with `preview: true` nothing is written and `dir` is not made.", edits: false, effect: Files,
     example: json!({"board": 0, "dir": "Project Outputs"}),
     run: |s, v| {
         let a: A = params("export.nc_drill", v)?;
+        units(&a)?;
         super::needs::ready(s)?;
         let p = document_project(s);
         super::bom_checks::stop_copper(&coppercraft_model::panel::not_held(&p, a.board), a.export_anyway)?;
@@ -80,32 +91,34 @@ cmd!(EXPORT_PICK_AND_PLACE, "export.pick_and_place", "Pick and Place Files", "Wr
     example: json!({"board": 0, "dir": "Project Outputs", "units": "mm"}),
     run: |s, v| {
         let a: A = params("export.pick_and_place", v)?;
+        let units = units(&a)?.unwrap_or(coppercraft_outjob::Units::Mm);
         super::needs::ready(s)?;
         let mut set = coppercraft_outjob::PnpSettings { absolute: a.absolute, ..Default::default() };
-        set.units = match a.units.as_deref().map(str::to_ascii_lowercase).as_deref() {
-            None | Some("mm") => coppercraft_outjob::Units::Mm,
-            Some("mil") | Some("mils") => coppercraft_outjob::Units::Mil,
-            Some(u) => return Err(Error::Refused(format!("units `{u}` is not mm or mil"))),
-        };
+        set.units = units;
         let p = document_project(s);
         let mut r = one(&p, a.board, out_dir(s, a.dir), "Pick and Place", coppercraft_outjob::Kind::PickAndPlace(set), a.preview)?;
         name_missing(s, &mut r);
         Ok(r)
     });
 
-cmd!(EXPORT_NETLIST, "export.netlist", "Netlist", "Write the schematic's netlist (each net's name, then its pins as R1-2) into `dir`, relative to the project's folder; default `Project Outputs`. Works with or without a board. `list` gives each file written with its size and whether it replaces one in `dir`, and with `preview: true` nothing is written and `dir` is not made.", edits: false, effect: Files,
+cmd!(EXPORT_NETLIST, "export.netlist", "Netlist", "Write the schematic's netlist (each net's name, then its pins as R1-2) into `dir`, relative to the project's folder; default `Project Outputs`. Works with or without a board. `units`, if given, is mm or mil. `list` gives each file written with its size and whether it replaces one in `dir`, and with `preview: true` nothing is written and `dir` is not made.", edits: false, effect: Files,
     example: json!({"dir": "Project Outputs"}),
     run: |s, v| {
         let a: A = params("export.netlist", v)?;
+        units(&a)?;
         let mut p = document_project(s);
         if p.sheets.is_empty() {
             return Err(Error::Refused("the project has no schematic sheets, so there is no netlist (draw the schematic first)".into()));
         }
         // The runner works per board; a schematic-only project gets an empty one.
+        let count = p.boards.len();
         if p.boards.is_empty() {
             p.boards.push(Default::default());
         }
-        let mut r = one(&p, a.board.min(p.boards.len() - 1), out_dir(s, a.dir), "Netlist", coppercraft_outjob::Kind::Netlist(Default::default()), a.preview)?;
+        if a.board >= p.boards.len() {
+            return Err(Error::Refused(format!("no board {} (the project has {count})", a.board)));
+        }
+        let mut r = one(&p, a.board, out_dir(s, a.dir), "Netlist", coppercraft_outjob::Kind::Netlist(Default::default()), a.preview)?;
         name_missing(s, &mut r);
         Ok(r)
     });
@@ -117,10 +130,11 @@ fn is_test_point(c: &coppercraft_model::pcb::Component) -> bool {
     (d.starts_with("TP") && d[2..].starts_with(|ch: char| ch.is_ascii_digit())) || c.footprint.name.to_ascii_lowercase().starts_with("testpoint")
 }
 
-cmd!(TEST_POINT_REPORT, "reports.test_point_report", "Test Point Report", "Write the test point report of board `board` for the bed-of-nails or flying probe tester: every pad of a test point part (designator TP1, TP2, ... or a TestPoint footprint) with its net, centre X and Y in mm from the board's user origin as the Gerbers are (`absolute: true` measures from the board's absolute zero, for Gerbers written that way), the side it is probed from (Top, Bottom or Both for through-hole), pad size and hole. Saved as `<project>-TestPoints.csv` in `dir` (relative to the project's folder; default `Project Outputs`). The result also lists the nets with two or more pads that have no test point.", edits: false, effect: Files,
+cmd!(TEST_POINT_REPORT, "reports.test_point_report", "Test Point Report", "Write the test point report of board `board` for the bed-of-nails or flying probe tester: every pad of a test point part (designator TP1, TP2, ... or a TestPoint footprint) with its net, centre X and Y in mm from the board's user origin as the Gerbers are (`absolute: true` measures from the board's absolute zero, for Gerbers written that way), the side it is probed from (Top, Bottom or Both for through-hole), pad size and hole. `units`, if given, is mm or mil; the report is in millimetres. Saved as `<project>-TestPoints.csv` in `dir` (relative to the project's folder; default `Project Outputs`); names with commas or quotes are quoted as CSV fields. `list` gives the file written with its size and whether it replaces one in `dir`, and with `preview: true` nothing is written and `dir` is not made. The result also lists the nets with two or more pads that have no test point.", edits: false, effect: Files,
     example: json!({"board": 0, "dir": "Project Outputs"}),
     run: |s, v| {
         let a: A = params("reports.test_point_report", v)?;
+        units(&a)?;
         super::needs::ready(s)?;
         let p = document_project(s);
         let flat = coppercraft_model::panel::flatten_project(&p, a.board).map_err(Error::Refused)?;
@@ -157,19 +171,25 @@ cmd!(TEST_POINT_REPORT, "reports.test_point_report", "Test Point Report", "Write
         rows.sort_by(|x, y| (&x.0, &x.1, &x.2).cmp(&(&y.0, &y.1, &y.2)));
         let mut csv = String::from("Net,Designator,Pad,X (mm),Y (mm),Side,Pad Size (mm),Hole (mm)\n");
         for r in &rows {
-            let _ = writeln!(csv, "{},{},{},{:.4},{:.4},{},{},{}", r.0, r.1, r.2, r.3, r.4, r.5, r.6, r.7);
+            let _ = writeln!(csv, "{},{},{},{:.4},{:.4},{},{},{}", csv_field(&r.0), csv_field(&r.1), csv_field(&r.2), r.3, r.4, csv_field(r.5), csv_field(&r.6), csv_field(&r.7));
         }
         let missing: Vec<&String> = pads_on.iter().filter(|(n, k)| **k >= 2 && !probed.contains(*n)).map(|(n, _)| n).collect();
         let dir = out_dir(s, a.dir);
-        std::fs::create_dir_all(&dir).map_err(|e| Error::Refused(format!("could not make {}: {e}", dir.display())))?;
         let name: String = p.name.chars().map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect();
-        let path = dir.join(format!("{name}-TestPoints.csv"));
-        std::fs::write(&path, &csv).map_err(|e| Error::Refused(format!("could not write {}: {e}", path.display())))?;
+        let file = format!("{name}-TestPoints.csv");
+        let path = dir.join(&file);
+        let (_, list, _) = super::staged::export(&dir, &[], a.preview, |out| {
+            std::fs::write(out.join(&file), &csv).map_err(|e| format!("could not write {}: {e}", path.display()))
+        })?;
         let mut warnings = vec![];
         if rows.is_empty() {
             warnings.push("the board has no test points (place TP parts, designators TP1, TP2, ...)".to_string());
         }
-        Ok(json!({"path": path, "test_points": rows.len(), "nets_probed": probed.len(), "nets_without_test_point": missing, "warnings": warnings}))
+        let mut out = json!({"path": path, "test_points": rows.len(), "nets_probed": probed.len(), "nets_without_test_point": missing, "warnings": warnings, "list": list});
+        if a.preview {
+            out["preview"] = json!(true);
+        }
+        Ok(out)
     });
 
 cmd!(SILKSCREEN_CUT, "reports.silkscreen_cut", "Silkscreen Cut Away", "Lists every silkscreen stroke of board `board` that crosses a solder mask opening, where the Gerber files leave the ink out because it cannot print on bare copper. Each has `at` (nm, where it crosses), `side`, `over` (what opened the mask there: `pad`, `via`, or `drawn` for a shape on the mask layer), and what drew it: the `part` it belongs to and the object's `id`. `top` and `bottom` count the strokes, and how many cross each kind (one over a pad and a via counts for both). At most `limit` are listed (default 500, 0 for all); the counts are always complete.", edits: false, effect: Reads,
@@ -387,6 +407,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A net name with a comma or quote is written as one CSV field.
+    #[test]
+    fn a_test_point_net_name_with_a_comma_and_quotes_is_quoted_in_the_csv() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-tp-csv-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = crate::session();
+        s.run_script(&serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap()).unwrap();
+        s.run("project.save", json!({"path": dir.join("led.ccprj")})).unwrap();
+        s.run("pcb.place.footprint", json!({"part": "TP-1.5", "designator": "TP1", "at": ["5mm", "5mm"]})).unwrap();
+        let net = r#"D0,"D1""#;
+        s.run("pcb.design.netlist.edit_nets", json!({"board": 0, "add": [net], "pads": {"TP1.1": net}})).unwrap();
+        let r = s.run("reports.test_point_report", json!({})).unwrap();
+        let text = std::fs::read_to_string(r["path"].as_str().unwrap()).unwrap();
+        let line = text.lines().nth(1).unwrap();
+        assert_eq!(line, r#""D0,""D1""",TP1,1,5.0000,5.0000,Top,1.500 x 1.500,"#, "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The probe positions share the Gerbers' origin, so the two line up on the fixture.
     #[test]
     fn test_points_are_measured_from_the_user_origin_as_the_gerbers_are() {
@@ -486,6 +524,37 @@ mod tests {
         let e = s.run("export.pick_and_place", json!({"dir": target, "board": 4})).unwrap_err().to_string();
         assert!(e.contains("no board 4"), "{e}");
         assert_eq!(snapshot(&target), before);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_refused_board_or_unit_keeps_the_folder() {
+        let (root, mut s) = saved_led("fabout-refused");
+        let target = root.join("out");
+        let e = s.run("export.netlist", json!({"dir": target, "board": 4})).unwrap_err().to_string();
+        assert!(e.contains("no board 4"), "{e}");
+        assert!(!target.exists(), "a refused netlist made the folder");
+        for cmd in ["export.nc_drill", "export.netlist", "reports.test_point_report", "export.pick_and_place"] {
+            let e = s.run(cmd, json!({"dir": target, "units": "inch"})).unwrap_err().to_string();
+            assert!(e.contains("units") && e.contains("mm or mil"), "{cmd}: {e}");
+            assert!(!target.exists(), "{cmd} wrote something");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_point_report_preview_writes_nothing_and_lists_the_file() {
+        let (root, mut s) = saved_led("fabout-tp-preview");
+        s.run("pcb.place.footprint", json!({"part": "TP-1.5", "designator": "TP1", "at": ["5mm", "5mm"]})).unwrap();
+        let target = root.join("out");
+        let preview = s.run("reports.test_point_report", json!({"dir": target, "preview": true})).unwrap();
+        assert_eq!(preview["preview"], json!(true));
+        assert!(!target.exists(), "the preview made the target folder");
+        let real = s.run("reports.test_point_report", json!({"dir": target})).unwrap();
+        assert_eq!(names(&preview), names(&real));
+        assert_eq!(real["list"][0]["replaces"], json!(false));
+        let again = s.run("reports.test_point_report", json!({"dir": target})).unwrap();
+        assert_eq!(again["list"][0]["replaces"], json!(true));
         let _ = std::fs::remove_dir_all(&root);
     }
 

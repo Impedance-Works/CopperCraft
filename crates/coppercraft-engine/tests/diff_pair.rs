@@ -156,6 +156,33 @@ fn design_check_reports_the_mismatch_against_matched_lengths() {
     assert_eq!(c["diff_pairs"][0]["matched"], true);
 }
 
+/// A MatchedLengths rule whose scope CopperCraft cannot evaluate is named by design.check and by
+/// the length tuning commands, with its reason and what to do next.
+#[test]
+fn design_check_and_tuning_name_a_length_rule_they_cannot_check() {
+    let mut s = corner_session();
+    s.run("rules.set", json!({"name": "USB lengths", "kind": "MatchedLengths", "scope1": "InxSignalClass('Fast')", "values": {"TOLERANCE": "0.001mm"}})).unwrap();
+    let r = s.run("pcb.route.diff_pair", json!({"from": "J1", "to": "U1"})).unwrap();
+    assert!(r["mismatch"].as_i64().unwrap() > mm(0.1), "{r}");
+    let drc = s.run("pcb.drc", json!({"board": 0, "limit": 0})).unwrap();
+    let warning = drc["violations"].as_array().unwrap().iter().find(|v| v["kind"] == "unchecked_scope").expect("unchecked scope warning");
+    assert!(warning["message"].as_str().unwrap().contains("MatchedLengths (USB lengths)") && warning["message"].as_str().unwrap().contains("InxSignalClass"), "{warning}");
+    let c = s.run("design.check", json!({})).unwrap();
+    let ml = c["checks"].as_array().unwrap().iter().find(|x| x["name"] == "matched_lengths").unwrap();
+    assert_eq!(ml["ok"], true, "the rule was not checked, so no mismatch is claimed: {ml}");
+    let drc_check = c["checks"].as_array().unwrap().iter().find(|x| x["name"] == "drc").unwrap();
+    assert_eq!(drc_check["ok"], true, "the unchecked rule is named by unchecked_lengths, not as a blocking DRC error: {drc_check}");
+    let check = c["checks"].as_array().unwrap().iter().find(|x| x["name"] == "unchecked_lengths").unwrap();
+    assert_eq!(check["blocking"], false, "{check}");
+    let said = check["details"][0].as_str().unwrap();
+    assert!(said.contains("MatchedLengths (USB lengths)") && said.contains("InxSignalClass") && said.contains("could not be checked") && said.contains("rules.set"), "{said}");
+    let t = s.run("pcb.route.tune_length", json!({"pair": "D", "style": "accordion"})).unwrap();
+    let notes = t["unchecked_lengths"].as_array().unwrap();
+    assert!(notes.iter().any(|x| x.as_str().unwrap().contains("MatchedLengths (USB lengths)") && x.as_str().unwrap().contains("InxSignalClass")), "{t}");
+    let e = s.run("pcb.tuning.suggest", json!({"mode": "inter", "rule": "USB lengths"})).unwrap_err().to_string();
+    assert!(e.contains("USB lengths") && e.contains("could not be checked") && e.contains("rules.set"), "{e}");
+}
+
 #[test]
 fn straight_pair_is_matched_and_takes_pads_too() {
     let mut s = session();
@@ -194,6 +221,21 @@ fn refusals_name_the_problem_and_change_nothing() {
     let e = s.run("pcb.route.diff_pair", json!({"from": "J1", "to": "U1"})).unwrap_err().to_string();
     assert!(e.contains("W1.1"), "{e}");
     let _ = before;
+}
+
+#[test]
+fn a_half_routed_pair_is_finished_at_the_width_and_gap_it_has() {
+    let mut s = session();
+    let r = s.run("pcb.route.diff_pair", json!({"from": "J1", "to_points": [["12mm", "10mm"]], "pair": "D"})).unwrap();
+    let end = r["ends"][0].clone();
+    let width = track_widths(&s)[0];
+    // The rule now asks for a wider gap than the tracks already there have.
+    s.run("rules.set", json!({"name": "DiffPairsRouting", "values": {"MINLIMIT": "0.2mm", "MOSTFREQGAP": "0.2mm", "MAXLIMIT": "0.2mm"}})).unwrap();
+    let r = s.run("pcb.route.diff_pair", json!({"from": end, "to_points": ["U1"], "pair": "D"})).unwrap();
+    assert_eq!(r["finished"], true, "{r}");
+    assert!(track_widths(&s).iter().all(|w| *w == width), "{:?}", track_widths(&s));
+    assert!(r["warnings"].to_string().contains("the gap must be at least"), "{r}");
+    assert!(routed(&s, "D+") && routed(&s, "D-"));
 }
 
 #[test]

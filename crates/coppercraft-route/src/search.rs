@@ -209,7 +209,7 @@ fn join(legs: &[Vec<Point>], s: Point) -> Vec<Point> {
 }
 
 /// Drop repeated points and straight-through corners.
-pub(crate) fn dedup(mut p: Vec<Point>) -> Vec<Point> {
+pub fn dedup(mut p: Vec<Point>) -> Vec<Point> {
     p.dedup();
     let mut out: Vec<Point> = Vec::with_capacity(p.len());
     for q in p {
@@ -326,7 +326,7 @@ pub(crate) enum Piece {
 }
 
 /// Round the corners of a path with arcs where they fit, at `least` that radius, and stay clear.
-pub(crate) fn fillet(f: &Field, p: &[Point], radius: Coord, least: Coord) -> Vec<Piece> {
+pub(crate) fn fillet(f: &Field, p: &[Point], radius: Coord, least: Coord, keep: &[Point]) -> Vec<Piece> {
     let mut out = vec![];
     let mut from = p[0];
     // No arc fits a corner: keep it, or the track would cut across it unchecked.
@@ -348,7 +348,7 @@ pub(crate) fn fillet(f: &Field, p: &[Point], radius: Coord, least: Coord) -> Vec
         let half = (turn / 2.0).tan();
         let room = (c.distance(a).min(c.distance(b)) / 2.0).min(c.distance(from));
         let mut t = radius as f64 * half;
-        if !(1e-3..=3.0).contains(&turn) || t < 1.0 {
+        if !(1e-3..=3.0).contains(&turn) || t < 1.0 || keep.contains(&c) {
             sharp(&mut out, &mut from, c);
             continue;
         }

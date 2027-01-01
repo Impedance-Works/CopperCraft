@@ -21,9 +21,9 @@ pub(super) const CORNER_IDS: [(Corner, &str); 5] = [(Corner::D45, "45"), (Corner
 
 /// A route in progress.
 pub struct Live {
-    r: InteractiveRoute,
+    pub(super) r: InteractiveRoute,
     board: usize,
-    from: Point,
+    pub(super) from: Point,
     /// The copper layer it started on.
     layer: u8,
     /// The width and via (diameter, hole) chosen before it started; None follows the rules.
@@ -35,7 +35,7 @@ pub struct Live {
     flip0: bool,
     /// Each kept click ([x, y]), layer change ("via:<n>"), flip or new size ("width:..."), replayed
     /// by the engine on finish.
-    stops: Vec<Value>,
+    pub(super) stops: Vec<Value>,
     prop: Proposal,
     cursor: Option<Point>,
 }
@@ -87,7 +87,7 @@ const NOT_COPPER: &str = " is not copper";
 
 impl Shell {
     fn route_options(&self, width: Option<Coord>, via: Option<(Coord, Coord)>) -> Options {
-        Options { via, mode: MODES[self.opts.route_mode as usize].0, corner: CORNER_IDS[self.opts.corner as usize % CORNER_IDS.len()].0, width, arc_radius: self.opts.arc_radius, ..Default::default() }
+        Options { via, mode: MODES[self.opts.route_mode as usize].0, corner: CORNER_IDS[self.opts.corner as usize % CORNER_IDS.len()].0, width, arc_radius: self.opts.arc_radius, straight_on: true, ..Default::default() }
     }
 
     fn live_begin(&mut self, board: usize, from: Point, layer: u8, width0: Option<Coord>, via0: Option<(Coord, Coord)>) -> Option<Live> {
@@ -175,6 +175,10 @@ impl Shell {
             return;
         };
         let prop = l.r.move_to(at);
+        let on = l.r.layer();
+        // Copper under the click on other layers only is passed by: the track is not joined to it.
+        let under = copper.is_some() && !self.copper_reaches(at, on);
+        let Some(l) = &mut self.live else { return };
         let b = &self.session.project.boards[board];
         // Ending on copper of another net would short them: refuse, and say how.
         if let (Some(Some(there)), Some(here)) = (&copper, prop.net.and_then(|n| b.net_name(n))) && there != here {
@@ -182,10 +186,16 @@ impl Shell {
             return;
         }
         l.r.fix();
+        // Space was for that piece: the next one carries straight on.
+        self.opts.route_flip = l.r.flipped();
         l.stops.push(json!([prop.end.x, prop.end.y]));
         l.prop = l.r.proposal();
         if copper.is_some() && prop.reached {
-            self.live_finish();
+            if under {
+                self.messages.push("what you clicked is on another layer: change layer (* or +) to reach it".into());
+            } else {
+                self.live_finish();
+            }
         }
     }
 
@@ -201,7 +211,7 @@ impl Shell {
     pub(super) fn live_finish(&mut self) {
         self.plane_note = None;
         if let Some(l) = self.live.take() && l.stops.iter().any(|s| s != "flip" && !is_size(s)) {
-            let mut p = json!({"board": l.board, "from": [l.from.x, l.from.y], "layer": l.layer, "to_points": l.stops, "mode": MODES[self.opts.route_mode as usize].1, "corner": CORNER_IDS[self.opts.corner as usize % CORNER_IDS.len()].1, "partial": true, "remove_loops": super::prefs::get().remove_loops});
+            let mut p = json!({"board": l.board, "from": [l.from.x, l.from.y], "layer": l.layer, "to_points": l.stops, "mode": MODES[self.opts.route_mode as usize].1, "corner": CORNER_IDS[self.opts.corner as usize % CORNER_IDS.len()].1, "partial": true, "remove_loops": super::prefs::get().remove_loops, "straight_on": true});
             if l.flip0 {
                 p["to_points"].as_array_mut().expect("stops").insert(0, json!("flip"));
             }
@@ -354,6 +364,7 @@ impl Shell {
             if let Some(at) = l.cursor {
                 l.prop = l.r.move_to(at);
             }
+            self.opts.route_flip = l.r.flipped();
         }
         self.messages.push(format!("Corner: {}", self.route_posture()));
     }
@@ -374,7 +385,9 @@ impl Shell {
     pub(super) fn route_posture(&self) -> String {
         let (corner, _) = CORNER_IDS[self.opts.corner as usize % CORNER_IDS.len()];
         let name = super::boardtools::CORNERS[self.opts.corner as usize % CORNER_IDS.len()];
-        let lead = match (corner, self.opts.route_flip) {
+        // Which of the two the head takes: Space, and carrying straight on, both decide it.
+        let swapped = self.live.as_ref().map_or(self.opts.route_flip, |l| l.r.bend_swapped(l.prop.end));
+        let lead = match (corner, swapped) {
             (Corner::Any, _) => return name.into(),
             (Corner::D90 | Corner::Arc90, false) => "across first",
             (Corner::D90 | Corner::Arc90, true) => "up/down first",

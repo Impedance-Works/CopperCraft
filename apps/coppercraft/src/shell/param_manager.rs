@@ -35,7 +35,6 @@ pub(super) struct ParamManager {
     cache: Option<Cache>,
 }
 
-/// The table for one state of the design and of the dialog's controls.
 /// What a click in the table asks for, done after the table is drawn.
 enum Action {
     /// Run the change order.
@@ -50,6 +49,7 @@ enum Action {
     Drop(String, String),
 }
 
+/// The table for one state of the design and of the dialog's controls.
 struct Cache {
     key: (u64, String, String, Option<(usize, bool)>),
     table: Value,
@@ -271,12 +271,12 @@ impl Shell {
                             let readonly = r["readonly"].as_bool().unwrap_or(false);
                             let key = (sheet, id, "Designator".to_string());
                             let designator = r["designator"].as_str().unwrap_or("");
-                            let mut cells: Vec<(String, String, bool)> = vec![("Designator".into(), pm.pending.get(&key).cloned().unwrap_or_else(|| designator.to_string()), designator.starts_with('~'))];
+                            let mut cells: Vec<(String, String)> = vec![("Designator".into(), pm.pending.get(&key).cloned().unwrap_or_else(|| designator.to_string()))];
                             for c in &columns[lo..hi] {
-                                cells.push((c.clone(), pm.pending.get(&(sheet, id, c.clone())).cloned().unwrap_or_else(|| cell_now(r, c)), false));
+                                cells.push((c.clone(), pm.pending.get(&(sheet, id, c.clone())).cloned().unwrap_or_else(|| cell_now(r, c))));
                             }
                             let count = cells.len();
-                            for (k, (name, mut text, _)) in cells.into_iter().enumerate() {
+                            for (k, (name, mut text)) in cells.into_iter().enumerate() {
                                 let i = if k == 0 { 0 } else { lo + k };
                                 if k == 1 {
                                     gap(ui, lo);
@@ -464,15 +464,34 @@ mod tests {
     fn the_filter_and_sort_are_part_of_the_cache_key() {
         let ctx = egui::Context::default();
         let mut shell = Shell::new(&ctx, None);
-        for (d, x) in [("R1", 1000), ("C1", 2000)] {
+        for (d, v, x) in [("R1", "Zeta", 1000), ("R2", "Mid", 2000), ("C1", "Alpha", 3000)] {
             shell.session.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [format!("{x}mil"), "1000mil"], "designator": d})).unwrap();
+            shell.session.run("sch.set_param", json!({"designator": d, "name": "Value", "value": v})).unwrap();
         }
         shell.show_param_manager();
         shell.param_manager.as_mut().unwrap().options = false;
+        let order = |s: &Shell| s.param_manager.as_ref().unwrap().cache.as_ref().unwrap().rows.iter().map(|r| r["designator"].as_str().unwrap()).collect::<Vec<_>>().join(",");
+        let key = |s: &Shell| s.param_manager.as_ref().unwrap().cache.as_ref().unwrap().key.clone();
         frame(&mut shell, &ctx);
-        assert_eq!(shell.param_manager.as_ref().unwrap().cache.as_ref().unwrap().rows.len(), 2);
+        assert_eq!(order(&shell), "R1,R2,C1");
+        let first = key(&shell);
+        shell.param_manager.as_mut().unwrap().sort = Some((0, false));
+        frame(&mut shell, &ctx);
+        assert_eq!(order(&shell), "R2,R1,C1", "designators sort down");
+        let second = key(&shell);
+        assert_ne!(second, first, "the sort is part of the cache key");
+        shell.param_manager.as_mut().unwrap().sort = Some((0, true));
+        frame(&mut shell, &ctx);
+        assert_eq!(order(&shell), "C1,R1,R2", "designators sort up");
+        let column = shell.param_manager.as_ref().unwrap().cache.as_ref().unwrap().columns.iter().position(|c| c == "Value").unwrap() + 1;
+        shell.param_manager.as_mut().unwrap().sort = Some((column, true));
+        frame(&mut shell, &ctx);
+        assert_eq!(order(&shell), "C1,R2,R1", "values sort up");
+        assert_ne!(key(&shell), second, "a column sort rebuilds the table");
+        shell.param_manager.as_mut().unwrap().sort = None;
+        frame(&mut shell, &ctx);
         shell.param_manager.as_mut().unwrap().filter = "c1".into();
         frame(&mut shell, &ctx);
-        assert_eq!(shell.param_manager.as_ref().unwrap().cache.as_ref().unwrap().rows.len(), 1);
+        assert_eq!(order(&shell), "C1");
     }
 }

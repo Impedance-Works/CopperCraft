@@ -192,7 +192,7 @@ impl Shell {
             return vec![];
         }
         match (self.sheet_index(), self.board_index()) {
-            (Some(sheet), _) => self.session.project.sheets.get(sheet).and_then(|s| super::super::sch_filter::pick(s, raw, tol, super::super::sch_filter::filter())).map(|id| Sel::Sheet { sheet, id }).into_iter().collect(),
+            (Some(sheet), _) => self.session.project.sheets.get(sheet).and_then(|s| super::super::sch_filter::pick(s, raw, tol, super::super::sch_filter::filter(), &self.sheet_cache)).map(|id| Sel::Sheet { sheet, id }).into_iter().collect(),
             (_, Some(board)) => {
                 // A click takes a whole tuning pattern, so its tracks and arcs are one thing to pick.
                 let mut patterns = vec![];
@@ -300,7 +300,7 @@ impl Shell {
         self.ssnap.keep = self.opts.ctrl || self.dev.ctrl;
     }
 
-    fn in_area(&self, sel: Sel, q: Point, tol: Coord) -> bool {
+    pub(in crate::shell) fn in_area(&self, sel: Sel, q: Point, tol: Coord) -> bool {
         matches!(sel, Sel::Board { board, id } if self.session.project.boards.get(board).is_some_and(|b| super::super::boxsel::area_inside(b, id, q, tol)))
     }
 

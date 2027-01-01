@@ -229,7 +229,7 @@ impl Shell {
         if self.picked().is_none() {
             return false;
         }
-        for name in super::via_pick::list_keys(ctx, &[]) {
+        for name in super::via_pick::list_keys(ctx) {
             self.size_pick_key(name);
         }
         true
