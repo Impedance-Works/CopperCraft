@@ -272,7 +272,7 @@ impl Shell {
         let sheets = self.eco_sheets(&names);
         let rows = lines.into_iter().zip(&library.of).map(|(line, &of)| {
             let target = &library.targets[of];
-            let board_line = matches!(line.action.as_str(), "Update Footprint" | "Remove Pad" | "Add Pad" | "Change Pad" | "Change Footprint");
+            let board_line = line.action.starts_with("Change Pad") || matches!(line.action.as_str(), "Update Footprint" | "Remove Pad" | "Add Pad" | "Change Footprint");
             let document = match target.placed.first() {
                 Some((board, _)) if board_line => names.boards.get(*board).cloned().unwrap_or_default(),
                 _ => sheets(target.name.split(' ').next().unwrap_or_default()),

@@ -155,7 +155,15 @@ fn footprint_lines(e: &Value, d: &str) -> Vec<Line> {
     out.extend(list(e, "pads_removed").map(|p| line("Remove Pad", format!("{d}.{p}"), "")));
     out.extend(list(e, "pads_added").map(|p| line("Add Pad", format!("{d}.{p}"), "")));
     for p in e["pads_changed"].as_array().into_iter().flatten() {
-        out.push(line("Change Pad", format!("{d}.{}", text(&p["pad"])), list(p, "changes").collect::<Vec<_>>().join(", ")));
+        let object = format!("{d}.{}", text(&p["pad"]));
+        let details: Vec<&str> = list(p, "details").collect();
+        if details.is_empty() {
+            out.push(line("Change Pad", object, list(p, "changes").collect::<Vec<_>>().join(", ")));
+        } else {
+            for detail in details {
+                out.push(line("Change Pad", object.clone(), detail));
+            }
+        }
     }
     out.extend(flagged(e, "Change Footprint", d, &[("graphics_changed", "silkscreen or other drawing"), ("bodies_changed", "3D body"), ("model_added", "3D model")]));
     let new = e["new_footprint"].as_str();
@@ -502,6 +510,25 @@ mod tests {
         shell.eco_execute();
         assert!(shell.eco.open && !shell.eco.done, "a partial update stays open");
         assert!(lines(&shell).iter().all(|l| l.1.starts_with("R2")) && !lines(&shell).is_empty(), "what is left is shown: {:?}", lines(&shell));
+    }
+
+    #[test]
+    fn a_pad_change_is_named_with_its_old_and_new_value() {
+        let (mut shell, _) = placed();
+        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Pcb).unwrap();
+        for i in &mut library_part(&mut shell).footprint.items {
+            if let coppercraft_model::pcb::Kind::Pad(p) = &mut i.kind
+                && p.name == "1"
+            {
+                p.expansion.paste = Some(-100_000);
+            }
+        }
+        shell.dispatch("pcb.tools.update_from_pcb_libraries");
+        assert!(shell.eco.open);
+        let all = lines(&shell);
+        let changed: Vec<_> = all.iter().filter(|l| l.0 == "Change Pad").collect();
+        assert_eq!(changed.len(), 2, "{all:?}");
+        assert!(changed.iter().all(|l| l.2 == "paste expansion 0 to -0.1 mm"), "{all:?}");
     }
 
     #[test]
