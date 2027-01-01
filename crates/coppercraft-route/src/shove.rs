@@ -31,7 +31,11 @@ fn is45(a: Point, b: Point) -> bool {
 fn repair(f: &Field, pts: &[Point], force_last: bool, slack: f64) -> Option<Vec<Point>> {
     let n = pts.len().checked_sub(1)?;
     let bad: Vec<bool> = (0..n).map(|i| !f.clear(pts[i], pts[i + 1]) || (force_last && i + 1 == n && !is45(pts[i], pts[i + 1]))).collect();
-    let (Some(mut i0), Some(mut i1)) = (bad.iter().position(|b| *b), bad.iter().rposition(|b| *b)) else { return Some(pts.to_vec()) };
+    let (Some(mut i0), Some(mut i1)) = (bad.iter().position(|b| *b), bad.iter().rposition(|b| *b)) else {
+        let mut out = pts.to_vec();
+        out.dedup();
+        return Some(out);
+    };
     while i0 > 0 && !f.clear(pts[i0], pts[i0]) {
         i0 -= 1;
     }
@@ -63,7 +67,7 @@ impl InteractiveRoute {
         for _ in 0..ATTEMPTS {
             let skip = |o: &Ob| o.src.is_some_and(|s| moved.contains(&s) || (o.movable.is_some() && !stuck.contains(&s)));
             let f = Field::new(&self.ix, self.layer, self.width, &self.infos[self.layer], self.net, &skip, &walls);
-            let found = search::walk(&f, self.anchor, p, corner, self.flip);
+            let found = search::walk(&f, self.anchor, p, corner, self.bend_swapped(p));
             // What would not move (or an arc, which never does) may leave no way on that pushes.
             if !found.reached && !stuck.is_empty() {
                 let around = self.plan_around(p, &walls);
@@ -107,7 +111,7 @@ impl InteractiveRoute {
     fn plan_around(&self, p: Point, walls: &[Wall]) -> Head {
         let skip = |o: &Ob| o.src.is_some_and(|s| self.moved.items.contains(&s));
         let f = Field::new(&self.ix, self.layer, self.width, &self.infos[self.layer], self.net, &skip, walls);
-        let found = search::walk(&f, self.anchor, p, self.opts.corner, self.flip);
+        let found = search::walk(&f, self.anchor, p, self.opts.corner, self.bend_swapped(p));
         self.head_from(&f, &found, Pushed::default())
     }
 

@@ -45,7 +45,13 @@ struct Patch {
     net: NetId,
     geo: Geo,
     pad: bool,
-    pour: bool,
+    kind: ObjectKind,
+}
+
+impl Patch {
+    fn pour(&self) -> bool {
+        self.kind == ObjectKind::Polygon
+    }
 }
 
 /// What differs between two boards that agree in everything but their items and parts.
@@ -146,7 +152,7 @@ fn copper(b: &Board, nets: &HashSet<NetId>, wanted: impl Fn(Id) -> bool) -> (Vec
     let infos = &cx.infos;
     let out = cx.objs.into_iter().filter_map(|o| {
         let net = o.net.filter(|n| nets.contains(n))?;
-        Some(Patch { owner: places[o.owner], layer: o.layer, net, pour: infos[o.info].kind == ObjectKind::Polygon, geo: o.geo, pad: o.is_pad })
+        Some(Patch { owner: places[o.owner], layer: o.layer, net, kind: infos[o.info].kind, geo: o.geo, pad: o.is_pad })
     });
     (out.collect(), unplated)
 }
@@ -154,7 +160,7 @@ fn copper(b: &Board, nets: &HashSet<NetId>, wanted: impl Fn(Id) -> bool) -> (Vec
 /// Joins the pieces of `copper` that are one object, such as a via on several layers, and those
 /// that touch. Numbers in `uf` start at `from`.
 fn join_up(uf: &mut Uf, copper: &[Patch], from: usize, unplated: &HashSet<usize>) {
-    join_copies(uf, copper.iter().enumerate().filter(|(_, c)| !c.pour && !unplated.contains(&c.owner)).map(|(i, c)| (c.owner, from + i)));
+    join_copies(uf, copper.iter().enumerate().filter(|(_, c)| !c.pour() && !unplated.contains(&c.owner)).map(|(i, c)| (c.owner, from + i)));
     join_touching(uf, copper.iter().enumerate().map(|(i, c)| Piece { at: from + i, layer: c.layer, group: c.net, geo: &c.geo }).collect());
 }
 
@@ -211,7 +217,14 @@ impl Still {
         // Pads in the order the board has them.
         let mut pads: Vec<(usize, usize)> = (0..still + moved.len()).filter(|&i| all(i).pad).map(|i| (all(i).owner, i)).collect();
         pads.sort_unstable();
-        spanning(pad_islands(&pads, &unplated, &mut uf).into_iter().map(|(root, i)| (root, all(i).net, all(i).geo.bbox.centre())))
+        let pads: Vec<(usize, NetId)> = pad_islands(&pads, &unplated, &mut uf).into_iter().map(|(root, i)| (root, all(i).net)).collect();
+        // The copper in the order of the board's objects, as a ratsnest from nothing has it.
+        let mut order: Vec<usize> = (0..still + moved.len()).collect();
+        order.sort_by_key(|&i| all(i).owner);
+        spanning(&pads, order.into_iter().map(|i| {
+            let c = all(i);
+            (uf.find(i), Some(c.net), c.owner, c.kind, c.pad, &c.geo)
+        }))
     }
 
     /// What [`ratsnest_in_drag`] adds: each moved object inside a pour of its net joins the
@@ -223,9 +236,9 @@ impl Still {
         for c in &b.components {
             ids.extend(c.footprint.items.iter().map(|_| c.id));
         }
-        let shifted: Vec<usize> = (0..still + moved.len()).filter(|&i| !all(i).pour && dragged.contains(&ids[all(i).owner])).collect();
+        let shifted: Vec<usize> = (0..still + moved.len()).filter(|&i| !all(i).pour() && dragged.contains(&ids[all(i).owner])).collect();
         let mut pieces: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
-        for i in (0..still + moved.len()).filter(|&i| all(i).pour) {
+        for i in (0..still + moved.len()).filter(|&i| all(i).pour()) {
             pieces.entry(all(i).owner).or_default().push(i);
         }
         for (owner, pieces) in pieces {

@@ -18,7 +18,9 @@ To change layer, use `pcb.route.interactive {"from": "J1.1", "to_points": [["12m
 it goes to each point or pad in turn, and `"via"` drops a via and carries on on the next signal layer down (`"via:top"` for a
 given layer). No route goes on an internal plane: give its net a pour there and drop vias to it. `mode` is walkaround, shove, hug_push, stop or ignore; `corner` is "45", "arc45", "90", "arc90" or "any"
 (`arc_radius` sizes the arcs, default four track widths); a `"flip"` stop swaps the two legs of each later
-corner so the bend sits at the other end (as Space does while routing); `"width:0.3mm"` sets the track width
+corner so the bend sits at the other end (as Space does while routing). With `"straight_on": true`, as the app
+routes by hand, each leg after the first carries straight on from the one before where it can (through a via
+too), else turns as little as it can, and a flip is for the next corner only; `"width:0.3mm"` sets the track width
 from there on (to neck down into a fine pad) and `"via_size:0.6mm/0.3mm"` the diameter and hole of later vias;
 `"partial": true` keeps the route up to where it got stuck (see `reached` and `blocked`). Every committed route
 leaves no clearance violations, and corners that are not needed are removed (your `through` and `to_points`
@@ -100,7 +102,7 @@ port to the same length), both nets go up to that group's longest net (or `{"net
 `amplitude` (bump height, default 4x the width, or 10x for a trombone) and `spacing` (gap between bumps, default 3x the width) are
 optional. It only adds length, keeps every bump inside clearance (and away from branches, pads, vias and the net's other copper) and refuses when there is not enough straight
 track to fit the length; then run design.check again to see `matched: true`. A `net` with no target is brought
-up to the longest net under its MatchedLengths rule (a net class works too), else to its pair partner; `target_from: "rules"` with a `target` leaves a net already on it alone. To place
+up to the longest net under its MatchedLengths rule (a net class works too), else to its pair partner; `target_from: "rules"` with a `target` leaves a net already on it alone. When a MatchedLengths rule could not be checked (its scope cannot be evaluated, or a delay rule lacks a Dk), `unchecked_lengths` in the result of the tuning commands names it with the reason and what to do next; a scope CopperCraft cannot evaluate does not say which nets it holds, so the note says the rule could not be checked rather than guessing whether the net in hand is in it. To place
 the bumps yourself, give a track: `{"item": 42, "from": [x, y], "to": [x, y], "side": "left"}` puts them on track
 42 only, starting at `from` and growing towards `to` (both default to the track's ends); then the result's
 `short` says how much is still missing, so tune the next track (it refuses only when no bump fits there).

@@ -43,6 +43,7 @@ fn item(r: &mut Rng, id: u64) -> Item {
             (outline[1].x, outline[2].x) = (a.x + mm(5.0), a.x + mm(5.0));
             pcb::Kind::Pour(pcb::Pour { name: format!("P{id}"), layer, outline, net, order: 0, remove_islands: false, settings: Default::default(), fill: fill.into(), poured: 0 })
         }
+        _ if r.below(2) == 0 => pcb::Kind::Arc { layer, arc: coppercraft_geom::Arc { centre: a, radius: mm(0.5), start: 90.0 * r.below(4) as f64, sweep: 180.0 }, width: mm(0.2) },
         _ => pcb::Kind::Track { layer, a, b: r.point(), width: mm(0.2) },
     };
     let own = if matches!(kind, pcb::Kind::Pad(_)) { None } else { net };
@@ -70,6 +71,7 @@ fn shifted(b: &Board, ids: &HashSet<Id>, d: coppercraft_geom::Point) -> Board {
             pcb::Kind::Pad(p) => p.at = p.at + d,
             pcb::Kind::Via(v) => v.at = v.at + d,
             pcb::Kind::Track { a, b, .. } => (*a, *b) = (*a + d, *b + d),
+            pcb::Kind::Arc { arc, .. } => arc.centre = arc.centre + d,
             pcb::Kind::Pour(p) => p.outline.iter_mut().for_each(|q| *q = *q + d),
             _ => {}
         }
