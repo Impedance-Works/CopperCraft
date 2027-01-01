@@ -11,7 +11,7 @@ use super::{DocKind, Shell, prefs, viewcmds};
 use crate::view;
 use coppercraft_engine::Sel;
 use coppercraft_engine::commands::turn_point;
-use coppercraft_engine::sch_snap::{self, CORNERS, Hot};
+use coppercraft_engine::sch_snap::{self, CORNERS, Hot, PortHold};
 use coppercraft_model::Id;
 use coppercraft_model::geom::{Coord, Placement, Point};
 use egui::{Color32, Stroke, vec2};
@@ -52,7 +52,7 @@ pub(super) fn draw_guides(p: &egui::Painter, xf: &crate::view::Xf, rect: egui::R
 }
 
 impl Shell {
-    fn snap_sheet(&self) -> Option<&coppercraft_model::sch::Sheet> {
+    pub(super) fn snap_sheet(&self) -> Option<&coppercraft_model::sch::Sheet> {
         self.sheet_index().and_then(|i| self.session.project.sheets.get(i).map(|x| &**x))
     }
 
@@ -224,6 +224,19 @@ impl Shell {
                 let on = prefs::elec_range() == 0;
                 let _ = prefs::set_elec_grid(on);
                 self.messages.push(format!("Electrical grid {}", if on { "on" } else { "off" }));
+            }
+            // The Port tool holds its port by either end; X swaps the end it holds.
+            "edit.mirror_x" if self.st.tool == Some(SchTool::Port) => {
+                let at = match self.opts.pointer {
+                    Some(raw) => Some(self.sch_point(raw)),
+                    None => None,
+                };
+                let held = match (self.st.port_hold, at) {
+                    (Some(h), _) => h,
+                    (None, Some(at)) => sch_snap::port_hold(self.snap_sheet(), at, None),
+                    (None, None) => PortHold::Left,
+                };
+                self.st.port_hold = Some(held.other());
             }
             "edit.rotate" | "edit.move.rotate_selection_clockwise" if self.tool == Tool::Select && self.st.tool.is_none() && self.turn_part_text(if command == "edit.rotate" { 90.0 } else { 270.0 }) => {}
             // Held or selected objects turn about their middle, at a point that keeps pins on the grid.

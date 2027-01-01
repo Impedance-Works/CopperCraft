@@ -73,6 +73,77 @@ pub fn net_label_place(sheet: Option<&sch::Sheet>, at: Point, angle: Option<f64>
     (angle.unwrap_or(0.0), justify.unwrap_or_default())
 }
 
+/// Which end of a port sits on its place point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortHold {
+    Left,
+    Right,
+}
+
+impl PortHold {
+    pub fn other(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "left" => Some(Self::Left),
+            "right" => Some(Self::Right),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+        }
+    }
+}
+
+/// Whether `at` is an end of a wire that runs to its right, with no wire running left from it (a
+/// wire through `at` or wires on both sides do not count).
+fn wire_runs_right(sheet: &sch::Sheet, at: Point) -> bool {
+    let (mut right, mut left) = (false, false);
+    for i in &sheet.items {
+        let sch::Kind::Wire { points, .. } = &i.kind else { continue };
+        for (k, _) in points.iter().enumerate().filter(|(_, p)| **p == at) {
+            let near = [k.checked_sub(1).and_then(|j| points.get(j)), points.get(k + 1)];
+            for q in near.into_iter().flatten() {
+                right |= q.x > at.x;
+                left |= q.x < at.x;
+            }
+        }
+    }
+    right && !left
+}
+
+/// The end a port at `at` is held by: `hold` when given, else the right end at a wire end or a
+/// visible pin's wiring end whose wire or pin body runs to the right of `at`, else the left end.
+pub fn port_hold(sheet: Option<&sch::Sheet>, at: Point, hold: Option<PortHold>) -> PortHold {
+    if let Some(h) = hold {
+        return h;
+    }
+    match sheet {
+        Some(s) if on_left_pin(s, at) || wire_runs_right(s, at) => PortHold::Right,
+        _ => PortHold::Left,
+    }
+}
+
+/// The `at` a port placed at `at` gets: its left (usual) end there, or its far end there moved
+/// back by its width.
+pub fn port_place(sheet: Option<&sch::Sheet>, at: Point, width: Coord, vertical: bool, hold: Option<PortHold>) -> Point {
+    if port_hold(sheet, at, hold) == PortHold::Left || width <= 0 {
+        return at;
+    }
+    let p = sch::Port { at, width, vertical, ..Default::default() };
+    let [_, far] = coppercraft_connect::port_ends(&p);
+    at + (at - far)
+}
+
 /// Every electrical point of a sheet item: pin ends, wire ends and corners, port ends, the hot
 /// spots of power ports, net labels, junctions and sheet entries.
 pub fn item_points(i: &sch::Item) -> Vec<(Point, Hot)> {
@@ -563,6 +634,91 @@ mod tests {
             let top_bottom = label(&s, at, json!({}));
             assert_eq!(style(&s, top_bottom), (0.0, sch::Justify::BottomLeft));
         }
+    }
+
+    fn port(s: &Session, id: u64) -> sch::Port {
+        let item = s.project.sheets[0].items.iter().find(|i| i.id.0 == id).unwrap();
+        let sch::Kind::Port(p) = &item.kind else { panic!("not a port") };
+        p.clone()
+    }
+
+    #[test]
+    fn ports_on_wires_going_right_hold_their_right_ends_and_connect() {
+        let mut s = session();
+        let (x0, y1, y2) = (10 * G, 10 * G, 12 * G);
+        let rid = s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [25 * G, y1], "designator": "R1"})).unwrap()["id"].as_u64().unwrap();
+        let (pin, pin_number) = {
+            let item = s.project.sheets[0].items.iter().find(|i| i.id.0 == rid).unwrap();
+            let sch::Kind::Component(c) = &item.kind else { panic!("not a part") };
+            let p = c.symbol.pins.iter().filter(|p| !p.hidden).min_by_key(|p| c.placement.apply(p.hot()).x).unwrap();
+            (c.placement.apply(p.hot()), p.number.clone())
+        };
+        s.run("sch.place.wire", json!({"sheet": 0, "points": [[x0, y1], [15 * G, y1]]})).unwrap();
+        s.run("sch.place.wire", json!({"sheet": 0, "points": [[x0, y2], [15 * G, y2]]})).unwrap();
+        s.run("sch.place.wire", json!({"sheet": 0, "points": [[15 * G, y1], [15 * G, y2]]})).unwrap();
+        let w4 = s.run("sch.place.wire", json!({"sheet": 0, "points": [[15 * G, y1], [pin.x, pin.y]]})).unwrap()["id"].as_u64().unwrap();
+        let p1 = s.run("sch.place.port", json!({"sheet": 0, "at": [x0, y1], "name": "A"})).unwrap()["id"].as_u64().unwrap();
+        let p2 = s.run("sch.place.port", json!({"sheet": 0, "at": [x0, y2], "name": "LONGER_NAME"})).unwrap()["id"].as_u64().unwrap();
+        let (a, b) = (port(&s, p1), port(&s, p2));
+        assert_ne!(a.width, b.width, "the names fit different widths");
+        let [_, ar] = coppercraft_connect::port_ends(&a);
+        let [_, br] = coppercraft_connect::port_ends(&b);
+        assert_eq!((ar.x, br.x), (x0, x0), "both right ends sit on their wire ends");
+        let nl = coppercraft_connect::netlist(&s.project);
+        let net = nl.items.get(&(0, Id(p1))).cloned().expect("port A is on a net");
+        assert_eq!(nl.items.get(&(0, Id(p2))), Some(&net), "both ports reach the one net");
+        assert_eq!(nl.items.get(&(0, Id(w4))), Some(&net));
+        assert_eq!(nl.net_of("R1", &pin_number), Some(net.as_str()));
+    }
+
+    #[test]
+    fn ports_on_a_wire_going_left_or_through_stay_on_their_left_end() {
+        let mut s = session();
+        let cases = [
+            ("left", pt(20 * G, 10 * G), vec![pt(20 * G, 10 * G), pt(10 * G, 10 * G)]),
+            ("through", pt(20 * G, 20 * G), vec![pt(19 * G, 20 * G), pt(20 * G, 20 * G), pt(21 * G, 20 * G)]),
+        ];
+        for (name, at, points) in cases {
+            s.run("sch.place.wire", json!({"sheet": 0, "points": points.iter().map(|p| json!([p.x, p.y])).collect::<Vec<_>>()})).unwrap();
+            let id = s.run("sch.place.port", json!({"sheet": 0, "at": [at.x, at.y], "name": name})).unwrap()["id"].as_u64().unwrap();
+            let p = port(&s, id);
+            assert_eq!(p.at, at, "{name}: left end held");
+            assert_eq!(coppercraft_connect::port_ends(&p)[1], at + pt(p.width, 0), "{name}");
+        }
+        let c = pt(20 * G, 30 * G);
+        s.run("sch.place.wire", json!({"sheet": 0, "points": [[19 * G, 30 * G], [c.x, c.y]]})).unwrap();
+        s.run("sch.place.wire", json!({"sheet": 0, "points": [[c.x, c.y], [21 * G, 30 * G]]})).unwrap();
+        let id = s.run("sch.place.port", json!({"sheet": 0, "at": [c.x, c.y], "name": "BOTH"})).unwrap()["id"].as_u64().unwrap();
+        assert_eq!(port(&s, id).at, c, "wires on both sides keep the left end");
+    }
+
+    #[test]
+    fn a_port_holds_the_end_asked_for_and_pins_going_right_hold_their_right_end() {
+        let mut s = session();
+        let right_at = pt(20 * G, 10 * G);
+        s.run("sch.place.wire", json!({"sheet": 0, "points": [[right_at.x, right_at.y], [right_at.x + 5 * G, right_at.y]]})).unwrap();
+        let id = s.run("sch.place.port", json!({"sheet": 0, "at": [right_at.x, right_at.y], "name": "SIG", "hold": "left"})).unwrap()["id"].as_u64().unwrap();
+        assert_eq!(port(&s, id).at, right_at, "explicit left wins on a wire going right");
+        let left_at = pt(20 * G, 12 * G);
+        s.run("sch.place.wire", json!({"sheet": 0, "points": [[left_at.x - 5 * G, left_at.y], [left_at.x, left_at.y]]})).unwrap();
+        let id = s.run("sch.place.port", json!({"sheet": 0, "at": [left_at.x, left_at.y], "name": "SIG", "hold": "right"})).unwrap()["id"].as_u64().unwrap();
+        let p = port(&s, id);
+        assert_eq!(p.at, left_at - pt(p.width, 0), "explicit right wins on a wire going left");
+        assert_eq!(coppercraft_connect::port_ends(&p)[1], left_at);
+        let top = pt(30 * G, 10 * G);
+        let id = s.run("sch.place.port", json!({"sheet": 0, "at": [top.x, top.y], "name": "SIG", "vertical": true, "hold": "right"})).unwrap()["id"].as_u64().unwrap();
+        let p = port(&s, id);
+        assert_eq!(p.at, top - pt(0, p.width), "a vertical port holds its top end");
+        assert_eq!(coppercraft_connect::port_ends(&p)[1], top);
+        let rid = s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [40 * G, 10 * G], "designator": "R1"})).unwrap()["id"].as_u64().unwrap();
+        let pin = {
+            let item = s.project.sheets[0].items.iter().find(|i| i.id.0 == rid).unwrap();
+            let sch::Kind::Component(c) = &item.kind else { panic!("not a part") };
+            c.symbol.pins.iter().filter(|p| !p.hidden).map(|p| (c.placement.apply(p.at), c.placement.apply(p.hot()))).find(|(body, hot)| body.x > hot.x).map(|(_, hot)| hot).unwrap()
+        };
+        let id = s.run("sch.place.port", json!({"sheet": 0, "at": [pin.x, pin.y], "name": "SIG"})).unwrap()["id"].as_u64().unwrap();
+        let p = port(&s, id);
+        assert_eq!(coppercraft_connect::port_ends(&p)[1], pin, "a pin body going right holds the port's right end");
     }
 
     #[test]
