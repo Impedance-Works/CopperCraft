@@ -515,7 +515,7 @@ fn every_line_has_a_status_and_says_what_the_variant_changed() {
 #[test]
 fn a_mechanical_part_not_on_the_board_is_still_in_the_bom() {
     let mut s = design();
-    let placement = |s: &mut Session| s.run("reports.pick_place", json!({"columns": ["Designator", "X", "Y"]})).unwrap()["rows"].clone();
+    let placement = |s: &mut Session| s.run("reports.pick_place", json!({})).unwrap()["rows"].clone();
     let before = placement(&mut s);
     s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "4000mil"], "designator": "H1", "value": "heatsink"})).unwrap();
     part(&mut s, "H1", |c| c.footprints.clear());

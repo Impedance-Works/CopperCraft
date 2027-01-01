@@ -600,5 +600,5 @@ fn design_check_asks_nothing_of_a_part_the_bom_drops_and_takes_a_comment_for_a_v
     s.project.variants[0].overrides = vec![(coppercraft_model::PartRef::Legacy("R1".into()), coppercraft_model::Param { name: "DNP".into(), value: "no".into() })];
     coppercraft_connect::variants::load(&mut s.project);
     assert!(rows(&mut s, "reports.bill_of_materials", "Lite", &["Value"]).contains_key("R1"));
-    assert!(!order_checks(&mut s).0);
+    assert_eq!(order_checks(&mut s), base);
 }

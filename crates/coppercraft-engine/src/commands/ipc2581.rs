@@ -39,7 +39,7 @@ cmd!(EXPORT_IPC2581, "export.ipc2581", "IPC-2581", "Write board `board` as one I
             super::bom_checks::stop_copper(&b.not_held, a.export_anyway)?;
         }
         let variant = variant_or_active(&p, a.variant);
-        let mut warnings = coppercraft_drc::fab_warnings(&p.boards[a.board]);
+        let mut warnings = p.boards.get(a.board).map(|b| coppercraft_drc::fab_warnings(b)).unwrap_or_default();
         let xml = coppercraft_outjob::ipc2581::write(&p, a.board, variant.as_deref(), &coppercraft_outjob::ipc2581::now(), &mut warnings).map_err(Error::Refused)?;
         super::bom_checks::warn(s, &p, a.board, variant.as_deref(), &mut warnings)?;
         let path = target(s, a.path, &format!("{}-IPC-2581C.xml", p.name), &["xml"]);
