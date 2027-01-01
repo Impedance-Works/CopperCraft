@@ -101,6 +101,7 @@ impl Shell {
         }
         let rows: Option<Vec<Row>> = all.into_iter().map(|s| self.pick_row(s, at)).collect();
         if let (Some(rows), Some(over)) = (rows, self.pick_list_over()) {
+            let chosen = chosen.min(rows.len().saturating_sub(1));
             self.opts.pick_list = Some(PickList { at, rows, chosen, row: chosen, by_pointer: false, reveal: true, kept, over });
         }
     }
@@ -290,7 +291,10 @@ impl Shell {
     /// Select row `i`, as a click on the board would have, and leave the list open or not.
     fn pick_list_choose(&mut self, i: usize, stay: bool) {
         let Some(mut l) = self.opts.pick_list.take() else { return };
-        let Some(sel) = l.rows.get(i).map(|r| r.sel) else { return };
+        let Some(sel) = l.rows.get(i).map(|r| r.sel) else {
+            self.opts.pick_list = Some(l);
+            return;
+        };
         let mut items = l.kept.clone();
         if !items.contains(&sel) {
             items.push(sel);
@@ -310,6 +314,9 @@ impl Shell {
         }
         let Some(l) = self.opts.pick_list.as_mut() else { return false };
         let n = l.rows.len();
+        if n == 0 && !matches!(key, "Esc" | "Escape") {
+            return false;
+        }
         let row = l.row;
         let mut go = |to: usize| (l.row, l.by_pointer, l.reveal) = (to, false, true);
         match key {

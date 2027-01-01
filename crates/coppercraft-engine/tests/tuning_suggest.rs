@@ -650,3 +650,28 @@ fn suggest_reports_progress_and_cancels_when_there_is_nothing_to_suggest() {
         assert_eq!(f.s.project, before, "{mode}: cancelling the read-only report changes nothing");
     }
 }
+
+#[test]
+fn intra_suggest_reports_pairs_done_and_stops_when_cancelled() {
+    use coppercraft_model::progress;
+    use std::sync::{Arc, Mutex};
+    let (mut f, ..) = bend_fixture("0.05mm");
+    let heard = Arc::new(Mutex::new(vec![]));
+    let to = heard.clone();
+    let to: progress::Sink = Arc::new(move |step, done, total| {
+        to.lock().unwrap().push((step.to_string(), done, total));
+        true
+    });
+    progress::watch(to, || f.s.run("pcb.tuning.suggest", json!({"board": 0, "mode": "intra"}))).unwrap();
+    let heard = heard.lock().unwrap();
+    assert!(!heard.is_empty(), "the report says which pair it is working on");
+    assert!(heard.iter().all(|h| h.0.contains("pairs done") && h.2 == 1), "{heard:?}");
+    assert_eq!(heard.iter().map(|h| h.1).collect::<Vec<_>>(), vec![0], "{heard:?}");
+    drop(heard);
+
+    let before = f.s.project.clone();
+    let stop: progress::Sink = Arc::new(|_, _, _| false);
+    let e = progress::watch(stop, || f.s.run("pcb.tuning.suggest", json!({"board": 0, "mode": "intra"}))).unwrap_err().to_string();
+    assert!(e.contains("cancelled"), "{e}");
+    assert_eq!(f.s.project, before, "cancelling the intra report changes nothing");
+}

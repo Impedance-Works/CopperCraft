@@ -627,6 +627,9 @@ cmd!(PCB_OUTLINE_RECT, "pcb.outline.rect", "Board Shape: Rectangle", "Make the b
         let a: A = params("pcb.outline.rect", v)?;
         let r = Rect::new(a.a.pt(), a.b.pt());
         let rad: Coord = a.corner_radius.map(|l| l.0).unwrap_or(0);
+        if rad < 0 {
+            return Err(Error::Refused("corner_radius cannot be negative (use 0, or leave it out, for sharp corners)".into()));
+        }
         if r.width() <= 2 * rad || r.height() <= 2 * rad || r.width() == 0 {
             return Err(Error::Refused("that rectangle is too small".into()));
         }
@@ -974,6 +977,17 @@ mod tests {
         assert!(s.project.boards[0].components != good);
         s.run("pcb.update_from_schematic", serde_json::json!({})).unwrap();
         assert!(s.project.boards[0].components == good);
+    }
+
+    #[test]
+    fn a_rectangle_outline_refuses_a_negative_corner_radius() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", serde_json::json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", serde_json::json!({"a": [0, 0], "b": ["30mm", "20mm"]})).unwrap();
+        let before = s.project.boards[0].outline.clone();
+        let e = s.run("pcb.outline.rect", serde_json::json!({"a": [0, 0], "b": ["30mm", "20mm"], "corner_radius": "-1mm"})).unwrap_err().to_string();
+        assert!(e.contains("negative") && e.contains("0"), "{e}");
+        assert_eq!(s.project.boards[0].outline, before);
     }
 
     #[test]

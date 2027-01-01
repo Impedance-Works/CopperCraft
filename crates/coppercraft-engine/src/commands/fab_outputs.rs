@@ -8,7 +8,7 @@ use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::pcb::{Kind, Layer};
 use coppercraft_model::Project;
 use coppercraft_gerber::Opener;
-use coppercraft_outjob::{Container, OutJob, Output};
+use coppercraft_outjob::{Container, OutJob, Output, csv_field};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::fmt::Write;
@@ -117,7 +117,7 @@ fn is_test_point(c: &coppercraft_model::pcb::Component) -> bool {
     (d.starts_with("TP") && d[2..].starts_with(|ch: char| ch.is_ascii_digit())) || c.footprint.name.to_ascii_lowercase().starts_with("testpoint")
 }
 
-cmd!(TEST_POINT_REPORT, "reports.test_point_report", "Test Point Report", "Write the test point report of board `board` for the bed-of-nails or flying probe tester: every pad of a test point part (designator TP1, TP2, ... or a TestPoint footprint) with its net, centre X and Y in mm from the board's user origin as the Gerbers are (`absolute: true` measures from the board's absolute zero, for Gerbers written that way), the side it is probed from (Top, Bottom or Both for through-hole), pad size and hole. Saved as `<project>-TestPoints.csv` in `dir` (relative to the project's folder; default `Project Outputs`). The result also lists the nets with two or more pads that have no test point.", edits: false, effect: Files,
+cmd!(TEST_POINT_REPORT, "reports.test_point_report", "Test Point Report", "Write the test point report of board `board` for the bed-of-nails or flying probe tester: every pad of a test point part (designator TP1, TP2, ... or a TestPoint footprint) with its net, centre X and Y in mm from the board's user origin as the Gerbers are (`absolute: true` measures from the board's absolute zero, for Gerbers written that way), the side it is probed from (Top, Bottom or Both for through-hole), pad size and hole. Saved as `<project>-TestPoints.csv` in `dir` (relative to the project's folder; default `Project Outputs`); names with commas or quotes are quoted as CSV fields. The result also lists the nets with two or more pads that have no test point.", edits: false, effect: Files,
     example: json!({"board": 0, "dir": "Project Outputs"}),
     run: |s, v| {
         let a: A = params("reports.test_point_report", v)?;
@@ -157,7 +157,7 @@ cmd!(TEST_POINT_REPORT, "reports.test_point_report", "Test Point Report", "Write
         rows.sort_by(|x, y| (&x.0, &x.1, &x.2).cmp(&(&y.0, &y.1, &y.2)));
         let mut csv = String::from("Net,Designator,Pad,X (mm),Y (mm),Side,Pad Size (mm),Hole (mm)\n");
         for r in &rows {
-            let _ = writeln!(csv, "{},{},{},{:.4},{:.4},{},{},{}", r.0, r.1, r.2, r.3, r.4, r.5, r.6, r.7);
+            let _ = writeln!(csv, "{},{},{},{:.4},{:.4},{},{},{}", csv_field(&r.0), csv_field(&r.1), csv_field(&r.2), r.3, r.4, csv_field(r.5), csv_field(&r.6), csv_field(&r.7));
         }
         let missing: Vec<&String> = pads_on.iter().filter(|(n, k)| **k >= 2 && !probed.contains(*n)).map(|(n, _)| n).collect();
         let dir = out_dir(s, a.dir);
@@ -384,6 +384,23 @@ mod tests {
         assert_eq!(r["test_points"], 1, "{r}");
         let text = std::fs::read_to_string(r["path"].as_str().unwrap()).unwrap();
         assert!(text.lines().nth(1).unwrap().contains(",1,5.0000,5.0000,Top,"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A net name with a comma or quote is written as one CSV field.
+    #[test]
+    fn a_test_point_net_name_with_commas_is_quoted_in_the_csv() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-tp-csv-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = crate::session();
+        s.run_script(&serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap()).unwrap();
+        s.run("project.save", json!({"path": dir.join("led.ccprj")})).unwrap();
+        s.run("pcb.place.footprint", json!({"part": "TP-1.5", "designator": "TP1", "at": ["5mm", "5mm"]})).unwrap();
+        s.run("pcb.design.netlist.edit_nets", json!({"board": 0, "add": ["D0,D1"], "pads": {"TP1.1": "D0,D1"}})).unwrap();
+        let r = s.run("reports.test_point_report", json!({})).unwrap();
+        let text = std::fs::read_to_string(r["path"].as_str().unwrap()).unwrap();
+        let line = text.lines().nth(1).unwrap();
+        assert_eq!(line, "\"D0,D1\",TP1,1,5.0000,5.0000,Top,1.500 x 1.500,", "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
