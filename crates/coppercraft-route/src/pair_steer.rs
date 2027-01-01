@@ -36,7 +36,7 @@ pub(crate) const PRESS: usize = 30 * MOVE;
 /// A click is one press as well: where a move had to stop looking, it looks this much further.
 pub(crate) const CLICK: usize = 5 * MOVE;
 const LAST: usize = MOVE / 4;
-/// And this much after each click, once, for the ways out of the pads.
+/// And this much before the first click, once, for the ways out of the pads.
 pub(crate) const ASIDE: usize = 3 * MOVE;
 /// How many clicks back a stuck pair tries again from.
 const BACK: usize = 3;
@@ -249,8 +249,9 @@ impl InteractivePair {
         let find = || Rc::new(leads(&Lane { sag: 0, ..self.lane(run, way.skip, way.walls) }, ends, gather, hard, toward, (self.turned(ends), None)));
         // Most clicks need this once, and every move after it. Were it part of the first move, it
         // would be cut short there, and on each move after that again. What is pushed away differs
-        // from move to move, so that is part of each.
-        let left = if way.stuck.is_empty() { self.aside.get() } else { 0 };
+        // from move to move, so that is part of each, and so are the ways into the last pads.
+        let first = self.undo.is_empty() && ends == self.st.run.ends;
+        let left = if first && way.stuck.is_empty() { self.aside.get() } else { 0 };
         let (l, cut) = if left > 0 {
             let (l, cost) = self.r.ix.aside(left, find);
             self.aside.set(left.saturating_sub(cost));
