@@ -91,49 +91,15 @@ cmd!(BLANKET_NETS, "sch.blanket.nets", "Blanket Nets", "What a blanket covers, w
         Ok(out)
     });
 
+pub use coppercraft_connect::directives::nets_in;
+pub(super) use coppercraft_connect::directives::on_edge;
+
 /// What to do about a blanket on no net.
 pub(super) const COVER: &str = "resize it (sch.resize) or move it (edit.move) so wires, labels or pins of the nets lie inside it";
-
-/// The nets with a pin, whole wire, label, power port or port inside the blanket `id` on
-/// `sheet`. One that only touches the outline is not inside, as in Altium. On a sheet that several
-/// channels use, `project` may be the drawn one: then it is the nets of every channel.
-pub fn nets_in(project: &Project, netlist: &coppercraft_connect::Netlist, sheet: usize, id: Id) -> BTreeSet<String> {
-    let Some(sh) = project.sheets.get(sheet) else { return Default::default() };
-    let Some(sch::Kind::Blanket(bl)) = sh.items.iter().find(|i| i.id == id).map(|i| &i.kind) else { return Default::default() };
-    let covers = |p: Point| bl.contains(p) && !on_edge(bl, p);
-    let compiled = project.sheets.len() == netlist.drawn.len();
-    let sheets: Vec<usize> = if compiled { vec![sheet] } else { (0..netlist.drawn.len()).filter(|&i| netlist.drawn[i] == sheet).collect() };
-    let pins: HashSet<(&str, &str)> = sh.items.iter().filter_map(|i| if let sch::Kind::Component(c) = &i.kind { Some(c) } else { None })
-        .flat_map(|c| c.symbol.pins.iter().filter(|p| (p.part == 0 || p.part == c.part) && covers(c.placement.apply(p.hot()))).map(|p| (c.designator.as_str(), p.number.as_str())))
-        .collect();
-    let drawn = |d: &'_ str| -> Option<&str> { if compiled { None } else { netlist.drawn_names.get(d).map(String::as_str) } };
-    let mut out: BTreeSet<String> = netlist.nets.iter().filter(|_| !pins.is_empty())
-        .filter(|n| n.pins.iter().any(|p| pins.contains(&(drawn(&p.designator).unwrap_or(&p.designator), p.pin.as_str()))))
-        .map(|n| n.name.clone()).collect();
-    for it in &sh.items {
-        let inside = match &it.kind {
-            // One that only crosses the outline does not bring its net: Altium's boards leave it out.
-            sch::Kind::Wire { points, .. } => points.iter().all(|p| covers(*p)),
-            sch::Kind::NetLabel(l) => covers(l.at),
-            sch::Kind::PowerPort(p) => covers(p.at),
-            sch::Kind::Port(p) => covers(p.at),
-            _ => false,
-        };
-        if inside {
-            out.extend(sheets.iter().filter_map(|&si| netlist.items.get(&(si, it.id)).cloned()));
-        }
-    }
-    out
-}
 
 /// True when a Parameter Set at `at` belongs to a blanket on `sheet` (its tip is on the outline, or a hair off it).
 pub(super) fn on_blanket_edge(project: &Project, sheet: usize, at: Point) -> bool {
     project.sheets.get(sheet).is_some_and(|sh| coppercraft_connect::directives::sets_a_blanket(sh, at))
-}
-
-pub(super) fn on_edge(blanket: &sch::Blanket, at: Point) -> bool {
-    let points = &blanket.points;
-    (0..points.len()).any(|i| coppercraft_model::geom::distance_to_segment(at, points[i], points[(i + 1) % points.len()]) < 1.0)
 }
 
 /// `(base, true when it is the positive side)` for a net named like a pair side.

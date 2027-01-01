@@ -200,7 +200,7 @@ mod blanket_tests {
         // One canvas unit to the mil.
         let mut v = View::fit(&mut out, Rect::new(pt(0, 0), pt(1400 * MIL, 1400 * MIL)), (0.0, 0.0, 1400.0, 1400.0), false, false);
         v.tint.color = Some(0xFF_0000);
-        blanket(&mut v, &bl, 10.0, &sch::Font::default());
+        blanket(&mut v, &bl, 10.0, &sch::Font::default(), None);
         let (dashes, width, rgb, alpha) = out.0[0];
         assert!((195..=205).contains(&dashes), "14 mil on, 14 off along 5600: {dashes}");
         assert!((width - 1.0).abs() < 1e-3 && (rgb, alpha) == (0xFF_0000, 255), "{width} {rgb:x}");

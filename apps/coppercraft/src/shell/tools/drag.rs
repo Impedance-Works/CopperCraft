@@ -192,7 +192,7 @@ impl Shell {
             return vec![];
         }
         match (self.sheet_index(), self.board_index()) {
-            (Some(sheet), _) => self.session.project.sheets.get(sheet).and_then(|s| super::super::sch_filter::pick(s, raw, tol, super::super::sch_filter::filter())).map(|id| Sel::Sheet { sheet, id }).into_iter().collect(),
+            (Some(sheet), _) => self.session.project.sheets.get(sheet).and_then(|s| super::super::sch_filter::pick(s, raw, tol, super::super::sch_filter::filter(), &self.sheet_cache)).map(|id| Sel::Sheet { sheet, id }).into_iter().collect(),
             (_, Some(board)) => {
                 // A click takes a whole tuning pattern, so its tracks and arcs are one thing to pick.
                 let mut patterns = vec![];

@@ -18,39 +18,35 @@ pub(super) struct BlanketFlag {
     pub lines: Vec<Vec<Point>>,
     pub circle: Option<(Point, Coord)>,
     pub label: Option<(Point, (f64, f64))>,
+    pub diff_pair: Option<(Point, f64)>,
 }
 
-pub(super) fn blanket_flag(b: &sch::Blanket) -> Option<BlanketFlag> {
+pub(super) fn blanket_flag(b: &sch::Blanket, value: Option<&str>) -> Option<BlanketFlag> {
     let l = look::blanket(b)?;
-    let (lines, circle, label) = if b.name.is_empty() && b.tag.is_none() {
-        (vec![], None, None)
+    let (lines, circle, label, diff_pair) = if b.name.is_empty() && b.tag.is_none() {
+        (vec![], None, None, None)
     } else if b.is_diff_pair() {
-        (look::diff_pair(l.stem[0], b.tag.map_or(90.0, |t| t.1)).to_vec(), None, None)
+        let angle = b.tag.map_or(90.0, |t| t.1);
+        (look::diff_pair_with(l.stem[0], angle, value).to_vec(), None, None, Some((l.stem[0], angle)))
     } else {
-        (vec![l.stem.to_vec()], Some(l.circle), (!b.name.is_empty()).then_some((l.label, l.anchor)))
+        (vec![l.stem.to_vec()], Some(l.circle), (!b.name.is_empty()).then_some((l.label, l.anchor)), None)
     };
-    Some(BlanketFlag { triangle: l.triangle, lines, circle, label })
+    Some(BlanketFlag { triangle: l.triangle, lines, circle, label, diff_pair })
 }
 
-/// The box of a blanket: its outline and the flag at its edge, so a click on either picks it.
-fn blanket_box(b: &sch::Blanket) -> coppercraft_model::geom::Rect {
-    let mut r = b.bbox();
-    let Some(m) = blanket_flag(b) else { return r };
-    r = r.union(m.triangle.iter().copied().collect());
-    if !m.lines.is_empty() {
-        r = r.union(m.lines.iter().flatten().copied().collect());
-    }
-    if let Some((at, radius)) = m.circle {
-        r = r.union(coppercraft_model::geom::Rect::new(at, at).inflate(radius));
-    }
-    if let Some((at, anchor)) = m.label {
-        r = r.union(label_box(&pcb::TextFont::Stroke, &sch::LabelPlace { text: b.name.clone(), at, anchor, size: look::TEXT_H, angle: 0.0, flipped: false }));
-    }
-    r
+/// The impedance value of a differential pair mark: its own `Impedance`, else the one in `values`.
+pub(super) fn diff_pair_value(item: &sch::Item, values: &std::collections::HashMap<u64, String>) -> Option<String> {
+    look::direct_impedance(item).or_else(|| values.get(&item.id.0).cloned())
 }
 
-/// The box a selected sheet item is outlined with.
-pub fn sheet_item_box(item: &sch::Item) -> coppercraft_model::geom::Rect {
+/// The box a selected sheet item covers, with the impedance `value` of a differential pair mark
+/// from the sheet cache or its own parameter.
+pub fn sheet_item_box_cached(item: &sch::Item, values: &std::collections::HashMap<u64, String>) -> coppercraft_model::geom::Rect {
+    sheet_item_box_with_value(item, diff_pair_value(item, values).as_deref())
+}
+
+/// [`sheet_item_box`] with a differential pair mark's impedance value, when known.
+fn sheet_item_box_with_value(item: &sch::Item, value: Option<&str>) -> coppercraft_model::geom::Rect {
     let at = |q: Point, d: Coord| coppercraft_model::geom::Rect::new(q, q).inflate(d);
     match &item.kind {
         sch::Kind::Component(c) => component_box(c),
@@ -70,12 +66,14 @@ pub fn sheet_item_box(item: &sch::Item) -> coppercraft_model::geom::Rect {
             coppercraft_model::geom::Rect::new(lo, hi)
         },
         sch::Kind::Image(sch::Image { a, b, .. }) | sch::Kind::CompileMask { a, b } => coppercraft_model::geom::Rect::new(*a, *b),
-        sch::Kind::Blanket(b) => blanket_box(b),
-        sch::Kind::ParameterSet(p) => {
-            let tip = Point::polar(p.at, 2_540_000, p.angle + 90.0);
-            coppercraft_model::geom::Rect::new(p.at, tip).inflate(1_016_000)
-        }
+        sch::Kind::Blanket(b) => look::blanket_box(b, value),
+        sch::Kind::ParameterSet(p) => look::parameter_set_box_with(p, value),
     }
+}
+
+/// The box a selected sheet item is outlined with.
+pub fn sheet_item_box(item: &sch::Item) -> coppercraft_model::geom::Rect {
+    sheet_item_box_with_value(item, look::direct_impedance(item).as_deref())
 }
 
 /// The outline `line` of each of `sels`, objects of board `index` or ones inside a part of it:
@@ -233,23 +231,40 @@ pub fn pick_sheet(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<u64> {
     pick_sheet_where(sheet, q, tol, &|_| true)
 }
 
+/// [`pick_sheet`] with differential pair mark values already looked up in `cache`.
+pub fn pick_sheet_cached(sheet: &sch::Sheet, q: Point, tol: Coord, cache: &SheetCache) -> Option<u64> {
+    pick_sheet_where_with(sheet, q, tol, &|_| true, &cache.diff_pairs)
+}
+
 /// [`pick_sheet`] among the items `allow` lets through (the Selection Filter), without copying the sheet.
 pub fn pick_sheet_where(sheet: &sch::Sheet, q: Point, tol: Coord, allow: &dyn Fn(&sch::Item) -> bool) -> Option<u64> {
+    pick_sheet_where_with(sheet, q, tol, allow, &Default::default())
+}
+
+/// [`pick_sheet_where`] with differential pair mark values already looked up in `cache`.
+pub fn pick_sheet_where_cached(sheet: &sch::Sheet, q: Point, tol: Coord, allow: &dyn Fn(&sch::Item) -> bool, cache: &SheetCache) -> Option<u64> {
+    pick_sheet_where_with(sheet, q, tol, allow, &cache.diff_pairs)
+}
+
+/// [`pick_sheet_where`] with differential pair mark values by item id.
+fn pick_sheet_where_with(sheet: &sch::Sheet, q: Point, tol: Coord, allow: &dyn Fn(&sch::Item) -> bool, values: &std::collections::HashMap<u64, String>) -> Option<u64> {
     let rank = |k: &sch::Kind| match k {
         sch::Kind::Junction { .. } | sch::Kind::NoErc { .. } | sch::Kind::NetLabel(_) | sch::Kind::PowerPort(_) => 0,
         sch::Kind::Wire { .. } | sch::Kind::Bus { .. } | sch::Kind::BusEntry { .. } | sch::Kind::SignalHarness { .. } => 1,
-        _ => 2,
+        sch::Kind::ParameterSet(_) => 2,
+        _ => 3,
     };
+    let boxed = |i: &sch::Item| sheet_item_box_cached(i, values);
     let hit = |i: &sch::Item| match &i.kind {
         sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => points.windows(2).any(|w| seg_dist(q, w[0], w[1]) <= tol as f64),
         // Lines are picked on the line; closed shapes and masks on their edge, or inside when filled.
         sch::Kind::Shape(sch::Shape::Line { a, b, .. }) => seg_dist(q, *a, *b) <= tol as f64,
         sch::Kind::Shape(sch::Shape::Polyline { points, .. } | sch::Shape::Bezier { points, .. }) => points.windows(2).any(|w| seg_dist(q, w[0], w[1]) <= tol as f64),
         sch::Kind::Shape(sch::Shape::Polygon { filled: false, .. } | sch::Shape::Rect { filled: false, .. } | sch::Shape::RoundRect { filled: false, .. } | sch::Shape::Ellipse { filled: false, .. } | sch::Shape::Arc { .. }) | sch::Kind::CompileMask { .. } => {
-            let r = sheet_item_box(i);
+            let r = boxed(i);
             r.inflate(tol).contains(q) && !r.inflate(-tol).contains(q)
         }
-        _ => sheet_item_box(i).inflate(tol).contains(q),
+        _ => boxed(i).inflate(tol).contains(q),
     };
     sheet.items.iter().rev().filter(|i| sch_shown(&i.kind) && allow(i) && hit(i)).min_by_key(|i| rank(&i.kind)).map(|i| i.id.0)
 }
