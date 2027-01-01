@@ -237,7 +237,7 @@ impl Shell {
 
     /// The change order with only the components placed from part `id`.
     pub(super) fn usym_for_part(&mut self, id: &str) {
-        let placed = self.session.project.sch_components().filter(|(_, c)| c.lib_ref.eq_ignore_ascii_case(id)).map(|(_, c)| c.designator.clone()).collect();
+        let placed = self.session.project.sch_components().filter(|(_, c)| self.session.library.refers_to(&c.lib_ref, id)).map(|(_, c)| c.designator.clone()).collect();
         self.open_eco_library(Job::Symbols(Some(placed)));
     }
 

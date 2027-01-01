@@ -266,7 +266,7 @@ cmd!(WHERE_USED, "library.where_used", "Where Used", "List where a library part 
             for it in &sh.items {
                 let sch::Kind::Component(c) = &it.kind else { continue };
                 let hit = match &part {
-                    Some(p) => c.lib_ref.eq_ignore_ascii_case(&p.id),
+                    Some(p) => s.library.refers_to(&c.lib_ref, &p.id),
                     None => c.footprints.iter().any(|f| f.eq_ignore_ascii_case(&fp_name)),
                 };
                 if !hit { continue }

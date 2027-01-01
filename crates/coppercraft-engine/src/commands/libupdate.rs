@@ -119,7 +119,7 @@ pub fn part_to_edit(s: &Session, board_i: usize, designator: &str) -> Result<Str
 
 /// Is `p` the part the sheet names for this component: the one its footprint was chosen from, or its own?
 fn named(c: &sch::Component, p: &Part) -> bool {
-    [super::choosefp::chosen_id(c), Some(&c.lib_ref)].into_iter().flatten().any(|id| id.eq_ignore_ascii_case(&p.id))
+    [super::choosefp::chosen_id(c), Some(&c.lib_ref)].into_iter().flatten().any(|id| id.eq_ignore_ascii_case(&p.id) || coppercraft_parts::renamed(id) == Some(p.id.as_str()))
 }
 
 /// The components with the footprint `name` by the id of the part they were placed from, where
@@ -472,6 +472,30 @@ mod tests {
         let r = s.run("pcb.tools.reannotate.re_annotate", json!({"order": "columns"})).unwrap();
         assert_eq!(r["renamed"].as_array().unwrap().len(), 0);
         assert!(s.run("pcb.tools.reannotate.re_annotate", json!({"order": "diagonal"})).is_err());
+    }
+
+    /// The library had the USB-C receptacle twice: a project that used the other one still updates.
+    #[test]
+    fn a_part_placed_under_a_retired_id_still_finds_its_library_part() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "S"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "TYPE-C-31-M-12", "at": ["2000mil", "2000mil"], "designator": "J1"})).unwrap();
+        for i in &mut s.project.sheets[0].items {
+            if let coppercraft_model::sch::Kind::Component(c) = &mut i.kind {
+                assert!(c.params.iter().any(|p| p.name == "LCSC" && p.value == "C165948"), "{:?}", c.params);
+                c.lib_ref = "TYPE-C-31-M-12".into();
+            }
+        }
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["50mm", "50mm"]})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        assert_eq!(super::part_to_edit(&s, 0, "J1").unwrap(), "USB-C-16P");
+        assert_eq!(super::saved_users(&s, "USB-C-16P"), [(0, "J1".to_string())]);
+        assert_eq!(s.run("library.update_symbols", json!({"designators": ["J1"]})).unwrap()["count"], 0);
+        for part in ["USB-C-16P", "TYPE-C-31-M-12"] {
+            let r = s.run("library.where_used", json!({"part": part})).unwrap();
+            assert!(["schematic", "board"].iter().all(|k| r[k][0]["designator"] == "J1"), "{part}: {r}");
+        }
     }
 
     /// RES-0603 with wider pads under the same footprint name.
