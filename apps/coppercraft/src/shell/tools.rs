@@ -314,7 +314,7 @@ impl Shell {
     pub(super) fn command_board(&self) -> Option<usize> {
         self.board_index().or_else(|| {
             let doc = self.docs.get(self.active)?;
-            self.dr_is(self.active).then(|| self.check_reports.get(doc.page.report()?).map(|r| r.board)).flatten()
+            self.dr_is(self.active).then(|| self.check_reports.get(doc.page.report()?).filter(|r| !r.erc).map(|r| r.board)).flatten()
         })
     }
 

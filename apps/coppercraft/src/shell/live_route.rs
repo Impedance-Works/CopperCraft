@@ -67,7 +67,7 @@ impl Live {
     }
 
     /// Carry on from the last click with a new size ("width:0.3mm", "via_size:0.6mm/0.3mm").
-    pub(super) fn set_size(&mut self, stop: &str) -> Result<(), String> {
+    pub(super) fn set_size(&mut self, stop: &str) -> Result<Option<String>, String> {
         coppercraft_engine::commands::pcb_route::size_stop(&mut self.r, stop)?;
         // Of several choices of one size at the same click only the last counts.
         let kind = stop.split_once(':').map_or("", |(k, _)| k).to_string();
@@ -76,11 +76,17 @@ impl Live {
             self.stops.remove(i);
         }
         self.stops.push(json!(stop));
-        self.prop = match self.cursor {
-            Some(at) => self.r.preview_to(at).0,
-            None => self.r.proposal(),
-        };
-        Ok(())
+        Ok(match self.cursor {
+            Some(at) => {
+                let (prop, by) = self.r.preview_to(at);
+                self.prop = prop;
+                by
+            }
+            None => {
+                self.prop = self.r.proposal();
+                None
+            }
+        })
     }
 }
 
@@ -117,7 +123,7 @@ impl Shell {
     }
 
     /// Show what is in the way on the status bar, or clear that line when the way is open again.
-    fn note_blocker(&mut self, by: Option<String>) {
+    pub(super) fn note_blocker(&mut self, by: Option<String>) {
         match by {
             Some(by) => self.notice_progress(format!("{BLOCKED}{by}")),
             None if self.notice.starts_with(BLOCKED) => self.clear_notice(),
@@ -761,6 +767,21 @@ mod tests {
                 assert_eq!(s.live.as_ref().map(|l| l.r.layer()), Some(Layer::Copper(to)), "made here {made_here}: {:?}", s.messages.last());
             }
         }
+    }
+
+    #[test]
+    fn changing_the_width_updates_what_blocks_the_route() {
+        let mut s = shell();
+        pad(&mut s, 10.0, 10.0, "A");
+        pad(&mut s, 20.0, 10.0, "A");
+        gnd(&mut s, [15.0, 10.75], [15.0, 70.0]);
+        gnd(&mut s, [15.0, -50.0], [15.0, 9.25]);
+        s.live_click(p(10.0, 10.0), None);
+        s.live_move(p(20.0, 10.0));
+        assert!(s.live.as_ref().is_some_and(|l| l.prop.reached) && s.notice.is_empty(), "{:?} {}", s.messages.last(), s.notice);
+        s.opts.width = "2mm".into();
+        s.route_width_typed();
+        assert!(s.notice.starts_with("blocked by "), "the wider track no longer fits through the gap: {:?}", s.notice);
     }
 
     #[test]

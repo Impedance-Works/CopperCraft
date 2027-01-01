@@ -76,6 +76,7 @@ impl Shell {
         let Some(board) = self.command_board() else { return };
         let Some(b) = self.session.project.boards.get(board) else { return };
         let stale: Vec<Id> = self.stale_pours.count(b, ui.ctx()).to_vec();
+        let current = self.stale_pours.now(b).is_some();
         if self.stale_pours.took() {
             self.pn.props = None;
         }
@@ -90,8 +91,12 @@ impl Shell {
         let text = RichText::new(format!("Pours out of date: {n}")).monospace().color(Color32::from_rgb(0xF0, 0xB0, 0x40));
         let label = ui.add(egui::Label::new(text).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
         if label.on_hover_text("The copper around these pours has changed since they were filled. Click to repour them (Tools > Polygon Pours > Repour Modified).").clicked() {
-            let ids: Vec<u64> = stale.iter().map(|i| i.0).collect();
-            self.engine_start("pcb.pour.repour", json!({"board": board, "ids": ids}));
+            if current {
+                let ids: Vec<u64> = stale.iter().map(|i| i.0).collect();
+                self.engine_start("pcb.pour.repour", json!({"board": board, "ids": ids}));
+            } else {
+                self.engine_start("pcb.tools.polygon_pours.repour_modified", json!({"board": board}));
+            }
         }
     }
 }
@@ -364,6 +369,50 @@ mod tests {
         assert!(fill(&s).is_empty());
         let said: Vec<&str> = s.messages.items.iter().map(|m| m.text.as_str()).collect();
         assert!(said.iter().any(|t| t.contains("Polygon 1") && t.contains("empty") && t.contains("keepout")), "{said:?}");
+    }
+
+    #[test]
+    fn an_erc_report_does_not_show_or_repour_a_boards_pours() {
+        let ctx = egui::Context::default();
+        let (mut s, _) = board(&ctx);
+        s.jobs.wait_not_at_all();
+        let poured = fill(&s);
+        s.engine("pcb.place.via", via("30mm")).unwrap();
+        let report = s.erc_report(&json!({"violations": []}));
+        s.add_check_report(report);
+        assert!(s.dr_is(s.active) && s.check_reports.iter().any(|r| r.erc), "the ERC report is in front");
+        assert_eq!(count(&ctx, &mut s), None, "an ERC report is not a board's");
+        assert_eq!(coppercraft_pour::stale(&s.session.project.boards[0]).len(), 1);
+        assert!(fill(&s) == poured, "nothing was repoured");
+    }
+
+    #[test]
+    fn a_click_before_the_count_catches_up_repours_every_pour_out_of_date_now() {
+        let ctx = egui::Context::default();
+        let mut s = Shell::new(&ctx, None);
+        {
+            let mut run = |id: &str, v| s.session.run(id, v).unwrap();
+            run("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["40mm", "30mm"]}));
+            run("pcb.place.via", json!({"board": 0, "at": ["5mm", "5mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "GND"}));
+            for (x0, x1) in [("1mm", "18mm"), ("22mm", "39mm")] {
+                run("pcb.pour.add", json!({"board": 0, "layer": 0, "net": "GND", "points": [[x0, "1mm"], [x1, "1mm"], [x1, "29mm"], [x0, "29mm"]], "settings": {"remove_islands": false}}));
+            }
+        }
+        s.rebuild_docs();
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).unwrap();
+        s.home.active = false;
+        s.jobs.wait_not_at_all();
+        let other = |x: &str| json!({"board": 0, "at": [x, "15mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "VCC"});
+        s.engine("pcb.place.via", other("10mm")).unwrap();
+        assert_eq!(coppercraft_pour::stale(&s.session.project.boards[0]).len(), 1);
+        let (_, at) = bar(&ctx, &mut s, vec![]).into_iter().find(|t| t.0.starts_with("Pours")).expect("the count shows");
+        s.engine("pcb.place.via", other("30mm")).unwrap();
+        assert_eq!(coppercraft_pour::stale(&s.session.project.boards[0]).len(), 2, "both pours are out of date now");
+        for events in fake::click(at.center()) {
+            bar(&ctx, &mut s, events);
+        }
+        assert_eq!(count(&ctx, &mut s), None);
+        assert!(coppercraft_pour::stale(&s.session.project.boards[0]).is_empty(), "the click refills both pours out of date now");
     }
 
     #[test]

@@ -215,6 +215,7 @@ impl Shell {
         self.docs = docs;
         self.pn.path.clone_from(&self.session.path);
         self.active = active.unwrap_or_else(|| self.after_close(self.active.min(self.docs.len().saturating_sub(1))));
+        self.fp_own_layer();
     }
 
     pub(super) fn kind(&self) -> DocKind {
