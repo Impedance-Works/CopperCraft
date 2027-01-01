@@ -53,11 +53,8 @@ impl Preview {
             let package = f["package"].as_str().unwrap_or_default().trim().to_string();
             let manufacturer = f["manufacturer"].as_str().unwrap_or_default().trim().to_string();
             match filled.iter_mut().find(|r| r.value == value && r.package == package && r.mpn.eq_ignore_ascii_case(mpn)) {
-                Some(r) => {
-                    if !r.designators.iter().any(|x| x.eq_ignore_ascii_case(d)) {
-                        r.designators.push(d.to_string());
-                    }
-                }
+                // One entry is one part, and parts not numbered yet share the name "R?".
+                Some(r) => r.designators.push(d.to_string()),
                 None => filled.push(Filled { designators: vec![d.to_string()], value, package, mpn: mpn.to_string(), manufacturer }),
             }
         }
@@ -145,7 +142,8 @@ impl Shell {
         let Some(preview) = self.fill_mpns.preview.take() else { return };
         let can_fill = preview.can_fill();
         let has_board = !self.session.project.boards.is_empty();
-        let subtitle = if can_fill { format!("{} part{} to fill in", preview.designators.len(), if preview.designators.len() == 1 { "" } else { "s" }) } else { String::new() };
+        let parts = preview.filled.iter().map(|r| r.designators.len()).sum::<usize>();
+        let subtitle = if can_fill { format!("{parts} part{} to fill in", if parts == 1 { "" } else { "s" }) } else { String::new() };
         let (mut fill, mut close) = (false, false);
         let shown = Popup { id: "fill_mpns", title: "Fill in MPNs", subtitle: &subtitle, size: Size::Medium }.show(ctx, |ui, part| match part {
             Part::Body => {

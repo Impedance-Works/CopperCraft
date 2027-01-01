@@ -116,3 +116,17 @@ fn nothing_to_fill_says_so_and_shows_close() {
     assert!(!texts.iter().any(|t| t.0 == "Fill in"), "{:?}", texts.iter().map(|t| &t.0).collect::<Vec<_>>());
     assert!(!texts.iter().any(|t| t.0 == "Cancel"));
 }
+
+#[test]
+fn parts_not_numbered_yet_are_each_counted_and_filled() {
+    let ctx = egui::Context::default();
+    let mut s = Shell::new(&ctx, None);
+    for (value, y) in [("10k", 1000), ("10k", 2000), ("22k", 3000)] {
+        place(&mut s, "RES-0603", "R?", value, y);
+    }
+    s.fill_mpns_open();
+    whole(&painted(&ctx, SMALL, |ui| s.fill_mpns_dialog(ui.ctx())), &["3 parts to fill in", "R?, R?"]);
+    s.fill_mpns_apply();
+    let mpns: Vec<String> = s.session.project.sch_components().map(|(_, c)| param(&c.params, "MPN").unwrap_or_default().to_string()).collect();
+    assert!(mpns.iter().all(|m| !m.is_empty()) && mpns[0] == mpns[1] && mpns[0] != mpns[2], "{mpns:?}");
+}
