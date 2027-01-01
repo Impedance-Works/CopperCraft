@@ -186,6 +186,8 @@ impl Shell {
             return;
         }
         l.r.fix();
+        // Space was for that piece: the next one carries straight on.
+        self.opts.route_flip = l.r.flipped();
         l.stops.push(json!([prop.end.x, prop.end.y]));
         l.prop = l.r.proposal();
         if copper.is_some() && prop.reached {
@@ -362,6 +364,7 @@ impl Shell {
             if let Some(at) = l.cursor {
                 l.prop = l.r.move_to(at);
             }
+            self.opts.route_flip = l.r.flipped();
         }
         self.messages.push(format!("Corner: {}", self.route_posture()));
     }
@@ -382,7 +385,9 @@ impl Shell {
     pub(super) fn route_posture(&self) -> String {
         let (corner, _) = CORNER_IDS[self.opts.corner as usize % CORNER_IDS.len()];
         let name = super::boardtools::CORNERS[self.opts.corner as usize % CORNER_IDS.len()];
-        let lead = match (corner, self.opts.route_flip) {
+        // Which of the two the head takes: Space, and carrying straight on, both decide it.
+        let swapped = self.live.as_ref().map_or(self.opts.route_flip, |l| l.r.bend_swapped(l.prop.end));
+        let lead = match (corner, swapped) {
             (Corner::Any, _) => return name.into(),
             (Corner::D90 | Corner::Arc90, false) => "across first",
             (Corner::D90 | Corner::Arc90, true) => "up/down first",
