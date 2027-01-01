@@ -223,7 +223,7 @@ impl Shell {
         if !alone {
             group(ui, ruled, |ui| {
                 self.pe_part_text(ui, part, ("Part name", "Design Item ID", "id"), &part.id, "");
-                self.pe_part_text(ui, part, ("Maker no.", "Manufacturer part number (MPN)", "mpn"), &part.mpn, "Such as TLV9061");
+                self.pe_part_text(ui, part, ("MPN", "Manufacturer part number", "mpn"), &part.mpn, "Such as TLV9061");
                 self.pe_part_text(ui, part, ("Datasheet", "The link to the manufacturer's PDF", "datasheet"), &part.datasheet, "Paste a link");
             });
             group(ui, ruled, |ui| self.pe_trust_rows(ui, part));
@@ -282,7 +282,7 @@ impl Shell {
         self.pe_part_text(ui, part, ("Designator", "The letter placed parts are numbered with, such as R or U", "prefix"), &part.prefix, "Such as U");
         self.pe_part_text(ui, part, ("Value", "", "value"), value, "Such as 10k");
         self.pe_part_text(ui, part, ("Description", "", "description"), &part.description, "");
-        self.pe_part_text(ui, part, ("Maker", "Manufacturer", "manufacturer"), &part.manufacturer, "");
+        self.pe_part_text(ui, part, ("Manufacturer", "", "manufacturer"), &part.manufacturer, "");
         if !part.symbol_only() {
             self.pe_part_text(ui, part, ("Pads name", "The footprint's name. Changing it leaves the pads as they are and makes this footprint the part's own.", "footprint"), &part.footprint.name, "");
         }
