@@ -118,6 +118,8 @@ pub(crate) struct Run {
     pub gap: Coord,
     /// The radius of its corners when they are arcs. What was laid keeps its own.
     pub round: Option<Coord>,
+    /// Corners of the centreline that stay sharp: an arc there would run into something.
+    pub sharp: Vec<Point>,
     /// Where the two tracks start, positive first.
     pub ends: [Point; 2],
     pub lead: Option<Lead>,

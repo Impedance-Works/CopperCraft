@@ -672,8 +672,12 @@ impl InteractiveRoute {
 
     fn head_from(&self, f: &Field, found: &search::Found, moved: Pushed) -> Head {
         let end = *found.path.last().unwrap_or(&self.anchor);
-        let pieces = if self.opts.corner.arcs() && self.opts.mode != Mode::Ignore {
-            search::fillet(f, &found.path, self.opts.arc_radius.unwrap_or(self.width * 4), 1000)
+        let pieces = if self.opts.corner.arcs() {
+            // Ignoring obstacles, the arcs do too.
+            let all = |_: &Ob| true;
+            let open = Field::new(&self.ix, self.layer, self.width, &self.infos[self.layer], self.net, &all, &[]);
+            let f = if self.opts.mode == Mode::Ignore { &open } else { f };
+            search::fillet(f, &found.path, self.opts.arc_radius.unwrap_or(self.width * 4), 1000, &[])
         } else {
             found.path.windows(2).map(|w| Piece::Line(w[0], w[1])).collect()
         };

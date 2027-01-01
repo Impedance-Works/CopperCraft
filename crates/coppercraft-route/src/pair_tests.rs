@@ -551,3 +551,77 @@ fn a_pair_keeps_off_a_line_on_the_keepout_layer() {
     let across = go(&b, Mode::Stop);
     assert!(across.reached, "{:?}", across.blocked);
 }
+
+/// Round corners on an empty board, with the gap no wider than the clearance: the arcs are drawn,
+/// and the commit is the copper last shown.
+fn rounds_a_corner(mode: Mode) {
+    let b = board();
+    let mut r = steer(&b, SteerOptions { corner: Corner::Arc45, mode, ..Default::default() });
+    let gap = r.min_gap(0);
+    r.set_size(None, Some(gap)).expect("size");
+    let at = p(20.0, 14.0);
+    let shown = r.move_to(at);
+    assert!(shown.reached && shown.end == at && !shown.pos.arcs.is_empty() && !shown.neg.arcs.is_empty(), "{mode:?}: {shown:?}");
+    let v = breaks(&applied(&b, &shown));
+    assert!(v.iter().all(|m| m.starts_with("DiffPairsRouting")), "{v:#?}");
+    assert!(r.fix());
+    let laid = r.commit();
+    assert_eq!((laid.pos.tracks, laid.pos.arcs, laid.neg.tracks, laid.neg.arcs), (shown.pos.tracks, shown.pos.arcs, shown.neg.tracks, shown.neg.arcs));
+}
+
+#[test]
+fn walkaround_rounds_a_pairs_corner() {
+    rounds_a_corner(Mode::Walkaround);
+}
+
+#[test]
+fn shove_rounds_a_pairs_corner() {
+    rounds_a_corner(Mode::Shove);
+}
+
+#[test]
+fn hug_push_rounds_a_pairs_corner() {
+    rounds_a_corner(Mode::HugPush);
+}
+
+#[test]
+fn stop_rounds_a_pairs_corner() {
+    rounds_a_corner(Mode::Stop);
+}
+
+#[test]
+fn ignore_rounds_a_pairs_corner() {
+    rounds_a_corner(Mode::Ignore);
+}
+
+/// Round corners go where sharp ones do: a corner with no room for an arc stays sharp.
+fn goes_around_as_far_with_arcs(mode: Mode) {
+    let b = crowded();
+    let reached = |corner| {
+        let mut r = steer(&b, SteerOptions { corner, mode, ..Default::default() });
+        (8..=35)
+            .filter(|x| {
+                let c = r.move_to(p(f64::from(*x), 13.0));
+                assert_eq!(breaks(&applied(&b, &c)), Vec::<String>::new(), "{mode:?} {corner:?} at {x}");
+                c.reached
+            })
+            .count()
+    };
+    let (sharp, round) = (reached(Corner::D45), reached(Corner::Arc45));
+    assert!(round >= sharp, "{mode:?}: {round} of the places with arcs, {sharp} without");
+}
+
+#[test]
+fn walkaround_goes_as_far_with_arcs() {
+    goes_around_as_far_with_arcs(Mode::Walkaround);
+}
+
+#[test]
+fn shove_goes_as_far_with_arcs() {
+    goes_around_as_far_with_arcs(Mode::Shove);
+}
+
+#[test]
+fn hug_push_goes_as_far_with_arcs() {
+    goes_around_as_far_with_arcs(Mode::HugPush);
+}
