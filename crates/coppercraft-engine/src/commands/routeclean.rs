@@ -10,11 +10,11 @@ mod reference;
 #[cfg(test)]
 mod speed_tests;
 
-use super::board_mut;
+use super::{Len, board_mut};
 use crate::{Command, Error, Result, Sel, Session, params};
 use blocks::Blocks;
 use coppercraft_drc::ItemRef;
-use coppercraft_drc::world::{Copper, Shape, World, distance_within};
+use coppercraft_drc::world::{Copper, SLACK, Shape, World, distance_within};
 use coppercraft_model::geom::{Coord, Point, Rect, RectGrid, distance_to_segment};
 use coppercraft_model::rules::ObjectKind;
 use coppercraft_model::{Id, pcb};
@@ -32,6 +32,115 @@ struct A {
     board: usize,
     net: Option<String>,
     items: Option<Vec<u64>>,
+}
+
+#[derive(Deserialize)]
+struct Retrace {
+    #[serde(default)]
+    board: usize,
+    items: Option<Vec<u64>>,
+    width: Option<Value>,
+}
+
+#[derive(Clone, Copy)]
+enum WidthPick {
+    Min,
+    Preferred,
+    Max,
+    Current,
+    Exact(Coord),
+}
+
+fn width_pick(v: Option<&Value>) -> Result<WidthPick> {
+    let Some(v) = v else { return Ok(WidthPick::Preferred) };
+    if let Some(s) = v.as_str() {
+        match s {
+            "min" => return Ok(WidthPick::Min),
+            "preferred" => return Ok(WidthPick::Preferred),
+            "max" => return Ok(WidthPick::Max),
+            "current" => return Ok(WidthPick::Current),
+            _ => {}
+        }
+    }
+    match serde_json::from_value::<Len>(v.clone()) {
+        Ok(l) if l.0 > 0 => Ok(WidthPick::Exact(l.0)),
+        _ => Err(Error::Refused(format!("width is \"min\", \"preferred\", \"max\", \"current\" or a length above zero such as \"0.3mm\", not {v}"))),
+    }
+}
+
+/// The minimum, preferred and maximum width.
+type Limits = (Coord, Coord, Coord);
+
+/// What the rules say widths are, looked up once for a whole retrace.
+struct Widths {
+    w: World,
+    pairs: Vec<coppercraft_route::Pair>,
+    limits: HashMap<(pcb::NetId, pcb::Layer), Option<Limits>>,
+}
+
+fn retrace_width(b: &pcb::Board, widths: &mut Widths, item: &pcb::Item, pick: WidthPick) -> Option<Coord> {
+    let (layer, kind, width) = match &item.kind {
+        pcb::Kind::Track { layer, width, .. } => (*layer, ObjectKind::Track, *width),
+        pcb::Kind::Arc { layer, width, .. } => (*layer, ObjectKind::Arc, *width),
+        _ => return None,
+    };
+    match pick {
+        WidthPick::Current => Some(width),
+        WidthPick::Exact(x) => Some(x),
+        choice => {
+            let Widths { w, pairs, limits } = widths;
+            if let Some(net) = item.net
+                && let Some((min, preferred, max)) = *limits.entry((net, layer)).or_insert_with(|| coppercraft_route::pair_width_limits(w, pairs, b, net, layer))
+            {
+                return Some(match choice {
+                    WidthPick::Min => min,
+                    WidthPick::Max => max,
+                    _ => preferred,
+                });
+            }
+            let info = w.info(b, kind, item.net, w.layer_pos(layer), None);
+            match choice {
+                WidthPick::Min => w.width_range(&info).0.or_else(|| w.preferred_width(&info)),
+                WidthPick::Max => w.width_range(&info).1.or_else(|| w.preferred_width(&info)),
+                _ => w.preferred_width(&info),
+            }
+        }
+    }
+}
+
+fn width_lines(kind: &pcb::Kind, width: Coord) -> Vec<((Point, Point), Coord)> {
+    match kind {
+        pcb::Kind::Track { a, b, .. } => vec![((*a, *b), width)],
+        pcb::Kind::Arc { arc, .. } => arc.flatten(coppercraft_drc::ARC_TOLERANCE).windows(2).map(|w| ((w[0], w[1]), width)).collect(),
+        _ => vec![],
+    }
+}
+
+/// The widest width up to `target` that keeps the item clear of everything it was clear of
+/// before, in whole micrometres when that is less than `target`, and never under its old width.
+/// Pours are no matter: they are poured again round the new copper.
+fn fit_width(b: &pcb::Board, item: &pcb::Item, target: Coord) -> Coord {
+    let (layer, old) = match &item.kind {
+        pcb::Kind::Track { layer, width, .. } | pcb::Kind::Arc { layer, width, .. } => (*layer, *width),
+        _ => return target,
+    };
+    let was = width_lines(&item.kind, old);
+    let most = width_lines(&item.kind, target);
+    let all: Vec<_> = was.iter().chain(&most).copied().collect();
+    // None only with no lines at all (an arc with no length): nothing to check it by, so keep it.
+    let Some(room) = coppercraft_route::Room::new(b, layer, &all) else { return old };
+    let gone: HashSet<Id> = HashSet::new();
+    // The check lets a rounding of the clearance go, which a new width must not take up.
+    let fits = |w: Coord| room.blocker(item.id, &was, &width_lines(&item.kind, w + (2.0 * SLACK).ceil() as Coord), &gone, None).is_none();
+    if fits(target) {
+        return target;
+    }
+    let (mut lo, mut hi) = (old, target);
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2;
+        if fits(mid) { lo = mid; } else { hi = mid; }
+    }
+    (lo - lo.rem_euclid(1000)).max(old)
 }
 
 /// The pad and via payloads only tell nodes apart.
@@ -518,6 +627,12 @@ impl Left<'_> {
         self.joins[e].iter().copied().filter(|&n| !self.passing(n) || self.degree[n] > 1).collect()
     }
 
+    /// Whether everything track `e` leads to stays joined without it.
+    fn joined(&mut self, e: usize, need: &[usize]) -> bool {
+        let nodes = self.g.nodes.len();
+        need.len() < 2 || self.ways.joined_without(nodes + e, |n| need.binary_search(&n).is_ok())
+    }
+
     /// Take track `e` out, unless something it touches then no longer reaches `to`, a node it leads to.
     fn take(&mut self, e: usize, to: Option<usize>) -> bool {
         let nodes = self.g.nodes.len();
@@ -579,7 +694,7 @@ fn loops_in(g: &Graph, joins: &[Vec<usize>], may: &dyn Fn(usize) -> bool, stub: 
     // Oldest first: a track goes when everything it leads to stays joined without it.
     for e in order {
         let need = left.leads(e);
-        if (need.len() > 1 || joins[e].len() == 1) && left.ways.joined_without(nodes + e, |n| need.binary_search(&n).is_ok()) {
+        if (need.len() > 1 || joins[e].len() == 1) && left.joined(e, &need) {
             left.take(e, need.first().copied());
         }
     }
@@ -596,7 +711,7 @@ fn loops_in(g: &Graph, joins: &[Vec<usize>], may: &dyn Fn(usize) -> bool, stub: 
             from = n + 1;
             let Some(e) = left.ways.beside(n).map(|x| x - nodes).find(|e| !left.jogs.contains(e)) else { continue };
             let need = left.leads(e);
-            if stub(e) && need.len() < 2 && left.take(e, need.first().copied()) {
+            if stub(e) && left.joined(e, &need) && left.take(e, need.first().copied()) {
                 changed = true;
                 joins[e].iter().for_each(|n| { ends.remove(n); });
                 ends.extend(joins[e].iter().filter(|&&n| hangs(&left, n)));
@@ -729,40 +844,48 @@ cmd!(GLOSS_ALL, "pcb.route.glossing.gloss_all", "Smooth All Tracks", "Smooth eve
     example: json!({"board": 0}),
     run: |s, v| gloss(s, "pcb.route.glossing.gloss_all", v, 2));
 
-cmd!(RETRACE, "pcb.route.retrace_selected", "Retrace Selected", "Give the selected tracks and arcs (or `items`) the preferred width of the Width rule that applies to them now, for example after changing a net class's width. Returns how many `changed`.", edits: true,
+cmd!(RETRACE, "pcb.route.retrace_selected", "Retrace Selected", "Give the selected tracks and arcs (or `items`) the width the rules ask for now, for example after changing a net class's width or a differential pair rule. `width` is \"min\", \"preferred\" (default), \"max\" or \"current\", or a length such as \"0.3mm\"; nets in a differential pair follow the DiffPairsRouting rule. A track or arc whose chosen width would make a new clearance violation gets the largest width that fits, listed in `narrowed`; vias are left alone. An exact length is used even outside the Width rule's minimum and maximum, which `pcb.drc` then reports. Pours are not repoured: run `pcb.pour.repour_all` after. Returns how many `changed` and how many tracks and arcs were looked at (`tracks`).", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
-        let a: A = params("pcb.route.retrace_selected", v)?;
+        let a: Retrace = params("pcb.route.retrace_selected", v)?;
+        let pick = width_pick(a.width.as_ref())?;
         let ids: BTreeSet<u64> = a.items.clone().map(|v| v.into_iter().collect()).unwrap_or_else(|| s.selection.iter().filter_map(|x| match x { Sel::Board { board, id } if *board == a.board => Some(*id), _ => None }).collect());
         let b = board_mut(s, a.board)?;
-        let w = World::new(b);
-        let mut new: Vec<(u64, Coord)> = vec![];
+        let mut widths = Widths { w: World::rules_only(b), pairs: coppercraft_model::pairs::scoped_pairs(b), limits: HashMap::new() };
+        let mut plan: Vec<(usize, u64, Coord)> = vec![];
         let mut seen = 0;
-        for i in b.items.iter().filter(|i| ids.contains(&i.id.0)) {
-            let (l, kind, width) = match &i.kind {
-                pcb::Kind::Track { layer, width, .. } => (*layer, ObjectKind::Track, *width),
-                pcb::Kind::Arc { layer, width, .. } => (*layer, ObjectKind::Arc, *width),
-                _ => continue,
-            };
+        for (at, i) in b.items.iter().enumerate().filter(|(_, i)| ids.contains(&i.id.0)) {
+            if !matches!(i.kind, pcb::Kind::Track { .. } | pcb::Kind::Arc { .. }) {
+                continue;
+            }
             seen += 1;
-            let info = w.info(b, kind, i.net, w.layer_pos(l), None);
-            if let Some(p) = w.preferred_width(&info).filter(|p| *p != width) {
-                new.push((i.id.0, p));
+            if let Some(target) = retrace_width(b, &mut widths, i, pick) {
+                plan.push((at, i.id.0, target));
             }
         }
         if seen == 0 {
             return Err(Error::Refused("select the tracks to retrace first, or give their ids as `items`".into()));
         }
-        for i in b.items.iter_mut() {
-            if let Some((_, p)) = new.iter().find(|(id, _)| *id == i.id.0)
-                && let pcb::Kind::Track { width, .. } | pcb::Kind::Arc { width, .. } = &mut i.kind
-            {
-                *width = *p;
+        let (mut changed, mut narrowed) = (0, vec![]);
+        // One after the other, so that each sees the new width of those before it.
+        for (idx, id, target) in plan {
+            let old = match &b.items[idx].kind {
+                pcb::Kind::Track { width, .. } | pcb::Kind::Arc { width, .. } => *width,
+                _ => continue,
+            };
+            let final_width = if target > old { fit_width(b, &b.items[idx], target) } else { target };
+            if final_width != old {
+                if let pcb::Kind::Track { width, .. } | pcb::Kind::Arc { width, .. } = &mut b.items[idx].kind {
+                    *width = final_width;
+                }
+                changed += 1;
+            }
+            if final_width < target {
+                narrowed.push(id);
             }
         }
-        Ok(json!({"changed": new.len(), "tracks": seen}))
+        Ok(json!({"changed": changed, "tracks": seen, "narrowed": narrowed}))
     });
-
 cmd!(REMOVE_LOOPS, "pcb.route.remove_loops", "Remove Loops", "Where a net's routing makes a loop (two routes between the same points, usually after rerouting a connection), keep the newest route and delete the older tracks that close the loop, with what is left hanging of them (vias stay). Only a second way between two pads of the net goes: a guard ring, mesh or stub that hangs off the net at one place, an island, and a second way to a via or pour alone stay as they are. A ring or mesh joined at two or more places between pads is such a loop and may lose tracks, so run it per `net` to leave such a net out. A track that a branch, pad or via joins part-way, and that is still needed to reach it, is kept whole, even where part of it now hangs; so is one that alone reaches a pour, a filled area or another track it touches. Every net, or only `net`. Returns the `removed` ids. A net where a pad, a via or other copper that stays would be cut off keeps all its tracks and is named in `kept_nets`; so does a net that would be left leaning on an out-of-date pour or one that could fill differently once the tracks are gone. A net with fewer than two pads (a mesh, a guard ring, stitching) is left as it is, and `message` says how many were. It never repours: `stale_pours` lists the pours it leaves out of date.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
@@ -803,6 +926,7 @@ mod tests {
     use coppercraft_model::pcb;
     use serde_json::json;
     use std::cell::Cell;
+    use coppercraft_model::geom::Coord;
 
     thread_local!(pub(super) static WORK: Cell<usize> = const { Cell::new(0) });
 
@@ -1204,6 +1328,36 @@ mod tests {
         }
     }
 
+    fn width_of(s: &Session, id: u64) -> Coord {
+        s.project.boards[0].items.iter().find(|i| i.id.0 == id).and_then(|i| match i.kind {
+            pcb::Kind::Track { width, .. } | pcb::Kind::Arc { width, .. } => Some(width),
+            _ => None,
+        }).unwrap()
+    }
+
+    fn wide_rule(s: &mut Session, net: &str, min: &str, preferred: &str, max: &str) {
+        s.run("rules.set", json!({"name": format!("Wide {net}"), "kind": "Width", "scope1": format!("InNet('{net}')"), "values": {"MINLIMIT": min, "PREFEREDWIDTH": preferred, "MAXLIMIT": max}})).unwrap();
+    }
+
+    /// Two 0.254 mm tracks 0.55 mm apart with 0.3 mm pads at their ends: the first can widen to
+    /// 0.5 mm before its copper is 0.15 mm from the pads of the second.
+    fn adjacent_tracks(s: &mut Session) -> (u64, u64) {
+        let add = |s: &mut Session, pts: serde_json::Value, net: &str| {
+            s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": pts, "width": "0.254mm", "net": net})).unwrap()["ids"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap()).collect::<Vec<_>>()
+        };
+        let a = add(s, json!([["5mm", "10mm"], ["20mm", "10mm"]]), "A")[0];
+        let b = add(s, json!([["5mm", "10.55mm"], ["20mm", "10.55mm"]]), "B")[0];
+        for (name, x, y, net) in [("1", "5mm", "10mm", "A"), ("2", "20mm", "10mm", "A"), ("1", "5mm", "10.55mm", "B"), ("2", "20mm", "10.55mm", "B")] {
+            s.run("pcb.place.pad", json!({"at": [x, y], "size": ["0.3mm", "0.3mm"], "name": name, "net": net})).unwrap();
+        }
+        (a, b)
+    }
+
+    fn clearance_faults(s: &mut Session) -> Vec<serde_json::Value> {
+        let r = s.run("pcb.drc", json!({})).unwrap();
+        r["violations"].as_array().unwrap().iter().filter(|v| matches!(v["kind"].as_str(), Some("clearance" | "short" | "edge_clearance" | "keep_out"))).cloned().collect()
+    }
+
     #[test]
     fn retrace_sets_the_rule_width() {
         let mut s = board();
@@ -1211,7 +1365,214 @@ mod tests {
         assert!(s.run("pcb.route.retrace_selected", json!({})).unwrap_err().to_string().contains("select the tracks"));
         let r = s.run("pcb.route.retrace_selected", json!({"items": ids})).unwrap();
         assert_eq!(r["tracks"], 1);
-        let w = s.project.boards[0].items.iter().find_map(|i| match i.kind { pcb::Kind::Track { width, .. } => Some(width), _ => None }).unwrap();
+        let w = width_of(&s, ids[0]);
         assert_eq!(r["changed"] == 1, w != 250_000, "{r} {w}");
+    }
+
+    #[test]
+    fn retrace_width_choices_follow_the_rule() {
+        let mut s = board();
+        let ids = line(&mut s, json!([["5mm", "5mm"], ["20mm", "5mm"]]), "A");
+        s.run("rules.set", json!({"name": "Wide A", "kind": "Width", "scope1": "InNet('A')", "values": {"MINLIMIT": "0.2mm", "PREFEREDWIDTH": "0.4mm", "MAXLIMIT": "0.6mm"}})).unwrap();
+        let run = |s: &mut Session, width: &str| s.run("pcb.route.retrace_selected", json!({"items": ids.clone(), "width": width})).unwrap();
+        let r = s.run("pcb.route.retrace_selected", json!({"items": ids})).unwrap();
+        assert_eq!((width_of(&s, ids[0]), r["changed"].as_u64().unwrap()), (400_000, 1), "{r}");
+        run(&mut s, "min");
+        assert_eq!(width_of(&s, ids[0]), 200_000);
+        run(&mut s, "max");
+        assert_eq!(width_of(&s, ids[0]), 600_000);
+        run(&mut s, "0.3mm");
+        assert_eq!(width_of(&s, ids[0]), 300_000);
+        let r = run(&mut s, "current");
+        assert_eq!((width_of(&s, ids[0]), r["changed"].as_u64().unwrap()), (300_000, 0), "{r}");
+        for bad in ["thick", "0mm", "-0.2mm"] {
+            let e = s.run("pcb.route.retrace_selected", json!({"items": ids, "width": bad})).unwrap_err().to_string();
+            assert!(e.contains("length above zero"), "{bad}: {e}");
+        }
+    }
+
+    #[test]
+    fn retrace_uses_the_pair_rule_for_a_pair_net() {
+        let mut s = board();
+        let plus = line(&mut s, json!([["5mm", "5mm"], ["10mm", "5mm"]]), "D+");
+        line(&mut s, json!([["5mm", "10mm"], ["10mm", "10mm"]]), "D-");
+        s.run("rules.set", json!({"name": "DiffPairsRouting", "values": {"TOPLAYER_MINWIDTH": "0.15mm", "TOPLAYER_PREFWIDTH": "0.2mm", "TOPLAYER_MAXWIDTH": "0.3048mm"}})).unwrap();
+        let run = |s: &mut Session, width: &str| s.run("pcb.route.retrace_selected", json!({"items": plus.clone(), "width": width})).unwrap();
+        run(&mut s, "preferred");
+        assert_eq!(width_of(&s, plus[0]), 200_000);
+        run(&mut s, "min");
+        assert_eq!(width_of(&s, plus[0]), 150_000);
+        run(&mut s, "max");
+        assert_eq!(width_of(&s, plus[0]), 304_800);
+    }
+
+    #[test]
+    fn retrace_narrows_a_track_that_would_violate_clearance() {
+        let mut s = board();
+        let (a, _) = adjacent_tracks(&mut s);
+        wide_rule(&mut s, "A", "0.2mm", "0.6mm", "0.8mm");
+        assert_eq!(s.run("pcb.drc", json!({})).unwrap()["violations"], json!([]), "clean before");
+        let r = s.run("pcb.route.retrace_selected", json!({"items": [a]})).unwrap();
+        let w = width_of(&s, a);
+        assert!((254_000..600_000).contains(&w), "{r} {w}");
+        assert_eq!(r["narrowed"], json!([a]), "{r}");
+        assert_eq!(s.run("pcb.drc", json!({})).unwrap()["violations"], json!([]), "clean after");
+    }
+
+    #[test]
+    fn retrace_takes_the_largest_width_that_fits_and_undoes() {
+        let mut s = board();
+        let (a, b) = adjacent_tracks(&mut s);
+        wide_rule(&mut s, "A", "0.2mm", "0.6mm", "0.8mm");
+        assert!(clearance_faults(&mut s).is_empty(), "clean before");
+        let before = s.project.clone();
+        let r = s.run("pcb.route.retrace_selected", json!({"items": [a]})).unwrap();
+        assert_eq!(width_of(&s, a), 500_000, "{r}");
+        assert_eq!(width_of(&s, b), 254_000, "the other net stays put, {r}");
+        assert_eq!((r["tracks"].as_u64().unwrap(), r["changed"].as_u64().unwrap()), (1, 1), "{r}");
+        assert_eq!(r["narrowed"], json!([a]), "{r}");
+        assert!(clearance_faults(&mut s).is_empty(), "clean after");
+        let after = s.project.clone();
+        s.undo();
+        assert!(s.project == before, "undo restores the old width");
+        s.redo();
+        assert!(s.project == after, "redo puts the narrowed width back");
+    }
+
+    #[test]
+    fn retrace_fits_against_the_board_edge() {
+        let mut s = board();
+        let a = s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["5mm", "0.5mm"], ["20mm", "0.5mm"]], "width": "0.254mm", "net": "A"})).unwrap()["ids"][0].as_u64().unwrap();
+        for (name, x) in [("1", "5mm"), ("2", "20mm")] {
+            s.run("pcb.place.pad", json!({"at": [x, "0.5mm"], "size": ["0.3mm", "0.3mm"], "name": name, "net": "A"})).unwrap();
+        }
+        wide_rule(&mut s, "A", "0.2mm", "0.6mm", "0.8mm");
+        assert!(clearance_faults(&mut s).is_empty(), "clean before");
+        let r = s.run("pcb.route.retrace_selected", json!({"items": [a]})).unwrap();
+        assert_eq!(width_of(&s, a), 400_000, "{r}");
+        assert_eq!(r["narrowed"], json!([a]), "{r}");
+        assert!(clearance_faults(&mut s).is_empty(), "clean after");
+    }
+
+    #[test]
+    fn retrace_fits_against_a_keepout_line() {
+        let mut s = board();
+        let a = s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["5mm", "10mm"], ["20mm", "10mm"]], "width": "0.254mm", "net": "A"})).unwrap()["ids"][0].as_u64().unwrap();
+        for (name, x) in [("1", "5mm"), ("2", "20mm")] {
+            s.run("pcb.place.pad", json!({"at": [x, "10mm"], "size": ["0.3mm", "0.3mm"], "name": name, "net": "A"})).unwrap();
+        }
+        s.run("pcb.place.fill", json!({"board": 0, "layer": "keepout", "a": ["5mm", "10.45mm"], "b": ["20mm", "10.55mm"]})).unwrap();
+        wide_rule(&mut s, "A", "0.2mm", "0.8mm", "1mm");
+        assert!(clearance_faults(&mut s).is_empty(), "clean before");
+        let r = s.run("pcb.route.retrace_selected", json!({"items": [a]})).unwrap();
+        assert_eq!(width_of(&s, a), 600_000, "{r}");
+        assert_eq!(r["narrowed"], json!([a]), "{r}");
+        assert!(clearance_faults(&mut s).is_empty(), "clean after");
+    }
+
+    #[test]
+    fn retrace_arcs_follow_the_width_and_narrow_to_the_largest_fit() {
+        let mut s = board();
+        let a = s.run("pcb.place.arc", json!({"board": 0, "layer": 0, "centre": ["15mm", "15mm"], "radius": "4mm", "start": 0, "end": 90, "width": "0.25mm", "net": "A"})).unwrap()["id"].as_u64().unwrap();
+        wide_rule(&mut s, "A", "0.2mm", "0.4mm", "0.6mm");
+        for (width, want) in [("min", 200_000), ("preferred", 400_000), ("max", 600_000), ("0.3mm", 300_000)] {
+            let r = s.run("pcb.route.retrace_selected", json!({"items": [a], "width": width})).unwrap();
+            assert_eq!(width_of(&s, a), want, "{width}: {r}");
+            assert_eq!(r["narrowed"], json!([]), "{width}: {r}");
+        }
+        let r = s.run("pcb.route.retrace_selected", json!({"items": [a], "width": "current"})).unwrap();
+        assert_eq!(r["changed"], 0, "{r}");
+        // Back to 0.25 mm, then a track 0.5 mm above the arc's top end limits it to 0.45 mm.
+        s.run("pcb.route.retrace_selected", json!({"items": [a], "width": "0.25mm"})).unwrap();
+        s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["10mm", "19.5mm"], ["20mm", "19.5mm"]], "width": "0.25mm", "net": "B"})).unwrap();
+        wide_rule(&mut s, "A", "0.2mm", "0.8mm", "1mm");
+        assert!(clearance_faults(&mut s).is_empty(), "clean before");
+        let r = s.run("pcb.route.retrace_selected", json!({"items": [a]})).unwrap();
+        assert_eq!(width_of(&s, a), 450_000, "{r}");
+        assert_eq!(r["narrowed"], json!([a]), "{r}");
+        assert!(clearance_faults(&mut s).is_empty(), "clean after");
+    }
+
+    #[test]
+    fn retrace_exact_width_may_be_outside_the_rule() {
+        let mut s = board();
+        let id = line(&mut s, json!([["5mm", "10mm"], ["20mm", "10mm"]]), "A");
+        let id = id[0];
+        wide_rule(&mut s, "A", "0.2mm", "0.3mm", "0.5mm");
+        let widths = |s: &mut Session| s.run("pcb.drc", json!({})).unwrap()["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == "width").count();
+        let r = s.run("pcb.route.retrace_selected", json!({"items": [id], "width": "5mm"})).unwrap();
+        assert_eq!(width_of(&s, id), 5_000_000, "{r}");
+        assert_eq!(r["narrowed"], json!([]), "{r}");
+        assert!(widths(&mut s) >= 1, "a 5 mm track breaks the 0.5 mm maximum");
+        let r = s.run("pcb.route.retrace_selected", json!({"items": [id], "width": "0.05mm"})).unwrap();
+        assert_eq!(width_of(&s, id), 50_000, "{r}");
+        assert!(widths(&mut s) >= 1, "a 0.05 mm track breaks the 0.2 mm minimum");
+    }
+
+    #[test]
+    fn retrace_uses_the_selection_and_leaves_vias_alone() {
+        let mut s = board();
+        let t = line(&mut s, json!([["5mm", "5mm"], ["20mm", "5mm"]]), "A")[0];
+        let via = s.run("pcb.place.via", json!({"board": 0, "at": ["25mm", "10mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "A"})).unwrap()["id"].as_u64().unwrap();
+        for id in [t, via] {
+            s.run("edit.select.toggle_selection", json!({"item": {"in": "board", "board": 0, "id": id}})).unwrap();
+        }
+        wide_rule(&mut s, "A", "0.2mm", "0.4mm", "0.6mm");
+        let r = s.run("pcb.route.retrace_selected", json!({})).unwrap();
+        assert_eq!((r["tracks"].as_u64().unwrap(), r["changed"].as_u64().unwrap()), (1, 1), "{r}");
+        assert_eq!(width_of(&s, t), 400_000, "{r}");
+        let diameter = s.project.boards[0].items.iter().find(|i| i.id.0 == via).and_then(|i| match i.kind { pcb::Kind::Via(ref v) => Some(v.diameter), _ => None }).unwrap();
+        assert_eq!(diameter, 600_000, "vias are left alone");
+        s.run("edit.select.toggle_selection", json!({"item": {"in": "board", "board": 0, "id": t}})).unwrap();
+        let before = s.project.clone();
+        let e = s.run("pcb.route.retrace_selected", json!({})).unwrap_err().to_string();
+        assert!(e.contains("select the tracks"), "{e}");
+        assert!(s.project == before);
+    }
+
+    #[test]
+    fn retrace_refuses_bad_input_and_changes_nothing() {
+        let mut s = board();
+        let ids = line(&mut s, json!([["5mm", "5mm"], ["20mm", "5mm"]]), "A");
+        let before = s.project.clone();
+        let undo = s.history().0.len();
+        let bad = [
+            (json!({"items": ids.clone(), "width": "thick"}), "length above zero"),
+            (json!({"items": ids.clone(), "width": "0mm"}), "length above zero"),
+            (json!({"items": ids.clone(), "width": "-0.2mm"}), "length above zero"),
+            (json!({"items": ids.clone(), "width": 0}), "length above zero"),
+            (json!({"items": ids.clone(), "width": -1000}), "length above zero"),
+            (json!({"items": ids.clone(), "width": true}), "length above zero"),
+            (json!({"items": ids.clone(), "width": []}), "length above zero"),
+            (json!({"items": ids.clone(), "width": {}}), "length above zero"),
+            (json!({"items": ids.clone(), "board": 9}), "no board 9"),
+            (json!({"items": []}), "select the tracks"),
+            (json!({"items": [999_999]}), "select the tracks"),
+        ];
+        for (params, want) in &bad {
+            let e = s.run("pcb.route.retrace_selected", params.clone()).unwrap_err().to_string();
+            assert!(e.contains(*want), "{params}: {e}");
+            assert!(s.project == before, "{params}: changed on refusal");
+            assert_eq!(s.history().0.len(), undo, "{params}: undo step added on refusal");
+        }
+    }
+
+    #[test]
+    fn retraced_neighbours_see_each_others_new_width() {
+        let mut s = board();
+        let a = line(&mut s, json!([["5mm", "10mm"], ["20mm", "10mm"]]), "A")[0];
+        let b = line(&mut s, json!([["5mm", "10.6mm"], ["20mm", "10.6mm"]]), "B")[0];
+        s.run("pcb.pour.add", json!({"board": 0, "layer": 0, "points": [["2mm", "5mm"], ["25mm", "5mm"], ["25mm", "15mm"], ["2mm", "15mm"]]})).unwrap();
+        for net in ["A", "B"] {
+            s.run("rules.set", json!({"name": format!("Wide {net}"), "kind": "Width", "scope1": format!("InNet('{net}')"), "values": {"MINLIMIT": "0.2mm", "PREFEREDWIDTH": "0.8mm", "MAXLIMIT": "1mm"}})).unwrap();
+        }
+        let r = s.run("pcb.route.retrace_selected", json!({"items": [a, b]})).unwrap();
+        let (wa, wb) = (width_of(&s, a), width_of(&s, b));
+        // The first takes the room there is, and the second is checked against that width.
+        assert!(wa > 250_000, "{r} {wa}");
+        // 0.6 mm between their middles, less the 0.15 mm clearance, is all the two half widths may take.
+        assert!(600_000 - (wa + wb) / 2 >= 150_000, "{r} {wa} {wb}");
+        assert!(wa % 1000 == 0 && wb % 1000 == 0 && wa >= 250_000 && wb >= 250_000, "{wa} {wb}");
+        assert!(!r["narrowed"].as_array().unwrap().is_empty(), "{r}");
     }
 }

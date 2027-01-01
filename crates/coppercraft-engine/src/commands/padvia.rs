@@ -3,6 +3,7 @@
 
 use super::convert::picked;
 use super::nettools::{layer_label, layer_of, layer_words};
+use super::panelize::{Contour, contour};
 use super::{Len, board_mut};
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_drc::ItemRef;
@@ -12,7 +13,6 @@ use coppercraft_model::{Id, pcb};
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay::{Overlay, ShapeType};
 use i_overlay::core::overlay_rule::OverlayRule;
-use i_overlay::i_float::int::point::IntPoint;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -41,27 +41,12 @@ struct A {
 
 // ---- outline
 
-type Contour = Vec<IntPoint<i64>>;
-
-/// A closed ring, counter-clockwise so overlapping shapes add up under the non-zero rule.
-fn ring(pts: &[Point]) -> Contour {
-    let mut c: Contour = pts.iter().map(|p| IntPoint::new(p.x, p.y)).collect();
-    let area: f64 = (0..c.len()).map(|i| {
-        let (p, q) = (c[i], c[(i + 1) % c.len()]);
-        p.x as f64 * q.y as f64 - q.x as f64 * p.y as f64
-    }).sum();
-    if area < 0.0 {
-        c.reverse();
-    }
-    c
-}
-
 const ERR: Coord = 5_000;
 
 fn circle(c: Point, r: Coord) -> Contour {
     let mut pts = Arc { centre: c, radius: r.max(1_000), start: 0.0, sweep: 360.0 }.flatten(ERR);
     pts.pop();
-    ring(&pts)
+    contour(&pts)
 }
 
 /// A segment widened to `r` each side, with round ends.
@@ -72,7 +57,7 @@ fn stadium(a: Point, b: Point, r: Coord) -> Contour {
     let ang = ((b.y - a.y) as f64).atan2((b.x - a.x) as f64).to_degrees();
     let mut pts = Arc { centre: b, radius: r, start: ang - 90.0, sweep: 180.0 }.flatten(ERR);
     pts.extend(Arc { centre: a, radius: r, start: ang + 90.0, sweep: 180.0 }.flatten(ERR));
-    ring(&pts)
+    contour(&pts)
 }
 
 /// A rectangle `w` by `h` centred on `c`, turned `angle` degrees.
@@ -80,7 +65,7 @@ fn rect(c: Point, w: Coord, h: Coord, angle: f64) -> Contour {
     let (s, co) = angle.to_radians().sin_cos();
     let at = |x: f64, y: f64| Point { x: c.x + (x * co - y * s).round() as Coord, y: c.y + (x * s + y * co).round() as Coord };
     let (x, y) = (w as f64 / 2.0, h as f64 / 2.0);
-    ring(&[at(-x, -y), at(x, -y), at(x, y), at(-x, y)])
+    contour(&[at(-x, -y), at(x, -y), at(x, y), at(-x, y)])
 }
 
 /// The outline of one primitive, grown by `gap`.
@@ -104,16 +89,30 @@ fn shapes(k: &pcb::Kind, gap: Coord, out: &mut Vec<Contour>) {
             }
         }
         pcb::Kind::Fill { a, b, angle, .. } => out.push(rect(Point { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, (b.x - a.x).abs() + 2 * gap, (b.y - a.y).abs() + 2 * gap, *angle)),
-        pcb::Kind::Region { polygon, .. } if polygon.outline.len() >= 3 => out.push(ring(&polygon.outline)),
-        pcb::Kind::Pour(p) if p.outline.len() >= 3 => out.push(ring(&p.outline)),
+        pcb::Kind::Region { polygon, .. } if polygon.outline.len() >= 3 => {
+            for p in coppercraft_pour::grown(polygon, gap) {
+                out.push(contour(&p.outline));
+            }
+        }
+        pcb::Kind::Pour(p) if p.outline.len() >= 3 => {
+            for p in coppercraft_pour::grown(&Polygon::new(p.outline.clone()), gap) {
+                out.push(contour(&p.outline));
+            }
+        }
         _ => {}
     }
 }
 
-cmd!(OUTLINE, "pcb.tools.outline_selected_objects", "Outline Selected Objects", "Draw tracks around the outside of the selected objects (tracks, arcs, pads, vias, fills, regions and components' pads and outlines) on `layer` (the current layer in the app; default Mechanical 1), `width` wide (default 0.2mm) and `gap` away from them (default 0). Overlapping objects get one outline. Returns the new track `ids`.", edits: true,
+cmd!(OUTLINE, "pcb.tools.outline_selected_objects", "Outline Selected Objects", "Draw tracks around the outside of the selected objects (tracks, arcs, pads, vias, fills, regions and components' pads and outlines) on `layer` (the current layer in the app; default Mechanical 1), `width` wide (default 0.2mm, above zero) and `gap` away from them (default 0, not negative). Overlapping objects get one outline. Returns the new track `ids`.", edits: true,
     example: json!({"board": 0, "items": [12], "layer": "mechanical1", "width": "0.2mm"}),
     run: |s, v| {
         let a: A = params("pcb.tools.outline_selected_objects", v)?;
+        if a.width.is_some_and(|w| w.0 <= 0) {
+            return Err(Error::Refused("width must be more than 0 (for example \"0.2mm\")".into()));
+        }
+        if a.gap.is_some_and(|g| g.0 < 0) {
+            return Err(Error::Refused("gap cannot be negative: give a length such as \"0.2mm\", or leave it out".into()));
+        }
         let ids = picked(s, a.board, &a.items);
         let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let l = match &a.layer {
@@ -462,10 +461,13 @@ fn copper(b: &pcb::Board, v: &Value) -> Result<pcb::Layer> {
     Ok(l)
 }
 
-cmd!(VIA_STYLE, "pcb.tools.convert_via_style", "Convert Via Style", "Change the selected vias: the copper layers they run between (`from` and `to`; top to bottom is a through via, otherwise blind or buried), and their `diameter` and `hole`. Anything not given stays as it is.", edits: true,
+cmd!(VIA_STYLE, "pcb.tools.convert_via_style", "Convert Via Style", "Change the selected vias: the copper layers they run between (`from` and `to`; top to bottom is a through via, otherwise blind or buried), and their `diameter` and `hole` (both above zero, the hole smaller). Anything not given stays as it is.", edits: true,
     example: json!({"board": 0, "items": [12], "from": "top", "to": "bottom", "diameter": "0.6mm", "hole": "0.3mm"}),
     run: |s, v| {
         let a: A = params("pcb.tools.convert_via_style", v)?;
+        if a.diameter.is_some_and(|d| d.0 <= 0) || a.hole.is_some_and(|h| h.0 <= 0) {
+            return Err(Error::Refused("`diameter` and `hole` must be more than 0 (for example \"0.6mm\" and \"0.3mm\")".into()));
+        }
         let ids = vias(s, &a)?;
         if a.from.is_none() && a.to.is_none() && a.diameter.is_none() && a.hole.is_none() {
             return Err(Error::Refused("give what to change: `from`, `to`, `diameter` or `hole`".into()));
@@ -545,6 +547,31 @@ mod tests {
             assert!(pads.iter().all(|p| coppercraft_model::geom::distance_to_segment(*p, a, e) > 200_000.0));
         }
         assert!(s.run("pcb.tools.outline_selected_objects", json!({"items": []})).is_err());
+    }
+
+    #[test]
+    fn outline_grows_regions_and_pours_by_the_gap() {
+        use coppercraft_model::geom::{Point, distance_to_segment, pt};
+        let square = json!([["10mm", "10mm"], ["20mm", "10mm"], ["20mm", "20mm"], ["10mm", "20mm"]]);
+        let edge = [pt(10_000_000, 10_000_000), pt(20_000_000, 10_000_000), pt(20_000_000, 20_000_000), pt(10_000_000, 20_000_000)];
+        let clearance = |p: Point| (0..4).map(|k| distance_to_segment(p, edge[k], edge[(k + 1) % 4])).fold(f64::INFINITY, f64::min);
+        for (command, params) in [
+            ("pcb.place.region", json!({"board": 0, "kind": "copper", "layer": "top", "points": square})),
+            ("pcb.pour.add", json!({"board": 0, "layer": "top", "points": square})),
+        ] {
+            let mut s = crate::session();
+            s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+            let id = s.run(command, params).unwrap()["id"].as_u64().unwrap();
+            let r = s.run("pcb.tools.outline_selected_objects", json!({"board": 0, "items": [id], "gap": "0.5mm", "width": "0.2mm", "layer": "mechanical1"})).unwrap();
+            let ids: Vec<u64> = r["ids"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap()).collect();
+            assert!(!ids.is_empty(), "{command}: {r}");
+            let b = &s.project.boards[0];
+            for track in ids.iter().map(|id| b.items.iter().find(|i| i.id.0 == *id).unwrap()) {
+                let pcb::Kind::Track { a, b: e, .. } = track.kind else { panic!("outline is tracks") };
+                assert!(clearance(a) > 500_000.0 && clearance(e) > 500_000.0, "{command}: track {a:?}-{e:?} sits on the outline ({}, {})", clearance(a), clearance(e));
+                assert!(clearance(a) < 700_000.0 && clearance(e) < 700_000.0, "{command}: track {a:?}-{e:?} is too far ({}, {})", clearance(a), clearance(e));
+            }
+        }
     }
 
     #[test]

@@ -127,9 +127,9 @@ pub struct Bill {
 }
 
 impl Rows {
-    /// The bill of materials: the settings' columns, then one row per line (grouped by value and
-    /// footprint when `s.group`). What does not agree and what is missing, such as an MPN, goes to
-    /// `warnings`.
+    /// The bill of materials: the settings' columns, then one row per line (grouped as `s.group_by`
+    /// says, and never across order numbers, when `s.group`). What does not agree and what is
+    /// missing, such as an MPN, goes to `warnings`.
     pub fn bom(&self, s: &BomSettings, warnings: &mut Vec<String>) -> Table {
         self.bill(s, warnings).table
     }
@@ -176,8 +176,9 @@ pub fn bom_xlsx(project: &Project, board: &Board, variant: Option<&str>, s: &Bom
     bom(project, Some(board), variant, &BomSettings { format: BomFormat::Xlsx, ..s.clone() }, warnings)
 }
 
-/// The bill of materials as a table: the settings' columns, then one row per line (grouped by value
-/// and footprint when `s.group`). Problems such as missing MPNs go to `warnings`.
+/// The bill of materials as a table: the settings' columns, then one row per line (grouped as
+/// `s.group_by` says, and never across order numbers, when `s.group`). Problems such as missing
+/// MPNs go to `warnings`.
 pub fn bom_table(project: &Project, board: &Board, variant: Option<&str>, s: &BomSettings, warnings: &mut Vec<String>) -> Result<Table> {
     Ok(Rows::build(project, Some(board), variant)?.bom(s, warnings))
 }

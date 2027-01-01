@@ -819,6 +819,7 @@ pub fn import(symbols: &Path, footprints: &[PathBuf], opts: &Options) -> Result<
     let (all, skipped) = parse_symbols(&text, &lib).map_err(|e| format!("{}: {e}", symbols.display()))?;
     report.skipped = skipped.into_iter().filter(|(n, _)| opts.only.is_empty() || opts.only.contains(n)).collect();
     let mut cache: HashMap<PathBuf, Result<ParsedFootprint, String>> = HashMap::new();
+    let mut too_large: Option<String> = None;
     for (mut imp, fp_ref) in all {
         let name = imp.part.source.rsplit(':').next().unwrap_or("").to_string();
         if !opts.only.is_empty() && !opts.only.contains(&name) {
@@ -833,6 +834,10 @@ pub fn import(symbols: &Path, footprints: &[PathBuf], opts: &Options) -> Result<
             report.skipped.push((name, format!("footprint `{reference}` was not found in the footprint folders given")));
             continue;
         };
+        if !cache.contains_key(&path) && let Some(e) = crate::util::size_refusal(&path) {
+            too_large.get_or_insert(e.clone());
+            cache.insert(path.clone(), Err(e));
+        }
         let parsed = cache.entry(path.clone()).or_insert_with(|| read_footprint(&path));
         match parsed {
             Ok(p) => {
@@ -849,6 +854,9 @@ pub fn import(symbols: &Path, footprints: &[PathBuf], opts: &Options) -> Result<
             }
             Err(e) => report.skipped.push((name, e.clone())),
         }
+    }
+    if report.parts.is_empty() && let Some(e) = too_large {
+        return Err(e);
     }
     Ok(report)
 }

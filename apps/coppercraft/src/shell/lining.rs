@@ -169,6 +169,20 @@ impl Shell {
         copper.map(|_| at)
     }
 
+    /// Whether the copper at `at` can be joined from `layer`. True where there is none to ask.
+    pub(super) fn copper_reaches(&self, at: Point, layer: pcb::Layer) -> bool {
+        let Some((index, b)) = self.board_index().and_then(|i| Some((i, self.session.project.boards.get(i)?))) else { return true };
+        let layers = copper::layers(b);
+        let (place, mut any) = (|l| copper::position(&layers, l), false);
+        let joins = self.pick_cache(index, b).under(b, at, 0).filter(|c| c.0 == pcb::Layer::MultiLayer || place(c.0).is_some()).any(|(l, _, _, ends)| {
+            any = true;
+            let Some([from, to]) = ends else { return l == pcb::Layer::MultiLayer || l == layer };
+            let (from, to) = (place(from), place(to));
+            from.min(to) <= place(layer) && place(layer) <= from.max(to)
+        });
+        joins || !any
+    }
+
     /// Where a click at `raw` starts a route: [`super::tools::route_start`], with the current layer
     /// first when copper on it is under the click, and the layer to start on. That is the current
     /// one where the copper found is on it, else the nearest signal layer the copper is on, shown

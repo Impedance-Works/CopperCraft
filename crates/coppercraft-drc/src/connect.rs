@@ -120,11 +120,11 @@ impl Ctx<'_> {
             let s = base.with_pour(&p.settings);
             let me = self.info(item, None);
             let outline = Polygon::new(p.outline.clone());
-            // A hole belongs to the smallest split of a plane around it: `closer` ones take it.
+            // A hole belongs to the smallest net split of a plane around it: `closer` ones take it.
             let plane = matches!(self.copper.0[pos], Layer::Plane(_));
             let area = outline.area();
             let closer: Vec<Polygon> = board.items.iter().filter_map(|i| match &i.kind {
-                pcb::Kind::Pour(q) if plane && i.id != item.id && self.copper.pos(q.layer) == Some(pos) && q.net.or(i.net) != Some(net) => Some(Polygon::new(q.outline.clone())),
+                pcb::Kind::Pour(q) if plane && i.id != item.id && self.copper.pos(q.layer) == Some(pos) && q.net.or(i.net).is_some() => Some(Polygon::new(q.outline.clone())),
                 _ => None,
             }).filter(|q| q.area() < area).collect();
             let bounds = p.fill.iter().fold(Rect::EMPTY, |r, f| r.union(f.bbox()));
@@ -468,6 +468,21 @@ mod tests {
         let pcb::Kind::Pour(p) = &mut split.kind else { unreachable!() };
         (p.net, p.outline) = (Some(NetId(1)), vec![pt(mm(6.0), mm(6.0)), pt(mm(14.0), mm(6.0)), pt(mm(14.0), mm(14.0)), pt(mm(6.0), mm(14.0))]);
         split.net = Some(NetId(1));
+        b.items.push(split.into());
+        coppercraft_pour::repour_all(&mut b).unwrap();
+        assert!(connects(&b).is_empty(), "{:?}", connects(&b));
+    }
+
+    /// A smaller split of the plane's own net takes its area and the hole with it, so the plane
+    /// around it does not get a starved relief reported for a hole the split fills.
+    #[test]
+    fn a_hole_in_a_split_of_the_planes_own_net_is_not_a_starved_relief() {
+        let mut b = plane();
+        let mut split = (*b.items[0]).clone();
+        split.id = Id(9);
+        let pcb::Kind::Pour(p) = &mut split.kind else { unreachable!() };
+        (p.net, p.outline) = (Some(NetId(0)), vec![pt(mm(6.0), mm(6.0)), pt(mm(14.0), mm(6.0)), pt(mm(14.0), mm(14.0)), pt(mm(6.0), mm(14.0))]);
+        split.net = Some(NetId(0));
         b.items.push(split.into());
         coppercraft_pour::repour_all(&mut b).unwrap();
         assert!(connects(&b).is_empty(), "{:?}", connects(&b));

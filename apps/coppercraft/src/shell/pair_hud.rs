@@ -31,6 +31,15 @@ fn panel(p: &egui::Painter, r: Rect) {
     p.rect(r, 4.0, Color32::from_black_alpha(215), Stroke::new(1.0, Color32::from_white_alpha(50)), egui::StrokeKind::Inside);
 }
 
+/// Why a route or a tuning click could not go on, in the middle of the drawing above `bottom`.
+pub(super) fn refusal(p: &egui::Painter, bottom: f32, why: &str) {
+    let area = super::docking::bar_area(p.clip_rect());
+    let g = p.layout(why.to_string(), FontId::proportional(13.0), OFF, area.width() - 48.0);
+    let r = Rect::from_center_size(pos2(area.center().x, bottom - g.size().y / 2.0), g.size() + vec2(24.0, 12.0));
+    panel(p, r);
+    p.galley(r.min + vec2(12.0, 6.0), g, OFF);
+}
+
 /// `lines` as a two-column box beside `c`, inside the drawing `clip`.
 fn readout(p: &egui::Painter, clip: Rect, c: egui::Pos2, lines: &[Line]) {
     let font = FontId::proportional(13.0);
@@ -116,11 +125,9 @@ impl Shell {
         let r = Rect::from_center_size(pos2(area.center().x, area.bottom() - 16.0 - g.size().y / 2.0), g.size() + vec2(24.0, 12.0));
         panel(p, r);
         p.galley(r.min + vec2(12.0, 6.0), g, dim);
-        let Some(why) = &self.opts.pair.refused else { return };
-        let g = p.layout(why.clone(), FontId::proportional(13.0), OFF, area.width() - 48.0);
-        let r = Rect::from_center_size(pos2(area.center().x, r.top() - 8.0 - g.size().y / 2.0), g.size() + vec2(24.0, 12.0));
-        panel(p, r);
-        p.galley(r.min + vec2(12.0, 6.0), g, OFF);
+        if let Some(why) = &self.opts.pair.refused {
+            refusal(p, r.top() - 8.0, why);
+        }
     }
 
     /// The pair so far, darker from the last corner to the cursor, with the readout and the keys.

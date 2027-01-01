@@ -343,3 +343,50 @@ fn the_question_explains_both_answers_without_the_old_foot() {
     }
     assert!(!text.iter().any(|t| t.0.contains("not available yet")), "{text:?}");
 }
+
+/// File > Export > Altium Project with the originals gone starts from the project's copies and asks
+/// for no file; with changed ones the question offers the copies beside new files.
+#[test]
+fn an_export_without_the_originals_uses_the_copies() {
+    let root = std::env::temp_dir().join(format!("cc-altium-copies-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let run = |s: &mut coppercraft_engine::Session, id: &str, v: Value| s.run(id, v).unwrap();
+    let mut made = coppercraft_engine::session();
+    run(&mut made, "project.new", json!({"name": "L"}));
+    run(&mut made, "pcb.board.add", json!({"name": "Board"}));
+    run(&mut made, "pcb.outline.rect", json!({"a": [0, 0], "b": ["60mm", "40mm"]}));
+    run(&mut made, "export.altium", json!({"dir": root.join("altium")}));
+
+    let ctx = fake::context();
+    let mut s = Shell::new(&ctx, None);
+    s.engine("project.import_altium", json!({"path": root.join("altium/L.PrjPcb")})).unwrap();
+    run(&mut s.session, "project.save", json!({"path": root.join("cc/L.ccprj")}));
+    let board = root.join("altium/Board.PcbDoc");
+    let was = std::fs::read(&board).unwrap();
+    // The folder the export was written to, from what the dialogs asked.
+    let export = |s: &mut Shell, asked: &mut Vec<String>| {
+        *asked = super::super::dialog::take_log();
+        s.dispatch("app.export.altium");
+        *asked = super::super::dialog::take_log();
+        asked.iter().find_map(|l| Some(PathBuf::from(l.strip_prefix("folder: ")?.split_once(" -> ")?.1))).expect("a folder was asked for")
+    };
+    let mut asked = vec![];
+
+    std::fs::write(&board, [&was[..], b" "].concat()).unwrap();
+    let out = export(&mut s, &mut asked);
+    assert_eq!((s.asking(), out.join("Board.PcbDoc").exists()), (Some("The Altium Files Have Changed"), false));
+    let frame = |s: &mut Shell, events| fake::pass(&ctx, events, |ui| s.confirm_window(ui.ctx())).0;
+    frame(&mut s, vec![]);
+    let text = frame(&mut s, vec![]);
+    let at = text.iter().find(|t| t.0 == "Use The Copies").expect("the button").1.center();
+    for events in fake::click(at) {
+        frame(&mut s, events);
+    }
+    assert!(s.asking().is_none() && std::fs::read(out.join("Board.PcbDoc")).unwrap() == was);
+
+    std::fs::rename(root.join("altium"), root.join("away")).unwrap();
+    let out = export(&mut s, &mut asked);
+    assert!(!asked.iter().any(|l| l.starts_with("open")), "{asked:?}");
+    assert!(std::fs::read(out.join("Board.PcbDoc")).unwrap() == was);
+    let _ = std::fs::remove_dir_all(&root);
+}

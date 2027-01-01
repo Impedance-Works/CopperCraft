@@ -250,6 +250,7 @@ cmd!(PCB_STACKUP, "pcb.stackup", "Layer Stack", "Set what the fab builds: `layer
             if inner.is_some() && n <= 2 {
                 return Err(Error::Refused(format!("the board has {n} copper layers and no inner ones; leave inner_copper out")));
             }
+            let old = b.thickness();
             for (k, l) in b.stack.layers.iter_mut().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).enumerate() {
                 let w = if k == 0 || k == n - 1 { outer } else { inner };
                 if let Some(w) = w {
@@ -260,7 +261,7 @@ cmd!(PCB_STACKUP, "pcb.stackup", "Layer Stack", "Set what the fab builds: `layer
                 }
             }
             // Keep the finished thickness (the asked one, or the old one) by resizing the dielectrics.
-            let want = a.thickness.map(|t| t.0).unwrap_or_else(|| b.thickness());
+            let want = a.thickness.map(|t| t.0).unwrap_or(old);
             if !(mm(0.2)..=mm(3.2)).contains(&want) {
                 return Err(Error::Refused(format!("board thickness {:.2} mm is outside 0.2 to 3.2 mm (1.6 mm is standard)", to_mm(want))));
             }
@@ -316,6 +317,17 @@ mod tests {
         assert!(s.run("pcb.stackup", json!({"board": 0, "thickness": "0.1mm"})).is_err());
         // A refused change leaves the board as it was.
         assert_eq!(s.run("pcb.stackup", json!({"board": 0})).unwrap()["thickness_mm"].as_f64(), Some(1.0));
+    }
+
+    #[test]
+    fn changing_copper_weight_alone_keeps_the_finished_thickness() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        let before = dielectrics(&s);
+        let r = s.run("pcb.stackup", json!({"board": 0, "copper": "2oz"})).unwrap();
+        assert_eq!((r["thickness_mm"].as_f64(), r["outer_copper"].as_str()), (Some(1.6), Some("2oz")), "{r}");
+        let after = dielectrics(&s);
+        assert!(after[0].0 < before[0].0, "the dielectric takes up the thicker copper: {before:?} to {after:?}");
     }
 
     #[test]

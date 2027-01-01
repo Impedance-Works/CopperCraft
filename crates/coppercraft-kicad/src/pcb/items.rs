@@ -116,7 +116,7 @@ impl<'a> BoardItems<'a> {
                         out.push(netted(poly_node("gr_poly", &p, &lm.name(*layer, false), true, 0, s), net, on_copper(lm, *layer)));
                     }
                     RegionKind::Cutout | RegionKind::KeepOut => {
-                        let kept = lm.kept_out(it.id, *kind);
+                        let kept = lm.kept_out(None, it.id, *kind);
                         let area = if *kind == RegionKind::KeepOut && !kept.is_empty() {
                             nets.id(it.net).map(|(_, name)| name).filter(|name| keepout_rule_net_ok(name)).map(|_| keepout_area_name(it.id))
                         } else {
@@ -132,7 +132,7 @@ impl<'a> BoardItems<'a> {
             }
             Kind::Text(t) => {
                 let l = lm.text_name(t.layer, false);
-                let (at, angle, effects) = text_effects(t.at, t.height, t.stroke, t.angle, t.mirror);
+                let (at, angle, effects) = text_effects(t.at, t.height, t.wide(), t.stroke, t.angle, t.mirror);
                 let (x, y) = frame_pt(at);
                 out.push(
                     node("gr_text")

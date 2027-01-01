@@ -169,7 +169,7 @@ def part_point(prj, sheet):
     return f"{(at['x'] + pin['x']) / NM_PER_MIL:.0f},{(at['y'] + pin['y']) / NM_PER_MIL:.0f}"
 
 
-def commands(build, prj, steps, work):
+def commands(prj, steps, work):
     """Run command steps [(name, {command, params})] and return each name's mean ms."""
     return {name: sum(v) / len(v) for name, v in sch_bench.run(prj, steps, 1, work).items()}
 
@@ -202,11 +202,11 @@ def measure(build, boards, sheet, work):
     # The command line steps run through the other two scripts, which pass on our own environment.
     os.environ.update(build.env())
     sch_bench.CLI = build.cli
-    edits = commands(build, large, sch_bench.script(index, sch_bench.items(large, name), work / "saved"), work)
+    edits = commands(large, sch_bench.script(index, sch_bench.items(large, name), work / "saved"), work)
     for step in ("place wire", "drag part, wires follow", "undo", "compile", "ERC", "save"):
         out[f"Schematic: {step}"] = edits[step]
     steps = [("repour", "pcb.pour.repour", {}), ("DRC", "pcb.drc", {}), ("KiCad", "export.kicad", {"dir": str(build.work / "kicad")})]
-    board = commands(build, dense, [(step, {"command": c, "params": p}) for step, c, p in steps], work)
+    board = commands(dense, [(step, {"command": c, "params": p}) for step, c, p in steps], work)
     out["Board: repour"], out["Board: DRC"], out["Export to KiCad"] = board["repour"], board["DRC"], board["KiCad"]
     ok, secs, mb, _ = bench.timed([build.cli, "convert", str(source("large")), str(build.work / "import"), "--overwrite"])
     if not ok:

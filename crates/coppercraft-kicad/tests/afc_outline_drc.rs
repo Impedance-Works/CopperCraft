@@ -117,7 +117,6 @@ fn public_altium_afc_v4_dune_outline_has_no_invalid_outline_in_kicad() {
     let counts = outline_counts(&report, &s.project.boards[0]);
     let drawn = counts.line_edges + counts.arc_edges + counts.circle_edges;
     assert!(drawn > 0, "the imported board has no outline edges: {counts}");
-    std::fs::remove_dir_all(&dir).ok();
     eprintln!("public AFC outline: {counts}");
     assert_eq!(counts.invalid_outline, 0, "public AFC outline: {counts}");
 }

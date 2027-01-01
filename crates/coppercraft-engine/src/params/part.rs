@@ -6,7 +6,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
     match id {
         "part.footprint.use" => Some(const { &[
             p("part", Kind::Text, true, "Part id to link the footprint to."),
-            p("from", Kind::Text, true, "Part id, footprint name, .kicad_mod file, or \"\" for no footprint."),
+            p("from", Kind::Text, true, "Part id, footprint name, .kicad_mod file (over 1 GB is refused before reading), or \"\" for no footprint."),
             p("library", Kind::Text, false, "Library that holds the named footprint; default search all libraries."),
         ] }),
         "part.search.supplier" => Some(const { &[
@@ -318,8 +318,8 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("copy", Kind::Yes, false, "Copy a model outside the library folder into the library; default true."),
         ] }),
         "part.create" => Some(const { &[
-            p("symbol", Kind::Text, true, "KiCad symbol as \"/path/Device.kicad_sym:R\" or a library part id."),
-            p("footprint", Kind::Text, true, "A .kicad_mod file or a library part id."),
+            p("symbol", Kind::Text, true, "KiCad symbol as \"/path/Device.kicad_sym:R\" or a library part id; files over 1 GB are refused before reading."),
+            p("footprint", Kind::Text, true, "A .kicad_mod file (over 1 GB is refused before reading) or a library part id."),
             p("id", Kind::Text, false, "New part id; default from the symbol."),
             p("mpn", Kind::Text, false, "Manufacturer part number; default from the imported part."),
             p("manufacturer", Kind::Text, false, "Manufacturer name; default from the imported part."),

@@ -90,6 +90,22 @@ fn unit(a: V) -> V {
     [a[0] / l, a[1] / l, a[2] / l]
 }
 
+/// Whether a piece has no thickness (a flat sheet, two triangles): then it is no solid.
+fn flat(m: &cad_mesh::Mesh, tris: impl Iterator<Item = [u32; 3]>) -> bool {
+    let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+    for t in tris {
+        for i in t {
+            let p = m.positions[i as usize];
+            let p = [p.x, p.y, p.z];
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+    }
+    (0..3).any(|k| hi[k] - lo[k] < 1e-4)
+}
+
 /// A mesh as one solid per connected piece (triangles that share a point): a shell with two
 /// separate pieces in it is read by CAD kernels as a solid with a void, with a negative volume.
 fn solid_breps(d: &mut Data<'_>, name: &str, m: &cad_mesh::Mesh) -> Vec<usize> {
@@ -109,6 +125,24 @@ fn solid_breps(d: &mut Data<'_>, name: &str, m: &cad_mesh::Mesh) -> Vec<usize> {
         let c = find(&mut root, c);
         root[c] = a;
     }
+    // Almost every mesh is one piece: keep only the indices then, not a copy of its triangles.
+    let mut only: Option<usize> = None;
+    let mut several = false;
+    for t in &m.triangles {
+        let r = find(&mut root, pt[t[0] as usize]);
+        if only.is_some_and(|o| o != r) {
+            several = true;
+            break;
+        }
+        only = Some(r);
+    }
+    if !several {
+        drop((id, pt, root));
+        if m.triangles.is_empty() || flat(m, m.triangles.iter().copied()) {
+            return vec![];
+        }
+        return solid_brep_of(d, name, m).into_iter().collect();
+    }
     let mut groups: Vec<(usize, Vec<[u32; 3]>)> = vec![];
     let mut slot: HashMap<usize, usize> = HashMap::new();
     for t in &m.triangles {
@@ -116,29 +150,11 @@ fn solid_breps(d: &mut Data<'_>, name: &str, m: &cad_mesh::Mesh) -> Vec<usize> {
         let g = *slot.entry(r).or_insert_with(|| { groups.push((r, vec![])); groups.len() - 1 });
         groups[g].1.push(*t);
     }
-    // A piece with no thickness (a flat sheet, two triangles) is no solid.
-    let flat = |pts: &mut dyn Iterator<Item = &[f64; 3]>| {
-        let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
-        for p in pts {
-            for k in 0..3 {
-                lo[k] = lo[k].min(p[k]);
-                hi[k] = hi[k].max(p[k]);
-            }
-        }
-        (0..3).any(|k| hi[k] - lo[k] < 1e-4)
-    };
-    if groups.len() <= 1 {
-        let corners: Vec<[f64; 3]> = m.triangles.iter().flatten().map(|&i| { let p = m.positions[i as usize]; [p.x, p.y, p.z] }).collect();
-        if corners.is_empty() || flat(&mut corners.iter()) {
-            return vec![];
-        }
-        return solid_brep_of(d, name, m).into_iter().collect();
-    }
+    drop((id, pt, root, slot));
     groups
         .into_iter()
         .filter_map(|(_, tris)| {
-            let corners: Vec<[f64; 3]> = tris.iter().flatten().map(|&i| { let p = m.positions[i as usize]; [p.x, p.y, p.z] }).collect();
-            if flat(&mut corners.iter()) {
+            if flat(m, tris.iter().copied()) {
                 return None;
             }
             let mut sub = cad_mesh::Mesh::default();
@@ -172,6 +188,7 @@ fn solid_brep_of(d: &mut Data<'_>, name: &str, m: &cad_mesh::Mesh) -> Option<usi
         });
         corner.push(i);
     }
+    drop(welded);
     // The triangles with an area, each with its plane.
     let mut tris: Vec<[usize; 3]> = vec![];
     let mut planes: Vec<V> = vec![];
@@ -190,6 +207,7 @@ fn solid_brep_of(d: &mut Data<'_>, name: &str, m: &cad_mesh::Mesh) -> Option<usi
         planes.push(nu);
         tris.push(c);
     }
+    drop(corner);
     if tris.is_empty() {
         return None;
     }
@@ -224,6 +242,7 @@ fn solid_brep_of(d: &mut Data<'_>, name: &str, m: &cad_mesh::Mesh) -> Option<usi
         }
         regions.push(members);
     }
+    drop(keys);
 
     let mut vertex: HashMap<usize, usize> = HashMap::new();
     let mut edge: HashMap<(usize, usize), usize> = HashMap::new();
@@ -388,6 +407,55 @@ fn rigid(a: &[V], b: &[V]) -> Option<[V; 3]> {
     a.iter().zip(b).all(|(p, q)| len(sub(moved(*p), *q)) < 1e-4).then_some([shift, unit(ez), unit(ex)])
 }
 
+/// Parts that are rotated and moved copies of each other (the same footprint or model, as the
+/// resistors of one size are) are written once and placed: a map from each copy to the first one
+/// and its placement. Points of a part are only copied when another part may copy it.
+fn find_twins(pieces: &[coppercraft_3d::Piece], bodies: &[coppercraft_3d::BodyInfo], board: &coppercraft_model::pcb::Board) -> HashMap<usize, (usize, [V; 3])> {
+    let mut shape: Vec<Vec<usize>> = vec![vec![]; bodies.len()];
+    let mut at: Vec<Vec<usize>> = vec![vec![]; bodies.len()];
+    for (k, p) in pieces.iter().enumerate() {
+        if let What::Body(i) = p.what {
+            shape[i].push(p.mesh.positions.len());
+            at[i].push(k);
+        }
+    }
+    let points_of = |i: usize| {
+        let mut out: Vec<V> = vec![];
+        for &k in &at[i] {
+            let m = pieces[k].world();
+            out.extend(m.positions.iter().map(|q| [q.x, q.y, q.z]));
+        }
+        out
+    };
+    let mut points: Vec<Option<Vec<V>>> = vec![None; bodies.len()];
+    let mut firsts: Vec<usize> = vec![];
+    let mut placed: HashMap<usize, (usize, [V; 3])> = HashMap::new();
+    for i in 0..bodies.len() {
+        let kind = board.components.get(i).map(|c| c.footprint.name.as_str());
+        let same = |r: usize| kind.is_some() && board.components.get(r).map(|c| c.footprint.name.as_str()) == kind && shape[r] == shape[i];
+        let pts = firsts.iter().any(|&r| same(r)).then(|| points_of(i));
+        let twin = firsts.iter().find_map(|&r| {
+            if !same(r) {
+                return None;
+            }
+            let rp = points[r].get_or_insert_with(|| points_of(r));
+            rigid(rp.as_slice(), pts.as_deref()?).map(|pl| (r, pl))
+        });
+        match twin {
+            Some(t) => {
+                placed.insert(i, t);
+            }
+            None => {
+                firsts.push(i);
+                if let Some(p) = pts {
+                    points[i] = Some(p);
+                }
+            }
+        }
+    }
+    placed
+}
+
 /// The whole file as text, for the tests here, which read it back.
 #[cfg(test)]
 pub(crate) fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, warnings: &mut Vec<String>) -> Result<String, String> {
@@ -460,10 +528,14 @@ pub fn write_to(project: &Project, bi: usize, variant: Option<&str>, when: &str,
     rows.say(false, warnings);
     let mut fitted = rows.by_index().into_iter().map(|l| l.fitted);
     board.components.retain(|_| fitted.next().unwrap_or(true));
+    drop(fitted);
+    drop(rows);
     if board.outline.is_empty() {
         return Err(refused("the board has no outline, so there is no board body to export (draw a board shape first)"));
     }
-    let b3 = coppercraft_3d::build(&board, models);
+    let coppercraft_3d::Board3d { mut pieces, bodies, .. } = coppercraft_3d::build(&board, models);
+    // Only the laminate and the part bodies are written: let the copper, mask and silk go.
+    pieces.retain(|p| !matches!(p.what, What::Board(m) if m != Material::Core));
 
     let name = if project.name.is_empty() { board.name.as_str() } else { project.name.as_str() };
     let mut d = Data { out, n: 0, shared: HashMap::new(), hashers: Default::default(), bytes: 0, solids: 0, failed: None };
@@ -472,41 +544,18 @@ pub fn write_to(project: &Project, bi: usize, variant: Option<&str>, when: &str,
         text(name),
         text(when)
     ));
-    // Parts that are rotated and moved copies of each other (the same footprint or model, as the
-    // resistors of one size are) are written once and placed: a mapped item for each occurrence.
-    let mut points: Vec<Vec<V>> = vec![vec![]; b3.bodies.len()];
-    let mut shape: Vec<Vec<usize>> = vec![vec![]; b3.bodies.len()];
-    for p in &b3.pieces {
-        if let What::Body(i) = p.what {
-            let m = p.world();
-            points[i].extend(m.positions.iter().map(|q| [q.x, q.y, q.z]));
-            shape[i].push(m.positions.len());
-        }
-    }
-    let mut firsts: Vec<usize> = vec![];
-    let mut placed: HashMap<usize, (usize, [V; 3])> = HashMap::new();
-    for i in 0..b3.bodies.len() {
-        let kind = board.components.get(i).map(|c| c.footprint.name.as_str());
-        let twin = firsts.iter().find_map(|&r| (kind.is_some() && board.components.get(r).map(|c| c.footprint.name.as_str()) == kind && shape[r] == shape[i]).then(|| rigid(&points[r], &points[i]).map(|pl| (r, pl))).flatten());
-        match twin {
-            Some(t) => {
-                placed.insert(i, t);
-            }
-            None => firsts.push(i),
-        }
-    }
-    drop((points, shape));
+    let placed = find_twins(&pieces, &bodies, &board);
     let mut solids: Vec<(usize, (u8, u8, u8), bool)> = vec![];
     let mut source: HashMap<usize, Vec<usize>> = HashMap::new();
     let mut board_body = false;
     let mut generated = 0;
-    for p in &b3.pieces {
+    for p in pieces {
         let name = match p.what {
             // The laminate carries the holes and slots; the mask, copper and silk are
             // coatings thinner than a STEP viewer can show, and the plating is open tubes.
             What::Board(Material::Core) => "Board".to_string(),
             What::Board(_) => continue,
-            What::Body(i) => b3.bodies[i].designator.clone(),
+            What::Body(i) => bodies[i].designator.clone(),
         };
         if let What::Body(i) = p.what
             && placed.contains_key(&i)
@@ -524,7 +573,7 @@ pub fn write_to(project: &Project, bi: usize, variant: Option<&str>, when: &str,
             }
         }
     }
-    for i in &b3.bodies {
+    for i in &bodies {
         if matches!(i.source, Source::Generated { .. }) {
             generated += 1;
         }
@@ -535,7 +584,7 @@ pub fn write_to(project: &Project, bi: usize, variant: Option<&str>, when: &str,
     if generated > 0 {
         warnings.push(format!("{generated} component bodies are built from their footprints (no 3D model was available for them)"));
     }
-    for (i, c) in b3.bodies.iter().zip(board.components.iter()).filter(|(i, _)| i.unread > 0 && matches!(i.source, Source::Model(_))) {
+    for (i, c) in bodies.iter().zip(board.components.iter()).filter(|(i, _)| i.unread > 0 && matches!(i.source, Source::Model(_))) {
         warnings.push(format!("{} (footprint {}): {} of its 3D models could not be read and are left out; set the folder variable its path names, or attach a STEP file to the part (part.model.set)", i.designator, c.footprint.name, i.unread));
     }
 
@@ -579,7 +628,7 @@ pub fn write_to(project: &Project, bi: usize, variant: Option<&str>, when: &str,
         let src = d.add(&format!("ADVANCED_BREP_SHAPE_REPRESENTATION('',({}),#{ctx})", refs(&inside)));
         let map = d.add(&format!("REPRESENTATION_MAP(#{axis},#{src})"));
         for (i, at) in members {
-            items.push(d.add(&format!("MAPPED_ITEM('{}',#{map},#{at})", text(&b3.bodies[i].designator))));
+            items.push(d.add(&format!("MAPPED_ITEM('{}',#{map},#{at})", text(&bodies[i].designator))));
         }
     }
     let rep = d.add(&format!("ADVANCED_BREP_SHAPE_REPRESENTATION('',({}),#{ctx})", refs(&items)));

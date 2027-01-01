@@ -108,7 +108,7 @@ fn look(canvas: Rect, free: Rect, centre: Pos2, zoom: f32, parts: &[Rect], force
         [one] => shown(one) && on_screen(one).size().max_elem() >= SMALL,
         several => several.iter().any(shown),
     };
-    if parts.is_empty() || seen && !force {
+    if seen && !force {
         return None;
     }
     let all = parts.iter().copied().reduce(Rect::union)?;
