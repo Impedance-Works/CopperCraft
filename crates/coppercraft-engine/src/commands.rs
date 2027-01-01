@@ -166,7 +166,7 @@ mod edit2;
 pub use edit2::unannotated;
 mod imported;
 mod kicad;
-mod kicad_keep;
+pub mod kicad_keep;
 mod save_kicad;
 mod staged;
 mod find;

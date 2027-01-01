@@ -23,6 +23,7 @@ const HELP: &str = concat!("coppercraft-cli <command>
   netlist <project>          the schematic's nets
   convert <x.PrjPcb|x.SchDoc|x.PcbDoc|x.kicad_pro|x.kicad_pcb|x.kicad_sch> <out-dir> [--overwrite]
         import an Altium or KiCad design and write it as a .ccprj project in <out-dir>
+        (a KiCad design keeps its KiCad files beside the project for a later export)
   lib import-kicad <symbols.kicad_sym> <footprints.pretty>... [--out <library.cclib>] [--only <name>]... [--footprint <name>]
         convert a KiCad symbol library and its footprint folders into one unverified .cclib file
         (--out defaults to ./<symbol library name>.cclib; --only picks symbols by name; --footprint forces one footprint)
@@ -250,6 +251,10 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             let first_copies = coppercraft_engine::altium_kept::first_copies(&to);
             let uncopied = coppercraft_engine::altium_kept::before_save(&mut s, &to);
             let written = save(&s.project, std::path::Path::new(out)).map_err(|e| format!("{out}: {e}"))?;
+            s.path = Some(written.clone());
+            let mut kept = json!({});
+            coppercraft_engine::commands::kicad_keep::after_save(&s, None, &mut kept);
+            warnings(&kept);
             // The project does not say which folder of this computer it came from.
             if let Some(Err(e)) = s.project.altium.as_ref().map(|l| l.remember(&coppercraft_engine::altium_originals(), &written)) {
                 eprintln!("warning: where the Altium files are could not be kept ({e}): give project.find_altium that place as `source`");
