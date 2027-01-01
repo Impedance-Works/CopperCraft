@@ -48,8 +48,8 @@ pub fn touching_nets(b: &pcb::Board, at: Point, diameter: Coord) -> Vec<pcb::Net
                 return hit.then_some(p.net.or(net)).flatten();
             }
             pcb::Kind::Fill { layer, a, b, angle } => layer.is_copper() && touches_ring(at, &fill_ring(*a, *b, *angle), r),
-            pcb::Kind::Region { layer, polygon, .. } => layer.is_copper() && (polygon.contains(at) || touches_edge(at, &polygon.outline, r) || polygon.holes.iter().any(|h| touches_edge(at, h, r))),
-            pcb::Kind::Pour(p) => return p.fill.iter().any(|f| f.contains(at)).then_some(p.net).flatten(),
+            pcb::Kind::Region { layer, polygon, kind: pcb::RegionKind::Copper | pcb::RegionKind::Teardrop } => layer.is_copper() && (polygon.contains(at) || touches_edge(at, &polygon.outline, r) || polygon.holes.iter().any(|h| touches_edge(at, h, r))),
+            pcb::Kind::Pour(p) => return (p.layer.is_copper() && p.fill.iter().any(|f| f.contains(at))).then_some(p.net).flatten(),
             _ => false,
         };
         if hit { net } else { None }
@@ -144,6 +144,17 @@ mod tests {
         s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["10.2mm", "5mm"], ["12mm", "5mm"]], "width": "0.25mm", "net": "GND"})).unwrap();
         let e = s.run("pcb.place.via", json!({"board": 0, "at": ["10.2mm", "5mm"], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap_err().to_string();
         assert!(e.contains("touches VIN and GND") && e.contains("pass \"net\""), "{e}");
+    }
+
+    #[test]
+    fn a_via_does_not_join_a_keepout_region() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["0mm", "5mm"], ["10mm", "5mm"]], "width": "0.25mm", "net": "VIN"})).unwrap();
+        s.run("pcb.place.region", json!({"board": 0, "kind": "keepout", "layer": 1, "points": [["2mm", "2mm"], ["8mm", "2mm"], ["8mm", "8mm"], ["2mm", "8mm"]], "net": "GND"})).unwrap();
+        let b = &s.project.boards[0];
+        let vin = b.nets.iter().position(|n| n.name == "VIN").map(|i| pcb::NetId(i as u32)).unwrap();
+        assert_eq!(super::touching_nets(b, pt(mm(5.0), mm(5.0)), mm(0.6)), [vin]);
     }
 
     #[test]

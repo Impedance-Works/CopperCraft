@@ -6,7 +6,7 @@
 
 use super::dialog::{Part, Popup, Size, button, main_button};
 use super::Shell;
-use super::panels::footprint_preview;
+use super::panels::{footprint_preview, pick_rows};
 use egui::vec2;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -202,18 +202,7 @@ impl Shell {
                                     if bad { ui.colored_label(err, status) } else { ui.label(status) };
                                     ui.end_row();
                                     if hit {
-                                        if mods.shift && let Some(a) = m.anchor.as_ref().and_then(|anchor| rows.iter().position(|row| &row.designator == anchor)) {
-                                            let (lo, hi) = (a.min(i), a.max(i));
-                                            m.sel.extend(rows[lo..=hi].iter().map(|r| r.designator.clone()));
-                                        } else if mods.command || mods.ctrl {
-                                            if !m.sel.remove(&r.designator) {
-                                                m.sel.insert(r.designator.clone());
-                                            }
-                                            m.anchor = Some(r.designator.clone());
-                                        } else {
-                                            m.sel = [r.designator.clone()].into();
-                                            m.anchor = Some(r.designator.clone());
-                                        }
+                                        pick_rows(&mut m.sel, &mut m.anchor, rows.len(), |j| rows[j].designator.clone(), i, mods);
                                     }
                                 }
                             });

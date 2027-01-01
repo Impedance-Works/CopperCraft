@@ -2,6 +2,8 @@
 
 **Save and output.** `project.save {"path": "led.ccprj"}`, then `export.gerbers {"board": 0, "dir": "gerbers"}` or
  `outjob.run {"board": 0}` (Gerbers, drill, job file, readme and fab drawing PDF zipped; BOM, pick-and-place and assembly drawing PDF; schematic PDF; `dir` defaults to the saved project's Project Outputs folder). With more than one board or panel in the project, each output folder and zip gets the board's name added.
+ In the desktop app, File > Fabrication Outputs > Gerber X2 Files opens the export preview for these Gerber X2 layers and
+ drill files only, into the project's output folder; Gerber Files there runs the whole default Export Set.
  Blind and buried vias are drilled from their own files (`<board>-L1-L2.drl`, IPC-2581 layer `Drill_L1-L2`), never in
  the PTH file. They cost more and not every fab offers them: use through vias unless the design needs them.
  A via on a layer the stack does not have refuses the Gerber, drill, IPC-2581 and KiCad exports and names the via:
@@ -22,7 +24,9 @@
  `pcb.tools.polygon_pours.repour_modified {"board": 0}` (Tools > Polygon Pours > Repour Modified) fixes it and leaves the others as
  they are. Repouring every pour of an imported board can give copper that differs from Altium's.
  The fab exports and export sets warn, in `warnings`, of text and footprint objects drawn on an internal plane from Altium: they are
- copper in these files, while Altium cuts them out of the plane. They also say how many nets are still open, and name a few.
+ copper in these files, while Altium cuts them out of the plane. They first warn of any short circuits: how many places, and the first few as
+ `NET_A and NET_B at U1.3 / item 17`, then say how many nets are still open and name a few. Waived shorts, net ties and shorts a ShortCircuit rule allows are not named.
+ A board made from these files has the shorted nets joined: run `pcb.drc`, fix them, then make the files again.
  A board with what an Altium import could not hold (`import_loss` in pcb.drc), waived or not, is refused, writing nothing,
  unless given `export_anyway: true`; then `warnings` repeats it, as `export.kicad` does too: do not order that board from these files.
  Coordinates are relative to the board's user origin (Edit > Origin > Set, imported from Altium),

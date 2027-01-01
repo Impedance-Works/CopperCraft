@@ -77,8 +77,9 @@ impl Shell {
         }
         if symbol {
             p = self.pe_unit(part, p);
-        } else if tool.line() {
-            p["layer"] = json!(if tool == PeTool::Courtyard { "courtyard" } else { "silk" });
+        } else {
+            let layer = if tool == PeTool::Courtyard { "courtyard".into() } else { self.pe_layer() };
+            p["layer"] = json!(layer);
         }
         let made = self.pe_run(if symbol { "part.shape.add" } else { "part.graphic.add" }, p);
         if tool.line() {
@@ -144,6 +145,17 @@ mod tests {
             drag(&mut s, pt(0, 0), pt(2_000_000, 1_000_000));
             assert_eq!(s.pe_active().unwrap().0.footprint.items.len(), n + 1, "{tool}");
         }
+    }
+
+    #[test]
+    fn the_courtyard_tool_draws_on_the_courtyard_layer() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.dispatch("app.new.library.pcb_library");
+        s.dispatch("part.tool.courtyard");
+        drag(&mut s, pt(0, 0), pt(2_000_000, 1_000_000));
+        let p = s.pe_active().unwrap().0;
+        assert!(!p.footprint.items.is_empty());
+        assert!(p.footprint.items.iter().all(|i| matches!(&i.kind, pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } if *layer == pcb::Layer::COURTYARD)), "{:?}", p.footprint.items);
     }
 
     #[test]

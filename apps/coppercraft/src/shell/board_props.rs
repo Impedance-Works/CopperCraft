@@ -103,8 +103,9 @@ pub fn step() -> Coord {
 }
 
 impl Snap {
-    /// The pad, via or track end `raw` snaps onto: within its half size, the pick tolerance or the
-    /// snap distance, nearest first, on the layers `seen` lets through. None with Snap To Objects off.
+    /// The pad, via or track end `raw` snaps onto: one under the pointer first, else within the
+    /// pick tolerance or snap distance, nearest first, on the layers `seen` lets through. None with
+    /// Snap To Objects off.
     pub fn object(&self, b: &pcb::Board, raw: Point, tol: Coord, seen: &dyn Fn(pcb::Layer) -> bool) -> Option<(Point, Option<pcb::NetId>)> {
         self.object_but(b, raw, tol, &[], seen)
     }
@@ -149,7 +150,7 @@ impl Snap {
                 _ => {}
             }
         }
-        all.into_iter().filter(|(c, half, _)| near(*c, *half)).min_by_key(|(c, _, _)| raw.distance(*c) as i64).map(|(c, _, n)| (c, n))
+        all.into_iter().filter(|(c, half, _)| near(*c, *half)).min_by_key(|(c, half, _)| (raw.distance(*c) > *half as f64, raw.distance(*c) as i64)).map(|(c, _, n)| (c, n))
     }
 
     /// Where a point on no object goes: the grid point (Snap To Grids).

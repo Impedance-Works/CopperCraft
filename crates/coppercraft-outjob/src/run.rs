@@ -115,9 +115,9 @@ fn options(s: &GerberSettings) -> Options {
 type DrawnBoard = (usize, GerberSettings, Rc<Vec<Plot>>);
 
 /// The Gerber and drill files of a run, each board drawn once for all outputs with the same
-/// settings, and the open nets of each board, looked for once.
+/// settings, and the fab warnings of each board, looked for once.
 #[derive(Default)]
-struct Drawn(RefCell<Vec<DrawnBoard>>, RefCell<std::collections::BTreeMap<usize, Option<String>>>);
+struct Drawn(RefCell<Vec<DrawnBoard>>, RefCell<std::collections::BTreeMap<usize, Vec<String>>>);
 
 impl Drawn {
     fn of(&self, board: &Board, bi: usize, s: &GerberSettings) -> Rc<Vec<Plot>> {
@@ -207,8 +207,9 @@ impl Drop for Spool {
     }
 }
 
-/// Says which nets of a board are still open, if any: found by the caller, as `Made` is.
-pub type OpenNets<'a> = dyn Fn(&Board) -> Option<String> + 'a;
+/// The warnings a board's fab files carry: its short circuits and open nets, found by the caller,
+/// as `Made` is.
+pub type OpenNets<'a> = dyn Fn(&Board) -> Vec<String> + 'a;
 
 fn generate(out: &Output, project: &Project, board_index: Option<usize>, variant: Option<&str>, ctx: &Ctx, warnings: &mut Vec<String>, made: &Made) -> Result<Vec<(String, Content)>> {
     let bi = board_index.unwrap_or(0);
@@ -446,10 +447,10 @@ fn write_container(c: &Container, folder: &Path, generated: Vec<Generated>) -> R
 
 /// Run the job's enabled outputs for one board. `only` limits the run to the container or
 /// output of that name. An enabled output that is not implemented yet fails with
-/// [`Error::Soon`] before anything is written for it. No check reports are made and open nets are
-/// not looked for: commands use [`run_with`].
+/// [`Error::Soon`] before anything is written for it. No check reports are made and fab warnings
+/// are not looked for: commands use [`run_with`].
 pub fn run(job: &OutJob, project: &Project, board_index: usize, out_root: &Path, only: Option<&str>) -> Result<Report> {
-    run_with(job, project, board_index, out_root, only, &|_, _| None, &|_| None)
+    run_with(job, project, board_index, out_root, only, &|_, _| None, &|_| Vec::new())
 }
 
 /// Refuse a variant that is gone, which is never built as the base design.
@@ -458,7 +459,7 @@ pub fn variants_exist(job: &OutJob, project: &Project, only: Option<&str>) -> Re
     job.variant.as_deref().into_iter().chain(named).try_for_each(|v| crate::rows::variant_named(project, Some(v)).map(drop))
 }
 
-/// [`run`], with `made` making the check reports and `open` finding the nets the fab outputs warn of.
+/// [`run`], with `made` making the check reports and `open` finding what the fab outputs warn of.
 pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &Path, only: Option<&str>, made: &Made, open: &OpenNets) -> Result<Report> {
     if let Some(want) = only {
         let names: Vec<&str> = job.containers.iter().flat_map(|c| std::iter::once(c.name.as_str()).chain(c.outputs.iter().map(|o| o.name.as_str()))).collect();
@@ -580,7 +581,7 @@ mod tests {
     #[test]
     fn an_empty_file_template_falls_back_to_the_expanded_default_name() {
         let drawn = Drawn::default();
-        let open = |_: &Board| None;
+        let open = |_: &Board| Vec::<String>::new();
         let ctx = Ctx { project: "Board", board: "Board", variant: "", date: "2026-12-29".into(), drawn: &drawn, beside: vec![], open: &open, spool_in: Path::new("") };
         assert_eq!(file_name("{variant}", "{project}-BOM.csv", &ctx), "Board-BOM.csv");
         assert_eq!(file_name("/", "{project}-BOM.csv", &ctx), "Board-BOM.csv");
@@ -590,7 +591,7 @@ mod tests {
     #[test]
     fn a_file_template_that_expands_to_nothing_uses_the_expanded_default() {
         let drawn = Drawn::default();
-        let open = |_: &Board| None;
+        let open = |_: &Board| Vec::<String>::new();
         let ctx = Ctx { project: "Board", board: "Board", variant: "", date: "2026-12-29".into(), drawn: &drawn, beside: vec![], open: &open, spool_in: Path::new("") };
         assert_eq!(file_name("{variant}", "{project}-BOM.csv", &ctx), "Board-BOM.csv");
         assert_eq!(file_name("/", "{project}-BOM.csv", &ctx), "Board-BOM.csv");

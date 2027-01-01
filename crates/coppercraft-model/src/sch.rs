@@ -31,6 +31,12 @@ impl Sheet {
         use crate::frame::{NEW, Orientation, PAPERS, paper_size};
         Sheet { id, name: name.into(), file, size: paper_size(&PAPERS[0], Orientation::Landscape), template: NEW.into(), ..Default::default() }
     }
+    /// Whether the sheet came from an Altium or KiCad file, told from what a saved project already
+    /// holds: the Altium importer's revision, or an object's origin in either program's file. A
+    /// sheet made in CopperCraft has neither.
+    pub fn is_imported(&self) -> bool {
+        self.imported > 0 || self.items.iter().any(|i| i.origin.as_ref().is_some_and(|o| o.is_altium() || o.is_kicad()))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]

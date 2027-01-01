@@ -4,6 +4,7 @@ use super::*;
 
 impl Shell {
     pub(super) fn status_bar(&mut self, ui: &mut egui::Ui) {
+        self.age_notice(ui.ctx());
         self.drop_old_layer_notice();
         if self.home.active {
             ui.horizontal(|ui| {
@@ -41,20 +42,17 @@ impl Shell {
                 ui.separator();
                 ui.monospace(format!("Corner: {} (Shift+Space, Space)", self.route_posture()));
             }
-            if self.kind() == DocKind::Pcb
-                && !self.dr_is(self.active)
-                && !self.st_is(self.active)
-                && !self.bom_is(self.active)
-            {
-                if let Some(rats) = self.rats.lines() {
-                    ui.separator();
-                    ui.monospace(format!("Unrouted: {}", rats.len()));
-                }
+            let board_view = self.kind() == DocKind::Pcb && !self.dr_is(self.active) && !self.st_is(self.active) && !self.bom_is(self.active);
+            if board_view && let Some(rats) = self.rats.lines() {
+                ui.separator();
+                ui.monospace(format!("Unrouted: {}", rats.len()));
+            }
+            if self.kind() == DocKind::Pcb {
                 self.stale_pours_label(ui);
-                if self.pn.show.single {
-                    ui.separator();
-                    ui.monospace(format!("{} (Shift+S)", panels::SINGLE_MODES[self.pn.show.single_mode()]));
-                }
+            }
+            if board_view && self.pn.show.single {
+                ui.separator();
+                ui.monospace(format!("{} (Shift+S)", panels::SINGLE_MODES[self.pn.show.single_mode()]));
             }
             if self.kind() == DocKind::Pcb
                 && let Some(net) = &self.hover_net
@@ -86,6 +84,7 @@ impl Shell {
             return pointer::refuse_part(ui.ctx(), ui.clip_rect(), over_panel);
         }
         let kind = self.kind();
+        self.fp_own_layer();
         self.glide_keep(ui.ctx());
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         focus::take_keyboard(&resp);

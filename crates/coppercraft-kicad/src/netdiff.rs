@@ -12,9 +12,12 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The netlist with every sheet changed by `edit`, which must leave the items where they are.
-fn edited(d: &Design, edit: impl Fn(&mut Sheet)) -> Netlist {
+fn edited(d: &Design, edit: impl Fn(bool, &mut Sheet)) -> Netlist {
     let mut p = d.project.clone().into_owned();
-    p.sheets.iter_mut().for_each(|s| edit(s));
+    for s in p.sheets.iter_mut() {
+        let imported = s.is_imported();
+        edit(imported, s);
+    }
     netlist_of(&Design { project: Cow::Owned(p), instances: d.instances.clone(), issues: vec![], repeats: d.repeats.clone(), drawn: d.drawn.clone() })
 }
 
@@ -25,10 +28,9 @@ fn pin_name(p: &PinRef) -> String {
 /// One warning per kind of difference, naming the nets, pins and sheets.
 pub fn warnings(project: &Project, names: &HashMap<String, String>, apart: &[String]) -> Vec<String> {
     let kicad = |n: &str| names.get(n).cloned().unwrap_or_else(|| n.to_string());
-    let has = |f: &dyn Fn(&Kind) -> bool| project.sheets.iter().any(|s| s.items.iter().any(|i| f(&i.kind)));
     // A hidden pin that connects to a net other than its own name (Altium's Connect To).
-    let elsewhere = |p: &coppercraft_model::sch::Pin| p.power_net().is_some_and(|n| n != p.name);
-    let by_name = |p: &coppercraft_model::sch::Pin| p.hidden && p.electrical != PinType::Power && !elsewhere(p);
+    let elsewhere = |p: &coppercraft_model::sch::Pin, imported: bool| p.power_net_on(imported).is_some_and(|n| n != p.name);
+    let by_name = |p: &coppercraft_model::sch::Pin, imported: bool| p.power_net_on(imported).is_some() && p.electrical != PinType::Power && !elsewhere(p, imported);
     let design = expand(project);
     let ours = netlist_of(&design);
     let mut out = vec![];
@@ -44,17 +46,27 @@ pub fn warnings(project: &Project, names: &HashMap<String, String>, apart: &[Str
     say(powers, "power names (hidden power pins) kept to their own sheets by Strict Hierarchical scope, but KiCad joins them; rename them or join them here");
     say(joined, "the name of more than one net (a net label, port or power port on each), which KiCad joins into one; rename one of them");
 
-    let away: BTreeSet<String> = (project.sheets.iter().flat_map(|s| &s.items))
-        .filter_map(|i| if let Kind::Component(c) = &i.kind { Some(c) } else { None })
-        .flat_map(|c| c.symbol.pins.iter().filter(|p| elsewhere(p) && (p.part == 0 || p.part == c.part)).map(move |p| format!("{}.{} ({})", c.designator, p.number, p.power_net().unwrap_or_default())))
-        .collect();
+    let mut away: BTreeSet<String> = BTreeSet::new();
+    for sheet in &project.sheets {
+        let imported = sheet.is_imported();
+        for i in &sheet.items {
+            let Kind::Component(c) = &i.kind else { continue };
+            for p in c.symbol.pins.iter().filter(|p| elsewhere(p, imported) && (p.part == 0 || p.part == c.part)) {
+                away.insert(format!("{}.{} ({})", c.designator, p.number, p.power_net_on(imported).unwrap_or_default()));
+            }
+        }
+    }
     say(away.into_iter().collect(), "hidden pins connected to a net that is not their own name, which KiCad cannot do; show and wire them in KiCad");
 
-    if has(&|k| matches!(k, Kind::Component(c) if c.symbol.pins.iter().any(by_name))) {
-        let shown = edited(&design, |s| {
+    let has_by_name = project.sheets.iter().any(|s| {
+        let imported = s.is_imported();
+        s.items.iter().any(|i| matches!(&i.kind, Kind::Component(c) if c.symbol.pins.iter().any(|p| by_name(p, imported))))
+    });
+    if has_by_name {
+        let shown = edited(&design, |imported, s| {
             for i in &mut s.items {
                 if let Kind::Component(c) = &mut i.kind {
-                    c.symbol.pins.iter_mut().filter(|p| by_name(p)).for_each(|p| p.hidden = false);
+                    c.symbol.pins.iter_mut().filter(|p| by_name(p, imported)).for_each(|p| p.hidden = false);
                 }
             }
         });
@@ -67,14 +79,17 @@ pub fn warnings(project: &Project, names: &HashMap<String, String>, apart: &[Str
         let sizes: HashMap<&PinRef, (&str, usize)> = ours.nets.iter().flat_map(|n| n.pins.iter().map(|p| (p, (n.name.as_str(), n.pins.len())))).collect();
         let kept: HashMap<&str, usize> = shown.nets.iter().map(|n| (n.name.as_str(), n.pins.len())).collect();
         let mut lost: BTreeSet<String> = BTreeSet::new();
-        for i in design.project.sheets.iter().flat_map(|s| &s.items) {
-            let Kind::Component(c) = &i.kind else { continue };
-            for p in c.symbol.pins.iter().filter(|p| by_name(p) && (p.part == 0 || p.part == c.part)) {
-                let r = PinRef { designator: c.designator.clone(), pin: p.number.clone() };
-                let Some(&(net, size)) = sizes.get(&r) else { continue };
-                let now = left.get(&r).copied();
-                if now.map_or(1, |n| kept[n]) < size && !now.is_some_and(|n| named.contains(&(p.name.as_str(), n))) {
-                    lost.insert(format!("{} ({})", pin_name(&r), kicad(net)));
+        for sheet in &design.project.sheets {
+            let imported = sheet.is_imported();
+            for i in &sheet.items {
+                let Kind::Component(c) = &i.kind else { continue };
+                for p in c.symbol.pins.iter().filter(|p| by_name(p, imported) && (p.part == 0 || p.part == c.part)) {
+                    let r = PinRef { designator: c.designator.clone(), pin: p.number.clone() };
+                    let Some(&(net, size)) = sizes.get(&r) else { continue };
+                    let now = left.get(&r).copied();
+                    if now.map_or(1, |n| kept[n]) < size && !now.is_some_and(|n| named.contains(&(p.name.as_str(), n))) {
+                        lost.insert(format!("{} ({})", pin_name(&r), kicad(net)));
+                    }
                 }
             }
         }

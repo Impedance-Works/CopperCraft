@@ -21,6 +21,9 @@ pub(super) fn component(v: &mut View, c: &sch::Component, labels: (sch::LabelPla
         }
     }
     v.tint = sch::Style::default();
+    if c.symbol.pins.is_empty() && c.symbol.shapes.is_empty() {
+        shape(v, &sch::empty_symbol_shape(), &f);
+    }
     for pin in c.symbol.pins.iter().filter(|p| !p.hidden && (p.part == 0 || p.part == c.part)) {
         let (a, b) = (f(pin.at), f(pin.hot()));
         v.polyline(&[a, b], thin, PIN, 255, false);
