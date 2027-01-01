@@ -612,6 +612,32 @@ fn goes_around_as_far_with_arcs(mode: Mode) {
     assert!(round >= sharp, "{mode:?}: {round} of the places with arcs, {sharp} without");
 }
 
+/// A corner that had to stay sharp when the mode changed is kept by a click at the same place.
+#[test]
+fn a_click_keeps_a_corner_made_sharp_when_the_mode_changed() {
+    let b = board();
+    let opts = SteerOptions { mode: Mode::Ignore, corner: Corner::Arc45, arc_radius: Some(mm(4.0)), ..Default::default() };
+    let mut probe = steer(&b, opts.clone());
+    probe.move_to(p(25.0, 10.0));
+    probe.fix();
+    let shown = probe.move_to(p(25.0, 16.0));
+    let (Some(pa), Some(na)) = (shown.pos.arcs.first(), shown.neg.arcs.first()) else { panic!("no arc: {shown:?}") };
+    let (a, n) = (pa.arc.mid_point(), na.arc.mid_point());
+    let at = pt((a.x + n.x) / 2, (a.y + n.y) / 2);
+    let mut b = board();
+    add(&mut b, 2, Kind::Pad(Pad { name: "1".into(), at, angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(0.1), mm(0.1)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(2)) }));
+    let mut r = steer(&b, opts);
+    r.move_to(p(25.0, 10.0));
+    assert!(r.fix());
+    r.move_to(p(25.0, 16.0));
+    assert!(r.fix());
+    r.set_mode(Mode::Walkaround);
+    r.move_to(p(25.0, 16.0));
+    r.fix();
+    let done = applied(&b, &r.commit());
+    assert_eq!(breaks(&done), Vec::<String>::new());
+}
+
 #[test]
 fn walkaround_goes_as_far_with_arcs() {
     goes_around_as_far_with_arcs(Mode::Walkaround);
