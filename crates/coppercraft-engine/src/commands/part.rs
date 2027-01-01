@@ -194,6 +194,7 @@ fn next_number_by<'a>(names: impl Iterator<Item = &'a str>, step: i64) -> String
     next.max(0).to_string()
 }
 
+/// A pad as drawn. Whether its hole fits is for [`Stack::apply`], which knows the slot and the plating.
 fn make_pad(name: String, at: Point, size: Point, shape: Option<&str>, hole: Option<Coord>, angle: f64) -> Result<pcb::Pad> {
     if size.x <= 0 || size.y <= 0 {
         return Err(Error::Refused("pad size must be more than 0 both ways, such as [\"1mm\", \"1.5mm\"]".into()));
@@ -202,9 +203,6 @@ fn make_pad(name: String, at: Point, size: Point, shape: Option<&str>, hole: Opt
         return Err(Error::Refused(format!("a hole ({:.3} mm) must be more than 0; leave `hole` out or give 0 for a surface pad", h as f64 / 1e6)));
     }
     let hole = hole.filter(|h| *h > 0);
-    if let Some(h) = hole.filter(|h| *h > size.x.min(size.y)) {
-        return Err(Error::Refused(format!("a {:.2} mm hole does not fit in a {:.2} x {:.2} mm pad; make the pad bigger or the hole smaller", h as f64 / 1e6, size.x as f64 / 1e6, size.y as f64 / 1e6)));
-    }
     let shape = match shape {
         Some(s) => pad_shape(s)?,
         None if hole.is_some() => pcb::PadShape::Round,
