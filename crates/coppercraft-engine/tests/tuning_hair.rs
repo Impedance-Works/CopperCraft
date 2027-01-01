@@ -42,3 +42,19 @@ fn a_gap_the_rule_check_reports_is_refused_naming_the_partner() {
         assert_eq!(*board(&s), was);
     }
 }
+
+#[test]
+fn a_short_close_spot_is_not_blamed_for_a_target_out_of_reach() {
+    let mut s = session();
+    s.run("rules.set", json!({"board": 0, "name": "Clearance", "kind": "Clearance", "scope1": "All", "scope2": "All", "values": {"GAP": "0.15mm"}})).unwrap();
+    // D_N is too close over the first millimetre only; the long piece of D_P is clear of it.
+    for (a, b) in [((0.0, 0.0), (2.0, 0.0)), ((2.0, 0.0), (20.0, 0.0))] {
+        line(&mut s, "D_P", a, b);
+    }
+    for (a, b) in [((0.0, -0.348), (1.0, -0.348)), ((1.0, -0.348), (1.1, -0.35)), ((1.1, -0.35), (20.0, -0.35))] {
+        line(&mut s, "D_N", a, b);
+    }
+    assert!(!clashes(&mut s).is_empty());
+    let e = s.run("pcb.route.tune_length", json!({"net": "D_P", "target": "900mm"})).unwrap_err().to_string();
+    assert!(e.contains("only room for") && !e.contains("pair partner"), "{e}");
+}

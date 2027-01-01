@@ -488,32 +488,6 @@ pub fn tune_length_with(board: &Board, net: NetId, opts: &TuneOptions, form: &Pa
 
 /// [`tune_length_with`]; `size` is the advice about the size of the bumps when they do not fit.
 fn attempt(board: &Board, ix: &Index, net: NetId, opts: &TuneOptions, form: &PatternOptions, size: &str) -> Result<Tuned, Short> {
-    meanders(board, ix, net, opts, form, size).map_err(|e| match crowded(board, ix, net) {
-        // Its tracks are closer to the other half than they may be: no pattern can help.
-        Some(why) => Short { why, have: e.have },
-        None => e,
-    })
-}
-
-/// That the tracks of `net` run closer to its differential pair partner than the clearance rule
-/// allows, with both distances.
-fn crowded(board: &Board, ix: &Index, net: NetId) -> Option<String> {
-    let pair = coppercraft_drc::diff_pairs(board).into_iter().find(|p| p.pos == net || p.neg == net)?;
-    let mate = if pair.pos == net { pair.neg } else { pair.pos };
-    let info = |n, l| ix.world.info(board, ObjectKind::Track, Some(n), Some(l), None);
-    let capsule = |s: &Seg| Shape::capsule(s.a, s.b, s.width);
-    let theirs = segs(board, ix, mate);
-    let (have, want) = segs(board, ix, net).iter().flat_map(|a| theirs.iter().filter(|b| b.layer == a.layer).map(move |b| (a, b))).find_map(|(a, b)| {
-        let (have, want) = (distance(&capsule(a), &capsule(b)).0, ix.world.clearance(&info(net, a.layer), &info(mate, b.layer)) as f64);
-        (have + (ALLOWED as f64) < want).then_some((have, want))
-    })?;
-    let name = |n| board.net_name(n).unwrap_or("?");
-    let mm = |v: f64| format!("{:.4}mm", v / 1e6);
-    Some(format!("{} runs {} from {}, its pair partner, and the clearance rule asks for {}: move the two further apart first", name(net), mm(have), name(mate), mm(want)))
-}
-
-/// The meanders [`attempt`] draws.
-fn meanders(board: &Board, ix: &Index, net: NetId, opts: &TuneOptions, form: &PatternOptions, size: &str) -> Result<Tuned, Short> {
     form.check().map_err(|why| Short { why, have: None })?;
     let name = board.net_name(net).unwrap_or("?").to_string();
     let mm = |c: Coord| format!("{:.3}mm", c as f64 / 1e6);
@@ -533,7 +507,7 @@ fn meanders(board: &Board, ix: &Index, net: NetId, opts: &TuneOptions, form: &Pa
     let segs = segs(board, ix, net);
     if let Some(al) = opts.along {
         let s = segs.iter().find(|s| s.id == al.track).ok_or_else(|| format!("item {} is not a straight track of {name} (click a track of the net)", al.track.0))?;
-        let (k, paths) = along(board, ix, (s, net), None, need, (opts, form), al)?;
+        let (k, paths) = along(board, ix, (s, net), None, need, (opts, form), al).map_err(|why| crowded(board, ix, net, std::slice::from_ref(s)).unwrap_or(why))?;
         for (_, p) in paths {
             gained_into(&mut out, s, p, k);
         }
@@ -572,6 +546,14 @@ fn meanders(board: &Board, ix: &Index, net: NetId, opts: &TuneOptions, form: &Pa
             }
         }
     }
+    // Where every stretch that could take a bump is too close to the pair partner, that is why.
+    let takes = |s: &&Seg| {
+        let p = Pattern { both: form.both(opts.style), ..Pattern::new(opts, s.width as f64, 0.0) };
+        s.a.distance(s.b) - 2.0 * (p.u.max(p.amp) + s.width as f64) >= p.u
+    };
+    if let Some(why) = crowded(board, ix, net, parts.iter().filter(takes)) {
+        return Err(Short { why, have: Some(most) });
+    }
     if room {
         return Err(Short { why: format!("the meanders on {name} would break a clearance rule (give a smaller amplitude)"), have: Some(0.0) });
     }
@@ -583,6 +565,28 @@ fn meanders(board: &Board, ix: &Index, net: NetId, opts: &TuneOptions, form: &Pa
         joint.unwrap_or_default()
     );
     Err(Short { why, have: Some(most) })
+}
+
+/// That every one of `stretches` of `net` runs closer to its differential pair partner than the
+/// clearance rule allows, with both distances of the first.
+fn crowded<'a>(board: &Board, ix: &Index, net: NetId, stretches: impl IntoIterator<Item = &'a Seg>) -> Option<String> {
+    let pair = coppercraft_drc::diff_pairs(board).into_iter().find(|p| p.pos == net || p.neg == net)?;
+    let mate = if pair.pos == net { pair.neg } else { pair.pos };
+    let info = |n, l| ix.world.info(board, ObjectKind::Track, Some(n), Some(l), None);
+    let capsule = |s: &Seg| Shape::capsule(s.a, s.b, s.width);
+    let theirs = segs(board, ix, mate);
+    let mut first = None;
+    for a in stretches {
+        let near = theirs.iter().filter(|b| b.layer == a.layer).find_map(|b| {
+            let (have, want) = (distance(&capsule(a), &capsule(b)).0, ix.world.clearance(&info(net, a.layer), &info(mate, b.layer)) as f64);
+            (have + (ALLOWED as f64) < want).then_some((have, want))
+        })?;
+        first.get_or_insert(near);
+    }
+    let (have, want) = first?;
+    let name = |n| board.net_name(n).unwrap_or("?");
+    let mm = |v: f64| format!("{:.4}mm", v / 1e6);
+    Some(format!("{} runs {} from {}, its pair partner, and the clearance rule asks for {}: move the two further apart first", name(net), mm(have), name(mate), mm(want)))
 }
 
 /// Bumps on one stretch of track.
