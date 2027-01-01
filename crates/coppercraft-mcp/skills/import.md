@@ -42,4 +42,5 @@ its own net, is named in `warnings`: its copper is right as imported, but `pcb.p
 (`min_island_mm2` in the settings of `pcb.pour.set`; 0 keeps all), and the dead copper of a No Net polygon set to remove it. The smallest island goes back to Altium when exported, for new and edited pours. Internal planes have none, so they are filled from the plane rules, keeping
 every copper neck as Altium does (also on repour). `info` in the result lists notes that need no action, such as how many planes were filled.
 A hidden pin joins the net in its Altium Connect To setting (`hidden_net` on the pin), else the net of its own name.
+Sheets imported from Altium or KiCad keep that rule (told from what a saved project holds: `imported` above 0 on the sheet, the origin of one of its objects, or KiCad net scope). On a sheet made in CopperCraft, a hidden pin whose name is only digits, such as `1`, joins no net by its name, so `sch.erc` reports it unconnected unless it is marked no-connect.
 A project imported by an older version keeps the pin's own name: import it again to get the setting.
