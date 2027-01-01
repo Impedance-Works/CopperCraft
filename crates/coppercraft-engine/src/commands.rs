@@ -1185,7 +1185,7 @@ cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. `diameter` and `hole
         let b = board_mut(s, a.board)?;
         let bottom = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);
         let at = a.at.pt();
-        let probe = a.diameter.unwrap_or(coppercraft_route::preferred_via_for(b, None)).0;
+        let probe = a.diameter.map_or_else(|| coppercraft_route::preferred_via_for(b, None).diameter, |l| l.0);
         let net = match a.net {
             Some(n) if n.is_empty() => None,
             Some(n) => net_of(b, Some(n)),
