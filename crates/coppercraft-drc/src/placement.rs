@@ -100,7 +100,7 @@ impl Ctx<'_> {
 fn component_classes(e: &Expr, out: &mut Vec<String>) {
     match e {
         Expr::Call(Func::InComponentClass, args) => out.extend(args.first().filter(|a| !a.eq_ignore_ascii_case("All Components")).cloned()),
-        Expr::Cmp(property, _, Literal::Str(class)) if property.eq_ignore_ascii_case("ComponentClass") => out.push(class.clone()),
+        Expr::Cmp(property, _, Literal::Str(class)) if property.eq_ignore_ascii_case("ComponentClass") && !class.eq_ignore_ascii_case("All Components") => out.push(class.clone()),
         Expr::Not(a) => component_classes(a, out),
         Expr::And(a, b) | Expr::Or(a, b) | Expr::Xor(a, b) => {
             component_classes(a, out);
@@ -207,6 +207,17 @@ mod tests {
         assert!(v[0].starts_with("RoomDefinition (Room): R1 is not inside room Room"), "{}", v[0]);
         b.components[0].placement.at = pt(mm(5.0), mm(5.0));
         assert!(found(&b, Kind::Room).is_empty());
+    }
+
+    /// `All Components` is built in by either spelling, so it is never a missing class.
+    #[test]
+    fn all_components_by_property_is_a_built_in_class() {
+        for scope in ["ComponentClass = 'All Components'", "ComponentClass <> 'all components'"] {
+            let mut tall = Rule::new(RuleKind::Height, "Tall", 1);
+            tall.set_scope1(scope);
+            let v = found(&board(vec![tall]), Kind::UncheckedScope);
+            assert!(v.is_empty(), "{scope}: {v:?}");
+        }
     }
 
     /// InComponentClass scopes any rule kind, and reaches the pads of the class's parts.
