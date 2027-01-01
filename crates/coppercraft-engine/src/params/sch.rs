@@ -322,6 +322,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("sheet", Kind::Whole, true, "Sheet index."),
             p("id", Kind::Whole, true, "Object id of the sheet symbol."),
             p("entry", Kind::Text, true, "Name of the entry to move."),
+            p("index", Kind::Whole, false, "Zero-based index of the entry, for when two share the name; default the first with that name."),
             p("side", Kind::Choice(&["left", "right", "top", "bottom"]), true, "Side of the symbol the entry moves to."),
             p("offset", Kind::Length, true, "Distance from the symbol's top along a side, or from its left edge on top or bottom."),
         ] }),
@@ -329,6 +330,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("sheet", Kind::Whole, true, "Sheet index."),
             p("id", Kind::Whole, true, "Object id of the sheet symbol."),
             p("entry", Kind::Text, true, "Name of the entry to remove."),
+            p("index", Kind::Whole, false, "Zero-based index of the entry, for when two share the name; default the first with that name."),
         ] }),
         "sch.design.synchronize_sheet_entries_and_ports" => Some(const { &[
             p("sheet", Kind::Whole, false, "Sheet index to limit to."),

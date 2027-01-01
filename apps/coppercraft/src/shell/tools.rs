@@ -345,9 +345,9 @@ impl Shell {
                 return true;
             }
             "edit.delete" => {
-                let selected = self.selected_sheet_entry().map(|(sheet, symbol, _, _, entry)| (sheet, symbol, entry.name.clone()));
-                if let Some((sheet, symbol, name)) = selected {
-                    let p = json!({"sheet": sheet, "id": symbol, "entry": name});
+                let selected = self.selected_sheet_entry().map(|(sheet, symbol, index, _, entry)| (sheet, symbol, index, entry.name.clone()));
+                if let Some((sheet, symbol, index, name)) = selected {
+                    let p = json!({"sheet": sheet, "id": symbol, "entry": name, "index": index});
                     if self.engine("sch.sheet_entry.remove", p).is_some() {
                         self.st.selected_entry = None;
                     }

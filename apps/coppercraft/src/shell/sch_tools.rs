@@ -755,7 +755,7 @@ impl Shell {
 
     /// Show a dragged sheet entry at pointer point `now`, refusing a place another entry has.
     pub(super) fn entry_drag_preview(&mut self, now: Point) {
-        let Some((sheet, symbol, from, name)) = self.st.entry_drag.as_ref().map(|d| (d.sheet, d.symbol, d.from, d.name.clone())) else { return };
+        let Some((sheet, symbol, index, from, name)) = self.st.entry_drag.as_ref().map(|d| (d.sheet, d.symbol, d.index, d.from, d.name.clone())) else { return };
         self.opts.preview_plain = false;
         let Some((side, offset)) = self.entry_drag_spot(sheet, symbol, now) else {
             (self.drag_view, self.opts.drag_refused, self.opts.drag_feedback) = (None, None, None);
@@ -772,7 +772,7 @@ impl Shell {
         if self.opts.drag_refused.is_none() && self.drag_view.as_ref().is_some_and(|v| v.0 == key) {
             return;
         }
-        let params = json!({"sheet": sheet, "id": symbol, "entry": name, "side": side, "offset": offset});
+        let params = json!({"sheet": sheet, "id": symbol, "entry": name, "index": index, "side": side, "offset": offset});
         match self.session.preview_with_result("sch.sheet_entry.move", params) {
             Ok((p, _)) => {
                 (self.drag_view, self.opts.drag_refused, self.opts.drag_feedback) = (Some((key, p)), None, None);
@@ -795,7 +795,7 @@ impl Shell {
         if (side, offset) == drag.from {
             return;
         }
-        let params = json!({"sheet": drag.sheet, "id": drag.symbol, "entry": drag.name, "side": side, "offset": offset});
+        let params = json!({"sheet": drag.sheet, "id": drag.symbol, "entry": drag.name, "index": drag.index, "side": side, "offset": offset});
         let (sheet, symbol, index) = (drag.sheet, drag.symbol, drag.index);
         self.drag_view = view.filter(|v| v.0 == Self::entry_drag_key(side, offset));
         self.engine_job("sch.sheet_entry.move", params, move |shell, result| {

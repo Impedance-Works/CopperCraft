@@ -346,8 +346,15 @@ fn entry_symbol_mut<'a>(s: &'a mut Session, sheet: usize, id: u64) -> Result<&'a
 }
 
 /// The index of the entry named `name` on `symbol`, or a refusal naming the entries there are.
-fn entry_index(symbol: &sch::SheetSymbol, name: &str) -> Result<usize> {
+/// `at` picks one of several that share the name.
+fn entry_index(symbol: &sch::SheetSymbol, name: &str, at: Option<usize>) -> Result<usize> {
     let wanted = name.trim();
+    if let Some(i) = at {
+        return match symbol.entries.get(i) {
+            Some(e) if e.name.eq_ignore_ascii_case(wanted) => Ok(i),
+            _ => Err(Error::Refused(format!("entry {i} of sheet symbol {} is not `{wanted}` (leave index out to go by the name alone)", symbol.name))),
+        };
+    }
     if let Some(i) = symbol.entries.iter().position(|e| e.name == wanted)
         .or_else(|| symbol.entries.iter().position(|e| e.name.eq_ignore_ascii_case(wanted)))
     {
@@ -397,10 +404,10 @@ cmd!(SCH_SHEET_ENTRY_MOVE, "sch.sheet_entry.move", "Move Sheet Entry", "Move a s
     example: json!({"sheet": 0, "id": 12, "entry": "SIG", "side": "left", "offset": "400mil"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { sheet: usize, id: u64, entry: String, side: sch::Side, offset: Len }
+        struct A { sheet: usize, id: u64, entry: String, index: Option<usize>, side: sch::Side, offset: Len }
         let a: A = params("sch.sheet_entry.move", v)?;
         let symbol = entry_symbol_mut(s, a.sheet, a.id)?;
-        let index = entry_index(symbol, &a.entry)?;
+        let index = entry_index(symbol, &a.entry, a.index)?;
         let limit = if matches!(a.side, sch::Side::Left | sch::Side::Right) { symbol.size.y } else { symbol.size.x };
         if a.offset.0 < 0 || a.offset.0 > limit {
             return Err(Error::Refused(format!("offset is outside {} (0 to {limit} nm)", symbol.name)));
@@ -419,10 +426,10 @@ cmd!(SCH_SHEET_ENTRY_REMOVE, "sch.sheet_entry.remove", "Remove Sheet Entry", "Re
     example: json!({"sheet": 0, "id": 12, "entry": "SIG"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { sheet: usize, id: u64, entry: String }
+        struct A { sheet: usize, id: u64, entry: String, index: Option<usize> }
         let a: A = params("sch.sheet_entry.remove", v)?;
         let symbol = entry_symbol_mut(s, a.sheet, a.id)?;
-        let index = entry_index(symbol, &a.entry)?;
+        let index = entry_index(symbol, &a.entry, a.index)?;
         let name = symbol.entries.remove(index).name;
         Ok(json!({"entry": name}))
     });
@@ -1271,6 +1278,12 @@ mod tests {
             let e = s.run(command, missing).unwrap_err().to_string();
             assert!(e.contains("IN") && e.contains("OUT") && e.contains("NOPE"), "{command}: {e}");
         }
+        // With two of one name, `index` says which; one that is not that entry refuses.
+        assert!(s.run("sch.sheet_entry.remove", json!({"sheet": 0, "id": sym, "entry": "IN", "index": 1})).is_err());
+        s.run("sch.sheet_entry.set", json!({"sheet": 0, "id": sym, "entry": 1, "name": "IN"})).unwrap();
+        s.run("sch.sheet_entry.move", json!({"sheet": 0, "id": sym, "entry": "IN", "index": 1, "side": "right", "offset": "500mil"})).unwrap();
+        assert_eq!((entries(&s)[0].side, entries(&s)[1].offset), (sch::Side::Top, coppercraft_model::geom::mil(500.0)));
+        s.run("sch.sheet_entry.set", json!({"sheet": 0, "id": sym, "entry": 1, "name": "OUT"})).unwrap();
         let before = s.undo.len();
         s.run("sch.sheet_entry.remove", json!({"sheet": 0, "id": sym, "entry": "in"})).unwrap();
         assert_eq!(s.undo.len(), before + 1, "one undo step");
