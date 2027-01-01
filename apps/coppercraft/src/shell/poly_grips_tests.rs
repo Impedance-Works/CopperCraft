@@ -279,7 +279,7 @@ fn panel(ctx: &egui::Context, s: &mut Shell, events: Vec<egui::Event>) -> Vec<(S
         s.jobs_frame(ui.ctx());
     });
     out.textures_delta.clear();
-    out.shapes.iter().filter_map(|x| if let Shape::Text(t) = &x.shape { Some((t.galley.job.text.clone(), t.visual_bounding_rect())) } else { None }).collect()
+    out.shapes.iter().filter_map(|x| if let egui::Shape::Text(t) = &x.shape { Some((t.galley.job.text.clone(), t.visual_bounding_rect())) } else { None }).collect()
 }
 
 #[test]

@@ -120,7 +120,7 @@ pub struct Opts {
     increment_label: bool,
     /// Font and justification for the next net labels; None uses the default or the pin rule.
     label_font: coppercraft_model::pcb::TextFont,
-    label_justify: Option<sch::Justify>,
+    pub(super) label_justify: Option<sch::Justify>,
     /// Width and colour for the next wires, from the Tab-pause Properties (Small and the theme colour by default).
     wire_width: String,
     wire_color: String,
