@@ -200,7 +200,7 @@ pub(crate) fn symbol_pin(n: &Node) -> Pin {
         hide_name: false,
         part: 0,
         number_size: 0,
-        name_size: 0, hidden_net: None, no_connect: kind == "no_connect", own_name: None,
+        name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: kind == "no_connect", own_name: None,
     }
 }
 

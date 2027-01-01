@@ -21,6 +21,7 @@ pub fn all() -> Vec<&'static Command> {
 /// The first default room name not yet used by a rule on the board.
 fn default_room_name(b: &pcb::Board) -> String {
     (1u32..).map(|n| format!("Room{n}")).find(|n| b.rules.iter().all(|r| r.name() != n.as_str())).unwrap_or_default()
+
 }
 
 // ---- arcs
@@ -43,6 +44,8 @@ pub(super) fn put_arc(s: &mut Session, board: usize, layer_arg: Option<LayerArg>
     if l == pcb::Layer::MultiLayer || l == pcb::Layer::KeepOut {
         return Err(Error::Refused("an arc goes on one layer: top, bottom, a copper number, top_silk, mechanical1 and so on".into()));
     }
+    coppercraft_route::signal(b, l).map_err(Error::Refused)?;
+    if net.is_some() && !l.is_copper() { return Err(Error::Refused("only copper carries a net: leave `net` out, or put the arc on a copper layer".into())); }
     let net = if l.is_copper() { net_id(b, net) } else { None };
     b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Arc { layer: l, arc, width } }.into());
     let (p, q) = (arc.start_point(), arc.end_point());
@@ -192,7 +195,7 @@ cmd!(PLACE_SLOT, "pcb.place.slot", "Slot", "Place a routed slot: an elongated ho
 
 // ---- text frame
 
-cmd!(TEXT_FRAME, "pcb.place.text_frame", "Text Frame", "Place `text` inside the rectangle from `a` to `b`, wrapped at the words so each line fits (one text item per line, top to bottom) and, unless `frame` is false, with a border drawn around it (not on copper). `layer` is any that takes text, top_silk by default. Refused if the text does not fit: make the frame bigger or the text smaller.", edits: true,
+cmd!(TEXT_FRAME, "pcb.place.text_frame", "Text Frame", "Place `text` inside the rectangle from `a` to `b`, wrapped at the words so each line fits (one text item per line, top to bottom) and, unless `frame` is false, with a border drawn around it (not on copper). `layer` is any that takes text, top_silk by default; `margin` must be 0 or more. Refused if the text does not fit: make the frame bigger or the text smaller.", edits: true,
     example: json!({"board": 0, "a": ["2mm", "2mm"], "b": ["32mm", "10mm"], "text": "Rev A. Do not power without the heatsink fitted.", "layer": "top_silk", "height": "1mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -207,6 +210,7 @@ cmd!(TEXT_FRAME, "pcb.place.text_frame", "Text Frame", "Place `text` inside the 
         if height < mm(0.5) {
             return Err(Error::Refused("text under 0.5 mm high will not print legibly (most fabs want 0.8 mm or more)".into()));
         }
+        if margin < 0 { return Err(Error::Refused("the frame `margin` cannot be negative: give 0 or more, e.g. \"0.5mm\"".into())); }
         super::strip_text::check(&s.project, &coppercraft_model::frame::Fields::of_board(&s.project, a.board), &a.text)?;
         let b = board_ref(s, a.board)?;
         let l = layer(b, a.layer.as_ref().unwrap_or(&LayerArg::S("top_silk".into())))?;
@@ -258,26 +262,28 @@ cmd!(TEXT_FRAME, "pcb.place.text_frame", "Text Frame", "Place `text` inside the 
 
 // ---- room
 
-cmd!(PLACE_ROOM, "pcb.place.room", "Room", "Place a placement room: a named area on the top or bottom side, a rectangle from `a` to `b` or a polygon through `points`. `parts` lists the designators the room holds: pcb.drc then reports a `room` violation for each one that is not wholly inside it on that side. The room is stored as a RoomDefinition design rule of that name (see it with rules.list; change its parts later with rules.set `scope1`), and its corners are kept in the rule's 0.0001 mil steps, rounded outward. Without `parts` the room holds the component class of the same name, as in Altium (pcb.component_class.set makes and fills it); until that class exists the room is only drawn and pcb.drc warns that it checks nothing. The room name defaults to Room1, Room2 and so on.", edits: true,
+cmd!(PLACE_ROOM, "pcb.place.room", "Room", "Place a placement room: a named area on the top or bottom side, a rectangle from `a` to `b` or a polygon through `points`. `parts` lists the designators the room holds: pcb.drc then reports a `room` violation for each one that is not wholly inside it on that side. The room is stored as a RoomDefinition design rule of that name (see it with rules.list; change its parts later with rules.set `scope1`), and its corners are kept in the rule's 0.0001 mil steps, rounded outward. Without `parts` the room holds the component class of the same name, as in Altium (pcb.component_class.set makes and fills it); until that class exists the room is only drawn and pcb.drc warns that it checks nothing. The room name cannot be blank and defaults to Room1, Room2 and so on.", edits: true,
     example: json!({"board": 0, "name": "Power", "a": ["2mm", "2mm"], "b": ["20mm", "15mm"], "side": "top", "parts": []}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, name: Option<String>, a: Option<P>, b: Option<P>, #[serde(default)] points: Vec<P>, side: Option<String>, #[serde(default)] parts: Vec<String> }
         let a: A = params("pcb.place.room", v)?;
-        let ring: Vec<Point> = match (a.a, a.b) {
+        let ring = match (a.a, a.b) {
             (Some(p), Some(q)) => Polygon::rect(Rect::new(p.pt(), q.pt())).outline,
             _ => a.points.iter().map(|p| p.pt()).collect(),
         };
-        if ring.len() < 3 || coppercraft_model::geom::ring_area(&ring).abs() < 1.0 {
-            return Err(Error::Refused("a room needs an area: give corners `a` and `b`, or three or more `points`".into()));
-        }
+        let ring = super::areas::clean_ring(ring, "room", "give corners `a` and `b`, or three or more `points`")?;
         let bottom = match a.side.as_deref().map(str::to_ascii_lowercase).as_deref() {
             None | Some("top") => false,
             Some("bottom") => true,
             Some(x) => return Err(Error::Refused(format!("side `{x}` is not top or bottom"))),
         };
         let b = board_mut(s, a.board)?;
-        let name = a.name.unwrap_or_else(|| default_room_name(b));
+        let name = match a.name {
+            Some(n) if n.trim().is_empty() => return Err(Error::Refused("a room needs a name, such as \"Power\" (or leave `name` out for Room1)".into())),
+            Some(n) => n.trim().to_string(),
+            None => default_room_name(b),
+        };
         // The designators as the board spells them, so the scope reads like the board.
         let mut parts = vec![];
         for d in &a.parts {

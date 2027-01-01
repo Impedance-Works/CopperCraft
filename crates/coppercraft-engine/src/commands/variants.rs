@@ -659,6 +659,8 @@ cmd!(EXPORT_CSV, "reports.export_csv", "Export Report to CSV", "Write a report t
             o.remove("path");
             if id != "reports.component_cross_reference" {
                 o.entry("export_anyway").or_insert(json!(false));
+            } else {
+                o.remove("export_anyway");
             }
         }
         let t = s.run(id, sub)?;

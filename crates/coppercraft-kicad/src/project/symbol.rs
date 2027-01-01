@@ -247,7 +247,7 @@ impl Sx<'_> {
             if !hidden(p) && name != "Footprint" {
                 let s = style(p);
                 let at = place.unapply(self.point(p2(p, "at")));
-                shown.push(ParamText { name: called.into(), at, size: text_size(s.height), angle: p.find("at").map_or(0.0, |a| num(a, 2)), justify: justify(&s), show_name: yes(p, "show_name") });
+                shown.push(ParamText { name: called.into(), at, size: text_size(s.height), angle: p.find("at").map_or(0.0, |a| num(a, 2)), justify: justify(&s), show_name: yes(p, "show_name"), font: None });
             }
             if !matches!(name, "Reference" | "Footprint" | "Description") {
                 params.push(Param { name: name.into(), value });

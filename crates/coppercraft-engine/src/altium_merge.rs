@@ -62,6 +62,8 @@ pub struct Sides {
     /// The parts drawn by the export that `theirs` comes from, as they were here. The base has them
     /// as that export wrote them.
     pub drawn: Drawn,
+    /// What an export leaves in Altium's files, with a warning, when it is deleted here.
+    pub left: HashSet<Id>,
     /// What to call a document whose name another has too.
     called: HashMap<Id, String>,
     /// The documents that are in another folder now.
@@ -80,14 +82,12 @@ impl Sides {
     /// next export removes in Altium's files too.
     pub(crate) fn removed(&self, mine: &[Change]) -> Vec<String> {
         let said = |p| altium_names::said(p, &self.called);
-        let left = left_there(&self.quiet);
-        let goes = |c: &Change| c.id.map_or(["net", "rule"].contains(&c.object), |id| !left.contains(&id));
+        let goes = |c: &Change| c.id.map_or(["net", "rule"].contains(&c.object), |id| !self.left.contains(&id));
         lines(&said(&self.quiet), &said(&self.ours), mine.iter().filter(|c| c.change == ChangeKind::Removed && goes(c)))
     }
 }
 
-/// The objects of `p` that an export leaves in Altium's files, with a warning, when they are deleted
-/// here: dimensions, pours, compile masks, and the harness objects and blankets a sheet has in a stream of their own.
+/// The objects of `p` that an export leaves in Altium's files for their kind: dimensions, pours, compile masks, and the harness objects and blankets a sheet has in a stream of their own.
 fn left_there(p: &Project) -> HashSet<Id> {
     let boards = p.boards.iter().flat_map(|b| &b.items).filter(|i| matches!(i.kind, pcb::Kind::Dimension(_) | pcb::Kind::Pour(_))).map(|i| i.id);
     let apart = |i: &sch::Item| matches!(i.kind, sch::Kind::CompileMask { .. }) || i.origin.as_ref().is_some_and(|o| o.stream != "FileHeader");
@@ -777,7 +777,8 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     let mut quiet = altium_twins::quiet(&base, &ours);
     altium_twins::written_values(&mut quiet, &echoed);
     let called = altium_names::called([&base, &ours, &theirs], &theirs);
-    Ok(Sides { base, ours, theirs, quiet, asks, unsure, drawn, called, moved })
+    let left = left_there(&quiet);
+    Ok(Sides { left, base, ours, theirs, quiet, asks, unsure, drawn, called, moved })
 }
 
 // ---------------------------------------------------------------- both together
@@ -1190,7 +1191,7 @@ mod tests {
     fn what_is_put_together_is_checked() {
         let was = project(1, &[(10, 0), (11, 1_000_000)], vec![]);
         let theirs = project(1, &[(10, 0)], vec![]);
-        let sides = |quiet: &Project| Sides { base: was.clone(), ours: was.clone(), theirs: theirs.clone(), quiet: quiet.clone(), asks: vec![], unsure: vec![], drawn: Default::default(), called: Default::default(), moved: Default::default() };
+        let sides = |quiet: &Project| Sides { left: Default::default(), base: was.clone(), ours: was.clone(), theirs: theirs.clone(), quiet: quiet.clone(), asks: vec![], unsure: vec![], drawn: Default::default(), called: Default::default(), moved: Default::default() };
         let both = together(&sides(&was), &[], &[]).unwrap();
         assert_eq!((both.project.boards[0].items.len(), both.clashes), (1, vec![]));
         // The track that is gone in Altium was moved here, which the merge is not told.

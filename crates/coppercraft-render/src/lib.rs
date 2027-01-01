@@ -417,7 +417,7 @@ mod bare_pin_tests {
         let pin = sch::Pin {
             number: "1".into(), name: String::new(), at: at - pt(2_540_000, 0), length: 2_540_000, angle: 0.0,
             electrical: sch::PinType::Passive, hidden: false, hide_number: true, hide_name: true,
-            part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None,
+            part: 0, number_size: 0, name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None,
         };
         let component = sch::Component {
             designator: String::new(), part: 1, part_count: 1, placement: Default::default(),

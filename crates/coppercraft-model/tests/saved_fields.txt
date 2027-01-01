@@ -355,6 +355,7 @@ Param.name:String
 Param.value:String
 ParamText.angle:f64
 ParamText.at:Point
+ParamText.font:Option<TextFont> skip_serializing_if=Option::is_none
 ParamText.justify:Justify
 ParamText.name:String
 ParamText.show_name:bool skip_serializing_if=std::ops::Not::not
@@ -403,9 +404,11 @@ Pin.hide_name:bool skip_serializing_if=std::ops::Not::not
 Pin.hide_number:bool skip_serializing_if=std::ops::Not::not
 Pin.length:i64
 Pin.name:String
+Pin.name_font:Option<TextFont> skip_serializing_if=Option::is_none
 Pin.name_size:i64 skip_serializing_if=is_zero
 Pin.no_connect:bool skip_serializing_if=std::ops::Not::not
 Pin.number:String
+Pin.number_font:Option<TextFont> skip_serializing_if=Option::is_none
 Pin.number_size:i64 skip_serializing_if=is_zero
 Pin.own_name:Option<String> skip_serializing_if=Option::is_none
 Pin.part:u32
