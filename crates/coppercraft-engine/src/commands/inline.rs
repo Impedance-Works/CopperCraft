@@ -379,10 +379,11 @@ pub(super) fn landed(s: &mut Session, before: &Project, parts: &[Sel], inline: b
 /// After `wire` was drawn on sheet `si`: end it at the pins of every part it runs through. A wire
 /// that starts or ends on the part itself is left, as it was drawn to that pin.
 pub(super) fn drawn(s: &mut Session, si: usize, wire: Id, inline: bool, out: &mut Value) -> Result<()> {
-    let sheet = super::sheet_mut(s, si)?;
+    let sheet: &sch::Sheet = super::sheet_mut(s, si)?;
     let Some(sch::Kind::Wire { points, .. }) = sheet.items.iter().find(|i| i.id == wire).map(|i| &i.kind) else { return Ok(()) };
     let along = |part: &Part| points.windows(2).any(|w| Rect::new(w[0], w[1]).intersects(&part.bounds()));
-    let mut work = Work::of(sheet, sheet.items.iter().filter_map(|i| Part::of(i, sheet.is_imported())).filter(along).collect());
+    let imported = sheet.is_imported();
+    let mut work = Work::of(sheet, sheet.items.iter().filter_map(|i| Part::of(i, imported)).filter(along).collect());
     if !work.hidden.contains(&wire) { work.wires.insert(wire); }
     work.keep(sheet, |_, left| left.iter().any(Vec::is_empty));
     let done = cut(s, si, work, inline, out);

@@ -310,8 +310,8 @@ pub fn bare_pin_lines(sheet: &Sheet) -> HashMap<crate::Id, [Point; 2]> {
         Kind::Wire { points, .. } => Some(((), points.as_slice())),
         _ => None,
     }));
-    let mut pins = HashSet::new();
     let imported = sheet.is_imported();
+    let mut pins = HashSet::new();
     for item in &sheet.items {
         if matches!(item.kind, Kind::Component(_)) {
             pins.extend(terminals(item, imported));
