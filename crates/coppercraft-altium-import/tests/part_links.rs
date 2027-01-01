@@ -434,6 +434,17 @@ fn channel_parts_are_named_from_their_channel_when_the_board_holds_the_sheet_nam
     let s = coppercraft_outjob::PnpSettings { columns: vec!["Designator".into()], ..Default::default() };
     let (_, rows) = coppercraft_outjob::pnp_table(&imported.project, &imported.project.boards[0], None, &s, &mut warnings).unwrap();
     assert_eq!(rows, [["C1A"], ["C1B"]], "{warnings:?}");
+    // With nothing edited, the board file is written back as it was.
+    let (files, report) = coppercraft_altium_import::writeback::render(&imported.project, &dir.join("P.PrjPcb")).unwrap();
+    let written = &files.iter().find(|f| f.0 == "B.PcbDoc").unwrap().1;
+    assert!(*written == std::fs::read(dir.join("B.PcbDoc")).unwrap(), "the board file changed: {:?}", report.changed);
+    // A project an older CopperCraft saved holds the sheet's names: it is said to be read
+    // otherwise, not edited in Altium.
+    let mut older = imported.project.clone();
+    older.boards[0].imported = 16;
+    older.boards[0].components.iter_mut().for_each(|c| c.designator = "C1".into());
+    assert!(imported.read_otherwise(&older).is_some_and(|w| w.contains("channel") && w.contains("import it again")));
+    assert_eq!(imported.read_otherwise(&imported.project), None);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
