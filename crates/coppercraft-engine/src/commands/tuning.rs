@@ -179,6 +179,8 @@ struct SetArgs {
     space_step: Option<Len>,
     from: Option<P>,
     to: Option<P>,
+    #[serde(default)]
+    keep_run: bool,
 }
 
 /// The target the rules give pattern `t` now.
@@ -302,7 +304,7 @@ fn one(s: &Session, board: usize, id: Option<u64>) -> Result<Tuning> {
     board_ref(s, board)?.tuning(id).cloned().ok_or_else(|| Error::Refused("the pattern is gone".into()))
 }
 
-cmd!(TUNING_SET, "pcb.tuning.set", "Tuning Pattern Properties", "Change a length tuning pattern and draw it again (`id`: the pattern or one of its tracks). `style` is \"accordion\", \"trombone\" or \"sawtooth\". `size` is \"auto\" (as new patterns have unless an `amplitude` or `spacing` was given when it was made) when the amplitude, space and number of bumps are worked out to reach the target, starting from amplitudes of four track widths (ten for a trombone) and spaces of three track widths, again at each change made here; it is \"manual\" when the amplitude and space are fixed. Giving an `amplitude` (how far the bumps stand out) or a `space` (copper to copper, between their legs) sets `size` to \"manual\" and keeps both values (the one given and the other as it was), so later target changes keep them and only change the number of bumps. Giving `size` \"auto\" works them out again, and must not be given with `amplitude` or `space` (leave them out); `size` \"manual\" without either keeps the size as it is. `corners` is \"rounded\", \"45\" or \"mitered_lines\" (45 degree lines), \"mitered_arcs\" or \"square\", `miter` the size of cut corners in percent of the distance between legs (0 is square, 50 the most). Accordion and sawtooth bumps alternate sides when `single_side` is false and there is room (a trombone is one wide U); `side` (\"left\" or \"right\" of its direction) moves them. The length comes from `target`, a net to `match_to` (as long as that net is now: give it again when that net changes), or `target_from: \"rules\"` (the longest net of its MatchedLengths rule); with `clip` false the bumps fill the run whatever the target, and `message` says how far from it that is; giving a target turns `clip` on again. `from` and `to` move or resize the run along its straight track, and round the bends it already goes round; what they leave out becomes plain track. The bumps keep the clearance rules. A pattern that goes round a bend gets bumps on each straight part of its run, and goes on over the straight track before and after it when it needs more room. An imported pattern that is short of its target keeps the length it has until its target or size is changed, and `short` says how much is missing; one with `clip` false keeps it too, until its target, size, run or `clip` is changed. Other corners or another style that have no room for that length are refused. `redrawn` is false when the bumps it has already do what is asked for. A change that has no room, or would miss the target, is refused with the reason and changes nothing.", edits: true,
+cmd!(TUNING_SET, "pcb.tuning.set", "Tuning Pattern Properties", "Change a length tuning pattern and draw it again (`id`: the pattern or one of its tracks). `style` is \"accordion\", \"trombone\" or \"sawtooth\". `size` is \"auto\" (as new patterns have unless an `amplitude` or `spacing` was given when it was made) when the amplitude, space and number of bumps are worked out to reach the target, starting from amplitudes of four track widths (ten for a trombone) and spaces of three track widths, again at each change made here; it is \"manual\" when the amplitude and space are fixed. Giving an `amplitude` (how far the bumps stand out) or a `space` (copper to copper, between their legs) sets `size` to \"manual\" and keeps both values (the one given and the other as it was), so later target changes keep them and only change the number of bumps. Giving `size` \"auto\" works them out again, and must not be given with `amplitude` or `space` (leave them out); `size` \"manual\" without either keeps the size as it is. `corners` is \"rounded\", \"45\" or \"mitered_lines\" (45 degree lines), \"mitered_arcs\" or \"square\", `miter` the size of cut corners in percent of the distance between legs (0 is square, 50 the most). Accordion and sawtooth bumps alternate sides when `single_side` is false and there is room (a trombone is one wide U); `side` (\"left\" or \"right\" of its direction) moves them. The length comes from `target`, a net to `match_to` (as long as that net is now: give it again when that net changes), or `target_from: \"rules\"` (the longest net of its MatchedLengths rule); with `clip` false the bumps fill the run whatever the target, and `message` says how far from it that is; giving a target turns `clip` on again. `from` and `to` move or resize the run along its straight track, and round the bends it already goes round; what they leave out becomes plain track. `keep_run` true is for changing the height alone: the ends stay where they are and the bumps on the side they are on, and it takes what fits, even short of the target. The bumps keep the clearance rules. A pattern that goes round a bend gets bumps on each straight part of its run, and goes on over the straight track before and after it when it needs more room. An imported pattern that is short of its target keeps the length it has until its target or size is changed, and `short` says how much is missing; one with `clip` false keeps it too, until its target, size, run or `clip` is changed. Other corners or another style that have no room for that length are refused. `redrawn` is false when the bumps it has already do what is asked for. A change that has no room, or would miss the target, is refused with the reason and changes nothing.", edits: true,
     example: json!({"board": 0, "id": 40, "amplitude": "0.8mm", "space": "0.3mm", "corners": "mitered_arcs", "miter": 35}),
     run: |s, v| {
         let a: SetArgs = params("pcb.tuning.set", v)?;
@@ -310,7 +312,7 @@ cmd!(TUNING_SET, "pcb.tuning.set", "Tuning Pattern Properties", "Change a length
         let id = t.id;
         let settings = changed(board_ref(s, a.board)?, &t, &a)?;
         let side = side(a.side.as_deref())?;
-        let run = if a.from.is_some() || a.to.is_some() {
+        let run = if a.from.is_some() || a.to.is_some() || a.keep_run {
             let base = t.lanes.first().and_then(|l| Some((l.base.first()?.a, l.base.last()?.b))).ok_or_else(|| Error::Refused("this pattern does not say what track it replaced".into()))?;
             Some((a.from.map_or(base.0, P::pt), a.to.map_or(base.1, P::pt)))
         } else {
@@ -329,7 +331,7 @@ cmd!(TUNING_SET, "pcb.tuning.set", "Tuning Pattern Properties", "Change a length
             return Ok(json!({"pattern": b.tuning(id).map(|t| describe(b, t)), "redrawn": false}));
         }
         let reach = settings.clip && !t.settings.clip && settings.target.is_some();
-        draw(s, a.board, id, &Redraw { settings, run, side, reach })
+        draw(s, a.board, id, &Redraw { settings, run, side, reach, hold: a.keep_run })
     });
 
 cmd!(TUNING_MATCH, "pcb.tuning.match_target", "Match Target", "Fit a length tuning pattern (`id`: the pattern or one of its tracks) to its target again. Other tracks of its net changing never changes a pattern by itself: `difference` in pcb.tuning.list shows how far off it is, and this puts it right. A target from the rules is read again first; the length of a net given in `match_to` is not (give it again with pcb.tuning.set). A pattern of `size` \"auto\" gets the size that reaches the target; a \"manual\" one keeps its amplitude and space, and gets more or fewer bumps. When there is no room to reach the target it is refused, with how much is missing, and nothing changes.", edits: true,
@@ -348,7 +350,7 @@ cmd!(TUNING_MATCH, "pcb.tuning.match_target", "Match Target", "Fit a length tuni
             return Ok(json!({"pattern": describe(b, &t), "redrawn": false}));
         }
         settings.clip = true;
-        draw(s, a.board, t.id, &Redraw { settings, run: None, side: None, reach: true })
+        draw(s, a.board, t.id, &Redraw { settings, run: None, side: None, reach: true, hold: false })
     });
 
 /// Take patterns off the board and put their straight tracks back; what was made straight.
