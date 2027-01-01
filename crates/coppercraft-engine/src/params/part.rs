@@ -188,7 +188,10 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         ] }),
         "part.courtyard.fit" => Some(const { &[
             p("part", Kind::Text, true, "Open part id to change."),
-            p("margin", Kind::Length, false, "Margin around the pads and silk; default 0.25 mm."),
+            p("margin", Kind::Length, false, "Margin around the pads and body outline; default 0.25 mm."),
+        ] }),
+        "part.silk.trim" => Some(const { &[
+            p("part", Kind::Text, true, "Open part id to change."),
         ] }),
         "part.footprint.generate" => Some(const { &[
             p("part", Kind::Text, true, "Open part id to change."),

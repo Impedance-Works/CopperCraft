@@ -257,6 +257,7 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, lib_ref
     // drops the line there that keeps each plane back from the board's edge.
     ring.extend(ring.first().cloned().map(|v| OutlineVertex { arc: None, ..v }));
     let mut record = build::board_record(&copper(&nb.stack.layers, b, &mut joined)?, &ring);
+    layer_names(&mut record, b);
     if !joined.is_empty() {
         report.warnings.push(format!("{file}: the dielectric plies below {} are written as one of their total thickness, with the first one's material and Dk: split them in Altium under Design > Layer Stack Manager", joined.join(", ")));
     }
@@ -292,6 +293,31 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, lib_ref
     }
     bodies(&nb, models, |_| true, &mut doc, file, report);
     doc.to_bytes().map_err(|e| e.to_string())
+}
+
+/// Put the names the board gives its non-copper stack layers and its mechanical layers into the
+/// Board6 record, where the older keys hold them.
+fn layer_names(rec: &mut PropRecord, b: &Board) {
+    for l in &b.stack.layers {
+        let Some(layer) = l.layer else { continue };
+        let id = match layer {
+            Layer::TopOverlay => 33,
+            Layer::BottomOverlay => 34,
+            Layer::TopPaste => 35,
+            Layer::BottomPaste => 36,
+            Layer::TopSolder => 37,
+            Layer::BottomSolder => 38,
+            _ => continue,
+        };
+        if !l.name.is_empty() {
+            rec.set(&format!("LAYER{id}NAME"), &l.name);
+        }
+    }
+    for (n, name) in &b.mechanical_names {
+        if (1..=16).contains(n) && !name.is_empty() {
+            rec.set(&format!("LAYER{}NAME", 56 + n), name);
+        }
+    }
 }
 
 /// ComponentBodies6 and its shape based twin for every footprint body of the parts `of`, each distinct STEP model
