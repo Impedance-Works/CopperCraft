@@ -39,7 +39,13 @@ pub fn opened(s: &Session) -> Option<String> {
         let _ = kept::unpack(link, &dir, store);
     }
     others::follow(link, &dir, store);
-    adopt(link, store, &dir)
+    take_in(s, link, store)
+}
+
+/// Take in what others exported, from beside the open project. What to say when that failed.
+fn take_in(s: &Session, link: &AltiumLink, store: &Path) -> Option<String> {
+    let file = coppercraft_model::file::locate(s.path.as_deref()?).ok()?;
+    adopt(link, store, &file, &s.project, s.dirty)
 }
 
 /// Before the project is written to `file`: give its folder a copy of each Altium file. What to
@@ -69,16 +75,17 @@ pub fn told(file: &Path) -> Option<String> {
 
 /// After the project was written to `file`: put the exports made here beside its copies.
 pub fn after_save(s: &Session, file: &Path) {
-    if let (Some(link), Some(store), Some(dir)) = (&s.project.altium, &s.altium_originals, folder_of(file)) {
-        share(link, store, &dir);
+    if let (Some(link), Some(store)) = (&s.project.altium, &s.altium_originals) {
+        share(link, store, file, &s.project);
     }
 }
 
 /// Put an export just made beside the saved project, as it may go to someone else without another
 /// save. With unsaved changes the next save does it.
 pub fn exported(s: &Session) {
-    if let (Some((link, dir)), Some(store), false) = (here(s), &s.altium_originals, s.dirty) {
-        share(link, store, &dir);
+    let file = s.path.as_deref().filter(|_| !s.dirty).and_then(|p| coppercraft_model::file::locate(p).ok());
+    if let (Some(link), Some(store), Some(file)) = (&s.project.altium, &s.altium_originals, file) {
+        share(link, store, &file, &s.project);
     }
 }
 
@@ -110,8 +117,7 @@ pub fn copy(s: &Session) -> Result<(PathBuf, Option<tempfile::TempDir>), String>
 pub fn ready(s: &Session) -> Option<String> {
     let store = s.altium_originals.as_ref()?;
     let _ = copy(s);
-    let (link, dir) = here(s)?;
-    adopt(link, store, &dir)
+    take_in(s, here(s)?.0, store)
 }
 
 /// Whether there is a copy of all the Altium files, by name alone.
@@ -173,7 +179,10 @@ pub fn holds_originals(link: Option<&AltiumLink>, source: Option<&Path>, dir: &P
     });
     let theirs = |main: &Path, f: &str| {
         let file = main.with_file_name("").join(f);
-        folder_of(&file).is_some_and(|d| same(&d, dir)) || same(&file, &dir.join(f))
+        // A document outside the folder is never written by its path from there, so `..` out of
+        // `dir`, which may lead to it, does not count.
+        let below = Path::new(f).components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir));
+        folder_of(&file).is_some_and(|d| same(&d, dir)) || below && same(&file, &dir.join(f))
     };
     source.into_iter().chain(known).any(|main| {
         folder_of(main).is_some_and(|d| same(&d, dir)) || link.is_some_and(|l| l.files.keys().any(|f| theirs(main, l.place(f))))

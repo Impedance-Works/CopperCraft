@@ -57,6 +57,7 @@ pub fn sample() -> Project {
     let mut p = Project::new("Demo");
     p.params.push(Param { name: "Revision".into(), value: "A".into() });
     p.harness_types.push(sch::HarnessType { name: "SPI".into(), signals: vec!["SCK".into(), "MOSI".into()] });
+    p.net_names.push(crate::NetName { sheets: "SCK".into(), board: "SPI0.SCK".into() });
     p.logo = b"\x89PNG not really".to_vec().into();
     for name in ["Power", "Power/IO: main"] {
         let id = p.new_id();
@@ -148,7 +149,7 @@ fn round_trips_through_files_beside_the_project() {
 #[test]
 fn project_font_round_trips() {
     let dir = scratch("font");
-    let mut p = sample();
+    let mut p = Project { net_names: vec![], ..sample() };
     p.font = pcb::TextFont::TrueType { family: "Roboto".into(), bold: true, italic: false };
     let header = save(&p, &dir).unwrap();
     assert_eq!(open(&header).unwrap(), p);
@@ -162,7 +163,7 @@ fn project_font_round_trips() {
 #[test]
 fn a_project_from_kicad_is_not_opened_by_a_version_that_would_drop_its_files() {
     let header = |p: &Project| render(p, &Previous::default(), &[], &scratch("fromkicad"), false).unwrap().header;
-    let mut p = sample();
+    let mut p = Project { net_names: vec![], ..sample() };
     p.kicad = Some(crate::KicadLink::default());
     assert!(header(&p).starts_with(r#"{"format":"ccprj 3","#), "{}", header(&p));
 }
@@ -177,7 +178,11 @@ fn lines_are_one_per_object_and_canonical() {
     assert_eq!(lines.len(), 1 + 2 + 2 + 3 + 1, "{pcb}");
     assert!(lines[5].starts_with(r#"{"component":{"id":11,"#), "{}", lines[5]);
     assert!(lines[8].contains(r#""origin":{"file":"a.PcbDoc","stream":"Tracks6/Data","index":3}"#), "{}", lines[8]);
-    assert!(r.header.starts_with("{\"format\":\"ccprj 1\",\"name\":\"Demo\",\"next_id\":1000}\n"), "{}", r.header);
+    assert!(r.header.starts_with("{\"format\":\"ccprj 4\",\"name\":\"Demo\",\"next_id\":1000}\n"), "{}", r.header);
+    // Without the names of an imported board's nets, 0.2 can read it.
+    let older = render(&Project { net_names: vec![], ..sample() }, &Previous::default(), &[], &scratch("render"), false).unwrap().header;
+    assert!(!older.contains("net_name"), "{older}");
+    assert!(older.starts_with("{\"format\":\"ccprj 1\","), "{older}");
 }
 
 #[test]
@@ -1297,6 +1302,25 @@ fn via_protection_types_are_read_and_say_what_the_mask_needs() {
     assert_eq!(P::VIa.openings(Sides { top: true, bottom: false }), Sides { top: true, bottom: false }, "the open side is kept");
 }
 
+/// The builds before net names, which read `ccprj 1` (0.2.0), `ccprj 2` (0.2.2) or `ccprj 3` (0.2.4), say that the file is
+/// newer instead of losing the names. They still read a project that has none.
+#[test]
+fn older_builds_refuse_a_project_with_net_names() {
+    let read = |p: &Project, reads: &str| -> Result<(ProjectHeader, Vec<ProjectLine>), Error> {
+        parse_doc(&render(p, &Previous::default(), &[], &scratch("render"), false).unwrap().header, reads, "Demo.ccprj")
+    };
+    let mut plain = Project { net_names: vec![], ..sample() };
+    for reads in ["ccprj 1", "ccprj 2", "ccprj 3"] {
+        let said = read(&sample(), reads).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(said.contains("Demo.ccprj was saved by a newer CopperCraft") && said.contains(&format!("format `ccprj 4`, this build reads `{reads}`")), "{said}");
+        assert!(read(&plain, reads).is_ok());
+    }
+    plain.font = pcb::TextFont::TrueType { family: "Roboto".into(), bold: false, italic: false };
+    assert!(read(&plain, "ccprj 1").is_err() && read(&plain, "ccprj 2").is_ok());
+    plain.kicad = Some(crate::KicadLink::default());
+    assert!(read(&plain, "ccprj 2").is_err() && read(&plain, "ccprj 3").is_ok());
+}
+
 /// A pattern's line: its settings, the run it replaced and the copper it owns.
 fn tuned_board() -> pcb::Board {
     use crate::tuning::*;
@@ -1383,4 +1407,16 @@ fn an_old_boards_entries_go_to_every_copy_of_a_part_and_nothing_else_changes() {
     let opened = open(&file);
     std::fs::remove_file(&file).unwrap();
     assert_eq!(opened.unwrap().unowned_kinds.iter().map(|(_, id)| *id).collect::<Vec<_>>(), [Id(3), Id(4), Id(5), Id(6)]);
+}
+
+#[test]
+fn a_new_footprint_with_ids_of_its_own_keeps_the_kinds_of_the_keepouts_it_still_has() {
+    use pcb::{KeepOutKinds, KeepOutOwner, KeptOut};
+    let area = |id, layer| pcb::Item { id: Id(id), origin: None, net: None, kind: pcb::Kind::Region { layer: pcb::Layer::Copper(layer), polygon: Default::default(), kind: pcb::RegionKind::KeepOut } };
+    let of = |items| pcb::Footprint { items, ..Default::default() };
+    let entry = |id, kind| KeepOutKinds { id: Id(id), kinds: vec![kind], owner: KeepOutOwner::Component(Id(1)) };
+    // Two alike keep their order, and the one whose layer changed loses its entry.
+    let mut all = vec![entry(2, KeptOut::Via), entry(3, KeptOut::Track), entry(4, KeptOut::Via)];
+    KeepOutKinds::footprint_replaced(&mut all, Id(1), &of(vec![area(2, 0), area(3, 0), area(4, 1)]), &of(vec![area(12, 0), area(13, 0), area(14, 2)]));
+    assert_eq!(all, [entry(12, KeptOut::Via), entry(13, KeptOut::Track)]);
 }

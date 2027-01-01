@@ -194,14 +194,17 @@ pub(super) fn insert(s: &mut Session, mut clip: Clip, delta: Point, target: usiz
             for mut c in clip.components {
                 let was = pcb::KeepOutOwner::Component(c.id);
                 c.id = s.project.new_id();
-                let kinds: Vec<_> = clip.keepout_kinds.iter().filter(|k| k.owner == was).map(|k| pcb::KeepOutKinds { owner: pcb::KeepOutOwner::Component(c.id), ..k.clone() }).collect();
-                board_mut(s, target)?.keepout_kinds.extend(kinds);
+                let mut kinds: Vec<_> = clip.keepout_kinds.iter().filter(|k| k.owner == was).map(|k| pcb::KeepOutKinds { owner: pcb::KeepOutOwner::Component(c.id), ..k.clone() }).collect();
                 c.origin = None;
                 c.locked = false;
                 let new = unannotated(&c.designator);
                 rename(&mut c, new);
-                let b = board_mut(s, target)?;
                 super::silk::callout::strip(&mut c);
+                let was: Vec<_> = c.footprint.items.iter().map(|i| i.id).collect();
+                s.project.own_items(&mut c.footprint);
+                pcb::KeepOutKinds::follow(&mut kinds, c.id, &was, &c.footprint.items);
+                let b = board_mut(s, target)?;
+                b.keepout_kinds.extend(kinds);
                 for i in &mut c.footprint.items {
                     named &= bind_nets(i, &clip.nets, b);
                 }
@@ -709,7 +712,10 @@ mod tests {
         s.run("edit.duplicate", json!({"items": [{"in": "board", "board": 0, "id": id}], "offset": ["10mm", "0mm"]})).unwrap();
         let clip = s.run("edit.copy", json!({"items": [{"in": "board", "board": 0, "id": id}]})).unwrap()["clipboard"].clone();
         s.run("edit.paste", json!({"clipboard": clip, "at": ["30mm", "5mm"]})).unwrap();
-        let kept = |s: &Session| s.project.boards[0].components.iter().map(|c| s.project.boards[0].kept_out(Some(c.id), area).map(<[_]>::to_vec)).collect::<Vec<_>>();
+        let kept = |s: &Session| {
+            let b = &s.project.boards[0];
+            b.components.iter().map(|c| c.footprint.items.iter().find(|i| i.is_keepout()).and_then(|i| b.kept_out(Some(c.id), i.id)).map(<[_]>::to_vec)).collect::<Vec<_>>()
+        };
         assert_eq!(kept(&s), vec![Some(vec![KeptOut::Via]); 3]);
         // A deleted part takes its entry with it.
         s.run("edit.delete", json!({"items": [{"in": "board", "board": 0, "id": id}]})).unwrap();

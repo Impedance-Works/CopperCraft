@@ -1198,12 +1198,32 @@ impl KeepOutKinds {
         all.iter().find(|k| k.id == item && k.owner == owner).map(|k| &*k.kinds)
     }
 
-    /// Part `component` is getting the footprint `new` for `old`. A keepout keeps its kinds when the
-    /// new footprint has the same one: any other with its id keeps everything out.
+    /// Part `component`'s footprint items had the ids `was` and are now `now`, in the same order:
+    /// its entries go along.
+    pub fn follow(all: &mut [Self], component: Id, was: &[Id], now: &[Item]) {
+        for k in all.iter_mut().filter(|k| k.owner == KeepOutOwner::Component(component)) {
+            if let Some(i) = was.iter().position(|i| *i == k.id).and_then(|n| now.get(n)) {
+                k.id = i.id;
+            }
+        }
+    }
+
+    /// Part `component` is getting the footprint `new` for `old`, whose items have ids of their
+    /// own. A keepout keeps its kinds when the new footprint has the same one, by shape and layer
+    /// (the same in order, of several alike): any other keeps everything out.
     pub fn footprint_replaced(all: &mut Vec<Self>, component: Id, old: &Footprint, new: &Footprint) {
-        all.retain(|k| {
-            let find = |f: &Footprint| f.items.iter().find(|i| i.id == k.id).map(|i| i.kind.clone());
-            k.owner != KeepOutOwner::Component(component) || find(old).is_some_and(|i| find(new) == Some(i))
+        fn alike<'a>(f: &'a Footprint, kind: &'a Kind) -> impl Iterator<Item = Id> + 'a {
+            f.items.iter().filter(move |i| i.kind == *kind).map(|i| i.id)
+        }
+        all.retain_mut(|k| {
+            if k.owner != KeepOutOwner::Component(component) {
+                return true;
+            }
+            let now = old.items.iter().find(|i| i.id == k.id).and_then(|was| alike(new, &was.kind).nth(alike(old, &was.kind).position(|i| i == k.id)?));
+            if let Some(id) = now {
+                k.id = id;
+            }
+            now.is_some()
         });
     }
 }

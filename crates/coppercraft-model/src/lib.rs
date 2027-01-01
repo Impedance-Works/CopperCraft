@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod altium_link;
+mod anchor;
 pub mod bare;
 pub mod change_order;
 mod classes;
@@ -248,6 +249,14 @@ impl PartialEq for StepHash {
     }
 }
 
+/// A net of several names, of which the board of an imported design has another than the one
+/// CopperCraft chooses. It only counts while `board` is still a name the sheets give that net.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct NetName {
+    pub sheets: String,
+    pub board: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Project {
     pub name: String,
@@ -264,6 +273,9 @@ pub struct Project {
     /// Signal harness types (SPI, I2C...) schematic harness connectors can carry.
     #[serde(default)]
     pub harness_types: Vec<sch::HarnessType>,
+    /// What the imported board calls the nets that CopperCraft would name otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub net_names: Vec<NetName>,
     #[serde(default)]
     pub models: Shared<Vec<Model>>,
     /// The company logo title blocks show (PNG bytes, empty for none), saved as `logo.png`.
@@ -330,6 +342,12 @@ impl Project {
         self.next_id = self.next_id.max(1);
         self.next_id += 1;
         Id(self.next_id - 1)
+    }
+
+    /// Give the items of a footprint that goes on a board ids of their own: from the library they
+    /// have those of there, which other objects of the design can have too.
+    pub fn own_items(&mut self, footprint: &mut pcb::Footprint) {
+        footprint.items.iter_mut().for_each(|i| i.id = self.new_id());
     }
 
     /// The active variant, if one is chosen.

@@ -734,6 +734,9 @@ fn a_design_with_a_sheet_outside_its_folder_keeps_no_copies() {
     assert_eq!((&r["warnings"], b.cc().join("altium-originals").exists()), (&json!([]), false), "{r}");
     let e = export(&mut s, &b.root.join("no"), json!({})).unwrap_err();
     assert!(e.contains("outside the project's folder"), "{e}");
+    // `..` from this folder leads to the sheet too, which new files do not write.
+    std::fs::create_dir_all(b.root.join("beside")).unwrap();
+    export(&mut s, &b.root.join("beside"), json!({"new_files": true})).unwrap();
     let sheet = std::fs::read(shared.join("Main.SchDoc")).unwrap();
     std::fs::rename(b.altium(), b.root.join("away")).unwrap();
     let mut there = b.elsewhere(&file, "other");

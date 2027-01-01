@@ -3,6 +3,7 @@
 
 use crate::index::{Field, Ob};
 use crate::live_pair::{InteractivePair, Run};
+use crate::pair_lead::Lane;
 use crate::pair_shape::{beside, beside_arcs, flat, half_pitch, lines};
 use crate::search::{self, Piece};
 use coppercraft_geom::{Coord, Point};
@@ -21,17 +22,43 @@ impl InteractivePair {
         Some([end(&sides[0])?, end(&sides[1])?])
     }
 
+    /// The centreline with its arcs, when the run has round corners.
+    fn rounded(&self, run: &Run) -> Option<Vec<Piece>> {
+        let radius = run.round?;
+        let all = |_: &Ob| true;
+        let f = Field::new(&self.r.ix, run.layer, 1, &self.r.infos[run.layer], self.r.net, &all, &[]);
+        let least = half_pitch(run.width, run.gap) as Coord + run.width;
+        Some(search::fillet(&f, &run.centre, radius.max(least), least, &run.sharp))
+    }
+
+    /// Keep sharp each corner where the arc of either track would run into something in `lane`.
+    pub(crate) fn fit(&self, run: &mut Run, lane: &Lane) {
+        let (Some(round), Some(sides)) = (self.rounded(run), self.pieces(run)) else { return };
+        for (i, side) in sides.iter().enumerate() {
+            let f = lane.track(i, lane.walls);
+            for p in side {
+                let Piece::Arc(a) = p else { continue };
+                if flat(p).windows(2).all(|w| f.clear(w[0], w[1])) {
+                    continue;
+                }
+                // The same arc on the centreline, and the corner it rounds.
+                let Some(c) = round.iter().find_map(|q| match q {
+                    Piece::Arc(c) if c.centre == a.centre => Some(Point::polar(c.centre, c.radius, c.start + c.sweep / 2.0)),
+                    _ => None,
+                }) else {
+                    continue;
+                };
+                run.sharp.extend(run.centre.iter().copied().min_by_key(|v| v.distance(c) as i64));
+            }
+        }
+    }
+
     /// The copper of both tracks of a run, positive first. None when a corner does not fit.
     pub(crate) fn pieces(&self, run: &Run) -> Option<[Vec<Piece>; 2]> {
         let mut out = [vec![], vec![]];
         if run.centre.len() >= 2 {
             let s = half_pitch(run.width, run.gap);
-            let round = run.round.map(|radius| {
-                let all = |_: &Ob| true;
-                let f = Field::new(&self.r.ix, run.layer, 1, &self.r.infos[run.layer], self.r.net, &all, &[]);
-                let least = s as Coord + run.width;
-                search::fillet(&f, &run.centre, radius.max(least), least)
-            });
+            let round = self.rounded(run);
             for (i, list) in out.iter_mut().enumerate() {
                 let side = if (i == 0) == run.left { s } else { -s };
                 // The mitred path also says when a segment is too short for its corners.
