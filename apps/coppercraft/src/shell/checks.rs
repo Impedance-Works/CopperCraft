@@ -521,14 +521,14 @@ impl Shell {
         self.session.project.boards.get(board).map(|b| b.name.clone()).unwrap_or_default()
     }
 
-    /// Engine text with command ids turned into menu paths (and shortcuts). An id with no menu item stays.
+    /// Engine text with command ids turned into menu paths (and shortcuts). A command with no menu item is named by its title; an unknown id stays.
     pub(super) fn for_people(&self, text: &str) -> String {
         super::summary::for_people(text, |id| {
             let menu = super::summary::menu_id(id);
-            let path = super::guide::menu_path(&self.ui.pcb_menus, menu).or_else(|| super::guide::menu_path(&self.ui.sch_menus, menu))?;
+            let path = super::guide::menu_path(&self.ui.pcb_menus, menu).or_else(|| super::guide::menu_path(&self.ui.sch_menus, menu));
             // The shortest shortcut too, as Getting Started shows them: "Place > Wire (P,W)".
             let chord = self.keys.map.bindings.iter().filter(|b| b.command == menu).map(|b| super::keys::shortcut_text(&b.keys, super::keys::mac())).min_by_key(|k| (k.contains(','), k.len()));
-            let name = path.join(" > ");
+            let name = path.map(|p| p.join(" > ")).or_else(|| self.session.command(id).map(|c| c.title.to_string()))?;
             Some(match chord {
                 Some(k) => format!("{name} ({k})"),
                 None => name,
@@ -960,7 +960,7 @@ mod tests {
     }
 
     #[test]
-    fn engine_command_ids_read_as_menu_paths_or_stay_as_they_are() {
+    fn engine_command_ids_read_as_menu_paths_or_titles() {
         let shell = Shell::new(&egui::Context::default(), None);
         let mut seen = 0;
         for c in shell.session.commands() {
@@ -971,7 +971,7 @@ mod tests {
             let said = shell.for_people(&text);
             match path {
                 Some(p) => assert!(said.starts_with(&format!("use {}", p.join(" > "))), "{id}: {said}"),
-                None => assert_eq!(said, text, "{id} has no menu item and should stay"),
+                None => assert!(said.starts_with(&format!("use {}", c.title)), "{id} has no menu item, so its title: {said}"),
             }
             seen += 1;
         }
