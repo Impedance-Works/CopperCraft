@@ -252,6 +252,12 @@ impl State {
         s
     }
 
+    /// Show `id` in the Components panel: its generic in the Generic parts view, or the part itself.
+    fn pick_part(&mut self, id: &str) {
+        self.lib_pick = Some(id.to_string());
+        self.generic.picked = coppercraft_parts::generics::of_part(id).map(|(g, _)| g.name.clone());
+    }
+
     /// Drop what was worked out from the project as it was.
     pub(super) fn forget(&mut self) {
         (self.nav_cache, self.net_cache, self.pnp_table, self.checked) = (None, None, None, None);
@@ -385,7 +391,7 @@ impl Shell {
                 p if p.starts_with("cmd:") => self.dispatch(&p[4..]),
                 p if p.starts_with("search:") => self.opts.search = p[7..].replace('+', " "),
                 p if p.starts_with("place:") => self.pn_place(p[6..].to_string()),
-                p if p.starts_with("pick:") => self.pn.lib_pick = Some(p[5..].to_string()),
+                p if p.starts_with("pick:") => self.pn.pick_part(&p[5..]),
                 p if p.starts_with("value:") => {
                     // value:RES-0603=4k7, the value that part is placed with.
                     let (part, v) = dev_value(p);

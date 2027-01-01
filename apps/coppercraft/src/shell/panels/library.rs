@@ -106,7 +106,8 @@ impl Shell {
     /// Start placing `id`. The part is in hand, so Properties comes forward with its placement
     /// fields. Tab gives the Properties editor the keyboard while placement is paused.
     pub(in crate::shell) fn pn_place(&mut self, id: String) {
-        self.pn.lib_pick = Some(id.clone());
+        super::generics::remember_placed(&self.session, &mut self.pn.generic, &id);
+        self.pn.pick_part(&id);
         self.pick_part(id);
         self.pn_place_sync();
         if matches!(self.tool, Tool::PlacePart { .. }) {

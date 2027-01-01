@@ -266,7 +266,6 @@ impl Shell {
 
     /// Start placing `id`, with the value typed for it here.
     fn comps_place(&mut self, id: String) {
-        super::generics::remember_placed(&self.session, &mut self.pn.generic, &id);
         if self.pn.comps.typed.0 == id {
             if self.pn.place_value.0 != id {
                 self.pn.place_des.clear();

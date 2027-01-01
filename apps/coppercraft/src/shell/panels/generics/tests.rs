@@ -43,7 +43,7 @@ fn a_generic_starts_at_the_package_and_pinout_of_the_newest_part_on_the_sheets()
     s.session.run("sch.place.part", serde_json::json!({"sheet": 0, "part": "SOT23-NPN-EBC", "at": ["1000mil", "1000mil"], "designator": "Q1", "find_mpn": false})).unwrap();
     assert_eq!(chosen_id(&s.session, &s.pn.generic, npn).as_deref(), Some("SOT23-NPN-EBC"));
     s.session.run("sch.place.part", serde_json::json!({"sheet": 0, "part": "SOT23-NPN", "at": ["2000mil", "1000mil"], "designator": "Q2", "find_mpn": false})).unwrap();
-    assert_eq!(chosen_id(&s.session, &s.pn.generic, npn).as_deref(), Some("SOT23-NPN"));
+    assert_eq!(chosen_id(&s.session, &s.pn.generic, npn).as_deref(), Some("SOT23-NPN-BEC"), "an older part starts its present one");
     // Remembered in this run wins over the sheet.
     s.generic_pick_pinout(npn, "SOT23-NPN", "1 E, 2 B, 3 C");
     assert_eq!(chosen_id(&s.session, &s.pn.generic, npn).as_deref(), Some("SOT23-NPN-EBC"));
