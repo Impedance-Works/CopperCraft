@@ -193,6 +193,43 @@ fn objects_keep_colours_of_their_own() {
     assert_eq!(texts(of(&doc, T::SheetSymbol)[0], &["AREACOLOR"]), ["65535"]);
 }
 
+/// Black is a colour of its own, not an absent one, and blankets and masks keep theirs too.
+#[test]
+fn black_and_directive_colours_survive_a_new_export() {
+    let black = Style { color: Some(0), ..Default::default() };
+    let symbol = SheetSymbol { name: "Child".into(), file: "Child.SchDoc".into(), size: pt(100 * STEP, 50 * STEP), ..Default::default() };
+    let blanket = coppercraft_model::sch::Blanket { points: vec![pt(0, 0), pt(100 * STEP, 0), pt(100 * STEP, 100 * STEP)], ..Default::default() };
+    let items = vec![
+        item(Kind::Junction { at: Point::ZERO }, black),
+        item(Kind::NoErc { at: Point::ZERO, violation: None }, black),
+        item(Kind::ParameterSet(ParameterSet::default()), black),
+        item(Kind::BusEntry { a: Point::ZERO, b: pt(STEP, STEP) }, black),
+        item(Kind::SheetSymbol(symbol), Style { color: Some(0), fill: Some(0), ..Default::default() }),
+        item(Kind::Blanket(blanket), Style { color: Some(INK), fill: Some(0), dash: Dash::Dotted, ..Default::default() }),
+        item(Kind::CompileMask { a: Point::ZERO, b: pt(STEP, STEP) }, Style { color: Some(INK), fill: Some(0), ..Default::default() }),
+    ];
+    let mut s = sheet(items);
+    s.frame.sheet_color = Some(0);
+    let (doc, back) = written("blacks", s);
+    let get = |r: &Record, k: &str| r.get_i64(k);
+    let one = |t: T| of(&doc, t)[0];
+    assert_eq!(get(&doc.objects()[0], "AREACOLOR"), Some(0));
+    assert_eq!(get(one(T::Junction), "COLOR"), Some(0));
+    assert_eq!(get(one(T::NoErc), "COLOR"), Some(0));
+    assert_eq!(get(one(T::WarningSign), "COLOR"), Some(0));
+    assert_eq!(get(one(T::BusEntry), "COLOR"), Some(0));
+    assert_eq!((get(one(T::SheetSymbol), "COLOR"), get(one(T::SheetSymbol), "AREACOLOR")), (Some(0), Some(0)));
+    let ink = INK_ALTIUM.parse::<i64>().unwrap();
+    assert_eq!((get(one(T::Blanket), "COLOR"), get(one(T::Blanket), "AREACOLOR"), get(one(T::Blanket), "LINESTYLE")), (Some(ink), Some(0), Some(2)));
+    assert_eq!((get(one(T::CompileMask), "COLOR"), get(one(T::CompileMask), "AREACOLOR"), one(T::CompileMask).get_bool("ISSOLID")), (Some(ink), Some(0), Some(true)));
+    assert_eq!(back.frame.sheet_color, Some(0));
+    let styles: Vec<Style> = back.items.iter().map(|i| i.style).collect();
+    assert_eq!((styles[0].color, styles[1].color, styles[2].color, styles[3].color), (Some(0), Some(0), Some(0), Some(0)));
+    assert_eq!((styles[4].color, styles[4].fill), (Some(0), Some(0)));
+    assert_eq!((styles[5].color, styles[5].fill, styles[5].dash), (Some(INK), Some(0), Dash::Dotted));
+    assert_eq!((styles[6].color, styles[6].fill), (Some(INK), Some(0)));
+}
+
 /// The system font is the first one, which everything without a font of its own uses.
 #[test]
 fn the_first_font_is_the_system_font() {
