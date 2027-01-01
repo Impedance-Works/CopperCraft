@@ -55,7 +55,7 @@ cmd!(SCH_FORCE_ANNOTATE, "sch.tools.annotation.force_annotate_all_schematics", "
         (super::SCH_ANNOTATE.run)(s, v)
     });
 
-cmd!(SCH_RESET_DUPLICATES, "sch.tools.annotation.reset_duplicate_schematic_designators", "Reset Duplicate Schematic Designators", "Where two parts share a designator, keep it on the first (top sheet, then top to bottom, left to right), or on the locked part when one shares it, and take the others back to prefix and `?`. Units of one multi-unit part sharing a designator are not duplicates. Run sch.tools.annotate afterwards.", edits: true,
+cmd!(SCH_RESET_DUPLICATES, "sch.tools.annotation.reset_duplicate_schematic_designators", "Reset Duplicate Schematic Designators", "Where two parts share a designator, keep it on the locked part when one shares it, otherwise on the first (top sheet, then top to bottom, left to right), and take the unlocked others back to prefix and `?`. Units of one multi-unit part sharing a designator are not duplicates. Run sch.tools.annotate afterwards.", edits: true,
     example: json!({}),
     run: |s, v| {
         no_params("sch.tools.annotation.reset_duplicate_schematic_designators", v)?;

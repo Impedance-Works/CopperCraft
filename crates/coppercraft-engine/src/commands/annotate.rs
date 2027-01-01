@@ -248,9 +248,7 @@ mod tests {
         let mut s = grid();
         let r = s.run("sch.tools.annotate", json!({"start_index": 4_294_967_295_u32})).unwrap();
         assert_eq!(r["annotated"], 4);
-        let n = names(&s);
-        assert_eq!(n.iter().collect::<std::collections::HashSet<_>>().len(), 4, "{n:?}");
-        assert_eq!((n[0].as_str(), n[1].as_str()), ("R4294967295", "R4294967296"));
+        assert_eq!(names(&s), ["R4294967295", "R4294967296", "R4294967297", "R4294967298"]);
     }
 
     #[test]

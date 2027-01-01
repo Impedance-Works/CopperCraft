@@ -218,6 +218,21 @@ cmd!(SCH_UPDATE_FROM_PCB, "sch.update_from_pcb", "Update Schematics in Project",
 /// each pin number's name and electrical type.
 type PinSwap<'a> = (&'a pcb::Component, BTreeMap<String, String>, HashMap<String, (String, sch::PinType)>);
 
+/// The symbol of the schematic part called `designator`: one part's pins, or the pins of every
+/// unit of a multi-unit part (other parts that share the designator are left out).
+fn sch_symbol(project: &coppercraft_model::Project, designator: &str) -> Option<sch::Symbol> {
+    let mut units = project.sch_components().filter(|(_, sc)| sc.designator == designator);
+    let (_, one) = units.next()?;
+    let mut symbol = one.symbol.clone();
+    let mut seen = vec![one.part];
+    for (_, sc) in units.filter(|(_, sc)| one.part_count > 1 && sc.part_count > 1 && sc.lib_ref == one.lib_ref) {
+        if seen.contains(&sc.part) { continue }
+        seen.push(sc.part);
+        symbol.pins.extend(sc.symbol.pins.iter().cloned());
+    }
+    Some(symbol)
+}
+
 /// Update Schematics: every change that `gate` lets through.
 fn update_schematic(s: &mut Session, board: usize, gate: &mut Gate) -> Result<Value> {
     let b = s.project.boards.get(board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {board}")))?.clone();
@@ -331,12 +346,7 @@ fn update_schematic(s: &mut Session, board: usize, gate: &mut Gate) -> Result<Va
     };
     let mut swaps: Vec<PinSwap<'_>> = vec![];
     for c in &b.components {
-        let mut units = compiled.sch_components().filter(|(_, sc)| sc.designator == c.designator);
-        let Some((_, one)) = units.next() else { continue };
-        let mut symbol = one.symbol.clone();
-        for (_, sc) in units {
-            symbol.pins.extend(sc.symbol.pins.iter().cloned());
-        }
+        let Some(symbol) = sch_symbol(&compiled, &c.designator) else { continue };
         let off: Vec<(String, Option<String>, Option<String>)> = pad_nets(&b, c).into_iter().filter_map(|(pad, n)| {
             let n = as_sch(n, &c.designator);
             let want = netlist.net_of(&c.designator, &pad).map(str::to_string);
@@ -551,7 +561,20 @@ mod tests {
             sch::Kind::Component(c) if c.designator == "U1" && c.part == 2 => Some(c.clone()),
             _ => None,
         }).unwrap();
-        assert!(unit2.symbol.pins.iter().find(|p| p.number == "6").unwrap().at.y > 0, "pin 6 moved to the IN+ spot: {:?}", unit2.symbol.pins);
+        let pin = |n: &str| unit2.symbol.pins.iter().find(|p| p.number == n).unwrap();
+        assert!(pin("6").at.y > 0 && pin("6").name == "IN-", "pin 6 moved to the IN+ spot: {:?}", unit2.symbol.pins);
+        assert!(pin("5").at.y < 0 && pin("5").name == "IN+", "pin 5 moved to the IN- spot: {:?}", unit2.symbol.pins);
+    }
+
+    #[test]
+    fn another_part_sharing_a_designator_does_not_give_its_pin_names_to_the_linked_part() {
+        let mut s = session();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "LED-0603", "at": ["4000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s.run("pcb.swap_pins", json!({"pins": ["R1.1", "R1.2"]})).unwrap();
+        let r = s.run("sch.update_from_pcb", json!({})).unwrap();
+        assert!(r["changes"].as_array().unwrap().iter().any(|c| c["action"] == "Swap Pins"), "{r}");
+        let resistor = s.project.sch_components().find(|(_, c)| c.designator == "R1" && c.lib_ref == "RES-0603").unwrap().1;
+        assert!(resistor.symbol.pins.iter().all(|p| p.name == p.number), "the resistor keeps its own pin names: {:?}", resistor.symbol.pins);
     }
 
     #[test]
