@@ -986,17 +986,21 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
             1 => RegionKind::Cutout,
             _ => RegionKind::KeepOut,
         };
-        if kind == RegionKind::BoardCutout {
-            let o = &poly.outline;
-            b.cutouts.push((0..o.len()).map(|k| Edge::Line { a: o[k], b: o[(k + 1) % o.len()] }).collect());
-            continue;
-        }
         let comp = owner(r.component(), n);
         let poly = match comp {
             Some(c) => Polygon { outline: poly.outline.iter().map(|q| frames[c].p(*q)).collect(), holes: poly.holes.iter().map(|h| h.iter().map(|q| frames[c].p(*q)).collect()).collect() },
             None => poly,
         };
         let layer = side(comp, layer);
+        if kind == RegionKind::BoardCutout {
+            if comp.is_some() {
+                put(&mut b, project, comp, "Regions6", i, net(r.net()), Kind::Region { layer, polygon: poly, kind });
+            } else {
+                let o = &poly.outline;
+                b.cutouts.push((0..o.len()).map(|k| Edge::Line { a: o[k], b: o[(k + 1) % o.len()] }).collect());
+            }
+            continue;
+        }
         put(&mut b, project, comp, "Regions6", i, net(r.net()), Kind::Region { layer, polygon: poly, kind });
     }
     b.keepout_kinds = crate::keepout::kinds(d, &b);
