@@ -223,7 +223,7 @@ fn a_drill_table_groups_one_slot_size_whatever_way_it_turns() {
     let table = FabTable { id: Id(9), kind: TableKind::Drill, layer: Layer::Mechanical(1), at: Point::ZERO, height: 1_000_000 };
     let rows = crate::table::rows(&board, &table);
     assert_eq!(rows.len(), 3, "{rows:?}");
-    assert_eq!(rows[1][3], "2");
+    assert_eq!((rows[1][0].as_str(), rows[1][1].as_str(), rows[1][2].as_str(), rows[1][3].as_str()), ("1.20 x 5.00", "Slot", "No", "2"));
 }
 
 #[test]

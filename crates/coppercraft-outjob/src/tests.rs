@@ -809,6 +809,21 @@ fn a_footprint_cutout_is_drawn_on_the_fab_and_assembly_pdfs() {
 }
 
 #[test]
+fn ipc2581_writes_a_slot_at_its_pad_length_whatever_way_it_turns() {
+    use coppercraft_geom::{mm, pt};
+    use coppercraft_model::pcb::{Hole, Kind, Layer, Pad, PadShape};
+    let mut p = led_project();
+    add(&mut p.boards[0].items, Kind::Pad(Pad {
+        name: "1".into(), at: pt(mm(5.0), mm(5.0)), angle: 1.0, layer: Layer::MultiLayer, shape: PadShape::Round,
+        size: pt(mm(5.0), mm(1.2)), bottom: None, mid: None, expansion: Default::default(),
+        hole: Some(Hole { diameter: mm(1.2), slot: Some(mm(5.0)), plated: false }), net: None,
+    }));
+    let x = ipc(&p).0;
+    assert_eq!(x.matches("<SlotCavity ").count(), 1, "{x}");
+    assert!(x.contains("<Xform rotation=\"1.0\"/><Oval width=\"5.0\" height=\"1.2\"/>"), "{x}");
+}
+
+#[test]
 fn ipc2581_has_cutouts_drawn_as_regions() {
     use coppercraft_geom::{Polygon, mm, pt};
     use coppercraft_model::pcb::{Kind, Layer, RegionKind};
