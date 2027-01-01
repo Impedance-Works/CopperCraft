@@ -182,11 +182,11 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
     let save = flag(&mut args, "--save")?;
     let overwrite = args.iter().any(|a| a == "--overwrite");
     let json_out = args.iter().any(|a| a == "--json");
-    let timing = args.iter().any(|a| a == "--timing");
-    TIMING.store(timing, std::sync::atomic::Ordering::Relaxed);
+    let timed = args.iter().any(|a| a == "--timing");
+    TIMING.store(timed, std::sync::atomic::Ordering::Relaxed);
     let strict = args.iter().any(|a| a == "--strict");
     args.retain(|a| a != "--json" && a != "--timing" && a != "--strict" && a != "--overwrite");
-    let unused = [(open.is_some(), "--open"), (save.is_some(), "--save"), (json_out, "--json"), (timing, "--timing"), (strict, "--strict"), (overwrite, "--overwrite")]
+    let unused = [(open.is_some(), "--open"), (save.is_some(), "--save"), (json_out, "--json"), (timed, "--timing"), (strict, "--strict"), (overwrite, "--overwrite")]
         .into_iter().find_map(|(given, name)| given.then_some(name));
     let Some(cmd) = args.first().cloned() else {
         print!("{HELP}");
