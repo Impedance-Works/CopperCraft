@@ -5,8 +5,9 @@
  PDFs for people: `export.pdf.schematic {}` (every sheet, vector, full-resolution pictures, one PDF layer per object kind; options `include_hover_notes`, `include_bookmarks`, and `variant` to cross out the parts it leaves off), `export.pdf.assembly {"board": 0}` (top and,
  if any parts are there, bottom views with courtyards, designators and pin-1 dots, then a BOM table) and
  `export.pdf.fab_drawing {"board": 0}` (outline with dimensions, drill table, stackup, notes from the rules template).
- Each takes an optional `path` (file or folder, relative to the project; default `Project Outputs`) and `variant`, and
- returns `path` and `pages`. The title block shows the project's `Revision` parameter, else the git commit
+ Each takes an optional `path` (file or folder, relative to the project; default `Project Outputs`). The schematic and
+ assembly PDFs also take `variant`, which defaults to the active variant (`""` for the base design). Each returns
+ `path` and `pages`. The title block shows the project's `Revision` parameter, else the git commit
  (`+` when there are unsaved or uncommitted changes), so commit first. The default export set puts the fab drawing
  in the Fab zip, the assembly drawing beside the BOM and the schematic in `Documentation/`; the JLCPCB and PCBWay
  export sets put the fab drawing in `Documentation/` with the schematic. In the app: File > Schematic PDF.

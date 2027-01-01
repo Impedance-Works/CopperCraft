@@ -564,6 +564,24 @@ fn netlist_formats_list_every_part_and_net() {
     assert_eq!(by_ext, ["NET", "asc", "net", "tel", "txt"]);
 }
 
+/// A compile mask keeps a part off the board; it is left out of the netlist too, in every format
+/// that lists parts.
+#[test]
+fn a_compile_masked_part_is_left_out_of_netlist_files() {
+    let mut s = coppercraft_engine::session();
+    s.run("sch.sheet.add", serde_json::json!({"name": "Top"})).unwrap();
+    s.run("sch.place.part", serde_json::json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+    s.run("sch.place.part", serde_json::json!({"sheet": 0, "part": "RES-0603", "at": ["4000mil", "1000mil"], "designator": "R2"})).unwrap();
+    let mask = s.run("sch.place.directives.compile_mask", serde_json::json!({"sheet": 0, "a": ["3600mil", "500mil"], "b": ["4400mil", "1500mil"]})).unwrap();
+    assert_eq!(mask["parts"], serde_json::json!(["R2"]), "{mask}");
+    for f in [NetlistFormat::Protel2, NetlistFormat::Pads, NetlistFormat::Telesis, NetlistFormat::KiCad] {
+        let mut w = vec![];
+        let text = outputs::netlist(&s.project, &NetlistSettings { format: f, ..Default::default() }, &mut w);
+        assert!(text.contains("R1"), "{f:?} lacks R1: {text}");
+        assert!(!text.contains("R2"), "{f:?} lists the masked R2: {text}");
+    }
+}
+
 /// PADS and Telesis end the designator at the dot, so R1.1.2 would be read as pin "1.2" of R1.
 #[test]
 fn pads_and_telesis_netlists_write_channel_parts_without_a_dot() {

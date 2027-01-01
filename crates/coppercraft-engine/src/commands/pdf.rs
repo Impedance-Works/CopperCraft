@@ -67,16 +67,17 @@ cmd!(EXPORT_PDF_SCHEMATIC, "export.pdf.schematic", "Schematic PDF", "Write every
         write(&target(s, a.path, &format!("{}-Schematic.pdf", p.name), &["pdf"]), &bytes, vec![])
     });
 
-cmd!(EXPORT_PDF_ASSEMBLY, "export.pdf.assembly", "Assembly Drawing PDF", "Write the assembly drawing of board `board` to a PDF: the top side, the bottom side seen from below (when parts are on it), each with courtyards, pads, designators and a red pin-1 dot, then the bill of materials (for `variant` if given; not-fitted parts are marked DNP). `path` is a .pdf file or a folder, relative to the project's folder; default `Project Outputs/<project>-Assembly.pdf`.", edits: false, effect: Files,
+cmd!(EXPORT_PDF_ASSEMBLY, "export.pdf.assembly", "Assembly Drawing PDF", "Write the assembly drawing of board `board` to a PDF: the top side, the bottom side seen from below (when parts are on it), each with courtyards, pads, designators and a red pin-1 dot, then the bill of materials (for `variant`, default the active variant; not-fitted parts are marked DNP). `path` is a .pdf file or a folder, relative to the project's folder; default `Project Outputs/<project>-Assembly.pdf`.", edits: false, effect: Files,
     example: json!({"board": 0, "path": "Project Outputs"}),
     run: |s, v| {
         let a: A = params("export.pdf.assembly", v)?;
         super::needs::ready(s)?;
         let p = document_project(s);
+        let variant = super::objects::variant_or_active(&p, a.variant);
         let mut warnings = vec![];
-        let bytes = coppercraft_outjob::pdfs::assembly(&p, a.board, a.variant.as_deref(), &coppercraft_outjob::today(), &mut warnings).map_err(Error::Refused)?;
+        let bytes = coppercraft_outjob::pdfs::assembly(&p, a.board, variant.as_deref(), &coppercraft_outjob::today(), &mut warnings).map_err(Error::Refused)?;
         let flat = coppercraft_model::panel::flatten_project(&p, a.board).map_err(Error::Refused)?;
-        super::bom_checks::warn(s, &flat, a.board, a.variant.as_deref(), &mut warnings)?;
+        super::bom_checks::warn(s, &flat, a.board, variant.as_deref(), &mut warnings)?;
         write(&target(s, a.path, &format!("{}-Assembly.pdf", p.name), &["pdf"]), &bytes, warnings)
     });
 
@@ -144,6 +145,30 @@ mod tests {
         assert!(r["path"].as_str().unwrap().ends_with("docs/fab.pdf"));
         assert!(coppercraft_render::pdf::text(&std::fs::read(dir.join("docs/fab.pdf")).unwrap()).contains("(B) Tj"));
         assert!(s.run("export.pdf.assembly", json!({"board": 4})).unwrap_err().to_string().contains("no board 4"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The assembly PDF builds the active variant when none is named, as the BOM and pick and
+    /// place do; naming "" still asks for the base design.
+    #[test]
+    fn assembly_pdf_follows_the_active_variant() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-pdf-variant-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = crate::session();
+        s.run_script(&serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap()).unwrap();
+        s.run("project.variant.add", json!({"name": "Lite", "active": true})).unwrap();
+        s.run("project.variant.fit", json!({"variant": "Lite", "designators": ["D1"], "fitted": false})).unwrap();
+        let make = |s: &mut crate::Session, params: serde_json::Value| {
+            let r = s.run("export.pdf.assembly", params).unwrap();
+            std::fs::read(r["path"].as_str().unwrap()).unwrap()
+        };
+        let active = make(&mut s, json!({"board": 0, "path": dir.join("active.pdf")}));
+        let lite = make(&mut s, json!({"board": 0, "path": dir.join("lite.pdf"), "variant": "Lite"}));
+        let base = make(&mut s, json!({"board": 0, "path": dir.join("base.pdf"), "variant": ""}));
+        assert_eq!(active, lite, "the active variant is not the one drawn");
+        assert_ne!(active, base, "the variant made no difference");
+        let text = coppercraft_render::pdf::text;
+        assert!(text(&base).contains("(D1)") && !text(&active).contains("(D1)"), "the active variant still bills D1");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
