@@ -472,6 +472,7 @@ impl Shell {
             let m = self.messages.note(sev, Kind::Drc, &class, said);
             m.at = Some((board, at));
             m.detail = detail;
+            m.violation = Some(json!({"kind": x["kind"], "items": x["items"], "message": x["message"]}));
             m.source = "Design Rule Check".into();
         }
         // The summary rows say what ran; the DRC chip counts only the violations above.

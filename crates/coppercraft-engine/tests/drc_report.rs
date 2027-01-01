@@ -149,3 +149,44 @@ fn the_result_the_report_and_the_checked_rule_count_agree() {
     assert!(html.contains(&format!("in {checked} rule(s)")), "{html}");
     let _ = std::fs::remove_file(r["path"].as_str().unwrap());
 }
+
+/// Waiving or lifting a list is one undo step, and one bad entry changes nothing and says which.
+#[test]
+fn a_list_of_violations_is_waived_or_lifted_together_in_one_step() {
+    let mut s = coppercraft_engine::session();
+    s.run("pcb.board.add", json!({"name": "T"})).unwrap();
+    s.run("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["40mm", "30mm"]})).unwrap();
+    for y in ["5mm", "8mm", "11mm"] {
+        let y2 = y.replace("mm", ".25mm");
+        for (y, net) in [(y, "A"), (y2.as_str(), "B")] {
+            s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["5mm", y], ["15mm", y]], "width": "0.2mm", "net": net})).unwrap();
+        }
+    }
+    let before = s.run("pcb.drc", json!({"board": 0, "limit": 0})).unwrap();
+    let hits: Vec<_> = before["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == "clearance").take(2).cloned().collect();
+    assert_eq!(hits.len(), 2, "{before}");
+    assert_eq!(s.run("pcb.drc.waive", json!({"board": 0, "violations": hits, "reason": "Same signal"})).unwrap()["waivers"], 2);
+    let after = s.run("pcb.drc", json!({"board": 0, "limit": 0})).unwrap();
+    assert_eq!(after["waived"].as_array().unwrap().len(), 2, "{after}");
+    assert_eq!(after["count"].as_u64().unwrap() + 2, before["count"].as_u64().unwrap());
+    s.run("edit.undo", json!({})).unwrap();
+    assert!(s.project.boards[0].options.as_ref().is_none_or(|o| o.waivers.is_empty()), "one undo takes both back");
+
+    // A list with one that cannot be waived changes nothing and says which.
+    let mut bogus = hits[1].clone();
+    bogus["kind"] = json!("pour_out_of_date");
+    let e = s.run("pcb.drc.waive", json!({"violation": [hits[0].clone(), bogus], "reason": "Same signal"})).unwrap_err().to_string();
+    assert!(e.contains("violation 2") && e.contains("cannot be waived"), "{e}");
+    assert!(s.project.boards[0].options.as_ref().is_none_or(|o| o.waivers.is_empty()), "the good one was not waived either");
+
+    s.run("pcb.drc.waive", json!({"violations": hits, "reason": "Same signal"})).unwrap();
+    let waived = s.run("pcb.drc", json!({"board": 0, "limit": 0})).unwrap()["waived"].as_array().unwrap().to_vec();
+    assert_eq!(waived.len(), 2);
+    let mut wrong = waived[1].clone();
+    wrong["message"] = json!("Clearance: this one is not waived");
+    let e = s.run("pcb.drc.unwaive", json!({"violations": [waived[0].clone(), wrong]})).unwrap_err().to_string();
+    assert!(e.contains("violation 2") && e.contains("not waived"), "{e}");
+    assert_eq!(s.project.boards[0].options.as_ref().unwrap().waivers.len(), 2, "the waived one stays");
+    assert_eq!(s.run("pcb.drc.unwaive", json!({"violations": waived})).unwrap()["removed"], 2);
+    assert!(s.project.boards[0].options.as_ref().is_none_or(|o| o.waivers.is_empty()));
+}
