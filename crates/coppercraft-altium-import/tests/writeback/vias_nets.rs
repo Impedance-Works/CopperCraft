@@ -45,7 +45,6 @@ fn copper_on_an_internal_plane_is_not_written() {
     for (what, layer) in [("Tracks6 record 0", "Copper(1)"), ("Tracks6 record 1", "Plane(0)"), ("new track", "Copper(2)"), ("new track", "Plane(1)"), ("new via", "Copper(2)"), ("new polygon Fill", "Copper(2)")] {
         assert!(r.warnings.iter().any(|w| w.contains(what) && w.contains(layer)), "{what} {layer}: {:?}", r.warnings);
     }
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
@@ -87,7 +86,6 @@ fn exports_that_would_damage_files_are_refused() {
     let e = export(&p, Path::new("Cargo.toml.PcbDoc"), Path::new(".")).expect_err("refused").to_string();
     assert!(e.contains("originals are in"), "{e}");
     assert_eq!(std::env::current_dir().unwrap(), cwd);
-    std::fs::remove_dir_all(dir).ok();
 }
 
 /// Each via's removed inner pads, as model layers, in board order.
@@ -192,7 +190,7 @@ fn removed_via_pads_are_written_into_the_via_records() {
     let w = pads(&report.warnings);
     assert!(w.len() == 1 && w[0].contains("2 vias or through-hole pads"), "{w:?}");
     let pcb = report.files.iter().map(PathBuf::from).find(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("PcbDoc"))).unwrap();
-    let pcb = if pcb.is_absolute() { pcb } else { fresh.join(pcb) };
+    let pcb = if pcb.is_absolute() { pcb } else { fresh.join(pcb).to_path_buf() };
     let back = coppercraft_altium_import::import(&pcb).unwrap().project;
     assert_eq!(removed(&back.boards[0]), vec![Vec::<Layer>::new(); 5]);
 }
@@ -270,7 +268,6 @@ fn edited_nets_round_trip_by_name() {
     }
     let e = coppercraft_altium_import::writeback::export(&q, &src, &dir.join("refused")).unwrap_err().to_string();
     assert!(e.contains("Connections6") && !dir.join("refused").exists(), "{e}");
-    std::fs::remove_dir_all(dir).ok();
 } 
 /// A new via's record is copied from one already there, which must not bring its removed pads.
 #[test]

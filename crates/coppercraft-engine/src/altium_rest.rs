@@ -145,7 +145,7 @@ impl Rest {
             b.unions.sort_by_key(|x| x.id);
             b.tunings.sort_by_key(|x| x.id);
             b.tables.sort_by_key(|x| x.id);
-            b.keepout_kinds.sort_by_key(|x| x.id);
+            b.keepout_kinds.sort_by_key(|x| (x.id, x.owner));
             b.own_settings.sort_by_key(|x| x.id);
             b.stripped.sort_by(|x, y| (x.id, &x.pad).cmp(&(y.id, &y.pad)));
             b
@@ -258,7 +258,7 @@ mod tests {
             tunings: vec![Tuning { id: Id(33), origin: None, settings: Default::default(), lanes: vec![] }],
             silk_over_mask: true,
             stripped: vec![pcb::Stripped { id: Id(20), pad: None, layers: vec![Layer::Copper(1)] }],
-            keepout_kinds: vec![pcb::KeepOutKinds { id: Id(20), kinds: vec![pcb::KeptOut::Via] }],
+            keepout_kinds: vec![pcb::KeepOutKinds { id: Id(20), kinds: vec![pcb::KeptOut::Via], owner: pcb::KeepOutOwner::Board }],
             own_settings: vec![pcb::OwnSettings { id: Id(20) }],
             shelved: vec![pad(22).into()],
             tables: vec![pcb::FabTable { id: Id(32), kind: pcb::TableKind::Drill, layer: Layer::Mechanical(1), at: pt(0, 0), height: 1 }],
@@ -332,10 +332,11 @@ mod tests {
             // Never made here: an import works them out from the names on its sheets and board.
             net_names: vec![Default::default()],
             models: vec![Model::new(Id(40), "M".into(), vec![])].into(),
-            // These eight are not in the `.ccprj`: a load keeps ours, and a picture shown on a
+            // These nine are not in the `.ccprj`: a load keeps ours, and a picture shown on a
             // sheet is told of by the object that shows it.
             logo: Default::default(),
             logo_missing: false,
+            unowned_kinds: vec![],
             images: Default::default(),
             change_orders: Default::default(),
             templates: Default::default(),

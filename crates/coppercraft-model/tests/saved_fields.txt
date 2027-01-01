@@ -252,6 +252,12 @@ Justify::TopLeft
 Justify::TopRight
 KeepOutKinds.id:Id
 KeepOutKinds.kinds:Vec<KeptOut>
+KeepOutKinds.owner:KeepOutOwner skip_serializing_if=KeepOutOwner::is_unknown
+KeepOutOwner rename_all=snake_case
+KeepOutOwner::Board
+KeepOutOwner::Component
+KeepOutOwner::Component.0:Id
+KeepOutOwner::Unknown
 KeptOut rename_all=snake_case
 KeptOut::Copper
 KeptOut::SmdPad

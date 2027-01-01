@@ -8,7 +8,7 @@ use super::props::spaced;
 use super::tools::Tool;
 use super::{Shell, lining};
 use crate::view::{Xf, on_board};
-use coppercraft_engine::Sel;
+use coppercraft_engine::{Sel, Session};
 use coppercraft_model::Id;
 use coppercraft_model::geom::{Coord, Point, pt};
 use coppercraft_model::pcb;
@@ -16,6 +16,7 @@ use coppercraft_model::tuning::{Lane, Tuning};
 use coppercraft_route::pattern;
 use egui::{Shape, Stroke, StrokeKind, vec2};
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::Duration;
 
@@ -84,7 +85,43 @@ pub(super) struct Wait(pub Duration);
 
 impl Default for Wait {
     fn default() -> Self {
-        Wait(Duration::from_millis(8))
+        // Tests want the answer in hand; those of what happens meanwhile set nought.
+        Wait(if cfg!(test) { Duration::from_secs(60) } else { Duration::from_millis(8) })
+    }
+}
+
+/// Work tried on a copy of the design on a thread of its own, one piece at a time: the window
+/// goes on, and what is asked for meanwhile is started when it is done.
+pub(super) struct Latest<K, V> {
+    running: Option<(K, Receiver<V>)>,
+}
+
+impl<K, V> Default for Latest<K, V> {
+    fn default() -> Self {
+        Latest { running: None }
+    }
+}
+
+impl<K, V> Latest<K, V> {
+    /// The answer, if there is one within `wait`, with what it was asked for. None in its place
+    /// when the thread died.
+    pub fn take(&mut self, wait: Duration) -> Option<(K, Option<V>)> {
+        let got = match self.running.as_ref()?.1.recv_timeout(wait) {
+            Err(RecvTimeoutError::Timeout) => return None,
+            got => got.ok(),
+        };
+        self.running.take().map(|(key, _)| (key, got))
+    }
+
+    /// Start `work` for `key`, unless something is still being worked out.
+    pub fn start(&mut self, key: K, work: impl FnOnce() -> Receiver<V>) {
+        if self.running.is_none() {
+            self.running = Some((key, work()));
+        }
+    }
+
+    pub fn busy(&self) -> bool {
+        self.running.is_some()
     }
 }
 
@@ -92,6 +129,12 @@ impl Default for Wait {
 pub(super) struct State {
     pub held: Option<Held>,
     pub wait: Wait,
+    /// The run preview and the picked pattern's preview being worked out.
+    pub preview_try: RefCell<Latest<super::tune_tool::PreviewKey, super::tune_tool::Preview>>,
+    pub edit_try: RefCell<Latest<super::tune_tool::EditKey, super::tune_tool::EditPreview>>,
+    /// Keeps every preview waiting until it is sent or dropped (tests).
+    #[cfg(test)]
+    pub hold: Option<std::sync::Arc<std::sync::Mutex<()>>>,
     /// The Properties of the selected pattern (tune_select.rs).
     pub picked: Option<super::tune_select::Picked>,
 }
@@ -265,7 +308,7 @@ fn tuning_params(board: usize, id: u64, change: Change) -> Value {
     match change {
         Change::From(p) => json!({"board": board, "id": id, "from": [p.x, p.y]}),
         Change::To(p) => json!({"board": board, "id": id, "to": [p.x, p.y]}),
-        Change::Amplitude(a) => json!({"board": board, "id": id, "amplitude": a}),
+        Change::Amplitude(a) => json!({"board": board, "id": id, "amplitude": a, "keep_run": true}),
     }
 }
 
@@ -352,13 +395,26 @@ impl Shell {
         }
     }
 
-    /// Try `change` on a copy of the design. On a big board that takes several frames, so it has a
-    /// thread of its own and the drag goes on.
-    fn tune_try(&self, board: usize, id: u64, change: Change) -> Receiver<Result<(), String>> {
+    /// Run `work` on a copy of the design. On a big board that takes several frames, so it has a
+    /// thread of its own, and the window is asked for another frame when it is done.
+    pub(super) fn tune_worker<R: Send + 'static>(&self, work: impl FnOnce(Session) -> R + Send + 'static) -> Receiver<R> {
         let (tell, answer) = channel();
-        let (mut copy, params) = (self.session.clone(), tuning_params(board, id, change));
-        std::thread::spawn(move || tell.send(copy.run("pcb.tuning.set", params).map(|_| ()).map_err(|e| e.to_string())));
+        let (copy, ctx) = (self.session.clone(), self.jobs.ctx().clone());
+        #[cfg(test)]
+        let hold = self.tune.hold.clone();
+        std::thread::spawn(move || {
+            #[cfg(test)]
+            let _held = hold.as_ref().map(|h| h.lock());
+            let _ = tell.send(work(copy));
+            ctx.request_repaint();
+        });
         answer
+    }
+
+    /// Try `change` on a copy of the design, and the drag goes on.
+    fn tune_try(&self, board: usize, id: u64, change: Change) -> Receiver<Result<(), String>> {
+        let params = tuning_params(board, id, change);
+        self.tune_worker(move |mut copy| copy.run("pcb.tuning.set", params).map(|_| ()).map_err(|e| e.to_string()))
     }
 
     /// Take in the answer to the change being tried, waiting `wait` for it, and try what the
@@ -421,6 +477,9 @@ impl Shell {
         }
         self.tune_settle(&mut h, self.tune.wait.0);
         self.tune_feedback(&h);
+        if h.unanswered {
+            self.jobs.ctx().request_repaint();
+        }
         self.tune.held = Some(h);
         true
     }

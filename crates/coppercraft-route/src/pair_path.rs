@@ -3,9 +3,11 @@
 
 use crate::index::{Field, Ob};
 use crate::live_pair::{InteractivePair, Run};
-use crate::pair_lead::Lane;
+use crate::pair_lead::{Lane, Lead};
 use crate::pair_shape::{beside, beside_arcs, flat, half_pitch, lines};
 use crate::search::{self, Piece};
+use crate::shove::length;
+use coppercraft_drc::world::{Shape, distance};
 use coppercraft_geom::{Coord, Point};
 
 impl InteractivePair {
@@ -51,6 +53,24 @@ impl InteractivePair {
                 run.sharp.extend(run.centre.iter().copied().min_by_key(|v| v.distance(c) as i64));
             }
         }
+    }
+
+    /// A track of the run lies over itself on its way from a pad or into one.
+    pub(crate) fn doubles(&self, run: &Run) -> bool {
+        let Some(sides) = self.pieces(run) else { return false };
+        let loose = |l: &Option<Lead>, i: usize| l.as_ref().map_or(0.0, |l| length(&l.paths[i]));
+        joined(sides).iter().enumerate().any(|(i, path)| {
+            let (first, last) = (loose(&run.lead, i), length(path) - loose(&run.tail, i));
+            let mut gone = 0.0;
+            let segs: Vec<(f64, f64, Shape)> = path.windows(2).map(|w| {
+                let from = gone;
+                gone += w[0].distance(w[1]);
+                (from, gone, Shape::capsule(w[0], w[1], run.width))
+            }).collect();
+            // Pieces that near each other round a bend are not over each other.
+            let far = 3.0 * run.width as f64;
+            segs.iter().enumerate().any(|(k, a)| segs[k + 1..].iter().any(|b| (a.0 < first || b.1 > last) && b.0 - a.1 > far && distance(&a.2, &b.2).0 <= 0.0))
+        })
     }
 
     /// The copper of both tracks of a run, positive first. None when a corner does not fit.

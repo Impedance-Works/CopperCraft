@@ -71,4 +71,5 @@ hidapi = { version = "2.6.7", default-features = false, features = ["windows-nat
 coppercraft-ui = { path = "../../crates/coppercraft-ui", features = ["test-helpers"] }
 coppercraft-view = { path = "../../crates/coppercraft-view", features = ["test-helpers"] }
 coppercraft-skips = { path = "../../crates/coppercraft-skips" }
+tempfile = "3"
 solidcraft-mcp-server = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }

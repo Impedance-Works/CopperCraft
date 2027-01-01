@@ -291,6 +291,10 @@ pub struct Project {
     /// It has a logo whose file was not there when it was opened: a save keeps naming it.
     #[serde(skip)]
     pub logo_missing: bool,
+    /// Board name and keepout id of the kinds an old file had that opening it could not give an
+    /// owner ([`pcb::Board::own_keepout_kinds`]): `project.open` warns.
+    #[serde(skip)]
+    pub unowned_kinds: Vec<(String, Id)>,
     /// Pictures placed on sheets (PNG bytes by SHA-256 hex), saved as `images/<hash>.png`.
     #[serde(skip)]
     pub images: Shared<std::collections::BTreeMap<String, Vec<u8>>>,

@@ -135,3 +135,35 @@ fn a_pair_without_a_stop_finds_its_way() {
     assert!(!want.is_empty());
     assert_eq!(idle.find_to(p(37.0, 10.4)), Ok(want));
 }
+
+/// Moves over a thicket, as they come: what each proposes and how much it looked at.
+fn sweep(r: &mut InteractivePair) -> Vec<(PairProposal, usize)> {
+    let at = |k: i32| p(5.0 + f64::from(k / 2) * 1.1, 10.0 + f64::from(k / 2 % 7));
+    (0..60).map(|k| {
+        let before = r.r.ix.used.get();
+        let made = r.move_to(at(k));
+        let used = r.r.ix.used.get() - before;
+        if k % 20 == 19 {
+            r.fix();
+        }
+        (made, used)
+    }).collect()
+}
+
+/// The same moves give the copper they gave before routing was made faster, for as much work: how
+/// many got there, the tracks proposed, their length in micrometres, and the obstacles looked at.
+#[test]
+fn recorded_moves_give_the_copper_they_gave() {
+    // Tracks here and there, with room between them.
+    let mut open = board();
+    (0..12).for_each(|k| track(&mut open, 2, p(7.0 + f64::from(k) * 2.5, f64::from(k * 5 % 13)), p(7.0 + f64::from(k) * 2.5, f64::from(k * 5 % 13) + 3.0)));
+    let dense = thicket();
+    let recorded = [(&dense, Mode::Walkaround, (2, 360, 378_347, 396_590)), (&dense, Mode::HugPush, (2, 372, 382_207, 1_632_197)), (&dense, Mode::Shove, (2, 372, 380_270, 1_581_446)), (&open, Mode::Walkaround, (54, 856, 2_478_772, 42_237)), (&open, Mode::HugPush, (56, 856, 2_478_896, 86_759)), (&open, Mode::Shove, (56, 856, 2_478_896, 59_293))];
+    for (b, mode, want) in recorded {
+        let made = sweep(&mut steer(b, SteerOptions { mode, ..Default::default() }));
+        let tracks: Vec<&Seg> = made.iter().flat_map(|(m, _)| m.pos.tracks.iter().chain(&m.neg.tracks)).collect();
+        let length: f64 = tracks.iter().map(|t| t.a.distance(t.b)).sum();
+        let got = (made.iter().filter(|(m, _)| m.reached).count(), tracks.len(), (length / 1e3).round() as i64, made.iter().map(|(_, n)| n).sum::<usize>());
+        assert_eq!(got, want, "{mode:?}");
+    }
+}

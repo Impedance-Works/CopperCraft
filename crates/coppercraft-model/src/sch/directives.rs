@@ -79,8 +79,17 @@ impl Blanket {
 }
 
 impl ParameterSet {
-    /// Altium's Differential Pair directive, drawn as a pair of lines that swell apart.
+    /// A Differential Pair directive, drawn as a pair of lines that swell apart: Altium's by its
+    /// name, or one with no name that puts its net in a pair, as `sch.place.directives.differential_pair`
+    /// places on a wire.
     pub fn is_diff_pair(&self) -> bool {
+        let says = || crate::param(&self.params, "DifferentialPair").is_some_and(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "" | "false" | "no" | "0"));
+        self.only_mark() || self.name.is_empty() && says()
+    }
+
+    /// Whether nothing but the pair mark is drawn: the name of the directive says it all. One that is
+    /// known by its parameters has them written beside the mark.
+    pub fn only_mark(&self) -> bool {
         diff_pair_name(&self.name)
     }
 

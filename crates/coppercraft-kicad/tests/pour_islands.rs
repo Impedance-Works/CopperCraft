@@ -14,7 +14,6 @@ fn board(test: &str, body: &str) -> Board {
     let head = "(kicad_pcb (version 20260206) (generator \"test\") (generator_version \"10.0\") (general (thickness 1.6)) (paper \"A4\")\n(layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user))\n";
     std::fs::write(&file, format!("{head}{body})\n")).unwrap();
     let mut b = (*import_project(&file).unwrap().project.boards[0]).clone();
-    std::fs::remove_dir_all(&dir).ok();
     coppercraft_pour::repour_all(&mut b).unwrap();
     b
 }

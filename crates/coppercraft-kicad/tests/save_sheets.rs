@@ -67,7 +67,6 @@ fn an_edited_sheet_symbol_changes_alone() {
         assert_eq!((e.lines[0].1.len(), e.lines[0].2.len()), (1, 1), "{what}");
         same_nets(what, &e);
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -98,7 +97,6 @@ fn sheet_pin_sides_and_port_orientation_round_trip() {
     let got = back.sheets.iter().flat_map(|s| s.items.iter()).find_map(|i| if let Kind::Port(p) = &i.kind { Some((p.at, p.vertical)) } else { None }).unwrap();
     assert_eq!(got, edited_port);
     same_nets("port orientation", &e);
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -114,7 +112,6 @@ fn a_designator_is_written_for_its_channel() {
     assert_eq!((file.as_str(), gone.len(), new.len()), ("sub/ch.kicad_sch", 1, 1));
     assert_eq!(gone[0].replace("\"R20\"", "\"R77\""), new[0]);
     same_nets("channel", &e);
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -130,7 +127,6 @@ fn a_third_use_of_a_sheet_names_its_parts() {
     assert!(e.saved.unwritten.is_empty(), "{:?}", e.saved.unwritten);
     assert_eq!(e.saved.changed.len(), 2);
     same_nets("third", &e);
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 fn below(p: &mut Project) {
@@ -160,7 +156,6 @@ fn a_new_sheet_is_a_new_file() {
     assert!(e.saved.unwritten.is_empty(), "{:?}", e.saved.unwritten);
     assert!(dir.join("new/Filter.kicad_sch").exists() && !dir.join("old/Filter.kicad_sch").exists());
     same_nets("new sheet", &e);
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -183,7 +178,6 @@ fn a_sheet_that_is_taken_out_is_not_in_the_copy() {
     }).unwrap();
     assert_eq!(e.saved.unwritten.len(), 1, "{:?}", e.saved.unwritten);
     assert!(dir.join("new/sub/ch.kicad_sch").exists());
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -209,7 +203,6 @@ fn a_part_that_is_not_fitted_says_so() {
     std::fs::write(dir.join("old/p.kicad_pcb"), small::board().replacen("(attr smd)", "(attr smd dnp)", 1)).unwrap();
     let e = edited(&from, &dir.join("new"), |p| p.boards[0].components.retain(|c| c.designator != "R1")).unwrap();
     assert_eq!(e.saved.unwritten.iter().map(|u| format!("{}: {}", u.object, u.what)).collect::<Vec<_>>(), ["R1: it is not fitted here, and fitted in the KiCad file: set Do not populate on its symbol in KiCad too"]);
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -222,7 +215,6 @@ fn a_title_and_a_size_are_told_or_written() {
     let e = edited(&from, &dir.join("new"), |p| p.sheets[0].size.x += mm(10.0)).unwrap();
     assert_eq!(e.saved.unwritten.len(), 1, "{:?}", e.saved.unwritten);
     assert!(e.saved.changed.is_empty());
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -231,7 +223,6 @@ fn what_kicad_cannot_hold_is_named() {
     let from = project(&dir.join("old"));
     let e = edited(&from, &dir.join("new"), |p| put(p, 0, Kind::CompileMask { a: pt(0, 0), b: pt(mm(5.0), mm(5.0)) })).unwrap();
     assert_eq!(e.saved.unwritten.iter().map(|u| u.what.as_str()).collect::<Vec<_>>(), ["is not in the KiCad file"]);
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -244,7 +235,6 @@ fn an_older_sheet_is_not_changed() {
     assert_eq!(e.saved.changed, ["p.kicad_sch"]);
     let e = edited(&from, &dir.join("new"), |p| part(p, "R10").description = "x".into()).err().unwrap();
     assert!(e.contains("ch.kicad_sch is a KiCad 9 file") && !dir.join("new").exists(), "{e}");
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -281,17 +271,16 @@ fn a_board_and_its_sheets_are_saved_at_once() {
     let twice = save_into(&again.project, &e.pro, &again.read, &dir.join("twice")).unwrap();
     assert!(twice.changed.is_empty() && twice.unwritten.is_empty());
     assert!(find(&mut again.project.clone(), 0, |k| matches!(k, Kind::Component(c) if c.designator == "R60")).origin.is_some());
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// A sheet used twice whose part is unit A in one use and B in the other: two sheets here and one file there.
 fn split(dir: &Path) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
     let (mut top, mut ch) = (Page::new(), Page::new());
     let [one, two] = [("One", 10.0), ("Two", 20.0)].map(|(n, y)| format!("/{}/{}", top.id.clone(), top.sheet(n, "ch.kicad_sch", (30.0, y), "", &["IN"])));
     ch.part("TWO", (10.0, 11.0), 1, "", &[(&one, "U1", ""), (&two, "U2", "")]).wire((6.0, 11.0), (10.0, 11.0)).label("hierarchical_label", "IN", (6.0, 11.0), 180);
     ch.label("label", "ALONE", (10.0, 40.0), 0).wire((10.0, 40.0), (14.0, 40.0));
     ch.body = ch.body.replace("(reference \"U2\") (unit 1)", "(reference \"U2\") (unit 2)");
-    std::fs::create_dir_all(dir).unwrap();
     top.save(&dir.join("p.kicad_sch"), &sheets::library());
     ch.save(&dir.join("ch.kicad_sch"), &sheets::library());
     std::fs::write(dir.join("p.kicad_pro"), "{}").unwrap();
@@ -323,7 +312,6 @@ fn an_edit_of_one_use_of_a_file_is_named() {
             assert!(e.saved.unwritten.iter().any(|u| u.object.contains(object)), "{what} on {k}: {:?}", e.saved.unwritten);
         }
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -350,5 +338,4 @@ fn a_part_of_our_library_brings_its_symbol_and_footprint() {
     assert!(lost.is_empty(), "{lost:?}");
     let again = import_project(&dir.join("new/p.kicad_pro")).unwrap().project;
     assert_eq!(apart(&our_nets(&again), &our_nets(&now)), (vec![], vec![]));
-    std::fs::remove_dir_all(dir).unwrap();
 }

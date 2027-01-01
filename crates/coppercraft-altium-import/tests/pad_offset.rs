@@ -14,10 +14,8 @@ fn nm(x: i32, y: i32) -> Point {
     pt(units_to_nm(x), units_to_nm(y))
 }
 
-fn dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("coppercraft-pad-offset-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn dir(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(name).tempdir().unwrap()
 }
 
 /// Surface pads 1 and 2 of a top part turned 90 degrees and 3 of a bottom part, and free pad 4 with
@@ -75,7 +73,8 @@ fn render(p: &Project, src: &Path) -> Vec<u8> {
 
 #[test]
 fn a_pad_is_read_where_its_copper_is_and_an_untouched_board_is_unchanged() {
-    let dir = dir("read");
+    let tmp = dir("read");
+    let dir = tmp.path().to_path_buf();
     let (src, got, bytes) = written(&dir);
     // Turned with the pad: 270 degrees puts "down" to the left, and 90 "left" down.
     let want: Vec<_> = [nm(2_000_000 - 374_016, 1_000_000), nm(4_000_000 + 86_603, 1_050_000), nm(6_000_000, 1_000_000 - 98_425), nm(8_000_000, 1_000_000)].into_iter().zip(1..).map(|(p, n)| (n.to_string(), p)).collect();
@@ -84,12 +83,12 @@ fn a_pad_is_read_where_its_copper_is_and_an_untouched_board_is_unchanged() {
     let said: Vec<_> = got.warnings.iter().filter(|w| w.contains("not centred on the hole")).collect();
     assert!(said.len() == 1 && said[0].contains("1 pad ") && said[0].contains("(free pad 4 by 0.127 mm)") && said[0].contains("Do not make fab files"), "{:?}", got.warnings);
     assert!(render(&got.project, &src) == bytes, "an untouched board changed");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
 fn a_moved_or_turned_part_keeps_the_offset_of_its_pads() {
-    let dir = dir("move");
+    let tmp = dir("move");
+    let dir = tmp.path().to_path_buf();
     let (src, got, _) = written(&dir);
     let before = doc();
     let out = dir.join("out.PcbDoc");
@@ -116,14 +115,14 @@ fn a_moved_or_turned_part_keeps_the_offset_of_its_pads() {
     let new = writeback::render_new(&p).unwrap().0.into_iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1;
     std::fs::write(&out, new).unwrap();
     assert!(near(&places(&import(&out).unwrap().project.boards[0]), &places(&p.boards[0])));
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// A board from before this was read has these pads at their own place: writing it back leaves them
 /// there, and it is to be imported again. One without such pads is not.
 #[test]
 fn an_older_import_is_told_only_when_it_has_such_pads() {
-    let dir = dir("older");
+    let tmp = dir("older");
+    let dir = tmp.path().to_path_buf();
     let (src, got, bytes) = written(&dir);
     let mut old = got.project.clone();
     old.boards[0].imported = 12;
@@ -146,13 +145,13 @@ fn an_older_import_is_told_only_when_it_has_such_pads() {
     old = plain.project.clone();
     old.boards[0].imported = 12;
     assert_eq!((plain.read_otherwise(&old), board_read_otherwise(12, &old)), (None, None));
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// What has no place in the model is named, once and only where it is so.
 #[test]
 fn square_holes_and_vias_with_a_size_for_each_layer_are_named() {
-    let dir = dir("held");
+    let tmp = dir("held");
+    let dir = tmp.path().to_path_buf();
     let said = |square: bool, mode: u8, inner: i32| {
         let mut d = doc();
         d.board_records_mut()[0] = PropRecord::from_pairs(&[("LAYER1NEXT", "2"), ("LAYER2NEXT", "32"), ("LAYER32NEXT", "0"), ("ORIGINX", "100mil"), ("ORIGINY", "50mil")]);
@@ -180,14 +179,14 @@ fn square_holes_and_vias_with_a_size_for_each_layer_are_named() {
     assert_eq!((said(false, 2, 240_000), said(false, 0, 300_000)), (vec![], vec![]));
     let both = said(true, 2, 300_000);
     assert!(both.len() == 1 && both[0].contains("1 pad with a square hole (free pad 4)") && both[0].contains("1 via with different diameters on different layers (GND at 2.540, 1.270 mm)"), "{both:?}");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// Pads the import draws where an offset does not count: at its hole, on another layer, or on its
 /// centre as its layers differ. An edit that makes the offset count leaves the copper in place.
 #[test]
 fn copper_stays_where_it_was_drawn_when_an_edit_makes_its_offset_count() {
-    let dir = dir("counts");
+    let tmp = dir("counts");
+    let dir = tmp.path().to_path_buf();
     let (src, out) = (dir.join("Board.PcbDoc"), dir.join("Out.PcbDoc"));
     let mut d = doc();
     // Surface pad 1 has no offset on its own layer, the top, and one on the bottom.
@@ -225,5 +224,4 @@ fn copper_stays_where_it_was_drawn_when_an_edit_makes_its_offset_count() {
     // A pad moved with its hole keeps the offset it has in the file.
     let (want, back, now) = write(&|b| free(b, "4", &|q| q.at.x += 1_000_000));
     assert!(near(&want, &back) && now.pads()[3].furthest_offset() == 50_000.0, "{want:?} {back:?}");
-    std::fs::remove_dir_all(&dir).ok();
 }

@@ -585,12 +585,12 @@ mod channel_params_tests {
 
     #[test]
     fn documents_are_found_whatever_the_case_of_their_name() {
-        let dir = std::env::temp_dir().join(format!("cc-doc-case-{}", std::process::id()));
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
         std::fs::create_dir_all(dir.join("Sheets")).unwrap();
         std::fs::write(dir.join("Sheets/Power_Management.SchDoc"), b"x").unwrap();
         assert!(document(&dir, "sheets\\POWER_Management.schdoc").is_file());
         assert!(!document(&dir, "sheets\\Other.SchDoc").exists());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -3,9 +3,10 @@
 
     stamp_icon.py ICON.icns VERSION OUT.iconset [--beta]      (macOS: needs iconutil)
 
-ICON.icns is apps/coppercraft/assets/brand/Coppercraft.icns; VERSION is the dev version,
-2026.12.20.1430. Icons at 64 px and up use two lines for the build date and time.
-Small icons use a corner band in the same colour. The result is
+ICON.icns is from apps/coppercraft/assets/brand; VERSION is the build date and time,
+2026.12.20.1430. A dev build has the blueprint icon, Staging.icns, and gets the date and time
+in small type under the mark at 128 px and up. With --beta it is Coppercraft.icns: 64 px and up
+get two lines on a label, small ones a corner band in the same colour. The result is
 an .iconset folder for iconutil. The committed icons are never changed.
 """
 import os
@@ -26,14 +27,14 @@ def font(px):
     return ImageFont.load_default(px)
 
 
-def label_rows(version, size, beta):
+def label_rows(version, size):
     parts = version.split(".")
     if len(parts) in (4, 5) and [len(part) for part in parts[:4]] == [4, 2, 2, 4] and all(
         part.isascii() and part.isdigit() for part in parts
     ):
         date = ".".join(parts[:3] if size >= 256 else parts[1:3])
         time = f"{parts[3][:2]}:{parts[3][2:]}"
-        if beta and size >= 256:
+        if size >= 256:
             date = f"BETA {date}"
         return [(date, 0.18), (time, 0.24)]
     return [(version, 0.20)]
@@ -47,7 +48,20 @@ def fit_text(draw, text, pixels, width):
             return face, bounds
 
 
-def stamp(img, version, beta=False):
+def stamp_dev(img, version):
+    """01.20 14:30 on the strip that Staging.icns leaves free under the mark."""
+    img = img.convert("RGBA")
+    if img.width < 128:
+        return img
+    _, month, day, time = version.split(".")[:4]
+    left, top, right, _ = img.getbbox()
+    tile = right - left
+    at = (img.width / 2, top + tile * 0.91)
+    ImageDraw.Draw(img).text(at, f"{month}.{day}  {time[:2]}:{time[2:]}", font=font(round(tile * 0.095)), fill=INK, anchor="ms")
+    return img
+
+
+def stamp_beta(img, version):
     size = img.width
     img = img.convert("RGBA")
     d = ImageDraw.Draw(img)
@@ -62,7 +76,7 @@ def stamp(img, version, beta=False):
         return Image.composite(band, img, ImageChops.multiply(shape, img.getchannel("A")))
 
     rows = []
-    for text, scale in label_rows(version, size, beta):
+    for text, scale in label_rows(version, size):
         face, bounds = fit_text(d, text, int(tile * scale), tile * 0.76)
         rows.append((text, face, bounds))
     cx = size / 2
@@ -88,7 +102,7 @@ def main():
     for name in os.listdir(out):
         path = os.path.join(out, name)
         with Image.open(path) as img:
-            stamp(img, version, beta).save(path)
+            (stamp_beta if beta else stamp_dev)(img, version).save(path)
 
 
 if __name__ == "__main__":
