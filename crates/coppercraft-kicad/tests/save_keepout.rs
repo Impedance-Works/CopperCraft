@@ -323,7 +323,7 @@ fn set_keepout_layers(p: &mut Project, n: u32, kinds: impl Fn(Layer) -> Vec<Kept
         let want = kinds(layer);
         match p.boards[0].keepout_kinds.iter_mut().find(|k| k.id == id) {
             Some(entry) => entry.kinds = want,
-            None => p.boards[0].keepout_kinds.push(KeepOutKinds { id, kinds: want }),
+            None => p.boards[0].keepout_kinds.push(KeepOutKinds { id, kinds: want, owner: coppercraft_model::pcb::KeepOutOwner::Board }),
         }
     }
 }
