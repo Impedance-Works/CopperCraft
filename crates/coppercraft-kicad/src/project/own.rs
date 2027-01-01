@@ -66,12 +66,6 @@ impl Cx<'_> {
             diagonal: number(n, "thermal_bridge_angle").is_some_and(|a| (a.rem_euclid(90.0) - 45.0).abs() < 0.5),
         };
         let joins = (joins.style.is_some() || joins.width.is_some() || joins.gap.is_some() || joins.diagonal).then_some(joins);
-        if part.is_empty() || name.is_empty() {
-            if gap.is_some() || joins.as_ref().is_some_and(|j| j.style.is_some()) {
-                self.notes.note("a pad with no name, or of a part with none, has its own clearance or way of joining zones, which is not kept", who);
-            }
-            return;
-        }
         if drawn && gap.is_some() {
             self.notes.note("a pad's own clearance is kept for its main shape only, not for the copper drawn onto it", who);
         }
