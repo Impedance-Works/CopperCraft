@@ -10,8 +10,8 @@ use coppercraft_model::flip::Flip;
 use coppercraft_model::geom::{Arc, BoardPlacement, Coord, Placement, Point, Polygon, pt};
 use coppercraft_model::pcb::*;
 use coppercraft_model::{Id, Param, Project};
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, HashMap};
 
 pub(crate) fn nm(v: i32) -> Coord {
     ap::units_to_nm(v)
@@ -1058,6 +1058,23 @@ fn read_primitive_parameters(d: &PcbDoc, b: &mut Board) {
                 continue;
             }
             b.components[k].params.push(Param { name, value });
+        }
+    }
+}
+
+/// Give `was`, a board imported before `.Designator` was kept as typed, the footprint text
+/// `fresh` has where `was` holds the designator the older import made of it: no edit made here.
+pub fn board_specials(was: &mut Board, fresh: &Board) {
+    let items: HashMap<(&str, u32), &Item> = fresh.components.iter().flat_map(|c| &c.footprint.items).filter_map(|i| { let o = i.origin.as_ref()?; Some(((o.stream.as_str(), o.index), i)) }).collect();
+    let comps: HashMap<(&str, u32), &Component> = fresh.components.iter().filter_map(|c| { let o = c.origin.as_ref()?; Some(((o.stream.as_str(), o.index), &**c)) }).collect();
+    for c in &mut was.components {
+        let Some(f) = c.origin.as_ref().and_then(|o| comps.get(&(o.stream.as_str(), o.index))).copied() else { continue };
+        for it in &mut c.footprint.items {
+            let Some(fi) = it.origin.as_ref().and_then(|o| items.get(&(o.stream.as_str(), o.index))).copied() else { continue };
+            let (Kind::Text(a), Kind::Text(b)) = (&mut it.kind, &fi.kind) else { continue };
+            if b.text.starts_with('.') && a.text == f.designator {
+                a.text.clone_from(&b.text);
+            }
         }
     }
 }

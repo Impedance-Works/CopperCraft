@@ -604,6 +604,12 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
     nets::apply(&plan, board, doc, file, report);
     reference = read(doc);
     file_orders(board, &mut reference, doc, file);
+    let adjusted = (1..crate::pcb::PART_PARAMS_REV).contains(&board.imported).then(|| {
+        let mut b = (*board).clone();
+        crate::pcb::board_specials(&mut b, &reference);
+        b
+    });
+    let board = adjusted.as_ref().unwrap_or(board);
     crate::params_from_schematic(sheets, &mut reference);
     if board.imported < crate::pcb::LAYERS_REV {
         forget_mids(&mut reference, doc, board.imported);

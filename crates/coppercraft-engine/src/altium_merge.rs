@@ -13,7 +13,7 @@ use crate::altium_heads::heads;
 use crate::altium_twins;
 use crate::commands::add_existing::{each_id, each_reference};
 use coppercraft_pour::{adopt, inner_first, pour_ids};
-use coppercraft_altium_import::{DIMENSION_REV, ISLANDS_REV, PART_PARAMS_REV, TUNING_REV, board_read_otherwise, sheet_read_otherwise};
+use coppercraft_altium_import::{DIMENSION_REV, ISLANDS_REV, PART_PARAMS_REV, SPECIAL_REV, TUNING_REV, board_read_otherwise, board_specials, sheet_read_otherwise, sheet_specials};
 use coppercraft_connect::channels::LINK;
 use coppercraft_connect::erc_options::is_stock;
 use coppercraft_model::altium_link::base_name;
@@ -678,6 +678,16 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
         return Err(why);
     }
     let mut ours = ours.clone();
+    for (i, j) in sheet_pairs(&ours, &base) {
+        if (1..SPECIAL_REV).contains(&ours.sheets[i].imported) {
+            sheet_specials(&mut ours.sheets[i], &base.sheets[j], &base);
+        }
+    }
+    for (i, j) in board_pairs(&ours, &base) {
+        if (1..PART_PARAMS_REV).contains(&ours.boards[i].imported) {
+            board_specials(&mut ours.boards[i], &base.boards[j]);
+        }
+    }
     let older = |rev| boards.iter().filter(|b| b.1 != 0 && b.1 < rev).map(|b| ours.boards[b.0].id).collect::<Vec<Id>>();
     let (islands, tuned, undimensioned, part_params) = (older(ISLANDS_REV), older(TUNING_REV), older(DIMENSION_REV), older(PART_PARAMS_REV));
     // Before the names: only a document made here has no import of its own.

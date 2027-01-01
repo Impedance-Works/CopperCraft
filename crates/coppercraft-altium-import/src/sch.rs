@@ -8,7 +8,7 @@ use coppercraft_model::sch::*;
 use crate::pictures;
 use coppercraft_model::pcb::TextFont;
 use coppercraft_model::{Param, Project};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 fn c(r: &Record, k: &str) -> i64 {
     r.coord(k).map(mil_e5_to_nm).unwrap_or(0)
@@ -309,8 +309,12 @@ pub(crate) const PAPER_COLOR: i64 = 16_317_695;
 /// Bumped when the importer starts keeping something write-back would otherwise remove or move
 /// (1: a sheet's pictures, `=CurrentDate` and `=CurrentTime`; a board's courtyards on Mechanical
 /// 15 and 16, which change places when a part is on the bottom; 2: see [`LOOKS_REV`]; 3: see [`NAMES_REV`];
-/// 4: see [`PAPER_REV`]; 5: see [`POINTS_REV`]; 6: see [`TEMPLATE_REV`]).
-pub(crate) const IMPORT_REV: u32 = TEMPLATE_REV;
+/// 4: see [`PAPER_REV`]; 5: see [`POINTS_REV`]; 6: see [`TEMPLATE_REV`]); 7 is taken by another
+/// branch; 8: see [`SPECIAL_REV`]).
+pub(crate) const IMPORT_REV: u32 = SPECIAL_REV;
+/// The [`IMPORT_REV`] from which special strings such as `=Title` and `=ProjectName` stay as typed
+/// in free texts and in a part's own texts. 7 is taken by another branch.
+pub const SPECIAL_REV: u32 = 8;
 /// The [`IMPORT_REV`] from which a sheet's template lies under what was drawn on the sheet, as in
 /// the file, and not over it.
 pub(crate) const TEMPLATE_REV: u32 = POINTS_REV + 1;
@@ -338,6 +342,35 @@ fn special(t: &str, sheet: &[Param], project: &[Param], file: &str, project_name
         .or_else(|| name.eq_ignore_ascii_case("ProjectName").then(|| project_name.to_string()))
         // Altium fills the date and time in when it prints, so they stay a special string to resolve then.
         .unwrap_or_else(|| if coppercraft_model::params::live(name).is_some() { t.to_string() } else { "*".into() })
+}
+
+/// Give `was`, a sheet imported before [`SPECIAL_REV`], the special strings that `fresh` has where
+/// `was` holds exactly the words the older import made of them: no edit made here. A text that is
+/// anything else stays the change somebody made.
+pub fn sheet_specials(was: &mut Sheet, fresh: &Sheet, project: &Project) {
+    let pname = if project.name.is_empty() { String::new() } else { format!("{}.PrjPcb", project.name) };
+    let file = fresh.file.as_str();
+    let items: HashMap<(&str, u32), &Item> = fresh.items.iter().filter_map(|i| Some(((i.origin.as_ref()?.stream.as_str(), i.origin.as_ref()?.index), &**i))).collect();
+    for it in &mut was.items {
+        let Some(f) = it.origin.as_ref().and_then(|o| items.get(&(o.stream.as_str(), o.index))).copied() else { continue };
+        match (&mut it.kind, &f.kind) {
+            (Kind::Text(a), Kind::Text(b)) => {
+                if a.text == special(&b.text, &fresh.params, &project.params, file, &pname) {
+                    a.text.clone_from(&b.text);
+                }
+            }
+            (Kind::Shape(Shape::Text(a)), Kind::Shape(Shape::Text(b))) if a.text == special(&b.text, &fresh.params, &project.params, file, &pname) => a.text.clone_from(&b.text),
+            (Kind::Component(a), Kind::Component(b)) => {
+                let sheet: Vec<Param> = b.params.iter().chain(&fresh.params).cloned().collect();
+                for (x, y) in a.symbol.shapes.iter_mut().zip(&b.symbol.shapes) {
+                    if let (Shape::Text(t), Shape::Text(u)) = (x, y) && t.text == special(&u.text, &sheet, &project.params, file, &pname) {
+                        t.text.clone_from(&u.text);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// A text frame or note as text hanging from its top left corner.
