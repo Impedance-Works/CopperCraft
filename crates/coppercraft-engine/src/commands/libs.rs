@@ -406,6 +406,9 @@ cmd!(LIB_UPDATE, "library.update", "Update Library", "Move a pinned library to a
             if let Some(l) = s.project.libraries.iter_mut().find(|l| l.name == pin.name) {
                 l.rev = target.clone();
             }
+            if !s.pinned.values().any(|(from, _)| from == &pin.name) {
+                s.load_project_parts();
+            }
             s.record_library_source(&pin.name);
             s.load_project_parts();
         }
@@ -523,6 +526,7 @@ cmd!(LIB_COMMIT, "library.commit", "Commit Library", "Share the parts you made o
         if let Some(l) = s.project.libraries.iter_mut().find(|l| l.name == pin.name) {
             l.rev = rev.clone();
         }
+        s.record_library_source(&pin.name);
         s.load_project_parts();
         Ok(json!({"name": pin.name, "from": pin.rev, "rev": rev, "branch": branch, "message": message, "changed": changed, "removed": removed, "models": changed_models, "models_missing": models.missing, "index_warning": index_warning,
             "next": models.next()}))
@@ -1315,6 +1319,82 @@ mod tests {
         u.run("project.open", json!({"path": proj.join("p.ccprj")})).unwrap();
         assert_eq!(u.library.get("TEAM-R1").unwrap().mpn, "R-ONE-B");
         assert_eq!(u.library.get("TEAM-R2").unwrap().mpn, "R-TWO-B");
+        assert!(u.library_clashes.is_empty(), "{:?}", u.library_clashes);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn an_older_projects_parts_follow_a_library_update_opened_without_a_cache() {
+        let (root, work) = remote("older-no-cache");
+        let url = root.join("team.git").to_string_lossy().to_string();
+        let proj = root.join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        let mut s = crate::session();
+        s.cache = root.join("cache");
+        s.run("project.save", json!({"path": proj.join("p.ccprj")})).unwrap();
+        s.run("library.add", json!({"name": "team", "url": url, "path": "parts.cclib"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "TEAM-R1", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        for i in s.project.sheets.iter_mut().flat_map(|sheet| sheet.items.iter_mut()) {
+            if let coppercraft_model::sch::Kind::Component(c) = &mut i.kind {
+                c.attrs.library = Default::default();
+            }
+        }
+        s.run("project.save", json!({})).unwrap();
+
+        let mut parts = coppercraft_parts::cclib::load(&work.join("parts.cclib")).unwrap();
+        parts[0].mpn = "R-ONE-B".into();
+        coppercraft_parts::cclib::save(&work.join("parts.cclib"), &parts).unwrap();
+        sh(&work, &["commit", "-q", "-am", "second"]);
+        sh(&work, &["push", "-q", "origin", "HEAD:main"]);
+
+        let mut t = crate::session();
+        t.cache = root.join("no-cache-here");
+        t.run("project.open", json!({"path": proj.join("p.ccprj")})).unwrap();
+        assert!(t.pinned.is_empty(), "the project opened without the library cache");
+        t.run("library.update", json!({"name": "team", "apply": true})).unwrap();
+        assert_eq!(t.library.get("TEAM-R1").unwrap().mpn, "R-ONE-B", "the update reaches an older project's part without a cache");
+        assert_eq!(t.part_source("TEAM-R1"), "team");
+        assert!(t.library_clashes.is_empty(), "{:?}", t.library_clashes);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn an_older_projects_part_follows_a_commit_to_its_library() {
+        let (root, _) = remote("older-commit");
+        let url = root.join("team.git").to_string_lossy().to_string();
+        let proj = root.join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        let mut s = crate::session();
+        s.cache = root.join("cache");
+        s.run("project.save", json!({"path": proj.join("p.ccprj")})).unwrap();
+        s.run("library.add", json!({"name": "team", "url": url, "path": "parts.cclib"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "TEAM-R1", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        // An older project has no record of the library its parts came from.
+        for i in s.project.sheets.iter_mut().flat_map(|sheet| sheet.items.iter_mut()) {
+            if let coppercraft_model::sch::Kind::Component(c) = &mut i.kind {
+                c.attrs.library = Default::default();
+            }
+        }
+        s.run("project.save", json!({})).unwrap();
+
+        let mut t = crate::session();
+        t.cache = s.cache.clone();
+        t.run("project.open", json!({"path": proj.join("p.ccprj")})).unwrap();
+        t.run("part.open", json!({"part": "TEAM-R1"})).unwrap();
+        t.run("part.set", json!({"part": "TEAM-R1", "description": "edited in the library"})).unwrap();
+        t.run("part.save", json!({"part": "TEAM-R1"})).unwrap();
+        t.run("library.commit", json!({"name": "team", "message": "Edit TEAM-R1"})).unwrap();
+        assert_eq!(t.library.get("TEAM-R1").unwrap().description, "edited in the library", "the commit reaches the older project's part");
+        assert!(t.library_clashes.is_empty(), "{:?}", t.library_clashes);
+        let source = t.project.sch_components().find(|(_, c)| c.designator == "R1").unwrap().1.attrs.library.to_string();
+        assert_eq!(source, "team");
+        t.run("project.save", json!({})).unwrap();
+        let mut u = crate::session();
+        u.cache = s.cache.clone();
+        u.run("project.open", json!({"path": proj.join("p.ccprj")})).unwrap();
+        assert_eq!(u.library.get("TEAM-R1").unwrap().description, "edited in the library");
         assert!(u.library_clashes.is_empty(), "{:?}", u.library_clashes);
         std::fs::remove_dir_all(root).ok();
     }
