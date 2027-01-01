@@ -642,7 +642,7 @@ fn variant_flags(p: &Placed, unit: &Unit, u: &Use, name: &str) -> [(bool, bool);
     let own = (p.out, unit.variants.as_slice());
     let levels = || u.levels.iter().map(|(_, out, nodes)| (*out, nodes.as_slice())).chain([own]);
     [(0, "in_bom"), (1, "in_pos_files"), (2, "on_board")].map(|(i, word)| {
-        let said = |nodes: &[Node]| nodes.iter().filter(|v| child_text(v, "name") == Some(name)).filter_map(|v| child_text(v, word)).last().map(|x| x == "no");
+        let said = |nodes: &[Node]| nodes.iter().filter(|v| child_text(v, "name") == Some(name)).filter_map(|v| child_text(v, word)).next_back().map(|x| x == "no");
         let left = levels().any(|(_, nodes)| said(nodes) == Some(true));
         let before = levels().any(|(out, _)| out[i]);
         let after = levels().any(|(out, nodes)| said(nodes).unwrap_or(out[i]));

@@ -520,7 +520,7 @@ fn component_node(ctx: &mut Ctx, pg: &Page, seed: &str, c: &Component, shown: (L
     let paths = refs.iter().map(|(path, name)| {
         let off = ctx.plan.not_fitted.contains(*name);
         let vars = crate::vars::symbol(&ctx.plan.variants, name, off);
-        node("path").str(*path).child(node("reference").str(*name)).child(node("unit").int(unit as i64)).children(vars)
+        node("path").str(path).child(node("reference").str(name)).child(node("unit").int(unit as i64)).children(vars)
     });
     (n.child(node("instances").child(node("project").str(ctx.name).children(paths))), sym)
 }

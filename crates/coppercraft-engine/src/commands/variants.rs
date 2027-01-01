@@ -207,7 +207,7 @@ enum Flag {
 }
 
 impl Flag {
-    fn list<'a>(self, v: &'a mut StoredVariant) -> &'a mut Vec<PartRef> {
+    fn list(self, v: &mut StoredVariant) -> &mut Vec<PartRef> {
         match self {
             Flag::Bom => &mut v.not_in_bom,
             Flag::Pos => &mut v.not_in_pos_files,
