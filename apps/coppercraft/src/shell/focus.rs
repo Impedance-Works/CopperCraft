@@ -171,15 +171,26 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn enter_and_esc_finish_an_edit_and_give_the_keyboard_back() {
+    fn enter_keeps_an_edit_esc_drops_it_and_both_give_the_keyboard_back() {
         for key in [Key::Enter, Key::Escape] {
             let mut r = Rig::new(DocKind::Schematic);
             r.select(0);
             r.edit("QZX");
             r.press(key);
-            assert!(key != Key::Enter || r.count("QZX") == 1, "Enter keeps the edit");
+            assert_eq!(r.count("QZX"), usize::from(key == Key::Enter), "{}", key.name());
             r.assert_shortcuts_work(key.name());
         }
+    }
+
+    #[test]
+    fn one_esc_in_a_field_drops_the_text_and_keeps_the_selection() {
+        let mut r = Rig::new(DocKind::Schematic);
+        let id = r.select(0);
+        r.edit("QZX");
+        r.press(Key::Escape);
+        assert_eq!(r.count("QZX"), 0);
+        assert_eq!(r.s.session.selection, [Sel::Sheet { sheet: 0, id }]);
+        assert!(!r.ctx.egui_wants_keyboard_input());
     }
 
     #[test]

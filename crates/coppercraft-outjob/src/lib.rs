@@ -83,6 +83,9 @@ pub enum Error {
     /// A variant the project does not have, and those it has.
     #[error("there is no variant `{0}` in the project ({1}), and the base design is not built in its place: choose the variant again (outjob.set_variant for an export set)")]
     NoVariant(String, String),
+    /// `only` named no container or output of the job, and the names there are.
+    #[error("the job has no container or output `{0}`: {1}")]
+    NoOutput(String, String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -643,6 +646,20 @@ impl Kind {
             Kind::Unsupported { type_name } => type_name,
         }
     }
+
+    /// Every setting name this kind takes, including those a file leaves out at their default.
+    pub fn setting_names(&self) -> &'static [&'static str] {
+        match self {
+            Kind::Gerber(_) | Kind::NcDrill(_) | Kind::GerberJob(_) => &["stem", "layers", "exclude", "mechanical", "absolute", "mask_expansion_mm", "paste_expansion_mm", "profile_width_mm"],
+            Kind::Bom(_) => &["columns", "group", "group_by", "sort", "include_not_fitted", "format", "file"],
+            Kind::PickAndPlace(_) => &["units", "columns", "file", "jlcpcb", "absolute"],
+            Kind::Netlist(_) => &["file", "format"],
+            Kind::FabNotes(_) => &["stem", "file"],
+            Kind::SchematicPdf(_) => &["include_hover_notes", "include_bookmarks", "paper", "orientation", "scale_mode", "scale_percent", "margin_mm", "colour_set"],
+            Kind::Unsupported { .. } => &["type_name"],
+            _ => &[],
+        }
+    }
 }
 
 impl Output {
@@ -737,11 +754,11 @@ impl OutJob {
 
     /// The job in `path`, a .ccoutjob or an Altium .OutJob, with what the import left out.
     pub fn read(path: &std::path::Path) -> std::result::Result<(OutJob, Vec<String>), String> {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let text = std::fs::read_to_string(path).map_err(|e| format!("could not read {}: {e} (check the path, or add one with project.add_template)", path.display()))?;
         if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("outjob")) {
             return Ok(import_altium(&text));
         }
-        OutJob::parse(&text).map(|j| (j, vec![])).map_err(|e| e.to_string())
+        OutJob::parse(&text).map(|j| (j, vec![])).map_err(|e| format!("{}: {e}", path.display()))
     }
 
     pub fn parse(text: &str) -> Result<OutJob> {

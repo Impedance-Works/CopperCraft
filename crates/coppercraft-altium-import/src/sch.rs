@@ -948,6 +948,27 @@ mod tests {
         assert_eq!((d.at, d.angle, d.anchor), (pt(mil(1750.0), mil(2300.0)), 0.0, (0.0, 0.0)));
     }
 
+    /// A part's shown texts and pins keep the fonts their records name.
+    #[test]
+    fn part_text_and_pin_fonts_come_from_the_table() {
+        let objs = [
+            rec("|RECORD=31|FONTIDCOUNT=2|SIZE1=10|FONTNAME1=Times New Roman|SIZE2=9|FONTNAME2=Arial|BOLD2=T|"),
+            rec("|RECORD=1|LOCATION.X=100|LOCATION.Y=200|CURRENTPARTID=1|"),
+            rec("|RECORD=34|OWNERINDEX=1|LOCATION.X=120|LOCATION.Y=230|FONTID=2|TEXT=R1|NAME=Designator|"),
+            rec("|RECORD=41|OWNERINDEX=1|LOCATION.X=120|LOCATION.Y=170|FONTID=1|NAME=Comment|TEXT=10k|"),
+            rec("|RECORD=2|OWNERINDEX=1|OWNERPARTID=1|LOCATION.X=100|LOCATION.Y=100|PINLENGTH=20|PINCONGLOMERATE=26|NAME=A|DESIGNATOR=1|NAME_CUSTOMFONTID=2|PINNAME_POSITIONCONGLOMERATE=16|DESIGNATOR_CUSTOMFONTID=1|PINDESIGNATOR_POSITIONCONGLOMERATE=16|"),
+        ];
+        let c = component(&objs, &[vec![], vec![2, 3, 4], vec![], vec![], vec![]], 1, &fonts(Some(&objs[0])), None);
+        let tt = |family: &str, bold| TextFont::TrueType { family: family.into(), bold, italic: false };
+        let shown = c.shown.as_ref().unwrap();
+        let face = |name: &str| shown.iter().find(|t| t.name == name).unwrap().font.clone();
+        assert_eq!(face("Designator"), Some(tt("Arial", true)));
+        assert_eq!(face("Comment"), Some(tt("Times New Roman", false)));
+        let pin = &c.symbol.pins[0];
+        assert_eq!((pin.name_size, pin.name_font.clone()), (mil(90.0), Some(tt("Arial", true))));
+        assert_eq!((pin.number_size, pin.number_font.clone()), (mil(100.0), Some(tt("Times New Roman", false))));
+    }
+
     /// A package name framed inside a symbol is kept, centred, in its own colour; a pin keeps the
     /// custom font size Altium gave it.
     #[test]
@@ -1052,9 +1073,14 @@ pub(crate) fn align_code(a: coppercraft_model::sch::FrameAlign) -> i64 {
     }
 }
 
-/// A pin's own font size for its number or name, 0 when it uses the sheet's system font.
-fn pin_font(r: &Record, fonts: &Fonts, conglom: &str, id: &str) -> i64 {
-    if int(r, conglom) & 16 == 0 { 0 } else { fonts.nth(int(r, id)).size }
+/// A pin's own font size and face for its number or name; 0 and none when it uses the sheet's
+/// system font.
+fn pin_font(r: &Record, fonts: &Fonts, conglom: &str, id: &str) -> (i64, Option<TextFont>) {
+    if int(r, conglom) & 16 == 0 {
+        return (0, None);
+    }
+    let f = fonts.nth(int(r, id));
+    (f.size, (!f.face.is_default()).then_some(f.face))
 }
 
 /// The name of the parameter a pin owns for its Connect To net (used only while the pin is hidden).
@@ -1066,6 +1092,32 @@ pub(crate) fn pins_drawn(objs: &[Record], children: impl Iterator<Item = usize>,
     let part = objs[i].get_i64("CURRENTPARTID").unwrap_or(1).max(1);
     let mode = int(&objs[i], "DISPLAYMODE");
     children.filter(|&k| objs[k].kind() == Some(T::Pin) && int(&objs[k], "OWNERPARTDISPLAYMODE") == mode && (int(&objs[k], "OWNERPARTID") <= 0 || int(&objs[k], "OWNERPARTID") == part)).collect()
+}
+
+/// A pin record as its part places it.
+fn pin(o: &Record, f: &Frame, fonts: &Fonts) -> Pin {
+    let conglom = int(o, "PINCONGLOMERATE");
+    let (number_size, number_font) = pin_font(o, fonts, "PINDESIGNATOR_POSITIONCONGLOMERATE", "DESIGNATOR_CUSTOMFONTID");
+    let (name_size, name_font) = pin_font(o, fonts, "PINNAME_POSITIONCONGLOMERATE", "NAME_CUSTOMFONTID");
+    Pin {
+        number: text(o, "DESIGNATOR"),
+        name: text(o, "NAME"),
+        at: f.p(at(o)),
+        length: c(o, "PINLENGTH"),
+        angle: f.angle((conglom & 3) as f64 * 90.0),
+        electrical: pin_type(int(o, "ELECTRICAL")),
+        hidden: conglom & 4 != 0,
+        hide_name: conglom & 8 == 0,
+        hide_number: conglom & 16 == 0,
+        part: int(o, "OWNERPARTID").max(0) as u32,
+        number_size,
+        name_size,
+        number_font,
+        name_font,
+        hidden_net: None,
+        no_connect: false,
+        own_name: None,
+    }
 }
 
 /// Component record `i` with its children, drawing part `part` (default: the one placed).
@@ -1089,6 +1141,7 @@ pub(crate) fn component(objs: &[Record], children: &[Vec<usize>], i: usize, font
         angle: f.angle(int(o, "ORIENTATION") as f64 * 90.0),
         justify: justify(int(o, "JUSTIFICATION")),
         show_name: flag(o, "SHOWNAME"),
+        font: Some(fonts.font(o)).filter(|f| !f.is_default()),
     };
     for &k in &children[i] {
         let o = &objs[k];
@@ -1105,24 +1158,9 @@ pub(crate) fn component(objs: &[Record], children: &[Vec<usize>], i: usize, font
         }
         match o.kind() {
             Some(T::Pin) if mine => {
-                let conglom = int(o, "PINCONGLOMERATE");
-                symbol.pins.push(Pin {
-                    number: text(o, "DESIGNATOR"),
-                    name: text(o, "NAME"),
-                    at: f.p(at(o)),
-                    length: c(o, "PINLENGTH"),
-                    angle: f.angle((conglom & 3) as f64 * 90.0),
-                    electrical: pin_type(int(o, "ELECTRICAL")),
-                    hidden: conglom & 4 != 0,
-                    hide_name: conglom & 8 == 0,
-                    hide_number: conglom & 16 == 0,
-                    part: owner_part.max(0) as u32,
-                    number_size: pin_font(o, fonts, "PINDESIGNATOR_POSITIONCONGLOMERATE", "DESIGNATOR_CUSTOMFONTID"),
-                    name_size: pin_font(o, fonts, "PINNAME_POSITIONCONGLOMERATE", "NAME_CUSTOMFONTID"),
-                    // The Connect To net is a parameter owned by the pin, not a field of it.
-                    hidden_net: children[k].iter().map(|&m| &objs[m]).find(|p| p.kind() == Some(T::Parameter) && text(p, "NAME").eq_ignore_ascii_case(HIDDEN_NET)).map(|p| text(p, "TEXT")),
-                    no_connect: false, own_name: None,
-                });
+                // The Connect To net is a parameter owned by the pin, not a field of it.
+                let net = children[k].iter().map(|&m| &objs[m]).find(|p| p.kind() == Some(T::Parameter) && text(p, "NAME").eq_ignore_ascii_case(HIDDEN_NET)).map(|p| text(p, "TEXT"));
+                symbol.pins.push(Pin { hidden_net: net, ..pin(o, &f, fonts) });
             }
             Some(T::Designator) => {
                 designator = text(o, "TEXT");
