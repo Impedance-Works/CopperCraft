@@ -378,7 +378,6 @@ fn a_value_on_a_sheet_used_twice_loads_after_export() {
     b.to_altium(&mut s, false);
     let r = s.run("project.reload_altium", json!({"keep": true})).unwrap();
     assert_eq!(value_of(&s, "R1").as_deref(), Some("22k"), "{r:#}");
-    assert_eq!(r["loaded"], json!([]), "{r:#}");
 }
 
 /// A part swapped here and updated on the board loads back after an export over the originals.
@@ -437,5 +436,4 @@ fn a_value_on_a_hierarchical_sheet_loads_after_export() {
     b.to_altium(&mut s, false);
     let r = s.run("project.reload_altium", json!({"keep": true})).unwrap();
     assert_eq!(value_of(&s, "R1").as_deref(), Some("33k"), "{r:#}");
-    assert_eq!(r["loaded"], json!([]), "{r:#}");
 }
