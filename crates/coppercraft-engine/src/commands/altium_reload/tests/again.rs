@@ -378,6 +378,22 @@ fn a_value_on_a_sheet_used_twice_loads_after_export() {
     b.to_altium(&mut s, false);
     let r = s.run("project.reload_altium", json!({"keep": true})).unwrap();
     assert_eq!(value_of(&s, "R1").as_deref(), Some("22k"), "{r:#}");
+    assert_eq!(r["loaded"], json!([]), "{r:#}");
+}
+
+/// A part swapped here and updated on the board loads back after an export over the originals.
+#[test]
+fn a_part_swapped_on_the_board_loads_after_export() {
+    let b = Bench::new("swapped-board");
+    let mut s = b.open();
+    let want = s.library.get("RES-0805").unwrap().footprint.name.clone();
+    s.run("sch.component.replace", json!({"designator": "R1", "part": "RES-0805", "connections": "leave"})).unwrap();
+    s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+    b.to_altium(&mut s, false);
+    let r = s.run("project.reload_altium", json!({"keep": true})).unwrap();
+    let parts: Vec<_> = s.project.boards[0].components.iter().filter(|c| c.designator == "R1").collect();
+    assert_eq!(parts.len(), 1, "{r:#}");
+    assert_eq!(parts[0].footprint.name, want, "{r:#}");
 }
 
 /// A part added on a sheet used twice loads back after the export, also when it could not be
@@ -421,4 +437,5 @@ fn a_value_on_a_hierarchical_sheet_loads_after_export() {
     b.to_altium(&mut s, false);
     let r = s.run("project.reload_altium", json!({"keep": true})).unwrap();
     assert_eq!(value_of(&s, "R1").as_deref(), Some("33k"), "{r:#}");
+    assert_eq!(r["loaded"], json!([]), "{r:#}");
 }
