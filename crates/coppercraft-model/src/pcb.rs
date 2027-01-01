@@ -1191,6 +1191,14 @@ pub fn keeps_out(kinds: Option<&[KeptOut]>, kind: KeptOut) -> bool {
     kinds.is_none_or(|kinds| kinds.contains(&kind))
 }
 
+/// Whether a placed footprint's keepout `item` takes the kinds recorded for its id. A footprint
+/// keeps its library's item ids, so a board keepout may have the same one: the kinds are then the
+/// board's. Only an import records kinds, so a footprint's keepout has its own when it was imported,
+/// copies of the part included.
+pub fn part_takes_kinds(item: &Item, id_of_a_board_keepout: bool) -> bool {
+    item.origin.is_some() && !id_of_a_board_keepout
+}
+
 /// A track (`id`) with settings of its own in its Altium file that this model does not hold, such as
 /// an opening in the solder mask. They stay in the file, for its whole length, so it is never made
 /// one with another track.
@@ -1263,6 +1271,16 @@ impl Default for FabSpec {
 }
 
 impl Item {
+    /// Whether it keeps copper out: a keepout region, or anything drawn on the KeepOut layer.
+    pub fn is_keepout(&self) -> bool {
+        match &self.kind {
+            Kind::Region { kind: RegionKind::KeepOut, .. } => true,
+            Kind::Track { layer, .. } | Kind::Arc { layer, .. } | Kind::Fill { layer, .. } | Kind::Region { layer, .. } => *layer == Layer::KeepOut,
+            Kind::Pour(p) => p.layer == Layer::KeepOut,
+            _ => false,
+        }
+    }
+
     /// Every net number of the object: its own, and a pad's or pour's.
     pub fn each_net(&mut self, mut f: impl FnMut(&mut Option<NetId>)) {
         f(&mut self.net);
@@ -1345,35 +1363,21 @@ impl Board {
         self.nets.get(id.0 as usize).map(|n| n.name.as_str())
     }
 
-    /// The kinds of object the keepout `id` keeps out; none for one that keeps out everything.
-    /// A placed footprint keeps its library's item ids, so two keepouts can have one id: which of
-    /// them the kinds were read for is not known then, and both keep out everything. Copies of one
-    /// footprint item are the same keepout, and all keep out the kinds read for it.
-    pub fn kept_out(&self, id: Id) -> Option<&[KeptOut]> {
-        let kinds = &self.keepout_kinds.iter().find(|k| k.id == id)?.kinds;
-        let keepout = |i: &&Item| i.id == id && match &i.kind {
-            Kind::Region { kind: RegionKind::KeepOut, .. } => true,
-            Kind::Track { layer, .. } | Kind::Arc { layer, .. } | Kind::Fill { layer, .. } | Kind::Region { layer, .. } => *layer == Layer::KeepOut,
-            Kind::Pour(p) => p.layer == Layer::KeepOut,
-            _ => false,
-        };
-        let free = self.items.iter().map(|i| &**i).filter(|i| keepout(i)).count();
+    /// The kinds of object the keepout `item` keeps out; none for one that keeps out everything.
+    /// `of_part` says it is a placed footprint's, which may have the id of a board keepout: see
+    /// [`part_takes_kinds`]. Copies of one footprint item are the same keepout, and all keep out
+    /// the kinds read for it.
+    pub fn kept_out(&self, item: &Item, of_part: bool) -> Option<&[KeptOut]> {
+        let kinds = &self.keepout_kinds.iter().find(|k| k.id == item.id)?.kinds;
+        let board_has = self.items.iter().any(|i| i.id == item.id && i.is_keepout());
         let parts: Vec<(usize, usize, &Item)> = self.components.iter().enumerate().flat_map(|(c, comp)| {
-            comp.footprint.items.iter().enumerate().filter(|(_, i)| keepout(i)).map(move |(k, i)| (c, k, i))
+            comp.footprint.items.iter().enumerate().filter(|(_, i)| i.id == item.id && i.is_keepout()).map(move |(k, i)| (c, k, i))
         }).collect();
-        if free > 1 || (free == 1 && !parts.is_empty()) {
-            return None;
-        }
-        let same = match parts.first() {
-            None => true,
+        let same = parts.len() > 1 && match parts.first() {
             Some(&(c0, k0, i0)) => parts.iter().all(|&(c, k, i)| k == k0 && i.kind == i0.kind && self.components[c].footprint.name == self.components[c0].footprint.name),
+            None => false,
         };
-        same.then_some(kinds)
-    }
-
-    /// Whether the keepout `id` keeps out an object of `kind`.
-    pub fn keeps_out(&self, id: Id, kind: KeptOut) -> bool {
-        self::keeps_out(self.kept_out(id), kind)
+        (!of_part || part_takes_kinds(item, board_has) || (!board_has && same)).then_some(kinds)
     }
 
     /// The stack's finished thickness ([`LayerStack::thickness`]).

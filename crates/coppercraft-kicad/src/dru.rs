@@ -164,7 +164,7 @@ fn keepout_rules_for(b: &Board, names: &HashMap<String, String>, text: &mut Stri
     for it in &b.items {
         let Kind::Region { layer, kind: RegionKind::KeepOut, .. } = &it.kind else { continue };
         let Some(net_id) = it.net else { continue };
-        let kept = lm.kept_out(it.id, RegionKind::KeepOut);
+        let kept = lm.kept_out(it, false, RegionKind::KeepOut);
         let tokens = kept_tokens(kept);
         if tokens.is_empty() {
             continue;
