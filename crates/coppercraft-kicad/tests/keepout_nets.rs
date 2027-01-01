@@ -97,7 +97,6 @@ fn net_specific_keepouts_round_trip_as_named_areas_and_custom_rules() {
     assert_eq!(kinds(two.id), [KeptOut::Via, KeptOut::Copper]);
     let ordinary = areas.iter().find(|i| i.net.is_none()).expect("the ordinary keepout");
     assert!(b.keepout_kinds.iter().all(|k| k.id != ordinary.id), "an ordinary keepout keeps out everything");
-    std::fs::remove_dir_all(dir).ok();
 }
 
 /// The `items_not_allowed` violations kicad-cli reports for the board `p` written as `tag`.
@@ -111,7 +110,6 @@ fn kicad_not_allowed(cli: &std::path::Path, p: &Project, tag: &str) -> Vec<Strin
     assert!(!out.contains("Failed to load"), "kicad-cli pcb drc could not load the board: {out}");
     let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&report).unwrap_or_else(|_| panic!("{out}"))).unwrap();
     let found = json["violations"].as_array().unwrap().iter().filter(|v| v["type"] == "items_not_allowed").map(|v| v["description"].as_str().unwrap_or("").to_string()).collect();
-    std::fs::remove_dir_all(dir).ok();
     found
 }
 

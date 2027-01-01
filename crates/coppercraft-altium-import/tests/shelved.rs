@@ -10,10 +10,9 @@ use coppercraft_model::{Project, Shared};
 use std::path::PathBuf;
 
 /// A board with one GND polygon on the top layer and its stored fill.
-fn synthetic(name: &str, shelved: &str) -> (PathBuf, Project) {
-    let dir = std::env::temp_dir().join(format!("coppercraft-shelved-{}", std::process::id())).join(name);
-    std::fs::remove_dir_all(&dir).ok();
-    std::fs::create_dir_all(dir.join("in")).unwrap();
+fn synthetic(name: &str, shelved: &str) -> (PathBuf, Project, tempfile::TempDir) {
+    let dir = tempfile::Builder::new().prefix(name).tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("in")).unwrap();
     let mut doc = PcbDoc::from_compound(Compound::default());
     doc.board_records_mut().push(PropRecord::from_pairs(&[("LAYER1NAME", "Top Layer")]));
     doc.nets_mut().push(PropRecord::from_pairs(&[("NAME", "GND")]));
@@ -31,10 +30,10 @@ fn synthetic(name: &str, shelved: &str) -> (PathBuf, Project) {
     let region = Region::from_raw(raw);
     assert_eq!(region.polygon(), Some(0));
     doc.regions_mut().push(region);
-    let src = dir.join("in/Board.PcbDoc");
+    let src = dir.path().join("in/Board.PcbDoc");
     doc.to_compound().write(&src).unwrap();
     let project = coppercraft_altium_import::import(&src).unwrap().project;
-    (src, project)
+    (src, project, dir)
 }
 
 fn write_back(p: &Project, src: &PathBuf) -> (Report, PcbDoc, Vec<u8>) {
@@ -67,7 +66,7 @@ fn flip(p: &mut Project) {
 
 #[test]
 fn an_unchanged_shelved_polygon_is_shelved_here_and_written_back_as_it_was() {
-    let (src, p) = synthetic("same", "TRUE");
+    let (src, p, _dir) = synthetic("same", "TRUE");
     let b = &p.boards[0];
     assert_eq!((pours(&b.items).len(), pours(&b.shelved).len()), (0, 1), "shelved, not copper");
     assert!(pours(&b.shelved)[0].fill.is_empty());
@@ -78,7 +77,7 @@ fn an_unchanged_shelved_polygon_is_shelved_here_and_written_back_as_it_was() {
 
 #[test]
 fn restoring_a_shelved_polygon_clears_shelved() {
-    let (src, mut p) = synthetic("restore", "TRUE");
+    let (src, mut p, _dir) = synthetic("restore", "TRUE");
     flip(&mut p);
     let (r, doc, _) = write_back(&p, &src);
     assert_eq!(doc.polygons()[0].get("SHELVED").as_deref(), Some("FALSE"));
@@ -88,7 +87,7 @@ fn restoring_a_shelved_polygon_clears_shelved() {
 
 #[test]
 fn shelving_a_pour_sets_shelved_and_writes_no_fill() {
-    let (src, mut p) = synthetic("shelve", "FALSE");
+    let (src, mut p, _dir) = synthetic("shelve", "FALSE");
     assert_eq!(pours(&p.boards[0].items).len(), 1);
     flip(&mut p);
     let (r, doc, _) = write_back(&p, &src);
@@ -99,7 +98,7 @@ fn shelving_a_pour_sets_shelved_and_writes_no_fill() {
 
 #[test]
 fn a_shelved_pour_is_in_an_export_as_new_files() {
-    let (src, p) = synthetic("fresh", "TRUE");
+    let (src, p, _dir) = synthetic("fresh", "TRUE");
     let out = src.parent().unwrap().parent().unwrap().join("fresh");
     coppercraft_altium_import::writeback::export_new(&p, &out).unwrap();
     let pcb = std::fs::read_dir(&out).unwrap().map(|e| e.unwrap().path()).find(|f| f.extension().is_some_and(|x| x.eq_ignore_ascii_case("PcbDoc"))).unwrap();
@@ -110,7 +109,7 @@ fn a_shelved_pour_is_in_an_export_as_new_files() {
 
 #[test]
 fn a_new_shelved_pour_is_written_shelved() {
-    let (src, mut p) = synthetic("new", "FALSE");
+    let (src, mut p, _dir) = synthetic("new", "FALSE");
     let mut it = p.boards[0].items.iter().find(|i| matches!(i.kind, Kind::Pour(_))).unwrap().clone();
     it.id = p.new_id();
     it.origin = None;
@@ -126,7 +125,7 @@ fn a_new_shelved_pour_is_written_shelved() {
 
 #[test]
 fn an_older_import_that_kept_a_shelved_polygon_on_the_board_leaves_it_shelved() {
-    let (src, mut p) = synthetic("older", "TRUE");
+    let (src, mut p, _dir) = synthetic("older", "TRUE");
     let b = &mut p.boards[0];
     let it = b.shelved.pop().unwrap();
     b.items.push(it);
@@ -139,7 +138,7 @@ fn an_older_import_that_kept_a_shelved_polygon_on_the_board_leaves_it_shelved() 
 /// copper until the polygon is repoured there, whether or not it was repoured here.
 #[test]
 fn a_pour_whose_copper_changed_is_named_for_repouring() {
-    let src = beside_a_track("stale", false);
+    let (src, _dir) = beside_a_track("stale", false);
     let mut p = coppercraft_altium_import::import(&src).unwrap().project;
     let (r, _, bytes) = write_back(&p, &src);
     assert!(r.warnings.is_empty(), "{:?}", r.warnings);
@@ -155,7 +154,7 @@ fn a_pour_whose_copper_changed_is_named_for_repouring() {
 /// The same for a file that keeps the polygon's copper in ShapeBasedRegions6 alone.
 #[test]
 fn a_pour_with_only_shape_based_copper_is_named_for_repouring() {
-    let src = beside_a_track("shape", true);
+    let (src, _dir) = beside_a_track("shape", true);
     let mut p = coppercraft_altium_import::import(&src).unwrap().project;
     into_the_polygon(&mut p);
     named(&p, &src);
@@ -166,7 +165,7 @@ fn a_pour_with_only_shape_based_copper_is_named_for_repouring() {
 #[test]
 fn copper_beside_a_hatch_line_or_shape_region_past_the_outline_is_named() {
     for shape in [false, true] {
-        let (src, _) = synthetic(if shape { "past-shape" } else { "past-hatch" }, "FALSE");
+        let (src, _, _dir) = synthetic(if shape { "past-shape" } else { "past-hatch" }, "FALSE");
         let mut doc = PcbDoc::read(&src).unwrap();
         doc.regions_mut().clear();
         // Both reach x = 1100 mil, 100 mil past the outline.
@@ -254,8 +253,8 @@ fn into_the_polygon(p: &mut Project) {
 
 /// The board of [`synthetic`] with a track of no net well above the polygon, whose copper is only
 /// in ShapeBasedRegions6 when `shape_based`.
-fn beside_a_track(name: &str, shape_based: bool) -> PathBuf {
-    let (src, _) = synthetic(name, "FALSE");
+fn beside_a_track(name: &str, shape_based: bool) -> (PathBuf, tempfile::TempDir) {
+    let (src, _, dir) = synthetic(name, "FALSE");
     let mut doc = PcbDoc::read(&src).unwrap();
     // 100 mil long at y = 2000 mil.
     doc.tracks_mut().push(track(0xFFFF, [1_000_000, 20_000_000, 2_000_000, 20_000_000, 100_000]));
@@ -268,13 +267,13 @@ fn beside_a_track(name: &str, shape_based: bool) -> PathBuf {
         assert_eq!((doc.regions().len(), doc.shape_regions()[0].polygon()), (0, Some(0)));
     }
     doc.to_compound().write(&src).unwrap();
-    src
+    (src, dir)
 }
 
 /// Altium stores a polygon's name as character codes.
 #[test]
 fn a_polygon_name_is_read_from_its_character_codes_and_written_back_as_them() {
-    let (src, mut p) = synthetic("name", "FALSE");
+    let (src, mut p, _dir) = synthetic("name", "FALSE");
     assert_eq!(pours(&p.boards[0].items)[0].name, "Ground");
     let raw = |d: &PcbDoc| d.polygons()[0].get("NAME").unwrap();
     let (r, doc, _) = write_back(&p, &src);

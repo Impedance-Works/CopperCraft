@@ -119,11 +119,10 @@ fn an_entry_has_the_harness_type_of_the_sheet_below_it() {
 #[test]
 fn harnesses_come_back_from_a_new_project() {
     let p = project();
-    let dir = std::env::temp_dir().join(format!("coppercraft-harnesses-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     export_new(&p, &dir).unwrap();
     let back = import(&dir.join("harnesses.PrjPcb")).unwrap().project;
-    std::fs::remove_dir_all(&dir).unwrap();
     let child = back.sheets.iter().find(|s| s.name == "Child").unwrap();
     let connectors = |s: &Sheet| s.items.iter().filter_map(|i| match &i.kind { Kind::HarnessConnector(c) => Some(HarnessConnector { exit: c.exit.or(Some(if matches!(c.side, Side::Left | Side::Right) { c.size.y } else { c.size.x } / 2)), ..c.clone() }), _ => None }).collect::<Vec<_>>();
     assert_eq!(connectors(child), connectors(&p.sheets[1]));
@@ -148,8 +147,8 @@ fn an_object_deleted_beside_harnesses_leaves_the_sheet() {
     }
     let entries = vec![SheetEntry { name: "EN".into(), side: Side::Right, offset: STEP, ..Default::default() }];
     put(child, None, Kind::SheetSymbol(SheetSymbol { name: "U_Leaf".into(), file: "Leaf.SchDoc".into(), at: pt(40 * STEP, 20 * STEP), size: pt(10 * STEP, 8 * STEP), entries, ..Default::default() }));
-    let dir = std::env::temp_dir().join(format!("coppercraft-harness-delete-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     export_new(&p, &dir).unwrap();
     let prj = dir.join("harnesses.PrjPcb");
     let mut edited = import(&prj).unwrap().project;
@@ -164,7 +163,6 @@ fn an_object_deleted_beside_harnesses_leaves_the_sheet() {
     assert_eq!(now.objects().len(), was.objects().len() - 1);
     assert!(extra(&now) == extra(&was), "the harness records changed");
     let back = coppercraft_altium_import::sheet(&mut Project::new("harnesses"), &now, "Child.SchDoc", &mut vec![]);
-    std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(back.items.iter().map(|i| i.kind.clone()).collect::<Vec<_>>(), want);
 }
 
@@ -222,11 +220,10 @@ fn corpus_harnesses_are_all_written() {
             }
         }
         let nets = |p: &Project| netlist(p).nets.iter().map(|n| n.pins.iter().map(|q| (q.designator.clone(), q.pin.clone())).collect::<BTreeSet<_>>()).collect::<BTreeSet<_>>();
-        let dir = std::env::temp_dir().join(format!("coppercraft-harness-corpus-{}-{n}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
         export_new(&imp.project, &dir).unwrap();
         let back = import(&dir.join(&files[0].0)).unwrap().project;
-        std::fs::remove_dir_all(&dir).unwrap();
         let (a, b) = (nets(&imp.project), nets(&back));
         println!("project {n}: records {count:?}, {wrong} not the same; harness types same, other, missing {types:?}; nets {} and {}, {} differ", a.len(), b.len(), a.symmetric_difference(&b).count());
         assert_eq!(wrong, 0, "project {n}: harness records changed");
