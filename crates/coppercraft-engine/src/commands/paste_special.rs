@@ -26,7 +26,7 @@ fn on_layer(k: &mut pcb::Kind) -> Option<&mut pcb::Layer> {
     }
 }
 
-cmd!(PASTE_SPECIAL, "edit.paste_special", "Paste Special", "Paste a clipboard from edit.copy so its reference point (`at` of the clipboard, the middle unless the copy chose one) lands on `at`, with options. `keep_nets` (default true) false pastes board copper on no net. `keep_designators` (default false) true keeps R7 instead of giving R? (you then have duplicates to fix). `layer` moves every pasted board object that sits on one layer (tracks, arcs, fills, regions, text, pours) onto that layer, e.g. a top track pasted onto bottom. Otherwise the same as edit.paste, `inline` included.", edits: true,
+cmd!(PASTE_SPECIAL, "edit.paste_special", "Paste Special", "Paste a clipboard from edit.copy so its reference point (`at` of the clipboard, the middle unless the copy chose one) lands on `at`, with options. `keep_nets` (default true) false pastes board copper on no net. `keep_designators` (default false) true keeps R7 instead of giving R? (you then have duplicates to fix). `layer` moves every pasted board object that sits on one layer (tracks, arcs, fills, regions, text, pours) onto that layer, e.g. a top track pasted onto bottom. Goes to the sheet or board the objects came from unless `sheet` or `board` says otherwise. Otherwise the same as edit.paste, `inline` included.", edits: true,
     example: json!({"clipboard": {"kind": "board", "at": [0, 0], "board_items": []}, "at": ["10mm", "10mm"], "board": 0, "keep_nets": false, "layer": "bottom"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -35,7 +35,7 @@ cmd!(PASTE_SPECIAL, "edit.paste_special", "Paste Special", "Paste a clipboard fr
         let a: A = params("edit.paste_special", v)?;
         let mut clip = super::paste::clip_of(a.clipboard, "edit.paste_special")?;
         let board = clip.kind == "board";
-        let target = if board { a.board } else { a.sheet }.unwrap_or(0);
+        let target = super::edit2::place_on(s, &clip, a.sheet, a.board);
         if a.layer.is_some() && !board {
             return Err(Error::Refused("`layer` is for board objects; leave it out when pasting on a sheet".into()));
         }
