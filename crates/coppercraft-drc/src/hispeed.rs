@@ -89,7 +89,10 @@ pub fn unchecked_lengths(board: &Board) -> Vec<UncheckedRule> {
     let rules = effective_rules(board);
     let timed: Vec<&str> = rules
         .iter()
-        .filter(|r| r.kind() == RuleKind::MatchedLengths && r.enabled() && !silent(r) && matched(r).delay_tolerance.is_some())
+        .filter(|r| {
+            let m = matched(r);
+            r.kind() == RuleKind::MatchedLengths && r.enabled() && !silent(r) && m.use_delay == Some(true) && m.delay_tolerance.is_some()
+        })
         .map(Rule::name)
         .collect();
     if !timed.is_empty() {

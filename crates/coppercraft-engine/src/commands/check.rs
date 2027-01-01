@@ -602,7 +602,7 @@ pub(super) fn design_check(s: &Session, board: usize, variant: Option<&str>, lim
     let (lengths, other): (Vec<_>, Vec<_>) = other.into_iter().partition(|x| x.kind == coppercraft_drc::Kind::MatchedLength);
     let (no_net, other): (Vec<_>, Vec<_>) = other.into_iter().partition(|x| x.kind == coppercraft_drc::Kind::NoNet);
     let is_unchecked_length = |x: &coppercraft_drc::Violation| x.kind == coppercraft_drc::Kind::UncheckedScope && length_labels.iter().any(|l| x.message.starts_with(l.as_str()));
-    let (overhang, other): (Vec<_>, Vec<_>) = other.into_iter().partition(|x| x.kind.severity() == "warning" && !is_unchecked_length(x));
+    let (overhang, other): (Vec<_>, Vec<_>) = other.into_iter().filter(|x| !is_unchecked_length(x)).partition(|x| x.kind.severity() == "warning");
     checks.push(check("drc", true, other.iter().map(|x| json!({"message": x.message, "at": x.at})).collect(), "run pcb.drc for locations; move parts or tracks apart, widen or shorten as the message says"));
     checks.push(check("unrouted", true, unrouted.iter().map(|x| json!(x.message)).collect(), "route the listed connections with pcb.route (or pcb.place.line and vias), or cover them with a pour on that net"));
     // As the fab exports, which refuse these whatever the UnpouredPolygon rule says.

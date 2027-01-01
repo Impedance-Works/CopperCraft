@@ -170,6 +170,8 @@ fn design_check_and_tuning_name_a_length_rule_they_cannot_check() {
     let c = s.run("design.check", json!({})).unwrap();
     let ml = c["checks"].as_array().unwrap().iter().find(|x| x["name"] == "matched_lengths").unwrap();
     assert_eq!(ml["ok"], true, "the rule was not checked, so no mismatch is claimed: {ml}");
+    let drc_check = c["checks"].as_array().unwrap().iter().find(|x| x["name"] == "drc").unwrap();
+    assert_eq!(drc_check["ok"], true, "the unchecked rule is named by unchecked_lengths, not as a blocking DRC error: {drc_check}");
     let check = c["checks"].as_array().unwrap().iter().find(|x| x["name"] == "unchecked_lengths").unwrap();
     assert_eq!(check["blocking"], false, "{check}");
     let said = check["details"][0].as_str().unwrap();
