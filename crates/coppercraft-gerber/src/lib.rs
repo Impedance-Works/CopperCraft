@@ -147,9 +147,11 @@ pub fn plot(board: &Board, opts: &Options) -> Vec<Plot> {
         for s in 0..2 {
             push(&mut files, &format!("{}_Mask", sides[s]), &c.mask[s], format!("Soldermask,{}", words[s]), "Negative");
             push(&mut files, &format!("{}_Paste", sides[s]), &c.paste[s], format!("Paste,{}", words[s]), "Positive");
-            // Silk is clipped off the mask openings, as a fab would do (silk_warnings says where).
+            // Silk is clipped off the mask openings, as a fab would do (silk_warnings says where),
+            // unless the board says to keep it there.
             let function = format!("Legend,{}", words[s]);
-            let text = silkclip::clipped_file(&c.silk[s], &c.mask[s], &[format!("FileFunction,{function}"), "FilePolarity,Positive".into()]);
+            let mask = if board.silk_over_mask { &[][..] } else { &c.mask[s][..] };
+            let text = silkclip::clipped_file(&c.silk[s], mask, &[format!("FileFunction,{function}"), "FilePolarity,Positive".into()]);
             files.push(gerber(&format!("{}_Silkscreen", sides[s]), text, &function, "Positive"));
         }
         push(&mut files, "Edge_Cuts", &c.edge, "Profile,NP".into(), "Positive");

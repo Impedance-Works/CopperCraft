@@ -804,7 +804,8 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames, names: &HashMap<String, S
         .child(
             node("setup")
                 .child(node("pad_to_mask_clearance").num(mm(wide.0)))
-                .child(node("pad_to_paste_clearance").num(mm(wide.1))),
+                .child(node("pad_to_paste_clearance").num(mm(wide.1)))
+                .child(node("pcbplotparams").child(node("subtractmaskfromsilk").atom(if b.silk_over_mask { "no" } else { "yes" }))),
         );
     for (ci, c) in b.components.iter().enumerate() {
         let path = fpn.paths.get(&c.unique_id).or_else(|| fpn.refs.get(&c.designator)).map(String::as_str);

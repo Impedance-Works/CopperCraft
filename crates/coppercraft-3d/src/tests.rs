@@ -447,6 +447,27 @@ fn mask_openings_without_a_rule_are_those_of_the_gerbers() {
     }
 }
 
+/// Silk prints over mask openings in 3D only when the board says not to cut it there.
+#[test]
+fn silk_over_mask_stays_on_the_board_in_3d() {
+    use coppercraft_model::geom::{mm, pt};
+    let c = [pt(0, 0), pt(mm(10.0), 0), pt(mm(10.0), mm(10.0)), pt(0, mm(10.0))];
+    let outline = (0..4).map(|i| pcb::Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
+    let pad = pcb::Item {
+        id: coppercraft_model::Id(1), origin: None, net: None,
+        kind: pcb::Kind::Pad(pcb::Pad { name: "1".into(), at: pt(mm(5.0), mm(5.0)), angle: 0.0, layer: pcb::Layer::Copper(0), shape: pcb::PadShape::Rect, size: pt(mm(2.0), mm(2.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None }),
+    };
+    let silk = pcb::Item {
+        id: coppercraft_model::Id(2), origin: None, net: None,
+        kind: pcb::Kind::Track { layer: pcb::Layer::TopOverlay, a: pt(mm(1.0), mm(5.0)), b: pt(mm(9.0), mm(5.0)), width: mm(0.2) },
+    };
+    let mut b = pcb::Board { outline, items: vec![pad.into(), silk.into()], ..Default::default() };
+    let cut = top_area(&build(&b, &NoModels), What::Board(Material::Silk));
+    b.silk_over_mask = true;
+    let kept = top_area(&build(&b, &NoModels), What::Board(Material::Silk));
+    assert!(kept > cut + 0.2, "silk area {kept} kept, {cut} cut");
+}
+
 /// The area in mm2 of the flat faces at the top of the pieces of `what`.
 fn top_area(b: &Board3d, what: What) -> f64 {
     let meshes: Vec<_> = b.pieces.iter().filter(|p| p.what == what).map(|p| p.world()).collect();

@@ -269,10 +269,12 @@ impl Flat {
         let drilled: Vec<Contour> = holes.iter().map(|(c, _)| c.clone()).collect();
         let board = geo::minus(&outline_shape(b), &geo::union(&drilled));
         let work = copper.iter().chain(&openings).chain(&silk).flatten().map(Vec::len).sum();
+        let cut_silk = !b.silk_over_mask;
         let [(top_cu, top_mask, top_silk), (bottom_cu, bottom_mask, bottom_silk)] = on_both_sides(work, |s| {
             let side = |cs: &[Contour]| geo::and(&geo::union(cs), &board);
             let open = side(&openings[s]);
-            let silk = geo::minus(&side(&silk[s]), &open);
+            let silk = side(&silk[s]);
+            let silk = if cut_silk { geo::minus(&silk, &open) } else { silk };
             (side(&copper[s]), open, silk)
         });
         Flat { copper: [top_cu, bottom_cu], openings: [top_mask, bottom_mask], silk: [top_silk, bottom_silk], holes, board }

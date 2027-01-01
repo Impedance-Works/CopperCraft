@@ -55,14 +55,15 @@ pub(super) fn of_sheet(s: &sch::Sheet) -> &'static str {
 ///
 /// `ccpcb 5`: length tuning patterns.
 ///
-/// `ccpcb 6`: a dimension in centimetres, and board text with a width of its own.
+/// `ccpcb 6`: a dimension in centimetres, board text with a width of its own, and silkscreen not
+/// cut at solder mask openings, as a KiCad board's plot settings can say.
 pub(super) fn of_board(b: &pcb::Board) -> &'static str {
     let new = |i: &pcb::Item| match &i.kind {
         pcb::Kind::Dimension(d) => d.unit == DimUnit::Cm,
         pcb::Kind::Text(t) => t.width.is_some(),
         _ => false,
     };
-    if b.items.iter().chain(&b.shelved).any(|i| new(i)) || b.components.iter().any(|c| c.footprint.items.iter().any(new)) {
+    if b.silk_over_mask || b.items.iter().chain(&b.shelved).any(|i| new(i)) || b.components.iter().any(|c| c.footprint.items.iter().any(new)) {
         return BOARD_FORMAT;
     }
     if !b.tunings.is_empty() {

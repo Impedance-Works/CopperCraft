@@ -503,6 +503,23 @@ fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
     }
 }
 
+/// A board that keeps silkscreen over solder mask openings says so, and needs the newest number;
+/// one that cuts it, as all did before, saves byte for byte as before.
+#[test]
+fn silk_over_mask_is_saved_only_when_kept_and_needs_ccpcb_6() {
+    let mut b = pcb::Board { id: Id(1), name: "B".into(), file: "B.ccpcb".into(), ..Default::default() };
+    let plain = board_text(&b).unwrap();
+    assert_eq!(tag(&plain), "ccpcb 1");
+    assert!(!plain.contains("silk_over_mask"), "{plain}");
+    b.silk_over_mask = true;
+    let text = board_text(&b).unwrap();
+    assert_eq!(tag(&text), "ccpcb 6");
+    assert!(text.contains(r#""silk_over_mask":true"#), "{text}");
+    let back = parse_board(&text, "b").unwrap();
+    assert!(back.silk_over_mask);
+    assert_eq!(board_text(&back).unwrap(), text);
+}
+
 #[test]
 fn a_dimension_in_centimetres_needs_the_newest_board_number() {
     let board = |unit| {

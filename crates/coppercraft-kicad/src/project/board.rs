@@ -335,7 +335,7 @@ pub(super) fn import(root: &Node, src: &Source, out: &mut Imported) -> Result<()
         id, name: src.name.into(), file: format!("{}.ccpcb", src.name), stack, layer_pairs: layers::PAIRS.to_vec(),
         outline: shape.outline, cutouts: shape.cutouts, nets: std::mem::take(&mut cx.nets.list), classes, pad_classes, rules,
         components: read.parts.into_iter().map(Into::into).collect(), items: items.into_iter().map(Into::into).collect(),
-        fab: stack::fab(root), stripped, keepout_kinds: std::mem::take(&mut cx.keepouts), ..Default::default()
+        fab: stack::fab(root), stripped, keepout_kinds: std::mem::take(&mut cx.keepouts), silk_over_mask: !routing::cuts_silk(root), ..Default::default()
     };
     board.unions = cx.unions(root, &made(&board));
     board.tunings = cx.tunings(root, &board);
