@@ -65,7 +65,7 @@ pub(in crate::shell) fn pick_rows<K: Ord + Clone>(sel: &mut BTreeSet<K>, anchor:
     let at = |k: &K| (0..n).find(|&j| key(j) == k.clone());
     if held.shift && let Some(a) = anchor.as_ref().and_then(|a| at(a)) {
         let (lo, hi) = (a.min(i), a.max(i));
-        *sel = (lo..=hi).map(|j| key(j)).collect();
+        *sel = (lo..=hi).map(&key).collect();
     } else if held.command || held.ctrl {
         if !sel.remove(&k) {
             sel.insert(k.clone());

@@ -224,7 +224,7 @@ impl Shell {
         }
         match part_to_edit(&self.session, board, &d) {
             Ok(id) => self.lib_edit_footprint(&id),
-            Err(e) if same_footprint => {
+            Err(_) if same_footprint => {
                 let name = parts.first().map(|p| p.2.clone()).unwrap_or_default();
                 match self.engine("footprint.open", json!({"footprint": name})) {
                     Some(v) => {

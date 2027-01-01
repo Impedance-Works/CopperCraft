@@ -821,6 +821,27 @@ impl Shell {
         true
     }
 
+    /// How the footprint editor draws each layer: the current one strongest, the footprint's own
+    /// as the editor shows them, and any other as the board does.
+    fn fp_looks(&self, active: Option<pcb::Layer>) -> Vec<view::LayerLook> {
+        let mut ids: Vec<pcb::Layer> = FP_LAYERS.iter().map(|(l, _)| *l).collect();
+        for l in &self.layers {
+            if !ids.contains(&l.id) {
+                ids.push(l.id);
+            }
+        }
+        ids.into_iter().map(|id| {
+            if Some(id) == active {
+                view::LayerLook::new(id, self.layers.get(self.active_layer).map_or_else(|| view::layer_color(id, 2), |l| l.color), true)
+            } else if let Some((_, visible)) = FP_LAYERS.iter().find(|x| x.0 == id) {
+                view::LayerLook::new(id, self.layers.iter().find(|l| l.id == id).map_or_else(|| view::layer_color(id, 2), |l| l.color), *visible)
+            } else {
+                let l = self.layers.iter().find(|l| l.id == id);
+                view::LayerLook::new(id, l.map_or_else(|| view::layer_color(id, 2), |l| l.color), l.is_none_or(|l| l.visible))
+            }
+        }).collect()
+    }
+
     /// The canvas of a part document. False when the active document is not a part.
     pub(in crate::shell) fn pe_canvas(&mut self, ui: &mut Ui, wheel_over_panel: bool) -> bool {
         if self.pe_canvas_3d(ui, wheel_over_panel) {
@@ -885,22 +906,7 @@ impl Shell {
         } else {
             let b = preview3d::one_part_board(format!("{}?", part.prefix), part.footprint.clone(), vec![]);
             let active = self.layers.get(self.active_layer).map(|l| l.id);
-            let mut ids: Vec<pcb::Layer> = FP_LAYERS.iter().map(|(l, _)| *l).collect();
-            for l in &self.layers {
-                if !ids.contains(&l.id) {
-                    ids.push(l.id);
-                }
-            }
-            let looks: Vec<_> = ids.into_iter().map(|id| {
-                if Some(id) == active {
-                    view::LayerLook::new(id, self.layers.get(self.active_layer).map_or_else(|| view::layer_color(id, 2), |l| l.color), true)
-                } else if let Some((_, visible)) = FP_LAYERS.iter().find(|x| x.0 == id) {
-                    view::LayerLook::new(id, self.layers.iter().find(|l| l.id == id).map_or_else(|| view::layer_color(id, 2), |l| l.color), *visible)
-                } else {
-                    let l = self.layers.iter().find(|l| l.id == id);
-                    view::LayerLook::new(id, l.map_or_else(|| view::layer_color(id, 2), |l| l.color), l.is_none_or(|l| l.visible))
-                }
-            }).collect();
+            let looks = self.fp_looks(active);
             view::board(&p, &xf, &b, &looks, active.unwrap_or(pcb::Layer::Copper(0)), None);
             // The datasheet's recommended pads as outlines over ours, to see the difference.
             if self.pn.pe.land {

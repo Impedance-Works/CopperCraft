@@ -7,13 +7,16 @@ use coppercraft_model::{Id, Shared, pcb};
 use egui::{Color32, RichText};
 use serde_json::json;
 
+/// The pours that are out of date, and every pour in the order they are poured.
+type StaleAndOrder = (Vec<Id>, Vec<Id>);
+
 /// The boards last counted and being counted. Comparing a pour with the copper around it takes a
 /// while on a big board, so it is done on a thread of its own, once for each change to the board
 /// and one at a time; the last count stands until the next is ready.
 #[derive(Default)]
 pub(super) struct StalePours {
     counted: Option<(Shared<pcb::Board>, Vec<Id>, Vec<Id>)>,
-    job: Option<(Shared<pcb::Board>, Job<(Vec<Id>, Vec<Id>)>)>,
+    job: Option<(Shared<pcb::Board>, Job<StaleAndOrder>)>,
     fresh: bool,
     /// How often the pours' order was worked out, for tests.
     #[cfg(test)]
