@@ -458,13 +458,43 @@ cmd!(FOOTPRINT_OPEN, "footprint.open", "Edit Footprint", "Open a library footpri
         Ok(out)
     });
 
-cmd!(FOOTPRINT_SAVE, "footprint.save", "Save Footprint", "Save an open footprint (`footprint`, its name) into the library it belongs to. Every part that links to it takes the saved copy and turns Unverified (`parts_updated`). Components on a board keep theirs until pcb.tools.update_footprint_from_library (`placed` lists them). Refused when the library's copy changed since this one was opened; `replace: true` saves over it.", edits: false, effect: Files,
+/// The open footprint `w` names: by tab id, else by name from `library` or `part`, else the one
+/// open footprint with that name.
+fn save_id(s: &Session, w: &Which) -> Result<String> {
+    let raw = w.footprint.trim();
+    let wanted = bare(raw);
+    if is_footprint(raw) {
+        let id = id_of(wanted);
+        return Ok(s.editing.iter().find(|p| p.id.eq_ignore_ascii_case(&id)).map_or(id, |p| p.id.clone()));
+    }
+    if w.library.is_some() || w.part.is_some() {
+        let path = file_of(&find(s, w)?)?;
+        if let Some(p) = open_from(s, &path).into_iter().map(|i| &s.editing[i]).find(|p| is_footprint(&p.id) && p.footprint.name.eq_ignore_ascii_case(wanted)) {
+            return Ok(p.id.clone());
+        }
+        return Err(Error::Refused(format!("footprint {wanted} from that library is not open; open it with footprint.open first")));
+    }
+    let as_id = id_of(wanted);
+    if s.editing.iter().any(|p| p.id.eq_ignore_ascii_case(&as_id) && is_footprint(&p.id)) {
+        return Ok(as_id);
+    }
+    let mut open: Vec<String> = s.editing.iter().filter(|p| is_footprint(&p.id) && p.footprint.name.eq_ignore_ascii_case(wanted)).map(|p| p.id.clone()).collect();
+    open.sort_unstable();
+    match open.as_slice() {
+        [one] => Ok(one.clone()),
+        [] => Ok(as_id),
+        many => Err(Error::Refused(format!("{} open footprints are called {wanted}: give one as `footprint` ({}) or say which with `library` or `part`", many.len(), few(many)))),
+    }
+}
+
+cmd!(FOOTPRINT_SAVE, "footprint.save", "Save Footprint", "Save an open footprint (`footprint`, its name or tab id) into the library it belongs to. When two open footprints have the same name, give its tab id (such as `footprint:NAME#2`), or say which with `library` or `part` (a part that links to it). Every part that links to it takes the saved copy and turns Unverified (`parts_updated`). Components on a board keep theirs until pcb.tools.update_footprint_from_library (`placed` lists them). Refused when the library's copy changed since this one was opened; `replace: true` saves over it.", edits: false, effect: Files,
     example: json!({"footprint": "SOT23-WIDE", "replace": false}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { footprint: String, #[serde(default)] replace: bool }
+        struct A { #[serde(flatten)] which: Which, #[serde(default)] replace: bool }
         let a: A = params("footprint.save", v)?;
-        save(s, &id_of(bare(a.footprint.trim())), a.replace)
+        let id = save_id(s, &a.which)?;
+        save(s, &id, a.replace)
     });
 
 /// Save the open footprint `id`; see footprint.save.
