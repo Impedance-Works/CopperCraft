@@ -24,7 +24,9 @@ pub type Dragged = (Id, Option<[Point; 2]>);
 /// close to `keep` where it is now is pushed, and what that runs into in turn. With `apart` also
 /// the tracks of `keep` that only stretched and are now too close to others of `keep`.
 pub fn push_aside(board: &Board, keep: &[Dragged], dir: Point, apart: bool) -> Result<Vec<Moved>, Option<ItemRef>> {
-    let idx: Vec<(usize, Option<[Point; 2]>)> = keep.iter().filter_map(|(id, was)| board.items.iter().position(|i| i.id == *id && ends(&i.kind).is_some()).map(|i| (i, *was))).collect();
+    let mut idx: Vec<(usize, Option<[Point; 2]>)> = keep.iter().filter_map(|(id, was)| board.items.iter().position(|i| i.id == *id && ends(&i.kind).is_some()).map(|i| (i, *was))).collect();
+    // The same dragged set pushes the same way whatever order it is listed in.
+    idx.sort_by_key(|&(i, _)| (board.items[i].id, i));
     let Some(&(first, _)) = idx.first() else { return Ok(vec![]) };
     let width = if let pcb::Kind::Track { width, .. } = board.items[first].kind { Some(width) } else { None };
     let opts = Options { mode: Mode::Shove, net: board.items[first].net, width, ..Default::default() };
@@ -90,6 +92,7 @@ pub fn push_aside(board: &Board, keep: &[Dragged], dir: Point, apart: bool) -> R
             }
         }
     }
+    victims.sort_unstable_by_key(|&i| board.items[i].id);
     // First with the swept ground walled off, so what is pushed goes ahead; then the nearer side.
     let mut last = None;
     for back in [true, false] {
