@@ -536,6 +536,28 @@ fn an_edge_rule_scoped_by_polygon_class_shapes_the_pour() {
     assert_eq!(stale(&b), [edge, inner], "moving the class puts both pours out of date");
 }
 
+/// A BoardOutlineClearance rule saved at Altium's resolution is 1 nm off the default 0.3 mm: it
+/// keeps a pour current and its fill unchanged until the rule asks for something else.
+#[test]
+fn an_edge_rule_that_says_the_default_gap_keeps_pours_current() {
+    let mut b = plain();
+    let ring = [pt(0, 0), pt(mm(10.0), 0), pt(mm(10.0), mm(10.0)), pt(0, mm(10.0))];
+    b.outline = (0..4).map(|i| Edge::Line { a: ring[i], b: ring[(i + 1) % 4] }).collect();
+    let id = add_pour(&mut b, Layer::Copper(0), Some(NetId(0)), pt(0, 0), pt(mm(5.0), mm(5.0)));
+    pour_mut(&mut b, id).remove_islands = false;
+    repour_all(&mut b).unwrap();
+    let fill = stored(&b, id).to_vec();
+    let mut r = Rule::new(RuleKind::BoardOutlineClearance, "Edge", 1);
+    r.set("GAP", "11.811mil");
+    assert_eq!(r.length("GAP").unwrap().0, 299_999);
+    b.rules.push(r);
+    assert_eq!(stale(&b), [], "the default gap under Altium's name for it keeps the pour current");
+    repour_all(&mut b).unwrap();
+    assert!(stored(&b, id) == &fill[..], "and repouring leaves the fill as it was");
+    b.rules[0].set("GAP", "0.5mm");
+    assert_eq!(stale(&b), [id], "a different gap still puts the pour out of date");
+}
+
 /// A pour that refills takes the pours after it on its layer along, when its new fill is near them.
 #[test]
 fn a_refilled_pour_refills_the_lower_ones_beside_it() {
