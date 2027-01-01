@@ -75,6 +75,9 @@ pub fn sheet_extent(sheet: &sch::Sheet) -> Rect {
             sch::Kind::Component(c) => {
                 r.add(c.placement.at);
                 c.symbol.pins.iter().for_each(|p| r.add(c.placement.apply(p.hot())));
+                if let Some(b) = sch::empty_symbol_box(c) {
+                    r = r.union(b);
+                }
             }
             sch::Kind::NetLabel(l) => r.add(l.at),
             sch::Kind::PowerPort(p) => {

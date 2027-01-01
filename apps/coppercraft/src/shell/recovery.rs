@@ -1264,8 +1264,8 @@ mod tests {
         shell.session.dirty = false;
         assert!(shell.needs_save(&super::After::Window));
 
-        assert!(!shell.save_all_now(), "a part with no pins cannot be saved");
-        assert!(shell.messages.last().unwrap().contains("part.pin.add"), "{:?}", shell.messages.last());
+        assert!(!shell.save_all_now(), "a part with nothing in it cannot be saved");
+        assert!(shell.messages.last().unwrap().contains("NEW-1 has nothing in it yet: draw a symbol, add pins or choose a footprint first"), "{:?}", shell.messages.last());
         assert!(shell.needs_save(&super::After::Window));
 
         shell.session.run("part.pin.add", json!({"part": "NEW-1", "at": [0, 0], "name": "A"})).unwrap();
