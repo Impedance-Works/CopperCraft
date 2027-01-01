@@ -56,15 +56,15 @@ fn replace_in(text: &str, find: &str, with: &str, o: &Opts) -> Option<String> {
     hit.then_some(out)
 }
 
-/// The parameter a part's value is read from and the text it shows: its Value, else its Comment
-/// (as a part imported from Altium has it).
-fn shown_value(c: &sch::Component) -> (&'static str, String) {
+/// The parameter a part's value is read from and its text: its Value, else its Comment (as a
+/// part imported from Altium has it), the parameter itself rather than a `=Name` it would follow.
+fn shown_value(c: &sch::Component) -> (&'static str, &str) {
     if let Some(v) = coppercraft_model::param(&c.params, "Value").filter(|v| !v.trim().is_empty()) {
-        return ("Value", v.to_string());
+        return ("Value", v);
     }
-    match coppercraft_model::params::comment(c).filter(|v| !v.trim().is_empty() && v != "*") {
+    match coppercraft_model::param(&c.params, "Comment").filter(|v| !v.trim().is_empty() && *v != "*") {
         Some(v) => ("Comment", v),
-        None => ("Value", String::new()),
+        None => ("Value", ""),
     }
 }
 
@@ -97,7 +97,7 @@ fn scan(s: &Session, find: &str, with: &str, o: &Opts) -> Result<Vec<Hit>> {
                     }
                     if o.wants("values") {
                         let (_, value) = shown_value(c);
-                        add("value", &value);
+                        add("value", value);
                     }
                 }
                 sch::Kind::NetLabel(l) if o.wants("net_labels") => add("net label", &l.text),
@@ -255,6 +255,24 @@ mod tests {
         }).unwrap();
         assert_eq!(coppercraft_model::param(&c.params, "Comment"), Some("4k7"));
         assert_eq!(coppercraft_model::param(&c.params, "Value"), None, "the Comment is changed, with no second Value beside it");
+        assert_eq!(s.run("edit.find_text", json!({"text": "10k", "in": ["values"]})).unwrap()["count"], 0);
         assert_eq!(s.run("edit.find_text", json!({"text": "4k7", "in": ["values"]})).unwrap()["count"], 1);
+    }
+
+    #[test]
+    fn replacing_a_designator_leaves_a_comment_that_shows_it_alone() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s.run("sch.component.remove_param", json!({"designator": "R1", "name": "Value"})).unwrap();
+        s.run("sch.component.set_param", json!({"designator": "R1", "name": "Comment", "value": "=Designator"})).unwrap();
+        s.run("edit.replace_text", json!({"find": "R1", "replace": "R7"})).unwrap();
+        let c = s.project.sheets[0].items.iter().find_map(|i| match &i.kind {
+            coppercraft_model::sch::Kind::Component(c) => Some(c),
+            _ => None,
+        }).unwrap();
+        assert_eq!(c.designator, "R7");
+        assert_eq!(coppercraft_model::param(&c.params, "Comment"), Some("=Designator"), "the Comment still follows the designator");
+        assert_eq!(coppercraft_model::params::comment(c).as_deref(), Some("R7"));
     }
 }
