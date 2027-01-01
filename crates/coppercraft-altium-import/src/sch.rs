@@ -310,7 +310,10 @@ pub(crate) const PAPER_COLOR: i64 = 16_317_695;
 /// (1: a sheet's pictures, `=CurrentDate` and `=CurrentTime`; a board's courtyards on Mechanical
 /// 15 and 16, which change places when a part is on the bottom; 2: see [`LOOKS_REV`]; 3: see [`NAMES_REV`];
 /// 4: see [`PAPER_REV`]; 5: see [`POINTS_REV`]; 6: see [`TEMPLATE_REV`]).
-pub(crate) const IMPORT_REV: u32 = TEMPLATE_REV;
+pub(crate) const IMPORT_REV: u32 = FRAMES_REV;
+/// The [`IMPORT_REV`] from which a template's text frames and notes keep their boxes, and whether
+/// a frame wraps and clips is read.
+pub(crate) const FRAMES_REV: u32 = TEMPLATE_REV + 1;
 /// The [`IMPORT_REV`] from which a sheet's template lies under what was drawn on the sheet, as in
 /// the file, and not over it.
 pub(crate) const TEMPLATE_REV: u32 = POINTS_REV + 1;
@@ -340,10 +343,26 @@ fn special(t: &str, sheet: &[Param], project: &[Param], file: &str, project_name
         .unwrap_or_else(|| if coppercraft_model::params::live(name).is_some() { t.to_string() } else { "*".into() })
 }
 
-/// A text frame or note as text hanging from its top left corner.
-fn text_frame(r: &Record, fonts: &Fonts) -> Text {
-    let (a, b) = (at(r), corner(r));
-    Text { at: pt(a.x.min(b.x), a.y.max(b.y)), text: text(r, "TEXT").replace("~1", "\n"), size: fonts.size(r), angle: 0.0, justify: Justify::TopLeft, font: fonts.font(r) }
+/// A text frame or note, which keeps its box, a note also its paper, folded corner and author.
+fn frame(r: &Record, fonts: &Fonts, note: bool) -> coppercraft_model::sch::TextFrame {
+    coppercraft_model::sch::TextFrame {
+        a: at(r),
+        b: corner(r),
+        text: text(r, "TEXT").replace("~1", "\n"),
+        size: fonts.size(r),
+        border: flag(r, "SHOWBORDER"),
+        fill: flag(r, "ISSOLID"),
+        note,
+        author: if note { text(r, "AUTHOR") } else { String::new() },
+        font: fonts.font(r),
+        color: Some(rgb(int(r, "TEXTCOLOR"))),
+        style: coppercraft_model::sch::FrameStyle { align: frame_align(int(r, "ALIGNMENT")), underline: fonts.underlined(r), collapsed: note && flag(r, "COLLAPSED"), no_wrap: !flag(r, "WORDWRAP"), clip: flag(r, "CLIPTORECT"), ..Default::default() },
+    }
+}
+
+/// A frame's and a note's box colours are their own, not the object's.
+fn box_colours(f: &mut coppercraft_model::sch::TextFrame, style: &mut Style) {
+    (f.style.border_color, f.style.fill_color) = (style.color.take(), style.fill.take());
 }
 
 /// The colour a record names under `key`, unless it is the `usual` one.
@@ -439,23 +458,7 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
                 Kind::SheetSymbol(SheetSymbol { at: at(r), size: pt(c(r, "XSIZE"), c(r, "YSIZE")), name: child_text(T::SheetName), file: child_text(T::FileName), entries, name_font: child_font(T::SheetName), file_font: child_font(T::FileName) })
             }
             Some(T::Label) => Kind::Text(Text { at: at(r), text: text(r, "TEXT"), size: fonts.size(r), angle: int(r, "ORIENTATION") as f64 * 90.0, justify: justify(int(r, "JUSTIFICATION")), font: fonts.font(r) }),
-            // A text frame keeps its box (border, fill), a note its yellow paper, folded corner and author.
-            Some(f @ (T::TextFrame | T::Note)) => {
-                let note = f == T::Note;
-                Kind::TextFrame(coppercraft_model::sch::TextFrame {
-                    a: at(r),
-                    b: corner(r),
-                    text: text(r, "TEXT").replace("~1", "\n"),
-                    size: fonts.size(r),
-                    border: flag(r, "SHOWBORDER"),
-                    fill: flag(r, "ISSOLID"),
-                    note,
-                    author: if note { text(r, "AUTHOR") } else { String::new() },
-                    font: fonts.font(r),
-                    color: Some(rgb(int(r, "TEXTCOLOR"))),
-                    style: coppercraft_model::sch::FrameStyle { align: frame_align(int(r, "ALIGNMENT")), underline: fonts.underlined(r), collapsed: note && flag(r, "COLLAPSED"), ..Default::default() },
-                })
-            }
+            Some(f @ (T::TextFrame | T::Note)) => Kind::TextFrame(frame(r, &fonts, f == T::Note)),
             Some(T::Parameter) => {
                 sh.params.push(Param { name: text(r, "NAME"), value: text(r, "TEXT") });
                 continue;
@@ -490,15 +493,19 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
                             };
                             Kind::Image(coppercraft_model::sch::Image { a: at(r), b: corner(r), hash: project.add_image(png), keep_aspect: flag(r, "KEEPASPECT"), border: flag(r, "BORDERON") })
                         }
-                        (Some(T::TextFrame | T::Note), _) => Kind::Text(text_frame(r, &fonts)),
+                        (Some(f @ (T::TextFrame | T::Note)), _) => Kind::TextFrame(frame(r, &fonts, f == T::Note)),
                         (_, Some(s)) => Kind::Shape(s),
                         _ => {
                             skipped += 1;
                             continue;
                         }
                     };
-                    let mut style = style_of(r, matches!(kind, Kind::Shape(_) | Kind::Text(_)));
-                    if let Some(n) = r.get_i64("TEXTCOLOR") {
+                    let mut kind = kind;
+                    let mut style = style_of(r, matches!(kind, Kind::Shape(_) | Kind::TextFrame(_)));
+                    // A frame keeps its text colour itself.
+                    if let Kind::TextFrame(f) = &mut kind {
+                        box_colours(f, &mut style);
+                    } else if let Some(n) = r.get_i64("TEXTCOLOR") {
                         style.color = Some(rgb(n));
                     }
                     sh.items.push(Item { id: id(project), origin: origin(file, "FileHeader", k), style, kind }.into());
@@ -532,10 +539,7 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
             Kind::Port(_) => style = port_style(r),
             // A wire's colour is part of its own line style, so that editing it shows.
             Kind::Wire { .. } | Kind::Bus { .. } => style.color = None,
-            // So are a text frame's and a note's box colours.
-            Kind::TextFrame(f) => {
-                (f.style.border_color, f.style.fill_color) = (style.color.take(), style.fill.take());
-            }
+            Kind::TextFrame(f) => box_colours(f, &mut style),
             _ => {}
         }
         sh.items.push(Item { id: id(project), origin: origin(file, "FileHeader", i), style, kind }.into());
@@ -548,9 +552,12 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
     attach_to_blankets(&mut sh.items);
     let pname = if project.name.is_empty() { String::new() } else { format!("{}.PrjPcb", project.name) };
     // Special strings (=Title) show their parameter's value.
+    let template = of_template(objs);
     for it in &mut sh.items {
+        let of_template = it.origin.as_ref().is_some_and(|o| o.stream == "FileHeader" && template.contains(&o.index));
         match &mut it.kind {
             Kind::Text(t) | Kind::Shape(Shape::Text(t)) => t.text = special(&t.text, &sh.params, &project.params, file, &pname),
+            Kind::TextFrame(f) if of_template => f.text = special(&f.text, &sh.params, &project.params, file, &pname),
             // A part's own texts and `=Name` parameters naming none of its own (a title block
             // drawn as a part) show the sheet's or the project's parameter.
             Kind::Component(c) => {

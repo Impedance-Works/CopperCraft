@@ -693,6 +693,9 @@ fn text_frame(r: &mut Record, a: &coppercraft_model::sch::TextFrame, b: &copperc
     if a.style.no_wrap != b.style.no_wrap {
         set_flag(r, "WORDWRAP", !b.style.no_wrap);
     }
+    if a.style.clip != b.style.clip {
+        set_flag(r, "CLIPTORECT", b.style.clip);
+    }
     set_text(r, "TEXT", &a.text.replace('\n', "~1"), &b.text.replace('\n', "~1"))?;
     set_text(r, "AUTHOR", &a.author, &b.author)?;
     set_flag(r, "SHOWBORDER", b.border);
@@ -1048,9 +1051,8 @@ fn add(doc: &mut SchDoc, old: &[Record], kids: &[Vec<usize>], refs: &[(usize, &I
                     set_int(&mut r, key, i64::from(crate::sch::rgb(c.into())));
                 }
             }
-            if f.style.no_wrap {
-                set_flag(&mut r, "WORDWRAP", false);
-            }
+            set_flag(&mut r, "WORDWRAP", !f.style.no_wrap);
+            set_flag(&mut r, "CLIPTORECT", f.style.clip);
             set_flag(&mut r, "COLLAPSED", f.is_collapsed());
         }
         _ => return Err(UNLIKE[3]),
@@ -1132,7 +1134,7 @@ fn not_written(file: &str, what: &str, mut objects: Vec<String>) -> String {
 /// Write `sheet` into `doc`, the SchDoc it was imported from. `imported` is the project as that
 /// import made it (its name and parameters).
 /// Returns the new `Storage` stream when pictures were added (the caller patches it in).
-pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, doc: &mut SchDoc, whole: &mut Added, report: &mut Report) -> Option<Vec<u8>> {
+pub(crate) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, doc: &mut SchDoc, whole: &mut Added, report: &mut Report) -> Option<Vec<u8>> {
     let file = sheet.file.as_str();
     let mut scratch = imported.clone();
     let mut reference = crate::sch::sheet(&mut scratch, doc, file, &mut vec![]);

@@ -327,6 +327,7 @@ mod tests {
     mod again;
     mod comments;
     mod copies;
+    mod frames;
     mod folders;
 
     /// A design in Altium files under a folder of its own, and a session that keeps copies there.

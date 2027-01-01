@@ -63,7 +63,30 @@ pub(super) fn as_imported(was: &Item, now: &Item, r: &Record, rev: u32, kept: &m
         kept.insert(format!("a wire of {all} points (import the project again to have all of it here)"));
         return Ok(Some(fewer));
     }
-    Ok((rev < crate::sch::LOOKS_REV).then(|| as_read(was, now, r, kept)))
+    let mut read = (rev < crate::sch::LOOKS_REV).then(|| as_read(was, now, r, kept));
+    if rev < crate::sch::FRAMES_REV && matches!(was.kind, Kind::TextFrame(_)) {
+        read = Some(without_box(read.unwrap_or_else(|| was.clone()), now, r));
+    }
+    Ok(read)
+}
+
+/// The frame `was` as an import from before [`crate::sch::FRAMES_REV`] read it: without wrap and
+/// clip, and as plain text where `now` still is one, as a template's frame then was.
+fn without_box(mut was: Item, now: &Item, r: &Record) -> Item {
+    let Kind::TextFrame(f) = &mut was.kind else { return was };
+    match &now.kind {
+        Kind::TextFrame(n) => {
+            unread(&mut f.style.no_wrap, &n.style.no_wrap);
+            unread(&mut f.style.clip, &n.style.clip);
+        }
+        Kind::Text(_) => {
+            let colour = r.get_i64("TEXTCOLOR").or_else(|| r.get_i64("COLOR")).map_or(0, crate::sch::rgb);
+            (was.style.color, was.style.fill) = (Some(colour), f.style.fill_color);
+            was.kind = Kind::Text(crate::frames::flat(f));
+        }
+        _ => {}
+    }
+    was
 }
 
 /// The points of a wire or bus.

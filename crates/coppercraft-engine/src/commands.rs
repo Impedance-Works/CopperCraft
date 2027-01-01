@@ -407,6 +407,7 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
             link.used(store);
         }
         let unkept = crate::altium_kept::opened(s);
+        crate::altium_kept::box_frames_again(s);
         if let Some(found) = &recovery {
             crate::autosave::wait_for(s, &a.path, found);
         }

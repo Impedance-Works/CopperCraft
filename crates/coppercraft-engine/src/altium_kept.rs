@@ -42,6 +42,18 @@ pub fn opened(s: &Session) -> Option<String> {
     take_in(s, link, store)
 }
 
+/// After a project was opened: an older import made the text frames of a sheet's template into
+/// plain text, which gets its box back where it is untouched, from the copy of the files. Nothing
+/// is written; the next save keeps it.
+pub fn box_frames_again(s: &mut Session) {
+    if !coppercraft_altium_import::may_need_boxes(&s.project) {
+        return;
+    }
+    if let Ok((prj, _hold)) = copy(s) {
+        coppercraft_altium_import::box_again_from(&mut s.project, &prj);
+    }
+}
+
 /// Take in what others exported, from beside the open project. What to say when that failed.
 fn take_in(s: &Session, link: &AltiumLink, store: &Path) -> Option<String> {
     let file = coppercraft_model::file::locate(s.path.as_deref()?).ok()?;

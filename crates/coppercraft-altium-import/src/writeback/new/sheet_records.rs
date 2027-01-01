@@ -465,7 +465,7 @@ pub(super) fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file:
             }
             Kind::TextFrame(f) => {
                 let font = w.font_in(f.size, &f.font, f.style.underline);
-                let r = R::new(if f.note { T::Note } else { T::TextFrame }).at(f.a).corner(f.b).s("FONTID", font).s("COLOR", colour(f.style.border_color, LINE)).s("AREACOLOR", colour(f.style.fill_color, if f.note { 0x00A8_F5FF } else { BODY })).flag("COLLAPSED", f.is_collapsed()).flag("SHOWBORDER", f.border).flag("ISSOLID", f.fill).flag("WORDWRAP", !f.style.no_wrap).flag("CLIPTORECT", true).int("ALIGNMENT", crate::sch::align_code(f.style.align)).text("TEXT", &f.text.replace("\r\n", "\n").replace('\n', "~1"));
+                let r = R::new(if f.note { T::Note } else { T::TextFrame }).at(f.a).corner(f.b).s("FONTID", font).s("COLOR", colour(f.style.border_color, LINE)).s("AREACOLOR", colour(f.style.fill_color, if f.note { 0x00A8_F5FF } else { BODY })).flag("COLLAPSED", f.is_collapsed()).flag("SHOWBORDER", f.border).flag("ISSOLID", f.fill).flag("WORDWRAP", !f.style.no_wrap).flag("CLIPTORECT", f.style.clip).int("ALIGNMENT", crate::sch::align_code(f.style.align)).text("TEXT", &f.text.replace("\r\n", "\n").replace('\n', "~1"));
                 let r = match f.color {
                     Some(c) => r.int("TEXTCOLOR", i64::from(crate::sch::rgb(c.into()))),
                     None => r,

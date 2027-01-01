@@ -625,7 +625,7 @@ pub(super) fn mask_record(a: Point, b: Point) -> Record {
     R::new(T::CompileMask).s("OWNERPARTID", -1).at(a).corner(b).s("COLOR", LINE).s("AREACOLOR", 16_448_250).done()
 }
 
-pub(super) mod added;
+pub(crate) mod added;
 pub(super) mod alternates;
 mod compile;
 mod fit;

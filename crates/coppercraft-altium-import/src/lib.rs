@@ -12,6 +12,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 mod erc_levels;
+mod frames;
+pub use frames::{box_again_from, may_need_boxes};
 pub mod impedance;
 pub mod kept;
 mod keepout;
@@ -118,6 +120,10 @@ impl Imported {
             if (1..sch::TEMPLATE_REV).contains(&s.imported) && let Some((_, t)) = self.templates.iter().find(|(f, _)| *f == s.file) {
                 sch::template_under(&mut ours.to_mut().sheets[k], t);
             }
+            let s = &ours.sheets[k];
+            if (1..sch::FRAMES_REV).contains(&s.imported) && let Some(fresh) = self.project.sheets.iter().find(|f| f.file == s.file) {
+                frames::as_read_now(&mut ours.to_mut().sheets[k], fresh);
+            }
         }
         ours
     }
@@ -155,7 +161,7 @@ pub fn sheet_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
         sch::PAPER_REV => paper(fresh),
         sch::POINTS_REV => unread_points(fresh),
         // See [`Imported::as_read_now`].
-        sch::TEMPLATE_REV => None,
+        sch::TEMPLATE_REV | sch::FRAMES_REV => None,
         _ => Some(OTHERWISE.into()),
     })
 }

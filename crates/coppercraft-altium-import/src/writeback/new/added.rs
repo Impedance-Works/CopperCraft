@@ -105,7 +105,7 @@ pub(super) fn board(project: &Project, board: &Board, file: &str, links: &Links,
 
 /// The sheets and boards of a project that its Altium files lack, and what the other files need
 /// to know of them.
-pub(in crate::writeback) struct Added<'a> {
+pub(crate) struct Added<'a> {
     project: &'a Project,
     /// The file each new sheet and board goes to, by its place in the project.
     sheets: BTreeMap<usize, String>,
