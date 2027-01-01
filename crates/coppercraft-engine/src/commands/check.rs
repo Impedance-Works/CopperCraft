@@ -1402,11 +1402,12 @@ mod tests {
         use coppercraft_model::geom::{mm, pt};
         use coppercraft_model::geom::BoardPlacement;
         use coppercraft_model::pcb::{Board, Component, Edge};
-        let c = [pt(0, 0), pt(mm(60.0), 0), pt(mm(60.0), mm(60.0)), pt(0, mm(60.0))];
+        // Room for a 40-pin header, which is 100 mm long from its first pin.
+        let c = [pt(0, 0), pt(mm(240.0), 0), pt(mm(240.0), mm(240.0)), pt(0, mm(240.0))];
         let outline: Vec<Edge> = (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
         let mut bad = vec![];
         for part in coppercraft_parts::builtin() {
-            let comp = Component { part: Default::default(), id: coppercraft_model::Id(1), origin: None, designator: "U1".into(), placement: BoardPlacement { at: pt(mm(30.0), mm(30.0)), rotation: 0.0, mirror: false }, footprint: part.footprint.clone(), params: vec![], unique_id: String::new(), locked: false };
+            let comp = Component { part: Default::default(), id: coppercraft_model::Id(1), origin: None, designator: "U1".into(), placement: BoardPlacement { at: pt(mm(120.0), mm(120.0)), rotation: 0.0, mirror: false }, footprint: part.footprint.clone(), params: vec![], unique_id: String::new(), locked: false };
             let b = Board { outline: outline.clone(), components: vec![comp.into()], rules: coppercraft_model::rules::RuleSet::starter().rules, ..Default::default() };
             for v in coppercraft_drc::check_rules(&b, &b.rules) {
                 bad.push(format!("{}: {:?} {}", part.id, v.kind, v.message));

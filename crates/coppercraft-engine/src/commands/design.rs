@@ -47,7 +47,7 @@ fn sch_pin(s: &Session, r: &str) -> Result<(usize, Point)> {
     Err(Error::Refused(format!("no schematic pin {r}{}", name_hint(&s.project, des, num))))
 }
 
-cmd!(LIB_SEARCH, "library.search", "Search Parts", "Search the parts library by words in the id, MPN, description or parameters, best match first (every word must match; a misspelt word like resitor still finds the part). Narrow it with `package` (a word of the footprint name: 0603, SOIC), `category` (Resistor, Capacitor, Inductor, Diode, Transistor, IC, Crystal, Connector, Switch...), `trust` (verified, reference-checked or unverified), `has_mpn` and `params` ({\"Tolerance\": \"1%\"}). Gives at most `limit` parts (default 25) as `{id, mpn, manufacturer, description, category, package, trust, pins (a count), params, source, duplicate_mpn}`; `pins: true` adds the pin list. `duplicate_mpn` is true when another part with a different id has the same MPN.", edits: false, effect: Reads,
+cmd!(LIB_SEARCH, "library.search", "Search Parts", "Search the parts library by words in the id, MPN, description or parameters, best match first (every word must match; a misspelt word like resitor still finds the part). Narrow it with `package` (a word of the footprint name: 0603, SOIC), `category` (Resistor, Capacitor, Inductor, Diode, Transistor, IC, Crystal, Connector, Switch...), `trust` (verified, reference-checked or unverified), `has_mpn` and `params` ({\"Tolerance\": \"1%\"}). Gives at most `limit` parts (default 25) as `{id, mpn, manufacturer, description, category, package, trust, pins (a count), params, source, duplicate_mpn}`; `pins: true` adds the pin list. `duplicate_mpn` is true when another part with a different id has the same MPN. A part that is one package and pinout of a generic part also has `generic`: `{name, package, pinout}`; library.generics lists the generic parts.", edits: false, effect: Reads,
     example: json!({"query": "0603 res", "category": "Resistor", "has_mpn": true, "limit": 10}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -80,6 +80,10 @@ cmd!(LIB_SEARCH, "library.search", "Search Parts", "Search the parts library by 
                 "source": s.part_source(&p.id), "duplicate_mpn": dup.contains(&p.mpn.trim().to_lowercase())});
             if a.pins {
                 o["pins"] = json!(p.pins().map(|q| json!({"number": q.number, "name": q.name})).collect::<Vec<_>>());
+            }
+            if let Some((g, c)) = coppercraft_parts::generics::of_part(&p.id) {
+                let (package, pinout) = c.map_or(("", ""), |c| (c.package.as_str(), c.pinout.as_str()));
+                o["generic"] = json!({"name": g.name, "package": package, "pinout": pinout});
             }
             o
         }).collect()))

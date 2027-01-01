@@ -15,7 +15,9 @@ words, and no arguments lists the guides.
 ## Steps
 
 1. **Spec.** Write down the parts, nets and board size first. `library.search {"query": "0603 res"}` lists the parts
-   you can place; a part that is missing is made first (`new-parts`).
+   you can place; a part that is missing is made first (`new-parts`). `library.generics` lists generic parts by kind
+   with their packages and pinouts; where a package has more than one pinout, give the pinout from the datasheet of the
+   part you will buy, never a guess.
 2. **Project and sheet.** `project.new {"name": ...}`, then `sch.sheet.add {"name": "Main"}`. Starting from KiCad or
    Altium files: `import`.
 3. **Parts.** `sch.place.part {"sheet": 0, "part": "RES-0603", "at": ["1700mil", "1200mil"], "value": "1k"}`, then
