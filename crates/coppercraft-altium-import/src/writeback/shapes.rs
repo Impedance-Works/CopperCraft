@@ -22,11 +22,12 @@ pub(super) fn code(kind: RegionKind, layer: Layer) -> Option<&'static str> {
 /// each goes from the file and is written new, as the region it is here. `None` when there are none.
 pub(super) fn remade(board: &Board, reference: &Board, file: &str) -> Option<Board> {
     let was = by_origin(reference, file);
+    let band = board.imported >= crate::pcb::KEEPOUT_ARC_REV;
     let changed = |it: &Item| {
         let Some(o) = it.origin.as_ref().filter(|o| o.file == file && ["Tracks6", "Arcs6", "Fills6"].contains(&o.stream.as_str())) else { return false };
         let Some((Item { kind: old @ Kind::Region { .. }, .. }, _)) = was.get(&(o.stream.clone(), o.index)) else { return false };
         let Kind::Region { layer, kind, .. } = &it.kind else { return false };
-        it.kind != *old && still_drawn(&o.stream, &it.kind, old).is_none() && code(*kind, *layer).is_some()
+        it.kind != *old && still_drawn(&o.stream, &it.kind, old, band).is_none() && code(*kind, *layer).is_some()
     };
     let free: Vec<usize> = (0..board.items.len()).filter(|&k| changed(&board.items[k])).collect();
     let own: Vec<(usize, usize)> = board.components.iter().enumerate().flat_map(|(c, x)| x.footprint.items.iter().enumerate().filter(|(_, i)| changed(i)).map(move |(k, _)| (c, k))).collect();
@@ -66,19 +67,19 @@ enum Still {
     Changed(Box<(Kind, Kind)>),
 }
 
-fn still_drawn(stream: &str, now: &Kind, was: &Kind) -> Option<Still> {
+fn still_drawn(stream: &str, now: &Kind, was: &Kind, band: bool) -> Option<Still> {
     let (Kind::Region { layer, polygon, kind: RegionKind::KeepOut }, Kind::Region { layer: l, polygon: p, kind: RegionKind::KeepOut }) = (now, was) else { return None };
     match keepout::shift(polygon, p) {
         Some(by) if layer == l => Some(Still::Moved(by)),
-        _ if layer.is_copper() => Some(Still::Changed(Box::new((keepout::drawn(stream, *l, p)?, keepout::drawn(stream, *layer, polygon)?)))),
+        _ if layer.is_copper() => Some(Still::Changed(Box::new((keepout::drawn(stream, *l, p, band)?, keepout::drawn(stream, *layer, polygon, band)?)))),
         _ => None,
     }
 }
 
 /// Write an edited keepout into the track, arc or fill it was read from, record `i` of `stream`,
 /// of a part placed at `pl`. `false` when that cannot say it.
-pub(super) fn edit_keepout(doc: &mut PcbDoc, cv: &Conv, (stream, i): (&str, usize), now: &Item, was: &Item, pl: Option<Placement>) -> bool {
-    match still_drawn(stream, &now.kind, &was.kind) {
+pub(super) fn edit_keepout(doc: &mut PcbDoc, cv: &Conv, (stream, i): (&str, usize), now: &Item, was: &Item, pl: Option<Placement>, band: bool) -> bool {
+    match still_drawn(stream, &now.kind, &was.kind, band) {
         Some(Still::Moved(by)) => {
             let at = turned(pl, by);
             move_keepout(doc, cv, stream, i, &Move { old: Placement::default(), new: Placement { at, ..Placement::default() } });

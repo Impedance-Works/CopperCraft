@@ -3,9 +3,9 @@
 use coppercraft_altium::ole::{Compound, Stream};
 use coppercraft_altium::pcb::{OutlineVertex, PcbDoc, Primitive, PropRecord, Records, RuleRecord, build};
 use coppercraft_altium_import::{board_read_otherwise, import, writeback};
-use coppercraft_model::Project;
+use coppercraft_model::{Id, Project};
 use coppercraft_model::geom::pt;
-use coppercraft_model::pcb::{Kind, Layer, Pad, Sides, Via, ViaMask};
+use coppercraft_model::pcb::{Board, Item, Kind, Layer, Pad, Rule, RuleKind, Sides, Via, ViaMask};
 use std::path::{Path, PathBuf};
 
 const NONE: Sides = Sides { top: false, bottom: false };
@@ -432,4 +432,23 @@ fn tracks_with_settings_of_their_own_are_named() {
     let of: Vec<u32> = b.own_settings.iter().map(|o| b.items.iter().find(|i| i.id == o.id).unwrap().origin.as_ref().unwrap().index).collect();
     assert_eq!(of, [1, 3, 4, 5]);
     assert!(render(&p, &src) == original, "an untouched board changed");
+}
+
+
+/// A via's mask expansion that its rule gives, written as its own so Altium covers it, follows the
+/// rule again when the new file is read.
+#[test]
+fn a_vias_mask_from_a_rule_does_not_become_manual_in_a_new_file() {
+    let tmp = folder("via-rule");
+    let dir = tmp.path().to_path_buf();
+    let mut rule = Rule::new(RuleKind::SolderMaskExpansion, "Mask", 1);
+    rule.set("EXPANSION", "4mil");
+    let via = Via { at: pt(0, 0), diameter: 406_400, hole: 203_200, from: Layer::Copper(0), to: Layer::Copper(1), mask: ViaMask { open: NONE, expansion: None, protection: None } };
+    let b = Board { name: "B".into(), file: "B.PcbDoc".into(), rules: vec![rule], items: vec![Item { id: Id(1), origin: None, net: None, kind: Kind::Via(via.clone()) }.into()], ..Default::default() };
+    let mut p = Project::new("P");
+    p.boards.push(b.into());
+    let bytes = writeback::render_new(&p).unwrap().0.into_iter().find(|f| f.0 == "B.PcbDoc").unwrap().1;
+    let (doc, back) = read(&bytes, &dir);
+    assert_eq!(doc.vias()[0].mask_from_rule(), Some(false), "Altium covers it only with its own expansion");
+    assert_eq!(vias(&back)[0], via);
 }

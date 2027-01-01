@@ -13,7 +13,7 @@ use crate::altium_heads::heads;
 use crate::altium_twins;
 use crate::commands::add_existing::{each_id, each_reference};
 use coppercraft_pour::{adopt, inner_first, pour_ids};
-use coppercraft_altium_import::{DIMENSION_REV, ISLANDS_REV, SHAPE_POUR_REV, TUNING_REV, board_read_otherwise, sheet_read_otherwise};
+use coppercraft_altium_import::{DIMENSION_REV, ISLANDS_REV, PART_PARAMS_REV, SHAPE_POUR_REV, SPECIAL_REV, TUNING_REV, board_read_otherwise, board_specials, sheet_read_otherwise, sheet_specials};
 use coppercraft_connect::channels::LINK;
 use coppercraft_connect::erc_options::is_stock;
 use coppercraft_model::altium_link::base_name;
@@ -603,6 +603,18 @@ fn give_shape_pour(ours: &mut Project, base: &Project, older: &[Id]) {
     }
 }
 
+/// [`give_islands`] for the parameters of parts that were not read from PrimitiveParameters.
+fn give_part_params(ours: &mut Project, base: &Project, older: &[Id]) {
+    for b in ours.boards.iter_mut().filter(|b| older.contains(&b.id)) {
+        let Some(from) = base.boards.iter().find(|x| x.id == b.id) else { continue };
+        for c in &mut b.components {
+            let Some(src) = from.components.iter().find(|x| x.id == c.id) else { continue };
+            let missing: Vec<_> = src.params.iter().filter(|p| !c.params.iter().any(|q| q.name.eq_ignore_ascii_case(&p.name))).cloned().collect();
+            c.params.extend(missing);
+        }
+    }
+}
+
 /// A board imported before inner pours were put first ([`inner_first`]) has the pour order of the
 /// file, as has one where somebody chose that again. That is no change made here or in Altium, so
 /// the imports made now get the order of ours.
@@ -707,8 +719,19 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
         return Err(why);
     }
     let mut ours = ours.clone();
+    for (i, j) in sheet_pairs(&ours, &base) {
+        if (1..SPECIAL_REV).contains(&ours.sheets[i].imported) {
+            sheet_specials(&mut ours.sheets[i], &base.sheets[j], &base);
+        }
+    }
+    for (i, j) in board_pairs(&ours, &base) {
+        if (1..PART_PARAMS_REV).contains(&ours.boards[i].imported) {
+            board_specials(&mut ours.boards[i], &base.boards[j]);
+        }
+    }
     let older = |rev| boards.iter().filter(|b| b.1 != 0 && b.1 < rev).map(|b| ours.boards[b.0].id).collect::<Vec<Id>>();
-    let (islands, tuned, undimensioned, shape_pour) = (older(ISLANDS_REV), older(TUNING_REV), older(DIMENSION_REV), older(SHAPE_POUR_REV));
+    let (islands, tuned, undimensioned) = (older(ISLANDS_REV), older(TUNING_REV), older(DIMENSION_REV));
+    let (part_params, shape_pour) = (older(PART_PARAMS_REV), older(SHAPE_POUR_REV));
     // Before the names: only a document made here has no import of its own.
     sheets.into_iter().for_each(|(i, _, now)| ours.sheets[i].imported = now);
     boards.into_iter().for_each(|(i, _, now)| ours.boards[i].imported = now);
@@ -767,6 +790,7 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     give_own(&mut ours, &base, &tuned);
     give_tunings(&mut ours, &base, &tuned);
     give_dimensions(&mut ours, &base, &undimensioned);
+    give_part_params(&mut ours, &base, &part_params);
     give_shape_pour(&mut ours, &base, &shape_pour);
     unread_classes(&mut ours, &base);
     altium_twins::find(&ours, &base, &theirs, &mut ids);

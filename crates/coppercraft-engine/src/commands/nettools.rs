@@ -191,7 +191,7 @@ cmd!(NET_LENGTH_REPORT, "pcb.tools.net_length_report", "Net Length Report", "A t
         Ok(out)
     });
 
-cmd!(EQUALIZE_NET_LENGTHS, "pcb.tools.equalize_net_lengths", "Equalize Net Lengths", "Bring routed nets (`nets`, or those of the selection) up to the length of the longest of them by adding accordion meanders to their straight tracks, as Interactive Length Tuning does one net at a time. `amplitude`, `spacing` and `corners` (\"rounded\" by default, \"45\" or \"mitered_lines\" for 45 degree lines, \"mitered_arcs\" or \"square\") are as there. A net with no room for meanders is reported in `short` with how much it still lacks: tune it by hand with Interactive Length Tuning (pcb.route.tune_length), after making room.", edits: true,
+cmd!(EQUALIZE_NET_LENGTHS, "pcb.tools.equalize_net_lengths", "Equalize Net Lengths", "Bring routed nets (`nets`, or those of the selection) up to the length of the longest of them by adding accordion meanders to their straight tracks, as Interactive Length Tuning does one net at a time. `amplitude`, `spacing` and `corners` (\"rounded\" by default, \"45\" or \"mitered_lines\" for 45 degree lines, \"mitered_arcs\" or \"square\") are as there. A net with no room for meanders is reported in `short` with how much it still lacks: tune it by hand with Interactive Length Tuning (pcb.route.tune_length), after making room. When a MatchedLengths rule could not be checked, `unchecked_lengths` names it with the reason and fix.", edits: true,
     example: json!({"board": 0, "nets": ["D0", "D1", "D2"]}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -203,6 +203,7 @@ cmd!(EQUALIZE_NET_LENGTHS, "pcb.tools.equalize_net_lengths", "Equalize Net Lengt
         }
         let b = board_ref(s, a.board)?;
         let mut lens: Vec<(String, Coord)> = vec![];
+        let mut ids = vec![];
         for n in &names {
             let id = b.net(n).ok_or_else(|| Error::Refused(format!("no net {n} on the board (net names are case sensitive)")))?;
             let l = coppercraft_drc::net_length(b, id);
@@ -210,6 +211,7 @@ cmd!(EQUALIZE_NET_LENGTHS, "pcb.tools.equalize_net_lengths", "Equalize Net Lengt
                 return Err(Error::Refused(format!("{n} has no routing: route every net first, then equalize")));
             }
             lens.push((n.clone(), l));
+            ids.push(id);
         }
         let target = lens.iter().map(|x| x.1).max().unwrap_or(0);
         let tol: Coord = 10_000;
@@ -248,6 +250,11 @@ cmd!(EQUALIZE_NET_LENGTHS, "pcb.tools.equalize_net_lengths", "Equalize Net Lengt
         let mut out = json!({"target_mm": mm(target as f64), "tuned": tuned, "short": short});
         if !short.is_empty() {
             out["hint"] = json!("nets in `short` had no room for enough meanders: tune them with Interactive Length Tuning (pcb.route.tune_length) after making room");
+        }
+        let b = board_ref(s, a.board)?;
+        let notes = super::tuning::unchecked_length_notes(b, &ids);
+        if !notes.is_empty() && let Some(o) = out.as_object_mut() {
+            o.insert("unchecked_lengths".into(), json!(notes));
         }
         Ok(out)
     });
