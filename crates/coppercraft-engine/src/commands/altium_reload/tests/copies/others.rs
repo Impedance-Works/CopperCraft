@@ -184,3 +184,53 @@ fn an_export_writes_over_no_newer_other_file() {
     export(&mut s, &out, json!({"overwrite": true})).unwrap();
     assert_eq!(read(&out, "Libs/Parts.PcbLib").as_deref(), Some("pads\0"));
 }
+
+/// New files name the Output Jobs and libraries they have no good copy of, as an export from the
+/// copies does, and leave them out.
+#[test]
+fn new_files_name_an_other_file_without_a_good_copy() {
+    let b = bench("others-new-missing");
+    drop(b.open());
+    std::fs::write(copy_of(&b.cc(), "Fab.OutJob"), "bad").unwrap();
+    std::fs::remove_file(copy_of(&b.cc(), "Libs/Parts.SchLib")).unwrap();
+    std::fs::rename(b.altium(), b.root.join("away")).unwrap();
+    let mut s = b.elsewhere(&b.cc().join("L.ccprj"), "other");
+    let out = b.root.join("out");
+    let r = export(&mut s, &out, json!({"new_files": true})).unwrap();
+    let said = r["warnings"][0].as_str().unwrap();
+    assert!(said.contains("Fab.OutJob, Libs/Parts.SchLib") && said.contains("no copy") && !said.contains("Report.html"), "{r}");
+    assert!(read(&out, "Fab.OutJob").is_none() && read(&out, "Libs/Parts.SchLib").is_none() && read(&out, "L.Annotation").is_some());
+}
+
+/// Without the originals, new files bring the Output Jobs and libraries the project kept copies
+/// of, list them in the new project, and read back to the same design.
+#[test]
+fn new_files_bring_the_output_jobs_and_libraries() {
+    let b = bench("others-new-files");
+    drop(b.open());
+    std::fs::rename(b.altium(), b.root.join("away")).unwrap();
+    for store in [Some("new-store"), None] {
+        let out = b.root.join(format!("new-{}", store.unwrap_or("none")));
+        let mut s = crate::session();
+        s.altium_originals = store.map(|x| b.root.join(x));
+        s.run("project.open", json!({"path": b.cc().join("L.ccprj")})).unwrap();
+        let r = export(&mut s, &out, json!({"new_files": true})).unwrap();
+        assert_eq!(r["started_from"], "new files", "{r}");
+        for (f, text) in OTHERS {
+            assert_eq!(read(&out, f).as_deref(), Some(text), "{f}");
+        }
+        let prj = out.join("L.PrjPcb");
+        // Windows keeps a folder as the project file spells it, so letter case may differ.
+        let listed = std::fs::read_to_string(&prj).unwrap();
+        for (f, _) in OTHERS {
+            let line = format!("DocumentPath={}", f.replace('/', "\\"));
+            assert!(listed.to_lowercase().contains(&line.to_lowercase()), "{f} is not listed in {listed}");
+        }
+        let imp = coppercraft_altium_import::import(&prj).unwrap();
+        let link = imp.project.altium.clone().unwrap();
+        let got = coppercraft_altium_import::kept::others::now(&link, &prj);
+        for (f, _) in OTHERS {
+            assert!(got.iter().any(|(k, h)| k.eq_ignore_ascii_case(f) && !h.is_empty()), "{f} is not read back: {got:?}");
+        }
+    }
+}
