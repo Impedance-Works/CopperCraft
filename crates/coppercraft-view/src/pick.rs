@@ -311,6 +311,7 @@ pub(super) fn hit(k: &Kind, text: Option<&Outline>, q: Point, tol: Coord) -> boo
         Kind::Arc { arc, width, .. } if !arc.is_circle() => shape::contains(&shape::arc_band(arc, width / 2 + tol), q),
         Kind::Arc { arc, width, .. } => (q.distance(arc.centre) - arc.radius as f64).abs() <= (width / 2 + tol) as f64,
         Kind::Text(t) => text.map_or_else(|| shape::near(&text_ring(t), q, tol), |o| o.near(q, tol)),
+        Kind::Dimension(d) => d.shapes().iter().any(|s| hit(s, None, q, tol)),
         k => shape::item_rings(k, 0).is_some_and(|rs| rs.iter().any(|r| shape::near(r, q, tol))),
     }
 }
@@ -326,6 +327,16 @@ fn reach(k: &Kind) -> Rect {
         Kind::Text(t) => text_ring(t).into_iter().collect(),
         // The largest of its copper, whichever side is worked on.
         Kind::Pad(_) => [PadSide::Top, PadSide::Mid, PadSide::Bottom].iter().flat_map(|s| shape::item_rings(&s.see(k), 0).unwrap_or_default()).flatten().collect(),
+        Kind::Dimension(d) => {
+            let mut r = Rect::EMPTY;
+            for s in d.shapes() {
+                match s {
+                    Kind::Text(t) => text_ring(&t).into_iter().for_each(|p| r.add(p)),
+                    s => r = r.union(shape::item_rings(&s, 0).unwrap_or_default().into_iter().flatten().collect()),
+                }
+            }
+            r
+        }
         k => shape::item_rings(k, 0).unwrap_or_default().into_iter().flatten().collect(),
     }
 }
@@ -806,6 +817,24 @@ mod tests {
         b.items = [track(20, Layer::Copper(0), MM / 10), item(23, Kind::Via(Via { at: pt(0, 0), diameter: 2 * MM, hole: MM, from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }))].map(Into::into).into();
         b.components.clear();
         assert_eq!(at_origin(&b, Layer::Copper(0), &|_| true), [(23, None), (20, None)]);
+    }
+
+    #[test]
+    fn a_dimensions_value_is_picked_where_it_is_written() {
+        let mut s = coppercraft_engine::session();
+        let r = s.run("pcb.place.dimension", serde_json::json!({"board": 0, "a": [0, 0], "b": ["10mm", 0], "offset": "3mm", "direction": "horizontal"})).unwrap();
+        let id = r["id"].as_u64().unwrap();
+        let b = &s.project.boards[0];
+        let Some(Kind::Dimension(d)) = b.items.iter().find(|i| i.id.0 == id).map(|i| &i.kind) else { panic!("no dimension {id}") };
+        let shapes = d.shapes();
+        let Some(t) = shapes.iter().find_map(|k| match k { Kind::Text(t) => Some(t), _ => None }) else { panic!("no value on dimension {id}") };
+        let text: Rect = text_ring(t).into_iter().collect();
+        let q = text.centre();
+        assert!(shapes.iter().all(|k| match k { Kind::Text(_) => true, s => !hit(s, None, q, 0) }), "the value is clear of the lines");
+        let mut cache = BoardPickCache::default();
+        cache.update(0, 0, b);
+        let look = Look { cache: &cache, active: Some(Layer::Copper(0)), shown: &|_| true, single: false, on: &|_| true };
+        assert_eq!(under(b, q, 0, &look).first().map(|u| u.id), Some(id));
     }
 
     #[test]
