@@ -56,6 +56,18 @@ impl Report {
         }
         rules
     }
+
+    /// Drop a violation that was waived, so the report and the status bar count follow at once.
+    pub(super) fn waive(&mut self, raw: &Value) {
+        let rule = coppercraft_engine::commands::drc_report::rule_class(raw["kind"].as_str().unwrap_or("?"));
+        let message = raw["message"].as_str().unwrap_or_default();
+        if let Some(i) = self.rows.iter().position(|r| r.rule == rule && r.message == message) {
+            self.rows.remove(i);
+        }
+        if let Some(t) = self.totals.iter_mut().find(|t| t.0 == rule && t.1 > 0) {
+            t.1 -= 1;
+        }
+    }
 }
 
 /// The objects of a violation as selections in the current project.

@@ -5,6 +5,7 @@ use super::Shell;
 use super::jobs::Job;
 use coppercraft_model::{Id, Shared, pcb};
 use egui::{Color32, RichText};
+use serde_json::json;
 
 /// The boards last counted and being counted. Comparing a pour with the copper around it takes a
 /// while on a big board, so it is done on a thread of its own, once for each change to the board
@@ -42,11 +43,13 @@ impl StalePours {
 
 impl Shell {
     pub(super) fn stale_pours_label(&mut self, ui: &mut egui::Ui) {
-        let Some(b) = self.board_index().and_then(|i| self.session.project.boards.get(i)) else { return };
-        let n = self.stale_pours.count(b, ui.ctx()).len();
+        let Some(board) = self.command_board() else { return };
+        let Some(b) = self.session.project.boards.get(board) else { return };
+        let stale: Vec<Id> = self.stale_pours.count(b, ui.ctx()).to_vec();
         if let Some(old) = self.stale_pours.now(b) {
             self.poly.poured(old);
         }
+        let n = stale.len();
         if n == 0 {
             return;
         }
@@ -54,7 +57,8 @@ impl Shell {
         let text = RichText::new(format!("Pours out of date: {n}")).monospace().color(Color32::from_rgb(0xF0, 0xB0, 0x40));
         let label = ui.add(egui::Label::new(text).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
         if label.on_hover_text("The copper around these pours has changed since they were filled. Click to repour them (Tools > Polygon Pours > Repour Modified).").clicked() {
-            self.dispatch("pcb.tools.polygon_pours.repour_modified");
+            let ids: Vec<u64> = stale.iter().map(|i| i.0).collect();
+            self.engine_start("pcb.pour.repour", json!({"board": board, "ids": ids}));
         }
     }
 }
@@ -161,6 +165,13 @@ mod tests {
         bar(ctx, s, vec![]).into_iter().map(|t| t.0).find(|t| t.starts_with("Pours"))
     }
 
+    fn click_label(ctx: &egui::Context, s: &mut Shell) {
+        let (_, at) = bar(ctx, s, vec![]).into_iter().find(|t| t.0.starts_with("Pours")).expect("the count shows");
+        for events in fake::click(at.center()) {
+            bar(ctx, s, events);
+        }
+    }
+
     fn via(x: &str) -> serde_json::Value {
         json!({"board": 0, "at": [x, "20mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "VCC"})
     }
@@ -207,5 +218,71 @@ mod tests {
         assert!(s.stale_pours.job.is_some());
         s.engine("pcb.place.line", line(1, "25mm")).unwrap();
         assert_eq!(count(&ctx, &mut s).as_deref(), Some("Pours out of date: 2"));
+    }
+
+    #[test]
+    fn a_click_with_the_report_tab_in_front_repours_the_board() {
+        let ctx = egui::Context::default();
+        let (mut s, _) = board(&ctx);
+        s.jobs.wait_not_at_all();
+        let poured = fill(&s);
+        s.engine("pcb.place.via", via("30mm")).unwrap();
+        let report = s.drc_report(0, &json!({"violations": []}));
+        s.add_check_report(report);
+        assert!(s.dr_is(s.active), "the report tab is in front");
+        assert_eq!(count(&ctx, &mut s).as_deref(), Some("Pours out of date: 1"));
+        click_label(&ctx, &mut s);
+        assert_eq!(count(&ctx, &mut s), None);
+        assert!(coppercraft_pour::stale(&s.session.project.boards[0]).is_empty());
+        assert!(fill(&s) != poured, "the click refills the pour");
+    }
+
+    #[test]
+    fn a_click_after_a_keepout_is_added_repours_and_names_a_pour_that_cannot_fill() {
+        let ctx = egui::Context::default();
+        let (mut s, _) = board(&ctx);
+        s.jobs.wait_not_at_all();
+        let poured = fill(&s);
+        s.engine("pcb.place.keepout", json!({"board": 0, "layer": 0, "a": ["10mm", "10mm"], "b": ["30mm", "20mm"]})).unwrap();
+        assert_eq!(count(&ctx, &mut s).as_deref(), Some("Pours out of date: 1"));
+        click_label(&ctx, &mut s);
+        assert_eq!(count(&ctx, &mut s), None);
+        assert!(fill(&s) != poured && !fill(&s).is_empty(), "the keepout is cut out of the fill");
+
+        s.engine("pcb.place.keepout", json!({"board": 0, "layer": "all", "a": [0, 0], "b": ["40mm", "30mm"]})).unwrap();
+        assert_eq!(count(&ctx, &mut s).as_deref(), Some("Pours out of date: 1"));
+        click_label(&ctx, &mut s);
+        assert_eq!(count(&ctx, &mut s), None);
+        assert!(fill(&s).is_empty());
+        let said: Vec<&str> = s.messages.items.iter().map(|m| m.text.as_str()).collect();
+        assert!(said.iter().any(|t| t.contains("Polygon 1") && t.contains("empty") && t.contains("keepout")), "{said:?}");
+    }
+
+    #[test]
+    fn a_click_refills_the_board_whose_pours_are_counted() {
+        let ctx = egui::Context::default();
+        let mut s = Shell::new(&ctx, None);
+        {
+            let mut run = |id: &str, v| s.session.run(id, v).unwrap();
+            for b in 0..2 {
+                if b == 1 {
+                    run("pcb.board.add", json!({"name": "B2"}));
+                }
+                run("pcb.outline.rect", json!({"board": b, "a": [0, 0], "b": ["40mm", "30mm"]}));
+                run("pcb.place.via", json!({"board": b, "at": ["5mm", "5mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "GND"}));
+                run("pcb.pour.add", json!({"board": b, "layer": 0, "net": "GND", "points": [["1mm", "1mm"], ["39mm", "1mm"], ["39mm", "29mm"], ["1mm", "29mm"]]}));
+                run("pcb.place.via", json!({"board": b, "at": ["30mm", "20mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "VCC"}));
+            }
+        }
+        s.rebuild_docs();
+        s.active = s.docs.iter().position(|d| d.board() == Some(1)).unwrap();
+        s.home.active = false;
+        s.jobs.wait_not_at_all();
+        assert_eq!(coppercraft_pour::stale(&s.session.project.boards[1]).len(), 1);
+        assert_eq!(count(&ctx, &mut s).as_deref(), Some("Pours out of date: 1"));
+        click_label(&ctx, &mut s);
+        assert_eq!(count(&ctx, &mut s), None);
+        assert!(coppercraft_pour::stale(&s.session.project.boards[1]).is_empty());
+        assert_eq!(coppercraft_pour::stale(&s.session.project.boards[0]).len(), 1, "the other board is left alone");
     }
 }

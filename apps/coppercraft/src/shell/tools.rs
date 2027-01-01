@@ -310,6 +310,14 @@ impl Shell {
         self.docs.get(self.active)?.board()
     }
 
+    /// The board a project command acts on: the board in front, or the board of the report in front.
+    pub(super) fn command_board(&self) -> Option<usize> {
+        self.board_index().or_else(|| {
+            let doc = self.docs.get(self.active)?;
+            self.dr_is(self.active).then(|| self.check_reports.get(doc.page.report()?).map(|r| r.board)).flatten()
+        })
+    }
+
     /// Commands the tools own. Returns false for anything else (and for a tool in the wrong editor).
     pub(super) fn tool_command(&mut self, command: &str) -> bool {
         if self.edit_tool(command) {

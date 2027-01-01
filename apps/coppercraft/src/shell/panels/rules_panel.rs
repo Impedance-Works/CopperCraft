@@ -405,6 +405,9 @@ impl Shell {
             c.waive(i, reason.trim(), edits);
             self.pn.marks.waived(seen, self.session.project.boards[bi].id.0, warning);
             self.drop_finding(bi, at, raw["message"].as_str().unwrap_or_default());
+            if let Some(r) = self.check_reports.iter_mut().find(|r| !r.erc && r.board == bi) {
+                r.waive(&raw);
+            }
         }
     }
 }
@@ -503,6 +506,29 @@ mod tests {
         shell.run_drc_then(0, false, |_, _| {});
         let again = shell.pn.checked.clone().unwrap();
         assert_eq!((again.total(), again.waived), (total - 1, 1));
+    }
+
+    #[test]
+    fn waiving_every_finding_brings_the_status_bar_count_to_zero_at_once() {
+        let ctx = egui::Context::default();
+        let mut shell = too_close(&ctx);
+        let v = shell.session.run("pcb.drc", json!({"board": 0})).unwrap();
+        let report = shell.drc_report(0, &v);
+        shell.add_check_report(report);
+        shell.active = shell.docs.iter().position(|d| d.kind == DocKind::Pcb && d.board().is_some()).unwrap();
+        let badge = |s: &mut Shell| {
+            let screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 40.0)));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| s.status_bar(ui));
+            out.textures_delta.clear();
+            out.shapes.iter().filter_map(|x| if let egui::Shape::Text(t) = &x.shape { Some(t.galley.job.text.clone()) } else { None }).find(|t| t.starts_with("DRC:")).unwrap_or_default()
+        };
+        assert_ne!(badge(&mut shell), "DRC: 0");
+        while let Some(c) = shell.pn.checked.clone().filter(|c| c.total() > 0) {
+            let i = c.found.iter().position(|f| f.waived.is_none()).expect("an open finding");
+            shell.pn.rules.waiving = Some((i, "Accepted".into(), c.serial));
+            click(&ctx, &mut shell, "Waive");
+        }
+        assert_eq!(badge(&mut shell), "DRC: 0");
     }
 
     #[test]
