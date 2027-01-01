@@ -170,6 +170,13 @@ impl Shell {
                 let mut v = vw();
                 v.no_status = !v.no_status;
             }
+            "view.frame_times" => {
+                let on = !prefs::frame_times();
+                match prefs::set_frame_times(on) {
+                    Ok(()) => self.messages.push(format!("Frame times {}", if on { "on" } else { "off" })),
+                    Err(e) => self.messages.push(e),
+                }
+            }
             "view.grids.cycle_snap_grid" => {
                 let sheet = !pcb;
                 let steps = prefs::grid_steps(sheet);
