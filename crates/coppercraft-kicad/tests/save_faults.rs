@@ -42,7 +42,6 @@ fn told(c: &Case) -> (Saved, String) {
         coppercraft_skips::skip("save_faults: KiCad opens the saved board", "kicad-cli");
     }
     let t = std::fs::read_to_string(file).unwrap();
-    std::fs::remove_dir_all(&c.dir).unwrap();
     (s, t)
 }
 
@@ -247,7 +246,6 @@ fn models_beside_the_project_are_copied() {
     let i = import_project(&c.from).unwrap();
     save_into(&i.project, &c.from, &i.read, &c.dir.join("out")).unwrap();
     for (path, name) in all { assert!(c.dir.join(format!("out/3d/{name}.step")).exists(), "{path}") }
-    std::fs::remove_dir_all(&c.dir).unwrap();
 }
 
 /// A text that is moved is all that is done, with everything the check looks at in the file.
