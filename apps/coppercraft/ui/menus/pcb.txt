@@ -226,6 +226,7 @@ View
     Layers                                      view.toolbars.layers
     Customize...                                view.toolbars.customize
   Status Bar                                    view.status_bar
+  Frame Times                                   view.frame_times
   Command Status                                view.command_status
   ---
   Grids

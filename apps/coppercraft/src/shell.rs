@@ -11,6 +11,7 @@ mod annotation;
 mod project_options;
 mod sheet_marks;
 mod stages;
+mod frame_times;
 mod component_links;
 mod component_mgmt;
 mod bom_doc;
@@ -444,6 +445,7 @@ pub struct Shell {
     keys: keys::Keys,
     native: native_menu::Native,
     dev: dev::Dev,
+    frame_times: frame_times::FrameTimes,
     ui: outline::Ui,
     /// The panels on screen, which the Panels list ticks.
     open_panels: Vec<String>,
@@ -620,6 +622,7 @@ impl Shell {
             keys,
             native: Default::default(),
             dev: dev::Dev::from_env(),
+            frame_times: frame_times::FrameTimes::from_env(),
             ui,
             open_panels: ["projects", "navigator", "properties", "components", "messages"].iter().map(|p| format!("view.panel.{p}")).collect(),
             dock_tab: [None, None, None],
@@ -1115,7 +1118,7 @@ fn show_entries(ui: &mut egui::Ui, entries: &[outline::Node], chosen: &mut Optio
                     let _ = egui::containers::menu::SubMenu::new().show(ui, &row, |ui| show_entries(ui, &e.children, chosen, keys, context, open));
                 } else if let Some(c) = &e.command {
                     let row = soon::menu_row(ui, width, e.attr("icon"), &e.label, e.accel, shortcut(c, e.attr("path")).as_deref(), built(c));
-                    if open.contains(c) {
+                    if open.contains(c) || frame_times::ticked(c) {
                         let m = pos2(row.rect.left() + 14.0, row.rect.center().y);
                         ui.painter().line(vec![m + vec2(-5.0, 0.0), m + vec2(-1.5, 3.5), m + vec2(5.0, -4.0)], Stroke::new(1.8, solidcraft_theme::Tokens::get().accent));
                     }
@@ -1144,6 +1147,7 @@ impl eframe::App for Shell {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let timing = self.frame_times.begin();
         self.v3_frame(frame);
         if let Some(gpu) = frame.wgpu_render_state() {
             view::budget::set_largest(gpu.device.limits().max_buffer_size);
@@ -1192,6 +1196,7 @@ impl eframe::App for Shell {
             self.windows_show(&ctx);
             self.update_card(&ctx, work);
             self.finish_key_save(&ctx);
+            self.frame_times.end(timing);
             return;
         }
         // The document tabs and layer tabs stay above and below the canvas; the panels float
@@ -1268,6 +1273,7 @@ impl eframe::App for Shell {
         self.clean_popup(&ctx, work);
         self.search_window(&ctx);
         self.finish_key_save(&ctx);
+        self.frame_times.end(timing);
     }
 }
 
