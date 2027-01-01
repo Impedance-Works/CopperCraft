@@ -848,7 +848,7 @@ mod tests {
         s.show_doc(at);
         s.docs[at].zoom = 0.27;
         let key = s.docs[s.active].key.clone();
-        let other_keys: Vec<_> = ["MID", "BETA"].flat_map(|id| s.docs.iter().filter(move |d| part_of(&s, d) == Some(id)).map(|d| d.key.clone())).collect();
+        let other_keys: Vec<_> = s.docs.iter().filter(|d| matches!(part_of(&s, d), Some("MID" | "BETA"))).map(|d| d.key.clone()).collect();
         assert_eq!(other_keys.len(), 4);
         s.engine("part.delete", json!({"part": "MID"})).unwrap();
         assert_eq!((part_of(&s, &s.docs[s.active]), &s.docs[s.active].key, s.docs[s.active].zoom), (Some("GAMMA"), &key, 0.27));
