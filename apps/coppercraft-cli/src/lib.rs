@@ -128,9 +128,12 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
     let save = flag(&mut args, "--save")?;
     let overwrite = args.iter().any(|a| a == "--overwrite");
     let json_out = args.iter().any(|a| a == "--json");
-    TIMING.store(args.iter().any(|a| a == "--timing"), std::sync::atomic::Ordering::Relaxed);
+    let timing = args.iter().any(|a| a == "--timing");
+    TIMING.store(timing, std::sync::atomic::Ordering::Relaxed);
     let strict = args.iter().any(|a| a == "--strict");
     args.retain(|a| a != "--json" && a != "--timing" && a != "--strict" && a != "--overwrite");
+    let unused = [(open.is_some(), "--open"), (save.is_some(), "--save"), (json_out, "--json"), (timing, "--timing"), (strict, "--strict"), (overwrite, "--overwrite")]
+        .into_iter().find_map(|(given, name)| given.then_some(name));
     let Some(cmd) = args.first().cloned() else {
         print!("{HELP}");
         return Ok(());
@@ -219,7 +222,10 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             Ok(())
         }
         "netlist" => {
-            let s = session(args.get(1).cloned().or(open))?;
+            let Some(source) = args.get(1).cloned().or(open) else {
+                return Err("netlist needs a project: netlist <project> (or --open <project>)".into());
+            };
+            let s = session(Some(source))?;
             let n = coppercraft_connect::netlist(&s.project);
             if json_out {
                 println!("{}", serde_json::to_string_pretty(&n).unwrap());
@@ -337,7 +343,12 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             let fix = if marked { " Unless it says how, edit the file, keep one side between the <<<<<<< and >>>>>>> markers, then save." } else { "" };
             Err(format!("{} conflict(s): {}.{fix}", conflicts.len(), conflicts.join("; ")))
         }
-        "mcp" if args.get(1).is_some_and(|a| a == "setup") => setup::main(args.split_off(2)),
+        "mcp" if args.get(1).is_some_and(|a| a == "setup") => {
+            if let Some(a) = unused {
+                return Err(format!("mcp setup does not take `{a}`: use --print, --remove, --yes or --tool <name>"));
+            }
+            setup::main(args.split_off(2))
+        }
         "mcp" => {
             let project = flag(&mut args, "--project")?.map(PathBuf::from);
             let port = match flag(&mut args, "--port")? {
@@ -348,7 +359,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             // The core tools unless every command is asked for. `--core`, the old way to say so, is still taken.
             let core = !args.iter().any(|a| a == "--all");
             let unknown = args.iter().skip(1).map(String::as_str).find(|a| !["--all", "--core", "--attach"].contains(a));
-            if let Some(a) = unknown.or(open.as_ref().map(|_| "--open")).or((port.is_some() && !attach).then_some("--port without --attach")) {
+            if let Some(a) = unknown.or(unused).or((port.is_some() && !attach).then_some("--port without --attach")) {
                 return Err(format!("mcp does not take `{a}`: use --project <project>, --all, or --attach with --port <port>"));
             }
             if attach {
@@ -388,5 +399,11 @@ mod tests {
             let e = run(args.iter().map(|a| a.to_string()).collect()).unwrap_err();
             assert!(e.contains("needs a value"), "{args:?}: {e}");
         }
+    }
+
+    #[test]
+    fn netlist_needs_a_project() {
+        let e = run(vec!["netlist".into()]).unwrap_err();
+        assert!(e.contains("netlist needs a project"), "{e}");
     }
 }
