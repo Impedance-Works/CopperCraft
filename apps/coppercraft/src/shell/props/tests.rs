@@ -508,6 +508,18 @@ fn polygon_pours_have_their_actions_in_properties_and_shelve_shelves_them() {
 }
 
 #[test]
+fn a_dimension_shows_each_unit_by_its_name() {
+    use coppercraft_model::dimension::DimUnit;
+    for unit in [DimUnit::Mm, DimUnit::Cm, DimUnit::Mil, DimUnit::In] {
+        let mut s = board();
+        let id = s.session.run("pcb.place.dimension", json!({"board": 0, "a": [0, 0], "b": ["25mm", 0], "unit": unit.name()})).unwrap()["id"].as_u64().unwrap();
+        pick(&mut s, &[id]);
+        let shown = words(&mut s);
+        assert!(has(&shown, unit.name()), "{:?} shows as its name: {:?}", unit, shown.iter().map(|t| &t.0).collect::<Vec<_>>());
+    }
+}
+
+#[test]
 fn a_layer_is_named_once_the_boards_layers_are_read() {
     let mut s = shell(DocKind::Pcb);
     s.session.run("pcb.stackup", json!({"board": 0, "layers": ["Top Layer", "Signal 2", "GND", "Bottom Layer"]})).unwrap();
