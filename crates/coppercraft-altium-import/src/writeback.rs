@@ -6,7 +6,7 @@
 //! file comes back byte for byte and a moved track changes only that track's bytes.
 //!
 //! Written back: tracks, arcs, vias, pads, fills and texts (position, size, layer, net, text
-//! string), component designators, comments, descriptions and locks, component moves, rotations
+//! string), component designators, comments, descriptions, locks and parameters (see `parts`), component moves, rotations
 //! and flips (Components6 plus every record the component owns, 3D bodies and regions included),
 //! pours (net, name, order, island removal, smallest island, a moved or reshaped outline; the fill stays as Altium
 //! poured it, so the report asks for a repour), deleted primitives, deleted components with all they
@@ -31,7 +31,7 @@ use coppercraft_altium::pcb::{self as ap, Layer as AL, PcbDoc, Primitive, PropRe
 use coppercraft_connect::erc_options::{LEVEL_PREFIX, is_option};
 use coppercraft_model::flip::Flip;
 use coppercraft_model::geom::{Arc, BoardPlacement, Placement, Point, Polygon, pt};
-use coppercraft_model::pcb::{Board, COMPONENT_HEIGHT, COMPONENT_KIND, Item, Kind, Layer, NetId, Pad, PadShape, Pour, RegionKind, StackKind, VIA_REV};
+use coppercraft_model::pcb::{Board, COMPONENT_HEIGHT, Item, Kind, Layer, NetId, Pad, PadShape, Pour, RegionKind, StackKind, VIA_REV};
 use coppercraft_model::sch::Sheet;
 use coppercraft_model::{Id, Origin, Project, Shared};
 use std::collections::{BTreeMap, BTreeSet};
@@ -882,7 +882,34 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
     // Where each part is in the file now: `None` for a new one.
     let place = |c: &coppercraft_model::pcb::Component| parts::index(c, file).map(|i| (i as usize - lost.range(..i as u16).count(), swapped.contains(&(i as u16))));
     let mut added_records = BTreeMap::new();
+    let had = doc.components().len();
     unflagged.extend(add_new(board, known, doc, &cv, (file, report), place, &mut added_records));
+    if original.is_some() {
+        let mut sync = vec![];
+        let mut next_new = had;
+        for c in &board.components {
+            let at = match parts::index(c, file) {
+                Some(i) => {
+                    let i = i as usize;
+                    let at = i.saturating_sub(lost.range(..i as u16).count());
+                    if at >= had { continue; }
+                    at
+                }
+                None if c.origin.is_none() => {
+                    let at = next_new;
+                    if at >= doc.components().len() { continue; }
+                    next_new += 1;
+                    at
+                }
+                None => continue,
+            };
+            let was = c.origin.as_ref().filter(|o| o.file == file && o.stream == "Components6").and_then(|o| ref_comps.get(&o.index).copied());
+            if was.is_none_or(|w| parts::stored_params(c) != parts::stored_params(w)) {
+                sync.push((at, &**c, c.origin.is_none() || board.imported >= crate::pcb::PART_PARAMS_REV));
+            }
+        }
+        parts::sync_parameters(doc, &sync, report);
+    }
     tunings::finish(board, doc, &tuning_kept, &added_records, file, report);
     warn_full_pads(board, &unflagged, unsure, file, report);
     if let Some(models) = original {

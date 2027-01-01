@@ -438,8 +438,12 @@ pub(crate) fn damaged(file: &str, d: &PcbDoc) -> Option<crate::Error> {
 /// part's side ([`coppercraft_model::pcb::VIA_REV`]); 8 reads keepouts on copper layers;
 /// 9 reads solder mask openings ([`MASK_REV`]); 10: see [`NAMES_REV`]; 11: see [`PART_NAMES_REV`];
 /// 12: see [`SPLIT_REV`], [`HIGH_REV`] and [`TENT_REV`]; 13: see [`PADS_REV`]; 14: see [`ISLANDS_REV`];
-/// 15: see [`OWN_REV`]; 16: see [`crate::TUNING_REV`]; 17: see [`DIMENSION_REV`].
-pub(crate) const BOARD_REV: u32 = DIMENSION_REV;
+/// 15: see [`OWN_REV`]; 16: see [`crate::TUNING_REV`]; 17: see [`DIMENSION_REV`]; 18 to 21 are
+/// changes not merged here yet; 22: see [`PART_PARAMS_REV`].
+pub(crate) const BOARD_REV: u32 = PART_PARAMS_REV;
+/// The [`BOARD_REV`] from which a part's parameters other than Comment and Description are read
+/// from PrimitiveParameters.
+pub const PART_PARAMS_REV: u32 = 22;
 /// The [`BOARD_REV`] from which dimensions are read.
 pub const DIMENSION_REV: u32 = crate::TUNING_REV + 1;
 /// The [`BOARD_REV`] from which a board says which tracks have settings of their own in the file;
@@ -1022,8 +1026,20 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
     if rev >= crate::TUNING_REV {
         crate::tuning::read(d, &mut b, project, file, warnings);
     }
-    read_primitive_parameters(d, &mut b);
+    if rev >= PART_PARAMS_REV {
+        read_primitive_parameters(d, &mut b);
+    }
     (b, made)
+}
+
+/// The part a list of PrimitiveParameters names: by its number when it exists, else by its unique
+/// id or the last part of the source unique id.
+pub(crate) fn primitive_part(head: &PropRecord, comps: &[PropRecord]) -> Option<usize> {
+    let id = head.get("PRIMITIVEID");
+    head.get("ID").and_then(|v| v.strip_prefix("Component#")?.trim().parse::<usize>().ok())
+        .filter(|&k| k < comps.len())
+        .or_else(|| id.as_deref().and_then(|id| comps.iter().position(|c| c.get("UNIQUEID").is_some_and(|u| u == id))))
+        .or_else(|| id.as_deref().and_then(|id| comps.iter().position(|c| c.get("SOURCEUNIQUEID").is_some_and(|s| s.rsplit('\\').next() == Some(id)))))
 }
 
 /// The parameters of each footprint that its record and texts do not carry, from
@@ -1034,11 +1050,7 @@ fn read_primitive_parameters(d: &PcbDoc, b: &mut Board) {
     let mut items = r.items.iter();
     while let Some(head) = items.next() {
         let n = head.get_i64("COUNT").unwrap_or(0).max(0) as usize;
-        let id = head.get("PRIMITIVEID");
-        let k = head.get("ID").and_then(|v| v.strip_prefix("Component#")?.trim().parse::<usize>().ok())
-            .filter(|&k| k < b.components.len())
-            .or_else(|| id.as_deref().and_then(|id| raw.iter().position(|c| c.get("UNIQUEID").is_some_and(|u| u == id))))
-            .or_else(|| id.as_deref().and_then(|id| raw.iter().position(|c| c.get("SOURCEUNIQUEID").is_some_and(|s| s.rsplit('\\').next() == Some(id)))));
+        let k = primitive_part(head, raw).filter(|&k| k < b.components.len());
         for p in items.by_ref().take(n) {
             let Some(k) = k else { continue };
             let (Some(name), Some(value)) = (p.get("NAME"), p.get("VALUE")) else { continue };

@@ -280,12 +280,11 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, lib_ref
 
 /// PrimitiveParameters: the parameters of each part other than those its record and texts hold.
 fn primitive_parameters(b: &Board, doc: &mut PcbDoc) {
-    let base = ["Comment", "Description", coppercraft_model::pcb::COMPONENT_KIND, coppercraft_model::pcb::COMPONENT_HEIGHT];
     let mut items = vec![];
     let mut lists = 0;
     for (k, c) in b.components.iter().enumerate() {
         let Some(uid) = doc.components().get(k).and_then(|r| r.get("UNIQUEID")) else { continue };
-        let ps: Vec<_> = c.params.iter().filter(|p| !p.name.is_empty() && !p.name.starts_with('_') && !base.iter().any(|n| p.name.eq_ignore_ascii_case(n))).collect();
+        let ps = super::parts::stored_params(c);
         if ps.is_empty() {
             continue;
         }
