@@ -203,15 +203,17 @@ fn new_files_bring_the_output_jobs_and_libraries() {
             assert_eq!(read(&out, f).as_deref(), Some(text), "{f}");
         }
         let prj = out.join("L.PrjPcb");
+        // Windows keeps a folder as the project file spells it, so letter case may differ.
         let listed = std::fs::read_to_string(&prj).unwrap();
         for (f, _) in OTHERS {
-            assert!(listed.contains(&format!("DocumentPath={}", f.replace('/', "\\"))), "{f} is not listed in {listed}");
+            let line = format!("DocumentPath={}", f.replace('/', "\\"));
+            assert!(listed.to_lowercase().contains(&line.to_lowercase()), "{f} is not listed in {listed}");
         }
         let imp = coppercraft_altium_import::import(&prj).unwrap();
         let link = imp.project.altium.clone().unwrap();
         let got = coppercraft_altium_import::kept::others::now(&link, &prj);
         for (f, _) in OTHERS {
-            assert!(got.get(f).is_some_and(|h| !h.is_empty()), "{f} is not read back: {got:?}");
+            assert!(got.iter().any(|(k, h)| k.eq_ignore_ascii_case(f) && !h.is_empty()), "{f} is not read back: {got:?}");
         }
     }
 }
