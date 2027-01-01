@@ -2,6 +2,7 @@
 
 use crate::pcb::{Board, NetId};
 use serde::Serialize;
+use std::collections::{HashMap, HashSet};
 
 /// A differential pair by its two nets.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -28,15 +29,21 @@ pub fn scoped_pairs(board: &Board) -> Vec<Pair> {
 /// nets named like a differential pair: `D+`/`D-`, `USB_P`/`USB_N`, `DP`/`DN`.
 pub fn diff_pairs(board: &Board) -> Vec<Pair> {
     let mut out = defined_pairs(board);
+    let mut by_name = HashMap::new();
     for (i, n) in board.nets.iter().enumerate() {
-        if out.iter().any(|q| q.pos.0 as usize == i || q.neg.0 as usize == i) {
+        by_name.entry(n.name.as_str()).or_insert(NetId(i as u32));
+    }
+    let mut taken: HashSet<NetId> = out.iter().flat_map(|q| [q.pos, q.neg]).collect();
+    for (i, n) in board.nets.iter().enumerate() {
+        if taken.contains(&NetId(i as u32)) {
             continue;
         }
         for (p, m) in SUFFIXES {
             let Some(stem) = n.name.strip_suffix(p).filter(|s| !s.is_empty()) else { continue };
-            if let Some(neg) = board.net(&format!("{stem}{m}")) {
+            if let Some(&neg) = by_name.get(format!("{stem}{m}").as_str()) {
                 let name = stem.trim_end_matches('_');
                 out.push(Pair { name: if name.is_empty() { stem } else { name }.to_string(), pos: NetId(i as u32), neg });
+                taken.extend([NetId(i as u32), neg]);
                 break;
             }
         }

@@ -146,7 +146,7 @@ pub fn connectors(sheet: &Sheet) -> HashMap<Id, Connector> {
 fn marker(connector: Id, n: usize, at: coppercraft_model::geom::Point) -> Shared<Item> {
     let pin = Pin {
         number: "1".into(), name: String::new(), at, length: 0, angle: 0.0, electrical: PinType::Passive,
-        hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0,
+        hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, name_font: None, number_font: None,
         hidden_net: None, no_connect: false, own_name: None,
     };
     let part = Component {

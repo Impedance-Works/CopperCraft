@@ -37,19 +37,22 @@ fn name(r: &Record) -> Option<String> {
     }
 }
 
-/// The font record `r` is to have for text of `size`: its own typeface at that height.
-fn font(doc: &mut SchDoc, r: &Record, size: i64) -> Result<i64, &'static str> {
+/// The font record `r` is to have for `text`: its typeface, the one `r` already has when it names
+/// none, at its height.
+fn font(doc: &mut SchDoc, r: &Record, text: &ParamText) -> Result<i64, &'static str> {
     let like = r.get_i64("FONTID").unwrap_or(1);
-    let face = crate::sch::fonts(doc.objects().first()).nth(like).face;
-    fonts::entry(doc, like, Some(size), &face)
+    let face = text.font.clone().unwrap_or_else(|| crate::sch::fonts(doc.objects().first()).nth(like).face);
+    fonts::entry(doc, like, Some(text.size), &face)
 }
 
 /// Write on `r` how `now` differs from `was`; all of it for a text that was hidden.
 fn show(doc: &mut SchDoc, r: &mut Record, f: &Frame, was: Option<&ParamText>, now: &ParamText) -> Result<(), &'static str> {
     let differs = |same: fn(&ParamText, &ParamText) -> bool| was.is_none_or(|w| !same(w, now));
     let turned = quarter(f.sheet_angle(now.angle))?;
-    if differs(|a, b| a.size == b.size) {
-        let id = font(doc, r, now.size)?;
+    if now.font.is_none() && was.is_some_and(|w| w.font.is_some()) {
+        r.remove("FONTID");
+    } else if differs(|a, b| a.size == b.size && a.font == b.font) {
+        let id = font(doc, r, now)?;
         set_int(r, "FONTID", id);
     }
     if differs(|a, b| a.at == b.at) {

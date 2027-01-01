@@ -62,7 +62,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         "pcb.place.line" => Some(const { &[
             p("board", Kind::Whole, true, "Board index."),
             p("layer", Kind::Layer, true, "Copper layer by number (0 = top) or name."),
-            p("points", Kind::Points, true, "Track corners [x, y]; at least two."),
+            p("points", Kind::Points, true, "Track corners [x, y]; at least two different."),
             p("width", Kind::Length, true, "Track width, above zero."),
             p("net", Kind::Net, false, "Net name; default no net."),
         ] }),

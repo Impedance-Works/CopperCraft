@@ -265,6 +265,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("arc_radius", Kind::Length, false, "Arc corner radius; default four track widths."),
             p("partial", Kind::Yes, false, "Keep the route up to where it got stuck; default false."),
             p("remove_loops", Kind::Yes, false, "Replace the old way between the same places; default true."),
+            p("straight_on", Kind::Yes, false, "Carry straight on from the last piece, as routing by mouse does; default false."),
         ] }),
         "pcb.route.diff_pair" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),
@@ -352,6 +353,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("space_step", Kind::Length, false, "What one key press changes the space by."),
             p("from", Kind::Point, false, "Point on the replaced track where the pattern starts."),
             p("to", Kind::Point, false, "Point on the replaced track where the pattern ends."),
+            p("keep_run", Kind::Yes, false, "Keep the ends and the side of the bumps, and take what fits; for a change of height."),
         ] }),
         "pcb.tuning.match_target" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),

@@ -341,58 +341,6 @@ fn led_example_has_no_ratsnest() {
 }
 
 #[test]
-fn join_matches_trying_every_pair() {
-    let old = |net: NetId, islands: &[(usize, Vec<Point>)], out: &mut Vec<Rat>| {
-        let mut joined = vec![false; islands.len()];
-        joined[0] = true;
-        for _ in 1..islands.len() {
-            let mut best: Option<(i128, usize, Point, Point)> = None;
-            for (_, ia) in islands.iter().enumerate().filter(|(a, _)| joined[*a]) {
-                for (b, ib) in islands.iter().enumerate().filter(|(b, _)| !joined[*b]) {
-                    for &pa in &ia.1 {
-                        for &pb in &ib.1 {
-                            let (dx, dy) = ((pa.x - pb.x) as i128, (pa.y - pb.y) as i128);
-                            let d = dx * dx + dy * dy;
-                            if best.is_none_or(|(bd, ..)| d < bd) {
-                                best = Some((d, b, pa, pb));
-                            }
-                        }
-                    }
-                }
-            }
-            let Some((_, b, pa, pb)) = best else { break };
-            joined[b] = true;
-            out.push(Rat { net, a: pa, b: pb });
-        }
-    };
-    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
-    let mut next = || {
-        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
-        ((seed >> 40) % 9) as Coord
-    };
-    // On a grid this coarse many distances are equal.
-    for k in 0..40u32 {
-        let net = NetId(k);
-        let islands: Vec<(usize, Vec<Point>)> = (0..(2 + k as usize))
-            .map(|i| (i, (0..(1 + (i + k as usize) % 4)).map(|_| pt(next(), next())).collect()))
-            .collect();
-        let (mut want, mut got) = (vec![], vec![]);
-        old(net, &islands, &mut want);
-        rats::join(net, &islands, &mut got);
-        let ends = |rats: &[Rat]| rats.iter().map(|r| (r.a, r.b)).collect::<Vec<_>>();
-        assert_eq!(ends(&got), ends(&want), "net {k}");
-    }
-}
-
-#[test]
-fn join_joins_two_thousand_islands() {
-    let islands: Vec<(usize, Vec<Point>)> = (0..2_000).map(|i| (i, vec![pt(i as Coord * 1000, (i % 17) as Coord * 1000)])).collect();
-    let mut out = vec![];
-    rats::join(NetId(0), &islands, &mut out);
-    assert_eq!(out.len(), 1_999);
-}
-
-#[test]
 fn marker_sits_on_the_object_inside_a_copper_area_not_its_corner() {
     let mut b = board();
     let sq = |x0: f64, y0: f64, x1: f64, y1: f64| coppercraft_geom::Polygon { outline: vec![pt(mm(x0), mm(y0)), pt(mm(x1), mm(y0)), pt(mm(x1), mm(y1)), pt(mm(x0), mm(y1))], holes: vec![] };

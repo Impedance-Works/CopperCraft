@@ -200,7 +200,7 @@ mod blanket_tests {
         // One canvas unit to the mil.
         let mut v = View::fit(&mut out, Rect::new(pt(0, 0), pt(1400 * MIL, 1400 * MIL)), (0.0, 0.0, 1400.0, 1400.0), false, false);
         v.tint.color = Some(0xFF_0000);
-        blanket(&mut v, &bl, 10.0, &sch::Font::default());
+        blanket(&mut v, &bl, 10.0, &sch::Font::default(), None);
         let (dashes, width, rgb, alpha) = out.0[0];
         assert!((195..=205).contains(&dashes), "14 mil on, 14 off along 5600: {dashes}");
         assert!((width - 1.0).abs() < 1e-3 && (rgb, alpha) == (0xFF_0000, 255), "{width} {rgb:x}");
@@ -417,7 +417,7 @@ mod bare_pin_tests {
         let pin = sch::Pin {
             number: "1".into(), name: String::new(), at: at - pt(2_540_000, 0), length: 2_540_000, angle: 0.0,
             electrical: sch::PinType::Passive, hidden: false, hide_number: true, hide_name: true,
-            part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None,
+            part: 0, number_size: 0, name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None,
         };
         let component = sch::Component {
             designator: String::new(), part: 1, part_count: 1, placement: Default::default(),

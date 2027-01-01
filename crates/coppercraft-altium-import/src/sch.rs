@@ -309,8 +309,11 @@ pub(crate) const PAPER_COLOR: i64 = 16_317_695;
 /// Bumped when the importer starts keeping something write-back would otherwise remove or move
 /// (1: a sheet's pictures, `=CurrentDate` and `=CurrentTime`; a board's courtyards on Mechanical
 /// 15 and 16, which change places when a part is on the bottom; 2: see [`LOOKS_REV`]; 3: see [`NAMES_REV`];
-/// 4: see [`PAPER_REV`]; 5: see [`POINTS_REV`]).
-pub(crate) const IMPORT_REV: u32 = POINTS_REV;
+/// 4: see [`PAPER_REV`]; 5: see [`POINTS_REV`]; 6: see [`TEMPLATE_REV`]).
+pub(crate) const IMPORT_REV: u32 = TEMPLATE_REV;
+/// The [`IMPORT_REV`] from which a sheet's template lies under what was drawn on the sheet, as in
+/// the file, and not over it.
+pub(crate) const TEMPLATE_REV: u32 = POINTS_REV + 1;
 /// The [`IMPORT_REV`] from which the points of a wire after the 50th, and those at an x
 /// or y of 0, are read.
 pub(crate) const POINTS_REV: u32 = PAPER_REV + 1;
@@ -386,7 +389,6 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
     let mut masks_off = 0;
     let mut linked = 0;
     let pictures = d.compound.stream("/Storage").map(pictures::storage).unwrap_or_default();
-    let mut templates = vec![];
     for (i, r) in objs.iter().enumerate() {
         // Children are read with their parents.
         if r.owner_index().is_some() {
@@ -474,8 +476,33 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
             }
             Some(T::CompileMask) => Kind::CompileMask { a: at(r), b: corner(r) },
             Some(T::Blanket) => Kind::Blanket(Blanket { points: vertices(r), ..Default::default() }),
+            // The sheet's template (its own border and title block) is graphics owned by this record,
+            // which is the first of a sheet, so they lie under what was drawn on it.
             Some(T::Template) => {
-                templates.push(i);
+                for &k in &children[i] {
+                    let r = &objs[k];
+                    let kind = match (r.kind(), shape(r, &Frame::SHEET, &fonts)) {
+                        (Some(T::Image), _) => {
+                            let png = if flag(r, "EMBEDIMAGE") { pictures::find(&pictures, &text(r, "FILENAME")).and_then(pictures::to_png) } else { None };
+                            let Some(png) = png else {
+                                linked += 1;
+                                continue;
+                            };
+                            Kind::Image(coppercraft_model::sch::Image { a: at(r), b: corner(r), hash: project.add_image(png), keep_aspect: flag(r, "KEEPASPECT"), border: flag(r, "BORDERON") })
+                        }
+                        (Some(T::TextFrame | T::Note), _) => Kind::Text(text_frame(r, &fonts)),
+                        (_, Some(s)) => Kind::Shape(s),
+                        _ => {
+                            skipped += 1;
+                            continue;
+                        }
+                    };
+                    let mut style = style_of(r, matches!(kind, Kind::Shape(_) | Kind::Text(_)));
+                    if let Some(n) = r.get_i64("TEXTCOLOR") {
+                        style.color = Some(rgb(n));
+                    }
+                    sh.items.push(Item { id: id(project), origin: origin(file, "FileHeader", k), style, kind }.into());
+                }
                 continue;
             }
             Some(T::Sheet | T::Designator | T::HarnessConnector | T::SignalHarness) => continue,
@@ -512,33 +539,6 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
             _ => {}
         }
         sh.items.push(Item { id: id(project), origin: origin(file, "FileHeader", i), style, kind }.into());
-    }
-    // The sheet's template (its own border and title block) is graphics owned by a template record.
-    for &t in &templates {
-        for &k in &children[t] {
-            let r = &objs[k];
-            let kind = match (r.kind(), shape(r, &Frame::SHEET, &fonts)) {
-                (Some(T::Image), _) => {
-                    let png = if flag(r, "EMBEDIMAGE") { pictures::find(&pictures, &text(r, "FILENAME")).and_then(pictures::to_png) } else { None };
-                    let Some(png) = png else {
-                        linked += 1;
-                        continue;
-                    };
-                    Kind::Image(coppercraft_model::sch::Image { a: at(r), b: corner(r), hash: project.add_image(png), keep_aspect: flag(r, "KEEPASPECT"), border: flag(r, "BORDERON") })
-                }
-                (Some(T::TextFrame | T::Note), _) => Kind::Text(text_frame(r, &fonts)),
-                (_, Some(s)) => Kind::Shape(s),
-                _ => {
-                    skipped += 1;
-                    continue;
-                }
-            };
-            let mut style = style_of(r, matches!(kind, Kind::Shape(_) | Kind::Text(_)));
-            if let Some(n) = r.get_i64("TEXTCOLOR") {
-                style.color = Some(rgb(n));
-            }
-            sh.items.push(Item { id: id(project), origin: origin(file, "FileHeader", k), style, kind }.into());
-        }
     }
     // Newer files keep their blankets in /Additional.
     for (i, r) in d.additional.iter().flat_map(|a| a.records.iter().skip(1).enumerate()).filter(|(_, r)| r.kind() == Some(T::Blanket)) {
@@ -592,6 +592,34 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
         warnings.push(format!("{file}: {linked} images linked to a file on disk, or in a format CopperCraft cannot read (it reads embedded PNG, BMP and JPEG), were left out"));
     }
     sh
+}
+
+/// The objects of a SchDoc that are the graphics of its template.
+pub(crate) fn of_template(objs: &[Record]) -> BTreeSet<u32> {
+    let owner = |r: &Record| r.owner_index().and_then(|o| objs.get(o)).and_then(Record::kind);
+    objs.iter().enumerate().filter(|(_, r)| owner(r) == Some(T::Template)).map(|(i, _)| i as u32).collect()
+}
+
+/// Whether `i` was read after all that is drawn on the sheet itself, whatever its place in the file.
+pub(crate) fn read_last(i: &Item) -> bool {
+    matches!(i.kind, Kind::HarnessConnector(_) | Kind::SignalHarness { .. }) || i.origin.as_ref().is_some_and(|o| o.stream != "FileHeader")
+}
+
+/// Put the graphics of the template, the objects `template`, of a sheet from before [`TEMPLATE_REV`]
+/// under what was drawn on it. Not when something was sent to the other side of them since.
+pub(crate) fn template_under(s: &mut Sheet, template: &BTreeSet<u32>) {
+    let index = |i: &Item| i.origin.as_ref().filter(|o| o.stream == "FileHeader").map(|o| o.index);
+    let of = |i: &Item| index(i).is_some_and(|k| template.contains(&k));
+    let Some(first) = s.items.iter().position(|i| of(i)) else { return };
+    let (low, top) = s.items.split_at(first);
+    let as_read = low.iter().all(|i| i.origin.is_some() && !read_last(i)) && top.iter().all(|i| of(i) || i.origin.is_none() || read_last(i));
+    let graphics: Vec<_> = top.iter().filter(|i| of(i)).cloned().collect();
+    if !as_read || !graphics.is_sorted_by_key(|i| index(i)) {
+        return;
+    }
+    let at = low.iter().position(|i| index(i) > index(&graphics[0])).unwrap_or(first);
+    s.items.retain(|i| !of(i));
+    s.items.splice(at..at, graphics);
 }
 
 /// What the user should know of the compile masks (record 211): no real Altium file with one was
@@ -913,6 +941,27 @@ mod tests {
         assert_eq!((d.at, d.angle, d.anchor), (pt(mil(1750.0), mil(2300.0)), 0.0, (0.0, 0.0)));
     }
 
+    /// A part's shown texts and pins keep the fonts their records name.
+    #[test]
+    fn part_text_and_pin_fonts_come_from_the_table() {
+        let objs = [
+            rec("|RECORD=31|FONTIDCOUNT=2|SIZE1=10|FONTNAME1=Times New Roman|SIZE2=9|FONTNAME2=Arial|BOLD2=T|"),
+            rec("|RECORD=1|LOCATION.X=100|LOCATION.Y=200|CURRENTPARTID=1|"),
+            rec("|RECORD=34|OWNERINDEX=1|LOCATION.X=120|LOCATION.Y=230|FONTID=2|TEXT=R1|NAME=Designator|"),
+            rec("|RECORD=41|OWNERINDEX=1|LOCATION.X=120|LOCATION.Y=170|FONTID=1|NAME=Comment|TEXT=10k|"),
+            rec("|RECORD=2|OWNERINDEX=1|OWNERPARTID=1|LOCATION.X=100|LOCATION.Y=100|PINLENGTH=20|PINCONGLOMERATE=26|NAME=A|DESIGNATOR=1|NAME_CUSTOMFONTID=2|PINNAME_POSITIONCONGLOMERATE=16|DESIGNATOR_CUSTOMFONTID=1|PINDESIGNATOR_POSITIONCONGLOMERATE=16|"),
+        ];
+        let c = component(&objs, &[vec![], vec![2, 3, 4], vec![], vec![], vec![]], 1, &fonts(Some(&objs[0])), None);
+        let tt = |family: &str, bold| TextFont::TrueType { family: family.into(), bold, italic: false };
+        let shown = c.shown.as_ref().unwrap();
+        let face = |name: &str| shown.iter().find(|t| t.name == name).unwrap().font.clone();
+        assert_eq!(face("Designator"), Some(tt("Arial", true)));
+        assert_eq!(face("Comment"), Some(tt("Times New Roman", false)));
+        let pin = &c.symbol.pins[0];
+        assert_eq!((pin.name_size, pin.name_font.clone()), (mil(90.0), Some(tt("Arial", true))));
+        assert_eq!((pin.number_size, pin.number_font.clone()), (mil(100.0), Some(tt("Times New Roman", false))));
+    }
+
     /// A package name framed inside a symbol is kept, centred, in its own colour; a pin keeps the
     /// custom font size Altium gave it.
     #[test]
@@ -1017,9 +1066,14 @@ pub(crate) fn align_code(a: coppercraft_model::sch::FrameAlign) -> i64 {
     }
 }
 
-/// A pin's own font size for its number or name, 0 when it uses the sheet's system font.
-fn pin_font(r: &Record, fonts: &Fonts, conglom: &str, id: &str) -> i64 {
-    if int(r, conglom) & 16 == 0 { 0 } else { fonts.nth(int(r, id)).size }
+/// A pin's own font size and face for its number or name; 0 and none when it uses the sheet's
+/// system font.
+fn pin_font(r: &Record, fonts: &Fonts, conglom: &str, id: &str) -> (i64, Option<TextFont>) {
+    if int(r, conglom) & 16 == 0 {
+        return (0, None);
+    }
+    let f = fonts.nth(int(r, id));
+    (f.size, (!f.face.is_default()).then_some(f.face))
 }
 
 /// The name of the parameter a pin owns for its Connect To net (used only while the pin is hidden).
@@ -1031,6 +1085,32 @@ pub(crate) fn pins_drawn(objs: &[Record], children: impl Iterator<Item = usize>,
     let part = objs[i].get_i64("CURRENTPARTID").unwrap_or(1).max(1);
     let mode = int(&objs[i], "DISPLAYMODE");
     children.filter(|&k| objs[k].kind() == Some(T::Pin) && int(&objs[k], "OWNERPARTDISPLAYMODE") == mode && (int(&objs[k], "OWNERPARTID") <= 0 || int(&objs[k], "OWNERPARTID") == part)).collect()
+}
+
+/// A pin record as its part places it.
+fn pin(o: &Record, f: &Frame, fonts: &Fonts) -> Pin {
+    let conglom = int(o, "PINCONGLOMERATE");
+    let (number_size, number_font) = pin_font(o, fonts, "PINDESIGNATOR_POSITIONCONGLOMERATE", "DESIGNATOR_CUSTOMFONTID");
+    let (name_size, name_font) = pin_font(o, fonts, "PINNAME_POSITIONCONGLOMERATE", "NAME_CUSTOMFONTID");
+    Pin {
+        number: text(o, "DESIGNATOR"),
+        name: text(o, "NAME"),
+        at: f.p(at(o)),
+        length: c(o, "PINLENGTH"),
+        angle: f.angle((conglom & 3) as f64 * 90.0),
+        electrical: pin_type(int(o, "ELECTRICAL")),
+        hidden: conglom & 4 != 0,
+        hide_name: conglom & 8 == 0,
+        hide_number: conglom & 16 == 0,
+        part: int(o, "OWNERPARTID").max(0) as u32,
+        number_size,
+        name_size,
+        number_font,
+        name_font,
+        hidden_net: None,
+        no_connect: false,
+        own_name: None,
+    }
 }
 
 /// Component record `i` with its children, drawing part `part` (default: the one placed).
@@ -1054,6 +1134,7 @@ pub(crate) fn component(objs: &[Record], children: &[Vec<usize>], i: usize, font
         angle: f.angle(int(o, "ORIENTATION") as f64 * 90.0),
         justify: justify(int(o, "JUSTIFICATION")),
         show_name: flag(o, "SHOWNAME"),
+        font: Some(fonts.font(o)).filter(|f| !f.is_default()),
     };
     for &k in &children[i] {
         let o = &objs[k];
@@ -1070,24 +1151,9 @@ pub(crate) fn component(objs: &[Record], children: &[Vec<usize>], i: usize, font
         }
         match o.kind() {
             Some(T::Pin) if mine => {
-                let conglom = int(o, "PINCONGLOMERATE");
-                symbol.pins.push(Pin {
-                    number: text(o, "DESIGNATOR"),
-                    name: text(o, "NAME"),
-                    at: f.p(at(o)),
-                    length: c(o, "PINLENGTH"),
-                    angle: f.angle((conglom & 3) as f64 * 90.0),
-                    electrical: pin_type(int(o, "ELECTRICAL")),
-                    hidden: conglom & 4 != 0,
-                    hide_name: conglom & 8 == 0,
-                    hide_number: conglom & 16 == 0,
-                    part: owner_part.max(0) as u32,
-                    number_size: pin_font(o, fonts, "PINDESIGNATOR_POSITIONCONGLOMERATE", "DESIGNATOR_CUSTOMFONTID"),
-                    name_size: pin_font(o, fonts, "PINNAME_POSITIONCONGLOMERATE", "NAME_CUSTOMFONTID"),
-                    // The Connect To net is a parameter owned by the pin, not a field of it.
-                    hidden_net: children[k].iter().map(|&m| &objs[m]).find(|p| p.kind() == Some(T::Parameter) && text(p, "NAME").eq_ignore_ascii_case(HIDDEN_NET)).map(|p| text(p, "TEXT")),
-                    no_connect: false, own_name: None,
-                });
+                // The Connect To net is a parameter owned by the pin, not a field of it.
+                let net = children[k].iter().map(|&m| &objs[m]).find(|p| p.kind() == Some(T::Parameter) && text(p, "NAME").eq_ignore_ascii_case(HIDDEN_NET)).map(|p| text(p, "TEXT"));
+                symbol.pins.push(Pin { hidden_net: net, ..pin(o, &f, fonts) });
             }
             Some(T::Designator) => {
                 designator = text(o, "TEXT");
