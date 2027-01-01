@@ -4,7 +4,8 @@
 
 use super::fit::{Fit, Places};
 use super::libs::{schlib, storage_name, stream};
-use super::{BTreeSet, Rendered, Report, T, safe};
+use super::{BTreeSet, Rendered, Report, T};
+use crate::prj::Prj;
 use crate::variants::{field, number, without};
 use crate::Error;
 use coppercraft_altium::ole::Compound;
@@ -83,6 +84,7 @@ fn footprint<'a>(p: &'a Project, designator: &str) -> Option<&'a str> {
 /// for a pin of the part, is left out: Altium says nothing of it, and the nets would be others. The
 /// file with the symbols goes along with the rest.
 pub(in crate::writeback) fn finish(project: &Project, source: Option<&Path>, parts: &[Part], (files, report): &mut Rendered) -> Result<(), Error> {
+    let mut taken: BTreeSet<String> = files.iter().map(|(f, _)| f.to_ascii_lowercase()).collect();
     let Some(((name, prj), docs)) = files.split_first_mut().filter(|(f, _)| super::super::ext(Path::new(&f.0)) == "prjpcb") else { return Ok(()) };
     if !any(prj) {
         return Ok(());
@@ -97,7 +99,9 @@ pub(in crate::writeback) fn finish(project: &Project, source: Option<&Path>, par
     let before = source.and_then(|s| std::fs::read(s).ok()).unwrap_or_default();
     let before = String::from_utf8_lossy(&before);
     let before: BTreeSet<[&str; 3]> = fitted(&before).iter().map(Fitted::says).collect();
-    let lib = format!("{}.SchLib", safe(&project.name, "Parts"));
+    // The name of no library the project has: its symbols are others.
+    taken.extend(Prj::parse(&String::from_utf8_lossy(prj)).documents().iter().map(|d| crate::file_name(Path::new(&d.replace('\\', "/"))).to_ascii_lowercase()));
+    let lib = super::file_for("", &project.name, ".SchLib", "Parts", &mut taken);
     // A pin of a library holds ASCII only, and a line cannot have a `|` in a field.
     let whole = |p: &&Part| !p.id.contains('|') && (1..=p.unit_count()).flat_map(|u| p.unit(u).pins).all(|q| q.name.is_ascii() && q.number.is_ascii());
     let (mut used, mut unknown, mut missed): (Vec<Part>, Vec<String>, Vec<String>) = (vec![], vec![], vec![]);

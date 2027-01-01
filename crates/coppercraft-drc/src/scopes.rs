@@ -1,7 +1,36 @@
 //! Rule scopes DRC cannot evaluate.
 
 use super::*;
-use coppercraft_model::rules::{Expr, Func};
+use coppercraft_model::rules::{Expr, Func, query::Literal};
+
+/// A rule whose scope CopperCraft cannot evaluate, with why and how to put it right.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UncheckedRule {
+    pub kind: RuleKind,
+    pub rule: String,
+    pub reason: String,
+    pub fix: String,
+    /// The nets the rule covers when that is known (a delay rule's groups); none when the scope
+    /// itself cannot be evaluated, so which nets it holds is not known.
+    pub nets: Option<Vec<NetId>>,
+}
+
+impl UncheckedRule {
+    pub fn label(&self) -> String {
+        format!("{} ({})", self.kind, self.rule)
+    }
+
+    /// The warning `pcb.drc` gives.
+    pub fn message(&self) -> String {
+        if self.fix.is_empty() { format!("{}: {}", self.label(), self.reason) } else { format!("{}: {}; {}", self.label(), self.reason, self.fix) }
+    }
+
+    /// For `design.check` and the tuning commands: says it could not be checked, with the reason
+    /// and what to do next.
+    pub fn not_checked(&self) -> String {
+        if self.fix.is_empty() { format!("{} could not be checked: {}", self.label(), self.reason) } else { format!("{} could not be checked: {}; {}", self.label(), self.reason, self.fix) }
+    }
+}
 
 impl Ctx<'_> {
     /// One warning for each enabled rule whose scope uses something that cannot be evaluated: an
@@ -10,24 +39,9 @@ impl Ctx<'_> {
     pub(crate) fn unsupported_scopes(&mut self) {
         let classed = coppercraft_shapes::Classed::of(self.board);
         for rule in self.rules.iter().filter(|r| used(r)) {
-            // Mask and paste expansions ask pads that do not know their differential pair.
-            let pairs = !matches!(rule.kind(), RuleKind::SolderMaskExpansion | RuleKind::PasteMaskExpansion);
-            let (a, b) = rule.queries();
-            let mut odd = vec![];
-            for q in [a, b] {
-                q.expr.each(&mut |e| odd.extend(unsupported(e, classed, pairs)));
+            if let Some(u) = unsupported_rule(rule, self.board, classed) {
+                self.out.push(Violation { kind: Kind::UncheckedScope, message: u.message(), at: pt(0, 0), items: vec![] });
             }
-            odd.sort();
-            odd.dedup();
-            if odd.is_empty() {
-                continue;
-            }
-            let again = if self.board.imported > 0 && odd.iter().any(|o| ["InDifferentialPairClass", "InPadClass", "InPolygonClass"].contains(&o.as_str())) { " (if the Altium board has classes of that kind, import it again to bring them in)" } else { "" };
-            let message = format!(
-                "{}: the scope uses {}, which CopperCraft cannot evaluate, so that part counts as false and the rule may match nothing, or with `not` everything; rewrite the scope with nets, net classes, parts, layers or object kinds (rules.set {{\"name\": \"{}\", \"scope1\": \"InNet('GND') or InComponent('U1')\"}}){again}",
-                label(rule, ""), odd.join(", "), rule.name()
-            );
-            self.out.push(Violation { kind: Kind::UncheckedScope, message, at: pt(0, 0), items: vec![] });
         }
     }
 
@@ -50,6 +64,75 @@ impl Ctx<'_> {
             self.out.push(Violation { kind: Kind::UncheckedScope, message, at: pt(0, 0), items: vec![] });
         }
     }
+}
+
+/// Why a rule's scope uses something DRC cannot evaluate, with the fix, if it does.
+fn unsupported_rule(rule: &Rule, board: &Board, classed: coppercraft_shapes::Classed) -> Option<UncheckedRule> {
+    // Mask and paste expansions ask pads that do not know their differential pair.
+    let pairs = !matches!(rule.kind(), RuleKind::SolderMaskExpansion | RuleKind::PasteMaskExpansion);
+    let (a, b) = rule.queries();
+    let mut odd = vec![];
+    for q in [a, b] {
+        q.expr.each(&mut |e| odd.extend(unsupported(e, classed, pairs)));
+    }
+    odd.sort();
+    odd.dedup();
+    if odd.is_empty() {
+        return None;
+    }
+    let again = if board.imported > 0 && odd.iter().any(|o| ["InDifferentialPairClass", "InPadClass", "InPolygonClass"].contains(&o.as_str())) { " (if the Altium board has classes of that kind, import it again to bring them in)" } else { "" };
+    Some(UncheckedRule {
+        kind: rule.kind(),
+        rule: rule.name().to_string(),
+        reason: format!("the scope uses {}, which CopperCraft cannot evaluate, so that part counts as false and the rule may match nothing, or with `not` everything", odd.join(", ")),
+        fix: format!("rewrite the scope with nets, net classes, parts, layers or object kinds (rules.set {{\"name\": \"{}\", \"scope1\": \"InNet('GND') or InComponent('U1')\"}}){again}", rule.name()),
+        nets: None,
+    })
+}
+
+/// The component classes a scope names that the board does not have, with the fix.
+pub(crate) fn missing_class_rule(rule: &Rule, board: &Board) -> Option<UncheckedRule> {
+    let has = |class: &String| board.component_classes.iter().any(|c| c.name.eq_ignore_ascii_case(class));
+    let (a, b) = rule.queries();
+    let mut classes = vec![];
+    component_classes(&a.expr, &mut classes);
+    component_classes(&b.expr, &mut classes);
+    classes.retain(|c| !has(c));
+    classes.dedup();
+    let first = classes.first()?;
+    Some(UncheckedRule {
+        kind: rule.kind(),
+        rule: rule.name().to_string(),
+        reason: format!("the scope names component class {}, which the board does not have, so it matches no part and this rule does not check those parts", classes.join(", ")),
+        fix: format!("make the class (pcb.component_class.set {{\"name\": \"{first}\", \"components\": [\"U1\", \"C1\"]}}) or change the scope (rules.set)"),
+        nets: None,
+    })
+}
+
+/// The component classes a scope names, other than Altium's own `All Components`.
+fn component_classes(e: &Expr, out: &mut Vec<String>) {
+    match e {
+        Expr::Call(Func::InComponentClass, args) => out.extend(args.first().filter(|a| !a.eq_ignore_ascii_case("All Components")).cloned()),
+        Expr::Cmp(property, _, Literal::Str(class)) if property.eq_ignore_ascii_case("ComponentClass") => out.push(class.clone()),
+        Expr::Not(a) => component_classes(a, out),
+        Expr::And(a, b) | Expr::Or(a, b) | Expr::Xor(a, b) => {
+            component_classes(a, out);
+            component_classes(b, out);
+        }
+        _ => {}
+    }
+}
+
+/// Every enabled rule whose scope CopperCraft cannot evaluate, as `pcb.drc` warns about them.
+pub fn unchecked_rules(board: &Board) -> Vec<UncheckedRule> {
+    let classed = coppercraft_shapes::Classed::of(board);
+    let rules = effective_rules(board);
+    let mut out = vec![];
+    for rule in rules.iter().filter(|r| used(r)) {
+        out.extend(unsupported_rule(rule, board, classed));
+        out.extend(missing_class_rule(rule, board));
+    }
+    out
 }
 
 /// Whether the rule's scope matters: DRC checks the rule, or the Gerbers apply it to the mask or paste.
