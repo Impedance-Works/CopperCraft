@@ -145,6 +145,19 @@ pub fn of_part(id: &str) -> Option<(&'static Generic, Option<&'static Choice>)> 
     Some((generic, c.map(|j| &generic.choices[j])))
 }
 
+/// What kind of transistor `part` is, read from its symbol: the generic whose drawing and pin names
+/// it has ("N-channel MOSFET"), or "FET" when only its pins say so (gate, drain and source).
+pub fn transistor_kind(part: &crate::Part) -> Option<&'static str> {
+    if part.category() != "Transistor" {
+        return None;
+    }
+    let names = |p: &crate::Part| p.symbol.pins.iter().map(|q| q.name.to_ascii_uppercase()).collect::<Vec<_>>();
+    let pins = names(part);
+    let same = later().iter().find(|l| l.prefix == "Q" && l.symbol.shapes == part.symbol.shapes && names(l) == pins);
+    let fet = || ["G", "D", "S"].iter().all(|n| pins.iter().any(|p| p == n)).then_some("FET");
+    same.and_then(|l| of_part(&l.id)).map(|(g, _)| g.name.as_str()).or_else(fet)
+}
+
 /// A plain single-value part: no MPN, and an id of `RES-`, `CAP-` or `LED-` then a size and a
 /// value, such as `RES-1210-10k`. It still loads and places by id, and shows under All libraries,
 /// but the Generic parts view does not list it on its own.

@@ -28,11 +28,13 @@ pub(super) fn drawn(id: &str, prefix: &str, description: &str, symbol: Symbol, d
 }
 
 type Draw = fn(&str, &str, &str) -> Symbol;
+/// Packages, each with the pin orders it comes in.
+type Orders = &'static [(&'static str, &'static [&'static str])];
 
 fn transistors(v: &mut Vec<Part>) {
-    const BJT: &[(&str, &[&str])] = &[("SOT23", &["BEC", "EBC"]), ("SOT323", &["BEC", "EBC"]), ("SOT223", &["BCE"]), ("TO92", &["EBC", "CBE", "ECB"])];
-    const FET: &[(&str, &[&str])] = &[("SOT23", &["GSD", "GDS", "DSG", "SDG"]), ("SOT323", &["GSD"]), ("SOT223", &["GDS"]), ("TO252", &["GDS"]), ("TO263", &["GDS"]), ("TO220", &["GDS"])];
-    let kinds: [(&str, &str, Draw, [char; 3], &[(&str, &[&str])]); 4] = [
+    const BJT: Orders = &[("SOT23", &["BEC", "EBC"]), ("SOT323", &["BEC", "EBC"]), ("SOT223", &["BCE"]), ("TO92", &["EBC", "CBE", "ECB"])];
+    const FET: Orders = &[("SOT23", &["GSD", "GDS", "DSG", "SDG"]), ("SOT323", &["GSD"]), ("SOT223", &["GDS"]), ("TO252", &["GDS"]), ("TO263", &["GDS"]), ("TO220", &["GDS"])];
+    let kinds: [(&str, &str, Draw, [char; 3], Orders); 4] = [
         ("NPN", "NPN transistor", npn_symbol, ['B', 'C', 'E'], BJT),
         ("PNP", "PNP transistor", pnp_symbol, ['B', 'C', 'E'], BJT),
         ("NMOS", "N-channel MOSFET", nmos_symbol, ['G', 'D', 'S'], FET),
@@ -152,14 +154,12 @@ fn regulators(v: &mut Vec<Part>) {
 
 /// The chip sizes that had parts for single values only, on the same pads as those.
 fn chips(v: &mut Vec<Part>) {
-    let kinds: [(&str, &str, &str, fn() -> Symbol, &[&str]); 2] = [
-        ("RES", "Resistor", "10k", resistor_symbol, &["0201", "1210", "1812", "2010", "2512"]),
-        ("CAP", "Capacitor", "100n", capacitor_symbol, &["0201", "1210", "1812"]),
-    ];
-    for (id, name, value, draw, sizes) in kinds {
+    let resistors = ("RES", "Resistor", "10k", resistor_symbol(), ["0201", "1210", "1812", "2010", "2512"].as_slice());
+    let capacitors = ("CAP", "Capacitor", "100n", capacitor_symbol(), ["0201", "1210", "1812"].as_slice());
+    for (id, name, value, drawing, sizes) in [resistors, capacitors] {
         for size in sizes {
             let (footprint, source) = stdlib::chip_fp(size);
-            let mut symbol = draw();
+            let mut symbol = drawing.clone();
             label(&mut symbol, 80.0);
             v.push(Part { footprint_source: Some(source), ..part(&format!("{id}-{size}"), &id[..1], &format!("{name}, {size}"), value, symbol, footprint) });
         }

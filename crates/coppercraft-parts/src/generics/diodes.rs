@@ -98,7 +98,7 @@ pub(super) fn shunt_symbol(reference: &str, anode: &str, cathode: &str) -> Symbo
 }
 
 fn singles(v: &mut Vec<Part>) {
-    let kinds: [(&str, &str, fn() -> Symbol); 3] = [("D", "Diode", plain_symbol), ("SCHOTTKY", "Schottky diode", schottky_symbol), ("ZENER", "Zener diode", zener_symbol)];
+    let kinds = [("D", "Diode", plain_symbol as fn() -> Symbol), ("SCHOTTKY", "Schottky diode", schottky_symbol), ("ZENER", "Zener diode", zener_symbol)];
     for (id, name, symbol) in kinds {
         if id != "D" {
             // The plain diodes in these packages are older and come from `devices`.

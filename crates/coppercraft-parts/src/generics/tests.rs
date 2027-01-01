@@ -207,3 +207,18 @@ fn choose_follows_the_package_and_pinout_rules() {
     assert!(e.contains("Pin header") && e.contains("more"), "{e}");
     assert_eq!(e.matches('`').count(), 24, "lists at most 12 choices: {e}");
 }
+
+#[test]
+fn a_transistor_says_its_kind_from_its_symbol() {
+    let lib = Library::default();
+    let kind = |id: &str| transistor_kind(lib.get(id).unwrap());
+    for (id, want) in [("AO3400A", "N-channel MOSFET"), ("AO3401A", "P-channel MOSFET"), ("MMBT3904", "NPN transistor"), ("MMBT3906", "PNP transistor")] {
+        assert_eq!(kind(id), Some(want), "{id}");
+    }
+    assert_eq!(kind("RES-0603"), None);
+    let mut other = lib.get("AO3400A").unwrap().clone();
+    other.id = "MMBT3904".into();
+    assert_eq!(transistor_kind(&other), Some("N-channel MOSFET"), "the name does not count");
+    other.symbol.shapes.clear();
+    assert_eq!(transistor_kind(&other), Some("FET"), "another drawing, but the pins are a FET's");
+}

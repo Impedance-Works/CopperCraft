@@ -116,7 +116,7 @@ pub(super) fn trust(part: &Part) -> (&'static str, Color32, &'static str) {
 /// What kind of part it is, in a word.
 fn kind(part: &Part) -> &'static str {
     let led = part.prefix == "LED" || (part.category() == "Diode" && part.id.get(..3).is_some_and(|s| s.eq_ignore_ascii_case("led")));
-    if led { "LED" } else { part.category() }
+    if led { "LED" } else { coppercraft_parts::generics::transistor_kind(part).unwrap_or_else(|| part.category()) }
 }
 
 /// A footprint's package without the details: 0402 of R_0402_1005Metric, SOIC-8 of SOIC-8_3.9x4.9mm.
@@ -511,8 +511,9 @@ impl Shell {
     fn comps_row(&self, ui: &mut Ui, part: &Part, selected: bool, repeats: bool, id: Id) -> Response {
         let (badge, ink, why) = trust(part);
         let land = if part.footprint.name.is_empty() { "symbol only" } else { package(&part.footprint.name) };
-        let under = format!("{}, {land}{}", kind(part), if repeats { ", MPN used twice" } else { "" });
-        let row = PartRow { drawing: Drawing::of(kind(part)), name: &part.id, under: &under, right: (badge, ink), selected };
+        let kind = kind(part);
+        let under = format!("{kind}, {land}{}", if repeats { ", MPN used twice" } else { "" });
+        let row = PartRow { drawing: Drawing::of(kind), name: &part.id, under: &under, right: (badge, ink), selected };
         row.show(ui, id).on_hover_ui(|ui| {
             ui.label(&part.description);
             ui.weak(format!("{badge}: {why}"));

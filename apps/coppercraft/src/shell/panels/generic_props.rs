@@ -124,7 +124,7 @@ pub(in crate::shell) fn finish_sheet(shell: &Shell, v: &mut View, sel: &[Sel]) {
     }
     let Some((generic, _)) = generics::of_part(&comps[0].2.lib_ref) else { strip_rows(v); return };
     if comps.len() != sel.len()
-        || comps.iter().any(|&(_, _, c)| generics::of_part(&c.lib_ref).map_or(true, |(g, _)| g.name != generic.name))
+        || comps.iter().any(|&(_, _, c)| generics::of_part(&c.lib_ref).is_none_or(|(g, _)| g.name != generic.name))
     {
         strip_rows(v);
         return;
@@ -259,7 +259,7 @@ pub(in crate::shell) fn picked(shell: &mut Shell, items: &[Sel], set: &Set) -> b
         return false;
     }
     let Some((generic, _)) = generics::of_part(&comps[0].2.lib_ref) else { return false };
-    if comps.iter().any(|&(_, _, c)| generics::of_part(&c.lib_ref).map_or(true, |(g, _)| g.name != generic.name)) {
+    if comps.iter().any(|&(_, _, c)| generics::of_part(&c.lib_ref).is_none_or(|(g, _)| g.name != generic.name)) {
         return false;
     }
     let Some(text) = set.value.as_str() else { return true };

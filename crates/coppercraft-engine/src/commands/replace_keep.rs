@@ -198,7 +198,7 @@ pub(super) fn changed(before: &Netlist, after: &Netlist, parts: &[Swapped]) -> V
         let none = BTreeSet::new();
         let is = was.iter().filter_map(|p| nets_of.get(p)).flatten().map(|k| &now[*k]).max_by_key(|k| k.intersection(&was).count()).unwrap_or(&none);
         if *is == was { continue }
-        let foreign: BTreeSet<Pin> = was.difference(is).cloned().filter(|p| part(&p.0).is_none()).collect();
+        let foreign: BTreeSet<Pin> = was.difference(is).filter(|p| part(&p.0).is_none()).cloned().collect();
         for p in ours {
             let pin = match part(&p.designator) { Some(x) => mapped(&x.map, &p.pin).to_string(), None => p.pin.clone() };
             let key = (p.designator.clone(), pin);

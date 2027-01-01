@@ -246,10 +246,7 @@ type NamesKey = ((Option<std::path::PathBuf>, Vec<(u64, String)>), coppercraft_m
 impl State {
     /// A new panels state: the Components panel opens on the generic parts.
     pub(super) fn new() -> Self {
-        let mut s = Self::default();
-        s.lib_scope = generics::SCOPE.to_string();
-        s.lib_closed = generics::default_closed();
-        s
+        Self { lib_scope: generics::SCOPE.to_string(), lib_closed: generics::default_closed(), ..Self::default() }
     }
 
     /// Show `id` in the Components panel: its generic in the Generic parts view, or the part itself.
