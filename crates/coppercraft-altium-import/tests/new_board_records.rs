@@ -85,8 +85,7 @@ fn board_text_fonts_are_written_under_altium_names() {
     b.items.extend([tt("Liberation Sans", true), tt("JetBrains Mono", false), TextFont::Stroke].into_iter().zip(1..).map(|(font, id)| item(id, text(font)).into()));
     let (doc, _) = written(b, vec![]);
     let fonts: Vec<_> = doc.texts().iter().map(|t| t.true_type()).collect();
-    let of = |f: &Option<(String, bool, bool)>| f.as_ref().map(|(n, b, i)| (n.as_str(), *b, *i));
-    assert_eq!(fonts.iter().map(of).collect::<Vec<_>>(), [Some(("Arial", true, false)), Some(("Courier New", false, false)), None]);
+    assert_eq!(fonts.iter().map(|f| f.as_ref().map(|(n, b, i)| (n.as_str(), *b, *i))).collect::<Vec<_>>(), [Some(("Arial", true, false)), Some(("Courier New", false, false)), None]);
 }
 
 /// Altium opens a net with its objects free and a polygon with them locked to it.
