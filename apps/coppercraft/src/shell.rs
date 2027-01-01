@@ -922,7 +922,12 @@ impl Shell {
             return;
         }
         match command {
-            "view.toggle_units" => self.units_mm = !self.units_mm,
+            "view.toggle_units" => {
+                self.units_mm = !self.units_mm;
+                if let Err(e) = prefs::set_units(self.units_mm) {
+                    self.messages.push(e);
+                }
+            }
             // A project can have no document open (a new project with no sheet or board yet).
             "view.fit_document" | "view.zoom_fit" | "view.fit_board" | "view.zoom_in" | "view.zoom_out" if !self.doc_open() => self.messages.push("No document is open; open one from the Projects panel".into()),
             "view.fit_document" => self.docs[self.active].fit = Some(Fit::Document),
