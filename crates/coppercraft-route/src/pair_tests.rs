@@ -292,7 +292,8 @@ fn the_pair_comes_together_where_it_is_told_and_the_loose_part_is_marked() {
     let end = |c: &PairProposal| c.apart.iter().map(|s| s.a.x.max(s.b.x)).max().unwrap_or(0);
     assert!(end(&near) < mm(4.0), "{}", end(&near));
     assert_eq!(end(&far), mm(6.0));
-    assert!(far.numbers.apart > near.numbers.apart && near.numbers.apart > 0);
+    assert_eq!(near.numbers.apart, 0, "the short fan-in from the pads is not apart");
+    assert!(far.numbers.apart > 0);
 }
 
 #[test]

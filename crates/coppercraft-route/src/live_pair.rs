@@ -568,7 +568,9 @@ impl InteractivePair {
             Proposal { moved: vec![], ..new[i].clone() }.apply(&mut b, &mut std::iter::empty());
             b
         });
-        let apart = coppercraft_drc::pair_apart(&sides[0].items, &sides[1].items, &|l| w.layer_pos(l).map(|l| self.asks(l).coupled));
+        let pos_pads = coppercraft_drc::net_pads(&sides[0], self.pair.pos);
+        let neg_pads = coppercraft_drc::net_pads(&sides[1], self.pair.neg);
+        let apart = coppercraft_drc::pair_apart_with_pads(&sides[0].items, &sides[1].items, &pos_pads, &neg_pads, &|l| w.layer_pos(l).map(|l| self.asks(l).coupled));
         let [p, n] = [0, 1].map(|i| coppercraft_drc::net_length(&sides[i], [self.pair.pos, self.pair.neg][i]));
         PairNumbers {
             width,
