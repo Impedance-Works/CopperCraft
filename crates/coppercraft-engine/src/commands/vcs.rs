@@ -61,6 +61,11 @@ pub(super) fn keep_driver(file: &Path) {
     let _ = coppercraft_vcs::open(file).and_then(|r| r.install_driver_here());
 }
 
+/// A project's first review comment: have git keep the lines of both sides of its file.
+pub(super) fn merge_comments(file: &Path) {
+    let _ = coppercraft_vcs::open(file).and_then(|r| r.install_merge_driver());
+}
+
 /// After the first save of a new project: make a repository in its folder unless it is
 /// already inside one, which is set up to merge its files. Returns the folder when one was made.
 pub(super) fn ensure_repo(file: &Path) -> Result<Option<PathBuf>> {

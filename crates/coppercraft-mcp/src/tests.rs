@@ -208,6 +208,7 @@ const READ_ONLY: &[&str] = &[
     "reports_board_information", "reports_component_cross_reference", "reports_fab_files", "reports_measure_distance",
     "reports_measure_selected_objects", "reports_net_connectivity", "reports_net_status_list", "reports_pick_place", "reports_report_duplicate_net_names",
     "reports_report_project_hierarchy", "reports_report_project_statistics", "reports_report_single_pin_nets", "reports_routing_status", "reports_silkscreen_cut",
+    "review_list",
     "rules_list", "sch_blanket_nets", "sch_design_sheet_sync_preview", "sch_erc", "sch_erc_options", "sch_navigator_net", "sch_parameters_table", "sch_sheet_frame",
     "sch_sheet_template_list", "sch_tools_component_management", "sch_tools_component_rule_check", "sch_tools_footprint_manager", "sch_tools_footprint_manager_candidates",
     "sch_tools_generate_footprint_report",
@@ -407,4 +408,23 @@ fn skill_reference_gives_a_section_or_searches() {
     let (failed, found) = ask(json!({"search": "Teardrops"}));
     assert!(!failed && found.contains("[copper > Stitching and teardrops]") && found.contains("pcb.teardrops") && found.len() < 10_000, "{found}");
     assert!(ask(json!({"search": "zebra crossing"})).1.starts_with("no guide"));
+}
+
+#[test]
+fn a_screenshot_of_a_review_comment_shows_its_place() {
+    let dir = std::env::temp_dir().join(format!("coppercraft-mcp-review-{}", std::process::id()));
+    let mut t = CoppercraftTools::new(coppercraft_engine::session());
+    let steps = serde_json::json!([
+        {"command": "pcb.board.add", "params": {"name": "Main"}},
+        {"command": "pcb.outline.rect", "params": {"board": 0, "a": [0, 0], "b": ["30mm", "20mm"]}},
+        {"command": "project.save", "params": {"path": dir.join("r.ccprj")}},
+        {"command": "review.add", "params": {"board": 0, "at": ["5mm", "5mm"], "text": "A hole here.", "markup": [{"type": "cloud", "a": ["3mm", "3mm"], "b": ["7mm", "7mm"]}, {"type": "text", "at": ["8mm", "5mm"], "text": "M3"}]}},
+    ]);
+    let ran = t.call("run_script", &json!({"steps": steps}));
+    assert_ne!(ran["isError"], true, "{ran}");
+    let shot = t.call("screenshot", &json!({"comment": 1, "size": 300}));
+    assert!(shot["content"].as_array().unwrap().iter().any(|c| c["type"] == "image"), "{shot}");
+    assert!(shot.to_string().contains("A hole here."), "{shot}");
+    assert_eq!(t.call("screenshot", &json!({"comment": 9}))["isError"], true);
+    let _ = std::fs::remove_dir_all(dir);
 }

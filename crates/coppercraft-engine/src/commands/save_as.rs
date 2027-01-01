@@ -419,7 +419,8 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value, copy: bool) -> crate::R
             .map_err(|e| Error::Refused(format!("saved to {}, but copying the project's other files from {} stopped: {e}", path.display(), old_dir.display())))?;
         let old_file = current(s);
         let orders = old_file.as_deref().map(coppercraft_model::change_order::path_of);
-        let renamed: Vec<&Path> = [old_file.as_deref(), own_lib.as_deref(), orders.as_deref()].into_iter().flatten().collect();
+        let comments = old_file.as_deref().map(coppercraft_model::review::path_of);
+        let renamed: Vec<&Path> = [old_file.as_deref(), own_lib.as_deref(), orders.as_deref(), comments.as_deref()].into_iter().flatten().collect();
         left = left_behind(&old_dir, &new_dir, &carried, &renamed);
     }
     let repo = vcs::ensure_repo(&path)?;
@@ -439,6 +440,7 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value, copy: bool) -> crate::R
     let warnings: Vec<String> = not_saved(s, &path).into_iter().chain(kept)
         .chain(absent.iter().map(|n| format!("{n} was missing when the project was opened, so it is not in the project saved here, and Update PCB there takes its parts off the board. To bring it along, put its file back, open the old project and save it here again")))
         .chain(s.tell_clashes(true))
+        .chain(super::review::saved(s, old.as_deref(), &path))
         .collect();
     left.truncate(LEFT_LISTED);
     let mut out = json!({"path": path, "copied": copied, "left_behind": left, "left_behind_count": count, "new_repository": repo, "warnings": warnings});
