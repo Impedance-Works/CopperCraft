@@ -11,6 +11,7 @@ mod annotation;
 mod project_options;
 mod sheet_marks;
 mod stages;
+mod frame_times;
 mod component_links;
 mod component_mgmt;
 mod bom_doc;
@@ -389,24 +390,36 @@ fn hide_layers(layers: &mut [Layer], hidden: &[pcb::Layer]) {
     layers.iter_mut().for_each(|l| l.visible = !hidden.contains(&l.id));
 }
 
-/// The board whose layers the canvas shows, and the hidden layers of the other boards looked at.
+/// The board whose layers the canvas shows, and the hidden layers of each board looked at, with
+/// the stack that numbers them. This is the view: editing and undo leave it as it is.
 #[derive(Default)]
 struct LayerViews {
     board: Option<u64>,
-    hidden: std::collections::HashMap<u64, Vec<pcb::Layer>>,
+    seen: std::collections::HashMap<u64, (Vec<pcb::Layer>, pcb::LayerStack)>,
 }
 
 impl LayerViews {
-    /// Turn `layers` (already `board`'s) to the board on the canvas: as it was left, or as it opens.
-    fn open(&mut self, layers: &mut [Layer], left: Vec<pcb::Layer>, board: &pcb::Board) {
-        if self.board == Some(board.id.0) {
-            return;
+    /// Keep what `layers`, the canvas's board's, show now. A layer not listed is left as it was.
+    fn note(&mut self, layers: &[Layer]) {
+        let Some((hidden, _)) = self.board.and_then(|b| self.seen.get_mut(&b)) else { return };
+        hidden.retain(|h| !layers.iter().any(|l| l.id == *h));
+        hidden.extend(layers.iter().filter(|l| !l.visible).map(|l| l.id));
+    }
+
+    /// The layers of `board` to hide: as it was left, or as it opens.
+    fn hidden(&self, board: &pcb::Board) -> Vec<pcb::Layer> {
+        match self.seen.get(&board.id.0) {
+            Some((hidden, stack)) => coppercraft_model::copper::carry_hidden(hidden, stack, &board.stack),
+            None => board.options.as_ref().map(|o| o.hidden_layers.clone()).unwrap_or_default(),
         }
-        if let Some(old) = self.board.replace(board.id.0) {
-            self.hidden.insert(old, left);
-        }
-        let own = || board.options.as_ref().map(|o| o.hidden_layers.clone()).unwrap_or_default();
-        hide_layers(layers, &self.hidden.remove(&board.id.0).unwrap_or_else(own));
+    }
+
+    /// Turn `layers` (already `board`'s) to the board on the canvas.
+    fn open(&mut self, layers: &mut [Layer], board: &pcb::Board) {
+        let hidden = self.hidden(board);
+        hide_layers(layers, &hidden);
+        self.seen.insert(board.id.0, (hidden, board.stack.clone()));
+        self.board = Some(board.id.0);
     }
 }
 
@@ -432,6 +445,7 @@ pub struct Shell {
     keys: keys::Keys,
     native: native_menu::Native,
     dev: dev::Dev,
+    frame_times: frame_times::FrameTimes,
     ui: outline::Ui,
     /// The panels on screen, which the Panels list ticks.
     open_panels: Vec<String>,
@@ -608,6 +622,7 @@ impl Shell {
             keys,
             native: Default::default(),
             dev: dev::Dev::from_env(),
+            frame_times: frame_times::FrameTimes::from_env(),
             ui,
             open_panels: ["projects", "navigator", "properties", "components", "messages"].iter().map(|p| format!("view.panel.{p}")).collect(),
             dock_tab: [None, None, None],
@@ -1103,7 +1118,7 @@ fn show_entries(ui: &mut egui::Ui, entries: &[outline::Node], chosen: &mut Optio
                     let _ = egui::containers::menu::SubMenu::new().show(ui, &row, |ui| show_entries(ui, &e.children, chosen, keys, context, open));
                 } else if let Some(c) = &e.command {
                     let row = soon::menu_row(ui, width, e.attr("icon"), &e.label, e.accel, shortcut(c, e.attr("path")).as_deref(), built(c));
-                    if open.contains(c) {
+                    if open.contains(c) || frame_times::ticked(c) {
                         let m = pos2(row.rect.left() + 14.0, row.rect.center().y);
                         ui.painter().line(vec![m + vec2(-5.0, 0.0), m + vec2(-1.5, 3.5), m + vec2(5.0, -4.0)], Stroke::new(1.8, solidcraft_theme::Tokens::get().accent));
                     }
@@ -1132,6 +1147,7 @@ impl eframe::App for Shell {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let timing = self.frame_times.begin();
         self.v3_frame(frame);
         if let Some(gpu) = frame.wgpu_render_state() {
             view::budget::set_largest(gpu.device.limits().max_buffer_size);
@@ -1180,6 +1196,7 @@ impl eframe::App for Shell {
             self.windows_show(&ctx);
             self.update_card(&ctx, work);
             self.finish_key_save(&ctx);
+            self.frame_times.end(timing);
             return;
         }
         // The document tabs and layer tabs stay above and below the canvas; the panels float
@@ -1256,6 +1273,7 @@ impl eframe::App for Shell {
         self.clean_popup(&ctx, work);
         self.search_window(&ctx);
         self.finish_key_save(&ctx);
+        self.frame_times.end(timing);
     }
 }
 
@@ -1385,6 +1403,38 @@ mod sheet_cache_tests {
         assert!(shell.sheet_cache.update(42, &project, 0, None, None));
     }
 
+    /// Ctrl+Z takes back edits, not what the user chose to look at.
+    #[test]
+    fn undo_leaves_the_layers_and_highlights_on_screen() {
+        let ctx = egui::Context::default();
+        let mut s = Shell::new(&ctx, None);
+        s.session.run("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["20mm", "20mm"]})).unwrap();
+        s.session.run("pcb.board.options", json!({"board": 0, "hidden_layers": ["multi_layer"]})).unwrap();
+        s.rebuild_docs();
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("a board tab");
+        let frames = |s: &mut Shell| {
+            for _ in 0..3 {
+                let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0)));
+                ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| s.canvas(ui, false)).textures_delta.clear();
+            }
+        };
+        let shown = |s: &Shell, l| s.layers.iter().find(|x| x.id == l).map(|x| x.visible);
+        frames(&mut s);
+        assert_eq!(shown(&s, pcb::Layer::MultiLayer), Some(false), "the board opens as it was saved");
+        s.layers.iter_mut().for_each(|l| l.visible = l.id != pcb::Layer::TopPaste);
+        s.pn.lit = Some((0, Default::default()));
+        s.session.run("pcb.place.line", json!({"board": 0, "layer": "top", "width": "0.2mm", "points": [["1mm", "1mm"], ["5mm", "1mm"]]})).unwrap();
+        for command in ["edit.undo", "edit.undo", "edit.redo"] {
+            s.dispatch(command);
+            frames(&mut s);
+            assert_eq!((shown(&s, pcb::Layer::MultiLayer), shown(&s, pcb::Layer::TopPaste)), (Some(true), Some(false)), "{command}");
+            assert!(s.pn.lit.is_some(), "{command}");
+        }
+        // Another project opens as it was saved.
+        s.replace_project_session(coppercraft_engine::session());
+        assert!(s.pn.lit.is_none() && s.layer_views.board.is_none());
+    }
+
     /// A board opens without the layers it hides, and comes back as it was left (#849).
     #[test]
     fn each_board_opens_with_its_own_layers() {
@@ -1393,16 +1443,26 @@ mod sheet_cache_tests {
         let mut layers = default_layers();
         let mut views = LayerViews::default();
         let hidden = |layers: &[Layer]| -> Vec<pcb::Layer> { layers.iter().filter(|l| !l.visible).map(|l| l.id).collect() };
-        views.open(&mut layers, vec![], &a);
+        views.open(&mut layers, &a);
         assert_eq!(hidden(&layers), [pcb::Layer::TopPaste]);
         // Shown again by hand: an edit to the board leaves it so.
         hide_layers(&mut layers, &[pcb::Layer::KeepOut]);
         let left = hidden(&layers);
-        views.open(&mut layers, left.clone(), &a);
+        views.note(&layers);
+        views.open(&mut layers, &a);
         assert_eq!(hidden(&layers), left);
-        views.open(&mut layers, left.clone(), &b);
+        views.note(&layers);
+        views.open(&mut layers, &b);
         assert_eq!(hidden(&layers), []);
-        views.open(&mut layers, vec![], &a);
+        views.note(&layers);
+        views.open(&mut layers, &a);
+        assert_eq!(hidden(&layers), left);
+        // A layer that leaves the list and comes back is as it was.
+        let mut fewer: Vec<Layer> = default_layers().into_iter().filter(|l| l.id != pcb::Layer::KeepOut).collect();
+        views.note(&layers);
+        views.open(&mut fewer, &a);
+        views.note(&fewer);
+        views.open(&mut layers, &a);
         assert_eq!(hidden(&layers), left);
     }
 
@@ -1415,13 +1475,15 @@ mod sheet_cache_tests {
         let hidden = |s: &Shell| -> Vec<pcb::Layer> { s.layers.iter().filter(|l| !l.visible).map(|l| l.id).collect() };
         // The board is on screen, and a layer is hidden by hand.
         let board = s.session.project.boards[0].clone();
-        s.layer_views.open(&mut s.layers, vec![], &board);
+        s.layer_views.open(&mut s.layers, &board);
         s.layers[0].visible = false;
         let before = hidden(&s);
+        // As the canvas does each frame.
+        s.layer_views.note(&s.layers);
         s.engine("edit.undo", json!({}));
         // The next frame draws the board again, as the canvas does.
         let board = s.session.project.boards[0].clone();
-        s.layer_views.open(&mut s.layers, vec![], &board);
+        s.layer_views.open(&mut s.layers, &board);
         assert_eq!(hidden(&s), before, "undo changed which layers are shown");
     }
 }

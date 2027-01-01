@@ -2,7 +2,7 @@
 
 use super::board::{LayerArg, layer};
 use super::design::board_pad;
-use super::tuning::{apply_run, apply_tuned};
+use super::tuning::{apply_run, apply_tuned, unchecked_length_notes, with_unchecked};
 use super::pcb_pair::{PairAt, pick_pair};
 use super::{Len, P, board_mut};
 use crate::{Command, Error, Result, Session, params};
@@ -263,11 +263,11 @@ cmd!(PCB_ROUTE, "pcb.route", "Route", "Route a track between two pads (\"R1.2\")
         finish(s, a.board, r, a.remove_loops.unwrap_or(true))
     });
 
-cmd!(PCB_ROUTE_INTERACTIVE, "pcb.route.interactive", "Interactive Routing", "Route the way a person does with the mouse: start at a pad (\"R1.2\") or a point, then go to each of `to_points` in turn (points, pads, or \"via\" to drop a via and carry on on the next signal layer down (never an internal plane), \"via:top\" for a given layer). `mode` is walkaround (go around other copper), shove (push other nets' tracks and vias aside), hug_push (around things, pushing only where there is no way around), stop (stop short of the first obstacle) or ignore. `corner` is \"45\", \"arc45\" (45 degrees with arcs), \"90\", \"arc90\" or \"any\"; `arc_radius` sizes the arcs (default four track widths). A \"flip\" stop swaps the two legs of each later corner, so the bend sits at the other end (Space while routing). A \"width:0.3mm\" stop sets the track width from there on and \"via_size:0.6mm/0.3mm\" the diameter and hole of later vias (Shift+W and Shift+V while routing); what came before keeps its size. With `partial` the route is kept up to where it got stuck instead of refused. As with `pcb.route`, the new route replaces the old way between the same places (Altium: Automatically Remove Loops) and lists it in `replaced`; `remove_loops` false keeps both.", edits: true,
+cmd!(PCB_ROUTE_INTERACTIVE, "pcb.route.interactive", "Interactive Routing", "Route the way a person does with the mouse: start at a pad (\"R1.2\") or a point, then go to each of `to_points` in turn (points, pads, or \"via\" to drop a via and carry on on the next signal layer down (never an internal plane), \"via:top\" for a given layer). `mode` is walkaround (go around other copper), shove (push other nets' tracks and vias aside), hug_push (around things, pushing only where there is no way around), stop (stop short of the first obstacle) or ignore. `corner` is \"45\", \"arc45\" (45 degrees with arcs), \"90\", \"arc90\" or \"any\"; `arc_radius` sizes the arcs (default four track widths). A \"flip\" stop swaps the two legs of each later corner, so the bend sits at the other end (Space while routing). With `straight_on` true, as the app routes by hand, each leg after the first carries straight on from the one before where it can, and a flip is for the next corner only. A \"width:0.3mm\" stop sets the track width from there on and \"via_size:0.6mm/0.3mm\" the diameter and hole of later vias (Shift+W and Shift+V while routing); what came before keeps its size. With `partial` the route is kept up to where it got stuck instead of refused. As with `pcb.route`, the new route replaces the old way between the same places (Altium: Automatically Remove Loops) and lists it in `replaced`; `remove_loops` false keeps both.", edits: true,
     example: json!({"board": 0, "from": "R1.2", "to_points": [["12mm", "8mm"], "via", "D1.2"], "mode": "shove", "corner": "45"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, from: Stop, layer: Option<LayerArg>, to_points: Vec<Stop>, mode: Option<Mode>, corner: Option<Corner>, width: Option<Len>, arc_radius: Option<Len>, #[serde(default)] partial: bool, remove_loops: Option<bool> }
+        struct A { #[serde(default)] board: usize, from: Stop, layer: Option<LayerArg>, to_points: Vec<Stop>, mode: Option<Mode>, corner: Option<Corner>, width: Option<Len>, arc_radius: Option<Len>, #[serde(default)] partial: bool, remove_loops: Option<bool>, #[serde(default)] straight_on: bool }
         let a: A = params("pcb.route.interactive", v)?;
         let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let l = a.layer.as_ref().map(|l| layer(b, l)).transpose()?;
@@ -281,7 +281,7 @@ cmd!(PCB_ROUTE_INTERACTIVE, "pcb.route.interactive", "Interactive Routing", "Rou
         if a.to_points.is_empty() {
             return Err(Error::Refused("give at least one point in `to_points` (a point [x, y], a pad \"R1.2\" or \"via\")".into()));
         }
-        let mut r = InteractiveRoute::start(b, start, l, Options { arc_radius: a.arc_radius.map(|w| w.0), ..options(a.mode, a.corner, a.width) }).map_err(Error::Refused)?;
+        let mut r = InteractiveRoute::start(b, start, l, Options { arc_radius: a.arc_radius.map(|w| w.0), straight_on: a.straight_on, ..options(a.mode, a.corner, a.width) }).map_err(Error::Refused)?;
         let mut last = r.proposal();
         for t in &a.to_points {
             let (what, at) = match t {
@@ -484,7 +484,7 @@ cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for 
 
 /// The length net `n` must reach under `g`, when the group has it.
 fn goal_in(g: &coppercraft_drc::LengthGroup, n: pcb::NetId) -> Result<Option<Coord>> {
-    let refused = |e| Error::Refused(format!("rule {} matches nets by delay, which is not known on this board: {e}; or give a `target` length", g.rule));
+    let refused = |e| Error::Refused(format!("rule {} matches nets by delay, which is not known on this board, so the rule could not be checked: {e}; or give a `target` length", g.rule));
     g.net(n).map(|x| x.target.clone().map_err(refused)).transpose()
 }
 
@@ -522,7 +522,7 @@ fn pair_skew(b: &pcb::Board, pr: &coppercraft_route::Pair) -> Value {
     out
 }
 
-cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Lengthen a routed net with meanders (bumps to one side of its straight tracks) until it reaches a length, keeping the clearance rules. Bumps stay away from anything that joins a track part-way along (a branch, pad or via) and from the net's other copper; when that leaves too little room the error names the joint. Give a `pair` (\"D\") to bring its shorter net up to the longer one (both up to the longest of a MatchedLengths group over several pairs when there is one), or a `net` with a `target` length or a net to `match_to` (a net of a pair matches its partner by default). A `target` read from the MatchedLengths rules can be given with `target_from: \"rules\"`, so a net already on it within rounding is left alone; without it a `target` is a typed length and is always reached. `amplitude` is how far a bump stands out (default four track widths, ten for a trombone), `spacing` the space between its legs (default three track widths); give neither and their size is worked out to reach the target, starting from those defaults, while giving one keeps the other's default. Without a target, a net under a MatchedLengths rule is brought up to the longest net of that rule. Give one `item` (a track id) to put the bumps on that track only, from the point `from` towards `to` on it (both default to its ends) and to one `side` (\"left\" or \"right\" of its direction), as the app's tuning tool does; then the result may stop short of the target when the bumps do not fit. With `item` on a track of the run, give `from` and `to` on different tracks of one unbranched run (for example either side of a 45 degree bend) to make one editable pattern across the run instead: this works with one `net` (not with `pair`, which tunes only that track and its partner beside it), the tracks must be of the net on one layer and width and meet only at clean joints, with no pad, via or branch there, `side` is then left or right of the run's direction from `from` to `to`, and refusals change nothing. The bumps are length tuning patterns, whose ids are in `patterns`: change one with pcb.tuning.set, take it off with pcb.tuning.delete. An `item` with a `pair` tunes both nets of the pair together on that track and the partner's track beside it only, keeping the gap (Interactive Diff Pair Length Tuning); an `item` with `match_to` its partner evens the pair (skew tuning). `style` is \"accordion\" (bumps side by side), \"trombone\" (one wide U, as high as needed) or \"sawtooth\" (teeth). `corners` is \"rounded\" (the default: arcs, smaller ones where there is little room, then 45 degree lines), \"45\" or \"mitered_lines\" (45 degree lines), \"mitered_arcs\" or \"square\"; `miter` is the size of cut corners in percent of the distance between legs (0 is square, 50 the most, default 50). Accordion and sawtooth bumps alternate sides when `single_side` is false and there is room (default true: one side only; a trombone is one wide U).", edits: true,
+cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Lengthen a routed net with meanders (bumps to one side of its straight tracks) until it reaches a length, keeping the clearance rules. Bumps stay away from anything that joins a track part-way along (a branch, pad or via) and from the net's other copper; when that leaves too little room the error names the joint. Give a `pair` (\"D\") to bring its shorter net up to the longer one (both up to the longest of a MatchedLengths group over several pairs when there is one), or a `net` with a `target` length or a net to `match_to` (a net of a pair matches its partner by default). A `target` read from the MatchedLengths rules can be given with `target_from: \"rules\"`, so a net already on it within rounding is left alone; without it a `target` is a typed length and is always reached. `amplitude` is how far a bump stands out (default four track widths, ten for a trombone), `spacing` the space between its legs (default three track widths); give neither and their size is worked out to reach the target, starting from those defaults, while giving one keeps the other's default. Without a target, a net under a MatchedLengths rule is brought up to the longest net of that rule. Give one `item` (a track id) to put the bumps on that track only, from the point `from` towards `to` on it (both default to its ends) and to one `side` (\"left\" or \"right\" of its direction), as the app's tuning tool does; then the result may stop short of the target when the bumps do not fit. With `item` on a track of the run, give `from` and `to` on different tracks of one unbranched run (for example either side of a 45 degree bend) to make one editable pattern across the run instead: this works with one `net` (not with `pair`, which tunes only that track and its partner beside it), the tracks must be of the net on one layer and width and meet only at clean joints, with no pad, via or branch there, `side` is then left or right of the run's direction from `from` to `to`, and refusals change nothing. The bumps are length tuning patterns, whose ids are in `patterns`: change one with pcb.tuning.set, take it off with pcb.tuning.delete. An `item` with a `pair` tunes both nets of the pair together on that track and the partner's track beside it only, keeping the gap (Interactive Diff Pair Length Tuning); an `item` with `match_to` its partner evens the pair (skew tuning). `style` is \"accordion\" (bumps side by side), \"trombone\" (one wide U, as high as needed) or \"sawtooth\" (teeth). `corners` is \"rounded\" (the default: arcs, smaller ones where there is little room, then 45 degree lines), \"45\" or \"mitered_lines\" (45 degree lines), \"mitered_arcs\" or \"square\"; `miter` is the size of cut corners in percent of the distance between legs (0 is square, 50 the most, default 50). Accordion and sawtooth bumps alternate sides when `single_side` is false and there is room (default true: one side only; a trombone is one wide U). A MatchedLengths rule that could not be checked (a scope CopperCraft cannot evaluate, or a delay rule without a Dk) is named in `unchecked_lengths` with its reason and fix; without a target the refusal does too.", edits: true,
     example: json!({"board": 0, "pair": "D", "amplitude": "0.5mm", "spacing": "0.3mm", "style": "accordion", "corners": "rounded"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -580,6 +580,7 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
         let groups = coppercraft_drc::length_groups(b);
         let group_target = |n: pcb::NetId| rule_target(&groups, n);
         let mut jobs: Vec<(pcb::NetId, Coord, TargetFrom)> = vec![];
+        let mut looked = vec![];
         let pair;
         let net_arg = match (item_net, &a.net) {
             (Some(n), Some(name)) if id(name)? != n => return Err(Error::Refused(format!("item {} is on {}, not {name}", a.item.unwrap_or_default(), b.net_name(n).unwrap_or("?")))),
@@ -596,18 +597,25 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
             }
             let target = match a.target.as_ref() {
                 Some(t) => (t.0, given_from.unwrap_or(TargetFrom::Manual)),
-                None => (group_target(pr.pos)?.or(group_target(pr.neg)?).ok_or_else(|| Error::Refused(format!("give a `target` length for pair {} (or put its nets under a MatchedLengths rule with the nets to match)", pr.name)))?, TargetFrom::Rules),
+                None => {
+                    let notes = unchecked_length_notes(b, &[pr.pos, pr.neg]);
+                    let extra = if notes.is_empty() { String::new() } else { format!(" ({})", notes.join("; ")) };
+                    let target = group_target(pr.pos)?.or(group_target(pr.neg)?).ok_or_else(|| Error::Refused(format!("give a `target` length for pair {} (or put its nets under a MatchedLengths rule with the nets to match){extra}", pr.name)))?;
+                    (target, TargetFrom::Rules)
+                }
             };
             together = Some((pr, target));
         }
         if let Some((pr, (target, from))) = together {
             let longest = coppercraft_drc::net_length(b, pr.pos).max(coppercraft_drc::net_length(b, pr.neg));
             if from == TargetFrom::Rules && !needs_length(longest, target, from) {
-                return Ok(json!({"tuned": [], "pair": pair_skew(&s.project.boards[a.board], &pr)}));
+                let out = json!({"tuned": [], "pair": pair_skew(&s.project.boards[a.board], &pr)});
+                return Ok(with_unchecked(out, &s.project.boards[a.board], &[pr.pos, pr.neg]));
             }
             let t = coppercraft_route::tune_pair_with(b, pr.pos, pr.neg, &opts(target), &form).map_err(Error::Refused)?;
             let done = apply_tuned(s, a.board, &t, &opts(target), &form, (from, size))?;
-            return Ok(json!({"tuned": done, "pair": pair_skew(&s.project.boards[a.board], &pr)}));
+            let out = json!({"tuned": done, "pair": pair_skew(&s.project.boards[a.board], &pr)});
+            return Ok(with_unchecked(out, &s.project.boards[a.board], &[pr.pos, pr.neg]));
         }
         match (&pair_arg, &net_arg) {
             (Some(q), _) => {
@@ -637,6 +645,7 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
             }
             (None, Some(n)) => {
                 let net = id(n)?;
+                looked.push(net);
                 let partner = all.iter().find(|p| p.pos == net || p.neg == net);
                 pair = partner.cloned();
                 let (target, from) = match (a.target, &a.match_to) {
@@ -644,9 +653,17 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
                     (None, Some(m)) => (len(id(m)?), TargetFrom::Net),
                     (None, None) => match (group_target(net)?, partner) {
                         (Some(t), _) => (t, TargetFrom::Rules),
-                        (None, _) if given_from == Some(TargetFrom::Rules) => return Err(Error::Refused(format!("no MatchedLengths rule covers {n}: give a `target` length or make one with rules.set"))),
+                        (None, _) if given_from == Some(TargetFrom::Rules) => {
+                            let notes = unchecked_length_notes(b, &[net]);
+                            let extra = if notes.is_empty() { String::new() } else { format!("; {}", notes.join("; ")) };
+                            return Err(Error::Refused(format!("no MatchedLengths rule CopperCraft can check covers {n}: give a `target` length or make one with rules.set{extra}")));
+                        }
                         (None, Some(pr)) => (len(if pr.pos == net { pr.neg } else { pr.pos }), TargetFrom::Net),
-                        (None, None) => return Err(Error::Refused(format!("give a `target` length or a net to `match_to` for {n} (or put it under a MatchedLengths rule)"))),
+                        (None, None) => {
+                            let notes = unchecked_length_notes(b, &[net]);
+                            let extra = if notes.is_empty() { String::new() } else { format!("; {}", notes.join("; ")) };
+                            return Err(Error::Refused(format!("give a `target` length or a net to `match_to` for {n} (or put it under a MatchedLengths rule){extra}")));
+                        }
                     },
                 };
                 if from != TargetFrom::Rules || needs_length(len(net), target, from) {
@@ -655,6 +672,12 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
             }
             (None, None) => return Err(Error::Refused("give the `net` (with `target` or `match_to`) or the `pair` to tune".into())),
         }
+        let mut nets_in_hand: Vec<pcb::NetId> = jobs.iter().map(|j| j.0).chain(looked).collect();
+        if let Some(pr) = &pair {
+            nets_in_hand.extend([pr.pos, pr.neg]);
+        }
+        nets_in_hand.sort_unstable_by_key(|n| n.0);
+        nets_in_hand.dedup();
         let mut done = vec![];
         for (net, target, from) in jobs {
             if a.item.is_some() && a.from.is_some() && a.to.is_some() && a.pair.is_none() {
@@ -670,5 +693,5 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
         }
         let b = &s.project.boards[a.board];
         let matched = pair.map(|pr| pair_skew(b, &pr));
-        Ok(json!({"tuned": done, "pair": matched}))
+        Ok(with_unchecked(json!({"tuned": done, "pair": matched}), b, &nets_in_hand))
     });

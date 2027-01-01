@@ -69,7 +69,7 @@ mod removing;
 pub use planes::NewPlanes;
 pub use stacking::Cover;
 pub use part_edits::{IN_FILE, is_replaced};
-pub use new::{Models, export_library, export_new, export_new_unless, export_new_with, render_library, render_new, render_new_with, there_and_back};
+pub use new::{Models, export_library, export_new, export_new_unless, export_new_with, render_library, render_new, render_new_with, render_new_with_files, there_and_back};
 use fields::{bars, corner, fields, fmt_float, fmt_mil, other_fields_differ, param, put, put_component, put_component_props, same_on_every_layer, set_bool, set_net, set_text_string, shape_code, special_text, true_type};
 use carry::{carry, copper_keepouts, move_keepout, turn, v7_name};
 use carry::footprint_layer;
@@ -77,6 +77,8 @@ use pour_records::{VERTEX_KEYS, add_pour, as_written, blind_in_bottom_part, corn
 use adding::add_new;
 use removing::{close_up, delete, mid_ids, put_pad_flags, remove_at, removed_pads, warn_full_pads, write_pad_flags};
 pub(crate) use removing::object_id;
+pub(crate) use sch::owned_elsewhere;
+pub(crate) use shapes::without_copy;
 
 /// Whether schematic part `c` has no comment of its own to write, but a value to show as one.
 fn needs_comment(c: &coppercraft_model::sch::Component) -> bool {

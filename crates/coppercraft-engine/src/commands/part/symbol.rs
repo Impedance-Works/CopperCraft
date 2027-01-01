@@ -8,13 +8,19 @@ pub(super) fn all() -> Vec<&'static Command> {
 
 // ---- symbol
 
-cmd!(PART_PIN_ADD, "part.pin.add", "Place Pin", "Add a pin to an open part's symbol. `at` is the electrical end where wires connect; `side` (left, right, top, bottom) or `angle` says which way the pin points out of the body (0 right, 90 up, 180 left, 270 down). `number` defaults to the next free number (`increment`, default 1, is the step from the highest pin number; negative counts down from the lowest); `type` is in, out, bidir, power, passive (default), open_collector, open_emitter or hiz; `length` defaults to 200 mil; `hidden` hides a pin (such as a supply pin joined by name). `unit` (from 1) puts it on that unit of a multi-unit part.", edits: true,
+cmd!(PART_PIN_ADD, "part.pin.add", "Place Pin", "Add a pin to an open part's symbol. `at` is the electrical end where wires connect; `side` (left, right, top, bottom) or `angle` says which way the pin points out of the body (0 right, 90 up, 180 left, 270 down). `number` (not empty) defaults to the next free number (`increment`, a non-zero step from the highest pin number, default 1; negative counts down from the lowest); `type` is in, out, bidir, power, passive (default), open_collector, open_emitter or hiz; `length` defaults to 200 mil; `hidden` hides a pin (such as a supply pin joined by name). `unit` (from 1) puts it on that unit of a multi-unit part.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "at": ["-300mil", "0mil"], "side": "left", "name": "A", "type": "passive"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { part: String, at: P, angle: Option<f64>, side: Option<String>, number: Option<String>, #[serde(default)] name: String, #[serde(rename = "type", default)] kind: String, length: Option<Len>, #[serde(default)] hidden: bool, unit: Option<u32>, increment: Option<i64> }
         let a: A = params("part.pin.add", v)?;
         super::super::footprint::needs_part(&a.part)?;
+        if a.number.as_deref().is_some_and(|n| n.trim().is_empty()) {
+            return Err(Error::Refused("a pin's `number` cannot be empty: give one such as \"1\", or leave it out to take the next free number".into()));
+        }
+        if a.increment == Some(0) {
+            return Err(Error::Refused("`increment` is the step from one pin number to the next, not 0: give 1 (the default), -1 to count down, or leave it out".into()));
+        }
         let electrical = pin_type(&a.kind)?;
         let angle = match (&a.side, a.angle) {
             (Some(side), None) => side_angle(side)?,
@@ -34,7 +40,7 @@ cmd!(PART_PIN_ADD, "part.pin.add", "Place Pin", "Add a pin to an open part's sym
         // The pin is stored by its body end, `length` back from the electrical end.
         let at = Point::polar(hot, length, angle + 180.0);
         let name = if a.name.is_empty() { number.clone() } else { a.name };
-        let pin = sch::Pin { number: number.clone(), name, at, length, angle: angle.rem_euclid(360.0), electrical, hidden: a.hidden, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None };
+        let pin = sch::Pin { number: number.clone(), name, at, length, angle: angle.rem_euclid(360.0), electrical, hidden: a.hidden, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None };
         let index = on_unit(p, a.unit, |u| {
             let index = u.pins.len();
             u.pins.push(pin);
@@ -65,6 +71,9 @@ impl PinChange {
 
 /// Change pin `pin` of `p` (on `unit`, at row `index` when given); the pin's number afterwards.
 fn set_pin(p: &mut Part, pin: &str, unit: Option<u32>, index: Option<usize>, mut a: PinChange) -> Result<String> {
+    if a.number.as_deref().is_some_and(|n| n.trim().is_empty()) {
+        return Err(Error::Refused(format!("pin {pin}'s new `number` cannot be empty; give one such as \"1\"")));
+    }
     let electrical = a.kind.as_deref().map(pin_type).transpose()?;
     if let Some(angle) = a.side.as_deref().map(side_angle).transpose()? {
         a.angle = Some(angle);
@@ -118,7 +127,7 @@ fn set_pin(p: &mut Part, pin: &str, unit: Option<u32>, index: Option<usize>, mut
     })
 }
 
-cmd!(PART_PIN_SET, "part.pin.set", "Pin Properties", "Change one pin of an open part, found by its number (`pin`) on any unit: `number`, `name`, `type`, `at` (the electrical end), `side` (left, right, top, bottom) or `angle`, `length`, `hidden`, and `show_name` and `show_number` (false leaves that text off the drawing). Supply a 1-based unit and optional 0-based index to address a specific pin row. Only the fields you give change. part.pins.set changes several pins in one step.", edits: true,
+cmd!(PART_PIN_SET, "part.pin.set", "Pin Properties", "Change one pin of an open part, found by its number (`pin`) on any unit: `number` (not empty), `name`, `type`, `at` (the electrical end), `side` (left, right, top, bottom) or `angle`, `length`, `hidden`, and `show_name` and `show_number` (false leaves that text off the drawing). Supply a 1-based unit and optional 0-based index to address a specific pin row. Only the fields you give change. part.pins.set changes several pins in one step.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "pin": "1", "name": "A", "type": "passive"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -130,7 +139,7 @@ cmd!(PART_PIN_SET, "part.pin.set", "Pin Properties", "Change one pin of an open 
         Ok(json!({"pin": number}))
     });
 
-cmd!(PART_PINS_SET, "part.pins.set", "Edit Pins", "Change several pins of an open part in one step, as editing many rows of a pin table at once. `pins` lists them: a pin number (\"3\"), or an object {\"pin\": \"3\"} with that pin's own new fields and, for one row of a multi-unit part, `unit` and `index`. Fields given beside `pins` (`name`, `type`, `side` or `angle`, `length`, `hidden`, `show_name`, `show_number`) go to every pin listed, and a pin's own fields win. A pin's `number` is changed in its own object only, since two pins cannot share one. If any pin is refused, nothing changes.", edits: true,
+cmd!(PART_PINS_SET, "part.pins.set", "Edit Pins", "Change several pins of an open part in one step, as editing many rows of a pin table at once. `pins` lists them: a pin number (\"3\"), or an object {\"pin\": \"3\"} with that pin's own new fields and, for one row of a multi-unit part, `unit` and `index`. Fields given beside `pins` (`name`, `type`, `side` or `angle`, `length`, `hidden`, `show_name`, `show_number`) go to every pin listed, and a pin's own fields win. A pin's `number` (not empty) is changed in its own object only, since two pins cannot share one. If any pin is refused, nothing changes.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "pins": ["1", {"pin": "2", "name": "B"}], "type": "passive", "length": "200mil"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -188,7 +197,7 @@ cmd!(PART_PIN_REMOVE, "part.pin.remove", "Delete Pin", "Remove a pin from an ope
         Ok(json!({"pins": p.pins().count()}))
     });
 
-cmd!(PART_SHAPE_ADD, "part.shape.add", "Place Symbol Graphic", "Draw on an open part's symbol: `shape` line (a to b, or `points` for a polyline), rect (corners a and b), round_rect (corners a and b, `corner` radius default 20 mil, or [x, y]), arc (`centre`, `radius`, `start` and `end` angles counter-clockwise), ellipse (`centre`, `radius` [x, y] or one length), polygon (3 or more `points`), bezier (`points`: 4, 7, 10... each curve 3 more) or text (`text` at `at`, `size` default 50 mil, `angle`, `justify` such as middle_centre). `filled` fills a rect, round_rect, ellipse or polygon. Width defaults to 10 mil. `unit` (from 1) draws on that unit of a multi-unit part. Returns the shape's `index` for part.shape.remove.", edits: true,
+cmd!(PART_SHAPE_ADD, "part.shape.add", "Place Symbol Graphic", "Draw on an open part's symbol: `shape` line (a to b, or `points` for a polyline), rect (corners a and b), round_rect (corners a and b, `corner` radius default 20 mil, or [x, y]), arc (`centre`, `radius`, `start` and `end` angles counter-clockwise), ellipse (`centre`, `radius` [x, y] or one length), polygon (3 or more `points`), bezier (`points`: 4, 7, 10... each curve 3 more) or text (`text` at `at`, `size` default 50 mil, `angle`, `justify` such as middle_centre). `filled` fills a rect, round_rect, ellipse or polygon. Width, above 0, defaults to 10 mil. `unit` (from 1) draws on that unit of a multi-unit part. Returns the shape's `index` for part.shape.remove.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "shape": "rect", "a": ["-100mil", "40mil"], "b": ["100mil", "-40mil"]}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -197,19 +206,33 @@ cmd!(PART_SHAPE_ADD, "part.shape.add", "Place Symbol Graphic", "Draw on an open 
         let a: A = params("part.shape.add", v)?;
         super::super::footprint::needs_part(&a.part)?;
         let width = a.width.map_or(254_000, |w| w.0);
+        if width <= 0 {
+            return Err(Error::Refused("a symbol line's `width` must be more than 0, such as \"10mil\"".into()));
+        }
         let points: Vec<Point> = a.points.iter().map(|q| q.pt()).collect();
         let shape = match a.shape.to_ascii_lowercase().replace([' ', '-'], "_").as_str() {
-            "line" | "polyline" if points.len() >= 2 => sch::Shape::Polyline { points, width },
+            "line" | "polyline" if points.len() >= 2 => {
+                if points.windows(2).all(|w| w[0] == w[1]) {
+                    return Err(Error::Refused("a line needs two different `points`".into()));
+                }
+                sch::Shape::Polyline { points, width }
+            }
             "line" => {
                 let (x, y) = ends(a.a, a.b, &a.shape)?;
                 sch::Shape::Line { a: x, b: y, width }
             }
             "rect" | "rectangle" => {
                 let (x, y) = ends(a.a, a.b, &a.shape)?;
+                if x.x == y.x || x.y == y.y {
+                    return Err(Error::Refused("a rect needs two corners that differ both ways".into()));
+                }
                 sch::Shape::Rect { a: x, b: y, width, filled: a.filled }
             }
             "round_rect" | "rounded_rectangle" | "roundrect" => {
                 let (x, y) = ends(a.a, a.b, &a.shape)?;
+                if x.x == y.x || x.y == y.y {
+                    return Err(Error::Refused("a round_rect needs two corners that differ both ways".into()));
+                }
                 let radius = a.corner.map_or(Ok(pt(mm(0.508), mm(0.508))), |r| r.xy("corner"))?;
                 sch::Shape::RoundRect { a: x, b: y, radius, width, filled: a.filled }
             }
