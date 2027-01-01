@@ -185,10 +185,11 @@ fn edge_points(e: &Edge, tol: Coord) -> Vec<Point> {
     }
 }
 
-/// Edges into closed loops, joining ends that meet within a micron.
-pub fn loops(edges: &[Edge], tol: Coord) -> Vec<Vec<Point>> {
+/// Chains of edges, joining ends that meet within a micron, and whether any edge was left over.
+fn chains(edges: &[Edge], tol: Coord) -> (Vec<(Vec<Point>, bool)>, bool) {
     let near = |a: Point, b: Point| (a.x - b.x).abs() <= 1000 && (a.y - b.y).abs() <= 1000;
     let mut rest: Vec<Vec<Point>> = edges.iter().map(|e| edge_points(e, tol)).filter(|p| p.len() >= 2).collect();
+    let mut stray = rest.len() < edges.len();
     let mut out = vec![];
     while !rest.is_empty() {
         let mut chain = rest.remove(0);
@@ -204,17 +205,37 @@ pub fn loops(edges: &[Edge], tol: Coord) -> Vec<Vec<Point>> {
             }
             chain.extend(next.into_iter().skip(1));
         }
+        let closed = chain.len() > 2 && near(*chain.last().unwrap_or(&Point::ZERO), chain[0]);
         if chain.len() >= 3 {
-            out.push(chain);
+            out.push((chain, closed));
+        } else {
+            stray = true;
         }
     }
-    out
+    (out, stray)
+}
+
+/// Edges into closed loops, joining ends that meet within a micron.
+pub fn loops(edges: &[Edge], tol: Coord) -> Vec<Vec<Point>> {
+    chains(edges, tol).0.into_iter().map(|(chain, _)| chain).collect()
+}
+
+/// Whether two closed rings are the same outline, whatever their start point and direction.
+fn same_ring(a: &[Point], b: &[Point]) -> bool {
+    let n = a.len();
+    if n != b.len() {
+        return false;
+    }
+    let near = |p: Point, q: Point| (p.x - q.x).abs() <= 1000 && (p.y - q.y).abs() <= 1000;
+    let same = |rev: bool| (0..n).any(|s| (0..n).all(|i| near(a[i], b[if rev { (s + n - i) % n } else { (s + i) % n }])));
+    same(false) || same(true)
 }
 
 /// The closed rings of a footprint's courtyard on layers `on`, in the footprint's own frame:
 /// every closed run of courtyard lines and arcs, and each region's outline and holes. A ring
-/// inside another is a hole in it by even-odd nesting. None when no ring closes, so an open or
-/// broken courtyard falls back to a box.
+/// inside another is a hole in it by even-odd nesting, and an outline drawn twice counts once.
+/// None when any line is left over open or no ring closes, so an open or broken courtyard falls
+/// back to a box.
 pub fn courtyard_rings(fp: &Footprint, on: &dyn Fn(Layer) -> bool, tol: Coord) -> Option<Vec<Vec<Point>>> {
     let (mut edges, mut rings) = (vec![], vec![]);
     for i in &fp.items {
@@ -227,18 +248,30 @@ pub fn courtyard_rings(fp: &Footprint, on: &dyn Fn(Layer) -> bool, tol: Coord) -
             _ => {}
         }
     }
+    let (found, stray) = chains(&edges, tol);
+    if stray {
+        return None;
+    }
     let near = |a: Point, b: Point| (a.x - b.x).abs() <= 1000 && (a.y - b.y).abs() <= 1000;
-    for mut ring in loops(&edges, tol) {
-        if ring.len() > 1 && near(ring[0], ring[ring.len() - 1]) {
-            while ring.len() > 1 && near(ring[0], ring[ring.len() - 1]) {
-                ring.pop();
-            }
-            if ring.len() >= 3 {
-                rings.push(ring);
-            }
+    for (mut ring, closed) in found {
+        if !closed {
+            return None;
+        }
+        while ring.len() > 1 && near(ring[0], ring[ring.len() - 1]) {
+            ring.pop();
+        }
+        if ring.len() < 3 {
+            return None;
+        }
+        rings.push(ring);
+    }
+    let mut unique: Vec<Vec<Point>> = vec![];
+    for ring in rings {
+        if !unique.iter().any(|u| same_ring(u, &ring)) {
+            unique.push(ring);
         }
     }
-    (!rings.is_empty()).then_some(rings)
+    (!unique.is_empty()).then_some(unique)
 }
 
 #[cfg(test)]

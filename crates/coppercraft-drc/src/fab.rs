@@ -173,7 +173,7 @@ impl Ctx<'_> {
                     continue;
                 }
                 let (d, at) = distance(a, b);
-                // A courtyard box fallback was shrunk by 1 um, so touching boxes are fine at a 0 gap.
+                // Courtyards have 1 um of slack, so touching ones are fine at a 0 gap.
                 if d + SLACK >= gap as f64 && d > 0.0 {
                     continue;
                 }
@@ -213,13 +213,22 @@ pub(crate) fn at_edge(c: &Component) -> bool {
     })
 }
 
-/// A component's courtyard on the board: its closed courtyard loops as they are (a loop inside
-/// another is a hole in it), or the box round it when they do not close.
+/// A component's courtyard on the board: its closed courtyard loops (a loop inside another is a
+/// hole in it, outer loops shrink by 1 um and holes grow by 1 um, and loops that overlap count as
+/// one area), or the box round it when any courtyard line is left open.
 fn courtyard_shape(c: &Component) -> Option<Geo> {
-    let rings: Vec<Vec<Point>> = courtyard_rings(&c.footprint, &Layer::is_courtyard, ARC_TOLERANCE)
-        .map(|rings| rings.into_iter().map(|r| r.into_iter().map(|p| c.placement.apply(p)).collect()).collect())
-        .or_else(|| courtyard(c).map(|ring| vec![ring]))?;
-    Some(Geo::polygon(rings))
+    let Some(rings) = courtyard_rings(&c.footprint, &Layer::is_courtyard, ARC_TOLERANCE) else {
+        return Some(Geo::polygon(vec![courtyard(c)?]));
+    };
+    let area: Vec<f64> = rings.iter().map(|r| coppercraft_geom::ring_area(r).abs()).collect();
+    let holes: Vec<bool> = rings.iter().enumerate().map(|(i, r)| {
+        let depth = rings.iter().enumerate().filter(|&(j, o)| j != i && area[j] > area[i] && r.iter().all(|p| coppercraft_geom::ring_contains(o, *p))).count();
+        depth % 2 == 1
+    }).collect();
+    let offset: Vec<Vec<Point>> = rings.iter().zip(&holes).map(|(r, &hole)| inset(r, hole)).collect();
+    let merged = coppercraft_pour::fill_rings(&offset);
+    let world = merged.into_iter().map(|r| r.into_iter().map(|p| c.placement.apply(p)).collect()).collect();
+    Some(Geo::polygon(world))
 }
 
 /// A component's courtyard in world coordinates, shrunk by 1 um so touching courtyards do not
@@ -602,7 +611,9 @@ mod tests {
         inside.components[1] = part("U2", pt(0, 0), u2).into();
         assert_eq!(kinds(&inside), vec![Kind::ComponentClearance]);
         b.components[1].placement.at = pt(mm(-0.5), 0);
-        assert_eq!(kinds(&b), vec![Kind::ComponentClearance], "touching a loop: {:?}", check(&b));
+        assert!(kinds(&b).is_empty(), "touching a loop: {:?}", check(&b));
+        b.components[1].placement.at = pt(mm(-0.5) - 2000, 0);
+        assert_eq!(kinds(&b), vec![Kind::ComponentClearance], "2 um into a loop: {:?}", check(&b));
         // A ring: a part in the hole is clear, one crossing the ring is not.
         let mut ring = tracks(&square(pt(0, 0), mm(3.0)), true);
         ring.extend(tracks(&square(pt(0, 0), mm(1.0)), true));
@@ -637,9 +648,78 @@ mod tests {
         with_gap(&mut b, "0mm");
         assert!(kinds(&b).is_empty(), "in the mirrored gap: {:?}", check(&b));
         b.components[1].placement.at = pt(0, mm(0.5));
-        assert_eq!(kinds(&b), vec![Kind::ComponentClearance], "touching a mirrored loop: {:?}", check(&b));
+        assert!(kinds(&b).is_empty(), "touching a mirrored loop: {:?}", check(&b));
+        b.components[1].placement.at = pt(0, mm(0.5) - 2000);
+        assert_eq!(kinds(&b), vec![Kind::ComponentClearance], "2 um into a mirrored loop: {:?}", check(&b));
         b.components[1].placement.mirror = false;
         assert!(kinds(&b).is_empty(), "opposite side: {:?}", check(&b));
+    }
+
+    #[test]
+    fn courtyard_loops_touch_but_do_not_overlap() {
+        let square_part = |d: &str, a: Point, rotation: f64| {
+            let mut c = part(d, a, tracks(&square(pt(0, 0), mm(1.0)), true));
+            c.placement.rotation = rotation;
+            c
+        };
+        let mut b = Board { components: vec![square_part("U1", pt(0, 0), 0.0), square_part("U2", pt(mm(2.0), 0), 0.0)].into_iter().map(Into::into).collect(), ..Default::default() };
+        with_gap(&mut b, "0mm");
+        assert!(kinds(&b).is_empty(), "touching squares: {:?}", check(&b));
+        b.components[1].placement.at = pt(mm(2.0) - 2000, 0);
+        assert_eq!(kinds(&b), vec![Kind::ComponentClearance], "2 um deep: {:?}", check(&b));
+        // Two squares turned 45 degrees that meet along a slanted edge are fine; a little deeper is not.
+        let c = 1_414_214;
+        let mut b = Board { components: vec![square_part("U1", pt(0, 0), 45.0), square_part("U2", pt(c, c), 45.0)].into_iter().map(Into::into).collect(), ..Default::default() };
+        with_gap(&mut b, "0mm");
+        assert!(kinds(&b).is_empty(), "touching at a slant: {:?}", check(&b));
+        b.components[1].placement.at = pt(c - 2000, c - 2000);
+        assert_eq!(kinds(&b), vec![Kind::ComponentClearance], "2 um deep at a slant: {:?}", check(&b));
+        // A part exactly filling a hole touches it and is clear.
+        let mut ring = tracks(&square(pt(0, 0), mm(3.0)), true);
+        ring.extend(tracks(&square(pt(0, 0), mm(1.0)), true));
+        let mut b = Board { components: vec![part("U1", pt(0, 0), ring), part("U2", pt(0, 0), tracks(&square(pt(0, 0), mm(1.0)), true))].into_iter().map(Into::into).collect(), ..Default::default() };
+        with_gap(&mut b, "0mm");
+        assert!(kinds(&b).is_empty(), "filling the hole: {:?}", check(&b));
+        b.components[1].placement.at = pt(5000, 0);
+        assert_eq!(kinds(&b), vec![Kind::ComponentClearance], "pushing out of the hole: {:?}", check(&b));
+    }
+
+    #[test]
+    fn courtyard_loops_merge_and_fall_back() {
+        // Leftover open lines make the whole courtyard fall back to its box.
+        let mut mark = tracks(&square(pt(0, 0), mm(0.1)), true);
+        let open = tracks(&[pt(mm(-2.0), mm(-2.0)), pt(mm(2.0), mm(-2.0)), pt(mm(2.0), mm(2.0)), pt(mm(-2.0), mm(2.0))], false);
+        mark.extend(open);
+        let mut b = Board { components: vec![part("U1", pt(0, 0), mark), part("U2", pt(mm(1.6), 0), small())].into_iter().map(Into::into).collect(), ..Default::default() };
+        with_gap(&mut b, "0mm");
+        assert_eq!(kinds(&b), vec![Kind::ComponentClearance], "open outline box: {:?}", check(&b));
+        // The same outline drawn twice, reversed and from another corner, is still one outline.
+        let s = square(pt(0, 0), mm(2.0));
+        let mut twice = tracks(&s, true);
+        let mut rev = s;
+        rev.reverse();
+        twice.extend(tracks(&rev, true));
+        let mut b = Board { components: vec![part("U1", pt(0, 0), twice), part("U2", pt(0, 0), small())].into_iter().map(Into::into).collect(), ..Default::default() };
+        with_gap(&mut b, "0mm");
+        assert_eq!(kinds(&b), vec![Kind::ComponentClearance], "doubled outline: {:?}", check(&b));
+        // Two loops that partly overlap are one area, not a hole where they overlap.
+        let mut overlap = tracks(&square(pt(mm(-0.5), 0), mm(1.0)), true);
+        overlap.extend(tracks(&square(pt(mm(0.5), 0), mm(1.0)), true));
+        let mut b = Board { components: vec![part("U1", pt(0, 0), overlap), part("U2", pt(0, 0), tracks(&square(pt(0, 0), mm(0.25)), true))].into_iter().map(Into::into).collect(), ..Default::default() };
+        with_gap(&mut b, "0mm");
+        assert_eq!(kinds(&b), vec![Kind::ComponentClearance], "overlapping loops: {:?}", check(&b));
+    }
+
+    #[test]
+    fn a_gap_rule_measures_plain_box_courtyards_as_before() {
+        let yard = || tracks(&square(pt(0, 0), mm(1.0)), true);
+        let mut b = Board { components: vec![part("U1", pt(0, 0), yard()), part("U2", pt(mm(2.0) + 195_000, 0), yard())].into_iter().map(Into::into).collect(), ..Default::default() };
+        with_gap(&mut b, "0.2mm");
+        let v = check(&b);
+        assert_eq!(v.iter().map(|v| v.kind).collect::<Vec<_>>(), vec![Kind::ComponentClearance]);
+        assert!(v[0].message.contains("courtyards are 0.197 mm apart"), "{}", v[0].message);
+        b.components[1].placement.at = pt(mm(2.0) + 197_000, 0);
+        assert!(kinds(&b).is_empty(), "{:?}", check(&b));
     }
 
     #[test]

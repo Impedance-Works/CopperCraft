@@ -1024,22 +1024,32 @@ fn to_polygon(sh: Vec<Contour>) -> Polygon {
 }
 
 /// The area in the board's outline loops: a loop inside another is an opening in it, and one inside
-/// that is board again, such as the boards in the frame of a panel.
-fn material(loops: Vec<Contour>) -> Shapes {
+/// that is board again, such as the boards in the frame of a panel. With `whole`, a loop is only
+/// inside another when every point of it is.
+fn material(loops: Vec<Contour>, whole: bool) -> Shapes {
     let mut by_size: Vec<(f64, geo::Bounds, Contour)> = loops.into_iter().map(|c| (geo::area(&vec![c.clone()]), geo::bounds(&c), c)).collect();
     by_size.sort_by(|a, b| b.0.total_cmp(&a.0));
     let depth: Vec<usize> = by_size.iter().map(|(size, _, c)| {
-        let around = |(of, b, o): &&(f64, geo::Bounds, Contour)| size < of && c.iter().all(|p| b.has(*p)) && c.iter().filter(|p| geo::inside(std::slice::from_ref(o), **p)).count() * 2 > c.len();
+        let around = |(of, b, o): &&(f64, geo::Bounds, Contour)| {
+            size < of && c.iter().all(|p| b.has(*p)) && if whole { c.iter().all(|p| geo::inside(std::slice::from_ref(o), *p)) } else { c.iter().filter(|p| geo::inside(std::slice::from_ref(o), **p)).count() * 2 > c.len() }
+        };
         by_size.iter().filter(around).count()
     }).collect();
     let level = |d: usize| geo::union(&by_size.iter().zip(&depth).filter(|(_, at)| **at == d).map(|(l, _)| l.2.clone()).collect::<Vec<_>>());
     (1..=depth.iter().copied().max().unwrap_or(0)).fold(level(0), |area, d| geo::op(&area, &level(d), if d % 2 == 1 { OverlayRule::Difference } else { OverlayRule::Union }))
 }
 
+/// The area that closed `rings` cover as clean rings: a ring inside another is a hole, and rings
+/// that overlap or repeat are one area.
+pub fn fill_rings(rings: &[Vec<Point>]) -> Vec<Vec<Point>> {
+    let loops = rings.iter().map(|r| geo::ring(r, true)).collect();
+    material(loops, true).into_iter().flatten().map(|c| c.into_iter().map(geo::point).collect()).collect()
+}
+
 /// The board less its cutouts, shrunk by the edge clearance.
 fn board_area(Edges { outline, cutouts }: &Edges, edge: Coord, tol: Coord) -> Shapes {
     let tolf = tol as f64;
-    let mut area = material(outline.iter().map(|l| geo::ring(l, true)).collect());
+    let mut area = material(outline.iter().map(|l| geo::ring(l, true)).collect(), false);
     let mut band: Vec<Contour> = vec![];
     for c in cutouts {
         band.push(geo::ring(c, true));
