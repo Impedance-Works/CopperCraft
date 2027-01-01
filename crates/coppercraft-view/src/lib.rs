@@ -404,6 +404,8 @@ pub struct SheetCache {
     /// count they were looked up for.
     diff_pairs: std::collections::HashMap<u64, String>,
     diff_pairs_of: Option<(coppercraft_model::Id, u64)>,
+    /// The project's parameters and names a sheet's text can show.
+    scope: Vec<coppercraft_model::Param>,
 }
 
 /// Bounds for primitives whose entire drawing stays close to their model geometry.
@@ -446,13 +448,18 @@ impl SheetCache {
         let sheet = &project.sheets[index];
         let (auto, over_on) = (SHOW_NET_COLORS.load(std::sync::atomic::Ordering::Relaxed), NET_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed));
         let over = if over_on { NET_COLOR_MAP.lock().unwrap_or_else(|e| e.into_inner()).clone() } else { Default::default() };
+        let scope = coppercraft_model::params::project_scope(project, sheet);
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (key, auto, over_on, &over, built.is_some()).hash(&mut h);
+        for p in &scope {
+            (p.name.as_str(), p.value.as_str()).hash(&mut h);
+        }
         let key = h.finish();
         if self.key == Some(key) {
             return false;
         }
         self.key = Some(key);
+        self.scope = scope;
         let drawn = built.and_then(|b| b.draw(index, sheet));
         let shown = drawn.as_ref().map_or(&**sheet, |d| &d.sheet);
         let room = sch::LabelRoom::new(shown);

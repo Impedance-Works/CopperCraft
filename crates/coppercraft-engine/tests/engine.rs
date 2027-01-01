@@ -100,6 +100,7 @@ mod same_name_footprints;
 mod save_as;
 mod select;
 mod sharing;
+mod sheet_special_texts;
 mod sheet_sync;
 mod silk_tidy;
 mod silkscreen_name;
