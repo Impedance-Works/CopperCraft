@@ -344,7 +344,9 @@ pub(super) fn sheet_items(
             sch::Kind::Component(c) => component(p, xf, c, cache.labels.get(idx).cloned().flatten().unwrap_or_else(|| sch::component_labels(c)), &sheet.system_font),
             sch::Kind::TextFrame(f) => text_frame(p, xf, f),
             sch::Kind::Image(m) => picture(p, xf, m),
-            sch::Kind::ParameterSet(ps) => parameter_set(p, xf, ps, &sheet.system_font),
+            sch::Kind::ParameterSet(ps) => {
+                parameter_set(p, xf, ps, &sheet.system_font, super::find::diff_pair_value(item, &cache.diff_pairs).as_deref());
+            }
             sch::Kind::Blanket(bl) => {
                 // Altium's look: a fine dashed outline in the blanket's own colour, a triangle at
                 // the top left, and the directive as an "i" circle on a stem with its name beside it.
@@ -354,10 +356,23 @@ pub(super) fn sheet_items(
                 let mut ring: Vec<_> = bl.points.iter().map(|q| xf.p(*q)).collect();
                 ring.extend(ring.first().copied());
                 p.extend(Shape::dashed_line(&ring, Stroke::new(w, c), dash, dash));
-                if let Some(m) = super::find::blanket_flag(bl) {
+                let value = super::find::diff_pair_value(item, &cache.diff_pairs);
+                if let Some(m) = super::find::blanket_flag(bl, value.as_deref()) {
                     p.add(Shape::closed_line(m.triangle.iter().map(|q| xf.p(*q)).collect(), Stroke::new(1.0, c.gamma_multiply(0.8))));
-                    for line in &m.lines {
-                        p.add(Shape::line(line.iter().map(|q| xf.p(*q)).collect(), Stroke::new(1.5 + glow_px(), c)));
+                    if bl.is_diff_pair() {
+                        let s = xf.stroke(look::DIFF_PAIR_W, 1.0, c);
+                        for line in &m.lines {
+                            sheet_line(p, line.iter().map(|q| xf.p(*q)), false, s);
+                        }
+                        if let Some((at, angle)) = m.diff_pair
+                            && let Some(text) = value.as_deref().filter(|_| xf.len(look::DIFF_PAIR_TEXT_H) >= 3.0)
+                        {
+                            text_in(p, xf, &look::diff_pair_font(), look::diff_pair_text_at(at, angle), text, look::DIFF_PAIR_TEXT_H, Align2::CENTER_CENTER, angle, c);
+                        }
+                    } else {
+                        for line in &m.lines {
+                            p.add(Shape::line(line.iter().map(|q| xf.p(*q)).collect(), Stroke::new(1.5 + glow_px(), c)));
+                        }
                     }
                     if let Some((at, radius)) = m.circle {
                         p.circle_stroke(xf.p(at), xf.len(radius), Stroke::new(1.5 + glow_px(), c));
@@ -551,24 +566,25 @@ pub(super) fn underline(p: &egui::Painter, xf: &Xf, f: &sch::TextFrame, line: &s
 }
 
 /// A parameter set: the "i" circle on a stem, its name and visible parameters (as printed).
-fn parameter_set(p: &egui::Painter, xf: &Xf, ps: &sch::ParameterSet, font: &sch::Font) {
+fn parameter_set(p: &egui::Painter, xf: &Xf, ps: &sch::ParameterSet, font: &sch::Font, value: Option<&str>) {
     if ps.is_diff_pair() {
-        for (i, l) in look::diff_pair(ps.at, ps.angle).iter().enumerate() {
-            p.add(Shape::line(l.iter().map(|q| xf.p(*q)).collect(), Stroke::new(if i == 0 { 1.0 } else { 1.5 } + glow_px(), rgb(DIRECTIVE))));
+        let ink = rgb(DIRECTIVE);
+        let s = xf.stroke(look::DIFF_PAIR_W, 1.0, ink);
+        for l in look::diff_pair_with(ps.at, ps.angle, value) {
+            sheet_line(p, l.iter().map(|q| xf.p(*q)), false, s);
         }
-        return;
+        if let Some(text) = value.filter(|_| xf.len(look::DIFF_PAIR_TEXT_H) >= 3.0) {
+            text_in(p, xf, &look::diff_pair_font(), look::diff_pair_text_at(ps.at, ps.angle), text, look::DIFF_PAIR_TEXT_H, Align2::CENTER_CENTER, ps.angle, ink);
+        }
+    } else {
+        let l = look::directive(ps.at, ps.angle);
+        let s = Stroke::new(1.0 + glow_px(), rgb(DIRECTIVE));
+        p.line_segment(l.stem.map(|q| xf.p(q)), s);
+        p.circle_stroke(xf.p(l.circle.0), xf.len(l.circle.1), s);
+        text_in(p, xf, &font.face, l.circle.0, "i", font.height(), Align2::CENTER_CENTER, 0.0, rgb(DIRECTIVE));
     }
-    let l = look::directive(ps.at, ps.angle);
-    let h = font.height();
-    let s = Stroke::new(1.0 + glow_px(), rgb(DIRECTIVE));
-    p.line_segment(l.stem.map(|q| xf.p(q)), s);
-    p.circle_stroke(xf.p(l.circle.0), xf.len(l.circle.1), s);
-    text_in(p, xf, &font.face, l.circle.0, "i", h, Align2::CENTER_CENTER, 0.0, rgb(DIRECTIVE));
-    let shown = ps.params.iter().filter(|q| SHOW_PARAMETERS.load(std::sync::atomic::Ordering::Relaxed) && !ps.hidden.contains(&q.name)).map(|q| format!("{}={}", q.name, q.value));
-    let mut at = l.label;
-    for line in std::iter::once(ps.name.clone()).filter(|n| !n.is_empty()).chain(shown) {
-        text_in(p, xf, &font.face, at, &line, h, align(l.anchor), 0.0, rgb(DIRECTIVE));
-        at = at - coppercraft_model::geom::pt(0, h);
+    for l in look::parameter_set_lines(ps, value, font.height(), SHOW_PARAMETERS.load(std::sync::atomic::Ordering::Relaxed)) {
+        text_in(p, xf, &font.face, l.at, &l.text, l.size, align(l.anchor), 0.0, rgb(DIRECTIVE));
     }
 }
 
