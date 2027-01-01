@@ -274,14 +274,16 @@ pub(super) fn left_off(b: &pcb::Board, wiring: &[usize], lands: &[&Port], but: &
     lost.chain(on).max_by(|p, q| far.distance(*p).total_cmp(&far.distance(*q)))
 }
 
-cmd!(PCB_DRAG, "pcb.drag", "Drag", "Move `items` (or the selection) by dx, dy keeping connections: track ends of the same net and layer on moved pads, vias and tracks follow, as do arcs and a via in a moved pad, and ends of picked tracks on copper that stays get a piece to where they went, whatever order the items were picked in. One track alone slides square to itself: its neighbours stretch and shrink along their own lines, one that is used up makes way for a straight piece to the pad at 45 degrees to the dragged track, and whatever is joined to it stays joined. A rounded corner at its end (an arc between it and one other track, smooth at both) moves along that track and keeps its radius, or gets a smaller one before it stops the drag; `round_corners` says so. The track beside it that is the other half of its differential pair moves with it, the gap and widths kept, unless `pair` is false; length matching bumps (where one half goes round while the other runs straight on) move along whole; dragging a crest of a coupled U-shaped bump moves both crests' heights together with their feet fixed, and `length_delta` gives each dragged net's length change in nm. Such a drag ends for both halves at the first via, pad or branch on either, and stops short where a corner reaches a bump. Unless `mode` is \"ignore\", a drag of one track or of parts of a pair also stops short where it would come too close to other copper or narrow the gap of the pair; `note` says why. A drag that moves nothing says why in `note` too. With `mode` \"shove\" (Push Obstacles) other nets' tracks and vias in the way are pushed aside ahead of the drag, keeping the clearance rules; the drag is refused, naming it, when a pad, a part or the board edge is in the way, or when dragged tracks and vias of different nets would end up too close to each other and there is no way round. Dragging a part also moves its designator, when that was clear before and now lies on another part or on pads, to a clear spot beside the part, keeping its size and reading direction, unless it was placed by hand; one already crowded, or with no clear spot, stays where it is.", edits: true,
+cmd!(PCB_DRAG, "pcb.drag", "Drag", "Move `items` (or the selection) by dx, dy keeping connections: track ends of the same net and layer on moved pads, vias and tracks follow, as do arcs and a via in a moved pad, and ends of picked tracks on copper that stays get a piece to where they went, whatever order the items were picked in; a track left with both ends at one point goes, unless it was a dot before the drag. One track alone slides square to itself: its neighbours stretch and shrink along their own lines, one that is used up makes way for a straight piece to the pad at 45 degrees to the dragged track, and whatever is joined to it stays joined. A rounded corner at its end (an arc between it and one other track, smooth at both) moves along that track and keeps its radius, or gets a smaller one before it stops the drag; `round_corners` says so. The track beside it that is the other half of its differential pair moves with it, the gap and widths kept, unless `pair` is false; length matching bumps (where one half goes round while the other runs straight on) move along whole; dragging a crest of a coupled U-shaped bump moves both crests' heights together with their feet fixed, and `length_delta` gives each dragged net's length change in nm. Such a drag ends for both halves at the first via, pad or branch on either, and stops short where a corner reaches a bump. Unless `mode` is \"ignore\", a drag of one track or of parts of a pair also stops short where it would come too close to other copper or narrow the gap of the pair; `note` says why. A drag that moves nothing says why in `note` too. With `mode` \"shove\" (Push Obstacles) other nets' tracks and vias in the way are pushed aside ahead of the drag, keeping the clearance rules; the drag is refused, naming it, when a pad, a part or the board edge is in the way, or when dragged tracks and vias of different nets would end up too close to each other and there is no way round. Dragging a part also moves its designator, when that was clear before and now lies on another part or on pads, to a clear spot beside the part, keeping its size and reading direction, unless it was placed by hand; one already crowded, or with no clear spot, stays where it is.", edits: true,
     example: json!({"dx": "0.5mm", "dy": 0}),
     run: |s, v| {
         let a: DragArgs = params("pcb.drag", v)?;
         let d = pt(a.dx.0, a.dy.0);
-        let items = super::bare::with_openings(s, targets(s, a.t)?);
+        let mut items = super::bare::with_openings(s, targets(s, a.t)?);
+        items.sort_by_key(|i| pick_key(*i));
         let boards: std::collections::BTreeSet<usize> = items.iter().filter_map(|i| if let Sel::Board { board, .. } = i { Some(*board) } else { None }).collect();
         let before: Vec<_> = if a.mode == Some(coppercraft_route::Mode::Shove) { boards.iter().filter_map(|&b| Some((b, s.project.boards.get(b)?.clone()))).collect() } else { vec![] };
+        let had: Vec<_> = boards.iter().filter_map(|&bi| Some((bi, dots(s.project.boards.get(bi)?)))).collect();
         use super::drag_track::Check;
         let check = match a.mode {
             Some(coppercraft_route::Mode::Ignore) => Check::No,
@@ -313,6 +315,9 @@ cmd!(PCB_DRAG, "pcb.drag", "Drag", "Move `items` (or the selection) by dx, dy ke
         }
         for (board, moved) in parts {
             super::silk::clear_crowded(board_mut(s, board)?, &moved);
+        }
+        if d != Point::ZERO && out["moved"].as_u64() != Some(0) {
+            tidy_empty(s, &had);
         }
         Ok(out)
     });
@@ -372,6 +377,32 @@ fn drag_beside(s: &mut Session, items: &[Sel], d: Point, pairs: &super::drag_tra
     Ok(None)
 }
 
+/// A stable place in the pick order, so the same picks drag alike whatever their order.
+fn pick_key(i: Sel) -> (u8, usize, u64, u64) {
+    match i {
+        Sel::Board { board, id } => (0, board, id, 0),
+        Sel::Part { board, id, item } => (1, board, id, item),
+        Sel::Sheet { sheet, id } => (2, sheet, id, 0),
+    }
+}
+
+/// The zero-length tracks of `b`.
+pub(super) fn dots(b: &pcb::Board) -> std::collections::HashSet<Id> {
+    b.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Track { a, b, .. } if a == b)).map(|i| i.id).collect()
+}
+
+/// Remove the tracks the drag left with both ends at one point. A dot of copper that was there
+/// before is someone's, and stays, moved or not.
+fn tidy_empty(s: &mut Session, had: &[(usize, std::collections::HashSet<Id>)]) {
+    for (bi, had) in had {
+        let Some(b) = s.project.boards.get_mut(*bi) else { continue };
+        let made: std::collections::HashSet<_> = dots(b).difference(had).copied().collect();
+        if !made.is_empty() {
+            b.items.retain(|i| !made.contains(&i.id));
+        }
+    }
+}
+
 /// Drag board `items` by `d`, keeping connections.
 fn drag_board(s: &mut Session, items: &[Sel], d: Point, pair: bool, check: super::drag_track::Check) -> Result<serde_json::Value> {
     if items.iter().any(|i| matches!(i, Sel::Sheet { .. })) {
@@ -379,21 +410,13 @@ fn drag_board(s: &mut Session, items: &[Sel], d: Point, pair: bool, check: super
     }
     // Picked in any order is the same drag.
     let mut order = items.to_vec();
-    order.sort_by_key(|i| match *i {
-        Sel::Board { board, id } => (0, board, id, 0),
-        Sel::Part { board, id, item } => (1, board, id, item),
-        Sel::Sheet { sheet, id } => (2, sheet, id, 0),
-    });
+    order.sort_by_key(|i| pick_key(*i));
     let items = order.as_slice();
     // Looked up once: that takes a while on a board of many nets.
     let pairs = match items {
         [Sel::Board { board, .. }] | [Sel::Board { board, .. }, _] if pair => s.project.boards.get(*board).map(|b| super::drag_track::Pairs::of(b)).unwrap_or_default(),
         _ => super::drag_track::Pairs::default(),
     };
-    // Zero length tracks that were there before are not this drag's to remove.
-    let boards: std::collections::BTreeSet<usize> = items.iter().filter_map(|i| i.board()).collect();
-    let empty = |b: &pcb::Board| b.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Track { a, b, .. } if a == b)).map(|i| i.id).collect::<std::collections::HashSet<_>>();
-    let had: Vec<_> = boards.iter().filter_map(|&bi| Some((bi, empty(s.project.boards.get(bi)?)))).collect();
     let mut out = drag_beside(s, items, d, &pairs, check)?;
     if out.is_none()
         && !pairs.is_empty()
@@ -405,20 +428,10 @@ fn drag_board(s: &mut Session, items: &[Sel], d: Point, pair: bool, check: super
     {
         out = Some(found);
     }
-    let out = match out {
-        Some(out) => out,
-        None => drag_all(s, items, d)?,
-    };
-    if d != Point::ZERO && out["moved"].as_u64() != Some(0) {
-        for (bi, had) in &had {
-            let Some(b) = s.project.boards.get_mut(*bi) else { continue };
-            let made: std::collections::HashSet<_> = empty(b).difference(had).copied().collect();
-            if !made.is_empty() {
-                b.items.retain(|i| !made.contains(&i.id));
-            }
-        }
+    match out {
+        Some(out) => Ok(out),
+        None => drag_all(s, items, d),
     }
-    Ok(out)
 }
 
 /// Move all of `items` by `d`, what is joined to them following.
@@ -1473,6 +1486,22 @@ mod board_tests {
         let r = s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": a}, {"in": "board", "board": 0, "id": b}], "dx": 0, "dy": "5mm"})).unwrap();
         let zero = s.project.boards[0].items.iter().filter(|i| matches!(i.kind, pcb::Kind::Track { a, b, .. } if a == b)).count();
         assert_eq!(zero, 0, "{r}");
+    }
+
+    #[test]
+    fn a_picked_dot_of_copper_moves_with_the_drag() {
+        let mut s = board();
+        let a = line(&mut s, 0, (0, 0), (5 * MM, 0), "A");
+        let dot = line(&mut s, 0, (20 * MM, 0), (25 * MM, 0), "B");
+        for i in &mut s.project.boards[0].items {
+            if i.id == Id(dot) && let pcb::Kind::Track { a, b, .. } = &mut i.kind {
+                *b = *a;
+            }
+        }
+        let r = s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": a}, {"in": "board", "board": 0, "id": dot}], "dx": 0, "dy": "2mm"})).unwrap();
+        assert!(r["moved"].as_u64() > Some(0), "{r}");
+        let at = s.project.boards[0].items.iter().find(|i| i.id == Id(dot)).map(|i| i.kind.clone());
+        assert!(matches!(at, Some(pcb::Kind::Track { a, b, .. }) if a == b && a == pt(20 * MM, 2 * MM)), "a dot moves and stays: {at:?}");
     }
 
     #[test]
