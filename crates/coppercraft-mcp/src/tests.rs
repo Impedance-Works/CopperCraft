@@ -390,6 +390,15 @@ fn the_guides_are_short_and_the_first_one_names_the_rest() {
     }
 }
 
+/// A rename keeps every net number, so it is written with a warning for constraints and
+/// xSignal classes still on the old name; a delete or move is refused.
+#[test]
+fn the_exchange_guide_tells_a_net_rename_from_a_refused_net_change() {
+    let g = guide("exchange").expect("the exchange guide");
+    assert!(g.contains("A net deleted or moved in the list is refused"), "the guide calls a rename refused");
+    assert!(g.contains("A renamed net is written, and `warnings` names the constraints or xSignal classes that still use the old name"), "the guide does not say a rename warns");
+}
+
 #[test]
 fn skill_reference_gives_a_section_or_searches() {
     let mut t = CoppercraftTools::new(coppercraft_engine::session());
