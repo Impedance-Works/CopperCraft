@@ -295,9 +295,11 @@ impl Shell {
         };
         let mut close = false;
         let mut go: Option<(&str, usize)> = None;
+        let undo_key = self.keys.shortcut_or("edit.undo", self.context(), "Ctrl+Z");
+        let redo_key = self.keys.shortcut_or("edit.redo", self.context(), "Ctrl+Y");
         let shown = Popup { id: "undo_history", title: "Undo History", subtitle: "", size: Size::Medium }.show(ctx, |ui, part| match part {
             Part::Body => {
-                ui.weak("Click a step to go back to just after it. Ctrl+Z undoes one, Ctrl+Y redoes one.");
+                ui.weak(format!("Click a step to go back to just after it. {undo_key} undoes one, {redo_key} redoes one."));
                 ui.separator();
                 egui::ScrollArea::vertical().max_height(ui.available_height()).auto_shrink([false, false]).show(ui, |ui| {
                     if ui.selectable_label(undo.is_empty(), "Opened").on_hover_text("Undo everything").clicked() && !undo.is_empty() {

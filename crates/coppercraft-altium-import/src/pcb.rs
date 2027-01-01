@@ -10,8 +10,8 @@ use coppercraft_model::flip::Flip;
 use coppercraft_model::geom::{Arc, BoardPlacement, Coord, Placement, Point, Polygon, pt};
 use coppercraft_model::pcb::*;
 use coppercraft_model::{Id, Param, Project};
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, HashMap};
 
 pub(crate) fn nm(v: i32) -> Coord {
     ap::units_to_nm(v)
@@ -300,6 +300,8 @@ pub(crate) fn numbered_edges(r: &PropRecord) -> Vec<(usize, Edge)> {
     let n = r.pairs().iter().filter(|(k, _)| k.strip_prefix("VX").is_some_and(|d| !d.is_empty() && d.bytes().all(|c| c.is_ascii_digit()))).count();
     let r = r.values();
     let at = |i: usize| -> Option<Point> { Some(pt(len(r.get(&format!("VX{i}")))?, len(r.get(&format!("VY{i}")))?)) };
+    // Altium repeats the first vertex at the end of an outline; that closing point is no edge.
+    let trailing = n > 1 && r.get(&format!("KIND{}", n - 1)).and_then(|k| k.trim().parse::<i64>().ok()) != Some(1) && at(0).zip(at(n - 1)).is_some_and(|(a, b)| a == b);
     let mut out = vec![];
     for i in 0..n {
         let (Some(a), Some(b)) = (at(i), at((i + 1) % n)) else { continue };
@@ -314,7 +316,7 @@ pub(crate) fn numbered_edges(r: &PropRecord) -> Vec<(usize, Edge)> {
                 continue;
             }
         }
-        if a != b {
+        if !(trailing && i == n - 1) {
             out.push((i, Edge::Line { a, b }));
         }
     }
@@ -328,8 +330,8 @@ pub(crate) fn is_cutout(r: &ap::Region) -> bool {
 
 /// The Regions6 records of the board's cutouts, in the order the import has them.
 pub(crate) fn cutouts(d: &PcbDoc) -> Vec<usize> {
-    let pours = d.polygons().len();
-    d.regions().iter().enumerate().filter(|(_, r)| is_cutout(r) && r.polygon().is_none_or(|p| usize::from(p) >= pours) && region_polygon(r).outline.len() >= 3).map(|(i, _)| i).collect()
+    let (pours, comps) = (d.polygons().len(), d.components().len());
+    d.regions().iter().enumerate().filter(|(_, r)| is_cutout(r) && owner(r.component(), comps).is_none() && r.polygon().is_none_or(|p| usize::from(p) >= pours) && region_polygon(r, false).outline.len() >= 3).map(|(i, _)| i).collect()
 }
 
 /// An edge chain as points, arcs flattened to 1 um.
@@ -372,8 +374,89 @@ pub(crate) fn polygon_codes(name: &str) -> String {
     name.encode_utf16().map(|c| c.to_string()).collect::<Vec<_>>().join(",")
 }
 
-fn region_polygon(r: &ap::Region) -> Polygon {
-    Polygon { outline: ring(&r.outline(false)), holes: r.holes(false).unwrap_or_default().iter().map(|h| ring(h)).filter(|h| h.len() > 2).collect() }
+fn region_polygon(r: &ap::Region, shape_based: bool) -> Polygon {
+    if shape_based {
+        shape_polygon(r)
+    } else {
+        Polygon { outline: ring(&r.outline(false)), holes: r.holes(false).unwrap_or_default().iter().map(|h| ring(h)).filter(|h| h.len() > 2).collect() }
+    }
+}
+
+fn shape_polygon(r: &ap::Region) -> Polygon {
+    let mut outline = shape_ring(r);
+    if outline.len() > 1 && outline.first() == outline.last() {
+        outline.pop();
+    }
+    Polygon { outline, holes: r.holes(true).unwrap_or_default().iter().map(|h| ring(h)).filter(|h| h.len() > 2).collect() }
+}
+
+/// The outline of a ShapeBasedRegions6 record, its arcs flattened to 10 degree chords in nm.
+fn shape_ring(r: &ap::Region) -> Vec<Point> {
+    let sv = r.shape_outline();
+    let n = sv.len().saturating_sub(1);
+    let at = |x: f64, y: f64| pt(ap::units::units_f_to_nm(x).round() as Coord, ap::units::units_f_to_nm(y).round() as Coord);
+    let mut out = vec![];
+    for (i, v) in sv.iter().take(n).enumerate() {
+        out.push(at(f64::from(v.x), f64::from(v.y)));
+        if !v.is_round || v.radius <= 0 {
+            continue;
+        }
+        let next = sv[(i + 1) % n];
+        let (cx, cy, rad) = (f64::from(v.cx), f64::from(v.cy), f64::from(v.radius));
+        let angle = |x: f64, y: f64| (y - cy).atan2(x - cx).to_degrees();
+        let (from, to) = (angle(f64::from(v.x), f64::from(v.y)), angle(f64::from(next.x), f64::from(next.y)));
+        let ccw = (from - v.start_angle).rem_euclid(360.0).min((v.start_angle - from).rem_euclid(360.0)) <= (from - v.end_angle).rem_euclid(360.0).min((v.end_angle - from).rem_euclid(360.0));
+        let sweep = if ccw { (to - from).rem_euclid(360.0) } else { -(from - to).rem_euclid(360.0) };
+        let sweep = if sweep == 0.0 && v.x == next.x && v.y == next.y { if ccw { 360.0 } else { -360.0 } } else { sweep };
+        let steps = (sweep.abs() / 10.0).ceil().max(1.0) as usize;
+        for k in 1..steps {
+            let t = (from + sweep * k as f64 / steps as f64).to_radians();
+            out.push(at(cx + rad * t.cos(), cy + rad * t.sin()));
+        }
+    }
+    out.dedup();
+    out
+}
+
+/// Every region record, from Regions6 and, from [`SHAPE_POUR_REV`], from ShapeBasedRegions6 those
+/// that have no Regions6 twin.
+fn region_records(d: &PcbDoc, rev: u32) -> Vec<(&ap::Region, bool, &'static str, usize)> {
+    let regions = d.regions();
+    let mut out: Vec<_> = regions.iter().enumerate().map(|(i, r)| (r, false, "Regions6", i)).collect();
+    if rev < SHAPE_POUR_REV {
+        return out;
+    }
+    let shapes = d.shape_regions();
+    let mut used = vec![false; shapes.len()];
+    for r in regions {
+        let Some(at) = r.start(false) else { continue };
+        let like = |s: &ap::Region| {
+            s.start(true).is_some_and(|v| (v.x - at.x).abs() < 20.0 && (v.y - at.y).abs() < 20.0)
+                && (s.component(), s.polygon(), s.layer_id(), s.kind()) == (r.component(), r.polygon(), r.layer_id(), r.kind())
+                && is_cutout(s) == is_cutout(r)
+        };
+        if let Some((k, _)) = shapes.iter().enumerate().find(|(k, s)| !used[*k] && like(s)) {
+            used[k] = true;
+        }
+    }
+    out.extend(shapes.iter().enumerate().filter(|(k, _)| !used[*k]).map(|(k, r)| (r, true, "ShapeBasedRegions6", k)));
+    out
+}
+
+/// The area a stroke primitive covers, its width counted as half on each side.
+fn stroke_polygon(kind: &Kind) -> Option<Polygon> {
+    let mut rings = coppercraft_model::outline::item_rings(kind, 0)?.into_iter().filter(|r| r.len() >= 3);
+    let outline = rings.next()?;
+    Some(Polygon { outline, holes: rings.collect() })
+}
+
+/// Keep the area of a primitive that belongs to polygon `pi`, as part of its hatched copper.
+fn add_hatch(hatch: &mut BTreeMap<u16, Vec<(Layer, Polygon)>>, pi: u16, layer: Layer, kind: &Kind) {
+    if layer.is_copper()
+        && let Some(poly) = stroke_polygon(kind)
+    {
+        hatch.entry(pi).or_default().push((layer, poly));
+    }
 }
 
 /// What Altium poured for polygon `i` where the import keeps no fill: its hatch lines, at their
@@ -383,9 +466,9 @@ pub(crate) fn unread_copper(d: &PcbDoc, i: usize) -> Vec<Polygon> {
     let mine = |q: Option<u16>| q.map(usize::from) == Some(i);
     let tracks = d.tracks().iter().filter(|t| mine(t.polygon())).map(|t| Kind::Track { layer: Layer::Copper(0), a: p(t.x1(), t.y1()), b: p(t.x2(), t.y2()), width: nm(t.width()) });
     let arcs = d.arcs().iter().filter(|a| mine(a.polygon())).map(|a| Kind::Arc { layer: Layer::Copper(0), arc: Arc::from_angles(p(a.cx(), a.cy()), nm(a.radius()), a.start_angle(), a.end_angle()), width: nm(a.width()) });
-    let lines = tracks.chain(arcs).filter_map(|k| coppercraft_model::outline::item_rings(&k, 0)).flatten();
-    let shapes = d.shape_regions().iter().filter(|r| mine(r.polygon())).map(|r| ring(&r.outline(true)));
-    lines.chain(shapes).filter(|r| r.len() >= 3).map(Polygon::new).collect()
+    let mut out: Vec<Polygon> = tracks.chain(arcs).filter_map(|k| coppercraft_model::outline::item_rings(&k, 0)).flatten().filter(|r| r.len() >= 3).map(Polygon::new).collect();
+    out.extend(d.shape_regions().iter().filter(|r| mine(r.polygon())).map(shape_polygon).filter(|p| p.outline.len() >= 3));
+    out
 }
 
 /// The farthest a corner may be from the origin: 10 m, in nm.
@@ -438,12 +521,22 @@ pub(crate) fn damaged(file: &str, d: &PcbDoc) -> Option<crate::Error> {
 /// part's side ([`coppercraft_model::pcb::VIA_REV`]); 8 reads keepouts on copper layers;
 /// 9 reads solder mask openings ([`MASK_REV`]); 10: see [`NAMES_REV`]; 11: see [`PART_NAMES_REV`];
 /// 12: see [`SPLIT_REV`], [`HIGH_REV`] and [`TENT_REV`]; 13: see [`PADS_REV`]; 14: see [`ISLANDS_REV`];
-/// 15: see [`OWN_REV`]; 16: see [`crate::TUNING_REV`]; 17: see [`DIMENSION_REV`]; 19: see
-/// [`CHANNEL_REV`].
+/// 15: see [`OWN_REV`]; 16: see [`crate::TUNING_REV`]; 17: see [`DIMENSION_REV`];
+/// 18: see [`KEEPOUT_ARC_REV`]; 19 to 21 and 24 are changes not merged here yet; 22: see [`PART_PARAMS_REV`];
+/// 23: see [`SHAPE_POUR_REV`]; 25: see [`CHANNEL_REV`].
 pub(crate) const BOARD_REV: u32 = CHANNEL_REV;
 /// The [`BOARD_REV`] from which a part whose record holds its sheet's name has its channel's
-/// ([`coppercraft_connect::channels::name_board`]). 18 is taken by another change.
-pub(crate) const CHANNEL_REV: u32 = DIMENSION_REV + 2;
+/// ([`coppercraft_connect::channels::name_board`]).
+pub(crate) const CHANNEL_REV: u32 = 25;
+/// The [`BOARD_REV`] from which copper of pours stored only as shape based regions, and of
+/// hatched polygons, is read.
+pub const SHAPE_POUR_REV: u32 = 23;
+/// The [`BOARD_REV`] from which a part's parameters other than Comment and Description are read
+/// from PrimitiveParameters.
+pub const PART_PARAMS_REV: u32 = 22;
+/// The [`BOARD_REV`] from which a keepout arc on copper is read with room for its chords, so a
+/// chord never cuts into the true arc.
+pub const KEEPOUT_ARC_REV: u32 = DIMENSION_REV + 1;
 /// The [`BOARD_REV`] from which dimensions are read.
 pub const DIMENSION_REV: u32 = crate::TUNING_REV + 1;
 /// The [`BOARD_REV`] from which a board says which tracks have settings of their own in the file;
@@ -511,7 +604,8 @@ pub(crate) fn stack_rows(d: &PcbDoc, cx: &Ctx) -> StackRead {
         let r = at.map(|i| &file.rows[i]);
         let mask = r.filter(|_| kind == StackKind::SolderMask);
         let thickness = if kind == StackKind::SolderMask { thick(out, r, name, 10_000) } else { 0 };
-        let l = StackLayer { layer: Some(cx.layer(al)), name: name.into(), kind, thickness, material: mask.and_then(|r| r.material.value.clone()).unwrap_or_default(), dielectric_constant: mask.and_then(|r| r.constant.value), ply: None, altium: None };
+        let old = || -> Option<String> { d.board()?.get(&format!("LAYER{}NAME", al.id()?)).map(|v| v.trim().to_string()).filter(|s| !s.is_empty()) };
+        let l = StackLayer { layer: Some(cx.layer(al)), name: r.and_then(|r| r.name.value.clone()).or_else(old).unwrap_or_else(|| name.into()), kind, thickness, material: mask.and_then(|r| r.material.value.clone()).unwrap_or_default(), dielectric_constant: mask.and_then(|r| r.constant.value), ply: None, altium: None };
         out.push(l, at);
     };
     side(&mut out, AL::TopOverlay, "Top Overlay", StackKind::Overlay);
@@ -674,6 +768,35 @@ pub(crate) fn write_layer_pairs(r: &mut PropRecord, b: &Board) {
     }
 }
 
+/// The names the board gives its mechanical layers, where they are not their usual ones.
+fn mechanical_names(d: &PcbDoc) -> BTreeMap<u8, String> {
+    let mut out = BTreeMap::new();
+    let Some(r) = d.board() else { return out };
+    for (prefix, sep) in [("V9_STACK_LAYER", "_"), ("LAYER_V8_", "")] {
+        let mut found = BTreeMap::new();
+        for i in 0.. {
+            let Some(id) = r.get(&format!("{prefix}{i}{sep}LAYERID")) else { break };
+            if let Ok(v) = id.trim().parse::<u32>()
+                && v & 0xFFFF_0000 == 0x0102_0000
+                && let Some(name) = r.get(&format!("{prefix}{i}{sep}NAME")).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+            {
+                found.insert((v & 0xFF) as u8, name);
+            }
+        }
+        if !found.is_empty() {
+            out = found;
+            break;
+        }
+    }
+    for n in 1..=16u8 {
+        if let Some(name) = r.get(&format!("LAYER{}NAME", 56 + n)).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            out.entry(n).or_insert(name);
+        }
+    }
+    out.retain(|n, name| (1..=32).contains(n) && *name != AL::Mechanical(*n).name());
+    out
+}
+
 /// What the board calls each part: the text of its designator. On a repeated sheet that is the
 /// channel's own name (J15A), and `SOURCEDESIGNATOR` is the one on the sheet (J15).
 pub(crate) fn names(d: &PcbDoc) -> Vec<Option<String>> {
@@ -701,7 +824,7 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
 /// and no pour has its hash. All else is the same.
 pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<String>, rev: u32, layer_pairs: Vec<(u8, u8)>) -> (Board, Vec<Id>) {
     let cx = Ctx { high: rev >= HIGH_REV, ..Ctx::new(file, d, &layer_pairs) };
-    let mut b = Board { id: id(project), name: crate::base_name(file).trim_end_matches(".PcbDoc").trim_end_matches(".pcbdoc").into(), file: file.into(), stack: stack(d, &cx, warnings), layer_pairs, imported: BOARD_REV, ..Default::default() };
+    let mut b = Board { id: id(project), name: crate::base_name(file).trim_end_matches(".PcbDoc").trim_end_matches(".pcbdoc").into(), file: file.into(), stack: stack(d, &cx, warnings), layer_pairs, mechanical_names: mechanical_names(d), imported: BOARD_REV, ..Default::default() };
 
     let waived = d.compound.stream("/WaivedViolations/Header").and_then(|h| Some(u32::from_le_bytes(h.get(..4)?.try_into().ok()?))).unwrap_or(0);
     if waived > 0 {
@@ -806,7 +929,9 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         Some(c) if frames[c].pl.mirror => cx.flip(l),
         _ => l,
     };
-    let kept = |kind: Kind, flagged: bool| crate::keepout::read(kind, flagged && rev >= crate::keepout::KEEPOUT_REV);
+    let kept = |kind: Kind, flagged: bool| crate::keepout::read(kind, flagged && rev >= crate::keepout::KEEPOUT_REV, rev >= KEEPOUT_ARC_REV);
+    // The copper of a hatched polygon is its hatching tracks and arcs, with their widths.
+    let mut hatch: BTreeMap<u16, Vec<(Layer, Polygon)>> = BTreeMap::new();
 
     for (i, t) in d.tracks().iter().enumerate() {
         let comp = owner(t.component(), n);
@@ -816,14 +941,22 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
             None => (a, bb),
         };
         let layer = side(comp, cx.of(t));
-        put(&mut b, project, comp, "Tracks6", i, net(t.net()), kept(Kind::Track { layer, a, b: bb, width: nm(t.width()) }, t.is_keepout()));
+        let raw = Kind::Track { layer, a, b: bb, width: nm(t.width()) };
+        if rev >= SHAPE_POUR_REV && let Some(pi) = t.polygon() {
+            add_hatch(&mut hatch, pi, layer, &raw);
+        }
+        put(&mut b, project, comp, "Tracks6", i, net(t.net()), kept(raw, t.is_keepout()));
     }
     for (i, t) in d.arcs().iter().enumerate() {
         let comp = owner(t.component(), n);
         let arc = Arc::from_angles(p(t.cx(), t.cy()), nm(t.radius()), t.start_angle(), t.end_angle());
         let arc = comp.map_or(arc, |c| frames[c].arc(arc));
         let layer = side(comp, cx.of(t));
-        put(&mut b, project, comp, "Arcs6", i, net(t.net()), kept(Kind::Arc { layer, arc, width: nm(t.width()) }, t.is_keepout()));
+        let raw = Kind::Arc { layer, arc, width: nm(t.width()) };
+        if rev >= SHAPE_POUR_REV && let Some(pi) = t.polygon() {
+            add_hatch(&mut hatch, pi, layer, &raw);
+        }
+        put(&mut b, project, comp, "Arcs6", i, net(t.net()), kept(raw, t.is_keepout()));
     }
     for (i, v) in d.vias().iter().enumerate() {
         let comp = owner(v.component(), n);
@@ -912,7 +1045,10 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
                 if rec.get_bool("NAMEON") == Some(false) {
                     continue;
                 }
-                text = b.components[c].designator.clone();
+                // A special string such as .Designator is kept as it was typed.
+                if !text.starts_with('.') {
+                    text = b.components[c].designator.clone();
+                }
             }
             if is_comment {
                 b.components[c].params.insert(0, Param { name: "Comment".into(), value: text.clone() });
@@ -939,8 +1075,8 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
     let on: Vec<Option<Layer>> = polys.iter().map(|pr| pr.get("LAYER").and_then(|l| AL::from_v7_name(&l)).map(|l| cx.layer(l)).filter(|l| l.is_copper())).collect();
     let mut fills: Vec<Vec<Polygon>> = vec![vec![]; polys.len()];
     let mut kept = vec![false; polys.len()];
-    for (i, r) in d.regions().iter().enumerate() {
-        let poly = region_polygon(r);
+    for (r, shape_based, stream, idx) in region_records(d, rev) {
+        let poly = region_polygon(r, shape_based);
         if poly.outline.len() < 3 {
             continue;
         }
@@ -960,18 +1096,22 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
             1 => RegionKind::Cutout,
             _ => RegionKind::KeepOut,
         };
-        if kind == RegionKind::BoardCutout {
-            let o = &poly.outline;
-            b.cutouts.push((0..o.len()).map(|k| Edge::Line { a: o[k], b: o[(k + 1) % o.len()] }).collect());
-            continue;
-        }
         let comp = owner(r.component(), n);
         let poly = match comp {
             Some(c) => Polygon { outline: poly.outline.iter().map(|q| frames[c].p(*q)).collect(), holes: poly.holes.iter().map(|h| h.iter().map(|q| frames[c].p(*q)).collect()).collect() },
             None => poly,
         };
         let layer = side(comp, layer);
-        put(&mut b, project, comp, "Regions6", i, net(r.net()), Kind::Region { layer, polygon: poly, kind });
+        if kind == RegionKind::BoardCutout {
+            if comp.is_some() {
+                put(&mut b, project, comp, stream, idx, net(r.net()), Kind::Region { layer, polygon: poly, kind });
+            } else {
+                let o = &poly.outline;
+                b.cutouts.push((0..o.len()).map(|k| Edge::Line { a: o[k], b: o[(k + 1) % o.len()] }).collect());
+            }
+            continue;
+        }
+        put(&mut b, project, comp, stream, idx, net(r.net()), Kind::Region { layer, polygon: poly, kind });
     }
     b.keepout_kinds = crate::keepout::kinds(d, &b);
     b.own_settings = crate::mask::own_settings(d, &b);
@@ -988,6 +1128,17 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         let netid = pr.get_i64("NET").and_then(|v| u32::try_from(v).ok()).filter(|&v| (v as usize) < b.nets.len()).map(NetId);
         let outline = edge_points(&outline_edges(pr));
         let shelved = pr.get_bool("SHELVED") == Some(true);
+        let fill: Vec<Polygon> = if shelved {
+            vec![]
+        } else if !fill.is_empty() {
+            fill
+        } else if rev >= SHAPE_POUR_REV
+            && let Some(v) = u16::try_from(i).ok().and_then(|k| hatch.get(&k)).filter(|v| !v.is_empty())
+        {
+            v.iter().filter(|(l, _)| *l == layer).map(|(_, p)| p.clone()).collect()
+        } else {
+            vec![]
+        };
         let pour = Pour {
             name,
             layer,
@@ -996,7 +1147,7 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
             order: pour_order(pr, i),
             remove_islands: pr.get_bool("REMOVEDEAD").unwrap_or(true),
             settings: if rev >= ISLANDS_REV { PourSettings { remove_dead: netid.is_none() && pr.get_bool("REMOVEDEAD") == Some(true), min_island: smallest_island(pr), ..pour_settings(pr) } } else { pour_settings(pr) },
-            fill: if shelved { Default::default() } else { fill.into() },
+            fill: fill.into(),
             poured: 0,
         };
         warnings.extend(pour_not_kept(pr).map(|w| format!("{file}: polygon {} {w}", pour.name)));
@@ -1013,6 +1164,7 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         if rev >= TENT_REV {
             warnings.extend(crate::mask::tent_by_rule(d, &mut b).map(|w| format!("{file}: {w}")));
         }
+        crate::mask::rule_mask_not_manual(&mut b);
         warnings.extend(crate::mask::keep_worked_out(d, &mut b).map(|w| format!("{file}: {w}")));
         let (bare, lost) = crate::mask::left_bare(d, &b);
         for (comp, i, netid, kind) in bare {
@@ -1023,7 +1175,57 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
     if rev >= crate::TUNING_REV {
         crate::tuning::read(d, &mut b, project, file, warnings);
     }
+    if rev >= PART_PARAMS_REV {
+        read_primitive_parameters(d, &mut b);
+    }
     (b, made)
+}
+
+/// The part a list of PrimitiveParameters names: by its number when it exists, else by its unique
+/// id or the last part of the source unique id.
+pub(crate) fn primitive_part(head: &PropRecord, comps: &[PropRecord]) -> Option<usize> {
+    let id = head.get("PRIMITIVEID");
+    head.get("ID").and_then(|v| v.strip_prefix("Component#")?.trim().parse::<usize>().ok())
+        .filter(|&k| k < comps.len())
+        .or_else(|| id.as_deref().and_then(|id| comps.iter().position(|c| c.get("UNIQUEID").is_some_and(|u| u == id))))
+        .or_else(|| id.as_deref().and_then(|id| comps.iter().position(|c| c.get("SOURCEUNIQUEID").is_some_and(|s| s.rsplit('\\').next() == Some(id)))))
+}
+
+/// The parameters of each footprint that its record and texts do not carry, from
+/// PrimitiveParameters: a list for a part names its unique id, and sometimes its number too.
+fn read_primitive_parameters(d: &PcbDoc, b: &mut Board) {
+    let Some(ap::Data::Props(r)) = d.streams.get("PrimitiveParameters") else { return };
+    let raw = d.components();
+    let mut items = r.items.iter();
+    while let Some(head) = items.next() {
+        let n = head.get_i64("COUNT").unwrap_or(0).max(0) as usize;
+        let k = primitive_part(head, raw).filter(|&k| k < b.components.len());
+        for p in items.by_ref().take(n) {
+            let Some(k) = k else { continue };
+            let (Some(name), Some(value)) = (p.get("NAME"), p.get("VALUE")) else { continue };
+            if name.is_empty() || b.components[k].params.iter().any(|q| q.name.eq_ignore_ascii_case(&name)) {
+                continue;
+            }
+            b.components[k].params.push(Param { name, value });
+        }
+    }
+}
+
+/// Give `was`, a board imported before `.Designator` was kept as typed, the footprint text
+/// `fresh` has where `was` holds the designator the older import made of it: no edit made here.
+pub fn board_specials(was: &mut Board, fresh: &Board) {
+    let items: HashMap<(&str, u32), &Item> = fresh.components.iter().flat_map(|c| &c.footprint.items).filter_map(|i| { let o = i.origin.as_ref()?; Some(((o.stream.as_str(), o.index), i)) }).collect();
+    let comps: HashMap<(&str, u32), &Component> = fresh.components.iter().filter_map(|c| { let o = c.origin.as_ref()?; Some(((o.stream.as_str(), o.index), &**c)) }).collect();
+    for c in &mut was.components {
+        let Some(f) = c.origin.as_ref().and_then(|o| comps.get(&(o.stream.as_str(), o.index))).copied() else { continue };
+        for it in &mut c.footprint.items {
+            let Some(fi) = it.origin.as_ref().and_then(|o| items.get(&(o.stream.as_str(), o.index))).copied() else { continue };
+            let (Kind::Text(a), Kind::Text(b)) = (&mut it.kind, &fi.kind) else { continue };
+            if b.text.starts_with('.') && a.text == f.designator {
+                a.text.clone_from(&b.text);
+            }
+        }
+    }
 }
 
 /// The place in the pour order that polygon record `i` gives itself.
@@ -1207,7 +1409,7 @@ fn warn_plane(d: &PcbDoc, b: &Board, file: &str, k: u8, layer: Layer, name: &str
     let on = netid.map_or_else(|| "no net".to_string(), |n| format!("net {}", net(n)));
     // No file with these was seen, so a region that could be a piece of a split is warned about.
     // The import has made the plane's regions voids by now: their nets are read from the file.
-    let others: std::collections::BTreeSet<&str> = d.regions().iter().filter(|r| r.polygon().is_none() && r.v7_layer().unwrap_or(r.layer()) == AL::Plane(k)).filter_map(|r| r.net().map(|n| NetId(n.into())).filter(|&n| Some(n) != netid).map(net)).collect();
+    let others: std::collections::BTreeSet<&str> = d.regions().iter().chain(d.shape_regions()).filter(|r| r.polygon().is_none() && r.v7_layer().unwrap_or(r.layer()) == AL::Plane(k)).filter_map(|r| r.net().map(|n| NetId(n.into())).filter(|&n| Some(n) != netid).map(net)).collect();
     if !others.is_empty() {
         let others = others.into_iter().collect::<Vec<_>>().join(", ");
         warnings.push(format!("{file}: plane {name} ({on}) has region(s) on net {others}: this may be a split plane, which is not imported properly. They were imported as voids, as Altium reads a plane as negative, so anything meant to connect to {others} there is unconnected; do not make fab files from this board before checking that layer"));

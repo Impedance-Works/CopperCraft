@@ -291,7 +291,9 @@ impl Shell {
                 self.engine_start(command, json!({"board": b, "all": none}));
             }
             "pcb.tools.convert_via_style" => {
-                self.engine_start(command, json!({"board": b, "diameter": self.opts.via_diameter, "hole": self.opts.via_hole}));
+                self.via_sync_board(b);
+                let (diameter, hole) = self.via_size_params(b, None);
+                self.engine_start(command, json!({"board": b, "diameter": diameter, "hole": hole}));
             }
             "edit.origin.reset" => {
                 self.engine("pcb.board.options", json!({"board": b, "origin": null}));
@@ -652,6 +654,9 @@ impl Shell {
     /// The dialogs, and the board's grid and units, once a frame.
     pub(super) fn edit_windows(&mut self, ctx: &egui::Context) {
         let bi = self.board_index();
+        if let Some(b) = bi {
+            self.via_sync_board(b);
+        }
         let opts = self.be_board().and_then(|b| b.options.clone());
         GRID.store(opts.as_ref().and_then(|o| o.grid).unwrap_or(0), Ordering::Relaxed);
         let now = bi.map(|i| (i, opts.as_ref().and_then(|o| o.mm)));

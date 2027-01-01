@@ -69,8 +69,8 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         "pcb.place.via" => Some(const { &[
             p("board", Kind::Whole, true, "Board index."),
             p("at", Kind::Point, true, "Via position [x, y]."),
-            p("diameter", Kind::Length, true, "Via pad diameter, above zero."),
-            p("hole", Kind::Length, true, "Drill hole diameter, above zero and smaller than the diameter."),
+            p("diameter", Kind::Length, false, "Via pad diameter, above zero; default the RoutingVias rule's preferred size for its net, or 0.6 mm without one."),
+            p("hole", Kind::Length, false, "Drill hole diameter, above zero and smaller than the diameter; default the RoutingVias rule's preferred size for its net, or 0.3 mm without one."),
             p("net", Kind::Net, false, "Net name; default the net of the copper it lands on, or \"\" for no net."),
         ] }),
         "edit.move" => Some(const { &[

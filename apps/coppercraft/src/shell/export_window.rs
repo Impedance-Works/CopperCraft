@@ -616,7 +616,7 @@ pub(super) fn tilde(path: &Path, home: Option<&Path>) -> String {
 }
 
 /// `path` from the home folder on, and without its middle when it is long.
-fn short_path(path: &Path, home: Option<&Path>) -> String {
+pub(super) fn short_path(path: &Path, home: Option<&Path>) -> String {
     let text = tilde(path, home);
     let n = text.chars().count();
     if n <= 60 {

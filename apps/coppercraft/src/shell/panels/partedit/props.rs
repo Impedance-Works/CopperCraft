@@ -5,6 +5,8 @@
 use super::super::super::prop_rows::{self as rows, Shown};
 use super::super::super::fp_choose;
 use super::super::super::props::{coming_soon_rows, field_row, group, pair, pick, plural, soon_count, text};
+use super::super::super::tool_rows;
+use super::super::objects::{shape_choices, shape_name};
 use super::*;
 use coppercraft_engine::commands::footprint::is_footprint;
 use coppercraft_parts::{Part, Trust};
@@ -65,8 +67,25 @@ impl Shell {
     /// Properties while a symbol or footprint is open. False when none is.
     pub(in crate::shell) fn pe_props(&mut self, ui: &mut Ui) -> bool {
         let Some((part, symbol)) = self.pe_active() else { return false };
+        if !symbol && self.pn.pe.pad_tool_armed() {
+            self.pe_pad_tool_props(ui);
+            rows::body(ui, |ui| self.pe_folds(ui, &part, symbol, &[PART, GRID, SOON], "part.footprint"));
+            return true;
+        }
         rows::body(ui, |ui| self.pe_rows(ui, &part, symbol));
         true
+    }
+
+    /// Properties while a pad tool is armed: the settings of the next pad, not the selected pad.
+    fn pe_pad_tool_props(&mut self, ui: &mut Ui) {
+        let focus = self.lib_take_focus();
+        let st = &mut self.pn.pe;
+        let through = st.tool == PeTool::ThPad;
+        let opts = if through { &mut st.th_pad } else { &mut st.pad };
+        let title = if through { "Next Through-Hole Pad" } else { "Next SMD Pad" };
+        tool_rows::panel(ui, title, "Click to place the next pad; Esc puts the tool down", |ui| {
+            rows::section(ui, |ui| pad_tool_rows(ui, opts, through, focus));
+        });
     }
 
     fn pe_rows(&mut self, ui: &mut Ui, part: &Part, symbol: bool) {
@@ -323,13 +342,9 @@ impl Shell {
                     }
                 }
                 PeTool::Pad | PeTool::ThPad => {
-                    edit(ui, "Width", "mm", &mut st.pad_w);
-                    edit(ui, "Height", "mm", &mut st.pad_h);
-                    if st.tool == PeTool::ThPad {
-                        edit(ui, "Hole", "mm", &mut st.hole);
-                    }
-                    edit(ui, "Pads a click", "", &mut st.count);
-                    edit(ui, "Pitch X", "mm", &mut st.pitch);
+                    let through = st.tool == PeTool::ThPad;
+                    let opts = if through { &mut st.th_pad } else { &mut st.pad };
+                    pad_tool_rows(ui, opts, through, focus);
                 }
                 PeTool::Text => edit(ui, "Text", "", &mut st.text),
                 _ => {}
@@ -337,6 +352,41 @@ impl Shell {
             rows::note(ui, tool_help(st.tool));
         });
     }
+}
+
+/// The rows of a pad tool's settings: the next pad's size, shape and layer, its drill (for a
+/// through-hole pad) and the row one click places.
+fn pad_tool_rows(ui: &mut Ui, opts: &mut PadOptions, through: bool, focus: bool) {
+    let mut first = focus;
+    tool_rows::length_focus(ui, "Width", "Width of the next pad, in mm", &mut opts.w, "", true, std::mem::take(&mut first));
+    tool_rows::length_focus(ui, "Height", "Height of the next pad, in mm", &mut opts.h, "", true, std::mem::take(&mut first));
+    if through {
+        tool_rows::length_focus(ui, "Hole", "Drill diameter of the next pad, in mm", &mut opts.hole, "", true, std::mem::take(&mut first));
+    }
+    rows::row(ui, "Shape", "Shape of the next pad", |ui| {
+        let now = super::pad::shape_of(&opts.shape);
+        rows::dropdown(ui, ui.available_width(), now.map_or("", shape_name), |ui| {
+            if let Some(k) = shape_choices(ui, now, None) {
+                opts.shape = k.into();
+            }
+        });
+    });
+    if through {
+        rows::say(ui, "Layer", "A pad with a hole goes through every layer", "Multi-layer", Tokens::get().text);
+    } else {
+        rows::row(ui, "Layer", "Side of the board the next pad goes on", |ui| {
+            let now = if opts.layer == "bottom" { "Bottom" } else { "Top" };
+            rows::dropdown(ui, ui.available_width(), now, |ui| {
+                for (key, name) in [("top", "Top"), ("bottom", "Bottom")] {
+                    if ui.selectable_label(opts.layer == key, name).clicked() {
+                        opts.layer = key.into();
+                    }
+                }
+            });
+        });
+    }
+    tool_rows::text(ui, "Pads a click", "How many pads one click places; Pitch X is the step between them", &mut opts.count, "", false);
+    tool_rows::length_focus(ui, "Pitch X", "Step between the pads of one click, in mm", &mut opts.pitch, "", true, false);
 }
 
 /// How far a part can be trusted, in a word or two, and its colour.
@@ -358,7 +408,7 @@ fn grid_text(symbol: bool) -> &'static str {
 fn tool_help(tool: PeTool) -> &'static str {
     match tool {
         PeTool::Pin => "Click to place a pin. Space turns it.",
-        PeTool::Pad | PeTool::ThPad => "Click to place. Pitch X is the step between the pads of one click.",
+        PeTool::Pad | PeTool::ThPad => "Click to place the next pad. Pitch X is the step between the pads of one click.",
         PeTool::Text => "Click to place it. Space turns it.",
         PeTool::Arc => "Click the center, the start, then the end.",
         PeTool::Ellipse => "Click the center, then a corner of the box it fits, or drag from one to the other.",

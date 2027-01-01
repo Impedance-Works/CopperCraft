@@ -6,7 +6,7 @@
 //! file comes back byte for byte and a moved track changes only that track's bytes.
 //!
 //! Written back: tracks, arcs, vias, pads, fills and texts (position, size, layer, net, text
-//! string), component designators, comments, descriptions and locks, component moves, rotations
+//! string), component designators, comments, descriptions, locks and parameters (see `parts`), component moves, rotations
 //! and flips (Components6 plus every record the component owns, 3D bodies and regions included),
 //! pours (net, name, order, island removal, smallest island, a moved or reshaped outline; the fill stays as Altium
 //! poured it, so the report asks for a repour), deleted primitives, deleted components with all they
@@ -31,7 +31,7 @@ use coppercraft_altium::pcb::{self as ap, Layer as AL, PcbDoc, Primitive, PropRe
 use coppercraft_connect::erc_options::{LEVEL_PREFIX, is_option};
 use coppercraft_model::flip::Flip;
 use coppercraft_model::geom::{Arc, BoardPlacement, Placement, Point, Polygon, pt};
-use coppercraft_model::pcb::{Board, COMPONENT_HEIGHT, COMPONENT_KIND, Item, Kind, Layer, NetId, Pad, PadShape, Pour, RegionKind, StackKind, VIA_REV};
+use coppercraft_model::pcb::{Board, COMPONENT_HEIGHT, Item, Kind, Layer, NetId, Pad, PadShape, Pour, RegionKind, StackKind, VIA_REV};
 use coppercraft_model::sch::Sheet;
 use coppercraft_model::{Id, Origin, Project, Shared};
 use std::collections::{BTreeMap, BTreeSet};
@@ -636,6 +636,12 @@ fn write_board(board: &Board, known: &copper::Known, as_read: AsRead, original: 
     nets::apply(&plan, board, doc, file, report);
     reference = read(doc);
     file_orders(board, &mut reference, doc, file);
+    let adjusted = (1..crate::pcb::PART_PARAMS_REV).contains(&board.imported).then(|| {
+        let mut b = (*board).clone();
+        crate::pcb::board_specials(&mut b, &reference);
+        b
+    });
+    let board = adjusted.as_ref().unwrap_or(board);
     crate::params_from_schematic(as_read.sheets, &mut reference);
     as_read.name(board.imported, &mut reference);
     if board.imported < crate::pcb::LAYERS_REV {
@@ -735,7 +741,9 @@ fn write_board(board: &Board, known: &copper::Known, as_read: AsRead, original: 
             let i = key.1 as usize;
             let done = if stream == "Regions6" {
                 shapes::edit_region(doc, &cv, i, (it, was), pl)
-            } else if shapes::edit_keepout(doc, &cv, (stream, i), it, was, pl) {
+            } else if stream == "ShapeBasedRegions6" {
+                shapes::edit_shape_region(doc, &cv, i, (it, was), pl)
+            } else if shapes::edit_keepout(doc, &cv, (stream, i), it, was, pl, board.imported >= crate::pcb::KEEPOUT_ARC_REV) {
                 Ok(())
             } else {
                 Err("a keepout can only be on copper or on the keepout layer")
@@ -864,7 +872,7 @@ fn write_board(board: &Board, known: &copper::Known, as_read: AsRead, original: 
     for (stream, i) in old.keys().filter(|k| !cur.contains_key(*k)) {
         let i = *i as usize;
         let owner = owner_of(doc, stream, i);
-        let ok = (STREAMS.contains(&stream.as_str()) || stream == "Regions6") && !(stream == "Texts6" && owner.is_some());
+        let ok = (STREAMS.contains(&stream.as_str()) || stream == "Regions6" || stream == "ShapeBasedRegions6") && !(stream == "Texts6" && owner.is_some());
         if owner.is_some_and(|c| lost.contains(&c) || swapped.contains(&c)) {
             continue; // With its part, below.
         }
@@ -915,7 +923,34 @@ fn write_board(board: &Board, known: &copper::Known, as_read: AsRead, original: 
     // Where each part is in the file now: `None` for a new one.
     let place = |c: &coppercraft_model::pcb::Component| parts::index(c, file).map(|i| (i as usize - lost.range(..i as u16).count(), swapped.contains(&(i as u16))));
     let mut added_records = BTreeMap::new();
+    let had = doc.components().len();
     unflagged.extend(add_new(board, known, doc, &cv, (file, report), place, &mut added_records));
+    if original.is_some() {
+        let mut sync = vec![];
+        let mut next_new = had;
+        for c in &board.components {
+            let at = match parts::index(c, file) {
+                Some(i) => {
+                    let i = i as usize;
+                    let at = i.saturating_sub(lost.range(..i as u16).count());
+                    if at >= had { continue; }
+                    at
+                }
+                None if c.origin.is_none() => {
+                    let at = next_new;
+                    if at >= doc.components().len() { continue; }
+                    next_new += 1;
+                    at
+                }
+                None => continue,
+            };
+            let was = c.origin.as_ref().filter(|o| o.file == file && o.stream == "Components6").and_then(|o| ref_comps.get(&o.index).copied());
+            if was.is_none_or(|w| parts::stored_params(c) != parts::stored_params(w)) {
+                sync.push((at, &**c, c.origin.is_none() || board.imported >= crate::pcb::PART_PARAMS_REV));
+            }
+        }
+        parts::sync_parameters(doc, &sync, report);
+    }
     tunings::finish(board, doc, &tuning_kept, &added_records, file, report);
     warn_full_pads(board, &unflagged, unsure, file, report);
     if let Some(models) = original {
@@ -940,6 +975,7 @@ fn owner_of(doc: &PcbDoc, stream: &str, i: usize) -> Option<u16> {
         "Fills6" => doc.fills().get(i)?.component(),
         "Texts6" => doc.texts().get(i)?.component(),
         "Regions6" => doc.regions().get(i)?.component(),
+        "ShapeBasedRegions6" => doc.shape_regions().get(i)?.component(),
         crate::mask::OPENINGS => crate::mask::opens(doc, i).and_then(|(s, k)| owner_of(doc, s, k)),
         _ => None,
     }
