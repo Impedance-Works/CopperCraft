@@ -132,7 +132,7 @@ impl Shell {
         let designator = self.preview_designator(part);
         let unit = coppercraft_engine::commands::next_unit(&self.session.project, part, &designator).ok()?;
         let value = Some(self.pn.place_value.1.trim()).filter(|v| typed && !v.is_empty()).map(str::to_string);
-        let params = coppercraft_engine::commands::schematic_part_params(part, value, vec![], None, None);
+        let params = coppercraft_engine::commands::schematic_part_params(part, value, vec![], None, None, true);
         Some(sch::Component { designator, part: unit, part_count: part.unit_count(), placement, symbol: part.unit(unit), lib_ref: part.id.clone(), description: part.description.clone(), params, footprints: Some(part.footprint.name.clone()).filter(|f| !f.is_empty()).into_iter().collect(), unique_id: String::new(), shown: None, attrs: Default::default() })
     }
 

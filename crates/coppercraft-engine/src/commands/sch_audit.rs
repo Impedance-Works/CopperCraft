@@ -172,12 +172,16 @@ cmd!(FOOTPRINT_CANDIDATES, "sch.tools.footprint_manager.candidates", "Footprints
         Ok(json!({"count": footprints.len(), "pins": pins, "footprints": footprints}))
     });
 
-cmd!(FOOTPRINT_SET, "sch.tools.footprint_manager.set", "Set Footprint", "Give components a footprint from the library: `footprint` is a library part id or a footprint name (library.search finds both; a name is refused, naming the parts, when footprints with different pads have it; `library`, as footprint.list gives it, says which is meant), for the parts named in `designators` (every unit of each). Parts already on a board take the new footprint there too. Refuses a footprint with different pad numbers from the pins of any selected component, naming them. A footprint other than the part's own marks the component Unverified.", edits: true,
+cmd!(FOOTPRINT_SET, "sch.tools.footprint_manager.set", "Set Footprint", "Give components a footprint from the library: `footprint` is a library part id or a footprint name (library.search finds both; a name is refused, naming the parts, when footprints with different pads have it; `library`, as footprint.list gives it, says which is meant), for the parts named in `designators` (every unit of each). Parts already on a board take the new footprint there too. Refuses a footprint with different pad numbers from the pins of any selected component, naming them. A part from a generic's \"later\" pinout is refused until its package and pinout are chosen with sch.component.set_package. A footprint other than the part's own marks the component Unverified.", edits: true,
     example: json!({"designators": ["R1"], "footprint": "RES-0603"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { designators: Vec<String>, footprint: String, library: Option<String> }
         let a: A = params("sch.tools.footprint_manager.set", v)?;
+        let selected = selected_footprint_parts(s, &a.designators)?;
+        if let Some((c, _)) = selected.iter().find(|(c, _)| super::choosefp::later_generic(c).is_some()) {
+            return Err(Error::Refused(super::choosefp::choose_footprint(s, c)));
+        }
         let want = a.footprint.trim();
         let from = match &a.library {
             Some(l) => Some(super::footprint::in_library(s, want, l)?),
@@ -190,7 +194,6 @@ cmd!(FOOTPRINT_SET, "sch.tools.footprint_manager.set", "Set Footprint", "Give co
         let part = from.filter(|p| !p.symbol_only())
             .ok_or_else(|| Error::Refused(format!("no library has a footprint `{want}`; find one with library.search or make it with library.create_part")))?;
         let name = part.footprint.name.clone();
-        let selected = selected_footprint_parts(s, &a.designators)?;
         if let Some((c, needed)) = selected.iter().find(|(_, needed)| !part.footprint.fits(needed)) {
             let (no_pad, no_pin) = super::choosefp::pairing(needed.iter().copied(), &part.footprint);
             let why = super::choosefp::mismatch_text(&no_pad, &no_pin).unwrap_or_default();
@@ -245,7 +248,7 @@ cmd!(RULE_CHECK, "sch.tools.component_rule_check", "Component Rule Check", "Chec
             if !c.attrs.kind.on_board() {
                 // It needs no footprint.
             } else if fp.is_empty() {
-                add("missing_footprint", format!("{} has no footprint", c.designator), &super::choosefp::choose_footprint(s, c));
+                add("missing_footprint", super::choosefp::lacking(c, &c.designator), &super::choosefp::choose_footprint(s, c));
             } else if !known.contains(&fp.to_lowercase()) {
                 add("unknown_footprint", format!("{} uses footprint {fp}, which no library has", c.designator), "sch.tools.footprint_manager.set to a library footprint, or add the footprint to the project library");
             }

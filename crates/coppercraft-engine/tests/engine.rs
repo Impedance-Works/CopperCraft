@@ -59,6 +59,7 @@ mod failed_save;
 mod footprint_bottom;
 mod footprint_cutout;
 mod footprints;
+mod generic_parts;
 mod hierarchy;
 mod hole_keepout;
 mod inline_parts;

@@ -5,4 +5,5 @@
 - **Name supplies by voltage** with a plus: `+5V0`, `+3V3`, `+1V1`. Keep function names (`VBUS`, `VIN`, `VBAT`, `GND`).
 - **Do not run a wire through another pin's end**: it shorts to it. Route `sch.connect` to a stub point or use power ports, and check the netlist.
 - **Keep everything inside the drawing area** and clear of the title block.
+- **Generic parts** are placed by name and package, with the pinout from the datasheet of the part you will buy. `"pinout": "later"` draws the sheet now, but choose the package and pinout (`sch.component.set_package`) before Update PCB.
 - **Check it.** Run `sch.erc` after a change, read each `fix`, and look at a `screenshot` of the sheet.

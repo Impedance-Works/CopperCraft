@@ -1,11 +1,40 @@
 //! Generic parts: the kinds of part in `generics.txt` and the library parts they place.
 
-use crate::{Command, params};
+use crate::{Command, Error, Result, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub fn all() -> Vec<&'static Command> {
     vec![&LIB_GENERICS]
+}
+
+/// The part to place: a library part id, or a generic part's name with its package and pinout.
+/// A part id wins over a generic's name.
+pub fn place_part(library: &coppercraft_parts::Library, part: &str, package: Option<&str>, pinout: Option<&str>) -> Result<coppercraft_parts::Part> {
+    let (pkg, pin) = (package.map(str::trim).unwrap_or(""), pinout.map(str::trim).unwrap_or(""));
+    if let Some(p) = library.get(part) {
+        return if pkg.is_empty() && pin.is_empty() {
+            Ok(p.clone())
+        } else {
+            Err(Error::Refused(format!("`{part}` is a library part id, so leave `package` and `pinout` out, or give a generic part's name such as \"Resistor\" (library.generics lists them)")))
+        };
+    }
+    if coppercraft_parts::generics::by_name(part).is_some() {
+        return choose_part(library, part, pkg, pin);
+    }
+    Err(Error::Refused(format!("no part `{part}` in the library (try library.search); for a generic part such as \"Resistor\", library.generics lists them")))
+}
+
+/// The library part for generic `name` in `package` and `pinout`; `pinout` "later" gives the part
+/// to place when the pinout is left for later.
+pub fn choose_part(library: &coppercraft_parts::Library, name: &str, package: &str, pinout: &str) -> Result<coppercraft_parts::Part> {
+    let g = coppercraft_parts::generics::by_name(name).ok_or_else(|| Error::Refused(format!("no generic part `{name}` (library.generics lists them)")))?;
+    let id = if pinout.trim().eq_ignore_ascii_case("later") {
+        g.later.clone().ok_or_else(|| Error::Refused(format!("{} has one pinout in every package, so there is nothing to choose later: give a package", g.name)))?
+    } else {
+        coppercraft_parts::generics::choose(g, package, pinout).map_err(Error::Refused)?.part.clone()
+    };
+    library.get(&id).cloned().ok_or_else(|| Error::Refused(format!("{} places `{id}`, which is not in the library", g.name)))
 }
 
 cmd!(LIB_GENERICS, "library.generics", "Generic Parts", "List generic parts: kinds of part such as a resistor or an NPN transistor, with the library part that each package and pinout places. `query` finds them by words in the name, kind, search words, package or part id, `package` narrows the packages listed, and a package with more than one pinout needs the pinout from the datasheet of the part you will buy; with neither param each entry leaves out `packages` and gives only `package_count`.", edits: false, effect: Reads,

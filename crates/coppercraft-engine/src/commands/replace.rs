@@ -149,7 +149,7 @@ fn has(params: &[Param], name: &str) -> bool {
 
 /// The new parameters of `c` as library part `part`, and those of `c` that are the user's own.
 fn new_params(c: &sch::Component, old: Option<&Part>, part: &Part, value: Option<String>) -> (Vec<Param>, Vec<Param>) {
-    let mut out = super::design::schematic_part_params(part, value, vec![], None, None);
+    let mut out = super::design::schematic_part_params(part, value, vec![], None, None, true);
     let mut kept = vec![];
     for p in c.params.iter().filter(|p| !p.name.starts_with('_')) {
         if has(&out, &p.name) || STANDARD.iter().any(|n| n.eq_ignore_ascii_case(&p.name)) {

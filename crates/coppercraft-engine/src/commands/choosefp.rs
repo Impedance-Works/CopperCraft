@@ -148,15 +148,35 @@ pub(super) fn no_footprint(s: &Session, c: &sch::Component) -> bool {
     }
 }
 
+/// The generic whose choose-later part `c` was placed from, if it is one.
+pub(super) fn later_generic(c: &sch::Component) -> Option<&'static coppercraft_parts::generics::Generic> {
+    match coppercraft_parts::generics::of_part(&c.lib_ref) {
+        Some((g, None)) => Some(g),
+        _ => None,
+    }
+}
+
+/// What `c` lacks for the board, in words: its package and pinout for a choose-later part, else a footprint.
+pub(super) fn lacking(c: &sch::Component, name: &str) -> String {
+    match later_generic(c) {
+        Some(_) => format!("{name} has no package and pinout yet"),
+        None => format!("{name} has no footprint"),
+    }
+}
+
 /// How to give the library part `part`, and so what is placed from it, a footprint.
 pub(super) fn give_part_footprint(part: &str) -> String {
     format!("part.open {{\"part\": \"{part}\"}}, then part.footprint.use {{\"part\": \"{part}\", \"from\": a footprint or part from library.search}} (or part.footprint.generate, or draw one with part.pad.add), then part.save")
 }
 
-/// How to give placed component `c` a footprint: for its library part, or for it alone.
+/// How to give placed component `c` a footprint: for its library part, or for it alone. A
+/// choose-later generic part needs its package and pinout chosen first.
 pub(super) fn choose_footprint(s: &Session, c: &sch::Component) -> String {
     // A channel's part (R1.2) is chosen for by the name it is drawn with.
     let name = super::channels::drawn(&s.project, &c.designator);
+    if let Some(g) = later_generic(c) {
+        return format!("{}: choose them with sch.component.set_package {{\"designators\": [\"{name}\"], \"package\": ..., \"pinout\": ...}}; library.generics {{\"query\": \"{}\"}} lists the packages and pinouts", lacking(c, &name), g.name);
+    }
     let here = format!("sch.tools.footprint_manager.set {{\"designators\": [\"{}\"], \"footprint\": a footprint name}} (Tools > Footprint Manager) chooses one for {name} only", name);
     if s.library.get(&c.lib_ref).is_none() { return here }
     format!("{here}; for every {}: {}", c.lib_ref, give_part_footprint(&c.lib_ref))
