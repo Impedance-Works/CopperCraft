@@ -65,6 +65,7 @@ struct PinInfo {
     at: Point,
     kind: PinType,
     name: String,
+    no_connect: bool,
 }
 
 /// Every placed schematic pin by "designator.number".
@@ -74,7 +75,7 @@ fn pins(p: &Project) -> BTreeMap<(String, String), PinInfo> {
         for item in &sheet.items {
             let sch::Kind::Component(c) = &item.kind else { continue };
             for pin in c.symbol.pins.iter().filter(|pin| pin.part == 0 || pin.part == c.part) {
-                out.insert((c.designator.clone(), pin.number.clone()), PinInfo { sheet: si, id: item.id.0, at: c.placement.apply(pin.hot()), kind: pin.electrical, name: pin.name.clone() });
+                out.insert((c.designator.clone(), pin.number.clone()), PinInfo { sheet: si, id: item.id.0, at: c.placement.apply(pin.hot()), kind: pin.electrical, name: pin.name.clone(), no_connect: pin.no_connect });
             }
         }
     }
@@ -179,7 +180,7 @@ fn erc_marked(p: &Project, opts: &ErcOptions, honour_markers: bool) -> Vec<ErcVi
         // The matrix says by type which pins may be left open; a level set for the kind covers them all.
         let level = opts.levels.get("unconnected_pin").copied().unwrap_or(opts.matrix[slot(pi.kind)][UNCONNECTED]);
         let Some(severity) = level.report_code() else { continue };
-        if d.ends_with('?') || on_net.contains(&(d.as_str(), n.as_str())) {
+        if d.ends_with('?') || pi.no_connect || on_net.contains(&(d.as_str(), n.as_str())) {
             continue;
         }
         out.push(ErcViolation { kind: "unconnected_pin", severity, message: format!("{d}.{n} ({}) is not connected to anything", pi.name), fix: format!("wire it with sch.connect {{\"from\": \"{d}.{n}\", ...}}, or mark it unused with sch.place.no_erc {{\"pin\": \"{d}.{n}\"}}"), at: Some(pi.at), types: Some([SLOT_NAMES[slot(pi.kind)], SLOT_NAMES[UNCONNECTED]]), items: vec![pref(d, n, pi)], ..Default::default() });

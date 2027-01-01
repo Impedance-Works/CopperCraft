@@ -310,6 +310,24 @@ fn a_net_with_two_names_is_a_warning_at_its_labels() {
 }
 
 #[test]
+fn a_hidden_pin_named_only_digits_is_reported_unconnected_unless_no_connect() {
+    let mut s = top();
+    part(&mut s, 0, 2000, "RES-0603", "R1");
+    edit(&mut s, "R1", |c| {
+        let p = &mut c.symbol.pins[0];
+        (p.hidden, p.name, p.electrical) = (true, "1".into(), PinType::Power);
+    });
+    let v = violations(&mut s, "unconnected_pin");
+    assert_eq!(v.len(), 1, "{v:?}");
+    let message = v[0]["message"].as_str().unwrap();
+    assert!(message.contains("R1.1") && message.contains("is not connected to anything"), "{message}");
+    assert!(violations(&mut s, "hidden_net_added").is_empty());
+    assert!(violations(&mut s, "hidden_pin_joined").is_empty());
+    edit(&mut s, "R1", |c| c.symbol.pins[0].no_connect = true);
+    assert!(violations(&mut s, "unconnected_pin").is_empty());
+}
+
+#[test]
 fn hidden_pins_are_said_once_for_each_part_and_net() {
     let mut s = top();
     hidden(&mut s);

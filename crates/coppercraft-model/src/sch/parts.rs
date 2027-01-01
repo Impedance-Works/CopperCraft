@@ -214,13 +214,24 @@ pub struct Pin {
 }
 
 impl Pin {
-    /// The net a hidden pin joins by name: its Connect To net, else its own name. None for a
-    /// shown pin and for a hidden pin with neither, which connects to nothing.
-    pub fn power_net(&self) -> Option<&str> {
+    /// The net a hidden pin joins by name on a sheet: its Connect To net, else its own name. A pin
+    /// named only digits (often just its number) makes no net by its name on a sheet made here;
+    /// an imported sheet keeps Altium's rule, which `imported` chooses. None for a shown pin and
+    /// for a hidden pin with neither, which connects to nothing.
+    pub fn power_net_on(&self, imported: bool) -> Option<&str> {
         if !self.hidden || self.no_connect {
             return None;
         }
-        Some(self.hidden_net.as_deref().unwrap_or(&self.name)).filter(|n| !n.is_empty())
+        if let Some(net) = self.hidden_net.as_deref() {
+            return (!net.is_empty()).then_some(net);
+        }
+        let digits = !self.name.is_empty() && self.name.chars().all(|c| c.is_ascii_digit());
+        (!digits || imported).then_some(self.name.as_str()).filter(|n| !n.is_empty())
+    }
+    /// The net a hidden pin joins by name, as Altium's rule has it: its Connect To net, else its own
+    /// name. None for a shown pin and for a hidden pin with neither, which connects to nothing.
+    pub fn power_net(&self) -> Option<&str> {
+        self.power_net_on(true)
     }
     /// How high its name is drawn: its own size, else that of `font`, the sheet's system font.
     pub fn name_height(&self, font: &Font) -> i64 {
