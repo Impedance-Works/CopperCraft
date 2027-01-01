@@ -228,6 +228,35 @@ fn regions_cutouts_and_keepouts_have_the_same_grips() {
 }
 
 #[test]
+fn selected_pour_outlines_stay_inside_their_bounds_when_degenerate() {
+    let (mut s, id) = shell();
+    let star: Vec<Point> = (0..5).map(|i| Point::polar(Point::ZERO, 9 * MM, 90.0 + i as f64 * 144.0)).collect();
+    let cases = [
+        ("normal", vec![at(-8.0, -8.0), at(8.0, -8.0), at(8.0, 8.0), at(-8.0, 8.0)]),
+        ("crossing", star),
+        ("repeated", vec![at(-6.0, -6.0), at(6.0, -6.0), at(6.0, 6.0), at(6.0, 6.0), at(-6.0, 6.0)]),
+        ("doubling back", vec![at(-7.0, -7.0), at(1.0, -7.0), at(1.0, 1.0), at(1.0, -7.0), at(7.0, -7.0), at(7.0, 7.0), at(-7.0, 7.0)]),
+    ];
+    let ctx = egui::Context::default();
+    let xf = Xf { screen: egui::Pos2::new(500.0, 500.0), centre: egui::Pos2::ZERO, zoom: 0.5 };
+    let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 1000.0)));
+    for (name, ring) in cases {
+        if let pcb::Kind::Pour(p) = &mut s.session.project.boards[0].items.iter_mut().find(|i| i.id.0 == id).unwrap().kind {
+            p.outline = ring.clone();
+        }
+        let bounds: egui::Rect = ring.iter().map(|q| xf.p(*q)).fold(egui::Rect::NOTHING, |r, q| r.union(egui::Rect::from_min_max(q, q))).expand(20.0);
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| s.poly_draw(ui.painter(), &xf, None, TOL));
+        out.textures_delta.clear();
+        for prim in ctx.tessellate(out.shapes, 1.0) {
+            let egui::epaint::Primitive::Mesh(m) = prim.primitive else { continue };
+            for v in &m.vertices {
+                assert!(v.pos.x.is_finite() && v.pos.y.is_finite() && bounds.contains(v.pos), "{name}: draws at {}, outside {bounds:?}", v.pos);
+            }
+        }
+    }
+}
+
+#[test]
 fn the_pointer_shows_what_a_grip_does_and_a_short_edge_has_none() {
     let (mut s, id) = shell();
     assert_eq!(s.canvas_action(Some(at(30.0, 20.0)), TOL), Action::Corner);

@@ -496,6 +496,21 @@ fn a_click_just_off_the_last_piece_carries_straight_on() {
 }
 
 #[test]
+fn the_pour_panel_offers_and_sets_the_corner_style() {
+    let ctx = egui::Context::default();
+    let mut s = board();
+    s.tool = Tool::Pour { points: vec![] };
+    let mut pass = |s: &mut Shell, events: Vec<egui::Event>| super::super::popout::fake::pass(&ctx, events, |ui| s.tool_properties(ui)).0;
+    let shown = pass(&mut s, vec![]);
+    assert_eq!(s.corner_hold(), Hold::Eighths, "45 degrees stays the default");
+    let any = shown.iter().find(|(text, _)| text == "Any").expect("the pour panel offers any angle").1.center();
+    for events in super::super::popout::fake::click(any) {
+        pass(&mut s, events);
+    }
+    assert_eq!(s.corner_hold(), Hold::Any, "picking Any frees the corners");
+}
+
+#[test]
 fn the_magnet_lets_go_outside_its_band_and_with_ctrl() {
     let mut s = going_east();
     let step = super::super::board_props::step();
