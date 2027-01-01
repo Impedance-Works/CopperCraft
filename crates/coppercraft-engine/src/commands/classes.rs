@@ -274,11 +274,11 @@ fn sort_found(b: &pcb::Board, board: usize, found: &[ItemRef], select: bool) -> 
     let mut whole = std::collections::HashSet::new();
     // The first of a name, should two parts share it.
     let by_name: std::collections::HashMap<&str, &pcb::Component> = b.components.iter().rev().map(|c| (c.designator.as_str(), &**c)).collect();
+    let unseen: std::collections::HashSet<_> = b.items.iter().filter(|i| matches!(&i.kind, pcb::Kind::Text(t) if !text_shown(b, t, None))).map(|i| i.id).collect();
     for r in found {
         match r {
             ItemRef::Item(id) => {
-                let is_hidden = b.items.iter().find(|i| i.id == *id).is_some_and(|i| matches!(&i.kind, pcb::Kind::Text(t) if !text_shown(b, t, None)));
-                if is_hidden {
+                if unseen.contains(id) {
                     out.hidden += 1;
                 } else {
                     out.items.push(Sel::Board { board, id: id.0 });
