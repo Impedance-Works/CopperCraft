@@ -333,7 +333,8 @@ impl<'a> Net<'a> {
         let mut on: Vec<_> = copper.pad(p, place).filter(|o| o.here).map(|o| (o.at, o.size, pad_geo(at, angle, o.shape, o.size))).collect();
         on.sort_unstable_by_key(|o| o.0);
         let others = self.nodes.len();
-        let mine = self.barrel(at, on.iter().map(|o| o.0), 0.0, heights);
+        let plated = p.hole.as_ref().is_none_or(|h| h.plated);
+        let mine: Vec<usize> = if plated { self.barrel(at, on.iter().map(|o| o.0), 0.0, heights) } else { on.iter().map(|o| self.node(at, o.0, 0.0)).collect() };
         self.pads.extend(mine.first());
         for (m, (layer, size, geo)) in mine.into_iter().zip(on) {
             let Some(geo) = geo else { continue };
@@ -1001,6 +1002,21 @@ pub(crate) mod tests {
         assert_eq!(pad_len, mm(11.535));
         assert!(pad_len == via_len && (with_pad.ps - with_via.ps).abs() < 1e-9 && (with_pad.routed - with_via.routed).abs() < 1e-9, "{with_pad:?} {with_via:?}");
         assert!((with_pad.ps - base.ps - ps(1.535, 4.2)).abs() < 1e-6, "{with_pad:?} {base:?}");
+    }
+
+    #[test]
+    fn an_unplated_through_hole_pad_does_not_count_a_barrel() {
+        let mut stack = two_layers();
+        stack.layers[1].dielectric_constant = Some(4.2);
+        let through = pcb::Kind::Pad(Pad { name: "TH".into(), at: pt(mm(5.0), 0), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: Some(pcb::Hole { diameter: mm(0.4), slot: None, plated: false }), net: None });
+        let mut b = board(vec![pad(0.0, 0.0, TOP), pad(10.0, 0.0, Layer::Copper(1)), track(0, (0.0, 0.0), (5.0, 0.0)), through, track(1, (5.0, 0.0), (10.0, 0.0))]);
+        b.stack = stack.clone();
+        let mut plain = board(vec![track(0, (0.0, 0.0), (5.0, 0.0)), track(1, (5.0, 0.0), (10.0, 0.0))]);
+        plain.stack = stack;
+        let base = net_delays(&plain, [N]).unwrap()[0];
+        let with_pad = net_delays(&b, [N]).unwrap()[0];
+        assert_eq!(net_length(&b, N), mm(10.0));
+        assert!((with_pad.ps - base.ps).abs() < 1e-9 && (with_pad.routed - base.routed).abs() < 1e-9, "{with_pad:?} {base:?}");
     }
 
     #[test]
