@@ -349,6 +349,9 @@ pub fn collect(board: &Board, opts: &Options) -> Collected {
 
 /// Copper shape of a pad grown by `grow` on every side.
 pub fn pad_prims(at: Point, angle: f64, shape: PadShape, size: Point, grow: Coord) -> Vec<Prim> {
+    if size.x <= 0 || size.y <= 0 {
+        return vec![];
+    }
     let (mut w, mut h) = (size.x + 2 * grow, size.y + 2 * grow);
     if w <= 0 || h <= 0 {
         return vec![];
