@@ -111,6 +111,19 @@ fn pad_shape(s: &str) -> Result<pcb::PadShape> {
     })
 }
 
+/// A footprint pad's layer by name: top or bottom copper for a surface pad. A pad with a hole
+/// goes through every layer.
+pub(super) fn pad_layer(l: Option<&str>) -> Result<Option<pcb::Layer>> {
+    let Some(s) = l else { return Ok(None) };
+    let plain = s.to_ascii_lowercase().replace([' ', '_', '-', '.'], "");
+    Ok(Some(match plain.as_str() {
+        "top" | "toplayer" | "topcopper" | "front" | "f" | "fcu" => pcb::Layer::Copper(0),
+        "bottom" | "bottomlayer" | "bottomcopper" | "back" | "b" | "bcu" => pcb::Layer::Copper(1),
+        "multilayer" | "multi" => pcb::Layer::MultiLayer,
+        _ => return Err(Error::Refused(format!("`{s}` is not a pad layer (use top or bottom; a pad with a hole goes through every layer)"))),
+    }))
+}
+
 /// A footprint graphics layer by name: silk (the top silkscreen), courtyard (Mechanical 15) and the rest.
 pub(super) fn fp_layer(l: &str) -> Result<pcb::Layer> {
     Ok(match l.to_ascii_lowercase().replace([' ', '_', '-', '.'], "").as_str() {
@@ -181,6 +194,7 @@ fn next_number_by<'a>(names: impl Iterator<Item = &'a str>, step: i64) -> String
     next.max(0).to_string()
 }
 
+/// A pad as drawn. Whether its hole fits is for [`Stack::apply`], which knows the slot and the plating.
 fn make_pad(name: String, at: Point, size: Point, shape: Option<&str>, hole: Option<Coord>, angle: f64) -> Result<pcb::Pad> {
     if size.x <= 0 || size.y <= 0 {
         return Err(Error::Refused("pad size must be more than 0 both ways, such as [\"1mm\", \"1.5mm\"]".into()));
@@ -189,9 +203,6 @@ fn make_pad(name: String, at: Point, size: Point, shape: Option<&str>, hole: Opt
         return Err(Error::Refused(format!("a hole ({:.3} mm) must be more than 0; leave `hole` out or give 0 for a surface pad", h as f64 / 1e6)));
     }
     let hole = hole.filter(|h| *h > 0);
-    if let Some(h) = hole.filter(|h| *h >= size.x.min(size.y)) {
-        return Err(Error::Refused(format!("a {:.2} mm hole does not fit in a {:.2} x {:.2} mm pad; make the pad bigger or the hole smaller", h as f64 / 1e6, size.x as f64 / 1e6, size.y as f64 / 1e6)));
-    }
     let shape = match shape {
         Some(s) => pad_shape(s)?,
         None if hole.is_some() => pcb::PadShape::Round,
@@ -279,19 +290,46 @@ impl Stack {
             *side = if z.x == 0 && z.y == 0 { None } else { Some((shape.as_deref().map_or(Ok(now), pad_shape)?, z)) };
         }
         if let Some(h) = &pad.hole {
-            // A non-plated slot may be the whole pad; a plated one needs copper around its ends.
-            let long = pad.size.x.max(pad.size.y);
-            if let Some(l) = h.slot.filter(|l| *l > long || (h.plated && *l == long)) {
-                return Err(Error::Refused(format!("a {:.2} mm slot does not fit in pad {name}; make the pad longer or the slot shorter", l as f64 / 1e6)));
-            }
-            for (what, key, side) in [("inner layers", "mid_size", pad.mid), ("bottom side", "bottom_size", pad.bottom)] {
-                if side.is_some_and(|(_, z)| h.diameter >= z.x.min(z.y)) {
-                    return Err(Error::Refused(format!("pad {name}'s {what} must be bigger than its {:.2} mm hole both ways; give a larger `{key}`, or [0, 0] for the same as the top", h.diameter as f64 / 1e6)));
-                }
+            for (side, key, size) in [
+                ("", None, pad.size),
+                ("inner layers", Some("mid_size"), pad.mid.map_or(pad.size, |(_, z)| z)),
+                ("bottom side", Some("bottom_size"), pad.bottom.map_or(pad.size, |(_, z)| z)),
+            ] {
+                hole_fits(&name, side, key, size, h)?;
             }
         }
         Ok(())
     }
+}
+
+/// Check that `h` fits `size` on `side` (empty for the top) of pad `name`: the slot runs along
+/// the pad's X axis and the drill across Y, and a plated hole needs a ring.
+fn hole_fits(name: &str, side: &str, key: Option<&str>, size: Point, h: &pcb::Hole) -> Result<()> {
+    let slot = coppercraft_shapes::slot_length(h);
+    let slotted = slot > h.diameter;
+    let what = if side.is_empty() { format!("pad {name}") } else { format!("pad {name}'s {side}") };
+    let need = if side.is_empty() { String::new() } else { " must be bigger than its hole".into() };
+    if slot > size.x || (h.plated && slot == size.x) {
+        let ring = if h.plated && slot == size.x { " (a plated hole needs a ring)" } else { "" };
+        let (thing, about) = if slotted { ("slot", "the slot runs along the pad's X axis") } else { ("hole", "the round hole must fit both ways") };
+        let fix = match (key, slotted) {
+            (Some(k), true) => format!("give a larger `{k}`, or [0, 0] for the same as the top, or a shorter `slot`"),
+            (Some(k), false) => format!("give a larger `{k}`, or [0, 0] for the same as the top, or a smaller `hole`"),
+            (None, true) => "make the pad wider (X) or the slot shorter".into(),
+            (None, false) => "make the pad wider (X) or the hole smaller".into(),
+        };
+        return Err(Error::Refused(format!("{what}{need}: a {:.2} mm {thing} does not fit across its {:.2} mm X size{ring} ({about}); {fix}", slot as f64 / 1e6, size.x as f64 / 1e6)));
+    }
+    if h.diameter > size.y || (h.plated && h.diameter == size.y) {
+        let ring = if h.plated && h.diameter == size.y { " (a plated hole needs a ring)" } else { "" };
+        let (thing, about) = if slotted { ("drill", "the drill runs across the pad's Y axis") } else { ("hole", "the round hole must fit both ways") };
+        let fix = match key {
+            Some(k) => format!("give a larger `{k}`, or [0, 0] for the same as the top, or a smaller `hole`"),
+            None => format!("make the pad taller (Y) or the {} smaller", if slotted { "drill" } else { "hole" }),
+        };
+        return Err(Error::Refused(format!("{what}{need}: a {:.2} mm {thing} does not fit across its {:.2} mm Y size{ring} ({about}); {fix}", h.diameter as f64 / 1e6, size.y as f64 / 1e6)));
+    }
+    Ok(())
 }
 
 /// A radius as one length (round) or [x, y] (an ellipse, a corner).
@@ -406,6 +444,7 @@ cmd!(PART_OPEN, "part.open", "Edit Component", "Open a part in the symbol and fo
             out["note"] = json!(format!("{from} is a built-in part and the library already has your edited copy {id}, so that copy is open; give `as` to start another"));
             out["existing_copy_of"] = json!(from);
         }
+        part.rekey();
         s.record_saved_part(&part);
         s.editing.push(part);
         Ok(out)

@@ -114,7 +114,9 @@ impl Shell {
             v.and_then(|v| v["part"].as_str().map(str::to_string))
         };
         if let Some(open) = open {
-            self.closed_part_tabs.retain(|(hidden, k)| *hidden != open || *k != kind);
+            if let Some(key) = self.session.editing.iter().find(|p| p.id == open).map(|p| p.key()) {
+                self.closed_part_tabs.retain(|(hidden, k)| *hidden != key || *k != kind);
+            }
             self.lib_show(&open, kind);
         }
     }
