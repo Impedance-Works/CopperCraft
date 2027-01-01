@@ -16,6 +16,12 @@ fn a_mistyped_option_is_refused_not_ignored() {
     std::fs::write(&script, r#"[{"command":"project.new","params":{"name":"X"}}]"#).unwrap();
     let (ok, said) = cli(&dir, &["run", &script.to_string_lossy(), "--stirct"]);
     assert!(!ok && said.contains("--stirct"), "{said}");
+    let (ok, said) = cli(&dir, &["run", "--stirct", &script.to_string_lossy()]);
+    assert!(!ok && said.contains("does not take `--stirct`"), "{said}");
+    let (ok, said) = cli(&dir, &["do", "pcb.drc", "--stirct"]);
+    assert!(!ok && said.contains("does not take `--stirct`"), "{said}");
+    let (ok, said) = cli(&dir, &["compare", "a", "b", "--stirct"]);
+    assert!(!ok && said.contains("does not take `--stirct`"), "{said}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

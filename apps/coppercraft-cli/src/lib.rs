@@ -94,6 +94,13 @@ fn flag(args: &mut Vec<String>, name: &str) -> Result<Option<String>, String> {
     Ok(Some(args.remove(i)))
 }
 
+/// Refuse arguments beyond the `used` a command takes, naming a leftover option when there is one.
+fn no_extra(cmd: &str, args: &[String], used: usize, takes: &str) -> Result<(), String> {
+    let Some(extra) = args.get(used) else { return Ok(()) };
+    let a = args.iter().skip(1).find(|a| a.starts_with("--")).unwrap_or(extra);
+    Err(format!("{cmd} does not take `{a}`: use {takes}"))
+}
+
 /// Refuse what a command does not take, rather than letting a mistyped option do nothing.
 fn check_extra(cmd: &str, args: &[String]) -> Result<(), String> {
     let (used, takes) = match cmd {
@@ -105,10 +112,10 @@ fn check_extra(cmd: &str, args: &[String]) -> Result<(), String> {
         "merge-driver" => (4, "merge-driver <base> <ours> <theirs>"),
         _ => return Ok(()),
     };
-    match args.get(used) {
-        Some(a) => Err(format!("{cmd} does not take `{a}`: use {takes}")),
-        None => Ok(()),
+    if cmd == "do" && args.len() <= used && let Some(a) = args.get(2).filter(|a| a.starts_with("--")) {
+        return Err(format!("do does not take `{a}`: use {takes}"));
     }
+    no_extra(cmd, args, used, takes)
 }
 
 /// Refuse options a `lib` subcommand does not take.
@@ -235,6 +242,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             if let Some(v) = flag(&mut args, "--dpi")? {
                 tol.dpi = v.parse().map_err(|_| format!("--dpi needs a whole number, not {v}"))?;
             }
+            no_extra("compare", &args, 3, "compare <ours-dir> <reference-dir> [--json] [--xor-mm2 <n>] [--dpi <n>]")?;
             let (Some(a), Some(b)) = (args.get(1), args.get(2)) else { return Err("compare needs <ours-dir> and <reference-dir>".into()) };
             let rep = coppercraft_outjob::compare::compare(std::path::Path::new(a), std::path::Path::new(b), tol)?;
             if json_out {
