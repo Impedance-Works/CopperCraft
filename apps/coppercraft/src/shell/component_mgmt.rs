@@ -70,7 +70,7 @@ impl Shell {
         if self.session.path.is_none() {
             let line = "Save the project first (File > Save Project As): imported parts go in the project's own library beside it".to_string();
             self.messages.push(line.clone());
-            self.notice = line;
+            self.notice_action(line);
             return;
         }
         let all = ["cclib", "SchLib", "PcbLib", "IntLib", "kicad_sym"];

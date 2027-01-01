@@ -117,7 +117,7 @@ impl Shell {
         let Some(said) = self.notice.strip_suffix(NOT_COPPER) else { return };
         let current = self.layers.get(self.active_layer).is_some_and(|l| said.ends_with(&format!(": {}", l.name)));
         if !current || !matches!(self.tool, Tool::Route { .. } | Tool::Pair) {
-            self.notice.clear();
+            self.clear_notice();
         }
     }
 
@@ -134,7 +134,7 @@ impl Shell {
             _ => {
                 let top = self.layers.iter().find(|l| l.id == pcb::Layer::Copper(0)).map_or("Top Layer", |l| l.name);
                 // In the status bar too: the Log is not open as a rule.
-                self.notice = format!("Pick {top} to route: {}{NOT_COPPER}", now.name);
+                self.notice_progress(format!("Pick {top} to route: {}{NOT_COPPER}", now.name));
                 self.messages.push(format!("{} is not a copper layer: pick {top} or another copper layer to route on, or use Place > Line for a plain line", now.name));
                 return None;
             }
@@ -164,7 +164,7 @@ impl Shell {
         let Some(l) = &mut self.live else {
             let Some(layer) = self.route_start_layer(board) else { return };
             let width = len(&self.opts.width).filter(|_| self.opts.width_set);
-            self.notice.clear();
+            self.clear_notice();
             self.live = self.live_begin(board, at, layer, width, self.opts.route_via);
             if let Some(l) = &self.live {
                 // The width follows the Width rule (or the last width typed in).

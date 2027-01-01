@@ -168,8 +168,9 @@ impl Shell {
     pub(super) fn fp_find_on_board(&mut self, name: &str) {
         let placed = part_fp::placed(&self.session, name);
         let Some(&(board, _)) = placed.first() else {
-            self.notice = format!("No board has a component with footprint {name}");
-            self.messages.push(self.notice.clone());
+            let line = format!("No board has a component with footprint {name}");
+            self.notice_action(line.clone());
+            self.messages.push(line);
             return;
         };
         let on: Vec<(u64, _)> = self.session.project.boards[board].components.iter().filter(|c| c.footprint.name.eq_ignore_ascii_case(name)).map(|c| (c.id.0, crate::view::footprint_box(c))).collect();

@@ -65,7 +65,7 @@ fn push(s: &mut Session, board: usize, keep: &[coppercraft_route::Dragged], bent
         moved = moved.or_else(|why| aside(wider).map_err(|_| why));
     }
     let moved = moved.map_err(|r| {
-        let what = r.map_or_else(|| "the board edge or a keepout".to_string(), |r| super::pcb_route::name_of(b, &r));
+        let what = r.map_or_else(|| "the board edge or a keepout".to_string(), |r| super::pcb_route::message_name_of(b, &r));
         Error::Refused(format!("{what} is in the way and cannot be pushed (pads, parts and the board edge never move): drag less far, or turn Push Obstacles off with Shift+R"))
     })?;
     let n = moved.len();
@@ -82,7 +82,7 @@ fn own_clash(was: &pcb::Board, b: &pcb::Board, before: &HashMap<Id, &pcb::Kind>)
     // What the drag used up counts too, as it may have had the fault before.
     let changed = after.keys().chain(before.keys()).copied().filter(|id| after.get(id) != before.get(id)).collect();
     let (p, q) = coppercraft_route::new_clash(was, b, &changed)?;
-    let name = |id: Id| format!("{}{}", if before.contains_key(&id) { "" } else { "the new " }, super::pcb_route::name_of(b, &coppercraft_route::ItemRef::Item(id)));
+    let name = |id: Id| format!("{}{}", if before.contains_key(&id) { "" } else { "the new " }, super::pcb_route::message_name_of(b, &coppercraft_route::ItemRef::Item(id)));
     Some(format!("{} and {} both move or stretch in this drag and would end up too close to each other or touching: drag less far, or drag one net at a time", name(p), name(q)))
 }
 

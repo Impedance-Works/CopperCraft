@@ -3,7 +3,7 @@
 
 use super::board::{LayerArg, layer};
 use super::design::board_pad;
-use super::pcb_route::{blocked, layer_name, mm, repour_crossed, via_size};
+use super::pcb_route::{blocked, blocked_message, layer_name, mm, repour_crossed, via_size};
 use super::{Len, P, board_mut, parse_len};
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::geom::Point;
@@ -284,7 +284,7 @@ fn crossed(b: &pcb::Board, pair: &coppercraft_route::Pair, starts: [Point; 2], e
     }
     let pad = |at: Point, net: pcb::NetId| {
         let part = b.components.iter().find_map(|c| c.footprint.items.iter().find_map(|i| match &i.kind {
-            pcb::Kind::Pad(p) if p.net.or(i.net) == Some(net) && c.placement.apply(p.at) == at => Some(format!("{}.{}", c.designator, p.name)),
+            pcb::Kind::Pad(p) if p.net.or(i.net) == Some(net) && c.placement.apply(p.at) == at => Some(coppercraft_drc::names::pad_name(&c.designator, &p.name)),
             _ => None,
         }));
         format!("{} ({})", part.unwrap_or_else(|| format!("the pad at {}", mm(at))), b.net_name(net).unwrap_or("?"))
@@ -335,7 +335,7 @@ fn through(b: &pcb::Board, r: &mut InteractivePair, a: &Steer) -> Result<Went> {
         }
         let last = r.aim(at);
         if !last.reached && !a.partial {
-            let by = blocked(b, &last.blocked);
+            let by = blocked_message(b, &last.blocked);
             if by.is_empty() && let Some(why) = crossed(b, r.pair(), last.starts, r.lands_at(at)) {
                 return Err(Error::Refused(format!("pair {} could not reach {what} on {}: {why}", r.pair().name, layer_name(b, last.layer))));
             }

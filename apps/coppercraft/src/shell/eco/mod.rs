@@ -351,7 +351,7 @@ impl Shell {
         let write = |plain| if plain { report::text(&self.eco.subtitle, &self.eco.list, &notes) } else { report::csv(&self.eco.list) };
         if let Some(said) = save_list("Report Changes", &name, write) {
             self.messages.push(said.clone());
-            self.notice = said;
+            self.notice_action(said);
         }
     }
 

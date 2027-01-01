@@ -361,7 +361,7 @@ impl std::fmt::Display for ItemRef {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ItemRef::Item(id) => write!(f, "item {}", id.0),
-            ItemRef::Pad { designator, pad } => write!(f, "{designator}.{pad}"),
+            ItemRef::Pad { designator, pad } => write!(f, "{}", names::pad_name(designator, pad)),
             ItemRef::Part { designator, id } => write!(f, "{designator} item {}", id.0),
         }
     }

@@ -38,6 +38,25 @@ fn sorted(mut items: Vec<String>) -> Vec<String> {
     items
 }
 
+/// How a waiver row names its objects, as the saved waiver and results have always named them:
+/// a pad is "R1.2".
+fn item_key(r: &coppercraft_drc::ItemRef) -> String {
+    match r {
+        coppercraft_drc::ItemRef::Pad { designator, pad } => format!("{designator}.{pad}"),
+        _ => r.to_string(),
+    }
+}
+
+fn value_key(v: &Value) -> Option<String> {
+    if let Some(s) = v.as_str() {
+        return Some(s.to_string());
+    }
+    if let Some(p) = v.get("pad") {
+        return Some(format!("{}.{}", p["designator"].as_str().unwrap_or("?"), p["pad"].as_str().unwrap_or("?")));
+    }
+    item_words(v)
+}
+
 pub(crate) fn split(b: &Board, found: Vec<Violation>) -> Found {
     let waivers = b.options.as_ref().map(|o| o.waivers.as_slice()).unwrap_or_default();
     if waivers.is_empty() {
@@ -52,7 +71,7 @@ pub(crate) fn split(b: &Board, found: Vec<Violation>) -> Found {
     let mut out = Found::default();
     for v in found {
         let hit = by_message.get(&shown_in(&v.message)).and_then(|list| {
-            let items = sorted(v.items.iter().map(|i| i.to_string()).collect());
+            let items = sorted(v.items.iter().map(item_key).collect());
             list.iter().copied().find(|&i| waivers[i].kind == kind_text(&v) && waivers[i].items == items)
         });
         match hit {
@@ -90,7 +109,7 @@ struct Named {
 impl Named {
     /// Items as pcb.drc writes them, or in words ("R1.2", "item 17") as `lapsed_waivers` lists them.
     fn waiver(self, reason: String) -> DrcWaiver {
-        let items = self.items.iter().filter_map(|i| i.as_str().map(str::to_string).or_else(|| item_words(i))).collect();
+        let items = self.items.iter().filter_map(value_key).collect();
         DrcWaiver { kind: self.kind, items: sorted(items), message: self.message, reason }
     }
 }

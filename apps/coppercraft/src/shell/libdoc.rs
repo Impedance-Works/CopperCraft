@@ -108,9 +108,7 @@ impl Shell {
         self.rebuild_docs();
         let Some(i) = self.session.editing.iter().position(|p| p.id.eq_ignore_ascii_case(id)) else { return };
         let Some(d) = self.docs.iter().position(|d| d.page.part() == Some(i) && d.kind == kind) else { return };
-        if self.notice.starts_with(EDIT_FOOTPRINT) {
-            self.notice.clear();
-        }
+        self.action_succeeded_for(EDIT_FOOTPRINT);
         self.active = d;
         self.home.active = false;
         if kind == DocKind::Pcb {
@@ -213,8 +211,9 @@ impl Shell {
         }).collect();
         let same_footprint = parts.len() > 1 && parts.iter().all(|p| p.2.eq_ignore_ascii_case(&parts[0].2));
         let Some((board, d)) = selected.first().cloned() else {
-            self.notice = format!("{EDIT_FOOTPRINT}: select a component on the board first (or right-click it)");
-            self.messages.push(self.notice.clone());
+            let line = format!("{EDIT_FOOTPRINT}: select a component on the board first (or right-click it)");
+            self.notice_action(line.clone());
+            self.messages.push(line);
             return;
         };
         if selected.len() > 1 && !same_footprint {
@@ -234,7 +233,7 @@ impl Shell {
                         }
                         self.lib_show(&id, DocKind::Pcb);
                     }
-                    None => self.notice = format!("{EDIT_FOOTPRINT} failed: see Messages"),
+                    None => self.notice_error(EDIT_FOOTPRINT, format!("{EDIT_FOOTPRINT} failed: see Messages")),
                 }
             }
             Err(e) => self.transfer_failed(EDIT_FOOTPRINT, &e.to_string()),
@@ -854,7 +853,7 @@ mod tests {
         assert_eq!(s.notice, "");
         s.transfer_failed("Gerber Files", "no outline");
         s.lib_edit_footprint("CAP-0603");
-        assert_eq!(s.notice, "Gerber Files failed: see Messages");
+        assert_eq!(s.notice, "Gerber Files failed: no outline");
     }
 
     #[test]

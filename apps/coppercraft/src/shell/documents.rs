@@ -71,7 +71,7 @@ impl Shell {
         // Its OK would write the old project's rules into this one.
         self.rules_ed = Default::default();
         // The last project's import and export notice (its Messages rows go with the clear below).
-        self.notice.clear();
+        self.clear_notice();
         // Compare and its chooser are about the old project's documents.
         (self.cmp, self.store) = Default::default();
         self.variants = Default::default();
