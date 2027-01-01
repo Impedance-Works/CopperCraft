@@ -391,6 +391,7 @@ enum Fit {
 /// One drawn sheet while it is written.
 struct Writing<'a> {
     si: usize,
+    imported: bool,
     pg: Page,
     uses: &'a [Use],
     /// Where the channels of each `Repeat` symbol after the first are drawn.
@@ -445,8 +446,8 @@ pub(crate) fn part_fields(c: &Component, value: &str, shown: (LabelPlace, Option
     (Some(&name).filter(|l| shows(l)).map(field), text.filter(shows).map(|l| (holder(c, value, &l.text).to_string(), l.text.clone(), field(&l))))
 }
 
-fn component_node(ctx: &mut Ctx, pg: &Page, seed: &str, c: &Component, shown: (LabelPlace, Option<LabelPlace>), refs: &[(&str, &str)], fit: Fit) -> (Node, String) {
-    let sym = ctx.symlib.component(c);
+fn component_node(ctx: &mut Ctx, pg: &Page, seed: &str, c: &Component, shown: (LabelPlace, Option<LabelPlace>), refs: &[(&str, &str)], fit: Fit, imported: bool) -> (Node, String) {
+    let sym = ctx.symlib.component(c, imported);
     let (x, y) = pg.p(c.placement.at);
     let (rot, mir) = orientation(c.placement.mirror, c.placement.rotation);
     let value = param(&c.params, "Value").or_else(|| param(&c.params, "Comment")).unwrap_or(&c.lib_ref).to_string();
@@ -535,7 +536,7 @@ fn part_node(ctx: &mut Ctx, w: &Writing, id: Id, c: &Component, room: &LabelRoom
         LeftOff::All => Fit::NotFitted,
         _ => Fit::Fitted,
     };
-    let (n, sym) = component_node(ctx, &w.pg, &seed, c, room.labels(c), &refs, fit);
+    let (n, sym) = component_node(ctx, &w.pg, &seed, c, room.labels(c), &refs, fit, w.imported);
     for (path, _) in refs.iter().filter(|_| named.is_some()) {
         ctx.fields.entry(format!("{path}/{}", uuid(&seed))).or_insert_with(|| crate::fields::of_symbol(&n));
     }
@@ -900,7 +901,7 @@ pub fn render_sheet(ctx: &mut Ctx, si: usize) -> Rendered {
     let is_root = plan.root_sheet == Some(si);
     let file_uuid = if is_root { plan.root_uuid.clone() } else { uuid(&format!("file/{si}")) };
     let pt = |p: Point| pg.p(p);
-    let mut w = Writing { si, pg, uses, slots, taken: names_on(sheet), shared: HashMap::new() };
+    let mut w = Writing { si, imported: drawn.is_imported(), pg, uses, slots, taken: names_on(sheet), shared: HashMap::new() };
     let mut used: Vec<String> = vec![];
     let mut body = node("_body");
     // Net Identifier Scope, as the netlist compiler reads it.

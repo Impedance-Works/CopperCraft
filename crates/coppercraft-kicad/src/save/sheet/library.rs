@@ -84,9 +84,9 @@ impl<'a> Library<'a> {
 
     /// The drawing for the part `c`, and the names to give it. `there` is what the sheet's `lib_symbols` has
     /// by name, which the drawing is added to when it is not in it.
-    pub fn symbol(&mut self, c: &Component, there: &mut HashMap<String, Node>, new: &mut Vec<Node>) -> Drawing {
+    pub fn symbol(&mut self, c: &Component, there: &mut HashMap<String, Node>, new: &mut Vec<Node>, imported: bool) -> Drawing {
         // One that is on the sheet before one of another.
-        let mut known: Vec<&Known> = self.known.iter().filter(|k| one_symbol(k.part, c)).collect();
+        let mut known: Vec<&Known> = if imported { self.known.iter().filter(|k| one_symbol(k.part, c)).collect() } else { vec![] };
         known.sort_by_key(|k| there.get(k.name.as_ref().unwrap_or(&k.id)) != Some(&k.drawing));
         for k in known {
             let called = k.name.as_ref().unwrap_or(&k.id);
@@ -99,7 +99,7 @@ impl<'a> Library<'a> {
             }
             return Drawing { id: k.id.clone(), name: k.name.clone() };
         }
-        let name = self.symbols.component(c);
+        let name = self.symbols.component(c, imported);
         self.own(&name, there, new)
     }
 

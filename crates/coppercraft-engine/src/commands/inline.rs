@@ -13,10 +13,10 @@ use std::collections::{HashMap, HashSet};
 /// The two pin ends of a part that goes in line with a wire: it has two pins and no more, both can
 /// join a wire, and they point away from each other. The pins of a header or connector point the
 /// same way, and a wire down them is meant to join them.
-fn two_pins(item: &sch::Item) -> Option<(Point, Point)> {
+fn two_pins(item: &sch::Item, imported: bool) -> Option<(Point, Point)> {
     let sch::Kind::Component(c) = &item.kind else { return None };
     let [p, q] = &c.symbol.pins[..] else { return None };
-    let [a, b] = terminals(item)[..] else { return None };
+    let [a, b] = terminals(item, imported)[..] else { return None };
     let across = p.hot() - q.hot();
     let along = |angle: f64| {
         let (sin, cos) = angle.to_radians().sin_cos();
@@ -48,8 +48,8 @@ struct Part {
 }
 
 impl Part {
-    fn of(item: &sch::Item) -> Option<Part> {
-        let ((a, b), sch::Kind::Component(c)) = (two_pins(item)?, &item.kind) else { return None };
+    fn of(item: &sch::Item, imported: bool) -> Option<Part> {
+        let ((a, b), sch::Kind::Component(c)) = (two_pins(item, imported)?, &item.kind) else { return None };
         Some(Part { id: item.id, name: c.designator.clone(), a, b, wires: vec![], joined: false, marked: false, held: false, kept: false, was: None, was_shorted: false })
     }
 
@@ -131,7 +131,7 @@ fn look<T>(thing: T) -> T {
 
 /// Fill in what is near each of `parts`, in one pass over the `items` of a sheet, and return the index of every
 /// wire that is near one.
-fn survey<'a>(items: impl Iterator<Item = &'a sch::Item>, parts: &mut [Part]) -> HashMap<Id, usize> {
+fn survey<'a>(items: impl Iterator<Item = &'a sch::Item>, parts: &mut [Part], imported: bool) -> HashMap<Id, usize> {
     let grid = RectGrid::from_entries(10_160_000, parts.iter().enumerate().map(|(k, p)| (k, p.bounds())).collect());
     let mut index = HashMap::new();
     for (ii, item) in items.map(look).enumerate() {
@@ -148,7 +148,7 @@ fn survey<'a>(items: impl Iterator<Item = &'a sch::Item>, parts: &mut [Part]) ->
             }
             sch::Kind::Junction { at } | sch::Kind::NoErc { at, .. } => vec![*at],
             sch::Kind::BusEntry { a, b } => vec![*a, *b],
-            _ => terminals(item),
+            _ => terminals(item, imported),
         };
         for p in points {
             for k in grid.candidates_at(p) {
@@ -206,13 +206,14 @@ impl Work {
     fn of(sheet: &sch::Sheet, mut parts: Vec<Part>) -> Work {
         let hidden = sch::masked(sheet);
         parts.retain(|p| !hidden.contains(&p.id));
-        let index = if parts.is_empty() { HashMap::new() } else { survey(sheet.items.iter().map(|i| &**i), &mut parts) };
+        let index = if parts.is_empty() { HashMap::new() } else { survey(sheet.items.iter().map(|i| &**i), &mut parts, sheet.is_imported()) };
         Work { parts, index, wires: HashSet::new(), hidden, masks: sch::masks(sheet) }
     }
 
     /// Take in the sheet as it was before the command, in which `was` finds an item.
     fn compare<'a>(&mut self, old: &'a sch::Sheet, was: impl Fn(Id) -> Option<&'a sch::Item>) {
-        let mut before: Vec<Part> = self.parts.iter().filter_map(|p| Part::of(was(p.id)?)).collect();
+        let imported = old.is_imported();
+        let mut before: Vec<Part> = self.parts.iter().filter_map(|p| Part::of(was(p.id)?, imported)).collect();
         if before.is_empty() { return }
         // Only wires and No ERC marks count here.
         let old_items = || old.items.iter().map(|i| &**i);
@@ -222,7 +223,7 @@ impl Work {
             near.retain(|l| !hidden.contains(&l.0));
             part.shorted(&near)
         };
-        let index = survey(old_items(), &mut before);
+        let index = survey(old_items(), &mut before, imported);
         let before: HashMap<Id, Part> = before.into_iter().map(|p| (p.id, p)).collect();
         for part in &mut self.parts {
             let Some(b) = before.get(&part.id) else { continue };
@@ -232,7 +233,7 @@ impl Work {
         // A part that slid along one straight run of wires, end to end, has not come from elsewhere.
         let mut ways: Vec<Part> = self.parts.iter().filter(|p| p.was_shorted && !p.wires.is_empty()).filter_map(Part::way).collect();
         if ways.is_empty() { return }
-        let index = survey(old_items(), &mut ways);
+        let index = survey(old_items(), &mut ways, imported);
         let slid: HashSet<Id> = ways.iter().filter(|w| shorted(&index, w)).map(|w| w.id).collect();
         for part in &mut self.parts { part.kept |= slid.contains(&part.id) }
     }
@@ -350,11 +351,12 @@ pub(super) fn landed(s: &mut Session, before: &Project, parts: &[Sel], inline: b
     let mut done = vec![];
     for (si, here) in sheets {
         let (Some(old), Some(now)) = (before.sheets.get(si), s.project.sheets.get(si)) else { continue };
+        let imported = now.is_imported();
         let mut places: HashMap<Id, usize> = HashMap::new();
         let mut parts = vec![];
         for (ii, i) in now.items.iter().map(look).enumerate().filter(|(_, i)| here.contains(&i.id)) {
             places.insert(i.id, ii);
-            parts.extend(Part::of(i));
+            parts.extend(Part::of(i, imported));
         }
         let mut work = Work::of(now, parts);
         if work.index.is_empty() { continue }
@@ -380,7 +382,7 @@ pub(super) fn drawn(s: &mut Session, si: usize, wire: Id, inline: bool, out: &mu
     let sheet = super::sheet_mut(s, si)?;
     let Some(sch::Kind::Wire { points, .. }) = sheet.items.iter().find(|i| i.id == wire).map(|i| &i.kind) else { return Ok(()) };
     let along = |part: &Part| points.windows(2).any(|w| Rect::new(w[0], w[1]).intersects(&part.bounds()));
-    let mut work = Work::of(sheet, sheet.items.iter().filter_map(|i| Part::of(i)).filter(along).collect());
+    let mut work = Work::of(sheet, sheet.items.iter().filter_map(|i| Part::of(i, sheet.is_imported())).filter(along).collect());
     if !work.hidden.contains(&wire) { work.wires.insert(wire); }
     work.keep(sheet, |_, left| left.iter().any(Vec::is_empty));
     let done = cut(s, si, work, inline, out);

@@ -84,9 +84,9 @@ pub fn on_edge(at: Point, size: Point, side: Side, offset: i64) -> Point {
 }
 
 /// Where on a sheet `item` connects, other than along a wire or bus.
-pub fn terminals(item: &Item) -> Vec<Point> {
+pub fn terminals(item: &Item, imported: bool) -> Vec<Point> {
     match &item.kind {
-        Kind::Component(c) => c.symbol.pins.iter().filter(|p| (p.part == 0 || p.part == c.part) && (!p.hidden || p.power_net().is_some())).map(|p| c.placement.apply(p.hot())).collect(),
+        Kind::Component(c) => c.symbol.pins.iter().filter(|p| (p.part == 0 || p.part == c.part) && (!p.hidden || p.power_net_on(imported).is_some())).map(|p| c.placement.apply(p.hot())).collect(),
         Kind::HarnessConnector(c) => c.entries.iter().map(|e| harness_entry_point(c, e)).collect(),
         Kind::SheetSymbol(s) => s.entries.iter().map(|e| entry_point(s, e)).collect(),
         Kind::Port(p) => port_ends(p).to_vec(),
@@ -312,7 +312,7 @@ pub fn bare_pin_lines(sheet: &Sheet) -> HashMap<crate::Id, [Point; 2]> {
     let mut pins = HashSet::new();
     for item in &sheet.items {
         if matches!(item.kind, Kind::Component(_)) {
-            pins.extend(terminals(item));
+            pins.extend(terminals(item, sheet.is_imported()));
         }
     }
     sheet.items.iter().filter_map(|item| match &item.kind {
@@ -340,7 +340,7 @@ pub fn junction_points(sheet: &Sheet) -> Vec<Point> {
         }
         let note = matches!(item.kind, Kind::NetLabel(_) | Kind::ParameterSet(_));
         let pin = matches!(item.kind, Kind::Component(_));
-        for (k, at) in terminals(item).into_iter().enumerate() {
+        for (k, at) in terminals(item, sheet.is_imported()).into_iter().enumerate() {
             points.push((me + k, at, note));
             if pin {
                 *pins.entry(at).or_default() += 1;
