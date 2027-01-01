@@ -1,6 +1,8 @@
 //! Refusals with the fix, no half-made changes, for the library and part commands.
 
 use coppercraft_engine::Session;
+use coppercraft_model::Id;
+use coppercraft_model::geom::pt;
 use coppercraft_model::pcb;
 use coppercraft_parts::Part;
 use serde_json::{Value, json};
@@ -216,4 +218,39 @@ fn body_standoff_cannot_be_negative() {
     s.run("part.body.add", json!({"part": "B", "height": "1mm"})).unwrap();
     let e = s.run("part.body.set", json!({"part": "B", "body": 1, "standoff": "-1mm"})).unwrap_err().to_string();
     assert!(e.contains("zero or more"), "{e}");
+}
+
+#[test]
+fn editing_an_older_pad_keeps_a_zero_or_negative_hole_unless_a_hole_is_given() {
+    let mut s = coppercraft_engine::session();
+    for diameter in [0, -500_000] {
+        let pad = pcb::Pad {
+            name: "1".into(),
+            at: pt(0, 0),
+            angle: 0.0,
+            layer: pcb::Layer::MultiLayer,
+            shape: pcb::PadShape::Round,
+            size: pt(1_000_000, 1_000_000),
+            bottom: Some((pcb::PadShape::Rect, pt(2_000_000, 2_000_000))),
+            mid: None,
+            expansion: Default::default(),
+            hole: Some(pcb::Hole { diameter, slot: None, plated: true }),
+            net: None,
+        };
+        s.editing = vec![Part {
+            id: "OLD".into(),
+            footprint: pcb::Footprint {
+                name: "OLD".into(),
+                items: vec![pcb::Item { id: Id(1), origin: None, net: None, kind: pcb::Kind::Pad(pad) }],
+                ..Default::default()
+            },
+            ..Default::default()
+        }];
+        s.run("part.pad.set", json!({"part": "OLD", "pad": "1", "size": ["2mm", "2mm"]})).unwrap();
+        let pcb::Kind::Pad(pad) = &s.editing[0].footprint.items[0].kind else { panic!("not a pad") };
+        assert_eq!(pad.size, pt(2_000_000, 2_000_000));
+        assert_eq!(pad.hole.as_ref().map(|h| h.diameter), Some(diameter), "{diameter}");
+        assert_eq!(pad.layer, pcb::Layer::MultiLayer, "{diameter}");
+        assert_eq!(pad.bottom, Some((pcb::PadShape::Rect, pt(2_000_000, 2_000_000))), "{diameter}");
+    }
 }

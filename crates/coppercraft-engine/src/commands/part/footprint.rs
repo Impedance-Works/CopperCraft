@@ -102,11 +102,14 @@ fn set_pad(p: &mut Part, pad_name: &str, a: &PadChange) -> Result<(String, Vec<u
 
 /// `pad` with the fields of `a`.
 fn changed(pad: &pcb::Pad, a: &PadChange) -> Result<pcb::Pad> {
-    let hole = match a.hole {
+    let (hole, keep_old_hole) = match a.hole {
         Some(h) if h.0 < 0 => return Err(Error::Refused(format!("a hole ({:.3} mm) must be more than 0; give 0 for a surface pad, or leave `hole` out", h.0 as f64 / 1e6))),
-        Some(h) if h.0 == 0 => None,
-        Some(h) => Some(h.0),
-        None => pad.hole.as_ref().map(|h| h.diameter),
+        Some(h) if h.0 == 0 => (None, false),
+        Some(h) => (Some(h.0), false),
+        None => match pad.hole.as_ref() {
+            Some(h) if h.diameter <= 0 => (None, true),
+            h => (h.map(|h| h.diameter), false),
+        },
     };
     let shape = a.shape.clone().or_else(|| {
         Some(match pad.shape {
@@ -117,6 +120,10 @@ fn changed(pad: &pcb::Pad, a: &PadChange) -> Result<pcb::Pad> {
         }.into())
     });
     let mut new = make_pad(a.name.clone().unwrap_or_else(|| pad.name.clone()), a.at.map_or(pad.at, P::pt), a.size.map_or(pad.size, P::pt), shape.as_deref(), hole, a.angle.unwrap_or(pad.angle))?;
+    if keep_old_hole {
+        new.hole = pad.hole.clone();
+        new.layer = pcb::Layer::MultiLayer;
+    }
     // A pad keeps its corner, slot, plating and bottom side unless they are given.
     if let (pcb::PadShape::RoundRect(c), pcb::PadShape::RoundRect(_), None) = (pad.shape, new.shape, &a.shape) {
         new.shape = pcb::PadShape::RoundRect(c);
