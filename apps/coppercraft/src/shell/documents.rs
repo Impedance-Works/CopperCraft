@@ -98,6 +98,7 @@ impl Shell {
         self.layer_views = Default::default();
         self.pn.forget_view();
         self.clear_drag_feedback();
+        self.via_forget_picked();
         self.tool = tools::Tool::Select;
         self.plan.forget();
         self.jumps.forget();

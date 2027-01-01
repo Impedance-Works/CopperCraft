@@ -1175,29 +1175,21 @@ cmd!(PCB_TRACK, "pcb.place.line", "Track", "Place tracks along `points` on a cop
         Ok(json!({"ids": ids.iter().map(|i| i.0).collect::<Vec<_>>()}))
     });
 
-cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. `diameter` and `hole` must be above zero and the hole smaller than the diameter. Without a net it takes the net of the copper it lands on (a track, pad, via or pour, on any layer), and the pours around it are repoured (in the app they wait for a repour, and `stale_pours` names them). Where it touches two or more nets it refuses until `net` names one; `\"net\": \"\"` places it on no net.", edits: true,
+cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. `diameter` and `hole` default to the preferred size of its net's RoutingVias rule (of the board's, or 0.6 mm and 0.3 mm without one), and both must be above zero with the hole smaller than the diameter. Without a net it takes the net of the copper it lands on (a track, pad, via or pour, on any layer), and the pours around it are repoured (in the app they wait for a repour, and `stale_pours` names them). Where it touches two or more nets it refuses until `net` names one; `\"net\": \"\"` places it on no net.", edits: true,
     example: json!({"board": 0, "at": ["1500mil", "1000mil"], "diameter": "24mil", "hole": "12mil", "net": "GND"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { board: usize, at: P, diameter: Len, hole: Len, net: Option<String> }
+        struct A { board: usize, at: P, diameter: Option<Len>, hole: Option<Len>, net: Option<String> }
         let a: A = params("pcb.place.via", v)?;
-        if a.diameter.0 <= 0 {
-            return Err(Error::Refused("a via needs a diameter above zero, e.g. \"diameter\": \"0.6mm\"".into()));
-        }
-        if a.hole.0 <= 0 {
-            return Err(Error::Refused("a via needs a hole above zero, e.g. \"hole\": \"0.3mm\"".into()));
-        }
-        if a.hole.0 >= a.diameter.0 {
-            return Err(Error::Refused(format!("the via hole ({:.3} mm) must be smaller than its diameter ({:.3} mm): make `hole` smaller or `diameter` bigger", a.hole.0 as f64 / 1e6, a.diameter.0 as f64 / 1e6)));
-        }
         let (id, refill, listed) = (s.project.new_id(), s.refill_pours, s.lists_stale_pours());
         let b = board_mut(s, a.board)?;
         let bottom = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);
         let at = a.at.pt();
+        let probe = a.diameter.unwrap_or(coppercraft_route::preferred_via_for(b, None)).0;
         let net = match a.net {
             Some(n) if n.is_empty() => None,
             Some(n) => net_of(b, Some(n)),
-            None => match via_net::touching_nets(b, at, a.diameter.0)[..] {
+            None => match via_net::touching_nets(b, at, probe)[..] {
                 [] => None,
                 [one] => Some(one),
                 ref many => {
@@ -1207,7 +1199,19 @@ cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. `diameter` and `hole
                 }
             },
         };
-        b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Via(pcb::Via { at, diameter: a.diameter.0, hole: a.hole.0, from: pcb::Layer::Copper(0), to: bottom, mask: Default::default() }) }.into());
+        let preferred = coppercraft_route::preferred_via_for(b, net);
+        let diameter = a.diameter.map_or(preferred.diameter, |l| l.0);
+        let hole = a.hole.map_or(preferred.hole, |l| l.0);
+        if diameter <= 0 {
+            return Err(Error::Refused("a via needs a diameter above zero, e.g. \"diameter\": \"0.6mm\"".into()));
+        }
+        if hole <= 0 {
+            return Err(Error::Refused("a via needs a hole above zero, e.g. \"hole\": \"0.3mm\"".into()));
+        }
+        if hole >= diameter {
+            return Err(Error::Refused(format!("the via hole ({:.3} mm) must be smaller than its diameter ({:.3} mm): make `hole` smaller or `diameter` bigger", hole as f64 / 1e6, diameter as f64 / 1e6)));
+        }
+        b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Via(pcb::Via { at, diameter, hole, from: pcb::Layer::Copper(0), to: bottom, mask: Default::default() }) }.into());
         let stale = if listed { coppercraft_pour::stale(b) } else { vec![] };
         let pours = pour::touch(b, stale, refill)?;
         Ok(json!({"id": id.0, "net": net.and_then(|n| b.net_name(n)), "repoured": pours.repoured, "stale_pours": pours.stale}))

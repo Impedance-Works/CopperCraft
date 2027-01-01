@@ -96,17 +96,21 @@ fn within(v: Coord, min: Option<Coord>, max: Option<Coord>) -> bool {
 }
 
 impl Shell {
-    /// Where the open list of the track or pair under way is kept.
+    /// Where the open list of the track, pair or Via tool is kept.
     fn picking(&mut self) -> Option<&mut Option<SizePick>> {
+        let via = self.tool == super::tools::Tool::Via;
         match (&mut self.live, &mut self.live_pair) {
             (Some(l), _) => Some(&mut l.pick),
             (_, Some(l)) => Some(&mut l.pick),
+            _ if via => Some(&mut self.opts.via_size_pick),
             _ => None,
         }
     }
 
     fn picked(&self) -> Option<&SizePick> {
-        self.live.as_ref().and_then(|l| l.pick.as_ref()).or_else(|| self.live_pair.as_ref().and_then(|l| l.pick.as_ref()))
+        self.live.as_ref().and_then(|l| l.pick.as_ref())
+            .or_else(|| self.live_pair.as_ref().and_then(|l| l.pick.as_ref()))
+            .or_else(|| (self.tool == super::tools::Tool::Via).then_some(self.opts.via_size_pick.as_ref()).flatten())
     }
 
     /// Shift+W (or, with `via`, Shift+V) while routing: open the list at the cursor.
@@ -118,9 +122,22 @@ impl Shell {
         };
         let sel = rows.iter().position(|(s, _)| *s == now).unwrap_or(0);
         let end = self.live.as_ref().map(super::live_route::Live::end).or_else(|| self.live_pair.as_ref().map(|l| l.prop.end));
-        if let (Some(at), Some(pick)) = (end, self.picking()) {
+        let at = end.or_else(|| (self.tool == super::tools::Tool::Via).then_some(self.opts.pointer.unwrap_or_default()));
+        if let (Some(at), Some(pick)) = (at, self.picking()) {
             *pick = Some(SizePick { at, rows, sel });
         }
+    }
+
+    /// The Via tool's rule limits for the net under the pointer: smallest, preferred and largest.
+    fn via_pick_limits(&self) -> Option<((Coord, Coord), [(Option<Coord>, Option<Coord>); 3])> {
+        let board = self.board_index()?;
+        let b = self.session.project.boards.get(board)?;
+        let net = self.via_hover_net();
+        let world = coppercraft_drc::world::World::rules_only(b);
+        let probe = world.info(b, coppercraft_model::rules::ObjectKind::Via, net.as_deref().and_then(|n| b.net(n)), None, None);
+        let [min, max] = world.via_range(&probe);
+        let pref = world.preferred_via(&probe).unzip();
+        Some((self.via_size(board, net.as_deref()), [min, pref, max]))
     }
 
     /// The width or via size of the track under way, and the ones to offer for it.
@@ -130,7 +147,9 @@ impl Shell {
         if via {
             let ((d, h), [min, pref, max]) = match (&self.live, &self.live_pair) {
                 (Some(l), _) => (l.route().via(), l.route().via_limits()),
-                (_, l) => l.as_ref().map(|l| (l.pair().via(), l.pair().via_limits()))?,
+                (_, Some(l)) => (l.pair().via(), l.pair().via_limits()),
+                _ if self.tool == super::tools::Tool::Via => self.via_pick_limits()?,
+                _ => return None,
             };
             let now = Size::Via(d, h);
             let size = |(d, h): (Option<Coord>, Option<Coord>)| Some(Size::Via(d?, h?));
@@ -171,7 +190,11 @@ impl Shell {
     /// Carry on routing with row `i`, or None to keep the size.
     fn size_pick_done(&mut self, i: Option<usize>) {
         let Some(p) = self.picking().and_then(Option::take) else { return };
-        if let Some((size, _)) = i.and_then(|i| p.rows.get(i)) {
+        if let Some((size, name)) = i.and_then(|i| p.rows.get(i)) {
+            if self.tool == super::tools::Tool::Via && *name == "Rule preferred" {
+                self.via_forget_picked();
+                return;
+            }
             self.route_size(*size);
         }
     }
@@ -190,6 +213,8 @@ impl Shell {
             }
             Size::Via(d, h) => {
                 self.opts.route_via = Some((d, h));
+                self.opts.via_diameter = format!("{}mm", d as f64 / 1e6);
+                self.opts.via_hole = format!("{}mm", h as f64 / 1e6);
                 via_stop(d, h)
             }
         };
@@ -352,6 +377,24 @@ mod tests {
         s.route_layer_switch();
         s.live_finish();
         assert_eq!(vias(&s), [(mm(0.8), mm(0.4)); 2], "{:?}", s.messages.last());
+    }
+
+    #[test]
+    fn a_via_while_routing_follows_the_routing_vias_rule() {
+        let ctx = egui::Context::default();
+        let mut s = Shell::new(&ctx, None);
+        s.home.active = false;
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
+        s.dispatch("pcb.route.interactive");
+        s.session.run("rules.set", serde_json::json!({"board": 0, "name": "RoutingVias", "values": {"WIDTH": "0.5mm", "HOLEWIDTH": "0.3mm"}})).unwrap();
+        s.live_click(p(20.0, 20.0), None);
+        s.live_move(p(30.0, 20.0));
+        s.route_layer_switch();
+        s.live_move(p(40.0, 20.0));
+        s.live_click(p(40.0, 20.0), None);
+        s.live_finish();
+        let vias: Vec<_> = s.session.project.boards[0].items.iter().filter_map(|i| if let pcb::Kind::Via(v) = &i.kind { Some((v.diameter, v.hole)) } else { None }).collect();
+        assert_eq!(vias, [(mm(0.5), mm(0.3))], "{:?}", s.messages.last());
     }
 
     /// The list holds the rule's sizes and only the common ones it allows, in the unit shown.
