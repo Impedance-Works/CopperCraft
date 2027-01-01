@@ -443,7 +443,7 @@ impl Shell {
             (_, true) => "straight first",
         };
         let arc = match (corner.arcs(), self.opts.arc_radius) {
-            (true, Some(r)) => format!(", radius {}mm", (r as f64 / 1e3).round() / 1e3),
+            (true, Some(r)) => format!(", radius {}", super::panels::len_text(r, self.units_mm)),
             _ => String::new(),
         };
         format!("{name}, {lead}{arc}")
