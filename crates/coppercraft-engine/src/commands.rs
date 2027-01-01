@@ -1092,13 +1092,14 @@ cmd!(PCB_TRACK, "pcb.place.line", "Track", "Place tracks along `points` on a cop
         #[derive(Deserialize)]
         struct A { board: usize, layer: board::LayerArg, points: Vec<P>, width: Len, net: Option<String> }
         let a: A = params("pcb.place.line", v)?;
-        if a.points.len() < 2 {
-            return Err(Error::Refused("a track needs two points".into()));
-        }
         if a.width.0 <= 0 {
             return Err(Error::Refused("a track needs a width above zero, e.g. \"width\": \"0.25mm\"".into()));
         }
-        let ids: Vec<Id> = (1..a.points.len()).map(|_| s.project.new_id()).collect();
+        let segs: Vec<(Point, Point)> = a.points.windows(2).map(|w| (w[0].pt(), w[1].pt())).filter(|(p, q)| p != q).collect();
+        if segs.is_empty() {
+            return Err(Error::Refused("a track needs two different `points`".into()));
+        }
+        let ids: Vec<Id> = segs.iter().map(|_| s.project.new_id()).collect();
         let b = board_mut(s, a.board)?;
         let layer = board::copper_layer(b, &a.layer).map_err(|e| match board::layer(b, &a.layer) {
             Ok(_) => Error::Refused(format!("{e}; to draw a plain line on that layer use pcb.place.drawing_line")),
@@ -1106,8 +1107,8 @@ cmd!(PCB_TRACK, "pcb.place.line", "Track", "Place tracks along `points` on a cop
         })?;
         coppercraft_route::signal(b, layer).map_err(Error::Refused)?;
         let net = net_of(b, a.net);
-        for (w, id) in a.points.windows(2).zip(&ids) {
-            b.items.push(pcb::Item { id: *id, origin: None, net, kind: pcb::Kind::Track { layer, a: w[0].pt(), b: w[1].pt(), width: a.width.0 } }.into());
+        for ((p, q), id) in segs.into_iter().zip(&ids) {
+            b.items.push(pcb::Item { id: *id, origin: None, net, kind: pcb::Kind::Track { layer, a: p, b: q, width: a.width.0 } }.into());
         }
         Ok(json!({"ids": ids.iter().map(|i| i.0).collect::<Vec<_>>()}))
     });
@@ -1118,11 +1119,14 @@ cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. `diameter` and `hole
         #[derive(Deserialize)]
         struct A { board: usize, at: P, diameter: Len, hole: Len, net: Option<String> }
         let a: A = params("pcb.place.via", v)?;
-        if a.diameter.0 <= 0 || a.hole.0 <= 0 {
-            return Err(Error::Refused("a via needs a diameter and a hole above zero, e.g. \"diameter\": \"0.6mm\" and \"hole\": \"0.3mm\"".into()));
+        if a.diameter.0 <= 0 {
+            return Err(Error::Refused("a via needs a diameter above zero, e.g. \"diameter\": \"0.6mm\"".into()));
+        }
+        if a.hole.0 <= 0 {
+            return Err(Error::Refused("a via needs a hole above zero, e.g. \"hole\": \"0.3mm\"".into()));
         }
         if a.hole.0 >= a.diameter.0 {
-            return Err(Error::Refused(format!("the hole ({:.3} mm) must be smaller than the diameter ({:.3} mm): make `diameter` bigger or `hole` smaller", a.hole.0 as f64 / 1e6, a.diameter.0 as f64 / 1e6)));
+            return Err(Error::Refused(format!("the via hole ({:.3} mm) must be smaller than its diameter ({:.3} mm): make `hole` smaller or `diameter` bigger", a.hole.0 as f64 / 1e6, a.diameter.0 as f64 / 1e6)));
         }
         let (id, refill, listed) = (s.project.new_id(), s.refill_pours, s.lists_stale_pours());
         let b = board_mut(s, a.board)?;
