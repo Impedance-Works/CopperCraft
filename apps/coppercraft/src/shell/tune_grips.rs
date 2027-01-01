@@ -265,7 +265,7 @@ fn tuning_params(board: usize, id: u64, change: Change) -> Value {
     match change {
         Change::From(p) => json!({"board": board, "id": id, "from": [p.x, p.y]}),
         Change::To(p) => json!({"board": board, "id": id, "to": [p.x, p.y]}),
-        Change::Amplitude(a) => json!({"board": board, "id": id, "amplitude": a}),
+        Change::Amplitude(a) => json!({"board": board, "id": id, "amplitude": a, "keep_run": true}),
     }
 }
 

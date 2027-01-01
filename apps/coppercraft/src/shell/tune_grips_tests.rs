@@ -107,6 +107,7 @@ fn escape_during_a_drag_changes_nothing() {
 #[test]
 fn a_refused_amplitude_leaves_the_pattern_as_it_was() {
     let (mut s, id) = shell("26mm", Some("1mm"));
+    no_bump_fits_one_step(&mut s, id);
     let before = (*s.session.project.boards[0]).clone();
     let b = base(&s, id);
     let to = b.amplitude_point(b.step);
@@ -187,6 +188,7 @@ fn escape_during_a_slow_check_changes_nothing() {
 fn a_slow_refusal_is_reported_and_changes_nothing() {
     let (mut s, id) = shell("26mm", Some("1mm"));
     s.tune.wait.0 = std::time::Duration::ZERO;
+    no_bump_fits_one_step(&mut s, id);
     let before = s.session.project.clone();
     let b = base(&s, id);
     let to = b.amplitude_point(b.step);
@@ -205,4 +207,155 @@ fn a_slow_refusal_is_reported_and_changes_nothing() {
     assert_eq!(s.session.project, before, "a refused slow check leaves the pattern as it was");
     assert_eq!(s.session.undo.len(), 0, "no undo for a refusal");
     assert!(s.messages.items.iter().any(|m| m.text.contains("Length Tuning Properties:")), "it says why");
+}
+
+/// Make one step of the height handle lower than any bump can be, so a drag there is refused.
+fn no_bump_fits_one_step(s: &mut Shell, id: u64) {
+    s.session.run("pcb.tuning.set", json!({"board": 0, "id": id, "amplitude_step": "1um"})).unwrap();
+    select(s, id);
+    s.session.undo.clear();
+}
+
+/// A pair tuned to 24 mm, running left to right, its pattern selected.
+fn pair_shell_selected() -> (Shell, u64) {
+    let (mut s, _) = shell("22mm", Some("0.5mm"));
+    let mut first = 0;
+    for (net, y) in [("D+", "10mm"), ("D-", "9.6mm")] {
+        for (name, x) in [("a", "0mm"), ("b", "20mm")] {
+            s.session.run("pcb.place.pad", json!({"board": 0, "name": name, "at": [x, y], "size": ["0.25mm", "0.25mm"], "shape": "round", "net": net})).unwrap();
+        }
+        s.session.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["0mm", y], ["20mm", y]], "width": "0.2mm", "net": net})).unwrap();
+        if first == 0 {
+            first = s.session.project.boards[0].items.last().unwrap().id.0;
+        }
+    }
+    s.session.run("pcb.design.diff_pair.add", json!({"board": 0, "name": "D", "pos": "D+", "neg": "D-"})).ok();
+    let id = s.session.run("pcb.route.tune_length", json!({"board": 0, "item": first, "pair": "D", "target": "24mm"})).unwrap()["tuned"][0]["patterns"][0].as_u64().unwrap();
+    s.rebuild_docs();
+    select(&mut s, id);
+    s.session.undo.clear();
+    (s, id)
+}
+
+/// The two ends of the run, and whether copper stands to its left and to its right.
+fn shape_of(s: &Shell, id: u64) -> ((Point, Point), (bool, bool)) {
+    let b: &pcb::Board = &s.session.project.boards[0];
+    let t = b.tuning(Id(id)).unwrap();
+    let mut sides = (false, false);
+    for lane in &t.lanes {
+        let (a, e) = lane_ends(lane).unwrap();
+        for i in b.lane_items(lane) {
+            let points = match &i.kind {
+                pcb::Kind::Track { a, b, .. } => vec![*a, *b],
+                pcb::Kind::Arc { arc, .. } => arc.flatten(1000),
+                _ => vec![],
+            };
+            for p in points {
+                let d = signed_distance(a, e, p);
+                sides.0 |= d > 150_000.0;
+                sides.1 |= d < -150_000.0;
+            }
+        }
+    }
+    (lane_ends(&t.lanes[0]).unwrap(), sides)
+}
+
+fn height_drag_keeps_the_run(mut s: Shell, id: u64, style: &str, side: &str) {
+    s.session.run("pcb.tuning.set", json!({"board": 0, "id": id, "style": style, "side": side, "keep_run": true})).unwrap_or_else(|e| panic!("{style} {side}: {e}"));
+    select(&mut s, id);
+    for factor in [0.6, 1.5] {
+        let (was, amplitude) = (shape_of(&s, id), base(&s, id).amplitude);
+        let b = base(&s, id);
+        let want = ((amplitude as f64 * factor / b.step as f64).round() as Coord) * b.step;
+        drag(&mut s, b.amplitude_at(), b.amplitude_point(want));
+        let now = shape_of(&s, id);
+        assert_eq!(s.session.project.boards[0].tuning(Id(id)).unwrap().settings.amplitude, want, "{style} {side} x{factor}: {:?}", s.messages.items.last().map(|m| &m.text));
+        assert!(now.0.0.distance(was.0.0) <= 2.0 && now.0.1.distance(was.0.1) <= 2.0, "{style} {side} x{factor}: the ends stay, {:?} became {:?}", was.0, now.0);
+        assert_eq!(now.1, was.1, "{style} {side} x{factor}: the bumps stay on their side");
+        select(&mut s, id);
+    }
+}
+
+#[test]
+fn the_height_handle_keeps_the_side_and_the_ends() {
+    for style in ["accordion", "trombone", "sawtooth"] {
+        for side in ["left", "right"] {
+            let (s, id) = shell("24mm", Some("1mm"));
+            height_drag_keeps_the_run(s, id, style, side);
+            let (s, id) = pair_shell_selected();
+            height_drag_keeps_the_run(s, id, style, side);
+        }
+    }
+}
+
+/// The panel's texts for the selected pattern.
+fn panel(s: &mut Shell) -> Vec<String> {
+    let ctx = egui::Context::default();
+    super::super::tune_suggest::tests::properties_frame(&ctx, s, vec![]).into_iter().map(|t| t.0).collect()
+}
+
+/// The panel says what `pcb.tuning.list` says: the whole net's length against the target, and the
+/// bumps' own length beside it.
+fn panel_agrees(mut s: Shell, id: u64) {
+    let list = s.session.run("pcb.tuning.list", json!({"board": 0, "id": id})).unwrap();
+    let p = &list["patterns"][0];
+    let text = |v: &serde_json::Value| super::super::panels::len_text(v.as_i64().unwrap(), s.units_mm);
+    let (net, diff) = (text(&p["length"]), text(&p["difference"]));
+    let own = p["nets"].as_array().unwrap().iter().filter_map(|n| n["pattern_length"].as_i64()).max().unwrap();
+    assert!(p["length"].as_i64().unwrap() > own, "the net is longer than its bumps: {p}");
+    let own = super::super::panels::len_text(own, s.units_mm);
+    let seen = panel(&mut s);
+    let after = |label: &str| seen.iter().skip_while(|t| *t != label).nth(1).cloned().unwrap_or_default();
+    assert_eq!(after("Length"), net, "{seen:?}");
+    assert_eq!(after("Pattern Length"), own, "{seen:?}");
+    assert!(after("Difference").ends_with(&diff), "{diff}: {seen:?}");
+    for n in p["nets"].as_array().unwrap().iter().skip(1) {
+        assert!(seen.iter().any(|t| t == "Partner") && seen.iter().any(|t| t.contains(n["net"].as_str().unwrap())), "{seen:?}");
+    }
+}
+
+#[test]
+fn the_panel_shows_the_whole_net_against_the_target() {
+    let (s, id) = shell("26mm", None);
+    panel_agrees(s, id);
+    let (s, id) = pair_shell_selected();
+    panel_agrees(s, id);
+}
+
+/// A net tuned to its MatchedLengths group.
+#[test]
+fn the_panel_shows_the_whole_net_of_a_matched_group() {
+    let (mut s, _) = shell("22mm", Some("0.5mm"));
+    for (net, y, x) in [("B", "10mm", "20mm"), ("C", "20mm", "26mm")] {
+        for (name, at) in [("c", "0mm"), ("d", x)] {
+            s.session.run("pcb.place.pad", json!({"board": 0, "name": name, "at": [at, y], "size": ["0.25mm", "0.25mm"], "shape": "round", "net": net})).unwrap();
+        }
+        s.session.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["0mm", y], [x, y]], "width": "0.2mm", "net": net})).unwrap();
+    }
+    s.session.run("rules.set", json!({"name": "Group", "kind": "MatchedLengths", "scope1": "InNet('B') or InNet('C')", "values": {"TOLERANCE": "0.1mm"}})).unwrap();
+    let id = s.session.run("pcb.route.tune_length", json!({"board": 0, "net": "B"})).unwrap()["tuned"][0]["patterns"][0].as_u64().unwrap();
+    s.rebuild_docs();
+    select(&mut s, id);
+    panel_agrees(s, id);
+}
+
+/// Bumps that go to both sides stay so where one side has less room than the new height.
+#[test]
+fn a_taller_height_keeps_both_sides_where_one_has_less_room() {
+    let (mut s, id) = shell("24mm", Some("1mm"));
+    s.session.run("pcb.tuning.set", json!({"board": 0, "id": id, "single_side": false, "keep_run": true})).unwrap();
+    for (name, x) in [("c", "1mm"), ("d", "19mm")] {
+        s.session.run("pcb.place.pad", json!({"board": 0, "name": name, "at": [x, "-1.5mm"], "size": ["0.25mm", "0.25mm"], "shape": "round", "net": "B"})).unwrap();
+    }
+    s.session.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["1mm", "-1.5mm"], ["19mm", "-1.5mm"]], "width": "0.2mm", "net": "B"})).unwrap();
+    select(&mut s, id);
+    s.session.undo.clear();
+    let was = shape_of(&s, id);
+    assert_eq!(was.1, (true, true), "the pattern starts with bumps on both sides");
+    let b = base(&s, id);
+    drag(&mut s, b.amplitude_at(), b.amplitude_point(2 * MM));
+    assert!((s.session.project.boards[0].tuning(Id(id)).unwrap().settings.amplitude - 2 * MM).abs() <= b.step, "{:?}", s.messages.items.last().map(|m| &m.text));
+    let now = shape_of(&s, id);
+    assert!(now.0.0.distance(was.0.0) <= 2.0 && now.0.1.distance(was.0.1) <= 2.0, "{was:?} became {now:?}");
+    assert_eq!(now.1, was.1);
 }
