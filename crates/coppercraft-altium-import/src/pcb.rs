@@ -418,7 +418,7 @@ fn shape_ring(r: &ap::Region) -> Vec<Point> {
 
 /// Every region record, from Regions6 and, from [`SHAPE_POUR_REV`], from ShapeBasedRegions6 those
 /// that have no Regions6 twin.
-fn region_records<'a>(d: &'a PcbDoc, rev: u32) -> Vec<(&'a ap::Region, bool, &'static str, usize)> {
+fn region_records(d: &PcbDoc, rev: u32) -> Vec<(&ap::Region, bool, &'static str, usize)> {
     let regions = d.regions();
     let mut out: Vec<_> = regions.iter().enumerate().map(|(i, r)| (r, false, "Regions6", i)).collect();
     if rev < SHAPE_POUR_REV {
