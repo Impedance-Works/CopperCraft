@@ -77,6 +77,10 @@ const MENU_ID: &[(&str, &str)] = &[
     ("pcb.component.place", "edit.move.component"),
     ("pcb.route", "pcb.route.interactive"),
     ("pcb.pour.repour", "pcb.tools.repour_all"),
+    ("edit.move", "edit.move.move"),
+    ("pcb.move", "edit.move.move"),
+    ("sch.set_param", "edit.properties"),
+    ("sch.set_property", "edit.properties"),
 ];
 
 /// The menu id to look up for an engine command id.

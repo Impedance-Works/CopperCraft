@@ -33,6 +33,23 @@ pub fn label_offset(c: &Component, name: &str) -> Point {
     v.map_or(Point { x: 0, y: 0 }, |(x, y)| Point { x, y })
 }
 
+/// Half the side of the small box drawn for a symbol with no pins and no shapes.
+pub const EMPTY_SYMBOL_HALF: crate::geom::Coord = 1_270_000;
+
+/// The small rectangle drawn for an empty symbol, in the symbol's own frame.
+pub fn empty_symbol_shape() -> Shape {
+    let h = EMPTY_SYMBOL_HALF;
+    Shape::Rect { a: Point { x: -h, y: h }, b: Point { x: h, y: -h }, width: crate::sch_look::LINE_W, filled: false }
+}
+
+/// The box of an empty symbol on a sheet, so it can still be seen and picked. None when the symbol has pins or shapes.
+pub fn empty_symbol_box(c: &Component) -> Option<coppercraft_geom::Rect> {
+    (c.symbol.pins.is_empty() && c.symbol.shapes.is_empty()).then(|| {
+        let b = empty_symbol_shape().bbox();
+        [b.min, Point { x: b.max.x, y: b.min.y }, b.max, Point { x: b.min.x, y: b.max.y }].into_iter().map(|q| c.placement.apply(q)).collect()
+    })
+}
+
 /// A component's body, pins and their wire ends, as drawn. Its origin counts only when it draws nothing.
 pub fn component_box(c: &Component) -> coppercraft_geom::Rect {
     let mut r = coppercraft_geom::Rect::EMPTY;
@@ -45,7 +62,7 @@ pub fn component_box(c: &Component) -> coppercraft_geom::Rect {
         r.add(c.placement.apply(own.min));
         r.add(c.placement.apply(own.max));
     }
-    if r.is_empty() { coppercraft_geom::Rect::new(c.placement.at, c.placement.at) } else { r }
+    if r.is_empty() { empty_symbol_box(c).unwrap_or_else(|| coppercraft_geom::Rect::new(c.placement.at, c.placement.at)) } else { r }
 }
 
 /// The extents of a placed component that text must stay clear of: body shapes, pins out to
@@ -83,7 +100,7 @@ pub(crate) fn body_box(c: &Component) -> coppercraft_geom::Rect {
             r.add(c.placement.apply(q));
         }
     }
-    r
+    r.union(empty_symbol_box(c).unwrap_or(coppercraft_geom::Rect::EMPTY))
 }
 
 /// What a placed component covers, piece by piece: its body, and each pin with its number. The

@@ -111,17 +111,41 @@ fn pad_shape(s: &str) -> Result<pcb::PadShape> {
     })
 }
 
+/// A footprint pad's layer by name: top or bottom copper for a surface pad. A pad with a hole
+/// goes through every layer.
+pub(super) fn pad_layer(l: Option<&str>) -> Result<Option<pcb::Layer>> {
+    let Some(s) = l else { return Ok(None) };
+    let plain = s.to_ascii_lowercase().replace([' ', '_', '-', '.'], "");
+    Ok(Some(match plain.as_str() {
+        "top" | "toplayer" | "topcopper" | "front" | "f" | "fcu" => pcb::Layer::Copper(0),
+        "bottom" | "bottomlayer" | "bottomcopper" | "back" | "b" | "bcu" => pcb::Layer::Copper(1),
+        "multilayer" | "multi" => pcb::Layer::MultiLayer,
+        _ => return Err(Error::Refused(format!("`{s}` is not a pad layer (use top or bottom; a pad with a hole goes through every layer)"))),
+    }))
+}
+
 /// A footprint graphics layer by name: silk (the top silkscreen), courtyard (Mechanical 15) and the rest.
 pub(super) fn fp_layer(l: &str) -> Result<pcb::Layer> {
-    Ok(match l.to_ascii_lowercase().replace([' ', '_', '-', '.'], "").as_str() {
-        "silk" | "topsilk" | "topoverlay" | "overlay" | "topsilkscreen" | "silkscreen" => pcb::Layer::TopOverlay,
+    let plain = l.to_ascii_lowercase().replace([' ', '_', '-', '.'], "");
+    Ok(match plain.as_str() {
+        "silk" | "topsilk" | "topoverlay" | "overlay" | "topsilkscreen" | "silkscreen" | "toplegend" => pcb::Layer::TopOverlay,
         "courtyard" | "mechanical15" | "mech15" => pcb::Layer::COURTYARD,
         "assembly" | "mechanical13" | "mech13" => pcb::Layer::Mechanical(13),
-        "top" | "toplayer" | "copper" => pcb::Layer::Copper(0),
-        "keepout" => pcb::Layer::KeepOut,
-        "bottomoverlay" | "bottomsilk" | "bottomsilkscreen" => pcb::Layer::BottomOverlay,
+        "top" | "toplayer" | "topcopper" | "front" | "f" | "fcu" | "copper" => pcb::Layer::Copper(0),
+        "bottom" | "bottomlayer" | "bottomcopper" | "back" | "b" | "bcu" => pcb::Layer::Copper(1),
+        "keepout" | "keepoutlayer" => pcb::Layer::KeepOut,
+        "bottomoverlay" | "bottomsilk" | "bottomsilkscreen" | "bottomlegend" => pcb::Layer::BottomOverlay,
+        "toppaste" => pcb::Layer::TopPaste,
+        "bottompaste" => pcb::Layer::BottomPaste,
+        "topsolder" | "topmask" | "topsoldermask" => pcb::Layer::TopSolder,
+        "bottomsolder" | "bottommask" | "bottomsoldermask" => pcb::Layer::BottomSolder,
+        "drillguide" => pcb::Layer::DrillGuide,
+        "drilldrawing" => pcb::Layer::DrillDrawing,
+        "multilayer" | "multi" => pcb::Layer::MultiLayer,
         l if let Some(n) = l.strip_prefix("mechanical").or_else(|| l.strip_prefix("mech")).and_then(|n| n.parse::<u8>().ok()).filter(|n| (1..=32).contains(n)) => pcb::Layer::Mechanical(n),
-        l => return Err(Error::Refused(format!("`{l}` is not a footprint layer (use silk, courtyard, assembly, mechanical1 to mechanical32, top or keepout)"))),
+        l if let Some(n) = l.strip_prefix("copper").or_else(|| l.strip_prefix("layer")).and_then(|n| n.parse::<u8>().ok()) => pcb::Layer::Copper(n),
+        l if let Some(n) = l.strip_prefix("plane").and_then(|n| n.parse::<u8>().ok()) => pcb::Layer::Plane(n),
+        l => return Err(Error::Refused(format!("`{l}` is not a footprint layer (use silk, bottom silk, courtyard, assembly, mechanical1 to mechanical32, top, bottom, top_paste, bottom_paste, top_solder, bottom_solder, drill_guide, drill_drawing, keepout or multilayer)"))),
     })
 }
 
@@ -140,6 +164,17 @@ pub(super) fn ends(a: Option<P>, b: Option<P>, what: &str) -> Result<(Point, Poi
 
 pub(super) fn next_item_id(f: &pcb::Footprint) -> u64 {
     f.items.iter().map(|i| i.id.0).max().unwrap_or(0) + 1
+}
+
+/// Whether a part has nothing in it yet: no pins, symbol graphics, footprint or 3D body.
+fn empty(p: &Part) -> bool {
+    p.pins().next().is_none()
+        && p.symbol.shapes.is_empty()
+        && p.units.iter().all(|u| u.shapes.is_empty())
+        && p.footprint.name.is_empty()
+        && p.footprint.items.is_empty()
+        && p.footprint.bodies.is_empty()
+        && p.model3d.trim().is_empty()
 }
 
 /// Pins with no pad of the same number and named pads with no pin, and the warning that names
@@ -181,6 +216,7 @@ fn next_number_by<'a>(names: impl Iterator<Item = &'a str>, step: i64) -> String
     next.max(0).to_string()
 }
 
+/// A pad as drawn. Whether its hole fits is for [`Stack::apply`], which knows the slot and the plating.
 fn make_pad(name: String, at: Point, size: Point, shape: Option<&str>, hole: Option<Coord>, angle: f64) -> Result<pcb::Pad> {
     if size.x <= 0 || size.y <= 0 {
         return Err(Error::Refused("pad size must be more than 0 both ways, such as [\"1mm\", \"1.5mm\"]".into()));
@@ -189,9 +225,6 @@ fn make_pad(name: String, at: Point, size: Point, shape: Option<&str>, hole: Opt
         return Err(Error::Refused(format!("a hole ({:.3} mm) must be more than 0; leave `hole` out or give 0 for a surface pad", h as f64 / 1e6)));
     }
     let hole = hole.filter(|h| *h > 0);
-    if let Some(h) = hole.filter(|h| *h >= size.x.min(size.y)) {
-        return Err(Error::Refused(format!("a {:.2} mm hole does not fit in a {:.2} x {:.2} mm pad; make the pad bigger or the hole smaller", h as f64 / 1e6, size.x as f64 / 1e6, size.y as f64 / 1e6)));
-    }
     let shape = match shape {
         Some(s) => pad_shape(s)?,
         None if hole.is_some() => pcb::PadShape::Round,
@@ -279,19 +312,46 @@ impl Stack {
             *side = if z.x == 0 && z.y == 0 { None } else { Some((shape.as_deref().map_or(Ok(now), pad_shape)?, z)) };
         }
         if let Some(h) = &pad.hole {
-            // A non-plated slot may be the whole pad; a plated one needs copper around its ends.
-            let long = pad.size.x.max(pad.size.y);
-            if let Some(l) = h.slot.filter(|l| *l > long || (h.plated && *l == long)) {
-                return Err(Error::Refused(format!("a {:.2} mm slot does not fit in pad {name}; make the pad longer or the slot shorter", l as f64 / 1e6)));
-            }
-            for (what, key, side) in [("inner layers", "mid_size", pad.mid), ("bottom side", "bottom_size", pad.bottom)] {
-                if side.is_some_and(|(_, z)| h.diameter >= z.x.min(z.y)) {
-                    return Err(Error::Refused(format!("pad {name}'s {what} must be bigger than its {:.2} mm hole both ways; give a larger `{key}`, or [0, 0] for the same as the top", h.diameter as f64 / 1e6)));
-                }
+            for (side, key, size) in [
+                ("", None, pad.size),
+                ("inner layers", Some("mid_size"), pad.mid.map_or(pad.size, |(_, z)| z)),
+                ("bottom side", Some("bottom_size"), pad.bottom.map_or(pad.size, |(_, z)| z)),
+            ] {
+                hole_fits(&name, side, key, size, h)?;
             }
         }
         Ok(())
     }
+}
+
+/// Check that `h` fits `size` on `side` (empty for the top) of pad `name`: the slot runs along
+/// the pad's X axis and the drill across Y, and a plated hole needs a ring.
+fn hole_fits(name: &str, side: &str, key: Option<&str>, size: Point, h: &pcb::Hole) -> Result<()> {
+    let slot = coppercraft_shapes::slot_length(h);
+    let slotted = slot > h.diameter;
+    let what = if side.is_empty() { format!("pad {name}") } else { format!("pad {name}'s {side}") };
+    let need = if side.is_empty() { String::new() } else { " must be bigger than its hole".into() };
+    if slot > size.x || (h.plated && slot == size.x) {
+        let ring = if h.plated && slot == size.x { " (a plated hole needs a ring)" } else { "" };
+        let (thing, about) = if slotted { ("slot", "the slot runs along the pad's X axis") } else { ("hole", "the round hole must fit both ways") };
+        let fix = match (key, slotted) {
+            (Some(k), true) => format!("give a larger `{k}`, or [0, 0] for the same as the top, or a shorter `slot`"),
+            (Some(k), false) => format!("give a larger `{k}`, or [0, 0] for the same as the top, or a smaller `hole`"),
+            (None, true) => "make the pad wider (X) or the slot shorter".into(),
+            (None, false) => "make the pad wider (X) or the hole smaller".into(),
+        };
+        return Err(Error::Refused(format!("{what}{need}: a {:.2} mm {thing} does not fit across its {:.2} mm X size{ring} ({about}); {fix}", slot as f64 / 1e6, size.x as f64 / 1e6)));
+    }
+    if h.diameter > size.y || (h.plated && h.diameter == size.y) {
+        let ring = if h.plated && h.diameter == size.y { " (a plated hole needs a ring)" } else { "" };
+        let (thing, about) = if slotted { ("drill", "the drill runs across the pad's Y axis") } else { ("hole", "the round hole must fit both ways") };
+        let fix = match key {
+            Some(k) => format!("give a larger `{k}`, or [0, 0] for the same as the top, or a smaller `hole`"),
+            None => format!("make the pad taller (Y) or the {} smaller", if slotted { "drill" } else { "hole" }),
+        };
+        return Err(Error::Refused(format!("{what}{need}: a {:.2} mm {thing} does not fit across its {:.2} mm Y size{ring} ({about}); {fix}", h.diameter as f64 / 1e6, size.y as f64 / 1e6)));
+    }
+    Ok(())
 }
 
 /// A radius as one length (round) or [x, y] (an ellipse, a corner).
@@ -320,7 +380,7 @@ pub(super) fn summary(p: &Part) -> Value {
     json!({"part": p.id, "pins": p.pins().count(), "units": p.unit_count(), "shapes": p.symbol.shapes.len(), "pads": pads(&p.footprint).count(), "footprint": p.footprint.name, "verified": p.trust().label()})
 }
 
-cmd!(PART_NEW, "part.new", "New Component", "Start a new, empty part in the symbol and footprint editor. It has no footprint. Add pins (part.pin.add) and body graphics (part.shape.add), then choose a footprint from the library (part.footprint.use), generate one from the datasheet (part.footprint.generate) or draw one (part.pad.add, part.pad.array), then part.save. It can be saved and placed without one; Update PCB leaves it off the board until it has one.", edits: true,
+cmd!(PART_NEW, "part.new", "New Component", "Start a new, empty part in the symbol and footprint editor. It has no footprint. Add pins (part.pin.add) and body graphics (part.shape.add), then choose a footprint from the library (part.footprint.use), generate one from the datasheet (part.footprint.generate) or draw one (part.pad.add, part.pad.array), then part.save. A part with no pins (a screw, spacer, heat sink, logo or fiducial) can be saved once it has a symbol drawing, a footprint or a 3D body. It can be saved and placed without a footprint; Update PCB leaves it off the board until it has one.", edits: true,
     example: json!({"id": "MY-SENSOR", "prefix": "U", "description": "Humidity sensor"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -406,6 +466,7 @@ cmd!(PART_OPEN, "part.open", "Edit Component", "Open a part in the symbol and fo
             out["note"] = json!(format!("{from} is a built-in part and the library already has your edited copy {id}, so that copy is open; give `as` to start another"));
             out["existing_copy_of"] = json!(from);
         }
+        part.rekey();
         s.record_saved_part(&part);
         s.editing.push(part);
         Ok(out)
@@ -568,7 +629,7 @@ cmd!(PART_PARAM_REMOVE, "part.param.remove", "Remove Component Parameter", "Remo
         Ok(out)
     });
 
-cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib library: the file it was opened from, `path` if given, or the project's own library (<project>.cclib). The library then holds the saved version, so the next sch.place.part uses it. Edited parts are saved Unverified. Other parts in that library naming the same footprint share it, so they take the saved footprint too and turn Unverified (`shared_updated`, open ones included unless their own footprint has edits; part.footprint.users lists them first, and part.footprint.copy keeps the change to this part). A footprint this part no longer uses stays in the library for other parts (`left_in_library`; footprint.delete removes it). Components already placed keep their copy until pcb.tools.update_footprint_from_library. Refuses when saving would give that file a second part with the same MPN (the library would hold one component twice; `allow_duplicate_mpn: true` saves anyway, for variants such as two packages under one MPN). Re-saving a part that already shared its MPN there, and a match in another library, only warn (`duplicate_mpn`).", edits: false, effect: Files,
+cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib library: the file it was opened from, `path` if given, or the project's own library (<project>.cclib). The library then holds the saved version, so the next sch.place.part uses it. Edited parts are saved Unverified. A part with no pins (a screw, spacer, heat sink, logo or fiducial) is saved when it has a symbol drawing, a footprint or a 3D body; one with nothing in it is refused. Its footprint's named pads get a `warning` when the symbol has no pins for them. Other parts in that library naming the same footprint share it, so they take the saved footprint too and turn Unverified (`shared_updated`, open ones included unless their own footprint has edits; part.footprint.users lists them first, and part.footprint.copy keeps the change to this part). A footprint this part no longer uses stays in the library for other parts (`left_in_library`; footprint.delete removes it). Components already placed keep their copy until pcb.tools.update_footprint_from_library. Refuses when saving would give that file a second part with the same MPN (the library would hold one component twice; `allow_duplicate_mpn: true` saves anyway, for variants such as two packages under one MPN). Re-saving a part that already shared its MPN there, and a match in another library, only warn (`duplicate_mpn`).", edits: false, effect: Files,
     example: json!({"part": "RES-0603-WIDE"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -578,10 +639,10 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
         if super::footprint::is_footprint(&part.id) {
             return super::footprint::save(s, &part.id, false);
         }
-        if part.pins().next().is_none() {
-            return Err(Error::Refused(format!("`{}` has no pins; add some with part.pin.add before saving", part.id)));
+        if empty(&part) {
+            return Err(Error::Refused(format!("{} has nothing in it yet: draw a symbol, add pins or choose a footprint first", part.id)));
         }
-        if let Some(n) = part.units.iter().position(|u| u.pins.is_empty()) {
+        if part.pins().next().is_some() && let Some(n) = part.units.iter().position(|u| u.pins.is_empty()) {
             return Err(Error::Refused(format!("unit {} of `{}` has no pins; add some (part.pin.add with \"unit\": {}) or remove it (part.unit.remove)", n + 1, part.id, n + 1)));
         }
         let (missing, _, mismatch) = pin_pad_mismatch(&part);

@@ -421,7 +421,7 @@ impl Shell {
             let pinout_from = su.selected.map(|c| c.source.as_str()).filter(|s| !s.is_empty());
             rows::fold_body(ui, |ui| about(ui, picked.as_ref(), act, pinout_from));
         }
-        self.comps_used_where(ui, format!("generic:{}", g.name), act, |lib_ref| generics::of_part(lib_ref).is_some_and(|(pg, _)| pg.name == g.name));
+        self.comps_used_where(ui, format!("generic:{}", g.name), act, |_, lib_ref| generics::of_part(lib_ref).is_some_and(|(pg, _)| pg.name == g.name));
     }
 
     fn generic_pick_package(&mut self, g: &'static Generic, old_id: &str, package: &str) {

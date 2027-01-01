@@ -467,10 +467,11 @@ fn swapped(s: &Session, all: &[Target], part: &Part, map: &PinMap) -> Vec<keep::
     all.iter().filter(|t| !t.designator.ends_with('?')).map(|t| {
         let units: BTreeSet<u32> = t.units.iter().map(|u| u.2.max(1)).collect();
         let new: Vec<sch::Pin> = units.iter().flat_map(|u| part.unit(*u).pins).collect();
+        let imported = t.units.first().is_some_and(|u| s.project.sheets[u.0].is_imported());
         keep::Swapped {
             names: coppercraft_connect::channels::names(&s.project, &t.designator).into_iter().chain([t.designator.clone()]).collect(),
             old_pins: components(s).filter(|c| t.units.iter().any(|u| (u.0, u.1) == (c.0, c.1))).flat_map(|c| c.2.symbol.pins.iter().map(|p| p.number.clone())).collect(),
-            by_name: new.iter().filter(|p| p.power_net().is_some()).map(|p| p.number.clone()).collect(),
+            by_name: new.iter().filter(|p| p.power_net_on(imported).is_some()).map(|p| p.number.clone()).collect(),
             new_pins: new.into_iter().map(|p| p.number).collect(),
             map: map.clone(),
         }

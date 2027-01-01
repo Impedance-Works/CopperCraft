@@ -773,7 +773,13 @@ pub struct FpNames<'a> {
 
 pub fn board_file(b: &Board, bi: usize, fpn: &FpNames, names: &HashMap<String, String>) -> Node {
     let wide = wide_expansions(b);
-    let b = &with_scoped_expansions(b, wide);
+    let mut b = with_scoped_expansions(b, wide);
+    // The library keeps a part's notch, so its name there comes from the whole footprint.
+    let lib_names: Vec<String> = b.components.iter().map(|c| (fpn.lib_name)(c)).collect();
+    let mut perimeter = b.outline.clone();
+    let shape = coppercraft_model::planning::shape(&b);
+    crate::slots::splice_regions(&mut perimeter, &shape, &mut b);
+    let b = &b;
     let lm = LayerMap::new(b);
     let nets = Nets { board: b, names };
     let removed = |id: Id, at: Point, pad: Option<&str>| no_pad(b, fpn.rings, id, at, pad);
@@ -810,17 +816,14 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames, names: &HashMap<String, S
         );
     for (ci, c) in b.components.iter().enumerate() {
         let path = fpn.paths.get(&c.unique_id).or_else(|| fpn.refs.get(&c.designator)).map(String::as_str);
-        let name = (fpn.lib_name)(c);
         let seed = format!("pcb/{bi}/c/{ci}");
-        let mut footprint = component_node(&lm, &nets, c, &name, fpn.nick, path, &seed, &removed, fpn.models);
+        let mut footprint = component_node(&lm, &nets, c, &lib_names[ci], fpn.nick, path, &seed, &removed, fpn.models);
         if let Some(symbol) = path.and_then(|p| fpn.fields.get(p)) {
             let fab = if c.placement.mirror { "B.Fab" } else { "F.Fab" };
             crate::fields::on_footprint(&mut footprint, symbol, |i, name, value| field(name, value, fab, true, &format!("{seed}/field/{i}"), c.placement.mirror));
         }
         n = n.child(footprint);
     }
-    let mut perimeter = b.outline.clone();
-    let shape = std::cell::LazyCell::new(|| coppercraft_model::planning::shape(b));
     let holes: Vec<_> = b.cutouts.iter().enumerate()
         .filter(|(_, cut)| !crate::slots::splice(&mut perimeter, &shape, cut))
         .collect();

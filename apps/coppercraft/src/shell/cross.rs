@@ -182,19 +182,41 @@ impl Shell {
         }
         if self.cross.doc != self.active {
             self.cross.doc = self.active;
-            if !super::prefs::get().cross_select {
-                return self.cross_net_follow();
+            if super::prefs::get().cross_select {
+                let here: Vec<Sel> = self.cross.sel.iter().copied().filter(|s| self.on_active(s)).collect();
+                if !here.is_empty() && !self.session.selection.iter().any(|s| self.on_active(s)) {
+                    let _ = self.session.run("edit.select", json!({"items": here}));
+                    // Nothing was picked anew, so no view moves: what it came from stays lit.
+                    self.cross_seen();
+                    self.cross.sel = self.cross_counterparts(&here);
+                    self.cross.follow = false;
+                }
             }
-            let here: Vec<Sel> = self.cross.sel.iter().copied().filter(|s| self.on_active(s)).collect();
-            if !here.is_empty() && !self.session.selection.iter().any(|s| self.on_active(s)) {
-                let _ = self.session.run("edit.select", json!({"items": here}));
-                // Nothing was picked anew, so no view moves: what it came from stays lit.
+            // Only what is on the document now showing can be edited. A selection left on another
+            // document is dropped; cross probing keeps its counterpart lit on the other document.
+            let keep: Vec<Sel> = self.session.selection.iter().copied().filter(|s| self.on_active(s)).collect();
+            if keep.len() < self.session.selection.len() {
+                let _ = self.session.run("edit.select", json!({"items": keep}));
                 self.cross_seen();
-                self.cross.sel = self.cross_counterparts(&here);
+                let picked = if self.session.selection.is_empty() { &self.cross.whole } else { &self.session.selection };
+                let mine: Vec<Sel> = picked.iter().copied().filter(|s| self.on_active(s)).collect();
+                self.cross.sel = if mine.is_empty() { vec![] } else { self.cross_counterparts(&mine) };
                 self.cross.follow = false;
             }
         }
         self.cross_net_follow();
+    }
+
+    /// Make document `i` the active one: the shared step for the tree, tabs, menus and keys.
+    pub(super) fn activate_doc(&mut self, i: usize) {
+        let old = self.active;
+        if old != i {
+            // A reopened tab may have moved the documents, so name the document left behind.
+            self.cross.doc = old;
+        }
+        self.active = i;
+        self.fp_own_layer();
+        self.cross_frame();
     }
 
     fn cross_seen(&mut self) {
@@ -520,6 +542,102 @@ mod tests {
         // A double-click or a button moves it even to a part in view, but never to nothing.
         assert!(look(canvas, free, at, 1.0, &[part(0.0, 0.0, 50.0)], true).is_some());
         assert_eq!(look(canvas, free, at, 1.0, &[], true), None);
+    }
+
+    /// Two sheets with a wire on each, and the shell showing the first.
+    fn two_sheets() -> Shell {
+        let mut s = coppercraft_engine::session();
+        for name in ["Main", "Power"] {
+            s.run("sch.sheet.add", json!({"name": name})).unwrap();
+        }
+        for sheet in [0, 1] {
+            s.run("sch.place.wire", json!({"sheet": sheet, "points": [[0, 0], ["1000mil", 0]]})).unwrap();
+        }
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.np_use(s, String::new());
+        shell
+    }
+
+    fn wire_id(shell: &Shell, sheet: usize) -> u64 {
+        shell.session.project.sheets[sheet].items.iter().find_map(|i| matches!(i.kind, sch::Kind::Wire { .. }).then_some(i.id.0)).unwrap()
+    }
+
+    fn select_wire(shell: &mut Shell, sheet: usize) -> u64 {
+        let id = wire_id(shell, sheet);
+        shell.session.run("edit.select", json!({"items": [Sel::Sheet { sheet, id }]})).unwrap();
+        id
+    }
+
+    #[test]
+    fn opening_another_sheet_from_the_tree_drops_the_old_documents_selection() {
+        let mut shell = two_sheets();
+        let main = select_wire(&mut shell, 0);
+        shell.pn_open_doc(DocKind::Schematic, 1);
+        assert_eq!(shell.sheet_index(), Some(1), "Power is showing");
+        assert!(shell.session.selection.is_empty(), "{:?}", shell.session.selection);
+        shell.dispatch("edit.delete");
+        assert!(shell.session.project.sheets[0].items.iter().any(|i| i.id.0 == main), "the wire on Main is still there");
+    }
+
+    #[test]
+    fn opening_another_sheet_by_tab_drops_the_old_documents_selection() {
+        let mut shell = two_sheets();
+        // Both sheets have a tab once they have been opened.
+        shell.pn_open_doc(DocKind::Schematic, 1);
+        shell.pn_open_doc(DocKind::Schematic, 0);
+        let main = select_wire(&mut shell, 0);
+        let tab = shell.docs.iter().position(|d| d.sheet() == Some(1)).unwrap();
+        shell.show_doc(tab);
+        assert_eq!(shell.sheet_index(), Some(1), "Power is showing");
+        assert!(shell.session.selection.is_empty(), "{:?}", shell.session.selection);
+        shell.dispatch("edit.delete");
+        assert!(shell.session.project.sheets[0].items.iter().any(|i| i.id.0 == main), "the wire on Main is still there");
+    }
+
+    #[test]
+    fn opening_another_sheet_drops_a_selected_sheet_symbol_on_the_old_one() {
+        let mut s = coppercraft_engine::session();
+        for name in ["Main", "Power"] {
+            s.run("sch.sheet.add", json!({"name": name})).unwrap();
+        }
+        let symbol = s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["1000mil", "1000mil"], "child_sheet": "Power"})).unwrap()["id"].as_u64().unwrap();
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.np_use(s, String::new());
+        shell.session.run("edit.select", json!({"items": [Sel::Sheet { sheet: 0, id: symbol }]})).unwrap();
+        shell.pn_open_doc(DocKind::Schematic, 1);
+        assert!(shell.session.selection.is_empty(), "{:?}", shell.session.selection);
+        shell.dispatch("edit.delete");
+        assert!(shell.session.project.sheets[0].items.iter().any(|i| i.id.0 == symbol), "the sheet symbol on Main is still there");
+    }
+
+    #[test]
+    fn cross_probe_keeps_the_part_lit_on_both_documents_after_opening_the_other() {
+        let mut s = coppercraft_engine::session();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.np_use(s, String::new());
+        let sheet_part = Sel::Sheet { sheet: 0, id: shell.session.project.sheets[0].items.iter().find(|i| matches!(i.kind, sch::Kind::Component(_))).unwrap().id.0 };
+        let board_part = Sel::Board { board: 0, id: shell.session.project.boards[0].components[0].id.0 };
+        shell.session.run("edit.select", json!({"items": [sheet_part]})).unwrap();
+        shell.pn_open_doc(DocKind::Pcb, 0);
+        assert_eq!(shell.session.selection, [board_part], "what is selected is on the board, which is showing");
+        assert!(shell.marked_on(0).contains(&sheet_part), "the part stays lit on the sheet: {:?}", shell.marked_on(0));
+        assert!(shell.marked_on(shell.active).contains(&board_part), "and on the board: {:?}", shell.marked_on(shell.active));
+    }
+
+    #[test]
+    fn esc_with_the_select_tool_clears_the_selection_on_every_document() {
+        let mut shell = two_sheets();
+        let main = wire_id(&shell, 0);
+        let power = wire_id(&shell, 1);
+        shell.session.selection = vec![Sel::Sheet { sheet: 0, id: main }, Sel::Sheet { sheet: 1, id: power }];
+        shell.dispatch("app.cancel");
+        assert!(shell.session.selection.is_empty(), "{:?}", shell.session.selection);
+        assert_eq!(shell.session.project.sheets[0].items.len(), 1);
+        assert_eq!(shell.session.project.sheets[1].items.len(), 1);
     }
 
     #[test]

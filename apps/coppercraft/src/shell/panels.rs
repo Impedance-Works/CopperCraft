@@ -52,13 +52,35 @@ use crate::view;
 use coppercraft_engine::Sel;
 use coppercraft_model::geom::{Coord, Rect as GRect};
 use coppercraft_model::pcb;
-use egui::{Color32, Sense, Ui, pos2, vec2};
+use egui::{Color32, Modifiers, Sense, Ui, pos2, vec2};
 use serde_json::json;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 /// What was worked out last, or why it could not be, with the key it was worked out for.
 type Kept<K, T> = Option<(K, Result<T, String>)>;
+
+/// A table of parts and the notes that go with it.
+type BillAndNotes = (Rc<super::bom_table::Bill>, Vec<String>);
+
+/// A click on row `i` of `n` rows, keyed by `key`: Cmd/Ctrl adds or takes it out, Shift takes the
+/// run from the row picked last without Shift (or Cmd/Ctrl), and a plain click picks it alone.
+pub(in crate::shell) fn pick_rows<K: Ord + Clone>(sel: &mut BTreeSet<K>, anchor: &mut Option<K>, n: usize, key: impl Fn(usize) -> K, i: usize, held: Modifiers) {
+    let k = key(i);
+    let at = |k: &K| (0..n).find(|&j| key(j) == k.clone());
+    if held.shift && let Some(a) = anchor.as_ref().and_then(|a| at(a)) {
+        let (lo, hi) = (a.min(i), a.max(i));
+        *sel = (lo..=hi).map(&key).collect();
+    } else if held.command || held.ctrl {
+        if !sel.remove(&k) {
+            sel.insert(k.clone());
+        }
+        *anchor = Some(k);
+    } else {
+        *sel = [k.clone()].into();
+        *anchor = Some(k);
+    }
+}
 
 /// What Layers and Display shows: object kinds (by [`view::OBJECT_KINDS`]), the ratsnest, and
 /// how layers other than the current one are drawn.
@@ -175,7 +197,7 @@ pub struct State {
     /// The Pick and Place window is open.
     pnp_open: bool,
     /// Its table, keyed by the edit count, the project and the request that made it.
-    pnp_table: Kept<(u64, u64, String), (Rc<super::bom_table::Bill>, Vec<String>)>,
+    pnp_table: Kept<(u64, u64, String), BillAndNotes>,
     pnp_drawn: super::bom_table::Table,
     /// Dev hook commands to run after the clicks.
     later: Vec<String>,

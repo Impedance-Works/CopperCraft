@@ -405,6 +405,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn ticked_menu_rows_are_selected_for_screen_readers() {
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.open_panels = vec!["view.panel.log".into()];
+        let rows = shell.menus_of(MenuSet::Pcb).iter().flat_map(|m| &m.children).find(|n| n.label == "Panels").unwrap();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 1200.0));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            super::super::show_entries(ui, &rows.children, &mut None, &shell.keys, Context::Pcb, &shell.open_panels);
+        });
+        out.textures_delta.clear();
+        let update = out.platform_output.accesskit_update.expect("accesskit update");
+        let node = |label: &str| update.nodes.iter().find_map(|(_, n)| (n.label() == Some(label)).then_some(n)).unwrap_or_else(|| panic!("{label} has no accessibility node"));
+        assert_eq!(node("Log").toggled(), Some(egui::accesskit::Toggled::True), "an open panel is ticked");
+        assert_eq!(node("Projects").toggled(), Some(egui::accesskit::Toggled::False), "a closed panel is not ticked");
+        assert!(node("Snippets").is_disabled(), "a Soon row is disabled");
+    }
+
     /// Only an open panel and the frame timer have the tick, and only a panel that is not built says Soon.
     #[test]
     fn view_panels_ticks_the_open_panels() {

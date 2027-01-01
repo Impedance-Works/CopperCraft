@@ -355,6 +355,30 @@ fn values_read_as_they_do_in_the_tree() {
 }
 
 #[test]
+fn a_starved_relief_message_names_a_field_the_window_shows() {
+    use coppercraft_model::Id;
+    use coppercraft_model::geom::{mm, pt};
+    use coppercraft_model::pcb::{self, Edge, Layer, Net, NetId, Pad, PadShape, Pour};
+    let c = [pt(0, 0), pt(mm(20.0), 0), pt(mm(20.0), mm(20.0)), pt(0, mm(20.0))];
+    let outline = (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
+    let ring = vec![pt(mm(2.0), mm(2.0)), pt(mm(18.0), mm(2.0)), pt(mm(18.0), mm(18.0)), pt(mm(2.0), mm(18.0))];
+    let pour = Pour { name: "A".into(), layer: Layer::Copper(0), outline: ring, net: Some(NetId(0)), order: 0, remove_islands: false, settings: Default::default(), fill: Default::default(), poured: 0 };
+    let pad = Pad { name: "1".into(), at: pt(mm(10.0), mm(10.0)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(0)) };
+    let mut b = pcb::Board { outline, nets: vec![Net { name: "A".into() }, Net { name: "B".into() }], ..Default::default() };
+    b.items.push(pcb::Item { id: Id(1), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Pour(pour) }.into());
+    b.items.push(pcb::Item { id: Id(2), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Pad(pad) }.into());
+    for (id, y) in [(3, 10.8), (4, 9.2)] {
+        b.items.push(pcb::Item { id: Id(id), origin: None, net: Some(NetId(1)), kind: pcb::Kind::Track { layer: Layer::Copper(0), a: pt(mm(7.0), mm(y)), b: pt(mm(13.0), mm(y)), width: mm(0.25) } }.into());
+    }
+    coppercraft_pour::repour_all(&mut b).unwrap();
+    let v = coppercraft_drc::check(&b).into_iter().find(|v| v.kind == coppercraft_drc::Kind::PolygonConnect).expect("a starved relief");
+    let labels: Vec<&str> = kinds::fields(&RuleKind::PolygonConnect).into_iter().map(|f| match f {
+        kinds::F::Len(_, l) | kinds::F::Choice(_, l, _) | kinds::F::Bool(_, l) | kinds::F::Time(_, l) => l,
+    }).collect();
+    assert!(labels.iter().any(|l| v.message.contains(l)), "`{}` names none of {labels:?}", v.message);
+}
+
+#[test]
 fn a_connect_rule_with_values_apart_shows_a_heading_for_each() {
     let mut ui = Ui::new();
     let mut rule = Rule::new(RuleKind::PolygonConnect, "Apart", 1);
@@ -496,6 +520,113 @@ fn import_and_export_apply_first() {
     ui.shell.rules_import(0, &path);
     assert_eq!(ui.rule("Clearance").unwrap().comment(), "pending", "the pending edit is applied before importing");
     assert_eq!(ui.rule("Imported").unwrap().length("GAP").unwrap().0, 300_000);
+}
+
+#[test]
+fn a_pair_rule_shown_and_applied_without_an_edit_keeps_every_byte() {
+    let mut ui = Ui::new();
+    let i = ui.shell.rules_ed.draft.iter().position(|r| r.kind() == RuleKind::DiffPairsRouting).unwrap();
+    let before = serde_json::to_string(&ui.shell.rules_ed.draft[i]).unwrap();
+    ui.shell.rules_ed.select(Sel::Rule(i));
+    assert!(ui.shows("All layers") && ui.shows("Preferred Width") && ui.shows("Max Uncoupled Length"));
+    assert!(!ui.shows("TOPLAYER_PREFWIDTH"));
+    ui.click("OK");
+    assert_eq!(serde_json::to_string(ui.rule("DiffPairsRouting").unwrap()).unwrap(), before);
+}
+
+#[test]
+fn a_pair_width_edited_in_mm_writes_only_its_key() {
+    let mut ui = Ui::new();
+    let mut rule = Rule::new(RuleKind::DiffPairsRouting, "Pairs", 1);
+    for (k, v) in [
+        ("MINLIMIT", "0.15mm"),
+        ("MOSTFREQGAP", "0.16mm"),
+        ("MAXLIMIT", "0.17mm"),
+        ("TOPLAYER_MINWIDTH", "0.11mm"),
+        ("TOPLAYER_PREFWIDTH", "0.21mm"),
+        ("TOPLAYER_MAXWIDTH", "0.31mm"),
+        ("BOTTOMLAYER_PREFWIDTH", "0.22mm"),
+        ("MAXUNCOUPLEDLENGTH", "5mm"),
+    ] {
+        rule.set(k, v);
+    }
+    let kept: Vec<_> = rule.props().iter().filter(|(k, _)| k != "TOPLAYER_PREFWIDTH").cloned().collect();
+    ui.open_rule(rule);
+    let cell = ui.at("0.21", PANE);
+    ui.retype(cell, "0.25");
+    let rule = ui.draft("Pairs");
+    let width = rule.length("TOPLAYER_PREFWIDTH").unwrap().0;
+    assert!((width - 250_000).abs() <= 1, "{width}");
+    let after: Vec<_> = rule.props().iter().filter(|(k, _)| k != "TOPLAYER_PREFWIDTH").cloned().collect();
+    assert_eq!(after, kept, "only the edited key changed");
+}
+
+#[test]
+fn a_pair_all_layers_writes_each_copper_layer_key() {
+    let mut ui = Ui::new();
+    ui.shell.engine("pcb.stackup", json!({"board": 0, "layers": ["Top Layer", "Inner 1", "Inner 2", "Inner 3", "Inner 4", "Bottom Layer"]})).expect("six layers");
+    let prefixes = ["TOPLAYER", "MIDLAYER1", "MIDLAYER2", "MIDLAYER3", "MIDLAYER4", "BOTTOMLAYER"];
+    let mut rule = Rule::new(RuleKind::DiffPairsRouting, "Pairs", 1);
+    for p in prefixes {
+        rule.set(&format!("{p}_MINWIDTH"), "0.111mm");
+    }
+    rule.set("MAXUNCOUPLEDLENGTH", "5mm");
+    ui.open_rule(rule);
+    let cell = ui.at("0.111", PANE);
+    ui.retype(cell, "0.5");
+    let rule = ui.draft("Pairs");
+    for p in prefixes {
+        let width = rule.length(&format!("{p}_MINWIDTH")).unwrap().0;
+        assert!((width - 500_000).abs() <= 1, "{p}: {width}");
+    }
+    assert!(rule.props().iter().all(|(k, _)| !k.ends_with("_PREFWIDTH")));
+    assert_eq!(rule.get("MAXUNCOUPLEDLENGTH"), Some("5mm"));
+}
+
+#[test]
+fn a_six_layer_board_shows_a_row_for_each_copper_layer_by_name() {
+    let mut ui = Ui::new();
+    let names = ["Top Layer", "Inner 1", "Inner 2", "Inner 3", "Inner 4", "Bottom Layer"];
+    ui.shell.engine("pcb.stackup", json!({"board": 0, "layers": names})).expect("six layers");
+    let i = ui.shell.rules_ed.draft.iter().position(|r| r.kind() == RuleKind::DiffPairsRouting).unwrap();
+    ui.shell.rules_ed.select(Sel::Rule(i));
+    assert!(ui.shows("All layers"));
+    for name in names {
+        ui.at(name, PANE);
+    }
+    assert!(ui.shows("Min Width") && ui.shows("Max Gap"));
+}
+
+#[test]
+fn a_pair_width_typed_with_a_unit_is_read_as_that_unit() {
+    let mut ui = Ui::new();
+    let mut rule = Rule::new(RuleKind::DiffPairsRouting, "Pairs", 1);
+    rule.set("TOPLAYER_PREFWIDTH", "0.21mm");
+    rule.set("BOTTOMLAYER_PREFWIDTH", "0.22mm");
+    rule.set("MOSTFREQGAP", "0.16mm");
+    ui.open_rule(rule);
+    let cell = ui.at("0.21", PANE);
+    ui.retype(cell, "10mil");
+    let rule = ui.draft("Pairs");
+    assert_eq!(rule.get("TOPLAYER_PREFWIDTH"), Some("10mil"));
+    assert_eq!(rule.length("TOPLAYER_PREFWIDTH").unwrap().0, 254_000);
+    assert_eq!(rule.get("BOTTOMLAYER_PREFWIDTH"), Some("0.22mm"));
+    assert_eq!(rule.get("MOSTFREQGAP"), Some("0.16mm"));
+}
+
+#[test]
+fn a_pair_gap_is_set_once_for_every_layer_and_can_be_set_when_the_rule_has_none() {
+    let mut ui = Ui::new();
+    let mut rule = Rule::new(RuleKind::DiffPairsRouting, "Pairs", 1);
+    rule.set("TOPLAYER_PREFWIDTH", "0.21mm");
+    rule.set("MOSTFREQGAP", "0.163mm");
+    ui.open_rule(rule);
+    assert!(ui.shows("Min Gap") && ui.shows("Preferred Gap") && ui.shows("Max Gap"));
+    let cell = ui.at("0.163", PANE);
+    ui.retype(cell, "0.2");
+    let gap = ui.draft("Pairs").length("MOSTFREQGAP").unwrap().0;
+    assert!((gap - 200_000).abs() <= 1, "{gap}");
+    assert!(ui.draft("Pairs").get("MINLIMIT").is_none(), "looking at an empty box writes nothing");
 }
 
 #[test]

@@ -30,6 +30,8 @@ mod project_open;
 mod param_manager;
 mod autopanel;
 mod dev;
+mod fps_modes;
+pub mod fps_paint;
 mod doc_tabs;
 mod doc_windows;
 mod docking;
@@ -211,7 +213,7 @@ pub enum Fit {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum DocKey {
     Design(DocKind, u64),
-    Part(DocKind, String),
+    Part(DocKind, u64),
     Erc,
     Drc(coppercraft_model::Id),
     Gerber(std::path::PathBuf),
@@ -282,6 +284,9 @@ pub struct Doc {
     drawn: Option<(Rect, Rect)>,
 }
 
+/// How much a point of turning the wheel zooms: this is the natural logarithm of the factor.
+const WHEEL: f32 = 0.002;
+
 impl Doc {
     fn new(key: DocKey, name: String, kind: DocKind, page: Page) -> Self {
         let fit = if kind == DocKind::Pcb { Fit::Board } else { Fit::Objects };
@@ -327,7 +332,9 @@ impl Doc {
         let scroll = if wheel { resp.ctx.input(|i| i.smooth_scroll_delta.y) } else { 0.0 };
         if scroll != 0.0 && let Some(hover) = resp.hover_pos() {
             let before = self.to_world(resp.rect, hover);
-            self.zoom = (self.zoom * (1.0 + scroll * 0.002)).clamp(0.005, 50.0);
+            // By a factor for each point turned, so a slow frame that takes in many points at once zooms as
+            // far as several quick ones, and turning back gives the same view.
+            self.zoom = (self.zoom * (scroll * WHEEL).exp()).clamp(0.005, 50.0);
             let after = self.to_world(resp.rect, hover);
             self.centre += before - after;
         }
@@ -426,15 +433,21 @@ impl LayerViews {
 pub struct Shell {
     session: Session,
     docs: Vec<Doc>,
-    closed_part_tabs: Vec<(String, DocKind)>,
+    closed_part_tabs: Vec<(u64, DocKind)>,
     document_changes: coppercraft_engine::DocumentChanges,
     document_change_revision: Option<(u64, u64)>,
     active: usize,
     messages: msgs::Msgs,
     msg_view: msgs::View,
     msg_lists: msgs_panel::Lists,
-    /// The status bar's line about the last import or export, empty when there is nothing to say.
+    /// The status bar's line: the last import's or export's, an action's answer, or a tool's
+    /// progress; empty when there is nothing to say.
     notice: String,
+    /// What the notice is for: one-action notices go at the next successful action or time out.
+    notice_kind: msgs::NoticeKind,
+    notice_since: Option<std::time::Instant>,
+    /// The action a failure notice came from, such as "Save".
+    notice_error_of: Option<String>,
     log_view: msgs::LogView,
     /// What the panels that come forward by themselves saw last frame (shell/autopanel.rs).
     auto: autopanel::Auto,
@@ -613,6 +626,9 @@ impl Shell {
             msg_view: Default::default(),
             msg_lists: Default::default(),
             notice: String::new(),
+            notice_kind: msgs::NoticeKind::Sticky,
+            notice_since: None,
+            notice_error_of: None,
             log_view: Default::default(),
             auto: Default::default(),
             layers: default_layers(),
@@ -731,8 +747,14 @@ impl Shell {
 
     /// Every menu item, tool and shortcut ends here.
     pub fn dispatch(&mut self, command: &str) {
+        let said = (self.notice.clone(), self.notice_since);
+        let last = self.messages.items.last().map_or(0, |m| m.no);
         self.run_command(command);
         self.bar_started(command);
+        let failed = self.messages.items.iter().skip_while(|m| m.no <= last).any(|m| m.sev == msgs::Sev::Error);
+        if (self.notice.clone(), self.notice_since) == said && !failed {
+            self.action_succeeded();
+        }
     }
 
     /// Shell-level commands run now; the rest are logged until the engine (day 8) owns them.
@@ -802,10 +824,7 @@ impl Shell {
         if self.plan_command(command) || self.tool_command(command) || self.view_cmd(command) || self.v3_command(command) {
             return;
         }
-        let board = self.board_index().or_else(|| {
-            let doc = self.docs.get(self.active)?;
-            self.dr_is(self.active).then(|| self.check_reports.get(doc.page.report()?).map(|r| r.board)).flatten()
-        }).unwrap_or(0);
+        let board = self.command_board().unwrap_or(0);
         match command {
             // An Export Set tab undoes its own file's changes, not the design's.
             "edit.undo" | "edit.redo" if self.oj_is(self.active) => return self.oj_undo(command == "edit.redo"),
@@ -878,7 +897,8 @@ impl Shell {
                 }
                 return;
             }
-            "app.fabrication_outputs.gerber_files" | "app.fabrication_outputs.gerber_x2_files" => return self.fab_outputs(board),
+            "app.fabrication_outputs.gerber_files" => return self.fab_outputs(board),
+            "app.fabrication_outputs.gerber_x2_files" => return self.gerber_x2_files(board),
             "app.fabrication_outputs.gerber_setup" => return self.output_setup("gerber"),
             "app.fabrication_outputs.nc_drill_setup" => return self.output_setup("nc_drill"),
             "app.smart_pdf" => return self.smart_pdf(board),
@@ -914,7 +934,12 @@ impl Shell {
             return;
         }
         match command {
-            "view.toggle_units" => self.units_mm = !self.units_mm,
+            "view.toggle_units" => {
+                self.units_mm = !self.units_mm;
+                if let Err(e) = prefs::set_units(self.units_mm) {
+                    self.messages.push(e);
+                }
+            }
             // A project can have no document open (a new project with no sheet or board yet).
             "view.fit_document" | "view.zoom_fit" | "view.fit_board" | "view.zoom_in" | "view.zoom_out" if !self.doc_open() => self.messages.push("No document is open; open one from the Projects panel".into()),
             "view.fit_document" => self.docs[self.active].fit = Some(Fit::Document),
@@ -923,8 +948,8 @@ impl Shell {
             "view.zoom_in" => self.docs[self.active].zoom *= 1.25,
             "view.zoom_out" => self.docs[self.active].zoom /= 1.25,
             "pcb.layer.next_signal" if self.kind() == DocKind::Pcb => self.active_layer = (self.active_layer + 1) % self.layers.len(),
-            "window.next_document" if self.doc_open() => self.active = (self.active + 1) % self.docs.len(),
-            "window.previous_document" if self.doc_open() => self.active = (self.active + self.docs.len() - 1) % self.docs.len(),
+            "window.next_document" if self.doc_open() => self.activate_doc((self.active + 1) % self.docs.len()),
+            "window.previous_document" if self.doc_open() => self.activate_doc((self.active + self.docs.len() - 1) % self.docs.len()),
             // Cmd+Q, File > Exit and the Dock's Quit close the window as its red button does.
             "app.exit" => self.guard(recovery::After::Window),
             // Shift+C, Clear Filter: lift the SCH Filter or Find Similar mask, the net highlight and the selection.
@@ -979,6 +1004,10 @@ impl Shell {
         self.tune_keep_left();
         if !self.doc_open() {
             ui.weak("No document is open. Open a sheet or board from the Projects panel.");
+            return;
+        }
+        if self.st_is(self.active) {
+            self.st_props(ui);
             return;
         }
         // Board Planning Mode shows its regions, not the copper options.
@@ -1117,8 +1146,10 @@ fn show_entries(ui: &mut egui::Ui, entries: &[outline::Node], chosen: &mut Optio
                     ui.painter().line(vec![pos2(tip - 4.0, cy - 4.0), pos2(tip, cy), pos2(tip - 4.0, cy + 4.0)], Stroke::new(1.2, solidcraft_theme::Tokens::get().form_dim));
                     let _ = egui::containers::menu::SubMenu::new().show(ui, &row, |ui| show_entries(ui, &e.children, chosen, keys, context, open));
                 } else if let Some(c) = &e.command {
+                    let ticked = open.contains(c) || frame_times::ticked(c);
                     let row = soon::menu_row(ui, width, e.attr("icon"), &e.label, e.accel, shortcut(c, e.attr("path")).as_deref(), built(c));
-                    if open.contains(c) || frame_times::ticked(c) {
+                    if ticked {
+                        row.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, built(c), true, &e.label));
                         let m = pos2(row.rect.left() + 14.0, row.rect.center().y);
                         ui.painter().line(vec![m + vec2(-5.0, 0.0), m + vec2(-1.5, 3.5), m + vec2(5.0, -4.0)], Stroke::new(1.8, solidcraft_theme::Tokens::get().accent));
                     }

@@ -324,6 +324,13 @@ pub fn set_short_layer_names(on: bool) -> Result<(), String> {
     store(&p)
 }
 
+/// Switch lengths between millimetres and mils, and remember it.
+pub fn set_units(mm: bool) -> Result<(), String> {
+    let mut p = get();
+    p.units_mm = mm;
+    store(&p)
+}
+
 /// Whether the frame timer is turned on. When it is off nothing is timed or drawn.
 pub fn frame_times() -> bool {
     #[cfg(test)]
@@ -1204,6 +1211,33 @@ mod tests {
                 assert!(bounds.expand(1.0).contains_rect(rect), "{page}: {rect:?} outside {bounds:?}");
             }
         }
+    }
+
+    #[test]
+    fn changing_units_is_remembered_for_the_next_start() {
+        let before = get().units_mm;
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.dispatch("view.toggle_units");
+        assert_eq!(shell.units_mm, !before);
+        assert_eq!(get().units_mm, !before, "the unit is a preference and is saved the moment it changes");
+        assert_eq!(Shell::new(&ctx, None).units_mm, !before, "a new window starts in the unit last chosen");
+        set_units(before).unwrap();
+    }
+
+    #[test]
+    fn units_survive_a_save_and_load_back() {
+        let dir = std::env::temp_dir().join(format!("cc-prefs-units-{}", std::process::id()));
+        let f = dir.join("prefs.json");
+        let mut p = Prefs::default();
+        p.units_mm = true;
+        save_to(&f, &p).unwrap();
+        assert!(load_from(&f).units_mm);
+        let _ = std::fs::remove_dir_all(&dir);
+        p.units_mm = false;
+        save_to(&f, &p).unwrap();
+        assert!(!load_from(&f).units_mm);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

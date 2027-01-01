@@ -604,15 +604,15 @@ impl Shell {
     }
 
     fn comps_used(&mut self, ui: &mut Ui, id: &str, act: &mut Option<Do>) {
-        self.comps_used_where(ui, id.to_string(), act, |lib_ref| lib_ref == id);
+        self.comps_used_where(ui, id.to_string(), act, |lib, lib_ref| lib.refers_to(lib_ref, id));
     }
 
-    pub(super) fn comps_used_where(&mut self, ui: &mut Ui, key: String, act: &mut Option<Do>, hit: impl Fn(&str) -> bool) {
+    pub(super) fn comps_used_where(&mut self, ui: &mut Ui, key: String, act: &mut Option<Do>, hit: impl Fn(&coppercraft_parts::Library, &str) -> bool) {
         let s = &self.session;
         let used = self.pn.comps.used.get_with((key, s.document_change_revision(), s.project_generation()), |_| {
             let hit = &hit;
             let on = |sheet: usize| s.project.sheets[sheet].items.iter().filter_map(move |i| match &i.kind {
-                sch::Kind::Component(c) if hit(&c.lib_ref) => Some(Use { sheet, id: i.id.0, designator: sch::part_designator(c), on: s.project.sheets[sheet].name.clone() }),
+                sch::Kind::Component(c) if hit(&s.library, &c.lib_ref) => Some(Use { sheet, id: i.id.0, designator: sch::part_designator(c), on: s.project.sheets[sheet].name.clone() }),
                 _ => None,
             });
             (0..s.project.sheets.len()).flat_map(on).collect()

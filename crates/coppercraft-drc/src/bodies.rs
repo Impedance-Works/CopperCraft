@@ -2,7 +2,7 @@
 //! the rule's gap sideways and its vertical gap in height), and must not hang over the board
 //! edge. The bodies come from the 3D view (coppercraft-3d), as convex outlines with their height ranges.
 
-use super::fab::{at_edge, courtyard, outline_ring};
+use super::fab::{at_edge, courtyard, on_board, outline_ring};
 use super::*;
 
 /// One side of a component body: its outline seen from above and the heights it spans (nm, the
@@ -164,7 +164,7 @@ pub fn body_clearance(board: &Board, bodies: &[BodyShape], closest: Closest, fou
             if at_edge(c) || done.contains(&b.component) || found.iter().any(|v| named(v, Kind::ComponentOffBoard, &c.designator)) {
                 continue;
             }
-            let Some(at) = b.hull.iter().find(|p| !coppercraft_geom::ring_contains(&ring, **p)) else { continue };
+            let Some(at) = b.hull.iter().find(|p| !on_board(&ring, **p)) else { continue };
             done.insert(b.component);
             let message = format!("the 3D body of {} overhangs the board edge: move it onto the board (pcb.component.place), or grow the outline", c.designator);
             out.push(Violation { kind: Kind::ComponentOffBoard, message, at: *at, items: vec![ItemRef::Part { designator: c.designator.clone(), id: Id(0) }] });
@@ -215,6 +215,7 @@ fn unjudged(board: &Board, decided: &HashSet<usize>, bodies: &[BodyShape]) -> Op
 
 #[cfg(test)]
 mod tests {
+    use super::super::fab::{rounded_rect_hull, rounded_rect_outline};
     use super::*;
 
     fn clashes(b: &Board, bodies: &[BodyShape]) -> Vec<Violation> {
@@ -261,6 +262,19 @@ mod tests {
         // Apart sideways.
         let far = BodyShape { hull: square(mm(30.0), mm(30.0), mm(5.0)), ..beside };
         assert!(clashes(&b, &[low, far]).is_empty());
+    }
+
+    #[test]
+    fn a_body_with_the_same_round_corners_is_not_overhanging_until_moved_out() {
+        let mut b = board(1);
+        b.outline = rounded_rect_outline(0, 0, mm(40.0), mm(30.0), mm(3.5));
+        let hull = rounded_rect_hull(0, 0, mm(40.0), mm(30.0), mm(3.5), 10);
+        let flush = BodyShape { component: 0, hull, z: (mm(1.6), mm(3.0)), kind: BodyKind::Body };
+        assert!(clashes(&b, &[flush.clone()]).is_empty(), "{:?}", clashes(&b, &[flush.clone()]));
+        let moved = BodyShape { hull: flush.hull.iter().map(|p| *p + pt(0, mm(0.02))).collect(), ..flush };
+        let v = clashes(&b, &[moved]);
+        assert_eq!(v.iter().map(|v| v.kind).collect::<Vec<_>>(), vec![Kind::ComponentOffBoard], "{v:?}");
+        assert!(v[0].message.contains("U1"));
     }
 
     #[test]
