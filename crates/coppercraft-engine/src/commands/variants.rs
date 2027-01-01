@@ -529,19 +529,26 @@ cmd!(HIERARCHY, "reports.report_project_hierarchy", "Report Project Hierarchy", 
             _ => None,
         }).collect()).collect();
         let is_child: Vec<bool> = (0..p.sheets.len()).map(|i| kids.iter().enumerate().any(|(j, k)| j != i && k.iter().any(|c| c.0 == i))).collect();
-        fn node(p: &Project, kids: &[Vec<(usize, String)>], i: usize, symbol: &str, path: &mut Vec<usize>, text: &mut String) -> Value {
+        fn node(p: &Project, kids: &[Vec<(usize, String)>], i: usize, symbol: &str, path: &mut Vec<usize>, text: &mut String, seen: &mut [bool]) -> Value {
+            seen[i] = true;
             let name = &p.sheets[i].name;
             text.push_str(&format!("{}{}{}\n", "  ".repeat(path.len()), name, if symbol.is_empty() || symbol == name { String::new() } else { format!(" (sheet symbol {symbol})") }));
             if path.contains(&i) {
                 return json!({"sheet": i, "name": name, "symbol": symbol, "children": [], "loop": true});
             }
             path.push(i);
-            let children: Vec<Value> = kids[i].iter().map(|(c, sym)| node(p, kids, *c, sym, path, text)).collect();
+            let children: Vec<Value> = kids[i].iter().map(|(c, sym)| node(p, kids, *c, sym, path, text, seen)).collect();
             path.pop();
             json!({"sheet": i, "name": name, "symbol": symbol, "children": children})
         }
         let mut text = String::new();
-        let tree: Vec<Value> = (0..p.sheets.len()).filter(|i| !is_child[*i]).map(|i| node(p, &kids, i, "", &mut vec![], &mut text)).collect();
+        let mut seen = vec![false; p.sheets.len()];
+        let mut tree: Vec<Value> = (0..p.sheets.len()).filter(|i| !is_child[*i]).map(|i| node(p, &kids, i, "", &mut vec![], &mut text, &mut seen)).collect();
+        for i in 0..p.sheets.len() {
+            if !seen[i] {
+                tree.push(node(p, &kids, i, "", &mut vec![], &mut text, &mut seen));
+            }
+        }
         Ok(json!({"tree": tree, "text": text, "sheets": p.sheets.len()}))
     });
 
@@ -816,6 +823,20 @@ mod tests {
         let mut d = vec!["R10", "C1", "R9", "R1A"];
         d.sort_by_key(|d| super::designator_key(d));
         assert_eq!(d, ["C1", "R1A", "R9", "R10"]);
+    }
+
+    #[test]
+    fn a_sheet_cycle_still_appears_in_the_hierarchy_report() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "B"})).unwrap();
+        s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["1000mil", "3000mil"], "child_sheet": 1})).unwrap();
+        s.run("sch.place.sheet_symbol", json!({"sheet": 1, "at": ["1000mil", "3000mil"], "child_sheet": 0})).unwrap();
+        let h = s.run("reports.report_project_hierarchy", json!({})).unwrap();
+        assert_eq!(h["sheets"], 2);
+        assert!(!h["tree"].as_array().unwrap().is_empty(), "{h}");
+        let text = h["text"].as_str().unwrap();
+        assert!(text.contains('A') && text.contains('B'), "{h}");
     }
 
     #[test]
