@@ -192,6 +192,7 @@ mod tests {
         ("project.open", "restore_old"),
         ("pcb.tuning.set", "spacing"),
         ("sch.component.replace", "designator"),
+        ("sch.component.set_package", "designator"),
         ("sch.sheet.template.apply", "sheet_colour"),
         ("sch.sheet.template.apply", "show_reference_zones"),
         ("pcb.place.dimension.datum_dimension", "base"),

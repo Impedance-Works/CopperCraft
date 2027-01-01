@@ -105,6 +105,7 @@ mod save_as;
 mod sch_edit_bad_input;
 mod sch_place_bad_input;
 mod select;
+mod set_package;
 mod sharing;
 mod sheet_sync;
 mod silk_tidy;
