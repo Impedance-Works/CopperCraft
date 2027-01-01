@@ -256,7 +256,8 @@ impl Part {
 const SAME_WORDS: &[&[&str]] = &[
     &["pmos", "p-mos", "p-mosfet", "p channel", "p-channel", "pfet", "p-fet", "p mosfet"],
     &["nmos", "n-mos", "n-mosfet", "n channel", "n-channel", "nfet", "n-fet", "n mosfet"],
-    &["ldo", "regulator"],
+    // Not "regulator": a switching one is no LDO.
+    &["ldo", "low dropout", "low-dropout"],
     &["buck", "step-down"],
     &["esd", "tvs"],
     &["xtal", "crystal"],
@@ -666,9 +667,10 @@ mod tests {
             let n = found.iter().position(|id| id == "AO3400A").expect("AO3400A is found");
             assert!(found.iter().position(|id| id == "AO3401A").is_none_or(|p| n < p), "{term} lists no P-channel part above an N-channel one: {found:?}");
         }
-        for (term, id) in [("regulator", "LDO-SOT23-5"), ("buck", "TPS62160DSG"), ("step-down", "TPS62160DSG"), ("tvs", "USBLC6-2SC6"), ("esd", "USBLC6-2SC6"), ("xtal", "ABM8-24.000MHZ-B2-T"), ("crystal", "ABM8-24.000MHZ-B2-T"), ("cap", "CAP-0603"), ("capacitor", "CAP-0603"), ("led", "LED-0603"), ("light emitting diode", "LED-0603")] {
+        for (term, id) in [("regulator", "LDO-SOT23-5"), ("ldo", "LDO-SOT23-5"), ("low dropout", "LDO-SOT23-5"), ("buck", "TPS62160DSG"), ("step-down", "TPS62160DSG"), ("tvs", "USBLC6-2SC6"), ("esd", "USBLC6-2SC6"), ("xtal", "ABM8-24.000MHZ-B2-T"), ("crystal", "ABM8-24.000MHZ-B2-T"), ("cap", "CAP-0603"), ("capacitor", "CAP-0603"), ("led", "LED-0603"), ("light emitting diode", "LED-0603")] {
             assert!(ids(term).iter().any(|found| found == id), "{term} finds {id}");
         }
+        assert!(!ids("ldo").iter().any(|id| id == "TPS62160DSG"), "a step-down converter is no LDO");
     }
 
     #[test]
