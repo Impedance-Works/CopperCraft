@@ -50,37 +50,50 @@ fn spots(t: &Steering) -> Option<[Point; 2]> {
     t.pair().riding().filter(|r| r.2.is_none()).map(|r| r.1)
 }
 
+/// The vias of a sweep of 41 places 0.05 mm apart, in the order `places` are visited: None where
+/// there is no room.
+fn sweep(s: &coppercraft_engine::Session, place: [(f64, f64); 3], (dx, dy): (i64, i64), places: impl Iterator<Item = i64>) -> Vec<(i64, Point, Option<[Point; 2]>)> {
+    let (cx, cy) = place[2];
+    let at = |i: i64| p(cx, cy) + Point { x: (i - 20) * mm(0.05) * dx, y: (i - 20) * mm(0.05) * dy };
+    let mut t = started(s, place);
+    t.show(at(0));
+    t.ride(BOTTOM).unwrap();
+    t.ride_to(at(0));
+    let mut out: Vec<_> = places
+        .map(|i| {
+            t.ride_to(at(i));
+            let blocked = t.pair().riding().unwrap().2;
+            // Every refusal here is copper in the way, and says which.
+            assert!(blocked.is_none_or(|b| b.why.starts_with("too close to ") && b.at.is_some()), "{blocked:?}");
+            (i, at(i), spots(&t))
+        })
+        .collect();
+    out.sort_by_key(|o| o.0);
+    out
+}
+
 #[test]
-fn a_small_pointer_move_moves_the_vias_a_little() {
+fn the_vias_stay_on_the_pointer_and_one_place_gives_one_answer() {
     let s = board();
     for (name, place) in PLACES {
-        for (dx, dy) in [(1, 0), (0, 1)] {
-            let (cx, cy) = place[2];
-            let at = |i: i64| p(cx, cy) + Point { x: (i - 20) * mm(0.05) * dx, y: (i - 20) * mm(0.05) * dy };
-            let mut t = started(&s, place);
-            t.show(at(0));
-            t.ride(BOTTOM).unwrap();
-            let (mut jumps, mut red, mut last) = (vec![], 0, None::<[Point; 2]>);
-            for i in 0..41 {
-                t.ride_to(at(i));
-                let now = spots(&t);
-                match (last, now) {
-                    (Some(w), Some(n)) => jumps.push(w[0].distance(n[0]).max(w[1].distance(n[1])) as i64),
-                    (_, None) => red += 1,
-                    _ => {}
+        for way in [(1, 0), (0, 1)] {
+            let forward = sweep(&s, place, way, 0..41);
+            let backward = sweep(&s, place, way, (0..41).rev());
+            assert_eq!(forward, backward, "{name} {way:?}: the same pointer gave another place");
+            // Copper in the way is one stretch of a sweep: no flickering in and out of red.
+            let turns = forward.windows(2).filter(|w| w[0].2.is_some() != w[1].2.is_some()).count();
+            assert!(turns <= 1, "{name} {way:?}: red and back {turns} times");
+            let mut jumps = vec![];
+            for (i, (_, at, now)) in forward.iter().enumerate() {
+                let Some([a, b]) = *now else { continue };
+                let off = Point { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }.distance(*at);
+                assert!(off <= 2.0, "{name} {way:?}: the vias sit {off} nm off the pointer");
+                if let Some((_, _, Some([c, d]))) = i.checked_sub(1).map(|j| forward[j]) {
+                    jumps.push(a.distance(c).max(b.distance(d)) as i64);
                 }
-                if let Some([a, b]) = now {
-                    let off = Point { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }.distance(at(i));
-                    assert!(off <= mm(0.301) as f64, "{name}: the vias sit {off} nm off the pointer");
-                }
-                last = now;
             }
-            jumps.sort_unstable();
-            let way = if dx == 1 { "across" } else { "up" };
-            assert!(red <= 1, "{name} {way}: no room at {red} of 41 places");
-            assert!(jumps[jumps.len() / 2] <= mm(0.051), "{name} {way}: median step {}", jumps[jumps.len() / 2]);
-            assert!(*jumps.last().unwrap() <= mm(0.32), "{name} {way}: largest step {}", jumps.last().unwrap());
-            assert!(jumps.iter().filter(|j| **j > mm(0.15)).count() <= 1, "{name} {way}: {jumps:?}");
+            let largest = jumps.iter().max().copied().unwrap_or(0);
+            assert!(jumps.len() >= 30 && largest <= mm(0.051), "{name} {way:?}: {} steps, the largest {largest}", jumps.len());
         }
     }
 }
@@ -128,7 +141,7 @@ fn no_room_places_nothing_and_the_same_layer_takes_the_vias_off() {
     t.ride(BOTTOM).unwrap();
     t.ride_to(p(98.0, 4.2));
     let (_, _, blocked) = t.pair().riding().unwrap();
-    assert!(blocked.is_some_and(|b| b.at.is_some()), "no reason to show");
+    assert!(blocked.is_some_and(|b| b.at.is_some() && b.why.starts_with("too close to a pad")), "{blocked:?}");
     assert!(!t.ride_place());
     assert_eq!((t.pair().layer(), t.stops().len()), (Layer::Copper(0), 1));
     t.ride(Layer::Copper(0)).unwrap();

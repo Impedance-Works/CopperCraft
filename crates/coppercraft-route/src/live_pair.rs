@@ -440,7 +440,7 @@ impl InteractivePair {
     pub fn move_to(&mut self, p: Point) -> PairProposal {
         self.cursor = Some(p);
         if !self.st.done {
-            self.head = self.plan_back(self.goal(self.straight_on(p)), MOVE);
+            self.head = self.plan_back(self.goal(self.lead_off(p)), MOVE);
         }
         self.proposal()
     }
@@ -453,7 +453,7 @@ impl InteractivePair {
         self.settle();
         self.move_to(p);
         if self.head.cut {
-            self.head = self.plan_back(self.goal(self.straight_on(p)), CLICK);
+            self.head = self.plan_back(self.goal(self.lead_off(p)), CLICK);
             self.head.cut = false;
         }
         self.proposal()
@@ -467,7 +467,7 @@ impl InteractivePair {
     /// short because a move may not take longer is looked for again first.
     pub fn fix(&mut self) -> bool {
         if let Some(p) = self.cursor.filter(|_| self.head.cut && !self.st.done) {
-            self.head = self.plan_back(self.goal(self.straight_on(p)), CLICK);
+            self.head = self.plan_back(self.goal(self.lead_off(p)), CLICK);
         }
         self.take_back();
         let head = std::mem::take(&mut self.head);
