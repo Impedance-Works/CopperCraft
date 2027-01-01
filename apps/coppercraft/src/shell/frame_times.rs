@@ -326,7 +326,7 @@ mod tests {
         assert!(has_command(&dev.ui.pcb_menus, COMMAND) && has_command(&dev.ui.sch_menus, COMMAND), "a development build has the menu item");
         let mut out = ctx.run_ui(Default::default(), |ui| {
             let p = ui.painter_at(rect);
-            ft.draw(ui, &p, rect);
+            ft.draw(&p, rect);
         });
         out.textures_delta.clear();
         assert!(text_shapes(&out).iter().any(|t| t.starts_with("now")), "a development build draws the box");
@@ -336,7 +336,7 @@ mod tests {
         assert!(!has_command(&release.ui.pcb_menus, COMMAND) && !has_command(&release.ui.sch_menus, COMMAND), "a release has no menu item");
         let mut out = ctx.run_ui(Default::default(), |ui| {
             let p = ui.painter_at(rect);
-            ft.draw(ui, &p, rect);
+            ft.draw(&p, rect);
         });
         out.textures_delta.clear();
         assert!(out.shapes.is_empty(), "a release draws no box: {:?}", text_shapes(&out));
