@@ -180,6 +180,12 @@ impl Cx<'_> {
                         if no_pos.is_some() {
                             given.not_in_pos_files = no_pos;
                         }
+                        // The footprint's own flag, which the variant takes the place of.
+                        let attr = n.find("attr");
+                        let has = |word: &str| attr.is_some_and(|a| (0..).map_while(|i| a.arg(i)).any(|w| w == word));
+                        if has("exclude_from_bom") && no_bom == Some(false) || has("exclude_from_pos_files") && no_pos == Some(false) {
+                            self.notes.note(super::schematic::PUT_BACK, &designator);
+                        }
                         for f in v.find_all("field") {
                             let (field, value) = (child_text(f, "name").unwrap_or(""), child_text(f, "value").unwrap_or(""));
                             if ["Footprint", "Reference"].iter().any(|n| field.eq_ignore_ascii_case(n)) {

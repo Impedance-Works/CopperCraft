@@ -211,8 +211,11 @@ fn path_vars(path: &str, designator: &str, unit: u32, vars: &[Node]) -> Node {
     path_node(path, designator, unit).children(vars.iter().cloned())
 }
 
+/// The variant nodes of a use: by its path as the design was read, and by its designator now.
+pub(super) type Vars<'v> = [&'v dyn Fn(&str) -> Vec<Node>; 2];
+
 /// The `project` node of `existing`, with the names and variants of `named` and the other uses kept.
-fn project_node(existing: Option<&Node>, project: &str, named: &[Named], variants: &[String], vars: &dyn Fn(&str) -> Vec<Node>) -> Node {
+fn project_node(existing: Option<&Node>, project: &str, named: &[Named], variants: &[String], [was, vars]: Vars) -> Node {
     let mut out = node("project").str(project);
     let mut put = HashSet::new();
     if let Some(Node::List(items)) = existing {
@@ -223,7 +226,7 @@ fn project_node(existing: Option<&Node>, project: &str, named: &[Named], variant
             match at {
                 Some((path, d, u)) if put.insert(path.to_string()) => {
                     let old: Vec<Node> = c.find_all("variant").cloned().collect();
-                    let merged = crate::vars::merge(&old, &vars(d), variants, &[0, 1, 2, 3]);
+                    let merged = crate::vars::merge(&old, &was(path), &vars(d), variants);
                     out = out.child(path_node(path, d, u).children(merged));
                 }
                 _ => out = out.child(c.clone()),
@@ -232,7 +235,7 @@ fn project_node(existing: Option<&Node>, project: &str, named: &[Named], variant
     }
     for (path, d, u) in named {
         if put.insert(path.clone()) {
-            out = out.child(path_vars(path, d, *u, &vars(d)));
+            out = out.child(path_vars(path, d, *u, &crate::vars::merge(&[], &was(path), &vars(d), variants)));
         }
     }
     out
@@ -240,7 +243,7 @@ fn project_node(existing: Option<&Node>, project: &str, named: &[Named], variant
 
 /// Write the names and variant nodes of the uses `named` on symbol `n`, keeping another project's
 /// instances. Writes nothing when they are already that.
-pub(super) fn with_variants<'a>(e: &mut Edits<'a>, n: Ref<'a>, project: &str, named: &[Named], variants: &[String], vars: &dyn Fn(&str) -> Vec<Node>) {
+pub(super) fn with_variants<'a>(e: &mut Edits<'a>, n: Ref<'a>, project: &str, named: &[Named], variants: &[String], vars: Vars) {
     let all = n.find("instances");
     let existing: Vec<(bool, Node)> = all.map(|i| i.find_all("project").map(|p| (p.word(0) == project, p.to_node())).collect()).unwrap_or_default();
     let mine = existing.iter().position(|(is, _)| *is);

@@ -48,6 +48,8 @@ pub(super) struct Placed {
     /// By use of its sheet.
     pub units: Vec<Unit>,
     pub not_fitted: bool,
+    /// Left out of the bill of materials, the position files or the board.
+    pub out: [bool; 3],
     /// Only drawn: it is no part of the product.
     pub drawing: bool,
 }
@@ -609,6 +611,9 @@ pub(super) const CANNOT: [(&str, &str); 1] = [
     ("exclude_from_sim", "a variant changes whether a part is excluded from simulation, which it cannot here"),
 ];
 
+/// What is told of a variant that fits back what the design leaves out.
+pub(super) const PUT_BACK: &str = "a variant puts a part back in the bill of materials, the position files or the board, which it cannot here";
+
 /// Note `text` of `who` once, so a part of several units or a designator used twice is not counted twice.
 fn told(notes: &mut Notes, seen: &mut BTreeSet<(String, String)>, text: &str, who: &str) {
     if seen.insert((text.to_string(), who.to_string())) {
@@ -618,7 +623,7 @@ fn told(notes: &mut Notes, seen: &mut BTreeSet<(String, String)>, text: &str, wh
 
 /// Whether a sheet symbol above `u` leaves this use out in `name`.
 fn sheet_off(u: &Use, name: &str) -> bool {
-    u.levels.iter().any(|(base, nodes)| {
+    u.levels.iter().any(|(base, _, nodes)| {
         let mut off = *base;
         for v in nodes.iter().filter(|v| child_text(v, "name") == Some(name)) {
             if let Some(dnp) = child_text(v, "dnp") {
@@ -629,32 +634,20 @@ fn sheet_off(u: &Use, name: &str) -> bool {
     })
 }
 
-/// Whether a sheet symbol above `u` leaves its parts out of the BOM or the position files, or off
-/// the board, in `name`.
-fn sheet_flags(u: &Use, name: &str) -> [bool; 3] {
-    let mut out = [false; 3];
-    for (_, nodes) in &u.levels {
-        for v in nodes.iter().filter(|v| child_text(v, "name") == Some(name)) {
-            for (i, word) in ["in_bom", "in_pos_files", "on_board"].iter().enumerate() {
-                if let Some(x) = child_text(v, word) {
-                    out[i] = x == "no";
-                }
-            }
-        }
-    }
-    out
-}
-
-/// Read a variant's three flags of a symbol into its changes.
-fn unit_flags(v: &Node, designator: &str, ch: &mut Changes) {
-    if designator.is_empty() {
-        return;
-    }
-    for (word, list) in [("in_bom", &mut ch.not_in_bom), ("in_pos_files", &mut ch.not_in_pos_files), ("on_board", &mut ch.not_on_board)] {
-        if let Some(x) = child_text(v, word) {
-            list.insert(designator.to_string(), x == "no");
-        }
-    }
+/// For the BOM, the position files and the board, in `name`: whether the variant itself leaves
+/// `unit` of `p` out, and whether it puts back what the design leaves out, which our lists
+/// cannot hold. As KiCad has it, a variant takes the place of the setting at its own level, and
+/// the part is left out if any level leaves it out.
+fn variant_flags(p: &Placed, unit: &Unit, u: &Use, name: &str) -> [(bool, bool); 3] {
+    let own = (p.out, unit.variants.as_slice());
+    let levels = || u.levels.iter().map(|(_, out, nodes)| (*out, nodes.as_slice())).chain([own]);
+    [(0, "in_bom"), (1, "in_pos_files"), (2, "on_board")].map(|(i, word)| {
+        let said = |nodes: &[Node]| nodes.iter().filter(|v| child_text(v, "name") == Some(name)).filter_map(|v| child_text(v, word)).last().map(|x| x == "no");
+        let left = levels().any(|(_, nodes)| said(nodes) == Some(true));
+        let before = levels().any(|(out, _)| out[i]);
+        let after = levels().any(|(out, nodes)| said(nodes).unwrap_or(out[i]));
+        (left, before && !after)
+    })
 }
 
 /// Whether unit `unit` of `p` is left out in `name`.
@@ -685,7 +678,7 @@ fn variant_names(tree: &Tree, placed: &[Vec<Placed>], settings: &Value) -> BTree
         }
     }
     for u in &tree.uses {
-        for (_, nodes) in &u.levels {
+        for (_, _, nodes) in &u.levels {
             names.extend(nodes.iter().filter_map(|v| child_text(v, "name").filter(|n| !n.is_empty()).map(String::from)));
         }
     }
@@ -696,7 +689,7 @@ fn variant_names(tree: &Tree, placed: &[Vec<Placed>], settings: &Value) -> BTree
 fn sheet_changes(tree: &Tree, notes: &mut Notes, seen: &mut BTreeSet<(String, String)>) {
     for u in &tree.uses {
         let who = u.names.last().map_or("", String::as_str);
-        for (_, nodes) in &u.levels {
+        for (_, _, nodes) in &u.levels {
             for v in nodes {
                 if child_text(v, "name").is_none_or(|n| n.is_empty()) {
                     continue;
@@ -746,16 +739,20 @@ fn variants(tree: &Tree, placed: &[Vec<Placed>], texts: &[Texts], settings: &Val
                 }
                 if !designator.is_empty() {
                     for (name, ch) in changes.iter_mut() {
-                        let [no_bom, no_pos, no_board] = sheet_flags(u, name);
-                        if no_bom { ch.not_in_bom.insert(designator.to_string(), true); }
-                        if no_pos { ch.not_in_pos_files.insert(designator.to_string(), true); }
-                        if no_board { ch.not_on_board.insert(designator.to_string(), true); }
+                        let flags = variant_flags(p, unit, u, name);
+                        for (list, (left, back)) in [&mut ch.not_in_bom, &mut ch.not_in_pos_files, &mut ch.not_on_board].into_iter().zip(flags) {
+                            if left {
+                                list.insert(designator.to_string(), true);
+                            }
+                            if back {
+                                told(&mut notes, &mut seen, PUT_BACK, designator);
+                            }
+                        }
                     }
                 }
                 for v in &unit.variants {
                     let Some(name) = child_text(v, "name").filter(|n| !n.is_empty()) else { continue };
                     let Some(ch) = changes.get_mut(name) else { continue };
-                    unit_flags(v, designator, ch);
                     let Changes { values, .. } = ch;
                     // The part as it is in this use of its sheet and in this variant.
                     let mut own = fields.get(&(file, p.id)).cloned().unwrap_or_default();

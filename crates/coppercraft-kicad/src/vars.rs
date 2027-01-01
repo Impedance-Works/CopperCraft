@@ -81,12 +81,6 @@ pub fn board(variants: &[(String, Variant)], designator: &str, off: bool) -> Vec
     out
 }
 
-/// Whether a field is one [`fields`] writes, so an old one of the variant is replaced or dropped.
-fn managed_field(name: &str) -> bool {
-    !name.trim().is_empty() && !name.starts_with('_') && !["LibReference", "Verified", "Footprint", "Reference"].iter().any(|n| name.eq_ignore_ascii_case(n))
-}
-
-/// Which flag a variant child is: dnp, in the BOM, in the position files, or on the board.
 fn flag_group(n: &Node) -> Option<u8> {
     match n.head()? {
         "dnp" => Some(0),
@@ -97,108 +91,91 @@ fn flag_group(n: &Node) -> Option<u8> {
     }
 }
 
+/// What a variant child sets: a flag, or the field of one name.
+fn key(n: &Node) -> Option<(u8, &str)> {
+    match flag_group(n) {
+        Some(g) => Some((g, "")),
+        None if n.head() == Some("field") => Some((4, n.find("name")?.arg(0)?)),
+        None => None,
+    }
+}
+
 fn variant_name(n: &Node) -> Option<&str> {
     n.find("name").and_then(|x| x.arg(0))
 }
 
-/// The variant node `old` with what `want` says, keeping what the model cannot hold.
-fn merge_one(old: &Node, want: Option<&Node>, managed: &[u8]) -> Option<Node> {
-    let Node::List(old_items) = old else { return want.cloned() };
-    let head = old_items.first()?.clone();
-    let name_node = old_items.iter().skip(1).find(|c| c.head() == Some("name")).cloned()?;
-    let want_items: Vec<&Node> = match want {
-        Some(Node::List(v)) => v.iter().skip(1).filter(|c| c.head() != Some("name")).collect(),
-        _ => vec![],
-    };
-    let mut used = vec![false; want_items.len()];
-    let take = |pred: &dyn Fn(&Node) -> bool, used: &mut Vec<bool>| -> Option<Node> {
-        for (i, w) in want_items.iter().copied().enumerate() {
-            if !used[i] && pred(w) {
-                used[i] = true;
-                return Some(w.clone());
-            }
-        }
-        None
-    };
-    let mut body = vec![];
-    for c in old_items.iter().skip(1).filter(|c| c.head() != Some("name")) {
-        if c.head() == Some("field") {
-            let field = c.find("name").and_then(|x| x.arg(0));
-            match field {
-                Some(n) if managed_field(n) => {
-                    if let Some(w) = take(&|w: &Node| w.head() == Some("field") && w.find("name").and_then(|x| x.arg(0)) == Some(n), &mut used) {
-                        body.push(w);
-                    }
-                }
-                _ => body.push(c.clone()),
-            }
-        } else if let Some(g) = flag_group(c).filter(|g| managed.contains(g)) {
-            if let Some(w) = take(&|w: &Node| flag_group(w) == Some(g), &mut used) {
-                body.push(w);
-            } else if matches!(c.head(), Some("in_bom" | "in_pos_files" | "on_board")) && c.arg(0) == Some("yes") {
-                body.push(c.clone());
-            }
-        } else {
-            body.push(c.clone());
-        }
-    }
-    for (i, w) in want_items.iter().enumerate() {
-        if !used[i] {
-            body.push((*w).clone());
-        }
-    }
-    if body.is_empty() {
-        return None;
-    }
-    let mut out = vec![head, name_node];
-    out.extend(body);
-    Some(Node::List(out))
+fn named_node<'n>(list: &'n [Node], name: &str) -> Option<&'n Node> {
+    list.iter().find(|v| variant_name(v).unwrap_or("") == name)
 }
 
-/// `want` variant nodes, with old children that the model does not write kept from `old`.
-pub fn merge(old: &[Node], want: &[Node], project: &[String], managed: &[u8]) -> Vec<Node> {
+/// The variant node `old` with what differs between `was` and `now`, the nodes the design as read
+/// and as it is would get. Everything else stays as `old` has it.
+fn merge_one(old: &Node, was: Option<&Node>, now: Option<&Node>) -> Option<Node> {
+    let Node::List(items) = old else { return now.cloned() };
+    let of = |v: Option<&Node>, k: (u8, &str)| match v {
+        Some(Node::List(c)) => c.iter().find(|c| key(c) == Some(k)).cloned(),
+        _ => None,
+    };
     let mut out = vec![];
-    let mut used = vec![false; want.len()];
-    for o in old {
-        let name = variant_name(o).unwrap_or("");
-        if let Some(i) = want.iter().position(|w| variant_name(w) == Some(name)) {
-            if !used[i] {
-                used[i] = true;
-                if let Some(n) = merge_one(o, Some(&want[i]), managed) {
-                    out.push(n);
-                }
-                continue;
-            }
-        }
-        if project.iter().any(|p| p.as_str() == name) {
-            if let Some(n) = merge_one(o, None, managed) {
-                out.push(n);
-            }
-        } else if name.is_empty() || name == VARIANT {
-            out.push(o.clone());
+    for c in items {
+        match key(c).filter(|&k| of(was, k) != of(now, k)) {
+            Some(k) => out.extend(of(now, k)),
+            None => out.push(c.clone()),
         }
     }
-    for (i, w) in want.iter().enumerate() {
-        if !used[i] {
-            out.push(w.clone());
+    if let Some(Node::List(new)) = now {
+        out.extend(new.iter().filter(|c| key(c).is_some_and(|k| of(was, k).as_ref() != Some(*c) && !items.iter().any(|o| key(o) == Some(k)))).cloned());
+    }
+    // The word `variant` and its name alone say nothing.
+    (out.len() > 2).then_some(Node::List(out))
+}
+
+/// `old` variant nodes with the changes from `was` to `now`, see [`merge_one`]. One of a variant the
+/// project no longer has is dropped.
+pub fn merge(old: &[Node], was: &[Node], now: &[Node], project: &[String]) -> Vec<Node> {
+    let mut out = vec![];
+    for o in old {
+        let name = variant_name(o).unwrap_or("");
+        if !(name.is_empty() || name == VARIANT || project.iter().any(|p| p == name)) {
+            continue;
+        }
+        let (w, x) = (named_node(was, name), named_node(now, name));
+        if w == x {
+            out.push(o.clone());
+        } else {
+            out.extend(merge_one(o, w, x));
+        }
+    }
+    for x in now {
+        let name = variant_name(x).unwrap_or("");
+        let w = named_node(was, name);
+        if named_node(old, name).is_none() && w != Some(x) {
+            out.extend(merge_one(&node("variant").child(node("name").str(name)), w, Some(x)));
         }
     }
     out
 }
 
-/// Put `designator`'s variant nodes on footprint `n`, replacing any that differ.
-pub fn edit_footprint<'a>(e: &mut Edits<'a>, n: Ref<'a>, variants: &[(String, Variant)], designator: &str, off: bool) {
-    let want = board(variants, designator, off);
+/// Change footprint `n`'s variant nodes from what `was` says of it to what `now` does. Each side
+/// is the variants, the designator and whether it is not populated. Whether anything was changed.
+pub fn edit_footprint<'a>(e: &mut Edits<'a>, n: Ref<'a>, was: Side, now: Side) -> bool {
     let old: Vec<Node> = n.find_all("variant").map(|v| v.to_node()).collect();
-    let project: Vec<String> = variants.iter().map(|(n, _)| n.clone()).collect();
-    let merged = merge(&old, &want, &project, &[0, 1, 2]);
-    if old == merged {
-        return;
+    let project: Vec<String> = now.0.iter().map(|(n, _)| n.clone()).collect();
+    let merged = merge(&old, &board(was.0, was.1, was.2), &board(now.0, now.1, now.2), &project);
+    for (o, r) in old.iter().zip(n.find_all("variant")) {
+        match named_node(&merged, variant_name(o).unwrap_or("")) {
+            Some(m) if m == o => {}
+            Some(m) => e.replace(r, m),
+            None => e.remove(r),
+        }
     }
-    for o in n.find_all("variant") {
-        e.remove(o);
+    for m in &merged {
+        if named_node(&old, variant_name(m).unwrap_or("")).is_none() {
+            e.append(n, m);
+        }
     }
-    for w in merged {
-        e.append(n, &w);
-    }
+    old != merged
 }
+
+/// The variants, a designator and whether it is not populated.
+pub type Side<'v> = (&'v [(String, Variant)], &'v str, bool);
