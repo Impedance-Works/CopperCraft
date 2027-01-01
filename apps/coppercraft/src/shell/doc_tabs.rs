@@ -182,7 +182,7 @@ impl Shell {
     pub(super) fn doc_key(&self, kind: DocKind, page: Page) -> Option<DocKey> {
         match page {
             Page::Design(i) => self.pn_doc_id(kind, i).map(|id| DocKey::Design(kind, id)),
-            Page::Part(i) => self.session.editing.get(i).map(|p| DocKey::Part(kind, p.id.clone())),
+            Page::Part(i) => self.session.editing.get(i).map(|p| DocKey::Part(kind, p.key())),
             Page::Bom => Some(DocKey::Bom),
             Page::Stack(i) => self.pn.stacks.get(i).map(|&id| DocKey::Stack(id)),
             Page::Report(i) => {
@@ -192,6 +192,11 @@ impl Shell {
             Page::Gerber(_) => self.gv.gv_path(page).map(DocKey::Gerber),
             Page::OutputJob(_) => self.oj.oj_path(page).map(DocKey::OutputJob),
         }
+    }
+
+    /// The id of the open part with editor key `key`.
+    pub(super) fn part_id_of(&self, key: u64) -> Option<&str> {
+        self.session.editing.iter().find(|p| p.key() == key).map(|p| p.id.as_str())
     }
 
     /// The document type of the tab at `i` (a key of [`TYPES`]).
@@ -469,7 +474,7 @@ impl Shell {
 
     pub(super) fn dt_is_dirty(&self, doc: &Doc) -> bool {
         self.document_changed(doc.kind, doc.page)
-            || matches!(&doc.key, DocKey::Part(_, part) if self.closed_part_tabs.iter().any(|(id, kind)| id == part && self.document_changed(*kind, doc.page)))
+            || matches!(&doc.key, DocKey::Part(_, key) if self.closed_part_tabs.iter().any(|(k, kind)| k == key && self.document_changed(*kind, doc.page)))
     }
 
     pub(super) fn dt_need_save(&mut self, keys: &[DocKey]) -> bool {
@@ -486,7 +491,7 @@ impl Shell {
         for i in self.closing_changed(keys) {
             match &self.docs[i].key {
                 DocKey::Design(..) | DocKey::Stack(_) => save_project = true,
-                DocKey::Part(_, id) => { parts.insert(id.clone()); }
+                DocKey::Part(_, key) => if let Some(id) = self.part_id_of(*key) { parts.insert(id.to_string()); },
                 _ => {}
             }
         }
@@ -535,12 +540,12 @@ impl Shell {
                 Page::Design(_) => if let Some(index) = design { self.pn_close_doc(kind, index) },
                 Page::Part(index) => {
                     if let Some(part) = self.session.editing.get(index) {
-                        let id = part.id.clone();
+                        let (key, id) = (part.key(), part.id.clone());
                         if self.docs.iter().any(|doc| doc.page == page && doc.kind != kind) {
-                            self.closed_part_tabs.push((id, kind));
+                            self.closed_part_tabs.push((key, kind));
                             self.rebuild_docs();
                         } else {
-                            self.closed_part_tabs.retain(|(part, _)| part != &id);
+                            self.closed_part_tabs.retain(|(k, _)| *k != key);
                             self.engine("part.close", json!({"part": id}));
                         }
                     }
@@ -653,5 +658,214 @@ mod tests {
         let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0)));
         let mut out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| shell.properties(ui));
         out.textures_delta.clear();
+    }
+
+    fn part_of<'a>(s: &'a Shell, d: &Doc) -> Option<&'a str> {
+        d.page.part().and_then(|i| s.session.editing.get(i)).map(|p| p.id.as_str())
+    }
+
+    fn doc_of_part(s: &Shell, id: &str, kind: DocKind) -> usize {
+        s.docs.iter().position(|d| d.kind == kind && part_of(s, d) == Some(id)).unwrap_or_else(|| panic!("no {kind:?} tab for {id}"))
+    }
+
+    #[test]
+    fn renaming_a_part_in_properties_keeps_its_tabs_active_and_undo_redoes_that() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        for id in ["MID", "BETA"] {
+            s.engine("part.new", json!({"id": id, "prefix": "U"})).unwrap();
+        }
+        s.rebuild_docs();
+        let at = doc_of_part(&s, "MID", DocKind::Pcb);
+        s.show_doc(at);
+        s.docs[at].zoom = 0.33;
+        let key = s.docs[s.active].key.clone();
+        let beta: Vec<_> = s.docs.iter().filter(|d| part_of(&s, d) == Some("BETA")).map(|d| (d.key.clone(), d.kind, d.page)).collect();
+        assert_eq!(beta.len(), 2);
+        let check = |s: &Shell, id: &str| {
+            let d = &s.docs[s.active];
+            assert_eq!((part_of(s, d), d.kind, &d.key, d.zoom), (Some(id), DocKind::Pcb, &key, 0.33));
+            assert_eq!(d.name, format!("{id} Footprint"));
+            assert_eq!(s.docs[doc_of_part(s, id, DocKind::Schematic)].name, format!("{id} Symbol"));
+            for (k, kind, page) in &beta {
+                assert!(s.docs.iter().any(|d| d.key == *k && d.kind == *kind && d.page == *page), "the other part's tabs stay as they were");
+            }
+            assert_eq!(s.docs.len(), 6);
+        };
+        check(&s, "MID");
+        s.engine("part.set", json!({"part": "MID", "id": "ALPHA"})).unwrap();
+        check(&s, "ALPHA");
+        s.engine("edit.undo", json!({})).unwrap();
+        check(&s, "MID");
+        s.engine("edit.redo", json!({})).unwrap();
+        check(&s, "ALPHA");
+        s.engine("edit.undo", json!({})).unwrap();
+        check(&s, "MID");
+        s.engine("part.set", json!({"part": "MID", "id": "ZETA"})).unwrap();
+        check(&s, "ZETA");
+        s.engine("edit.undo", json!({})).unwrap();
+        check(&s, "MID");
+        s.engine("edit.redo", json!({})).unwrap();
+        check(&s, "ZETA");
+        // Typing again in Properties changes this part, not the other.
+        let id = s.pe_active().unwrap().0.id;
+        s.engine("part.set", json!({"part": id, "description": "typed"})).unwrap();
+        assert_eq!(s.session.editing.iter().find(|p| p.id == "ZETA").unwrap().description, "typed");
+        assert_eq!(s.session.editing.iter().find(|p| p.id == "BETA").unwrap().description, "");
+    }
+
+    #[test]
+    fn renaming_a_part_with_part_rename_keeps_its_symbol_tab_active() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        for id in ["MID", "BETA"] {
+            s.engine("part.new", json!({"id": id, "prefix": "U"})).unwrap();
+        }
+        s.rebuild_docs();
+        let at = doc_of_part(&s, "MID", DocKind::Schematic);
+        s.show_doc(at);
+        s.docs[at].zoom = 0.25;
+        let key = s.docs[s.active].key.clone();
+        let beta: Vec<_> = s.docs.iter().filter(|d| part_of(&s, d) == Some("BETA")).map(|d| d.key.clone()).collect();
+        let check = |s: &Shell, id: &str| {
+            let d = &s.docs[s.active];
+            assert_eq!((part_of(s, d), d.kind, &d.key, d.zoom), (Some(id), DocKind::Schematic, &key, 0.25));
+            assert_eq!(d.name, format!("{id} Symbol"));
+            assert_eq!(s.docs[doc_of_part(s, id, DocKind::Pcb)].name, format!("{id} Footprint"));
+            assert!(beta.iter().all(|k| s.docs.iter().filter(|d| &d.key == k && part_of(s, d) == Some("BETA")).count() == 1));
+        };
+        s.engine("part.rename", json!({"part": "MID", "to": "ALPHA"})).unwrap();
+        check(&s, "ALPHA");
+        s.engine("edit.undo", json!({})).unwrap();
+        check(&s, "MID");
+        s.engine("edit.redo", json!({})).unwrap();
+        check(&s, "ALPHA");
+    }
+
+    fn footprint_rename_keeps_tab(to: &str) {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        for name in ["MID", "BETA"] {
+            s.engine("footprint.new", json!({"name": name})).unwrap();
+        }
+        s.rebuild_docs();
+        let at = doc_of_part(&s, "footprint:MID", DocKind::Pcb);
+        s.show_doc(at);
+        s.docs[at].zoom = 0.44;
+        let key = s.docs[s.active].key.clone();
+        let beta = s.docs.iter().find(|d| part_of(&s, d) == Some("footprint:BETA")).unwrap().key.clone();
+        let check = |s: &Shell, name: &str| {
+            let d = &s.docs[s.active];
+            assert_eq!((part_of(s, d).map(str::to_string), d.kind, &d.key, d.zoom), (Some(format!("footprint:{name}")), DocKind::Pcb, &key, 0.44));
+            assert_eq!(d.name, format!("{name} Footprint"));
+            let b = s.docs.iter().find(|d| d.key == beta).expect("the other footprint keeps its tab");
+            assert_eq!(part_of(s, b), Some("footprint:BETA"));
+            assert_eq!(s.docs.len(), 4);
+        };
+        check(&s, "MID");
+        s.engine("footprint.rename", json!({"footprint": "MID", "to": to})).unwrap();
+        check(&s, to);
+        s.engine("edit.undo", json!({})).unwrap();
+        check(&s, "MID");
+        s.engine("edit.redo", json!({})).unwrap();
+        check(&s, to);
+    }
+
+    #[test]
+    fn renaming_a_footprint_keeps_its_tab_active_and_undo_redoes_that() {
+        footprint_rename_keeps_tab("ALPHA");
+        footprint_rename_keeps_tab("ZETA");
+    }
+
+    #[test]
+    fn a_closed_part_tab_stays_closed_after_a_rename() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.engine("part.new", json!({"id": "MID", "prefix": "U"})).unwrap();
+        s.rebuild_docs();
+        let key = s.session.editing[0].key();
+        s.closed_part_tabs.push((key, DocKind::Schematic));
+        s.rebuild_docs();
+        assert!(s.docs.iter().all(|d| d.key != DocKey::Part(DocKind::Schematic, key)));
+        s.show_doc(doc_of_part(&s, "MID", DocKind::Pcb));
+        s.engine("part.set", json!({"part": "MID", "id": "ALPHA"})).unwrap();
+        assert!(s.docs.iter().all(|d| d.key != DocKey::Part(DocKind::Schematic, key)), "the hidden tab stays hidden");
+        assert_eq!((part_of(&s, &s.docs[s.active]), s.docs[s.active].name.as_str()), (Some("ALPHA"), "ALPHA Footprint"));
+        s.engine("edit.undo", json!({})).unwrap();
+        assert!(s.docs.iter().all(|d| d.key != DocKey::Part(DocKind::Schematic, key)));
+        assert_eq!((part_of(&s, &s.docs[s.active]), s.docs[s.active].name.as_str()), (Some("MID"), "MID Footprint"));
+    }
+
+    #[test]
+    fn renaming_sheets_and_boards_keeps_their_tab_active_and_the_other_documents() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        for name in ["MID", "BETA"] {
+            s.engine("sch.sheet.add", json!({"name": name})).unwrap();
+        }
+        for name in ["MIDB", "BETAB"] {
+            s.engine("pcb.board.add", json!({"name": name})).unwrap();
+        }
+        s.rebuild_docs();
+        let sheet = s.docs.iter().position(|d| d.kind == DocKind::Schematic && d.page == Page::Design(1)).unwrap();
+        s.show_doc(sheet);
+        s.docs[sheet].zoom = 0.31;
+        let key = s.docs[s.active].key.clone();
+        let others: Vec<_> = s.docs.iter().enumerate().filter(|(i, _)| *i != s.active).map(|(_, d)| (d.key.clone(), d.kind, d.page)).collect();
+        let check = |s: &Shell, page: Page, kind: DocKind, name: &str, zoom: f32, key: &DocKey| {
+            let d = &s.docs[s.active];
+            assert_eq!((&d.key, d.kind, d.page, d.zoom), (key, kind, page, zoom));
+            assert!(d.name.contains(name), "{} does not name {name}", d.name);
+            assert_eq!(s.docs.len(), others.len() + 1);
+            for (k, kind, page) in &others {
+                assert!(s.docs.iter().any(|d| d.key == *k && d.kind == *kind && d.page == *page));
+            }
+        };
+        check(&s, Page::Design(1), DocKind::Schematic, "MID", 0.31, &key);
+        s.engine("sch.sheet.set", json!({"sheet": 1, "name": "ALPHA"})).unwrap();
+        check(&s, Page::Design(1), DocKind::Schematic, "ALPHA", 0.31, &key);
+        s.engine("edit.undo", json!({})).unwrap();
+        check(&s, Page::Design(1), DocKind::Schematic, "MID", 0.31, &key);
+        s.engine("edit.redo", json!({})).unwrap();
+        check(&s, Page::Design(1), DocKind::Schematic, "ALPHA", 0.31, &key);
+
+        let board = s.docs.iter().position(|d| d.kind == DocKind::Pcb && d.page == Page::Design(1)).unwrap();
+        s.show_doc(board);
+        s.docs[board].zoom = 0.32;
+        let key = s.docs[s.active].key.clone();
+        check(&s, Page::Design(1), DocKind::Pcb, "MIDB", 0.32, &key);
+        s.engine("pcb.board.set", json!({"board": 1, "name": "ALPHA"})).unwrap();
+        check(&s, Page::Design(1), DocKind::Pcb, "ALPHA", 0.32, &key);
+        s.engine("edit.undo", json!({})).unwrap();
+        check(&s, Page::Design(1), DocKind::Pcb, "MIDB", 0.32, &key);
+        s.engine("edit.redo", json!({})).unwrap();
+        check(&s, Page::Design(1), DocKind::Pcb, "ALPHA", 0.32, &key);
+    }
+
+    #[test]
+    fn deleting_or_adding_a_part_keeps_the_other_tabs_and_active_document() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        for id in ["MID", "BETA", "GAMMA"] {
+            s.engine("part.new", json!({"id": id, "prefix": "U"})).unwrap();
+        }
+        s.rebuild_docs();
+        let at = doc_of_part(&s, "GAMMA", DocKind::Pcb);
+        s.show_doc(at);
+        s.docs[at].zoom = 0.27;
+        let key = s.docs[s.active].key.clone();
+        let other_keys: Vec<_> = s.docs.iter().filter(|d| matches!(part_of(&s, d), Some("MID" | "BETA"))).map(|d| d.key.clone()).collect();
+        assert_eq!(other_keys.len(), 4);
+        s.engine("part.delete", json!({"part": "MID"})).unwrap();
+        assert_eq!((part_of(&s, &s.docs[s.active]), &s.docs[s.active].key, s.docs[s.active].zoom), (Some("GAMMA"), &key, 0.27));
+        assert!(s.docs.iter().all(|d| part_of(&s, d) != Some("MID")), "the removed part has no tabs");
+        assert_eq!(s.docs.iter().filter(|d| part_of(&s, d) == Some("BETA")).count(), 2);
+        assert_eq!(s.docs.len(), 6);
+        s.engine("edit.undo", json!({})).unwrap();
+        assert_eq!((part_of(&s, &s.docs[s.active]), &s.docs[s.active].key, s.docs[s.active].zoom), (Some("GAMMA"), &key, 0.27));
+        assert_eq!(s.docs.iter().filter(|d| part_of(&s, d) == Some("MID")).count(), 2);
+        for k in &other_keys {
+            assert!(s.docs.iter().any(|d| &d.key == k), "every other part keeps its tabs");
+        }
+        s.engine("part.new", json!({"id": "DELTA", "prefix": "U"})).unwrap();
+        assert_eq!((part_of(&s, &s.docs[s.active]), &s.docs[s.active].key, s.docs[s.active].zoom), (Some("GAMMA"), &key, 0.27));
+        assert_eq!(s.docs.iter().filter(|d| part_of(&s, d) == Some("DELTA")).count(), 2);
+        for k in &other_keys {
+            assert!(s.docs.iter().any(|d| &d.key == k), "adding a part leaves the other tabs as they were");
+        }
     }
 }
