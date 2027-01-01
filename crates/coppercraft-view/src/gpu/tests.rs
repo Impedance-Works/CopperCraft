@@ -348,6 +348,68 @@ fn the_graphics_card_draws_what_egui_draws() {
     assert!(wrong.is_empty(), "look at these with BOARD_PICTURES=<a folder>: {wrong:?}");
 }
 
+/// Two boards side by side, one edited with a frame drawn after each edit, so only what changed is
+/// sent: each picture is, pixel for pixel, the one drawn from nothing.
+#[test]
+fn after_an_edit_the_picture_is_the_one_drawn_from_nothing() {
+    let Some(mut card) = Card::new() else { return eprintln!("no graphics card here: nothing was compared") };
+    let mut s = example();
+    let beside = slotted(&s.project.boards[0]);
+    let (mut kept, mut other) = (BoardCache::build(0, &s.project.boards[0]), BoardCache::build(0, &beside));
+    let ctx = egui::Context::default();
+    install(&ctx, FORMAT);
+    let net = beside.items.iter().find_map(|i| i.net);
+    let part = |s: &coppercraft_engine::Session, name: &str| json!([{"in": "board", "board": 0, "id": s.project.boards[0].components.iter().find(|c| c.designator == name).unwrap().id}]);
+    let (r1, d1) = (part(&s, "R1"), part(&s, "D1"));
+    let mut frame = 0;
+    let mut check = |b: &pcb::Board, step: &str| {
+        frame += 1;
+        if !kept.update(frame, b) {
+            kept = BoardCache::build(frame, b);
+        }
+        for lit in [None, net] {
+            let mut draw = |one: &mut BoardCache, two: &mut BoardCache| {
+                card.picture(&ctx, vec2(1000.0, 400.0), 1.0, |p| {
+                    for (n, (cache, b)) in [(&mut *one, b), (&mut *two, &beside)].into_iter().enumerate() {
+                        let pane = egui::Rect::from_min_size(Pos2::new(500.0 * n as f32, 0.0), vec2(490.0, 400.0));
+                        let xf = Xf { screen: pane.center(), centre: middle(b), zoom: 0.45 };
+                        crate::board_cached(&p.with_clip_rect(pane), &xf, cache, b, &looks(b), pcb::Layer::Copper(0), lit);
+                    }
+                })
+            };
+            let ours = draw(&mut kept, &mut other);
+            let new = draw( &mut BoardCache::build(0, b), &mut BoardCache::build(0, &beside));
+            let wrong = apart(&ours, &new, 0);
+            if let (true, Some(to)) = (wrong > 0.0, std::env::var_os("BOARD_PICTURES")) {
+                ours.save(std::path::Path::new(&to).join("edited-kept.png")).unwrap();
+                new.save(std::path::Path::new(&to).join("edited-new.png")).unwrap();
+            }
+            assert_eq!(wrong, 0.0, "{step}, net {lit:?}: of 10,000 pixels");
+        }
+        assert!(matches!(kept.kept, Some(Ok(_))), "{step}: not on the graphics card");
+    };
+    check(&s.project.boards[0], "start");
+    for dx in ["1mm", "2mm", "3mm"] {
+        let p = s.preview("pcb.drag", json!({"items": r1, "dx": dx, "dy": "1mm", "mode": "ignore"})).unwrap();
+        check(&p.boards[0], "drag");
+    }
+    check(&s.project.boards[0], "Esc");
+    s.run("pcb.drag", json!({"items": r1, "dx": "3mm", "dy": "1mm", "mode": "ignore"})).unwrap();
+    check(&s.project.boards[0], "drop");
+    s.run("edit.delete", json!({"items": d1})).unwrap();
+    check(&s.project.boards[0], "delete");
+    s.run("pcb.component.place", json!({"board": 0, "designator": "R1", "at": ["13mm", "7mm"], "bottom": true})).unwrap();
+    check(&s.project.boards[0], "a part to the bottom");
+    s.run("pcb.pour.repour", json!({"board": 0})).unwrap();
+    check(&s.project.boards[0], "repour");
+    while s.undo().is_some_and(|_| !s.project.boards.is_empty() && s.project.boards[0].components.len() > 1) {
+        check(&s.project.boards[0], "undo");
+    }
+    while s.redo().is_some() {
+        check(&s.project.boards[0], "redo");
+    }
+}
+
 /// After the graphics card was lost, the board is there again a frame later.
 #[test]
 fn a_new_graphics_card_gets_the_board_again() {
