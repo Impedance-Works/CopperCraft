@@ -215,10 +215,10 @@ fn automatic_scope_with_off_sheet_connectors_alone_joins_labels_across_sheets() 
     let mut p = Project::new("t");
     p.sheets = vec![top.into(), sheet("A", "R1", "R3").into(), sheet("B", "R2", "R4").into()];
     let n = netlist(&p);
-    assert_eq!(n.net_of("R1", "2"), Some("L"), "{:?} {:?}", n.nets, n.warnings);
-    assert_eq!(n.net_of("R2", "2"), Some("L"));
-    assert_eq!(n.net_of("R3", "2"), n.net_of("R4", "2"));
-    assert_eq!(n.net_of("R3", "2"), Some("P"));
+    assert_eq!(n.net_of("R1", "1"), Some("L"), "{:?} {:?}", n.nets, n.warnings);
+    assert_eq!(n.net_of("R2", "1"), Some("L"));
+    assert_eq!(n.net_of("R3", "1"), n.net_of("R4", "1"));
+    assert_eq!(n.net_of("R3", "1"), Some("P"));
 }
 
 #[test]
