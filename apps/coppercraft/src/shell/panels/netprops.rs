@@ -395,6 +395,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::popout::fake;
 
     fn value(name: &str, source: &str, fixed: bool) -> NetValue {
         NetValue { name: name.into(), value: "x".into(), source: source.into(), fixed: fixed.then(|| "shared with other nets".into()), sheet: 0, item: 0 }
@@ -414,5 +415,95 @@ mod tests {
             assert_eq!(value_label(name), "Pair");
         }
         assert_eq!(value_label("Voltage"), "Voltage");
+    }
+
+    /// The Net section of a wire on the net SIG, drawn and clicked.
+    struct Panel {
+        ctx: egui::Context,
+        shell: Shell,
+        wire: u64,
+    }
+
+    impl Panel {
+        fn new() -> Self {
+            let ctx = fake::context();
+            let mut shell = Shell::new(&ctx, None);
+            let mut run = |id: &str, v: Value| shell.session.run(id, v).unwrap_or_else(|e| panic!("{id}: {e}"));
+            run("sch.sheet.add", json!({"name": "Top"}));
+            for (x, d) in [("1300mil", "R1"), ("2000mil", "R2")] {
+                run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [x, "1000mil"], "designator": d}));
+            }
+            let wire = run("sch.place.wire", json!({"sheet": 0, "points": [["1500mil", "1000mil"], ["1800mil", "1000mil"]]}))["id"].as_u64().unwrap();
+            run("sch.place.net_label", json!({"sheet": 0, "at": ["1600mil", "1000mil"], "text": "SIG"}));
+            run("sch.tools.set_net_parameter", json!({"net": "SIG", "name": "ClassName", "value": "Fast"}));
+            Panel { ctx, shell, wire }
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> Vec<(String, Rect)> {
+            let (shell, wire) = (&mut self.shell, self.wire);
+            fake::pass(&self.ctx, events, |ui| {
+                let nl = coppercraft_connect::netlist(&shell.session.project);
+                let info = coppercraft_engine::commands::net_info(&shell.session.project, &nl, 0, coppercraft_model::Id(wire)).unwrap();
+                shell.pn_sch_net(ui, 0, wire, &info);
+            }).0
+        }
+
+        fn at(&mut self, what: &str) -> Rect {
+            self.frame(vec![]);
+            let text = self.frame(vec![]);
+            text.iter().find(|t| t.0 == what).unwrap_or_else(|| panic!("no `{what}` in {text:#?}")).1
+        }
+
+        fn click(&mut self, p: egui::Pos2) {
+            for events in fake::click(p) {
+                self.frame(events);
+            }
+        }
+
+        /// The classes of SIG's directives, in the order they were placed.
+        fn classes(&self) -> Vec<&str> {
+            let sets = self.shell.session.project.sheets[0].items.iter().filter_map(|i| if let coppercraft_model::sch::Kind::ParameterSet(p) = &i.kind { Some(p) } else { None });
+            sets.flat_map(|p| &p.params).map(|p| p.value.as_str()).collect()
+        }
+
+        /// Click the x of the row that says `class`: the rightmost thing there that does something.
+        fn remove(&mut self, class: &str) {
+            let (row, before) = (self.at(class), self.classes().len());
+            let mut x = self.ctx.content_rect().right();
+            while self.classes().len() == before {
+                x -= REMOVE / 3.0;
+                assert!(x > row.right(), "no x in the row of {class}");
+                self.click(pos2(x, row.center().y));
+            }
+        }
+    }
+
+    #[test]
+    fn plus_adds_a_second_class_and_a_row_changes_only_its_own() {
+        let mut ui = Panel::new();
+        let title = ui.at("Net classes");
+        let mut x = ui.ctx.content_rect().right();
+        while !ui.frame(vec![]).iter().any(|t| t.0 == "OK") {
+            x -= REMOVE / 3.0;
+            assert!(x > title.right(), "no + in the heading");
+            ui.click(pos2(x, title.center().y));
+        }
+        ui.frame(vec![egui::Event::Text("Hot".into())]);
+        let ok = ui.at("OK").center();
+        ui.click(ok);
+        assert_eq!(ui.classes(), ["Fast", "Hot"]);
+
+        let hot = ui.at("Hot").center();
+        ui.click(hot);
+        let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        ui.frame(vec![key(egui::Key::A, egui::Modifiers::COMMAND)]);
+        ui.frame(vec![egui::Event::Text("Warm".into())]);
+        ui.frame(vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
+        assert_eq!(ui.classes(), ["Fast", "Warm"]);
+
+        ui.remove("Fast");
+        assert_eq!(ui.classes(), ["Warm"]);
+        ui.shell.engine("edit.undo", json!({})).unwrap();
+        assert_eq!(ui.classes(), ["Fast", "Warm"]);
     }
 }
