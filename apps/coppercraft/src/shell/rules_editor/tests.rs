@@ -3,7 +3,34 @@
 use super::super::popout::fake;
 use super::super::{Shell, net_pick};
 use super::*;
+use coppercraft_model::rules::{ObjectInfo, ObjectKind, applicable};
 use egui::{Context, Event, Key, Modifiers, Rect};
+
+/// An object the rule lookup can test, with the net and classes its scopes ask about.
+struct Obj {
+    net: &'static str,
+    classes: Vec<String>,
+}
+
+impl Obj {
+    fn new(net: &'static str, classes: &[&str]) -> Self {
+        Self { net, classes: classes.iter().map(|c| c.to_string()).collect() }
+    }
+}
+
+impl ObjectInfo for Obj {
+    fn kind(&self) -> ObjectKind {
+        ObjectKind::Track
+    }
+
+    fn net(&self) -> Option<&str> {
+        Some(self.net)
+    }
+
+    fn net_classes(&self) -> &[String] {
+        &self.classes
+    }
+}
 
 struct Ui {
     ctx: Context,
@@ -49,6 +76,13 @@ impl Ui {
         for events in fake::click(p) {
             self.frame(events);
         }
+    }
+
+    fn right_click_at(&mut self, p: egui::Pos2) {
+        self.frame(vec![Event::PointerMoved(p)]);
+        self.frame(vec![fake::button(p, egui::PointerButton::Secondary, true)]);
+        self.frame(vec![fake::button(p, egui::PointerButton::Secondary, false)]);
+        self.frame(vec![]);
     }
 
     fn click(&mut self, what: &str) {
@@ -569,4 +603,66 @@ fn a_pair_gap_is_set_once_for_every_layer_and_can_be_set_when_the_rule_has_none(
     let gap = ui.draft("Pairs").length("MOSTFREQGAP").unwrap().0;
     assert!((gap - 200_000).abs() <= 1, "{gap}");
     assert!(ui.draft("Pairs").get("MINLIMIT").is_none(), "looking at an empty box writes nothing");
+}
+
+#[test]
+fn a_new_scoped_width_rule_wins_over_the_all_rule_it_sits_above() {
+    let mut ui = Ui::new();
+    ui.click("Width");
+    assert_eq!(ui.shell.rules_ed.sel, Sel::Kind(RuleKind::Width));
+    ui.click("New Rule");
+    let i = ui.shell.rules_ed.draft.iter().position(|r| r.name() == "Width_1").expect("a new width rule");
+    ui.shell.rules_ed.draft[i].set_scope1("InNet('USB')");
+    ui.click("Apply");
+    let obj = Obj::new("USB", &[]);
+    let found = applicable(&ui.shell.session.project.boards[0].rules, &RuleKind::Width, &obj as &dyn ObjectInfo, None);
+    assert_eq!(found.map(Rule::name), Some("Width_1"), "the new scoped rule wins over the board-wide one");
+}
+
+#[test]
+fn a_new_scoped_pair_rule_sits_below_a_narrower_rule_and_wins_over_the_all_rule() {
+    let mut ui = Ui::new();
+    ui.click("Clearance");
+    ui.click("New Rule");
+    let i = ui.shell.rules_ed.draft.iter().position(|r| r.name() == "Clearance_1").expect("a new clearance rule");
+    ui.shell.rules_ed.draft[i].set_scope1("InNet('B')");
+    let order: Vec<String> = ui.shell.rules_ed.ranked(&RuleKind::Clearance).into_iter().map(|j| ui.shell.rules_ed.draft[j].name().to_string()).collect();
+    assert_eq!(order, ["Clearance_USB", "Clearance_1", "Clearance"]);
+    assert_eq!((ui.draft("Clearance_USB").priority(), ui.draft("Clearance_1").priority(), ui.draft("Clearance").priority()), (1, 2, 3));
+    ui.click("Apply");
+    let rules = &ui.shell.session.project.boards[0].rules;
+    let usb = Obj::new("A", &["USB"]);
+    let other = Obj::new("B", &[]);
+    let (usb, other): (&dyn ObjectInfo, &dyn ObjectInfo) = (&usb, &other);
+    assert_eq!(applicable(rules, &RuleKind::Clearance, usb, Some(other)).map(Rule::name), Some("Clearance_USB"), "the narrower rule that was there stays above");
+    assert_eq!(applicable(rules, &RuleKind::Clearance, other, Some(other)).map(Rule::name), Some("Clearance_1"), "the new scoped rule wins over the All rule");
+}
+
+#[test]
+fn a_new_rule_goes_last_when_no_rule_of_its_kind_covers_everything() {
+    let mut ui = Ui::new();
+    let mut a = Rule::new(RuleKind::AcuteAngle, "CornersA", 1);
+    a.set_scope1("InNet('A')");
+    let mut b = Rule::new(RuleKind::AcuteAngle, "CornersB", 2);
+    b.set_scope1("InNet('B')");
+    ui.shell.rules_ed.draft.extend([a, b]);
+    ui.shell.rules_ed.select(Sel::Kind(RuleKind::AcuteAngle));
+    ui.click_right("New Rule");
+    let order: Vec<String> = ui.shell.rules_ed.ranked(&RuleKind::AcuteAngle).into_iter().map(|i| ui.shell.rules_ed.draft[i].name().to_string()).collect();
+    assert_eq!(order, ["CornersA", "CornersB", "AcuteAngle"]);
+    assert_eq!((ui.draft("CornersA").priority(), ui.draft("CornersB").priority(), ui.draft("AcuteAngle").priority()), (1, 2, 3));
+}
+
+#[test]
+fn a_right_click_selects_the_line_under_the_pointer_before_its_menu() {
+    let mut ui = Ui::new();
+    ui.shell.rules_ed.folds.insert(tree::fold_of(&RuleKind::ShortCircuit));
+    let at = ui.at("ShortCircuit", 0.0).center();
+    assert_ne!(ui.shell.rules_ed.sel_kind(), Some(RuleKind::ShortCircuit));
+    ui.right_click_at(at);
+    assert_eq!(ui.shell.rules_ed.sel_kind(), Some(RuleKind::ShortCircuit), "the right-clicked line is selected first");
+    assert!(ui.shows("New Rule"));
+    ui.click("New Rule");
+    assert_eq!(ui.shell.rules_ed.draft.last().unwrap().kind(), RuleKind::ShortCircuit);
+    assert_eq!(ui.shell.rules_ed.draft.last().unwrap().name(), "ShortCircuit_1");
 }

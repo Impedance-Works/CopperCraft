@@ -314,11 +314,12 @@ fn same_terms() -> &'static SameTerms {
                 let words = lower_words(&lower);
                 if words.is_empty() { continue; }
                 let normalized = words.join(" ");
-                if terms.iter().any(|t| t.join(" ") == normalized) { continue; }
                 let g = groups.len();
                 index.entry(lower.clone()).or_insert(g);
                 index.entry(normalized).or_insert(g);
                 max_span = max_span.max(lower.split_whitespace().count()).max(words.len());
+                // "low-dropout" and "low dropout" are the same words: both are looked up, one is kept.
+                if terms.contains(&words) { continue; }
                 terms.push(words);
             }
             if !terms.is_empty() { groups.push(terms); }
