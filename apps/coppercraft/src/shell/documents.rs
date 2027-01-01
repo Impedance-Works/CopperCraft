@@ -91,7 +91,7 @@ impl Shell {
     fn forget_editing_session(&mut self) {
         self.net_hl = None;
         self.cross.net = None;
-        (self.live, self.drag, self.drag_view) = (None, None, None);
+        (self.live, self.drag, self.drag_view, self.st.entry_drag) = (None, None, None, None);
         self.tune.held = None;
         self.live_pair = None;
         // An undo keeps the view: these go only with the project.

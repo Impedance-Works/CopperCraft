@@ -3,6 +3,7 @@
 
 mod draw;
 mod drag;
+pub(super) use drag::LengthFeedback;
 
 use super::{DocKind, Shell};
 use crate::view::{self, on_board};
@@ -351,7 +352,13 @@ impl Shell {
                 return true;
             }
             "edit.delete" => {
-                if !self.session.selection.is_empty() {
+                let selected = self.selected_sheet_entry().map(|(sheet, symbol, index, _, entry)| (sheet, symbol, index, entry.name.clone()));
+                if let Some((sheet, symbol, index, name)) = selected {
+                    let p = json!({"sheet": sheet, "id": symbol, "entry": name, "index": index});
+                    if self.engine("sch.sheet_entry.remove", p).is_some() {
+                        self.st.selected_entry = None;
+                    }
+                } else if !self.session.selection.is_empty() {
                     self.engine_start("edit.delete", json!({}));
                 }
                 return true;
@@ -377,6 +384,11 @@ impl Shell {
     /// the next leaves the tool. With the select tool Esc clears the selection.
     pub(super) fn cancel(&mut self) {
         if self.poly_drop() || self.tune_drop() {
+            return;
+        }
+        if self.st.entry_drag.take().is_some() {
+            (self.drag, self.drag_view, self.opts.drag_refused) = (None, None, None);
+            self.clear_drag_feedback();
             return;
         }
         self.st.selected_entry = None;
