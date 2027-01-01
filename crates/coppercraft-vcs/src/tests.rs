@@ -427,6 +427,37 @@ mod merging {
         b.items.iter().map(|i| (i.id.0, b.net_name(i.net.unwrap()).unwrap().to_string())).collect()
     }
 
+    /// Layers can have one name, as ground planes do, and their order is what the board is made of.
+    #[test]
+    fn layers_of_one_name_stay_in_their_order() {
+        use coppercraft_model::pcb::{StackKind, StackLayer};
+        let layer = |(name, id): (&str, u8)| StackLayer { layer: None, name: name.into(), kind: StackKind::Plane, thickness: 18_000, material: String::new(), dielectric_constant: None, ply: None, altium: Some(id) };
+        let of = |stack: &[(&str, u8)], tracks: &[(u64, &str)]| {
+            let mut b = board(&["GND"], tracks);
+            b.stack.layers = stack.iter().copied().map(layer).collect();
+            b
+        };
+        let was = [("G", 39), ("L1", 2), ("G", 41), ("L2", 3), ("G", 44)];
+        let (moved, fewer) = ([("L1", 2), ("G", 39), ("G", 41), ("L2", 3), ("G", 44)], [("L1", 2), ("G", 41), ("L2", 3), ("G", 44)]);
+        let base = text(&of(&was, &[(2, "GND")]));
+        for new in [&was[..], &moved, &fewer] {
+            let (stack, track) = (text(&of(new, &[(2, "GND")])), text(&of(&was, &[(2, "GND"), (3, "GND")])));
+            for m in [merge(&base, &stack, &track), merge(&base, &track, &stack)] {
+                assert_eq!(m.conflicts, [""; 0]);
+                assert!(read_board(&m.text).unwrap() == of(new, &[(2, "GND"), (3, "GND")]), "{}", m.text);
+            }
+        }
+        // Another layer of that name changed on each side.
+        let one = |k: usize| {
+            let mut b = of(&was, &[(2, "GND")]);
+            b.stack.layers[k].thickness = 35_000;
+            text(&b)
+        };
+        let m = merge(&base, &one(0), &one(4));
+        let thick: Vec<i64> = read_board(&m.text).unwrap().stack.layers.iter().map(|l| l.thickness).collect();
+        assert_eq!((m.conflicts, thick), (vec![], vec![35_000, 18_000, 18_000, 18_000, 35_000]));
+    }
+
     fn net_names(b: &Board) -> Vec<&str> {
         b.nets.iter().map(|n| n.name.as_str()).collect()
     }

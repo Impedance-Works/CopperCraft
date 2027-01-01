@@ -82,7 +82,7 @@ pub(super) fn fit(doc: &mut Doc, project: &coppercraft_model::Project, rect: Rec
         (DocKind::Schematic, _) => {
             let sheet = doc.sheet().and_then(|i| project.sheets.get(i));
             let size = sheet.map_or(coppercraft_model::geom::pt(279_400_000, 215_900_000), |s| s.size);
-            match sheet.map(|s| view::sheet_extent(s)).filter(|r| !r.is_empty() && how == Fit::Objects) {
+            match sheet.map(|s| coppercraft_render::sheet_extent(s)).filter(|r| !r.is_empty() && how == Fit::Objects) {
                 Some(r) => corners(r.inflate(12_700_000)),
                 None => (pos2(0.0, 0.0), pos2(mil(size.x), mil(size.y))),
             }
@@ -387,6 +387,22 @@ mod tests {
         fit(&mut s.docs[0], &s.session.project, canvas, free, Fit::Area(place));
         let at = s.docs[0].to_screen(canvas, pos2(20_000_000.0 / view::NM_PER_MIL, 30_000_000.0 / view::NM_PER_MIL));
         assert!(at.distance(free.center()) < 1.0 && s.docs[0].fit.is_none(), "{at:?} is not in the middle of {free:?}");
+    }
+
+    #[test]
+    fn fitting_a_sheet_to_its_objects_includes_long_text() {
+        let canvas = Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0));
+        let mut s = Shell::new(&egui::Context::default(), None);
+        let words = "A long note extending well past its anchor point ".repeat(4);
+        s.engine("sch.place.text", json!({"sheet": 0, "at": ["0mil", "0mil"], "text": words, "size": "20mil"})).unwrap();
+        let i = s.docs.iter().position(|d| d.kind == DocKind::Schematic).unwrap();
+        fit(&mut s.docs[i], &s.session.project, canvas, canvas, Fit::Objects);
+        let text = coppercraft_model::sch::sheet_texts(&s.session.project.sheets[0])[0].rect;
+        let at = |q: coppercraft_model::geom::Point| {
+            s.docs[i].to_screen(canvas, pos2(q.x as f32 / view::NM_PER_MIL, q.y as f32 / view::NM_PER_MIL))
+        };
+        let shown = Rect::from_two_pos(at(text.min), at(text.max));
+        assert!(canvas.expand(1.0).contains_rect(shown), "the text {shown:?} is clipped by {canvas:?}");
     }
 
     #[test]

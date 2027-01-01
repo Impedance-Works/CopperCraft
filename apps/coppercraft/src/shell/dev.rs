@@ -199,7 +199,7 @@ fn stats(v: &mut [f32]) -> String {
         return "none".into();
     }
     v.sort_by(f32::total_cmp);
-    let at = |q: f32| v[((v.len() - 1) as f32 * q) as usize];
+    let at = |q: f64| v[((v.len() as f64 * q).ceil() as usize).clamp(1, v.len()) - 1];
     format!("mean {:.2} p50 {:.2} p95 {:.2} max {:.2}", v.iter().sum::<f32>() / v.len() as f32, at(0.5), at(0.95), at(1.0))
 }
 
@@ -247,8 +247,6 @@ impl Shell {
     }
 
     fn dev_clicks(&mut self, ctx: &egui::Context) {
-        let zoom = self.docs.get(self.active).map(|d| d.zoom).unwrap_or(0.1);
-        let tol = (8.0 / zoom * crate::view::NM_PER_MIL) as coppercraft_model::geom::Coord;
         if let Err(why) = self.dev.clicks.iter().try_for_each(|c| lint(c.trim())) {
             return self.dev_refuse(why);
         }
@@ -257,6 +255,10 @@ impl Shell {
             if slow_frame_ms().is_some() {
                 eprintln!("COPPERCRAFT_SHOT: frame {} runs step {c}, {:.3} s into the run", self.dev.frame, self.dev.start.map_or(0.0, |s| s.elapsed().as_secs_f32()));
             }
+            // Read for each step: a `view:` before it changes how far a click reaches.
+            let zoom = self.docs.get(self.active).map(|d| d.zoom).unwrap_or(0.1);
+            let nm = crate::view::NM_PER_MIL;
+            let tol = (8.0 / zoom * nm).clamp(1.0, FAR as f32 * nm) as coppercraft_model::geom::Coord;
             if let Err(why) = self.dev_step(c.trim(), &mut steps, tol) {
                 return self.dev_refuse(why);
             }
@@ -339,7 +341,6 @@ impl Shell {
     /// One `COPPERCRAFT_CLICKS` step. A step it cannot read is refused with the fix, so a typo
     /// never passes silently as a step that did nothing.
     fn dev_step(&mut self, c: &str, steps: &mut std::vec::IntoIter<String>, tol: coppercraft_model::geom::Coord) -> Result<(), String> {
-        lint(c)?;
         let bad = |fix: &str| -> Result<(), String> { Err(format!("`{c}` is not a step: {fix}")) };
         let c = c.to_string();
         if c.is_empty() {
@@ -352,15 +353,8 @@ impl Shell {
             self.dev.clicks = steps.collect();
             return Ok(());
         }
-        if c.starts_with("ui:") || c.starts_with("dbl:") || c.starts_with("rui:") {
-            return bad("give the window point in logical pixels, as ui:120,40");
-        }
         if let Some((key, v)) = c.split_once(':').filter(|(k, _)| *k == "shift" || *k == "ctrl") {
-            let on = match v.trim() {
-                "on" => true,
-                "off" => false,
-                _ => return bad(&format!("use {key}:on or {key}:off")),
-            };
+            let on = v.trim() == "on";
             if key == "shift" { (self.dev.shift, self.opts.shift) = (on, on) } else { self.dev.ctrl = on }
         } else if let Some(k) = c.strip_prefix("k:") {
             self.press_run(k);
@@ -759,6 +753,28 @@ mod tests {
     }
 
     #[test]
+    fn a_click_after_a_view_step_reaches_as_far_as_that_zoom_shows() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
+        s.session.run("pcb.place.pad", serde_json::json!({"board": 0, "name": "1", "at": ["2000mil", "2000mil"], "size": ["0.5mm", "0.5mm"], "shape": "round", "net": "A"})).unwrap();
+        s.docs[s.active].zoom = 0.05;
+        // 40 mil from the pad is 120 pixels at 3 pixels per mil: the track starts where clicked.
+        run(&mut s, "view:2000,2000,3;cmd:pcb.route.interactive;2040,2000");
+        let pad = coppercraft_model::geom::pt(50_800_000, 50_800_000);
+        assert!(matches!(&s.tool, Tool::Route { points, .. } if points.first().is_some_and(|p| *p != pad)), "the start jumped to the pad");
+    }
+
+    #[test]
+    fn a_click_after_a_tiny_view_zoom_still_reaches_the_pad() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
+        s.session.run("pcb.place.pad", serde_json::json!({"board": 0, "name": "1", "at": ["2000mil", "2000mil"], "size": ["0.5mm", "0.5mm"], "shape": "round", "net": "A"})).expect("place the pad");
+        run(&mut s, "view:2000,2000,1e-30;2040,2000");
+        assert!(s.dev.refused.is_none(), "{:?}", s.dev.refused);
+        assert!(!s.session.selection.is_empty(), "the click picked nothing");
+    }
+
+    #[test]
     fn a_step_it_cannot_read_is_refused_with_the_fix_and_the_rest_are_dropped() {
         let mut s = Shell::new(&egui::Context::default(), None);
         run(&mut s, "ctrl:on;shift:on;@10,20;view:0,0,0.5");
@@ -780,6 +796,12 @@ mod tests {
             run(&mut s, &format!("ctrl:on;{step}"));
             assert!(!s.dev.ctrl && s.dev.refused.is_some(), "{step}: nothing runs before a bad step");
         }
+    }
+
+    #[test]
+    fn a_small_run_reports_its_highest_frame_as_p95() {
+        assert_eq!(super::stats(&mut [1.0, 100.0]), "mean 50.50 p50 1.00 p95 100.00 max 100.00");
+        assert_eq!(super::stats(&mut [1.0, 2.0, 3.0]), "mean 2.00 p50 2.00 p95 3.00 max 3.00");
     }
 
     #[test]

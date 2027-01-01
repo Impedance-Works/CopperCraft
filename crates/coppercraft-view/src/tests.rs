@@ -162,6 +162,51 @@ fn symbol_ellipse_uses_the_body_outline_color() {
 }
 
 #[test]
+fn a_symbol_bezier_is_drawn_as_its_curve() {
+    let xf = Xf { screen: Pos2::new(200.0, 200.0), centre: Pos2::ZERO, zoom: 1.0 };
+    let points = vec![pt(0, 0), pt(5_000_000, 10_000_000), pt(15_000_000, 10_000_000), pt(20_000_000, 0)];
+    let bezier = sch::Shape::Bezier { points: points.clone(), width: 254_000 };
+    let shapes = scene(|p| shape(p, &xf, &bezier, sch::Style::default(), &|q| q, 0.0, ""));
+    let path = shapes.iter().find_map(|s| match s { Shape::Path(path) => Some(path), _ => None }).expect("a bezier path");
+    let want: Vec<Pos2> = sch::bezier(&points).into_iter().map(|q| xf.p(q)).collect();
+    assert_eq!(path.points, want);
+    assert!(path.points.len() > points.len(), "the curve is not its control points");
+}
+
+#[test]
+fn a_symbol_rounded_rectangle_draws_its_round_corners() {
+    let xf = Xf { screen: Pos2::new(200.0, 200.0), centre: Pos2::ZERO, zoom: 1.0 };
+    let (a, b, radius) = (pt(0, 0), pt(10_000_000, 5_000_000), pt(1_000_000, 1_000_000));
+    let round = sch::Shape::RoundRect { a, b, radius, width: 254_000, filled: false };
+    let shapes = scene(|p| shape(p, &xf, &round, sch::Style::default(), &|q| q, 0.0, ""));
+    let path = shapes.iter().find_map(|s| match s { Shape::Path(path) => Some(path), _ => None }).expect("a rounded rectangle path");
+    let want: Vec<Pos2> = sch::round_rect(a, b, radius).into_iter().map(|q| xf.p(q)).collect();
+    assert_eq!(path.points, want);
+    assert!(path.points.len() > 4, "the corners are rounded");
+}
+
+#[test]
+fn a_filled_concave_polygon_is_filled_inside_its_outline() {
+    let mm = |v: i64| v * 1_000_000;
+    let xf = Xf { screen: Pos2::new(200.0, 200.0), centre: Pos2::ZERO, zoom: 0.1 };
+    let points = vec![pt(0, 0), pt(mm(10), 0), pt(mm(10), mm(10)), pt(mm(5), mm(3)), pt(0, mm(10))];
+    let sheet = sheet_of(vec![sch::Item { id: coppercraft_model::Id(1), origin: None, style: Default::default(), kind: sch::Kind::Shape(sch::Shape::Polygon { points, width: 254_000, filled: true }) }]);
+    let shapes = scene(|p| sheet_cached(p, &xf, &SheetCache::default(), &sheet));
+    let mesh = shapes.iter().find_map(|s| if let Shape::Mesh(m) = s { Some(m) } else { None }).expect("a filled mesh");
+    let area = |a: Pos2, b: Pos2, c: Pos2| (a.x - c.x) * (b.y - c.y) - (b.x - c.x) * (a.y - c.y);
+    let covered = |q: Point| {
+        let at = xf.p(q);
+        mesh.indices.chunks(3).any(|t| {
+            let [a, b, c] = [0, 1, 2].map(|k| mesh.vertices[t[k] as usize].pos);
+            let (d1, d2, d3) = (area(at, a, b), area(at, b, c), area(at, c, a));
+            (d1 >= 0.0 && d2 >= 0.0 && d3 >= 0.0) || (d1 <= 0.0 && d2 <= 0.0 && d3 <= 0.0)
+        })
+    };
+    assert!(covered(pt(mm(5), mm(1))), "inside the polygon");
+    assert!(!covered(pt(mm(5), mm(9))), "the notch stays empty");
+}
+
+#[test]
 fn every_net_name_on_a_sheet_draws_its_overbar() {
     let _held = NET_COLOURS.lock();
     let xf = Xf { screen: Pos2::new(400.0, 400.0), centre: Pos2::new(400.0, 400.0), zoom: 1.0 };
@@ -428,6 +473,30 @@ fn a_directive_is_picked_over_a_blanket_under_it() {
         sch::Item { id: coppercraft_model::Id(2), origin: None, style: Default::default(), kind: sch::Kind::Blanket(blanket) },
     ]);
     assert_eq!(pick_sheet(&sheet, pt(1120 * mil, 1038 * mil), 0), Some(1), "the directive wins");
+}
+
+#[test]
+fn a_harness_connector_is_picked_by_its_box() {
+    let mil = 25_400;
+    let c = sch::HarnessConnector {
+        at: pt(1000 * mil, 2000 * mil), size: pt(1000 * mil, 600 * mil), type_name: "SPI".into(),
+        side: sch::Side::Right, entries: vec![sch::HarnessEntry { name: "SCK".into(), offset: 200 * mil }], exit: None,
+    };
+    let item = sch::Item { id: coppercraft_model::Id(9), origin: None, style: Default::default(), kind: sch::Kind::HarnessConnector(c) };
+    let sheet = sheet_of(vec![item]);
+    let bounds = sheet_item_box(&sheet.items[0]);
+    assert_eq!(bounds, coppercraft_model::geom::Rect::new(pt(1000 * mil, 1400 * mil), pt(2000 * mil, 2000 * mil)));
+    assert_eq!(pick_sheet(&sheet, pt(1500 * mil, 1700 * mil), 0), Some(9));
+    assert_eq!(pick_sheet(&sheet, bounds.centre(), 0), Some(9));
+    assert_eq!(pick_sheet(&sheet, bounds.min - pt(mil, mil), 0), None);
+    // A signal harness at the exit is picked on its line, before the connector's box behind it,
+    // even when the connector is later in the list.
+    let mut with_line = sheet.clone();
+    let line = sch::Kind::SignalHarness { points: vec![pt(2000 * mil, 1700 * mil), pt(3000 * mil, 1700 * mil)], name: String::new(), width: None };
+    with_line.items.insert(0, sch::Item { id: coppercraft_model::Id(10), origin: None, style: Default::default(), kind: line }.into());
+    assert_eq!(pick_sheet(&with_line, pt(2000 * mil, 1700 * mil), 0), Some(10), "on the line where it leaves the box");
+    assert_eq!(pick_sheet(&with_line, pt(2100 * mil, 1700 * mil), 0), Some(10));
+    assert_eq!(pick_sheet(&with_line, pt(1500 * mil, 1700 * mil), 0), Some(9));
 }
 
 #[test]
@@ -1332,7 +1401,7 @@ mod joints {
         sch::Item { id: coppercraft_model::Id(id), origin: None, style: Default::default(), kind }
     }
 
-    fn drawn(kinds: Vec<sch::Kind>, faint: bool) -> Vec<Shape> {
+    fn drawn_with(view: Xf, kinds: Vec<sch::Kind>, faint: bool) -> Vec<Shape> {
         let sheet = sheet_of(kinds.into_iter().zip(1..).map(|(k, id)| item(id, k)).collect());
         let project = coppercraft_model::Project { sheets: vec![sheet.clone().into()], ..Default::default() };
         let mut cache = SheetCache::default();
@@ -1342,8 +1411,12 @@ mod joints {
             if faint {
                 p.multiply_opacity(0.6);
             }
-            sheet_cached(&p, &xf(), &cache, &sheet);
+            sheet_cached(&p, &view, &cache, &sheet);
         })
+    }
+
+    fn drawn(kinds: Vec<sch::Kind>, faint: bool) -> Vec<Shape> {
+        drawn_with(xf(), kinds, faint)
     }
 
     /// The corners of every triangle painted for `shapes`.
@@ -1367,8 +1440,12 @@ mod joints {
         sch::PowerPort { at: Point::ZERO, net: "GND".into(), style: sch::PowerStyle::SignalGround, angle: 270.0, ..Default::default() }
     }
 
+    fn line_shape(a: Point, b: Point) -> sch::Shape {
+        sch::Shape::Line { a, b, width: 10 * MIL }
+    }
+
     fn line(a: Point, b: Point) -> sch::Kind {
-        sch::Kind::Shape(sch::Shape::Line { a, b, width: 10 * MIL })
+        sch::Kind::Shape(line_shape(a, b))
     }
 
     #[test]
@@ -1426,4 +1503,105 @@ mod joints {
         let discs = |faint| drawn(kinds(), faint).iter().filter(|s| matches!(s, Shape::Circle(_))).count();
         assert_eq!((discs(false), discs(true)), (4, 0));
     }
+
+    #[test]
+    fn a_symbol_arrow_line_turns_without_a_spike() {
+        let points = vec![mil(0, 0), mil(120, 0), mil(120, 120)];
+        let bounds = egui::Rect::from_points(&points.iter().map(|q| xf().p(*q)).collect::<Vec<_>>()).expand(W);
+        let polyline = sch::Shape::Polyline { points, width: 10 * MIL };
+        let symbol = sch::Symbol { shapes: vec![polyline.clone()], ..Default::default() };
+        let [at, from, to] = [mil(120, 0), mil(0, 0), mil(120, 120)].map(|q| xf().p(q));
+        let out = -((from - at).normalized() + (to - at).normalized()).normalized();
+        for (what, shapes) in [
+            ("on the sheet", drawn(vec![sch::Kind::Shape(polyline)], false)),
+            ("in a symbol", scene(|p| symbol_ghost(p, &xf(), &symbol, &Default::default(), false))),
+        ] {
+            let stray: Vec<Pos2> = triangles(&shapes).into_iter().flatten().filter(|q| !bounds.contains(*q)).collect();
+            assert!(stray.is_empty(), "{what}: ink at {stray:?}, outside {bounds:?}");
+            assert!(!inked(&shapes, at + out * 0.65 * W), "{what}: a mitered spike past the corner");
+        }
+    }
+
+    #[test]
+    fn symbol_lines_that_meet_fill_their_corner() {
+        let symbol = sch::Symbol { shapes: vec![line_shape(mil(0, 0), mil(100, 0)), line_shape(mil(100, 0), mil(100, 100))], ..Default::default() };
+        let shapes = scene(|p| symbol_ghost(p, &xf(), &symbol, &Default::default(), false));
+        let [at, from, to] = [mil(100, 0), mil(0, 0), mil(100, 100)].map(|q| xf().p(q));
+        let out = -((from - at).normalized() + (to - at).normalized()).normalized();
+        assert!(inked(&shapes, at + out * 0.4 * W), "the corner between two symbol lines");
+    }
+
+    #[test]
+    fn a_symbol_pin_rounds_only_its_connection_end() {
+        let pin = sch::Pin {
+            number: "1".into(), name: String::new(), at: Point::ZERO, length: 120 * MIL, angle: 0.0, electrical: sch::PinType::Passive, hidden: false,
+            hide_number: true, hide_name: true, part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None,
+        };
+        let symbol = sch::Symbol { pins: vec![pin], ..Default::default() };
+        let shapes = scene(|p| symbol_ghost(p, &xf(), &symbol, &Default::default(), false));
+        let (body, hot) = (xf().p(Point::ZERO), xf().p(mil(120, 0)));
+        let dir = (hot - body).normalized();
+        assert!(inked(&shapes, hot + dir * 0.4 * W), "the connection end is round");
+        assert!(!inked(&shapes, body - dir * 0.4 * W), "the body end stays flat");
+    }
+
+    #[test]
+    fn arrow_power_port_tips_are_filled_at_every_angle() {
+        for style in [sch::PowerStyle::Arrow, sch::PowerStyle::GostArrow] {
+            for angle in [0.0, 90.0, 180.0, 270.0] {
+                let port = sch::PowerPort { at: Point::ZERO, net: "VCC".into(), style, angle, ..Default::default() };
+                let stem = look::power_port(&port).lines[0];
+                let shapes = drawn(vec![sch::Kind::PowerPort(port)], false);
+                let (from, tip) = (xf().p(stem[0]), xf().p(stem[1]));
+                let out = (tip - from).normalized();
+                assert!(inked(&shapes, tip + out * 0.4 * W), "{style:?} at {angle}");
+            }
+        }
+    }
+
+    #[test]
+    fn thin_faint_and_distant_lines_skip_rounding() {
+        let kinds = || vec![line(mil(-200, 0), mil(200, 0))];
+        let discs = |view: Xf, faint: bool| drawn_with(view, kinds(), faint).iter().filter(|s| matches!(s, Shape::Circle(_))).count();
+        assert_eq!((discs(Xf { zoom: 0.2, ..xf() }, false), discs(Xf { zoom: 0.4, ..xf() }, false)), (0, 2));
+        let port = sch::Kind::PowerPort(sch::PowerPort { at: Point::ZERO, net: "VCC".into(), style: sch::PowerStyle::Arrow, ..Default::default() });
+        let port_discs = |faint| drawn(vec![port.clone()], faint).iter().filter(|s| matches!(s, Shape::Circle(_))).count();
+        assert!(port_discs(false) > 0 && port_discs(true) == 0, "faint power ports have no dots");
+        let skipped = scene(|p| {
+            let p = p.with_clip_rect(egui::Rect::from_min_size(Pos2::ZERO, vec2(100.0, 100.0)));
+            crate::sheet_draw::sheet_line(&p, [Pos2::new(900.0, 900.0), Pos2::new(1100.0, 900.0)], false, Stroke::new(W, Color32::BLACK));
+        });
+        assert!(skipped.is_empty(), "a line outside the view draws nothing: {skipped:?}");
+    }
+
+    #[test]
+    fn empty_and_collapsed_lines_draw_nothing_or_a_dot() {
+        let stroke = Stroke::new(W, Color32::BLACK);
+        let at = Pos2::new(900.0, 900.0);
+        let draw = |pts: Vec<Pos2>, closed: bool| scene(|p| crate::sheet_draw::sheet_line(p, pts.iter().copied(), closed, stroke));
+        assert!(draw(vec![], false).is_empty(), "no points, open");
+        assert!(draw(vec![], true).is_empty(), "no points, closed");
+        assert!(inked(&draw(vec![at], false), at), "one point leaves a round dot");
+        assert!(inked(&draw(vec![at, at], false), at), "two points at one place still draw there");
+        assert!(inked(&draw(vec![at], true), at), "a ring of one point leaves a dot too");
+    }
+}
+
+#[test]
+fn a_mirrored_parts_item_has_its_pad_sides_swapped() {
+    let mm = 1_000_000;
+    let pad = pcb::Kind::Pad(pcb::Pad {
+        name: "1".into(), at: pt(0, 0), angle: 0.0, layer: pcb::Layer::Copper(0), shape: pcb::PadShape::Rect, size: pt(mm, mm),
+        bottom: Some((pcb::PadShape::Round, pt(4 * mm, 4 * mm))), mid: None, expansion: Default::default(), hole: None, net: None,
+    });
+    let fp = pcb::Footprint { items: vec![pcb::Item { id: coppercraft_model::Id(3), origin: None, net: None, kind: pad }], ..Default::default() };
+    let c = pcb::Component {
+        part: Default::default(), id: coppercraft_model::Id(9), origin: None, designator: "U1".into(),
+        placement: coppercraft_model::geom::BoardPlacement { at: pt(0, 0), rotation: 0.0, mirror: true },
+        footprint: fp, params: vec![], unique_id: String::new(), locked: false,
+    };
+    let b = pcb::Board { components: vec![c.clone().into()], ..Default::default() };
+    let Some(pcb::Kind::Pad(p)) = part_item_of(&b, &c, 3) else { panic!("a pad") };
+    assert_eq!((p.shape, p.size), (pcb::PadShape::Round, pt(4 * mm, 4 * mm)));
+    assert_eq!(p.layer, pcb::Layer::Copper(1), "the pad is on the board's bottom copper");
 }

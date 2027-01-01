@@ -12,7 +12,7 @@ pub fn all() -> Vec<&'static Command> {
     vec![&PCB_PLACE_FOOTPRINT]
 }
 
-cmd!(PCB_PLACE_FOOTPRINT, "pcb.place.footprint", "Footprint", "Put a library part's footprint on a board at `at`, with no schematic part behind it. The designator defaults to the part's prefix and `?`. Update PCB from the schematic removes footprints the schematic does not have.", edits: true,
+cmd!(PCB_PLACE_FOOTPRINT, "pcb.place.footprint", "Footprint", "Put a library part's footprint on a board at `at`, with no schematic part behind it. The designator defaults to the part's prefix and `?`; give one that is not empty to name it. Update PCB from the schematic removes footprints the schematic does not have.", edits: true,
     example: json!({"board": 0, "part": "RES-0603", "at": ["10mm", "5mm"], "rotation": 90, "bottom": false}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -23,10 +23,14 @@ cmd!(PCB_PLACE_FOOTPRINT, "pcb.place.footprint", "Footprint", "Put a library par
 
 fn place(s: &mut Session, board: usize, part: &str, placement: BoardPlacement, designator: Option<String>) -> Result<serde_json::Value> {
     let part = s.library.get(part).cloned().ok_or_else(|| Error::Refused(format!("no part `{part}` in the library (try library.search)")))?;
+    if designator.as_deref().is_some_and(|d| d.trim().is_empty()) {
+        return Err(Error::Refused("a footprint needs a designator, such as \"R1\", or leave it out for the part's prefix with ?".into()));
+    }
     let designator = designator.unwrap_or_else(|| format!("{}?", part.prefix));
     let id = s.project.new_id();
-    let b = board_mut(s, board)?;
     let mut fp = part.footprint.clone();
+    s.project.own_items(&mut fp);
+    let b = board_mut(s, board)?;
     super::stackup::onto_board(&mut fp, b)?;
     coppercraft_parts::label::name_texts(&mut fp, &designator, &placement.xf());
     let mut params = part.params.clone();

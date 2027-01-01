@@ -72,15 +72,16 @@ fn first<'a>(rules: &[&'a Rule], scope: Option<&Info>) -> Option<&'a Rule> {
 /// A pour on the plane's layer: its outline's area, the outline, its net and its item index.
 pub(crate) type Split = (f64, Polygon, Option<NetId>, usize);
 
-/// The pours on the plane at copper position `pos`, smallest first: Altium splits a plane with
-/// polygons on its layer, and a hole belongs to the net of the smallest one around it. A pour can
-/// name the plane itself or its place in the stack (`Copper(2)`).
+/// The pours on the plane at copper position `pos`: those of a net first, smallest first, and
+/// those of no net last. Altium splits a plane with polygons on its layer, and a hole belongs to
+/// the net of the smallest one around it; a split of no net takes nothing from the others. A pour
+/// can name the plane itself or its place in the stack (`Copper(2)`).
 pub(crate) fn splits(board: &Board, layers: &Copper, pos: usize) -> Vec<Split> {
     let mut splits: Vec<Split> = board.items.iter().enumerate().filter_map(|(i, it)| match &it.kind {
         Kind::Pour(q) if layers.pos(q.layer) == Some(pos) => Some((coppercraft_geom::ring_area(&q.outline).abs(), Polygon::new(q.outline.clone()), q.net.or(it.net), i)),
         _ => None,
     }).collect();
-    splits.sort_by(|a, b| a.0.total_cmp(&b.0));
+    splits.sort_by(|a, b| a.2.is_none().cmp(&b.2.is_none()).then_with(|| a.0.total_cmp(&b.0)));
     splits
 }
 
@@ -104,7 +105,7 @@ pub(crate) fn taken(splits: &[Split], idx: usize, net: Option<NetId>) -> impl It
     splits.iter().take_while(move |s| s.3 != idx).filter(move |s| s.2.is_some() && s.2 != net)
 }
 
-/// The plane being filled: its net and the pours that split its layer, smallest first.
+/// The plane being filled: its net and the pours that split its layer, in [`splits`] order.
 pub(crate) struct On<'a> {
     pub net: Option<NetId>,
     pub splits: &'a [Split],
@@ -194,6 +195,15 @@ pub(crate) fn fill(clear: &Gaps, cu: &[&Cu], on: &On, s: &Settings, o: &PourSett
     for split in taken(on.splits, on.idx, net) {
         obstacles.push(tiles::Obstacle::of(&Geo::Poly(vec![split.1.outline.clone()]), clear.to_pour(split.3) as f64));
         cut.insert(split.3);
+    }
+    // A net split takes the copper from smaller same-net splits and from all of no net, with no
+    // gap of its own: they keep clear of it by the order.
+    if net.is_some() {
+        for split in on.splits.iter().take_while(|s| s.3 != on.idx).filter(|s| s.2 == net) {
+            obstacles.push(tiles::Obstacle::of(&Geo::Poly(vec![split.1.outline.clone()]), 0.0));
+            cut.insert(split.3);
+        }
+        cut.extend(on.splits.iter().filter(|s| s.2.is_none()).map(|s| s.3));
     }
     // Each relief's air gap less its own spokes; Altium clears them all, so one relief's gap cuts
     // through a neighbour's spokes and copper.

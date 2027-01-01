@@ -2,7 +2,8 @@
 //! a kind's rules in the order they win.
 
 use super::kinds::{self, F};
-use super::{RulesEditor, Sel, read_len, scope, set_value, show_len, tree::right};
+use super::{RulesEditor, Sel, read_len, scope, tree::right};
+use crate::shell::panels::len_number;
 use crate::shell::prop_rows::{self, text_box};
 use coppercraft_model::layer_name::{shown_in_scope, stored_in};
 use coppercraft_model::pcb::{Board, Rule, RuleKind};
@@ -192,7 +193,7 @@ impl RulesEditor {
                 });
             }
         });
-        let gap = self.draft[i].length("GAP").map(|l| show_len(l.0, mm)).unwrap_or_default();
+        let gap = self.draft[i].length("GAP").map(|l| len_number(l.0, mm)).unwrap_or_default();
         if picture {
             gap_picture(ui, Rect::from_min_size(pos2(edge - PICTURE.x, from.y), PICTURE), &format!("{gap} {}", if mm { "mm" } else { "mil" }));
             ui.add_space((from.y + PICTURE.y + 10.0 - ui.cursor().top()).max(0.0));
@@ -223,7 +224,7 @@ impl RulesEditor {
                 let bad = wrong(&buf);
                 let r = edit(ui, &own, CONTROL.min(ui.available_width()), &mut buf, "ps", bad);
                 if r.changed() && read(&buf).is_some() {
-                    set_value(&mut self.draft[i], &own, buf.trim().to_string());
+                    self.replace_value(i, &own, buf.trim().to_string());
                 }
                 if r.has_focus() || wrong(&buf) {
                     self.bufs.insert(own, buf);
@@ -237,7 +238,7 @@ impl RulesEditor {
                 prop_rows::dropdown(ui, width, kinds::worded(choices, &now), |ui| {
                     for (value, words) in choices {
                         if ui.selectable_label(now == *value, *words).clicked() {
-                            set_value(&mut self.draft[i], &own, value.to_string());
+                            self.replace_value(i, &own, value.to_string());
                         }
                     }
                 });
@@ -247,7 +248,7 @@ impl RulesEditor {
                 let on = value(&self.draft[i], prefix, key).and_then(parse_bool).unwrap_or(false);
                 ui.set_max_width(labels + 12.0 + CONTROL);
                 if let Some(on) = prop_rows::toggle(ui, name, "", on) {
-                    set_value(&mut self.draft[i], &own, fmt_bool(on).into());
+                    self.replace_value(i, &own, fmt_bool(on).into());
                 }
             }
         });
@@ -255,7 +256,7 @@ impl RulesEditor {
 
     fn length(&mut self, ui: &mut Ui, i: usize, key: &'static str, prefix: &str, mm: bool) {
         let own = format!("{prefix}{key}");
-        let shown = value(&self.draft[i], prefix, key).and_then(parse_length).map(|nm| show_len(nm, mm)).unwrap_or_default();
+        let shown = value(&self.draft[i], prefix, key).and_then(parse_length).map(|nm| len_number(nm, mm)).unwrap_or_default();
         let mut buf = self.bufs.remove(&own).unwrap_or(shown);
         let wrong = |buf: &str| !buf.trim().is_empty() && read_len(buf, mm).is_none();
         let width = CONTROL.min(ui.available_width());
@@ -264,7 +265,7 @@ impl RulesEditor {
         if r.changed()
             && let Some(nm) = read_len(&buf, mm)
         {
-            set_value(&mut self.draft[i], &own, format_length(nm));
+            self.replace_value(i, &own, format_length(nm));
         }
         // Keep what is being typed, and what cannot be read; else show the stored value again.
         if r.has_focus() || wrong(&buf) {

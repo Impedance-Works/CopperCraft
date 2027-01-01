@@ -1025,6 +1025,14 @@ fn pin_font(r: &Record, fonts: &Fonts, conglom: &str, id: &str) -> i64 {
 /// The name of the parameter a pin owns for its Connect To net (used only while the pin is hidden).
 pub(crate) const HIDDEN_NET: &str = "HiddenNetName";
 
+/// The records among `children` of the pins that component record `i` shows, in order: those of
+/// the unit and display mode placed. [`component`] reads one pin of each.
+pub(crate) fn pins_drawn(objs: &[Record], children: impl Iterator<Item = usize>, i: usize) -> Vec<usize> {
+    let part = objs[i].get_i64("CURRENTPARTID").unwrap_or(1).max(1);
+    let mode = int(&objs[i], "DISPLAYMODE");
+    children.filter(|&k| objs[k].kind() == Some(T::Pin) && int(&objs[k], "OWNERPARTDISPLAYMODE") == mode && (int(&objs[k], "OWNERPARTID") <= 0 || int(&objs[k], "OWNERPARTID") == part)).collect()
+}
+
 /// Component record `i` with its children, drawing part `part` (default: the one placed).
 pub(crate) fn component(objs: &[Record], children: &[Vec<usize>], i: usize, fonts: &Fonts, part: Option<i64>) -> Component {
     let r = &objs[i];

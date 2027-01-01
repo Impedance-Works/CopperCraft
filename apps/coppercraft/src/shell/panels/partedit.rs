@@ -25,6 +25,7 @@ use super::library::{footprint_extent, symbol_extent};
 use super::with_unit;
 use pick::{hit, mark, sym_text};
 use crate::view;
+use coppercraft_engine::sch_snap::snap;
 use coppercraft_model::geom::{Arc, Coord, Placement, Point, pt};
 use coppercraft_model::{pcb, sch};
 use egui::{Align2, Color32, FontId, Pos2, Sense, Stroke, Ui, pos2, vec2};
@@ -262,9 +263,6 @@ impl Default for PeState {
 fn step(symbol: bool) -> Coord {
     if symbol { 50 * MIL } else { 50_000 }
 }
-fn snap(p: Point, g: Coord) -> Point {
-    pt((p.x as f64 / g as f64).round() as Coord * g, (p.y as f64 / g as f64).round() as Coord * g)
-}
 fn mils(c: Coord) -> String {
     format!("{}mil", (c as f64 / MIL as f64 * 100.0).round() / 100.0)
 }
@@ -304,6 +302,32 @@ fn datasheet_pads(p: &egui::Painter, xf: &view::Xf, part: &coppercraft_parts::Pa
         let r = egui::Rect::from_two_pos(xf.p(pt(nm(q.x - q.w / 2.0), nm(q.y - q.h / 2.0))), xf.p(pt(nm(q.x + q.w / 2.0), nm(q.y + q.h / 2.0))));
         p.rect_stroke(r, 0.0, Stroke::new(1.5, ds), egui::StrokeKind::Middle);
         p.text(r.center_top() - vec2(0.0, 2.0), Align2::CENTER_BOTTOM, format!("DS {}", q.name), FontId::proportional(11.0), ds);
+    }
+}
+
+/// The pad tool's fields in nanometres: its size, hole and the step between pads in a click.
+struct PadTool {
+    size: Point,
+    hole: Option<Coord>,
+    count: usize,
+    pitch: Coord,
+}
+
+impl PeState {
+    /// The pad tool's fields as typed, or what to type when one cannot be read.
+    fn pad_tool(&self) -> Result<PadTool, String> {
+        let len = |label: &str, s: &str| -> Result<Coord, String> {
+            let t = s.trim();
+            super::super::tools::len(&with_unit(t, true)).filter(|n| *n > 0).ok_or_else(|| format!("{label}: `{t}` is not a length above 0 in mm (try 1.5 or 0.8mm)"))
+        };
+        let (w, h) = (len("Width", &self.pad_w)?, len("Height", &self.pad_h)?);
+        let hole = if self.tool == PeTool::ThPad { Some(len("Hole", &self.hole)?) } else { None };
+        let count = match self.count.trim().parse::<usize>() {
+            Ok(n) if (1..=1000).contains(&n) => n,
+            _ => return Err(format!("Pads a click: `{}` is not a whole number from 1 to 1000 (try 4)", self.count.trim())),
+        };
+        let pitch = if count > 1 { len("Pitch X", &self.pitch)? } else { 0 };
+        Ok(PadTool { size: pt(w, h), hole, count, pitch })
     }
 }
 
@@ -493,7 +517,7 @@ impl Shell {
             "part.wizard" => self.pn.pe.wizard = Some(super::fp_wizard::Wizard::pick()),
             // The wizard starts from the part's own pins, as a table to edit, or empty.
             "part.pins" => {
-                let sym = self.pe_active().map(|(p, _)| p.symbol.clone()).unwrap_or_default();
+                let sym = self.pe_active().map(|(p, _)| p.symbol).unwrap_or_default();
                 self.pn.pe.pin_table = Some(if sym.pins.is_empty() { String::new() } else { coppercraft_parts::pintable::table_of(&sym) });
             }
             "part.pin_editor" => self.pn.pe.pin_editor = true,
@@ -638,25 +662,22 @@ impl Shell {
                     self.pn.pe.sel = v["index"].as_u64().map(|i| PeSel::Shape(i as usize)).into_iter().collect();
                 }
             }
-            PeTool::Pad | PeTool::ThPad => {
-                let num = |s: &str| s.trim().parse::<f64>().ok().filter(|v| *v > 0.0);
-                let (Some(w), Some(h)) = (num(&st.pad_w), num(&st.pad_h)) else {
-                    self.messages.push("Pad size must be numbers in mm, such as 1.5 and 0.6".into());
-                    return true;
-                };
-                let count = st.count.trim().parse::<usize>().unwrap_or(1).max(1);
-                let mut p = json!({"at": [mms(at.x), mms(at.y)], "size": [format!("{w}mm"), format!("{h}mm")]});
-                if st.tool == PeTool::ThPad {
-                    p["hole"] = json!(format!("{}mm", num(&st.hole).unwrap_or(1.0)));
+            PeTool::Pad | PeTool::ThPad => match st.pad_tool() {
+                Ok(t) => {
+                    let mut p = json!({"at": [mms(at.x), mms(at.y)], "size": [t.size.x, t.size.y]});
+                    if let Some(h) = t.hole {
+                        p["hole"] = json!(h);
+                    }
+                    if t.count > 1 {
+                        p["count"] = json!(t.count);
+                        p["pitch"] = json!([t.pitch, 0]);
+                        self.pe_run("part.pad.array", p);
+                    } else if let Some(v) = self.pe_run("part.pad.add", p) {
+                        self.pn.pe.sel = v["id"].as_u64().map(PeSel::Pad).into_iter().collect();
+                    }
                 }
-                if count > 1 {
-                    p["count"] = json!(count);
-                    p["pitch"] = json!([format!("{}mm", num(&st.pitch).unwrap_or(2.54)), "0mm"]);
-                    self.pe_run("part.pad.array", p);
-                } else if let Some(v) = self.pe_run("part.pad.add", p) {
-                    self.pn.pe.sel = v["id"].as_u64().map(PeSel::Pad).into_iter().collect();
-                }
-            }
+                Err(why) => self.messages.push(why),
+            },
             _ => {}
         }
         true
@@ -765,7 +786,7 @@ impl Shell {
         self.pe_toolbar(ui, rect, symbol, &whole);
         self.pe_check(ui.ctx(), &whole);
         if symbol {
-            self.pe_pin_table(ui.ctx(), rect);
+            self.pe_pin_table(ui.ctx());
             self.pe_pin_editor(ui.ctx(), &whole);
         } else {
             self.fp_wizard(ui.ctx());
@@ -780,7 +801,7 @@ impl Shell {
     }
 
     /// The Symbol From Pins window: paste a datasheet pin table, see the box symbol, apply it.
-    fn pe_pin_table(&mut self, ctx: &egui::Context, _canvas: egui::Rect) {
+    fn pe_pin_table(&mut self, ctx: &egui::Context) {
         use coppercraft_parts::pintable::{self as pt, side_of, side_word, type_word};
         let pe = &mut self.pn.pe;
         let Some(text) = pe.pin_table.as_mut() else { return };
@@ -913,15 +934,12 @@ impl Shell {
                 sym_text(p, xf, &t, ink);
             }
             PeTool::Pad | PeTool::ThPad => {
-                let num = |v: &str| v.trim().parse::<f64>().unwrap_or(1.0);
-                let (w, h) = ((num(&st.pad_w) * 1e6) as Coord, (num(&st.pad_h) * 1e6) as Coord);
-                let n = st.count.trim().parse::<i64>().unwrap_or(1).clamp(1, 200);
-                let pitch = (num(&st.pitch) * 1e6) as Coord;
-                for k in 0..n {
-                    let c = at + pt(pitch * k, 0);
-                    p.rect_stroke(egui::Rect::from_two_pos(xf.p(c - pt(w / 2, h / 2)), xf.p(c + pt(w / 2, h / 2))), 2.0, s, egui::StrokeKind::Middle);
-                    if st.tool == PeTool::ThPad {
-                        p.circle_stroke(xf.p(c), xf.len((num(&st.hole) * 5e5) as Coord), s);
+                let Ok(t) = st.pad_tool() else { return };
+                for k in 0..t.count {
+                    let c = at + pt(t.pitch * k as Coord, 0);
+                    p.rect_stroke(egui::Rect::from_two_pos(xf.p(c - pt(t.size.x / 2, t.size.y / 2)), xf.p(c + pt(t.size.x / 2, t.size.y / 2))), 2.0, s, egui::StrokeKind::Middle);
+                    if let Some(h) = t.hole {
+                        p.circle_stroke(xf.p(c), xf.len(h / 2), s);
                     }
                 }
             }
@@ -993,14 +1011,9 @@ impl Shell {
     pub(in crate::shell) fn pe_checking(&self) -> bool {
         self.pn.pe.check.is_some() && self.pe_active().is_some()
     }
-
-    /// Add/Remove Library, where a git library is added.
-    pub(in crate::shell) fn pn_add_library(&mut self) {
-        self.pn.libs_open = true;
-    }
 }
 
-/// A symbol's text string, anchored by its justification and turned by its angle.
+/// The side a pin points to, by its angle.
 fn side(angle: f64) -> &'static str {
     match angle.rem_euclid(360.0) as i64 {
         0 => "Right",
@@ -1135,6 +1148,64 @@ mod tests {
         s.pe_select_pin_row(&second, 1, 0, "1".into());
         s.dispatch("edit.undo");
         assert!(s.pn.pe.sel.is_empty());
+    }
+
+    #[test]
+    fn pad_tool_fields_are_read_the_same_way_for_placement_and_errors() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.dispatch("app.new.library.pcb_library");
+        s.dispatch("part.tool.pad");
+        let pads = |s: &Shell| s.pe_active().unwrap().0.footprint.items.iter().filter_map(|i| match &i.kind {
+            pcb::Kind::Pad(p) => Some((p.at, p.size)),
+            _ => None,
+        }).collect::<Vec<_>>();
+        s.pn.pe.pad_w = "1.2mm".into();
+        s.pn.pe.pad_h = "0.8mm".into();
+        s.pn.pe.count = "2".into();
+        s.pn.pe.pitch = "1mm".into();
+        s.pe_click(pt(0, 0), true, 1_000);
+        assert_eq!(pads(&s), [(pt(0, 0), pt(1_200_000, 800_000)), (pt(1_000_000, 0), pt(1_200_000, 800_000))]);
+        // A field that cannot be read says which one and places nothing.
+        s.pn.pe.pitch = "1,27".into();
+        let before = pads(&s);
+        s.pe_click(pt(0, 0), true, 1_000);
+        assert_eq!(pads(&s), before);
+        assert!(s.messages.items.last().is_some_and(|m| m.text.contains("Pitch X")), "{:?}", s.messages.last());
+        s.pn.pe.pitch = "1".into();
+        s.pn.pe.count = "4mm".into();
+        s.pe_click(pt(0, 0), true, 1_000);
+        assert_eq!(pads(&s), before);
+        assert!(s.messages.items.last().is_some_and(|m| m.text.contains("Pads a click")), "{:?}", s.messages.last());
+        s.pn.pe.count = "1500".into();
+        s.pe_click(pt(0, 0), true, 1_000);
+        assert_eq!(pads(&s), before);
+        assert!(s.messages.items.last().is_some_and(|m| m.text.contains("Pads a click")), "{:?}", s.messages.last());
+        s.pn.pe.count = "1".into();
+        s.dispatch("part.tool.th_pad");
+        s.pn.pe.hole = "0".into();
+        s.pe_click(pt(0, 0), true, 1_000);
+        assert_eq!(pads(&s), before);
+        assert!(s.messages.items.last().is_some_and(|m| m.text.contains("Hole")), "{:?}", s.messages.last());
+    }
+
+    #[test]
+    fn the_pad_tool_previews_every_pad_it_places() {
+        let ctx = egui::Context::default();
+        let mut s = Shell::new(&ctx, None);
+        s.dispatch("app.new.library.pcb_library");
+        s.dispatch("part.tool.pad");
+        s.pn.pe.pitch = "1mm".into();
+        let xf = view::Xf { screen: pos2(600.0, 400.0), centre: pos2(0.0, 0.0), zoom: 10.0 };
+        let mut rects = |n: &str| {
+            s.pn.pe.count = n.into();
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 800.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| s.pe_preview(ui.painter(), &xf, false, pt(0, 0)));
+            out.textures_delta.clear();
+            out.shapes.iter().filter(|c| matches!(&c.shape, egui::Shape::Rect(_))).count()
+        };
+        let one = rects("1");
+        let many = rects("300");
+        assert_eq!(many - one, 299);
     }
 
 }

@@ -57,7 +57,7 @@ pub fn sets_a_blanket(sheet: &Sheet, at: Point) -> bool {
     sheet.items.iter().any(|i| matches!(&i.kind, Kind::Blanket(b) if sets_blanket(sheet, b, at)))
 }
 
-/// The nets with a pin, wire corner or end, label, power port or port inside the blanket `id` on
+/// The nets with a pin, whole wire, label, power port or port inside the blanket `id` on
 /// `sheet`. One that only touches the outline is not inside, as in Altium. On a sheet that several
 /// channels use, `project` may be the drawn one: then it is the nets of every channel.
 pub fn nets_in(project: &Project, netlist: &super::Netlist, sheet: usize, id: Id) -> BTreeSet<String> {
@@ -75,7 +75,8 @@ pub fn nets_in(project: &Project, netlist: &super::Netlist, sheet: usize, id: Id
         .map(|n| n.name.clone()).collect();
     for it in &sh.items {
         let inside = match &it.kind {
-            Kind::Wire { points, .. } => points.iter().any(|p| covers(*p)),
+            // One that only crosses the outline does not bring its net: Altium's boards leave it out.
+            Kind::Wire { points, .. } => points.iter().all(|p| covers(*p)),
             Kind::NetLabel(l) => covers(l.at),
             Kind::PowerPort(p) => covers(p.at),
             Kind::Port(p) => covers(p.at),

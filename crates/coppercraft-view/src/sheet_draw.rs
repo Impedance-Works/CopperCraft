@@ -35,7 +35,8 @@ pub(super) fn junction_colours(sheet: &sch::Sheet, raw_junctions: &[Point], colo
 
 pub(super) fn hsv(h: f32, s: f32, v: f32) -> Color32 {
     let i = (h * 6.0).floor();
-    let (f, p, q, t) = (h * 6.0 - i, v * (1.0 - s), v * (1.0 - s * (h * 6.0 - i)), v * (1.0 - s * (1.0 - (h * 6.0 - i))));
+    let f = h * 6.0 - i;
+    let (p, q, t) = (v * (1.0 - s), v * (1.0 - s * f), v * (1.0 - s * (1.0 - f)));
     let (r, g, b) = match i as i32 % 6 {
         0 => (v, t, p),
         1 => (q, v, p),
@@ -44,7 +45,6 @@ pub(super) fn hsv(h: f32, s: f32, v: f32) -> Color32 {
         4 => (t, p, v),
         _ => (v, p, q),
     };
-    let _ = f;
     Color32::from_rgb((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8)
 }
 
@@ -646,12 +646,19 @@ pub(super) fn shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape, style: sch::Styl
     // Lines, arcs and polygons are blue; rectangles keep the dark red body colours.
     let line = |w: Coord| xf.stroke(w, 1.0, rgb(SYMBOL_LINE));
     let edge = |w: Coord| xf.stroke(w, 1.0, rgb(BODY_LINE));
+    let body_rect = |pts: Vec<Point>, filled: bool, width: Coord| {
+        let body = if filled { rgb(BODY_LINE) } else { fill_rgb(BODY_FILL) };
+        p.add(Shape::convex_polygon(pts.into_iter().map(|q| xf.p(f(q))).collect(), body, edge(width)));
+    };
     match s {
         sch::Shape::Line { a, b, width } => {
             sheet_line(p, [xf.p(f(*a)), xf.p(f(*b))], false, line(*width));
         }
-        sch::Shape::Polyline { points, width } | sch::Shape::Bezier { points, width } => {
+        sch::Shape::Polyline { points, width } => {
             sheet_line(p, points.iter().map(|q| xf.p(f(*q))), false, line(*width));
+        }
+        sch::Shape::Bezier { points, width } => {
+            sheet_line(p, sch::bezier(points).into_iter().map(|q| xf.p(f(q))), false, line(*width));
         }
         sch::Shape::Polygon { points, width, filled } => {
             let ring: Vec<Point> = points.iter().map(|q| f(*q)).collect();
@@ -660,10 +667,11 @@ pub(super) fn shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape, style: sch::Styl
             }
             sheet_line(p, ring.iter().map(|q| xf.p(*q)), true, line(*width));
         }
-        sch::Shape::Rect { a, b, width, filled } | sch::Shape::RoundRect { a, b, width, filled, .. } => {
-            let pts = [*a, coppercraft_model::geom::pt(b.x, a.y), *b, coppercraft_model::geom::pt(a.x, b.y)].map(|q| xf.p(f(q)));
-            let body = if *filled { rgb(BODY_LINE) } else { fill_rgb(BODY_FILL) };
-            p.add(Shape::convex_polygon(pts.to_vec(), body, edge(*width)));
+        sch::Shape::Rect { a, b, width, filled } => {
+            body_rect(vec![*a, coppercraft_model::geom::pt(b.x, a.y), *b, coppercraft_model::geom::pt(a.x, b.y)], *filled, *width);
+        }
+        sch::Shape::RoundRect { a, b, radius, width, filled } => {
+            body_rect(sch::round_rect(*a, *b, *radius), *filled, *width);
         }
         sch::Shape::Arc { arc, width } => {
             sheet_line(p, arc.flatten(25_400).into_iter().map(|q| xf.p(f(q))), false, line(*width));
