@@ -1280,10 +1280,15 @@ mod tests {
         }
         // With two of one name, `index` says which; one that is not that entry refuses.
         assert!(s.run("sch.sheet_entry.remove", json!({"sheet": 0, "id": sym, "entry": "IN", "index": 1})).is_err());
-        s.run("sch.sheet_entry.set", json!({"sheet": 0, "id": sym, "entry": 1, "name": "IN"})).unwrap();
+        // The commands refuse a second entry of one name; an imported sheet can have it.
+        let rename = |s: &mut Session, name: &str| match &mut s.project.sheets[0].items.iter_mut().find(|i| i.id.0 == sym).unwrap().kind {
+            sch::Kind::SheetSymbol(ss) => ss.entries[1].name = name.into(),
+            _ => panic!("not a sheet symbol"),
+        };
+        rename(&mut s, "IN");
         s.run("sch.sheet_entry.move", json!({"sheet": 0, "id": sym, "entry": "IN", "index": 1, "side": "right", "offset": "500mil"})).unwrap();
         assert_eq!((entries(&s)[0].side, entries(&s)[1].offset), (sch::Side::Top, coppercraft_model::geom::mil(500.0)));
-        s.run("sch.sheet_entry.set", json!({"sheet": 0, "id": sym, "entry": 1, "name": "OUT"})).unwrap();
+        rename(&mut s, "OUT");
         let before = s.undo.len();
         s.run("sch.sheet_entry.remove", json!({"sheet": 0, "id": sym, "entry": "in"})).unwrap();
         assert_eq!(s.undo.len(), before + 1, "one undo step");
