@@ -143,7 +143,7 @@ impl Rows {
     /// The pick and place table of `board`, the one these rows are of.
     pub fn pnp(&self, board: &Board, s: &PnpSettings, warnings: &mut Vec<String>) -> Table {
         self.say(false, warnings);
-        let left: Vec<String> = self.lines.iter().filter(|l| l.fitted && !board.components[l.index].in_pick_and_place()).map(|l| l.designator.clone()).collect();
+        let left: Vec<String> = self.lines.iter().filter(|l| l.fitted && l.index.is_some_and(|i| !board.components[i].in_pick_and_place())).map(|l| l.designator.clone()).collect();
         if !left.is_empty() {
             let w = format!("Left out of the pick and place file, as set in the part: {}", listed(&left, ", "));
             if !warnings.contains(&w) {
@@ -375,7 +375,8 @@ fn pnp_table_from_lines(all: &Rows, board: &Board, s: &PnpSettings) -> Table {
     let origin = board.options.as_ref().map(|o| o.origin).filter(|_| !s.absolute).unwrap_or_default();
     let mut rows = vec![];
     for l in all.lines.iter().filter(|l| l.fitted) {
-        let c = &board.components[l.index];
+        let Some(index) = l.index else { continue };
+        let c = &board.components[index];
         if !c.in_pick_and_place() {
             continue;
         }
@@ -527,7 +528,7 @@ mod order_number_tests {
     fn part(designator: &str, number: Option<(&str, &str)>) -> Line {
         let mut params = vec![Param { name: "Value".into(), value: "100n".into() }, Param { name: "MPN".into(), value: "X".into() }];
         params.extend(number.map(|(name, value)| Param { name: name.into(), value: value.into() }));
-        Line { designator: designator.into(), params, footprint: "C_0603".into(), description: String::new(), fitted: true, in_bom: true, index: 0, base: None }
+        Line { designator: designator.into(), params, footprint: "C_0603".into(), description: String::new(), fitted: true, in_bom: true, index: Some(0), base: None }
     }
 
     fn designators(a: Option<(&str, &str)>, b: Option<(&str, &str)>) -> Vec<String> {

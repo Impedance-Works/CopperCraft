@@ -650,30 +650,36 @@ pub(super) fn design_check(s: &Session, board: usize, variant: Option<&str>, lim
     // The parameters its BOM line is made from. The BOM drops a part with a DNP parameter.
     let bill = super::bom_checks::rows(s, p, Some(b), active.map(|v| v.name.as_str()))?;
     let mut lines: Vec<&coppercraft_outjob::Line> = bill.lines.iter().collect();
-    lines.sort_by_key(|l| l.index);
+    lines.sort_by_key(|l| l.index.unwrap_or(usize::MAX));
     let design = coppercraft_connect::channels::parts(p);
     let sch_parts = coppercraft_outjob::Parts::new(&design, &index, Some(b));
     let filled = |params: &[coppercraft_model::Param], n: &str| param(params, n).is_some_and(|v| !v.trim().is_empty());
     // What one of the parts that are bought lacks.
-    let without = |lacks: &dyn Fn(&coppercraft_outjob::Line) -> bool| -> Vec<&pcb::Component> {
-        lines.iter().filter(|l| l.fitted && l.in_bom && lacks(l)).map(|l| &*b.components[l.index]).collect()
+    let without = |lacks: &dyn Fn(&coppercraft_outjob::Line) -> bool| -> Vec<&coppercraft_outjob::Line> {
+        lines.iter().filter(|l| l.fitted && l.in_bom && lacks(l)).copied().collect()
     };
-    // The variant whose field it is when `c` lacks `n`: it fits an alternate, or empties the part's own.
-    let lacks_in = |c: &pcb::Component, n: &str| active.filter(|v| v.alternate(&c.designator).is_some() || filled(&coppercraft_outjob::built_params(&c.designator, &c.params, sch_parts.of(c), None), n));
-    let named = |c: &pcb::Component, n: &str| match lacks_in(c, n) {
-        Some(v) => v.alternate(&c.designator).map_or_else(|| format!("{} (emptied in variant {})", c.designator, v.name), |id| format!("{} ({id}, the alternate in variant {})", c.designator, v.name)),
-        None => c.designator.clone(),
+    // The part's own parameters in the base design: the board's when it is on the board, else the schematic's.
+    let own_params = |l: &coppercraft_outjob::Line| {
+        let c = l.index.map(|i| &*b.components[i]);
+        let k = c.map_or_else(|| design.project.sch_components().map(|(_, k)| k).find(|k| k.designator == l.designator), sch_parts.of);
+        coppercraft_outjob::built_params(&l.designator, c.map_or(&[] as &[coppercraft_model::Param], |c| c.params.as_slice()), k, None)
+    };
+    // The variant whose field it is when `l` lacks `n`: it fits an alternate, or empties the part's own.
+    let lacks_in = |l: &coppercraft_outjob::Line, n: &str| active.filter(|v| v.alternate(&l.designator).is_some() || filled(&own_params(l), n));
+    let named = |l: &coppercraft_outjob::Line, n: &str| match lacks_in(l, n) {
+        Some(v) => v.alternate(&l.designator).map_or_else(|| format!("{} (emptied in variant {})", l.designator, v.name), |id| format!("{} ({id}, the alternate in variant {})", l.designator, v.name)),
+        None => l.designator.clone(),
     };
     // Those are set in the variant, not on the schematic part.
-    let fix = |missing: &[&pcb::Component], name: &str, own: &str| {
-        let theirs: Vec<_> = missing.iter().filter_map(|c| Some((c, lacks_in(c, name)?))).collect();
-        let Some((c, v)) = theirs.first() else { return own.to_string() };
-        let set = format!("project.variant.set_param {} for a part the variant changes", json!({"variant": v.name, "designator": sch_name(&c.designator), "name": name, "value": "..."}));
+    let fix = |missing: &[&coppercraft_outjob::Line], name: &str, own: &str| {
+        let theirs: Vec<_> = missing.iter().filter_map(|l| Some((l, lacks_in(l, name)?))).collect();
+        let Some((l, v)) = theirs.first() else { return own.to_string() };
+        let set = format!("project.variant.set_param {} for a part the variant changes", json!({"variant": v.name, "designator": sch_name(&l.designator), "name": name, "value": "..."}));
         if theirs.len() == missing.len() { set } else { format!("{own}; {set}") }
     };
     let mut no_mpn = without(&|l| !filled(&l.params, "MPN"));
-    no_mpn.sort_by_key(|c| json!(c.designator).to_string());
-    checks.push(check("mpn", coppercraft_outjob::missing_mpn_level() == "error", no_mpn.iter().map(|c| json!(named(c, "MPN"))).collect(), &fix(&no_mpn, "MPN", "set an orderable part number: sch.set_param {\"name\": \"MPN\", \"value\": ...} on the schematic part, then pcb.update_from_schematic")));
+    no_mpn.sort_by_key(|l| json!(l.designator).to_string());
+    checks.push(check("mpn", coppercraft_outjob::missing_mpn_level() == "error", no_mpn.iter().map(|l| json!(named(l, "MPN"))).collect(), &fix(&no_mpn, "MPN", "set an orderable part number: sch.set_param {\"name\": \"MPN\", \"value\": ...} on the schematic part, then pcb.update_from_schematic")));
 
     let mut seen = HashSet::new();
     let unann: Vec<Value> = coppercraft_connect::top::only(std::borrow::Cow::Borrowed(p)).sch_components().map(|(_, c)| &c.designator).chain(b.components.iter().map(|c| &c.designator)).filter(|d| d.ends_with('?') && seen.insert(d.as_str())).map(|d| json!(d)).collect();
@@ -681,9 +687,9 @@ pub(super) fn design_check(s: &Session, board: usize, variant: Option<&str>, lim
     let jlc = b.fab.as_ref().and_then(|f| f.rules.as_ref()).is_some_and(|r| r.name.to_ascii_lowercase().contains("jlc"));
     // The BOM takes a number from `LCSC Part #` as well.
     let mut no_lcsc = without(&|l| jlc && !filled(&l.params, "LCSC") && !filled(&l.params, "LCSC Part #") && !l.designator.starts_with("FID"));
-    no_lcsc.sort_by_key(|c| json!(format!("{}: no LCSC number", c.designator)).to_string());
-    checks.push(check("lcsc", false, no_lcsc.iter().map(|c| json!(format!("{}: no LCSC number", named(c, "LCSC")))).collect(), &fix(&no_lcsc, "LCSC", "set the supplier number from jlcpcb.com/parts: sch.set_param {\"name\": \"LCSC\", \"value\": \"C98220\"} on the schematic part, then pcb.update_from_schematic; starter parts get one when placed if a confirmed number is known")));
-    checks.push(check("value", false, without(&|l| !filled(&l.params, "Value") && !l.designator.starts_with("FID")).iter().map(|c| json!(format!("{}: no Value or Comment, so its BOM line has nothing to check against", c.designator))).collect(), "sch.set_param {\"name\": \"Value\", \"value\": \"10k\"} (or the part name) on the schematic part, then pcb.update_from_schematic"));
+    no_lcsc.sort_by_key(|l| json!(format!("{}: no LCSC number", l.designator)).to_string());
+    checks.push(check("lcsc", false, no_lcsc.iter().map(|l| json!(format!("{}: no LCSC number", named(l, "LCSC")))).collect(), &fix(&no_lcsc, "LCSC", "set the supplier number from jlcpcb.com/parts: sch.set_param {\"name\": \"LCSC\", \"value\": \"C98220\"} on the schematic part, then pcb.update_from_schematic; starter parts get one when placed if a confirmed number is known")));
+    checks.push(check("value", false, without(&|l| !filled(&l.params, "Value") && !l.designator.starts_with("FID")).iter().map(|l| json!(format!("{}: no Value or Comment, so its BOM line has nothing to check against", l.designator))).collect(), "sch.set_param {\"name\": \"Value\", \"value\": \"10k\"} (or the part name) on the schematic part, then pcb.update_from_schematic"));
     for kind in ["value_part_number", "alternate_footprint", "only_on_board"] {
         let (details, fix) = bill.findings.iter().find(|f| f.kind == kind).map_or((vec![], ""), |f| (f.details.iter().map(|d| json!(d)).collect(), f.fix.as_str()));
         checks.push(check(kind, false, details, fix));

@@ -390,7 +390,7 @@ pub fn write_with(project: &Project, bi: usize, variant: Option<&str>, when: &st
     let mut part_of: Vec<String> = vec![String::new(); board.components.len()];
     let mut listed: Vec<bool> = vec![true; board.components.len()];
     for (comp, row) in board.components.iter().zip(rows.by_index()) {
-        let ci = row.index;
+        let Some(ci) = row.index else { continue };
         let get = |n: &str| param(&row.params, n).unwrap_or("").trim().to_string();
         let (value, mpn) = (get("Value"), get("MPN"));
         let key = (value.clone(), mpn.clone(), comp.footprint.name.clone());
