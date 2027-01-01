@@ -599,7 +599,7 @@ mod tests {
         let sch::Kind::Component(c) = &item.kind else { unreachable!() };
         let ends: Vec<Point> = c.symbol.pins.iter().map(|p| c.placement.apply(p.hot())).collect();
         let (left, right) = (ends[0], ends[1]);
-        let label = |s: &Session, at: Point, extra: serde_json::Value| {
+        let label = |s: &mut Session, at: Point, extra: serde_json::Value| {
             let mut p = json!({"sheet": 0, "at": [at.x, at.y], "text": "N"});
             p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
             s.run("sch.place.net_label", p).unwrap()["id"].as_u64().unwrap()
@@ -610,20 +610,20 @@ mod tests {
             (l.angle, l.justify)
         };
         // Left pin: bottom right at 0. Right pin: as it always was.
-        let l = label(&s, left, json!({}));
+        let l = label(&mut s, left, json!({}));
         assert_eq!(style(&s, l), (0.0, sch::Justify::BottomRight));
-        let r = label(&s, right, json!({}));
+        let r = label(&mut s, right, json!({}));
         assert_eq!(style(&s, r), (0.0, sch::Justify::BottomLeft));
         // A turned label (or an explicit angle) keeps its angle and default justification.
-        let turned = label(&s, left, json!({"angle": 90}));
+        let turned = label(&mut s, left, json!({"angle": 90}));
         assert_eq!(style(&s, turned), (90.0, sch::Justify::BottomLeft));
         // An explicit justification wins, even the default one.
-        let just = label(&s, left, json!({"justify": "bottom_left"}));
+        let just = label(&mut s, left, json!({"justify": "bottom_left"}));
         assert_eq!(style(&s, just), (0.0, sch::Justify::BottomLeft));
         // The left end of a wire going right stays bottom left.
         let a = pt(20 * G, 20 * G);
         s.run("sch.place.wire", json!({"sheet": 0, "points": [[a.x, a.y], [a.x + 5 * G, a.y]]})).unwrap();
-        let wire = label(&s, a, json!({}));
+        let wire = label(&mut s, a, json!({}));
         assert_eq!(style(&s, wire), (0.0, sch::Justify::BottomLeft));
         // Top and bottom pins stay bottom left too.
         let rid = s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [20 * G, 10 * G], "designator": "R2", "rotation": 90})).unwrap()["id"].as_u64().unwrap();
@@ -631,7 +631,7 @@ mod tests {
         let sch::Kind::Component(c) = &item.kind else { unreachable!() };
         for p in c.symbol.pins.iter() {
             let at = c.placement.apply(p.hot());
-            let top_bottom = label(&s, at, json!({}));
+            let top_bottom = label(&mut s, at, json!({}));
             assert_eq!(style(&s, top_bottom), (0.0, sch::Justify::BottomLeft));
         }
     }

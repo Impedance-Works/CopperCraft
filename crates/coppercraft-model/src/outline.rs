@@ -93,24 +93,28 @@ pub fn item_rings(k: &Kind, min_r: Coord) -> Option<Vec<Ring>> {
     kind_rings(k, min_r, &|p| p)
 }
 
+/// The box of pad `p` on a layer where it has `shape` and `size`, turned as the pad is.
+fn pad_box(p: &crate::pcb::Pad, shape: PadShape, size: Point) -> Rect {
+    let (w, h) = (size.x.max(1), size.y.max(1));
+    match shape {
+        PadShape::Round if w == h => Rect::new(p.at, p.at).inflate(w / 2),
+        PadShape::Round => {
+            let d = (w - h).abs() / 2;
+            let dir = if w > h { pt(d, 0) } else { pt(0, d) }.rotated(p.angle);
+            Rect::new(p.at - dir, p.at + dir).inflate(w.min(h) / 2)
+        }
+        _ => oriented_box(p.at, w, h, p.angle).into_iter().collect(),
+    }
+}
+
 /// The box one board object fills, with `text` giving the box of a text object.
 pub fn kind_box(k: &Kind, text: &dyn Fn(&crate::pcb::Text) -> Rect) -> Rect {
     match k {
         Kind::Track { a, b, width, .. } => Rect::new(*a, *b).inflate(width / 2),
         Kind::Arc { arc, width, .. } => arc.bbox().inflate(width / 2),
         Kind::Via(v) => Rect::new(v.at, v.at).inflate(v.diameter / 2),
-        Kind::Pad(p) => {
-            let (w, h) = (p.size.x.max(1), p.size.y.max(1));
-            match p.shape {
-                PadShape::Round if w == h => Rect::new(p.at, p.at).inflate(w / 2),
-                PadShape::Round => {
-                    let d = (w - h).abs() / 2;
-                    let dir = if w > h { pt(d, 0) } else { pt(0, d) }.rotated(p.angle);
-                    Rect::new(p.at - dir, p.at + dir).inflate(w.min(h) / 2)
-                }
-                _ => oriented_box(p.at, w, h, p.angle).into_iter().collect(),
-            }
-        }
+        // Every size of a pad stack counts, not the top one alone.
+        Kind::Pad(p) => p.bottom.iter().chain(&p.mid).fold(pad_box(p, p.shape, p.size), |r, (shape, size)| r.union(pad_box(p, *shape, *size))),
         Kind::Fill { a, b, angle, .. } => fill_ring(*a, *b, *angle).into_iter().collect(),
         Kind::Region { polygon, .. } => polygon.bbox(),
         Kind::Pour(p) => p.outline.iter().copied().collect(),
@@ -198,6 +202,10 @@ mod tests {
         assert_eq!(flat, Rect::new(pt(-1_000_000, 1_500_000), pt(3_000_000, 2_500_000)));
         let turned = kind_box(&pad(45.0), &no_text);
         assert!((turned.width() - 3_535_534).abs() <= 2 && (turned.height() - 3_535_534).abs() <= 2, "{turned:?}");
+        // A bigger bottom side is inside the box too.
+        let Kind::Pad(mut p) = pad(0.0) else { unreachable!() };
+        p.bottom = Some((PadShape::Rect, pt(6_000_000, 1_000_000)));
+        assert_eq!(kind_box(&Kind::Pad(p), &no_text).width(), 6_000_000);
     }
 
     #[test]

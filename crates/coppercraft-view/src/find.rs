@@ -119,8 +119,8 @@ fn selected_outline(p: &egui::Painter, xf: &Xf, rings: Option<Vec<Vec<Point>>>, 
     if let Some(rings) = rings {
         for r in rings {
             let pts: Vec<Pos2> = r.iter().map(|q| xf.p(*q)).collect();
-            if convex_ring(&pts) {
-                p.add(egui::Shape::convex_polygon(pts.clone(), fill, Stroke::NONE));
+            if let Some(ring) = convex_ring(&pts) {
+                p.add(egui::Shape::convex_polygon(ring, fill, Stroke::NONE));
             }
             p.add(closed_line(pts, line));
         }
@@ -130,64 +130,36 @@ fn selected_outline(p: &egui::Painter, xf: &Xf, rings: Option<Vec<Vec<Point>>>, 
     }
 }
 
-/// Whether `pts` are a simple convex ring: no repeated corner, no edge crossing or touching
-/// another, and every turn the same way. Only then does a fan fill stay inside the outline.
-fn convex_ring(pts: &[Pos2]) -> bool {
-    let n = pts.len();
+/// The corners of `pts` without repeats when they are a simple convex ring: every turn goes the
+/// same way and the turns add up to one round. Only then does a fan fill stay inside the outline.
+/// Points that land on one spot (a small rounded shape zoomed out) count once.
+fn convex_ring(pts: &[Pos2]) -> Option<Vec<Pos2>> {
+    let mut ring: Vec<Pos2> = Vec::with_capacity(pts.len());
+    for &q in pts {
+        if ring.last().is_none_or(|l| l.distance(q) > 0.01) {
+            ring.push(q);
+        }
+    }
+    while ring.len() > 1 && ring[0].distance(ring[ring.len() - 1]) <= 0.01 {
+        ring.pop();
+    }
+    let n = ring.len();
     if n < 3 {
-        return false;
+        return None;
     }
-    let at = |i: usize| {
-        let q = pts[i % n];
-        (f64::from(q.x), f64::from(q.y))
-    };
-    let cross = |a: (f64, f64), b: (f64, f64), c: (f64, f64)| (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
-    let mut side = 0i8;
+    let (mut left, mut right) = (0.0f64, 0.0f64);
     for i in 0..n {
-        let (a, b) = (at(i), at(i + 1));
-        if a == b {
-            return false;
+        let (a, b) = (ring[(i + 1) % n] - ring[i], ring[(i + 2) % n] - ring[(i + 1) % n]);
+        let (ax, ay, bx, by) = (f64::from(a.x), f64::from(a.y), f64::from(b.x), f64::from(b.y));
+        let turn = (ax * by - ay * bx).atan2(ax * bx + ay * by);
+        // Straight back along the edge it came by.
+        if turn.abs() > std::f64::consts::PI - 1e-3 {
+            return None;
         }
-        let t = cross(a, b, at(i + 2));
-        let s = if t > 1e-6 { 1 } else if t < -1e-6 { -1 } else { 0 };
-        if s != 0 && side != 0 && s != side {
-            return false;
-        }
-        if s != 0 {
-            side = s;
-        }
+        if turn > 0.0 { left += turn } else { right -= turn }
     }
-    if side == 0 {
-        return false;
-    }
-    let on = |p: (f64, f64), q: (f64, f64), r: (f64, f64)| {
-        cross(p, q, r).abs() <= 1e-6
-            && r.0 >= p.0.min(q.0) - 1e-6
-            && r.0 <= p.0.max(q.0) + 1e-6
-            && r.1 >= p.1.min(q.1) - 1e-6
-            && r.1 <= p.1.max(q.1) + 1e-6
-    };
-    let touch = |a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)| {
-        let (o1, o2, o3, o4) = (cross(a, b, c), cross(a, b, d), cross(c, d, a), cross(c, d, b));
-        let opposite = |x: f64, y: f64| (x > 1e-6 && y < -1e-6) || (x < -1e-6 && y > 1e-6);
-        (opposite(o1, o2) && opposite(o3, o4)) || on(a, b, c) || on(a, b, d) || on(c, d, a) || on(c, d, b)
-    };
-    for i in 0..n {
-        let (a, b) = (at(i), at(i + 1));
-        for j in (i + 2)..n {
-            if i == 0 && j == n - 1 {
-                continue;
-            }
-            let (c, d) = (at(j), at(j + 1));
-            if a.0.max(b.0) < c.0.min(d.0) || c.0.max(d.0) < a.0.min(b.0) || a.1.max(b.1) < c.1.min(d.1) || c.1.max(d.1) < a.1.min(b.1) {
-                continue;
-            }
-            if touch(a, b, c, d) {
-                return false;
-            }
-        }
-    }
-    true
+    // Screen positions are rounded, so a straight run may bend a hair the other way.
+    (left.min(right) < 0.1 && ((left - right).abs() - std::f64::consts::TAU).abs() < 0.1).then_some(ring)
 }
 
 /// The rings a selected primitive `k`, as placed on the board, is outlined with: its own shape, in
@@ -481,6 +453,12 @@ mod tests {
             ("doubling back", ring(&[(-7.0, -7.0), (1.0, -7.0), (1.0, 1.0), (1.0, -7.0), (7.0, -7.0), (7.0, 7.0), (-7.0, 7.0)])),
         ];
         let (stroke, fill) = (Stroke::new(1.5, Color32::WHITE), Color32::from_rgba_unmultiplied(0, 180, 255, 40));
+        // A rounded shape a few pixels wide, whose corner points fall together, keeps its fill.
+        let small: Vec<Pos2> = [(6.0, 6.0), (0.0, 6.0), (0.0, 0.0), (6.0, 0.0)].iter().enumerate().flat_map(|(k, &(x, y))| (0..=32).map(move |i| {
+            let a = (k as f32 * 90.0 + i as f32 * 90.0 / 32.0).to_radians();
+            egui::pos2(500.0 + x + 0.05 * a.cos(), 500.0 + y + 0.05 * a.sin())
+        })).collect();
+        assert!(convex_ring(&small).is_some_and(|r| r.len() >= 4 && r.len() < small.len()));
         let tol = 5.0 * palette().outline(stroke.width);
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 1000.0));

@@ -1269,7 +1269,7 @@ mod tests {
         s.pe_click(pt(0, 0), true, 1_000);
         assert_eq!(pads(&s), [(pt(0, 0), pt(1_200_000, 800_000)), (pt(1_000_000, 0), pt(1_200_000, 800_000))]);
         // A field that cannot be read says which one and places nothing.
-        s.pn.pe.pad.pitch = "1,27,3".into();
+        s.pn.pe.pad.pitch = "1,27".into();
         let before = pads(&s);
         s.pe_click(pt(0, 0), true, 1_000);
         assert_eq!(pads(&s), before);

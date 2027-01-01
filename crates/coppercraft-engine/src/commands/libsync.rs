@@ -145,14 +145,13 @@ pub(super) fn model_missing(part: &coppercraft_parts::Part, on_board: &pcb::Foot
 /// mirrored are not swaps.
 fn swapped_pins(old: &sch::Symbol, new: &sch::Symbol) -> Vec<String> {
     let place = |p: &sch::Pin| (p.at.x, p.at.y, p.length, p.angle.to_bits());
-    let by_place = |s: &sch::Symbol| {
-        let mut m: std::collections::BTreeMap<_, Vec<&sch::Pin>> = std::collections::BTreeMap::new();
-        for p in &s.pins {
-            m.entry(place(p)).or_default().push(p);
-        }
-        m
-    };
-    let (po, pn) = (by_place(old), by_place(new));
+    let (mut po, mut pn) = (std::collections::BTreeMap::<_, Vec<&sch::Pin>>::new(), std::collections::BTreeMap::<_, Vec<&sch::Pin>>::new());
+    for p in &old.pins {
+        po.entry(place(p)).or_default().push(p);
+    }
+    for p in &new.pins {
+        pn.entry(place(p)).or_default().push(p);
+    }
     let mut moved: Vec<(&str, &str)> = vec![];
     for (key, o) in &po {
         let Some(n) = pn.get(key) else { continue };
