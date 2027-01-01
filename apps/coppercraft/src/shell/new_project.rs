@@ -38,9 +38,14 @@ impl Default for SheetStyle {
     }
 }
 
-/// ~/Documents/Coppercraft
+fn parent_from(home: Option<std::ffi::OsString>, profile: Option<std::ffi::OsString>) -> PathBuf {
+    let base = home.or(profile).map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    base.join("Documents").join("Coppercraft")
+}
+
+/// ~/Documents/Coppercraft, or %USERPROFILE%\Documents\Coppercraft on Windows.
 fn default_parent() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join("Documents").join("Coppercraft")
+    parent_from(std::env::var_os("HOME"), std::env::var_os("USERPROFILE"))
 }
 
 /// A step that writes files: outputs, the save itself, and export set templates (which go in the
@@ -305,6 +310,17 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_new_project_folder_is_absolute_without_home() {
+        let profile = std::env::temp_dir().join("sam");
+        let from_profile = parent_from(None, Some(profile.clone().into_os_string()));
+        assert!(from_profile.is_absolute(), "{}", from_profile.display());
+        assert_eq!(from_profile, profile.join("Documents").join("Coppercraft"));
+        let home = std::env::temp_dir().join("sam-home");
+        assert_eq!(parent_from(Some(home.clone().into_os_string()), Some(profile.into_os_string())), home.join("Documents").join("Coppercraft"));
+        assert!(default_parent().is_absolute());
+    }
 
     #[test]
     fn creates_both_starts_on_disk() {

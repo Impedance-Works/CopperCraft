@@ -52,7 +52,7 @@ impl Shell {
         self.update_document_changes();
         (0..self.docs.len()).filter(|&i| {
             let doc = &self.docs[i];
-            keys.contains(&doc.key) && self.dt_is_dirty(doc) && (doc.page.design().is_none() && !self.st_is(i) || self.closing_design(i, keys).is_some())
+            keys.contains(&doc.key) && self.dt_is_dirty(doc) && (doc.sheet().is_none() && doc.board().is_none() && !self.st_is(i) || self.closing_design(i, keys).is_some())
         }).collect()
     }
 

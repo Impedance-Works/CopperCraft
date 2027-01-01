@@ -112,7 +112,7 @@ fn check(mut session: Session) -> Checked {
     })
 }
 
-fn capital(text: &str) -> String {
+pub(super) fn capital(text: &str) -> String {
     let mut c = text.chars();
     c.next().map_or_else(String::new, |first| first.to_uppercase().chain(c).collect())
 }

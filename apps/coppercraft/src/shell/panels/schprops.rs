@@ -241,8 +241,7 @@ pub(in crate::shell) fn fields(item: &sch::Item, mm: bool, one: bool) -> Vec<Fie
             let (width, filled) = match sh {
                 sch::Shape::Line { width, .. } | sch::Shape::Polyline { width, .. } | sch::Shape::Arc { width, .. } | sch::Shape::Bezier { width, .. } => (Some(*width), None),
                 sch::Shape::Polygon { width, filled, .. } | sch::Shape::Rect { width, filled, .. } | sch::Shape::RoundRect { width, filled, .. } | sch::Shape::Ellipse { width, filled, .. } => (Some(*width), Some(*filled)),
-                #[allow(unreachable_patterns)]
-                _ => (None, None),
+                sch::Shape::Text(_) => (None, None),
             };
             if let Some(w) = width {
                 f(g, "Line Width", "width", Ed::Len, len(w));

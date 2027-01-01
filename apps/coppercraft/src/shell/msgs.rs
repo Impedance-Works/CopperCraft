@@ -125,7 +125,7 @@ pub fn classify(text: &str) -> Sev {
 }
 
 impl Msgs {
-    /// A plain message (the old `Vec<String>` API): classified by its wording, and attached to
+    /// A plain message: classified by its wording, and attached to
     /// the running command and active document. A line that starts with spaces continues the
     /// one before it.
     pub fn push(&mut self, text: String) {
@@ -203,7 +203,7 @@ impl Msgs {
         self.items.last().map(|m| &m.text)
     }
 
-    /// Drop the messages of one filter chip (see `CHIPS`); false when `chip` is not one.
+    /// Drop the messages of one filter chip (see `CHIPS`).
     pub fn clear_chip(&mut self, chip: usize) {
         self.items.retain(|m| m.dest() != Dest::Messages || !m.in_chip(chip));
     }
@@ -213,22 +213,14 @@ pub(super) fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// Seconds east of UTC, from `date +%z` once (no timezone crate, no unsafe).
+/// Seconds east of UTC, from the system time zone once.
 pub fn utc_offset() -> i64 {
     static OFF: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
-    *OFF.get_or_init(|| {
-        let out = std::process::Command::new("date").arg("+%z").output().ok().and_then(|o| String::from_utf8(o.stdout).ok()).unwrap_or_default();
-        let s = out.trim();
-        let (sign, d) = match s.split_at_checked(1) {
-            Some(("-", d)) => (-1, d),
-            Some(("+", d)) => (1, d),
-            _ => return 0,
-        };
-        match (d.get(..2).and_then(|h| h.parse::<i64>().ok()), d.get(2..4).and_then(|m| m.parse::<i64>().ok())) {
-            (Some(h), Some(m)) => sign * (h * 3600 + m * 60),
-            _ => 0,
-        }
-    })
+    *OFF.get_or_init(|| offset_for(&jiff::tz::TimeZone::system(), jiff::Timestamp::now()))
+}
+
+fn offset_for(zone: &jiff::tz::TimeZone, ts: jiff::Timestamp) -> i64 {
+    i64::from(zone.to_offset(ts).seconds())
 }
 
 /// "14:05:09" for a time of day `secs` (since the epoch) at `offset` seconds east of UTC.
@@ -453,7 +445,7 @@ impl Shell {
             for &i in &rows[range] {
                 let m = &self.messages.items[i];
                 let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
-                if m.no % 2 == 0 {
+                if m.no.is_multiple_of(2) {
                     ui.painter().rect_filled(r, 0.0, ui.visuals().faint_bg_color);
                 }
                 let p = ui.painter().with_clip_rect(r);
@@ -481,14 +473,7 @@ pub fn drop_rule_prefix(text: String) -> String {
     if a == b && !a.contains(' ') { tail.to_string() } else { text }
 }
 
-pub fn rule_class(kind: &str) -> String {
-    match kind {
-        "unrouted" | "no_net" => "Un-Routed Net Constraint".into(),
-        "short_circuit" | "short" => "Short-Circuit Constraint".into(),
-        "net_antenna" => "Net Antennae".into(),
-        k => format!("{} Constraint", super::keys::humanize(k)),
-    }
-}
+pub use coppercraft_engine::commands::drc_report::rule_class;
 
 #[cfg(test)]
 pub(super) mod tests {
@@ -681,6 +666,29 @@ pub(super) mod tests {
         m.set_doc_from(3, "B.ccpcb");
         assert_eq!(m.items[2].doc, "A.ccpcb");
         assert!(m.items[3..].iter().all(|x| x.doc == "B.ccpcb"));
+    }
+
+    #[test]
+    fn the_app_and_engine_count_net_antennae_under_one_rule() {
+        assert_eq!(rule_class("net_antenna"), "Net Antennae");
+        assert_eq!(rule_class("net_antenna"), coppercraft_engine::commands::drc_report::rule_class("net_antenna"));
+        let totals = coppercraft_engine::commands::drc_report::totals(&serde_json::json!({"kinds": {"net_antenna": 1}}));
+        assert_eq!(totals, vec![("Net Antennae".to_string(), 1)]);
+        let mut per_rule = std::collections::BTreeMap::new();
+        per_rule.insert(rule_class("net_antenna"), 1usize);
+        for (class, n) in totals {
+            per_rule.insert(class, n);
+        }
+        assert_eq!(per_rule.len(), 1, "{per_rule:?}");
+        assert_eq!(per_rule.values().sum::<usize>(), 1);
+    }
+
+    #[test]
+    fn the_utc_offset_comes_from_the_system_time_zone() {
+        let ts = jiff::Timestamp::now();
+        assert_eq!(utc_offset(), offset_for(&jiff::tz::TimeZone::system(), ts));
+        assert_eq!(offset_for(&jiff::tz::TimeZone::fixed(jiff::tz::offset(9)), ts), 9 * 3600);
+        assert_eq!(offset_for(&jiff::tz::TimeZone::fixed(jiff::tz::offset(-5)), ts), -5 * 3600);
     }
 
     #[test]

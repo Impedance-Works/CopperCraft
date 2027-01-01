@@ -212,8 +212,8 @@ mod tests {
             // The pads kept for the review overlay give the same worst delta.
             let rows = rows(&part.footprint, &recorded_pads(part));
             assert_eq!(rows.len(), land.pads.len());
-            let worst = rows.iter().map(|r| r.dx.abs().max(r.dy.abs())).fold(0.0, f64::max);
-            assert!((worst - d.centre).abs() < 1e-9, "{}", land.part_id);
+            let worst = rows.iter().map(Row::worst).fold(0.0, f64::max);
+            assert!((worst - d.centre.max(d.size)).abs() < 1e-9, "{}", land.part_id);
         }
     }
 }

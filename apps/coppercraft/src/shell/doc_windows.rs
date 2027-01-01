@@ -189,10 +189,10 @@ impl Shell {
     /// A field being edited there commits first, on the next pass.
     fn window_close(&mut self, ctx: &Context, win: u64) {
         let owner = viewport(win);
-        if !self.windows.open.iter().any(|w| w.id == win) {
+        let Some(pos) = self.windows.open.iter().position(|w| w.id == win) else {
             self.windows.forget_edit(win);
             return;
-        }
+        };
         if self.windows.live(self.windows.editing) == Some(owner) || self.windows.live(self.windows.end_edit) == Some(owner) {
             self.end_edit(ctx, owner);
             if !self.windows.closing.contains(&win) {
@@ -201,7 +201,6 @@ impl Shell {
             return;
         }
         let main = self.main_doc();
-        let Some(pos) = self.windows.open.iter().position(|w| w.id == win) else { return };
         let gone = self.windows.open.remove(pos);
         self.windows.forget_edit(win);
         for key in &gone.keys {
@@ -212,9 +211,7 @@ impl Shell {
         let active_in = self.docs.get(self.active).is_some_and(|d| gone.keys.contains(&d.key));
         if active_in && !self.home.active {
             let target = main.unwrap_or(self.active);
-            if target < self.docs.len() {
-                self.work_in(ctx, target);
-            }
+            self.work_in(ctx, target);
         }
     }
 
@@ -362,7 +359,6 @@ impl Shell {
                 win.shown = from.clone();
             }
         } else {
-            let (Some(from_i), Some(target_i)) = (self.doc_at(from), self.doc_at(target)) else { return };
             self.dt_move(from_i, target_i, after);
         }
     }

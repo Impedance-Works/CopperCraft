@@ -30,7 +30,7 @@ fn changed<'a>(was: &'a Items, now: &'a Items) -> impl Iterator<Item = usize> + 
 /// What the move from `was`, the copper of `room`, to `now` brings too close to either half, or the
 /// halves to each other.
 fn blocker(room: &Room, now: &Items, layer: pcb::Layer, check: Check, own: ([pcb::NetId; 2], i64)) -> Option<String> {
-    let ((nets, gap), was) = (own, &room.board().items);
+    let (nets, was) = (own.0, &room.board().items);
     let changed = changed(was, now);
     let gone: HashSet<Id> = changed.clone().map(|i| now[i].id).collect();
     let before = nets.map(|n| lines(changed.clone().filter_map(|i| was.get(i)), n, layer));
@@ -38,12 +38,15 @@ fn blocker(room: &Room, now: &Items, layer: pcb::Layer, check: Check, own: ([pcb
     for (net, (was_, now_)) in nets.into_iter().zip(before.iter().zip(&after)) {
         let Some(like) = was.iter().find(|i| i.net == Some(net) && gone.contains(&i.id)) else { continue };
         let push = (check == Check::Fixed).then_some(&nets[..]);
-        let narrowed = half(Some(own), Some(net)).and_then(|h| room.narrowed(like.id, (was_, now_), &gone, h, pair::SLACK)).map(Some);
+        let narrowed = half(Some(own), Some(net)).and_then(|h| room.narrowed(like.id, (was_, now_), &gone, h, (pair::most(own.1), pair::SLACK))).map(Some);
         if let Some(it) = narrowed.or_else(|| room.blocker(like.id, was_, now_, &gone, push)) {
             return Some(in_the_way(room.board(), it.as_ref()));
         }
     }
-    (pair::gap(&after) + pair::SLACK < pair::gap(&before).min(gap as f64)).then(|| "the two halves of the pair would come too close to each other any farther: drag one of them at a time".into())
+    // Coupled halves keep their gap; ones farther apart may come as close as the rules allow.
+    let had = pair::gap(&before);
+    let floor = if had <= pair::most(own.1) { had } else { own.1 as f64 };
+    (pair::gap(&after) + pair::SLACK < floor).then(|| "the two halves of the pair would come too close to each other any farther: drag one of them at a time".into())
 }
 
 /// The copper round all that a move of the items `at` of `b` by `d` can reach: they and what touches them.

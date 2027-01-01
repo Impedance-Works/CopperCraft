@@ -76,6 +76,17 @@ fn a_part_text_moves_and_turns_alone_on_both_sides() {
 }
 
 #[test]
+fn a_part_text_drags_with_pcb_drag_on_its_own() {
+    for bottom in [false, true] {
+        let mut s = board(bottom);
+        let t = item(&s, |k| matches!(k, pcb::Kind::Text(_)));
+        let (at, angle) = text(&s);
+        run(&mut s, "pcb.drag", json!({"items": [t], "dx": "1mm", "dy": "2mm"}));
+        assert_eq!(text(&s), (at + pt(1_000_000, 2_000_000), angle), "bottom {bottom}");
+    }
+}
+
+#[test]
 fn texts_of_parts_and_free_strings_are_set_together() {
     for bottom in [false, true] {
         let mut s = board(bottom);
@@ -130,6 +141,8 @@ fn a_text_placed_by_hand_stays_until_it_is_reset() {
         }
         // Its size and font are not its place.
         run(&mut s, "pcb.text.set", json!({"items": [t], "height": "2mm"}));
+        assert_eq!(run(&mut s, "pcb.designators.tidy", json!({}))["by_hand"], json!([]));
+        run(&mut s, "pcb.text.set", json!({"items": [t], "font": "Inter"}));
         assert_eq!(run(&mut s, "pcb.designators.tidy", json!({}))["by_hand"], json!([]));
         run(&mut s, "pcb.text.set", json!({"items": [t], "autoposition": false}));
         assert_eq!(run(&mut s, "pcb.designators.tidy", json!({}))["by_hand"], json!(["U1"]));

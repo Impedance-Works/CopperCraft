@@ -529,19 +529,26 @@ cmd!(HIERARCHY, "reports.report_project_hierarchy", "Report Project Hierarchy", 
             _ => None,
         }).collect()).collect();
         let is_child: Vec<bool> = (0..p.sheets.len()).map(|i| kids.iter().enumerate().any(|(j, k)| j != i && k.iter().any(|c| c.0 == i))).collect();
-        fn node(p: &Project, kids: &[Vec<(usize, String)>], i: usize, symbol: &str, path: &mut Vec<usize>, text: &mut String) -> Value {
+        fn node(p: &Project, kids: &[Vec<(usize, String)>], i: usize, symbol: &str, path: &mut Vec<usize>, text: &mut String, seen: &mut [bool]) -> Value {
+            seen[i] = true;
             let name = &p.sheets[i].name;
             text.push_str(&format!("{}{}{}\n", "  ".repeat(path.len()), name, if symbol.is_empty() || symbol == name { String::new() } else { format!(" (sheet symbol {symbol})") }));
             if path.contains(&i) {
                 return json!({"sheet": i, "name": name, "symbol": symbol, "children": [], "loop": true});
             }
             path.push(i);
-            let children: Vec<Value> = kids[i].iter().map(|(c, sym)| node(p, kids, *c, sym, path, text)).collect();
+            let children: Vec<Value> = kids[i].iter().map(|(c, sym)| node(p, kids, *c, sym, path, text, seen)).collect();
             path.pop();
             json!({"sheet": i, "name": name, "symbol": symbol, "children": children})
         }
         let mut text = String::new();
-        let tree: Vec<Value> = (0..p.sheets.len()).filter(|i| !is_child[*i]).map(|i| node(p, &kids, i, "", &mut vec![], &mut text)).collect();
+        let mut seen = vec![false; p.sheets.len()];
+        let mut tree: Vec<Value> = (0..p.sheets.len()).filter(|i| !is_child[*i]).map(|i| node(p, &kids, i, "", &mut vec![], &mut text, &mut seen)).collect();
+        for i in 0..p.sheets.len() {
+            if !seen[i] {
+                tree.push(node(p, &kids, i, "", &mut vec![], &mut text, &mut seen));
+            }
+        }
         Ok(json!({"tree": tree, "text": text, "sheets": p.sheets.len()}))
     });
 
@@ -581,13 +588,12 @@ cmd!(EXPORT_CSV, "reports.export_csv", "Export Report to CSV", "Write a report t
             o.remove("path");
             if id != "reports.component_cross_reference" {
                 o.entry("export_anyway").or_insert(json!(false));
+            } else {
+                o.remove("export_anyway");
             }
         }
         let t = s.run(id, sub)?;
-        let field = |x: &Value| {
-            let s = x.as_str().map(str::to_string).unwrap_or_else(|| if x.is_null() { String::new() } else { x.to_string() });
-            if s.contains([',', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s }
-        };
+        let field = |x: &Value| coppercraft_outjob::csv_field(&x.as_str().map(str::to_string).unwrap_or_else(|| if x.is_null() { String::new() } else { x.to_string() }));
         let line = |r: &Value| r.as_array().map(|r| r.iter().map(field).collect::<Vec<_>>().join(",")).unwrap_or_default() + "\n";
         let rows = t["rows"].as_array().cloned().unwrap_or_default();
         let csv: String = std::iter::once(&t["columns"]).chain(rows.iter()).map(line).collect();
@@ -614,35 +620,25 @@ cmd!(OUTJOB_VARIANT, "outjob.set_variant", "Output Variant", "Choose the variant
             _ if is("[No Variations]") => Some(String::new()),
             n => Some(s.project.variants[find(&s.project, &json!(n))?].name.clone()),
         };
-        let path = match s.path.as_deref() { Some(p) if a.job.is_relative() => super::design::project_dir(p).join(&a.job), _ => a.job.clone() };
-        let text = std::fs::read_to_string(&path).map_err(|e| Error::Refused(format!("could not read {}: {e} (add one with project.add_template)", path.display())))?;
-        let mut job = coppercraft_outjob::OutJob::parse(&text).map_err(|e| Error::Refused(format!("{}: {e}", path.display())))?;
+        let path = super::outjob_edit::job_path(s, &a.job);
+        let mut job = super::outjob_edit::read(&path)?;
         let set = match a.output.as_deref().map(str::trim).filter(|o| !o.is_empty()) {
             None => {
                 job.variant = variant.clone();
                 "the whole job".to_string()
             }
             Some(want) => {
-                let (cw, ow) = want.split_once('/').map_or((None, want), |(c, o)| (Some(c.trim()), o.trim()));
-                let names = job.containers.iter().flat_map(|c| c.outputs.iter().map(move |o| format!("{}/{}", c.name, o.name))).collect::<Vec<_>>().join(", ");
-                let mut hits = job.containers.iter_mut().filter(|c| cw.is_none_or(|w| c.name.eq_ignore_ascii_case(w)))
-                    .flat_map(|c| { let cn = c.name.clone(); c.outputs.iter_mut().map(move |o| (cn.clone(), o)) })
-                    .filter(|(_, o)| o.name.eq_ignore_ascii_case(ow)).collect::<Vec<_>>();
-                match hits.len() {
-                    1 => {
-                        let (c, o) = hits.remove(0);
-                        if !o.kind.follows_variant() && variant.is_some() {
-                            return Err(Error::Refused(format!("{c}/{} is the same in every variant, so it has none to choose: the outputs that follow one are BOM, pick and place, schematic and assembly PDF, IPC-2581, STEP and the design check", o.name)));
-                        }
-                        if let Some(whole) = job.variant.as_deref().filter(|_| is("[Current Variant]")) {
-                            return Err(Error::Refused(format!("the job builds {}, and an output that names no variant follows the job: set the job to [Current Variant] first (outjob.set_variant without `output`), or name a variant here", if whole.is_empty() { "[No Variations]" } else { whole })));
-                        }
-                        o.variant = variant.clone();
-                        format!("{c}/{}", o.name)
-                    }
-                    0 => return Err(Error::Refused(format!("{} has no output {want}: use one of {names}", path.display()))),
-                    _ => return Err(Error::Refused(format!("more than one container has {want}: name it as Container/Output, one of {names}"))),
+                let (ci, oi) = super::outjob_edit::find_output(&path, &job, want)?;
+                let c = job.containers[ci].name.clone();
+                let o = &job.containers[ci].outputs[oi];
+                if !o.kind.follows_variant() && variant.is_some() {
+                    return Err(Error::Refused(format!("{c}/{} is the same in every variant, so it has none to choose: the outputs that follow one are BOM, pick and place, schematic and assembly PDF, IPC-2581, STEP and the design check", o.name)));
                 }
+                if let Some(whole) = job.variant.as_deref().filter(|_| is("[Current Variant]")) {
+                    return Err(Error::Refused(format!("the job builds {}, and an output that names no variant follows the job: set the job to [Current Variant] first (outjob.set_variant without `output`), or name a variant here", if whole.is_empty() { "[No Variations]" } else { whole })));
+                }
+                job.containers[ci].outputs[oi].variant = variant.clone();
+                format!("{c}/{}", job.containers[ci].outputs[oi].name)
             }
         };
         std::fs::write(&path, job.to_text()).map_err(|e| Error::Refused(format!("could not write {}: {e}", path.display())))?;
@@ -814,6 +810,20 @@ mod tests {
         let mut d = vec!["R10", "C1", "R9", "R1A"];
         d.sort_by_key(|d| super::designator_key(d));
         assert_eq!(d, ["C1", "R1A", "R9", "R10"]);
+    }
+
+    #[test]
+    fn a_sheet_cycle_still_appears_in_the_hierarchy_report() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "B"})).unwrap();
+        s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["1000mil", "3000mil"], "child_sheet": 1})).unwrap();
+        s.run("sch.place.sheet_symbol", json!({"sheet": 1, "at": ["1000mil", "3000mil"], "child_sheet": 0})).unwrap();
+        let h = s.run("reports.report_project_hierarchy", json!({})).unwrap();
+        assert_eq!(h["sheets"], 2);
+        assert!(!h["tree"].as_array().unwrap().is_empty(), "{h}");
+        let text = h["text"].as_str().unwrap();
+        assert!(text.contains('A') && text.contains('B'), "{h}");
     }
 
     #[test]

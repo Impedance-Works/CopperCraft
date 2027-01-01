@@ -493,6 +493,23 @@ pub fn parse_target(s: &str) -> Option<f64> {
     t.parse::<f64>().ok().filter(|z| *z > 0.0 && z.is_finite())
 }
 
+/// An impedance target as shown on a differential pair mark, such as `"100Ω"`.
+pub fn target_label(ohms: f64) -> String {
+    let z = (ohms * 100.0).round() / 100.0;
+    format!("{z}Ω")
+}
+
+/// The target on a directive or blanket's `Impedance` parameter, such as `"90R diff"`.
+pub fn param_target(params: &[crate::Param]) -> Option<f64> {
+    let value = crate::param(params, "Impedance")?;
+    parse_target(value.split_whitespace().next()?)
+}
+
+/// The label shown for a directive or blanket's `Impedance` parameter, if it names one.
+pub fn param_label(params: &[crate::Param]) -> Option<String> {
+    param_target(params).map(target_label)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

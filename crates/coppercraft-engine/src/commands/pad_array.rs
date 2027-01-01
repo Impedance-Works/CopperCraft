@@ -67,6 +67,9 @@ fn spots(a: &A) -> Result<Vec<(Point, f64)>, Error> {
             return Err(Error::Refused("a circle of pads needs a `radius` above zero, e.g. \"radius\": \"5mm\"".into()));
         }
         let step = a.step.unwrap_or(360.0 / a.count as f64);
+        if step == 0.0 && a.count > 1 {
+            return Err(Error::Refused("a circle of pads needs a non-zero `step` between pads, or leave it out to space them evenly".into()));
+        }
         return Ok((0..a.count)
             .map(|i| {
                 let t = a.from + step * i as f64;
@@ -80,11 +83,17 @@ fn spots(a: &A) -> Result<Vec<(Point, f64)>, Error> {
         (None, 1) => pt(0, 0),
         (None, _) => return Err(Error::Refused("a row of pads needs a `pitch` [dx, dy] from one pad to the next, e.g. [\"2.54mm\", \"0mm\"], or a `radius` for a circle".into())),
     };
+    if step == pt(0, 0) && a.count > 1 {
+        return Err(Error::Refused("a row of pads needs a non-zero `pitch` [dx, dy] from one pad to the next".into()));
+    }
     let row = match (a.row_pitch, a.rows) {
         (Some(p), _) => p.pt(),
         (None, 1) => pt(0, 0),
         (None, _) => return Err(Error::Refused("several `rows` need a `row_pitch` [dx, dy] from one row to the next".into())),
     };
+    if row == pt(0, 0) && a.rows > 1 {
+        return Err(Error::Refused("several `rows` need a non-zero `row_pitch` [dx, dy] from one row to the next".into()));
+    }
     Ok((0..a.rows).flat_map(|r| (0..a.count).map(move |i| (at + step * i as i64 + row * r as i64, a.angle))).collect())
 }
 
@@ -103,16 +112,19 @@ pub fn next_number(b: &pcb::Board, prefix: &str) -> u64 {
             _ => None,
         })
         .max()
-        .map_or(1, |n| n + 1)
+        .map_or(1, |n| n.saturating_add(1))
 }
 
-cmd!(PLACE_PAD_ARRAY, "pcb.place.pad_array", "Pad Array", "Place a row, grid or circle of free pads in one step: test points, a connector of loose pads, mounting pads round a hole. Rows: `count` pads from `at`, each `pitch` [dx, dy] on from the last, and with `rows` and `row_pitch` the row repeats. Circle: `count` pads on `radius` round the centre `at`, from angle `from` every `step` degrees (default evenly all round), turned with the circle unless `turn` is false. Pads are named `prefix` plus a number from `first` (default the next free one). Size, hole, shape, layer, net and angle are as pcb.place.pad. Returns the pad `ids` and `names`.", edits: true,
+cmd!(PLACE_PAD_ARRAY, "pcb.place.pad_array", "Pad Array", "Place a row, grid or circle of free pads in one step: test points, a connector of loose pads, mounting pads round a hole. Rows: `count` pads from `at`, each `pitch` [dx, dy] on from the last, and with `rows` and `row_pitch` the row repeats. Circle: `count` pads on `radius` round the centre `at`, from angle `from` every `step` degrees (default evenly all round), turned with the circle unless `turn` is false. Pads are named `prefix` plus a number from `first` (default the next free one). A `pitch`, `row_pitch` or `step` of zero is refused when it repeats pads, and `first` must leave room for every pad. Size, hole, shape, layer, net and angle are as pcb.place.pad. Returns the pad `ids` and `names`.", edits: true,
     example: json!({"board": 0, "at": ["5mm", "5mm"], "count": 4, "pitch": ["2.54mm", "0mm"], "size": ["1.7mm", "1.7mm"], "hole": "1mm", "prefix": "TP", "net": "GND"}),
     run: |s, v| {
         let a: A = params("pcb.place.pad_array", v)?;
         let spots = spots(&a)?;
         let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {} (the project has {})", a.board, s.project.boards.len())))?;
         let first = a.first.unwrap_or_else(|| next_number(b, &a.prefix));
+        if spots.len() > 1 && first.checked_add(spots.len() as u64 - 1).is_none() {
+            return Err(Error::Refused(format!("`first` {first} is too large for {} pads: use a smaller number", spots.len())));
+        }
         let place = s.command("pcb.place.pad").ok_or_else(|| Error::Refused("pcb.place.pad is missing".into()))?;
         let mut one = json!({"board": a.board});
         for (k, x) in [("size", &a.size), ("hole", &a.hole), ("shape", &a.shape), ("layer", &a.layer), ("net", &a.net)] {

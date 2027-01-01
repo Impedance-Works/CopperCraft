@@ -129,14 +129,9 @@ impl Shell {
         any
     }
 
-    /// The Choose Footprint window for the placed part `designator`: the one place to swap it.
-    fn need_choose(&mut self, designator: String) {
-        self.choose_footprint(Target::Component(designator));
-    }
-
     fn need_act(&mut self, act: Act) {
         match act {
-            Act::Choose(d) => self.need_choose(d),
+            Act::Choose(d) => self.choose_footprint(Target::Component(d)),
             Act::NotOnBoard(d) => {
                 let was = self.engine("sch.component.not_on_board", json!({"designators": [d]})).and_then(|v| v["changed"][0]["was"].as_str().map(String::from));
                 if let Some(r) = self.need_row(&d) {
@@ -381,12 +376,20 @@ mod tests {
         shell.fab_outputs(0);
         finish(&ctx, &mut shell);
         assert!(shell.align.need.take().is_some());
-        // Files that are not for fabrication are made, and other refusals open nothing.
+        assert!(shell.engine("reports.test_point_report", json!({"board": 9})).is_none());
+        assert!(matches!(shell.align.need.take().map(|d| d.why), Some(Why::Files(_))), "the test point report waits for the missing footprints");
+        // Once the footprints are settled, files that are not for fabrication are made, and other refusals open nothing.
+        shell.session.run("sch.component.not_on_board", json!({"designators": ["U1", "LOGO1"]})).unwrap();
         shell.dispatch("app.export.netlist");
         finish(&ctx, &mut shell);
-        shell.engine("reports.test_point_report", json!({"board": 9}));
-        shell.align.need = None;
-        shell.engine("sch.tools.footprint_manager.set", json!({"designators": ["R9"], "footprint": "RES-0603"}));
+        assert!(shell.align.need.is_none(), "a netlist does not wait for footprints");
+        let out = shell.engine("export.netlist", json!({})).expect("the netlist is written");
+        let files: Vec<&str> = out["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str()).collect();
+        assert!(!files.is_empty(), "the netlist wrote a file: {out}");
+        assert!(files.iter().all(|f| std::fs::metadata(*f).is_ok()), "{files:?}");
+        assert!(shell.engine("reports.test_point_report", json!({"board": 9})).is_none());
+        assert!(shell.align.need.is_none(), "a board-9 refusal opens no footprint window");
+        assert!(shell.engine("sch.tools.footprint_manager.set", json!({"designators": ["R9"], "footprint": "RES-0603"})).is_none());
         assert!(shell.align.need.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }

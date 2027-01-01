@@ -95,10 +95,8 @@ pub(super) struct DrcMarker {
 }
 
 fn parse_point(q: &serde_json::Value) -> Option<Point> {
-    if let Some([x, y]) = q.as_array().map(Vec::as_slice) {
-        return Some(Point { x: x.as_i64()?, y: y.as_i64()? });
-    }
-    Some(Point { x: q["x"].as_i64()?, y: q["y"].as_i64()? })
+    let [x, y] = q.as_array()?.as_slice() else { return None };
+    Some(Point { x: x.as_i64()?, y: y.as_i64()? })
 }
 
 fn parse_area(v: &serde_json::Value) -> Vec<Vec<Point>> {
@@ -194,9 +192,6 @@ fn group_marks(points: &[(Pos2, usize)]) -> Vec<MarkGroup> {
 /// with the polygon, and only lines that can cross `clip` are made.
 fn hatch_lines(poly: &[Pos2], clip: Rect) -> Vec<[Pos2; 2]> {
     let mut out = Vec::new();
-    if poly.len() < 3 {
-        return out;
-    }
     let r = Rect::from_points(poly).intersect(clip);
     let (min_x, max_x, min_y, max_y) = (r.left(), r.right(), r.top(), r.bottom());
     if min_x > max_x || min_y > max_y {
@@ -233,9 +228,6 @@ fn hatch_lines(poly: &[Pos2], clip: Rect) -> Vec<[Pos2; 2]> {
 
 fn is_convex(poly: &[Pos2]) -> bool {
     let n = poly.len();
-    if n < 3 {
-        return false;
-    }
     let mut turn = 0.0_f32;
     for (i, &a) in poly.iter().enumerate() {
         let b = poly[(i + 1) % n];
@@ -277,20 +269,19 @@ fn draw_rule_area(p: &egui::Painter, polys: &[Vec<Pos2>], clip: Rect) {
     // What the hatching stands on: the copper under it, shaded on a dark board and faded on a light one.
     let [r, g, b, _] = dark.to_array();
     let fill = palette.or_classic(Color32::from_rgba_unmultiplied(r, g, b, 120), Color32::from_rgba_unmultiplied(0, 0, 0, 120));
-    let good: Vec<&[Pos2]> = polys.iter().map(Vec::as_slice).filter(|poly| poly.len() >= 3).collect();
-    for poly in good.iter().copied() {
+    for poly in polys {
         if is_convex(poly) {
-            p.add(Shape::convex_polygon(poly.to_vec(), fill, Stroke::NONE));
+            p.add(Shape::convex_polygon(poly.clone(), fill, Stroke::NONE));
         }
     }
-    for poly in good.iter().copied() {
+    for poly in polys {
         for [a, b] in hatch_lines(poly, clip) {
             p.line_segment([a, b], Stroke::new(1.2, green));
         }
     }
     for (width, color) in [(4.0, dark), (1.8, view::on_board(Color32::WHITE))] {
-        for poly in &good {
-            p.add(Shape::closed_line(Vec::from(*poly), Stroke::new(width, color)));
+        for poly in polys {
+            p.add(Shape::closed_line(poly.clone(), Stroke::new(width, color)));
         }
     }
 }
@@ -695,11 +686,14 @@ impl Shell {
         d.fit = None;
     }
 
-    /// Show board `board` centred on `at`, zoomed in enough to see the spot.
+    /// Show board `board` centred on `at`, zoomed in enough to see the spot, reopening its tab if needed.
     pub(super) fn go_to(&mut self, board: usize, at: Point) {
-        let Some(i) = self.docs.iter().position(|d| d.board() == Some(board)) else { return };
-        self.active = i;
-        let d = &mut self.docs[i];
+        if self.session.project.boards.get(board).is_none() {
+            self.messages.push("The DRC result refers to a removed board. Run DRC again.".into());
+            return;
+        }
+        self.pn_open_doc(DocKind::Pcb, board);
+        let Some(d) = self.docs.get_mut(self.active).filter(|d| d.board() == Some(board)) else { return };
         d.centre = pos2(at.x as f32 / view::NM_PER_MIL, at.y as f32 / view::NM_PER_MIL);
         d.zoom = d.zoom.max(3.0);
         d.fit = None;
@@ -832,6 +826,22 @@ mod tests {
     }
 
     #[test]
+    fn a_board_go_to_reopens_its_closed_tab_and_centres_it() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        let board = s.session.project.boards.len();
+        s.session.run("pcb.board.add", json!({"name": "Report target"})).unwrap();
+        s.rebuild_docs();
+        s.pn_close_doc(DocKind::Pcb, board);
+        assert!(!s.docs.iter().any(|d| d.board() == Some(board)));
+        let at = Point { x: 2_000_000, y: 3_000_000 };
+        s.go_to(board, at);
+        let doc = &s.docs[s.active];
+        assert_eq!(doc.board(), Some(board));
+        assert_eq!(doc.centre, pos2(at.x as f32 / view::NM_PER_MIL, at.y as f32 / view::NM_PER_MIL));
+        assert!(doc.zoom >= 3.0 && doc.fit.is_none());
+    }
+
+    #[test]
     fn rule_markers_group_when_near_and_keep_the_total_count() {
         let points = [(pos2(0.0, 0.0), 1), (pos2(10.0, 0.0), 2), (pos2(100.0, 100.0), 3), (pos2(105.0, 100.0), 1)];
         let groups = group_marks(&points);
@@ -902,12 +912,12 @@ mod tests {
     fn rule_areas_are_read_and_bad_polygons_dropped() {
         let findings = json!({"violations": [
             {"kind": "clearance", "at": {"x": 10, "y": 20}, "message": "Too close", "area": [
-                [{"x": 0, "y": 0}, {"x": 10, "y": 0}, {"x": 10, "y": 10}],
-                [{"x": 0, "y": 0}, {"x": 10, "y": 0}],
-                [{"x": 0, "y": 0}, {"x": 10, "y": 0}, {"x": "bad", "y": 10}],
+                [[0, 0], [10, 0], [10, 10]],
+                [[0, 0], [10, 0]],
+                [[0, 0], [10, 0], ["bad", 10]],
                 "not a polygon"
             ]},
-            {"kind": "clearance", "at": {"x": 10, "y": 20}, "message": "Also close", "area": [[{"x": 5, "y": 5}, {"x": 6, "y": 5}, {"x": 6, "y": 6}]]},
+            {"kind": "clearance", "at": {"x": 10, "y": 20}, "message": "Also close", "area": [[[5, 5], [6, 5], [6, 6]]]},
             {"kind": "clearance", "at": {"x": 30, "y": 40}, "message": "No area"}
         ]});
         let marks = drc_markers(&findings);

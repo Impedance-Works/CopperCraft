@@ -11,7 +11,7 @@ pub(super) fn component(v: &mut View, c: &sch::Component, labels: (sch::LabelPla
         match s {
             // The designator and comment are placed by `sch::component_labels`, clear of the pins.
             sch::Shape::Text(t) if t.text.contains(".Designator") => {}
-            sch::Shape::Text(t) => v.text_in(&t.font, &t.text, f(t.at), look::text_height(t.size), t.angle + c.placement.rotation, anchor(t.justify), thin, DESIGNATOR),
+            sch::Shape::Text(t) => v.text_in(&t.font, &t.text, f(t.at), look::text_height(t.size), t.angle + c.placement.rotation, sch::justify_anchor(t.justify), thin, DESIGNATOR),
             _ => shape(v, s, &f),
         }
     }
@@ -84,12 +84,7 @@ fn shape(v: &mut View, s: &sch::Shape, f: &dyn Fn(Point) -> Point) {
             v.polyline(&pts, w, SYMBOL_LINE, 255, false);
         }
         sch::Shape::Ellipse { centre, radius, width, filled } => {
-            let pts: Vec<Point> = (0..32)
-                .map(|i| {
-                    let t = f64::from(i) / 32.0 * std::f64::consts::TAU;
-                    f(*centre + pt((radius.x as f64 * t.cos()) as Coord, (radius.y as f64 * t.sin()) as Coord))
-                })
-                .collect();
+            let pts: Vec<Point> = ellipse(*centre, *radius).into_iter().map(f).collect();
             if *filled {
                 v.fill(&[&pts], BODY_FILL, 255);
             }
@@ -100,8 +95,8 @@ fn shape(v: &mut View, s: &sch::Shape, f: &dyn Fn(Point) -> Point) {
     }
 }
 
-/// A drawing shape on a sheet: outlines in blue, closed shapes filled pale only when `filled`
-/// (a symbol's shapes use the body colours instead).
+/// A drawing shape on a sheet: outlines in blue, closed shapes filled pale when `filled`, or in
+/// the item's fill colour when its style sets one (a symbol's shapes use the body colours instead).
 pub(super) fn sheet_shape(v: &mut View, s: &sch::Shape, params: &[coppercraft_model::Param]) {
     let w = |v: &View, width: Coord| v.len(width.max(THIN)).max(v.px(1.0));
     let (ring, width, filled): (Vec<Point>, Coord, bool) = match s {
@@ -113,7 +108,7 @@ pub(super) fn sheet_shape(v: &mut View, s: &sch::Shape, params: &[coppercraft_mo
         sch::Shape::Polyline { points, width } => return v.polyline(points, w(v, *width), DRAWING, 255, false),
         sch::Shape::Bezier { points, width } => return v.polyline(&sch::bezier(points), w(v, *width), DRAWING, 255, false),
         sch::Shape::Arc { arc, width } => return v.polyline(&arc.flatten(25_400), w(v, *width), DRAWING, 255, false),
-        sch::Shape::Text(t) => return v.text_in(&t.font, &coppercraft_model::params::special(&t.text, &[params]), t.at, look::text_height(t.size), t.angle, anchor(t.justify), v.len(THIN).max(v.px(1.0)), DESIGNATOR),
+        sch::Shape::Text(t) => return v.text_in(&t.font, &coppercraft_model::params::special(&t.text, &[params]), t.at, look::text_height(t.size), t.angle, sch::justify_anchor(t.justify), v.len(THIN).max(v.px(1.0)), DESIGNATOR),
     };
     if filled || v.tint.fill.is_some() {
         v.fill(&[&ring], DRAWING_FILL, 255);
@@ -174,7 +169,7 @@ pub(super) fn text_frame(v: &mut View, f: &sch::TextFrame) {
 
 /// A blanket: its dashed outline in the item's colour, the triangle at the top left and the
 /// directive as an "i" circle on a stem with its name beside it, as Altium prints them.
-pub(super) fn blanket(v: &mut View, bl: &sch::Blanket, thin: f32, font: &sch::Font) {
+pub(super) fn blanket(v: &mut View, bl: &sch::Blanket, thin: f32, font: &sch::Font, value: Option<&str>) {
     let tint = v.tint;
     let colour = tint.color.unwrap_or(BLANKET_LINE);
     let edge = v.len(look::BLANKET_W).max(v.px(1.0));
@@ -190,8 +185,13 @@ pub(super) fn blanket(v: &mut View, bl: &sch::Blanket, thin: f32, font: &sch::Fo
     }
     let w = v.len(10 * 25_400).max(v.px(1.0));
     if bl.is_diff_pair() {
-        for line in look::diff_pair(l.stem[0], bl.tag.map_or(90.0, |t| t.1)) {
+        let w = v.len(look::DIFF_PAIR_W).max(v.px(1.0));
+        let angle = bl.tag.map_or(90.0, |t| t.1);
+        for line in look::diff_pair_with(l.stem[0], angle, value) {
             v.polyline(&line, w, colour, 255, false);
+        }
+        if let Some(text) = value.filter(|_| v.len(look::DIFF_PAIR_TEXT_H) >= v.px(3.0)) {
+            v.text_in(&look::diff_pair_font(), text, look::diff_pair_text_at(l.stem[0], angle), look::DIFF_PAIR_TEXT_H, angle, (0.5, 0.5), thin, colour);
         }
         return;
     }
@@ -205,26 +205,26 @@ pub(super) fn blanket(v: &mut View, bl: &sch::Blanket, thin: f32, font: &sch::Fo
 }
 
 /// A parameter set: the "i" circle on a stem, its name and its visible parameters, in the
-/// sheet's system font; a differential pair directive is just its symbol.
-pub(super) fn parameter_set(v: &mut View, p: &sch::ParameterSet, thin: f32, font: &sch::Font) {
+/// sheet's system font; a differential pair directive is its symbol, with its parameters beside it
+/// when it has no name.
+pub(super) fn parameter_set(v: &mut View, p: &sch::ParameterSet, thin: f32, font: &sch::Font, value: Option<&str>) {
     let w = v.len(10 * 25_400).max(v.px(1.0));
     if p.is_diff_pair() {
-        let w = v.len(14 * 25_400).max(v.px(1.0));
-        for (i, l) in look::diff_pair(p.at, p.angle).iter().enumerate() {
-            v.polyline(l, if i == 0 { thin } else { w }, DIRECTIVE, 255, false);
+        let w = v.len(look::DIFF_PAIR_W).max(v.px(1.0));
+        for l in look::diff_pair_with(p.at, p.angle, value) {
+            v.polyline(&l, w, DIRECTIVE, 255, false);
         }
-        return;
+        if let Some(text) = value.filter(|_| v.len(look::DIFF_PAIR_TEXT_H) >= v.px(3.0)) {
+            v.text_in(&look::diff_pair_font(), text, look::diff_pair_text_at(p.at, p.angle), look::DIFF_PAIR_TEXT_H, p.angle, (0.5, 0.5), thin, DIRECTIVE);
+        }
+    } else {
+        let l = look::directive(p.at, p.angle);
+        v.polyline(&l.stem, w, DIRECTIVE, 255, false);
+        v.ring(l.circle.0, l.circle.1, w, DIRECTIVE);
+        v.text_in(&font.face, "i", l.circle.0, font.height(), 0.0, (0.5, 0.5), thin, DIRECTIVE);
     }
-    let l = look::directive(p.at, p.angle);
-    let h = font.height();
-    v.polyline(&l.stem, w, DIRECTIVE, 255, false);
-    v.ring(l.circle.0, l.circle.1, w, DIRECTIVE);
-    v.text_in(&font.face, "i", l.circle.0, h, 0.0, (0.5, 0.5), thin, DIRECTIVE);
-    let shown = p.params.iter().filter(|q| !p.hidden.contains(&q.name)).map(|q| format!("{}={}", q.name, q.value));
-    let mut at = l.label;
-    for line in std::iter::once(p.name.clone()).filter(|n| !n.is_empty()).chain(shown) {
-        v.text_in(&font.face, &line, at, h, 0.0, l.anchor, thin, DIRECTIVE);
-        at = at - pt(0, h);
+    for l in look::parameter_set_lines(p, value, font.height(), true) {
+        v.text_in(&font.face, &l.text, l.at, l.size, 0.0, l.anchor, thin, DIRECTIVE);
     }
 }
 

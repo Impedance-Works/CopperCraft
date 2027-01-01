@@ -118,7 +118,11 @@ fn the_list_starts_with_what_fits_and_two_of_one_name_are_two_rows() {
     assert_eq!(b.window().only(), Only::Fits);
     let rows = b.rows();
     assert!(rows.contains(&"DUAL-8@Project".into()) && rows.contains(&"DUAL-8@team".into()), "{rows:?}");
-    assert!(!rows.iter().any(|r| r.starts_with("RES-0603")), "a two-pad footprint has no place there");
+    let two_pad = coppercraft_parts::starter().iter().find(|p| p.id == "RES-0603").unwrap().footprint.name.clone();
+    assert!(!rows.iter().any(|r| r.starts_with(&format!("{two_pad}@"))), "a two-pad footprint has no place there: {rows:?}");
+    let c = b.window();
+    let list = c.list.as_ref().unwrap();
+    assert!(!c.found.shown.is_empty() && c.found.shown.iter().all(|&i| { let r = &list.rows[i as usize]; r.fits && r.pads >= 8 }), "only footprints that fit are listed: {rows:?}");
     says(&texts, "for NEW, 8 pins");
     let texts = b.pick("DUAL-8@Project");
     says(&texts, "All 8 pins have a pad, and every pad has a pin.");

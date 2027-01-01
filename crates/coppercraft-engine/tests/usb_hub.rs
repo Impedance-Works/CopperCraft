@@ -3,6 +3,7 @@
 //! every D+/D- pair the 90R class; the pairs are routed as diff pairs at the width the impedance
 //! profile solves for a JLC-style 4-layer stack, skew-tuned, and the board is ready to order.
 
+use super::support::walk;
 use serde_json::{Value, json};
 
 #[test]
@@ -26,7 +27,11 @@ fn usb_hub_example_is_ready_matched_and_fabbed() {
     // The blanket's profile: 90R differential on the outer layers over 0.21 mm prepreg.
     let imp = s.run("pcb.impedance", json!({"board": 0})).unwrap();
     let p = imp["profiles"].as_array().unwrap().iter().find(|p| p["name"] == "90R diff").expect("90R diff profile");
-    for l in p["layers"].as_array().unwrap() {
+    let layers = p["layers"].as_array().unwrap();
+    assert_eq!(layers.len(), 2, "{p:#}");
+    let on: Vec<&str> = layers.iter().map(|l| l["name"].as_str().unwrap()).collect();
+    assert_eq!(on, ["Top Layer", "Bottom Layer"], "{p:#}");
+    for l in layers {
         let z = l["z"].as_f64().unwrap();
         assert!((z - 90.0).abs() < 1.0, "{l:#}");
         let w = l["width"].as_i64().unwrap();
@@ -128,13 +133,4 @@ fn routing_cc2_again_leaves_no_old_track() {
     s.run("edit.undo", json!({})).unwrap();
     assert!(s.project == was);
     std::fs::remove_dir_all(&root).ok();
-}
-
-fn walk(d: &std::path::Path) -> Vec<std::path::PathBuf> {
-    let mut v = vec![];
-    for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
-        let p = e.path();
-        if p.is_dir() { v.extend(walk(&p)) } else { v.push(p) }
-    }
-    v
 }

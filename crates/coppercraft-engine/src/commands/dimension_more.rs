@@ -16,7 +16,7 @@ pub fn all() -> Vec<&'static Command> {
 }
 
 /// Measuring direction as an angle: along x (the default) or along y.
-fn axis(d: Option<&str>) -> crate::Result<f64> {
+pub(super) fn axis(d: Option<&str>) -> crate::Result<f64> {
     match d.map(str::to_ascii_lowercase).as_deref() {
         None | Some("horizontal" | "x") => Ok(0.0),
         Some("vertical" | "y") => Ok(90.0),

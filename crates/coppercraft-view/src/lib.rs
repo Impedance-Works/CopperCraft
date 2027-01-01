@@ -34,7 +34,7 @@ pub use board_draw::{board, board_cached};
 pub mod budget;
 #[cfg(any(test, feature = "test-helpers"))]
 pub use find::pads;
-pub use find::{anchors, board_item_box, board_selected, component_box, inside, kind_box, kind_outline, label_owner, no_erc, owners_box, pads_near, part_item, part_item_of, pick_sheet, pick_sheet_entry, pick_sheet_where, sch_label_at, sch_labels_in, seg_dist, sheet_entry, sheet_entry_ref, sheet_item_box, text_ring};
+pub use find::{anchors, board_item_box, board_selected, component_box, inside, kind_box, kind_outline, label_owner, no_erc, owners_box, pads_near, part_item, part_item_of, pick_sheet, pick_sheet_cached, pick_sheet_entry, pick_sheet_where, pick_sheet_where_cached, sch_label_at, sch_labels_in, seg_dist, sheet_entry, sheet_entry_ref, sheet_item_box, sheet_item_box_cached, text_ring};
 
 use coppercraft_engine::Sel;
 use coppercraft_engine::commands::{self, Handle};
@@ -43,6 +43,8 @@ use coppercraft_model::geom::{Coord, Point, Rect};
 use coppercraft_model::geom::pt;
 use coppercraft_model::outline as shape;
 use coppercraft_model::sch_look as look;
+use coppercraft_model::harness_look::{self, Mark};
+use coppercraft_connect::harness_view;
 use coppercraft_model::{Id, part_text, pcb, sch};
 use coppercraft_render::sch_palette::*;
 use egui::{Align2, Color32, FontId, Pos2, Shape, Stroke, pos2, vec2};
@@ -386,14 +388,22 @@ pub struct SheetCache {
     key: Option<u64>,
     labels: Vec<Option<(sch::LabelPlace, Option<sch::LabelPlace>)>>,
     junctions: Vec<Point>,
+    /// The lines under net labels on bare pins, by label id, worked out once per sheet.
+    bare_pin_lines: std::collections::HashMap<Id, [Point; 2]>,
     colors: Option<Vec<Option<Color32>>>,
     junction_colours: std::collections::HashMap<Point, Color32>,
     /// Where each item draws, or `None` for one that is always drawn.
     boxes: Vec<Option<coppercraft_model::geom::Rect>>,
+    /// The colour and signal directions of each harness connector.
+    harness: std::collections::HashMap<Id, harness_view::Connector>,
     /// The parts the active variant gives other values, drawn in place of the items at those
     /// indexes, and the text it changes.
     built: std::collections::HashMap<usize, coppercraft_model::Shared<sch::Item>>,
     changed: Vec<coppercraft_model::geom::Rect>,
+    /// Impedance values of the sheet's differential pair marks, by item id, and the sheet and edit
+    /// count they were looked up for.
+    diff_pairs: std::collections::HashMap<u64, String>,
+    diff_pairs_of: Option<(coppercraft_model::Id, u64)>,
 }
 
 /// Bounds for primitives whose entire drawing stays close to their model geometry.
@@ -406,6 +416,25 @@ fn sheet_cull_box(item: &sch::Item) -> Option<coppercraft_model::geom::Rect> {
 }
 
 impl SheetCache {
+    /// The impedance values of the sheet's differential pair marks, by item id.
+    pub fn diff_pair_values(&self) -> &std::collections::HashMap<u64, String> {
+        &self.diff_pairs
+    }
+
+    /// Look up the differential pair marks' values once `nets`, the netlist of edit `edits`, is
+    /// known. Until then (while dragging, or before the background check is done) the sheet keeps
+    /// the values it had, so no frame waits for a netlist.
+    pub fn update_diff_pairs(&mut self, edits: u64, project: &coppercraft_model::Project, index: usize, nets: Option<&coppercraft_connect::Netlist>) {
+        let id = project.sheets[index].id;
+        if self.diff_pairs_of.is_some_and(|(sheet, _)| sheet != id) {
+            (self.diff_pairs, self.diff_pairs_of) = Default::default();
+        }
+        if let Some(nets) = nets && self.diff_pairs_of != Some((id, edits)) {
+            self.diff_pairs = coppercraft_connect::directives::diff_pair_values(project, nets, index);
+            self.diff_pairs_of = Some((id, edits));
+        }
+    }
+
     /// Rebuild for `sheet` unless `key` (anything that changes when the sheet does, such as the
     /// session's edit count) and the net colour settings are the ones it was built for; says
     /// whether it rebuilt. With `built` it draws the sheet as the active variant builds it.
@@ -429,6 +458,7 @@ impl SheetCache {
         let room = sch::LabelRoom::new(shown);
         self.labels = shown.items.iter().map(|i| if let sch::Kind::Component(c) = &i.kind { Some(room.labels(c)) } else { None }).collect();
         self.junctions = sch::junction_points(sheet);
+        self.bare_pin_lines = coppercraft_model::contact::bare_pin_lines(shown);
         self.colors = (auto || over_on).then(|| {
             let preview;
             let compiled = match compiled {
@@ -444,6 +474,7 @@ impl SheetCache {
             junction_colours(sheet, &self.junctions, colors)
         });
         self.boxes = sheet.items.iter().map(|i| sheet_cull_box(i)).collect();
+        self.harness = harness_view::connectors(shown);
         (self.built, self.changed) = drawn.map(|d| (d.sheet.items.into_iter().enumerate().filter(|(k, i)| *i != sheet.items[*k]).collect(), d.changed)).unwrap_or_default();
         true
     }
@@ -463,7 +494,9 @@ impl SheetGhost {
         let cache = SheetCache {
             labels: sheet.items.iter().map(|i| if let sch::Kind::Component(c) = &i.kind { Some(room.labels(c)) } else { None }).collect(),
             junctions: sch::junction_points(&sheet),
+            bare_pin_lines: coppercraft_model::contact::bare_pin_lines(&sheet),
             boxes: vec![None; sheet.items.len()],
+            harness: harness_view::connectors(&sheet),
             ..Default::default()
         };
         Self { sheet, cache }
@@ -491,40 +524,6 @@ impl SheetGhost {
         p.multiply_opacity(0.6);
         sheet_cached(&p, &xf, &self.cache, &self.sheet);
     }
-}
-
-/// Everything placed on a sheet, for Fit All Objects.
-pub fn sheet_extent(sheet: &sch::Sheet) -> coppercraft_model::geom::Rect {
-    let mut r = coppercraft_model::geom::Rect::EMPTY;
-    for item in &sheet.items {
-        match &item.kind {
-            sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => points.iter().for_each(|q| r.add(*q)),
-            sch::Kind::HarnessConnector(c) => {
-                r.add(c.at);
-                r.add(c.at + coppercraft_model::geom::pt(c.size.x, -c.size.y));
-            }
-            sch::Kind::Component(c) => {
-                r.add(c.placement.at);
-                c.symbol.pins.iter().for_each(|p| r.add(c.placement.apply(p.hot())));
-            }
-            sch::Kind::NetLabel(l) => r.add(l.at),
-            sch::Kind::PowerPort(p) => r.add(p.at),
-            sch::Kind::Junction { at } | sch::Kind::NoErc { at, .. } => r.add(*at),
-            sch::Kind::Port(p) => r.add(p.at),
-            sch::Kind::SheetSymbol(s) => r.add(s.at),
-            sch::Kind::Text(t) => r.add(t.at),
-            sch::Kind::Shape(s) => r = r.union(s.bbox()),
-            sch::Kind::TextFrame(f) => {
-                let (lo, hi) = f.shown_box();
-                r = r.union(coppercraft_model::geom::Rect::new(lo, hi));
-            }
-            sch::Kind::Image(sch::Image { a, b, .. }) | sch::Kind::CompileMask { a, b } => r = r.union(coppercraft_model::geom::Rect::new(*a, *b)),
-            sch::Kind::ParameterSet(p) => r.add(p.at),
-            sch::Kind::Blanket(b) => r = r.union(b.bbox()),
-            _ => {}
-        }
-    }
-    r
 }
 
 thread_local! {
