@@ -254,7 +254,71 @@ cmd!(PCB_COMPONENT_CLASS_DELETE, "pcb.component_class.delete", "Delete Component
         Ok(describe_parts(b))
     });
 
-cmd!(PCB_SELECT_QUERY, "pcb.select.query", "PCB Filter", "Select the board objects a rule query matches, such as InNet('GND') and IsVia, or IsComponent and OnLayer('Bottom Layer'). Free tracks, vias, pours and components become the selection; matching component pads are listed in `pads` (\"U1.3\"). `select: false` selects nothing and returns every match in `items`, a component's pad as `{in: part, board, id, item}`; `add: true` keeps the current selection. The query language is the one design rules use for their scope.", edits: false, effect: Selects,
+/// Whether a board text is drawn: it has words and is not on a layer the board opens hidden.
+fn text_shown(b: &pcb::Board, t: &pcb::Text, part: Option<&pcb::Component>) -> bool {
+    let layer = if part.is_some_and(|c| c.placement.mirror) { t.layer.other_side(b.flip()) } else { t.layer };
+    !t.text.trim().is_empty() && b.options.as_ref().is_none_or(|o| !o.hidden_layers.contains(&layer))
+}
+
+struct Found {
+    items: Vec<Sel>,
+    pads: Vec<String>,
+    parts: usize,
+    hidden: usize,
+}
+
+/// Sort what a filter query found: free objects, components, pads and part texts become items,
+/// other parts of footprints count as primitives, and hidden texts are left out.
+fn sort_found(b: &pcb::Board, board: usize, found: &[ItemRef], select: bool) -> Found {
+    let mut out = Found { items: vec![], pads: vec![], parts: 0, hidden: 0 };
+    let mut whole = std::collections::HashSet::new();
+    // The first of a name, should two parts share it.
+    let by_name: std::collections::HashMap<&str, &pcb::Component> = b.components.iter().rev().map(|c| (c.designator.as_str(), &**c)).collect();
+    for r in found {
+        match r {
+            ItemRef::Item(id) => {
+                let is_hidden = b.items.iter().find(|i| i.id == *id).is_some_and(|i| matches!(&i.kind, pcb::Kind::Text(t) if !text_shown(b, t, None)));
+                if is_hidden {
+                    out.hidden += 1;
+                } else {
+                    out.items.push(Sel::Board { board, id: id.0 });
+                }
+            }
+            ItemRef::Pad { designator, pad } => {
+                out.pads.push(format!("{designator}.{pad}"));
+                if !select && let Some(c) = by_name.get(designator.as_str()) {
+                    let same = c.footprint.items.iter().filter(|i| matches!(&i.kind, pcb::Kind::Pad(p) if p.name == *pad));
+                    out.items.extend(same.map(|i| Sel::Part { board, id: c.id.0, item: i.id.0 }));
+                }
+            }
+            ItemRef::Part { designator, id } => match by_name.get(designator.as_str()) {
+                Some(c) if c.id == *id => {
+                    whole.insert(c.id);
+                    out.items.push(Sel::Board { board, id: id.0 });
+                }
+                Some(c) => {
+                    let text = c.footprint.items.iter().find(|i| i.id == *id).and_then(|i| match &i.kind {
+                        pcb::Kind::Text(t) => Some(t),
+                        _ => None,
+                    });
+                    match text {
+                        Some(t) if !text_shown(b, t, Some(c)) => out.hidden += 1,
+                        Some(_) if whole.contains(&c.id) => out.parts += 1,
+                        Some(_) => out.items.push(Sel::Part { board, id: c.id.0, item: id.0 }),
+                        None => out.parts += 1,
+                    }
+                }
+                None => out.parts += 1,
+            },
+        }
+    }
+    // Pads of one part with the same name were each found under that name.
+    let mut seen = std::collections::HashSet::new();
+    out.items.retain(|i| seen.insert(*i));
+    out
+}
+
+cmd!(PCB_SELECT_QUERY, "pcb.select.query", "PCB Filter", "Select the board objects a rule query matches, such as InNet('GND') and IsVia, or IsComponent and OnLayer('Bottom Layer'). Free objects, components and a part's designator, comment or other text become the selection (a text as `{in: part, board, id, item}`); matching component pads are listed in `pads` (\"U1.3\"). Other graphics inside parts, such as silkscreen lines, are not selected and are counted in `footprint_primitives`. Hidden texts are not selected. `select: false` selects nothing and returns every match in `items`, a component's pad as `{in: part, board, id, item}`; `add: true` keeps the current selection. The query language is the one design rules use for their scope.", edits: false, effect: Selects,
     example: json!({"board": 0, "query": "InNet('GND') and IsVia"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -264,29 +328,8 @@ cmd!(PCB_SELECT_QUERY, "pcb.select.query", "PCB Filter", "Select the board objec
         let q = Query::parse(&a.query).map_err(|e| Error::Refused(format!("{e}. Write queries like InNet('GND') and IsVia, InNetClass('Power'), OnLayer('Top Layer'), IsComponent")))?;
         let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let found = coppercraft_drc::query(b, &q);
-        let (mut items, mut pads, mut parts) = (vec![], vec![], 0);
-        // The first of a name, should two parts share it.
-        let by_name: std::collections::HashMap<&str, &pcb::Component> = b.components.iter().rev().map(|c| (c.designator.as_str(), &**c)).collect();
-        for r in &found {
-            match r {
-                ItemRef::Item(id) => items.push(Sel::Board { board: a.board, id: id.0 }),
-                ItemRef::Pad { designator, pad } => {
-                    pads.push(format!("{designator}.{pad}"));
-                    if !a.select && let Some(c) = by_name.get(designator.as_str()) {
-                        let same = c.footprint.items.iter().filter(|i| matches!(&i.kind, pcb::Kind::Pad(p) if p.name == *pad));
-                        items.extend(same.map(|i| Sel::Part { board: a.board, id: c.id.0, item: i.id.0 }));
-                    }
-                }
-                ItemRef::Part { designator, id } => match by_name.get(designator.as_str()) {
-                    Some(c) if c.id == *id => items.push(Sel::Board { board: a.board, id: id.0 }),
-                    _ => parts += 1,
-                },
-            }
-        }
-        // Pads of one part with the same name were each found under that name.
-        let mut seen = std::collections::HashSet::new();
-        items.retain(|i| seen.insert(*i));
-        let mut out = json!({"count": found.len() - parts, "pads": pads, "footprint_primitives": parts, "warnings": q.warnings});
+        let Found { items, pads, parts, hidden } = sort_found(b, a.board, &found, a.select);
+        let mut out = json!({"count": found.len() - parts - hidden, "pads": pads, "footprint_primitives": parts, "warnings": q.warnings});
         if a.select {
             if a.add {
                 let had: std::collections::HashSet<Sel> = s.selection.iter().copied().collect();
@@ -303,6 +346,7 @@ cmd!(PCB_SELECT_QUERY, "pcb.select.query", "PCB Filter", "Select the board objec
 
 #[cfg(test)]
 mod tests {
+    use crate::Sel;
     use serde_json::json;
 
     #[test]
@@ -334,5 +378,65 @@ mod tests {
         s.run("pcb.class.delete", json!({"board": 0, "name": "Supplies"})).unwrap();
         assert!(s.project.boards[0].classes.is_empty());
         assert!(s.run("pcb.class.delete", json!({"board": 0, "name": "Supplies"})).is_err());
+    }
+
+    #[test]
+    fn the_filter_selects_free_and_part_texts_and_skips_hidden_ones() {
+        use coppercraft_model::pcb;
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.place.footprint", json!({"board": 0, "part": "RES-0603", "at": ["10mm", "10mm"], "designator": "R1"})).unwrap();
+        s.run("pcb.place.footprint", json!({"board": 0, "part": "RES-0603", "at": ["20mm", "10mm"], "designator": "R2"})).unwrap();
+        let free = s.run("pcb.place.text", json!({"board": 0, "at": ["5mm", "5mm"], "text": "NOTE"})).unwrap()["id"].as_u64().unwrap();
+        let designator_item = |c: &pcb::Component| c.footprint.items.iter().find_map(|i| match &i.kind {
+            pcb::Kind::Text(t) if t.text == c.designator || t.text == ".Designator" => Some(i.id.0),
+            _ => None,
+        }).unwrap();
+        let (r1_id, r1_text, r2_id, r2_text) = {
+            let b = &s.project.boards[0];
+            let r1 = b.components.iter().find(|c| c.designator == "R1").unwrap();
+            let r2 = b.components.iter().find(|c| c.designator == "R2").unwrap();
+            (r1.id.0, designator_item(r1), r2.id.0, designator_item(r2))
+        };
+        {
+            let b = &mut s.project.boards[0];
+            let r2 = b.components.iter_mut().find(|c| c.id.0 == r2_id).unwrap();
+            if let pcb::Kind::Text(t) = &mut r2.footprint.items.iter_mut().find(|i| i.id.0 == r2_text).unwrap().kind {
+                t.layer = pcb::Layer::Mechanical(13);
+            }
+            b.options.get_or_insert_default().hidden_layers.push(pcb::Layer::Mechanical(13));
+        }
+        let had = s.selection.clone();
+        let r = s.run("pcb.select.query", json!({"board": 0, "query": "IsText", "select": false})).unwrap();
+        assert_eq!((&r["count"], &r["footprint_primitives"]), (&json!(2), &json!(0)), "{r}");
+        let items = r["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2, "{r}");
+        assert!(items.iter().any(|i| i["in"] == "board" && i["id"].as_u64() == Some(free)), "{r}");
+        assert!(items.iter().any(|i| i["in"] == "part" && i["id"].as_u64() == Some(r1_id) && i["item"].as_u64() == Some(r1_text)), "{r}");
+        assert!(!items.iter().any(|i| i["in"] == "part" && i["id"].as_u64() == Some(r2_id)), "hidden designator: {r}");
+        assert_eq!(s.selection, had);
+        let r = s.run("pcb.select.query", json!({"board": 0, "query": "IsText"})).unwrap();
+        assert_eq!(r["count"], 2, "{r}");
+        assert_eq!(s.selection.len(), 2);
+        assert!(s.selection.contains(&Sel::Part { board: 0, id: r1_id, item: r1_text }));
+        assert!(s.selection.contains(&Sel::Board { board: 0, id: free }));
+    }
+
+    #[test]
+    fn the_filter_leaves_part_lines_unselected_and_delete_after_text_keeps_parts() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.place.footprint", json!({"board": 0, "part": "RES-0603", "at": ["10mm", "10mm"], "designator": "R1"})).unwrap();
+        let track = s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["0mm", "0mm"], ["5mm", "0mm"]], "width": "0.25mm"})).unwrap()["ids"][0].as_u64().unwrap();
+        let r = s.run("pcb.select.query", json!({"board": 0, "query": "IsTrack"})).unwrap();
+        assert!(r["footprint_primitives"].as_u64().unwrap() > 0, "the part has silkscreen and courtyard tracks: {r}");
+        assert_eq!(r["count"], 1, "{r}");
+        assert_eq!(s.selection, [Sel::Board { board: 0, id: track }]);
+        let r = s.run("pcb.select.query", json!({"board": 0, "query": "IsText"})).unwrap();
+        assert!(r["count"].as_u64().unwrap() > 0, "{r}");
+        assert!(s.selection.iter().any(|x| matches!(x, Sel::Part { .. })), "a part's text is selected");
+        let parts = s.project.boards[0].components.len();
+        let _ = s.run("edit.delete", json!({}));
+        assert_eq!(s.project.boards[0].components.len(), parts, "delete keeps the part");
     }
 }
