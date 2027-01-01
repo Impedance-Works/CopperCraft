@@ -312,7 +312,7 @@ fn numbers_step(ctx: &egui::Context, w: &mut Wizard, asked: &mut Asked, source: 
             asked.back |= button(ui, "Change package").clicked();
             ui.visuals_mut().override_text_color = quiet;
             let drawn = made.footprint.as_ref().is_some_and(|m| !m.1["standard"].as_str().unwrap_or_default().starts_with("IPC"));
-            ui.label(if drawn { "The manufacturer's recommended pads, as drawn. Check the result against your datasheet before you order." } else { "IPC-7351B sizes. Check the result against your datasheet before you order." });
+            ui.label(if drawn { "The maker's recommended pads, as drawn. Check the result against your datasheet before you order." } else { "IPC-7351B sizes. Check the result against your datasheet before you order." });
         }
     });
     asked.close |= shown.close;
@@ -524,9 +524,9 @@ fn result(ui: &mut Ui, form: &mut Form, made: &Made, paste: bool, solid: &mut Op
     ui.add_space(14.0);
     heading(ui, "Pad size");
     ui.add_space(8.0);
-    // Pads copied from the manufacturer's own land drawing have no larger or smaller version.
+    // Pads copied from the maker's own land drawing have no larger or smaller version.
     if matches!(form.kind, "usbc" | "osccc" | "sodfl") {
-        ui.label(dim("As the manufacturer's drawing gives them.", 13.0));
+        ui.label(dim("As the maker's drawing gives them.", 13.0));
         return;
     }
     if form.kind == "header" || form.kind == "bga" {

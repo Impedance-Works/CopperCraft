@@ -22,7 +22,7 @@ const NOT_DONE: &[(&[&str], &str, &[&str])] = &[
         "CopperCraft does not work out the best place for each part. pcb.arrange.by_sheet and pcb.arrange.within_rectangle set parts down in groups to start from; move them from there with edit.move.",
         &["pcb.arrange.by_sheet", "pcb.arrange.within_rectangle", "edit.move"]),
     (&["order board", "order pcb", "order boards", "order pcbs", "buy board", "buy pcb"],
-        "CopperCraft does not order boards or send anything to a manufacturer. Run design.check, then write the files to upload: export.gerbers, or project.add_template with a fab's export set and outjob.run.",
+        "CopperCraft does not order boards or send anything to a maker. Run design.check, then write the files to upload: export.gerbers, or project.add_template with a fab's export set and outjob.run.",
         &["design.check", "export.gerbers", "project.add_template", "outjob.run"]),
     (&["simulate", "simulation", "spice"],
         "CopperCraft has no circuit simulator. sch.erc checks the schematic's connections, not what the circuit does.",

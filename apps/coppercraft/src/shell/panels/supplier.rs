@@ -350,10 +350,10 @@ fn supplier_chips(ui: &mut Ui, sup: &mut Panel) -> bool {
             }
         }
         let Some(Ok(f)) = &sup.found else { return };
-        let now = if sup.maker.is_empty() { "Any manufacturer" } else { &sup.maker };
+        let now = if sup.maker.is_empty() { "Any maker" } else { &sup.maker };
         let r = rows::chip_in(ui, now, "Only one manufacturer's parts", !sup.maker.is_empty());
         egui::Popup::menu(&r).show(|ui| {
-            changed |= ui.selectable_value(&mut sup.maker, String::new(), "Any manufacturer").clicked();
+            changed |= ui.selectable_value(&mut sup.maker, String::new(), "Any maker").clicked();
             for m in &f.makers {
                 changed |= ui.selectable_value(&mut sup.maker, m.clone(), m).clicked();
             }
@@ -436,7 +436,7 @@ fn offer_details(ui: &mut Ui, o: &Offer, at: usize, about: &mut About, target: O
         });
         ui.add_enabled_ui(target.is_some(), |ui| {
             let r = rows::button(ui, &target.map_or("Use for selected part".into(), |d| format!("Use for {d}")), 14.0);
-            if r.on_hover_text("Put this MPN, manufacturer and LCSC number on the selected component").on_disabled_hover_text("Select a component on the sheet first").clicked() {
+            if r.on_hover_text("Put this MPN, maker and LCSC number on the selected component").on_disabled_hover_text("Select a component on the sheet first").clicked() {
                 *act = Some(Do::Use(at));
             }
         });

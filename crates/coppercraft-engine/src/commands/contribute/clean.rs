@@ -212,7 +212,7 @@ pub fn lines(p: &Part) -> Vec<String> {
 /// Where a text in a library line is (the kind of line, the last names on the way to it) and what
 /// to call it, in the order they are shown.
 const LABELS: &[(&str, &str, &str)] = &[
-    ("part", "id", "part name"), ("part", "mpn", "manufacturer's part number"), ("part", "manufacturer", "manufacturer"), ("part", "description", "description"), ("part", "prefix", "designator letters"), ("part", "params.value", "parameter"),
+    ("part", "id", "part name"), ("part", "mpn", "maker's part number"), ("part", "manufacturer", "maker"), ("part", "description", "description"), ("part", "prefix", "designator letters"), ("part", "params.value", "parameter"),
     ("part", "datasheet", "datasheet link"), ("part", "symbol", "symbol"), ("part", "units", "symbol"), ("part", "footprint", "footprint"), ("part", "model3d", "3D model file"),
     ("symbol", "id", "symbol"), ("symbol", "shapes.text", "text on its symbol"), ("symbol", "font.family", "font on its symbol"),
     ("footprint", "id", "footprint"), ("footprint", "footprint.name", "footprint"), ("footprint", "footprint.description", "footprint description"), ("footprint", "kind.text", "text on its footprint"), ("footprint", "font.family", "font on its footprint"), ("footprint", "bodies.file", "3D model file"),

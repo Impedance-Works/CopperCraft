@@ -273,7 +273,7 @@ impl Wizard {
             entry(ui, vec2(wide, BOX), &mut self.mpn, "USB2514B-I/M2", false);
             if self.look.is_some() {
                 ui.spinner();
-            } else if ui.add_enabled_ui(!self.mpn.trim().is_empty(), |ui| button(ui, "Look Up")).inner.on_hover_text("Find this MPN at the JLC/LCSC catalogue and fill the manufacturer, description, datasheet, LCSC number and footprint kind from it. Only the MPN is sent.").clicked() {
+            } else if ui.add_enabled_ui(!self.mpn.trim().is_empty(), |ui| button(ui, "Look Up")).inner.on_hover_text("Find this MPN at the JLC/LCSC catalogue and fill the maker, description, datasheet, LCSC number and footprint kind from it. Only the MPN is sent.").clicked() {
                 asked.look = true;
             }
         });
