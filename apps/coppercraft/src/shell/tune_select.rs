@@ -3,6 +3,7 @@
 
 use super::Shell;
 use super::tune_tool::{Edit, PatternAction};
+use coppercraft_engine::Sel;
 use coppercraft_model::Id;
 use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::tuning::{TuningSettings, TuningSize, TuningStyle};
@@ -61,6 +62,14 @@ impl Shell {
         if let Some(kept) = self.tune.styles.get_mut(&(board, id)) {
             kept.left = place;
         }
+    }
+
+    /// Picks the whole of pattern `id`: a change to it draws new copper.
+    pub(super) fn tune_reselect(&mut self, board: usize, id: u64) {
+        let Some(b) = self.session.project.boards.get(board) else { return };
+        let of = |i: Id| b.tuning_of(i).is_some_and(|t| t.id == Id(id));
+        let items: Vec<Sel> = b.items.iter().filter(|i| of(i.id)).map(|i| Sel::Board { board, id: i.id.0 }).collect();
+        self.engine("edit.select", serde_json::json!({"items": items}));
     }
 
     /// The tuning pattern a track or arc of the board belongs to.
@@ -177,6 +186,30 @@ mod tests {
         click_properties(&ctx, &mut s, &format!("{:?}", first.0.style));
         properties_frame(&ctx, &mut s, vec![]);
         assert_eq!((settings(&s), s.session.project.boards[0].items.len()), first, "{:?}", s.messages.last());
+    }
+
+    #[test]
+    fn a_refused_style_says_why_and_a_new_style_stays_wholly_selected() {
+        let ctx = egui::Context::default();
+        let (mut s, id) = shell("26mm", None);
+        let settings = |s: &super::Shell| s.session.project.boards[0].tuning(Id(id)).unwrap().settings.clone();
+        let whole = |s: &super::Shell| {
+            let b = &s.session.project.boards[0];
+            let all = b.items.iter().filter(|i| b.tuning_of(i.id).is_some_and(|t| t.id == Id(id))).count();
+            let picked = s.session.selection.iter().filter(|x| matches!(x, coppercraft_engine::Sel::Board { id: i, .. } if b.tuning_of(Id(*i)).is_some())).count();
+            (picked, all)
+        };
+        click_properties(&ctx, &mut s, "Sawtooth");
+        properties_frame(&ctx, &mut s, vec![]);
+        assert_eq!(settings(&s).style, TuningStyle::Sawtooth, "{:?}", s.messages.last());
+        assert_eq!(whole(&s).0, whole(&s).1, "every new bump is highlighted");
+        for y in ["1.5mm", "-1.5mm"] {
+            s.session.run("pcb.place.line", serde_json::json!({"board": 0, "layer": 0, "points": [["0.5mm", y], ["19.5mm", y]], "width": "0.2mm", "net": "B"})).unwrap();
+        }
+        click_properties(&ctx, &mut s, "Trombone");
+        let seen = properties_frame(&ctx, &mut s, vec![]);
+        assert_eq!(settings(&s).style, TuningStyle::Sawtooth);
+        assert!(seen.iter().any(|t| t.0.contains("stays as it was")), "the panel says why nothing changed: {seen:?}");
     }
 
     #[test]

@@ -755,9 +755,20 @@ impl Shell {
         let params = edit_params(e);
         let id = e.id;
         let board = e.board;
+        self.tune.refused = None;
+        let picked = self.tune_one().is_some_and(|(k, _, t)| k == board && t.id.0 == id);
         self.engine_job("pcb.tuning.set", params, move |shell, r| {
-            let Some(v) = r else { return };
+            let Some(v) = r else {
+                // The panel says why; what only a script could change is left to Messages.
+                let why = shell.messages.last().map(|w| w.split(" (set ").next().unwrap_or(w).to_string());
+                let stays = shell.session.project.boards.get(board).and_then(|b| b.tuning(Id(id))).map(|t| t.settings.clone());
+                shell.tune.refused = why.zip(stays).map(|(why, stays)| (board, id, stays, why));
+                return;
+            };
             shell.tune_styled(board, id);
+            if picked {
+                shell.tune_reselect(board, id);
+            }
             let p = &v["pattern"];
             let (len, target, diff) = (p["length"].as_i64().unwrap_or(0), p["target"].as_i64(), p["difference"].as_i64());
             let said = match (target, diff) {
@@ -1183,6 +1194,10 @@ impl Shell {
             })
         }).unwrap_or_default();
         let units_mm = self.units_mm;
+        // Why the last change was refused, until the pattern is something else.
+        let refused = self.tune.refused.as_ref().filter(|r| (r.0, r.1) == (e.board, e.id)).filter(|r| {
+            self.session.project.boards.get(e.board).and_then(|b| b.tuning(Id(e.id))).is_some_and(|t| t.settings == r.2)
+        }).map(|r| r.3.clone());
         tool_rows::panel(ui, title, help, |ui| {
             rows::section(ui, |ui| {
                 let ink = Tokens::get().text;
@@ -1207,7 +1222,7 @@ impl Shell {
                 if let Some(note) = &v.message {
                     rows::note(ui, note);
                 }
-                if let Some(err) = &v.error {
+                if let Some(err) = v.error.as_ref().or(refused.as_ref()) {
                     rows::note(ui, err);
                 }
             });
