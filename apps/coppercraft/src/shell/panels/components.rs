@@ -624,12 +624,12 @@ impl Shell {
         let typed = &mut self.pn.comps.typed;
         if placing && *typed != self.pn.place_value {
             *typed = self.pn.place_value.clone();
+            // Typed in Properties while the part is in hand: the next one gets it too.
+            if let Some(name) = &generic && (typed.1 != own || remembered.is_some()) {
+                self.pn.generic.values.insert(name.clone(), typed.1.clone());
+            }
         } else if typed.0 != part.id {
-            let value = match remembered {
-                Some(v) => v,
-                None => own.clone(),
-            };
-            *typed = (part.id.clone(), value);
+            *typed = (part.id.clone(), remembered.unwrap_or_else(|| own.clone()));
         }
         if own.is_empty() && !passive(&part.prefix) && generic.is_none() {
             return;

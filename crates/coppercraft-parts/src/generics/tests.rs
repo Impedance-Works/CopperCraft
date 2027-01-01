@@ -241,8 +241,12 @@ fn a_search_names_a_package_and_a_value() {
     assert_eq!(cap.package.as_deref(), Some("0402 (1005 metric)"));
     assert_eq!(cap.value.as_deref(), Some("100n"));
     assert_eq!(search("100n 0402").iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), vec!["Capacitor"]);
+    for q in ["1n4148", "1n914", "2n7002", "2n3904"] {
+        assert!(query::find(q).iter().all(|f| f.value.is_none()), "{q} is a part number, not a value");
+    }
+    assert_eq!(one("0R005", "Resistor").value.as_deref(), Some("0R005"));
     let names: Vec<&str> = search("10u").iter().map(|g| g.name.as_str()).collect();
-    assert_eq!(names, vec!["Capacitor", "Inductor"]);
+    assert_eq!(names, vec!["Capacitor", "Capacitor, polarised", "Inductor"]);
     for g in ["Capacitor", "Inductor"] {
         assert_eq!(one("10u", g).value.as_deref(), Some("10u"), "{g}");
     }

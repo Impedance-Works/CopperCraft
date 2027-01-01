@@ -125,11 +125,7 @@ impl Shell {
         let Some(lib) = self.session.library.get(part) else { return false };
         if self.pn.place_value.0 != lib.id {
             let remembered = coppercraft_parts::generics::of_part(&lib.id).and_then(|(g, _)| self.pn.generic.values.get(&g.name).cloned());
-            let value = match remembered {
-                Some(v) => v,
-                None => default_value(lib),
-            };
-            self.pn.place_value = (lib.id.clone(), value);
+            self.pn.place_value = (lib.id.clone(), remembered.unwrap_or_else(|| default_value(lib)));
             self.pn.place_des.clear();
         }
         passive(&lib.prefix)

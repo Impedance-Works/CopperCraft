@@ -4,7 +4,7 @@
 use crate::shell::{Shell, panel_rows, part_rows, prop_rows as rows};
 use super::generic_props::menu_line;
 use super::components::{Do, Line, Listing, about, picture, source, symbol, trust};
-use super::library::{default_value, fit};
+use super::library::fit;
 use crate::shell::eco::view::bold;
 use crate::shell::panel_rows::TEXT;
 use coppercraft_engine::Session;
@@ -47,9 +47,8 @@ pub(super) struct State {
 }
 
 /// The pinout to keep when a search or a person picks `package` for `g`; empty when the package
-/// has more than one pinout and none of them is chosen.
-fn kept_pinout(g: &Generic, state: &State, package: &str) -> String {
-    let current = state.remembered.get(&g.name).map_or("", |r| r.1.as_str());
+/// has more than one pinout and `current` is none of them.
+fn kept_pinout(g: &Generic, current: &str, package: &str) -> String {
     let lines: Vec<&Choice> = g.choices.iter().filter(|c| c.package == package).collect();
     if lines.len() == 1 {
         lines[0].pinout.clone()
@@ -73,7 +72,7 @@ pub(super) fn fill_search(state: &mut State, search: &str) -> bool {
     for found in generics::query::find(search) {
         let g = found.generic;
         if let Some(package) = found.package {
-            let pinout = kept_pinout(g, state, &package);
+            let pinout = kept_pinout(g, state.remembered.get(&g.name).map_or("", |r| r.1.as_str()), &package);
             state.remembered.insert(g.name.clone(), (package, pinout));
         }
         if let Some(value) = found.value {
@@ -200,19 +199,15 @@ pub(super) fn remember_placed(s: &Session, state: &mut State, id: &str) {
     state.remembered.insert(g.name.clone(), pair);
 }
 
-/// The line under a generic's name: when the search names its package or value, the package and
-/// value it will place; otherwise its package words.
-pub(super) fn row_under(s: &Session, state: &State, g: &Generic, search: &str) -> String {
-    let Some(found) = generics::query::find(search).into_iter().find(|f| f.generic.name == g.name) else { return package_words(g) };
-    if found.package.is_none() && found.value.is_none() {
-        return package_words(g);
-    }
+/// The line under a generic's name: when the search names its package or value, the package it
+/// will place, with the value if the search names one; otherwise its package words.
+pub(super) fn row_under(s: &Session, state: &State, g: &'static Generic, search: &str) -> String {
+    let Some(found) = generics::query::named(g, search) else { return package_words(g) };
     let Some(su) = setup(s, state, g) else { return package_words(g) };
-    let value = match state.values.get(&g.name) {
-        Some(v) => v.clone(),
-        None => default_value(&su.part),
-    };
-    if value.is_empty() { su.package } else { format!("{}, {}", su.package, value) }
+    match state.values.get(&g.name).filter(|v| found.value.is_some() && !v.is_empty()) {
+        Some(value) => format!("{}, {value}", su.package),
+        None => su.package,
+    }
 }
 
 /// A generic's row in the list: its name, the line under it and how many packages it has at the right.
@@ -482,19 +477,14 @@ impl Shell {
     fn generic_pick_package(&mut self, g: &'static Generic, old_id: &str, package: &str) {
         let search = self.opts.search.clone();
         fill_search(&mut self.pn.generic, &search);
-        let pkgs = packages(g);
-        let Some((_, lines)) = pkgs.iter().find(|(p, _)| *p == package) else { return };
+        if !g.choices.iter().any(|c| c.package == package) {
+            return;
+        }
         let current = setup(&self.session, &self.pn.generic, g).map_or(String::new(), |su| match su.selected {
             Some(c) => c.pinout.clone(),
             None => String::new(),
         });
-        let pinout = if lines.len() == 1 {
-            lines[0].pinout.clone()
-        } else if !current.is_empty() && lines.iter().any(|c| c.pinout == current) {
-            current
-        } else {
-            String::new()
-        };
+        let pinout = kept_pinout(g, &current, package);
         self.pn.generic.remembered.insert(g.name.clone(), (package.to_string(), pinout));
         if let Some(new_id) = chosen_id(&self.session, &self.pn.generic, g) {
             self.comps_part_swapped(&g.name, old_id, &new_id);

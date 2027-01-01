@@ -206,3 +206,30 @@ fn a_search_names_the_part_and_value_and_place_uses_them() {
     assert!(matches!(&s.tool, Tool::PlacePart { part, .. } if part == "RES-0805"));
     assert_eq!(s.pn_place_value().as_deref(), Some("4k7"));
 }
+
+#[test]
+fn a_value_changed_while_the_part_is_in_hand_is_kept_for_the_next_one() {
+    let (ctx, mut s) = shell();
+    s.opts.search = "10k 0603".into();
+    click(&ctx, &mut s, "Place");
+    s.pn.place_value.1 = "22k".into();
+    words(&ctx, &mut s);
+    s.tool = Tool::Select;
+    click(&ctx, &mut s, "Place");
+    assert_eq!(s.pn_place_value().as_deref(), Some("22k"));
+}
+
+#[test]
+fn enter_in_the_search_places_what_it_found_and_nothing_when_it_found_nothing() {
+    let enter = |search: &str| {
+        let (ctx, mut s) = shell();
+        s.opts.search_focus = true;
+        frame(&ctx, &mut s, vec![]);
+        s.opts.search = search.into();
+        words(&ctx, &mut s);
+        frame(&ctx, &mut s, vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+        s
+    };
+    assert!(matches!(&enter("10k 0603").tool, Tool::PlacePart { part, .. } if part == "RES-0603"));
+    assert!(!matches!(enter("nothing is called this").tool, Tool::PlacePart { .. }));
+}

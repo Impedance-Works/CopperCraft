@@ -22,7 +22,7 @@ enum Kind {
 fn value_kind(g: &Generic) -> Option<Kind> {
     match g.name.as_str() {
         "Resistor" => Some(Kind::Resistance),
-        "Capacitor" => Some(Kind::Capacitance),
+        "Capacitor" | "Capacitor, polarised" => Some(Kind::Capacitance),
         "Inductor" => Some(Kind::Inductance),
         "LED" => Some(Kind::Colour),
         _ => None,
@@ -58,7 +58,11 @@ fn numeric_value(kind: Kind, word: &str) -> bool {
         Kind::Inductance => 'h',
         Kind::Colour => return false,
     };
-    mpn::parse_value(word, unit).is_some_and(|v| v.is_finite())
+    // 4k7 and 0R005 are values, but 1n4148 and 2n7002 are diodes and transistors.
+    let after = word.trim_end_matches(|c: char| !c.is_ascii_digit()).rsplit(|c: char| !c.is_ascii_digit()).next().map_or(0, str::len);
+    let infix = word.trim_end_matches(|c: char| !c.is_ascii_digit()).contains(|c: char| c.is_alphabetic());
+    let most = if matches!(kind, Kind::Resistance) { 3 } else { 2 };
+    (!infix || after <= most) && mpn::parse_value(word, unit).is_some_and(|v| v.is_finite())
 }
 
 fn names(g: &Generic, word: &str) -> bool {
@@ -77,7 +81,7 @@ fn spec_word(word: &str) -> bool {
 
 fn token_value(g: &Generic, kind: Kind, tokens: &[&str], lower: &[String], i: usize) -> Option<String> {
     match kind {
-        Kind::Colour => if mpn::is_led_colour(&lower[i]) { Some(tokens[i].to_string()) } else { None },
+        Kind::Colour => mpn::is_led_colour(&lower[i]).then(|| tokens[i].to_string()),
         _ => {
             if !numeric_value(kind, tokens[i]) {
                 return None;
@@ -89,6 +93,13 @@ fn token_value(g: &Generic, kind: Kind, tokens: &[&str], lower: &[String], i: us
             Some(tokens[i].to_string())
         }
     }
+}
+
+/// What `query` names for `g`; nothing when it does not fit or names no package and no value.
+pub fn named(g: &'static Generic, query: &str) -> Option<Found> {
+    let tokens: Vec<&str> = query.split_whitespace().collect();
+    let lower: Vec<String> = tokens.iter().map(|t| t.to_lowercase()).collect();
+    one(g, &tokens, &lower).filter(|f| f.package.is_some() || f.value.is_some())
 }
 
 fn one(g: &'static Generic, tokens: &[&str], lower: &[String]) -> Option<Found> {
