@@ -393,9 +393,9 @@ fn a_hidden_layer_does_not_pull_a_route_to_it() {
 /// Run `f` with Snap To Objects on or off, then back as it was.
 fn with_snap_objects(on: bool, f: impl FnOnce()) {
     let snap = super::super::board_props::snap();
-    super::super::board_props::TEST_SNAP.set(Some(super::super::board_props::Snap { objects: on, ..snap }));
+    super::super::board_props::SNAP_ONLY.set(Some(super::super::board_props::Snap { objects: on, ..snap }));
     f();
-    super::super::board_props::TEST_SNAP.set(None);
+    super::super::board_props::SNAP_ONLY.set(None);
 }
 
 fn said_no_copper(s: &Shell) -> bool {
