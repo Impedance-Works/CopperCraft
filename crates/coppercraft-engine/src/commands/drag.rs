@@ -438,7 +438,9 @@ fn drag_all(s: &mut Session, items: &[Sel], d: Point) -> Result<serde_json::Valu
             }
         }
     }
-    let selected = |board: usize, id: Id| items.contains(&Sel::Board { board, id: id.0 });
+    // Asked for every item of the board, so not searched for in `items` each time.
+    let picked: std::collections::HashSet<(usize, u64)> = items.iter().filter_map(|i| if let Sel::Board { board, id } = *i { Some((board, id)) } else { None }).collect();
+    let selected = |board: usize, id: Id| picked.contains(&(board, id.0));
     let one_via = super::drag_via::Before::of(s, items);
     // A via in a moved pad of its own net goes with it, and so does what ends on the via.
     let mut carried: Vec<(usize, Id)> = vec![];
@@ -502,29 +504,47 @@ fn drag_all(s: &mut Session, items: &[Sel], d: Point) -> Result<serde_json::Valu
             };
             stays.extend(ends.into_iter().filter(|&q| !goes(layer, item.net, q)).map(|q| (item.net, layer, q)));
         }
-        let mut joins: Vec<(Option<pcb::NetId>, pcb::Layer, Point, Point, i64)> = vec![];
         // Ends of picked tracks on copper that stays get a piece across to where they went.
-        let unpicked: Vec<_> = b.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Track { .. } | pcb::Kind::Arc { .. }) && !selected(*bi, i.id) && !carried.contains(&(*bi, i.id))).collect();
+        let mut ends = vec![];
         for (_, (net, layer, (from, to), _, width)) in taken_along.iter().filter(|t| t.0 == *bi) {
-            let (net, layer, width) = (*net, *layer, *width);
-            for q in [*from, *to] {
-                if q + d == q {
-                    continue;
-                }
-                let port = lands.iter().any(|p| p.reaches(layer, net) && p.holds(layer, net, q));
-                let held = unpicked.iter().filter(|i| same_net(i.net, net)).any(|i| {
-                    let end_goes = |e: Point| e.distance(q) <= TOUCH as f64 && goes(layer, net, e);
-                    match &i.kind {
-                        pcb::Kind::Track { layer: l, a, b, .. } if *l == layer => on_segment(q, (*a, *b)) && !end_goes(*a) && !end_goes(*b),
-                        pcb::Kind::Arc { layer: l, arc, .. } if *l == layer => on_arc(arc, q) && !end_goes(arc.start_point()) && !end_goes(arc.end_point()),
-                        _ => false,
-                    }
-                });
-                if (port || held) && !joins.iter().any(|j| j.0 == net && j.1 == layer && j.2 == q && j.3 == q + d) {
-                    joins.push((net, layer, q, q + d, width));
-                }
+            ends.extend([*from, *to].into_iter().filter(|&q| q + d != q).map(|q| (*net, *layer, q, *width)));
+        }
+        // By x, so each piece of copper is held only against the ends it can reach.
+        let mut by_x: Vec<usize> = (0..ends.len()).collect();
+        by_x.sort_by_key(|&e| ends[e].2.x);
+        let within = |lo: i64, hi: i64| {
+            let from = by_x.partition_point(|&e| ends[e].2.x < lo);
+            let to = from + by_x[from..].partition_point(|&e| ends[e].2.x <= hi);
+            by_x[from..to].iter().copied()
+        };
+        let mut joined = vec![false; ends.len()];
+        for p in &lands {
+            for e in within(p.at.x - p.reach, p.at.x + p.reach) {
+                let (net, layer, q, _) = ends[e];
+                joined[e] |= p.holds(layer, net, q);
             }
         }
+        for i in b.items.iter().filter(|i| !selected(*bi, i.id) && !carried.contains(&(*bi, i.id))) {
+            let (lo, hi) = match &i.kind {
+                pcb::Kind::Track { a, b, .. } => (a.x.min(b.x), a.x.max(b.x)),
+                pcb::Kind::Arc { arc, .. } => (arc.centre.x - arc.radius, arc.centre.x + arc.radius),
+                _ => continue,
+            };
+            for e in within(lo - TOUCH, hi + TOUCH) {
+                let (net, layer, q, _) = ends[e];
+                if joined[e] || !same_net(i.net, net) {
+                    continue;
+                }
+                let end_goes = |e: Point| e.distance(q) <= TOUCH as f64 && goes(layer, net, e);
+                joined[e] = match &i.kind {
+                    pcb::Kind::Track { layer: l, a, b, .. } if *l == layer => on_segment(q, (*a, *b)) && !end_goes(*a) && !end_goes(*b),
+                    pcb::Kind::Arc { layer: l, arc, .. } if *l == layer => on_arc(arc, q) && !end_goes(arc.start_point()) && !end_goes(arc.end_point()),
+                    _ => false,
+                };
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut joins: Vec<_> = ends.iter().zip(joined).filter(|&(&(net, layer, q, _), joined)| joined && seen.insert((net, layer, q.x, q.y))).map(|(&(net, layer, q, width), _)| (net, layer, q, q + d, width)).collect();
         // Tracks that moved or bent: where each was and the path it takes now.
         let mut bent: Vec<_> = taken_along.iter().filter(|t| t.0 == *bi).map(|t| t.1.clone()).collect();
         for item in &mut board_mut(s, *bi)?.items {
