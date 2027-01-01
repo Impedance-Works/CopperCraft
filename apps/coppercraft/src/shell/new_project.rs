@@ -112,6 +112,12 @@ fn steps(name: &str, template: bool) -> Value {
     v
 }
 
+fn creates(parent: &str, name: &str) -> (String, String) {
+    let path = Path::new(parent).join(name.trim());
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
+    (format!("Creates {}", super::export_window::short_path(&path, home.as_deref())), path.display().to_string())
+}
+
 /// Make `dir`, build the project in it, save `<name>.ccprj` and start version control.
 /// Returns the session, the project file and a note if version control could not start.
 pub(super) fn create(name: &str, dir: &Path, template: bool, sheet: &SheetStyle) -> Result<(Session, PathBuf, Option<String>), String> {
@@ -192,7 +198,7 @@ impl Shell {
         let t = solidcraft_theme::Tokens::get();
         let d = &mut self.np;
         use crate::shell::dialog::{button, field, main_button, Part, Popup, Size};
-        let shown = Popup { id: "new-project", title: "New Project", subtitle: "", size: Size::Medium }.show_modal(ctx, |ui, part| match part {
+        let shown = Popup { id: "new-project", title: "New Project", subtitle: "", size: Size::Medium }.show_blocking(ctx, |ui, part| match part {
             Part::Body => {
                 egui::Grid::new("np-grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                     ui.label("Name");
@@ -213,7 +219,11 @@ impl Shell {
                     });
                     ui.end_row();
                     ui.label("");
-                    ui.label(RichText::new(format!("Creates {}", Path::new(&d.parent).join(d.name.trim()).display())).color(t.form_dim).small());
+                    let (shown, full) = creates(&d.parent, &d.name);
+                    ui.allocate_ui_with_layout(egui::vec2(420.0, 0.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.set_width(420.0);
+                        ui.add(egui::Label::new(RichText::new(shown).color(t.form_dim).small()).truncate()).on_hover_text(full);
+                    });
                     ui.end_row();
                 });
                 ui.add_space(10.0);
@@ -310,6 +320,57 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn dialog_frame(ctx: &egui::Context, s: &mut Shell, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
+        super::super::popout::fake::pass(ctx, events, |ui| s.new_project_dialog(ui.ctx())).0
+    }
+
+    #[test]
+    fn a_long_project_path_shortens_in_the_middle_within_the_field() {
+        let long = Path::new("start").join("x".repeat(120)).join("Boards");
+        let (short, full) = creates(&long.display().to_string(), "Board1");
+        let target = Path::new("Boards").join("Board1").display().to_string();
+        assert!(short.starts_with("Creates start") && short.contains("...") && short.ends_with(&target), "{short}");
+        assert_eq!(full, long.join("Board1").display().to_string());
+        let ctx = super::super::popout::fake::context();
+        let mut s = Shell::new(&ctx, None);
+        s.np_show();
+        s.np.name = "Board1".into();
+        s.np.parent = long.display().to_string();
+        dialog_frame(&ctx, &mut s, vec![]);
+        let texts = dialog_frame(&ctx, &mut s, vec![]);
+        let (text, rect) = texts.iter().find(|t| t.0.starts_with("Creates ")).expect("the Creates preview");
+        assert_eq!(text, &short);
+        assert!(rect.width() <= 421.0, "the preview stays inside the field: {}", rect.width());
+    }
+
+    #[test]
+    fn a_click_outside_keeps_the_new_project_fields_and_escape_and_cancel_close_it() {
+        use super::super::popout::fake;
+        let ctx = fake::context();
+        let mut s = Shell::new(&ctx, None);
+        s.np_show();
+        s.np.name = "My Board".into();
+        s.np.parent = "somewhere".into();
+        dialog_frame(&ctx, &mut s, vec![]);
+        dialog_frame(&ctx, &mut s, vec![]);
+        for events in fake::click(egui::pos2(10.0, 10.0)) {
+            dialog_frame(&ctx, &mut s, events);
+        }
+        assert!(s.np.open, "a click beside the dialog leaves it open");
+        assert_eq!((s.np.name.as_str(), s.np.parent.as_str()), ("My Board", "somewhere"));
+        let esc = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        dialog_frame(&ctx, &mut s, vec![esc]);
+        assert!(!s.np.open, "Escape still closes it");
+        s.np_show();
+        dialog_frame(&ctx, &mut s, vec![]);
+        let seen = dialog_frame(&ctx, &mut s, vec![]);
+        let cancel = seen.iter().find(|t| t.0 == "Cancel").expect("the Cancel button").1.center();
+        for events in fake::click(cancel) {
+            dialog_frame(&ctx, &mut s, events);
+        }
+        assert!(!s.np.open, "Cancel still closes it");
+    }
 
     #[test]
     fn the_new_project_folder_is_absolute_without_home() {
