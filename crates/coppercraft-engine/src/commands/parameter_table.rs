@@ -48,7 +48,19 @@ cmd!(SCH_PARAMS_TABLE, "sch.parameters.table", "Parameter Table", "The Parameter
         if let Some(i) = a.sheet.filter(|&i| i >= s.project.sheets.len()) {
             return Err(Error::Refused(format!("no sheet {i} (the project has {} sheets)", s.project.sheets.len())));
         }
-        let only: Option<Vec<(usize, u64)>> = a.only.map(|l| l.iter().filter_map(|o| Some((o["sheet"].as_u64()? as usize, o["id"].as_u64()?))).collect());
+        let only: Option<Vec<(usize, u64)>> = match &a.only {
+            None => None,
+            Some(entries) => {
+                let mut parsed = Vec::with_capacity(entries.len());
+                for entry in entries {
+                    let need = |k: &str| entry.get(k).and_then(Value::as_u64).ok_or_else(|| {
+                        Error::Refused(format!("`only` entry {entry} needs a numeric `{k}`: give each entry {{\"sheet\": <number>, \"id\": <number>}}"))
+                    });
+                    parsed.push((need("sheet")? as usize, need("id")?));
+                }
+                Some(parsed)
+            }
+        };
         let mut columns: Vec<String> = vec![];
         let mut rows: Vec<Value> = vec![];
         let mut seen_units: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -173,6 +185,21 @@ mod tests {
         assert_eq!(one["rows"].as_array().unwrap().len(), 2);
         let some = s.run("sch.parameters.table", json!({"only": [{"sheet": 0, "id": t["rows"][0]["id"]}]})).unwrap();
         assert_eq!(some["rows"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_malformed_only_entry_is_refused() {
+        let mut s = parts(3);
+        let t = s.run("sch.parameters.table", json!({})).unwrap();
+        let first = t["rows"][0].clone();
+        let ok = s.run("sch.parameters.table", json!({"only": [{"sheet": first["sheet"], "id": first["id"]}]})).unwrap();
+        assert_eq!(ok["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(ok["rows"][0]["id"], first["id"]);
+        assert_eq!(s.run("sch.parameters.table", json!({"only": []})).unwrap()["rows"].as_array().unwrap().len(), 0);
+        for bad in [json!({"sheet": 0, "id": "3"}), json!({"sheet": 0}), json!("bad"), json!({"sheet": -1, "id": 3})] {
+            let e = s.run("sch.parameters.table", json!({"only": [bad]})).unwrap_err().to_string();
+            assert!(e.contains("only") && e.contains("entry"), "{e}");
+        }
     }
 
     #[test]

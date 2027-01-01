@@ -288,8 +288,11 @@ fn an_unchecked_part_without_a_link_is_sent_as_not_verified() {
     assert!(c["warnings"].to_string().contains("no datasheet link") && c["left_out"].to_string().contains("sent as not verified"), "{c}");
     w.send(&["ZZ-SENSOR", "ZZ-LOCAL"]).unwrap();
     let sent = cclib::parse(&sh(&w.bare, &["cat-file", "blob", "main:parts.cclib"])).unwrap();
+    let ids: Vec<_> = sent.iter().map(|p| p.id.as_str()).collect();
+    assert!(ids.contains(&"ZZ-SENSOR") && ids.contains(&"ZZ-LOCAL"), "{ids:?}");
     assert!(sent.iter().filter(|p| p.id.starts_with("ZZ-")).all(|p| p.verified.is_none() && p.datasheet_rev.is_empty()));
     assert!(sent.iter().find(|p| p.id == "ZZ-SENSOR").unwrap().datasheet.is_empty());
+    assert!(sent.iter().find(|p| p.id == "ZZ-LOCAL").unwrap().verified.is_none());
 }
 
 #[test]

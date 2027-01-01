@@ -351,10 +351,7 @@ impl Cx<'_> {
             [] => None,
             [KeptOut::Copper] => Some((RegionKind::Cutout, vec![])),
             all if all.len() == 5 => Some((RegionKind::KeepOut, vec![])),
-            _ => {
-                self.notes.note("a rule area that allows some kinds of copper is checked here as a keepout for all of them", who);
-                Some((RegionKind::KeepOut, kinds))
-            }
+            _ => Some((RegionKind::KeepOut, kinds)),
         }
     }
 }

@@ -3,7 +3,6 @@
 # when nothing is, so bare X (mirror) and the X,A chord can both exist. PCB G is a chord prefix (G,G sets the
 # snap grid), so the grid menu has no bare G here.
 
-
 [[bind]]
 keys = "P,W"
 command = "sch.place.wire"
@@ -268,8 +267,6 @@ keys = "Ctrl+F"
 command = "edit.find"
 context = "schematic"
 
-# Added with the shell's menus (Altium defaults).
-
 [[bind]]
 keys = "P,R"
 command = "sch.place.port"
@@ -371,8 +368,6 @@ command = "edit.find_similar"
 [[bind]]
 keys = "Shift+C"
 command = "edit.clear_filter"
-
-# Added by the shortcut completion pass (Altium defaults).
 
 [[bind]]
 keys = "Ctrl+C"

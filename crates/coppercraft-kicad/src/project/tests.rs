@@ -45,6 +45,57 @@ fn refused(files: &[(&str, &str)], what: &[&str]) {
     assert!(what.iter().all(|w| e.contains(w)), "{e}");
 }
 
+fn sparse(path: &std::path::Path) {
+    let file = std::fs::File::create(path).unwrap();
+    file.set_len(crate::util::MAX_FILE_BYTES + 1).unwrap();
+}
+
+#[test]
+fn files_over_the_size_limit_are_refused_before_reading() {
+    let d = dir();
+    let board = d.join("b.kicad_pcb");
+    sparse(&board);
+    let e = import_project(&board).unwrap_err();
+    assert!(e.contains("b.kicad_pcb") && e.contains(&(crate::util::MAX_FILE_BYTES + 1).to_string()) && e.contains("limit") && e.contains("import again"), "{e}");
+    let board = d.join("p.kicad_pcb");
+    sparse(&board);
+    sparse(&d.join("p.kicad_pro"));
+    let e = import_project(&board).unwrap_err();
+    assert!(e.contains("p.kicad_pro") && e.contains("too large") && e.contains(&format!("{} bytes", crate::util::MAX_FILE_BYTES)), "{e}");
+    let sheet = d.join("s.kicad_sch");
+    sparse(&sheet);
+    let e = import_project(&sheet).unwrap_err();
+    assert!(e.contains("s.kicad_sch") && e.contains("too large"), "{e}");
+    std::fs::remove_dir_all(&d).ok();
+}
+
+#[test]
+fn rules_nested_sheets_and_project_folders_respect_the_size_limit() {
+    let d = dir();
+    let pcb = d.join("b.kicad_pcb");
+    std::fs::write(&pcb, board(20_260_206, "")).unwrap();
+    sparse(&d.join("b.kicad_dru"));
+    let e = import_project(&pcb).unwrap_err();
+    assert!(e.contains("b.kicad_dru") && e.contains("limit") && e.contains("import again"), "{e}");
+    std::fs::remove_file(d.join("b.kicad_dru")).unwrap();
+    let sub = d.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    sparse(&sub.join("child.kicad_sch"));
+    let top = r#"(kicad_sch (version 20260306) (generator "test") (uuid "00000000-0000-4000-8000-000000000001") (paper "A4")
+      (sheet (at 10 10) (size 5 5) (uuid "00000000-0000-4000-8000-000000000002")
+        (property "Sheetname" "Child")
+        (property "Sheetfile" "sub/child.kicad_sch")))"#;
+    std::fs::write(d.join("b.kicad_sch"), top).unwrap();
+    let e = import_project(&pcb).unwrap_err();
+    assert!(e.contains("child.kicad_sch") && e.contains("limit") && e.contains("import again"), "{e}");
+    std::fs::remove_file(&pcb).unwrap();
+    sparse(&pcb);
+    std::fs::write(d.join("b.kicad_pro"), "{}").unwrap();
+    let e = import_project(&d).unwrap_err();
+    assert!(e.contains("b.kicad_pcb") && e.contains("limit"), "{e}");
+    std::fs::remove_dir_all(&d).ok();
+}
+
 #[test]
 fn versions_are_told_apart() {
     refused(&[("b.kicad_pcb", &board(20_221_018, ""))], &["b.kicad_pcb", "KiCad 7 or older", "open it in KiCad 10, save it"]);

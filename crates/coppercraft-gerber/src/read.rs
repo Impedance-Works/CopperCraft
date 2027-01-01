@@ -511,6 +511,7 @@ struct Gb<'a> {
     at: Point,
     mode: u8,
     single_quadrant: bool,
+    incremental: bool,
     region: Option<Vec<Vec<Point>>>,
     clear: bool,
     objs: Vec<Obj>,
@@ -741,7 +742,11 @@ impl Gb<'_> {
                     }
                     74 => self.single_quadrant = true,
                     75 => self.single_quadrant = false,
-                    54 | 55 | 70 | 71 | 90 | 91 => {}
+                    54 | 55 => {}
+                    70 => self.set_units(true),
+                    71 => self.set_units(false),
+                    90 => self.incremental = false,
+                    91 => self.incremental = true,
                     _ => self.skipped += 1,
                 },
                 b'X' => x = Some(self.coord(num)),
@@ -766,7 +771,11 @@ impl Gb<'_> {
             self.cur_ap = Some(d);
             return;
         }
-        let to = pt(x.unwrap_or(self.at.x), y.unwrap_or(self.at.y));
+        let to = if self.incremental {
+            pt(self.at.x + x.unwrap_or(0), self.at.y + y.unwrap_or(0))
+        } else {
+            pt(x.unwrap_or(self.at.x), y.unwrap_or(self.at.y))
+        };
         let from = self.at;
         match d {
             1 => {
@@ -903,6 +912,7 @@ fn gerber(text: &str, x2: Option<&mut X2>) -> (Vec<Obj>, String, usize) {
         at: Point::ZERO,
         mode: 1,
         single_quadrant: false,
+        incremental: false,
         region: None,
         clear: false,
         objs: Vec::new(),
@@ -1187,6 +1197,21 @@ mod tests {
     }
 
     #[test]
+    fn legacy_gerber_unit_and_incremental_codes_are_respected() {
+        let g = "%FSLAX24Y24*%G70*%ADD10C,0.01*%D10*X10000Y0D03*G71*X10000Y0D03*M02*";
+        let l = read_text("old.gbr", g);
+        assert_eq!(l.skipped, 0);
+        assert_eq!(l.objs, vec![
+            Obj { geom: Geom::Disc { at: pt(mm(25.4), 0), d: 254_000 }, clear: false },
+            Obj { geom: Geom::Disc { at: pt(mm(1.0), 0), d: 10_000 }, clear: false },
+        ]);
+        let g = "%FSLAX46Y46*%%MOMM*%%ADD10C,0.1*%G91*D10*X1000000Y0D02*X1000000Y0D01*M02*";
+        let l = read_text("old.gbr", g);
+        assert_eq!(l.skipped, 0);
+        assert_eq!(l.objs, vec![Obj { geom: Geom::Stroke { width: mm(0.1), pts: vec![pt(mm(1.0), 0), pt(mm(2.0), 0)] }, clear: false }]);
+    }
+
+    #[test]
     fn protel_and_kicad_inner_copper_names_are_recognised() {
         let g = "%FSLAX46Y46*%%MOMM*%%ADD10C,0.25*%D10*X0Y0D03*M02*";
         for n in 1..=9 {
@@ -1288,7 +1313,7 @@ mod tests {
 
     #[test]
     fn a_huge_drill_decimal_count_is_capped() {
-        let line = format!("METRIC,LZ,000.{}", "0".repeat(300));
+        let line = format!("METRIC,LZ,000.{}", "0".repeat(400));
         let d = format!("M48\n{line}\nT1C0.5\n%\nT1\nX1000Y1000\nM30\n");
         let l = read_text("x.drl", &d);
         assert_eq!(l.objs, vec![Obj { geom: Geom::Disc { at: pt(100_000_000, 100_000_000), d: 500_000 }, clear: false }]);

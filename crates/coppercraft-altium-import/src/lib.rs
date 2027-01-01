@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 mod erc_levels;
 pub mod impedance;
+pub mod kept;
 mod keepout;
 pub mod library;
 mod mask;
@@ -26,14 +27,30 @@ mod tuning;
 mod variants;
 mod wrapped;
 
-pub use pcb::{ISLANDS_REV, OWN_REV, board};
+pub use pcb::{DIMENSION_REV, ISLANDS_REV, OWN_REV, board};
 pub use tuning::TUNING_REV;
 pub use sch::sheet;
+
+/// `data` made smaller, for [`unpack`].
+pub fn pack(data: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut z = flate2::write::ZlibEncoder::new(vec![], flate2::Compression::fast());
+    // Neither fails, as they write to memory.
+    _ = z.write_all(data);
+    z.finish().unwrap_or_default()
+}
+
+/// What [`pack`] made smaller, or None when it is not whole.
+pub fn unpack(data: &[u8]) -> Option<Vec<u8>> {
+    coppercraft_altium::read_unpacked(flate2::read::ZlibDecoder::new(data), "", 4 << 30).ok()
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("{path}: {msg}")]
     Read { path: String, msg: String },
+    #[error("{} is a folder the Altium originals are in (nothing was written); choose another folder", .0.display())]
+    Kept(PathBuf),
     #[error("{0} is not an Altium design (give a .PrjPcb, .SchDoc or .PcbDoc)")]
     NotAltium(String),
     #[error("{0} is not an Altium library or design (give a .SchLib, .PcbLib, .IntLib, .SchDoc, .PcbDoc or .PrjPcb)")]
@@ -56,6 +73,8 @@ pub enum Error {
     LayerCount { board: String, now: usize, file: String, was: usize },
     #[error("{layer} is a signal layer on board {board} and an internal plane in {file}: writing back keeps the original's layers, and Altium would read copper drawn there as gaps in the plane (nothing was written); make {layer} a plane again (pcb.stackup.layer), or to keep it write new Altium files instead: run export.altium with \"new_files\": true")]
     PlaneMadeSignal { board: String, layer: String, file: String },
+    #[error("{0} would not be in the Altium files, though the design here has it and it was not deleted (nothing was written). This is a fault in CopperCraft and not in your design: save the project and report it. To get Altium files until it is fixed, write new ones: run export.altium with \"new_files\": true")]
+    Missing(String),
 }
 
 /// An imported project, and what could not be brought across.
@@ -121,8 +140,8 @@ pub fn board_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
         pcb::SPLIT_REV => split_plane(fresh).or_else(|| high_mechanical(fresh)).or_else(|| tenting_rule(fresh)),
         pcb::PADS_REV => removed_pads(fresh).or_else(|| boxed_text(fresh)),
         // A comparison gives the pours and tracks of an older import what was not read, and it the
-        // tuning patterns.
-        pcb::ISLANDS_REV | pcb::OWN_REV | TUNING_REV => None,
+        // tuning patterns and dimensions.
+        pcb::ISLANDS_REV | pcb::OWN_REV | TUNING_REV | pcb::DIMENSION_REV => None,
         _ => Some(OTHERWISE.into()),
     })
 }
@@ -238,15 +257,16 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Imported".into());
     let mut out = Imported { project: Project::new(&stem), ..Imported::default() };
     let (mut file, mut unique_ids) = (None, std::collections::BTreeMap::new());
-    // The file with the symbols of the alternate parts goes with the project file.
-    let mut symbols = None;
+    // The file with the symbols of the alternate parts goes with the project file, and those with the
+    // signals of the harnesses with their sheets. One outside the project's folder has no copy.
+    let mut beside = vec![];
     let docs: Vec<PathBuf> = match ext(path).as_str() {
         "prjpcb" => {
             let text = std::fs::read(path).map_err(|e| Error::Read { path: path.display().to_string(), msg: e.to_string() })?;
             let prj = prj::Prj::parse(&String::from_utf8_lossy(&text));
             prj.apply(&mut out.project);
             unique_ids = prj.unique_ids();
-            symbols = writeback::alternates_beside(path, &text);
+            beside.extend(writeback::alternates_beside(path, &text));
             out.warnings.extend(prj.scope_warning(&out.project));
             out.warnings.extend(prj.alternate_warning(&out.project));
             out.warnings.extend(prj.misplaced_warning());
@@ -257,6 +277,7 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
                 match ext(&p).as_str() {
                     "schdoc" | "pcbdoc" if p.is_file() => docs.push(p),
                     "schdoc" | "pcbdoc" => out.warnings.push(format!("{} is listed in the project but was not found", file_name(&p))),
+                    "harness" if p.is_file() && !coppercraft_model::altium_link::outside(&d.replace('\\', "/")) => beside.push(p),
                     _ => {}
                 }
             }
@@ -270,7 +291,7 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
         _ => return Err(Error::NotAltium(file_name(path))),
     };
     let mut linked = docs.clone();
-    linked.extend(symbols);
+    linked.extend(beside);
     out.project.altium = Some(coppercraft_model::AltiumLink::now(path, &linked));
     // COPPERCRAFT_TIMING: how long reading and mapping each kind of document took, in total.
     let timing = std::env::var_os("COPPERCRAFT_TIMING").is_some_and(|v| !v.is_empty() && v != "0");
@@ -328,6 +349,8 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
     out.warnings.extend(other_channel_names(&design, &out.project.boards));
     // The words of a text come from the whole project.
     out.warnings.extend((0..out.project.boards.len()).filter_map(|i| wrapped::warning(&out.project, i)));
+    let design = coppercraft_connect::channels::expand(&sheets);
+    out.project.net_names = coppercraft_connect::board_names::find(&design, &out.project.boards);
     let unmatched = coppercraft_connect::variants::resolve(&mut out.project, &unique_ids);
     out.warnings.extend(unmatched.into_iter().map(|(v, n)| format!("variant {v} names {n}, which is no part of the design: that entry is kept and applies to nothing")));
     if !unsure.is_empty() {

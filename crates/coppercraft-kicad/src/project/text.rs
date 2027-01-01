@@ -21,13 +21,14 @@ const RAISED: [f64; 3] = [-0.04, 0.05, 0.13];
 
 /// From the point of a text to the corner of its letters nearest to it, across and up: for a text
 /// that starts above its point (`up` 1) or ends below it (-1).
-pub(crate) fn inset(height: i64, stroke: i64, up: i64) -> Point {
-    pt((height as f64 * INDENT).round() as i64 + stroke, (height as f64 * RAISED[(up + 1) as usize]).round() as i64)
+pub(crate) fn inset(height: i64, width: i64, stroke: i64, up: i64) -> Point {
+    pt((width as f64 * INDENT).round() as i64 + stroke, (height as f64 * RAISED[(up + 1) as usize]).round() as i64)
 }
 
 /// How a text is set: its `(effects ..)`.
 pub(super) struct Style {
     pub height: i64,
+    pub width: i64,
     stroke: i64,
     pub font: TextFont,
     /// -1 left, 0 centred, 1 right.
@@ -44,7 +45,10 @@ pub(super) fn yes(n: &Node, name: &str) -> bool {
 pub(super) fn style(n: &Node) -> Style {
     let e = n.find("effects");
     let font = e.and_then(|e| e.find("font"));
-    let height = font.and_then(|f| f.find("size")).map_or(1.0, |s| num(s, 0));
+    let size = font.and_then(|f| f.find("size"));
+    let height = size.map_or(1.0, |s| num(s, 0));
+    let wide = size.map_or(height, |s| if s.arg(1).is_some() { num(s, 1) } else { height });
+    let width = if wide > 0.0 { wide } else { height };
     let bold = font.is_some_and(|f| yes(f, "bold"));
     let stroke = font.and_then(|f| child_text(f, "thickness")).and_then(|t| t.parse::<f64>().ok()).filter(|t| *t > 0.0).unwrap_or(height * if bold { 0.2 } else { 0.15 });
     let justify = e.and_then(|e| e.find("justify"));
@@ -52,6 +56,7 @@ pub(super) fn style(n: &Node) -> Style {
     let face = font.and_then(|f| child_text(f, "face")).filter(|f| !f.is_empty());
     Style {
         height: mm(height),
+        width: mm(width),
         stroke: mm(stroke),
         font: face.map_or(TextFont::Stroke, |family| TextFont::TrueType { family: family.into(), bold, italic: font.is_some_and(|f| yes(f, "italic")) }),
         across: i64::from(has("right")) - i64::from(has("left")),
@@ -175,7 +180,7 @@ impl Cx<'_> {
     pub(super) fn lines(&mut self, lines: &[&str], s: &Style, (anchor, angle): (Point, f64), shown: Option<&str>, (frame, layer): (&Frame, Layer), uuid: &str) -> Vec<Item> {
         let pitch = (s.height as f64 * LINE_PITCH).round() as i64;
         let below = pitch * (lines.len() as i64 - 1);
-        let Point { x: indent, y: raised } = inset(s.height, s.stroke, s.up);
+        let Point { x: indent, y: raised } = inset(s.height, s.width, s.stroke, s.up);
         let base = match s.up {
             1 => below,
             0 => (below - s.height) / 2,
@@ -186,7 +191,7 @@ impl Cx<'_> {
         let local = if frame.place.mirror { turn - angle } else { angle - turn };
         let mut out = vec![];
         for (i, line) in lines.iter().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
-            let width = stroke_font::width(shown.unwrap_or(line), s.height);
+            let width = stroke_font::width_spaced(shown.unwrap_or(line), s.width, false);
             let along = (-width * (s.across + 1) / 2 - s.across * indent) * if s.mirror { -1 } else { 1 };
             let at: Point = anchor + pt(along, base - pitch * i as i64).rotated(angle);
             let t = Text {
@@ -194,6 +199,7 @@ impl Cx<'_> {
                 at: frame.place.unapply(at),
                 text: (*line).to_string(),
                 height: s.height,
+                width: (s.width != s.height).then_some(s.width),
                 stroke: s.stroke,
                 angle: local.rem_euclid(360.0),
                 mirror,

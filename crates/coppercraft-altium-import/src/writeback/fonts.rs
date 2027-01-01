@@ -14,7 +14,7 @@ const CELL: [&str; 4] = ["SIZE", "ROTATION", "UNDERLINE", "STRIKEOUT"];
 /// is like entry `like` in the rest. An entry whose name maps to the same family keeps its name
 /// (an Arial text made bold stays Arial). With no matching entry the table gains one. The
 /// schematic default is Altium's Times New Roman.
-fn entry(doc: &mut SchDoc, like: i64, height: Option<i64>, face: &TextFont) -> Result<i64, &'static str> {
+pub(super) fn entry(doc: &mut SchDoc, like: i64, height: Option<i64>, face: &TextFont) -> Result<i64, &'static str> {
     let sheet = doc.objects().first().filter(|r| r.kind() == Some(T::Sheet) && r.is_text()).ok_or(NO_TABLE)?;
     let count = sheet.count("FONTIDCOUNT");
     let like = like.clamp(1, count.max(1));

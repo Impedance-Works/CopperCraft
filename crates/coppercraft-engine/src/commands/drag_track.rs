@@ -456,7 +456,7 @@ fn blocker(b: &pcb::Board, s: &[Slide], plans: &[Plan], room: &mut Option<copper
         let (room, like) = (room.as_ref()?, b.items[s.i].id);
         let narrowed = |half| {
             let (was, now) = copper(false);
-            room.narrowed(like, (&was, &now), &gone, half, rounding)
+            room.narrowed(like, (&was, &now), &gone, half, (0.0, rounding))
         };
         let half = half(own, b.items[s.i].net).and_then(narrowed).map(Some);
         half.or_else(|| room.blocker(like, &was, &now, &gone, (check == Check::Fixed).then_some(&nets[..]))).map(Stop::Item)
@@ -575,7 +575,7 @@ pub(super) fn drag_tracks(s: &mut Session, board: usize, what: Dragging, lands: 
                     None => (*a, *b) = (to[0], to[1]),
                 }
                 // A track that has shrunk to nothing joins nothing.
-                if whole.is_some() && a == b {
+                if a == b {
                     gone.push(items[j].id);
                 }
             }

@@ -11,7 +11,7 @@ pub(super) fn component(v: &mut View, c: &sch::Component, labels: (sch::LabelPla
         match s {
             // The designator and comment are placed by `sch::component_labels`, clear of the pins.
             sch::Shape::Text(t) if t.text.contains(".Designator") => {}
-            sch::Shape::Text(t) => v.text_in(&t.font, &t.text, f(t.at), look::text_height(t.size), t.angle + c.placement.rotation, anchor(t.justify), thin, DESIGNATOR),
+            sch::Shape::Text(t) => v.text_in(&t.font, &t.text, f(t.at), look::text_height(t.size), t.angle + c.placement.rotation, sch::justify_anchor(t.justify), thin, DESIGNATOR),
             _ => shape(v, s, &f),
         }
     }
@@ -85,12 +85,7 @@ fn shape(v: &mut View, s: &sch::Shape, f: &dyn Fn(Point) -> Point) {
             v.polyline(&pts, w, SYMBOL_LINE, 255, false);
         }
         sch::Shape::Ellipse { centre, radius, width, filled } => {
-            let pts: Vec<Point> = (0..32)
-                .map(|i| {
-                    let t = f64::from(i) / 32.0 * std::f64::consts::TAU;
-                    f(*centre + pt((radius.x as f64 * t.cos()) as Coord, (radius.y as f64 * t.sin()) as Coord))
-                })
-                .collect();
+            let pts: Vec<Point> = ellipse(*centre, *radius).into_iter().map(f).collect();
             if *filled {
                 v.fill(&[&pts], BODY_FILL, 255);
             }
@@ -101,8 +96,8 @@ fn shape(v: &mut View, s: &sch::Shape, f: &dyn Fn(Point) -> Point) {
     }
 }
 
-/// A drawing shape on a sheet: outlines in blue, closed shapes filled pale only when `filled`
-/// (a symbol's shapes use the body colours instead).
+/// A drawing shape on a sheet: outlines in blue, closed shapes filled pale when `filled`, or in
+/// the item's fill colour when its style sets one (a symbol's shapes use the body colours instead).
 pub(super) fn sheet_shape(v: &mut View, s: &sch::Shape, params: &[coppercraft_model::Param]) {
     let w = |v: &View, width: Coord| v.len(width.max(THIN)).max(v.px(1.0));
     let (ring, width, filled): (Vec<Point>, Coord, bool) = match s {
@@ -114,7 +109,7 @@ pub(super) fn sheet_shape(v: &mut View, s: &sch::Shape, params: &[coppercraft_mo
         sch::Shape::Polyline { points, width } => return v.polyline(points, w(v, *width), DRAWING, 255, false),
         sch::Shape::Bezier { points, width } => return v.polyline(&sch::bezier(points), w(v, *width), DRAWING, 255, false),
         sch::Shape::Arc { arc, width } => return v.polyline(&arc.flatten(25_400), w(v, *width), DRAWING, 255, false),
-        sch::Shape::Text(t) => return v.text_in(&t.font, &coppercraft_model::params::special(&t.text, &[params]), t.at, look::text_height(t.size), t.angle, anchor(t.justify), v.len(THIN).max(v.px(1.0)), DESIGNATOR),
+        sch::Shape::Text(t) => return v.text_in(&t.font, &coppercraft_model::params::special(&t.text, &[params]), t.at, look::text_height(t.size), t.angle, sch::justify_anchor(t.justify), v.len(THIN).max(v.px(1.0)), DESIGNATOR),
     };
     if filled || v.tint.fill.is_some() {
         v.fill(&[&ring], DRAWING_FILL, 255);

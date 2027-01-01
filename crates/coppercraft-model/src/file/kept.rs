@@ -159,7 +159,7 @@ pub fn guess_known(project: &Project, header: &Path, autosave: &Path) -> (BTreeS
     let at = autosave.metadata().and_then(|m| m.modified()).ok();
     let (docs, dir) = (shared_with(project, header, at), dir_of(header));
     let theirs: Vec<PathBuf> = super::read_previous(header).order.iter().filter(|e| !docs.contains(e)).filter_map(|e| Some(dir.join(super::relative(&e.rel).ok()?))).filter(|f| f.exists()).collect();
-    let seen = Seen::since(header, at, !theirs.is_empty(), autosave).without(&theirs);
+    let seen = Seen::since(header, at, !theirs.is_empty()).without(&theirs);
     (docs, seen)
 }
 

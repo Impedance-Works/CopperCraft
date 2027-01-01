@@ -102,7 +102,8 @@ fn a_part_on_a_new_sheet_is_linked_to_its_board_part() {
     let c = &mut p.boards[0].components[0];
     (c.origin, c.id, c.part, c.unique_id) = (None, Id(1 << 32), String::new(), String::new());
     let again = dir.join("again");
-    export(&p, &to.join("P.PrjPcb"), &again).unwrap();
+    let r = export(&p, &to.join("P.PrjPcb"), &again).unwrap();
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
     let new = SchDoc::read(&again.join("Child.SchDoc")).unwrap();
     let board = PcbDoc::read(&again.join("B.PcbDoc")).unwrap();
     let link = board.components()[0].get("SOURCEUNIQUEID").unwrap();
@@ -138,6 +139,77 @@ fn an_object_unlike_all_on_its_sheet_is_written() {
     assert!(items.iter().any(|i| matches!(&i.kind, Kind::NetLabel(l) if l.text == "OUT")));
 }
 
+/// A part from Altium with a Value and no Comment is left as it is when nothing was edited.
+#[test]
+fn an_unchanged_value_only_part_keeps_the_file_it_came_from() {
+    use coppercraft_altium::ole::Stream;
+    use coppercraft_altium::sch::{Record as R, RecordStream};
+    let dir = folder("value-only");
+    std::fs::create_dir_all(&dir).unwrap();
+    let rec = |s: &str| R::from_payload(0, format!("{s}\0").into_bytes());
+    let records = [
+        "|HEADER=Protel for Windows - Schematic Capture Binary File Version 5.0|",
+        "|RECORD=31|FONTIDCOUNT=1|SIZE1=10|FONTNAME1=Arial|",
+        "|RECORD=1|LIBREFERENCE=X|PARTCOUNT=2|CURRENTPARTID=1|LOCATION.X=500|LOCATION.Y=100|",
+        "|RECORD=34|OWNERINDEX=1|NAME=Designator|TEXT=R1|",
+        "|RECORD=41|OWNERINDEX=1|OWNERPARTID=-1|NAME=Value|TEXT=10k|",
+    ].map(rec).to_vec();
+    let bytes = Compound { streams: vec![Stream { path: "/FileHeader".into(), data: RecordStream { records, trailing: vec![] }.encode().unwrap() }], ..Compound::default() }
+        .to_bytes()
+        .unwrap();
+    let path = dir.join("Main.SchDoc");
+    std::fs::write(&path, &bytes).unwrap();
+    let p = import(&path).unwrap().project;
+    let (files, report) = coppercraft_altium_import::writeback::render(&p, &path).unwrap();
+    assert!(report.changed.is_empty() && report.added.is_empty() && report.warnings.is_empty(), "{:?}", report.warnings);
+    assert!(files.is_empty() || files[0].1 == bytes, "an untouched part changes no record");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A part placed beside one from Altium that has no Comment gets one, though the record it could
+/// be copied from has none.
+#[test]
+fn a_part_added_beside_one_with_no_comment_gets_the_value_as_comment() {
+    let dir = folder("added-value");
+    let (mut p, src) = original(&dir.join("in"));
+    p.sheets[0].items.push(part(500, "R1").into());
+    let first = dir.join("first");
+    export(&p, &src, &first).unwrap();
+    let path = first.join("Top.SchDoc");
+    let mut doc = SchDoc::read(&path).unwrap();
+    let at = doc.objects().iter().position(|r| r.get_str("NAME").is_some_and(|n| n == "Comment")).unwrap();
+    doc.header.records.remove(at + 1);
+    for r in doc.objects_mut() {
+        if let Some(owner) = r.owner_index().filter(|&o| o > at) {
+            r.set("OWNERINDEX", (owner - 1).to_string());
+        }
+    }
+    doc.write(&path).unwrap();
+
+    let src = first.join("P.PrjPcb");
+    let mut p = import(&src).unwrap().project;
+    // A copy of R1, as copy and paste makes it, moved aside.
+    let copy = p.sheets[0].items.iter().find(|i| matches!(i.kind, Kind::Component(_))).unwrap();
+    let mut copy = (**copy).clone();
+    (copy.id, copy.origin) = (Id(1 << 31), None);
+    if let Kind::Component(c) = &mut copy.kind {
+        c.designator = "R2".into();
+        c.unique_id = String::new();
+        c.placement.at = pt(100 * MM, 100 * MM);
+    }
+    p.sheets[0].items.push(copy.into());
+    let to = dir.join("out");
+    export(&p, &src, &to).unwrap();
+    let back = import(&to.join("P.PrjPcb")).unwrap().project;
+    let comment = |d: &str| back.sheets[0].items.iter().find_map(|i| match &i.kind {
+        Kind::Component(c) if c.designator == d => Some(coppercraft_model::param(&c.params, "Comment").map(str::to_string)),
+        _ => None,
+    });
+    assert_eq!(comment("R1"), Some(None), "the part that was there is left as it was");
+    assert_eq!(comment("R2"), Some(Some("=Value".into())));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Each public project with a new sheet: its other files change only by the new sheet symbol.
 /// Only counts are printed.
 #[test]
@@ -166,5 +238,89 @@ fn corpus_projects_take_a_new_sheet() {
         assert_eq!((back.sheets.len(), back.sheets[0].items.len()), (n + 1, p.sheets[0].items.len()));
         println!("{n} sheets and a new one, {} records added, {} warnings and {} without it", r.added.values().sum::<usize>(), r.warnings.len(), plain.warnings.len());
         _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Every unique id in the sheet files `names` of `dir`, in the order they are in.
+fn ids(dir: &Path, names: &[&str]) -> Vec<String> {
+    names.iter().flat_map(|n| SchDoc::read(&dir.join(n)).unwrap().objects().iter().filter_map(|r| r.get_str("UNIQUEID")).collect::<Vec<_>>()).collect()
+}
+
+/// Sheets Top and Other from new Altium files, Top with a part of the id `held`, then a part added to
+/// `onto` and exported over them.
+fn parts_added(name: &str, held: &str, onto: &[usize]) -> PathBuf {
+    let dir = folder(name);
+    let mut p = Project::new("P");
+    let mut first = part(1, "R1");
+    let Kind::Component(c) = &mut first.kind else { unreachable!() };
+    c.unique_id = held.into();
+    p.sheets.push(sheet(2, "Top", vec![first]).into());
+    p.sheets.push(sheet(3, "Other", vec![wire(4, 25_400_000)]).into());
+    export_new(&p, &dir.join("in")).unwrap();
+    let src = dir.join("in/P.PrjPcb");
+    let mut p = import(&src).unwrap().project;
+    for &s in onto {
+        p.sheets[s].items.push(part(9000 + s as u64, &format!("R9{s}")).into());
+    }
+    export(&p, &src, &dir.join("out")).unwrap();
+    dir.join("out")
+}
+
+#[test]
+fn parts_added_to_two_sheets_at_once_get_ids_of_their_own() {
+    let out = parts_added("two-sheets", "", &[0, 1]);
+    let all = ids(&out, &["Top.SchDoc", "Other.SchDoc"]);
+    assert_eq!(all.iter().collect::<std::collections::BTreeSet<_>>().len(), all.len(), "{all:?}");
+}
+
+/// A part moved in Altium to another sheet keeps its id, which may be the one the next new part
+/// would have got where it came from.
+#[test]
+fn a_new_part_does_not_get_the_id_of_a_part_on_another_sheet() {
+    let added = |out: &Path| {
+        let doc = SchDoc::read(&out.join("Other.SchDoc")).unwrap();
+        doc.objects().iter().find(|r| r.kind() == Some(coppercraft_altium::sch::RecordType::Component)).and_then(|r| r.get_str("UNIQUEID")).unwrap()
+    };
+    let id = added(&parts_added("moved-first", "", &[1]));
+    let out = parts_added("moved-second", &id, &[1]);
+    assert_ne!(added(&out), id);
+}
+
+/// So does one made like a part that is on its sheet, and a wire: any object of another sheet file
+/// keeps its id to itself.
+#[test]
+fn a_copied_part_does_not_get_the_id_of_an_object_on_another_sheet() {
+    // A copy of R1 as it was imported is made like it, with its record to copy.
+    let copied = |p: &mut Project| {
+        let mut copy = (**p.sheets[0].items.iter().find(|i| matches!(i.kind, Kind::Component(_))).unwrap()).clone();
+        (copy.id, copy.origin) = (Id(9000), None);
+        let Kind::Component(c) = &mut copy.kind else { unreachable!() };
+        (c.designator, c.unique_id) = ("R90".into(), String::new());
+        p.sheets[0].items.push(copy.into());
+    };
+    let added = |out: &Path| {
+        let doc = SchDoc::read(&out.join("Top.SchDoc")).unwrap();
+        let parts = doc.objects().iter().filter(|r| r.kind() == Some(coppercraft_altium::sch::RecordType::Component));
+        parts.filter_map(|r| r.get_str("UNIQUEID")).nth(1).unwrap()
+    };
+    let first = parts_added("copy-first", "", &[]);
+    let src = first.with_file_name("in").join("P.PrjPcb");
+    let mut p = import(&src).unwrap().project;
+    copied(&mut p);
+    export(&p, &src, &first).unwrap();
+    let id = added(&first);
+    for on_wire in [false, true] {
+        let out = parts_added("copy-second", "", &[]);
+        let other = out.with_file_name("in").join("Other.SchDoc");
+        let bytes = std::fs::read(&other).unwrap();
+        let mut doc = SchDoc::read(&other).unwrap();
+        let kind = if on_wire { coppercraft_altium::sch::RecordType::Wire } else { coppercraft_altium::sch::RecordType::Sheet };
+        doc.objects_mut().iter_mut().find(|r| r.kind() == Some(kind)).unwrap().set("UNIQUEID", id.as_str());
+        std::fs::write(&other, coppercraft_altium::patch::sch_doc(&doc, &bytes).unwrap()).unwrap();
+        let src = out.with_file_name("in").join("P.PrjPcb");
+        let mut p = import(&src).unwrap().project;
+        copied(&mut p);
+        export(&p, &src, &out).unwrap();
+        assert_ne!(added(&out), id, "on_wire {on_wire}");
     }
 }

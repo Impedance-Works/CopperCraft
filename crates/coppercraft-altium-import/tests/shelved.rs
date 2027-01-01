@@ -4,6 +4,7 @@
 use coppercraft_altium::ole::Compound;
 use coppercraft_altium::pcb::{OutlineVertex, PcbDoc, Primitive, PropRecord, Record, Region, build};
 use coppercraft_altium_import::writeback::{Report, export};
+use coppercraft_model::geom::pt;
 use coppercraft_model::pcb::{Kind, Pour};
 use coppercraft_model::{Project, Shared};
 use std::path::PathBuf;
@@ -160,6 +161,55 @@ fn a_pour_with_only_shape_based_copper_is_named_for_repouring() {
     named(&p, &src);
 }
 
+/// Hatch lines and shape based regions can reach past the polygon's outline. Copper put beside
+/// that part, too far from the outline to count by itself, still asks for a repour.
+#[test]
+fn copper_beside_a_hatch_line_or_shape_region_past_the_outline_is_named() {
+    for shape in [false, true] {
+        let (src, _) = synthetic(if shape { "past-shape" } else { "past-hatch" }, "FALSE");
+        let mut doc = PcbDoc::read(&src).unwrap();
+        doc.regions_mut().clear();
+        // Both reach x = 1100 mil, 100 mil past the outline.
+        if shape {
+            let corners = [(900, 0), (1100, 0), (1100, 1000), (900, 1000)];
+            let outline: Vec<OutlineVertex> = corners.iter().map(|&(x, y)| OutlineVertex { x: x * 10_000, y: y * 10_000, arc: None }).collect();
+            let mut raw = build::region(1, &PropRecord::from_pairs(&[("V7_LAYER", "TOP")]), &outline, true).raw().to_vec();
+            raw[10..12].copy_from_slice(&0u16.to_le_bytes());
+            doc.shape_regions_mut().push(Region::from_raw(raw));
+        } else {
+            doc.polygons_mut()[0].set("HATCHSTYLE", "45Degree");
+            let x = 10_000_000;
+            doc.tracks_mut().push(track(0, [x, 1_000_000, x, 9_000_000, 2_000_000]));
+        }
+        doc.to_compound().write(&src).unwrap();
+        let mut p = coppercraft_altium_import::import(&src).unwrap().project;
+        let (r, ..) = write_back(&p, &src);
+        assert!(!r.warnings.iter().any(|w| w.contains("still what Altium poured")), "{:?}", r.warnings);
+
+        // A 10 mil track of no net, 5 mil clear of that copper.
+        let id = p.new_id();
+        let x = 1_110 * 25_400;
+        let kind = Kind::Track { layer: coppercraft_model::pcb::Layer::Copper(0), a: pt(x, 5_080_000), b: pt(x, 20_320_000), width: 254_000 };
+        p.boards[0].items.push(coppercraft_model::pcb::Item { id, origin: None, net: None, kind }.into());
+        named(&p, &src);
+    }
+}
+
+/// A top layer track record of no net: its ends and width, for polygon `polygon` or none (0xFFFF).
+fn track(polygon: u16, at: [i32; 5]) -> coppercraft_altium::pcb::Track {
+    let mut d = vec![1u8, 0x0C, 0x00, 0xFF, 0xFF];
+    d.extend_from_slice(&polygon.to_le_bytes());
+    d.extend_from_slice(&[0xFF; 6]);
+    for v in at {
+        d.extend_from_slice(&v.to_le_bytes());
+    }
+    d.extend_from_slice(&[0; 12]);
+    let mut raw = vec![4u8];
+    raw.extend_from_slice(&(d.len() as u32).to_le_bytes());
+    raw.extend(d);
+    coppercraft_altium::pcb::Track::from_raw(raw)
+}
+
 fn named(p: &Project, src: &PathBuf) {
     let (r, ..) = write_back(p, src);
     assert!(r.warnings.iter().any(|w| w.contains("Ground") && w.contains("Repour All")), "{:?}", r.warnings);
@@ -178,18 +228,9 @@ fn into_the_polygon(p: &mut Project) {
 /// in ShapeBasedRegions6 when `shape_based`.
 fn beside_a_track(name: &str, shape_based: bool) -> PathBuf {
     let (src, _) = synthetic(name, "FALSE");
-    // 100 mil long at y = 2000 mil.
-    let mut d = vec![1u8, 0x0C, 0x00, 0xFF, 0xFF];
-    d.extend_from_slice(&[0xFF; 8]);
-    for v in [1_000_000i32, 20_000_000, 2_000_000, 20_000_000, 100_000] {
-        d.extend_from_slice(&v.to_le_bytes());
-    }
-    d.extend_from_slice(&[0; 12]);
-    let mut raw = vec![4u8];
-    raw.extend_from_slice(&(d.len() as u32).to_le_bytes());
-    raw.extend(d);
     let mut doc = PcbDoc::read(&src).unwrap();
-    doc.tracks_mut().push(coppercraft_altium::pcb::Track::from_raw(raw));
+    // 100 mil long at y = 2000 mil.
+    doc.tracks_mut().push(track(0xFFFF, [1_000_000, 20_000_000, 2_000_000, 20_000_000, 100_000]));
     if shape_based {
         let r = doc.regions_mut().remove(0);
         let outline: Vec<OutlineVertex> = r.outline(false).iter().map(|v| OutlineVertex { x: v.x as i32, y: v.y as i32, arc: None }).collect();

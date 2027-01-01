@@ -235,33 +235,18 @@ pub fn grab_point(sheet: &sch::Sheet, ids: &[Id], press: Point, hot: bool) -> Po
 /// The reference point of an item without electrical points (text, graphics, directives).
 fn anchor(i: &sch::Item) -> Option<Point> {
     Some(match &i.kind {
-        sch::Kind::Component(c) => c.placement.at,
+        // A wire or blanket with no points is nowhere, not at the origin.
         sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => *points.first()?,
-        sch::Kind::NetLabel(l) => l.at,
-        sch::Kind::PowerPort(p) => p.at,
-        sch::Kind::Port(p) => p.at,
-        sch::Kind::Junction { at } | sch::Kind::NoErc { at, .. } => *at,
-        sch::Kind::BusEntry { a, .. } => *a,
-        sch::Kind::SheetSymbol(x) => x.at,
-        sch::Kind::HarnessConnector(x) => x.at,
-        sch::Kind::Text(t) => t.at,
+        sch::Kind::Blanket(b) => *b.points.first()?,
         sch::Kind::Shape(sh) => sh.bbox().min,
-        sch::Kind::TextFrame(f) => f.a,
-        sch::Kind::Image(m) => m.a,
-        sch::Kind::ParameterSet(p) => p.at,
-        sch::Kind::CompileMask { a, .. } => *a,
-        sch::Kind::Blanket(b) => b.points.first().copied().unwrap_or_default(),
+        _ => crate::commands::sch_anchor(i),
     })
 }
 
 /// The offset of a drag of `ids` pressed at `press` with the cursor now at `now`: the grabbed
 /// point (see [`grab_point`]) lands on the electrical hot spot of what stays (within `range`),
-/// else on the grid. So a part that was off the grid comes onto it when moved.
-pub fn drag_offset(sheet: &sch::Sheet, ids: &[Id], press: Point, now: Point, grid: Coord, range: Coord, hot: bool) -> Point {
-    drag_to(sheet, ids, press, now, grid, range, hot).0
-}
-
-/// [`drag_offset`], and whether it landed on a hot spot.
+/// else on the grid, and whether it landed on a hot spot. So a part that was off the grid comes
+/// onto it when moved.
 pub fn drag_to(sheet: &sch::Sheet, ids: &[Id], press: Point, now: Point, grid: Coord, range: Coord, hot: bool) -> (Point, bool) {
     let held = grab_point(sheet, ids, press, hot);
     let want = held + (now - press);
@@ -299,6 +284,17 @@ mod tests {
     fn odd_symbol() -> sch::Symbol {
         let pin = |n: &str, x: Coord| sch::Pin { number: n.into(), name: n.into(), at: pt(x, 30 * MIL), length: 0, angle: 0.0, electrical: sch::PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None };
         sch::Symbol { pins: vec![pin("1", -130 * MIL), pin("2", 270 * MIL)], shapes: vec![], ..Default::default() }
+    }
+
+    #[test]
+    fn an_empty_wire_is_not_grabbed_at_the_origin() {
+        let mut s = session();
+        s.run("sch.place.wire", json!({"sheet": 0, "points": [[0, G], [G, G]]})).unwrap();
+        let sh = &mut s.project.sheets[0];
+        let id = sh.items[0].id;
+        let sch::Kind::Wire { points, .. } = &mut sh.items[0].kind else { panic!("a wire") };
+        points.clear();
+        assert_eq!(grab_point(sh, &[id], pt(G, G), false), pt(G, G));
     }
 
     #[test]
@@ -392,7 +388,7 @@ mod tests {
         let sh = &s.project.sheets[0];
         let ids = [Id(id)];
         let held = grab_point(sh, &ids, pt(10 * G, 10 * G), true);
-        let d = drag_offset(sh, &ids, pt(10 * G, 10 * G), pt(13 * G + 7 * MIL, 12 * G - 3 * MIL), G, 0, true);
+        let d = drag_to(sh, &ids, pt(10 * G, 10 * G), pt(13 * G + 7 * MIL, 12 * G - 3 * MIL), G, 0, true).0;
         assert!(on_grid(held + d, G));
         s.run("edit.move", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}], "dx": d.x, "dy": d.y})).unwrap();
         assert!(off_grid_pins(&s.project.sheets[0], G).is_empty());

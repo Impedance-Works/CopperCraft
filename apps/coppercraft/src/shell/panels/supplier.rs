@@ -145,6 +145,7 @@ impl Panel {
         if !self.pick.is_some_and(|p| f.shown.contains(&p)) {
             self.pick = f.shown.first().copied();
             self.about.pins.clear();
+            self.about.out = None;
         }
     }
 }

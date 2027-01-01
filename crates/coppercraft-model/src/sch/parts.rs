@@ -97,6 +97,10 @@ pub struct PartAttrs {
     /// library reference.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub design_item_id: String,
+    /// The library the placed part came from: "Project", "Built-in", or a linked library's name.
+    /// Empty in older projects, which take the project's own copy over a linked one.
+    #[serde(default, skip_serializing_if = "str::is_empty")]
+    pub library: Box<str>,
     /// What the part is in the other channels of a sheet used more than once, where each use has
     /// its own designator, as in KiCad: by the key of the part there (the sheet symbols above it
     /// and the part, by item id, as `12/40/7`). Without an entry a channel's part is named after the

@@ -3,7 +3,7 @@
 //! later change to the holes or the stack; the Gerber of their layer plots them as lines and text.
 
 use super::board::{LayerArg, layer};
-use super::{Len, P, board_mut};
+use super::{Len, P, board_mut, board_ref};
 use crate::{Command, Error, Session, params};
 use coppercraft_model::geom::{Coord, Point, mm, pt};
 use coppercraft_model::pcb::{self, FabTable, TableKind};
@@ -57,7 +57,7 @@ fn on_layer(b: &pcb::Board, arg: &LayerArg) -> crate::Result<pcb::Layer> {
 
 fn place(s: &mut Session, id_name: &str, kind: TableKind, v: Value) -> crate::Result<Value> {
     let a: A = params(id_name, v)?;
-    let bd = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {} (the project has {})", a.board, s.project.boards.len())))?;
+    let bd = board_ref(s, a.board)?;
     let l = on_layer(bd, a.layer.as_ref().unwrap_or(&LayerArg::S("mechanical1".into())))?;
     let height = a.text_height.map_or(mm(1.0), |h| h.0);
     if height < mm(0.2) {
@@ -82,7 +82,7 @@ cmd!(PCB_PLACE_LAYER_STACK_TABLE, "pcb.place.layer_stack_table", "Layer Stack Ta
 
 /// The index of table `id` on board `board`, or a refusal that says how to find one.
 fn find(s: &Session, board: usize, id: u64) -> crate::Result<usize> {
-    let b = s.project.boards.get(board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {board} (the project has {})", s.project.boards.len())))?;
+    let b = board_ref(s, board)?;
     b.tables.iter().position(|t| t.id.0 == id).ok_or_else(|| {
         let ids: Vec<String> = b.tables.iter().map(|t| t.id.0.to_string()).collect();
         Error::Refused(if ids.is_empty() { format!("board {board} has no tables (place one with pcb.place.drill_table)") } else { format!("no table {id} on board {board} (its tables are {})", ids.join(", ")) })
@@ -102,7 +102,7 @@ cmd!(PCB_TABLE_LIST, "pcb.table.list", "List Tables", "List the drill and layer 
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize }
         let a: A = params("pcb.table.list", v)?;
-        let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {} (the project has {})", a.board, s.project.boards.len())))?;
+        let b = board_ref(s, a.board)?;
         let out: Vec<Value> = b.tables.iter().map(|t| json!({"id": t.id.0, "kind": kind_name(t.kind), "layer": t.layer, "at": [t.at.x, t.at.y], "rows": coppercraft_gerber::table::rows(b, t)})).collect();
         Ok(json!({"tables": out}))
     });

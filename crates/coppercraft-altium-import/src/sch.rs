@@ -661,6 +661,15 @@ fn attach_to_blankets(items: &mut Vec<coppercraft_model::Shared<Item>>) {
     });
 }
 
+/// The LINEWIDTH a new signal harness has (Medium).
+pub(crate) const HARNESS_WIDTH: i64 = 2;
+
+/// A signal harness's line width, recorded unless it is the usual one.
+fn harness_width(r: &Record) -> Option<coppercraft_model::sch::LineWidth> {
+    let w = int(r, "LINEWIDTH").clamp(0, 3);
+    (w != HARNESS_WIDTH).then(|| coppercraft_model::sch::LineWidth::ALL[w as usize])
+}
+
 /// The harness connectors (215, with entries 216 and a type name 217 below them) and signal
 /// harnesses (218, with an optional name in a 217 below) among `objs`, as (record index, item,
 /// and for connectors the harness type with its signals). An entry or type with no OWNERINDEX
@@ -684,7 +693,7 @@ fn harnesses(objs: &[Record]) -> Vec<(usize, Kind, Option<(String, Vec<String>)>
             }
             Some(T::SignalHarness) => {
                 let name = kids(i, T::HarnessType).map(|k| text(k, "TEXT")).next().unwrap_or_default();
-                out.push((i, Kind::SignalHarness { points: vertices(r), name }, None));
+                out.push((i, Kind::SignalHarness { points: vertices(r), name, width: harness_width(r) }, None));
             }
             _ => {}
         }
@@ -837,7 +846,9 @@ mod tests {
         assert_eq!(c.size, pt(mil(600.0), mil(400.0)));
         assert_eq!((c.entries[1].name.as_str(), c.entries[1].offset), ("MOSI", mil(150.0)));
         assert_eq!(h[0].2, Some(("SPI".to_string(), vec!["SCK".to_string(), "MOSI".to_string()])));
-        let Kind::SignalHarness { points, name } = &h[1].1 else { panic!("harness") };
+        let Kind::SignalHarness { points, name, width } = &h[1].1 else { panic!("harness") };
+        // LINEWIDTH left out is Altium's zero, its smallest line.
+        assert_eq!(*width, Some(coppercraft_model::sch::LineWidth::Smallest));
         assert_eq!((points.len(), name.as_str()), (2, "SPI0"));
         assert_eq!(points[1], pt(mil(2200.0), mil(1800.0)));
     }
@@ -1039,6 +1050,14 @@ fn pin_font(r: &Record, fonts: &Fonts, conglom: &str, id: &str) -> (i64, Option<
 
 /// The name of the parameter a pin owns for its Connect To net (used only while the pin is hidden).
 pub(crate) const HIDDEN_NET: &str = "HiddenNetName";
+
+/// The records among `children` of the pins that component record `i` shows, in order: those of
+/// the unit and display mode placed. [`component`] reads one pin of each.
+pub(crate) fn pins_drawn(objs: &[Record], children: impl Iterator<Item = usize>, i: usize) -> Vec<usize> {
+    let part = objs[i].get_i64("CURRENTPARTID").unwrap_or(1).max(1);
+    let mode = int(&objs[i], "DISPLAYMODE");
+    children.filter(|&k| objs[k].kind() == Some(T::Pin) && int(&objs[k], "OWNERPARTDISPLAYMODE") == mode && (int(&objs[k], "OWNERPARTID") <= 0 || int(&objs[k], "OWNERPARTID") == part)).collect()
+}
 
 /// Component record `i` with its children, drawing part `part` (default: the one placed).
 pub(crate) fn component(objs: &[Record], children: &[Vec<usize>], i: usize, fonts: &Fonts, part: Option<i64>) -> Component {

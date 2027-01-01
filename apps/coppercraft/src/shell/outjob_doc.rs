@@ -25,7 +25,6 @@ use paint::*;
 pub(super) use paint::{mark, primary, reveal, warn_icon};
 use settings::*;
 use words::*;
-pub(super) use words::category;
 
 /// The Confirm command that saves the project before adding an export set; `confirm_window` handles it.
 pub(super) const SAVE_FIRST: &str = "outjob.save_first";
@@ -124,7 +123,7 @@ pub(super) struct State {
     /// The name being typed for a new Custom export set.
     naming: Option<String>,
     board: usize,
-    done: Option<Done>,
+    done: Option<(PathBuf, Done)>,
     /// The readiness strip, and whether it is for a JLC job.
     ready: Option<((Checked, bool), Vec<Ready>)>,
     /// The check the readiness strip waits for, and what it is of.
@@ -156,6 +155,11 @@ pub(super) fn project_dir(path: Option<&Path>) -> Option<PathBuf> {
 fn refused_existing(error: &str) -> Option<PathBuf> {
     let path = Path::new(error.strip_suffix(" already exists and differs from the template: rename or delete it first")?);
     path.is_file().then(|| path.to_path_buf())
+}
+
+/// The design check's result for the readiness strip: a failure keeps the message it gave.
+fn check_result(result: Result<Value, String>) -> Value {
+    result.unwrap_or_else(|e| json!({"error": e}))
 }
 
 /// The .ccoutjob files in the project's folder, sorted by name.
@@ -190,7 +194,7 @@ impl State {
 
     /// Drop what was worked out from the project as it was.
     pub(super) fn forget(&mut self) {
-        (self.ready, self.checking, self.layers, self.jobs) = (None, None, None, vec![]);
+        (self.ready, self.checking, self.layers, self.done, self.jobs) = (None, None, None, None, vec![]);
     }
 
     /// The Export Set in `path`, read from disk again only when a command changed it or its
@@ -246,6 +250,11 @@ impl State {
         self.open.get(page.output_job()?).cloned()
     }
 
+    /// What the last run of `job` wrote.
+    fn done_for(&self, job: &Path) -> Option<&Done> {
+        self.done.as_ref().filter(|(p, _)| p == job).map(|(_, d)| d)
+    }
+
     /// The document tabs of the open Export Sets in the project in `dir`; tabs of files that are gone
     /// or belong to another project close.
     pub(super) fn docs(&mut self, dir: Option<&Path>) -> Vec<(String, DocKind, Page)> {
@@ -283,7 +292,7 @@ impl Shell {
         if let Some((_, o)) = found {
             let settings = serde_json::to_value(&o.kind).ok().map(|v| v["settings"].clone()).unwrap_or(Value::Null);
             let title = format!("{}: {}", o.name, kind_title(&o.kind));
-            self.oj.config = Some(Config { job: path, output: output.into(), title, fields: fields(&settings), large: false });
+            self.oj.config = Some(Config { job: path, output: output.into(), title, fields: fields(o.kind.id(), &settings), large: false });
         }
     }
 
@@ -299,7 +308,7 @@ impl Shell {
     /// Export Set from Template (`template.<kind>.<name>`): add the set, or for Custom ask its name.
     pub(super) fn oj_template(&mut self, kind: &str, name: &str, board: usize) {
         if name == "custom" {
-            self.oj_ask_name();
+            self.oj_add(Pending::Custom);
         } else {
             self.oj_add(Pending::Template { kind: kind.to_string(), name: name.to_string(), board });
         }
@@ -309,11 +318,6 @@ impl Shell {
     /// as `<project>.ccoutjob` beside the project, numbered if that name is taken, and open it.
     pub(super) fn new_outjob(&mut self) {
         self.oj_add(Pending::Default);
-    }
-
-    /// Export Set from Template > Custom: ask what to call it.
-    pub(super) fn oj_ask_name(&mut self) {
-        self.oj_add(Pending::Custom);
     }
 
     /// Add an export set, asking to save the project first when it has no file yet.
@@ -326,6 +330,8 @@ impl Shell {
                 yes: "Save",
                 run: (SAVE_FIRST, json!({})),
                 reload: None,
+                other: None,
+                then: None,
             });
             return;
         }
@@ -364,7 +370,7 @@ impl Shell {
             Ok(path) => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 self.open_outjob(path);
-                self.messages.push(format!("  {name} added to the project: press Generate All to write the files to Project Outputs"));
+                self.messages.push(format!("{name} added to the project: press Generate All to write the files to Project Outputs"));
             }
             Err(e) => {
                 let text = format!("could not write the Export Set in {}: {e}", dir.display());
@@ -390,7 +396,7 @@ impl Shell {
 
     /// Show a refusal in the Confirm popup style, as well as in Messages.
     fn oj_refused(&mut self, text: String) {
-        self.confirm(Confirm { title: "Could Not Add the Export Set", text, yes: "OK", run: ("", json!({})), reload: None });
+        self.confirm(Confirm { title: "Could Not Add the Export Set", text, yes: "OK", run: ("", json!({})), reload: None, other: None, then: None });
     }
 
     pub(super) fn oj_name_window(&mut self, ctx: &egui::Context) {
@@ -429,7 +435,7 @@ impl Shell {
         let Some(r) = self.engine("outjob.setup", json!({"kind": kind})) else { return };
         let (Some(job), Some(output)) = (r["job"].as_str(), r["output"].as_str()) else { return };
         let title = if kind == "gerber" { "Gerber Setup" } else { "NC Drill Setup" }.to_string();
-        self.oj.config = Some(Config { job: PathBuf::from(job), output: output.to_string(), title, fields: fields(&r["settings"]), large: kind == "gerber" });
+        self.oj.config = Some(Config { job: PathBuf::from(job), output: output.to_string(), title, fields: fields(kind, &r["settings"]), large: kind == "gerber" });
     }
 
     /// After File > New > Export Set from Template: open the set that was added.
@@ -512,8 +518,10 @@ impl Shell {
                 self.oj.runs.retain(|r| !(r.0 == job && r.1 == n));
                 self.oj.runs.push((job.to_path_buf(), n, now, ok));
             }
+            self.oj.done = Some((job.to_path_buf(), done));
+        } else {
+            self.oj.done = None;
         }
-        self.oj.done = Some(done);
     }
 
     /// Show the document of `kind` and `index` (a board or a sheet).
@@ -535,13 +543,13 @@ impl Shell {
         if self.oj.checking.as_ref().is_none_or(|(at, _)| *at != of) {
             let mut copy = self.session.clone();
             let ask = json!({"board": board, "variant": variant});
-            self.oj.checking = Some((of, Job::start("Check Design for Fabrication", ctx, move |_| copy.run("design.check", ask).unwrap_or(Value::Null))));
+            self.oj.checking = Some((of, Job::start("Check Design for Fabrication", ctx, move |_| check_result(copy.run("design.check", ask).map_err(|e| e.to_string())))));
         }
         let done = self.oj.checking.as_mut().and_then(|(_, job)| job.poll_done());
         let check = match done {
             Some(done) => {
                 self.oj.checking = None;
-                Some(done.unwrap_or(Value::Null))
+                Some(check_result(done))
             }
             None => None,
         };
@@ -602,19 +610,35 @@ mod tests {
     #[test]
     fn outputs_are_grouped_as_altium_groups_them_with_a_source_and_no_raw_ids() {
         let job = OutJob::default_fab("p");
-        let by: Vec<(&str, &str)> = job.containers.iter().flat_map(|c| c.outputs.iter()).map(|o| (o.name.as_str(), category(&o.kind))).collect();
+        let by: Vec<(&str, &str)> = job.containers.iter().flat_map(|c| c.outputs.iter()).map(|o| (o.name.as_str(), o.kind.category())).collect();
         for (name, cat) in [("Gerber", "Fabrication"), ("Drill", "Fabrication"), ("Fab Drawing", "Fabrication"), ("Pick and Place", "Assembly"), ("Assembly Drawing", "Assembly"), ("Schematic", "Documentation"), ("Bill of Materials", "Report")] {
             assert!(by.contains(&(name, cat)), "{name} in {cat}: {by:?}");
         }
         for o in job.containers.iter().flat_map(|c| &c.outputs) {
             assert!(!kind_title(&o.kind).contains('_'), "{}", kind_title(&o.kind));
-            assert!(CATEGORIES.contains(&category(&o.kind)), "{}", o.name);
+            assert!(CATEGORIES.contains(&o.kind.category()), "{}", o.name);
         }
         assert!(!Kind::SchematicPdf(Some(Default::default())).from_board() && Kind::Step.from_board());
-        assert_eq!(category(&Kind::Step), "Export");
+        assert_eq!(Kind::Step.category(), "Export");
         assert!(add_choices("Export").any(|c| *c == ("STEP 3D Model", Some("step"))));
         let fab = &job.containers[0];
-        assert_eq!(destination(fab, "Project Outputs", "LED Board", "LED", ""), format!("Project Outputs/Fab/LED_Board-{}.zip", coppercraft_outjob::today()));
+        assert_eq!(destination(fab, "Project Outputs", "LED Board", "LED", "", None), format!("Project Outputs/Fab/LED_Board-{}.zip", coppercraft_outjob::today()));
+    }
+
+    #[test]
+    fn a_multi_board_project_shows_the_board_suffix_the_run_writes() {
+        let ctx = fake::context();
+        let mut s = Shell::new(&ctx, None);
+        s.session.run("project.new", json!({"name": "P"})).unwrap();
+        s.session.run("pcb.board.add", json!({"name": "Main"})).unwrap();
+        s.session.run("pcb.board.add", json!({"name": "Rev B"})).unwrap();
+        let suffix = coppercraft_outjob::board_suffix(&s.session.project, 0);
+        assert_eq!(suffix.as_deref(), Some("Main"));
+        let job = OutJob::default_fab("P");
+        let fab = Container { folder: "Fab".into(), zip: false, ..job.containers[0].clone() };
+        assert_eq!(destination(&fab, "Project Outputs", "P", "Main", "", suffix.as_deref()), "Project Outputs/Fab-Main/");
+        let named = Container { folder: "Fab/{board}".into(), zip: false, ..job.containers[0].clone() };
+        assert_eq!(destination(&named, "Project Outputs", "P", "Main", "", suffix.as_deref()), "Project Outputs/Fab/Main/");
     }
 
     #[test]
@@ -640,7 +664,7 @@ mod tests {
         assert_eq!(follows(&job, None, Some("Lite")), "[Current Variant] (Lite)", "what the choice would mean");
         job.variant = Some(String::new());
         assert_eq!(follows(&job, Some(&o), Some("Lite")), "[Job Variant] (base design)");
-        assert_eq!(destination(&coppercraft_outjob::Container { folder: "{variant}".into(), ..job.containers[0].clone() }, "O", "p", "b", job.builds(None, Some("Lite")).unwrap_or("")), "O/.zip");
+        assert_eq!(destination(&coppercraft_outjob::Container { folder: "{variant}".into(), ..job.containers[0].clone() }, "O", "p", "b", job.builds(None, Some("Lite")).unwrap_or(""), None), "O/.zip");
     }
 
     #[test]
@@ -659,6 +683,28 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_design_check_is_not_shown_as_all_checks_passing() {
+        for why in ["embedded board `Main` is not a board of this project", "board `Main` has 2 copper layers and the panel `Panel` has 4 copper layers"] {
+            let r = readiness(&json!({"error": why}), None);
+            assert_eq!(r.len(), 1, "{why}");
+            assert!(!r[0].ok, "{why}");
+            assert_eq!(r[0].go, Go::Check);
+            assert!(r[0].label.contains(why), "{}", r[0].label);
+            assert!(r[0].label.contains("Fix the project"), "{}", r[0].label);
+        }
+        let ctx = fake::context();
+        let mut s = Shell::new(&ctx, None);
+        let of: Checked = (s.session.edits, 0, String::new());
+        let (worker, job) = Job::pair("Check Design for Fabrication", &ctx);
+        worker.finish(check_result(Err("embedded board `Main` is not a board of this project".into())));
+        s.oj.checking = Some((of, job));
+        let r = s.oj_readiness(&ctx, 0, false, "");
+        assert_eq!(r.len(), 1);
+        assert!(!r[0].ok);
+        assert!(r[0].label.contains("embedded board `Main`"), "{}", r[0].label);
+    }
+
+    #[test]
     fn results_list_each_file_once_and_a_zip_as_one_file() {
         let v = json!({"outputs": [
             {"container": "Fab", "output": "Gerber", "path": "/p/Project Outputs/Fab/x.zip", "files": ["a.gtl", "a.gbl"]},
@@ -673,7 +719,7 @@ mod tests {
     #[test]
     fn configure_edits_only_the_settings_that_changed() {
         let settings = json!({"units": "mm", "jlcpcb": true, "file": "", "columns": ["Designator", "Mid X"], "mask_expansion_mm": 0.05, "mechanical": null});
-        let mut f = fields(&settings);
+        let mut f = fields("bom", &settings);
         assert!(changed(&f).is_empty(), "{:?}", changed(&f));
         assert_eq!(setting_label("mask_expansion_mm"), "Mask expansion (mm)");
         for (k, field, _) in f.iter_mut() {
@@ -803,5 +849,237 @@ mod tests {
         assert!(s.oj.pending.is_none());
         assert!(s.session.path.is_none());
         assert!(s.docs.iter().all(|d| d.page.output_job().is_none()));
+    }
+
+    fn outjob_test_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("cc-outjob-once-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn shell_with_job(ctx: &egui::Context, tag: &str, file: &str, text: &str) -> (Shell, PathBuf) {
+        let dir = outjob_test_dir(tag);
+        let mut s = Shell::new(ctx, None);
+        s.engine_now("project.save", json!({"path": dir.join("P.ccprj")})).unwrap();
+        let dir = project_dir(s.session.path.as_deref()).expect("the project folder");
+        let job = dir.join(file);
+        std::fs::write(&job, text).unwrap();
+        s.open_outjob(job.clone());
+        (s, job)
+    }
+
+    fn canvas_texts(ctx: &egui::Context, s: &mut Shell) -> Vec<String> {
+        crate::shell::bom_tests::painted(ctx, egui::vec2(1280.0, 800.0), |ui| {
+            s.oj_canvas(ui);
+        }).into_iter().map(|t| t.0).collect()
+    }
+
+    fn props_texts(ctx: &egui::Context, s: &mut Shell) -> Vec<String> {
+        crate::shell::bom_tests::painted(ctx, egui::vec2(1280.0, 800.0), |ui| {
+            s.oj_props(ui);
+        }).into_iter().map(|t| t.0).collect()
+    }
+
+    #[test]
+    fn a_bad_or_missing_export_set_is_read_once_and_read_again_when_fixed() {
+        let ctx = egui::Context::default();
+        let (mut s, job) = shell_with_job(&ctx, "bad", "P.ccoutjob", "not an export set\n");
+        let texts = canvas_texts(&ctx, &mut s);
+        assert!(texts.iter().any(|t| t.contains("could not be read")), "{texts:?}");
+        assert_eq!(s.oj.reads(&job), 1);
+        canvas_texts(&ctx, &mut s);
+        assert_eq!(s.oj.reads(&job), 1, "the unchanged bad file was read again");
+
+        std::thread::sleep(POLL + std::time::Duration::from_millis(20));
+        std::fs::write(&job, OutJob::default_fab("P").to_text()).unwrap();
+        let texts = canvas_texts(&ctx, &mut s);
+        assert!(texts.iter().any(|t| t.contains("Gerber")), "{texts:?}");
+        assert_eq!(s.oj.reads(&job), 2);
+
+        std::thread::sleep(POLL + std::time::Duration::from_millis(20));
+        std::fs::write(&job, "{\"format\": \"wrong\"}\n").unwrap();
+        let texts = canvas_texts(&ctx, &mut s);
+        assert!(texts.iter().any(|t| t.contains("could not be read")), "{texts:?}");
+        assert_eq!(s.oj.reads(&job), 3);
+
+        std::thread::sleep(POLL + std::time::Duration::from_millis(20));
+        std::fs::remove_file(&job).unwrap();
+        let texts = canvas_texts(&ctx, &mut s);
+        assert!(texts.iter().any(|t| t.contains("could not be read")), "{texts:?}");
+        assert_eq!(s.oj.reads(&job), 4);
+
+        std::thread::sleep(POLL + std::time::Duration::from_millis(20));
+        std::fs::write(&job, OutJob::default_fab("P").to_text()).unwrap();
+        let texts = canvas_texts(&ctx, &mut s);
+        assert!(texts.iter().any(|t| t.contains("Gerber")), "{texts:?}");
+        assert_eq!(s.oj.reads(&job), 5);
+        let _ = std::fs::remove_dir_all(job.parent().unwrap());
+    }
+
+    #[test]
+    fn the_properties_panel_uses_the_same_cached_file() {
+        let ctx = egui::Context::default();
+        let (mut s, job) = shell_with_job(&ctx, "props", "P.ccoutjob", &OutJob::default_fab("P").to_text());
+        let texts = canvas_texts(&ctx, &mut s);
+        assert!(texts.iter().any(|t| t.contains("Gerber")), "{texts:?}");
+        assert_eq!(s.oj.reads(&job), 1);
+
+        s.oj.selected = Some((job.clone(), "Fabrication/Gerber".into()));
+        let texts = props_texts(&ctx, &mut s);
+        assert!(texts.iter().any(|t| t == "Gerber"), "{texts:?}");
+        assert_eq!(s.oj.reads(&job), 1);
+
+        s.engine("outjob.output.rename", json!({"job": &job, "output": "Fabrication/Gerber", "name": "Props Renamed"}));
+        s.oj.selected = Some((job.clone(), "Fabrication/Props Renamed".into()));
+        let texts = props_texts(&ctx, &mut s);
+        assert!(texts.iter().any(|t| t == "Props Renamed"), "{texts:?}");
+        assert_eq!(s.oj.reads(&job), 2);
+        let _ = std::fs::remove_dir_all(job.parent().unwrap());
+    }
+
+    #[test]
+    fn editing_one_export_set_leaves_another_read_cached() {
+        let ctx = egui::Context::default();
+        let dir = outjob_test_dir("two");
+        let mut s = Shell::new(&ctx, None);
+        s.engine_now("project.save", json!({"path": dir.join("P.ccprj")})).unwrap();
+        let dir = project_dir(s.session.path.as_deref()).expect("the project folder");
+        let a = dir.join("A.ccoutjob");
+        let b = dir.join("B.ccoutjob");
+        let mut ja = OutJob::default_fab("P");
+        ja.name = "Alpha Job".into();
+        let mut jb = OutJob::default_fab("P");
+        jb.name = "Beta Job".into();
+        std::fs::write(&a, ja.to_text()).unwrap();
+        std::fs::write(&b, jb.to_text()).unwrap();
+
+        s.open_outjob(a.clone());
+        assert!(canvas_texts(&ctx, &mut s).iter().any(|t| t.contains("Alpha Job")));
+        s.open_outjob(b.clone());
+        assert!(canvas_texts(&ctx, &mut s).iter().any(|t| t.contains("Beta Job")));
+        assert_eq!((s.oj.reads(&a), s.oj.reads(&b)), (1, 1));
+
+        s.engine("outjob.output.rename", json!({"job": "B.ccoutjob", "output": "Fabrication/Gerber", "name": "Beta Gerber"}));
+        assert!(canvas_texts(&ctx, &mut s).iter().any(|t| t.contains("Beta Gerber")));
+        assert_eq!((s.oj.reads(&a), s.oj.reads(&b)), (1, 2));
+
+        s.open_outjob(a.clone());
+        assert!(canvas_texts(&ctx, &mut s).iter().any(|t| t.contains("Alpha Job")));
+        assert_eq!((s.oj.reads(&a), s.oj.reads(&b)), (1, 2));
+
+        s.engine("outjob.output.rename", json!({"job": &a, "output": "Fabrication/Gerber", "name": "Alpha Gerber"}));
+        assert!(canvas_texts(&ctx, &mut s).iter().any(|t| t.contains("Alpha Gerber")));
+        assert_eq!((s.oj.reads(&a), s.oj.reads(&b)), (2, 2));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adding_an_output_job_does_not_file_its_message_under_the_last_check() {
+        let ctx = fake::context();
+        let mut s = Shell::new(&ctx, None);
+        let dir = std::env::temp_dir().join(format!("cc-outjob-message-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        s.engine_now("project.save", json!({"path": dir.join("P.ccprj")})).unwrap();
+        let m = s.messages.note(crate::shell::msgs::Sev::Info, crate::shell::msgs::Kind::Drc, "", "DRC passed".into());
+        m.source = "Design Rule Check".into();
+        m.doc = "Main.ccpcb".into();
+        s.new_outjob();
+        let last = s.messages.items.last().expect("the confirmation");
+        assert!(last.text.contains("added to the project"), "{}", last.text);
+        assert_eq!(last.kind, crate::shell::msgs::Kind::General, "not a DRC row");
+        assert_ne!(last.source, "Design Rule Check");
+        assert_ne!(last.doc, "Main.ccpcb");
+        s.messages.check_again("Design Rule Check", Some("Main.ccpcb"));
+        assert!(s.messages.items.iter().any(|m| m.text.contains("added to the project")), "a later DRC run keeps it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_refused_edit_or_undo_does_not_read_the_file_again() {
+        let ctx = egui::Context::default();
+        let (mut s, job) = shell_with_job(&ctx, "refused", "P.ccoutjob", &OutJob::default_fab("P").to_text());
+        assert!(canvas_texts(&ctx, &mut s).iter().any(|t| t.contains("Gerber")));
+        assert_eq!(s.oj.reads(&job), 1);
+
+        assert!(s.engine("outjob.output.rename", json!({"job": &job, "output": "Fabrication/Nope", "name": "X"})).is_none());
+        assert!(canvas_texts(&ctx, &mut s).iter().any(|t| t.contains("Gerber")));
+        assert_eq!(s.oj.reads(&job), 1, "a refused edit read the file again");
+
+        s.dispatch("edit.undo");
+        assert!(s.messages.last().is_some_and(|m| m.contains("nothing to undo")), "{:?}", s.messages.last());
+        assert!(canvas_texts(&ctx, &mut s).iter().any(|t| t.contains("Gerber")));
+        assert_eq!(s.oj.reads(&job), 1, "a refused undo read the file again");
+        let _ = std::fs::remove_dir_all(job.parent().unwrap());
+    }
+
+    #[test]
+    fn an_undo_refused_after_an_outside_write_does_not_read_the_file_again() {
+        let ctx = egui::Context::default();
+        let (mut s, job) = shell_with_job(&ctx, "undo-outside", "P.ccoutjob", &OutJob::default_fab("P").to_text());
+        assert!(canvas_texts(&ctx, &mut s).iter().any(|t| t.contains("Gerber")));
+        assert_eq!(s.oj.reads(&job), 1);
+
+        s.engine("outjob.output.rename", json!({"job": &job, "output": "Fabrication/Gerber", "name": "Edited Gerber"}));
+        assert!(canvas_texts(&ctx, &mut s).iter().any(|t| t.contains("Edited Gerber")));
+        assert_eq!(s.oj.reads(&job), 2);
+
+        std::thread::sleep(POLL + std::time::Duration::from_millis(20));
+        let mut changed = OutJob::parse(&std::fs::read_to_string(&job).unwrap()).unwrap();
+        changed.name = "Outside After Edit".into();
+        std::fs::write(&job, changed.to_text()).unwrap();
+        assert!(canvas_texts(&ctx, &mut s).iter().any(|t| t.contains("Outside After Edit")));
+        assert_eq!(s.oj.reads(&job), 3);
+
+        s.dispatch("edit.undo");
+        assert!(s.messages.last().is_some_and(|m| m.contains("changed outside")), "{:?}", s.messages.last());
+        assert!(canvas_texts(&ctx, &mut s).iter().any(|t| t.contains("Outside After Edit")));
+        assert_eq!(s.oj.reads(&job), 3, "a refused undo read the file again");
+        let _ = std::fs::remove_dir_all(job.parent().unwrap());
+    }
+
+    #[test]
+    fn cancelling_a_rename_leaves_the_file_and_its_cached_read_alone() {
+        let ctx = fake::context();
+        let original = OutJob::default_fab("P").to_text();
+        let (mut s, job) = shell_with_job(&ctx, "cancel-rename", "P.ccoutjob", &original);
+        let texts = crate::shell::bom_tests::painted(&ctx, egui::vec2(1600.0, 1000.0), |ui| {
+            s.oj_canvas(ui);
+        }).into_iter().map(|t| t.0).collect::<Vec<_>>();
+        assert!(texts.iter().any(|t| t.contains("Gerber")), "{texts:?}");
+        assert_eq!(s.oj.reads(&job), 1);
+
+        s.oj.rename = Some((job.clone(), "Fabrication/Gerber".into(), "Cancelled Gerber".into(), false));
+        let frame = |s: &mut Shell, events| fake::pass(&ctx, events, |ui| s.oj_rename_window(ui.ctx())).0;
+        frame(&mut s, vec![]);
+        let text = frame(&mut s, vec![]);
+        let at = text.iter().find(|t| t.0 == "Cancel").expect("the Cancel button").1.center();
+        for events in fake::click(at) {
+            frame(&mut s, events);
+        }
+        assert!(s.oj.rename.is_none());
+        assert_eq!(std::fs::read_to_string(&job).unwrap(), original);
+        let texts = crate::shell::bom_tests::painted(&ctx, egui::vec2(1600.0, 1000.0), |ui| {
+            s.oj_canvas(ui);
+        }).into_iter().map(|t| t.0).collect::<Vec<_>>();
+        assert!(texts.iter().any(|t| t.contains("Gerber")) && !texts.iter().any(|t| t.contains("Cancelled Gerber")), "{texts:?}");
+        assert_eq!(s.oj.reads(&job), 1);
+        let _ = std::fs::remove_dir_all(job.parent().unwrap());
+    }
+
+    #[test]
+    fn run_results_belong_to_the_job_that_wrote_them() {
+        let ctx = fake::context();
+        let mut s = Shell::new(&ctx, None);
+        let (a, b) = (PathBuf::from("/p/A.ccoutjob"), PathBuf::from("/p/B.ccoutjob"));
+        s.oj_run_done(Some(&a), None, Some(json!({"outputs": []})));
+        assert!(s.oj.done_for(&a).is_some());
+        assert!(s.oj.done_for(&b).is_none(), "another job does not show the first job's results");
+        s.oj_run_done(Some(&b), None, None);
+        assert!(s.oj.done_for(&a).is_none(), "the new run replaces the old one");
+        assert!(s.oj.done_for(&b).is_some());
+        s.oj.forget();
+        assert!(s.oj.done_for(&b).is_none(), "another project clears the old results");
     }
 }

@@ -6,6 +6,7 @@
 //! join across sheets. Hidden pins join globally by name. A net takes its name from a net
 //! label, then a power port, a port, a sheet entry, or the first pin.
 
+pub mod board_names;
 pub mod built;
 pub mod bus_ends;
 mod bus_shorts;
@@ -16,6 +17,7 @@ pub mod erc_kinds;
 pub mod erc_options;
 pub mod harness;
 mod harness_bus;
+pub mod harness_view;
 mod joints;
 pub mod kicad;
 mod naming;

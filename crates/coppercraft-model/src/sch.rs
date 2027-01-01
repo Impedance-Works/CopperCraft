@@ -169,6 +169,9 @@ pub enum Kind {
         /// The harness name, like a net label on it. Same-named harnesses are one harness.
         #[serde(default, skip_serializing_if = "String::is_empty")]
         name: String,
+        /// None is Altium's Medium.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width: Option<LineWidth>,
     },
     /// A box of word-wrapped text (Altium's Text Frame); a note is a yellow one with a folded corner.
     TextFrame(TextFrame),

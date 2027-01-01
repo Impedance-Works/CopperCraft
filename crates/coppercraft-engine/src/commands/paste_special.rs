@@ -14,12 +14,6 @@ pub fn all() -> Vec<&'static Command> {
     vec![&PASTE_SPECIAL]
 }
 
-fn clip_of(v: Value) -> Result<Clip> {
-    // `edit.copy`'s whole reply is accepted as well as its `clipboard` field.
-    let raw = v.get("clipboard").cloned().unwrap_or(v);
-    params("edit.paste_special", raw)
-}
-
 /// The layer an object on one layer sits on, to move it with "paste on layer".
 fn on_layer(k: &mut pcb::Kind) -> Option<&mut pcb::Layer> {
     match k {
@@ -39,7 +33,7 @@ cmd!(PASTE_SPECIAL, "edit.paste_special", "Paste Special", "Paste a clipboard fr
         struct A { clipboard: Value, at: P, sheet: Option<usize>, board: Option<usize>, #[serde(default = "yes")] keep_nets: bool, #[serde(default)] keep_designators: bool, layer: Option<LayerArg>, #[serde(default)] inline: bool }
         fn yes() -> bool { true }
         let a: A = params("edit.paste_special", v)?;
-        let mut clip = clip_of(a.clipboard)?;
+        let mut clip = super::paste::clip_of(a.clipboard, "edit.paste_special")?;
         let board = clip.kind == "board";
         let target = if board { a.board } else { a.sheet }.unwrap_or(0);
         if a.layer.is_some() && !board {

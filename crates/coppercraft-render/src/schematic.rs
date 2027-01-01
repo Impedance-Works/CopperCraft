@@ -1,14 +1,20 @@
 //! Drawing a sheet: colours, extent, line styles and part text.
 
 use super::*;
+use coppercraft_connect::harness_view;
+use coppercraft_model::harness_look::{self, Mark};
+use std::collections::HashMap;
 
 /// Schematic colours, shared by the app canvas and the sheet pictures so the two never drift.
 /// They are Altium's defaults for a new object of each kind.
 pub mod sch_palette {
     pub const WIRE: u32 = 0x000080;
-    /// Signal harnesses and their connectors: our own teal, so a harness never reads as a bus.
-    pub const HARNESS: u32 = 0x00776B;
-    pub const HARNESS_FILL: u32 = 0xD9F2EE;
+    /// A signal harness and the brace that ends it, where the file gives no colour: Altium's pale blue.
+    pub const HARNESS: u32 = 0xADBCE7;
+    /// A harness's name and a connector's type.
+    pub const HARNESS_TEXT: u32 = 0x000080;
+    /// The signal names of a connector.
+    pub const HARNESS_SIGNAL: u32 = 0x003A70;
     /// A symbol's rectangle: dark red on pale yellow.
     pub const BODY_FILL: u32 = 0xFFFFB0;
     pub const BODY_LINE: u32 = 0x800000;
@@ -59,21 +65,6 @@ const MASK_LINE: u32 = 0x808080;
 pub const SHEET_BG: u32 = coppercraft_model::frame::PAPER;
 /// The thinnest schematic line drawn.
 pub(super) const THIN: Coord = look::LINE_W;
-
-pub(super) fn anchor(j: sch::Justify) -> (f64, f64) {
-    use sch::Justify::*;
-    match j {
-        BottomLeft => (0.0, 0.0),
-        BottomCentre => (0.5, 0.0),
-        BottomRight => (1.0, 0.0),
-        MiddleLeft => (0.0, 0.5),
-        MiddleCentre => (0.5, 0.5),
-        MiddleRight => (1.0, 0.5),
-        TopLeft => (0.0, 1.0),
-        TopCentre => (0.5, 1.0),
-        TopRight => (1.0, 1.0),
-    }
-}
 
 /// The area a sheet's objects cover.
 pub fn sheet_extent(sheet: &sch::Sheet) -> Rect {
@@ -145,7 +136,7 @@ pub fn sheet_png(project: &coppercraft_model::Project, i: usize, size: u32) -> R
 pub fn draw_port_xrefs(v: &mut View, project: &coppercraft_model::Project, i: usize) {
     let thin = v.len(THIN).max(v.px(1.0));
     for x in coppercraft_connect::xref::port_xrefs(project, i) {
-        v.text(&x.text, x.at, look::TEXT_H, 0.0, false, anchor(x.justify), thin, PORT_TEXT);
+        v.text(&x.text, x.at, look::TEXT_H, 0.0, false, sch::justify_anchor(x.justify), thin, PORT_TEXT);
     }
 }
 
@@ -165,13 +156,19 @@ fn pdf_layer(k: &sch::Kind) -> &'static str {
     }
 }
 
+/// What `draw_sheet` draws first, under the wires and names.
+fn in_first_pass(kind: &sch::Kind) -> bool {
+    matches!(kind, sch::Kind::Component(_) | sch::Kind::Shape(_) | sch::Kind::TextFrame(_) | sch::Kind::Blanket(_) | sch::Kind::CompileMask { .. } | sch::Kind::NoErc { .. })
+}
+
 /// Everything on a sheet, in Altium's default schematic colours (the paper is the caller's).
 pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
     v.box_bottom = true;
     let thin = v.len(THIN).max(v.px(1.0));
     let room = sch::LabelRoom::new(sheet);
+    let bare_pin_lines = coppercraft_model::contact::bare_pin_lines(sheet);
     for item in &sheet.items {
-        if matches!(item.kind, sch::Kind::Component(_) | sch::Kind::Shape(_) | sch::Kind::TextFrame(_) | sch::Kind::Blanket(_) | sch::Kind::CompileMask { .. }) {
+        if in_first_pass(&item.kind) {
             v.canvas.layer(Some(pdf_layer(&item.kind)));
         }
         v.tint = item_tint(item);
@@ -186,44 +183,6 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
                 v.fill(&[&r], MASK, 60);
                 v.polyline(&r, thin, MASK_LINE, 255, true);
             }
-            _ => {}
-        }
-    }
-    for item in &sheet.items {
-        if !matches!(item.kind, sch::Kind::Component(_) | sch::Kind::Shape(_) | sch::Kind::TextFrame(_) | sch::Kind::Blanket(_) | sch::Kind::CompileMask { .. }) {
-            v.canvas.layer(Some(pdf_layer(&item.kind)));
-        }
-        v.tint = item_tint(item);
-        match &item.kind {
-            sch::Kind::Wire { points, style } => v.polyline(points, if style.width.is_some() { v.len(style.width_nm(THIN)).max(v.px(1.0)) } else { thin }, style.color.unwrap_or(WIRE), 255, false),
-            sch::Kind::Bus { points, style } => v.polyline(points, v.len(style.width_nm(look::BUS_W)).max(v.px(2.0)), style.color.unwrap_or(WIRE), 255, false),
-            sch::Kind::SignalHarness { points, name } => {
-                v.polyline(points, v.len(look::HARNESS_W).max(v.px(4.0)), item.style.color.unwrap_or(HARNESS), 255, false);
-                if let Some(q) = points.first() {
-                    v.text(name, *q + pt(0, 254_000), look::TEXT_H, 0.0, false, (0.0, 0.0), thin, HARNESS);
-                }
-            }
-            sch::Kind::HarnessConnector(c) => {
-                use coppercraft_connect::harness::{entry_point, entry_side, exit_point};
-                let r = [c.at, c.at + pt(c.size.x, 0), c.at + pt(c.size.x, -c.size.y), c.at - pt(0, c.size.y)];
-                v.fill(&[&r], HARNESS_FILL, 255);
-                v.polyline(&r, thin, HARNESS, 255, true);
-                v.text(&c.type_name, c.at + pt(0, 254_000), look::TEXT_H, 0.0, false, (0.0, 0.0), thin, HARNESS);
-                let (inward, anchor) = match entry_side(c) {
-                    sch::Side::Left => (pt(1_524_000, 0), (0.0, 0.5)),
-                    sch::Side::Right => (pt(-1_524_000, 0), (1.0, 0.5)),
-                    sch::Side::Top => (pt(0, -1_524_000), (0.5, 1.0)),
-                    sch::Side::Bottom => (pt(0, 1_524_000), (0.5, 0.0)),
-                };
-                for e in &c.entries {
-                    let at = entry_point(c, e);
-                    v.disc(at, 508_000, v.px(3.0), HARNESS, 255);
-                    v.text(&e.name, at + inward, look::TEXT_H, 0.0, false, anchor, thin, HARNESS);
-                }
-                v.disc(exit_point(c), 762_000, v.px(4.0), HARNESS, 255);
-            }
-            sch::Kind::BusEntry { a, b } => v.polyline(&[*a, *b], thin, WIRE, 255, false),
-            sch::Kind::Junction { at } => v.disc(*at, look::JUNCTION_R, v.px(2.5), WIRE, 255),
             sch::Kind::NoErc { at, violation } => {
                 let d = 762_000;
                 v.polyline(&[*at - pt(d, d), *at + pt(d, d)], v.px(1.5), 0xFF0000, 255, false);
@@ -233,7 +192,44 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
                     v.polyline(&corners, v.px(1.5), 0xFF0000, 255, true);
                 }
             }
+            _ => {}
+        }
+    }
+    let harnesses = harness_view::connectors(sheet);
+    for i in harness_look::draw_order(&sheet.items) {
+        let item = &sheet.items[i];
+        if !in_first_pass(&item.kind) {
+            v.canvas.layer(Some(pdf_layer(&item.kind)));
+        }
+        v.tint = item_tint(item);
+        match &item.kind {
+            sch::Kind::Wire { points, style } => v.polyline(points, if style.width.is_some() { v.len(style.width_nm(THIN)).max(v.px(1.0)) } else { thin }, style.color.unwrap_or(WIRE), 255, false),
+            sch::Kind::Bus { points, style } => v.polyline(points, v.len(style.width_nm(look::BUS_W)).max(v.px(2.0)), style.color.unwrap_or(WIRE), 255, false),
+            sch::Kind::SignalHarness { points, name, width } => {
+                v.polyline(points, v.len(width.map_or(look::HARNESS_W, sch::LineWidth::nm)).max(v.px(2.0)), item.style.color.unwrap_or(HARNESS), 255, false);
+                if let Some(q) = points.first() {
+                    v.text(name, *q + pt(0, 254_000), look::TEXT_H, 0.0, false, (0.0, 0.0), thin, HARNESS_TEXT);
+                }
+            }
+            sch::Kind::HarnessConnector(c) => {
+                let drawing = harness_look::connector(c, &sheet.system_font);
+                let color = harnesses.get(&item.id).and_then(|h| h.color).unwrap_or(HARNESS);
+                v.polyline(&drawing.brace, v.len(harness_look::BRACE_W).max(v.px(1.5)), color, 255, false);
+                for tick in &drawing.ticks {
+                    v.polyline(tick, thin, WIRE, 255, false);
+                }
+                for name in drawing.names {
+                    v.name_in(&sheet.system_font.face, name, thin, HARNESS_SIGNAL);
+                }
+                v.name_in(&sheet.system_font.face, drawing.title, thin, HARNESS_TEXT);
+            }
+            sch::Kind::BusEntry { a, b } => v.polyline(&[*a, *b], thin, WIRE, 255, false),
+            sch::Kind::Junction { at } => v.disc(*at, look::JUNCTION_R, v.px(2.5), WIRE, 255),
+            sch::Kind::NoErc { .. } => {}
             sch::Kind::NetLabel(l) => {
+                if let Some([a, b]) = bare_pin_lines.get(&item.id) {
+                    v.segments(&[(*a, *b)], v.len(THIN / 2).max(v.px(0.5)), NET_LABEL);
+                }
                 // Upright, just off the hot spot, where the canvas draws it and `Label::rect` hits it.
                 let (angle, anchor) = l.readable();
                 v.name_in(&l.font, sch::LabelPlace { text: l.text.clone(), at: l.box_bottom(), anchor, size: l.height(), angle, flipped: false }, thin, NET_LABEL);
@@ -263,7 +259,7 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
                     v.name_in(&e.font.face, sch::LabelPlace { text: e.name.clone(), at: el.text_at, anchor: el.anchor, size: h, angle: el.angle, flipped: false }, thin, ENTRY_LINE);
                 }
             }
-            sch::Kind::Text(t) => v.text_in(&t.font, &coppercraft_model::params::special(&t.text, &[&sheet.params]), t.at, look::text_height(t.size), t.angle, anchor(t.justify), thin, DESIGNATOR),
+            sch::Kind::Text(t) => v.text_in(&t.font, &coppercraft_model::params::special(&t.text, &[&sheet.params]), t.at, look::text_height(t.size), t.angle, sch::justify_anchor(t.justify), thin, DESIGNATOR),
             sch::Kind::ParameterSet(p) => parameter_set(v, p, thin, &sheet.system_font),
             sch::Kind::Component(_) | sch::Kind::Shape(_) | sch::Kind::TextFrame(_) | sch::Kind::CompileMask { .. } | sch::Kind::Blanket(_) | sch::Kind::Image(_) => {}
         }
@@ -275,6 +271,27 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
     }
     v.canvas.layer(None);
     v.box_bottom = false;
+    harness_marks(v, sheet, &harnesses);
+}
+
+/// The direction marks of the harness entries, over the wires they sit on.
+fn harness_marks(v: &mut View, sheet: &sch::Sheet, harnesses: &HashMap<coppercraft_model::Id, harness_view::Connector>) {
+    for item in &sheet.items {
+        let sch::Kind::HarnessConnector(c) = &item.kind else { continue };
+        v.canvas.layer(Some(pdf_layer(&item.kind)));
+        v.tint = item_tint(item);
+        for (k, e) in c.entries.iter().enumerate() {
+            let flow = harnesses.get(&item.id).map(|h| h.flow(k)).unwrap_or_default();
+            match harness_look::mark(coppercraft_connect::harness::entry_point(c, e), coppercraft_connect::harness::entry_side(c), flow) {
+                Mark::Arrows(arrows) => arrows.iter().for_each(|a| v.fill(&[a], WIRE, 255)),
+                Mark::Ring(at, r) => {
+                    let w = harness_look::RING_W;
+                    v.disc(at, r + w / 2, v.px(2.5), WIRE, 255);
+                    v.disc(at, r - w / 2, v.px(1.0), 0xFFFFFF, 255);
+                }
+            }
+        }
+    }
 }
 
 /// What an item is drawn with: its own colours and line style (a part's symbol and a blanket's

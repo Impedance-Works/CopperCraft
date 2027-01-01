@@ -135,6 +135,7 @@ DimKind::Linear
 DimKind::Ordinate
 DimKind::Radial
 DimUnit rename_all=snake_case
+DimUnit::Cm
 DimUnit::In
 DimUnit::Mil
 DimUnit::Mm
@@ -313,6 +314,8 @@ NetClass.name:String
 NetClass.nets:Vec<String>
 NetId transparent
 NetId.0:u32
+NetName.board:String
+NetName.sheets:String
 OldRoom.bottom:bool
 OldRoom.name:String
 OldRoom.outline:Vec<crate::geom::Point>
@@ -364,6 +367,7 @@ ParameterSet.types:std::collections::BTreeMap<String,ParamType> skip_serializing
 PartAttrs.channels:std::collections::BTreeMap<String,ChannelPart> skip_serializing_if=std::collections::BTreeMap::is_empty
 PartAttrs.design_item_id:String skip_serializing_if=String::is_empty
 PartAttrs.kind:PartType
+PartAttrs.library:Box<str> skip_serializing_if=str::is_empty
 PartAttrs.locked:bool
 PartRef untagged
 PartRef::BoardPart
@@ -516,6 +520,8 @@ ProjectLine::Logo
 ProjectLine::Logo.0:LogoRef
 ProjectLine::Model
 ProjectLine::Model.0:ModelRef
+ProjectLine::NetName
+ProjectLine::NetName.0:crate::NetName
 ProjectLine::Param
 ProjectLine::Param.0:Param
 ProjectLine::Sheet
@@ -790,6 +796,7 @@ pcb::Text.mirror:bool
 pcb::Text.stroke:Coord
 pcb::Text.text:String
 pcb::Text.text_box:Option<TextBox> skip_serializing_if=Option::is_none
+pcb::Text.width:Option<Coord> skip_serializing_if=Option::is_none
 sch::Item.id:Id
 sch::Item.kind:Kind
 sch::Item.origin:Option<Origin> skip_serializing_if=Option::is_none
@@ -833,6 +840,7 @@ sch::Kind::SheetSymbol.0:SheetSymbol
 sch::Kind::SignalHarness
 sch::Kind::SignalHarness.name:String skip_serializing_if=String::is_empty
 sch::Kind::SignalHarness.points:Vec<Point>
+sch::Kind::SignalHarness.width:Option<LineWidth> skip_serializing_if=Option::is_none
 sch::Kind::Text
 sch::Kind::Text.0:Text
 sch::Kind::TextFrame

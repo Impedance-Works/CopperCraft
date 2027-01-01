@@ -14,12 +14,7 @@ fn mm(nm: Coord) -> String {
 
 /// Now, on this computer's clock and in its time zone: `2026-12-21T03:40:00+09:00`.
 pub(crate) fn local_stamp() -> String {
-    let ts = jiff::Timestamp::now();
-    let off = i64::from(jiff::tz::TimeZone::system().to_offset(ts).seconds());
-    let t = ts.as_second() + off;
-    let (sign, a) = if off < 0 { ('-', -off) } else { ('+', off) };
-    let day = t.rem_euclid(86400);
-    format!("{}T{:02}:{:02}:{:02}{sign}{:02}:{:02}", coppercraft_model::frame::date_of(t), day / 3600, day % 3600 / 60, day % 60, a / 3600, a % 3600 / 60)
+    jiff::Timestamp::now().to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%Y-%m-%dT%H:%M:%S%:z").to_string()
 }
 
 fn file(drills: &[&Drill], function: &str) -> String {
