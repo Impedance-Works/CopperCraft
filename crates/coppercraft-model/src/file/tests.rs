@@ -483,7 +483,7 @@ fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
     ];
     let pin = sch::Pin {
         number: "1".into(), name: "A".into(), at: pt(0, 0), length: 0, angle: 0.0, electrical: sch::PinType::Passive, hidden: false, hide_number: false, hide_name: false,
-        part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None,
+        part: 0, number_size: 0, name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None,
     };
     let part = sch::Component {
         designator: "R1".into(), part: 1, part_count: 1, placement: Default::default(), symbol: sch::Symbol { pins: vec![pin], ..Default::default() }, lib_ref: "RES".into(),
@@ -688,6 +688,38 @@ fn schematic_text_fonts_round_trip_and_the_default_writes_none() {
     let lines: Vec<&str> = s.lines().filter(|l| l.contains("\"SDA\"") || l.contains("\"Note\"")).collect();
     assert_eq!((lines.len(), lines.iter().filter(|l| l.contains("Liberation Sans")).count()), (4, 2));
     assert_eq!(lines.iter().filter(|l| l.contains("\"font\"")).count(), 2, "the default font writes nothing: {lines:?}");
+}
+
+#[test]
+fn part_text_and_pin_fonts_round_trip_and_raise_the_sheet_format() {
+    let mut p = sample();
+    let serif = pcb::TextFont::TrueType { family: "Roboto".into(), bold: true, italic: false };
+    let mono = pcb::TextFont::TrueType { family: "JetBrains Mono".into(), bold: false, italic: false };
+    let pin = sch::Pin {
+        number: "1".into(), name: "A".into(), at: pt(0, 0), length: 0, angle: 0.0, electrical: sch::PinType::Passive, hidden: false, hide_number: false, hide_name: false,
+        part: 0, number_size: 0, name_size: 0, number_font: Some(mono.clone()), name_font: Some(serif.clone()), hidden_net: None, no_connect: false, own_name: None,
+    };
+    let shown = crate::params::ParamText { name: "Value".into(), at: pt(0, 0), size: 1_270_000, angle: 0.0, justify: Default::default(), show_name: false, font: Some(serif.clone()) };
+    let part = sch::Component {
+        designator: "R1".into(), part: 1, part_count: 1, placement: Default::default(), symbol: sch::Symbol { pins: vec![pin], ..Default::default() }, lib_ref: "RES".into(),
+        description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: Some(vec![shown]), attrs: Default::default(),
+    };
+    let id = p.new_id();
+    p.sheets[0].items.push(sch::Item { id, origin: None, style: Default::default(), kind: sch::Kind::Component(part) }.into());
+    let text = sheet_text(&p.sheets[0]).unwrap();
+    assert!(text.starts_with("{\"format\":\"ccsch 4\","), "{text}");
+    assert_eq!(text.matches("Roboto").count(), 2, "{text}");
+    assert_eq!(text.matches("JetBrains Mono").count(), 1, "{text}");
+    let back = parse_sheet(&text, "").unwrap();
+    assert_eq!(back, *p.sheets[0]);
+    assert_eq!(sheet_text(&back).unwrap(), text, "saving twice gives the same bytes");
+
+    // A sheet with no font stored writes none of the new fields and keeps the old number.
+    let mut plain = (*p.sheets[0]).clone();
+    plain.items.pop();
+    let old = sheet_text(&plain).unwrap();
+    assert!(old.starts_with("{\"format\":\"ccsch 1\","), "{old}");
+    assert!(!old.contains("Roboto") && !old.contains("JetBrains Mono"), "{old}");
 }
 
 #[test]

@@ -189,7 +189,7 @@ cmd!(PROJECT_LOGO, "project.logo", "Company Logo", "Set the company logo every t
         let path = a.path.ok_or_else(|| Error::Refused("give the logo's `path` (a .png file), or `clear`: true to remove it".into()))?;
         let path = if path.is_relative() { s.path.as_deref().map(super::design::project_dir).unwrap_or_default().join(path) } else { path };
         let bytes = std::fs::read(&path).map_err(|e| Error::Refused(format!("could not read {}: {e}", path.display())))?;
-        let Some((w, h)) = png_size(&bytes) else {
+        let Some((w, h)) = png_size(&bytes).filter(|&(w, h)| w > 0 && h > 0) else {
             return Err(Error::Refused(format!("{} is not a PNG image; save the logo as PNG first", path.display())));
         };
         s.project.logo = bytes.into();
@@ -347,4 +347,27 @@ mod tests {
             assert!(off.is_empty(), "{name}: {off:#?}");
         }
     }
+    #[test]
+    fn a_logo_png_must_have_pixels() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-logo-pixels-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = |w: u32, h: u32, file: &std::path::Path| {
+            let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+            b.extend_from_slice(&w.to_be_bytes());
+            b.extend_from_slice(&h.to_be_bytes());
+            std::fs::write(file, b).unwrap();
+        };
+        let zero = dir.join("zero.png");
+        png(0, 1, &zero);
+        let mut s = crate::session();
+        let e = s.run("project.logo", json!({"path": zero})).unwrap_err().to_string();
+        assert!(e.contains("PNG"), "{e}");
+        assert!(s.project.logo.is_empty());
+        let one = dir.join("one.png");
+        png(1, 1, &one);
+        s.run("project.logo", json!({"path": one})).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
 }

@@ -77,6 +77,8 @@ use pour_records::{VERTEX_KEYS, add_pour, as_written, blind_in_bottom_part, corn
 use adding::add_new;
 use removing::{close_up, delete, mid_ids, put_pad_flags, remove_at, removed_pads, warn_full_pads, write_pad_flags};
 pub(crate) use removing::object_id;
+pub(crate) use sch::owned_elsewhere;
+pub(crate) use shapes::without_copy;
 
 /// Whether schematic part `c` has no comment of its own to write, but a value to show as one.
 fn needs_comment(c: &coppercraft_model::sch::Component) -> bool {

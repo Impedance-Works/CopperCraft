@@ -83,7 +83,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("board", Kind::Whole, false, "Board index; default 0."),
             p("dir", Kind::Text, false, "Folder to write the outputs into; default the project's Project Outputs folder."),
             p("job", Kind::Text, false, "Export Set file to run; default the built-in one."),
-            p("only", Kind::Text, false, "Name of one container or output to run; default all."),
+            p("only", Kind::Text, false, "Name of one container or output to run; default all. A name the job has not got is refused, naming the ones it has."),
             p("export_anyway", Kind::Yes, false, "Write the outputs even when there are errors; default false."),
         ] }),
         "outjob.setup" => Some(const { &[
@@ -160,7 +160,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         ] }),
         "library.create_part" => Some(const { &[
             p("mpn", Kind::Text, true, "Manufacturer part number."),
-            p("id", Kind::Text, false, "Part id; default made from the manufacturer part number."),
+            p("id", Kind::Text, false, "Part id without slashes or quotes; default made from the manufacturer part number."),
             p("manufacturer", Kind::Text, false, "Manufacturer name; default empty."),
             p("description", Kind::Text, false, "Description of the part; default empty."),
             p("value", Kind::Text, false, "Value parameter; default empty."),
@@ -324,7 +324,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         "export.pdf.fab_drawing" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),
             p("path", Kind::Text, false, "PDF file or folder to write; default Project Outputs/<project>-Fab-Drawing.pdf."),
-            p("variant", Kind::Text, false, "Variant to build for; default the active variant."),
+            p("variant", Kind::Text, false, "Variant name to check against the project; the drawing is the same for all."),
         ] }),
         "export.ipc2581" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),
