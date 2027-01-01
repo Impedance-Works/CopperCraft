@@ -304,6 +304,27 @@ fn unit_symbol(part: &coppercraft_parts::Part, unit: u32) -> &sch::Symbol {
 /// then silk and courtyard on top.
 const FP_LAYERS: [(pcb::Layer, bool); 9] = [(pcb::Layer::TopSolder, false), (pcb::Layer::TopPaste, false), (pcb::Layer::Mechanical(13), true), (pcb::Layer::KeepOut, true), (pcb::Layer::Copper(1), true), (pcb::Layer::Copper(0), true), (pcb::Layer::MultiLayer, true), (pcb::Layer::TopOverlay, true), (pcb::Layer::COURTYARD, true)];
 
+/// The engine's name for a footprint layer chosen on the layer tabs.
+fn fp_layer_arg(l: pcb::Layer) -> String {
+    match l {
+        pcb::Layer::TopOverlay => "top_silk".into(),
+        pcb::Layer::BottomOverlay => "bottom_silk".into(),
+        pcb::Layer::TopPaste => "top_paste".into(),
+        pcb::Layer::BottomPaste => "bottom_paste".into(),
+        pcb::Layer::TopSolder => "top_solder".into(),
+        pcb::Layer::BottomSolder => "bottom_solder".into(),
+        pcb::Layer::Copper(0) => "top".into(),
+        pcb::Layer::Copper(1) => "bottom".into(),
+        pcb::Layer::Copper(n) => format!("copper{n}"),
+        pcb::Layer::Plane(n) => format!("plane{n}"),
+        pcb::Layer::Mechanical(n) => format!("mechanical{n}"),
+        pcb::Layer::KeepOut => "keepout".into(),
+        pcb::Layer::DrillGuide => "drill_guide".into(),
+        pcb::Layer::DrillDrawing => "drill_drawing".into(),
+        pcb::Layer::MultiLayer => "multilayer".into(),
+    }
+}
+
 /// The pin types part.pin.add and part.pin.set take, as the Type lists offer them.
 const PIN_TYPES: [&str; 9] = ["in", "out", "bidir", "power", "power_out", "passive", "open_collector", "open_emitter", "hiz"];
 
@@ -415,6 +436,19 @@ impl Shell {
         Some((self.session.editing.get(d.page.part()?)?.clone(), d.kind == DocKind::Schematic))
     }
 
+    /// The engine name of the footprint layer chosen on the layer tabs, and its colour.
+    fn pe_layer(&self) -> String {
+        self.layers.get(self.active_layer).map_or_else(|| "top_silk".into(), |l| fp_layer_arg(l.id))
+    }
+
+    /// A footprint opens on the top silkscreen, where its outline is drawn.
+    pub(in crate::shell) fn fp_default_layer(&mut self) {
+        self.fp_own_layer();
+        if let Some(i) = self.layers.iter().position(|l| l.id == pcb::Layer::TopOverlay) {
+            self.active_layer = i;
+        }
+    }
+
     /// Whether a part's symbol or footprint tab is the active document.
     pub(in crate::shell) fn in_part_tab(&self) -> bool {
         self.docs.get(self.active).is_some_and(|d| d.page.part().is_some())
@@ -496,6 +530,9 @@ impl Shell {
         {
             self.active = d;
             self.home.active = false;
+            if kind == DocKind::Pcb {
+                self.fp_default_layer();
+            }
             self.tool = super::super::tools::Tool::Select;
             self.pn.pe = PeState::default();
             self.show_panel("view.panel.properties");
@@ -686,7 +723,8 @@ impl Shell {
                     // A footprint's solid region or keepout, as a polygon through the points.
                     let pts: Vec<Value> = self.pn.pe.points.iter().map(|q| json!([mms(q.x), mms(q.y)])).collect();
                     let shape = if tool == PeTool::Keepout { "keepout" } else { "region" };
-                    if let Some(v) = self.pe_run("part.graphic.add", json!({"shape": shape, "points": pts})) {
+                    let layer = self.pe_layer();
+                    if let Some(v) = self.pe_run("part.graphic.add", json!({"shape": shape, "points": pts, "layer": layer})) {
                         self.pn.pe.sel = v["ids"][0].as_u64().map(PeSel::Item).into_iter().collect();
                     }
                     self.pn.pe.points.clear();
@@ -710,6 +748,7 @@ impl Shell {
             return true;
         }
         let at = snap(raw, step(symbol));
+        let layer = self.pe_layer();
         let st = &mut self.pn.pe;
         match st.tool {
             PeTool::Select => self.pe_select_click(&part, symbol, raw, tol),
@@ -732,7 +771,7 @@ impl Shell {
                     if r > 0 {
                         let end = if s == e { ang(s) + 360.0 } else { ang(e) };
                         if !symbol {
-                            self.pe_run("part.graphic.add", json!({"shape": "arc", "centre": [mms(c.x), mms(c.y)], "radius": mms(r), "start": ang(s), "end": end, "layer": "silk"}));
+                            self.pe_run("part.graphic.add", json!({"shape": "arc", "centre": [mms(c.x), mms(c.y)], "radius": mms(r), "start": ang(s), "end": end, "layer": layer}));
                         } else {
                             let p = self.pe_unit(&part, json!({"shape": "arc", "centre": [mils(c.x), mils(c.y)], "radius": mils(r), "start": ang(s), "end": end}));
                             self.pe_run("part.shape.add", p);
@@ -741,8 +780,8 @@ impl Shell {
                 }
             }
             PeTool::Text if !symbol => {
-                // Footprint text goes on the top overlay, 1 mm high.
-                let p = json!({"shape": "text", "at": [mms(at.x), mms(at.y)], "text": st.text, "angle": (st.pin_angle + 180.0) % 180.0, "layer": "silk"});
+                // Footprint text is 1 mm high, on the active layer.
+                let p = json!({"shape": "text", "at": [mms(at.x), mms(at.y)], "text": st.text, "angle": (st.pin_angle + 180.0) % 180.0, "layer": layer});
                 if let Some(v) = self.pe_run("part.graphic.add", p) {
                     self.pn.pe.sel = v["ids"][0].as_u64().map(PeSel::Item).into_iter().collect();
                 }
@@ -845,9 +884,24 @@ impl Shell {
             }
         } else {
             let b = preview3d::one_part_board(format!("{}?", part.prefix), part.footprint.clone(), vec![]);
-            // Drawn in this order: mask and paste, copper, then silk and courtyard on top.
-            let looks = FP_LAYERS.map(|(layer, visible)| view::LayerLook::new(layer, view::layer_color(layer, 2), visible));
-            view::board(&p, &xf, &b, &looks, pcb::Layer::Copper(0), None);
+            let active = self.layers.get(self.active_layer).map(|l| l.id);
+            let mut ids: Vec<pcb::Layer> = FP_LAYERS.iter().map(|(l, _)| *l).collect();
+            for l in &self.layers {
+                if !ids.contains(&l.id) {
+                    ids.push(l.id);
+                }
+            }
+            let looks: Vec<_> = ids.into_iter().map(|id| {
+                if Some(id) == active {
+                    view::LayerLook::new(id, self.layers.get(self.active_layer).map_or_else(|| view::layer_color(id, 2), |l| l.color), true)
+                } else if let Some((_, visible)) = FP_LAYERS.iter().find(|x| x.0 == id) {
+                    view::LayerLook::new(id, self.layers.iter().find(|l| l.id == id).map_or_else(|| view::layer_color(id, 2), |l| l.color), *visible)
+                } else {
+                    let l = self.layers.iter().find(|l| l.id == id);
+                    view::LayerLook::new(id, l.map_or_else(|| view::layer_color(id, 2), |l| l.color), l.is_none_or(|l| l.visible))
+                }
+            }).collect();
+            view::board(&p, &xf, &b, &looks, active.unwrap_or(pcb::Layer::Copper(0)), None);
             // The datasheet's recommended pads as outlines over ours, to see the difference.
             if self.pn.pe.land {
                 datasheet_pads(&p, &xf, &part);
@@ -980,7 +1034,7 @@ impl Shell {
 
     fn pe_preview(&self, p: &egui::Painter, xf: &view::Xf, symbol: bool, at: Point) {
         let st = &self.pn.pe;
-        let ink = if symbol { Color32::from_rgb(0x00, 0x00, 0x80) } else { view::on_board(Color32::WHITE) };
+        let ink = if symbol { Color32::from_rgb(0x00, 0x00, 0x80) } else { self.layers.get(self.active_layer).map_or_else(|| view::on_board(Color32::WHITE), |l| l.color) };
         let s = Stroke::new(1.0, ink);
         match st.tool {
             PeTool::Select => {}
@@ -1365,6 +1419,27 @@ mod tests {
         let one = paths("1");
         let many = paths("300");
         assert_eq!(many - one, 299);
+    }
+
+    #[test]
+    fn the_footprint_preview_uses_the_colour_of_the_active_layer() {
+        let ctx = egui::Context::default();
+        let mut s = Shell::new(&ctx, None);
+        s.dispatch("app.new.library.pcb_library");
+        let i = s.layers.iter().position(|l| l.id == pcb::Layer::Mechanical(1)).unwrap();
+        s.active_layer = i;
+        let want = s.layers[i].color;
+        s.dispatch("pcb.place.line");
+        s.pe_click(pt(0, 0), true, 1_000);
+        let xf = view::Xf { screen: pos2(600.0, 400.0), centre: pos2(0.0, 0.0), zoom: 10.0 };
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 800.0))), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| s.pe_preview(ui.painter(), &xf, false, pt(1_000_000, 0)));
+        out.textures_delta.clear();
+        let strokes: Vec<_> = out.shapes.iter().filter_map(|c| match &c.shape {
+            egui::Shape::LineSegment { stroke, .. } => Some(stroke.color),
+            _ => None,
+        }).collect();
+        assert!(strokes.contains(&want), "{want:?} was not in {strokes:?}");
     }
 
     #[test]

@@ -126,15 +126,26 @@ pub(super) fn pad_layer(l: Option<&str>) -> Result<Option<pcb::Layer>> {
 
 /// A footprint graphics layer by name: silk (the top silkscreen), courtyard (Mechanical 15) and the rest.
 pub(super) fn fp_layer(l: &str) -> Result<pcb::Layer> {
-    Ok(match l.to_ascii_lowercase().replace([' ', '_', '-', '.'], "").as_str() {
-        "silk" | "topsilk" | "topoverlay" | "overlay" | "topsilkscreen" | "silkscreen" => pcb::Layer::TopOverlay,
+    let plain = l.to_ascii_lowercase().replace([' ', '_', '-', '.'], "");
+    Ok(match plain.as_str() {
+        "silk" | "topsilk" | "topoverlay" | "overlay" | "topsilkscreen" | "silkscreen" | "toplegend" => pcb::Layer::TopOverlay,
         "courtyard" | "mechanical15" | "mech15" => pcb::Layer::COURTYARD,
         "assembly" | "mechanical13" | "mech13" => pcb::Layer::Mechanical(13),
-        "top" | "toplayer" | "copper" => pcb::Layer::Copper(0),
-        "keepout" => pcb::Layer::KeepOut,
-        "bottomoverlay" | "bottomsilk" | "bottomsilkscreen" => pcb::Layer::BottomOverlay,
+        "top" | "toplayer" | "topcopper" | "front" | "f" | "fcu" | "copper" => pcb::Layer::Copper(0),
+        "bottom" | "bottomlayer" | "bottomcopper" | "back" | "b" | "bcu" => pcb::Layer::Copper(1),
+        "keepout" | "keepoutlayer" => pcb::Layer::KeepOut,
+        "bottomoverlay" | "bottomsilk" | "bottomsilkscreen" | "bottomlegend" => pcb::Layer::BottomOverlay,
+        "toppaste" => pcb::Layer::TopPaste,
+        "bottompaste" => pcb::Layer::BottomPaste,
+        "topsolder" | "topmask" | "topsoldermask" => pcb::Layer::TopSolder,
+        "bottomsolder" | "bottommask" | "bottomsoldermask" => pcb::Layer::BottomSolder,
+        "drillguide" => pcb::Layer::DrillGuide,
+        "drilldrawing" => pcb::Layer::DrillDrawing,
+        "multilayer" | "multi" => pcb::Layer::MultiLayer,
         l if let Some(n) = l.strip_prefix("mechanical").or_else(|| l.strip_prefix("mech")).and_then(|n| n.parse::<u8>().ok()).filter(|n| (1..=32).contains(n)) => pcb::Layer::Mechanical(n),
-        l => return Err(Error::Refused(format!("`{l}` is not a footprint layer (use silk, courtyard, assembly, mechanical1 to mechanical32, top or keepout)"))),
+        l if let Some(n) = l.strip_prefix("copper").or_else(|| l.strip_prefix("layer")).and_then(|n| n.parse::<u8>().ok()) => pcb::Layer::Copper(n),
+        l if let Some(n) = l.strip_prefix("plane").and_then(|n| n.parse::<u8>().ok()) => pcb::Layer::Plane(n),
+        l => return Err(Error::Refused(format!("`{l}` is not a footprint layer (use silk, bottom silk, courtyard, assembly, mechanical1 to mechanical32, top, bottom, top_paste, bottom_paste, top_solder, bottom_solder, drill_guide, drill_drawing, keepout or multilayer)"))),
     })
 }
 

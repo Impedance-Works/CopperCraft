@@ -77,8 +77,8 @@ impl Shell {
         }
         if symbol {
             p = self.pe_unit(part, p);
-        } else if tool.line() {
-            p["layer"] = json!(if tool == PeTool::Courtyard { "courtyard" } else { "silk" });
+        } else {
+            p["layer"] = json!(self.pe_layer());
         }
         let made = self.pe_run(if symbol { "part.shape.add" } else { "part.graphic.add" }, p);
         if tool.line() {
