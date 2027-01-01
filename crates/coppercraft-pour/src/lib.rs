@@ -495,6 +495,19 @@ pub fn stale(board: &Board) -> Vec<Id> {
     stale_of(board, &|_| true)
 }
 
+/// [`stale`] and [`pour_ids`] from one look at the board: the status bar counts the pours out of
+/// date and Properties shows their place in the order from the same background check.
+pub fn stale_and_order(board: &Board) -> (Vec<Id>, Vec<Id>) {
+    if !board.items.iter().any(|i| matches!(i.kind, Kind::Pour(_))) {
+        return (vec![], vec![]);
+    }
+    let s = Settings::from_board(board);
+    let cu = flat::flatten(board, s.tolerance.max(100));
+    let book = Book::of(board);
+    let stale: Vec<Id> = stale_stamps_in(&book, &s, &cu, &|_| true).into_iter().map(|(i, _)| board.items[i].id).collect();
+    (stale, book.ordered_ids())
+}
+
 /// [`stale`], of only the pours that `count`.
 pub fn stale_of(board: &Board, count: &dyn Fn(Id) -> bool) -> Vec<Id> {
     if !board.items.iter().any(|i| matches!(i.kind, Kind::Pour(_)) && count(i.id)) {
@@ -551,14 +564,20 @@ fn stale_among(board: &Board, s: &Settings, cu: &[Cu], count: &dyn Fn(Id) -> boo
 /// [`stale_among`], each with the hash of what it would be poured from now.
 fn stale_stamps(board: &Board, s: &Settings, cu: &[Cu], count: &dyn Fn(Id) -> bool) -> Vec<(Id, u64)> {
     let book = Book::of(board);
+    stale_stamps_in(&book, s, cu, count).into_iter().map(|(i, h)| (book.board.items[i].id, h)).collect()
+}
+
+/// [`stale_stamps`] using the `book` already made for the board, giving each pour's item index.
+fn stale_stamps_in(book: &Book, s: &Settings, cu: &[Cu], count: &dyn Fn(Id) -> bool) -> Vec<(usize, u64)> {
+    let board = book.board;
     let pours: Vec<usize> = (0..board.items.len()).filter(|i| count(board.items[*i].id) && matches!(&board.items[*i].kind, Kind::Pour(p) if !(p.fill.is_empty() && on_one_line(&p.outline)))).collect();
     let cu = Layered::of(cu, &book.copper);
-    let mut old: Vec<(usize, u64)> = stamps(&book, &pours, s, &cu).into_iter().filter(|(i, h)| matches!(&board.items[*i].kind, Kind::Pour(p) if p.poured != *h)).collect();
+    let mut old: Vec<(usize, u64)> = stamps(book, &pours, s, &cu).into_iter().filter(|(i, h)| matches!(&board.items[*i].kind, Kind::Pour(p) if p.poured != *h)).collect();
     if !old.is_empty() && let Some(was) = apart::before(board) {
         let was = Before::of(&was);
-        old.retain(|(i, _)| !matches!(&board.items[*i].kind, Kind::Pour(p) if was.holds(&book, *i, p.order, s, &cu)));
+        old.retain(|(i, _)| !matches!(&board.items[*i].kind, Kind::Pour(p) if was.holds(book, *i, p.order, s, &cu)));
     }
-    old.into_iter().map(|(i, h)| (board.items[i].id, h)).collect()
+    old
 }
 
 /// The [`stamp`] of each pour at the item indexes `pours` with its fill as it is, in item order.

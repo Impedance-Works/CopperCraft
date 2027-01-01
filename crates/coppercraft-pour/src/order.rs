@@ -143,14 +143,19 @@ fn around(board: &Board, all: &[usize]) -> BTreeMap<usize, Vec<usize>> {
     let shape = |o: &[Point]| geo::union(&geo::polygon(&[o.to_vec()]));
     let mut out: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for pours in drawn(board, all).values() {
-        for (i, inner, small) in pours {
-            for (o, outer, _) in pours.iter().filter(|(o, _, b)| rival(board, *i, *o) && b.has(small.lo) && b.has(small.hi)) {
+        let shapes: Vec<std::cell::OnceCell<Shapes>> = pours.iter().map(|_| std::cell::OnceCell::new()).collect();
+        for (ii, (i, inner, small)) in pours.iter().enumerate() {
+            for (oo, (o, outer, _)) in pours.iter().enumerate() {
+                if !rival(board, *i, *o) || !outer.has(small.lo) || !outer.has(small.hi) {
+                    continue;
+                }
                 // A corner outside says no at once, before any cutting.
                 if !inner.iter().all(|q| near_fill(outer, *q, 20_000)) {
                     continue;
                 }
-                let (a, b) = (shape(inner), shape(outer));
-                if !nothing(&a) && nothing(&op(&a, &b, OverlayRule::Difference)) && !nothing(&op(&b, &a, OverlayRule::Difference)) {
+                let a = shapes[ii].get_or_init(|| shape(inner));
+                let b = shapes[oo].get_or_init(|| shape(outer));
+                if !nothing(a) && nothing(&op(a, b, OverlayRule::Difference)) && !nothing(&op(b, a, OverlayRule::Difference)) {
                     out.entry(*i).or_default().push(*o);
                 }
             }
