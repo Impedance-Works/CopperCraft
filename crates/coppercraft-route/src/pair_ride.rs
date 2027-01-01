@@ -193,14 +193,7 @@ impl InteractivePair {
     /// Both tracks to vias at exactly `ends`, positive first, and on on `to`: what a click on riding
     /// vias keeps.
     pub fn place_vias(&mut self, ends: [Point; 2], to: Layer) -> Result<(), String> {
-        let next = self.r.ix.world.layer_pos(to).ok_or_else(|| format!("{} is not a copper layer of this board", to.word()))?;
-        crate::signal(&self.r.board, to)?;
-        if self.st.done {
-            return Err("the pair is finished: start again to route more".into());
-        }
-        if next == self.st.run.layer {
-            return Err("the pair is already on that layer".into());
-        }
+        let next = self.other_layer(to)?;
         self.drop_at(ends, next)
     }
 

@@ -46,8 +46,8 @@ impl InteractivePair {
         of_kind(&self.r.ix.world.rules, &RuleKind::HoleToHoleClearance).into_iter().filter_map(|r| r.length("GAP")).map(|l| l.0).max().unwrap_or(0)
     }
 
-    /// Finish this layer on two vias at the end of the head and carry on on `to`.
-    pub fn switch_to(&mut self, to: Layer) -> Result<[NewVia; 2], String> {
+    /// The place in the stack of `to`, when the pair can change to it.
+    pub(crate) fn other_layer(&self, to: Layer) -> Result<usize, String> {
         let next = self.r.ix.world.layer_pos(to).ok_or_else(|| format!("{} is not a copper layer of this board", to.word()))?;
         crate::signal(&self.r.board, to)?;
         if self.st.done {
@@ -56,6 +56,12 @@ impl InteractivePair {
         if next == self.st.run.layer {
             return Err("the pair is already on that layer".into());
         }
+        Ok(next)
+    }
+
+    /// Finish this layer on two vias at the end of the head and carry on on `to`.
+    pub fn switch_to(&mut self, to: Layer) -> Result<[NewVia; 2], String> {
+        let next = self.other_layer(to)?;
         if let Some(vias) = self.turn(next) {
             return Ok(vias);
         }
