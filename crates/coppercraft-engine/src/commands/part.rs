@@ -111,6 +111,19 @@ fn pad_shape(s: &str) -> Result<pcb::PadShape> {
     })
 }
 
+/// A footprint pad's layer by name: top or bottom copper for a surface pad. A pad with a hole
+/// goes through every layer.
+pub(super) fn pad_layer(l: Option<&str>) -> Result<Option<pcb::Layer>> {
+    let Some(s) = l else { return Ok(None) };
+    let plain = s.to_ascii_lowercase().replace([' ', '_', '-', '.'], "");
+    Ok(Some(match plain.as_str() {
+        "top" | "toplayer" | "topcopper" | "front" | "f" | "fcu" => pcb::Layer::Copper(0),
+        "bottom" | "bottomlayer" | "bottomcopper" | "back" | "b" | "bcu" => pcb::Layer::Copper(1),
+        "multilayer" | "multi" => pcb::Layer::MultiLayer,
+        _ => return Err(Error::Refused(format!("`{s}` is not a pad layer (use top or bottom; a pad with a hole goes through every layer)"))),
+    }))
+}
+
 /// A footprint graphics layer by name: silk (the top silkscreen), courtyard (Mechanical 15) and the rest.
 pub(super) fn fp_layer(l: &str) -> Result<pcb::Layer> {
     Ok(match l.to_ascii_lowercase().replace([' ', '_', '-', '.'], "").as_str() {

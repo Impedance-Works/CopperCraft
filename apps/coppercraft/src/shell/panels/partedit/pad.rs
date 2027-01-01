@@ -45,6 +45,27 @@ fn stack_fields(pad: &Pad) -> Vec<(&'static str, &'static str, String, &'static 
 
 const SHAPES: &[(&str, &str)] = &[("Round", "\"round\""), ("Rectangular", "\"rect\""), ("Octagonal", "\"octagon\""), ("Rounded Rectangle", "\"roundrect\"")];
 
+/// The pad shape with command name `key`.
+pub(super) fn shape_of(key: &str) -> Option<PadShape> {
+    Some(match key {
+        "round" => PadShape::Round,
+        "rect" => PadShape::Rect,
+        "octagon" => PadShape::Octagon,
+        "roundrect" => PadShape::RoundRect(25),
+        _ => return None,
+    })
+}
+
+/// The command name part.pad commands use for `shape`.
+pub(super) fn shape_key(shape: PadShape) -> &'static str {
+    match shape {
+        PadShape::Round => "round",
+        PadShape::Rect => "rect",
+        PadShape::Octagon => "octagon",
+        PadShape::RoundRect(_) => "roundrect",
+    }
+}
+
 /// The rows this pad has in the Properties of several: all but its name, which is its own.
 pub(super) fn shared_fields(pad: &Pad) -> Vec<Field> {
     let f = |label: &str, prop: &str, ed: Ed, now: String| Field { section: "Pads", label: label.into(), prop: prop.into(), ed, now };
