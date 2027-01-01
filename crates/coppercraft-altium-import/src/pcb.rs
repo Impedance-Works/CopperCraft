@@ -300,6 +300,8 @@ pub(crate) fn numbered_edges(r: &PropRecord) -> Vec<(usize, Edge)> {
     let n = r.pairs().iter().filter(|(k, _)| k.strip_prefix("VX").is_some_and(|d| !d.is_empty() && d.bytes().all(|c| c.is_ascii_digit()))).count();
     let r = r.values();
     let at = |i: usize| -> Option<Point> { Some(pt(len(r.get(&format!("VX{i}")))?, len(r.get(&format!("VY{i}")))?)) };
+    // Altium repeats the first vertex at the end of an outline; that closing point is no edge.
+    let trailing = n > 1 && r.get(&format!("KIND{}", n - 1)).and_then(|k| k.trim().parse::<i64>().ok()) != Some(1) && at(0).zip(at(n - 1)).is_some_and(|(a, b)| a == b);
     let mut out = vec![];
     for i in 0..n {
         let (Some(a), Some(b)) = (at(i), at((i + 1) % n)) else { continue };
@@ -314,7 +316,7 @@ pub(crate) fn numbered_edges(r: &PropRecord) -> Vec<(usize, Edge)> {
                 continue;
             }
         }
-        if a != b {
+        if !(trailing && i == n - 1) {
             out.push((i, Edge::Line { a, b }));
         }
     }

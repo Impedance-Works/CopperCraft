@@ -406,3 +406,20 @@ fn a_part_cutout_stays_with_its_part_in_a_new_file() {
     let want: Vec<Point> = local.iter().map(at).collect();
     assert!(cutout.len() == want.len() && cutout.iter().zip(&want).all(|(a, b)| a.distance(*b) < 100.0), "{cutout:?}");
 }
+
+
+/// A board outline keeps every vertex of the design, also one repeated in the list, in a new file.
+#[test]
+fn a_board_outline_keeps_its_points_in_a_new_file() {
+    let dir = tempfile::Builder::new().prefix("points").tempdir().unwrap();
+    let m = 254_000i64;
+    let pts = [(0, 0), (10, 0), (10, 0), (10, 5), (0, 5)];
+    let at = |k: usize| pt(pts[k % pts.len()].0 * m, pts[k % pts.len()].1 * m);
+    let outline: Vec<Edge> = (0..pts.len()).map(|k| Edge::Line { a: at(k), b: at(k + 1) }).collect();
+    let mut p = Project::new("P");
+    p.boards.push(Board { name: "B".into(), file: "B.PcbDoc".into(), outline: outline.clone(), ..Default::default() }.into());
+    export_new(&p, dir.path()).unwrap();
+    let src = dir.path().join("B.PcbDoc");
+    let back = import(&src).unwrap().project;
+    assert_eq!(back.boards[0].outline, outline);
+}
