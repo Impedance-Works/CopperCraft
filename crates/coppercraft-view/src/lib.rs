@@ -34,7 +34,7 @@ pub use board_draw::{board, board_cached};
 pub mod budget;
 #[cfg(any(test, feature = "test-helpers"))]
 pub use find::pads;
-pub use find::{anchors, board_item_box, board_selected, component_box, inside, kind_box, kind_outline, label_owner, no_erc, owners_box, pads_near, part_item, part_item_of, pick_sheet, pick_sheet_entry, pick_sheet_where, sch_label_at, sch_labels_in, seg_dist, sheet_entry, sheet_entry_ref, sheet_item_box, text_ring};
+pub use find::{anchors, board_item_box, board_selected, component_box, inside, kind_box, kind_outline, label_owner, no_erc, owners_box, pads_near, part_item, part_item_of, pick_sheet, pick_sheet_cached, pick_sheet_entry, pick_sheet_where, pick_sheet_where_cached, sch_label_at, sch_labels_in, seg_dist, sheet_entry, sheet_entry_ref, sheet_item_box, sheet_item_box_cached, text_ring};
 
 use coppercraft_engine::Sel;
 use coppercraft_engine::commands::{self, Handle};
@@ -400,6 +400,10 @@ pub struct SheetCache {
     /// indexes, and the text it changes.
     built: std::collections::HashMap<usize, coppercraft_model::Shared<sch::Item>>,
     changed: Vec<coppercraft_model::geom::Rect>,
+    /// Impedance values of the sheet's differential pair marks, by item id, and the sheet and edit
+    /// count they were looked up for.
+    diff_pairs: std::collections::HashMap<u64, String>,
+    diff_pairs_of: Option<(coppercraft_model::Id, u64)>,
 }
 
 /// Bounds for primitives whose entire drawing stays close to their model geometry.
@@ -412,6 +416,25 @@ fn sheet_cull_box(item: &sch::Item) -> Option<coppercraft_model::geom::Rect> {
 }
 
 impl SheetCache {
+    /// The impedance values of the sheet's differential pair marks, by item id.
+    pub fn diff_pair_values(&self) -> &std::collections::HashMap<u64, String> {
+        &self.diff_pairs
+    }
+
+    /// Look up the differential pair marks' values once `nets`, the netlist of edit `edits`, is
+    /// known. Until then (while dragging, or before the background check is done) the sheet keeps
+    /// the values it had, so no frame waits for a netlist.
+    pub fn update_diff_pairs(&mut self, edits: u64, project: &coppercraft_model::Project, index: usize, nets: Option<&coppercraft_connect::Netlist>) {
+        let id = project.sheets[index].id;
+        if self.diff_pairs_of.is_some_and(|(sheet, _)| sheet != id) {
+            (self.diff_pairs, self.diff_pairs_of) = Default::default();
+        }
+        if let Some(nets) = nets && self.diff_pairs_of != Some((id, edits)) {
+            self.diff_pairs = coppercraft_connect::directives::diff_pair_values(project, nets, index);
+            self.diff_pairs_of = Some((id, edits));
+        }
+    }
+
     /// Rebuild for `sheet` unless `key` (anything that changes when the sheet does, such as the
     /// session's edit count) and the net colour settings are the ones it was built for; says
     /// whether it rebuilt. With `built` it draws the sheet as the active variant builds it.
