@@ -183,19 +183,14 @@ pub(super) fn pad_changes(a: &Pad, b: &Pad) -> Vec<PadChange> {
         }
     }
     if a.angle != b.angle { add("angle", (Some(format!("{}°", a.angle)), format!("{}°", b.angle))) }
-    if a.at != b.at {
-        let at = |p: Point| format!("({:.3}, {:.3}) mm", p.x as f64 / 1e6, p.y as f64 / 1e6);
-        add("position", (Some(at(a.at)), at(b.at)));
-    }
+    if a.at != b.at { add("position", (None, moved(Point { x: b.at.x - a.at.x, y: b.at.y - a.at.y }))) }
     stack_changes(&mut out, true, a.bottom, b.bottom);
     stack_changes(&mut out, false, a.mid, b.mid);
     if a.layer != b.layer { add("layer", (Some(a.layer.title(2)), b.layer.title(2))) }
-    let mask_default = coppercraft_model::expansion::MASK_GROWTH;
-    if a.expansion.mask != b.expansion.mask {
-        add("solder mask expansion", length(a.expansion.mask.unwrap_or(mask_default), b.expansion.mask.unwrap_or(mask_default)));
-    }
-    if a.expansion.paste != b.expansion.paste {
-        add("paste expansion", length(a.expansion.paste.unwrap_or(0), b.expansion.paste.unwrap_or(0)));
+    // None: the board's rule decides.
+    let own = |v: Option<Coord>, other: Option<Coord>| v.map_or("by the rule".to_string(), |v| format!("{} mm", both(v, other.unwrap_or(v)).0));
+    for (what, x, y) in [("solder mask expansion", a.expansion.mask, b.expansion.mask), ("paste expansion", a.expansion.paste, b.expansion.paste)] {
+        if x != y { add(what, (Some(own(x, y)), own(y, x))) }
     }
     for (name, x, y) in [("top", a.expansion.tented.top, b.expansion.tented.top), ("bottom", a.expansion.tented.bottom, b.expansion.tented.bottom)] {
         if x != y {

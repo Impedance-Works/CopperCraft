@@ -62,13 +62,11 @@ fn graphics(f: &pcb::Footprint, c: &pcb::Component, skip: &[coppercraft_model::I
     }).collect()
 }
 
-/// "paste expansion 0 to -0.1 mm" from one change of `fp_saving::pad_changes`.
+/// "paste expansion 0.05 to -0.1 mm" from one change of `fp_saving::pad_changes`.
 fn change_text((what, was, now): &(&'static str, Option<String>, String)) -> String {
     let tidy = |text: &str| -> String {
         if let Some(v) = text.strip_suffix(" mm").and_then(|x| x.trim().parse::<f64>().ok()) {
-            let s = format!("{v:.2}");
-            let s = s.trim_end_matches('0').trim_end_matches('.');
-            return format!("{}{}", if s == "-0" { "0" } else { s }, " mm");
+            return format!("{} mm", if v == 0.0 { 0.0 } else { v });
         }
         text.to_string()
     };
@@ -598,8 +596,9 @@ mod tests {
             assert_eq!(details.len(), 1, "{d}");
             details[0].clone()
         };
-        assert_eq!(change(&|p: &mut pcb::Pad| p.expansion.paste = Some(-100_000)), "paste expansion 0 to -0.1 mm");
-        assert_eq!(change(&|p: &mut pcb::Pad| p.expansion.mask = Some(-50_000)), "solder mask expansion 0.05 to -0.05 mm");
+        assert_eq!(change(&|p: &mut pcb::Pad| p.expansion.paste = Some(-100_000)), "paste expansion by the rule to -0.1 mm");
+        assert_eq!(change(&|p: &mut pcb::Pad| p.at.x += 2_000), "position moved 0.002 mm right");
+        assert_eq!(change(&|p: &mut pcb::Pad| p.expansion.mask = Some(-50_000)), "solder mask expansion by the rule to -0.05 mm");
         assert_eq!(change(&|p: &mut pcb::Pad| p.shape = pcb::PadShape::RoundRect(50)), "corner radius 25% to 50%");
         assert_eq!(change(&|p: &mut pcb::Pad| p.hole = Some(pcb::Hole { diameter: 800_000, slot: None, plated: true })), "hole diameter none to 0.8 mm");
         // Plating on its own: the board and the library have the same hole but for that.

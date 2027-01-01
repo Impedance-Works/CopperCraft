@@ -528,7 +528,7 @@ mod tests {
         let all = lines(&shell);
         let changed: Vec<_> = all.iter().filter(|l| l.0 == "Change Pad").collect();
         assert_eq!(changed.len(), 2, "{all:?}");
-        assert!(changed.iter().all(|l| l.2 == "paste expansion 0 to -0.1 mm"), "{all:?}");
+        assert!(changed.iter().all(|l| l.2 == "paste expansion by the rule to -0.1 mm"), "{all:?}");
     }
 
     #[test]
