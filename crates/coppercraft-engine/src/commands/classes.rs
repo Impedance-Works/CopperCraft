@@ -6,7 +6,7 @@ use crate::{Command, Error, Sel, params};
 use coppercraft_model::{Project, Shared};
 use coppercraft_drc::ItemRef;
 use coppercraft_model::pcb;
-use coppercraft_model::rules::query::rename_net_class;
+use coppercraft_model::rules::query::{rename_component_class, rename_net_class};
 use coppercraft_model::rules::{Query, RuleKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -202,7 +202,7 @@ pub(crate) fn hold_sheets(b: &mut pcb::Board, groups: &[(String, Vec<Sel>, Vec<S
     Ok(set)
 }
 
-cmd!(PCB_COMPONENT_CLASS_SET, "pcb.component_class.set", "Component Class", "Create component class `name` or change it: `components` replaces its parts (designators), `add` and `remove` change some, `rename` gives it a new name. Rules use a class with InComponentClass('Power'), so a clearance, a height limit or a room can cover every part in it. Parts must be on the board (Update PCB first). Members keep their order and new ones go on the end. A part that is renamed stays in its classes and a deleted one leaves them. Altium's own class names (All Components, Top Side Components and the like) are refused. With only `board`, lists the classes.", edits: true,
+cmd!(PCB_COMPONENT_CLASS_SET, "pcb.component_class.set", "Component Class", "Create component class `name` or change it: `components` replaces its parts (designators), `add` and `remove` change some, `rename` gives it a new name and moves rule scopes that name the class with it. Rules use a class with InComponentClass('Power'), so a clearance, a height limit or a room can cover every part in it. Parts must be on the board (Update PCB first). Members keep their order and new ones go on the end. A part that is renamed stays in its classes and a deleted one leaves them. Altium's own class names (All Components, Top Side Components and the like) are refused. With only `board`, lists the classes.", edits: true,
     example: json!({"board": 0, "name": "Power", "components": []}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -229,8 +229,14 @@ cmd!(PCB_COMPONENT_CLASS_SET, "pcb.component_class.set", "Component Class", "Cre
                 b.component_classes.len() - 1
             }
         };
+        let original_name = b.component_classes[i].name.clone();
         if let Some(r) = a.rename.map(|r| r.trim().to_string()) {
-            b.component_classes[i].name = new_name(&name, r, &ALTIUMS_OWN, b.component_classes.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, c)| c.name.as_str()))?;
+            let to = new_name(&name, r, &ALTIUMS_OWN, b.component_classes.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, c)| c.name.as_str()))?;
+            b.component_classes[i].name = to.clone();
+            for rule in &mut b.rules {
+                if let Some(q) = rename_component_class(rule.scope1(), &original_name, &to) { rule.set_scope1(&q) }
+                if let Some(q) = rename_component_class(rule.scope2(), &original_name, &to) { rule.set_scope2(&q) }
+            }
         }
         let c = &mut b.component_classes[i];
         change(&mut c.components, a.components, &a.add, &a.remove);

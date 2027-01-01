@@ -180,26 +180,26 @@ pub(super) struct W {
 }
 
 impl W {
-    /// Font id (from 1) for text `size` nanometres high in the sheet's system face: what a pin or
-    /// a text that names no face of its own is drawn in. Altium sizes are points of 10 mil.
-    pub(super) fn font(&mut self, size: i64) -> i64 {
-        self.text_font(size, None)
+    /// The font id for a port's, sheet symbol's or the sheet's own font: the first, which is the
+    /// system font, for one that has none.
+    fn own_font(&mut self, font: &coppercraft_model::sch::Font) -> i64 {
+        if font.is_default() { 1 } else { self.font_in(font.height(), &font.face, false) }
     }
-    /// The font id for text `size` in `font`, else in the sheet's system face.
+    /// The font id for text `size` in `font`, else in the sheet's system face, which is how a text
+    /// that names none is drawn.
     pub(super) fn text_font(&mut self, size: i64, font: Option<&coppercraft_model::pcb::TextFont>) -> i64 {
         match font {
             Some(f) => self.font_in(size, f, false),
             None => {
                 let points = ((size as f64 / 254_000.0).round() as i64).max(1);
-                let base = self.fonts[0].clone();
-                self.face(Face { points, underline: false, rotation: 0, ..base })
+                self.face(Face { points, underline: false, rotation: 0, ..self.fonts[0].clone() })
             }
         }
     }
-    /// The font id for a port's, sheet symbol's or the sheet's own font: the first, which is the
-    /// system font, for one that has none.
-    fn own_font(&mut self, font: &coppercraft_model::sch::Font) -> i64 {
-        if font.is_default() { 1 } else { self.font_in(font.height(), &font.face, false) }
+    /// The font id for a pin's number or name.
+    pub(super) fn pin_font(&mut self, size: i64, font: Option<&coppercraft_model::pcb::TextFont>) -> i64 {
+        let size = if size > 0 { size } else { self.fonts[0].points * 254_000 };
+        self.text_font(size, font)
     }
     /// [`W::font`] in `font`: a bundled family under the name Altium knows it by.
     fn font_in(&mut self, size: i64, font: &coppercraft_model::pcb::TextFont, underline: bool) -> i64 {
@@ -368,7 +368,8 @@ impl W {
         let place = |w: &mut W, r: R, name: &str| -> R {
             let chosen = chosen_face(name);
             if let Some(t) = shown(name).filter(|_| !by_hand(name)) {
-                let (font, way) = (w.text_font(t.size, chosen.as_ref()), quarter(f.angle(t.angle)));
+                let font = t.font.as_ref().or(chosen.as_ref());
+                let (font, way) = (w.text_font(t.size, font), quarter(f.angle(t.angle)));
                 let font = w.turned(font, turn(way));
                 return r.at(f.p(t.at)).int("ORIENTATION", way).int("JUSTIFICATION", justification(t.justify)).s("FONTID", font).flag("SHOWNAME", t.show_name);
             }
@@ -548,7 +549,9 @@ pub(super) fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file:
             // A blanket is a dashed polygon; its parameters ride on a Parameter Set directive
             // touching its first corner, as Altium attaches them.
             Kind::Blanket(b) => {
-                let r = R::new(T::Blanket).s("OWNERPARTID", -1).s("LINEWIDTH", 1).int("LINESTYLE", it.style.dash.to_altium()).s("COLOR", ink(it.style.color, LINE)).s("AREACOLOR", ink(it.style.fill, BODY)).flag("ISSOLID", it.style.fill.is_some()).flag("TRANSPARENT", true);
+                // One drawn here has no looks of its own, and gets the ones Altium gives a new blanket.
+                let own = it.style != Style::default();
+                let r = R::new(T::Blanket).s("OWNERPARTID", -1).s("LINEWIDTH", 1).int("LINESTYLE", if own { it.style.dash.to_altium() } else { 1 }).s("COLOR", ink(it.style.color, LINE)).s("AREACOLOR", ink(it.style.fill, BODY)).flag("ISSOLID", !own || it.style.fill.is_some()).flag("TRANSPARENT", true);
                 w.push(r.points(&b.points).done());
                 if b.tag.is_some() || !b.name.is_empty() || !b.params.is_empty() {
                     let (at, angle) = b.tag.unwrap_or((b.points.first().copied().unwrap_or_default(), 0.0));

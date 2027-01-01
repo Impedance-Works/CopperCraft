@@ -817,3 +817,5 @@ fn stop_rounds_a_tracks_corner() {
 fn ignore_rounds_a_tracks_corner() {
     rounds_a_track_corner(Mode::Ignore);
 }
+
+mod straight_on;
