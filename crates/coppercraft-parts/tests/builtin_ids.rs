@@ -113,12 +113,20 @@ fn add_new_lines(saved: &str, parts: &[Part]) -> String {
     lines.into_iter().map(|(_, l)| format!("{l}\n")).collect()
 }
 
+/// The saved ids that are no longer listed but still find a part, each with that part: a project
+/// that names the old id must get the same symbol and footprint from it.
+fn renamed(saved: &str) -> Vec<Part> {
+    let lib = Library::default();
+    parse(saved).into_keys().filter(|id| coppercraft_parts::renamed(id).is_some()).filter_map(|id| Some(Part { id: id.clone(), ..lib.get(&id)?.clone() })).collect()
+}
+
 #[test]
 fn built_in_ids_stay_put() {
     let mut parts = Library::default().parts;
     parts.extend_from_slice(coppercraft_parts::generics::later());
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(LIST);
     let saved = std::fs::read_to_string(&path).unwrap();
+    parts.extend(renamed(&saved));
     if std::env::var("COPPERCRAFT_WRITE_BUILTIN_IDS").is_ok_and(|v| v == "1") {
         let updated = add_new_lines(&saved, &parts);
         let left = problems(&updated, &parts);
