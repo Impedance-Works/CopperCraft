@@ -30,6 +30,8 @@ mod project_open;
 mod param_manager;
 mod autopanel;
 mod dev;
+mod fps_modes;
+pub mod fps_paint;
 mod doc_tabs;
 mod doc_windows;
 mod docking;
@@ -282,6 +284,9 @@ pub struct Doc {
     drawn: Option<(Rect, Rect)>,
 }
 
+/// How much a point of turning the wheel zooms: this is the natural logarithm of the factor.
+const WHEEL: f32 = 0.002;
+
 impl Doc {
     fn new(key: DocKey, name: String, kind: DocKind, page: Page) -> Self {
         let fit = if kind == DocKind::Pcb { Fit::Board } else { Fit::Objects };
@@ -327,7 +332,9 @@ impl Doc {
         let scroll = if wheel { resp.ctx.input(|i| i.smooth_scroll_delta.y) } else { 0.0 };
         if scroll != 0.0 && let Some(hover) = resp.hover_pos() {
             let before = self.to_world(resp.rect, hover);
-            self.zoom = (self.zoom * (1.0 + scroll * 0.002)).clamp(0.005, 50.0);
+            // By a factor for each point turned, so a slow frame that takes in many points at once zooms as
+            // far as several quick ones, and turning back gives the same view.
+            self.zoom = (self.zoom * (scroll * WHEEL).exp()).clamp(0.005, 50.0);
             let after = self.to_world(resp.rect, hover);
             self.centre += before - after;
         }

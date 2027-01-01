@@ -278,6 +278,11 @@ impl PcbDoc {
         c
     }
 
+    /// Replace (or add) the decoded stream `name`, for [`Self::to_compound`] to write.
+    pub fn put_stream(&mut self, name: &str, data: Data) {
+        self.insert_stream(name, data);
+    }
+
     pub fn to_bytes(&self) -> crate::Result<Vec<u8>> {
         self.to_compound().to_bytes()
     }

@@ -18,7 +18,7 @@ A KiCad project, schematic, board or rules file over 1 GB is refused before it i
 
 Starting from an Altium design: `project.import_altium {"path": "design.PrjPcb"}` (or one .SchDoc/.PcbDoc) loads it
 as the open project, then `project.save {"path": "design.ccprj"}` (an imported project has no path yet, so give one). From a shell: `coppercraft-cli convert design.PrjPcb out/`. Board parts take their
-parameters from the schematic part with the same designator (a PcbDoc holds only the comment and description). The import fills no library: its
+parameters from the schematic part with the same designator (the comment, description and footprint parameters a PcbDoc itself holds are kept). The import fills no library: its
 `warnings` names the parts missing, and after `project.save`, `library.import.altium {"files": "design.PrjPcb"}` adds them (in the app: File > Import > Altium Library...).
 `warnings` also names each imported Altium net with both a power port and a port (or the sheet entry made from it) on one sheet that the board puts on more than one net, where Altium kept it apart (one line over five), saying to rename that power port or remove the port. A net no board pad can tell, or an import with no board, gives one line in `info` instead.
 When the Altium files change after the import (someone goes on in Altium), `project.altium_changes {}` says so: `state` is `same`, `changed`,
