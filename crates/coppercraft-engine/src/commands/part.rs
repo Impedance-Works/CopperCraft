@@ -406,6 +406,7 @@ cmd!(PART_OPEN, "part.open", "Edit Component", "Open a part in the symbol and fo
             out["note"] = json!(format!("{from} is a built-in part and the library already has your edited copy {id}, so that copy is open; give `as` to start another"));
             out["existing_copy_of"] = json!(from);
         }
+        part.rekey();
         s.record_saved_part(&part);
         s.editing.push(part);
         Ok(out)

@@ -210,7 +210,7 @@ pub enum Fit {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum DocKey {
     Design(DocKind, u64),
-    Part(DocKind, String),
+    Part(DocKind, u64),
     Erc,
     Drc(coppercraft_model::Id),
     Gerber(std::path::PathBuf),
@@ -425,7 +425,7 @@ impl LayerViews {
 pub struct Shell {
     session: Session,
     docs: Vec<Doc>,
-    closed_part_tabs: Vec<(String, DocKind)>,
+    closed_part_tabs: Vec<(u64, DocKind)>,
     document_changes: coppercraft_engine::DocumentChanges,
     document_change_revision: Option<(u64, u64)>,
     active: usize,

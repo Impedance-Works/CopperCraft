@@ -43,8 +43,26 @@ pub enum Error {
     Format { found: String },
 }
 
+/// A part's identity while open in the editor. Two copies are one part, and it is not saved.
+#[derive(Debug, Clone, Copy)]
+pub struct Key(u64);
+
+impl Default for Key {
+    fn default() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+impl PartialEq for Key {
+    fn eq(&self, _: &Self) -> bool { true }
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Part {
+    /// This open copy's identity in the editor, kept through a rename and not saved.
+    #[serde(skip)]
+    pub key: Key,
     /// Stable id within its library, also the file name.
     pub id: String,
     #[serde(default)]
@@ -131,6 +149,12 @@ impl Trust {
 }
 
 impl Part {
+    /// This open copy's identity in the editor.
+    pub fn key(&self) -> u64 { self.key.0 }
+
+    /// Give this copy an identity of its own, as a new part or a copy of another has.
+    pub fn rekey(&mut self) { self.key = Key::default(); }
+
     /// The files of its 3D models: its own, then each further one its footprint's bodies name.
     pub fn models(&self) -> impl Iterator<Item = &str> {
         std::iter::once(&self.model3d).chain(self.footprint.bodies.iter().map(|b| &b.file)).map(String::as_str).filter(|m| !m.is_empty())

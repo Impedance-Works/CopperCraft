@@ -153,7 +153,7 @@ impl Shell {
         self.replace_project_session(s);
         self.pn = Default::default();
         // The parts an example's script made stay open to be saved with it, without tabs of their own.
-        self.closed_part_tabs = self.session.editing.iter().flat_map(|p| [DocKind::Schematic, DocKind::Pcb].map(|k| (p.id.clone(), k))).collect();
+        self.closed_part_tabs = self.session.editing.iter().flat_map(|p| [DocKind::Schematic, DocKind::Pcb].map(|k| (p.key(), k))).collect();
         self.rebuild_docs();
         self.pn_show_first();
         self.tool = super::tools::Tool::Select;

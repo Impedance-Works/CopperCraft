@@ -362,7 +362,7 @@ impl Shell {
         self.session.editing.iter().enumerate().flat_map(|(i, p)| {
             let alone = coppercraft_engine::commands::footprint::is_footprint(&p.id);
             [(DocKind::Schematic, "Symbol"), (DocKind::Pcb, "Footprint")].into_iter()
-                .filter(move |(kind, _)| (!alone || *kind == DocKind::Pcb) && !self.closed_part_tabs.iter().any(|(id, k)| id == &p.id && k == kind))
+                .filter(move |(kind, _)| (!alone || *kind == DocKind::Pcb) && !self.closed_part_tabs.iter().any(|(id, k)| *id == p.key() && k == kind))
                 .map(move |(kind, suffix)| (format!("{} {suffix}", if alone { &p.footprint.name } else { &p.id }), kind, Page::Part(i)))
         }).collect()
     }
@@ -372,7 +372,9 @@ impl Shell {
         match self.session.run("part.open", params) {
             Ok(v) => {
                 let Some(id) = v["part"].as_str() else { return };
-                self.closed_part_tabs.retain(|(hidden, _)| hidden != id);
+                if let Some(key) = self.session.editing.iter().find(|p| p.id == id).map(|p| p.key()) {
+                    self.closed_part_tabs.retain(|(hidden, _)| *hidden != key);
+                }
                 self.rebuild_docs();
                 // Messages names the part and its tabs, not the command's raw result.
                 let m = self.messages.note(super::super::msgs::Sev::Info, super::super::msgs::Kind::General, "", format!("opened {id} (its Symbol and Footprint tabs)"));
@@ -390,9 +392,10 @@ impl Shell {
     }
 
     fn pe_show(&mut self, id: &str, kind: DocKind) {
-        let was_hidden = self.closed_part_tabs.iter().any(|(hidden, k)| hidden == id && *k == kind);
+        let key = self.session.editing.iter().find(|p| p.id == id).map(|p| p.key());
+        let was_hidden = key.is_some_and(|k| self.closed_part_tabs.iter().any(|(hidden, side)| *hidden == k && *side == kind));
         if was_hidden {
-            self.closed_part_tabs.retain(|(hidden, k)| hidden != id || *k != kind);
+            self.closed_part_tabs.retain(|(hidden, k)| Some(*hidden) != key || *k != kind);
             self.rebuild_docs();
         }
         if let Some(i) = self.session.editing.iter().position(|p| p.id == id)
@@ -564,7 +567,7 @@ impl Shell {
                 }
             }
             "part.close" => {
-                self.closed_part_tabs.retain(|(id, _)| id != &part.id);
+                self.closed_part_tabs.retain(|(key, _)| *key != part.key());
                 self.pe_run("part.close", json!({}));
                 self.active = self.docs.iter().position(|d| d.sheet().or(d.board()).is_some()).unwrap_or(0);
             }

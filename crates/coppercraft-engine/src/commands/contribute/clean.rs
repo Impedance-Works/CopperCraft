@@ -61,7 +61,7 @@ type Load<'a> = &'a dyn Fn(Source) -> Result<Vec<u8>, String>;
 /// `p` with only what may be sent.
 pub fn clean(p: &Part, pool: &mut Pool, load: Load) -> Clean {
     let mut out = Clean { part: Part::default(), left_out: vec![], models: vec![], warnings: vec![] };
-    let Part { id, mpn, manufacturer, description, prefix, params, symbol, footprint, datasheet, datasheet_rev, verified, checked_against, model3d, source, units, footprint_source } = p;
+    let Part { id, mpn, manufacturer, description, prefix, params, symbol, footprint, datasheet, datasheet_rev, verified, checked_against, model3d, source, units, footprint_source, .. } = p;
     let (sent, kept): (Vec<&Param>, Vec<&Param>) = params.iter().partition(|p| PARAMS.iter().any(|a| a.eq_ignore_ascii_case(p.name.trim())));
     out.left_out.extend(kept.iter().map(|p| format!("the parameter {}", p.name)));
     for (what, value) in [("the reference it was compared with", checked_against), ("where it was imported from", source)] {
@@ -112,6 +112,7 @@ pub fn clean(p: &Part, pool: &mut Pool, load: Load) -> Clean {
         source: String::new(),
         units: units.iter().map(clean_symbol).collect(),
         footprint_source: None,
+        key: Default::default(),
     };
     out
 }
