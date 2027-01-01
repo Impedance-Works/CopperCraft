@@ -111,14 +111,15 @@ else
   chmod 755 "$executable"
 fi
 ln -s coppercraft "$app/Contents/MacOS/coppercraft-cli" # the app is the command line by this name
-# Dev builds stamp the build date and time on the app icon so installed
-# copies can be told apart; releases use the committed icon as is.
+# Dev builds have a blueprint icon and betas a label, both with the build date, so
+# installed copies can be told apart; releases use the committed icon as is.
 stamped=""
 if [ -z "${RELEASE:-}" ] || [ -n "${BETA_DATE:-}" ]; then
   iconset="$(mktemp -d)/Coppercraft.iconset"
-  icon_args=("$brand/Coppercraft.icns" "${BETA_DATE:-$local_date}.$build_time" "$iconset")
   if [ -n "${BETA_DATE:-}" ]; then
-    icon_args+=(--beta)
+    icon_args=("$brand/Coppercraft.icns" "$BETA_DATE.$build_time" "$iconset" --beta)
+  else
+    icon_args=("$brand/Staging.icns" "$local_date.$build_time" "$iconset")
   fi
   if "${PYTHON:-python3}" scripts/stamp_icon.py "${icon_args[@]}" &&
      iconutil -c icns "$iconset" -o "$app/Contents/Resources/Coppercraft.icns"; then

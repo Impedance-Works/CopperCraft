@@ -347,6 +347,33 @@ fn the_order_of_the_picks_makes_no_difference() {
 }
 
 #[test]
+fn two_picked_tracks_of_one_half_keep_the_pair_gap() {
+    for mode in [None, Some("shove")] {
+        let mut s = empty();
+        let p = [line(&mut s, NETS[0], &[(-9.0, 0.0), (0.0, 0.0)])[0], line(&mut s, NETS[0], &[(0.0, 0.0), (9.0, 0.0)])[0]];
+        line(&mut s, NETS[1], &[(-9.0, -0.45), (9.0, -0.45)]);
+        let before = gap(&s.project.boards[0]);
+        let r = drag(&mut s, &p, -0.1, mode);
+        assert!(gap(&s.project.boards[0]) >= before - 10.0, "{mode:?}: {} was {before}: {r}", gap(&s.project.boards[0]));
+    }
+}
+
+#[test]
+fn two_picked_tracks_of_an_uncoupled_half_come_as_close_as_the_rules_allow() {
+    for mode in [None, Some("shove")] {
+        let mut s = empty();
+        let p = [line(&mut s, NETS[0], &[(-9.0, 0.0), (0.0, 0.0)])[0], line(&mut s, NETS[0], &[(0.0, 0.0), (9.0, 0.0)])[0]];
+        line(&mut s, NETS[1], &[(-9.0, -3.0), (9.0, -3.0)]);
+        let clean = faults(&mut s);
+        // Nearly onto the other half.
+        let r = drag(&mut s, &p, -2.9, mode);
+        let now = gap(&s.project.boards[0]);
+        assert!(now < mm(0.6) as f64, "{mode:?}: stopped {now} apart: {r}");
+        assert!(!worse(&clean, &faults(&mut s)), "{mode:?}: {now} apart breaks a rule: {r}");
+    }
+}
+
+#[test]
 fn a_drag_that_moves_nothing_says_why() {
     // Along itself, and nowhere.
     let (mut s, p) = round_bump();

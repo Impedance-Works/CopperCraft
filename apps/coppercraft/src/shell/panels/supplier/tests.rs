@@ -85,6 +85,22 @@ fn chips_hide_offers_and_the_pick_follows() {
 }
 
 #[test]
+fn a_new_pick_clears_the_last_result_message() {
+    let (ctx, mut s) = shell("pick-message");
+    let at = found(&s).offers.iter().position(|o| o.in_library.is_none() && o.needs_pins).unwrap();
+    s.supplier_do(&ctx, Do::Pick(at), "");
+    s.supplier_do(&ctx, Do::Add(at), "");
+    assert!(s.pn.sup.about.out.is_some());
+    if let Some(Ok(f)) = &mut s.pn.sup.found {
+        f.offers[at].stock = 0;
+    }
+    s.pn.sup.sift();
+    assert_ne!(s.pn.sup.pick, Some(at));
+    assert!(s.pn.sup.about.out.is_none(), "a new pick drops the previous result message");
+    assert!(!words(&ctx, &mut s).iter().any(|t| t.0.starts_with("Paste the pin table")));
+}
+
+#[test]
 fn a_part_without_its_pins_says_what_to_paste_and_is_added_with_them() {
     let (ctx, mut s) = shell("add");
     // A folder of its own: saving a project makes its folder a git repository.

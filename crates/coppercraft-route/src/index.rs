@@ -277,9 +277,7 @@ impl<'a> Field<'a> {
 
     fn see(&self, o: &Ob) -> bool {
         // A keepout for some kinds of object only lets the others through.
-        if let Some(only) = &o.only
-            && !only.contains(&coppercraft_drc::kept_out(self.info))
-        {
+        if !pcb::keeps_out(o.only.as_deref(), coppercraft_drc::kept_out(self.info)) {
             return false;
         }
         // A keepout on our net lets our copper in.

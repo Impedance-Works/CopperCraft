@@ -93,10 +93,12 @@ fn split_row(line: &str, spaced: bool) -> Option<Vec<String>> {
     let mut cols = vec![];
     let mut cur = String::new();
     let mut quoted = false;
+    let mut quoted_cell = false;
     let mut it = line.chars().peekable();
     while let Some(c) = it.next() {
         // A quote counts only where it starts a cell, so an inch mark in a name stays.
         if c == '"' && (quoted || cur.trim().is_empty()) {
+            quoted_cell = true;
             if quoted && it.peek() == Some(&'"') {
                 cur.push('"');
                 it.next();
@@ -105,16 +107,17 @@ fn split_row(line: &str, spaced: bool) -> Option<Vec<String>> {
             }
         } else if !quoted && (if spaced { c.is_whitespace() } else { matches!(c, ',' | '\t' | ';') }) {
             let t = cur.trim();
-            if !spaced || !t.is_empty() {
+            if !spaced || !t.is_empty() || quoted_cell {
                 cols.push(t.to_string());
             }
             cur.clear();
+            quoted_cell = false;
         } else {
             cur.push(c);
         }
     }
     let t = cur.trim();
-    if !spaced || !t.is_empty() || cols.is_empty() {
+    if !spaced || !t.is_empty() || cols.is_empty() || quoted_cell {
         cols.push(t.to_string());
     }
     (!quoted).then_some(cols)
@@ -347,6 +350,13 @@ mod tests {
         let (inch, _) = parse_pin_table("1,3\" sense,in\n2,A,in").unwrap();
         assert_eq!((inch[0].name.as_str(), inch[0].kind), ("3\" sense", Kind2::In));
         assert!(parse_pin_table("1,\"VCC,power_in").unwrap_err().contains("quote that is not closed"));
+    }
+
+    #[test]
+    fn a_quoted_empty_cell_keeps_its_place_in_a_spaced_table() {
+        let (p, _) = parse_pin_table("1 \"\" in\n2, \"\", out").unwrap();
+        assert_eq!((p[0].number.as_str(), p[0].name.as_str(), p[0].kind), ("1", "", Kind2::In));
+        assert_eq!((p[1].number.as_str(), p[1].name.as_str(), p[1].kind), ("2", "", Kind2::Out));
     }
 
     #[test]

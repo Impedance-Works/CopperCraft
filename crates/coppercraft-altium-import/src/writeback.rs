@@ -33,7 +33,7 @@ use coppercraft_model::flip::Flip;
 use coppercraft_model::geom::{Arc, BoardPlacement, Placement, Point, Polygon, pt};
 use coppercraft_model::pcb::{Board, COMPONENT_HEIGHT, COMPONENT_KIND, Item, Kind, Layer, NetId, Pad, PadShape, Pour, RegionKind, StackKind, VIA_REV};
 use coppercraft_model::sch::Sheet;
-use coppercraft_model::{Origin, Project, Shared};
+use coppercraft_model::{Id, Origin, Project, Shared};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -42,10 +42,12 @@ mod connect;
 mod copper;
 mod ends;
 mod fonts;
+mod net;
 mod nets;
 mod new;
 mod older;
 mod outline;
+mod part_edits;
 mod part_texts;
 mod parts;
 mod planes;
@@ -54,7 +56,9 @@ mod sch;
 mod settings;
 mod setup;
 mod shapes;
+mod shown;
 mod stack_v8;
+mod stacking;
 mod tunings;
 mod fields;
 mod carry;
@@ -63,7 +67,9 @@ mod adding;
 mod removing;
 
 pub use planes::NewPlanes;
-pub use new::{Models, export_library, export_new, export_new_with, render_library, render_new, render_new_with, there_and_back};
+pub use stacking::Cover;
+pub use part_edits::{IN_FILE, is_replaced};
+pub use new::{Models, export_library, export_new, export_new_unless, export_new_with, render_library, render_new, render_new_with, there_and_back};
 use fields::{bars, corner, fields, fmt_float, fmt_mil, other_fields_differ, param, put, put_component, put_component_props, same_on_every_layer, set_bool, set_net, set_text_string, shape_code, special_text, true_type};
 use carry::{carry, copper_keepouts, move_keepout, turn, v7_name};
 use carry::footprint_layer;
@@ -92,6 +98,10 @@ pub struct Report {
     pub unwritten: Vec<Unwritten>,
     /// The boards written new with internal planes, whose copper Altium makes by rules of its own.
     pub planes: Vec<NewPlanes>,
+    /// The objects of the document being written that a warning says are left out.
+    left: BTreeSet<Id>,
+    /// What the design has and no file would, with nothing in `warnings` about it.
+    missing: Vec<String>,
 }
 
 /// An edit that was not written.
@@ -104,6 +114,11 @@ pub struct Unwritten {
 }
 
 impl Report {
+    /// Refuse the export when something would go missing without a word.
+    fn whole(&self) -> Result<(), Error> {
+        crate::pcb::some_of(&self.missing).map_or(Ok(()), |(_, names)| Err(Error::Missing(names)))
+    }
+
     /// Record edits to `part` of `file` that were not written, as (object, what), with one warning.
     fn lost(&mut self, file: &str, part: &str, edits: Vec<(String, String)>) {
         if edits.is_empty() {
@@ -138,18 +153,23 @@ pub fn export(project: &Project, source: &Path, dir: &Path) -> Result<Report, Er
 /// [`export`] with the library's `parts`, for the symbols of the alternates that variants fit, and
 /// the folders it writes nothing in (`kept`, links followed).
 pub fn export_with(project: &Project, parts: &[coppercraft_parts::Part], source: &Path, dir: &Path, kept: &BTreeSet<PathBuf>) -> Result<Report, Error> {
+    export_unless(project, parts, source, dir, |files| keep_out(files, dir, kept))
+}
+
+/// [`export_with`], unless `refuse`, which sees every file before one is written, says no.
+pub fn export_unless<E: From<Error>>(project: &Project, parts: &[coppercraft_parts::Part], source: &Path, dir: &Path, refuse: impl FnOnce(&[(String, Vec<u8>)]) -> Result<(), E>) -> Result<Report, E> {
     let src_dir = folder_of(source);
     if std::fs::canonicalize(dir).ok().is_some_and(|d| std::fs::canonicalize(src_dir).ok() == Some(d)) {
-        return Err(Error::Read { path: dir.display().to_string(), msg: "is the folder the Altium originals are in; choose another folder so the originals are kept".into() });
+        return Err(Error::Read { path: dir.display().to_string(), msg: "is the folder the Altium originals are in; choose another folder so the originals are kept".into() }.into());
     }
     let (files, report) = render_with(project, parts, source)?;
-    keep_out(&files, dir, kept)?;
+    refuse(&files)?;
     put_files(&files, dir)?;
     Ok(report)
 }
 
 /// Refuse when one of `files` below `dir` goes into a folder of `kept`, also through a link.
-fn keep_out(files: &[(String, Vec<u8>)], dir: &Path, kept: &BTreeSet<PathBuf>) -> Result<(), Error> {
+pub fn keep_out(files: &[(String, Vec<u8>)], dir: &Path, kept: &BTreeSet<PathBuf>) -> Result<(), Error> {
     let folders = files.iter().filter_map(|(rel, _)| dir.join(rel).parent().map(Path::to_path_buf));
     let found = folders.into_iter().find(|f| f.canonicalize().is_ok_and(|f| kept.contains(&f)));
     found.map_or(Ok(()), |f| Err(Error::Kept(f)))
@@ -212,6 +232,7 @@ pub fn render_with(project: &Project, parts: &[coppercraft_parts::Part], source:
     let mut changed_params = vec![];
     // The variants as the .PrjPcb has them.
     let mut file_variants = None;
+    let mut said = BTreeSet::new();
     // The .PrjPcb with the net options and the check levels written into it.
     let mut project_file = None;
     let mut outside = Vec::new();
@@ -235,10 +256,11 @@ pub fn render_with(project: &Project, parts: &[coppercraft_parts::Part], source:
             }
             let (patched, left) = erc_levels::patch(&scoped, &project.params);
             if !left.is_empty() {
-                changed_params.push(format!("{}: the .PrjPcb has its own setting for {}, and this project uses the default, so the file keeps what it had: to change it there, set the level you want with sch.erc.set_level or sch.erc.set_matrix and export again", file_name(source), left.join(", ")));
+                changed_params.push(format!("{}: the .PrjPcb has its own setting for {}, and this project uses the default, so the file keeps what it had: to have the default there too, set it in Altium under Project Options", file_name(source), left.join(", ")));
             }
             project_file = Some(patched);
             // The file names parts; the project says which they are now.
+            said = prj.named().iter().flat_map(|n| n.1.split('\\')).filter(|i| !i.is_empty()).map(str::to_string).collect();
             file_variants = Some((std::mem::take(&mut was.variants), prj.unique_ids()));
             for d in prj.documents() {
                 let slashed = d.replace('\\', "/");
@@ -326,10 +348,16 @@ pub fn render_with(project: &Project, parts: &[coppercraft_parts::Part], source:
     let whole = ext(source) == "prjpcb";
     let has: Vec<String> = if whole { names.clone() } else { project.sheets.iter().map(|s| s.file.clone()).chain(project.boards.iter().map(|b| b.file.clone())).collect() };
     let mut added = new::added::Added::new(project, &has);
+    added.said = said;
     if whole {
         report.warnings.extend(added.other_names());
     } else {
         added.none();
+    }
+    // Those of every sheet file, before any new object gets one.
+    for (r, name) in rel.iter().zip(&names).filter(|(r, _)| ext(r) == "schdoc") {
+        let doc = coppercraft_altium::sch::SchDoc::read(&src_dir.join(r)).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?;
+        added.uses(sch::unique_ids(&doc));
     }
     // The sheets as the import read them, for the part parameters it gave each board.
     let mut sheets: Vec<coppercraft_model::Shared<coppercraft_model::sch::Sheet>> = vec![];
@@ -409,6 +437,7 @@ pub fn render_with(project: &Project, parts: &[coppercraft_parts::Part], source:
     report.files = files.iter().map(|f| f.0.clone()).collect();
     let mut out = (files, report);
     new::alternates::finish(project, Some(source), parts, &mut out)?;
+    out.1.whole()?;
     Ok(out)
 }
 
@@ -566,6 +595,8 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
     // [`pours_to_repour`].
     let read = |doc: &PcbDoc| crate::pcb::unpoured(&mut Project::new("reference"), doc, file, &mut vec![], board.imported, board.layer_pairs.clone()).0;
     let mut reference = read(doc);
+    let design = board;
+    report.left.clear();
     // Renumber first, so what follows compares like with like.
     let plan = nets::plan(board, &reference, file);
     nets::apply(&plan, board, doc, file, report);
@@ -784,7 +815,8 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
         warn(report, format!("{count} keep the shape the Altium file has on the bottom, which is not the one here: {names}. An older CopperCraft read a rounded bottom wrong, so if this board was imported by one, import it again before making fab files. If you changed the bottom here, change it in Altium too"));
     }
     for (stream, n) in skipped {
-        warn(report, format!("{n} edited {stream} objects are not written back yet (pad slots are not)"));
+        let why = if stream == "Dimensions6" { "dimensions are not: change them in Altium" } else { "pad slots are not" };
+        warn(report, format!("{n} edited {stream} objects are not written back yet ({why})"));
     }
     // Before the deletions, while the records are where the import found them.
     let (unflagged, unsure) = write_pad_flags(board, &reference, doc, &cv, &cur, &old, report);
@@ -857,6 +889,8 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
         setup::write_stack(board, doc, file, report);
         setup::check_profiles(board, &reference, file, report);
     }
+    let left = std::mem::take(&mut report.left);
+    net::board(design, &read(doc), &reference, file, known, &left, report);
 }
 
 /// The component that owns record `i` of a primitive stream.

@@ -433,7 +433,7 @@ impl List<'_> {
         let (mut open, mut selected) = (true, false);
         if let What::Doc(kind, i) = n.what {
             if self.renaming.as_ref().is_some_and(|r| r.0 == kind && r.1 == i) {
-                return rename_row(ui, n.depth, &self.name(kind, i), self.renaming, self.todo);
+                return rename_row(ui, n.depth, &self.shell.name_of(kind, i), self.renaming, self.todo);
             }
             open = self.shell.pn_doc_id(kind, i).is_some_and(|id| !self.shell.pn.closed.contains(&id));
             selected = open && self.front().is_some_and(|d| d.kind == kind && d.page == Page::Design(i));
@@ -476,10 +476,6 @@ impl List<'_> {
         let _ = resp.on_hover_text(format!("{} is missing: put it back beside the project file and open the project again", n.file));
     }
 
-    fn name(&self, kind: DocKind, i: usize) -> String {
-        self.shell.name_of(kind, i)
-    }
-
     fn tip(&self, n: &Node, open: bool) -> String {
         let unsaved = if n.dirty { " (not saved)" } else { "" };
         match &n.what {
@@ -494,7 +490,7 @@ impl List<'_> {
             What::Variants => "Which parts are fitted. Right-click for Variant Management".into(),
             What::Variant(_) => format!("{}{}", n.file, if n.note.is_empty() { "\nClick to make current" } else { "" }),
             What::Outputs => "The project's Export Sets, which write the Gerber, drill and assembly files".into(),
-            What::Job(_) => format!("{}\nClick to open it, where Run All writes the fab files", n.file),
+            What::Job(_) => format!("{}\nClick to open it, where Generate All writes the fab files", n.file),
             What::Files => "What else is in the project's folder".into(),
             What::Dir(_) => n.file.clone(),
             What::File(_) => format!("{}\nClick to open it. A file this app cannot open is shown in its folder", n.file),
@@ -556,7 +552,7 @@ impl List<'_> {
 
     fn doc_menu(&mut self, ui: &mut Ui, kind: DocKind, i: usize, open: bool) {
         if ui.button("Rename").clicked() {
-            *self.renaming = Some((kind, i, self.name(kind, i)));
+            *self.renaming = Some((kind, i, self.shell.name_of(kind, i)));
             ui.close();
         }
         if ui.add_enabled(open, egui::Button::new("Close")).clicked() {

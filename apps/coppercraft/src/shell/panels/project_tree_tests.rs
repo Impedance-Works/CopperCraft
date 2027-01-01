@@ -504,7 +504,7 @@ fn a_layer_stack_row_opens_selects_and_closes_its_boards_page() {
     assert_eq!(tabs(&s), 2);
     assert!(!is_selected(&ctx, &mut s, stacks[0]), "the first stack row is no longer selected");
     assert!(is_selected(&ctx, &mut s, stacks[1]), "the second is selected");
-    s.dt_close_for_test(second);
+    s.st_close(second);
     assert_eq!(tabs(&s), 1);
     assert!(!is_selected(&ctx, &mut s, stacks[1]), "closing the page unselects its row");
 }

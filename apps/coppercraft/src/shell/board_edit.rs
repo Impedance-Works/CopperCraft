@@ -165,6 +165,8 @@ pub struct State {
     pub pad_shape: &'static str,
     pub pad_net: Option<String>,
     pub arc_width: String,
+    /// The Slot tool's cutter diameter.
+    slot_width: String,
     pub move_open: bool,
     /// Set as the move dialog opens: the next frame puts the cursor in X.
     move_focus: bool,
@@ -177,6 +179,8 @@ pub struct State {
     pub grid: String,
     pub ox: String,
     pub oy: String,
+    /// Exact grid and origin behind the Board Options fields, in nanometres.
+    opts_nm: Option<[Coord; 3]>,
     /// Stop when this many violations are found (Design Rule Check).
     pub stop: String,
     pub pairs_open: bool,
@@ -190,7 +194,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        Self { pad_size: "1.6mm".into(), pad_hole: "0.8mm".into(), pad_shape: "round", pad_net: None, arc_width: "0.25mm".into(), move_open: false, move_focus: false, dx: "0".into(), dy: "0".into(), jump_open: false, jump: String::new(), jump_go: false, opts_open: false, grid: String::new(), ox: String::new(), oy: String::new(), stop: String::new(), pairs_open: false, pairs: Kept::default(), pair: Default::default(), msg: String::new(), seen: None }
+        Self { pad_size: "1.6mm".into(), pad_hole: "0.8mm".into(), pad_shape: "round", pad_net: None, arc_width: "0.25mm".into(), slot_width: "1mm".into(), move_open: false, move_focus: false, dx: "0".into(), dy: "0".into(), jump_open: false, jump: String::new(), jump_go: false, opts_open: false, grid: String::new(), ox: String::new(), oy: String::new(), opts_nm: None, stop: String::new(), pairs_open: false, pairs: Kept::default(), pair: Default::default(), msg: String::new(), seen: None }
     }
 }
 
@@ -198,6 +202,26 @@ const SHAPES: [(&str, &str); 4] = [("round", "Round"), ("rect", "Rectangle"), ("
 
 fn angle(c: Point, p: Point) -> f64 {
     ((p.y - c.y) as f64).atan2((p.x - c.x) as f64).to_degrees().rem_euclid(360.0)
+}
+
+/// A length from a Board Options field: the exact value while its text still shows it, else the
+/// length typed in `mm` (bare numbers take that unit).
+fn opts_len(text: &str, exact: Option<Coord>, mm: bool) -> Coord {
+    let t = text.trim();
+    match exact {
+        Some(c) if super::panels::len_text(c, mm) == t => c,
+        _ => len(&super::panels::with_unit(t, mm)).unwrap_or(0),
+    }
+}
+
+/// A Board Options field for the command: the exact value while its text still shows it, else
+/// the typed text with its unit, so a mistyped one is refused instead of rounded.
+fn opts_value(text: &str, exact: Option<Coord>, mm: bool) -> Value {
+    let t = text.trim();
+    match exact {
+        Some(c) if super::panels::len_text(c, mm) == t => json!(c),
+        _ => json!(super::panels::with_unit(t, mm)),
+    }
 }
 
 impl Shell {
@@ -255,7 +279,7 @@ impl Shell {
                 }
                 self.engine_start(command, p);
             }
-            "pcb.tools.convert.convert_selected_arcs_to_tracks" | "pcb.tools.convert.explode_component_to_free_primitives" | "pcb.tools.convert.create_union_from_selected_objects" | "pcb.tools.convert.break_union" => {
+            "pcb.tools.convert.convert_selected_arcs_to_tracks" | "pcb.tools.convert.explode_component_to_free_primitives" | "pcb.tools.convert.create_union_from_selected_objects" | "pcb.tools.convert.break_union" | "pcb.tools.equalize_net_lengths" => {
                 self.engine_start(command, json!({"board": b}));
             }
             "pcb.tools.outline_selected_objects" => {
@@ -269,9 +293,6 @@ impl Shell {
             "pcb.tools.convert_via_style" => {
                 self.engine_start(command, json!({"board": b, "diameter": self.opts.via_diameter, "hole": self.opts.via_hole}));
             }
-            "pcb.tools.equalize_net_lengths" => {
-                self.engine_start("pcb.tools.equalize_net_lengths", json!({"board": b}));
-            }
             "edit.origin.reset" => {
                 self.engine("pcb.board.options", json!({"board": b, "origin": null}));
             }
@@ -282,14 +303,16 @@ impl Shell {
             "pcb.route.unroute.connection" => self.be_set_tool(Edit::UnrouteConnection),
             "pcb.route.unroute.component" => self.be_set_tool(Edit::UnrouteComponent),
             "pcb.place.pad" => self.be_set_tool(Edit::Pad),
-            _ if Draw::from_command(command).is_some() => self.be_set_tool(Edit::Draw { kind: Draw::from_command(command).unwrap_or(Draw::Room), pts: vec![] }),
+            _ if let Some(kind) = Draw::from_command(command) => self.be_set_tool(Edit::Draw { kind, pts: vec![] }),
             "pcb.place.arc" => self.be_set_tool(Edit::Arc { centre: None, start: None }),
             "pcb.design.board_options" => {
                 let o = self.be_board().and_then(|x| x.options.clone()).unwrap_or_default();
                 let mm = o.mm.unwrap_or(self.units_mm);
+                let grid = o.grid.unwrap_or_else(super::prefs::board_grid);
                 let f = |c: Coord| super::panels::len_text(c, mm);
                 (self.be.ox, self.be.oy) = (f(o.origin.x), f(o.origin.y));
-                self.be.grid = f(o.grid.unwrap_or_else(super::prefs::board_grid));
+                self.be.grid = f(grid);
+                self.be.opts_nm = Some([grid, o.origin.x, o.origin.y]);
                 self.be.stop = o.max_violations.unwrap_or(coppercraft_model::pcb::DEFAULT_MAX_VIOLATIONS).to_string();
                 self.be.opts_open = true;
             }
@@ -332,7 +355,7 @@ impl Shell {
             (Draw::KeepoutCircle, [c, e]) => ("pcb.place.keepout.full_circle", json!({"board": b, "centre": pt2(*c), "radius": e.distance(*c).round() as Coord, "width": w})),
             (Draw::Slot, [a, e]) => {
                 let mid = pt((a.x + e.x) / 2, (a.y + e.y) / 2);
-                ("pcb.place.slot", json!({"board": b, "at": pt2(mid), "length": a.distance(*e).round() as Coord, "width": self.opts.hole, "angle": angle(*a, *e), "plated": false}))
+                ("pcb.place.slot", json!({"board": b, "at": pt2(mid), "length": a.distance(*e).round() as Coord, "width": self.be.slot_width, "angle": angle(*a, *e), "plated": false}))
             }
             (Draw::TextFrame, [a, e]) => ("pcb.place.text_frame", json!({"board": b, "a": pt2(*a), "b": pt2(*e), "text": self.opts.text, "height": self.opts.text_height, "layer": l})),
             (Draw::Room, [a, e]) => ("pcb.place.room", json!({"board": b, "a": pt2(*a), "b": pt2(*e)})),
@@ -520,7 +543,7 @@ impl Shell {
                         p.add(egui::Shape::line(q, st));
                     }
                     (Draw::Slot, [a]) => {
-                        p.line_segment([xf.p(*a), c], Stroke::new(xf.len(len(&self.opts.hole).unwrap_or(1_000_000)).max(1.0), col.gamma_multiply(0.6)));
+                        p.line_segment([xf.p(*a), c], Stroke::new(xf.len(len(&self.be.slot_width).unwrap_or(1_000_000)).max(1.0), col.gamma_multiply(0.6)));
                     }
                     (Draw::TextFrame | Draw::Room, [a]) => {
                         p.rect_stroke(egui::Rect::from_two_pos(xf.p(*a), c), 0.0, Stroke::new(1.0, col), egui::StrokeKind::Middle);
@@ -589,7 +612,7 @@ impl Shell {
         let mm = self.units_mm;
         let nets: Vec<String> = self.be_board().map(|b| b.nets.iter().map(|n| n.name.clone()).collect()).unwrap_or_default();
         let (title, next) = (e.name(), e.hint());
-        let s = &mut self.be;
+        let (s, opts) = (&mut self.be, &mut self.opts);
         tool_rows::panel(ui, title, next, |ui| match e {
             Edit::Pad => rows::section(ui, |ui| {
                 tool_rows::length(ui, "Size", "The width and height of the pad", &mut s.pad_size, "", mm);
@@ -605,6 +628,13 @@ impl Shell {
                     });
                 });
                 super::areas::net_row(ui, "be_pad_net", "The net the pad joins", "From copper under it", &mut s.pad_net, &nets);
+            }),
+            Edit::Draw { kind: Draw::TextFrame, .. } => rows::section(ui, |ui| {
+                tool_rows::text(ui, "Text", "The text to place inside the frame", &mut opts.text, "", false);
+                tool_rows::length(ui, "Height", "Height of the characters", &mut opts.text_height, "", mm);
+            }),
+            Edit::Draw { kind: Draw::Slot, .. } => rows::section(ui, |ui| {
+                tool_rows::length(ui, "Width", "The width of the slot: the diameter of the cutter", &mut s.slot_width, "", mm);
             }),
             Edit::Draw { .. } | Edit::Arc { .. } => rows::section(ui, |ui| {
                 tool_rows::length(ui, "Width", "The width of the line drawn", &mut s.arc_width, "", mm);
@@ -793,20 +823,36 @@ impl Shell {
             }
         });
         if mm != self.units_mm {
-            // Re-show the fields in the new units.
-            let f = |t: &str, from: bool| super::panels::len_text(len(&if t.trim().parse::<f64>().is_ok() { format!("{}{}", t.trim(), if from { "mm" } else { "mil" }) } else { t.to_string() }).unwrap_or(0), mm);
+            // Re-show the fields in the new units, keeping untouched values exact.
             let old = self.units_mm;
-            (self.be.grid, self.be.ox, self.be.oy) = (f(&self.be.grid, old), f(&self.be.ox, old), f(&self.be.oy, old));
+            let (g, x, y) = (
+                opts_len(&self.be.grid, self.be.opts_nm.map(|e| e[0]), old),
+                opts_len(&self.be.ox, self.be.opts_nm.map(|e| e[1]), old),
+                opts_len(&self.be.oy, self.be.opts_nm.map(|e| e[2]), old),
+            );
+            self.be.opts_nm = Some([g, x, y]);
+            let f = |c: Coord| super::panels::len_text(c, mm);
+            (self.be.grid, self.be.ox, self.be.oy) = (f(g), f(x), f(y));
             self.units_mm = mm;
         }
         self.be.opts_open = !shown.close && !cancel;
         if reset {
             self.engine("pcb.board.options", json!({"board": b, "origin": null}));
             (self.be.ox, self.be.oy) = ("0".into(), "0".into());
+            if let Some(n) = self.be.opts_nm.as_mut() {
+                (n[1], n[2]) = (0, 0);
+            }
         }
         if apply || shown.enter {
-            let unit = |t: &str| if t.trim().parse::<f64>().is_ok() { format!("{}{}", t.trim(), if mm { "mm" } else { "mil" }) } else { t.trim().to_string() };
-            let p = json!({"board": b, "units": if mm { "mm" } else { "mil" }, "grid": unit(&self.be.grid), "origin": [unit(&self.be.ox), unit(&self.be.oy)]});
+            let p = json!({
+                "board": b,
+                "units": if mm { "mm" } else { "mil" },
+                "grid": opts_value(&self.be.grid, self.be.opts_nm.map(|e| e[0]), mm),
+                "origin": [
+                    opts_value(&self.be.ox, self.be.opts_nm.map(|e| e[1]), mm),
+                    opts_value(&self.be.oy, self.be.opts_nm.map(|e| e[2]), mm),
+                ],
+            });
             let Ok(stop) = self.be.stop.trim().parse::<usize>() else {
                 self.be.msg = "Stop when violations found: a whole number, 0 for all".into();
                 return;
@@ -915,6 +961,8 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     #[test]
     fn angles_run_counter_clockwise_from_x() {
         use coppercraft_model::geom::pt;
@@ -1048,6 +1096,87 @@ mod tests {
             }
             assert_eq!(path(menus), Some("E,M,X"));
         }
+    }
+
+    /// Text Frame's Properties take the text and height it places, not the line Width.
+    #[test]
+    fn text_frame_properties_show_its_text_and_height() {
+        use super::super::popout::fake;
+        use super::super::{DocKind, Shell};
+        let ctx = fake::context();
+        let mut s = Shell::new(&ctx, None);
+        s.home.active = false;
+        s.units_mm = true;
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).unwrap();
+        s.dispatch("pcb.place.text_frame");
+        let seen = fake::pass(&ctx, vec![], |ui| { s.edit_tool_props(ui); }).0;
+        let shown: Vec<&str> = seen.iter().map(|t| t.0.as_str()).collect();
+        assert!(shown.contains(&"Text") && shown.contains(&"Height"), "Text and Height are shown: {shown:?}");
+        assert!(!shown.contains(&"Width"), "the unused Width is gone: {shown:?}");
+        assert!(shown.contains(&"TEXT") && shown.contains(&"1mm"), "the frame's text and height are shown: {shown:?}");
+    }
+
+    /// Board Options OK keeps an untouched metric grid and origin exact when shown in mil.
+    #[test]
+    fn board_options_ok_keeps_untouched_grid_and_origin_exact() {
+        use super::super::popout::fake;
+        use super::super::{DocKind, Shell};
+        use coppercraft_model::geom::pt;
+        let ctx = fake::context();
+        let mut s = Shell::new(&ctx, None);
+        s.home.active = false;
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).unwrap();
+        s.units_mm = true;
+        s.session.run("pcb.board.options", json!({"board": 0, "grid": "0.1mm", "origin": ["0.1mm", "2.5mm"], "units": "mm"})).unwrap();
+        let frame = |s: &mut Shell, events: Vec<egui::Event>| fake::pass(&ctx, events, |ui| s.edit_windows(ui.ctx())).0;
+        let center = |seen: &[(String, egui::Rect)], what: &str| seen.iter().find(|t| t.0 == what).unwrap_or_else(|| panic!("no {what} in {seen:?}")).1.center();
+        let click = |s: &mut Shell, what: &str| {
+            frame(s, vec![]);
+            let seen = frame(s, vec![]);
+            let at = center(&seen, what);
+            for events in fake::click(at) {
+                frame(s, events);
+            }
+        };
+        s.dispatch("pcb.design.board_options");
+        assert!(s.be.opts_open);
+        click(&mut s, "Imperial (mil)");
+        click(&mut s, "OK");
+        assert!(!s.be.opts_open, "OK closes: {}", s.be.msg);
+        let o = s.session.project.boards[0].options.as_ref().expect("options saved");
+        assert_eq!(o.grid, Some(100_000), "the untouched grid stays 0.1 mm");
+        assert_eq!(o.origin, pt(100_000, 2_500_000), "the untouched origin stays exact");
+        assert_eq!(o.mm, Some(false), "the units changed to mil");
+        // Opened in mil and accepted without edits, the grid and origin stay exact too.
+        s.dispatch("pcb.design.board_options");
+        click(&mut s, "OK");
+        assert!(!s.be.opts_open);
+        let o = s.session.project.boards[0].options.as_ref().expect("options saved");
+        assert_eq!(o.grid, Some(100_000));
+        assert_eq!(o.origin, pt(100_000, 2_500_000));
+    }
+
+    /// Slot places at the Width in its Properties, not the Hole tool's diameter.
+    #[test]
+    fn slot_takes_its_width_from_properties() {
+        use super::super::tools::Click;
+        use super::super::{DocKind, Shell};
+        use coppercraft_model::geom::pt;
+        use coppercraft_model::pcb;
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.home.active = false;
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).unwrap();
+        s.dispatch("pcb.place.slot");
+        s.be.slot_width = "1.5mm".into();
+        s.tool_click(pt(10_000_000, 10_000_000), Click::Left, 1_000);
+        s.tool_click(pt(14_000_000, 10_000_000), Click::Left, 1_000);
+        let pad = s.session.project.boards[0].items.iter().find_map(|i| match &i.kind {
+            pcb::Kind::Pad(p) if p.hole.as_ref().is_some_and(|h| h.slot.is_some()) => Some(p),
+            _ => None,
+        }).expect("a slot was placed");
+        let hole = pad.hole.as_ref().expect("a slot has a hole");
+        assert_eq!(hole.diameter, 1_500_000, "the slot width is the one in Properties");
+        assert_eq!(hole.slot, Some(4_000_000));
     }
 
     /// J,C: a designator in the jump field selects the part (any case), zooms to it and closes the prompt.

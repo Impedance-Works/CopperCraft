@@ -42,7 +42,8 @@ fn set_net(s: &mut Session, t: Targets, net: Option<String>) -> Result<serde_jso
         match &mut item.kind {
             pcb::Kind::Pad(p) => p.net = n,
             pcb::Kind::Pour(p) => p.net = n,
-            pcb::Kind::Text(_) => return Err(Error::Refused(format!("item {id} is text, which has no net"))),
+            pcb::Kind::Text(_) => return Err(Error::Refused(format!("item {id} is text, which has no net: remove it from the items, or set a property other than net"))),
+            pcb::Kind::Dimension(_) => return Err(Error::Refused(format!("item {id} is a dimension, which has no net: remove it from the items, or set a property other than net"))),
             _ => {}
         }
         item.net = n;

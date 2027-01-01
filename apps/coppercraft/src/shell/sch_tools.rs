@@ -1255,6 +1255,33 @@ mod tests {
     }
 
     #[test]
+    fn cancelling_a_line_tool_drops_an_empty_one_and_finishes_a_line() {
+        use super::*;
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.active = shell.docs.iter().position(|doc| doc.sheet().is_some()).unwrap();
+        let sheet = shell.sheet_index().unwrap();
+        let n = shell.session.project.sheets[sheet].items.len();
+        shell.dispatch("sch.place.drawing_tools.line");
+        shell.dispatch("app.cancel");
+        assert!(shell.st.tool.is_none(), "no corner yet: the tool closes");
+        shell.dispatch("sch.place.drawing_tools.line");
+        let (p, q) = (coppercraft_model::geom::pt(1000 * MIL, 1000 * MIL), coppercraft_model::geom::pt(2000 * MIL, 1000 * MIL));
+        assert!(shell.sch_tool_click(p, Click::Left));
+        shell.dispatch("app.cancel");
+        assert_eq!(shell.session.project.sheets[sheet].items.len(), n, "one corner is not a line");
+        assert!(shell.sch_tool_click(p, Click::Left));
+        assert!(shell.sch_tool_click(q, Click::Left));
+        shell.dispatch("app.cancel");
+        assert_eq!(shell.session.project.sheets[sheet].items.len(), n + 1, "two corners make a line on cancel");
+        let last = shell.session.project.sheets[sheet].items.last().unwrap();
+        let sch::Kind::Shape(sch::Shape::Line { a, b, .. }) = &last.kind else { panic!("expected a line") };
+        assert_eq!((*a, *b), (p, q));
+        shell.dispatch("app.cancel");
+        shell.dispatch("edit.undo");
+        assert_eq!(shell.session.project.sheets[sheet].items.len(), n);
+    }
+
+    #[test]
     fn add_sheet_from_file_places_on_click_and_cross_references_ports() {
         use super::*;
         let dir = std::env::temp_dir().join(format!("coppercraft-app-sheetfile-{}", std::process::id()));

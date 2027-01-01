@@ -2,11 +2,12 @@
 //! `Impedance`) apply to every net with a wire or label inside it. Design > Update PCB carries them
 //! to the board as a net class, differential pairs, an impedance profile and rules scoped to the class.
 
+use super::check::loc;
 use super::{P, push_sch};
 use crate::{Command, Error, params};
 use coppercraft_model::geom::Point;
 use coppercraft_model::pcb::{self, Rule, RuleKind};
-use coppercraft_model::{Id, Param, Project, sch};
+use coppercraft_model::{Id, Param, Project, Shared, sch};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -15,7 +16,7 @@ pub fn all() -> Vec<&'static Command> {
     vec![&BLANKET, &BLANKET_NETS]
 }
 
-cmd!(BLANKET, "sch.place.directives.blanket", "Blanket", "Place a blanket: a dashed, tinted area (corners `a` and `b`, or a polygon through `points`) that gives its settings to every net with a pin, wire or net identifier inside it (on the outline is not inside). Place it without parameters if you intend to add directives to its edge. `class` puts those nets in that PCB net class (`ClassName`); `differential_pairs` true pairs the nets named like `X_P`/`X_N` (also `+`/`-`, `_DP`/`_DN`) inside it; `impedance` is a target such as \"90R diff\" (add `diff` for a differential pair, \"50R\" for single ended). `params` adds any other parameters. Design > Update PCB then makes the net class, the diff pairs, an impedance profile and a Width and DiffPairsRouting rule scoped to the class. Returns the nets found inside.", edits: true,
+cmd!(BLANKET, "sch.place.directives.blanket", "Blanket", "Place a blanket: a dashed, tinted area (corners `a` and `b`, or a polygon through `points`) that gives its settings to every net with a pin, a whole wire or a net identifier inside it (on the outline is not inside). Place it without parameters if you intend to add directives to its edge. `class` puts those nets in that PCB net class (`ClassName`); `differential_pairs` true pairs the nets named like `X_P`/`X_N` (also `+`/`-`, `_DP`/`_DN`) inside it; `impedance` is a target such as \"90R diff\" (add `diff` for a differential pair, \"50R\" for single ended). `params` adds any other parameters. Design > Update PCB then makes the net class, the diff pairs, an impedance profile and a Width and DiffPairsRouting rule scoped to the class. Returns the nets found inside.", edits: true,
     example: json!({"sheet": 0, "a": ["1000mil", "1000mil"], "b": ["4000mil", "3000mil"], "name": "HighSpeed 90R", "class": "HighSpeed", "differential_pairs": true, "impedance": "90R diff"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -71,7 +72,7 @@ cmd!(BLANKET, "sch.place.directives.blanket", "Blanket", "Place a blanket: a das
         Ok(out)
     });
 
-cmd!(BLANKET_NETS, "sch.blanket.nets", "Blanket Nets", "What a blanket covers, without changing anything: `sheet` and the `id` of the blanket, or of a directive on its edge. Returns the `blanket` id, the `nets` it covers, and what it gives them: the net `class`, the `differential_pairs` (each with its positive and negative net) and the `impedance`. A net is covered when one of its pins, wire corners or ends, labels, ports or power ports is inside the outline; what only touches the outline is not.", edits: false, effect: Reads,
+cmd!(BLANKET_NETS, "sch.blanket.nets", "Blanket Nets", "What a blanket covers, without changing anything: `sheet` and the `id` of the blanket, or of a directive on its edge. Returns the `blanket` id, the `nets` it covers, and what it gives them: the net `class`, the `differential_pairs` (each with its positive and negative net) and the `impedance`. A net is covered when one of its pins, labels, ports, power ports or whole wires is inside the outline; what only touches the outline is not.", edits: false, effect: Reads,
     example: json!({"sheet": 0, "id": 1}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -85,12 +86,15 @@ cmd!(BLANKET_NETS, "sch.blanket.nets", "Blanket Nets", "What a blanket covers, w
         };
         let mut out = json!({"blanket": id.0, "nets": plan.nets, "class": plan.class, "differential_pairs": plan.pairs(), "impedance": plan.impedance});
         if plan.nets.is_empty() {
-            out["warning"] = json!("the blanket covers no nets; resize it (sch.resize) or move it (edit.move) so wires, labels or pins of the nets lie inside it");
+            out["warning"] = json!(format!("the blanket covers no nets; {COVER}"));
         }
         Ok(out)
     });
 
-/// The nets with a pin, wire corner or end, label, power port or port inside the blanket `id` on
+/// What to do about a blanket on no net.
+pub(super) const COVER: &str = "resize it (sch.resize) or move it (edit.move) so wires, labels or pins of the nets lie inside it";
+
+/// The nets with a pin, whole wire, label, power port or port inside the blanket `id` on
 /// `sheet`. One that only touches the outline is not inside, as in Altium. On a sheet that several
 /// channels use, `project` may be the drawn one: then it is the nets of every channel.
 pub fn nets_in(project: &Project, netlist: &coppercraft_connect::Netlist, sheet: usize, id: Id) -> BTreeSet<String> {
@@ -108,7 +112,8 @@ pub fn nets_in(project: &Project, netlist: &coppercraft_connect::Netlist, sheet:
         .map(|n| n.name.clone()).collect();
     for it in &sh.items {
         let inside = match &it.kind {
-            sch::Kind::Wire { points, .. } => points.iter().any(|p| covers(*p)),
+            // One that only crosses the outline does not bring its net: Altium's boards leave it out.
+            sch::Kind::Wire { points, .. } => points.iter().all(|p| covers(*p)),
             sch::Kind::NetLabel(l) => covers(l.at),
             sch::Kind::PowerPort(p) => covers(p.at),
             sch::Kind::Port(p) => covers(p.at),
@@ -151,6 +156,8 @@ pub struct Plan {
     pairs_on: bool,
     pub impedance: Option<String>,
     diff_imp: bool,
+    /// Whether it has anything to give its nets.
+    gives: bool,
 }
 
 impl Plan {
@@ -218,7 +225,45 @@ fn plan(project: &Project, netlist: &coppercraft_connect::Netlist, si: usize, id
         pairs_on: edge_pairs || get("DifferentialPairs").map(enabled).unwrap_or(diff_imp),
         impedance,
         diff_imp,
+        gives: !all.is_empty() || !bl.name.trim().is_empty(),
     }
+}
+
+/// Where a blanket with settings that no net gets is, and what to say of it. `drawing` is the
+/// project as [`coppercraft_connect::compiled`] gives it.
+pub(super) fn on_no_net(drawing: &Project, netlist: &coppercraft_connect::Netlist, sheet: usize, item: &sch::Item) -> Option<(Point, String)> {
+    let bl = blanket_of(&item.kind)?;
+    let plan = plan(drawing, netlist, sheet, item.id, bl);
+    let at = *bl.points.first().filter(|_| plan.gives && plan.nets.is_empty())?;
+    let name = if bl.name.trim().is_empty() { "a blanket".into() } else { format!("blanket {}", bl.name.trim()) };
+    Some((at, format!("{name} on {} at {} covers no net, so its settings go nowhere (a wire that only crosses its outline does not count)", drawing.sheets[sheet].name, loc(at))))
+}
+
+/// What Update PCB says of every blanket on no net.
+pub(super) fn all_on_no_net(project: &Project, netlist: &coppercraft_connect::Netlist) -> Vec<String> {
+    let drawing = coppercraft_connect::compiled(project);
+    let on = |(si, sheet): (usize, &Shared<sch::Sheet>)| sheet.items.iter().filter_map(|i| on_no_net(&drawing, netlist, si, i)).map(|(_, what)| format!("{what}: {COVER}")).collect::<Vec<_>>();
+    drawing.sheets.iter().enumerate().flat_map(on).collect()
+}
+
+/// What an update took from the classes and pairs of `was` that the schematic gave it, though the
+/// blanket for it is still there and so are the nets, `drawn`: it covers them no more.
+pub(super) fn no_longer_covered(was: &pcb::Board, now: &pcb::Board, plans: &[Plan], drawn: &HashSet<String>) -> Vec<String> {
+    let mut out = vec![];
+    for had in was.schematic_constraints.members.iter().filter(|c| plans.iter().any(|p| p.class.as_ref() == Some(&c.name))) {
+        let has = now.classes.iter().find(|c| c.name == had.name).map_or(&[][..], |c| &c.nets);
+        let mut lost: Vec<&str> = had.nets.iter().filter(|n| drawn.contains(*n) && !has.contains(n)).map(String::as_str).collect();
+        lost.sort_unstable();
+        if !lost.is_empty() {
+            let are = if lost.len() == 1 { "is" } else { "are" };
+            out.push(format!("{} {are} no longer in net class {1}, because the blanket for it does not cover them now: draw the blanket around them (sch.resize), or add them on the board (pcb.class.set {{\"name\": \"{1}\", \"add\": [...]}})", lost.join(", "), had.name));
+        }
+    }
+    let lost = |p: &&pcb::DiffPair| [&p.positive, &p.negative].iter().all(|n| drawn.contains(*n)) && !now.pairs.iter().any(|q| q.positive == p.positive && q.negative == p.negative);
+    for p in was.schematic_constraints.pairs.iter().filter(|_| plans.iter().any(|p| p.pairs_on)).filter(lost) {
+        out.push(format!("{} and {} are no longer differential pair {}, because no blanket or directive pairs them now: draw the blanket around both (sch.resize), or pair them on the board (pcb.diff_pair.set)", p.positive, p.negative, p.name));
+    }
+    out
 }
 
 /// Take off the pairs and class memberships the last update brought from the schematic, so only the
@@ -271,6 +316,18 @@ fn add_class_members<'a>(board: &mut pcb::Board, name: &str, nets: impl IntoIter
     }
 }
 
+/// Add `pair` unless the board has one of that name or of those nets.
+pub(super) fn add_pair(board: &mut pcb::Board, pair: pcb::DiffPair) -> bool {
+    let same = |p: &pcb::DiffPair| p.name == pair.name
+        || (p.positive == pair.positive && p.negative == pair.negative)
+        || (p.positive == pair.negative && p.negative == pair.positive);
+    let new = !board.pairs.iter().any(same);
+    if new {
+        board.pairs.push(pair);
+    }
+    new
+}
+
 /// What Update PCB does for every blanket: nets into its class, diff pairs, an impedance profile and
 /// rules scoped to the class.
 pub fn apply_blankets(b: &mut pcb::Board, plans: &[Plan]) {
@@ -280,12 +337,7 @@ pub fn apply_blankets(b: &mut pcb::Board, plans: &[Plan]) {
             add_class_members(b, class, nets);
         }
         for pair in plan.pairs() {
-            let same = |p: &pcb::DiffPair| p.name == pair.name
-                || (p.positive == pair.positive && p.negative == pair.negative)
-                || (p.positive == pair.negative && p.negative == pair.positive);
-            if !b.pairs.iter().any(same) {
-                b.pairs.push(pair);
-            }
+            add_pair(b, pair);
         }
         let (Some(class), Some(imp)) = (class, impedance) else { continue };
         let Some(target) = coppercraft_model::impedance::parse_target(imp.split_whitespace().next().unwrap_or("")) else { continue };
@@ -315,7 +367,7 @@ pub fn apply_blankets(b: &mut pcb::Board, plans: &[Plan]) {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     #[test]
     fn pair_sides_share_a_base_whatever_joins_the_suffix() {
@@ -393,11 +445,102 @@ mod tests {
         board.pairs.push(pcb::DiffPair { name: "Named USB".into(), positive: "USB_P".into(), negative: "USB_N".into() });
         let plan = Plan {
             class: None, nets: ["USB_P".into(), "USB_N".into()].into_iter().collect(),
-            pairs_on: true, impedance: None, diff_imp: false,
+            pairs_on: true, impedance: None, diff_imp: false, gives: true,
         };
         apply_blankets(&mut board, &[plan]);
         assert_eq!(board.pairs.len(), 1);
         assert_eq!(board.pairs[0].name, "Named USB");
+    }
+
+    /// The boards of LimeSDR-USB, PCIe and QPCIe leave such a net out of the class.
+    #[test]
+    fn a_wire_that_only_crosses_the_outline_does_not_bring_its_net() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+        for (des, x) in [("R1", "1300mil"), ("R2", "3300mil")] {
+            s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [x, "1000mil"], "designator": des})).unwrap();
+        }
+        s.run("sch.place.wire", json!({"sheet": 0, "points": [["1500mil", "1000mil"], ["2000mil", "1000mil"], ["3100mil", "1000mil"]]})).unwrap();
+        let mut inside = |a: &str, b: &str| s.run("sch.place.directives.blanket", json!({"sheet": 0, "a": [a, "800mil"], "b": [b, "1500mil"]})).unwrap()["nets"].as_array().unwrap().len();
+        assert_eq!(inside("1600mil", "2500mil"), 0, "a corner is inside, no pin");
+        assert_eq!(inside("1450mil", "3200mil"), 1);
+        assert_eq!(inside("1450mil", "2500mil"), 1, "the pin at one end is inside");
+    }
+
+    /// USB_P and USB_N each with a wire between two resistors, 1500 to 1800 mil, on a sheet Top.
+    fn pair_of_wires() -> crate::Session {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+        for (i, name) in ["USB_P", "USB_N"].iter().enumerate() {
+            let y = format!("{}mil", 1000 + 500 * i);
+            s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1300mil", y], "designator": format!("R{}", 2 * i + 1)})).unwrap();
+            s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", y], "designator": format!("R{}", 2 * i + 2)})).unwrap();
+            s.run("sch.place.wire", json!({"sheet": 0, "points": [["1500mil", y], ["1800mil", y]]})).unwrap();
+            s.run("sch.place.net_label", json!({"sheet": 0, "at": ["1500mil", y], "text": name})).unwrap();
+        }
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s
+    }
+
+    fn warnings(s: &mut crate::Session, p: Value) -> Vec<String> {
+        let r = s.run("pcb.update_from_schematic", p).unwrap();
+        r["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_string()).filter(|w| w.contains("blanket")).collect()
+    }
+
+    /// A blanket across the middle of its wires, as designs from before only whole wires counted have.
+    #[test]
+    fn a_blanket_on_no_net_is_named_by_update_pcb_and_the_check() {
+        use coppercraft_model::sch::Kind;
+        let mut s = pair_of_wires();
+        let r = s.run("sch.place.directives.blanket", json!({"sheet": 0, "a": ["1400mil", "800mil"], "b": ["1900mil", "1700mil"], "name": "USB", "class": "USB", "impedance": "90R diff"})).unwrap();
+        assert_eq!(warnings(&mut s, json!({})), [""; 0]);
+        assert_eq!((s.project.boards[0].classes[0].nets.len(), s.project.boards[0].pairs.len()), (2, 1));
+        let floating = |s: &mut crate::Session| {
+            let r = s.run("design.check", json!({"limit": 0})).unwrap().to_string();
+            (r.matches("blanket USB on Top at (40.64mm, 20.32mm) covers no net").count(), r.contains("sch.resize"))
+        };
+        assert_eq!(floating(&mut s), (0, false));
+
+        let id = r["id"].as_u64().unwrap();
+        for i in s.project.sheets[0].items.iter_mut().filter(|i| i.id.0 == id) {
+            if let Kind::Blanket(b) = &mut i.kind {
+                for p in &mut b.points { p.x = if p.x < 40_000_000 { 40_640_000 } else { 43_180_000 } }
+            }
+        }
+        let w = warnings(&mut s, json!({}));
+        assert_eq!(w.len(), 3, "{w:#?}");
+        assert!(w[0].starts_with("blanket USB on Top at (40.64mm, 20.32mm) covers no net") && w[0].contains("sch.resize"), "{w:#?}");
+        assert!(w[1].starts_with("USB_N, USB_P are no longer in net class USB"), "{w:#?}");
+        assert!(w[2].starts_with("USB_P and USB_N are no longer differential pair USB"), "{w:#?}");
+        assert_eq!(floating(&mut s), (1, true));
+        // What was lost is said once, what is wrong until it is put right.
+        assert_eq!(warnings(&mut s, json!({})).len(), 1);
+        // One that gives nothing misses nothing.
+        for i in s.project.sheets[0].items.iter_mut() {
+            if let Kind::Blanket(b) = &mut i.kind { b.name.clear(); b.params.clear(); }
+        }
+        assert_eq!((warnings(&mut s, json!({})), floating(&mut s).0), (vec![], 0));
+    }
+
+    /// One net of a class is left outside by a blanket that covers the other.
+    #[test]
+    fn a_net_that_a_blanket_no_longer_covers_is_named_when_it_leaves_the_class() {
+        let mut s = pair_of_wires();
+        let place = |s: &mut crate::Session, top: &str| s.run("sch.place.directives.blanket", json!({"sheet": 0, "a": ["1400mil", "800mil"], "b": ["1900mil", top], "name": "USB", "class": "USB"})).unwrap()["id"].as_u64().unwrap();
+        let id = place(&mut s, "1700mil");
+        assert_eq!(warnings(&mut s, json!({})), [""; 0]);
+        s.run("edit.delete", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}]})).unwrap();
+        place(&mut s, "1300mil");
+        let w = warnings(&mut s, json!({"preview": true}));
+        assert_eq!(w.len(), 1, "{w:#?}");
+        assert_eq!(warnings(&mut s, json!({"leave_out": ["remove_net_class_member"]})), [""; 0], "nothing was taken off");
+        let w = warnings(&mut s, json!({}));
+        assert!(w.len() == 1 && w[0].starts_with("USB_N is no longer in net class USB"), "{w:#?}");
+        assert_eq!(s.project.boards[0].classes[0].nets, ["USB_P"]);
+        // Without a blanket for the class, somebody took it away on purpose.
+        s.project.sheets[0].items.retain(|i| !matches!(i.kind, coppercraft_model::sch::Kind::Blanket(_)));
+        assert_eq!(warnings(&mut s, json!({})), [""; 0]);
+        assert!(s.project.boards[0].classes[0].nets.is_empty());
     }
 
     #[test]

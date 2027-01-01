@@ -135,6 +135,7 @@ DimKind::Linear
 DimKind::Ordinate
 DimKind::Radial
 DimUnit rename_all=snake_case
+DimUnit::Cm
 DimUnit::In
 DimUnit::Mil
 DimUnit::Mm
@@ -313,6 +314,8 @@ NetClass.name:String
 NetClass.nets:Vec<String>
 NetId transparent
 NetId.0:u32
+NetName.board:String
+NetName.sheets:String
 OldRoom.bottom:bool
 OldRoom.name:String
 OldRoom.outline:Vec<crate::geom::Point>
@@ -514,6 +517,8 @@ ProjectLine::Logo
 ProjectLine::Logo.0:LogoRef
 ProjectLine::Model
 ProjectLine::Model.0:ModelRef
+ProjectLine::NetName
+ProjectLine::NetName.0:crate::NetName
 ProjectLine::Param
 ProjectLine::Param.0:Param
 ProjectLine::Sheet

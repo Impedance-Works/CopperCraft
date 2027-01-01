@@ -121,3 +121,134 @@ fn originals_that_were_not_found_are_not_written_over() {
     edit(&mut s);
     refused(&mut s, json!({"dir": all, "source": from}), &all, &all);
 }
+
+/// Originals in a folder that was renamed are not found, and are still not written over.
+#[test]
+fn renamed_originals_are_not_written_over() {
+    let b = Bench::new("renamed-folder");
+    copy(&b.at("v1"), &b.at("1/alt"));
+    b.import("1/alt/L.PrjPcb", "1/cc");
+    let mut s = b.open("1/cc");
+    edit(&mut s);
+    run(&mut s, "project.save", json!({}));
+    b.rename("1/alt", "1/renamed");
+    let to = b.at("1/renamed");
+    refused(&mut s, json!({"dir": to}), &to, &to);
+    // Also by the project opened again.
+    let mut s = b.open("1/cc");
+    refused(&mut s, json!({"dir": to}), &to, &to);
+}
+
+/// A folder an export once filled can hold the originals later: what counts is whether each file
+/// is still the one the export wrote.
+#[test]
+fn originals_moved_into_an_export_folder_are_not_written_over() {
+    let b = folders("moved-in");
+    let (mut s, to) = (b.open("1/cc"), b.at("out"));
+    edit(&mut s);
+    run(&mut s, "export.altium", json!({"dir": to}));
+    std::fs::remove_dir_all(&to).unwrap();
+    b.rename("1/altium", "out");
+    copy(&b.at("1/cc"), &b.at("c"));
+    let mut s = b.open("c");
+    edit(&mut s);
+    for _ in 0..2 {
+        refused(&mut s, json!({"dir": to}), &to, &to);
+    }
+}
+
+/// An export's own files are written again while the originals are not found.
+#[test]
+fn an_export_folder_is_written_again_without_the_originals() {
+    let b = Bench::new("export-again");
+    copy(&b.at("v1"), &b.at("1/alt"));
+    b.import("1/alt/L.PrjPcb", "1/cc");
+    let (mut s, to) = (b.open("1/cc"), b.at("out"));
+    run(&mut s, "export.altium", json!({"dir": to}));
+    b.rename("1/alt", "gone");
+    edit(&mut s);
+    run(&mut s, "export.altium", json!({"dir": to}));
+    run(&mut s, "sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["6000mil", "1000mil"], "designator": "R10"}));
+    run(&mut s, "export.altium", json!({"dir": to}));
+    // Also by the project opened again.
+    run(&mut s, "project.save", json!({}));
+    let mut s = b.open("1/cc");
+    run(&mut s, "sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["7000mil", "1000mil"], "designator": "R11"}));
+    run(&mut s, "export.altium", json!({"dir": to}));
+}
+
+/// `overwrite` writes over originals that were changed, after a copy of each file it replaces, the
+/// unchanged ones too. Without a copy nothing is written.
+#[test]
+fn what_overwrite_replaces_is_copied_first() {
+    let b = Bench::new("overwrite-backup");
+    copy(&b.at("v1"), &b.at("1/alt"));
+    b.import("1/alt/L.PrjPcb", "1/cc");
+    let mut s = b.open("1/cc");
+    edit(&mut s);
+    b.rename("1/alt", "1/moved");
+    let to = b.at("1/moved");
+    let mut project = std::fs::read(to.join("L.PrjPcb")).unwrap();
+    project.extend_from_slice(b"\r\n[Mine]\r\nKept=1\r\n");
+    std::fs::write(to.join("L.PrjPcb"), &project).unwrap();
+    let sheet = std::fs::read(to.join("Main.SchDoc")).unwrap();
+    // No copy can be made: a file is where the folder of them would be.
+    std::fs::create_dir_all(b.at("store")).unwrap();
+    std::fs::write(b.at("store/altium-backups"), "in the way").unwrap();
+    let was = all(&to);
+    let e = s.run("export.altium", json!({"dir": to, "overwrite": true})).unwrap_err().to_string();
+    assert!(e.starts_with("nothing was written") && e.contains("backup"), "{e}");
+    assert!(all(&to) == was);
+    std::fs::remove_file(b.at("store/altium-backups")).unwrap();
+    let r = run(&mut s, "export.altium", json!({"dir": to, "overwrite": true}));
+    let backup = PathBuf::from(r["backup"].as_str().unwrap());
+    assert!(backup.starts_with(b.at("store/altium-backups")), "{r}");
+    assert_eq!(std::fs::read(backup.join("L.PrjPcb")).unwrap(), project);
+    assert_eq!(std::fs::read(backup.join("Main.SchDoc")).unwrap(), sheet);
+}
+
+/// A write that fails after the copy was made says where the copy is.
+#[test]
+fn a_write_that_fails_after_the_backup_names_it() {
+    let b = Bench::new("backup-named");
+    copy(&b.at("v1"), &b.at("1/alt"));
+    b.import("1/alt/L.PrjPcb", "1/cc");
+    let mut s = b.open("1/cc");
+    edit(&mut s);
+    b.rename("1/alt", "1/moved");
+    let to = b.at("1/moved");
+    let mut project = std::fs::read(to.join("L.PrjPcb")).unwrap();
+    project.extend_from_slice(b"\r\n[Mine]\r\nKept=1\r\n");
+    std::fs::write(to.join("L.PrjPcb"), &project).unwrap();
+    // The sheet is written beside its place first, and a folder is in that place.
+    std::fs::create_dir(to.join(".Main.SchDoc.tmp")).unwrap();
+    let was = all(&to);
+    let e = s.run("export.altium", json!({"dir": to, "overwrite": true})).unwrap_err().to_string();
+    assert!(all(&to) == was);
+    let backup = std::fs::read_dir(b.at("store").join("altium-backups")).unwrap().next().unwrap().unwrap().path();
+    assert_eq!(std::fs::read(backup.join("L.PrjPcb")).unwrap(), project);
+    assert!(e.starts_with("could not write the Altium files") && e.contains(&backup.display().to_string()), "{e}");
+}
+
+/// A file still as an export wrote it is not copied, and the error does not say it was.
+#[test]
+fn a_failed_write_says_which_files_the_backup_holds() {
+    let b = Bench::new("backup-wording");
+    // `v1` was written by an export, so the marks of its files as exported are remembered.
+    b.import("v1/L.PrjPcb", "1/cc");
+    let mut s = b.open("1/cc");
+    edit(&mut s);
+    b.rename("v1", "1/moved");
+    let to = b.at("1/moved");
+    let mut project = std::fs::read(to.join("L.PrjPcb")).unwrap();
+    project.extend_from_slice(b"\r\n[Mine]\r\nKept=1\r\n");
+    std::fs::write(to.join("L.PrjPcb"), &project).unwrap();
+    std::fs::create_dir(to.join(".Main.SchDoc.tmp")).unwrap();
+    let was = all(&to);
+    let e = s.run("export.altium", json!({"dir": to, "overwrite": true})).unwrap_err().to_string();
+    assert!(all(&to) == was);
+    let backup = std::fs::read_dir(b.at("store").join("altium-backups")).unwrap().next().unwrap().unwrap().path();
+    assert_eq!(std::fs::read(backup.join("L.PrjPcb")).unwrap(), project);
+    assert!(!backup.join("Main.SchDoc").exists());
+    assert!(e.contains(&format!("not still as an export wrote them are copied in {}", backup.display())), "{e}");
+}

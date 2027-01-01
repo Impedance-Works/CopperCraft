@@ -1340,6 +1340,32 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn group_fix_all_runs_in_a_job_and_cancel_changes_nothing() {
+        let ctx = egui::Context::default();
+        let mut s = inter_pair_shell(&ctx);
+        s.tune_tool("pcb.route.tune_length");
+        s.tune_suggest_opt_in(true);
+        assert_eq!(s.tune_suggest_current_group().as_deref(), Some("Bus"));
+        let before = s.session.project.clone();
+        let (edits, undo) = (s.session.edits, s.session.undo.len());
+        s.jobs.wait_not_at_all();
+        assert!(s.tune_suggest_fix_all(), "group Fix All starts a background job");
+        assert!(s.job_running(), "group Fix All runs off the window thread");
+        assert_eq!(s.session.project, before, "the board waits for the job");
+        s.job_cancel();
+        assert!(!s.job_running());
+        assert_eq!(s.session.project, before, "Cancel leaves the design unchanged");
+        assert_eq!((s.session.edits, s.session.undo.len()), (edits, undo));
+        assert!(s.tune_suggest_fix_all());
+        wait_for_job(&mut s, &ctx, "group Fix All");
+        assert_eq!(s.session.edits, edits + 1, "group Fix All is one edit: {:?}", s.messages.last());
+        assert_eq!(s.session.undo.len(), undo + 1, "group Fix All is one undo step");
+        assert!(s.messages.last().is_some_and(|m| m.contains("fixed group Bus")), "{:?}", s.messages.last());
+        s.session.run("edit.undo", json!({})).unwrap();
+        assert_eq!(s.session.project, before, "one undo takes group Fix All back");
+    }
+
+    #[test]
     fn a_result_that_arrives_after_the_design_changed_is_dropped() {
         let ctx = egui::Context::default();
         let mut s = intra_shell(&ctx);
