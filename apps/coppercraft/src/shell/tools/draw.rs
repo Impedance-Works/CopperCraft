@@ -15,10 +15,10 @@ impl Shell {
         let Some(start) = self.drag else { return };
         let d = self.drag_delta(start, now);
         let plain = !self.ssnap.keep;
-        if (self.drag_view.as_ref().is_some_and(|v| v.0 == d) || self.opts.drag_refused == Some(d)) && self.opts.preview_plain == plain {
+        if (self.drag_view.as_ref().is_some_and(|v| v.0 == d) || self.opts.drag_refused == Some(d)) && self.opts.preview_plain == plain && self.opts.preview_alt == self.opts.alt {
             return;
         }
-        self.opts.preview_plain = plain;
+        (self.opts.preview_plain, self.opts.preview_alt) = (plain, self.opts.alt);
         if d == Point::ZERO {
             (self.drag_view, self.opts.drag_refused, self.opts.drag_feedback) = (None, None, None);
             return;

@@ -170,6 +170,8 @@ pub struct Opts {
     pub carry: u8,
     /// Whether the live drag preview was drawn as a plain move.
     pub preview_plain: bool,
+    /// Whether Alt was held for the preview on show.
+    pub preview_alt: bool,
     /// A drag offset whose push was refused: the preview keeps the last offset that worked.
     pub drag_refused: Option<Point>,
     /// Net length changes or why a linked bump drag is blocked, while one is held.
@@ -178,6 +180,8 @@ pub struct Opts {
     pub drag_drop_feedback: Option<(drag::LengthFeedback, std::time::Instant)>,
     /// Shift is held over the canvas.
     pub shift: bool,
+    /// Alt is held: a drag of one half of a pair leaves the other.
+    pub alt: bool,
     /// Where a box selection on the board started (a drag that began on nothing).
     pub boxsel: Option<super::boxsel::BoxSel>,
     /// Ctrl (Cmd on a Mac) held, set each frame: a box toggles what it takes.
@@ -190,7 +194,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { power_net: "GND".into(), label: "NET1".into(), increment_label: false, label_font: Default::default(), label_justify: Default::default(), wire_width: "Small".into(), wire_color: String::new(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), width_set: false, route_via: None, corner: 0, route_flip: false, arc_radius: None, bottom: false, mirror: (false, false), corner_radius: "0mm".into(), pour_net: None, text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, last_pick: None, focus: false, search_focus: false, paused: false, pointer: None, paused_layer: None, route_mode: 0, pair: Default::default(), plain_move: false, shift: false, carry: 0, preview_plain: false, drag_refused: None, drag_feedback: None, drag_drop_feedback: None, boxsel: None, ctrl: false, pick_list: None, hold: Default::default() }
+        Self { power_net: "GND".into(), label: "NET1".into(), increment_label: false, label_font: Default::default(), label_justify: Default::default(), wire_width: "Small".into(), wire_color: String::new(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), width_set: false, route_via: None, corner: 0, route_flip: false, arc_radius: None, bottom: false, mirror: (false, false), corner_radius: "0mm".into(), pour_net: None, text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, last_pick: None, focus: false, search_focus: false, paused: false, pointer: None, paused_layer: None, route_mode: 0, pair: Default::default(), plain_move: false, shift: false, alt: false, carry: 0, preview_plain: false, preview_alt: false, drag_refused: None, drag_feedback: None, drag_drop_feedback: None, boxsel: None, ctrl: false, pick_list: None, hold: Default::default() }
     }
 }
 
@@ -640,7 +644,7 @@ impl Shell {
     pub(super) fn read_modifiers(&mut self, resp: &egui::Response) -> bool {
         let held = resp.ctx.input(|i| i.modifiers);
         let ctrl = held.command || held.ctrl;
-        (self.opts.shift, self.opts.ctrl) = (held.shift || self.dev.shift, ctrl || self.dev.ctrl);
+        (self.opts.shift, self.opts.ctrl, self.opts.alt) = (held.shift || self.dev.shift, ctrl || self.dev.ctrl, held.alt);
         ctrl
     }
 

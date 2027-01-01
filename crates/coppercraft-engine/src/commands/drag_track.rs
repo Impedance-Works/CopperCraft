@@ -19,7 +19,7 @@ mod loose;
 mod pair;
 mod run;
 pub(super) use joint::Whole;
-pub(super) use loose::drag_loose;
+pub(super) use loose::{drag_loose, drag_vias};
 pub(super) use pair::{Pairs, bumpy, crests, partner};
 use run::{Cut, Run};
 
