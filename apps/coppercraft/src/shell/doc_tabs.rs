@@ -429,7 +429,7 @@ impl Shell {
         if self.active != i {
             self.st.selected_entry = None;
         }
-        self.active = i;
+        self.activate_doc(i);
         self.home.active = false;
         self.tool = tools::Tool::Select;
     }

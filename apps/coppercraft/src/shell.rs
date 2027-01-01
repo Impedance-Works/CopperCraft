@@ -923,8 +923,8 @@ impl Shell {
             "view.zoom_in" => self.docs[self.active].zoom *= 1.25,
             "view.zoom_out" => self.docs[self.active].zoom /= 1.25,
             "pcb.layer.next_signal" if self.kind() == DocKind::Pcb => self.active_layer = (self.active_layer + 1) % self.layers.len(),
-            "window.next_document" if self.doc_open() => self.active = (self.active + 1) % self.docs.len(),
-            "window.previous_document" if self.doc_open() => self.active = (self.active + self.docs.len() - 1) % self.docs.len(),
+            "window.next_document" if self.doc_open() => self.activate_doc((self.active + 1) % self.docs.len()),
+            "window.previous_document" if self.doc_open() => self.activate_doc((self.active + self.docs.len() - 1) % self.docs.len()),
             // Cmd+Q, File > Exit and the Dock's Quit close the window as its red button does.
             "app.exit" => self.guard(recovery::After::Window),
             // Shift+C, Clear Filter: lift the SCH Filter or Find Similar mask, the net highlight and the selection.
