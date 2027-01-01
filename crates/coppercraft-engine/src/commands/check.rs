@@ -264,6 +264,12 @@ fn erc_marked(p: &Project, opts: &ErcOptions, honour_markers: bool) -> Vec<ErcVi
     for (si, sheet) in p.sheets.iter().enumerate() {
         // The sheet's pin ends in a grid: each wire tests only the pins near it, in pin order.
         let here: Vec<(&(String, String), &PinInfo)> = pins.iter().filter(|(_, pi)| pi.sheet == si).collect();
+        // A junction or power port on a pin says the wire over it is meant to join it.
+        let marks: Vec<Point> = sheet.items.iter().filter_map(|i| match &i.kind {
+            sch::Kind::Junction { at } => Some(*at),
+            sch::Kind::PowerPort(x) => Some(x.at),
+            _ => None,
+        }).collect();
         let grid = RectGrid::from_entries(10_160_000, here.iter().enumerate().map(|(i, (_, pi))| (i, Rect::new(pi.at, pi.at))).collect());
         for item in &sheet.items {
             let sch::Kind::Wire { points, .. } = &item.kind else { continue };
@@ -285,10 +291,15 @@ fn erc_marked(p: &Project, opts: &ErcOptions, honour_markers: bool) -> Vec<ErcVi
             });
             let ends = |i: usize| points.iter().any(|v| v.distance(here[i].1.at) <= CONTACT_REACH);
             // A bigger part's pins the wire runs past join its net too. Pins it ends on, pins a marker
-            // waives, and pins that share a name (a row of GND), are meant.
+            // waives, pins with a junction or power port on them, and pins that share a name (a row
+            // of GND), are meant.
+            let settled = |i: usize| {
+                let ((d, n), pi) = here[i];
+                marks.iter().any(|m| m.distance(pi.at) <= ROUNDING) && net.is_some_and(|w| netlist.net_of(d, n) == Some(w))
+            };
             for part in near.chunk_by(|&x, &y| here[x].0.0 == here[y].0.0) {
                 let d = &here[part[0]].0.0;
-                let over: Vec<_> = part.iter().filter(|&&i| !ends(i) && !waived_pin(here[i].1, "wire_over_pin")).map(|&i| here[i]).collect();
+                let over: Vec<_> = part.iter().filter(|&&i| !ends(i) && !waived_pin(here[i].1, "wire_over_pin") && !settled(i)).map(|&i| here[i]).collect();
                 let one_name = part.len() > 1 && !here[part[0]].1.name.is_empty() && part.iter().all(|&i| here[i].1.name == here[part[0]].1.name);
                 if over.is_empty() || one_name || pin_counts[d.as_str()] < 3 {
                     continue;
@@ -297,7 +308,7 @@ fn erc_marked(p: &Project, opts: &ErcOptions, honour_markers: bool) -> Vec<ErcVi
                 let (names, first) = (names.join(", "), over[0]);
                 let net = netlist.net_of(d, &first.0.1).unwrap_or("its net");
                 let items = std::iter::once(SchRef { sheet: si, id: item.id.0, pin: None }).chain(over.iter().map(|((_, n), pi)| pref(d, n, pi))).collect();
-                out.push(ErcViolation { kind: "wire_over_pin", message: format!("a wire runs over {names} without ending there, which joins {} to net {net}", if over.len() == 1 { "it" } else { "them" }), fix: format!("move the wire clear of {names} (sch.connect detours on its own), or give it a corner on each pin that belongs on {net} (sch.wire.vertex with split: true, `index` the segment that crosses the pin, counted from 0, and `to` the pin's end)"), at: Some(first.1.at), items, ..Default::default() });
+                out.push(ErcViolation { kind: "wire_over_pin", message: format!("a wire runs over {names} without ending there, which joins {} to net {net}", if over.len() == 1 { "it" } else { "them" }), fix: format!("move the wire clear of {names} (sch.connect detours on its own), put a junction or power port on each pin that belongs on {net}, or give it a corner on each pin that belongs on {net} (sch.wire.vertex with split: true, `index` the segment that crosses the pin, counted from 0, and `to` the pin's end)"), at: Some(first.1.at), items, ..Default::default() });
             }
             for (i, &x) in near.iter().enumerate() {
                 let ((d, a), pa) = here[x];
@@ -561,7 +572,7 @@ fn check(name: &'static str, blocking: bool, details: Vec<Value>, fix: &str) -> 
     Check { name, ok: details.is_empty(), blocking, count: details.len(), details, more: None, fix: if fix.is_empty() { String::new() } else { fix.into() } }
 }
 
-cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict on whether a board can be ordered: outline, ERC, DRC, unrouted connections, parts without an MPN, unnumbered designators, two parts sharing one designator, board out of step with the schematic (parts, pad nets, and a value, order number or DNP changed there since the last Update PCB), parts off the board, copper in keepouts, out-of-date polygon pours (which the fab exports refuse, on this board or one its panel embeds, whether or not DRC has the rule on), and net lengths against MatchedLengths rules, for net classes and differential pairs (`diff_pairs` lists each routed pair's lengths); it warns when an older CopperCraft imported the board, or one on the panel, from Altium and may have read it wrongly (`import_age`: import it again before making fab files, even when `ready` is true), a net has the same pins but another name on the board (`net_names`), a value is not its part number's, an alternate part has another footprint, the BOM uses a field only the board has, or a pair's width or gap differs from the DiffPairsRouting rule or it changes layer without a via pair. `ready` is true when every blocking check passes; each failing check says how to fix it. The part number, value and datasheet checks cover the active variant's alternate parts in place of the parts they replace. As in its BOM, a part number or value the variant gives counts, a Comment stands in for a missing Value, and a part that is not fitted (by the variant or a `DNP` parameter) needs none. `variant` checks another variant than the active one, by name (\"\" is the base design). Each check lists its first `limit` problems (50 when left out, 0 for all): `count` is how many there are, and `more` says when some are not listed.", edits: false, effect: Reads,
+cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict on whether a board can be ordered: outline, ERC, DRC, unrouted connections, parts without an MPN, unnumbered designators, two parts sharing one designator, board out of step with the schematic (parts, pad nets, and a value, order number or DNP changed there since the last Update PCB), parts off the board, copper in keepouts, out-of-date polygon pours (which the fab exports refuse, on this board or one its panel embeds, whether or not DRC has the rule on), and net lengths against MatchedLengths rules, for net classes and differential pairs (`diff_pairs` lists each routed pair's lengths); it warns when an older CopperCraft imported the board, or one on the panel, from Altium and may have read it wrongly (`import_age`: import it again before making fab files, even when `ready` is true), a net has the same pins but another name on the board (`net_names`), a value is not its part number's, an alternate part has another footprint, the BOM uses a field only the board has, or a pair's width or gap differs from the DiffPairsRouting rule or it changes layer without a via pair; a MatchedLengths rule it could not check is named with its reason and fix (`unchecked_lengths`). `ready` is true when every blocking check passes; each failing check says how to fix it. The part number, value and datasheet checks cover the active variant's alternate parts in place of the parts they replace. As in its BOM, a part number or value the variant gives counts, a Comment stands in for a missing Value, and a part that is not fitted (by the variant or a `DNP` parameter) needs none. `variant` checks another variant than the active one, by name (\"\" is the base design). Each check lists its first `limit` problems (50 when left out, 0 for all): `count` is how many there are, and `more` says when some are not listed.", edits: false, effect: Reads,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -595,11 +606,14 @@ pub(super) fn design_check(s: &Session, board: usize, variant: Option<&str>, lim
     checks.push(check("erc", true, errs.iter().map(|x| json!({"message": x.message, "fix": x.fix, "severity": x.severity})).collect(), "run sch.erc for item ids; fix each violation in the schematic"));
 
     let drc = super::design::drc(p, b).open;
+    let unchecked_lengths = coppercraft_drc::unchecked_lengths(b);
+    let length_labels: Vec<String> = unchecked_lengths.iter().map(coppercraft_drc::UncheckedRule::label).collect();
     let (unrouted, other): (Vec<_>, Vec<_>) = drc.into_iter().partition(|x| x.kind == coppercraft_drc::Kind::Unrouted);
     let (keepouts, other): (Vec<_>, Vec<_>) = other.into_iter().partition(|x| x.kind == coppercraft_drc::Kind::KeepOut);
     let (lengths, other): (Vec<_>, Vec<_>) = other.into_iter().partition(|x| x.kind == coppercraft_drc::Kind::MatchedLength);
     let (no_net, other): (Vec<_>, Vec<_>) = other.into_iter().partition(|x| x.kind == coppercraft_drc::Kind::NoNet);
-    let (overhang, other): (Vec<_>, Vec<_>) = other.into_iter().partition(|x| x.kind.severity() == "warning");
+    let is_unchecked_length = |x: &coppercraft_drc::Violation| x.kind == coppercraft_drc::Kind::UncheckedScope && length_labels.iter().any(|l| x.message.starts_with(l.as_str()));
+    let (overhang, other): (Vec<_>, Vec<_>) = other.into_iter().filter(|x| !is_unchecked_length(x)).partition(|x| x.kind.severity() == "warning");
     checks.push(check("drc", true, other.iter().map(|x| json!({"message": x.message, "at": x.at})).collect(), "run pcb.drc for locations; move parts or tracks apart, widen or shorten as the message says"));
     checks.push(check("unrouted", true, unrouted.iter().map(|x| json!(x.message)).collect(), "route the listed connections with pcb.route (or pcb.place.line and vias), or cover them with a pour on that net"));
     // As the fab exports, which refuse these whatever the UnpouredPolygon rule says.
@@ -708,6 +722,8 @@ pub(super) fn design_check(s: &Session, board: usize, variant: Option<&str>, lim
         pairs.push(report);
     }
     checks.push(check("matched_lengths", true, unmatched, "lengthen each listed net to within the tolerance of the longest (route it with a small detour); for a pair, route it again with pcb.route.diff_pair so both run side by side"));
+    let not_checked: Vec<Value> = unchecked_lengths.into_iter().map(|u| json!(u.not_checked())).collect();
+    checks.push(check("unchecked_lengths", false, not_checked, "rewrite each rule's scope so CopperCraft can evaluate it (rules.set {\"name\": \"...\", \"scope1\": \"InNet('GND')\"}), or give the board what its scope names; for a delay rule give each dielectric a Dk (pcb.stackup.layer); then run design.check again"));
     checks.push(check("diff_pair_geometry", false, geometry, "route the pair again with pcb.route.diff_pair, which uses the DiffPairsRouting width and gap and changes layer through a via pair; or change the rule (rules.set DiffPairsRouting) if the stackup needs other numbers"));
 
     // Advice that does not block.
