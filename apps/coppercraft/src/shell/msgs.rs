@@ -63,6 +63,8 @@ pub struct Msg {
     /// The ERC kind a No ERC marker at `sch` would waive and what the marker would sit on,
     /// when the row is at a pin or an edge.
     pub waive: Option<(String, String)>,
+    /// The violation behind a pcb.drc row, as pcb.drc.waive takes it.
+    pub violation: Option<serde_json::Value>,
     /// An ERC row a No ERC marker waives: hidden unless the Suppressed chip is on, drawn grey.
     pub suppressed: bool,
 }
@@ -136,7 +138,7 @@ impl Msgs {
             Some(p) => (p.kind, p.source.clone(), p.doc.clone()),
             None => (Kind::General, self.source.clone(), self.doc.clone()),
         };
-        self.add(Msg { no: 0, sev, kind, rule: String::new(), doc, source, text, detail: String::new(), secs: 0, at: None, sch: None, waive: None, suppressed: false });
+        self.add(Msg { no: 0, sev, kind, rule: String::new(), doc, source, text, detail: String::new(), secs: 0, at: None, sch: None, waive: None, violation: None, suppressed: false });
     }
 
     pub fn extend(&mut self, lines: impl IntoIterator<Item = String>) {
@@ -162,7 +164,7 @@ impl Msgs {
     /// A message of `sev` and `kind` from the running command.
     pub fn note(&mut self, sev: Sev, kind: Kind, rule: &str, text: String) -> &mut Msg {
         let text = if rule.is_empty() { text } else { drop_rule_prefix(text) };
-        self.add(Msg { no: 0, sev, kind, rule: rule.into(), doc: String::new(), source: String::new(), text, detail: String::new(), secs: 0, at: None, sch: None, waive: None, suppressed: false });
+        self.add(Msg { no: 0, sev, kind, rule: rule.into(), doc: String::new(), source: String::new(), text, detail: String::new(), secs: 0, at: None, sch: None, waive: None, violation: None, suppressed: false });
         self.items.last_mut().unwrap()
     }
 
@@ -270,6 +272,12 @@ impl Default for View {
 }
 
 impl View {
+    /// Whether the search text matches `m` in any column.
+    pub(super) fn matches_filter(&self, m: &Msg) -> bool {
+        let f = self.filter.trim().to_lowercase();
+        f.is_empty() || [m.level(), &m.doc, &m.source, &m.rule, &m.text, &m.detail].iter().any(|s| s.to_lowercase().contains(&f))
+    }
+
     /// Whether `m` shows: its severity chip is on, and so is its DRC or ERC one, and it
     /// contains the filter text in any column.
     pub fn shows(&self, m: &Msg) -> bool {
@@ -280,8 +288,7 @@ impl View {
             Kind::Erc => self.on[4],
             Kind::Output | Kind::Transfer => true,
         };
-        let f = self.filter.trim().to_lowercase();
-        m.dest() == Dest::Messages && sev && kind && (!m.suppressed || self.show_suppressed) && (f.is_empty() || [m.level(), &m.doc, &m.source, &m.rule, &m.text, &m.detail].iter().any(|s| s.to_lowercase().contains(&f)))
+        m.dest() == Dest::Messages && sev && kind && (!m.suppressed || self.show_suppressed) && self.matches_filter(m)
     }
 
     /// Indexes into `items` of the rows to show, in the chosen order.
@@ -333,55 +340,193 @@ const ROW: f32 = 20.0;
 const FAILED: &str = " failed: see Messages";
 /// The name a refused save, save as or save copy goes under.
 pub(super) const SAVE: &str = "Save";
+/// How long a notice that answers one action stays before it goes by itself.
+pub(super) const NOTICE_TIME: std::time::Duration = std::time::Duration::from_secs(5);
+/// How many characters a failure's reason may have to go in the status line.
+const NOTICE_LINE: usize = 120;
+
+/// What a status bar notice is for: it decides when it goes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(super) enum NoticeKind {
+    /// Set by hand (tests) or not classified: stays until cleared.
+    #[default]
+    Sticky,
+    /// Answers one action: goes at the next successful action or after its time.
+    Action,
+    /// A failure: stays until its action succeeds or another notice replaces it.
+    Error,
+    /// A running tool's line, such as where to start routing: stays while the tool needs it.
+    Progress,
+}
+
+/// The short circuit count a fab export warning names, when `text` is that warning.
+pub(super) fn short_warning(text: &str) -> Option<usize> {
+    let (n, rest) = text.split_once(' ')?;
+    let n: usize = n.parse().ok()?;
+    rest.starts_with("short circuit").then_some(n)
+}
 
 impl Shell {
+    /// A notice that only answers one action: it goes at the next successful action or after its time.
+    pub(super) fn notice_action(&mut self, text: impl Into<String>) {
+        self.notice = text.into();
+        self.notice_kind = NoticeKind::Action;
+        self.notice_since = Some(std::time::Instant::now());
+        self.notice_error_of = None;
+    }
+
+    /// A running tool's notice: stays until the tool clears it.
+    pub(super) fn notice_progress(&mut self, text: impl Into<String>) {
+        self.notice = text.into();
+        self.notice_kind = NoticeKind::Progress;
+        self.notice_since = None;
+        self.notice_error_of = None;
+    }
+
+    /// A failure notice from `of`, such as "Save".
+    pub(super) fn notice_error(&mut self, of: &str, text: impl Into<String>) {
+        self.notice = text.into();
+        self.notice_kind = NoticeKind::Error;
+        self.notice_since = None;
+        self.notice_error_of = Some(of.to_string());
+    }
+
+    pub(super) fn clear_notice(&mut self) {
+        self.notice.clear();
+        self.notice_kind = NoticeKind::Sticky;
+        self.notice_since = None;
+        self.notice_error_of = None;
+    }
+
+    /// The last action worked: a notice that answered an earlier one goes; errors and a running
+    /// tool's line stay.
+    pub(super) fn action_succeeded(&mut self) {
+        if self.notice_kind == NoticeKind::Action {
+            self.clear_notice();
+        }
+    }
+
+    /// Action `of` worked: its own failure line and any one-action notice go; other failures stay.
+    pub(super) fn action_succeeded_for(&mut self, of: &str) {
+        if self.notice_kind == NoticeKind::Action || self.notice_kind == NoticeKind::Error && self.notice_error_of.as_deref() == Some(of) {
+            self.clear_notice();
+        }
+    }
+
+    /// Drop a one-action notice once its time is up, and ask for a frame when it will be.
+    pub(super) fn age_notice(&mut self, ctx: &egui::Context) {
+        if self.notice_kind != NoticeKind::Action {
+            return;
+        }
+        let Some(since) = self.notice_since else { return };
+        let left = NOTICE_TIME.saturating_sub(since.elapsed());
+        if left.is_zero() {
+            self.clear_notice();
+        } else {
+            ctx.request_repaint_after(left);
+        }
+    }
+
+    /// Make the Messages panel show row `no`: clear the search text if it hides the row, or turn
+    /// on the chips that do.
+    fn show_message(&mut self, no: u32) {
+        let Some(m) = self.messages.items.iter().find(|m| m.no == no).cloned() else { return };
+        if !self.msg_view.shows(&m) {
+            if !self.msg_view.matches_filter(&m) {
+                self.msg_view.filter.clear();
+            }
+            if !self.msg_view.shows(&m) {
+                self.msg_view.on[match m.sev { Sev::Error => 0, Sev::Warning => 1, Sev::Info => 2 }] = true;
+                match m.kind {
+                    Kind::Drc => self.msg_view.on[3] = true,
+                    Kind::Erc => self.msg_view.on[4] = true,
+                    _ => {}
+                }
+                if m.suppressed {
+                    self.msg_view.show_suppressed = true;
+                }
+            }
+        }
+        self.msg_view.reveal = Some(no);
+    }
+
     /// Every warning in an import's or export's result, listed in the Messages panel, which
     /// opens, with one status line such as "Imported with 7 warnings: see Messages". With
-    /// none, only the last one's status line goes.
+    /// none, only the last one's status line goes. A fab's short circuit warning comes first,
+    /// as an error.
     pub(super) fn transfer_warnings(&mut self, done: &str, source: &str, result: &serde_json::Value) {
         // Notes that need no action (`info`) are listed without a status line or opening the panel.
         for i in result["info"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str) {
-            self.messages.note(Sev::Info, Kind::Transfer, "", i.to_string()).source = source.into();
+            let text = self.for_people(i);
+            self.messages.note(Sev::Info, Kind::Transfer, "", text).source = source.into();
         }
         let list: Vec<&str> = result["warnings"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).collect();
         if list.is_empty() {
-            self.notice.clear();
+            self.clear_notice();
             return;
         }
-        for (i, w) in list.iter().enumerate() {
-            let row = self.messages.note(Sev::Warning, Kind::Transfer, "", w.to_string());
+        let short = list.iter().position(|w| short_warning(w).is_some());
+        let mut order: Vec<usize> = (0..list.len()).collect();
+        if let Some(i) = short {
+            order.retain(|&j| j != i);
+            order.insert(0, i);
+        }
+        let mut first = None;
+        for (i, &j) in order.iter().enumerate() {
+            let w = list[j];
+            let text = self.for_people(w);
+            let sev = if short_warning(w).is_some() { Sev::Error } else { Sev::Warning };
+            let row = self.messages.note(sev, Kind::Transfer, "", text);
             row.source = source.into();
             if i == 0 {
-                self.msg_view.reveal = Some(row.no);
+                first = Some(row.no);
             }
         }
-        let line = format!("{done} with {} warning{}: see Messages", list.len(), if list.len() == 1 { "" } else { "s" });
+        if let Some(no) = first {
+            self.show_message(no);
+        }
+        let line = match short {
+            Some(i) => {
+                let n = short_warning(list[i]).unwrap_or(0);
+                format!("{done}, but the board has {n} short circuit{}: see Messages", if n == 1 { "" } else { "s" })
+            }
+            None => format!("{done} with {} warning{}: see Messages", list.len(), if list.len() == 1 { "" } else { "s" }),
+        };
         self.messages.push(line.clone());
-        self.notice = line;
+        // Short circuits in files for the fab stay in sight; other warnings are in Messages.
+        if short.is_some() { self.notice_error(source, line) } else { self.notice_action(line) }
         self.show_panel("view.panel.messages");
     }
 
     /// A refused import or export (or Edit Footprint on a board): the reason in full in Messages, which opens, and one status
-    /// line such as "Gerber Files failed: see Messages".
+    /// line: "{name} failed: {reason}" when the reason fits one line, else "Gerber Files failed: see Messages".
     pub(super) fn transfer_failed(&mut self, name: &str, error: &str) {
-        let row = self.messages.note(Sev::Error, Kind::Transfer, "", error.to_string());
+        let text = self.for_people(error);
+        let row = self.messages.note(Sev::Error, Kind::Transfer, "", text.clone());
+        let no = row.no;
         row.source = name.into();
-        self.msg_view.reveal = Some(row.no);
-        self.notice = format!("{name}{FAILED}");
+        self.show_message(no);
+        let reason = text.trim();
+        let line = if !reason.is_empty() && !reason.contains('\n') && reason.chars().count() + name.chars().count() + " failed: ".len() <= NOTICE_LINE {
+            format!("{name} failed: {reason}")
+        } else {
+            format!("{name}{FAILED}")
+        };
+        self.notice_error(name, line);
         self.show_panel("view.panel.messages");
     }
 
     /// An import or export that worked takes the last failure's line off the status bar.
     pub(super) fn transfer_succeeded(&mut self) {
-        if self.notice.ends_with(FAILED) {
-            self.notice.clear();
+        if self.notice_kind == NoticeKind::Error {
+            self.clear_notice();
         }
     }
 
     /// A save that worked takes a refused save's line off the status bar, and no other failure's.
     pub(super) fn save_succeeded(&mut self) {
-        if self.notice.strip_suffix(FAILED) == Some(SAVE) {
-            self.notice.clear();
+        if self.notice_kind == NoticeKind::Error && self.notice_error_of.as_deref() == Some(SAVE) {
+            self.clear_notice();
         }
     }
 }
@@ -527,6 +672,25 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_warning_line_goes_on_the_next_command_or_time_and_the_warnings_stay() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        let warns = serde_json::json!({"warnings": ["first", "second"]});
+        shell.transfer_warnings("Exported", "Export", &warns);
+        assert_eq!(shell.notice, "Exported with 2 warnings: see Messages");
+        let rows = shell.messages.design_len();
+        shell.dispatch("app.cancel");
+        assert!(shell.notice.is_empty(), "{}", shell.notice);
+        assert_eq!(shell.messages.design_len(), rows, "the warnings stay in Messages");
+        shell.transfer_warnings("Exported", "Export", &warns);
+        shell.notice_since = std::time::Instant::now().checked_sub(NOTICE_TIME + std::time::Duration::from_millis(1));
+        let mut out = ctx.run_ui(Default::default(), |ui| shell.status_bar(ui));
+        out.textures_delta.clear();
+        assert!(shell.notice.is_empty(), "{}", shell.notice);
+        assert_eq!(shell.messages.design_len(), rows + 2, "the warnings stay in Messages");
+    }
+
+    #[test]
     fn a_refused_export_says_why_and_a_clean_one_clears_the_status_line() {
         let mut shell = crate::shell::Shell::new(&egui::Context::default(), None);
         let dir = std::env::temp_dir().join(format!("cc-refused-{}", std::process::id()));
@@ -537,7 +701,9 @@ pub(super) mod tests {
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert_eq!(rows[0].0, "Gerber Files");
         assert!(rows[0].1.contains("outline"), "{rows:?}");
-        assert_eq!(shell.notice, "Gerber Files failed: see Messages");
+        let reason = rows[0].1.trim();
+        let want = if !reason.is_empty() && !reason.contains('\n') && reason.chars().count() + "Gerber Files".len() + " failed: ".len() <= NOTICE_LINE { format!("Gerber Files failed: {reason}") } else { "Gerber Files failed: see Messages".into() };
+        assert_eq!(shell.notice, want);
         assert!(shell.messages.items.iter().any(|m| m.dest() == Dest::Log && m.text == rows[0].1), "the Log keeps it too");
         shell.messages.source = "Netlist".into();
         assert!(shell.engine("export.netlist", serde_json::json!({"dir": dir})).is_some());
@@ -550,19 +716,78 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_one_action_notice_goes_at_the_next_successful_action_and_errors_stay() {
+        let mut shell = crate::shell::Shell::new(&egui::Context::default(), None);
+        shell.notice_action("Edit Footprint: select a component on the board first");
+        assert!(shell.engine("pcb.route", serde_json::json!({})).is_none());
+        assert!(shell.notice.contains("select a component"), "a failed action leaves it: {}", shell.notice);
+        assert!(shell.engine("edit.select", serde_json::json!({"items": []})).is_some());
+        assert_eq!(shell.notice, "", "a successful action takes it off the status bar");
+        shell.notice_progress("Pick Top Layer to route: Mechanical 1 is not copper");
+        assert!(shell.engine("edit.select", serde_json::json!({"items": []})).is_some());
+        assert_eq!(shell.notice, "Pick Top Layer to route: Mechanical 1 is not copper", "a running tool's line stays");
+        shell.transfer_failed("Gerber Files", "no outline");
+        assert_eq!(shell.notice, "Gerber Files failed: no outline");
+        assert!(shell.engine("edit.select", serde_json::json!({"items": []})).is_some());
+        assert_eq!(shell.notice, "Gerber Files failed: no outline", "an error stays");
+        // A one-action notice goes by itself after its time.
+        shell.notice_action("Sent R1 to Parts");
+        shell.notice_since = std::time::Instant::now().checked_sub(NOTICE_TIME + std::time::Duration::from_millis(1));
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(Default::default(), |ui| shell.status_bar(ui));
+        out.textures_delta.clear();
+        assert_eq!(shell.notice, "");
+    }
+
+    #[test]
+    fn a_failure_shown_in_messages_clears_a_filter_only_when_it_hides_the_row() {
+        let mut shell = crate::shell::Shell::new(&egui::Context::default(), None);
+        let last_error = |shell: &Shell| shell.messages.items.iter().rev().find(|m| m.sev == Sev::Error && m.kind == Kind::Transfer).cloned().unwrap();
+        // A search that does not match the new row is cleared, and its text box with it.
+        shell.msg_view.filter = "not in this reason".into();
+        shell.transfer_failed("Gerber Files", "no outline");
+        assert!(shell.msg_view.filter.is_empty());
+        assert!(shell.msg_view.shows(&last_error(&shell)));
+        assert_eq!(shell.msg_view.reveal, Some(last_error(&shell).no));
+        // A search that matches the new row stays.
+        shell.msg_view.filter = "outline".into();
+        shell.transfer_warnings("Imported", "Import", &serde_json::json!({"warnings": ["no outline on the board"]}));
+        assert_eq!(shell.msg_view.filter, "outline");
+        let warning = shell.messages.items.iter().rev().find(|m| m.sev == Sev::Warning && m.kind == Kind::Transfer).cloned().unwrap();
+        assert!(shell.msg_view.shows(&warning));
+        // A chip that hides the row is turned on when needed.
+        shell.msg_view.filter.clear();
+        shell.msg_view.on[0] = false;
+        shell.transfer_failed("Gerber Files", "no outline");
+        assert!(shell.msg_view.on[0]);
+        assert!(shell.msg_view.shows(&last_error(&shell)));
+    }
+
+    #[test]
+    fn a_failure_reason_goes_in_the_status_line_when_it_fits() {
+        let mut shell = crate::shell::Shell::new(&egui::Context::default(), None);
+        shell.transfer_failed("Gerber X2 Files", "no outline");
+        assert_eq!(shell.notice, "Gerber X2 Files failed: no outline");
+        shell.transfer_failed("Gerber X2 Files", &"x".repeat(NOTICE_LINE));
+        assert_eq!(shell.notice, "Gerber X2 Files failed: see Messages");
+        shell.transfer_failed("Gerber X2 Files", "first reason\nsecond reason");
+        assert_eq!(shell.notice, "Gerber X2 Files failed: see Messages");
+    }
+
+    #[test]
     fn a_refused_save_says_why_and_a_later_save_clears_only_its_own_line() {
         let mut shell = crate::shell::Shell::new(&egui::Context::default(), None);
         let dir = std::env::temp_dir().join(format!("cc-refused-save-{}", std::process::id()));
         let file = dir.join("x.ccprj");
         // No file yet and no path given.
         assert!(shell.engine_now("project.save", serde_json::json!({})).is_none());
-        assert_eq!(shell.notice, "Save failed: see Messages");
+        assert_eq!(shell.notice, "Save failed: no path to save to");
         assert!(shell.messages.items.iter().any(|m| m.dest() == Dest::Messages && m.sev == Sev::Error && m.source == "Save"));
         assert!(shell.engine_now("project.save", serde_json::json!({"path": file})).is_some());
         assert_eq!(shell.notice, "");
         shell.transfer_failed("Gerber Files", "no outline");
         assert!(shell.engine_now("project.save", serde_json::json!({})).is_some());
-        assert_eq!(shell.notice, "Gerber Files failed: see Messages");
+        assert_eq!(shell.notice, "Gerber Files failed: no outline");
         let _ = std::fs::remove_dir_all(dir);
     }
 

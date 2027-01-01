@@ -13,7 +13,7 @@ use coppercraft_engine::line_up::{Corner, Guide, Hold, Rule};
 use coppercraft_engine::reshape::{Change, Reshaped, outward};
 use coppercraft_model::geom::{Coord, Point, Rect, pt};
 use coppercraft_model::{Id, Shared, pcb};
-use egui::{Align2, Color32, FontId, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Align2, Color32, FontId, Stroke, StrokeKind, Ui, pos2, vec2};
 use serde_json::{Value, json};
 
 /// Starts the drag label of a held grip.
@@ -389,7 +389,7 @@ impl Shell {
             }
         }
         for r in holes.iter().map(Vec::as_slice).chain([ring]) {
-            p.add(Shape::closed_line(r.iter().map(|q| xf.p(*q)).collect(), Stroke::new(3.0, on_board(LINE))));
+            p.add(view::closed_line(r.iter().map(|q| xf.p(*q)), Stroke::new(3.0, on_board(LINE))));
         }
         if let Some((h, g)) = good {
             self.poly_change_draw(p, xf, was, h, g);
