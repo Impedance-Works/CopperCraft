@@ -841,6 +841,7 @@ mod tests {
     #[test]
     fn a_dimensions_value_is_picked_where_it_is_written() {
         let mut s = coppercraft_engine::session();
+        s.run("pcb.board.add", serde_json::json!({"name": "B"})).unwrap();
         let r = s.run("pcb.place.dimension", serde_json::json!({"board": 0, "a": [0, 0], "b": ["10mm", 0], "offset": "3mm", "direction": "horizontal"})).unwrap();
         let id = r["id"].as_u64().unwrap();
         let b = &s.project.boards[0];
