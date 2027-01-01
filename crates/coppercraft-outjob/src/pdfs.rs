@@ -9,7 +9,7 @@ use coppercraft_connect::built::Built;
 use coppercraft_connect::channels::LeftOff;
 use coppercraft_geom::{Coord, Point, Rect, to_mm};
 use coppercraft_model::pcb::{self, Board, Layer, StackKind};
-use coppercraft_model::{Project, param};
+use coppercraft_model::Project;
 use coppercraft_render::pdf::{A4_LANDSCAPE, Bookmark, Dest, Doc, PT_PER_MM, Page};
 use coppercraft_render::{Canvas, View};
 use std::collections::BTreeMap;
@@ -32,11 +32,9 @@ pub struct Info<'a> {
 }
 
 impl Info<'_> {
-    /// The project's details: its revision is the `Revision` parameter (the engine sets it from
-    /// version control), or "-" when there is none.
+    /// The project's details: its revision is the same one every output header carries.
     pub fn of<'a>(project: &'a Project, date: &'a str) -> Info<'a> {
-        let revision = param(&project.params, "Revision").filter(|r| !r.is_empty()).unwrap_or("-").to_string();
-        Info { project: &project.name, revision, date }
+        Info { project: &project.name, revision: crate::run::revision(project), date }
     }
 }
 
@@ -747,32 +745,6 @@ pub(crate) fn numbered(info: &Info, document: &str, pages: Vec<(Page, String)>) 
 
 // ---- fabrication drawing
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Tool {
-    diameter: Coord,
-    slot: Coord,
-    plated: bool,
-    /// The copper layers a blind or buried via is drilled between.
-    span: Option<(u8, u8)>,
-}
-
-/// Every hole on the board, grouped by size and plating.
-fn holes(b: &Board) -> BTreeMap<Tool, Vec<Point>> {
-    let mut out: BTreeMap<Tool, Vec<Point>> = BTreeMap::new();
-    for k in coppercraft_render::primitives(b) {
-        match k {
-            pcb::Kind::Pad(p) => {
-                if let Some(h) = &p.hole {
-                    out.entry(Tool { diameter: h.diameter, slot: h.slot.unwrap_or(0), plated: h.plated, span: None }).or_default().push(p.at);
-                }
-            }
-            pcb::Kind::Via(v) => out.entry(Tool { diameter: v.hole, slot: 0, plated: true, span: coppercraft_gerber::via_span(b, &v) }).or_default().push(v.at),
-            _ => {}
-        }
-    }
-    out
-}
-
 /// Drill symbol `n` (one per tool) centred on `c`, `r` points across.
 fn drill_symbol(canvas: &mut dyn Canvas, n: usize, (x, y): (f32, f32), r: f32) {
     let w = 0.5;
@@ -842,7 +814,9 @@ pub fn fab_drawing(project: &Project, board_index: usize, date: &str) -> Result<
     let (mut p, (x, y, w, h)) = frame(&info, "Fabrication drawing", "", 1, 1);
     let panel = 92.0 * PT_PER_MM;
     let bbox: Rect = outline.iter().copied().collect();
-    let tools = holes(b);
+    let drills = coppercraft_gerber::drills(b);
+    let drill_rows = coppercraft_gerber::table::drill_rows(&drills);
+    let drill_sizes = coppercraft_gerber::table::drill_sizes(&drills);
     // The drawing: left of the tables, with room for the dimensions below and to the left.
     let area = (x + 28.0, y + 28.0, w - panel - 40.0, h - 40.0);
     let (x0, y0, x1, y1) = {
@@ -886,10 +860,11 @@ pub fn fab_drawing(project: &Project, board_index: usize, date: &str) -> Result<
         }
         let (lo, hi) = (v.xy(bbox.min), v.xy(bbox.max));
         let mut syms = vec![];
-        for (i, (t, pts)) in tools.iter().enumerate() {
-            let r = (v.len(t.diameter) / 2.0).clamp(1.8, 4.0);
-            for q in pts {
-                syms.push((i, v.xy(*q), r));
+        for (i, holes) in drill_sizes.iter().enumerate() {
+            let d = holes.first().map_or(0, |d| d.dia);
+            let r = (v.len(d) / 2.0).clamp(1.8, 4.0);
+            for h in holes {
+                syms.push((i, v.xy(h.at), r));
             }
         }
         for (i, at, r) in &syms {
@@ -907,25 +882,15 @@ pub fn fab_drawing(project: &Project, board_index: usize, date: &str) -> Result<
     let mut top = y + h - 4.0;
     p.text((px, top - 8.0), 10.0, "Drill table", INK, true, 0.0);
     top -= 14.0;
-    let header: Vec<String> = ["Symbol", "Size (mm)", "Plated", "Count"].iter().map(|s| s.to_string()).collect();
-    let rows: Vec<Vec<String>> = tools
-        .iter()
-        .map(|(t, pts)| {
-            let size = if t.slot > 0 { format!("{} x {} slot", fmt_mm(t.diameter), fmt_mm(t.slot)) } else { fmt_mm(t.diameter) };
-            vec![String::new(), size, match t.span {
-                Some(s) => coppercraft_gerber::span_name(s),
-                None => if t.plated { "PTH" } else { "NPTH" }.into(),
-            }, pts.len().to_string()]
-        })
-        .chain(std::iter::once(vec!["Total".into(), String::new(), String::new(), tools.values().map(Vec::len).sum::<usize>().to_string()]))
-        .collect();
+    let header: Vec<String> = std::iter::once("Symbol".to_string()).chain(drill_rows[0].iter().cloned()).collect();
+    let rows: Vec<Vec<String>> = drill_rows.iter().skip(1).map(|r| std::iter::once(String::new()).chain(r.iter().cloned()).collect()).collect();
     let line = 8.0 * 1.3;
-    Table::new(&header, &rows, &[false, true, false, true], 7.5, panel).draw(&mut p, (px, top), y, (0, 0));
-    for i in 0..tools.len() {
+    Table::new(&header, &rows, &[false, true, false, false, true], 7.5, panel).draw(&mut p, (px, top), y, (0, 0));
+    for i in 0..drill_sizes.len() {
         let cy = top - line - 2.0 - (i as f32 + 0.5) * (7.5 * 1.3 + 2.0);
         drill_symbol(&mut p, i, (px + 12.0, cy), 3.0);
     }
-    top -= (rows.len() as f32 + 1.0) * (7.5 * 1.3 + 2.0) + 14.0;
+    top -= drill_rows.len() as f32 * (7.5 * 1.3 + 2.0) + 14.0;
 
     p.text((px, top - 8.0), 10.0, "Stackup (top to bottom)", INK, true, 0.0);
     top -= 14.0;

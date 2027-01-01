@@ -408,7 +408,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("net", Kind::Any, false, "Net name, or null for no net; default no net."),
             p("layer", Kind::Layer, true, "Copper layer by number (0 = top) or name."),
             p("points", Kind::Points, true, "Outline corners [x, y]; at least three."),
-            p("name", Kind::Text, false, "Pour name; default \"Polygon 1\" and so on."),
+            p("name", Kind::Text, false, "Pour name; default the next \"Polygon N\" above those in use."),
             p("order", Kind::Whole, false, "Place in the pour order, lower pours first; default 0."),
             p("settings", Kind::Any, false, "Object of settings such as clearance, connect and remove_islands; default the board's pour settings."),
         ] }),
