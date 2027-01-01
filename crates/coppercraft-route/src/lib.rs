@@ -138,7 +138,6 @@ pub struct PairGap {
     pub layer: Layer,
     pub nets: [NetId; 2],
     pub gap: Coord,
-    pub limit: Coord,
 }
 
 /// Where a route starts.

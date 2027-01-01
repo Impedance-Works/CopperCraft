@@ -27,6 +27,10 @@ pub(super) fn push_changed(s: &mut Session, board: usize, was: &pcb::Board, d: P
     let gaps = pair_gaps(was, &dragged_nets);
     let apart = apart && keep.iter().any(|k| net_of[&k.0] != net_of[&keep[0].0]);
     let dragged = apart.then(|| b.clone());
+    let arc = |i: &&pcb::Item| matches!(i.kind, pcb::Kind::Arc { .. });
+    let bends: HashMap<Id, &pcb::Kind> = was.items.iter().map(|i| &**i).filter(arc).map(|i| (i.id, &i.kind)).collect();
+    let turned = b.items.iter().map(|i| &**i).filter(arc).filter(|i| bends.get(&i.id) != Some(&&i.kind)).map(|i| (i.id, None));
+    let keep: Vec<coppercraft_route::Dragged> = keep.into_iter().chain(turned).collect();
     let bent = if arcs { chords(was, board_mut(s, board)?) } else { [const { vec![] }; 3] };
     let n = push(s, board, &keep, &bent, d, false, &gaps)?;
     let Some(dragged) = dragged else { return Ok(n) };
@@ -40,45 +44,32 @@ pub(super) fn push_changed(s: &mut Session, board: usize, was: &pcb::Board, d: P
 }
 
 /// The room each dragged net's pair keeps on each layer: the rule's gap, capped at the gap the two
-/// halves had before the drag. Looked up only for the nets that moved.
+/// halves had before the drag.
 fn pair_gaps(was: &pcb::Board, dragged: &HashSet<pcb::NetId>) -> Vec<coppercraft_route::PairGap> {
-    if dragged.is_empty() {
-        return vec![];
-    }
-    let names: Vec<&str> = dragged.iter().filter_map(|n| was.net_name(*n)).collect();
-    let named = names.iter().any(|n| n.ends_with('+') || n.ends_with('-') || n.ends_with('P') || n.ends_with('N'));
-    let defined = was.pairs.iter().any(|p| names.iter().any(|n| *n == p.positive.as_str() || *n == p.negative.as_str()));
-    if !named && !defined {
-        return vec![];
-    }
-    let layers = coppercraft_drc::world::copper_layers(was);
     let mut out = vec![];
-    for pair in coppercraft_route::pairs(was) {
-        if !dragged.contains(&pair.pos) && !dragged.contains(&pair.neg) {
-            continue;
-        }
-        for &layer in &layers {
-            let Some(had) = pair_gap(was, &pair, layer) else { continue };
-            let gap = coppercraft_route::pair_rules(was, &pair, Some(layer)).gap;
-            out.push(coppercraft_route::PairGap { layer, nets: [pair.pos, pair.neg], gap, limit: had.floor() as i64 });
+    for pair in coppercraft_route::pairs(was).iter().filter(|p| dragged.contains(&p.pos) || dragged.contains(&p.neg)) {
+        let (pos, neg) = (lines(was, pair.pos), lines(was, pair.neg));
+        for (&layer, p) in &pos {
+            let Some(n) = neg.get(&layer) else { continue };
+            let had = p.iter().flat_map(|p| n.iter().map(move |q| distance(p, q).0)).fold(f64::INFINITY, f64::min);
+            let gap = coppercraft_route::pair_rules(was, pair, Some(layer)).gap.min(had.floor() as i64);
+            out.push(coppercraft_route::PairGap { layer, nets: [pair.pos, pair.neg], gap });
         }
     }
     out
 }
 
-/// The least room between the edges of the two halves of `pair` on `layer`, from tracks and arcs.
-fn pair_gap(b: &pcb::Board, pair: &coppercraft_route::Pair, layer: pcb::Layer) -> Option<f64> {
-    let copper = |net| b.items.iter().filter(|i| i.net == Some(net)).flat_map(|i| match &i.kind {
-        pcb::Kind::Track { layer: l, a, b, width } if *l == layer => vec![Shape::capsule(*a, *b, *width)],
-        pcb::Kind::Arc { layer: l, arc, width } if *l == layer => arc.flatten(coppercraft_route::ARC_TOLERANCE).windows(2).map(|w| Shape::capsule(w[0], w[1], *width)).collect(),
-        _ => vec![],
-    }).collect::<Vec<_>>();
-    let (a, n) = (copper(pair.pos), copper(pair.neg));
-    if a.is_empty() || n.is_empty() {
-        return None;
+/// The tracks and arcs of `net`, by layer.
+fn lines(b: &pcb::Board, net: pcb::NetId) -> HashMap<pcb::Layer, Vec<Shape>> {
+    let mut out: HashMap<_, Vec<_>> = HashMap::new();
+    for i in b.items.iter().filter(|i| i.net == Some(net)) {
+        match &i.kind {
+            pcb::Kind::Track { layer, a, b, width } => out.entry(*layer).or_default().push(Shape::capsule(*a, *b, *width)),
+            pcb::Kind::Arc { layer, arc, width } => out.entry(*layer).or_default().extend(arc.flatten(coppercraft_route::ARC_TOLERANCE).windows(2).map(|w| Shape::capsule(w[0], w[1], *width))),
+            _ => {}
+        }
     }
-    let least = a.iter().flat_map(|p| n.iter().map(move |q| distance(p, q).0)).fold(f64::INFINITY, f64::min);
-    least.is_finite().then_some(least)
+    out
 }
 
 /// The arcs of `b` that are not where they were in `was`, as tracks along them with ids of their own.

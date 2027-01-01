@@ -29,6 +29,8 @@ pub fn push_aside(board: &Board, keep: &[Dragged], dir: Point, apart: bool) -> R
 
 /// [`push_aside`], keeping the pair rooms `pairs` between the dragged nets and their other halves.
 pub fn push_aside_with(board: &Board, keep: &[Dragged], dir: Point, apart: bool, pairs: &[PairGap]) -> Result<Vec<Moved>, Option<ItemRef>> {
+    // Arcs of the drag stay as they are, and keep only the plain clearance from the rest of it.
+    let arcs: HashSet<usize> = board.items.iter().enumerate().filter(|(_, i)| matches!(i.kind, pcb::Kind::Arc { .. }) && keep.iter().any(|k| k.0 == i.id)).map(|(i, _)| i).collect();
     let mut idx: Vec<(usize, Option<[Point; 2]>)> = keep.iter().filter_map(|(id, was)| board.items.iter().position(|i| i.id == *id && ends(&i.kind).is_some()).map(|i| (i, *was))).collect();
     // The same dragged set pushes the same way whatever order it is listed in.
     idx.sort_by_key(|&(i, _)| (board.items[i].id, i));
@@ -74,7 +76,9 @@ pub fn push_aside_with(board: &Board, keep: &[Dragged], dir: Point, apart: bool,
             // What cannot move (pads, parts' copper, arcs, the edge) stops the drag.
             let fixed = |o: &Ob| o.movable.is_some() || o.src.is_some_and(|s| r.moved.items.contains(&s));
             let f = r.field(lp, w, &info, net, &fixed, &[]);
-            if let Some(Key::Ob(o)) = f.hits(a, b).into_iter().find(|k| matches!(k, Key::Ob(_))) {
+            let plain = Field::new(&r.ix, lp, w, &info, net, &fixed, &[]);
+            let close = |k: &Key| matches!(k, Key::Ob(o) if !r.ix.obs[*o].src.is_some_and(|s| arcs.contains(&s)) || plain.hits(a, b).contains(k));
+            if let Some(Key::Ob(o)) = f.hits(a, b).into_iter().find(close) {
                 return Err(r.ix.obs[o].key.clone());
             }
             let mut hits = r.movables_hit(lp, w, &info, net, &[a, b], &none, &walls);

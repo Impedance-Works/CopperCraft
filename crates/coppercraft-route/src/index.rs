@@ -336,7 +336,7 @@ impl<'a> Field<'a> {
         if a == b {
             return gap;
         }
-        self.pairs.iter().find(|p| Some(p.layer) == layer && p.nets.contains(&a) && p.nets.contains(&b)).map_or(gap, |p| gap.max(p.gap).min(p.limit))
+        self.pairs.iter().find(|p| Some(p.layer) == layer && p.nets.contains(&a) && p.nets.contains(&b)).map_or(gap, |p| gap.max(p.gap))
     }
 
     /// The farthest the searches must look, widened for the pair rooms.
