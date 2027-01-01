@@ -188,15 +188,17 @@ struct PadOptions {
     shape: String,
     layer: String,
     count: String,
+    rows: String,
     pitch: String,
+    row_pitch: String,
 }
 
 impl PadOptions {
     fn smd() -> Self {
-        Self { w: "1.5mm".into(), h: "0.6mm".into(), hole: "1mm".into(), shape: "roundrect".into(), layer: "top".into(), count: "1".into(), pitch: "2.54mm".into() }
+        Self { w: "1.5mm".into(), h: "0.6mm".into(), hole: "1mm".into(), shape: "roundrect".into(), layer: "top".into(), count: "1".into(), rows: "1".into(), pitch: "2.54mm".into(), row_pitch: "2.54mm".into() }
     }
     fn th() -> Self {
-        Self { w: "1.7mm".into(), h: "1.7mm".into(), hole: "1mm".into(), shape: "round".into(), layer: "multilayer".into(), count: "1".into(), pitch: "2.54mm".into() }
+        Self { w: "1.7mm".into(), h: "1.7mm".into(), hole: "1mm".into(), shape: "round".into(), layer: "multilayer".into(), count: "1".into(), rows: "1".into(), pitch: "2.54mm".into(), row_pitch: "2.54mm".into() }
     }
 }
 
@@ -321,15 +323,31 @@ fn datasheet_pads(p: &egui::Painter, xf: &view::Xf, part: &coppercraft_parts::Pa
     }
 }
 
-/// The pad tool's fields in nanometres: its size, hole, shape, layer and the step between pads
-/// in a click.
+/// The pad tool's fields in nanometres: its size, hole, shape, layer and the steps between the
+/// pads and rows of a click.
 struct PadTool {
     size: Point,
     hole: Option<Coord>,
     shape: pcb::PadShape,
     layer: pcb::Layer,
     count: usize,
-    pitch: Coord,
+    pitch: Point,
+    rows: usize,
+    row_pitch: Point,
+}
+
+/// A signed pitch, or two as "x, y", in millimetres. A single row pitch goes down the page.
+fn pitch_of(label: &str, s: &str, row: bool) -> Result<Point, String> {
+    let (x, y) = super::super::pad_array::pair(s);
+    let len = |t: &str| {
+        super::super::tools::len(&with_unit(t, true)).ok_or_else(|| format!("{label}: `{}` is not a length in mm (try 2.54mm or -1.27mm)", s.trim()))
+    };
+    let x = len(x)?;
+    match y {
+        Some(y) => Ok(pt(x, len(y)?)),
+        None if row => Ok(pt(0, -x)),
+        None => Ok(pt(x, 0)),
+    }
 }
 
 impl PeState {
@@ -371,8 +389,22 @@ impl PeState {
             Ok(n) if (1..=1000).contains(&n) => n,
             _ => return Err(format!("Pads a click: `{}` is not a whole number from 1 to 1000 (try 4)", opts.count.trim())),
         };
-        let pitch = if count > 1 { len("Pitch X", &opts.pitch)? } else { 0 };
-        Ok(PadTool { size: pt(w, h), hole, shape, layer, count, pitch })
+        let rows = match opts.rows.trim().parse::<usize>() {
+            Ok(n) if (1..=1000).contains(&n) => n,
+            _ => return Err(format!("Rows: `{}` is not a whole number from 1 to 1000 (try 2)", opts.rows.trim())),
+        };
+        if count.checked_mul(rows).is_none_or(|n| n > 1000) {
+            return Err(format!("Pads a click and Rows: {count} by {rows} is more than 1000 pads in all (try fewer)"));
+        }
+        let pitch = if count > 1 || rows > 1 { pitch_of("Pitch X", &opts.pitch, false)? } else { Point::ZERO };
+        if count > 1 && pitch == Point::ZERO {
+            return Err(format!("Pitch X: `{}` is 0, so the pads would lie on each other (try 2.54mm)", opts.pitch.trim()));
+        }
+        let row_pitch = if rows > 1 { pitch_of("Row pitch", &opts.row_pitch, true)? } else { Point::ZERO };
+        if rows > 1 && row_pitch == Point::ZERO {
+            return Err(format!("Row pitch: `{}` is 0, so the rows would lie on each other (try 2.54mm)", opts.row_pitch.trim()));
+        }
+        Ok(PadTool { size: pt(w, h), hole, shape, layer, count, pitch, rows, row_pitch })
     }
 }
 
@@ -391,6 +423,22 @@ impl Shell {
     /// A part's symbol tab is the active document (its chords replace the schematic's).
     pub(in crate::shell) fn pe_symbol_active(&self) -> bool {
         self.docs.get(self.active).is_some_and(|d| d.page.part().is_some() && d.kind == DocKind::Schematic)
+    }
+
+    /// What the status bar shows for a part tab: whether its fields are in mm, the grid it snaps
+    /// to and the tool in hand.
+    pub(in crate::shell) fn pe_status(&self) -> Option<(bool, Coord, &'static str)> {
+        if !self.in_part_tab() {
+            return None;
+        }
+        let symbol = self.pe_symbol_active();
+        Some((!symbol, step(symbol), self.pn.pe.tool.name()))
+    }
+
+    /// Put down a part tool that the active part tab does not have.
+    pub(in crate::shell) fn pe_keep_tool(&mut self) {
+        let Some(symbol) = self.docs.get(self.active).filter(|d| d.page.part().is_some()).map(|d| d.kind == DocKind::Schematic) else { return };
+        self.pn.pe.keep_tool(symbol);
     }
 
     /// `params` with the unit being drawn, for a multi-unit part.
@@ -715,9 +763,13 @@ impl Shell {
                     } else {
                         p["layer"] = json!(if t.layer == pcb::Layer::Copper(1) { "bottom" } else { "top" });
                     }
-                    if t.count > 1 {
+                    if t.count > 1 || t.rows > 1 {
                         p["count"] = json!(t.count);
-                        p["pitch"] = json!([t.pitch, 0]);
+                        p["pitch"] = json!([t.pitch.x, t.pitch.y]);
+                        if t.rows > 1 {
+                            p["rows"] = json!(t.rows);
+                            p["row_pitch"] = json!([t.row_pitch.x, t.row_pitch.y]);
+                        }
                         self.pe_run("part.pad.array", p);
                     } else if let Some(v) = self.pe_run("part.pad.add", p) {
                         self.pn.pe.sel = v["id"].as_u64().map(PeSel::Pad).into_iter().collect();
@@ -983,11 +1035,13 @@ impl Shell {
             PeTool::Pad | PeTool::ThPad => {
                 let Ok(t) = st.pad_tool() else { return };
                 let line = Stroke::new(1.5, view::layer_color(t.layer, 2));
-                for k in 0..t.count {
-                    let c = at + pt(t.pitch * k as Coord, 0);
-                    let q = pcb::Pad { name: String::new(), at: c, angle: 0.0, layer: t.layer, shape: t.shape, size: t.size, bottom: None, mid: None, expansion: Default::default(), hole: t.hole.map(|d| pcb::Hole { diameter: d, slot: None, plated: true }), net: None };
-                    for ring in view::kind_outline(&pcb::Kind::Pad(q), 0).unwrap_or_default() {
-                        p.add(egui::Shape::closed_line(ring.iter().map(|q| xf.p(*q)).collect(), line));
+                for r in 0..t.rows {
+                    for k in 0..t.count {
+                        let c = at + t.pitch * k as i64 + t.row_pitch * r as i64;
+                        let q = pcb::Pad { name: String::new(), at: c, angle: 0.0, layer: t.layer, shape: t.shape, size: t.size, bottom: None, mid: None, expansion: Default::default(), hole: t.hole.map(|d| pcb::Hole { diameter: d, slot: None, plated: true }), net: None };
+                        for ring in view::kind_outline(&pcb::Kind::Pad(q), 0).unwrap_or_default() {
+                            p.add(egui::Shape::closed_line(ring.iter().map(|q| xf.p(*q)).collect(), line));
+                        }
                     }
                 }
             }
@@ -1215,7 +1269,7 @@ mod tests {
         s.pe_click(pt(0, 0), true, 1_000);
         assert_eq!(pads(&s), [(pt(0, 0), pt(1_200_000, 800_000)), (pt(1_000_000, 0), pt(1_200_000, 800_000))]);
         // A field that cannot be read says which one and places nothing.
-        s.pn.pe.pad.pitch = "1,27".into();
+        s.pn.pe.pad.pitch = "1,27,3".into();
         let before = pads(&s);
         s.pe_click(pt(0, 0), true, 1_000);
         assert_eq!(pads(&s), before);
@@ -1235,6 +1289,62 @@ mod tests {
         s.pe_click(pt(0, 0), true, 1_000);
         assert_eq!(pads(&s), before);
         assert!(s.messages.items.last().is_some_and(|m| m.text.contains("Hole")), "{:?}", s.messages.last());
+    }
+
+    #[test]
+    fn pad_arrays_take_signed_and_pair_pitches_and_rows() {
+        let placed = |count: &str, pitch: &str, rows: &str, row_pitch: &str| -> Vec<Point> {
+            let mut s = Shell::new(&egui::Context::default(), None);
+            s.dispatch("app.new.library.pcb_library");
+            s.dispatch("part.tool.pad");
+            let o = &mut s.pn.pe.pad;
+            (o.w, o.h) = ("1mm".into(), "1mm".into());
+            (o.count, o.pitch, o.rows, o.row_pitch) = (count.into(), pitch.into(), rows.into(), row_pitch.into());
+            s.pe_click(pt(0, 0), true, 1_000);
+            s.pe_active().unwrap().0.footprint.items.iter().filter_map(|i| match &i.kind {
+                pcb::Kind::Pad(p) => Some(p.at),
+                _ => None,
+            }).collect()
+        };
+        assert_eq!(placed("2", "-1mm", "1", "2.54mm"), [pt(0, 0), pt(-1_000_000, 0)]);
+        assert_eq!(placed("2", "1mm, 2mm", "1", "2.54mm"), [pt(0, 0), pt(1_000_000, 2_000_000)]);
+        assert_eq!(placed("2", "2mm, 0mm", "2", "0mm, -3mm"), [pt(0, 0), pt(2_000_000, 0), pt(0, -3_000_000), pt(2_000_000, -3_000_000)]);
+        assert_eq!(placed("1", "0mm", "2", "-1mm"), [pt(0, 0), pt(0, 1_000_000)], "one row pitch goes down; a minus turns it up");
+    }
+
+    #[test]
+    fn the_pad_tool_previews_rows_and_a_negative_pitch_where_they_land() {
+        let ctx = egui::Context::default();
+        let mut s = Shell::new(&ctx, None);
+        s.dispatch("app.new.library.pcb_library");
+        s.dispatch("part.tool.pad");
+        let o = &mut s.pn.pe.pad;
+        (o.w, o.h) = ("1mm".into(), "1mm".into());
+        o.shape = "rect".into();
+        (o.count, o.pitch, o.rows, o.row_pitch) = ("2".into(), "-2mm".into(), "2".into(), "1mm".into());
+        let xf = view::Xf { screen: pos2(600.0, 400.0), centre: pos2(0.0, 0.0), zoom: 10.0 };
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 800.0))), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| s.pe_preview(ui.painter(), &xf, false, pt(0, 0)));
+        out.textures_delta.clear();
+        let mut got: Vec<Pos2> = out.shapes.iter().filter_map(|c| match &c.shape {
+            egui::Shape::Path(p) => {
+                let (mut lo, mut hi) = (p.points[0], p.points[0]);
+                for q in &p.points {
+                    lo.x = lo.x.min(q.x);
+                    lo.y = lo.y.min(q.y);
+                    hi.x = hi.x.max(q.x);
+                    hi.y = hi.y.max(q.y);
+                }
+                Some(pos2((lo.x + hi.x) / 2.0, (lo.y + hi.y) / 2.0))
+            }
+            _ => None,
+        }).collect();
+        let mut want: Vec<Pos2> = [pt(0, 0), pt(-2_000_000, 0), pt(0, -1_000_000), pt(-2_000_000, -1_000_000)].into_iter().map(|q| xf.p(q)).collect();
+        let key = |q: &Pos2| ((q.x * 10.0).round() as i32, (q.y * 10.0).round() as i32);
+        got.sort_by(|a, b| key(a).cmp(&key(b)));
+        want.sort_by(|a, b| key(a).cmp(&key(b)));
+        assert_eq!(got.len(), 4);
+        assert!(got.iter().zip(&want).all(|(a, b)| a.distance(*b) < 0.5), "{got:?} vs {want:?}");
     }
 
     #[test]

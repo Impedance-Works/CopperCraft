@@ -354,6 +354,21 @@ mod tests {
     }
 
     #[test]
+    fn a_window_takes_a_pad_by_its_real_outline_not_a_square_round_it() {
+        let pad = |angle| {
+            let mut b = pcb::Board::default();
+            let p = pcb::Pad { name: "1".into(), at: mm(0.0, 0.0), angle, layer: pcb::Layer::Copper(0), shape: pcb::PadShape::Rect, size: pt(4_000_000, 1_000_000), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None };
+            b.items.push(item(7, pcb::Kind::Pad(p)).into());
+            b
+        };
+        let all = |_: pcb::Layer| true;
+        let flat = Rect::new(mm(-2.1, -0.6), mm(2.1, 0.6));
+        assert_eq!(board_hits(&pad(0.0), flat, true, ALL, &all, false), vec![7], "a 4 x 1 pad fits its box");
+        let turned = Rect::new(mm(-1.82, -1.82), mm(1.82, 1.82));
+        assert_eq!(board_hits(&pad(45.0), turned, true, ALL, &all, false), vec![7], "turned 45 degrees, its corners fit");
+    }
+
+    #[test]
     fn hidden_layers_and_the_selection_filter_are_respected() {
         let b = board();
         let r = Rect::new(mm(1.0, 1.0), mm(6.0, 6.0));

@@ -72,7 +72,7 @@ fn length(s: &str, mm: bool) -> Value {
 }
 
 /// "2.54mm" is one length; "2.54mm, 1mm" and "2.54mm 1mm" are two, across and up.
-fn pair(s: &str) -> (&str, Option<&str>) {
+pub(super) fn pair(s: &str) -> (&str, Option<&str>) {
     let s = s.trim();
     if let Some((x, y)) = s.split_once(',') {
         return (x.trim(), Some(y.trim()));
