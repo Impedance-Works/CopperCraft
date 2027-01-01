@@ -99,6 +99,7 @@ mod rp2040_min;
 mod rules;
 mod same_name_footprints;
 mod save_as;
+mod sch_edit_bad_input;
 mod select;
 mod sharing;
 mod sheet_sync;
