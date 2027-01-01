@@ -164,7 +164,7 @@ cmd!(LIB_CREATE_PART, "library.create_part", "Make Part", "Make a part that is n
             part.id = id; // replaced under the name it has
         }
         let linked_before = if pinned.is_none() {
-            s.pinned.get(&part.id).and_then(|(name, _)| Some((name.clone(), s.library.get(&part.id)?.clone())))
+            s.pinned.iter().find(|(k, _)| k.eq_ignore_ascii_case(&part.id)).and_then(|(_, (name, _))| Some((name.clone(), s.library.get(&part.id)?.clone())))
         } else {
             None
         };
@@ -1189,6 +1189,171 @@ mod tests {
         assert_eq!(again.library.get("ATTINY85-20SU").unwrap().description, mine.description);
         assert_eq!(again.part_source("ATTINY85-20SU"), "Project");
         assert_eq!(again.project.sch_components().next().unwrap().1.lib_ref, "ATTINY85-20SU");
+    }
+
+    #[test]
+    fn placed_components_record_the_library_they_came_from() {
+        let d = dir("source-record");
+        let mut s = crate::session();
+        let file = d.join("p.ccprj");
+        s.run("project.save", json!({"path": file})).unwrap();
+        let mut theirs = coppercraft_parts::builtin().into_iter().find(|p| p.id == "RES-0603").unwrap();
+        (theirs.id, theirs.mpn, theirs.description) = ("TEAM-R1".into(), "TEAM".into(), "team resistor".into());
+        let lib = d.join("team.cclib");
+        coppercraft_parts::cclib::save(&lib, &[theirs]).unwrap();
+        s.run("library.add", json!({"path": lib})).unwrap();
+        s.run("library.create_part", attiny()).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "TEAM-R1", "at": ["2000mil", "1000mil"], "designator": "R2"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "ATTINY85-20SU", "at": ["4000mil", "3000mil"], "designator": "U1"})).unwrap();
+        let source = |s: &Session, des: &str| s.project.sch_components().find(|(_, c)| c.designator == des).unwrap().1.attrs.library.to_string();
+        assert_eq!((source(&s, "R1").as_str(), source(&s, "R2").as_str(), source(&s, "U1").as_str()), ("Built-in", "team", "Project"));
+        // A libreference set by hand has no known source, as in an older project.
+        s.run("sch.component.set_param", json!({"designator": "R2", "name": "libreference", "value": "TEAM-R1"})).unwrap();
+        assert!(source(&s, "R2").is_empty());
+        s.run("project.save", json!({})).unwrap();
+        let text = std::fs::read_to_string(d.join("Main.ccsch")).unwrap();
+        assert!(text.contains("\"library\":\"Built-in\"") && text.contains("\"library\":\"Project\"") && !text.contains("\"library\":\"team\""), "{text}");
+        let mut again = crate::session();
+        again.run("project.open", json!({"path": file})).unwrap();
+        assert_eq!((source(&again, "R1").as_str(), source(&again, "R2").as_str(), source(&again, "U1").as_str()), ("Built-in", "", "Project"));
+        std::fs::remove_dir_all(d).ok();
+    }
+
+    #[test]
+    fn a_part_placed_from_a_linked_library_follows_it_until_the_project_uses_the_id_too() {
+        let d = dir("linked-follow");
+        let mut s = crate::session();
+        let file = d.join("p.ccprj");
+        s.run("project.save", json!({"path": file})).unwrap();
+        let mut theirs = coppercraft_parts::builtin().into_iter().find(|p| p.id == "RES-0603").unwrap();
+        (theirs.id, theirs.mpn, theirs.description) = ("TEAM-R1".into(), "TEAM".into(), "theirs".into());
+        let lib = d.join("team.cclib");
+        coppercraft_parts::cclib::save(&lib, &[theirs]).unwrap();
+        s.run("library.add", json!({"path": lib})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "TEAM-R1", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s.run("project.save", json!({})).unwrap();
+        // The project's own library later gets another part under the same id.
+        let own = d.join("p.cclib");
+        let mut parts = coppercraft_parts::cclib::load(&own).unwrap();
+        parts.iter_mut().find(|p| p.id == "TEAM-R1").unwrap().mpn = "MINE".into();
+        coppercraft_parts::cclib::save(&own, &parts).unwrap();
+        let mut t = crate::session();
+        let r = t.run("project.open", json!({"path": file})).unwrap();
+        assert_eq!(t.library.get("TEAM-R1").unwrap().mpn, "TEAM", "the copy placed from the library keeps following it");
+        assert_eq!(t.part_source("TEAM-R1"), "team");
+        assert!(t.library_clashes.is_empty(), "{:?}", t.library_clashes);
+        assert!(!r["warnings"].to_string().contains("clash"), "{r}");
+        // A component that did not come from the library makes the project's copy win.
+        for item in t.project.sheets.iter_mut().flat_map(|s| s.items.iter_mut()) {
+            if let coppercraft_model::sch::Kind::Component(c) = &mut item.kind {
+                c.attrs.library = Default::default();
+            }
+        }
+        t.load_project_parts();
+        assert_eq!(t.library.get("TEAM-R1").unwrap().mpn, "MINE");
+        assert!(t.library_clashes.iter().any(|c| c.contains("TEAM-R1") && c.contains("team")), "{:?}", t.library_clashes);
+        t.run("project.save", json!({})).unwrap();
+        let mut u = crate::session();
+        let r = u.run("project.open", json!({"path": file})).unwrap();
+        assert!(r["warnings"].to_string().contains("clash with library `team`") && r["warnings"].to_string().contains("TEAM-R1"), "{r}");
+        assert_eq!(u.library.get("TEAM-R1").unwrap().mpn, "MINE");
+        std::fs::remove_dir_all(d).ok();
+    }
+
+    #[test]
+    fn a_part_id_in_other_letters_is_the_same_id_for_a_project_part_and_a_library() {
+        let d = dir("case-clash");
+        let mut s = crate::session();
+        let file = d.join("p.ccprj");
+        s.run("project.save", json!({"path": file})).unwrap();
+        let mut theirs = coppercraft_parts::builtin().into_iter().find(|p| p.id == "RES-0603").unwrap();
+        (theirs.id, theirs.mpn, theirs.description) = ("Component_1".into(), "THEIRS".into(), "theirs".into());
+        let team = d.join("team.cclib");
+        coppercraft_parts::cclib::save(&team, &[theirs]).unwrap();
+        s.run("library.add", json!({"path": team})).unwrap();
+        let mut a = attiny();
+        a["id"] = json!("component_1");
+        a["mpn"] = json!("LOCAL-1");
+        let r = s.run("library.create_part", a).unwrap();
+        assert!(r["warnings"].to_string().contains("Component_1") && r["warnings"].to_string().contains("team"), "{r}");
+        assert_eq!(s.library.parts.iter().filter(|p| p.id.eq_ignore_ascii_case("component_1")).count(), 1);
+        assert_eq!(s.library.get("Component_1").unwrap().mpn, "LOCAL-1");
+        assert_eq!((s.part_source("component_1").as_str(), s.part_source("Component_1").as_str()), ("Project", "Project"));
+        s.run("project.save", json!({})).unwrap();
+        let mut t = crate::session();
+        let r = t.run("project.open", json!({"path": file})).unwrap();
+        assert!(r["warnings"].to_string().contains("Component_1") && r["warnings"].to_string().contains("team"), "{r}");
+        assert_eq!(t.library.parts.iter().filter(|p| p.id.eq_ignore_ascii_case("component_1")).count(), 1);
+        assert_eq!(t.library.get("Component_1").unwrap().mpn, "LOCAL-1");
+        std::fs::remove_dir_all(d).ok();
+    }
+
+    #[test]
+    fn a_built_in_part_in_the_project_library_wins_over_a_different_linked_part() {
+        let d = dir("builtin-clash");
+        let mut s = crate::session();
+        let file = d.join("p.ccprj");
+        s.run("project.save", json!({"path": file})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s.run("project.save", json!({})).unwrap();
+        let builtin = s.library.get("RES-0603").unwrap().clone();
+        let mut theirs = builtin.clone();
+        (theirs.mpn, theirs.description) = ("THEIRS".into(), "theirs".into());
+        let team = d.join("team.cclib");
+        coppercraft_parts::cclib::save(&team, &[theirs]).unwrap();
+        let r = s.run("library.add", json!({"path": team, "use_library": true})).unwrap();
+        assert!(r["warnings"].to_string().contains("RES-0603") && r["warnings"].to_string().contains("team"), "{r}");
+        assert_eq!(s.library.get("RES-0603").unwrap().description, builtin.description);
+        assert_eq!(s.part_source("RES-0603"), "Built-in");
+        assert!(!s.project_parts.contains(&"RES-0603".to_string()));
+        s.run("project.save", json!({})).unwrap();
+        let mut t = crate::session();
+        let r = t.run("project.open", json!({"path": file})).unwrap();
+        assert!(r["warnings"].to_string().contains("clash with library `team`") && r["warnings"].to_string().contains("RES-0603"), "{r}");
+        assert_eq!(t.library.get("RES-0603").unwrap().description, builtin.description);
+        assert_eq!(t.part_source("RES-0603"), "Built-in");
+        std::fs::remove_dir_all(d).ok();
+    }
+
+    #[test]
+    fn undo_and_redo_a_clashing_library_and_undo_its_removal() {
+        let d = dir("clash-undo");
+        let mut s = crate::session();
+        let file = d.join("p.ccprj");
+        s.run("project.save", json!({"path": file})).unwrap();
+        s.run("library.create_part", attiny()).unwrap();
+        let mine = s.library.get("ATTINY85-20SU").unwrap().clone();
+        let mut theirs = mine.clone();
+        (theirs.description, theirs.mpn) = ("THEIRS".into(), "THEIR-MPN".into());
+        let team = d.join("team.cclib");
+        coppercraft_parts::cclib::save(&team, &[theirs]).unwrap();
+        let r = s.run("library.add", json!({"path": team, "use_library": true})).unwrap();
+        assert!(r["warnings"].to_string().contains("ATTINY85-20SU"), "{r}");
+        assert_eq!(s.project.libraries.len(), 1);
+        assert_eq!(s.library.get("ATTINY85-20SU").unwrap().description, mine.description);
+        s.undo();
+        assert!(s.project.libraries.is_empty());
+        assert!(s.library_clashes.is_empty(), "{:?}", s.library_clashes);
+        assert_eq!(s.library.get("ATTINY85-20SU").unwrap().description, mine.description);
+        let e = s.run("library.add", json!({"path": team})).unwrap_err().to_string();
+        assert!(e.contains("ATTINY85-20SU") && e.contains("Project"), "{e}");
+        assert!(s.project.libraries.is_empty(), "a refused add changes nothing");
+        s.redo();
+        assert_eq!(s.project.libraries.len(), 1);
+        assert_eq!(s.library.get("ATTINY85-20SU").unwrap().description, mine.description);
+        assert!(s.library_clashes.iter().any(|c| c.contains("ATTINY85-20SU")), "{:?}", s.library_clashes);
+        let r = s.run("library.remove", json!({"name": "team"})).unwrap();
+        assert_eq!(r["removed"], "team");
+        assert!(s.project.libraries.is_empty());
+        assert_eq!(s.library.get("ATTINY85-20SU").unwrap().description, mine.description);
+        s.undo();
+        assert_eq!(s.project.libraries.len(), 1);
+        assert_eq!(s.library.get("ATTINY85-20SU").unwrap().description, mine.description);
+        std::fs::remove_dir_all(d).ok();
     }
 
     #[test]
