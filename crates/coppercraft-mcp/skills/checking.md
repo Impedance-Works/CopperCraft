@@ -70,8 +70,8 @@
 ## design.check
 
  Fix and re-run until clean. Before ordering run `design.check {"board": 0}`:
- `"variant": "Lite"` checks another variant than the active one. `ready: true` means outline, ERC, DRC, routing, MPNs, annotation, one designator per part, schematic sync, placement, keepouts and current pours (no export refused for a stale one) all pass;
- each failing check carries a `fix`, its `count`, and its first 50 problems; when there are more, `more` says how many, and `"limit": 0` lists them all. Schematic sync covers the value (or the Comment standing in for it), order numbers and DNP: after `sch.set_param` on a
+ `"variant": "Lite"` checks another variant than the active one. `ready: true` means outline, ERC, DRC, routing, annotation, one designator per part, schematic sync, placement, keepouts and current pours (no export refused for a stale one) all pass; a missing MPN warns (`mpn`, non-blocking) and the BOM still writes;
+ each failing check carries a `fix`, its `count`, and its first 50 problems; when there are more, `more` says how many, and `"limit": 0` lists them all. Each also has `title` (what is wrong, naming the parts) and `advice` (what to do, in plain words). Schematic sync covers the value (or the Comment standing in for it), order numbers and DNP: after `sch.set_param` on a
  part that is on the board, run `pcb.update_from_schematic` again. A net with the same pins but another name on the board
  is only a warning (`net_names`); rules and net classes go by name, so update the board before relying on them.
  `unchecked_lengths` names each MatchedLengths rule CopperCraft could not check, with the reason and what to do

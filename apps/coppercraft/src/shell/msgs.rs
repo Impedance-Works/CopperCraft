@@ -341,7 +341,8 @@ impl Shell {
     pub(super) fn transfer_warnings(&mut self, done: &str, source: &str, result: &serde_json::Value) {
         // Notes that need no action (`info`) are listed without a status line or opening the panel.
         for i in result["info"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str) {
-            self.messages.note(Sev::Info, Kind::Transfer, "", i.to_string()).source = source.into();
+            let text = self.for_people(i);
+            self.messages.note(Sev::Info, Kind::Transfer, "", text).source = source.into();
         }
         let list: Vec<&str> = result["warnings"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).collect();
         if list.is_empty() {
@@ -349,7 +350,8 @@ impl Shell {
             return;
         }
         for (i, w) in list.iter().enumerate() {
-            let row = self.messages.note(Sev::Warning, Kind::Transfer, "", w.to_string());
+            let text = self.for_people(w);
+            let row = self.messages.note(Sev::Warning, Kind::Transfer, "", text);
             row.source = source.into();
             if i == 0 {
                 self.msg_view.reveal = Some(row.no);
@@ -364,7 +366,8 @@ impl Shell {
     /// A refused import or export (or Edit Footprint on a board): the reason in full in Messages, which opens, and one status
     /// line such as "Gerber Files failed: see Messages".
     pub(super) fn transfer_failed(&mut self, name: &str, error: &str) {
-        let row = self.messages.note(Sev::Error, Kind::Transfer, "", error.to_string());
+        let text = self.for_people(error);
+        let row = self.messages.note(Sev::Error, Kind::Transfer, "", text);
         row.source = name.into();
         self.msg_view.reveal = Some(row.no);
         self.notice = format!("{name}{FAILED}");

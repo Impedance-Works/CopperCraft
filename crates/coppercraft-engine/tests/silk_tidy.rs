@@ -65,6 +65,19 @@ fn a_tight_block_gets_one_callout_box_and_a_second_run_changes_nothing() {
     }
 }
 
+
+/// Designators Tidy put in one callout box do not count as overlapping each other or their owner.
+#[test]
+fn designators_in_a_callout_box_are_not_crowded_with_each_other() {
+    for (angle, bottom) in [(0, false), (90, false), (0, true)] {
+        let mut s = board(&block(3, 3), angle, bottom);
+        run(&mut s, "pcb.silk.tidy", json!({}));
+        let r = run(&mut s, "design.check", json!({}));
+        let c = r["checks"].as_array().unwrap().iter().find(|c| c["name"] == "designators").unwrap();
+        assert_eq!(c["count"], 0, "{angle} {bottom} {c}");
+    }
+}
+
 #[test]
 fn text_that_can_be_read_stays_and_a_lone_part_needs_no_callout() {
     let mut s = board(&[(10.0, 10.0), (20.0, 20.0)], 0, false);

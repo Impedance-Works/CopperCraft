@@ -386,7 +386,7 @@ fn an_alternate_shows_the_comment_typed_for_it_until_another_is_chosen() {
 }
 
 #[test]
-fn a_board_is_not_ready_while_an_alternate_part_has_no_order_number() {
+fn a_board_warns_while_an_alternate_part_has_no_order_number() {
     let script: Value = serde_json::from_str(include_str!("../../../examples/usb_led_board.json")).unwrap();
     let steps = script.as_array().unwrap();
     let mut s = coppercraft_engine::session();
@@ -405,8 +405,9 @@ fn a_board_is_not_ready_while_an_alternate_part_has_no_order_number() {
 
     s.run("project.variant.set_active", json!({"variant": "Lite"})).unwrap();
     let r = s.run("design.check", json!({})).unwrap();
-    assert_eq!((r["ready"].clone(), r["failing"].clone()), (json!(false), json!(["mpn"])), "{r:#}");
+    assert_eq!((r["ready"].clone(), r["failing"].clone()), (json!(true), json!([])), "{r:#}");
     let mpn = by(&r, "mpn");
+    assert_eq!((mpn["ok"].clone(), mpn["blocking"].clone()), (json!(false), json!(false)), "{mpn}");
     assert_eq!(mpn["details"], json!(["R1 (ALT, the alternate in variant Lite)"]));
     let fix = mpn["fix"].as_str().unwrap();
     assert!(fix.starts_with("project.variant.set_param {") && fix.contains("\"R1\"") && fix.contains("\"Lite\""), "{fix}");

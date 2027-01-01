@@ -311,13 +311,13 @@ fn bill_from_lines(mut all: Vec<&Line>, s: &BomSettings, warnings: &mut Vec<Stri
             no_value.join("; ")
         ));
     }
-    let finding = |kind, title: &str, parts: Vec<String>, details, fix: &str| (!parts.is_empty()).then(|| Finding { kind, severity: "warning", title: title.into(), parts, details, fix: fix.into() });
-    let no_supplier = finding("no_supplier_number", NO_SUPPLIER, no_supplier, vec![], "Set Supplier PN, or LCSC, on the schematic part (sch.set_param), or in the variant that changes it (project.variant.set_param)");
+    let finding = |kind, severity: &'static str, title: &str, parts: Vec<String>, details, fix: &str| (!parts.is_empty()).then(|| Finding { kind, severity, title: title.into(), parts, details, fix: fix.into() });
+    let no_supplier = finding("no_supplier_number", "warning", NO_SUPPLIER, no_supplier, vec![], "Set Supplier PN, or LCSC, on the schematic part (sch.set_param), or in the variant that changes it (project.variant.set_param)");
     warnings.extend(no_supplier.iter().map(Finding::text));
     let findings = [
-        finding("no_part_number", "No part number, so the buyer has to choose the part", no_number, vec![], "Set MPN on the schematic part (sch.set_param), or in the variant that changes it (project.variant.set_param)"),
+        finding("no_part_number", crate::missing_mpn_level(), "No part number, so the buyer has to choose the part", no_number, vec![], "Set MPN on the schematic part (sch.set_param), or in the variant that changes it (project.variant.set_param)"),
         no_supplier,
-        finding("several_part_numbers", "One line has two part numbers or more", several, mixed, "Give the parts of the line the same MPN, or add MPN to the columns the lines are grouped by (`group_by`)"),
+        finding("several_part_numbers", "warning", "One line has two part numbers or more", several, mixed, "Give the parts of the line the same MPN, or add MPN to the columns the lines are grouped by (`group_by`)"),
     ].into_iter().flatten().collect();
     Bill { table: (columns.iter().map(|c| split_column(c).0.to_string()).collect(), rows), lines, findings }
 }
