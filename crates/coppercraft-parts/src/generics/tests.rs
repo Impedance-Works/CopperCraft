@@ -118,6 +118,34 @@ fn lookup_and_search_ignore_case_and_match_generic_ids() {
 }
 
 #[test]
+fn every_built_in_part_is_a_choice_a_single_value_or_a_manufacturer_part() {
+    let lib = Library::default();
+    let mut choices = 0;
+    let mut hidden = 0;
+    let mut manufacturer = 0;
+    for p in &lib.parts {
+        if of_part(&p.id).is_some() {
+            choices += 1;
+        } else if is_single_value(p) {
+            hidden += 1;
+            assert!(p.mpn.trim().is_empty(), "{} is hidden but has an MPN", p.id);
+        } else {
+            manufacturer += 1;
+        }
+    }
+    assert!(choices > 0 && hidden > 0 && manufacturer > 0, "{choices} choices, {hidden} hidden, {manufacturer} manufacturer");
+    let part = |id: &str| lib.parts.iter().find(|p| p.id == id).unwrap_or_else(|| panic!("no built-in part {id}"));
+    assert!(is_single_value(part("RES-1210-10k")));
+    assert!(!is_single_value(part("RES-0603")) && of_part("RES-0603").is_some());
+    assert!(!is_single_value(part("RP2040")) && of_part("RP2040").is_none());
+    for p in &lib.parts {
+        if is_single_value(p) {
+            assert!(of_part(&p.id).is_none(), "{} is a generic choice and a hidden single value", p.id);
+        }
+    }
+}
+
+#[test]
 fn choose_follows_the_package_and_pinout_rules() {
     let npn = by_name("NPN transistor").unwrap();
     assert_eq!(choose(npn, "SOT-23", "1 B, 2 E, 3 C").unwrap().part, "SOT23-NPN");
