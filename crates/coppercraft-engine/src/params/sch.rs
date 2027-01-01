@@ -186,6 +186,14 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("connections", Kind::Choice(&["keep", "leave"]), false, "How to keep connections: keep or leave; default keep."),
             p("pins", Kind::Any, false, "Object of old pin number to new pin number; default none."),
         ] }),
+        "sch.component.set_package" => Some(const { &[
+            p("designators", Kind::Any, false, "Designator or list of designators to change."),
+            p("sheet", Kind::Whole, false, "Sheet index of the parts."),
+            p("ids", Kind::Any, false, "List of object ids to change; default none."),
+            p("package", Kind::Text, false, "Package name, as library.generics lists it; default the current package."),
+            p("pinout", Kind::Text, false, "Pinout, as library.generics lists it; default the current pinout when the package keeps it."),
+            p("generic", Kind::Text, false, "Generic part name, such as \"Resistor\"; default the one each part belongs to."),
+        ] }),
         "sch.design.generate_netlist" => Some(const { &[
             p("format", Kind::Choice(&["json", "protel", "kicad"]), false, "Netlist format; default json."),
             p("sheet", Kind::Whole, false, "Sheet index to limit the netlist to."),

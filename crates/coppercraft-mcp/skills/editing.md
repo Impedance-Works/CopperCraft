@@ -51,6 +51,7 @@ A part with several units (library id `OPAMP-DUAL-SOIC8`, a dual op-amp) is plac
 
 ## Change a placed part
 
+- To move a placed part to another package or pinout of its generic kind (an 0603 resistor to an 0805, or an NPN from one SOT-23 pinout to another), use `sch.component.set_package {"designators": ["R1"], "package": "0805 (2012 metric)"}`: `package`, `pinout` and `generic` are as `library.generics` gives them. It keeps the value, designator, place and every parameter of your own, follows connections by pin name (B to B, G to G, whatever the numbers), replaces an MPN that came from the value with the new package's, and takes out and names any other order number. Without `package` the current one stays; without `pinout` the current pinout is kept when the package offers the very same text, else you must give one. Use `sch.component.replace` below for another library part, or for a manufacturer part or your own part (give `generic` to `set_package` to turn one into its generic part).
 - To change which library part a placed component is (other pins, other package), use
 `sch.component.replace {"designators": ["R1"], "part": "RES-0805"}`. Every pin stays on its net: the symbol is
 moved or turned onto the wires (`moved`), or short wires are drawn (`wires_added`). If a connected pin cannot

@@ -158,6 +158,7 @@ mod drawing;
 mod blanket;
 pub(crate) mod replace;
 mod replace_keep;
+mod set_package;
 mod component_mgmt;
 mod sch_audit;
 mod sch_design;
@@ -298,6 +299,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(sch_more::all());
     v.extend(blanket::all());
     v.extend(replace::all());
+    v.extend(set_package::all());
     v.extend(component_mgmt::all());
     v.extend(sch_audit::all());
     v.extend(sch_design::all());
