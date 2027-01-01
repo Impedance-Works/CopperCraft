@@ -1185,10 +1185,12 @@ fn save_lone(project: &Project, path: &Path, library: Option<Change>) -> Result<
         ("parameters", !project.params.is_empty()),
         ("variants", !project.variants.is_empty()),
         ("harness types", !project.harness_types.is_empty()),
+        ("net names", !project.net_names.is_empty()),
         ("libraries", project.libraries.iter().any(|l| !(l.name == "project" && l.url.is_empty()))),
         ("a logo", !project.logo.is_empty() || project.logo_missing),
         ("images", !project.images.is_empty()),
         ("change orders", !project.change_orders.is_empty()),
+        ("font", !project.font.is_default()),
     ].into_iter().filter_map(|(what, there)| there.then_some(what)).collect();
     if !lost.is_empty() {
         return Err(format_err(format!("{} holds only one document and would lose this project's {}; nothing was saved. Save it as a project (.{PROJECT_EXT})", path.display(), lost.join(", "))));
