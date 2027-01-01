@@ -110,6 +110,7 @@ mod stitch;
 mod stitch_area;
 mod support;
 mod symbol_editor;
+mod teardrop_more;
 mod teardrop_timing;
 mod temp_project;
 mod tune_corners;
