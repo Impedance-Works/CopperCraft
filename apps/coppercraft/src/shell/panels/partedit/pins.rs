@@ -20,6 +20,7 @@ impl Shell {
         let units = part.unit_count();
         let pins: Vec<_> = (1..=units).flat_map(|u| unit_symbol(part, u).pins.iter().enumerate().map(move |(index, pin)| (u, index, pin))).collect();
         let count = pins.len();
+        let undo = self.keys.shortcut_or("edit.undo", self.context(), "Ctrl+Z");
         let shown = Popup { id: "pin_editor", title: "Component Pin Editor", subtitle: "", size: Size::Large }.show(ctx, |ui, area| match area {
             Part::Body => {
                 let ticked = &mut self.pn.pe.ticked.1;
@@ -92,7 +93,7 @@ impl Shell {
                     0 | 1 => String::new(),
                     n => format!(" {n} ticked: a type, Show, length or direction set on one goes to all {n}."),
                 };
-                ui.label(format!("{count} pins. Each change applies at once and undoes with Ctrl+Z.{several}"));
+                ui.label(format!("{count} pins. Each change applies at once and undoes with {undo}.{several}"));
             }
         });
         self.pn.pe.pin_editor = !shown.close && !close;

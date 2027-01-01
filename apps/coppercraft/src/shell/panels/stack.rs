@@ -66,11 +66,14 @@ fn card<R>(ui: &mut Ui, width: f32, height: Option<f32>, add: impl FnOnce(&mut U
         .corner_radius(8)
         .inner_margin(CARD)
         .show(ui, |ui| {
-            ui.set_width(inner);
-            if let Some(h) = height {
-                ui.set_min_height((h - f32::from(CARD.top) - f32::from(CARD.bottom) - 2.0 * EDGE).max(0.0));
-            }
-            add(ui)
+            ui.vertical(|ui| {
+                ui.set_width(inner);
+                if let Some(h) = height {
+                    ui.set_min_height((h - f32::from(CARD.top) - f32::from(CARD.bottom) - 2.0 * EDGE).max(0.0));
+                }
+                add(ui)
+            })
+            .inner
         })
 }
 
@@ -189,7 +192,11 @@ fn stack_note(ui: &mut Ui, b: &pcb::Board, assumed: bool) {
     ui.add_space(8.0);
     ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
         crate::shell::dialog::mark(ui, crate::shell::dialog::Mark::Warning, 16.0);
-        ui.add(egui::Label::new(job).wrap());
+        let room = ui.available_width();
+        ui.scope(|ui| {
+            ui.set_max_width(room);
+            ui.add(egui::Label::new(job).wrap());
+        });
     });
 }
 
@@ -324,15 +331,9 @@ impl Shell {
         let mm = self.units_mm;
         let subtitle = self.session.project.boards.get(bi).map(|b| format!("{}, {} copper layers, {} {} finished", b.name, b.stack.copper_count(), len_number(b.thickness(), mm), if mm { "mm" } else { "mil" }));
         let width = view.x.min(MAX_WIDTH);
-        let height: Option<f32> = ui.data(|d| d.get_temp::<Rect>(block_id())).map(|r| r.height());
-        if height.is_none() {
-            ui.ctx().request_discard("layer stack height");
-        }
-        let top = height.map_or(16.0, |h| ((view.y - h) / 2.0).max(16.0));
         let left = ((view.x - width) / 2.0).max(0.0);
         let rect = ui.scope(|ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-            ui.add_space(top);
             ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
                 ui.add_space(left);
                 ui.vertical(|ui| {
@@ -436,11 +437,27 @@ mod tests {
         s
     }
 
-    fn frame(ctx: &egui::Context, s: &mut Shell, w: f32, h: f32) -> egui::FullOutput {
-        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w, h))), ..Default::default() };
+    fn frame_with(ctx: &egui::Context, s: &mut Shell, w: f32, h: f32, events: Vec<egui::Event>) -> egui::FullOutput {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w, h))), events, ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| s.pn_stack(ui, 0, vec2(w, h)));
         out.textures_delta.clear();
         out
+    }
+
+    fn frame(ctx: &egui::Context, s: &mut Shell, w: f32, h: f32) -> egui::FullOutput {
+        frame_with(ctx, s, w, h, vec![])
+    }
+
+    fn shown(ctx: &egui::Context, s: &mut Shell, w: f32, h: f32) -> Vec<(String, Rect)> {
+        let mut out = vec![];
+        for _ in 0..3 {
+            out = crate::shell::popout::fake::text(&frame(ctx, s, w, h).shapes);
+        }
+        out
+    }
+
+    fn find(shown: &[(String, Rect)], text: &str) -> Rect {
+        shown.iter().find(|(t, _)| t == text).unwrap_or_else(|| panic!("no {text}: {:?}", shown.iter().map(|t| &t.0).collect::<Vec<_>>())).1
     }
 
     fn texts(s: &egui::Shape, out: &mut Vec<String>) {
@@ -452,7 +469,7 @@ mod tests {
     }
 
     #[test]
-    fn the_stack_block_is_centred_on_the_page() {
+    fn the_stack_block_is_centred_across_and_starts_at_the_top() {
         let ctx = egui::Context::default();
         let mut s = ready(&ctx);
         let (w, h) = (1600.0, 1000.0);
@@ -463,9 +480,34 @@ mod tests {
         assert!(block.width() > 0.0 && block.height() > 0.0, "no block: {block:?}");
         assert!(block.width() <= 1130.0 + 0.01, "the block is wider than 1130: {block:?}");
         let (left, right) = (block.left(), w - block.right());
-        let (top, bottom) = (block.top(), h - block.bottom());
         assert!((left - right).abs() <= 2.0, "left {left} and right {right} space differ");
-        assert!((top - bottom).abs() <= 2.0, "top {top} and bottom {bottom} space differ");
+        assert!(block.top().abs() <= 1.0, "the block does not start at the top: {block:?}");
+    }
+
+    #[test]
+    fn the_switch_buttons_stay_put_when_layers_are_added_or_pages_switch() {
+        for (w, h) in [(1600.0, 1000.0), (1600.0, 600.0)] {
+            let ctx = egui::Context::default();
+            let mut s = ready(&ctx);
+            let before = find(&shown(&ctx, &mut s, w, h), "Stackup");
+            s.session.run("pcb.stackup", json!({"board": 0, "layers": 8})).unwrap();
+            let added = find(&shown(&ctx, &mut s, w, h), "Stackup");
+            assert!((before.min - added.min).length() <= 0.01, "adding four layers moved the switch at {h}: {before:?} {added:?}");
+            let impedance = find(&shown(&ctx, &mut s, w, h), "Impedance").center();
+            for events in crate::shell::popout::fake::click(impedance) {
+                let _ = frame_with(&ctx, &mut s, w, h, events);
+            }
+            let switched = shown(&ctx, &mut s, w, h);
+            assert!(switched.iter().any(|(t, _)| t == "Profiles"), "the Impedance page is not shown: {:?}", switched.iter().map(|t| &t.0).collect::<Vec<_>>());
+            let moved = find(&switched, "Stackup");
+            assert!((before.min - moved.min).length() <= 0.01, "switching pages moved the switch at {h}: {before:?} {moved:?}");
+            let stackup = find(&switched, "Stackup").center();
+            for events in crate::shell::popout::fake::click(stackup) {
+                let _ = frame_with(&ctx, &mut s, w, h, events);
+            }
+            let back = find(&shown(&ctx, &mut s, w, h), "Stackup");
+            assert!((before.min - back.min).length() <= 0.01, "switching back moved the switch at {h}: {before:?} {back:?}");
+        }
     }
 
     #[test]
@@ -482,5 +524,16 @@ mod tests {
         let block: Rect = ctx.data(|d| d.get_temp(block_id())).unwrap_or(Rect::from_min_max(Pos2::ZERO, Pos2::ZERO));
         assert!(block.left() >= -0.01 && block.right() <= w + 0.01, "the block does not fit {w}: {block:?}");
         assert!(painted.iter().all(|t| !t.starts_with("Not to scale")), "the drawing is still shown");
+    }
+
+    #[test]
+    fn the_warning_stays_inside_a_narrow_page() {
+        let ctx = egui::Context::default();
+        let mut s = ready(&ctx);
+        s.session.project.boards[0].stackup = Some(coppercraft_model::pcb::ChosenStackup { id: "portable-4l-1.6".into(), name: "Everyday 4-layer".into(), ..Default::default() });
+        let (w, h) = (500.0, 900.0);
+        let shown = shown(&ctx, &mut s, w, h);
+        let (text, rect) = shown.iter().find(|(t, _)| t.starts_with("Any-fab stackup")).unwrap_or_else(|| panic!("the warning is missing: {:?}", shown.iter().map(|t| &t.0).collect::<Vec<_>>()));
+        assert!(rect.left() >= 0.0 && rect.right() <= w, "the warning runs past the page: {rect:?} {text:?}");
     }
 }
