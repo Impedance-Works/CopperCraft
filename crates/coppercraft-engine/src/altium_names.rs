@@ -209,7 +209,7 @@ pub(crate) fn as_exported(p: &mut Project, there: &Project, wrote: Option<&Wrote
         }
         match unsure {
             Some(b) if !mine => {
-                return Err(format!("{} made here was exported as {}, and it is not clear whether the {} in Altium is that one or another: if it is another, give it another file name in Altium", a.name, b.path, b.path));
+                return Err(format!("{} made here was exported as {}, and it is not clear whether the {} in Altium is that one or another", a.name, b.path, b.path));
             }
             None if !other => {}
             // Also when the files come from an export: that one is not what it wrote there.

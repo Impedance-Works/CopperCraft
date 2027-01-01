@@ -41,6 +41,8 @@ pub struct Look {
     why: Option<String>,
     /// What would be otherwise if Altium's files come from the last export, which they do not say.
     otherwise: Vec<String>,
+    /// Why a document made here is kept beside one of Altium's that may be the same.
+    beside: Option<String>,
 }
 
 /// What is known of a design here, as it was imported, and as its files are now.
@@ -95,10 +97,11 @@ impl Look {
             Ok((found, otherwise.unwrap_or_default()))
         });
         // What may be a document made here is taken as another beside it only when it must be.
-        let sides = looked(false).or_else(|why| looked(true).or(Err(why)));
+        let mut beside = None;
+        let sides = looked(false).or_else(|why| looked(true).inspect(|_| beside = Some(why.clone())).or(Err(why)));
         Ok(match sides {
-            Ok(((s, both, theirs, here), otherwise)) => Look { sides: Some((s, both)), now, theirs, here: Some(here), why: None, otherwise },
-            Err(why) => Look { sides: None, now, theirs: vec![], here: None, why: Some(why), otherwise: vec![] },
+            Ok(((s, both, theirs, here), otherwise)) => Look { sides: Some((s, both)), now, theirs, here: Some(here), why: None, otherwise, beside },
+            Err(why) => Look { sides: None, now, theirs: vec![], here: None, why: Some(why), otherwise: vec![], beside },
         })
     }
 
@@ -117,6 +120,12 @@ impl Look {
         let what = listed(self.otherwise.clone()).join("; ");
         let (stays, first) = if loaded { ("was kept as it is here", "undo this load and run") } else { ("stays as it is here", "run") };
         (!what.is_empty()).then(|| format!("Altium's files do not say whether they come from the last export. If they do, this was done there and is not loaded: {what}. It {stays}. If the files of that export were put in place of Altium's, {first} project.reload_altium {{\"keep\": true, \"from_export\": true}}"))
+    }
+
+    /// What to say of [`Self::beside`], after a load that kept both or before one.
+    fn says_beside(&self, loaded: bool) -> Option<String> {
+        let both = if loaded { "Both are in the design now" } else { "{\"keep\": true} keeps both" };
+        self.beside.as_ref().map(|why| format!("{why}. {both}: if they are one sheet, delete the one you do not want"))
     }
 
     fn can_keep(&self) -> bool {
@@ -228,7 +237,7 @@ fn changes(s: &Session) -> crate::Result<Value> {
     if let (Some((_, both)), Some(here)) = (&look.sides, &mut look.here) {
         here.iter_mut().filter(|h| both.removed.contains(h)).for_each(|h| h.push_str(" (the next export removes it in Altium too)"));
     }
-    let warnings: Vec<String> = look.says_otherwise(false).into_iter().chain(damaged_exports(s)).chain(unkept).collect();
+    let warnings: Vec<String> = look.says_otherwise(false).into_iter().chain(look.says_beside(false)).chain(damaged_exports(s)).chain(unkept).collect();
     let asks: Vec<Value> = look.asks().map(|a| if a.document { json!({"document": a.object}) } else { json!({"object": a.object, "here": a.here, "there": a.there}) }).collect();
     Ok(json!({"state": "changed", "path": link.path, "files": files, "can_keep": look.can_keep(), "both": listed(look.clashes().to_vec()), "theirs": listed(look.theirs), "here": look.here.map(listed), "asks": asks, "why": look.why, "warnings": warnings, "next": next}))
 }
@@ -297,7 +306,7 @@ cmd!(PROJECT_RELOAD_ALTIUM, "project.reload_altium", "Load Changes From Altium",
         // With nothing changed here, what is here is kept all the same: Altium's files hold it a
         // hair off, and not the fill of a new pour.
         let kept = a.keep == Some(true) || a.keep.is_none() && look.can_keep();
-        let otherwise = look.says_otherwise(true).filter(|_| kept);
+        let otherwise = look.says_otherwise(true).into_iter().chain(look.says_beside(true)).filter(|_| kept).collect::<Vec<_>>();
         let (theirs, here) = (listed(look.theirs), look.here.map(listed));
         let project = match look.sides {
             Some((_, both)) if kept => both.project,

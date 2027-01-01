@@ -456,10 +456,14 @@ fn another_top_2_in_altium_is_not_the_sheet_made_here() {
                 assert_eq!(r["can_keep"], true, "{n}: {r:#}");
                 let next = r["next"].as_str().unwrap();
                 assert!(next.contains("\"keep\": true") && next.contains("\"keep\": false"), "{n}: {next}");
+                let said = r["warnings"].to_string();
+                assert!(said.contains("Top.SchDoc made here was exported as Top_2.SchDoc") && said.contains("keeps both"), "{n}: {said}");
                 let e = s.run("project.reload_altium", json!({})).unwrap_err().to_string();
                 assert!(e.contains("\"keep\": true") && e.contains("\"keep\": false"), "{n}: {e}");
             }
-            let kept = s.run("project.reload_altium", json!({"keep": true})).unwrap()["kept"].to_string();
+            let r = s.run("project.reload_altium", json!({"keep": true})).unwrap();
+            assert_eq!(r["warnings"].to_string().contains("Both are in the design now"), exported, "{n}: {r:#}");
+            let kept = r["kept"].to_string();
             assert!(kept.contains("Top (made here)") && !kept.contains("A/Top.SchDoc"), "{n}: {kept}");
             let now = held(&s.project);
             assert!(s.project.sheets.len() == 3 && !now.iter().any(|x| x.contains("mine") && x.contains("theirs")), "{n}: {now:?}");
