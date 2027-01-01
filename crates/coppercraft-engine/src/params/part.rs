@@ -32,7 +32,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         "part.open" => Some(const { &[
             p("part", Kind::Text, false, "Library part id to open; give part or path."),
             p("path", Kind::Text, false, "Path to a .cclib file to open a part from; give part or path."),
-            p("as", Kind::Text, false, "New id to open the part as, without slashes or quotes; default the part's id, or <id>-EDIT for a built-in part."),
+            p("as", Kind::Text, false, "New id to open the part as, without slashes or quotes; default the part's id, or <id>-EDIT for a built-in part (slashes in <id> as -)."),
         ] }),
         "part.close" => Some(const { &[
             p("part", Kind::Text, true, "Open part id to close."),

@@ -254,3 +254,20 @@ fn editing_an_older_pad_keeps_a_zero_or_negative_hole_unless_a_hole_is_given() {
         assert_eq!(pad.bottom, Some((pcb::PadShape::Rect, pt(2_000_000, 2_000_000))), "{diameter}");
     }
 }
+
+#[test]
+fn builtin_parts_whose_id_has_a_slash_open_as_a_copy_without_one() {
+    let mut s = coppercraft_engine::session();
+    let o = s.run("part.open", json!({"part": "MCP1700T-3302E/TT"})).unwrap();
+    assert_eq!(o["part"], "MCP1700T-3302E-TT-EDIT");
+    assert_eq!(o["copy"], true);
+    assert_eq!(s.editing[0].id, "MCP1700T-3302E-TT-EDIT");
+
+    let mut t = coppercraft_engine::session();
+    let mut old = t.library.get("MCP1700T-3302E/TT").unwrap().clone();
+    old.id = "MCP1700T-3302E/TT-EDIT".into();
+    t.library.parts.push(old);
+    let o = t.run("part.open", json!({"part": "MCP1700T-3302E/TT"})).unwrap();
+    assert_eq!(o["part"], "MCP1700T-3302E/TT-EDIT");
+    assert_eq!(o["existing_copy_of"], "MCP1700T-3302E/TT");
+}
