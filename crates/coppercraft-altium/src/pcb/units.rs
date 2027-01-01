@@ -1,9 +1,6 @@
 //! Coordinate units. Altium stores board coordinates as `i32` in 1/10000 mil. One mil is
 //! 25400 nm, so one unit is exactly 2.54 nm.
 
-/// Nanometres per 10000 units (one mil).
-pub const NM_PER_MIL: i64 = 25_400;
-
 /// Altium coordinate units to nanometres, rounded to the nearest nanometre.
 pub fn units_to_nm(v: i32) -> i64 {
     let n = i64::from(v) * 254;

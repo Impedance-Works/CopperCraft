@@ -384,7 +384,7 @@ fn two_wires_that_meet_between_the_pins_stay_and_the_result_says_shorted() {
 fn a_harness_line_under_a_part_is_not_cut() {
     let mut s = sheet();
     let line = [coppercraft_model::geom::pt(1000 * MIL, 1000 * MIL), coppercraft_model::geom::pt(3000 * MIL, 1000 * MIL)];
-    let kind = sch::Kind::SignalHarness { points: line.to_vec(), name: "H".into() };
+    let kind = sch::Kind::SignalHarness { points: line.to_vec(), name: "H".into(), width: None };
     s.project.sheets[0].items.push(sch::Item { id: coppercraft_model::Id(900_000), origin: None, style: Default::default(), kind: kind.clone() }.into());
     let out = resistor(&mut s, "R1", (2000, 1000), 0, true);
     assert!(out.get("wires_split").is_none() && out.get("shorted").is_none(), "{out}");

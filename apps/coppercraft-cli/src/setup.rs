@@ -23,6 +23,25 @@ struct Tool {
     how: How,
 }
 
+#[derive(Clone, Copy)]
+enum System {
+    Mac,
+    Windows,
+    Linux,
+}
+
+impl System {
+    fn here() -> Self {
+        if cfg!(windows) {
+            Self::Windows
+        } else if cfg!(target_os = "macos") {
+            Self::Mac
+        } else {
+            Self::Linux
+        }
+    }
+}
+
 /// The folders the tools keep their settings in.
 struct Places {
     home: PathBuf,
@@ -33,15 +52,20 @@ struct Places {
 
 impl Places {
     fn here() -> Result<Self, String> {
-        let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-        let home = var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).ok_or("this account has no home folder, so the AI tools' settings cannot be found: use --print")?;
+        fn env(name: &str) -> Option<std::ffi::OsString> {
+            std::env::var_os(name)
+        }
+        Self::from(System::here(), &env)
+    }
+
+    fn from(system: System, env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<Self, String> {
+        let var = |name: &str| env(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+        let home = var(if matches!(system, System::Windows) { "USERPROFILE" } else { "HOME" }).ok_or("this account has no home folder, so the AI tools' settings cannot be found: set HOME (USERPROFILE on Windows)")?;
         let xdg = var("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"));
-        let config = if cfg!(windows) {
-            var("APPDATA").unwrap_or_else(|| home.join("AppData/Roaming"))
-        } else if cfg!(target_os = "macos") {
-            home.join("Library/Application Support")
-        } else {
-            xdg.clone()
+        let config = match system {
+            System::Windows => var("APPDATA").unwrap_or_else(|| home.join("AppData/Roaming")),
+            System::Mac => home.join("Library/Application Support"),
+            System::Linux => xdg.clone(),
         };
         Ok(Self { home, config, xdg })
     }
@@ -289,4 +313,30 @@ fn agreed() -> Result<bool, String> {
     let mut answer = String::new();
     std::io::stdin().read_line(&mut answer).map_err(|e| e.to_string())?;
     Ok(matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    fn places(system: System, vars: &[(&str, String)]) -> Result<Places, String> {
+        Places::from(system, &|name| vars.iter().find(|(n, _)| *n == name).map(|(_, v)| OsString::from(v.as_str())))
+    }
+
+    #[test]
+    fn each_system_finds_the_settings_folders_it_uses() {
+        let home = std::env::temp_dir().join(format!("coppercraft-places-{}", std::process::id()));
+        let h = home.to_string_lossy().into_owned();
+        let mac = places(System::Mac, &[("HOME", h.clone())]).unwrap();
+        assert_eq!(mac.config, home.join("Library/Application Support"));
+        assert_eq!(mac.xdg, home.join(".config"));
+        let win = places(System::Windows, &[("HOME", "/wrong".into()), ("USERPROFILE", h.clone()), ("APPDATA", "/roam".into())]).unwrap();
+        assert_eq!((win.home, win.config), (home.clone(), PathBuf::from("/roam")));
+        let win_default = places(System::Windows, &[("USERPROFILE", h.clone())]).unwrap();
+        assert_eq!(win_default.config, home.join("AppData/Roaming"));
+        let linux = places(System::Linux, &[("HOME", h.clone()), ("XDG_CONFIG_HOME", "/xdg".into())]).unwrap();
+        assert_eq!((linux.config, linux.xdg), (PathBuf::from("/xdg"), PathBuf::from("/xdg")));
+        assert!(places(System::Linux, &[]).is_err());
+    }
 }

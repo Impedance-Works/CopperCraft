@@ -82,7 +82,8 @@ pub fn set(text: &str, keys: &[&str], entry: &Value) -> Result<String, String> {
     let nest = |keys: &[&str]| keys.iter().rev().fold(entry.clone(), |v, k| json!({ *k: v }));
     let plain = plain(text);
     if plain.trim().is_empty() {
-        return Ok(format!("{text}{}\n", pretty(&nest(keys), 0)));
+        let gap = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
+        return Ok(format!("{text}{gap}{}\n", pretty(&nest(keys), 0)));
     }
     let mut want = value(&plain)?;
     if let Some(at) = place(&plain, keys)? {
@@ -174,6 +175,19 @@ mod tests {
         ] {
             let out = unset(text, &KEYS).unwrap().unwrap();
             assert_eq!(get(&out, &["servers"]).unwrap(), Some(left), "{out}");
+        }
+    }
+
+    #[test]
+    fn a_comment_only_file_keeps_its_comment_above_the_entry() {
+        for text in ["// mine", "/* mine */", "// mine\n", "  \n// mine"] {
+            let entry = json!({"command": "/x/coppercraft-cli", "args": ["mcp"]});
+            let out = set(text, &KEYS, &entry).unwrap();
+            assert!(out.starts_with(text), "{out}");
+            if !text.ends_with('\n') {
+                assert!(out[text.len()..].starts_with('\n'), "{out}");
+            }
+            assert_eq!(get(&out, &KEYS).unwrap().as_ref(), Some(&entry), "{out}");
         }
     }
 

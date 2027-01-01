@@ -186,7 +186,10 @@ fn only_listed_reasons_explain_a_difference() {
     let f = Folder::new("harmless");
     let c = f.compare("a.SchDoc", &sheet(&[PART, WIRE]), &sheet(&[&format!("{PART}|ISMIRRORED=F"), &WIRE.replace("LINEWIDTH", "LineWidth")]));
     assert!(c.losses().is_empty(), "{:?}", c.losses());
-    assert!(c.groups().iter().all(|g| g.harmless.and_then(compare::reason).is_some()));
+    let groups = c.groups();
+    assert!(groups.iter().any(|g| g.harmless == Some("zero left out")), "{groups:?}");
+    assert!(compare::reason("zero left out").is_some());
+    assert!(groups.iter().all(|g| g.harmless.and_then(compare::reason).is_some()), "{groups:?}");
     // A value that is not zero is a loss, whichever side has it.
     let c = f.compare("a.SchDoc", &sheet(&[PART]), &sheet(&[&format!("{PART}|ISMIRRORED=T")]));
     assert_eq!(only(&c).change, Change::Extra);

@@ -162,6 +162,51 @@ fn symbol_ellipse_uses_the_body_outline_color() {
 }
 
 #[test]
+fn a_symbol_bezier_is_drawn_as_its_curve() {
+    let xf = Xf { screen: Pos2::new(200.0, 200.0), centre: Pos2::ZERO, zoom: 1.0 };
+    let points = vec![pt(0, 0), pt(5_000_000, 10_000_000), pt(15_000_000, 10_000_000), pt(20_000_000, 0)];
+    let bezier = sch::Shape::Bezier { points: points.clone(), width: 254_000 };
+    let shapes = scene(|p| shape(p, &xf, &bezier, sch::Style::default(), &|q| q, 0.0, ""));
+    let path = shapes.iter().find_map(|s| match s { Shape::Path(path) => Some(path), _ => None }).expect("a bezier path");
+    let want: Vec<Pos2> = sch::bezier(&points).into_iter().map(|q| xf.p(q)).collect();
+    assert_eq!(path.points, want);
+    assert!(path.points.len() > points.len(), "the curve is not its control points");
+}
+
+#[test]
+fn a_symbol_rounded_rectangle_draws_its_round_corners() {
+    let xf = Xf { screen: Pos2::new(200.0, 200.0), centre: Pos2::ZERO, zoom: 1.0 };
+    let (a, b, radius) = (pt(0, 0), pt(10_000_000, 5_000_000), pt(1_000_000, 1_000_000));
+    let round = sch::Shape::RoundRect { a, b, radius, width: 254_000, filled: false };
+    let shapes = scene(|p| shape(p, &xf, &round, sch::Style::default(), &|q| q, 0.0, ""));
+    let path = shapes.iter().find_map(|s| match s { Shape::Path(path) => Some(path), _ => None }).expect("a rounded rectangle path");
+    let want: Vec<Pos2> = sch::round_rect(a, b, radius).into_iter().map(|q| xf.p(q)).collect();
+    assert_eq!(path.points, want);
+    assert!(path.points.len() > 4, "the corners are rounded");
+}
+
+#[test]
+fn a_filled_concave_polygon_is_filled_inside_its_outline() {
+    let mm = |v: i64| v * 1_000_000;
+    let xf = Xf { screen: Pos2::new(200.0, 200.0), centre: Pos2::ZERO, zoom: 0.1 };
+    let points = vec![pt(0, 0), pt(mm(10), 0), pt(mm(10), mm(10)), pt(mm(5), mm(3)), pt(0, mm(10))];
+    let sheet = sheet_of(vec![sch::Item { id: coppercraft_model::Id(1), origin: None, style: Default::default(), kind: sch::Kind::Shape(sch::Shape::Polygon { points, width: 254_000, filled: true }) }]);
+    let shapes = scene(|p| sheet_cached(p, &xf, &SheetCache::default(), &sheet));
+    let mesh = shapes.iter().find_map(|s| if let Shape::Mesh(m) = s { Some(m) } else { None }).expect("a filled mesh");
+    let area = |a: Pos2, b: Pos2, c: Pos2| (a.x - c.x) * (b.y - c.y) - (b.x - c.x) * (a.y - c.y);
+    let covered = |q: Point| {
+        let at = xf.p(q);
+        mesh.indices.chunks(3).any(|t| {
+            let [a, b, c] = [0, 1, 2].map(|k| mesh.vertices[t[k] as usize].pos);
+            let (d1, d2, d3) = (area(at, a, b), area(at, b, c), area(at, c, a));
+            (d1 >= 0.0 && d2 >= 0.0 && d3 >= 0.0) || (d1 <= 0.0 && d2 <= 0.0 && d3 <= 0.0)
+        })
+    };
+    assert!(covered(pt(mm(5), mm(1))), "inside the polygon");
+    assert!(!covered(pt(mm(5), mm(9))), "the notch stays empty");
+}
+
+#[test]
 fn every_net_name_on_a_sheet_draws_its_overbar() {
     let _held = NET_COLOURS.lock();
     let xf = Xf { screen: Pos2::new(400.0, 400.0), centre: Pos2::new(400.0, 400.0), zoom: 1.0 };
@@ -251,6 +296,30 @@ fn a_blanket_is_picked_by_its_flag_and_inside() {
 }
 
 #[test]
+fn a_harness_connector_is_picked_by_its_box() {
+    let mil = 25_400;
+    let c = sch::HarnessConnector {
+        at: pt(1000 * mil, 2000 * mil), size: pt(1000 * mil, 600 * mil), type_name: "SPI".into(),
+        side: sch::Side::Right, entries: vec![sch::HarnessEntry { name: "SCK".into(), offset: 200 * mil }], exit: None,
+    };
+    let item = sch::Item { id: coppercraft_model::Id(9), origin: None, style: Default::default(), kind: sch::Kind::HarnessConnector(c) };
+    let sheet = sheet_of(vec![item]);
+    let bounds = sheet_item_box(&sheet.items[0]);
+    assert_eq!(bounds, coppercraft_model::geom::Rect::new(pt(1000 * mil, 1400 * mil), pt(2000 * mil, 2000 * mil)));
+    assert_eq!(pick_sheet(&sheet, pt(1500 * mil, 1700 * mil), 0), Some(9));
+    assert_eq!(pick_sheet(&sheet, bounds.centre(), 0), Some(9));
+    assert_eq!(pick_sheet(&sheet, bounds.min - pt(mil, mil), 0), None);
+    // A signal harness at the exit is picked on its line, before the connector's box behind it,
+    // even when the connector is later in the list.
+    let mut with_line = sheet.clone();
+    let line = sch::Kind::SignalHarness { points: vec![pt(2000 * mil, 1700 * mil), pt(3000 * mil, 1700 * mil)], name: String::new(), width: None };
+    with_line.items.insert(0, sch::Item { id: coppercraft_model::Id(10), origin: None, style: Default::default(), kind: line }.into());
+    assert_eq!(pick_sheet(&with_line, pt(2000 * mil, 1700 * mil), 0), Some(10), "on the line where it leaves the box");
+    assert_eq!(pick_sheet(&with_line, pt(2100 * mil, 1700 * mil), 0), Some(10));
+    assert_eq!(pick_sheet(&with_line, pt(1500 * mil, 1700 * mil), 0), Some(9));
+}
+
+#[test]
 fn net_label_box_marks_the_connection_point() {
     let _held = NET_COLOURS.lock();
     let mil = 25_400;
@@ -287,6 +356,98 @@ fn net_label_box_marks_the_connection_point() {
         let r = shapes.iter().find_map(|s| if let Shape::Rect(r) = s { Some(r.rect) } else { None }).expect("a box");
         assert!((r.center() - xf.p(off[0])).length() < 0.6 && (r.width() - 7.0).abs() < 0.01);
     }
+}
+
+#[test]
+fn net_labels_on_bare_pins_get_a_line_under_the_name() {
+    let at = pt(0, 0);
+    let xf = Xf { screen: Pos2::new(500.0, 500.0), centre: Pos2::ZERO, zoom: 1.0 };
+    let faces = [pcb::TextFont::Stroke, pcb::TextFont::TrueType { family: "Liberation Sans".into(), bold: false, italic: false }];
+    let same = |p: Pos2, q: Pos2, a: Point, b: Point| ((p - xf.p(a)).length() < 0.01 && (q - xf.p(b)).length() < 0.01) || ((p - xf.p(b)).length() < 0.01 && (q - xf.p(a)).length() < 0.01);
+    for face in faces {
+        for angle in [0.0, 90.0, 180.0, 270.0] {
+            for justify in [sch::Justify::BottomLeft, sch::Justify::BottomRight] {
+                let l = sch::Label { at, text: "NET".into(), angle, size: 0, justify, font: face.clone() };
+                let sheet = sheet_of(vec![
+                    net_pin(1, at, "R1"),
+                    sch::Item { id: Id(2), origin: None, style: Default::default(), kind: sch::Kind::NetLabel(l.clone()) },
+                ]);
+                let lines = coppercraft_model::contact::bare_pin_lines(&sheet);
+                let [a, b] = lines.get(&Id(2)).copied().unwrap_or_else(|| panic!("no line for {angle} {justify:?} {face:?}"));
+                let (drawn, anchor) = l.readable();
+                let w = (sch::text_ems("NET") * sch::EM * l.height() as f64) as i64;
+                let dir = pt(1, 0).rotated(drawn);
+                let want = if anchor.0 == 0.0 { [l.at, l.at + dir * w] } else { [l.at - dir * w, l.at] };
+                assert_eq!([a, b], want, "{angle} {justify:?} {face:?}");
+                let project = coppercraft_model::Project { sheets: vec![sheet.clone().into()], ..Default::default() };
+                let mut cache = SheetCache::default();
+                cache.update(0, &project, 0, None, None);
+                let shapes = scene(|p| sheet_cached(p, &xf, &cache, &sheet));
+                // The default font is egui's on the canvas, so there the line is as long as the drawn name.
+                let [a, b] = if face.is_stroke() {
+                    let drawn = shapes.iter().find_map(|s| match s { Shape::Text(t) if t.galley.text() == "NET" => Some(t.galley.size().x), _ => None }).expect("the name");
+                    let h = l.height();
+                    l.underline_of((f64::from(drawn / xf.len(h)) * h as f64) as i64).unwrap()
+                } else {
+                    [a, b]
+                };
+                let stroke = shapes.iter().find_map(|s| match s {
+                    Shape::LineSegment { points, stroke } if same(points[0], points[1], a, b) => Some(stroke.clone()),
+                    _ => None,
+                }).unwrap_or_else(|| panic!("no canvas line for {angle} {justify:?} {face:?}"));
+                assert_eq!(stroke.color, rgb(NET_LABEL));
+                assert!(stroke.width < xf.len(254_000), "the line is thinner than a wire");
+            }
+        }
+    }
+}
+
+#[test]
+fn only_bare_pins_under_a_net_label_get_the_line() {
+    let mil = 25_400;
+    let at = pt(0, 0);
+    let with = |justify| sch::Item {
+        id: Id(2), origin: None, style: Default::default(),
+        kind: sch::Kind::NetLabel(sch::Label { at, text: "NET".into(), angle: 0.0, size: 0, justify, font: Default::default() }),
+    };
+    let wired = sheet_of(vec![net_pin(1, at, "R1"), wire(2, at, pt(100 * mil, 0)), with(sch::Justify::BottomLeft)]);
+    assert!(coppercraft_model::contact::bare_pin_lines(&wired).is_empty(), "a wire touches the pin");
+    let on_wire = sheet_of(vec![wire(1, pt(-100 * mil, 0), pt(100 * mil, 0)), with(sch::Justify::BottomLeft)]);
+    assert!(coppercraft_model::contact::bare_pin_lines(&on_wire).is_empty(), "the label is on a wire away from any pin");
+    let xf = Xf { screen: Pos2::new(500.0, 500.0), centre: Pos2::ZERO, zoom: 1.0 };
+    let canvas_underlines = |sheet: &sch::Sheet| {
+        let project = coppercraft_model::Project { sheets: vec![sheet.clone().into()], ..Default::default() };
+        let mut cache = SheetCache::default();
+        cache.update(0, &project, 0, None, None);
+        scene(|p| sheet_cached(p, &xf, &cache, sheet)).iter().filter(|s| matches!(s, Shape::LineSegment { stroke, .. } if stroke.color == rgb(NET_LABEL) && stroke.width < xf.len(254_000))).count()
+    };
+    assert_eq!(canvas_underlines(&wired), 0, "a wired pin draws no line");
+    assert_eq!(canvas_underlines(&on_wire), 0, "a label on a wire draws no line");
+    for justify in [sch::Justify::MiddleLeft, sch::Justify::MiddleCentre, sch::Justify::MiddleRight, sch::Justify::TopLeft, sch::Justify::TopCentre, sch::Justify::TopRight] {
+        let sheet = sheet_of(vec![net_pin(1, at, "R1"), with(justify)]);
+        assert!(coppercraft_model::contact::bare_pin_lines(&sheet).is_empty(), "{justify:?} gets no line");
+    }
+    let bare = sheet_of(vec![net_pin(1, at, "R1"), with(sch::Justify::BottomLeft)]);
+    assert!(coppercraft_model::contact::bare_pin_lines(&bare).contains_key(&Id(2)), "a bare pin gets a line");
+    assert_eq!(canvas_underlines(&bare), 1, "a bare pin draws the line");
+}
+
+#[test]
+fn a_no_erc_cross_sits_under_the_net_name_at_its_pin() {
+    let at = pt(0, 0);
+    let xf = Xf { screen: Pos2::new(500.0, 500.0), centre: Pos2::ZERO, zoom: 1.0 };
+    let sheet = sheet_of(vec![
+        net_pin(1, at, "R1"),
+        label(2, at, "NET"),
+        sch::Item { id: Id(3), origin: None, style: Default::default(), kind: sch::Kind::NoErc { at, violation: None } },
+    ]);
+    let project = coppercraft_model::Project { sheets: vec![sheet.clone().into()], ..Default::default() };
+    let mut cache = SheetCache::default();
+    cache.update(0, &project, 0, None, None);
+    let shapes = scene(|p| sheet_cached(p, &xf, &cache, &sheet));
+    let cross = shapes.iter().position(|s| matches!(s, Shape::LineSegment { stroke, .. } if stroke.color == Color32::RED)).expect("the cross");
+    let word = shapes.iter().position(|s| matches!(s, Shape::Text(t) if t.galley.text() == "NET")).expect("the name");
+    assert!(cross < word, "the name draws over the cross: {cross} then {word}");
 }
 
 #[test]
@@ -1154,4 +1315,23 @@ mod joints {
         let discs = |faint| drawn(kinds(), faint).iter().filter(|s| matches!(s, Shape::Circle(_))).count();
         assert_eq!((discs(false), discs(true)), (4, 0));
     }
+}
+
+#[test]
+fn a_mirrored_parts_item_has_its_pad_sides_swapped() {
+    let mm = 1_000_000;
+    let pad = pcb::Kind::Pad(pcb::Pad {
+        name: "1".into(), at: pt(0, 0), angle: 0.0, layer: pcb::Layer::Copper(0), shape: pcb::PadShape::Rect, size: pt(mm, mm),
+        bottom: Some((pcb::PadShape::Round, pt(4 * mm, 4 * mm))), mid: None, expansion: Default::default(), hole: None, net: None,
+    });
+    let fp = pcb::Footprint { items: vec![pcb::Item { id: coppercraft_model::Id(3), origin: None, net: None, kind: pad }], ..Default::default() };
+    let c = pcb::Component {
+        part: Default::default(), id: coppercraft_model::Id(9), origin: None, designator: "U1".into(),
+        placement: coppercraft_model::geom::BoardPlacement { at: pt(0, 0), rotation: 0.0, mirror: true },
+        footprint: fp, params: vec![], unique_id: String::new(), locked: false,
+    };
+    let b = pcb::Board { components: vec![c.clone().into()], ..Default::default() };
+    let Some(pcb::Kind::Pad(p)) = part_item_of(&b, &c, 3) else { panic!("a pad") };
+    assert_eq!((p.shape, p.size), (pcb::PadShape::Round, pt(4 * mm, 4 * mm)));
+    assert_eq!(p.layer, pcb::Layer::Copper(1), "the pad is on the board's bottom copper");
 }

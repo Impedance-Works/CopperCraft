@@ -136,9 +136,9 @@ fn rect(x0: Coord, y0: Coord, x1: Coord, y1: Coord) -> Rect {
     Rect { min: pt(x0.min(x1), y0.min(y1)), max: pt(x0.max(x1), y0.max(y1)) }
 }
 
-type Contour = Vec<IntPoint<i64>>;
+pub(super) type Contour = Vec<IntPoint<i64>>;
 
-fn contour(pts: &[Point]) -> Contour {
+pub(super) fn contour(pts: &[Point]) -> Contour {
     let mut c: Contour = pts.iter().map(|p| IntPoint::new(p.x, p.y)).collect();
     let area: f64 = (0..c.len()).map(|i| {
         let (p, q) = (c[i], c[(i + 1) % c.len()]);

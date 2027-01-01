@@ -169,7 +169,7 @@ fn text_corners(t: &pcb::Text) -> [Point; 4] {
     [t.at + low, t.at + along + low, t.at + up, t.at + along + up]
 }
 
-/// The area a board drawing covers: its outline plus its parts, free tracks and text, and its tables.
+/// The area a board drawing covers: its outline plus its parts, free objects and text, and its tables.
 pub fn board_extent(b: &pcb::Board) -> Rect {
     let mut r: Rect = outline_points(b).into_iter().collect();
     for c in &b.components {
@@ -181,17 +181,15 @@ pub fn board_extent(b: &pcb::Board) -> Rect {
             r.add(fb.max);
         }
     }
-    // Free tracks and text (dimensions and notes reach past the board), and the drill and layer
+    // Free objects and text (dimensions and notes reach past the board), and the drill and layer
     // stack tables.
     let tables = coppercraft_shapes::table::board_kinds(b);
     for k in b.items.iter().map(|i| &i.kind).chain(&tables) {
         match k {
-            pcb::Kind::Track { a, b, .. } => {
-                r.add(*a);
-                r.add(*b);
-            }
             pcb::Kind::Text(t) => text_corners(t).into_iter().for_each(|p| r.add(p)),
-            _ => {}
+            // Only the poured copper is drawn, and a pour is often laid out wider than the board.
+            pcb::Kind::Pour(p) if !p.fill.is_empty() => p.fill.iter().flat_map(|f| &f.outline).for_each(|p| r.add(*p)),
+            _ => coppercraft_model::outline::item_rings(k, 0).iter().flatten().flatten().for_each(|p| r.add(*p)),
         }
     }
     r
@@ -367,8 +365,6 @@ pub fn draw_board_prim(v: &mut View, k: &pcb::Kind, col: u32, alpha: u8) {
     }
 }
 
-// ---- schematic
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -382,5 +378,31 @@ mod tests {
         let strokes = coppercraft_shapes::font::board_text(&text);
         assert!(!strokes.is_empty());
         assert!(strokes.into_iter().flat_map(|(a, b)| [a, b]).all(|p| extent.contains(p)), "{extent:?} must hold the free text");
+    }
+
+    #[test]
+    fn board_extent_without_an_outline_holds_every_free_object() {
+        let item = |kind| pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind };
+        let board = |kind| pcb::Board { items: vec![item(kind)].into_iter().map(Into::into).collect(), ..Default::default() };
+        let square = |x, y| Polygon::new(vec![pt(x, y), pt(x + 2_000_000, y), pt(x + 2_000_000, y + 2_000_000), pt(x, y + 2_000_000)]);
+        let arc = coppercraft_model::geom::Arc { centre: pt(0, 0), radius: 5_000_000, start: 0.0, sweep: 90.0 };
+        let pour = |fill: Vec<Polygon>| pcb::Pour { name: "P".into(), layer: pcb::Layer::TopOverlay, outline: square(1_000_000, 1_000_000).outline, net: None, order: 0, remove_islands: true, settings: Default::default(), fill: fill.into(), poured: 0 };
+        let cases = [
+            ("fill", pcb::Kind::Fill { layer: pcb::Layer::TopOverlay, a: pt(1_000_000, 2_000_000), b: pt(5_000_000, 4_000_000), angle: 0.0 }, pt(5_000_000, 4_000_000)),
+            ("arc", pcb::Kind::Arc { layer: pcb::Layer::TopOverlay, arc, width: 200_000 }, pt(0, 5_000_000)),
+            ("region", pcb::Kind::Region { layer: pcb::Layer::TopOverlay, polygon: square(1_000_000, 1_000_000), kind: pcb::RegionKind::Copper }, pt(3_000_000, 3_000_000)),
+            ("pour", pcb::Kind::Pour(pour(vec![square(2_000_000, 2_000_000)])), pt(4_000_000, 4_000_000)),
+            ("via", pcb::Kind::Via(pcb::Via { at: pt(4_000_000, 5_000_000), diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1), mask: Default::default() }), pt(4_300_000, 5_000_000)),
+        ];
+        for (what, kind, far) in cases {
+            let b = board(kind);
+            let extent = board_extent(&b);
+            assert!(extent.contains(far) && !extent.is_empty(), "{what}: {extent:?} must hold {far:?}");
+            assert!(board_png(&b, None, 200).is_ok(), "{what}: a board with only this object draws");
+        }
+        // The fill reaches 4 mm; the pour's own outline reaches past it and is not drawn.
+        let mut wide = pour(vec![square(2_000_000, 2_000_000)]);
+        wide.outline = square(50_000_000, 50_000_000).outline;
+        assert_eq!(board_extent(&board(pcb::Kind::Pour(wide))).max, pt(4_000_000, 4_000_000));
     }
 }

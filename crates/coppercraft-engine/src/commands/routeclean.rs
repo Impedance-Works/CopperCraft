@@ -627,6 +627,12 @@ impl Left<'_> {
         self.joins[e].iter().copied().filter(|&n| !self.passing(n) || self.degree[n] > 1).collect()
     }
 
+    /// Whether everything track `e` leads to stays joined without it.
+    fn joined(&mut self, e: usize, need: &[usize]) -> bool {
+        let nodes = self.g.nodes.len();
+        need.len() < 2 || self.ways.joined_without(nodes + e, |n| need.binary_search(&n).is_ok())
+    }
+
     /// Take track `e` out, unless something it touches then no longer reaches `to`, a node it leads to.
     fn take(&mut self, e: usize, to: Option<usize>) -> bool {
         let nodes = self.g.nodes.len();
@@ -688,7 +694,7 @@ fn loops_in(g: &Graph, joins: &[Vec<usize>], may: &dyn Fn(usize) -> bool, stub: 
     // Oldest first: a track goes when everything it leads to stays joined without it.
     for e in order {
         let need = left.leads(e);
-        if (need.len() > 1 || joins[e].len() == 1) && left.ways.joined_without(nodes + e, |n| need.binary_search(&n).is_ok()) {
+        if (need.len() > 1 || joins[e].len() == 1) && left.joined(e, &need) {
             left.take(e, need.first().copied());
         }
     }
@@ -705,7 +711,7 @@ fn loops_in(g: &Graph, joins: &[Vec<usize>], may: &dyn Fn(usize) -> bool, stub: 
             from = n + 1;
             let Some(e) = left.ways.beside(n).map(|x| x - nodes).find(|e| !left.jogs.contains(e)) else { continue };
             let need = left.leads(e);
-            if stub(e) && need.len() < 2 && left.take(e, need.first().copied()) {
+            if stub(e) && left.joined(e, &need) && left.take(e, need.first().copied()) {
                 changed = true;
                 joins[e].iter().for_each(|n| { ends.remove(n); });
                 ends.extend(joins[e].iter().filter(|&&n| hangs(&left, n)));
@@ -1329,6 +1335,29 @@ mod tests {
         }).unwrap()
     }
 
+    fn wide_rule(s: &mut Session, net: &str, min: &str, preferred: &str, max: &str) {
+        s.run("rules.set", json!({"name": format!("Wide {net}"), "kind": "Width", "scope1": format!("InNet('{net}')"), "values": {"MINLIMIT": min, "PREFEREDWIDTH": preferred, "MAXLIMIT": max}})).unwrap();
+    }
+
+    /// Two 0.254 mm tracks 0.55 mm apart with 0.3 mm pads at their ends: the first can widen to
+    /// 0.5 mm before its copper is 0.15 mm from the pads of the second.
+    fn adjacent_tracks(s: &mut Session) -> (u64, u64) {
+        let add = |s: &mut Session, pts: serde_json::Value, net: &str| {
+            s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": pts, "width": "0.254mm", "net": net})).unwrap()["ids"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap()).collect::<Vec<_>>()
+        };
+        let a = add(s, json!([["5mm", "10mm"], ["20mm", "10mm"]]), "A")[0];
+        let b = add(s, json!([["5mm", "10.55mm"], ["20mm", "10.55mm"]]), "B")[0];
+        for (name, x, y, net) in [("1", "5mm", "10mm", "A"), ("2", "20mm", "10mm", "A"), ("1", "5mm", "10.55mm", "B"), ("2", "20mm", "10.55mm", "B")] {
+            s.run("pcb.place.pad", json!({"at": [x, y], "size": ["0.3mm", "0.3mm"], "name": name, "net": net})).unwrap();
+        }
+        (a, b)
+    }
+
+    fn clearance_faults(s: &mut Session) -> Vec<serde_json::Value> {
+        let r = s.run("pcb.drc", json!({})).unwrap();
+        r["violations"].as_array().unwrap().iter().filter(|v| matches!(v["kind"].as_str(), Some("clearance" | "short" | "edge_clearance" | "keep_out"))).cloned().collect()
+    }
+
     #[test]
     fn retrace_sets_the_rule_width() {
         let mut s = board();
@@ -1380,21 +1409,152 @@ mod tests {
     #[test]
     fn retrace_narrows_a_track_that_would_violate_clearance() {
         let mut s = board();
-        let add = |s: &mut Session, pts: serde_json::Value, net: &str| {
-            s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": pts, "width": "0.254mm", "net": net})).unwrap()["ids"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap()).collect::<Vec<_>>()
-        };
-        let a = add(&mut s, json!([["5mm", "10mm"], ["20mm", "10mm"]]), "A")[0];
-        add(&mut s, json!([["5mm", "10.55mm"], ["20mm", "10.55mm"]]), "B");
-        for (name, x, y, net) in [("1", "5mm", "10mm", "A"), ("2", "20mm", "10mm", "A"), ("1", "5mm", "10.55mm", "B"), ("2", "20mm", "10.55mm", "B")] {
-            s.run("pcb.place.pad", json!({"at": [x, y], "size": ["0.3mm", "0.3mm"], "name": name, "net": net})).unwrap();
-        }
-        s.run("rules.set", json!({"name": "Wide A", "kind": "Width", "scope1": "InNet('A')", "values": {"MINLIMIT": "0.2mm", "PREFEREDWIDTH": "0.6mm", "MAXLIMIT": "0.8mm"}})).unwrap();
+        let (a, _) = adjacent_tracks(&mut s);
+        wide_rule(&mut s, "A", "0.2mm", "0.6mm", "0.8mm");
         assert_eq!(s.run("pcb.drc", json!({})).unwrap()["violations"], json!([]), "clean before");
         let r = s.run("pcb.route.retrace_selected", json!({"items": [a]})).unwrap();
         let w = width_of(&s, a);
         assert!((254_000..600_000).contains(&w), "{r} {w}");
         assert_eq!(r["narrowed"], json!([a]), "{r}");
         assert_eq!(s.run("pcb.drc", json!({})).unwrap()["violations"], json!([]), "clean after");
+    }
+
+    #[test]
+    fn retrace_takes_the_largest_width_that_fits_and_undoes() {
+        let mut s = board();
+        let (a, b) = adjacent_tracks(&mut s);
+        wide_rule(&mut s, "A", "0.2mm", "0.6mm", "0.8mm");
+        assert!(clearance_faults(&mut s).is_empty(), "clean before");
+        let before = s.project.clone();
+        let r = s.run("pcb.route.retrace_selected", json!({"items": [a]})).unwrap();
+        assert_eq!(width_of(&s, a), 500_000, "{r}");
+        assert_eq!(width_of(&s, b), 254_000, "the other net stays put, {r}");
+        assert_eq!((r["tracks"].as_u64().unwrap(), r["changed"].as_u64().unwrap()), (1, 1), "{r}");
+        assert_eq!(r["narrowed"], json!([a]), "{r}");
+        assert!(clearance_faults(&mut s).is_empty(), "clean after");
+        let after = s.project.clone();
+        s.undo();
+        assert!(s.project == before, "undo restores the old width");
+        s.redo();
+        assert!(s.project == after, "redo puts the narrowed width back");
+    }
+
+    #[test]
+    fn retrace_fits_against_the_board_edge() {
+        let mut s = board();
+        let a = s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["5mm", "0.5mm"], ["20mm", "0.5mm"]], "width": "0.254mm", "net": "A"})).unwrap()["ids"][0].as_u64().unwrap();
+        for (name, x) in [("1", "5mm"), ("2", "20mm")] {
+            s.run("pcb.place.pad", json!({"at": [x, "0.5mm"], "size": ["0.3mm", "0.3mm"], "name": name, "net": "A"})).unwrap();
+        }
+        wide_rule(&mut s, "A", "0.2mm", "0.6mm", "0.8mm");
+        assert!(clearance_faults(&mut s).is_empty(), "clean before");
+        let r = s.run("pcb.route.retrace_selected", json!({"items": [a]})).unwrap();
+        assert_eq!(width_of(&s, a), 400_000, "{r}");
+        assert_eq!(r["narrowed"], json!([a]), "{r}");
+        assert!(clearance_faults(&mut s).is_empty(), "clean after");
+    }
+
+    #[test]
+    fn retrace_fits_against_a_keepout_line() {
+        let mut s = board();
+        let a = s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["5mm", "10mm"], ["20mm", "10mm"]], "width": "0.254mm", "net": "A"})).unwrap()["ids"][0].as_u64().unwrap();
+        for (name, x) in [("1", "5mm"), ("2", "20mm")] {
+            s.run("pcb.place.pad", json!({"at": [x, "10mm"], "size": ["0.3mm", "0.3mm"], "name": name, "net": "A"})).unwrap();
+        }
+        s.run("pcb.place.fill", json!({"board": 0, "layer": "keepout", "a": ["5mm", "10.45mm"], "b": ["20mm", "10.55mm"]})).unwrap();
+        wide_rule(&mut s, "A", "0.2mm", "0.8mm", "1mm");
+        assert!(clearance_faults(&mut s).is_empty(), "clean before");
+        let r = s.run("pcb.route.retrace_selected", json!({"items": [a]})).unwrap();
+        assert_eq!(width_of(&s, a), 600_000, "{r}");
+        assert_eq!(r["narrowed"], json!([a]), "{r}");
+        assert!(clearance_faults(&mut s).is_empty(), "clean after");
+    }
+
+    #[test]
+    fn retrace_arcs_follow_the_width_and_narrow_to_the_largest_fit() {
+        let mut s = board();
+        let a = s.run("pcb.place.arc", json!({"board": 0, "layer": 0, "centre": ["15mm", "15mm"], "radius": "4mm", "start": 0, "end": 90, "width": "0.25mm", "net": "A"})).unwrap()["id"].as_u64().unwrap();
+        wide_rule(&mut s, "A", "0.2mm", "0.4mm", "0.6mm");
+        for (width, want) in [("min", 200_000), ("preferred", 400_000), ("max", 600_000), ("0.3mm", 300_000)] {
+            let r = s.run("pcb.route.retrace_selected", json!({"items": [a], "width": width})).unwrap();
+            assert_eq!(width_of(&s, a), want, "{width}: {r}");
+            assert_eq!(r["narrowed"], json!([]), "{width}: {r}");
+        }
+        let r = s.run("pcb.route.retrace_selected", json!({"items": [a], "width": "current"})).unwrap();
+        assert_eq!(r["changed"], 0, "{r}");
+        // Back to 0.25 mm, then a track 0.5 mm above the arc's top end limits it to 0.45 mm.
+        s.run("pcb.route.retrace_selected", json!({"items": [a], "width": "0.25mm"})).unwrap();
+        s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["10mm", "19.5mm"], ["20mm", "19.5mm"]], "width": "0.25mm", "net": "B"})).unwrap();
+        wide_rule(&mut s, "A", "0.2mm", "0.8mm", "1mm");
+        assert!(clearance_faults(&mut s).is_empty(), "clean before");
+        let r = s.run("pcb.route.retrace_selected", json!({"items": [a]})).unwrap();
+        assert_eq!(width_of(&s, a), 450_000, "{r}");
+        assert_eq!(r["narrowed"], json!([a]), "{r}");
+        assert!(clearance_faults(&mut s).is_empty(), "clean after");
+    }
+
+    #[test]
+    fn retrace_exact_width_may_be_outside_the_rule() {
+        let mut s = board();
+        let id = line(&mut s, json!([["5mm", "10mm"], ["20mm", "10mm"]]), "A");
+        let id = id[0];
+        wide_rule(&mut s, "A", "0.2mm", "0.3mm", "0.5mm");
+        let widths = |s: &mut Session| s.run("pcb.drc", json!({})).unwrap()["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == "width").count();
+        let r = s.run("pcb.route.retrace_selected", json!({"items": [id], "width": "5mm"})).unwrap();
+        assert_eq!(width_of(&s, id), 5_000_000, "{r}");
+        assert_eq!(r["narrowed"], json!([]), "{r}");
+        assert!(widths(&mut s) >= 1, "a 5 mm track breaks the 0.5 mm maximum");
+        let r = s.run("pcb.route.retrace_selected", json!({"items": [id], "width": "0.05mm"})).unwrap();
+        assert_eq!(width_of(&s, id), 50_000, "{r}");
+        assert!(widths(&mut s) >= 1, "a 0.05 mm track breaks the 0.2 mm minimum");
+    }
+
+    #[test]
+    fn retrace_uses_the_selection_and_leaves_vias_alone() {
+        let mut s = board();
+        let t = line(&mut s, json!([["5mm", "5mm"], ["20mm", "5mm"]]), "A")[0];
+        let via = s.run("pcb.place.via", json!({"board": 0, "at": ["25mm", "10mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "A"})).unwrap()["id"].as_u64().unwrap();
+        for id in [t, via] {
+            s.run("edit.select.toggle_selection", json!({"item": {"in": "board", "board": 0, "id": id}})).unwrap();
+        }
+        wide_rule(&mut s, "A", "0.2mm", "0.4mm", "0.6mm");
+        let r = s.run("pcb.route.retrace_selected", json!({})).unwrap();
+        assert_eq!((r["tracks"].as_u64().unwrap(), r["changed"].as_u64().unwrap()), (1, 1), "{r}");
+        assert_eq!(width_of(&s, t), 400_000, "{r}");
+        let diameter = s.project.boards[0].items.iter().find(|i| i.id.0 == via).and_then(|i| match i.kind { pcb::Kind::Via(ref v) => Some(v.diameter), _ => None }).unwrap();
+        assert_eq!(diameter, 600_000, "vias are left alone");
+        s.run("edit.select.toggle_selection", json!({"item": {"in": "board", "board": 0, "id": t}})).unwrap();
+        let before = s.project.clone();
+        let e = s.run("pcb.route.retrace_selected", json!({})).unwrap_err().to_string();
+        assert!(e.contains("select the tracks"), "{e}");
+        assert!(s.project == before);
+    }
+
+    #[test]
+    fn retrace_refuses_bad_input_and_changes_nothing() {
+        let mut s = board();
+        let ids = line(&mut s, json!([["5mm", "5mm"], ["20mm", "5mm"]]), "A");
+        let before = s.project.clone();
+        let undo = s.history().0.len();
+        let bad = [
+            (json!({"items": ids.clone(), "width": "thick"}), "length above zero"),
+            (json!({"items": ids.clone(), "width": "0mm"}), "length above zero"),
+            (json!({"items": ids.clone(), "width": "-0.2mm"}), "length above zero"),
+            (json!({"items": ids.clone(), "width": 0}), "length above zero"),
+            (json!({"items": ids.clone(), "width": -1000}), "length above zero"),
+            (json!({"items": ids.clone(), "width": true}), "length above zero"),
+            (json!({"items": ids.clone(), "width": []}), "length above zero"),
+            (json!({"items": ids.clone(), "width": {}}), "length above zero"),
+            (json!({"items": ids.clone(), "board": 9}), "no board 9"),
+            (json!({"items": []}), "select the tracks"),
+            (json!({"items": [999_999]}), "select the tracks"),
+        ];
+        for (params, want) in &bad {
+            let e = s.run("pcb.route.retrace_selected", params.clone()).unwrap_err().to_string();
+            assert!(e.contains(*want), "{params}: {e}");
+            assert!(s.project == before, "{params}: changed on refusal");
+            assert_eq!(s.history().0.len(), undo, "{params}: undo step added on refusal");
+        }
     }
 
     #[test]

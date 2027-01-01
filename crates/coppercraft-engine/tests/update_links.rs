@@ -401,10 +401,7 @@ fn a_part_replaced_here_stays_and_one_replaced_in_the_file_follows_it() {
     assert_eq!(r["updated"][0]["kept"], json!(["R2"]), "{r}");
     assert_eq!((on_sheet(&mut s, "R2").lib_ref.clone(), on_sheet(&mut s, "R3").lib_ref.clone()), ("RES-0402".into(), "RES-0805".into()));
     // Once the board has the new footprint the part is still one that was replaced here.
-    if s.project.boards.is_empty() {
-        run(&mut s, "pcb.board.add", json!({"name": "B"}));
-    }
-    run(&mut s, "pcb.update_from_schematic", json!({}));
+    update(&mut s);
     assert!(coppercraft_model::param(&on_sheet(&mut s, "R2").params, "_Replaced").unwrap().starts_with('!'));
     // The mark that came with the file's part does not hold it back from later changes.
     run(&mut dev.d, "sch.set_param", json!({"sheet": 0, "id": dev.parts[1], "name": "Value", "value": "33k"}));

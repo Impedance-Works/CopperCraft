@@ -1,6 +1,7 @@
 //! Building a design from scratch: place parts, wire them, push to the board, route, outline.
 
 use super::eco::Kind as Eco;
+use super::sheets::set_param;
 use coppercraft_model::change_order::Direction;
 use super::{Len, P, board_mut, push_sch};
 use crate::{no_params, Command, Error, Result, Session, params};
@@ -126,25 +127,21 @@ cmd!(SCH_PLACE_PART, "sch.place.part", "Part", "Place a part from the library. T
 pub fn schematic_part_params(part: &coppercraft_parts::Part, value: Option<String>, overrides: Vec<Param>, mpn: Option<String>, manufacturer: Option<String>) -> Vec<Param> {
     let mut ps = part.params.clone();
     let has_value = ps.iter().any(|p| p.name.eq_ignore_ascii_case("Value") && !p.value.trim().is_empty());
-    let mut set = |name: &str, value: String| match ps.iter_mut().find(|p| p.name.eq_ignore_ascii_case(name)) {
-        Some(p) => p.value = value,
-        None => ps.push(Param { name: name.into(), value }),
-    };
     if let Some(v) = value {
-        set("Value", v);
+        set_param(&mut ps, "Value", v);
     } else if !has_value {
         let default = part.default_value();
         if !default.is_empty() {
-            set("Value", default);
+            set_param(&mut ps, "Value", default);
         }
     }
-    if !part.mpn.is_empty() { set("MPN", part.mpn.clone()) }
+    if !part.mpn.is_empty() { set_param(&mut ps, "MPN", part.mpn.clone()) }
     // Caller values take precedence over the library fields.
-    for p in overrides { set(&p.name, p.value) }
-    if let Some(m) = mpn { set("MPN", m) }
-    if let Some(m) = manufacturer { set("Manufacturer", m) }
-    set("Verified", part.trust().label().into());
-    if !part.datasheet.is_empty() && !a_has_datasheet(part) { set("Datasheet", part.datasheet.clone()) }
+    for p in overrides { set_param(&mut ps, &p.name, p.value) }
+    if let Some(m) = mpn { set_param(&mut ps, "MPN", m) }
+    if let Some(m) = manufacturer { set_param(&mut ps, "Manufacturer", m) }
+    set_param(&mut ps, "Verified", part.trust().label().into());
+    if !part.datasheet.is_empty() && !has_datasheet(&ps) { set_param(&mut ps, "Datasheet", part.datasheet.clone()) }
     let value = ps.iter().find(|p| p.name.eq_ignore_ascii_case("Value")).map(|p| p.value.as_str()).unwrap_or_default();
     if !ps.iter().any(|p| p.name.eq_ignore_ascii_case("MPN") && !p.value.is_empty()) && let Some((maker, mpn)) = coppercraft_parts::mpn::mpn_for(&part.id, value) {
         ps.push(Param { name: "MPN".into(), value: mpn });
@@ -613,6 +610,9 @@ cmd!(PCB_OUTLINE_RECT, "pcb.outline.rect", "Board Shape: Rectangle", "Make the b
         let a: A = params("pcb.outline.rect", v)?;
         let r = Rect::new(a.a.pt(), a.b.pt());
         let rad: Coord = a.corner_radius.map(|l| l.0).unwrap_or(0);
+        if rad < 0 {
+            return Err(Error::Refused("corner_radius cannot be negative (use 0, or leave it out, for sharp corners)".into()));
+        }
         if r.width() <= 2 * rad || r.height() <= 2 * rad || r.width() == 0 {
             return Err(Error::Refused("that rectangle is too small".into()));
         }
@@ -963,6 +963,17 @@ mod tests {
     }
 
     #[test]
+    fn a_rectangle_outline_refuses_a_negative_corner_radius() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", serde_json::json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", serde_json::json!({"a": [0, 0], "b": ["30mm", "20mm"]})).unwrap();
+        let before = s.project.boards[0].outline.clone();
+        let e = s.run("pcb.outline.rect", serde_json::json!({"a": [0, 0], "b": ["30mm", "20mm"], "corner_radius": "-1mm"})).unwrap_err().to_string();
+        assert!(e.contains("negative") && e.contains("0"), "{e}");
+        assert_eq!(s.project.boards[0].outline, before);
+    }
+
+    #[test]
     fn placing_a_locked_part_is_refused() {
         let mut s = crate::session();
         s.run("pcb.board.add", serde_json::json!({"name": "B"})).unwrap();
@@ -1191,11 +1202,24 @@ mod tests {
         let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
         assert!(names.iter().any(|n| n.ends_with("F_Cu.gbr")) && names.iter().any(|n| n.ends_with(".drl")), "{names:?}");
     }
+
+    #[test]
+    fn a_caller_datasheet_is_not_overwritten_by_the_library_one() {
+        use serde_json::json;
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        let r = s.run("sch.place.part", json!({"sheet": 0, "part": "RP2040", "at": ["1000mil", "1000mil"], "params": [{"name": "Datasheet", "value": "mine.pdf"}]})).unwrap();
+        let id = r["id"].as_u64().unwrap();
+        let c = s.project.sheets[0].items.iter().find(|i| i.id == coppercraft_model::Id(id)).unwrap();
+        let coppercraft_model::sch::Kind::Component(c) = &c.kind else { panic!("not a component") };
+        let ds = c.params.iter().find(|p| p.name.eq_ignore_ascii_case("Datasheet")).map(|p| p.value.as_str());
+        assert_eq!(ds, Some("mine.pdf"), "{:?}", c.params);
+    }
 }
 
 
-fn a_has_datasheet(part: &coppercraft_parts::Part) -> bool {
-    part.params.iter().any(|p| p.name.eq_ignore_ascii_case("Datasheet") && !p.value.is_empty())
+fn has_datasheet(ps: &[Param]) -> bool {
+    ps.iter().any(|p| p.name.eq_ignore_ascii_case("Datasheet") && !p.value.is_empty())
 }
 
 #[cfg(test)]

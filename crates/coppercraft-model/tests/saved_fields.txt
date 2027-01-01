@@ -135,6 +135,7 @@ DimKind::Linear
 DimKind::Ordinate
 DimKind::Radial
 DimUnit rename_all=snake_case
+DimUnit::Cm
 DimUnit::In
 DimUnit::Mil
 DimUnit::Mm
@@ -832,6 +833,7 @@ sch::Kind::SheetSymbol.0:SheetSymbol
 sch::Kind::SignalHarness
 sch::Kind::SignalHarness.name:String skip_serializing_if=String::is_empty
 sch::Kind::SignalHarness.points:Vec<Point>
+sch::Kind::SignalHarness.width:Option<LineWidth> skip_serializing_if=Option::is_none
 sch::Kind::Text
 sch::Kind::Text.0:Text
 sch::Kind::TextFrame

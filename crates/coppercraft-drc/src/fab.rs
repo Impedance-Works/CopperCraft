@@ -218,11 +218,14 @@ pub(crate) fn at_edge(c: &Component) -> bool {
 pub(crate) fn courtyard(c: &Component) -> Option<Vec<Point>> {
     let mut r = Rect::EMPTY;
     for i in &c.footprint.items {
-        if let pcb::Kind::Track { layer, a, b, .. } = &i.kind
-            && layer.is_courtyard()
-        {
-            r.add(*a);
-            r.add(*b);
+        match &i.kind {
+            pcb::Kind::Track { layer, a, b, .. } if layer.is_courtyard() => {
+                r.add(*a);
+                r.add(*b);
+            }
+            pcb::Kind::Arc { layer, arc, .. } if layer.is_courtyard() => r = r.union(arc.bbox()),
+            pcb::Kind::Region { layer, polygon, .. } if layer.is_courtyard() => polygon.outline.iter().for_each(|p| r.add(*p)),
+            _ => {}
         }
     }
     if r.is_empty() {
@@ -537,6 +540,26 @@ mod tests {
         // Bottom-side parts do not collide with top-side ones.
         b.components[1].placement = coppercraft_model::geom::BoardPlacement { at: pt(mm(1.0), 0), rotation: 180.0, mirror: true };
         assert!(kinds(&b).is_empty());
+    }
+
+    #[test]
+    fn arc_and_region_courtyards_count_when_bodies_are_checked() {
+        let arc = Item { id: Id(9), origin: None, net: None, kind: pcb::Kind::Arc { layer: Layer::COURTYARD, arc: coppercraft_geom::Arc { centre: pt(0, 0), radius: mm(1.0), start: 0.0, sweep: 360.0 }, width: 50_000 } };
+        let mut b = Board::default();
+        b.components.push(part("U1", pt(0, 0), vec![arc.clone()]).into());
+        b.components.push(part("U2", pt(mm(1.5), 0), vec![arc]).into());
+        assert_eq!(kinds(&b), vec![Kind::ComponentClearance]);
+        let polygon = coppercraft_geom::Polygon { outline: square(pt(0, 0), mm(1.0)), holes: vec![] };
+        let region = |d: &str, at: Point| part(d, at, vec![Item { id: Id(9), origin: None, net: None, kind: pcb::Kind::Region { layer: Layer::COURTYARD, polygon: polygon.clone(), kind: RegionKind::Copper } }]);
+        let mut b = Board::default();
+        b.components.push(region("U1", pt(0, 0)).into());
+        b.components.push(region("U2", pt(mm(1.5), 0)).into());
+        assert_eq!(kinds(&b), vec![Kind::ComponentClearance]);
+        let o = square(pt(0, 0), mm(10.0));
+        b.outline = (0..4).map(|i| Edge::Line { a: o[i], b: o[(i + 1) % 4] }).collect();
+        b.components.truncate(1);
+        b.components[0].placement.at = pt(mm(9.5), 0);
+        assert_eq!(kinds(&b), vec![Kind::ComponentOffBoard]);
     }
 
     /// Rules with `CHECKBODIES=FALSE` compare what is drawn: a round courtyard is no square, and a

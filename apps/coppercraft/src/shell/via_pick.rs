@@ -22,11 +22,10 @@ pub fn net_colour(name: &str) -> Color32 {
     egui::ecolor::Hsva::new((h % 360) as f32 / 360.0, 0.7, 0.95, 1.0).into()
 }
 
-/// This frame's keys for a small list at the cursor, taken from the canvas: Up, Down, Enter, Esc
-/// and the list's own `extra` letters.
-pub(super) fn list_keys(ctx: &egui::Context, extra: &[(egui::Key, &'static str)]) -> Vec<&'static str> {
+/// This frame's keys for a small list at the cursor, taken from the canvas: Up, Down, Enter, Esc.
+pub(super) fn list_keys(ctx: &egui::Context) -> Vec<&'static str> {
     let own = [(egui::Key::ArrowUp, "Up"), (egui::Key::ArrowDown, "Down"), (egui::Key::Enter, "Enter"), (egui::Key::Escape, "Esc")];
-    own.iter().chain(extra).filter(|(k, _)| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, *k))).map(|(_, name)| *name).collect()
+    own.iter().filter(|(k, _)| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, *k))).map(|(_, name)| *name).collect()
 }
 
 /// The frame of a small list beside `at` on the canvas.
@@ -55,7 +54,9 @@ impl Shell {
     }
 
     fn via_put(&mut self, board: usize, at: Point, net: String) {
-        let p = json!({"board": board, "at": [at.x, at.y], "diameter": self.opts.via_diameter, "hole": self.opts.via_hole, "net": net});
+        // Only an empty field takes the default: mistyped text is refused by the command.
+        let size = |text: &str, default: i64| if text.trim().is_empty() { json!(default) } else { json!(text) };
+        let p = json!({"board": board, "at": [at.x, at.y], "diameter": size(&self.opts.via_diameter, 600_000), "hole": size(&self.opts.via_hole, 300_000), "net": net});
         self.engine_start("pcb.place.via", p);
     }
 
@@ -94,7 +95,7 @@ impl Shell {
         if self.align.via.is_none() {
             return false;
         }
-        for name in list_keys(ctx, &[]) {
+        for name in list_keys(ctx) {
             self.via_pick_key(name);
         }
         true
@@ -172,5 +173,23 @@ mod tests {
         assert!(s.via_pick_rows().is_none());
         assert_eq!(new(&s)[2], Some("VX1".to_string()));
         assert!(!s.via_pick_key("Down"));
+    }
+
+    #[test]
+    fn empty_diameter_and_hole_fields_use_the_preview_defaults() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|d| d.kind == super::super::DocKind::Pcb).expect("the new project has a board");
+        s.opts.via_diameter.clear();
+        s.opts.via_hole.clear();
+        let at = Point { x: 5_000_000, y: -20_000_000 };
+        s.via_place(0, at);
+        let b = &s.session.project.boards[0];
+        let via = b.items.iter().find_map(|i| if let pcb::Kind::Via(v) = &i.kind { Some(v) } else { None }).expect("the via is placed");
+        assert_eq!((via.at, via.diameter, via.hole), (at, 600_000, 300_000));
+        // A mistyped size is refused, not replaced by the default.
+        let before = vias(&s).len();
+        s.opts.via_diameter = "0.6 mmm".into();
+        s.via_place(0, Point { x: 8_000_000, y: -20_000_000 });
+        assert_eq!(vias(&s).len(), before);
     }
 }
