@@ -3,17 +3,22 @@
 //! 2.54 nm, and without what it has no place for.
 
 use crate::altium_merge::{Nets, Obj, Sides, board_pairs, hash, match_up, sheet_pairs};
+use crate::altium_saved::{one_list, only_used};
 use crate::commands::add_existing::each_id;
+use crate::commands::replace::{REPLACED, settle_in_file};
 use coppercraft_altium_import::{on_grid, writeback::there_and_back};
+use coppercraft_connect::channels::LINK;
 use coppercraft_model::expansion::Expansions;
-use coppercraft_model::pcb::{self, Board, NetId};
+use coppercraft_model::pcb::{self, Board};
 use coppercraft_model::sch::{self, Sheet};
+use coppercraft_model::variant::{PartRef, StoredVariant};
+use coppercraft_model::params::ParamText;
 use coppercraft_model::{Id, Param, Project, Shared, param};
 use coppercraft_vcs::{pcb_object, sch_object};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Where an object is and what it says, without how it looks.
 pub(crate) fn place(v: &impl Serialize, out: &mut Vec<Value>) {
@@ -115,7 +120,7 @@ pub fn find(ours: &Project, base: &Project, theirs: &Project, ids: &mut HashMap<
 /// The same but for what a trip through Altium's files changes: lengths move by a nanometre or two,
 /// also a coordinate at 0 when its part is turned, where any other small number is a count or a
 /// flag; and text in the plain stroke font comes back in it with Altium's spacing.
-fn near(a: &Value, b: &Value) -> bool {
+pub(crate) fn near(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Object(x), Value::Object(y)) => x.keys().chain(y.keys()).all(|k| {
             let (v, w) = (x.get(k).unwrap_or(&Value::Null), y.get(k).unwrap_or(&Value::Null));
@@ -135,14 +140,60 @@ fn near(a: &Value, b: &Value) -> bool {
     }
 }
 
-fn json(v: &impl Serialize) -> Value {
-    serde_json::to_value(v).unwrap_or_default()
+/// With each box from its lowest corner to its highest: one that was turned or mirrored here has
+/// others, Altium's files have these, and all draw the same.
+pub(crate) fn json(v: &impl Serialize) -> Value {
+    fn boxed(v: &mut Value) {
+        match v {
+            Value::Object(m) => {
+                m.values_mut().for_each(boxed);
+                if !["rect", "round_rect"].iter().any(|s| m.get("shape").is_some_and(|x| x == s)) && !["fill", "compile_mask"].iter().any(|t| m.get("type").is_some_and(|x| x == t)) {
+                    return;
+                }
+                for k in ["x", "y"] {
+                    let at = |c: &str| m.get(c)?.get(k)?.as_i64();
+                    if let (Some(a), Some(b)) = (at("a"), at("b")) {
+                        (m["a"][k], m["b"][k]) = (a.min(b).into(), a.max(b).into());
+                    }
+                }
+            }
+            Value::Array(a) => a.iter_mut().for_each(boxed),
+            _ => {}
+        }
+    }
+    let mut v = serde_json::to_value(v).unwrap_or_default();
+    boxed(&mut v);
+    v
+}
+
+/// A box with only its corners told the other way round is no change made in Altium: those of `base`.
+pub fn one_way_round(base: &Project, theirs: &mut Project) {
+    fn each<T: Clone + PartialEq + Serialize>(b: &[Shared<T>], t: &mut [Shared<T>], id: impl Fn(&T) -> Id) {
+        let was: HashMap<Id, &Shared<T>> = b.iter().map(|x| (id(x), x)).collect();
+        for t in t {
+            if let Some(b) = was.get(&id(t)) && *b != t && json(b) == json(t) {
+                *t = (*b).clone();
+            }
+        }
+    }
+    for t in &mut theirs.sheets {
+        if let Some(b) = base.sheets.iter().find(|b| b.id == t.id && *b != t) {
+            each(&b.items, &mut t.items, |i| i.id);
+        }
+    }
+    for t in &mut theirs.boards {
+        if let Some(b) = base.boards.iter().find(|b| b.id == t.id && *b != t) && b.nets == t.nets {
+            let t = &mut **t;
+            each(&b.items, &mut t.items, |i| i.id);
+            each(&b.components, &mut t.components, |c| c.id);
+        }
+    }
 }
 
 /// Without where it was read from, for a pour without its fill, which Altium works out itself (and
 /// for one of no net that keeps its copper, without the setting for islands, which says nothing), and
 /// for a covered via without its mask expansion: it has no opening, and Altium's files give it one.
-fn bare(i: &pcb::Item) -> pcb::Item {
+pub(crate) fn bare(i: &pcb::Item) -> pcb::Item {
     let mut i = pcb::Item { origin: None, ..i.clone() };
     let net = i.net;
     match &mut i.kind {
@@ -188,18 +239,19 @@ fn same_footprint(a: &pcb::Component, b: &pcb::Component) -> bool {
 }
 
 /// Whether `b`, from Altium's files, is the part `a`. A board file there has no parameters but the
-/// height, which is 0 for a part that has none here.
+/// height, which is 0 for a part that has none here; that a part was replaced here is not in them.
 fn same_part(a: &pcb::Component, b: &pcb::Component) -> bool {
     let height = |p: &Param| p.name == pcb::COMPONENT_HEIGHT;
     let no_params = b.params.iter().all(height);
     let no_height = !a.params.iter().any(height) && param(&b.params, pcb::COMPONENT_HEIGHT) == Some("0mil");
     let plain = |c: &pcb::Component| {
         let mut c = pcb::Component { origin: None, part: if a.part.is_empty() || b.part.is_empty() { String::new() } else { c.part.clone() }, ..c.clone() };
-        c.params.retain(|p| if height(p) { !no_height } else { !no_params });
+        c.params.retain(|p| p.name != REPLACED && if height(p) { !no_height } else { !no_params });
         // Altium has no order for them.
         c.params.sort_by(|a, b| a.name.cmp(&b.name));
-        // A part made here gets its unique id when it is written.
-        if a.unique_id.is_empty() || b.unique_id.is_empty() {
+        // A part made here gets its unique id when it is written, and one of a sheet used several
+        // times has a link in its place here.
+        if [a, b].iter().any(|c| c.unique_id.is_empty() || c.unique_id.starts_with(LINK)) {
             c.unique_id.clear();
         }
         c.footprint.items = c.footprint.items.iter().map(bare).collect();
@@ -212,11 +264,16 @@ fn same_part(a: &pcb::Component, b: &pcb::Component) -> bool {
 
 /// Whether `t`, from Altium's files, is the new item `o` of a sheet: as it is here, or as one of
 /// `written`, the items of that sheet as Altium's files have them.
-fn same_item(o: &sch::Item, t: &sch::Item, written: &[Shared<sch::Item>]) -> bool {
+pub(crate) fn same_item(o: &sch::Item, t: &sch::Item, written: &[Shared<sch::Item>]) -> bool {
     let plain = |i: &sch::Item| {
         let mut i = sch::Item { id: Id(0), origin: None, ..i.clone() };
-        if let (sch::Kind::Component(c), sch::Kind::Component(was)) = (&mut i.kind, &o.kind) && was.unique_id.is_empty() {
-            c.unique_id.clear();
+        if let (sch::Kind::Component(c), sch::Kind::Component(was)) = (&mut i.kind, &o.kind) {
+            c.params.retain(|p| p.name != REPLACED);
+            // Altium's files do not say which of our libraries a part is from.
+            c.attrs.library = Default::default();
+            if was.unique_id.is_empty() {
+                c.unique_id.clear();
+            }
         }
         json(&i)
     };
@@ -238,11 +295,33 @@ fn on_top(b: &Value, o: &Value, t: &Value) -> Value {
         _ if near(b, t) => o.clone(),
         (Value::Object(b), Value::Object(o), Value::Object(t)) => {
             let of = |m: &serde_json::Map<String, Value>, k: &str| m.get(k).cloned().unwrap_or_default();
-            let keys: std::collections::BTreeSet<&String> = o.keys().chain(t.keys()).collect();
+            let keys: BTreeSet<&String> = o.keys().chain(t.keys()).collect();
             keys.into_iter().map(|k| (k.clone(), on_top(&of(b, k), &of(o, k), &of(t, k)))).filter(|(_, v)| !v.is_null()).collect()
         }
-        _ => t.clone(),
+        _ => {
+            // Of a list by name, one that Altium does not have and never had is only here.
+            let Some([b, o, t]) = by_name([b, o, t]) else { return t.clone() };
+            let of = |v: &Named, k: &Key| v.iter().find(|x| x.0 == *k).map_or(Value::Null, |x| x.1.clone());
+            let mut out: Vec<Value> = t.iter().map(|(k, t)| on_top(&of(&b, k), &of(&o, k), t)).filter(|v| !v.is_null()).collect();
+            out.extend(o.iter().filter(|(k, _)| ![&b, &t].iter().any(|v| v.iter().any(|x| x.0 == *k))).map(|x| x.1.clone()));
+            out.into()
+        }
     }
+}
+
+/// `b` with what `o` and `t` both have now, the same way: that is no change of one of them only.
+fn agreed(b: &Value, o: &Value, t: &Value) -> Value {
+    if near(o, t) {
+        return o.clone();
+    }
+    if let (Value::Object(m), Value::Object(_), Value::Object(_)) = (b, o, t) {
+        let keys: BTreeSet<&String> = m.keys().chain(o.as_object().into_iter().chain(t.as_object()).flat_map(|m| m.keys())).collect();
+        return keys.into_iter().map(|k| (k.clone(), agreed(&b[k], &o[k], &t[k]))).filter(|(_, v)| !v.is_null()).collect();
+    }
+    let Some([was, o, t]) = by_name([b, o, t]) else { return b.clone() };
+    let of = |v: &Named, k: &Key| v.iter().find(|x| x.0 == *k).map_or(Value::Null, |x| x.1.clone());
+    let new = o.iter().filter(|x| !was.iter().any(|b| b.0 == x.0));
+    was.iter().chain(new).map(|(k, _)| agreed(&of(&was, k), &of(&o, k), &of(&t, k))).filter(|v| !v.is_null()).collect()
 }
 
 /// Altium has one comment for a part: one with a Value and no Comment of its own is written with
@@ -329,6 +408,38 @@ pub(crate) fn written_values(quiet: &mut Project, since: &[(Id, String)]) {
     }
 }
 
+/// The texts of a part that says nothing of where they are stand around what is seen of it, so a
+/// pin that was hidden when it was sent has moved them. Where they are now for `ours` is where they
+/// were in `base` then, and in `theirs` if nobody moved them there.
+fn usual_places<'a>(base: &mut [Shared<sch::Item>], ours: &[Shared<sch::Item>], theirs: &mut [Shared<sch::Item>], written: impl Fn() -> &'a [Shared<sch::Item>]) {
+    fn shown(i: &mut sch::Item) -> Option<&mut Vec<ParamText>> {
+        if let sch::Kind::Component(c) = &mut i.kind { c.shown.as_mut() } else { None }
+    }
+    let of = |v: &[Shared<sch::Item>]| -> HashMap<Id, usize> { v.iter().enumerate().map(|(k, i)| (i.id, k)).collect() };
+    let (here, there) = (of(ours), of(theirs));
+    // What was written has ids of its own.
+    let one = |c: &sch::Component| (c.designator.clone(), c.part, c.placement.at);
+    for b in base.iter_mut() {
+        let Some(o) = here.get(&b.id).map(|k| &ours[*k]).filter(|o| *o != b) else { continue };
+        let (sch::Kind::Component(oc), sch::Kind::Component(bc)) = (&o.kind, &b.kind) else { continue };
+        let hidden = |c: &sch::Component| c.symbol.pins.iter().filter(|p| p.hidden).map(|p| p.number.clone()).collect::<BTreeSet<_>>();
+        let t = there.get(&b.id).copied();
+        let same_pins = hidden(oc) == hidden(bc) && t.is_none_or(|k| matches!(&theirs[k].kind, sch::Kind::Component(tc) if hidden(tc) == hidden(oc)));
+        let (None, Some(was), false) = (&oc.shown, bc.shown.clone(), same_pins) else { continue };
+        let Some(mut now) = written().iter().find(|w| matches!(&w.kind, sch::Kind::Component(w) if one(w) == one(oc))).map(|w| (**w).clone()) else { continue };
+        let Some(now) = shown(&mut now) else { continue };
+        let names = |l: &[ParamText]| l.iter().map(|x| (x.name.clone(), x.show_name, x.size)).collect::<Vec<_>>();
+        if names(now) != names(&was) {
+            continue;
+        }
+        for i in [Some(&mut *b), t.map(|k| &mut theirs[k])].into_iter().flatten() {
+            if let Some(l) = shown(i).filter(|l| **l == was) {
+                l.clone_from(now);
+            }
+        }
+    }
+}
+
 /// Where both changed an object of `base`, or both have a new one, and it is the same: `theirs`
 /// gets ours. One that only the trip through the files changed there gets the one of `base`, and
 /// one that only the trip changed here is as if it was not changed here: Altium's change goes on
@@ -341,6 +452,17 @@ fn objects<T: Clone + PartialEq + Serialize + DeserializeOwned>(base: &mut [Shar
         let i = id(t);
         let b = at.get(&i).map(|k| &mut base[*k]);
         let Some(o) = ours.get(&i).filter(|o| *o != t && b.as_ref().is_none_or(|b| *b != *o && *b != t)) else { continue };
+        // Both can have a part of their changes the same.
+        let part = |b: &Shared<T>| serde_json::from_value::<T>(agreed(&json(&**b), &json(&**o), &json(&**t))).ok().filter(|n| *n != **b);
+        let b = match b {
+            Some(b) if !twin(o, t) && !same(b, t) && !twin(o, b) => {
+                if let Some(n) = part(b) {
+                    *b = n.into();
+                }
+                Some(b)
+            }
+            b => b,
+        };
         match b {
             _ if twin(o, t) => *t = o.clone(),
             Some(b) if same(b, t) => *t = b.clone(),
@@ -356,36 +478,44 @@ fn objects<T: Clone + PartialEq + Serialize + DeserializeOwned>(base: &mut [Shar
 }
 
 /// As [`objects`], for the settings of a sheet or board: field by field, and in a list of named
-/// things (rules, classes, pairs) name by name.
-fn settings<T: Serialize + DeserializeOwned>(base: &T, ours: &T, theirs: T) -> T {
-    let (b, o, mut t) = (json(base), json(ours), json(&theirs));
-    // What stands for `t` when both changed it, and it is the same or only the trip changed it.
-    let settled = |b: Option<&Value>, o: &Value, t: &Value| {
-        let both = b != Some(o) && b != Some(t) && o != t;
-        if both && near(o, t) { Some(o.clone()) } else { b.filter(|b| both && near(b, t)).cloned() }
-    };
-    let named = |v: &Value, n: &Value| v.as_array()?.iter().find(|x| x["name"] == *n && n.is_string()).cloned();
+/// things (rules, classes, pairs) name by name. Gives those of the base and of `theirs`.
+fn settings<T: Serialize + DeserializeOwned>(base: T, ours: &T, theirs: T) -> (T, T) {
+    let (mut b, mut o, mut t) = (json(&base), json(ours), json(&theirs));
+    // When both changed it, and it is the same or only the trip changed it on one side.
+    fn settle(b: Option<&mut Value>, o: &Value, t: &mut Value) -> bool {
+        match b {
+            Some(b) if *b == *o || *b == *t || *o == *t => return false,
+            _ if near(o, t) => *t = o.clone(),
+            Some(b) if near(b, t) => *t = b.clone(),
+            Some(b) if near(b, o) => *b = o.clone(),
+            _ => return false,
+        }
+        true
+    }
+    fn named<'a>(v: &'a mut Value, n: &Value) -> Option<&'a mut Value> {
+        v.as_array_mut()?.iter_mut().find(|x| x["name"] == *n && n.is_string())
+    }
     for (k, t) in t.as_object_mut().into_iter().flatten() {
-        let Some(o) = o.get(k) else { continue };
-        if let Some(v) = settled(b.get(k), o, t) {
-            *t = v;
-        } else if let Some(v) = t.as_array_mut() {
-            for t in v {
-                let old = b.get(k).and_then(|b| named(b, &t["name"]));
-                if let Some(v) = named(o, &t["name"]).and_then(|o| settled(old.as_ref(), &o, t)) {
-                    *t = v;
-                }
+        let Some(o) = o.get_mut(k) else { continue };
+        let mut b = b.get_mut(k);
+        if settle(b.as_deref_mut(), o, t) {
+            continue;
+        }
+        for t in t.as_array_mut().into_iter().flatten() {
+            let name = t["name"].clone();
+            if let Some(o) = named(o, &name) {
+                settle(b.as_deref_mut().and_then(|b| named(b, &name)), o, t);
             }
         }
     }
-    serde_json::from_value(t).unwrap_or(theirs)
+    (serde_json::from_value(b).unwrap_or(base), serde_json::from_value(t).unwrap_or(theirs))
 }
 
 /// `base` and `theirs` for putting the changes of both sides together. What was done on both, the
 /// same way, is in `theirs` as it is here, and a document that is new on both has an empty one to
 /// start from. With the ids of the new objects that both have and that are not the same.
 pub fn settle(s: &Sides) -> (Project, Project, Vec<Id>) {
-    let (mut base, theirs, differ) = settled(&s.base, &s.ours, &s.theirs);
+    let (mut base, theirs, differ) = settled(&s.base, &s.ours, &s.theirs, true);
     // What Altium removed was not changed here when only the trip changed it.
     for b in &mut base.sheets {
         let Some(q) = s.quiet.sheets.iter().find(|q| q.id == b.id) else { continue };
@@ -410,6 +540,103 @@ pub fn settle(s: &Sides) -> (Project, Project, Vec<Id>) {
     (base, theirs, differ)
 }
 
+/// Give the parts of `p` that the last export drew what the files have of them: their symbols are
+/// from the library here, and beside theirs would be an edit for good. Only what is as it was at
+/// that export, and what the export could write: all else stays as it is here. Such a part that was
+/// put in the place of another is one of the files' own from now on.
+pub fn as_in_the_files(p: &mut Project, s: &Sides) {
+    for sheet in &mut p.sheets {
+        let id = sheet.id;
+        let of = |p: &Project| -> HashMap<Id, sch::Component> {
+            let items = p.sheets.iter().find(|x| x.id == id).into_iter().flat_map(|x| &x.items).filter(|i| s.drawn.contains_key(&i.id));
+            items.filter_map(|i| if let sch::Kind::Component(c) = &i.kind { Some((i.id, c.clone())) } else { None }).collect()
+        };
+        let (wrote, there) = (of(&s.base), of(&s.theirs));
+        for k in (0..sheet.items.len()).filter(|&k| there.contains_key(&sheet.items[k].id)).collect::<Vec<_>>() {
+            let id = sheet.items[k].id;
+            let (Some(h), Some(e), sch::Kind::Component(c)) = (s.drawn.get(&id), wrote.get(&id), &mut sheet.items[k].kind) else { continue };
+            if let Ok(new) = serde_json::from_value::<sch::Component>(as_drawn([&json(h), &json(e), &json(c), &json(&there[&id])])) {
+                *c = sch::Component { placement: c.placement, ..new };
+            }
+            if c.lib_ref == h.lib_ref {
+                settle_in_file(&mut c.params, &h.params);
+            }
+        }
+    }
+}
+
+/// Of one thing in a part: as it was `h`ere at the export, as that `e`xport wrote it, as it is now
+/// with the changes of both sides (`m`), and as i`t` is in the files. See [`as_in_the_files`].
+fn as_drawn([h, e, m, t]: [&Value; 4]) -> Value {
+    if let (Value::Object(_), Value::Object(_), Value::Object(mm), Value::Object(tt)) = (h, e, m, t) {
+        // The colours of the shapes go by their numbers.
+        let drawn = ["shapes", "styles"].iter().all(|k| m[k] == h[k] && written(&h[k], &e[k]));
+        let keys: BTreeSet<&String> = mm.keys().chain(tt.keys()).collect();
+        let one = |k: &String| match k.as_str() {
+            "shapes" | "styles" => if drawn { &t[k] } else { &m[k] }.clone(),
+            // The unit of a pin that is in all of them, of which the part has one.
+            "part" if h[k] == 0 && m[k] == 0 => t[k].clone(),
+            _ => as_drawn([&h[k], &e[k], &m[k], &t[k]]),
+        };
+        return keys.into_iter().map(|k| (k.clone(), one(k))).filter(|(_, v)| !v.is_null()).collect();
+    }
+    if let Some([h, e, m, t]) = by_name([h, e, m, t]) {
+        let of = |v: &Named, k: &Key| v.iter().find(|x| x.0 == *k).map_or(Value::Null, |x| x.1.clone());
+        let mut out: Vec<Value> = t.iter().map(|(k, t)| as_drawn([&of(&h, k), &of(&e, k), &of(&m, k), t])).filter(|v| !v.is_null()).collect();
+        out.extend(m.iter().filter(|(k, _)| !t.iter().any(|x| x.0 == *k)).map(|x| x.1.clone()));
+        return out.into();
+    }
+    if m == h && written(h, e) { t } else { m }.clone()
+}
+
+/// Whether an export wrote `h` as it was: `e` says the same, or something where `h` left it open.
+pub(crate) fn written(h: &Value, e: &Value) -> bool {
+    match (h, e) {
+        (Value::Null, _) => true,
+        (Value::Bool(false), Value::Null) => true,
+        (Value::Object(x), _) if x.values().all(|v| written(v, &Value::Null)) => true,
+        (Value::Object(x), Value::Object(_)) => {
+            // A box is the same from any two of its corners.
+            let corners = |v: &Value, k: &str| [v["a"][k].as_i64(), v["b"][k].as_i64()];
+            let same_box = ["x", "y"].iter().all(|k| {
+                let [mut p, mut q] = [corners(h, k), corners(e, k)];
+                p.sort();
+                q.sort();
+                p[0].is_some() && p.iter().zip(&q).all(|(p, q)| near(&json(p), &json(q)))
+            });
+            x.iter().all(|(k, h)| match k.as_str() {
+                "a" | "b" if same_box => true,
+                "part" if *h == 0 => true,
+                // Altium has whole points only.
+                "size" => h.as_f64().zip(e[k].as_f64()).is_some_and(|(h, e)| (h - e).abs() <= 127_000.0),
+                _ => written(h, &e[k]),
+            })
+        }
+        (Value::Array(x), Value::Array(y)) if x.len() == y.len() => x.iter().zip(y).all(|(h, e)| written(h, e)),
+        (Value::Array(x), _) => x.is_empty(),
+        _ => h.as_str() == Some("") || near(h, e),
+    }
+}
+
+/// A pin by its number or another thing by its name, with how many of that were before it.
+pub(crate) type Key = (String, usize);
+pub(crate) type Named<'a> = Vec<(Key, &'a Value)>;
+
+/// Lists of things with a name or number, by that. None when any of them has something else.
+pub(crate) fn by_name<const N: usize>(lists: [&Value; N]) -> Option<[Named<'_>; N]> {
+    let mut out = [const { vec![] }; N];
+    for (v, out) in lists.iter().zip(&mut out) {
+        let mut uses: HashMap<&str, usize> = HashMap::new();
+        for x in v.as_array().map(|a| &a[..]).or(v.is_null().then_some(&[]))? {
+            let name = x["number"].as_str().or(x["name"].as_str())?;
+            let n = uses.entry(name).or_default();
+            out.push(((name.to_string(), *n), x));
+            *n += 1;
+        }
+    }
+    lists.iter().any(|v| !v.is_null()).then_some(out)
+}
+
 /// Those of `base` that `theirs` does not have are as in `quiet`.
 fn removed<T: Clone>(base: &mut [Shared<T>], quiet: &[Shared<T>], theirs: &[Shared<T>], id: impl Fn(&T) -> Id) {
     let there: HashSet<Id> = theirs.iter().map(|x| id(x)).collect();
@@ -426,10 +653,69 @@ pub fn quiet(base: &Project, ours: &Project) -> Project {
     // Beside empty documents everything is new on both sides.
     let sheets = base.sheets.iter().map(|s| Sheet { id: s.id, ..Default::default() }.into()).collect();
     let boards = base.boards.iter().map(|b| Board { id: b.id, ..Default::default() }.into()).collect();
-    settled(&Project { sheets, boards, ..Default::default() }, ours, base).1
+    let mut out = settled(&Project { sheets, boards, ..Default::default() }, ours, base, false).1;
+    let gone = gone(ours);
+    for b in &mut out.boards {
+        let Some(o) = ours.boards.iter().find(|o| o.id == b.id) else { continue };
+        for c in &mut b.components {
+            if let Some(o) = o.components.iter().find(|o| o.id == c.id && o.part != c.part) && gone(&o.part) && gone(&c.part) {
+                called(&mut out.variants, &c.part, &o.part);
+                c.part.clone_from(&o.part);
+            }
+        }
+    }
+    out
 }
 
-fn settled(base: &Project, ours: &Project, theirs: &Project) -> (Project, Project, Vec<Id>) {
+/// What the variants say of the part `was` is said of `now`, which is the same part.
+fn called(variants: &mut [StoredVariant], was: &str, now: &str) {
+    for r in variants.iter_mut().flat_map(|v| v.not_fitted.iter_mut().chain(v.overrides.iter_mut().map(|(r, _)| r))) {
+        if let PartRef::Part { part, .. } = r && part == was {
+            *part = now.to_string();
+        }
+    }
+}
+
+/// Whether the way to a part goes through something that `p` has not on its sheets.
+fn gone(p: &Project) -> impl Fn(&str) -> bool {
+    let here: HashSet<u64> = p.sheets.iter().flat_map(|s| &s.items).map(|i| i.id.0).collect();
+    move |part| part.split('/').filter_map(|i| i.split(':').next()?.parse().ok()).any(|i: u64| !here.contains(&i))
+}
+
+/// A board part of which one side changed parameters and the other the rest: both changes in one.
+/// None when both changed one thing.
+fn apart(b: &pcb::Component, o: &pcb::Component, t: &pcb::Component) -> Option<pcb::Component> {
+    let rest = |c: &pcb::Component| pcb::Component { params: vec![], ..c.clone() };
+    let mut out = if same_part(&rest(b), &rest(t)) {
+        rest(o)
+    } else if same_part(&rest(b), &rest(o)) {
+        serde_json::from_value(on_top(&json(&rest(b)), &json(&rest(o)), &json(&rest(t)))).ok()?
+    } else {
+        return None;
+    };
+    out.params.extend(o.params.iter().filter(|p| p.name == REPLACED).cloned());
+    let has = |c: &pcb::Component, n: &str| c.params.iter().find(|p| p.name == n).cloned();
+    let mut names: Vec<&String> = vec![];
+    for p in o.params.iter().chain(&t.params).filter(|p| p.name != REPLACED) {
+        if names.contains(&&p.name) {
+            continue;
+        }
+        names.push(&p.name);
+        let [b, o, t] = [b, o, t].map(|c| has(c, &p.name));
+        if b != o && b != t && o != t {
+            return None;
+        }
+        out.params.extend(if b == o { t } else { o });
+    }
+    Some(out)
+}
+
+fn locked(i: &sch::Item) -> bool {
+    matches!(&i.kind, sch::Kind::Component(c) if c.attrs.locked)
+}
+
+/// `lock`: whether a lock is the same without it, as Altium's sheets hold none.
+fn settled(base: &Project, ours: &Project, theirs: &Project, lock: bool) -> (Project, Project, Vec<Id>) {
     let (mut base, mut theirs, mut differ) = (base.clone(), theirs.clone(), vec![]);
     for t in &mut theirs.sheets {
         let Some(o) = ours.sheets.iter().find(|o| o.id == t.id && *o != t) else { continue };
@@ -447,10 +733,13 @@ fn settled(base: &Project, ours: &Project, theirs: &Project) -> (Project, Projec
         let written = std::cell::OnceCell::new();
         let written = || &written.get_or_init(|| there_and_back(ours, o).map_or(vec![], |s| s.items))[..];
         let mut was = b.items.clone();
-        objects(&mut was, &o.items, &mut items, |i| i.id, |x, y| near(&plain(x), &plain(y)), |o, t| same_item(o, t, written()), &mut differ);
-        *t = Sheet { items, ..settings(&head(b), &head(o), head(t)) }.into();
-        base.sheets[k] = Sheet { items: was, ..(**b).clone() }.into();
+        usual_places(&mut was, &o.items, &mut items, written);
+        objects(&mut was, &o.items, &mut items, |i| i.id, |x, y| near(&plain(x), &plain(y)), |o, t| (lock || locked(o) == locked(t)) && same_item(o, t, written()), &mut differ);
+        let (b, new) = settings(head(b), &head(o), head(t));
+        *t = Sheet { items, ..new }.into();
+        base.sheets[k] = Sheet { items: was, ..b }.into();
     }
+    let gone = gone(ours);
     for t in &mut theirs.boards {
         let Some(o) = ours.boards.iter().find(|o| o.id == t.id && *o != t) else { continue };
         let k = base.boards.iter().position(|b| b.id == t.id).unwrap_or_else(|| {
@@ -461,27 +750,46 @@ fn settled(base: &Project, ours: &Project, theirs: &Project) -> (Project, Projec
         if b == o || b == t {
             continue;
         }
-        // With the nets numbered as in `theirs`. One it does not have gets a number of its own.
-        let as_theirs = |b: &Board, own: u32| {
-            let to: Vec<NetId> = b.nets.iter().zip(own..).map(|(n, k)| t.net(&n.name).unwrap_or(NetId(k))).collect();
-            let mut b = b.clone();
-            b.each_net(|n| *n = n.and_then(|n| to.get(n.0 as usize).copied()));
-            b
-        };
-        let names = b.nets.clone();
+        // All three with one list of nets: a net that `theirs` does not have is still the same one in
+        // the other two.
+        let (mut names, mut nets) = (b.nets.clone(), t.nets.clone());
         let half = half_covered(o);
-        let (mut b, o) = (as_theirs(b, 1 << 30), as_theirs(o, 1 << 31));
+        let (mut b, mut o) = ((**b).clone(), (**o).clone());
+        one_list(&mut b, &mut nets);
+        one_list(&mut o, &mut nets);
         let head = |b: &Board| Board { items: vec![], shelved: vec![], components: vec![], ..b.clone() };
         let same = |x: &pcb::Item, y: &pcb::Item| near(&json(&bare(x)), &json(&bare(y)));
         let (mut items, mut shelved, mut components) = (t.items.clone(), t.shelved.clone(), t.components.clone());
         let twin = |x: &pcb::Item, y: &pcb::Item| same(x, y) || half.get(&x.id).is_some_and(|h| same(&pcb::Item { net: x.net, ..h.clone() }, y));
         objects(&mut b.items, &o.items, &mut items, |i| i.id, same, twin, &mut differ);
         objects(&mut b.shelved, &o.shelved, &mut shelved, |i| i.id, same, same, &mut differ);
+        // The way to a part goes on being told by a sheet symbol that was deleted here, and in
+        // Altium's files that has another number.
+        for b in &mut b.components {
+            if let Some(o) = o.components.iter().find(|o| o.id == b.id && o.part != b.part) && gone(&o.part) && gone(&b.part) {
+                if let Some(t) = components.iter_mut().find(|t| t.id == b.id && t.part == b.part) {
+                    called(&mut theirs.variants, &t.part, &o.part);
+                    t.part.clone_from(&o.part);
+                }
+                called(&mut base.variants, &b.part, &o.part);
+                b.part.clone_from(&o.part);
+            }
+        }
         objects(&mut b.components, &o.components, &mut components, |c| c.id, same_part, same_part, &mut differ);
-        let new = Board { items, shelved, components, nets: t.nets.clone(), ..settings(&head(&b), &head(&o), head(t)) };
+        for t in &mut components {
+            let own = o.components.iter().find(|o| o.id == t.id);
+            if let (Some(o), Some(b)) = (own, b.components.iter_mut().find(|b| b.id == t.id)) && *b != *t && *b != *o && let Some(both) = apart(b, o, t) {
+                (*b, *t) = (o.clone(), both.into());
+            }
+        }
+        let (was, new) = settings(head(&b), &head(&o), head(t));
+        let mut new = Board { items, shelved, components, nets: nets.clone(), ..new };
+        only_used(&mut new, &t.nets.iter().map(|n| n.name.clone()).collect());
+        b = Board { items: b.items, shelved: b.shelved, components: b.components, nets, ..was };
+        only_used(&mut b, &names.iter().map(|n| n.name.clone()).collect());
         // The base in its own numbers again.
-        let own: HashMap<NetId, NetId> = (0..names.len() as u32).rev().zip(names.iter().rev()).map(|(k, n)| (t.net(&n.name).unwrap_or(NetId((1 << 30) + k)), NetId(k))).collect();
-        b.each_net(|n| *n = n.and_then(|n| own.get(&n).copied()));
+        one_list(&mut b, &mut names);
+        b.nets = names;
         base.boards[k] = b.into();
         *t = new.into();
     }

@@ -24,6 +24,8 @@ pub(crate) struct Lane<'a> {
     pub nets: [NetId; 2],
     pub skip: &'a dyn Fn(&Ob) -> bool,
     pub walls: &'a [Wall],
+    /// How far the straight pieces an arc is checked as may fall inside it.
+    pub sag: Coord,
 }
 
 impl<'a> Lane<'a> {
@@ -45,7 +47,8 @@ impl<'a> Lane<'a> {
     /// True when both paths keep clear of everything and of each other. The first `done` segments
     /// of each are known to.
     pub fn clear(&self, paths: [&[Point]; 2], done: [usize; 2]) -> bool {
-        let with = |side: usize, path: &[Point]| self.walls.iter().cloned().chain(self.wall(side, path)).collect::<Vec<_>>();
+        // The two are concentric by construction: the straight pieces of their arcs may be that much nearer.
+        let with = |side: usize, path: &[Point]| self.walls.iter().cloned().chain(self.wide_wall(side, path, -self.sag)).collect::<Vec<_>>();
         let before = with(1, &paths[1][..paths[1].len().min(done[1] + 1)]);
         let all = with(0, paths[0]);
         let free = |i: usize, f: Field| paths[i].windows(2).skip(done[i]).all(|w| f.clear(w[0], w[1]));

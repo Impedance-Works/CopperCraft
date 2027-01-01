@@ -457,10 +457,10 @@ impl Session {
         let mut i = 0;
         self.library.parts.retain(|p| {
             i += 1;
-            i <= base || p.id != part.id
+            i <= base || !p.id.eq_ignore_ascii_case(&part.id)
         });
         self.pinned.retain(|k, _| !k.eq_ignore_ascii_case(&part.id));
-        if !self.project_parts.contains(&part.id) {
+        if !self.project_parts.iter().any(|p| p.eq_ignore_ascii_case(&part.id)) {
             self.project_parts.push(part.id.clone());
         }
         self.library.parts.push(part);
@@ -495,8 +495,11 @@ impl Session {
     /// Record `name` on the components that have no library yet and use its parts now, as those
     /// of an older project do: they then follow it when it moves to another commit.
     pub fn record_library_source(&mut self, name: &str) {
-        let used: std::collections::HashSet<String> = self.pinned.iter().filter(|(_, (from, _))| from == name).map(|(id, _)| id.clone()).collect();
-        self.record_source(name, |c| c.attrs.library.is_empty() && used.contains(&c.lib_ref));
+        let used: std::collections::HashSet<String> = self.pinned.iter().filter(|(_, (from, _))| from == name).map(|(id, _)| id.to_ascii_lowercase()).collect();
+        self.record_source(name, |c| {
+            c.attrs.library.is_empty()
+                && (used.contains(&c.lib_ref.to_ascii_lowercase()) || footprints::chosen_id(c).is_some_and(|f| used.contains(&f.to_ascii_lowercase())))
+        });
     }
 
     fn record_source(&mut self, source: &str, which: impl Fn(&coppercraft_model::sch::Component) -> bool) {
@@ -535,9 +538,9 @@ impl Session {
 
     /// Where a library part comes from, for the Components panel: "Project", a pinned library's name, or "Built-in".
     pub fn part_source(&self, id: &str) -> String {
-        if self.project_parts.iter().any(|p| p == id) {
+        if self.project_parts.iter().any(|p| p.eq_ignore_ascii_case(id)) {
             "Project".into()
-        } else if let Some((lib, _)) = self.pinned.get(id) {
+        } else if let Some((lib, _)) = self.pinned.iter().find(|(k, _)| k.eq_ignore_ascii_case(id)).map(|(_, v)| v) {
             lib.clone()
         } else {
             "Built-in".into()
@@ -623,7 +626,7 @@ impl Session {
         // Had from the file even when it is the built-in the program already holds. One used
         // from a linked library instead is not, so a save keeps it in the file.
         let had = (own.to_path_buf(), p.id.to_ascii_lowercase());
-        let Some(name) = self.pinned.get(&p.id).map(|(name, _)| name.clone()) else {
+        let Some(name) = self.pinned.iter().find(|(id, _)| id.eq_ignore_ascii_case(&p.id)).map(|(_, (name, _))| name.clone()) else {
             self.seen_parts.insert(had);
             if !builtin.contains(&p) {
                 self.add_project_part(p);
