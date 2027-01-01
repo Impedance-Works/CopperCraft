@@ -21,6 +21,7 @@ impl Shell {
         self.opts.preview_plain = plain;
         if d == Point::ZERO {
             (self.drag_view, self.opts.drag_refused, self.opts.drag_feedback) = (None, None, None);
+            self.drag_partner.clear();
             return;
         }
         let (cmd, params) = self.drag_command(d);
@@ -29,6 +30,15 @@ impl Shell {
         drop(timed);
         match shown {
             Ok((p, result)) => {
+                let pair = result.get("pair").and_then(Value::as_str);
+                self.drag_partner = if let ("pcb.drag", Some(name), Some(board)) = (cmd, pair, self.board_index()) {
+                    match (self.session.project.boards.get(board).map(|b| &**b), p.boards.get(board).map(|b| &**b)) {
+                        (Some(before), Some(after)) => super::super::live_pair::dragged_partners(board, name, before, after, &self.session.selection, d),
+                        _ => vec![],
+                    }
+                } else {
+                    vec![]
+                };
                 (self.drag_view, self.opts.drag_refused) = (Some((d, p)), None);
                 self.opts.drag_feedback = (cmd == "pcb.drag").then(|| super::drag::LengthFeedback::from_result(&result)).flatten();
             }
@@ -112,7 +122,8 @@ impl Shell {
         if let Some(index) = board {
             let stroke = Stroke::new(1.5, view::palette().selected());
             let grips = self.poly_shown();
-            view::board_selected(p, xf, index, project, selection.iter().filter(|s| Some(**s) != grips), stroke, 40);
+            let partner = self.drag_view.is_some().then_some(&self.drag_partner[..]).unwrap_or(&[]);
+            view::board_selected(p, xf, index, project, selection.iter().filter(|s| Some(**s) != grips).chain(partner), stroke, 40);
             view::board_selected(p, xf, index, project, &self.cross.whole, stroke, 15);
             if let Some(b) = project.boards.get(index).filter(|_| !selection.is_empty()) {
                 self.blocked.say_again(p, xf, b, &self.layers);

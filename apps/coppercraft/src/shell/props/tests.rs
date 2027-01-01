@@ -457,7 +457,7 @@ fn a_small_net_shows_its_length_in_the_first_frame() {
 fn a_length_for_an_older_choice_is_not_shown() {
     let (mut s, net, old_net) = net_board();
     let old_len = 9_876_000;
-    let key = super::net_len::Key { board: 0, net: old_net, edits: s.session.edits, project: s.session.project_replacement() };
+    let key = super::net_len::Key { board: 0, net: old_net, edits: s.session.edits, project: s.session.project_replacement(), drag: None };
     let held = s.net_len.hold(&egui::Context::default(), key);
     let pads = super::plural(2, "pad");
     pick(&mut s, &[2110]);

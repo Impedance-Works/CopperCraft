@@ -18,6 +18,8 @@ pub struct Key {
     pub net: NetId,
     pub edits: u64,
     pub project: u64,
+    /// The drag preview offset while one is held: the length must follow it too.
+    pub drag: Option<(Coord, Coord)>,
 }
 
 /// One length calculation at a time: a newer choice waits for the old one to end.

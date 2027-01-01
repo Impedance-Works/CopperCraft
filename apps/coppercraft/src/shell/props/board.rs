@@ -369,7 +369,8 @@ impl Shell {
 
     /// The view of a selection on a board.
     pub(super) fn board_view(&self, board: usize, sel: &[Sel]) -> Option<View> {
-        let b = self.session.project.boards.get(board)?;
+        let project = self.shown_project();
+        let b = project.boards.get(board)?;
         let last = b.stack.copper_count().max(2) as u8 - 1;
         let places = Places::new(b, sel);
         let one = sel.len() == 1;
@@ -441,13 +442,13 @@ impl Shell {
         }).collect();
         let mut v = View { groups, lists: self.board_lists(board), ..Default::default() };
         if let [s] = *sel {
-            self.one_on_board(&mut v, b, s, &places);
+            self.one_on_board(&mut v, project, b, s, &places);
         }
         Some(v)
     }
 
     /// The title, notes and folds of one object on a board.
-    fn one_on_board(&self, v: &mut View, b: &pcb::Board, s: Sel, places: &Places) {
+    fn one_on_board(&self, v: &mut View, project: &coppercraft_model::Project, b: &pcb::Board, s: Sel, places: &Places) {
         let len = |c: Coord| len_text(c, self.units_mm);
         let spaced = |c: Coord| super::spaced(c, self.units_mm);
         v.under = format!("On {}", b.name);
@@ -502,7 +503,8 @@ impl Shell {
                 if let (Some((n, name)), Kind::Track { .. } | Kind::Arc { .. } | Kind::Via(_)) = (net, &i.kind) {
                     let on = |i: &&pcb::Item| matches!(i.kind, Kind::Pad(_)) && net_of(i) == Some(n);
                     let pads = b.items.iter().map(|i| &**i).chain(b.components.iter().flat_map(|c| &c.footprint.items)).filter(on).count();
-                    let key = super::net_len::Key { board, net: n, edits: self.session.edits, project: self.session.project_replacement() };
+                    let drag = self.drag_view.as_ref().map(|v| (v.0.x, v.0.y));
+                    let key = super::net_len::Key { board, net: n, edits: self.session.edits, project: self.session.project_replacement(), drag };
                     v.extra = Extra::Net { key, name: name.into(), pads, length: None };
                 }
             }
@@ -519,9 +521,9 @@ impl Shell {
                 v.trust(coppercraft_model::param(&c.params, "Verified"));
             }
             Sel::Board { board, id } => {
-                let Some(a) = arrays::array(&self.session.project, board, id) else { return };
-                let child = panel::child(&self.session.project, a).map_or(a.child.clone(), |(_, b)| b.name.clone());
-                let r = panel::array_box(&self.session.project, a);
+                let Some(a) = arrays::array(project, board, id) else { return };
+                let child = panel::child(project, a).map_or(a.child.clone(), |(_, b)| b.name.clone());
+                let r = panel::array_box(project, a);
                 (v.title, v.under) = (arrays::TITLE.into(), format!("{child}, on {}", b.name));
                 v.groups[0].rows = arrays::fields(a, child, format!("{} x {}", len(r.width()), len(r.height())), self.units_mm);
                 v.foot = "The panel's rails, slots and tabs stay where they are: use Design > Panelization to lay them out again.".into();

@@ -517,6 +517,32 @@ mod drag_tests {
     }
 
     #[test]
+    fn dragging_one_half_of_a_pair_highlights_the_partner_and_shows_moved_numbers_in_properties() {
+        let nm = |v: f64| (v * 1e6).round() as i64;
+        let at = |x: f64, y: f64| pt(nm(x), nm(y));
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|doc| doc.kind == DocKind::Pcb).unwrap();
+        s.units_mm = true;
+        let board = s.board_index().unwrap();
+        s.session.run("pcb.outline.rect", json!({"board": board, "a": ["-20mm", "-20mm"], "b": ["20mm", "20mm"]})).unwrap();
+        let line = |s: &mut Shell, net: &str, points: &[(f64, f64)]| -> Vec<u64> {
+            let points: Vec<_> = points.iter().map(|&(x, y)| json!([nm(x), nm(y)])).collect();
+            s.session.run("pcb.place.line", json!({"board": board, "layer": 0, "points": points, "width": "0.2mm", "net": net})).unwrap()["ids"]
+                .as_array().unwrap().iter().map(|id| id.as_u64().unwrap()).collect()
+        };
+        let p = line(&mut s, "USB_P", &[(-12.0, -3.0), (-9.0, 0.0), (-7.0, 0.0), (-7.0, 0.9), (-3.0, 0.9), (-3.0, 0.0), (9.0, 0.0), (12.0, -3.0)]);
+        let n = line(&mut s, "USB_N", &[(-11.646, -3.353), (-8.793, -0.5), (-6.5, -0.5), (-6.5, 0.4), (-3.5, 0.4), (-3.5, -0.5), (8.793, -0.5), (11.646, -3.353)]);
+        s.session.run("edit.select", json!({"items": [Sel::Board { board, id: p[3] }]})).unwrap();
+        s.opts.ctrl = true;
+        let (from, to) = (at(-5.0, 0.9), at(-5.0, 1.4));
+        s.drag_begin(from, 100_000);
+        s.drag_preview(to);
+        assert_eq!(s.drag_partner, vec![Sel::Board { board, id: n[3] }], "the partner is drawn like the dragged track");
+        assert_eq!((s.prop("start_y").as_deref(), s.prop("end_y").as_deref()), (Some("1.4mm"), Some("1.4mm")), "Properties follows the preview");
+        s.drag_end(to);
+    }
+
+    #[test]
     fn drag_preview_of_an_ordinary_move_leaves_no_stale_length_readout() {
         let mut s = Shell::new(&egui::Context::default(), None);
         s.active = s.docs.iter().position(|doc| doc.kind == DocKind::Pcb).unwrap();

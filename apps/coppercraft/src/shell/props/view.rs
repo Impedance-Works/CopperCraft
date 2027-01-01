@@ -70,6 +70,8 @@ pub(super) struct Key {
     mm: bool,
     active: usize,
     selection: Vec<Sel>,
+    /// The drag preview offset while one is held, so its numbers follow the drag.
+    drag: Option<(Coord, Coord)>,
     /// The layer bar, whose names the rows use: a board still being opened has not filled it yet.
     layers: Vec<(coppercraft_model::pcb::Layer, &'static str)>,
 }
@@ -139,13 +141,14 @@ impl Shell {
     /// The view of the selection, worked out again only when it could have changed.
     fn view(&mut self) -> Option<Box<View>> {
         let (edits, project, mm, active) = (self.session.edits, self.session.project_replacement(), self.units_mm, self.active);
+        let drag = self.drag_view.as_ref().map(|v| (v.0.x, v.0.y));
         let layers: Vec<_> = self.layers.iter().map(|l| (l.id, l.name)).collect();
         let old = self.pn.props.take();
-        let same = |k: &Key| k.edits == edits && k.project == project && k.mm == mm && k.active == active && k.selection == self.session.selection && k.layers == layers;
+        let same = |k: &Key| k.edits == edits && k.project == project && k.mm == mm && k.active == active && k.selection == self.session.selection && k.drag == drag && k.layers == layers;
         if old.as_ref().is_some_and(|v| v.key.as_ref().is_some_and(same)) {
             return old;
         }
-        let key = Key { edits, project, mm, active, selection: self.session.selection.clone(), layers };
+        let key = Key { edits, project, mm, active, selection: self.session.selection.clone(), drag, layers };
         let mut v = match *key.selection.first()? {
             Sel::Sheet { .. } => self.sheet_view(&key.selection)?,
             s => self.board_view(s.board()?, &key.selection)?,
@@ -184,7 +187,8 @@ impl Shell {
         };
         match &mut v.extra {
             Extra::Net { key, length, .. } => {
-                *length = match self.session.project.boards.get(key.board) {
+                let shown = self.drag_view.as_ref().map_or(&self.session.project, |v| &v.1);
+                *length = match shown.boards.get(key.board) {
                     Some(b) => self.net_len.get(ui.ctx(), *key, b),
                     None => {
                         self.net_len.hide();

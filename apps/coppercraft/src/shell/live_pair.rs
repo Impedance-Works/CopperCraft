@@ -6,9 +6,10 @@ use super::Shell;
 use super::live_route::{CORNER_IDS, MODES};
 use super::size_pick::Size;
 use super::tools::{Click, Tool};
+use coppercraft_engine::Sel;
 use coppercraft_engine::commands::pcb_pair::Steering;
 use coppercraft_model::geom::{Coord, Point};
-use coppercraft_model::pcb::Layer;
+use coppercraft_model::pcb::{self, Layer};
 use coppercraft_route::{InteractivePair, PairProposal, PairStart, SteerOptions};
 use serde_json::{Value, json};
 
@@ -88,6 +89,53 @@ impl LivePair {
         let back = self.r.back();
         self.refresh();
         back
+    }
+}
+
+/// The other halves of a dragged differential pair: the items of the partner net that moved by
+/// the drag, so they can be drawn like the track that is held.
+pub(in crate::shell) fn dragged_partners(board: usize, name: &str, before: &pcb::Board, after: &pcb::Board, sel: &[Sel], d: Point) -> Vec<Sel> {
+    let pairs = coppercraft_model::pairs::diff_pairs(before);
+    let taken: std::collections::HashSet<u64> = sel.iter().filter_map(|s| match *s { Sel::Board { board: b, id } if b == board => Some(id), _ => None }).collect();
+    let now: std::collections::HashMap<u64, &pcb::Item> = after.items.iter().map(|i| (i.id.0, &**i)).collect();
+    let mut out = vec![];
+    for s in sel {
+        let Sel::Board { board: b, id } = *s else { continue };
+        if b != board {
+            continue;
+        }
+        let Some(item) = before.items.iter().find(|i| i.id.0 == id) else { continue };
+        let Some(net) = item.net else { continue };
+        let Some(p) = pairs.iter().find(|p| p.name == name && (p.pos == net || p.neg == net)) else { continue };
+        let other = if p.pos == net { p.neg } else { p.pos };
+        let offset = now.get(&id).copied().and_then(|to| moved_by(&item.kind, &to.kind)).unwrap_or(d);
+        for i in &before.items {
+            if i.net != Some(other) || taken.contains(&i.id.0) || out.contains(&i.id.0) {
+                continue;
+            }
+            let Some(to) = now.get(&i.id.0).copied() else { continue };
+            if shifted(&i.kind, &to.kind, offset) {
+                out.push(i.id.0);
+            }
+        }
+    }
+    out.sort_unstable();
+    out.into_iter().map(|id| Sel::Board { board, id }).collect()
+}
+
+fn moved_by(a: &pcb::Kind, b: &pcb::Kind) -> Option<Point> {
+    match (a, b) {
+        (pcb::Kind::Track { a: a0, b: a1, .. }, pcb::Kind::Track { a: b0, b: b1, .. }) if *b0 - *a0 == *b1 - *a1 => Some(*b0 - *a0),
+        (pcb::Kind::Arc { arc: x, .. }, pcb::Kind::Arc { arc: y, .. }) => Some(y.centre - x.centre),
+        _ => None,
+    }
+}
+
+fn shifted(a: &pcb::Kind, b: &pcb::Kind, d: Point) -> bool {
+    match (a, b) {
+        (pcb::Kind::Track { a: a0, b: a1, .. }, pcb::Kind::Track { a: b0, b: b1, .. }) => *b0 == *a0 + d && *b1 == *a1 + d,
+        (pcb::Kind::Arc { arc: x, .. }, pcb::Kind::Arc { arc: y, .. }) => y.centre == x.centre + d,
+        _ => false,
     }
 }
 

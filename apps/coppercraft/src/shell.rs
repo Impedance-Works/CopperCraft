@@ -449,6 +449,8 @@ pub struct Shell {
     drag: Option<coppercraft_model::geom::Point>,
     /// The drag's snapped offset and the project as it would be after it, for the live view.
     drag_view: Option<(coppercraft_model::geom::Point, coppercraft_model::Project)>,
+    /// The other halves of a dragged differential pair, drawn like the track that is held.
+    drag_partner: Vec<coppercraft_engine::Sel>,
     /// The active board, ready to draw; rebuilt when the design or the view filters change.
     board_cache: view::BoardCache,
     /// Panels with their copies stamped in, for 2D, the tiles and 3D.
@@ -619,6 +621,7 @@ impl Shell {
             tool_search: None,
             drag: None,
             drag_view: None,
+            drag_partner: Vec::new(),
             board_cache: view::BoardCache::default(),
             flats: Default::default(),
             board_pick_cache: Default::default(),
@@ -712,6 +715,11 @@ impl Shell {
     /// the empty page, so clicks and commands must leave it alone.
     pub(super) fn doc_open(&self) -> bool {
         !self.pn_none_open()
+    }
+
+    /// The project as it is drawn and shown in Properties: a drag's preview while one is held.
+    pub(in crate::shell) fn shown_project(&self) -> &coppercraft_model::Project {
+        self.drag_view.as_ref().map_or(&self.session.project, |v| &v.1)
     }
 
     /// Every menu item, tool and shortcut ends here.
