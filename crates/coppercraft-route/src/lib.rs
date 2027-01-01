@@ -40,6 +40,8 @@ mod pair_grid_tests;
 #[cfg(test)]
 mod pair_in_line_tests;
 #[cfg(test)]
+mod pair_straight_tests;
+#[cfg(test)]
 mod pair_tests;
 #[cfg(test)]
 mod pair_via_tests;
@@ -498,16 +500,8 @@ impl InteractiveRoute {
     /// Whether the head to `p` takes the second of its two one-bend paths: the one that turns
     /// less from the [`InteractiveRoute::heading`], or the other one after Space.
     pub fn bend_swapped(&self, p: Point) -> bool {
-        let second = self.heading().filter(|_| self.opts.straight_on).is_some_and(|h| {
-            let paths = search::corner_paths(self.anchor, p, self.opts.corner);
-            // The cosine of the turn into a path.
-            let turn = |path: &[Point]| {
-                let d = path[1] - path[0];
-                (h.x as f64 * d.x as f64 + h.y as f64 * d.y as f64) / (d.x as f64).hypot(d.y as f64)
-            };
-            paths.len() == 2 && turn(&paths[1]) > turn(&paths[0]) + 1.0
-        });
-        second != self.flip
+        let way = self.heading().filter(|_| self.opts.straight_on);
+        way.is_some_and(|h| search::second_is_straighter(h, self.anchor, p, self.opts.corner)) != self.flip
     }
 
     /// Swap which end of a one-bend head gets the bend (Space while routing), in every mode. It

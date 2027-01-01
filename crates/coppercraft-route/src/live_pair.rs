@@ -9,7 +9,7 @@ use crate::pair_lead::{Lead, Toward};
 use crate::pair_ends::{Miss, OwnEnd, ends_at, layer_title, mid, net_at, own_ends, pad_net};
 use crate::pair_steer::{CLICK, MOVE};
 use crate::pair_style::first_via;
-use crate::search::Piece;
+use crate::search::{self, Piece};
 use crate::{ArcSeg, Corner, InteractiveRoute, ItemRef, Mode, NewVia, Options, Pair, PairEnd, PairRules, Proposal, Pushed, Seg, Start, pairs};
 use coppercraft_drc::Info;
 use coppercraft_geom::{Coord, Point};
@@ -37,6 +37,9 @@ pub struct SteerOptions {
     pub arc_radius: Option<Coord>,
     /// A ground via beside each via of a layer change.
     pub ground_vias: bool,
+    /// Each leg after the first carries straight on from the last where it can, and a flip is for
+    /// the next corner only, as routing by mouse does.
+    pub straight_on: bool,
 }
 
 /// Where a pair starts.
@@ -400,6 +403,20 @@ impl InteractivePair {
         self.st.runs.iter().flat_map(middle).chain(middle(&self.head.run)).collect()
     }
 
+    /// The way the centreline runs into [`InteractivePair::anchor`], through a layer change too.
+    pub fn heading(&self) -> Option<Point> {
+        self.st.runs.iter().chain([&self.st.run]).rev().find_map(|r| {
+            let n = r.centre.len();
+            (n >= 2).then(|| r.centre[n - 1] - r.centre[n - 2])
+        })
+    }
+
+    /// Whether the head's one bend from `a` to `b` is the second way round.
+    pub(crate) fn bend_swapped(&self, a: Point, b: Point) -> bool {
+        let way = self.heading().filter(|_| self.opts.straight_on);
+        way.is_some_and(|h| search::second_is_straighter(h, a, b, self.opts.corner)) != self.r.flip
+    }
+
     /// Swap which end of a one-bend head gets the bend.
     pub fn flip_corner(&mut self) {
         self.r.flip = !self.r.flip;
@@ -447,6 +464,8 @@ impl InteractivePair {
         }
         self.undo.push(self.st.clone());
         self.keep(head);
+        // Space was for that piece: the next one carries straight on again.
+        self.r.flip &= !self.opts.straight_on;
         true
     }
 
