@@ -210,6 +210,9 @@ cmd!(PARAMETER_SET, "sch.place.directives.parameter_set", "Parameter Set", "Give
         if a.params.is_empty() {
             return Err(Error::Refused("give the parameter set at least one parameter, e.g. \"params\": {\"ClassName\": \"Power\"}".into()));
         }
+        if a.params.keys().any(|n| n.trim().is_empty()) {
+            return Err(Error::Refused("a parameter needs a `name`, such as ClassName".into()));
+        }
         let ps: Vec<Param> = a.params.into_iter().map(|(name, v)| Param { name, value: v.as_str().map_or_else(|| v.to_string(), str::to_string) }).collect();
         let mut set = sch::ParameterSet { at: a.at.pt(), angle: a.angle, name: a.name, params: ps, ..Default::default() };
         for (name, t) in &a.types {
@@ -295,5 +298,14 @@ mod frame_tests {
             assert!(e.contains("size") && e.contains("more than 0"), "{cmd}: {e}");
         }
         assert!(s.project.sheets[0].items.is_empty(), "a refused frame is not placed");
+    }
+
+    #[test]
+    fn a_parameter_set_needs_a_name() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        let e = s.run("sch.place.directives.parameter_set", json!({"sheet": 0, "at": [0, 0], "params": {" ": "x"}})).unwrap_err().to_string();
+        assert!(e.contains("name"), "{e}");
+        assert!(s.project.sheets[0].items.is_empty());
     }
 }
