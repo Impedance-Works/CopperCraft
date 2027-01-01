@@ -274,15 +274,6 @@ impl Shell {
         let (class, search) = (p.class.clone(), p.search.trim().to_lowercase());
         let shown = p.shown.get((edits, bi, PcbMode::Nets, class.clone(), search.clone()), || Rc::new(filter_nets(b, &nets, &class, &search))).clone();
         self.pcb_find(ui, "Nets", shown.len());
-        let want = self.pn.pcb.search.trim().to_lowercase();
-        let shown = if want == search {
-            shown
-        } else {
-            let Some(b) = self.session.project.boards.get(bi) else { return };
-            let p = &mut self.pn.pcb;
-            let class = p.class.clone();
-            p.shown.get((edits, bi, PcbMode::Nets, class.clone(), want.clone()), || Rc::new(filter_nets(b, &nets, &class, &want))).clone()
-        };
         let (routed, mm) = (self.titled("Routed"), self.units_mm);
         let cols = [Col { title: "Name", width: 0.0, right: false }, Col { title: "Pads", width: 40.0, right: true }, Col { title: &routed, width: 76.0, right: true }];
         let cell = |i: usize, c: usize| {
@@ -311,14 +302,6 @@ impl Shell {
         let shown = p.shown.get((edits, bi, PcbMode::Components, class.clone(), search.clone()), || Rc::new(filter_parts(b, &class, &search))).clone();
         self.pcb_find(ui, "Components", shown.len());
         let Some(b) = self.session.project.boards.get(bi) else { return };
-        let want = self.pn.pcb.search.trim().to_lowercase();
-        let shown = if want == search {
-            shown
-        } else {
-            let p = &mut self.pn.pcb;
-            let class = p.class.clone();
-            p.shown.get((edits, bi, PcbMode::Components, class.clone(), want.clone()), || Rc::new(filter_parts(b, &class, &want))).clone()
-        };
         let cols = [("Designator", 72.0), ("Footprint", 0.0), ("Layer", 84.0)].map(|(title, width)| Col { title, width, right: false });
         let cell = |i: usize, c: usize| {
             let part = &b.components[shown[i]];
