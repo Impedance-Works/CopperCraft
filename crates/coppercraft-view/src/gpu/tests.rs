@@ -126,14 +126,19 @@ fn a_closed_board_leaves_the_graphics_card() {
     let xf = Xf { screen: Pos2::new(400.0, 300.0), centre: middle(b), zoom: 0.5 };
     let frame = |cache: Option<&mut BoardCache>| {
         let mut cache = cache;
-        ctx.run_ui(Default::default(), |ui| if let Some(c) = &mut cache { crate::board_cached(ui.painter(), &xf, c, b, &looks, pcb::Layer::Copper(0), None) }).textures_delta.clear();
+        let mut out = ctx.run_ui(Default::default(), |ui| if let Some(c) = &mut cache { crate::board_cached(ui.painter(), &xf, c, b, &looks, pcb::Layer::Copper(0), None) });
+        out.textures_delta.clear();
+        out.viewport_output[&egui::ViewportId::ROOT].repaint_delay
     };
-    frame(Some(&mut cache));
+    (0..3).for_each(|_| _ = frame(Some(&mut cache)));
+    assert_eq!(frame(Some(&mut cache)), std::time::Duration::MAX, "a still board asks for another frame");
+    assert!(cache.on_graphics_card() > 0);
     let held: Vec<_> = keep(&mut cache, b).parts.iter().flat_map(|p| [&p.1.marks, &p.1.points, &p.1.tris, &p.1.inked[0].marks].map(Arc::downgrade)).collect();
     assert!(held.iter().all(|u| u.strong_count() > 0));
     cache.leave_graphics_card();
     frame(None);
     assert!(held.iter().all(|u| u.strong_count() == 0));
+    assert_eq!(cache.on_graphics_card(), 0);
 }
 
 #[test]

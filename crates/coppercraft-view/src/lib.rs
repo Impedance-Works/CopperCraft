@@ -590,6 +590,11 @@ impl BoardCache {
         self.layers.iter().map(|l| l.0).collect()
     }
 
+    /// How many bytes it has on the graphics card.
+    pub fn on_graphics_card(&self) -> usize {
+        self.kept.as_ref().and_then(|k| k.as_ref().ok()).map_or(0, |k| k.size())
+    }
+
     /// Let go of what it has on the graphics card; it is put there again when it is next drawn.
     pub fn leave_graphics_card(&mut self) {
         self.kept = None;

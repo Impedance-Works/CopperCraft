@@ -454,6 +454,13 @@ pub(super) struct Kept {
     lost: Arc<AtomicBool>,
 }
 
+impl Kept {
+    /// How many bytes it takes on the graphics card.
+    pub(super) fn size(&self) -> usize {
+        self.parts.iter().flat_map(|(_, p)| [&p.marks, &p.points, &p.tris].into_iter().chain(p.inked.iter().flat_map(|i| [&i.marks, &i.fills]))).map(|u| u.size).sum()
+    }
+}
+
 /// From what zoom net names and pad numbers are written on `k`, as `net_labels` has it.
 fn named_from(k: &pcb::Kind) -> Option<f32> {
     let (points, across) = match k {

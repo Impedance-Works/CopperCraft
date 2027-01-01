@@ -13,6 +13,8 @@ pub(super) struct Upload {
     /// Set when the bytes are gone with the device they were sent to: the board is then put
     /// together again.
     lost: Arc<AtomicBool>,
+    /// In bytes.
+    pub(super) size: usize,
 }
 
 struct State {
@@ -26,7 +28,7 @@ struct State {
 impl Upload {
     pub(super) fn new(bytes: &[u8], usage: wgpu::BufferUsages, lost: &Arc<AtomicBool>) -> Arc<Self> {
         let state = State { whole: Some(bytes.to_vec()), changed: vec![], made: None };
-        Arc::new(Self { usage, state: Mutex::new(state), lost: lost.clone() })
+        Arc::new(Self { usage, size: bytes.len(), state: Mutex::new(state), lost: lost.clone() })
     }
 
     /// Write `bytes` at byte `at` before the next frame.
