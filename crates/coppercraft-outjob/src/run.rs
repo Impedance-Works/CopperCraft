@@ -574,7 +574,7 @@ mod tests {
     fn the_header_date_and_time_are_local() {
         assert_eq!(parts_at(1_798_156_800, 9 * 3600), ("25/12/26".to_string(), "09:00".to_string()));
         assert_eq!(parts_at(1_798_156_800, -12 * 3600), ("24/12/26".to_string(), "12:00".to_string()));
-        assert_eq!(parts_at(1_798_156_800 + 86_399, 9 * 3600), ("25/12/26".to_string(), "08:59".to_string()));
+        assert_eq!(parts_at(1_798_156_800 + 86_399, 9 * 3600), ("26/12/26".to_string(), "08:59".to_string()));
     }
 
     #[test]

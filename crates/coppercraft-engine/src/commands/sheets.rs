@@ -1275,7 +1275,7 @@ mod tests {
         assert_eq!(entries(&s), was);
         // An unknown name refuses with the names there are.
         for command in ["sch.sheet_entry.move", "sch.sheet_entry.remove"] {
-            let missing = if command.ends_with("move") {
+            let missing = if command.ends_with(".move") {
                 json!({"sheet": 0, "id": sym, "entry": "NOPE", "side": "left", "offset": "300mil"})
             } else {
                 json!({"sheet": 0, "id": sym, "entry": "NOPE"})

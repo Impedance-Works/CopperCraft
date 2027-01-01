@@ -233,8 +233,8 @@ fn a_non_plated_hole_may_be_exactly_as_big_as_its_pad() {
     s.run("part.new", json!({"id": "HUGE"})).unwrap();
     // A non-plated round hole equal to the pad is allowed, whether added or made non-plated.
     s.run("part.pad.add", json!({"part": "HUGE", "at": [0, 0], "size": ["1mm", "0.8mm"], "hole": "0.8mm", "plated": false})).unwrap();
-    s.run("part.pad.add", json!({"part": "HUGE", "at": ["2mm", 0], "size": ["1mm", "0.8mm"], "hole": "0.8mm"})).unwrap();
-    assert!(s.run("part.pad.set", json!({"part": "HUGE", "pad": "2", "plated": false})).is_ok());
+    s.run("part.pad.add", json!({"part": "HUGE", "at": ["2mm", 0], "size": ["1mm", "0.8mm"], "hole": "0.6mm"})).unwrap();
+    s.run("part.pad.set", json!({"part": "HUGE", "pad": "2", "hole": "0.8mm", "plated": false})).unwrap();
     // A plated hole needs a ring: equal to either side is refused.
     let e = s.run("part.pad.set", json!({"part": "HUGE", "pad": "2", "plated": true})).unwrap_err().to_string();
     assert!(e.contains("does not fit") && e.contains("ring") && e.contains("Y"), "{e}");
