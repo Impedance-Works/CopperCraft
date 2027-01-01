@@ -2,8 +2,9 @@
 //! library parts of the same kind, package, pinout and value. Nothing is guessed from a likeness:
 //! whatever cannot be read, or differs, gives no number.
 
-use super::{mpn_for, same_value, value_of};
+use super::{mpn_for, parse_value, same_value, value_of};
 use crate::{Library, Part, Trust, generics, lcsc};
+use coppercraft_model::Param;
 
 /// One MPN that fits a part.
 #[derive(Debug, Clone, PartialEq)]
@@ -31,6 +32,9 @@ pub fn decided(part: &Part, value: &str) -> Result<(&'static str, String), &'sta
     if starter.category() == "Transistor" && !names(value, &mpn) {
         return Err("pick the MPN by hand: several transistors share this package and pinout");
     }
+    if !decided_ratings_fit(part, value, &mpn) {
+        return Err("the part states a tolerance, voltage or other rating that the known MPN does not have");
+    }
     Ok((manufacturer, mpn))
 }
 
@@ -44,7 +48,7 @@ pub fn suggest(library: &Library, part: &Part, value: &str) -> Vec<Suggestion> {
     if value.trim().is_empty() {
         return out;
     }
-    for p in library.parts.iter().filter(|p| !p.mpn.trim().is_empty() && fits(part, p) && value_fits(value, p)) {
+    for p in library.parts.iter().filter(|p| !p.mpn.trim().is_empty() && fits(part, p) && value_fits(value, p) && (names(value, &p.mpn) || ratings_fit(part, value, p))) {
         let mpn = p.mpn.trim();
         match out.iter_mut().find(|x| x.mpn.eq_ignore_ascii_case(mpn)) {
             Some(known) if known.part.is_none() => {
@@ -92,6 +96,57 @@ fn pins(part: &Part) -> Vec<(String, String)> {
 fn same_package(a: &Part, b: &Part) -> bool {
     let (a, b) = (package_name(&a.footprint.name), package_name(&b.footprint.name));
     !a.is_empty() && a.eq_ignore_ascii_case(b)
+}
+
+/// What a part can state beside its value that the MPN must have as well.
+const RATINGS: [&str; 5] = ["Tolerance", "Voltage", "Dielectric", "Power", "Load"];
+
+fn rating<'a>(params: &'a [Param], name: &str) -> Option<&'a str> {
+    coppercraft_model::param(params, name).map(str::trim).filter(|v| !v.is_empty())
+}
+
+/// A rating as it is compared: `±1 %` is `1%`, and NP0 is another name for C0G.
+fn plain(rating: &str) -> String {
+    let text: String = rating.to_lowercase().split_whitespace().collect();
+    match text.trim_start_matches(['±', '+']) {
+        "np0" | "npo" | "cog" => "c0g".into(),
+        text => text.into(),
+    }
+}
+
+/// Whether two ratings are the same, however each is written: `100mW` is `0.1 W`.
+fn same_rating(a: &str, b: &str) -> bool {
+    let (a, b) = (plain(a), plain(b));
+    let number = |s: &str| parse_value(s.trim_end_matches(['%', 'v', 'w', 'f']), 'Ω').filter(|n| n.is_finite());
+    a == b || matches!((number(&a), number(&b)), (Some(x), Some(y)) if (x - y).abs() <= 1e-6 * x.abs().max(y.abs()))
+}
+
+/// Whether two parts state the same ratings, so that one MPN can be offered for both.
+pub fn same_ratings(a: &[Param], b: &[Param]) -> bool {
+    RATINGS.iter().all(|name| match (rating(a, name), rating(b, name)) {
+        (Some(a), Some(b)) => same_rating(a, b),
+        (a, b) => a == b,
+    })
+}
+
+/// Whether `p` has each rating `part` states. One that only repeats the value, as the voltage of a
+/// regulator does, asks for nothing more.
+fn ratings_fit(part: &Part, value: &str, p: &Part) -> bool {
+    RATINGS.iter().filter_map(|name| Some((name, rating(&part.params, name)?))).all(|(name, own)| {
+        plain(own) == plain(value) || rating(&p.params, name).map_or_else(|| states(p, &plain(own)), |r| same_rating(own, r))
+    })
+}
+
+/// Whether the MPN the value decides has the ratings `part` states, as far as the starter parts
+/// tell. A Yageo resistor not among them has those of its series, the number up to the dash.
+fn decided_ratings_fit(part: &Part, value: &str, mpn: &str) -> bool {
+    let none = Part::default();
+    if names(value, mpn) || ratings_fit(part, value, &none) {
+        return true;
+    }
+    let series = |m: &str| m.split_once('-').filter(|(s, _)| s.starts_with("RC")).map(|(s, _)| s.to_string());
+    let mut known = crate::starter().iter().filter(|p| p.mpn.eq_ignore_ascii_case(mpn) || series(mpn).is_some_and(|s| series(&p.mpn) == Some(s)));
+    known.any(|p| ratings_fit(part, value, p))
 }
 
 /// The package a footprint name states, where that alone settles the pads: the chip size (`0603` of
@@ -228,6 +283,52 @@ mod tests {
         assert!(offered(&part("SOT23-NMOS-GDS"), "AO3400A").is_empty());
         assert!(offered(&part("SOT23-PMOS-GSD"), "AO3400A").is_empty());
         assert!(offered(&q, "N-channel MOSFET").is_empty());
+    }
+
+    #[test]
+    fn a_rating_parameter_on_the_part_must_match_the_number_too() {
+        let add = |p: &mut Part, name: &str, value: &str| p.params.push(Param { name: name.into(), value: value.into() });
+        let mut c = part("CAP-0603");
+        add(&mut c, "Voltage", "100V");
+        assert!(decided(&c, "100n").is_err(), "a 50 V capacitor was suggested for a 100 V part");
+        assert!(offered(&c, "100n").is_empty(), "{:?}", offered(&c, "100n"));
+        c.params.retain(|q| q.name != "Voltage");
+        add(&mut c, "Voltage", "50V");
+        add(&mut c, "Dielectric", "X7R");
+        assert!(offered(&c, "100n").contains(&"GRM188R71H104KA93D".to_string()));
+        c.params.retain(|q| q.name != "Dielectric");
+        add(&mut c, "Dielectric", "C0G");
+        assert!(offered(&c, "100n").is_empty(), "an X7R part was suggested for a C0G part");
+
+        let mut r = part("RES-0603");
+        add(&mut r, "Tolerance", "5%");
+        assert!(decided(&r, "10k").is_err(), "a 1 % resistor was suggested for a 5 % part");
+        assert!(offered(&r, "10k").is_empty(), "{:?}", offered(&r, "10k"));
+        r.params.retain(|q| q.name != "Tolerance");
+        add(&mut r, "Tolerance", "1%");
+        assert_eq!(decided(&r, "10.7k").ok().map(|x| x.1), Some("RC0603FR-0710K7L".to_string()));
+        add(&mut r, "Power", "100 mW");
+        assert!(decided(&r, "10k").is_ok() && decided(&r, "10.7k").is_ok(), "0.1 W, written another way");
+        r.params.retain(|q| q.name != "Power");
+        add(&mut r, "Power", "1W");
+        assert!(decided(&r, "10k").is_err() && decided(&r, "10.7k").is_err(), "a 0603 resistor was suggested for 1 W");
+    }
+
+    #[test]
+    fn a_rating_does_not_stand_in_the_way_of_a_part_named_or_valued_by_it() {
+        let add = |p: &mut Part, name: &str, value: &str| p.params.push(Param { name: name.into(), value: value.into() });
+        let mut q = part("SOT23-NMOS");
+        add(&mut q, "Voltage", "60V");
+        assert_eq!(decided(&q, "2N7002").ok().map(|x| x.1), Some("2N7002LT1G".to_string()));
+        let mut u = part("LDO-SOT23-5");
+        add(&mut u, "Voltage", "3.3 V");
+        assert_eq!(decided(&u, "3.3V").ok().map(|x| x.1), Some("AP2112K-3.3TRG1".to_string()));
+        let mut r = part("RES-0603");
+        add(&mut r, "Tolerance", "5%");
+        assert!(decided(&r, "5").is_err(), "5 ohm is not the 5 % asked for");
+        for (a, b, same) in [("±1 %", "1%", true), ("NP0", "C0G", true), ("50", "50V", true), ("0.5pF", "0.5%", false), ("X7R", "X5R", false)] {
+            assert_eq!(same_rating(a, b), same, "{a} and {b}");
+        }
     }
 
     #[test]

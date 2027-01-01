@@ -274,3 +274,17 @@ fn an_unnumbered_part_is_set_by_its_id_alone() {
     let e = s.run("sch.component.set_mpn", json!({"designators": ["R?"], "mpn": "TWO"})).unwrap_err().to_string();
     assert!(e.contains("not numbered"), "{e}");
 }
+
+#[test]
+fn fill_mpns_keeps_the_ratings_the_part_states() {
+    let mut s = sheet();
+    place_resistor(&mut s, "R1", "10k");
+    run(&mut s, "sch.component.set_param", json!({"designator": "R1", "name": "Tolerance", "value": "5%"}));
+    let r = run(&mut s, "sch.component.fill_mpns", json!({}));
+    assert_eq!(mpn(part(&s, "R1")), None, "a 1 % part was filled for a 5 % resistor: {r}");
+    assert!(!why(&r, "R1").is_empty());
+    place_resistor(&mut s, "R2", "10k");
+    run(&mut s, "sch.component.set_param", json!({"designator": "R2", "name": "Tolerance", "value": "1%"}));
+    let r = run(&mut s, "sch.component.fill_mpns", json!({}));
+    assert_eq!(mpn(part(&s, "R2")), Some("RC0603FR-0710KL"), "{r}");
+}

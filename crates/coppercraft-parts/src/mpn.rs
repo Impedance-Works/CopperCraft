@@ -4,7 +4,7 @@
 
 mod suggest;
 
-pub use suggest::{Suggestion, decided, package_name, suggest};
+pub use suggest::{Suggestion, decided, package_name, same_ratings, suggest};
 
 /// The manufacturer and part number for a starter part with this value, if one is known.
 pub fn mpn_for(part_id: &str, value: &str) -> Option<(&'static str, String)> {

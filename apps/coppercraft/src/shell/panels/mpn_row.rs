@@ -24,7 +24,13 @@ pub(in crate::shell) fn finish_sheet(shell: &mut Shell, v: &mut crate::shell::pr
             None => None,
             Some(&(sheet, id, first)) => {
                 let value = value_of(first);
-                let same = comps.iter().all(|&(_, _, c)| c.lib_ref.eq_ignore_ascii_case(&first.lib_ref) && value_of(c) == value);
+                // The units of one part are drawn differently and are still one part.
+                let same = comps.iter().all(|&(_, _, c)| {
+                    !c.designator.ends_with('?') && c.designator == first.designator
+                        || c.lib_ref.eq_ignore_ascii_case(&first.lib_ref) && value_of(c) == value
+                            && c.footprints == first.footprints && c.symbol == first.symbol
+                            && coppercraft_parts::mpn::same_ratings(&c.params, &first.params)
+                });
                 (comps.len() == 1 || same).then_some((sheet, id))
             }
         }
@@ -125,21 +131,34 @@ pub(in crate::shell) fn row(ui: &mut Ui, id: &str, label: &str, tip: &str, f: &F
 
 /// A typed MPN, an emptied box, or a picked suggestion, on all the selected components in one step.
 pub(in crate::shell) fn picked(shell: &mut Shell, items: &[Sel], set: &Set) -> bool {
-    let mut ids: BTreeMap<usize, Vec<u64>> = BTreeMap::new();
-    for (sheet, id, _) in super::generic_props::selected_components(&shell.session.project, items) {
-        ids.entry(sheet).or_default().push(id);
+    let comps = super::generic_props::selected_components(&shell.session.project, items);
+    if comps.is_empty() {
+        return false;
     }
     let p = match &set.value {
         Value::String(text) if !text.trim().is_empty() => json!({"mpn": text.trim()}),
         Value::String(_) | Value::Null => json!({"clear": true}),
         picked => picked.clone(),
     };
-    // Nearly always one: a selection is of the sheet in view.
-    let any = !ids.is_empty();
+    // Numbered parts go by designator so one call, and one undo, covers every sheet they are on.
+    let mut names: Vec<String> = vec![];
+    let mut ids: BTreeMap<usize, Vec<u64>> = BTreeMap::new();
+    for (sheet, id, c) in comps {
+        if c.designator.ends_with('?') {
+            ids.entry(sheet).or_default().push(id);
+        } else if !names.iter().any(|d| d.eq_ignore_ascii_case(c.designator.as_str())) {
+            names.push(c.designator.clone());
+        }
+    }
+    if !names.is_empty() {
+        let mut p = p.clone();
+        p["designators"] = json!(names);
+        shell.engine("sch.component.set_mpn", p);
+    }
     for (sheet, ids) in ids {
         let mut p = p.clone();
         (p["sheet"], p["ids"]) = (json!(sheet), json!(ids));
         shell.engine("sch.component.set_mpn", p);
     }
-    any
+    true
 }

@@ -192,3 +192,41 @@ fn emptying_the_box_takes_the_number_and_what_goes_with_it_away_in_one_step() {
     s.dispatch("edit.undo");
     assert_eq!(s.session.project, before);
 }
+
+#[test]
+fn a_part_on_another_sheet_is_set_and_taken_back_in_the_same_undo_step() {
+    let mut s = shell(DocKind::Schematic);
+    let (sheet, a) = place(&mut s, "RES-0603", "R1", "10k");
+    s.session.run("sch.sheet.add", json!({"name": "Second"})).expect("a second sheet");
+    let p = json!({"sheet": 1, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R2", "value": "10k", "find_mpn": false});
+    let b = s.session.run("sch.place.part", p).expect("R2 places")["id"].as_u64().expect("an id");
+    select(&mut s, sheet, &[a]);
+    s.session.selection.push(Sel::Sheet { sheet: 1, id: b });
+    let before = s.session.project.clone();
+    s.set_prop("mpn", json!("X1"));
+    for (sheet, id) in [(sheet, a), (1, b)] {
+        let item = s.session.project.sheets[sheet].items.iter().find(|i| i.id.0 == id).expect("the part");
+        let sch::Kind::Component(c) = &item.kind else { panic!("not a component") };
+        assert_eq!(param(&c.params, "MPN"), Some("X1"));
+    }
+    s.dispatch("edit.undo");
+    assert_eq!(s.session.project, before, "one undo takes back both sheets");
+}
+
+#[test]
+fn suggestions_need_the_same_footprint_and_ratings_on_every_selected_part() {
+    let offered = |change: fn(&mut sch::Component)| {
+        let mut s = shell(DocKind::Schematic);
+        let (sheet, a) = place(&mut s, "RES-0603", "R1", "10k");
+        let (_, b) = place(&mut s, "RES-0603", "R2", "10k");
+        let item = s.session.project.sheets[sheet].items.iter_mut().find(|i| i.id.0 == b).expect("R2");
+        let sch::Kind::Component(c) = &mut item.kind else { panic!("not a component") };
+        change(c);
+        select(&mut s, sheet, &[a, b]);
+        let _ = s.prop("mpn");
+        s.pn.props.as_ref().is_some_and(|v| v.lists.mpns.as_ref().is_some_and(|l| !l.is_empty()))
+    };
+    assert!(offered(|_| {}), "two equal parts share a suggestion");
+    assert!(!offered(|c| c.footprints = vec!["R_0805_2012Metric".into()]), "a 0603 part and an 0805 part share none");
+    assert!(!offered(|c| c.params.push(coppercraft_model::Param { name: "Tolerance".into(), value: "5%".into() })), "nor do two tolerances");
+}
