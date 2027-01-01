@@ -689,7 +689,7 @@ impl Shell {
     /// ahead of writing them in the export window, into the project's output folder.
     pub(super) fn gerber_x2_files(&mut self, board: usize) {
         let Some(dir) = self.output_folder() else { return };
-        self.export_open_into(&super::export_window::KINDS[1], json!({"board": board, "x2": true}), dir);
+        self.export_open_x2(&super::export_window::KINDS[1], json!({"board": board}), dir);
     }
 
     /// Show the schematic sheet with `at` in the middle, reopening its tab if needed.

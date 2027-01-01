@@ -60,6 +60,31 @@ pub fn describe(board: &Board, r: &ItemRef) -> String {
     }
 }
 
+/// An object in a few words, for a status line: "a track on USB_D-", "Pad U1-3 (GND)". It has no
+/// position: the object is the one in front of the pointer.
+pub fn brief(board: &Board, r: &ItemRef) -> String {
+    let what = |i: &pcb::Item| match &i.kind {
+        pcb::Kind::Region { kind: pcb::RegionKind::BoardCutout, .. } => "a board cutout",
+        pcb::Kind::Region { kind: pcb::RegionKind::KeepOut, .. } => "a keepout",
+        pcb::Kind::Track { layer: Layer::KeepOut, .. } | pcb::Kind::Arc { layer: Layer::KeepOut, .. } | pcb::Kind::Fill { layer: Layer::KeepOut, .. } | pcb::Kind::Region { layer: Layer::KeepOut, .. } => "a keepout",
+        pcb::Kind::Track { .. } | pcb::Kind::Arc { .. } => "a track",
+        pcb::Kind::Via(_) => "a via",
+        pcb::Kind::Pad(_) => "a pad",
+        pcb::Kind::Fill { .. } | pcb::Kind::Region { .. } => "a copper area",
+        pcb::Kind::Pour(_) => "a pour",
+        pcb::Kind::Text(_) | pcb::Kind::Dimension(_) => "text",
+    };
+    let on = |n: Option<pcb::NetId>| n.and_then(|n| board.net_name(n)).map(|n| format!(" on {n}")).unwrap_or_default();
+    match r {
+        ItemRef::Item(id) => board.items.iter().find(|i| i.id == *id).map_or_else(|| "copper".into(), |i| format!("{}{}", what(i), on(i.net))),
+        ItemRef::Pad { designator, pad } => pad_name(designator, pad),
+        ItemRef::Part { designator, id } => {
+            let of = board.components.iter().find(|c| &c.designator == designator).and_then(|c| c.footprint.items.iter().find(|i| i.id == *id));
+            format!("{} of {designator}", of.map_or("copper", |i| what(i)))
+        }
+    }
+}
+
 /// Whether `msg` already names `net`, as "net <name>" or "(<name>)".
 fn names_net(msg: &str, net: &str) -> bool {
     let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.');
@@ -117,6 +142,8 @@ fn replace_word(text: &str, from: &str, to: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use coppercraft_geom::{mm, pt};
+    use coppercraft_model::Id;
 
     #[test]
     fn pad_with_a_number_is_named_by_number() {
@@ -134,8 +161,6 @@ mod tests {
 
     #[test]
     fn a_message_that_names_the_net_does_not_name_it_again() {
-        use coppercraft_geom::{Point, mm, pt};
-        use coppercraft_model::Id;
         let mut board = Board::default();
         board.nets = vec![pcb::Net { name: "GND".into() }];
         let pad = |id: u64, x: f64| pcb::Item {
@@ -154,5 +179,19 @@ mod tests {
         let mut v = vec![Violation { kind: crate::Kind::Clearance, message: "item 1 is too close to item 2".into(), at: Point::ZERO, items: items() }];
         rewrite(&board, &mut v);
         assert!(v[0].message.contains(", net GND"), "{}", v[0].message);
+    }
+
+    #[test]
+    fn a_short_name_says_what_it_is_and_its_net_without_a_number() {
+        let mut board = Board::default();
+        board.nets = vec![pcb::Net { name: "USB_D-".into() }];
+        let line = |id: u64, layer, net| pcb::Item { id: Id(id), origin: None, net, kind: pcb::Kind::Track { layer, a: Point::ZERO, b: pt(mm(5.0), 0), width: mm(0.2) } };
+        board.items = vec![line(1, Layer::Copper(0), Some(pcb::NetId(0))).into(), line(2, Layer::Copper(0), None).into(), line(3, Layer::KeepOut, None).into()];
+        let said = |r: ItemRef| brief(&board, &r);
+        assert_eq!(said(ItemRef::Item(Id(1))), "a track on USB_D-");
+        assert_eq!(said(ItemRef::Item(Id(2))), "a track");
+        assert_eq!(said(ItemRef::Item(Id(3))), "a keepout");
+        assert_eq!(said(ItemRef::Item(Id(9))), "copper", "an object that is gone has no number in its name either");
+        assert_eq!(said(ItemRef::Pad { designator: "U1".into(), pad: "3".into() }), "Pad U1-3");
     }
 }

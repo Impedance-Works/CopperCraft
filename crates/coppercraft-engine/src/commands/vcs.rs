@@ -67,15 +67,15 @@ pub(super) fn keep_driver(file: &Path) -> bool {
 
 /// After the first save of a new project: make a repository in its folder unless it is
 /// already inside one, which is set up to merge its files. Returns the folder when one was made,
-/// and whether the merge driver command was written.
+/// and whether the merge driver command was written in a repository that was there before.
 pub(super) fn ensure_repo(file: &Path) -> Result<(Option<PathBuf>, bool)> {
     let dir = file.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     if let Ok(r) = coppercraft_vcs::open(dir) {
         let wrote = r.install_merge_driver().map_err(|e| Error::Refused(format!("saved, but could not set up merging in the git repository {}: {e}", r.root().display())))?;
         return Ok((None, wrote));
     }
-    let (_, wrote) = coppercraft_vcs::init_with_driver(dir).map_err(|e| Error::Refused(format!("saved, but could not make a git repository in {}: {e}", dir.display())))?;
-    Ok((Some(dir.to_path_buf()), wrote))
+    coppercraft_vcs::init(dir).map_err(|e| Error::Refused(format!("saved, but could not make a git repository in {}: {e}", dir.display())))?;
+    Ok((Some(dir.to_path_buf()), false))
 }
 
 cmd!(VCS_INIT, "vcs.init", "Start Version Control", "Make the project's folder (or `path`) a git repository so every saved revision can be kept, compared and restored. Adds a .gitignore that skips Project Outputs/. Doing it twice is harmless.", edits: false, effect: Files,

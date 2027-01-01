@@ -153,6 +153,7 @@ impl<'a> Joints<'a> {
 /// Every point of `sheet` that joins something: lines first the wires, then the buses.
 fn joints<'a>(sheet: &'a Sheet, page: &Page) -> Joints<'a> {
     let mut j = Joints::default();
+    let imported = sheet.is_imported();
     let mut split = 0;
     for bus in [false, true] {
         split = j.lines.len();
@@ -175,7 +176,7 @@ fn joints<'a>(sheet: &'a Sheet, page: &Page) -> Joints<'a> {
             Kind::Component(c) => {
                 let turn = Placement { at: Point::default(), ..c.placement };
                 let at = page.steps(c.placement.at);
-                for p in c.symbol.pins.iter().filter(|p| (p.part == 0 || p.part == c.part) && (!p.hidden || p.power_net().is_some())) {
+                for p in c.symbol.pins.iter().filter(|p| (p.part == 0 || p.part == c.part) && (!p.hidden || p.power_net_on(imported).is_some())) {
                     let d = turn.apply(pt(Page::round(p.hot().x), Page::round(p.hot().y)));
                     j.node(c.placement.apply(p.hot()), Some((at.0 + d.x, at.1 - d.y)), None, false);
                 }
