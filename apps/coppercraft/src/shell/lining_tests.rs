@@ -459,3 +459,22 @@ fn the_magnet_lets_go_outside_its_band_and_with_ctrl() {
     s.opts.ctrl = true;
     assert_eq!(s.tool_line(pt(40 * MM, 20 * MM + 100_000), 1_000), (pt(40 * MM, 20 * MM + 100_000), vec![]));
 }
+
+#[test]
+fn a_pair_has_the_same_magnet_straight_on() {
+    let mut s = board();
+    s.session.project.boards[0].nets = ["D+", "D-"].iter().map(|n| pcb::Net { name: (*n).into() }).collect();
+    for (net, y) in [("D+", 20_400_000), ("D-", 19_600_000)] {
+        s.session.run("pcb.place.via", json!({"board": 0, "at": [10 * MM, y], "diameter": "0.5mm", "hole": "0.25mm", "net": net})).unwrap();
+    }
+    s.pair_tool("pcb.route.diff_pair");
+    s.pair_begin(pt(10 * MM, 20_400_000));
+    s.pair_move(pt(20 * MM, 20 * MM));
+    assert!(s.pair_click(pt(20 * MM, 20 * MM), pt(20 * MM, 20 * MM), Click::Left, 1_000));
+    let off = pt(30 * MM, 20 * MM + 120_000);
+    let (at, guides) = s.tool_line(off, 1_000);
+    assert_eq!((at.y, guides.len()), (20 * MM, 1), "{at:?}");
+    s.pair_move(at);
+    assert!(s.pair_click(off, at, Click::Left, 1_000));
+    s.pair_finish();
+}

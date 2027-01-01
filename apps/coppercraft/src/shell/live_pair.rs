@@ -94,7 +94,7 @@ impl LivePair {
 /// `pcb.route.diff_pair`'s params for a pair started at `from` on copper layer `on` (None: that of
 /// what is there). A click may fall short of the cursor, so the stops are `partial`.
 fn start_params(board: usize, from: Point, on: Option<u8>, o: &SteerOptions) -> Value {
-    let mut p = json!({"board": board, "from": [from.x, from.y], "mode": o.mode, "corner": o.corner, "ground_vias": o.ground_vias, "partial": true});
+    let mut p = json!({"board": board, "from": [from.x, from.y], "mode": o.mode, "corner": o.corner, "ground_vias": o.ground_vias, "partial": true, "straight_on": o.straight_on});
     let via = o.via.map(|(d, h)| super::size_pick::via_stop(d, h).replacen("via_size:", "", 1));
     for (name, v) in [("layer", on.map(Value::from)), ("via_size", via.map(Value::from)), ("via_spacing", o.via_spacing.map(Value::from)), ("gather", o.gather.map(Value::from)), ("arc_radius", o.arc_radius.map(Value::from))] {
         if let Some(v) = v {
@@ -108,7 +108,7 @@ impl Shell {
     fn pair_options(&self) -> SteerOptions {
         let k = &self.opts.pair;
         let corner = CORNER_IDS[self.opts.corner as usize % CORNER_IDS.len()].0;
-        SteerOptions { mode: MODES[self.opts.route_mode as usize].0, corner, width: None, gap: None, via: k.via, via_spacing: k.spacing, gather: k.gather, arc_radius: self.opts.arc_radius, ground_vias: k.ground }
+        SteerOptions { mode: MODES[self.opts.route_mode as usize].0, corner, width: None, gap: None, via: k.via, via_spacing: k.spacing, gather: k.gather, arc_radius: self.opts.arc_radius, ground_vias: k.ground, straight_on: true }
     }
 
     /// Say why a click or key did nothing: in Messages and on the drawing.
