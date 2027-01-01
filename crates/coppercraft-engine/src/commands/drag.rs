@@ -491,6 +491,8 @@ fn drag_all(s: &mut Session, items: &[Sel], d: Point) -> Result<serde_json::Valu
             }
             off_centre && !fixed.iter().any(|p| p.holds(layer, net, q))
         };
+        // A moving pad or via on the middle of a track splits it there and takes the middle with it.
+        let mid_on = |p: &Port, layer: pcb::Layer, net: Option<pcb::NetId>, (from, to): (Point, Point)| (p.pad.is_some() || p.reach > TOUCH) && d != Point::ZERO && p.on(layer) && same_net(p.net, net) && on_segment(p.at, (from, to)) && !p.holds(layer, net, from) && !p.holds(layer, net, to) && !fixed.iter().any(|f| f.holds(layer, net, p.at));
         // What may be joined to the middle of a track and stays where it is.
         let b = &s.project.boards[*bi];
         let gone: Vec<u64> = items.iter().filter_map(|i| if let Sel::Board { board, id } = *i && board == *bi { Some(id) } else { None }).chain(carried.iter().filter(|c| c.0 == *bi).map(|c| c.1.0)).collect();
@@ -535,10 +537,13 @@ fn drag_all(s: &mut Session, items: &[Sel], d: Point) -> Result<serde_json::Valu
                 if joined[e] || !same_net(i.net, net) {
                     continue;
                 }
-                let end_goes = |e: Point| e.distance(q) <= TOUCH as f64 && goes(layer, net, e);
                 joined[e] = match &i.kind {
-                    pcb::Kind::Track { layer: l, a, b, .. } if *l == layer => on_segment(q, (*a, *b)) && !end_goes(*a) && !end_goes(*b),
-                    pcb::Kind::Arc { layer: l, arc, .. } if *l == layer => on_arc(arc, q) && !end_goes(arc.start_point()) && !end_goes(arc.end_point()),
+                    pcb::Kind::Track { layer: l, a, b, .. } if *l == layer => on_segment(q, (*a, *b)) && !goes(*l, i.net, *a) && !goes(*l, i.net, *b) && !here.iter().copied().any(|p| mid_on(p, *l, i.net, (*a, *b))),
+                    pcb::Kind::Arc { layer: l, arc, .. } if *l == layer => {
+                        let (start, end) = (arc.start_point(), arc.end_point());
+                        let (sg, eg) = (goes(*l, i.net, start), goes(*l, i.net, end));
+                        on_arc(arc, q) && (arc.is_circle() || (!(sg && eg) && !(sg && start.distance(q) <= TOUCH as f64) && !(eg && end.distance(q) <= TOUCH as f64)))
+                    }
                     _ => false,
                 };
             }
@@ -565,7 +570,7 @@ fn drag_all(s: &mut Session, items: &[Sel], d: Point) -> Result<serde_json::Valu
                     // Moved vias and pads on its middle: it is split there and goes with them.
                     let (layer, width, from, to) = (*layer, *width, *a, *b);
                     let (mut a, mut b) = (from, to);
-                    let mut mids: Vec<Point> = here.iter().filter(|p| (p.pad.is_some() || p.reach > TOUCH) && d != Point::ZERO && p.on(layer) && same_net(p.net, net) && on_segment(p.at, (from, to)) && !p.holds(layer, net, from) && !p.holds(layer, net, to) && !fixed.iter().any(|f| f.holds(layer, net, p.at))).map(|p| p.at).collect();
+                    let mut mids: Vec<Point> = here.iter().copied().filter(|&p| mid_on(p, layer, net, (from, to))).map(|p| p.at).collect();
                     mids.sort_by_key(|&m| (m - from).dot(to - from));
                     mids.dedup();
                     let mut hit = !mids.is_empty();
@@ -1452,6 +1457,20 @@ mod board_tests {
         // Nor when it goes as part of a selection.
         let r = s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": t}, {"in": "board", "board": 0, "id": other}], "dx": 0, "dy": "1mm"})).unwrap();
         assert_eq!(r["tracks_added"], 0);
+    }
+
+    #[test]
+    fn a_picked_track_does_not_hang_a_piece_back_where_the_trunk_was() {
+        let mut s = board();
+        let left = line(&mut s, 0, (-5 * MM, 0), (0, 0), "A");
+        let branch = line(&mut s, 0, (5 * MM, 0), (8 * MM, 3 * MM), "A");
+        let right = line(&mut s, 0, (10 * MM, 0), (15 * MM, 0), "A");
+        line(&mut s, 0, (0, 0), (10 * MM, 0), "A");
+        let items: Vec<_> = [left, branch, right].iter().map(|id| json!({"in": "board", "board": 0, "id": id})).collect();
+        let r = s.run("pcb.drag", json!({"items": items, "dx": 0, "dy": "5mm"})).unwrap();
+        let old = pt(5 * MM, 0);
+        assert!(s.project.boards[0].items.iter().all(|i| !matches!(i.kind, pcb::Kind::Track { a, b, .. } if a == old || b == old)), "no piece hangs back to where the trunk left ({r})");
+        assert!(s.project.boards[0].items.iter().any(|i| matches!(i.kind, pcb::Kind::Track { a, b, .. } if on_segment(pt(5 * MM, 5 * MM), (a, b)))), "the branch stays on the trunk ({r})");
     }
 
     #[test]
