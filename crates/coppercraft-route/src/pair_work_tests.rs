@@ -158,7 +158,7 @@ fn recorded_moves_give_the_copper_they_gave() {
     let mut open = board();
     (0..12).for_each(|k| track(&mut open, 2, p(7.0 + f64::from(k) * 2.5, f64::from(k * 5 % 13)), p(7.0 + f64::from(k) * 2.5, f64::from(k * 5 % 13) + 3.0)));
     let dense = thicket();
-    let recorded = [(&dense, Mode::Walkaround, (2, 360, 378_347, 396_590)), (&dense, Mode::HugPush, (2, 372, 382_207, 1_632_197)), (&dense, Mode::Shove, (2, 372, 380_270, 1_581_446)), (&open, Mode::Walkaround, (54, 856, 2_478_772, 42_237)), (&open, Mode::HugPush, (56, 856, 2_478_896, 86_759)), (&open, Mode::Shove, (56, 856, 2_478_896, 59_293))];
+    let recorded = [(&dense, Mode::Walkaround, (2, 360, 378_347, 395_798)), (&dense, Mode::HugPush, (2, 370, 378_577, 1_635_047)), (&dense, Mode::Shove, (2, 370, 378_577, 1_805_817)), (&open, Mode::Walkaround, (54, 856, 2_478_772, 41_685)), (&open, Mode::HugPush, (56, 856, 2_478_896, 80_281)), (&open, Mode::Shove, (56, 856, 2_478_896, 83_159))];
     for (b, mode, want) in recorded {
         let made = sweep(&mut steer(b, SteerOptions { mode, ..Default::default() }));
         let tracks: Vec<&Seg> = made.iter().flat_map(|(m, _)| m.pos.tracks.iter().chain(&m.neg.tracks)).collect();

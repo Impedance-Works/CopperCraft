@@ -3,7 +3,7 @@
 
 use crate::index::{Field, Index, Ob, Wall};
 use crate::pair_ends::mid;
-use crate::pair_shape::{along, half_pitch, unit};
+use crate::pair_shape::{SQUARE, along, clean, half_pitch, unit};
 use crate::shove::length;
 use crate::{Corner, search};
 use coppercraft_drc::Info;
@@ -112,43 +112,58 @@ fn bends(a: Point, b: Point, u: (f64, f64), compass: bool) -> Vec<Vec<Point>> {
     [vec![a, b - slant, b], vec![a, a + slant, b]].into_iter().map(search::dedup).collect()
 }
 
-/// A track from `a` to `b`, arriving along `u`: with one bend, straight, or (`walk`) around what is
-/// in the way.
-fn track(f: &Field, a: Point, b: Point, u: (f64, f64), compass: bool, walk: bool) -> Option<Vec<Point>> {
-    let arrives = |p: &[Point]| {
+/// A track from `a` to `b`, arriving along `u`: with one bend, straight when that is short, or
+/// (`walk`) around what is in the way, and clean as it goes on to `on`. Best it does not turn by more
+/// than 45 degrees as it arrives. Err(true): there is a way around, but it is not clean.
+fn track(f: &Field, a: Point, [b, on]: [Point; 2], u: (f64, f64), compass: bool, walk: bool) -> Result<Vec<Point>, bool> {
+    let turn = |p: &[Point]| {
         let n = p.len();
         let d = unit(p[n - 2], p[n - 1]);
-        d.0 * u.0 + d.1 * u.1 > -0.1
+        d.0 * u.0 + d.1 * u.1
     };
+    // The shape costs nothing to look at, so that comes first.
+    let arrives = |p: &[Point]| turn(p) > SQUARE && clean(&[p, &[on]].concat(), f.width);
     if a == b {
-        return Some(vec![a]);
+        return Ok(vec![a]);
     }
     let mut ways = bends(a, b, u, compass);
-    ways.push(vec![a, b]);
+    ways.sort_by_key(|p| turn(p) < 0.5);
+    // At an angle of its own only as far as it is still at the pad.
+    if a.distance(b) <= 2.0 * f.width as f64 {
+        ways.push(vec![a, b]);
+    }
     if let Some(p) = ways.into_iter().find(|p| arrives(p) && p.windows(2).all(|w| f.clear(w[0], w[1]))) {
-        return Some(p);
+        return Ok(p);
     }
     if !walk {
-        return None;
+        return Err(false);
     }
     let r = search::walkaround_with(f, a, b, Corner::D45, search::PUSH);
     let far = 4.0 * a.distance(b) + 12.0 * f.width as f64;
-    (r.reached && r.path.len() > 1 && arrives(&r.path) && length(&r.path) < far).then(|| search::gloss(f, &r.path, Corner::D45))
+    if !r.reached || r.path.len() < 2 || length(&r.path) >= far {
+        return Err(false);
+    }
+    Some(search::gloss(f, &r.path, Corner::D45)).filter(|p| arrives(p)).ok_or(true)
 }
 
 /// Both tracks to their sides of `g`: the positive first, and if the other then has no way, the
-/// other first. `near`: that one first instead.
-fn both(lane: &Lane, ends: [Point; 2], to: [Point; 2], u: (f64, f64), compass: bool, walk: bool, near: usize) -> Option<[Vec<Point>; 2]> {
+/// other first. `near`: that one first instead. Err as in [`track`].
+fn both(lane: &Lane, ends: [Point; 2], to: [[Point; 2]; 2], u: (f64, f64), compass: bool, walk: bool, near: usize) -> Result<[Vec<Point>; 2], bool> {
     for first in [near, 1 - near] {
         let second = 1 - first;
-        let Some(a) = track(&lane.track(first, lane.walls), ends[first], to[first], u, compass, walk) else { continue };
+        let a = match track(&lane.track(first, lane.walls), ends[first], to[first], u, compass, walk) {
+            Ok(a) => a,
+            Err(false) => continue,
+            bent => return bent.map(|_| Default::default()),
+        };
         let mut walls = lane.walls.to_vec();
         walls.extend(lane.wall(first, &a));
-        if let Some(b) = track(&lane.track(second, &walls), ends[second], to[second], u, compass, walk) {
-            return Some(if first == 0 { [a, b] } else { [b, a] });
+        match track(&lane.track(second, &walls), ends[second], to[second], u, compass, walk) {
+            Err(false) => {}
+            b => return b.map(|b| if first == 0 { [a, b] } else { [b, a] }),
         }
     }
-    None
+    Err(false)
 }
 
 /// The ways out of `ends` (positive, negative), at most one per direction and side, the pair
@@ -173,6 +188,10 @@ pub(crate) fn leads(lane: &Lane, ends: [Point; 2], gather: Coord, hard: bool, to
     let step = (s / 2.0).max(50_000.0);
     let mut out = vec![];
     for (u, compass) in dirs {
+        // Square to the two ends, where that is off the 45s, only when no other way has room.
+        if !compass && !out.is_empty() {
+            break;
+        }
         // How much of the spacing lies across the direction; the sign says which side is which.
         let across = u.0 * axis.1 - u.1 * axis.0;
         for left in [across < 0.0, across >= 0.0] {
@@ -194,13 +213,17 @@ pub(crate) fn leads(lane: &Lane, ends: [Point; 2], gather: Coord, hard: bool, to
             let shifts = if let Some(on) = on {
                 vec![on]
             } else if hard || in_line { vec![0.0, off(ends[0], side), off(ends[1], -side)] } else { vec![0.0] };
-            for (k, shift) in (0..24).flat_map(|k| shifts.iter().map(move |s| (k, *s))) {
+            let mut from = vec![0; shifts.len()];
+            for (k, i) in (0..24).flat_map(|k| (0..shifts.len()).map(move |i| (k, i))) {
+                if k < from[i] {
+                    continue;
+                }
                 // Out of time for this move: what was found so far has to do.
                 if lane.ix.spent() {
                     return out;
                 }
                 let t = nearest.max(gather as f64) + k as f64 * step;
-                let m = along(m, n, shift);
+                let (m, shift) = (along(m, n, shifts[i]), shifts[i]);
                 let (g, e) = (along(m, u, t), along(m, u, t + s + 10_000.0));
                 if !fat.clear(g, e) {
                     continue;
@@ -209,16 +232,26 @@ pub(crate) fn leads(lane: &Lane, ends: [Point; 2], gather: Coord, hard: bool, to
                 let on = [along(e, n, side), along(e, n, -side)];
                 let walk = hard || in_line;
                 let paths = if aligned && t == 0.0 && shift == 0.0 {
-                    Some([vec![ends[0]], vec![ends[1]]])
+                    Ok([vec![ends[0]], vec![ends[1]]])
                 } else {
                     // Beside the nearer end there is no room for the further track to come round it.
                     if in_line && !(0..2).all(|i| lane.track(i, lane.walls).clear(to[i], to[i])) {
                         continue;
                     }
                     walks += 1;
-                    both(lane, ends, to, u, compass, walk && walks <= if in_line { 8 } else { 3 }, near)
+                    both(lane, ends, [[to[0], on[0]], [to[1], on[1]]], u, compass, walk && walks <= if in_line { 8 } else { 3 }, near)
                 };
-                let Some(paths) = paths else { continue };
+                let paths = match paths {
+                    Ok(p) => p,
+                    Err(bent) => {
+                        // A walk costs much, and a little further on it comes back the same way:
+                        // twice the spacing gives its last piece a length.
+                        if bent {
+                            from[i] = k + 4;
+                        }
+                        continue;
+                    }
+                };
                 let whole = |i: usize| [paths[i].as_slice(), &[on[i]]].concat();
                 if !lane.clear([&whole(0), &whole(1)], [0, 0]) {
                     continue;

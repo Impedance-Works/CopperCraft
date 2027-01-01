@@ -155,6 +155,17 @@ impl Index {
         self.limit.set(n.map_or(usize::MAX, |n| self.used.get() + n));
     }
 
+    /// `f` with an allowance of its own, `n`, beside the one of the move: what comes of it, and how
+    /// much it looked at.
+    pub fn aside<T>(&self, n: usize, f: impl FnOnce() -> T) -> (T, usize) {
+        let (used, limit) = (self.used.get(), self.limit.get());
+        self.allow(Some(n));
+        let out = f();
+        let cost = self.used.get() - used;
+        self.limit.set(limit.saturating_add(cost));
+        (out, cost)
+    }
+
     pub fn use_up(&self, n: usize) {
         self.used.set(self.used.get() + n);
     }

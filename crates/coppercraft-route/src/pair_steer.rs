@@ -6,7 +6,7 @@ use crate::live_pair::{Goal, Head, InteractivePair, LeadKey, Run};
 use crate::pair_lead::{Lane, Lead, Toward, leads};
 use crate::pair_ends::mid;
 use crate::pair_path::joined;
-use crate::pair_shape::{along, flat, half_pitch, turns, unit};
+use crate::pair_shape::{along, clean, flat, half_pitch, turns, unit};
 use crate::search::{self, Piece};
 use crate::shove::DEPTH;
 use crate::{Corner, ItemRef, Mode, NewVia, Pushed};
@@ -35,6 +35,8 @@ pub(crate) const PRESS: usize = 30 * MOVE;
 /// A click is one press as well: where a move had to stop looking, it looks this much further.
 pub(crate) const CLICK: usize = 5 * MOVE;
 const LAST: usize = MOVE / 4;
+/// And this much after each click, once, for the ways out of the pads.
+pub(crate) const ASIDE: usize = 3 * MOVE;
 /// How many clicks back a stuck pair tries again from.
 const BACK: usize = 3;
 /// A way out of the first ends and one into the last, where there are any.
@@ -64,12 +66,12 @@ impl InteractivePair {
     /// The head to `goal`, looking at no more than `most` obstacles on the way there.
     pub(crate) fn plan(&self, goal: Goal, most: usize) -> Head {
         self.work.set(most.clamp(WORK, CLICK));
-        let before = self.r.ix.used.get();
+        let (before, aside) = (self.r.ix.used.get(), self.aside.get());
         self.grace.set((3, most / 8));
         self.r.ix.allow(Some(most));
         let mut head = self.plan_within(goal);
         self.r.ix.allow(None);
-        head.cut = !head.reached && self.r.ix.used.get() - before >= most;
+        head.cut = !head.reached && self.r.ix.used.get() - before >= most + aside - self.aside.get();
         head
     }
 
@@ -94,7 +96,7 @@ impl InteractivePair {
         }
         self.stand(last);
         // Not there and no nearer either, as right beside the vias: it stays where it is.
-        if !best.reached && best.back == 0 && matches!(goal, Goal::At(p) if p.distance(best.end) >= p.distance(self.st.end)) {
+        if !best.reached && best.back == 0 && left(&best) >= left(&self.rest()) {
             best = Head { blocked: best.blocked, reached: false, ..self.rest() };
         }
         best.cut = cut && !best.reached;
@@ -102,19 +104,20 @@ impl InteractivePair {
     }
 
     fn plan_within(&self, goal: Goal) -> Head {
+        let left = |h: &Head| h.end.distance(match goal { Goal::At(p) => p, Goal::Ends(e) => mid(e) });
+        // Pushing that does not get there is worth it only where it gets nearer.
+        let best = |pushed: Option<Head>, around: Head| pushed.filter(|p| p.reached || left(p) < left(&around)).unwrap_or(around);
         match self.opts.mode {
-            Mode::Shove => self.push(goal).unwrap_or_else(|| {
-                self.r.ix.allow(Some(LAST));
-                self.around(goal)
-            }),
+            Mode::Shove => match self.push(goal) {
+                Some(pushed) if pushed.reached => pushed,
+                pushed => {
+                    self.r.ix.allow(Some(LAST));
+                    best(pushed, self.around(goal))
+                }
+            },
             Mode::HugPush => {
                 let around = self.around(goal);
-                if around.reached {
-                    return around;
-                }
-                let Some(pushed) = self.push(goal) else { return around };
-                let left = |h: &Head| h.end.distance(match goal { Goal::At(p) => p, Goal::Ends(e) => mid(e) });
-                if pushed.reached || left(&pushed) < left(&around) { pushed } else { around }
+                if around.reached { around } else { best(self.push(goal), around) }
             }
             _ => self.around(goal),
         }
@@ -241,9 +244,21 @@ impl InteractivePair {
         if let Some(l) = self.cache.borrow().get(&key) {
             return l.clone();
         }
-        let l = Rc::new(leads(&Lane { sag: 0, ..self.lane(run, way.skip, way.walls) }, ends, gather, hard, toward));
+        let find = || Rc::new(leads(&Lane { sag: 0, ..self.lane(run, way.skip, way.walls) }, ends, gather, hard, toward));
+        // Most clicks need this once, and every move after it. Were it part of the first move, it
+        // would be cut short there, and on each move after that again. What is pushed away differs
+        // from move to move, so that is part of each.
+        let left = if way.stuck.is_empty() { self.aside.get() } else { 0 };
+        let (l, cut) = if left > 0 {
+            let (l, cost) = self.r.ix.aside(left, find);
+            self.aside.set(left.saturating_sub(cost));
+            (l, cost >= left)
+        } else {
+            let l = find();
+            (l, self.r.ix.spent())
+        };
         // Cut short, it is tried again on the next move.
-        if !self.r.ix.spent() {
+        if !cut {
             self.cache.borrow_mut().insert(key, l.clone());
         }
         l
@@ -268,7 +283,7 @@ impl InteractivePair {
         // Where the pair is as it nears the ends it starts from, and those it finishes on.
         let out_to = Toward::of(run.ends, target, false);
         let from = run.centre.last().copied().unwrap_or(mid(run.ends));
-        let (mut best, mut over): (Option<Head>, Option<Head>) = (None, None);
+        let mut best: Option<Head> = None;
         'ways: for hard in [false, true] {
             let at = |ends, toward: Option<Toward>| [Some(self.leads(run, ends, way, (gather, hard), None)), toward.map(|t| self.leads(run, ends, way, (gather, false), Some(t)))];
             let outs = run.centre.is_empty().then(|| at(run.ends, out_to));
@@ -276,12 +291,11 @@ impl InteractivePair {
             for (out, into) in self.ways(run, outs.as_ref(), ins.as_ref(), target).into_iter().take(TRIES) {
                 let head = self.leg(run, out, into, target, way);
                 if head.reached {
-                    // Over its own copper only where there is no other way.
-                    if !self.doubles(&head.run) {
-                        return head;
+                    // Never over its own copper: that is no way at all.
+                    if self.doubles(&head.run) {
+                        continue;
                     }
-                    over = over.or(Some(head));
-                    continue;
+                    return head;
                 }
                 if best.as_ref().is_none_or(|b| head.end.distance(target) < b.end.distance(target)) {
                     best = Some(head);
@@ -296,9 +310,6 @@ impl InteractivePair {
         }
         if self.r.ix.spent() {
             self.r.ix.allow(Some(LAST));
-        }
-        if over.is_some() {
-            return over.unwrap_or_default();
         }
         if let Goal::Ends(e) = goal
             && let Some(head) = self.alone(run, e, way)
@@ -416,9 +427,6 @@ impl InteractivePair {
                 if !found.reached && straight || self.r.ix.spent() {
                     return last;
                 }
-                if self.opts.mode == Mode::Ignore {
-                    break;
-                }
             }
         }
         last
@@ -435,10 +443,12 @@ impl InteractivePair {
             // one track over the other's pad: that bend goes a little further on.
             let mut firsts: Vec<_> = [2.0, 5.0].map(|k| (false, vec![along(start, d, k * s)])).to_vec();
             let t = unit(start, to);
-            if d.0 * t.0 + d.1 * t.1 < 0.0 {
-                // Back past where it came from: square to one side first, the nearer one.
+            if (d.0 * t.0 + d.1 * t.1) * start.distance(to) < 2.0 * s {
+                // Back past where it came from, or it would be after going on: square to one side
+                // first, the nearer one.
                 let side = if d.0 * t.1 - d.1 * t.0 < 0.0 { (d.1, -d.0) } else { (-d.1, d.0) };
-                let on = along(start, d, s);
+                // The inside track keeps a piece as long as it is wide between its two corners.
+                let on = along(start, d, s.max(fat.width as f64 - 2.0 * s));
                 firsts.extend([6.0, 12.0].into_iter().flat_map(|k| [k, -k]).flat_map(|k| [false, true].map(|flip| (flip, vec![on, along(on, side, k * s)]))));
             }
             list.extend(firsts.into_iter().filter(|(_, p)| fat.clear(start, p[0]) && p.windows(2).all(|w| fat.clear(w[0], w[1]))));
@@ -542,11 +552,15 @@ impl InteractivePair {
         head(upto(set_off, 0.0))
     }
 
-    /// Both tracks of a run keep clear of everything and of each other. `placed` is a start of them
-    /// that is known to.
+    /// Both tracks of a run look right and keep clear of everything and of each other. `placed` is a
+    /// start of them that is known to be clear.
     fn check(&self, run: &Run, lane: &Lane, placed: &[Vec<Point>; 2]) -> bool {
         let Some(sides) = self.pieces(run) else { return false };
         let paths = joined(sides);
+        // Where a lead meets the pair a track may turn more sharply than the centreline does.
+        if !paths.iter().all(|p| clean(p, run.width)) {
+            return false;
+        }
         let done = [0, 1].map(|i| paths[i].iter().zip(&placed[i]).take_while(|(a, b)| a == b).count().saturating_sub(1));
         self.opts.mode == Mode::Ignore || lane.clear([&paths[0], &paths[1]], done)
     }
@@ -583,6 +597,9 @@ impl InteractivePair {
                 walls.extend(lane.wide_wall(first, &a, more));
                 let Some(b) = walk(1 - first, &walls) else { continue };
                 let run = Run { alone: Some(if first == 0 { [a, b] } else { [b, a] }), ..run.clone() };
+                if !self.pieces(&run).map(joined).is_some_and(|p| p.iter().all(|p| clean(p, run.width))) {
+                    continue;
+                }
                 return Some(Head { run, reached: true, lands: true, end: mid(to), ..Default::default() });
             }
         }
