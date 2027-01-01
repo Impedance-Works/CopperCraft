@@ -116,6 +116,27 @@ fn a_board_too_far_out_or_too_big_is_left_to_egui() {
     assert!(Kept::build(&BoardCache::build(1, &b), &b).is_none());
 }
 
+/// A note two metres long does not send the board to egui, and what is far out is where it belongs.
+#[test]
+fn a_track_four_metres_long_is_drawn_to_its_ends() {
+    let end = 2_100_000_000;
+    let long = pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(-end, 0), b: pt(end, 0), width: 1_000_000 };
+    let b = pcb::Board { items: vec![pcb::Item { id: Id(1), origin: None, net: None, kind: long }.into()], ..Default::default() };
+    let mut cache = BoardCache::build(1, &b);
+    assert!(Kept::build(&cache, &b).is_some());
+    let Some(mut card) = Card::new() else { return eprintln!("no graphics card here: nothing was drawn") };
+    let ctx = egui::Context::default();
+    install(&ctx, FORMAT);
+    let looks = [LayerLook::new(pcb::Layer::Copper(0), Color32::WHITE, true)];
+    for side in [-1.0, 1.0] {
+        // Ten pixels to a millimetre, the end of the track in the middle.
+        let xf = Xf { screen: Pos2::new(100.0, 100.0), centre: Pos2::new(side * end as f32 / crate::NM_PER_MIL, 0.0), zoom: 0.254 };
+        let drawn = card.picture(&ctx, vec2(200.0, 200.0), 1.0, |p| crate::board_cached(p, &xf, &mut cache, &b, &looks, pcb::Layer::Copper(0), None));
+        let lit = |x: f32, y: u32| drawn.get_pixel((100.0 + side * x) as u32, y).0[0] > 100;
+        assert!(lit(-50.0, 100) && !lit(50.0, 100) && !lit(-50.0, 90) && !lit(-50.0, 110), "at {side}");
+    }
+}
+
 fn middle(b: &pcb::Board) -> Pos2 {
     let edge: Bounds = coppercraft_render::board_shape(b).iter().flat_map(|p| p.outline.iter().copied()).collect();
     let mil = |v: Coord| v as f32 / crate::NM_PER_MIL;

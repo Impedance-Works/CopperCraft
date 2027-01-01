@@ -25,7 +25,10 @@ const DASH: u32 = 8u;
 const ARC: u32 = 16u;
 
 fn pixel(q: vec2<i32>) -> vec2<f32> {
-    let d = vec2<f32>(q - view.centre) - view.rest;
+    // By halves, which cannot run over however far apart the two are.
+    let halves = (q >> vec2<u32>(1u)) - (view.centre >> vec2<u32>(1u));
+    let odd = (q & vec2<i32>(1)) - (view.centre & vec2<i32>(1));
+    let d = vec2<f32>(halves) * 2.0 + (vec2<f32>(odd) - view.rest);
     return view.origin + vec2<f32>(d.x, -d.y) * view.zoom;
 }
 

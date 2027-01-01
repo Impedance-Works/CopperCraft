@@ -91,8 +91,8 @@ struct Shapes {
     fills: Vec<Fill>,
 }
 
-/// Further out than this (over a metre) the whole numbers of the shader could run over.
-const FURTHEST: Coord = 1 << 30;
+/// Further out than this (over two metres) a position does not fit the whole numbers of the shader.
+const FURTHEST: Coord = i32::MAX as Coord;
 
 fn near(q: Point) -> [i32; 2] {
     [q.x, q.y].map(|v| v.clamp(-FURTHEST, FURTHEST) as i32)
