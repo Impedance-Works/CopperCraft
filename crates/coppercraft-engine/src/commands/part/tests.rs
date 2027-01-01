@@ -5,16 +5,34 @@ fn pad(s: &Session, n: &str) -> pcb::Pad {
 }
 
 #[test]
+fn a_surface_pad_goes_on_the_side_asked_for_and_never_on_every_layer() {
+    let mut s = crate::session();
+    s.run("part.new", json!({"id": "SIDES"})).unwrap();
+    s.run("part.pad.add", json!({"part": "SIDES", "at": [0, 0], "size": ["1mm", "1mm"], "layer": "bottom"})).unwrap();
+    s.run("part.pad.array", json!({"part": "SIDES", "at": ["3mm", 0], "count": 2, "pitch": ["2mm", 0], "size": ["1mm", "1mm"], "hole": "0.5mm", "layer": "bottom"})).unwrap();
+    let layers = |s: &Session| pads(&s.editing[0].footprint).map(|p| p.layer).collect::<Vec<_>>();
+    let before = [pcb::Layer::Copper(1), pcb::Layer::MultiLayer, pcb::Layer::MultiLayer];
+    assert_eq!(layers(&s), before, "a hole goes through every layer whatever is asked");
+    let e = s.run("part.pad.add", json!({"part": "SIDES", "at": ["9mm", 0], "size": ["1mm", "1mm"], "layer": "multilayer"})).unwrap_err().to_string();
+    assert!(e.contains("has no hole"), "{e}");
+    let e = s.run("part.pad.set", json!({"part": "SIDES", "pad": "1", "layer": "multilayer"})).unwrap_err().to_string();
+    assert!(e.contains("has no hole"), "{e}");
+    assert_eq!(layers(&s), before);
+    s.run("part.pad.set", json!({"part": "SIDES", "pad": "1", "layer": "top"})).unwrap();
+    assert_eq!(layers(&s)[0], pcb::Layer::Copper(0));
+}
+
+#[test]
 fn pad_stacks_take_expansions_slots_corners_and_a_bottom_side() {
     let mut s = crate::session();
     s.run("part.new", json!({"id": "STACK"})).unwrap();
     s.run("part.pad.add", json!({"part": "STACK", "at": [0, 0], "size": ["1mm", "0.6mm"], "corner": 50, "mask": "0.05mm", "paste": "-0.02mm"})).unwrap();
-    s.run("part.pad.add", json!({"part": "STACK", "at": ["3mm", 0], "size": ["3mm", "1.6mm"], "hole": "0.8mm", "slot": "2mm", "bottom_size": ["2mm", "1.6mm"], "bottom_shape": "rect"})).unwrap();
+    s.run("part.pad.add", json!({"part": "STACK", "at": ["3mm", 0], "size": ["3mm", "1.6mm"], "hole": "0.8mm", "slot": "2mm", "bottom_size": ["2.2mm", "1.6mm"], "bottom_shape": "rect"})).unwrap();
     let p1 = pad(&s, "1");
     assert_eq!((p1.shape, p1.expansion.mask, p1.expansion.paste), (pcb::PadShape::RoundRect(50), Some(mm(0.05)), Some(-mm(0.02))));
     let p2 = pad(&s, "2");
     assert_eq!(p2.hole.as_ref().unwrap().slot, Some(mm(2.0)));
-    assert_eq!(p2.bottom, Some((pcb::PadShape::Rect, pt(mm(2.0), mm(1.6)))));
+    assert_eq!(p2.bottom, Some((pcb::PadShape::Rect, pt(mm(2.2), mm(1.6)))));
     // Moving a pad keeps its stack; "rule" hands the mask back to the board rules.
     s.run("part.pad.set", json!({"part": "STACK", "pad": "1", "at": ["0.1mm", 0], "mask": "rule"})).unwrap();
     let p1 = pad(&s, "1");
@@ -32,7 +50,7 @@ fn pad_stacks_take_expansions_slots_corners_and_a_bottom_side() {
         (json!({"pad": "2", "plated": true, "slot": "3mm"}), "does not fit"),
         (json!({"pad": "2", "size": ["1.8mm", "1.6mm"]}), "does not fit"),
         (json!({"pad": "2", "bottom_size": ["0.5mm", "1.6mm"]}), "bottom side must be bigger"),
-        (json!({"pad": "2", "hole": "1.6mm", "size": ["3mm", "2mm"]}), "bottom side must be bigger"),
+        (json!({"pad": "2", "hole": "1.7mm", "size": ["3mm", "2mm"]}), "bottom side must be bigger"),
         (json!({"pad": "2", "bottom_shape": "star"}), "not a pad shape"),
         (json!({"pad": "1", "mid_size": ["1mm", "1mm"]}), "pad 1 has no hole, so it has no inner layers"),
         (json!({"pad": "2", "mid_size": ["0.5mm", "1.6mm"]}), "inner layers must be bigger"),
@@ -48,13 +66,14 @@ fn pad_stacks_take_expansions_slots_corners_and_a_bottom_side() {
         assert_eq!(s.editing[0].footprint, before, "{change} changed the footprint");
     }
     // The inner layers take their own size; moving the pad keeps it and [0, 0] drops it.
-    s.run("part.pad.set", json!({"part": "STACK", "pad": "2", "mid_size": ["1.4mm", "1.4mm"], "mid_shape": "round"})).unwrap();
+    s.run("part.pad.set", json!({"part": "STACK", "pad": "2", "mid_size": ["2.2mm", "1.4mm"], "mid_shape": "round"})).unwrap();
     s.run("part.pad.set", json!({"part": "STACK", "pad": "2", "at": ["3mm", 0]})).unwrap();
-    assert_eq!((pad(&s, "2").mid, pad(&s, "2").bottom.is_some()), (Some((pcb::PadShape::Round, pt(mm(1.4), mm(1.4)))), true));
+    assert_eq!((pad(&s, "2").mid, pad(&s, "2").bottom.is_some()), (Some((pcb::PadShape::Round, pt(mm(2.2), mm(1.4)))), true));
     assert!(s.run("part.get", json!({"part": "STACK"})).unwrap().to_string().contains("\"mid\":["), "part.get shows the inner size");
     s.run("part.pad.set", json!({"part": "STACK", "pad": "2", "mid_size": [0, 0]})).unwrap();
     assert_eq!(pad(&s, "2").mid, None);
     // A non-plated slot may fill its pad, and arrays take the stack too.
+    s.run("part.pad.set", json!({"part": "STACK", "pad": "2", "bottom_size": [0, 0]})).unwrap();
     s.run("part.pad.set", json!({"part": "STACK", "pad": "2", "slot": "3mm"})).unwrap();
     s.run("part.pad.array", json!({"part": "STACK", "at": [0, "5mm"], "count": 2, "pitch": ["3mm", 0], "size": ["2mm", "1mm"], "start": 3, "mask": "0.1mm"})).unwrap();
     assert_eq!((pad(&s, "3").expansion.mask, pad(&s, "4").expansion.mask), (Some(mm(0.1)), Some(mm(0.1))));
@@ -75,7 +94,7 @@ fn a_change_by_name_reaches_every_pad_of_it_and_one_by_id_only_that_pad() {
     let all = |s: &Session| pads(&s.editing[0].footprint).cloned().collect::<Vec<_>>();
     let before = all(&s);
     let r = s.run("part.pad.set", json!({"part": "SPLIT", "pad": "9", "size": ["1.5mm", "1.4mm"], "shape": "round", "hole": "0.5mm", "mask": "0.1mm", "paste": "-0.1mm"})).unwrap();
-    assert_eq!(r, json!({"pad": "9", "changed": 3}));
+    assert_eq!(r, json!({"pad": "9", "changed": 3, "shared_with": 2}));
     let r = s.run("part.pads.set", json!({"part": "SPLIT", "pads": ["9", {"pad": "9", "id": ids[0]}], "slot": "0.8mm"})).unwrap();
     assert_eq!(r["changed"], 3, "each pad counts once");
     let now = all(&s);
@@ -173,6 +192,77 @@ fn several_pads_change_in_one_step_or_not_at_all() {
     }
     s.run("edit.undo", json!({})).unwrap();
     assert_eq!(s.editing[0].footprint, before);
+}
+
+#[test]
+fn a_slot_runs_along_the_pads_x_axis_and_the_drill_across_y() {
+    let mut s = crate::session();
+    s.run("part.new", json!({"id": "SLOTS"})).unwrap();
+    // Y is longer, but the slot runs along X: it does not fit across the 1 mm X size.
+    let e = s.run("part.pad.add", json!({"part": "SLOTS", "at": [0, 0], "size": ["1mm", "3mm"], "hole": "0.6mm", "slot": "2mm"})).unwrap_err().to_string();
+    assert!(e.contains("does not fit") && e.contains("X"), "{e}");
+    // X is longer, but the drill is across Y and does not fit its 0.6 mm size.
+    let e = s.run("part.pad.add", json!({"part": "SLOTS", "at": [0, 0], "size": ["3mm", "0.6mm"], "hole": "0.8mm", "slot": "2mm"})).unwrap_err().to_string();
+    assert!(e.contains("does not fit") && e.contains("Y"), "{e}");
+    s.run("part.pad.add", json!({"part": "SLOTS", "at": [0, 0], "size": ["2.2mm", "0.9mm"], "hole": "0.6mm", "slot": "2mm"})).unwrap();
+    // The inner layers and bottom side are checked as they really are: by their own X and Y sizes.
+    let e = s.run("part.pad.set", json!({"part": "SLOTS", "pad": "1", "bottom_size": ["1.5mm", "2mm"]})).unwrap_err().to_string();
+    assert!(e.contains("bottom side must be bigger") && e.contains("X"), "{e}");
+    let e = s.run("part.pad.set", json!({"part": "SLOTS", "pad": "1", "mid_size": ["3mm", "0.5mm"]})).unwrap_err().to_string();
+    assert!(e.contains("inner layers must be bigger") && e.contains("Y"), "{e}");
+    s.run("part.pad.set", json!({"part": "SLOTS", "pad": "1", "bottom_size": ["2.2mm", "1mm"], "mid_size": ["2.2mm", "1mm"]})).unwrap();
+    // And adding a pad whose slot or drill does not fit its bottom side is refused too.
+    let e = s.run("part.pad.add", json!({"part": "SLOTS", "at": ["5mm", 0], "size": ["2.2mm", "0.9mm"], "hole": "0.6mm", "slot": "2mm", "bottom_size": ["1.5mm", "2mm"]})).unwrap_err().to_string();
+    assert!(e.contains("bottom side must be bigger") && e.contains("X"), "{e}");
+}
+
+#[test]
+fn a_non_plated_hole_may_be_exactly_as_big_as_its_pad() {
+    let mut s = crate::session();
+    s.run("part.new", json!({"id": "HUGE"})).unwrap();
+    // A non-plated round hole equal to the pad is allowed, whether added or made non-plated.
+    s.run("part.pad.add", json!({"part": "HUGE", "at": [0, 0], "size": ["1mm", "0.8mm"], "hole": "0.8mm", "plated": false})).unwrap();
+    s.run("part.pad.add", json!({"part": "HUGE", "at": ["2mm", 0], "size": ["1mm", "0.8mm"], "hole": "0.8mm"})).unwrap();
+    assert!(s.run("part.pad.set", json!({"part": "HUGE", "pad": "2", "plated": false})).is_ok());
+    // A plated hole needs a ring: equal to either side is refused.
+    let e = s.run("part.pad.set", json!({"part": "HUGE", "pad": "2", "plated": true})).unwrap_err().to_string();
+    assert!(e.contains("does not fit") && e.contains("ring") && e.contains("Y"), "{e}");
+    let e = s.run("part.pad.set", json!({"part": "HUGE", "pad": "2", "size": ["0.8mm", "1mm"], "plated": true})).unwrap_err().to_string();
+    assert!(e.contains("does not fit") && e.contains("ring") && e.contains("X"), "{e}");
+    // A non-plated slot may fill its pad exactly; plated it needs a ring.
+    s.run("part.pad.add", json!({"part": "HUGE", "at": ["4mm", 0], "size": ["2mm", "1mm"], "hole": "0.5mm", "slot": "2mm", "plated": false})).unwrap();
+    let e = s.run("part.pad.set", json!({"part": "HUGE", "pad": "3", "plated": true})).unwrap_err().to_string();
+    assert!(e.contains("does not fit") && e.contains("ring") && e.contains("X"), "{e}");
+    // Bigger than the pad is refused for both.
+    for plated in [true, false] {
+        let e = s.run("part.pad.add", json!({"part": "HUGE", "at": ["6mm", 0], "size": ["1mm", "1mm"], "hole": "1.1mm", "plated": plated})).unwrap_err().to_string();
+        assert!(e.contains("does not fit"), "{e}");
+    }
+}
+
+#[test]
+fn pads_can_share_a_name_and_say_how_many_others_do() {
+    let mut s = crate::session();
+    s.run("part.new", json!({"id": "TABS"})).unwrap();
+    let add = |s: &mut Session, name: &str, x: i64| s.run("part.pad.add", json!({"part": "TABS", "name": name, "at": [x, 0], "size": ["1mm", "1mm"]})).unwrap();
+    let first = add(&mut s, "SH", 0);
+    assert_eq!(first["shared_with"], 0);
+    assert_eq!(add(&mut s, "SH", 2_000_000)["shared_with"], 1);
+    assert_eq!(add(&mut s, "SH", 4_000_000)["shared_with"], 2);
+    let id = first["id"].as_u64().unwrap();
+    // A pad can be renamed to a name others have, and the result says how many others share it.
+    add(&mut s, "2", 6_000_000);
+    let r = s.run("part.pad.set", json!({"part": "TABS", "pad": "2", "name": "SH"})).unwrap();
+    assert_eq!(r, json!({"pad": "SH", "changed": 1, "shared_with": 3}));
+    // Changing one of them by id alone changes that one and still reports the sharing.
+    let r = s.run("part.pad.set", json!({"part": "TABS", "pad": "SH", "id": id, "size": ["2mm", "1mm"]})).unwrap();
+    assert_eq!((r["changed"].as_u64(), r["shared_with"].as_u64()), (Some(1), Some(3)));
+    let sizes: Vec<_> = pads(&s.editing[0].footprint).map(|p| p.size.x).collect();
+    assert_eq!(sizes, [2_000_000, 1_000_000, 1_000_000, 1_000_000]);
+    // part.pad.array still refuses a number another pad already has.
+    s.run("part.pad.array", json!({"part": "TABS", "at": [0, "4mm"], "count": 2, "pitch": ["2mm", 0], "start": 1, "size": ["1mm", "1mm"]})).unwrap();
+    let e = s.run("part.pad.array", json!({"part": "TABS", "at": [0, "6mm"], "count": 1, "pitch": ["2mm", 0], "start": 1, "size": ["1mm", "1mm"]})).unwrap_err().to_string();
+    assert!(e.contains("already has pad 1"), "{e}");
 }
 
 #[test]

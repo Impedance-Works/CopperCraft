@@ -178,6 +178,28 @@ impl PeSel {
     }
 }
 
+/// One footprint pad tool's settings: what the next pad looks like, the drill of a through-hole
+/// pad, and the row one click places. The surface-mount and through-hole tools each keep their own.
+#[derive(Clone)]
+struct PadOptions {
+    w: String,
+    h: String,
+    hole: String,
+    shape: String,
+    layer: String,
+    count: String,
+    pitch: String,
+}
+
+impl PadOptions {
+    fn smd() -> Self {
+        Self { w: "1.5mm".into(), h: "0.6mm".into(), hole: "1mm".into(), shape: "roundrect".into(), layer: "top".into(), count: "1".into(), pitch: "2.54mm".into() }
+    }
+    fn th() -> Self {
+        Self { w: "1.7mm".into(), h: "1.7mm".into(), hole: "1mm".into(), shape: "round".into(), layer: "multilayer".into(), count: "1".into(), pitch: "2.54mm".into() }
+    }
+}
+
 /// The rows read from a pin table and the symbol made of them, or why there is none.
 type PinSymbol = (Result<Vec<coppercraft_parts::pintable::PinRow>, String>, Result<sch::Symbol, String>);
 
@@ -199,12 +221,9 @@ pub(in crate::shell) struct PeState {
     /// Direction new pins point out of the body (Space turns it).
     pin_angle: f64,
     pin_type: String,
-    pad_w: String,
-    pad_h: String,
-    hole: String,
-    /// Pads per click and their pitch along X, for headers and IC rows.
-    count: String,
-    pitch: String,
+    /// The SMD and through-hole pad tools, each with its own settings.
+    pad: PadOptions,
+    th_pad: PadOptions,
     /// Text being typed in a Properties field, by field key.
     cells: std::collections::HashMap<String, String>,
     /// The Footprint Wizard, while it is open.
@@ -240,11 +259,8 @@ impl Default for PeState {
             on: Default::default(),
             pin_angle: 180.0,
             pin_type: "passive".into(),
-            pad_w: "1.5".into(),
-            pad_h: "0.6".into(),
-            hole: "1.0".into(),
-            count: "1".into(),
-            pitch: "2.54".into(),
+            pad: PadOptions::smd(),
+            th_pad: PadOptions::th(),
             cells: Default::default(),
             wizard: None,
             pin_table: None,
@@ -284,7 +300,7 @@ fn unit_symbol(part: &coppercraft_parts::Part, unit: u32) -> &sch::Symbol {
 
 /// The footprint canvas's layers and whether each shows, in drawing order: mask and paste, copper,
 /// then silk and courtyard on top.
-const FP_LAYERS: [(pcb::Layer, bool); 8] = [(pcb::Layer::TopSolder, false), (pcb::Layer::TopPaste, false), (pcb::Layer::Mechanical(13), true), (pcb::Layer::KeepOut, true), (pcb::Layer::Copper(0), true), (pcb::Layer::MultiLayer, true), (pcb::Layer::TopOverlay, true), (pcb::Layer::COURTYARD, true)];
+const FP_LAYERS: [(pcb::Layer, bool); 9] = [(pcb::Layer::TopSolder, false), (pcb::Layer::TopPaste, false), (pcb::Layer::Mechanical(13), true), (pcb::Layer::KeepOut, true), (pcb::Layer::Copper(1), true), (pcb::Layer::Copper(0), true), (pcb::Layer::MultiLayer, true), (pcb::Layer::TopOverlay, true), (pcb::Layer::COURTYARD, true)];
 
 /// The pin types part.pin.add and part.pin.set take, as the Type lists offer them.
 const PIN_TYPES: [&str; 9] = ["in", "out", "bidir", "power", "power_out", "passive", "open_collector", "open_emitter", "hiz"];
@@ -305,29 +321,58 @@ fn datasheet_pads(p: &egui::Painter, xf: &view::Xf, part: &coppercraft_parts::Pa
     }
 }
 
-/// The pad tool's fields in nanometres: its size, hole and the step between pads in a click.
+/// The pad tool's fields in nanometres: its size, hole, shape, layer and the step between pads
+/// in a click.
 struct PadTool {
     size: Point,
     hole: Option<Coord>,
+    shape: pcb::PadShape,
+    layer: pcb::Layer,
     count: usize,
     pitch: Coord,
 }
 
 impl PeState {
+    /// Whether a pad tool is in hand.
+    fn pad_tool_armed(&self) -> bool {
+        matches!(self.tool, PeTool::Pad | PeTool::ThPad)
+    }
+
+    /// The settings of the pad tool in hand.
+    fn pad_options(&self) -> &PadOptions {
+        if self.tool == PeTool::ThPad { &self.th_pad } else { &self.pad }
+    }
+
+    /// The settings of the pad tool in hand, to edit.
+    fn pad_options_mut(&mut self) -> &mut PadOptions {
+        if self.tool == PeTool::ThPad { &mut self.th_pad } else { &mut self.pad }
+    }
+
     /// The pad tool's fields as typed, or what to type when one cannot be read.
     fn pad_tool(&self) -> Result<PadTool, String> {
+        let opts = self.pad_options();
         let len = |label: &str, s: &str| -> Result<Coord, String> {
             let t = s.trim();
             super::super::tools::len(&with_unit(t, true)).filter(|n| *n > 0).ok_or_else(|| format!("{label}: `{t}` is not a length above 0 in mm (try 1.5 or 0.8mm)"))
         };
-        let (w, h) = (len("Width", &self.pad_w)?, len("Height", &self.pad_h)?);
-        let hole = if self.tool == PeTool::ThPad { Some(len("Hole", &self.hole)?) } else { None };
-        let count = match self.count.trim().parse::<usize>() {
-            Ok(n) if (1..=1000).contains(&n) => n,
-            _ => return Err(format!("Pads a click: `{}` is not a whole number from 1 to 1000 (try 4)", self.count.trim())),
+        let (w, h) = (len("Width", &opts.w)?, len("Height", &opts.h)?);
+        let hole = if self.tool == PeTool::ThPad { Some(len("Hole", &opts.hole)?) } else { None };
+        let shape = pad::shape_of(&opts.shape).ok_or_else(|| format!("Shape: `{}` is not a pad shape (use round, rect, octagon or roundrect)", opts.shape))?;
+        let layer = if self.tool == PeTool::ThPad {
+            pcb::Layer::MultiLayer
+        } else {
+            match opts.layer.as_str() {
+                "top" => pcb::Layer::Copper(0),
+                "bottom" => pcb::Layer::Copper(1),
+                other => return Err(format!("Layer: `{other}` is not a side (use top or bottom)")),
+            }
         };
-        let pitch = if count > 1 { len("Pitch X", &self.pitch)? } else { 0 };
-        Ok(PadTool { size: pt(w, h), hole, count, pitch })
+        let count = match opts.count.trim().parse::<usize>() {
+            Ok(n) if (1..=1000).contains(&n) => n,
+            _ => return Err(format!("Pads a click: `{}` is not a whole number from 1 to 1000 (try 4)", opts.count.trim())),
+        };
+        let pitch = if count > 1 { len("Pitch X", &opts.pitch)? } else { 0 };
+        Ok(PadTool { size: pt(w, h), hole, shape, layer, count, pitch })
     }
 }
 
@@ -454,7 +499,7 @@ impl Shell {
         let Some((part, symbol)) = self.pe_active() else { return false };
         // Dev hook for the Pads per click field: `part.tool.count:4`.
         if let Some(n) = command.strip_prefix("part.tool.count:") {
-            self.pn.pe.count = n.into();
+            self.pn.pe.pad_options_mut().count = n.into();
             return true;
         }
         // Symbol From Pins: `part.pins.text:1,OUT,out|2,IN,in` (| for a new line).
@@ -475,12 +520,6 @@ impl Shell {
         }
         if let Some(t) = PeTool::SYMBOL.iter().chain(&PeTool::FOOTPRINT).find(|t| t.command() == command) {
             let st = &mut self.pn.pe;
-            // Each pad tool starts from a size that suits it: a 0805-ish SMD pad, a header pad.
-            match (st.tool == *t, t) {
-                (false, PeTool::Pad) => (st.pad_w, st.pad_h) = ("1.5".into(), "0.6".into()),
-                (false, PeTool::ThPad) => (st.pad_w, st.pad_h) = ("1.7".into(), "1.7".into()),
-                _ => {}
-            }
             st.tool = *t;
             st.paste = false;
             st.points.clear();
@@ -508,8 +547,11 @@ impl Shell {
             "app.cancel" => {
                 let dragging = self.pn.pe.drop_drag();
                 if self.pn.pe.points.is_empty() && !dragging {
+                    let keep = self.pn.pe.pad_tool_armed();
                     self.pn.pe.tool = PeTool::Select;
-                    self.pn.pe.sel.clear();
+                    if !keep {
+                        self.pn.pe.sel.clear();
+                    }
                 }
                 self.pn.pe.points.clear();
             }
@@ -667,9 +709,11 @@ impl Shell {
             }
             PeTool::Pad | PeTool::ThPad => match st.pad_tool() {
                 Ok(t) => {
-                    let mut p = json!({"at": [mms(at.x), mms(at.y)], "size": [t.size.x, t.size.y]});
+                    let mut p = json!({"at": [mms(at.x), mms(at.y)], "size": [t.size.x, t.size.y], "shape": pad::shape_key(t.shape)});
                     if let Some(h) = t.hole {
                         p["hole"] = json!(h);
+                    } else {
+                        p["layer"] = json!(if t.layer == pcb::Layer::Copper(1) { "bottom" } else { "top" });
                     }
                     if t.count > 1 {
                         p["count"] = json!(t.count);
@@ -938,11 +982,12 @@ impl Shell {
             }
             PeTool::Pad | PeTool::ThPad => {
                 let Ok(t) = st.pad_tool() else { return };
+                let line = Stroke::new(1.5, view::layer_color(t.layer, 2));
                 for k in 0..t.count {
                     let c = at + pt(t.pitch * k as Coord, 0);
-                    p.rect_stroke(egui::Rect::from_two_pos(xf.p(c - pt(t.size.x / 2, t.size.y / 2)), xf.p(c + pt(t.size.x / 2, t.size.y / 2))), 2.0, s, egui::StrokeKind::Middle);
-                    if let Some(h) = t.hole {
-                        p.circle_stroke(xf.p(c), xf.len(h / 2), s);
+                    let q = pcb::Pad { name: String::new(), at: c, angle: 0.0, layer: t.layer, shape: t.shape, size: t.size, bottom: None, mid: None, expansion: Default::default(), hole: t.hole.map(|d| pcb::Hole { diameter: d, slot: None, plated: true }), net: None };
+                    for ring in view::kind_outline(&pcb::Kind::Pad(q), 0).unwrap_or_default() {
+                        p.add(egui::Shape::closed_line(ring.iter().map(|q| xf.p(*q)).collect(), line));
                     }
                 }
             }
@@ -1163,30 +1208,30 @@ mod tests {
             pcb::Kind::Pad(p) => Some((p.at, p.size)),
             _ => None,
         }).collect::<Vec<_>>();
-        s.pn.pe.pad_w = "1.2mm".into();
-        s.pn.pe.pad_h = "0.8mm".into();
-        s.pn.pe.count = "2".into();
-        s.pn.pe.pitch = "1mm".into();
+        s.pn.pe.pad.w = "1.2mm".into();
+        s.pn.pe.pad.h = "0.8mm".into();
+        s.pn.pe.pad.count = "2".into();
+        s.pn.pe.pad.pitch = "1mm".into();
         s.pe_click(pt(0, 0), true, 1_000);
         assert_eq!(pads(&s), [(pt(0, 0), pt(1_200_000, 800_000)), (pt(1_000_000, 0), pt(1_200_000, 800_000))]);
         // A field that cannot be read says which one and places nothing.
-        s.pn.pe.pitch = "1,27".into();
+        s.pn.pe.pad.pitch = "1,27".into();
         let before = pads(&s);
         s.pe_click(pt(0, 0), true, 1_000);
         assert_eq!(pads(&s), before);
         assert!(s.messages.items.last().is_some_and(|m| m.text.contains("Pitch X")), "{:?}", s.messages.last());
-        s.pn.pe.pitch = "1".into();
-        s.pn.pe.count = "4mm".into();
+        s.pn.pe.pad.pitch = "1".into();
+        s.pn.pe.pad.count = "4mm".into();
         s.pe_click(pt(0, 0), true, 1_000);
         assert_eq!(pads(&s), before);
         assert!(s.messages.items.last().is_some_and(|m| m.text.contains("Pads a click")), "{:?}", s.messages.last());
-        s.pn.pe.count = "1500".into();
+        s.pn.pe.pad.count = "1500".into();
         s.pe_click(pt(0, 0), true, 1_000);
         assert_eq!(pads(&s), before);
         assert!(s.messages.items.last().is_some_and(|m| m.text.contains("Pads a click")), "{:?}", s.messages.last());
-        s.pn.pe.count = "1".into();
+        s.pn.pe.pad.count = "1".into();
         s.dispatch("part.tool.th_pad");
-        s.pn.pe.hole = "0".into();
+        s.pn.pe.th_pad.hole = "0".into();
         s.pe_click(pt(0, 0), true, 1_000);
         assert_eq!(pads(&s), before);
         assert!(s.messages.items.last().is_some_and(|m| m.text.contains("Hole")), "{:?}", s.messages.last());
@@ -1198,18 +1243,119 @@ mod tests {
         let mut s = Shell::new(&ctx, None);
         s.dispatch("app.new.library.pcb_library");
         s.dispatch("part.tool.pad");
-        s.pn.pe.pitch = "1mm".into();
+        s.pn.pe.pad.pitch = "1mm".into();
         let xf = view::Xf { screen: pos2(600.0, 400.0), centre: pos2(0.0, 0.0), zoom: 10.0 };
-        let mut rects = |n: &str| {
-            s.pn.pe.count = n.into();
+        let mut paths = |n: &str| {
+            s.pn.pe.pad.count = n.into();
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 800.0))), ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| s.pe_preview(ui.painter(), &xf, false, pt(0, 0)));
             out.textures_delta.clear();
-            out.shapes.iter().filter(|c| matches!(&c.shape, egui::Shape::Rect(_))).count()
+            out.shapes.iter().filter(|c| matches!(&c.shape, egui::Shape::Path(_))).count()
         };
-        let one = rects("1");
-        let many = rects("300");
+        let one = paths("1");
+        let many = paths("300");
         assert_eq!(many - one, 299);
+    }
+
+    #[test]
+    fn editing_the_armed_pad_tool_leaves_the_pad_placed_and_keeps_its_size_for_the_next() {
+        let ctx = crate::shell::popout::fake::context();
+        let mut s = Shell::new(&ctx, None);
+        s.dispatch("app.new.library.pcb_library");
+        s.dispatch("part.tool.pad");
+        s.pe_click(pt(0, 0), true, 1_000);
+        let pads = |s: &Shell| s.pe_active().unwrap().0.footprint.items.iter().filter_map(|i| match &i.kind {
+            pcb::Kind::Pad(p) => Some((p.name.clone(), p.size)),
+            _ => None,
+        }).collect::<Vec<_>>();
+        let before = pads(&s);
+        assert_eq!(before, [("1".to_string(), pt(1_500_000, 600_000))]);
+        let mut frame = |events: Vec<egui::Event>| crate::shell::popout::fake::pass(&ctx, events, |ui| {
+            s.pe_props(ui);
+        }).0;
+        frame(vec![]);
+        let texts = frame(vec![]);
+        assert!(texts.iter().any(|t| t.0 == "Next SMD Pad"), "{:?}", texts.iter().map(|t| &t.0).collect::<Vec<_>>());
+        assert!(!texts.iter().any(|t| t.0 == "Pad 1"), "the placed pad is not what Properties shows");
+        let at = texts.iter().find(|t| t.0 == "1.5mm").expect("the width field").1.center();
+        for events in crate::shell::popout::fake::click(at) {
+            frame(events);
+        }
+        let all = egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND };
+        frame(vec![all, egui::Event::Text("2.5mm".into())]);
+        frame(vec![]);
+        assert_eq!(s.pn.pe.pad.w, "2.5mm");
+        assert_eq!(pads(&s), before, "editing the tool changes nothing already placed");
+        // The next two pads take the new width.
+        s.pe_click(pt(2_000_000, 0), true, 1_000);
+        s.pe_click(pt(4_000_000, 0), true, 1_000);
+        let now = pads(&s);
+        assert_eq!(now.len(), 3);
+        assert!(now[1..].iter().all(|p| p.1 == pt(2_500_000, 600_000)), "{now:?}");
+    }
+
+    #[test]
+    fn each_pad_tool_keeps_its_own_settings_and_what_it_places() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.dispatch("app.new.library.pcb_library");
+        s.dispatch("part.tool.pad");
+        let o = &mut s.pn.pe.pad;
+        o.w = "2mm".into();
+        o.h = "1mm".into();
+        o.shape = "rect".into();
+        o.layer = "bottom".into();
+        o.count = "2".into();
+        o.pitch = "1.5mm".into();
+        s.dispatch("part.tool.th_pad");
+        assert_eq!((s.pn.pe.th_pad.w.as_str(), s.pn.pe.th_pad.count.as_str(), s.pn.pe.th_pad.pitch.as_str()), ("1.7mm", "1", "2.54mm"));
+        let o = &mut s.pn.pe.th_pad;
+        o.w = "1.8mm".into();
+        o.h = "1.8mm".into();
+        o.hole = "0.9mm".into();
+        o.count = "3".into();
+        o.pitch = "2.5mm".into();
+        s.dispatch("part.tool.pad");
+        assert_eq!((s.pn.pe.pad.shape.as_str(), s.pn.pe.pad.layer.as_str(), s.pn.pe.pad.count.as_str(), s.pn.pe.pad.pitch.as_str()), ("rect", "bottom", "2", "1.5mm"));
+        s.pe_click(pt(0, 0), true, 1_000);
+        s.dispatch("part.tool.th_pad");
+        s.pe_click(pt(0, 5_000_000), true, 1_000);
+        let pads = |s: &Shell| s.pe_active().unwrap().0.footprint.items.iter().filter_map(|i| match &i.kind {
+            pcb::Kind::Pad(p) => Some((p.name.clone(), p.at, p.size, p.shape, p.layer, p.hole.as_ref().map(|h| h.diameter))),
+            _ => None,
+        }).collect::<Vec<_>>();
+        assert_eq!(pads(&s), [
+            ("1".to_string(), pt(0, 0), pt(2_000_000, 1_000_000), pcb::PadShape::Rect, pcb::Layer::Copper(1), None),
+            ("2".to_string(), pt(1_500_000, 0), pt(2_000_000, 1_000_000), pcb::PadShape::Rect, pcb::Layer::Copper(1), None),
+            ("3".to_string(), pt(0, 5_000_000), pt(1_800_000, 1_800_000), pcb::PadShape::Round, pcb::Layer::MultiLayer, Some(900_000)),
+            ("4".to_string(), pt(2_500_000, 5_000_000), pt(1_800_000, 1_800_000), pcb::PadShape::Round, pcb::Layer::MultiLayer, Some(900_000)),
+            ("5".to_string(), pt(5_000_000, 5_000_000), pt(1_800_000, 1_800_000), pcb::PadShape::Round, pcb::Layer::MultiLayer, Some(900_000)),
+        ]);
+    }
+
+    #[test]
+    fn escape_puts_the_pad_tool_down_and_shows_the_selection_again() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.dispatch("app.new.library.pcb_library");
+        s.pe_run("part.pad.add", json!({"at": [0, 0], "size": ["1mm", "1mm"]})).unwrap();
+        s.dispatch("part.tool.select");
+        s.pe_click(pt(0, 0), true, 1_000);
+        let picked = s.pn.pe.sel.clone();
+        assert_eq!(picked.len(), 1);
+        s.dispatch("part.tool.pad");
+        let ctx = crate::shell::popout::fake::context();
+        let shown = |s: &mut Shell| crate::shell::popout::fake::pass(&ctx, vec![], |ui| {
+            s.pe_props(ui);
+        }).0.into_iter().map(|t| t.0).collect::<Vec<_>>();
+        let _ = shown(&mut s);
+        let during = shown(&mut s);
+        assert!(during.iter().any(|t| t == "Next SMD Pad"), "{during:?}");
+        s.dispatch("app.cancel");
+        assert_eq!(s.pn.pe.tool, PeTool::Select);
+        assert_eq!(s.pn.pe.sel, picked, "the selection is still there");
+        let _ = shown(&mut s);
+        let after = shown(&mut s);
+        assert!(after.iter().any(|t| t == "Pad 1"), "{after:?}");
+        assert!(!after.iter().any(|t| t == "Next SMD Pad"));
     }
 
 }
