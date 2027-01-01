@@ -639,8 +639,8 @@ fn display_unit(recs: &[Record]) -> u8 {
 }
 
 /// A compile mask's record, with the fields AltiumSharp names for it.
-pub(super) fn mask_record(a: Point, b: Point) -> Record {
-    R::new(T::CompileMask).s("OWNERPARTID", -1).at(a).corner(b).s("COLOR", LINE).s("AREACOLOR", 16_448_250).done()
+pub(super) fn mask_record(a: Point, b: Point, style: &Style) -> Record {
+    R::new(T::CompileMask).s("OWNERPARTID", -1).at(a).corner(b).s("COLOR", ink(style.color, LINE)).s("AREACOLOR", ink(style.fill, 16_448_250)).flag("ISSOLID", style.fill.is_some()).int("LINESTYLE", style.dash.to_altium()).done()
 }
 
 pub(super) mod added;
