@@ -321,8 +321,9 @@ fn draw(s: &mut Session, board: usize, id: Id, want: &Redraw) -> Result<Value> {
         let mm = |v: Coord| format!("{:.3}mm", v as f64 / 1e6);
         out["message"] = json!(format!("the net is {} long now, {} {} than its {} target: with `clip` false the bumps fill the run whatever the target. Give the `target` to end there", mm(length), mm(off.abs()), if off > 0 { "longer" } else { "shorter" }, mm(length - off)));
     }
+    let out = with_unchecked(out, b, &r.nets.iter().map(|(n, _, _)| *n).collect::<Vec<_>>());
     keep_selected(s);
-    Ok(with_unchecked(out, b, &r.nets.iter().map(|(n, _, _)| *n).collect::<Vec<_>>()))
+    Ok(out)
 }
 
 /// The one pattern `id` names, or the selected one.
