@@ -135,14 +135,14 @@ fn a_new_pours_smallest_island_is_written_and_read_back() {
     let r = export_new(&p, dir.path()).unwrap();
     let mut back = import(&dir.path().join("B.PcbDoc")).unwrap().project;
     assert_eq!(pour(&mut back).settings.min_island, Some(5_000_000_000_000));
-    assert!(PcbDoc::read(&dir.join("B.PcbDoc")).unwrap().polygons()[0].contains("ISLANDAREATHRESHOLD"), "older Altium reads this key");
+    assert!(PcbDoc::read(&dir.path().join("B.PcbDoc")).unwrap().polygons()[0].contains("ISLANDAREATHRESHOLD"), "older Altium reads this key");
     assert!(!r.warnings.iter().any(|w| w.contains("settings of their own")), "{:?}", r.warnings);
 }
 
 /// An older Altium's `ISLANDAREATHRESHOLD` is read, and editing it updates both of its spellings.
 #[test]
 fn an_old_polygons_smallest_island_is_read_and_written() {
-    let (_, src) = board("island-old");
+    let (_, src, _dir) = board("island-old");
     let mut d = PcbDoc::read(&src).unwrap();
     d.polygons_mut()[0].remove("AREATHRESHOLD");
     d.polygons_mut()[0].set("ISLANDAREATHRESHOLD", "2500000000");

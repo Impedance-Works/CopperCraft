@@ -1324,14 +1324,14 @@ mod tests {
         let picture = pictures::file(&pictures_dir, &project);
         std::fs::write(&picture, "x").unwrap();
         let mut other = State::at(Some(data.clone()), true);
-        other.toggle_pin(&project);
+        other.set_pin(&project, true);
         stale.home.forget_temporary();
         stale.home.pictures.settle();
         let after = State::at(Some(data.clone()), true);
         assert_eq!(after.recent(), [project.clone()], "a pinned project from the other window was dropped");
         assert_eq!(after.pinned, [project.clone()]);
         assert!(picture.is_file(), "its picture went with it");
-        other.toggle_pin(&project);
+        other.set_pin(&project, false);
         stale.home.forget_temporary();
         stale.home.pictures.settle();
         let after = State::at(Some(data.clone()), true);
