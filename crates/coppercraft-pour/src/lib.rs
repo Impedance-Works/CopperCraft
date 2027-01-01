@@ -601,6 +601,21 @@ fn stamps(book: &Book, pours: &[usize], s: &Settings, by_layer: &Layered) -> Vec
     all
 }
 
+/// ` (layer, net)` to tell pour `item` from another pour of the same name on `board`, or empty when
+/// its name is unique (or it has none).
+pub fn same_name_extra(board: &Board, item: &Item, p: &Pour) -> String {
+    if p.name.is_empty() {
+        return String::new();
+    }
+    let duplicate = board.items.iter().chain(&board.shelved).any(|o| o.id != item.id && matches!(&o.kind, Kind::Pour(q) if q.name == p.name));
+    if !duplicate {
+        return String::new();
+    }
+    let layer = p.layer.title(board.stack.copper_count().max(2));
+    let net = p.net.or(item.net).and_then(|n| board.net_name(n)).unwrap_or("no net");
+    format!(" ({layer}, {net})")
+}
+
 /// Why fab files of board `bi` would have the wrong copper, with the fix: a pour of the board, or
 /// of a board its panel arrays embed, is [`stale`]. None when every pour is current.
 pub fn out_of_date(project: &Project, bi: usize) -> Option<String> {
@@ -618,7 +633,7 @@ pub fn out_of_date(project: &Project, bi: usize) -> Option<String> {
         let old = stale(board);
         let names: Vec<String> = old.iter().filter_map(|id| board.items.iter().find(|it| it.id == *id)).filter_map(|it| match &it.kind {
             Kind::Pour(p) if p.name.is_empty() => Some(it.id.0.to_string()),
-            Kind::Pour(p) => Some(format!("{:?}", p.name)),
+            Kind::Pour(p) => Some(format!("{:?}{}", p.name, same_name_extra(board, it, p))),
             _ => None,
         }).collect();
         if !names.is_empty() {

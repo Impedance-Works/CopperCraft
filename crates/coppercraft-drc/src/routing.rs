@@ -49,7 +49,8 @@ impl Ctx<'_> {
                 continue;
             }
             let what = if p.fill.is_empty() { "has not been poured" } else { "is out of date: the copper around it changed since it was poured" };
-            let message = format!("{}: pour {} {what}; repour it (T,G,A or pcb.pour.repour)", label(rule, ""), if p.name.is_empty() { id.0.to_string() } else { format!("{:?}", p.name) });
+            let name = if p.name.is_empty() { id.0.to_string() } else { format!("{:?}{}", p.name, coppercraft_pour::same_name_extra(board, item, p)) };
+            let message = format!("{}: pour {name} {what}; repour it (T,G,A or pcb.pour.repour)", label(rule, ""));
             let at = p.outline.first().copied().unwrap_or_default();
             self.out.push(Violation { kind: Kind::UnpouredPolygon, message, at, items: vec![ItemRef::Item(id)] });
         }
@@ -62,7 +63,7 @@ impl Ctx<'_> {
             if rule.get("ALLOWSHELVED").is_some_and(|v| v.eq_ignore_ascii_case("true")) {
                 continue;
             }
-            let name = if p.name.is_empty() { item.id.0.to_string() } else { format!("{:?}", p.name) };
+            let name = if p.name.is_empty() { item.id.0.to_string() } else { format!("{:?}{}", p.name, coppercraft_pour::same_name_extra(board, item, p)) };
             let message = format!("{}: pour {name} is shelved; unshelve it (pcb.tools.polygon_pours.restore_selected) or allow shelved polygons in the rule", label(rule, ""));
             let at = p.outline.first().copied().unwrap_or_default();
             self.out.push(Violation { kind: Kind::UnpouredPolygon, message, at, items: vec![ItemRef::Item(item.id)] });
