@@ -258,9 +258,36 @@ impl Card {
     fn new() -> Option<Self> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).ok()?;
+        Self::of(&adapter)
+    }
+
+    /// With the limits the app's window asks for.
+    fn of(adapter: &wgpu::Adapter) -> Option<Self> {
+        let gl = adapter.get_info().backend == wgpu::Backend::Gl;
+        let limits = if gl { wgpu::Limits::downlevel_webgl2_defaults() } else { wgpu::Limits::default() };
+        let asked = wgpu::DeviceDescriptor { required_limits: wgpu::Limits { max_texture_dimension_2d: 8192, ..limits }, ..Default::default() };
+        let (device, queue) = pollster::block_on(adapter.request_device(&asked)).ok()?;
         let renderer = egui_wgpu::Renderer::new(&device, FORMAT, Default::default());
         Some(Self { device, queue, renderer })
+    }
+
+    /// Run `test` with each driver of this computer, OpenGL and those without a graphics card too.
+    fn each(test: impl Fn(Self) + Sync) {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let all = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
+        if all.is_empty() {
+            eprintln!("no graphics card here: nothing was compared");
+        }
+        for adapter in all {
+            let info = adapter.get_info();
+            let Some(card) = Self::of(&adapter) else {
+                eprintln!("not tried, it gives no device: {} ({:?}, {:?})", info.name, info.backend, info.device_type);
+                continue;
+            };
+            eprintln!("on {} ({:?}, {:?})", info.name, info.backend, info.device_type);
+            // Laid out names are kept by thread, and belong to one card.
+            std::thread::scope(|s| s.spawn(|| test(card)).join()).unwrap_or_else(|e| std::panic::resume_unwind(e));
+        }
     }
 
     /// What `paint` draws in a window of `size` points.
@@ -310,7 +337,10 @@ fn apart(a: &RgbaImage, b: &RgbaImage, most: u8) -> f64 {
 /// with a net standing out, layers dimmed, from below.
 #[test]
 fn the_graphics_card_draws_what_egui_draws() {
-    let Some(mut card) = Card::new() else { return eprintln!("no graphics card here: nothing was compared") };
+    Card::each(same_picture);
+}
+
+fn same_picture(mut card: Card) {
     let b = &slotted(&example().project.boards[0]);
     let net = b.items.iter().find_map(|i| i.net);
     let size = vec2(800.0, 600.0);
@@ -357,7 +387,10 @@ fn the_graphics_card_draws_what_egui_draws() {
 /// sent: each picture is, pixel for pixel, the one drawn from nothing.
 #[test]
 fn after_an_edit_the_picture_is_the_one_drawn_from_nothing() {
-    let Some(mut card) = Card::new() else { return eprintln!("no graphics card here: nothing was compared") };
+    Card::each(same_after_edits);
+}
+
+fn same_after_edits(mut card: Card) {
     let mut s = example();
     let beside = slotted(&s.project.boards[0]);
     let (mut kept, mut other) = (BoardCache::build(0, &s.project.boards[0]), BoardCache::build(0, &beside));
