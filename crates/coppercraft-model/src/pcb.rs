@@ -1,6 +1,7 @@
 //! Boards. Coordinates are nanometres in board space, Y up.
 
 use crate::flip::Flip;
+use crate::layer_name::shown_in;
 use crate::{Id, Origin, Param};
 use coppercraft_geom::{Arc, BoardPlacement, Coord, Point, Polygon};
 use coppercraft_rules::query::{names_net, rename_nets};
@@ -311,6 +312,14 @@ pub struct DrcWaiver {
     pub items: Vec<String>,
     pub message: String,
     pub reason: String,
+}
+
+impl DrcWaiver {
+    /// Whether this waiver accepts a violation of `kind`, with its `items` sorted as DRC lists
+    /// them, and its `message`.
+    pub fn accepts(&self, kind: &str, items: &[String], message: &str) -> bool {
+        self.kind == kind && self.items == items && shown_in(&self.message) == shown_in(message)
+    }
 }
 
 pub const DEFAULT_MAX_VIOLATIONS: usize = 500;

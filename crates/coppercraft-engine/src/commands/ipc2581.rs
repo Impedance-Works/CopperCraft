@@ -25,7 +25,7 @@ struct A {
     preview: bool,
 }
 
-cmd!(EXPORT_IPC2581, "export.ipc2581", "IPC-2581", "Write board `board` as one IPC-2581 revision C file (XML, millimetres): the layer stackup, the copper, mask, paste and legend of every layer, drills and slots, the board profile, every component with its package and pins, the netlist, and the bill of materials with manufacturer part numbers (`variant` decides which parts are fitted: default the active variant, \"\" for the base design). Many fabricators and assemblers take it instead of Gerbers plus a BOM and pick and place. `path` is an .xml file or a folder, relative to the project's folder; default `Project Outputs/<project>-IPC-2581C.xml`. Refused when the Altium import could not hold a pad, via or hole of the board (pcb.drc lists them as import_loss), as the copper or holes would be wrong: make the file in Altium from the original project, or give `export_anyway: true` to write it as it is, with those in `warnings`. `dir` is the file's folder and `list` gives the one file written with its size and whether it replaces the old one; `preview: true` writes nothing and makes no folder.", edits: false, effect: Files,
+cmd!(EXPORT_IPC2581, "export.ipc2581", "IPC-2581", "Write board `board` as one IPC-2581 revision C file (XML, millimetres): the layer stackup, the copper, mask, paste and legend of every layer, drills and slots, the board profile, every component with its package and pins, the netlist, and the bill of materials with manufacturer part numbers (`variant` decides which parts are fitted: default the active variant, \"\" for the base design). Many fabricators and assemblers take it instead of Gerbers plus a BOM and pick and place. `path` is an .xml file or a folder, relative to the project's folder; default `Project Outputs/<project>-IPC-2581C.xml`. Refused when the Altium import could not hold a pad, via or hole of the board (pcb.drc lists them as import_loss), as the copper or holes would be wrong: make the file in Altium from the original project, or give `export_anyway: true` to write it as it is, with those in `warnings`. `warnings` first names any short circuits and then any open nets on the board: the file is still made. `dir` is the file's folder and `list` gives the one file written with its size and whether it replaces the old one; `preview: true` writes nothing and makes no folder.", edits: false, effect: Files,
     example: json!({"board": 0, "path": "Project Outputs"}),
     run: |s, v| {
         let a: A = params("export.ipc2581", v)?;
@@ -39,9 +39,8 @@ cmd!(EXPORT_IPC2581, "export.ipc2581", "IPC-2581", "Write board `board` as one I
             super::bom_checks::stop_copper(&b.not_held, a.export_anyway)?;
         }
         let variant = variant_or_active(&p, a.variant);
-        let mut warnings = vec![];
+        let mut warnings = coppercraft_drc::fab_warnings(&p.boards[a.board]);
         let xml = coppercraft_outjob::ipc2581::write(&p, a.board, variant.as_deref(), &coppercraft_outjob::ipc2581::now(), &mut warnings).map_err(Error::Refused)?;
-        warnings.extend(coppercraft_drc::open_nets(&p.boards[a.board]));
         super::bom_checks::warn(s, &p, a.board, variant.as_deref(), &mut warnings)?;
         let path = target(s, a.path, &format!("{}-IPC-2581C.xml", p.name), &["xml"]);
         let dir = path.parent().map(|d| d.to_path_buf()).unwrap_or_default();
