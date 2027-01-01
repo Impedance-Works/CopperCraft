@@ -25,7 +25,9 @@ impl Shell {
     /// Open the export window for the Gerber X2 menu, into `folder`.
     pub(super) fn export_open_x2(&mut self, kind: &'static Kind, params: Value, folder: std::path::PathBuf) {
         let project = self.project_file();
-        self.export = Some(ExportWindow { x2: true, ..ExportWindow::open(kind, project, Some(folder), params) });
+        let mut win = ExportWindow::open(kind, project, Some(folder), params);
+        win.x2 = true;
+        self.export = Some(win);
         self.export_look();
     }
 
@@ -579,6 +581,36 @@ mod tests {
         assert!(matches!(&shell.export.as_ref().expect("the window stays open").state, State::Done(_)));
         assert!(shell.notice.contains("1 short circuit"), "the short circuit warning stays in the status bar: {}", shell.notice);
         assert!(shell.notice.contains("see Messages"), "{}", shell.notice);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn gerber_x2_files_leaves_the_file_export_folder_remembered() {
+        let ctx = egui::Context::default();
+        let mut shell = board(&ctx);
+        shell.session.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        let root = std::env::temp_dir().join(format!("cc-export-run-gerber-x2-remembers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let project = root.join("p.ccprj");
+        shell.session.run("project.save", json!({"path": project})).unwrap();
+        let key = format!("gerber {}", shell.session.path.as_ref().expect("the project is saved").display());
+        let chosen = root.join("chosen");
+        prefs::set_export_folder(&key, &chosen).unwrap();
+        shell.dispatch("app.export.gerber_files");
+        finish(&ctx, &mut shell);
+        let win = shell.export.as_ref().expect("the export window opens");
+        assert_eq!(win.folder.as_deref(), Some(chosen.as_path()));
+        shell.export_act(&ctx, Act::Close);
+        shell.dispatch("app.fabrication_outputs.gerber_x2_files");
+        finish(&ctx, &mut shell);
+        let out = prefs::output_dir(&project);
+        let win = shell.export.as_ref().expect("the export window opens");
+        assert_eq!(win.folder.as_deref(), Some(out.as_path()), "Gerber X2 Files still starts in Project Outputs");
+        shell.export_start(false);
+        finish(&ctx, &mut shell);
+        assert!(matches!(&shell.export.as_ref().expect("the window stays open").state, State::Done(_)));
+        assert_eq!(prefs::export_folder(&key).as_deref(), Some(chosen.as_path()), "Gerber X2 Files did not change the folder File > Export remembers");
         let _ = std::fs::remove_dir_all(&root);
     }
 
