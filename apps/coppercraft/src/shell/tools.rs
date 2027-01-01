@@ -117,9 +117,9 @@ pub struct Opts {
     pub power_net: String,
     pub label: String,
     increment_label: bool,
-    /// Font and justification for the next net labels.
+    /// Font and justification for the next net labels; None uses the default or the pin rule.
     label_font: coppercraft_model::pcb::TextFont,
-    label_justify: sch::Justify,
+    label_justify: Option<sch::Justify>,
     /// Width and colour for the next wires, from the Tab-pause Properties (Small and the theme colour by default).
     wire_width: String,
     wire_color: String,
@@ -190,7 +190,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { power_net: "GND".into(), label: "NET1".into(), increment_label: false, label_font: Default::default(), label_justify: Default::default(), wire_width: "Small".into(), wire_color: String::new(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), width_set: false, route_via: None, corner: 0, route_flip: false, arc_radius: None, bottom: false, mirror: (false, false), corner_radius: "0mm".into(), pour_net: None, text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, last_pick: None, focus: false, search_focus: false, paused: false, pointer: None, paused_layer: None, route_mode: 0, pair: Default::default(), plain_move: false, shift: false, carry: 0, preview_plain: false, drag_refused: None, drag_feedback: None, drag_drop_feedback: None, boxsel: None, ctrl: false, pick_list: None, hold: Default::default() }
+        Self { power_net: "GND".into(), label: "NET1".into(), increment_label: false, label_font: Default::default(), label_justify: None, wire_width: "Small".into(), wire_color: String::new(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), width_set: false, route_via: None, corner: 0, route_flip: false, arc_radius: None, bottom: false, mirror: (false, false), corner_radius: "0mm".into(), pour_net: None, text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, last_pick: None, focus: false, search_focus: false, paused: false, pointer: None, paused_layer: None, route_mode: 0, pair: Default::default(), plain_move: false, shift: false, carry: 0, preview_plain: false, drag_refused: None, drag_feedback: None, drag_drop_feedback: None, boxsel: None, ctrl: false, pick_list: None, hold: Default::default() }
     }
 }
 
@@ -612,7 +612,8 @@ impl Shell {
             }
             Tool::Label { text } => {
                 let mut p = super::font_pick::params(&self.opts.label_font, "");
-                p.extend([("sheet", json!(sheet)), ("at", json!([at.x, at.y])), ("text", json!(text)), ("angle", json!(self.sch_label_angle())), ("justify", json!(self.opts.label_justify))].map(|(k, v)| (k.to_string(), v)));
+                let (angle, justify) = self.sch_label_place(at);
+                p.extend([("sheet", json!(sheet)), ("at", json!([at.x, at.y])), ("text", json!(text)), ("angle", json!(angle)), ("justify", json!(justify))].map(|(k, v)| (k.to_string(), v)));
                 let p = serde_json::Value::Object(p);
                 if self.engine("sch.place.net_label", p).is_some() && self.opts.increment_label && text.ends_with(|c: char| c.is_ascii_digit()) {
                     let next = super::sch_tools::next_name_by(&text, super::prefs::auto_increment().0);

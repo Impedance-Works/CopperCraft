@@ -204,7 +204,8 @@ impl Shell {
             }
             Tool::Label { text } => {
                 cross(navy);
-                view::net_label(p, xf, &coppercraft_model::sch::Label { at, text: text.clone(), angle: self.sch_label_angle(), size: 0, justify: self.opts.label_justify, font: self.opts.label_font.clone() });
+                let (angle, justify) = self.sch_label_place(at);
+                view::net_label(p, xf, &coppercraft_model::sch::Label { at, text: text.clone(), angle, size: 0, justify, font: self.opts.label_font.clone() });
                 view::label_mark(p, xf, at);
             }
             Tool::Paste { clip } => {
@@ -281,7 +282,8 @@ impl Shell {
                 let focus = std::mem::take(&mut self.opts.focus);
                 let mut increment = self.opts.increment_label;
                 let mut turn = self.ssnap.turn;
-                let mut justify = self.opts.label_justify;
+                let was_justify = self.opts.label_justify;
+                let mut justify = was_justify.unwrap_or_default();
                 let mut font = self.opts.label_font.clone();
                 let rotate_key = self.keys.shortcut("edit.rotate", Context::Schematic);
                 let rotate_tip = rotate_key.as_deref().map_or("Turn the label".to_string(), |key| format!("Turn the label ({key})"));
@@ -336,7 +338,9 @@ impl Shell {
                 self.tool = Tool::Label { text };
                 self.opts.increment_label = increment;
                 self.ssnap.turn = turn;
-                self.opts.label_justify = justify;
+                if justify != was_justify.unwrap_or_default() {
+                    self.opts.label_justify = Some(justify);
+                }
                 self.opts.label_font = font;
             }
             Tool::Via => {
