@@ -37,6 +37,8 @@ pub(super) struct Texts {
     layer: Layer,
     along: Along,
     height: Coord,
+    /// Width each character had on the top and bottom strips, else its height.
+    widths: [Option<Coord>; 2],
 }
 
 /// The strips of a panel being laid out: which there are, their width and the panel's size.
@@ -67,10 +69,11 @@ impl Texts {
     /// What `arg` asks for on panel `pi`; what it leaves out stays as the panel has it.
     pub fn read(p: &Project, pi: usize, arg: Option<&Arg>) -> crate::Result<Texts> {
         let b = &p.boards[pi];
-        let mut t = Texts { top: String::new(), bottom: String::new(), layer: Layer::TopOverlay, along: Along::Centre, height: HEIGHT };
+        let mut t = Texts { top: String::new(), bottom: String::new(), layer: Layer::TopOverlay, along: Along::Centre, height: HEIGHT, widths: [None; 2] };
         for (top, along, _, x) in on_board(b) {
             *(if top { &mut t.top } else { &mut t.bottom }) = x.text.clone();
             (t.layer, t.along, t.height) = (x.layer, along, x.height);
+            t.widths[usize::from(top)] = x.width;
         }
         let Some(a) = arg else { return Ok(t) };
         if let Some(l) = &a.layer {
@@ -120,7 +123,8 @@ impl Texts {
                 }
             }
             let words = f.fill_board(raw);
-            let len = text_width(&words, &Default::default(), self.height, self.height);
+            let width = self.widths[usize::from(top)];
+            let len = text_width(&words, &Default::default(), self.height, width.unwrap_or(self.height));
             let b = &s.project.boards[pi];
             let strip = strips.rect(top);
             let at = match spot(b, &f, strip, self, len) {
@@ -136,7 +140,8 @@ impl Texts {
                     continue;
                 }
             };
-            let text = Text { layer: self.layer, at: pt(at, strip.centre().y - self.height / 2), text: raw.clone(), height: self.height, width: None, stroke: default_stroke(self.height), angle: 0.0, mirror: self.layer == Layer::BottomOverlay, font: Default::default(), text_box: None };
+            let width = width.filter(|w| *w != self.height);
+            let text = Text { layer: self.layer, at: pt(at, strip.centre().y - self.height / 2), text: raw.clone(), height: self.height, width, stroke: default_stroke(self.height), angle: 0.0, mirror: self.layer == Layer::BottomOverlay, font: Default::default(), text_box: None };
             let id = s.project.new_id();
             made.push(json!({"id": id.0, "strip": name, "text": raw, "shows": words}));
             s.project.boards[pi].items.push(Item { id, origin: Some(panel::strip_origin(preset, top, self.along)), net: None, kind: Kind::Text(text) }.into());
@@ -339,6 +344,18 @@ mod tests {
         let b = &s.project.boards[pi];
         assert_eq!((texts(b).len(), texts(b)[0].text.as_str()), (1, "{Copies} UP {Separation} {Strip} {Fab} {Thickness}"));
         assert!(words(&s, pi)[0].starts_with("9 UP Mouse bites 5 mm JLCPCB"), "{:?}", words(&s, pi));
+    }
+
+    #[test]
+    fn a_strip_text_keeps_the_width_it_was_given() {
+        let mut s = board();
+        let (pi, _) = new(&mut s, json!({"strip_text": {"top": "REV {Rev}", "bottom": "LOT"}}));
+        let id = |s: &Session, text: &str| s.project.boards[pi].items.iter().find_map(|i| if matches!(&i.kind, Kind::Text(t) if t.text == text) { Some(i.id.0) } else { None }).unwrap();
+        s.run("pcb.set_text", json!({"board": pi, "id": id(&s, "REV {Rev}"), "width": "2mm"})).unwrap();
+        s.run("pcb.panel.auto", json!({"board": pi, "rows": 2, "cols": 3})).unwrap();
+        let width = |s: &Session, text: &str| texts(&s.project.boards[pi]).into_iter().find(|t| t.text == text).unwrap().width;
+        assert_eq!(width(&s, "REV {Rev}"), Some(coppercraft_model::geom::mm(2.0)));
+        assert_eq!(width(&s, "LOT"), None);
     }
 
     /// Every strip text keeps off holes, fiducials and the panel's edge, on either side.
