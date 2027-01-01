@@ -181,6 +181,21 @@ fn an_unreadable_corner_value_stays_unless_the_outline_changes() {
 }
 
 #[test]
+fn editing_the_outline_back_replaces_an_unreadable_zero_corner() {
+    let (_, src) = board("unreadable-zero", 0);
+    let mut d = PcbDoc::read(&src).unwrap();
+    d.board_records_mut().first_mut().unwrap().set("VX0", "not a length");
+    d.to_compound().write(&src).unwrap();
+    let mut p = import(&src).unwrap().project;
+    p.boards[0].outline = outline();
+    let (now, r) = written(&p, &src);
+    assert!(r.warnings.iter().any(|w| w.contains("could not be read") && w.contains("replaced")), "{:?}", r.warnings);
+    let vals = now.board().unwrap().pairs().into_iter().filter(|(k, _)| k.starts_with("VX") || k.starts_with("VY")).collect::<Vec<_>>();
+    assert!(vals.iter().all(|(_, v)| coppercraft_altium::pcb::units::parse_length(v).is_some()), "{vals:?}");
+    assert!(close(&back(&now, &src).boards[0].outline, &p.boards[0].outline));
+}
+
+#[test]
 fn an_untouched_board_stays_byte_for_byte() {
     let (p, src) = board("same", 1);
     let (files, r) = render(&p, &src).unwrap();
