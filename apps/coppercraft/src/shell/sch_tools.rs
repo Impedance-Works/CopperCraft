@@ -355,7 +355,8 @@ impl Shell {
             }
             "edit.paste_array" if self.keys.clip.as_ref().is_some_and(|c| c["kind"] == "sheet") => Tool::PasteArray,
             "edit.paste_array" if sheet => {
-                self.messages.push("Paste Array: copy something on a sheet first (select it and press Ctrl+C)".into());
+                let copy = self.keys.shortcut_or("edit.copy", self.context(), "Ctrl+C");
+                self.messages.push(format!("Paste Array: copy something on a sheet first (select it and press {copy})"));
                 return true;
             }
             "edit.rotate" if self.st.tool == Some(Tool::BusEntry) => {

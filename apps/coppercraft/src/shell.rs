@@ -1117,8 +1117,10 @@ fn show_entries(ui: &mut egui::Ui, entries: &[outline::Node], chosen: &mut Optio
                     ui.painter().line(vec![pos2(tip - 4.0, cy - 4.0), pos2(tip, cy), pos2(tip - 4.0, cy + 4.0)], Stroke::new(1.2, solidcraft_theme::Tokens::get().form_dim));
                     let _ = egui::containers::menu::SubMenu::new().show(ui, &row, |ui| show_entries(ui, &e.children, chosen, keys, context, open));
                 } else if let Some(c) = &e.command {
+                    let ticked = open.contains(c) || frame_times::ticked(c);
                     let row = soon::menu_row(ui, width, e.attr("icon"), &e.label, e.accel, shortcut(c, e.attr("path")).as_deref(), built(c));
-                    if open.contains(c) || frame_times::ticked(c) {
+                    if ticked {
+                        row.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, built(c), true, &e.label));
                         let m = pos2(row.rect.left() + 14.0, row.rect.center().y);
                         ui.painter().line(vec![m + vec2(-5.0, 0.0), m + vec2(-1.5, 3.5), m + vec2(5.0, -4.0)], Stroke::new(1.8, solidcraft_theme::Tokens::get().accent));
                     }
