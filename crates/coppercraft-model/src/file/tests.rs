@@ -1129,6 +1129,28 @@ fn a_lone_document_that_would_lose_project_data_is_refused() {
     save(&own, &file).unwrap();
 }
 
+/// A project with a board's net names or a font of its own keeps them in the `.ccprj`, so a save
+/// as a lone board must not quietly write them away either.
+#[test]
+fn a_lone_board_refuses_to_lose_net_names_or_a_font() {
+    let dir = scratch("lone-board-loss");
+    let mut p = Project::new("s");
+    p.boards.push(sample().boards[0].clone());
+    let file = dir.join("b.ccpcb");
+    save(&p, &file).unwrap();
+    let before = std::fs::read(&file).unwrap();
+    let mut named = p.clone();
+    named.net_names.push(crate::NetName { sheets: "SCK".into(), board: "SPI0.SCK".into() });
+    let e = save(&named, &file).unwrap_err().to_string();
+    assert!(e.contains("would lose this project's net names") && e.contains(".ccprj"), "{e}");
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    let mut fonted = p.clone();
+    fonted.font = pcb::TextFont::TrueType { family: "Roboto".into(), bold: false, italic: false };
+    let e = save(&fonted, &file).unwrap_err().to_string();
+    assert!(e.contains("would lose this project's font") && e.contains(".ccprj"), "{e}");
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+}
+
 /// Two unrelated projects share ids, so a plain save over another project's file would write
 /// this project's sheet under the other one's file name; replacing takes none of its names.
 #[test]
