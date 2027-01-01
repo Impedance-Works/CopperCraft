@@ -144,7 +144,7 @@ fn board() -> Board {
             it(Some(0), pcb::Kind::Track { layer: Layer::Copper(0), a: pt(mm(21.0), mm(10.0)), b: pt(mm(30.0), mm(10.0)), width: mm(0.25) }),
             it(Some(0), pcb::Kind::Arc { layer: Layer::Copper(0), arc: Arc::from_angles(pt(mm(30.0), mm(15.0)), mm(5.0), 270.0, 360.0), width: mm(0.25) }),
             it(Some(0), pcb::Kind::Via(pcb::Via { at: pt(mm(35.0), mm(15.0)), diameter: mm(0.8), hole: mm(0.4), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() })),
-            it(None, pcb::Kind::Text(pcb::Text { layer: Layer::TopOverlay, at: pt(mm(5.0), mm(25.0)), text: "HELLO".into(), height: mm(1.0), width: None, stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default(), text_box: None })),
+            it(None, pcb::Kind::Text(pcb::Text { layer: Layer::TopOverlay, at: pt(mm(5.0), mm(25.0)), text: "HELLO".into(), height: mm(1.0), width: None, stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default(), text_box: None, on_baseline: false })),
             it(
                 None,
                 pcb::Kind::Pour(pcb::Pour {
@@ -741,7 +741,7 @@ fn kicad_plots_silkscreen_text_where_our_gerbers_do() {
         return;
     };
     const H: f64 = 2.0;
-    let text = |layer, at, angle, mirror| pcb::Text { layer, at, text: "HIH".into(), height: mm(H), width: None, stroke: mm(0.15), angle, mirror, font: Default::default(), text_box: None };
+    let text = |layer, at, angle, mirror| pcb::Text { layer, at, text: "HIH".into(), height: mm(H), width: None, stroke: mm(0.15), angle, mirror, font: Default::default(), text_box: None, on_baseline: false };
     let it = |kind| pcb::Item { id: Id(300), origin: None, net: None, kind };
     let mut p = project();
     let b = &mut p.boards[0];
@@ -857,7 +857,7 @@ fn parts_say_when_they_are_left_out_of_bom_or_pick_and_place() {
 #[test]
 fn special_strings_in_a_footprint_become_kicad_variables() {
     let mut p = project();
-    let text = |k: u64, words: &str| pcb::Item { id: Id(300 + k), origin: None, net: None, kind: pcb::Kind::Text(pcb::Text { layer: Layer::Mechanical(13), at: pt(0, 0), text: words.into(), height: mm(1.0), width: None, stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default(), text_box: None }) };
+    let text = |k: u64, words: &str| pcb::Item { id: Id(300 + k), origin: None, net: None, kind: pcb::Kind::Text(pcb::Text { layer: Layer::Mechanical(13), at: pt(0, 0), text: words.into(), height: mm(1.0), width: None, stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default(), text_box: None, on_baseline: false }) };
     p.boards[0].components[0].footprint.items.extend([text(0, ".Designator"), text(1, ".comment"), text(2, "PLAIN")]);
     let dir = temp_dir("fpspecial");
     let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();

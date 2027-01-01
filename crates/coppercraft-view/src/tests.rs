@@ -52,7 +52,7 @@ fn a_designator_is_grabbed_where_it_is_drawn() {
     let w = coppercraft_model::stroke_font::width_spaced("R12", H, false);
     // Degrees and side of the part, then which way its text runs and which way is up.
     for (rotation, bottom, along, up) in [(0.0, false, (1, 0), (0, 1)), (90.0, false, (0, 1), (-1, 0)), (180.0, false, (-1, 0), (0, -1)), (0.0, true, (1, 0), (0, -1))] {
-        let text = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: ".Designator".into(), height: H, width: None, stroke: H / 10, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+        let text = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: ".Designator".into(), height: H, width: None, stroke: H / 10, angle: 0.0, mirror: false, font: Default::default(), text_box: None, on_baseline: false };
         let item = pcb::Item { id: coppercraft_model::Id(2), origin: None, net: None, kind: pcb::Kind::Text(text) };
         let at = pt(10 * H, 10 * H);
         let part = pcb::Component { part: Default::default(), id: coppercraft_model::Id(1), origin: None, designator: "R12".into(), placement: BoardPlacement { at, rotation, mirror: bottom }, footprint: pcb::Footprint { items: vec![item], ..Default::default() }, params: vec![], unique_id: String::new(), locked: false };
@@ -988,7 +988,7 @@ fn a_rotated_part_is_outlined_by_its_own_pads_not_an_axis_aligned_box() {
     assert_eq!(pick_board(&board, pt(fb.min.x, fb.max.y), 50_000), None);
     assert_eq!(pick_board(&board, c.placement.at, 50_000), Some(5));
     // A turned text outlines as its turned box.
-    let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "R203".into(), height: mm, width: None, stroke: mm / 10, angle: 23.0, mirror: false, font: Default::default(), text_box: None };
+    let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "R203".into(), height: mm, width: None, stroke: mm / 10, angle: 23.0, mirror: false, font: Default::default(), text_box: None, on_baseline: false };
     let r = text_ring(&t);
     let d = r[1] - r[0];
     assert!((((d.y as f64).atan2(d.x as f64).to_degrees()) - 23.0).abs() < 0.01, "{r:?}");
@@ -1061,7 +1061,7 @@ fn pcb_labels_follow_copper_visibility_and_paint_order() {
 
 #[test]
 fn cached_picking_obeys_the_filter_and_tracks_edits() {
-    let text = pcb::Text {
+    let text = pcb::Text { on_baseline: false,
         layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "TEST".into(),
         height: 1_000_000, width: None, stroke: 100_000, angle: 30.0, mirror: false, font: Default::default(), text_box: None,
     };
@@ -1286,7 +1286,7 @@ fn the_text_hit_box_is_the_gerber_extent() {
     // Free text at several angles, mirrored or not: the app's hit and selection box is the
     // stroke extent the Gerber plots, grown by half the stroke, never the old centred guess.
     for (angle, mirror) in [(0.0, false), (90.0, false), (180.0, false), (270.0, true), (30.0, true)] {
-        let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(5_000_000, 2_000_000), text: "R12".into(), height: 1_000_000, width: None, stroke: 150_000, angle, mirror, font: Default::default(), text_box: None };
+        let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(5_000_000, 2_000_000), text: "R12".into(), height: 1_000_000, width: None, stroke: 150_000, angle, mirror, font: Default::default(), text_box: None, on_baseline: false };
         let g: coppercraft_model::geom::Rect = coppercraft_gerber::font::board_text(&t).into_iter().flat_map(|(a, b)| [a, b]).collect();
         let want = g.inflate(75_001);
         assert_eq!(text_box(&t), want, "{angle} {mirror}");
@@ -1294,7 +1294,7 @@ fn the_text_hit_box_is_the_gerber_extent() {
         let b = pcb::Board { items: vec![pcb::Item { id: coppercraft_model::Id(7), origin: None, net: None, kind: pcb::Kind::Text(t) }].into_iter().map(Into::into).collect(), ..Default::default() };
         assert_eq!(board_item_box(&b, 7), Some(want));
     }
-    let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "R12".into(), height: 600_000, width: None, stroke: 0, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+    let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "R12".into(), height: 600_000, width: None, stroke: 0, angle: 0.0, mirror: false, font: Default::default(), text_box: None, on_baseline: false };
     // It starts at the anchor and is one glyph height tall; three glyphs run past two cells.
     let r = text_box(&t);
     assert_eq!((r.min, r.max.y), (pt(-1, -1), 600_001));
@@ -1362,7 +1362,7 @@ fn seen_kind_matches_render_placed_for_every_footprint_primitive() {
             size: pt(mm, mm / 2), bottom: Some((pcb::PadShape::Round, pt(mm / 2, mm))), mid: None,
             expansion: Default::default(), hole: None, net: None,
         }),
-        pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(mm, mm), text: "TOP".into(), height: mm / 2, width: None, stroke: mm / 20, angle: 10.0, mirror: false, font: Default::default(), text_box: None }),
+        pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(mm, mm), text: "TOP".into(), height: mm / 2, width: None, stroke: mm / 20, angle: 10.0, mirror: false, font: Default::default(), text_box: None, on_baseline: false }),
         pcb::Kind::Via(pcb::Via { at: pt(mm, -mm), diameter: mm / 2, hole: mm / 4, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1), mask: Default::default() }),
     ];
     let items = kinds.into_iter().enumerate().map(|(n, kind)| pcb::Item { id: coppercraft_model::Id(n as u64 + 1), origin: None, net: None, kind }).collect();

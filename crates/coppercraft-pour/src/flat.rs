@@ -204,7 +204,8 @@ fn text_box(t: &Text, xf: Place) -> Vec<Geo> {
             (lo, hi, 0.0)
         }
     };
-    let ring = [lo, pt(hi.x, lo.y), hi, pt(lo.x, hi.y)].map(|p| xf.p(t.at + p.rotated(t.angle)));
+    let from = coppercraft_shapes::font::cell_corner(t);
+    let ring = [lo, pt(hi.x, lo.y), hi, pt(lo.x, hi.y)].map(|p| xf.p(from + p.rotated(t.angle)));
     let mut out = vec![];
     if s > 0.0 {
         out.extend((0..ring.len()).map(|i| Geo::Cap(ring[i], ring[(i + 1) % ring.len()], s)));

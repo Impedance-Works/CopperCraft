@@ -150,7 +150,7 @@ pub fn canonical(f: Footprint, designator: &str, comment: Option<&str>, dropped:
     f.items.sort_by_cached_key(key);
     // One designator above the pads (or the origin), 1 mm high on the top silk.
     let top = f.items.iter().filter_map(|it| if let Kind::Pad(p) = &it.kind { Some(p.at.y + p.size.x.max(p.size.y) / 2) } else { None }).max().unwrap_or(0);
-    f.items.push(coppercraft_model::pcb::Item { id: Id(0), origin: None, net: None, kind: Kind::Text(coppercraft_model::pcb::Text { layer: coppercraft_model::pcb::Layer::TopOverlay, at: coppercraft_model::geom::pt(0, top + 1_000_000), text: ".Designator".into(), height: 1_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None }) });
+    f.items.push(coppercraft_model::pcb::Item { id: Id(0), origin: None, net: None, kind: Kind::Text(coppercraft_model::pcb::Text { layer: coppercraft_model::pcb::Layer::TopOverlay, at: coppercraft_model::geom::pt(0, top + 1_000_000), text: ".Designator".into(), height: 1_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None, on_baseline: false }) });
     for (k, it) in f.items.iter_mut().enumerate() {
         it.id = Id(k as u64 + 1);
     }

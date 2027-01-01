@@ -618,7 +618,7 @@ fn seen_names_only_the_files_that_changed() {
 #[test]
 fn text_fonts_round_trip_and_stroke_text_writes_no_font() {
     let mut p = sample();
-    let text = |font: pcb::TextFont| pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "T".into(), height: 1_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font, text_box: None });
+    let text = |font: pcb::TextFont| pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "T".into(), height: 1_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font, text_box: None, on_baseline: false });
     let tt = pcb::TextFont::TrueType { family: "JetBrains Mono".into(), bold: false, italic: true };
     for font in [pcb::TextFont::Stroke, tt.clone()] {
         let id = p.new_id();
@@ -640,7 +640,7 @@ fn a_text_width_round_trips_and_raises_the_board_number_only_when_set() {
         let mut b = pcb::Board::default();
         b.items = vec![pcb::Item {
             id: Id(1), origin: None, net: None,
-            kind: pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "W".into(), height: 1_000_000, width, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None }),
+            kind: pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "W".into(), height: 1_000_000, width, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None, on_baseline: false }),
         }.into()];
         b
     };

@@ -574,6 +574,10 @@ pub struct Text {
     pub font: TextFont,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_box: Option<TextBox>,
+    /// `at` is on the first line's baseline, where its ink starts, not the corner of the font
+    /// cell. Means something for TrueType text only; set by imports of text placed so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_baseline: bool,
 }
 
 impl Text {

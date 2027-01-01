@@ -246,7 +246,7 @@ cmd!(TEXT_FRAME, "pcb.place.text_frame", "Text Frame", "Place `text` inside the 
             let y = r.max.y - margin - height - k as Coord * pitch;
             let at = if mirror { pt(r.min.x + margin + text_width(line, &Default::default(), height, height), y) } else { pt(r.min.x + margin, y) };
             let id = s.project.new_id();
-            board_mut(s, a.board)?.items.push(pcb::Item { id, origin: None, net: None, kind: pcb::Kind::Text(pcb::Text { layer: l, at, text: line.clone(), height, width: None, stroke, angle: 0.0, mirror, font: Default::default(), text_box: None }) }.into());
+            board_mut(s, a.board)?.items.push(pcb::Item { id, origin: None, net: None, kind: pcb::Kind::Text(pcb::Text { layer: l, at, text: line.clone(), height, width: None, stroke, angle: 0.0, mirror, font: Default::default(), text_box: None, on_baseline: false }) }.into());
             ids.push(id.0);
         }
         if a.frame.unwrap_or(true) && !l.is_copper() {

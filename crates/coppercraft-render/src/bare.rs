@@ -159,6 +159,7 @@ mod tests {
                     mirror: false,
                     font: Default::default(),
                     text_box: None,
+                    on_baseline: false,
                 })),
             ].into_iter().map(Into::into).collect(),
             ..Default::default()

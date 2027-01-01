@@ -439,7 +439,10 @@ pub(crate) fn damaged(file: &str, d: &PcbDoc) -> Option<crate::Error> {
 /// 9 reads solder mask openings ([`MASK_REV`]); 10: see [`NAMES_REV`]; 11: see [`PART_NAMES_REV`];
 /// 12: see [`SPLIT_REV`], [`HIGH_REV`] and [`TENT_REV`]; 13: see [`PADS_REV`]; 14: see [`ISLANDS_REV`];
 /// 15: see [`OWN_REV`]; 16: see [`crate::TUNING_REV`]; 17: see [`DIMENSION_REV`].
-pub(crate) const BOARD_REV: u32 = DIMENSION_REV;
+pub(crate) const BOARD_REV: u32 = BASELINE_REV;
+/// TrueType text without a box has its place on the baseline, where its ink starts
+/// ([`coppercraft_model::pcb::Text::on_baseline`]).
+pub const BASELINE_REV: u32 = DIMENSION_REV + 1;
 /// The [`BOARD_REV`] from which dimensions are read.
 pub const DIMENSION_REV: u32 = crate::TUNING_REV + 1;
 /// The [`BOARD_REV`] from which a board says which tracks have settings of their own in the file;
@@ -917,7 +920,8 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
                 }
             }
         }
-        let mut tx = Text { layer: cx.of(t), at: p(t.x(), t.y()), text, height: nm(t.height()), width: None, stroke: nm(t.stroke_width()), angle: norm(t.rotation()), mirror: t.mirrored(), font: font_of(t.true_type()), text_box: t.text_box().map(|(w, h, justify)| TextBox { width: nm(w), height: nm(h), justify }) };
+        let mut tx = Text { layer: cx.of(t), at: p(t.x(), t.y()), text, height: nm(t.height()), width: None, stroke: nm(t.stroke_width()), angle: norm(t.rotation()), mirror: t.mirrored(), font: font_of(t.true_type()), text_box: t.text_box().map(|(w, h, justify)| TextBox { width: nm(w), height: nm(h), justify }), on_baseline: false };
+        tx.on_baseline = rev >= BASELINE_REV && !tx.font.is_stroke() && tx.text_box.is_none();
         if let Some(c) = comp {
             let fr = &frames[c];
             tx.at = fr.p(tx.at);

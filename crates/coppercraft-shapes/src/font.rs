@@ -32,6 +32,15 @@ pub fn board_text(t: &coppercraft_model::pcb::Text) -> Vec<(Point, Point)> {
     segs.into_iter().map(|(a, b)| (at(a), at(b))).collect()
 }
 
+/// The lower left corner of a TrueType text's font cell (the lower right when mirrored), where
+/// its outlines are set from: its `at`, unless that is where its ink starts on the baseline.
+pub fn cell_corner(t: &coppercraft_model::pcb::Text) -> Point {
+    match &t.font {
+        coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } if t.on_baseline => t.at - crate::ttf::ink_start(&t.text, family, *bold, *italic, t.height, t.wide(), t.mirror).rotated(t.angle),
+        _ => t.at,
+    }
+}
+
 /// A TrueType text's filled outlines in board coordinates, placed as [`board_text`] places
 /// strokes (same anchor, mirror and upright turn). Stroke text has none.
 pub fn board_outline(t: &coppercraft_model::pcb::Text) -> Vec<coppercraft_geom::Polygon> {
@@ -40,7 +49,8 @@ pub fn board_outline(t: &coppercraft_model::pcb::Text) -> Vec<coppercraft_geom::
     };
     let polys = crate::ttf::outlines_sized(&t.text, family, *bold, *italic, t.height, t.wide(), t.mirror);
     let flip = upright(t, polys.iter().flat_map(|p| p.outline.iter().copied()));
-    let at = |p: &Point| t.at + flip.map_or(*p, |c2| c2 - *p).rotated(t.angle);
+    let from = cell_corner(t);
+    let at = |p: &Point| from + flip.map_or(*p, |c2| c2 - *p).rotated(t.angle);
     polys
         .iter()
         .map(|p| coppercraft_geom::Polygon { outline: p.outline.iter().map(at).collect(), holes: p.holes.iter().map(|h| h.iter().map(at).collect()).collect() })
@@ -68,7 +78,7 @@ mod tests {
         use coppercraft_model::pcb::{Layer, Text, TextFont};
         let text = "R1.1 +3V3 USB_DD";
         let plotted = |font| {
-            let t = Text { layer: Layer::TopOverlay, at: pt(2_000_000, 0), text: text.into(), height: 1_200_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font, text_box: None };
+            let t = Text { layer: Layer::TopOverlay, at: pt(2_000_000, 0), text: text.into(), height: 1_200_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font, text_box: None, on_baseline: false };
             let r: coppercraft_geom::Rect = board_text(&t).iter().flat_map(|(a, b)| [*a, *b]).collect();
             assert_eq!(r.min.x, 2_000_000);
             r.max.x - r.min.x
@@ -83,7 +93,7 @@ mod tests {
     fn text_set_wider_or_narrower_plots_that_wide() {
         use coppercraft_model::pcb::{Layer, Text, TextFont};
         let width = |glyph, font| {
-            let t = Text { layer: Layer::TopOverlay, at: pt(0, 0), text: "HELLO".into(), height: 1_000_000, width: glyph, stroke: 150_000, angle: 0.0, mirror: false, font, text_box: None };
+            let t = Text { layer: Layer::TopOverlay, at: pt(0, 0), text: "HELLO".into(), height: 1_000_000, width: glyph, stroke: 150_000, angle: 0.0, mirror: false, font, text_box: None, on_baseline: false };
             let r: coppercraft_geom::Rect = board_text(&t).iter().flat_map(|(a, b)| [*a, *b]).collect();
             r.max.x - r.min.x
         };
@@ -99,7 +109,7 @@ mod tests {
     fn bottom_text_is_mirrored_and_plots_the_same_placed_or_free() {
         use coppercraft_geom::Placement;
         use coppercraft_model::pcb::{Layer, Text};
-        let t = Text { layer: Layer::BottomOverlay, at: pt(10_000_000, 0), text: "AB".into(), height: 1_000_000, width: None, stroke: 100_000, angle: 0.0, mirror: true, font: Default::default(), text_box: None };
+        let t = Text { layer: Layer::BottomOverlay, at: pt(10_000_000, 0), text: "AB".into(), height: 1_000_000, width: None, stroke: 100_000, angle: 0.0, mirror: true, font: Default::default(), text_box: None, on_baseline: false };
         let r: coppercraft_geom::Rect = board_text(&t).iter().flat_map(|(a, b)| [*a, *b]).collect();
         // Mirrored text runs left from `at`, and its first glyph (A) is at the right.
         assert!(r.max.x <= 10_000_000 && r.min.x < 9_000_000, "{r:?}");

@@ -53,7 +53,7 @@ pub(super) fn role(it: &Item, t: &Text, c: Option<&Component>, known: &Known) ->
 pub(super) fn hidden<'a>(c: &'a Component, known: &'a Known) -> impl Iterator<Item = Item> + 'a {
     let has_comment = comment(c).is_some();
     [(true, true, ".Designator"), (false, has_comment, ".Comment")].into_iter().filter(move |&(d, has, _)| has && !shows(c, d, known)).map(|(_, _, text)| {
-        let text = Text { layer: Layer::TopOverlay, at: pt(0, 0), text: text.into(), height: 1_524_000, width: None, stroke: 254_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+        let text = Text { layer: Layer::TopOverlay, at: pt(0, 0), text: text.into(), height: 1_524_000, width: None, stroke: 254_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None, on_baseline: false };
         Item { id: Id(0), origin: None, net: None, kind: Kind::Text(text) }
     })
 }

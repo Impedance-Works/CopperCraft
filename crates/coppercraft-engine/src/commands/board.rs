@@ -318,7 +318,7 @@ cmd!(PCB_PLACE_TEXT, "pcb.place.text", "String", "Place text on the board: on si
         let width = text_width(&values.fill_board(&values.fill_dots(&a.text, false)), &font, height, glyph);
         let at = if mirror { a.at.pt() + pt(width, 0).rotated(angle) } else { a.at.pt() };
         let width = a.width.map(|w| w.0).filter(|w| *w != height);
-        push(s, a.board, None, pcb::Kind::Text(pcb::Text { layer: l, at, text: a.text, height, width, stroke, angle, mirror, font, text_box: None }))
+        push(s, a.board, None, pcb::Kind::Text(pcb::Text { layer: l, at, text: a.text, height, width, stroke, angle, mirror, font, text_box: None, on_baseline: false }))
     });
 
 cmd!(PCB_SET_TEXT, "pcb.set_text", "Edit String", "Change a free board text item (by `id`): its text (with values such as `{Rev}`, as pcb.place.text), height, width, layer, rotation, position, or `font` (`stroke` or a TrueType family, with `bold` and `italic`).", edits: true,
@@ -349,6 +349,7 @@ cmd!(PCB_SET_TEXT, "pcb.set_text", "Edit String", "Change a free board text item
         if let Some(r) = a.rotation { t.angle = r.rem_euclid(360.0) }
         if a.font.is_some() || a.bold.is_some() || a.italic.is_some() {
             t.font = font_arg(&t.font, a.font.as_deref(), a.bold, a.italic)?;
+            t.on_baseline &= !t.font.is_stroke();
         }
         // After the other changes, so the width is that of the text as it will be. A given `at`
         // is taken as it is.

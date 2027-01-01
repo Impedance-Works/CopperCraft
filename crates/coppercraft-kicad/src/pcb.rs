@@ -372,7 +372,8 @@ pub fn footprint_items(
                 // turns it the other way.
                 let mirror = t.mirror != frame.place.mirror;
                 let angle = if frame.place.mirror { frame.place.rotation - t.angle } else { frame.place.rotation + t.angle };
-                let (at, angle, effects) = text_effects(frame.place.apply(t.at), t.height, t.wide(), t.stroke, angle, mirror);
+                let placed = coppercraft_model::pcb::Text { at: frame.place.apply(t.at), angle, mirror, ..t.clone() };
+                let (at, angle, effects) = text_effects(coppercraft_shapes::font::cell_corner(&placed), t.height, t.wide(), t.stroke, angle, mirror);
                 let (x, y) = frame.pt(frame.place.unapply(at));
                 out.push(
                     node("fp_text")

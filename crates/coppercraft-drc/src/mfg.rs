@@ -77,7 +77,8 @@ pub fn text_box(t: &Text, xf: Place) -> Option<Vec<Point>> {
         return None;
     }
     let r = if t.font.is_stroke() { r.inflate(t.stroke / 2) } else { r };
-    Some([r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)].iter().map(|p| xf.p(t.at + p.rotated(t.angle))).collect())
+    let from = font::cell_corner(t);
+    Some([r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)].iter().map(|p| xf.p(from + p.rotated(t.angle))).collect())
 }
 
 impl Ctx<'_> {
@@ -415,7 +416,7 @@ mod tests {
     #[test]
     fn silk_text_and_mask_layer_openings_count_for_silk_to_mask() {
         let mut b = Board::default();
-        let text = Text { layer: Layer::TopOverlay, at: pt(mm(-1.0), mm(-0.2)), text: "R1".into(), height: mm(1.0), width: None, stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+        let text = Text { layer: Layer::TopOverlay, at: pt(mm(-1.0), mm(-0.2)), text: "R1".into(), height: mm(1.0), width: None, stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default(), text_box: None, on_baseline: false };
         b.components.push(part("R1", pt(0, 0), vec![pad("1", pt(0, 0), mm(1.0), None), item(2, None, pcb::Kind::Text(text))]).into());
         assert_eq!(kinds(&b), vec![Kind::SilkToSolderMask]);
         b.components[0].footprint.items.truncate(1);

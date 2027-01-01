@@ -371,7 +371,7 @@ mod tests {
 
     #[test]
     fn board_extent_without_an_outline_holds_its_free_text() {
-        let text = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(5_000_000, 2_000_000), text: "NOTE".into(), height: 1_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+        let text = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(5_000_000, 2_000_000), text: "NOTE".into(), height: 1_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None, on_baseline: false };
         let item = pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind: pcb::Kind::Text(text.clone()) };
         let board = pcb::Board { items: vec![item].into_iter().map(Into::into).collect(), ..Default::default() };
         let extent = board_extent(&board);

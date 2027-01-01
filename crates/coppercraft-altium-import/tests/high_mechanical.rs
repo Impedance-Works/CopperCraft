@@ -17,7 +17,7 @@ fn drawn(layer: Layer, y: i64) -> Vec<Kind> {
         Kind::Track { layer, a: pt(0, y), b: pt(MM, y), width: 200_000 },
         Kind::Arc { layer, arc: Arc { centre: pt(4 * MM, y), radius: MM, start: 0.0, sweep: 90.0 }, width: 200_000 },
         Kind::Fill { layer, a: pt(8 * MM, y), b: pt(9 * MM, y + MM), angle: 0.0 },
-        Kind::Text(Text { layer, at: pt(12 * MM, y), text: "New".into(), height: MM, width: None, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None }),
+        Kind::Text(Text { layer, at: pt(12 * MM, y), text: "New".into(), height: MM, width: None, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None, on_baseline: false }),
         Kind::Pad(Pad { name: "9".into(), at: pt(16 * MM, y), angle: 0.0, layer, shape: PadShape::Round, size: pt(MM, MM), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None }),
         Kind::Region { layer, polygon: Polygon::new(square), kind: RegionKind::Copper },
     ]

@@ -136,7 +136,7 @@ impl Texts {
                     continue;
                 }
             };
-            let text = Text { layer: self.layer, at: pt(at, strip.centre().y - self.height / 2), text: raw.clone(), height: self.height, width: None, stroke: default_stroke(self.height), angle: 0.0, mirror: self.layer == Layer::BottomOverlay, font: Default::default(), text_box: None };
+            let text = Text { layer: self.layer, at: pt(at, strip.centre().y - self.height / 2), text: raw.clone(), height: self.height, width: None, stroke: default_stroke(self.height), angle: 0.0, mirror: self.layer == Layer::BottomOverlay, font: Default::default(), text_box: None, on_baseline: false };
             let id = s.project.new_id();
             made.push(json!({"id": id.0, "strip": name, "text": raw, "shows": words}));
             s.project.boards[pi].items.push(Item { id, origin: Some(panel::strip_origin(preset, top, self.along)), net: None, kind: Kind::Text(text) }.into());

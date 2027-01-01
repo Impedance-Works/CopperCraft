@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 const ASSEMBLY: Layer = Layer::Mechanical(13);
 
 fn text(id: u64, layer: Layer, text: &str) -> Item {
-    let text = Text { layer, at: pt(id as i64 * 1_000_000, 0), text: text.into(), height: 1_016_000, width: None, stroke: 127_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+    let text = Text { layer, at: pt(id as i64 * 1_000_000, 0), text: text.into(), height: 1_016_000, width: None, stroke: 127_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None, on_baseline: false };
     Item { id: Id(id), origin: None, net: None, kind: Kind::Text(text) }
 }
 
