@@ -422,7 +422,7 @@ impl InteractiveRoute {
         // On a pad, part's or free, or on a via, there is no one way to carry on.
         let on_pad = || {
             let free = |id: &Id| board.items.iter().any(|i| i.id == *id && matches!(i.kind, pcb::Kind::Pad(_)));
-            ix.near(layer, coppercraft_geom::Rect::new(at, at)).into_iter().map(|i| &ix.obs[i]).any(|o| {
+            ix.near(layer, coppercraft_geom::Rect::new(at, at)).map(|i| &ix.obs[i]).any(|o| {
                 let pad = o.key.as_ref().is_some_and(|k| if let ItemRef::Item(id) = k { free(id) } else { is_pad(k) });
                 pad && coppercraft_drc::world::distance(&Shape::capsule(at, at, 0), &o.shape).0 <= 0.0
             })
