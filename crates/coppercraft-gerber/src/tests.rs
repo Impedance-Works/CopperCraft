@@ -164,6 +164,34 @@ fn file_list_and_headers() {
     assert_eq!(dk(&job2), Some(4.3), "{job}");
 }
 
+/// The job file gives every layer its full X2 function, so a mill knows top, inner, bottom, mask and paste apart.
+#[test]
+fn the_job_file_names_each_layers_full_function() {
+    let mut b = board();
+    b.stack.layers = (0..4)
+        .map(|i| StackLayer { layer: Some(Layer::Copper(i)), name: format!("L{}", i + 1), kind: StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None })
+        .collect();
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    let job: serde_json::Value = serde_json::from_str(&f["demo-job.gbrjob"]).unwrap();
+    let function = |path: &str| job["FilesAttributes"].as_array().unwrap().iter().find(|x| x["Path"] == path).unwrap()["FileFunction"].as_str().unwrap().to_string();
+    for (path, want) in [
+        ("demo-F_Cu.gbr", "Copper,L1,Top"),
+        ("demo-In1_Cu.gbr", "Copper,L2,Inr"),
+        ("demo-In2_Cu.gbr", "Copper,L3,Inr"),
+        ("demo-B_Cu.gbr", "Copper,L4,Bot"),
+        ("demo-F_Mask.gbr", "Soldermask,Top"),
+        ("demo-B_Mask.gbr", "Soldermask,Bot"),
+        ("demo-F_Paste.gbr", "Paste,Top"),
+        ("demo-B_Paste.gbr", "Paste,Bot"),
+        ("demo-F_Silkscreen.gbr", "Legend,Top"),
+        ("demo-B_Silkscreen.gbr", "Legend,Bot"),
+        ("demo-Edge_Cuts.gbr", "Profile,NP"),
+        ("demo-PTH.drl", "Plated,1,4,PTH,Drill"),
+    ] {
+        assert_eq!(function(path), want, "{path}");
+    }
+}
+
 #[test]
 fn structure_is_valid_in_every_layer() {
     for (name, text) in files().iter().filter(|(n, _)| n.ends_with(".gbr")) {
