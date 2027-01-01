@@ -389,18 +389,19 @@ mod tests {
 
     /// A net name with a comma or quote is written as one CSV field.
     #[test]
-    fn a_test_point_net_name_with_commas_is_quoted_in_the_csv() {
+    fn a_test_point_net_name_with_a_comma_and_quotes_is_quoted_in_the_csv() {
         let dir = std::env::temp_dir().join(format!("coppercraft-tp-csv-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut s = crate::session();
         s.run_script(&serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap()).unwrap();
         s.run("project.save", json!({"path": dir.join("led.ccprj")})).unwrap();
         s.run("pcb.place.footprint", json!({"part": "TP-1.5", "designator": "TP1", "at": ["5mm", "5mm"]})).unwrap();
-        s.run("pcb.design.netlist.edit_nets", json!({"board": 0, "add": ["D0,D1"], "pads": {"TP1.1": "D0,D1"}})).unwrap();
+        let net = r#"D0,"D1""#;
+        s.run("pcb.design.netlist.edit_nets", json!({"board": 0, "add": [net], "pads": {"TP1.1": net}})).unwrap();
         let r = s.run("reports.test_point_report", json!({})).unwrap();
         let text = std::fs::read_to_string(r["path"].as_str().unwrap()).unwrap();
         let line = text.lines().nth(1).unwrap();
-        assert_eq!(line, "\"D0,D1\",TP1,1,5.0000,5.0000,Top,1.500 x 1.500,", "{text}");
+        assert_eq!(line, r#""D0,""D1""",TP1,1,5.0000,5.0000,Top,1.500 x 1.500,"#, "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
