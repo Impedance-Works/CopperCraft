@@ -3,7 +3,7 @@
 
 use crate::index::{Field, Key, Ob, Wall};
 use crate::live_pair::{Goal, Head, InteractivePair, LeadKey, Run};
-use crate::pair_lead::{Lane, Lead, leads};
+use crate::pair_lead::{Lane, Lead, Toward, leads};
 use crate::pair_ends::mid;
 use crate::pair_path::joined;
 use crate::pair_shape::{along, flat, half_pitch, turns, unit};
@@ -16,6 +16,9 @@ use coppercraft_model::pcb;
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
+
+/// The ways out of two ends, and those straight out of ends in line with the pair.
+type Leads = [Option<Rc<Vec<Lead>>>; 2];
 
 /// How many ways out of the pads (and into the last ones) are tried on one move.
 const TRIES: usize = 4;
@@ -233,12 +236,12 @@ impl InteractivePair {
     }
 
     /// Ways out of `ends`, remembered: they only depend on what is in the key.
-    fn leads(&self, run: &Run, ends: [Point; 2], way: &Way, gather: Coord, hard: bool) -> Rc<Vec<Lead>> {
-        let key: LeadKey = (ends, [run.layer as Coord, run.width, run.gap, gather], hard, self.seen(way).finish(), way.stuck.clone());
+    fn leads(&self, run: &Run, ends: [Point; 2], way: &Way, (gather, hard): (Coord, bool), toward: Option<Toward>) -> Rc<Vec<Lead>> {
+        let key: LeadKey = (ends, [run.layer as Coord, run.width, run.gap, gather], toward, hard, self.seen(way).finish(), way.stuck.clone());
         if let Some(l) = self.cache.borrow().get(&key) {
             return l.clone();
         }
-        let l = Rc::new(leads(&Lane { sag: 0, ..self.lane(run, way.skip, way.walls) }, ends, gather, hard));
+        let l = Rc::new(leads(&Lane { sag: 0, ..self.lane(run, way.skip, way.walls) }, ends, gather, hard, toward));
         // Cut short, it is tried again on the next move.
         if !self.r.ix.spent() {
             self.cache.borrow_mut().insert(key, l.clone());
@@ -262,14 +265,23 @@ impl InteractivePair {
             Goal::At(p) => p,
             Goal::Ends(e) => mid(e),
         };
-        let mut best: Option<Head> = None;
+        // Where the pair is as it nears the ends it starts from, and those it finishes on.
+        let out_to = Toward::of(run.ends, target, false);
+        let from = run.centre.last().copied().unwrap_or(mid(run.ends));
+        let (mut best, mut over): (Option<Head>, Option<Head>) = (None, None);
         'ways: for hard in [false, true] {
-            let outs = if run.centre.is_empty() { Some(self.leads(run, run.ends, way, gather, hard)) } else { None };
-            let ins = if let Goal::Ends(e) = goal { Some(self.leads(run, e, way, gather, hard)) } else { None };
-            for (out, into) in self.ways(run, outs.as_deref(), ins.as_deref(), target).into_iter().take(TRIES) {
+            let at = |ends, toward: Option<Toward>| [Some(self.leads(run, ends, way, (gather, hard), None)), toward.map(|t| self.leads(run, ends, way, (gather, false), Some(t)))];
+            let outs = run.centre.is_empty().then(|| at(run.ends, out_to));
+            let ins = if let Goal::Ends(e) = goal { Some(at(e, Toward::of(e, from, true))) } else { None };
+            for (out, into) in self.ways(run, outs.as_ref(), ins.as_ref(), target).into_iter().take(TRIES) {
                 let head = self.leg(run, out, into, target, way);
                 if head.reached {
-                    return head;
+                    // Over its own copper only where there is no other way.
+                    if !self.doubles(&head.run) {
+                        return head;
+                    }
+                    over = over.or(Some(head));
+                    continue;
                 }
                 if best.as_ref().is_none_or(|b| head.end.distance(target) < b.end.distance(target)) {
                     best = Some(head);
@@ -284,6 +296,9 @@ impl InteractivePair {
         }
         if self.r.ix.spent() {
             self.r.ix.allow(Some(LAST));
+        }
+        if over.is_some() {
+            return over.unwrap_or_default();
         }
         if let Goal::Ends(e) = goal
             && let Some(head) = self.alone(run, e, way)
@@ -303,23 +318,25 @@ impl InteractivePair {
     pub(crate) fn legs(&self, p: Point) -> Vec<(Point, Point, bool)> {
         let run = &self.st.run;
         let way = Way { skip: &|_| false, walls: &[], stuck: vec![] };
-        let outs = self.leads(run, run.ends, &way, 0, false);
+        let outs = self.leads(run, run.ends, &way, (0, false), None);
         self.work.set(CLICK);
         outs.iter().map(|o| (o, self.leg(run, Some(o), None, p, &way))).map(|(o, h)| (o.e, h.end, h.reached)).collect()
     }
 
     /// The pairings of a way out and a way in with the same side for each net, the best first.
-    fn ways<'a>(&self, run: &Run, outs: Option<&'a Vec<Lead>>, ins: Option<&'a Vec<Lead>>, target: Point) -> Vec<OutIn<'a>> {
+    fn ways<'a>(&self, run: &Run, outs: Option<&'a Leads>, ins: Option<&'a Leads>, target: Point) -> Vec<OutIn<'a>> {
         let s = half_pitch(run.width, run.gap);
         let turn = |d: (f64, f64), a: Point, b: Point| {
             let t = unit(a, b);
             let c = d.0 * t.0 + d.1 * t.1;
             if a.distance(b) < s { 0.0 } else { (1.0 - c) * 2.0 * s + if c < -0.3 { 20.0 * s } else { 0.0 } }
         };
+        // Apart is worse than together, but in line with the ends it is no way round.
+        let apart = |l: Option<&Lead>| l.map_or(0.0, |l| l.len * if l.in_line { 1.0 } else { 1.5 });
         let n = run.centre.len();
         let mut list = vec![];
-        let froms: Vec<Option<&Lead>> = outs.map_or(vec![None], |o| o.iter().map(Some).collect());
-        let intos: Vec<Option<&Lead>> = ins.map_or(vec![None], |o| o.iter().map(Some).collect());
+        let all = |l: Option<&'a Leads>| l.map_or(vec![None], |l| l.iter().flatten().flat_map(|l| l.iter()).map(Some).collect());
+        let (froms, intos): (Vec<Option<&Lead>>, Vec<Option<&Lead>>) = (all(outs), all(ins));
         for &out in &froms {
             let (left, at, dir) = match out {
                 Some(l) => (l.left, l.e, unit(l.g, l.e)),
@@ -331,7 +348,7 @@ impl InteractivePair {
                     continue;
                 }
                 let to = into.map_or(target, |i| i.e);
-                let mut cost = 1.5 * (out.map_or(0.0, |l| l.len) + into.map_or(0.0, |l| l.len)) + search::cost(at, to, Corner::D45) as f64 + turn(dir, at, to);
+                let mut cost = apart(out) + apart(into) + search::cost(at, to, Corner::D45) as f64 + turn(dir, at, to);
                 if let Some(i) = into {
                     cost += turn(unit(i.e, i.g), at, i.e);
                 }
