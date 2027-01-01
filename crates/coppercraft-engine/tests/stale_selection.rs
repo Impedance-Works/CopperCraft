@@ -6,7 +6,8 @@ use serde_json::{Value, json};
 /// A board with two tracks, both selected, and the second one undone.
 fn one_gone() -> (Session, Value) {
     let mut s = coppercraft_engine::session();
-    let mut track = |y: &str| s.run("pcb.route", json!({"board": 0, "layer": "Top Layer", "points": [[0, y], ["5mm", y]]})).unwrap()["ids"][0].clone();
+    s.run("pcb.board.add", json!({"name": "Board"})).unwrap();
+    let mut track = |y: &str| s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[0, y], ["5mm", y]], "width": "0.2mm"})).unwrap()["ids"][0].clone();
     let items = json!([{"in": "board", "board": 0, "id": track("0")}, {"in": "board", "board": 0, "id": track("2mm")}]);
     s.run("edit.select", json!({"items": items})).unwrap();
     s.run("edit.undo", json!({})).unwrap();
