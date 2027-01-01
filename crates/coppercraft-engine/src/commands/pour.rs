@@ -309,7 +309,7 @@ fn outline(points: Vec<P>) -> Result<Vec<coppercraft_model::geom::Point>> {
     Ok(points.into_iter().map(P::pt).collect())
 }
 
-cmd!(PCB_POUR_ADD, "pcb.pour.add", "Polygon Pour", "Add a copper pour (a filled area, usually a ground plane) on net `net` inside the outline `points`, and fill it at once. Copper of other nets is kept clear by the Clearance rule for the pour (`InPolygon`) and each object, or by `settings.clearance` where that is wider; pads of the net join with thermal spokes unless `settings.connect` is \"direct\". A pour joins the finished fill of a pour of its own net on its layer that is poured before it in the pour order, where the two fills overlap or touch. It is poured before every other pour and takes the copper where they overlap, except that one drawn round other pours goes just below those; `order` (lower pours first) puts it at that place, before a pour that has it already, which moves down. No other pour is repoured: `stale_pours` lists those to repour with pcb.pour.repour. Returns the filled area and the number of separate copper islands.", edits: true,
+cmd!(PCB_POUR_ADD, "pcb.pour.add", "Polygon Pour", "Add a copper pour (a filled area, usually a ground plane) on net `net` inside the outline `points`, and fill it at once. Copper of other nets is kept clear by the Clearance rule for the pour (`InPolygon`) and each object, or by `settings.clearance` where that is wider; pads of the net join with thermal spokes unless `settings.connect` is \"direct\". A pour joins the finished fill of a pour of its own net on its layer that is poured before it in the pour order, where the two fills overlap or touch. It is poured before every other pour and takes the copper where they overlap, except that one drawn round other pours goes just below those, and one that joins a filled pour of its net, with no other net's pour there, just below that; `order` (lower pours first) puts it at that place, before a pour that has it already, which moves down. No other pour is repoured: `stale_pours` lists those to repour with pcb.pour.repour. Returns the filled area and the number of separate copper islands.", edits: true,
     example: json!({"board": 0, "net": "GND", "layer": "bottom", "points": [[0, 0], ["25mm", 0], ["25mm", "15mm"], [0, "15mm"]], "settings": {"clearance": "0.3mm", "connect": "relief", "spoke_width": "0.3mm", "remove_islands": true}}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -553,6 +553,9 @@ mod tests {
         assert!(r["area_mm2"].as_f64().unwrap() > 100.0, "{r}");
         let first = r["id"].as_u64().unwrap();
         let r = s.run("pcb.pour.add", json!({"board": 0, "net": "SYS", "layer": "top", "points": area(10, 30)})).unwrap();
+        assert!(r["area_mm2"].as_f64().unwrap() > 100.0 && r.get("warning").is_none(), "a new pour fills after the one it joins: {r}");
+        s.run("edit.undo", json!({})).unwrap();
+        let r = s.run("pcb.pour.add", json!({"board": 0, "net": "SYS", "layer": "top", "order": 0, "points": area(10, 30)})).unwrap();
         let second = r["id"].as_u64().unwrap();
         assert_eq!(r["islands"], 0, "{r}");
         let warning = r["warning"].as_str().unwrap();
