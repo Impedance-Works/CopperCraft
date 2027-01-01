@@ -5,6 +5,7 @@
 use super::fit::{Fit, Places};
 use super::libs::{schlib, storage_name, stream};
 use super::{BTreeSet, Rendered, Report, T};
+use crate::prj::Prj;
 use crate::variants::{field, number, without};
 use crate::Error;
 use coppercraft_altium::ole::Compound;
@@ -98,6 +99,8 @@ pub(in crate::writeback) fn finish(project: &Project, source: Option<&Path>, par
     let before = source.and_then(|s| std::fs::read(s).ok()).unwrap_or_default();
     let before = String::from_utf8_lossy(&before);
     let before: BTreeSet<[&str; 3]> = fitted(&before).iter().map(Fitted::says).collect();
+    // The name of no library the project has: its symbols are others.
+    taken.extend(Prj::parse(&String::from_utf8_lossy(prj)).documents().iter().map(|d| crate::file_name(Path::new(&d.replace('\\', "/"))).to_ascii_lowercase()));
     let lib = super::file_for("", &project.name, ".SchLib", "Parts", &mut taken);
     // A pin of a library holds ASCII only, and a line cannot have a `|` in a field.
     let whole = |p: &&Part| !p.id.contains('|') && (1..=p.unit_count()).flat_map(|u| p.unit(u).pins).all(|q| q.name.is_ascii() && q.number.is_ascii());
