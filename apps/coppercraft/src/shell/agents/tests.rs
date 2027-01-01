@@ -171,7 +171,7 @@ fn a_send_to_a_shared_library_is_asked_about_with_every_text_it_sends() {
         send(&mut s, &ctx, &ask("library.contribute", &digest));
         until(&mut s, &ctx, "question", |s| !s.agents.held.is_empty());
         let detail = s.agents.held[0].detail.clone();
-        for what in ["Library: team", "team.git", "Branch: main", "From: Test Sender <sender@example.com>", "Message: Add AMP", "Part name: AMP", "Maker's part number: AMP-9", "https://example.com/ds.pdf", "Name of a pad: 1   2"] {
+        for what in ["Library: team", "team.git", "Branch: main", "From: Test Sender <sender@example.com>", "Message: Add AMP", "Part name: AMP", "MPN: AMP-9", "https://example.com/ds.pdf", "Name of a pad: 1   2"] {
             assert!(detail.contains(what), "no {what} in {detail}");
         }
         assert_eq!(bench.log(), before);

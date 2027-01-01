@@ -1002,7 +1002,7 @@ fn add(doc: &mut SchDoc, old: &[Record], kids: &[Vec<usize>], refs: &[(usize, &I
         return Ok(());
     }
     if let Kind::CompileMask { a, b } = it {
-        let mut r = super::new::mask_record(*a, *b);
+        let mut r = super::new::mask_record(*a, *b, &coppercraft_model::sch::Style::default());
         fresh(&mut r, ids, seed);
         doc.header.records.push(r);
         return Ok(());
