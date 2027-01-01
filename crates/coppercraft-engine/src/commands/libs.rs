@@ -883,6 +883,47 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
+    #[test]
+    fn a_chosen_footprint_of_an_older_project_follows_its_library_to_a_new_commit() {
+        let (root, work) = remote("older-footprint");
+        let url = root.join("team.git").to_string_lossy().to_string();
+        let proj = root.join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        let mut s = crate::session();
+        s.cache = root.join("cache");
+        s.run("project.save", json!({"path": proj.join("p.ccprj")})).unwrap();
+        s.run("library.add", json!({"name": "team", "url": url, "path": "parts.cclib"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s.run("sch.tools.footprint_manager.set", json!({"designators": ["R1"], "footprint": "TEAM-R2"})).unwrap();
+        for i in s.project.sheets.iter_mut().flat_map(|sheet| sheet.items.iter_mut()) {
+            if let coppercraft_model::sch::Kind::Component(c) = &mut i.kind {
+                c.attrs.library = Default::default();
+            }
+        }
+        s.run("project.save", json!({})).unwrap();
+
+        let mut parts = coppercraft_parts::cclib::load(&work.join("parts.cclib")).unwrap();
+        parts.iter_mut().find(|p| p.id == "TEAM-R2").unwrap().mpn = "R-TWO-B".into();
+        coppercraft_parts::cclib::save(&work.join("parts.cclib"), &parts).unwrap();
+        sh(&work, &["commit", "-q", "-am", "second"]);
+        sh(&work, &["push", "-q", "origin", "HEAD:main"]);
+
+        let mut t = crate::session();
+        t.cache = s.cache.clone();
+        t.run("project.open", json!({"path": proj.join("p.ccprj")})).unwrap();
+        t.run("library.update", json!({"name": "team", "apply": true})).unwrap();
+        assert_eq!(t.library.get("TEAM-R2").unwrap().mpn, "R-TWO-B", "the update reaches the chosen footprint");
+        assert!(t.library_clashes.is_empty(), "{:?}", t.library_clashes);
+        t.run("project.save", json!({})).unwrap();
+        let mut u = crate::session();
+        u.cache = s.cache.clone();
+        u.run("project.open", json!({"path": proj.join("p.ccprj")})).unwrap();
+        assert_eq!(u.library.get("TEAM-R2").unwrap().mpn, "R-TWO-B");
+        assert!(u.library_clashes.is_empty(), "{:?}", u.library_clashes);
+        std::fs::remove_dir_all(root).ok();
+    }
+
     fn soic8(mpn: &str) -> serde_json::Value {
         json!({"mpn": mpn, "manufacturer": "Test", "description": "SOIC-8 test part", "prefix": "U", "pins_csv": "1,A\n2,B\n3,C\n4,GND,power_in\n5,E\n6,F\n7,G\n8,VCC,power_in",
             "footprint": {"ipc": "soic", "dims": {"pins": 8}}})
