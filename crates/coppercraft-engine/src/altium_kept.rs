@@ -26,11 +26,17 @@ fn folder(path: &Path) -> Option<PathBuf> {
 }
 
 /// The other files the Altium project lists (Output Jobs, libraries and so on), from the copies
-/// beside the saved project or on this computer, for an export that writes new files.
-pub fn other_files(s: &Session) -> Vec<(String, Vec<u8>)> {
-    let Some(link) = s.project.altium.as_ref() else { return vec![] };
+/// beside the saved project or on this computer, for an export that writes new files, and the names
+/// of those without a good copy.
+pub fn other_files(s: &Session) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
+    let Some(link) = s.project.altium.as_ref() else { return (vec![], vec![]) };
     let dir = s.path.as_deref().and_then(folder);
     others::copied(link, dir.as_deref(), s.altium_originals.as_deref())
+}
+
+/// What to say of the other files the project lists that have no copy, or none.
+pub fn no_copy(names: &[String]) -> Option<String> {
+    (!names.is_empty()).then(|| format!("the .PrjPcb lists {}, of which the project has no copy: put {} beside the new files, or take them out of the project in Altium", some(names), if names.len() == 1 { "it" } else { "them" }))
 }
 
 /// What the open project has: its link, and its folder once it has one.
@@ -239,8 +245,7 @@ pub fn start(s: &mut Session, given: Option<PathBuf>, from_copy: bool) -> crate:
                 let since = (!now.changed.is_empty()).then(|| format!("written from the project's copy of the Altium files as they were at the import. What was changed in Altium since is not in the result ({})", now.changed.join(", ")));
                 // Files that may be the originals are there, and may hold more than the copy.
                 let near = link.lost.as_ref().filter(|l| gone && !l.near.is_empty()).map(|l| format!("written from the project's copy of the Altium files as they were at the import. {}: if they are this design's and were changed since, that is not in the result", l.why));
-                let out = others::left_out(&file);
-                let out = (!out.is_empty()).then(|| format!("the .PrjPcb lists {}, of which the project has no copy: put {} beside the new files, or take them out of the project in Altium", some(&out), if out.len() == 1 { "it" } else { "them" }));
+                let out = no_copy(&others::left_out(&file));
                 return Ok(Start { source: Some(file), copied: true, said: since.into_iter().chain(near).chain(out).collect(), hold });
             }
             // A copy that is there but damaged never becomes new files that nobody asked for.

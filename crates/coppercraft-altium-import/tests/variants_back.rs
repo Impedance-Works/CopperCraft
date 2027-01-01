@@ -3,7 +3,7 @@
 //! their folder.
 
 use coppercraft_altium_import::import;
-use coppercraft_altium_import::writeback::{render, render_new, render_new_with, render_with};
+use coppercraft_altium_import::writeback::{render, render_new, render_new_with, render_new_with_files, render_with};
 use coppercraft_connect::variants::view;
 use coppercraft_model::geom::{NM_PER_MIL, Placement, Point};
 use coppercraft_model::sch::{Component, Item, Kind, Label, Pin, Sheet, Symbol};
@@ -579,6 +579,27 @@ fn an_alternate_has_its_library_and_its_symbol() {
     q.variants[0].overrides.retain(|(_, q)| q.name != "LibReference");
     let to = save(render_with(&q, &parts, &src).unwrap().0, "alternate-4");
     assert!(!std::fs::read_to_string(&to).unwrap().contains("AltLibLink_"));
+}
+
+/// A project library the project lists keeps its name when alternate symbols need a library too.
+#[test]
+fn a_listed_library_keeps_its_name_beside_the_symbols_of_alternates() {
+    let parts = [part_of_the_library("RES-0603")];
+    let mut p = design();
+    p.variants[0].overrides.iter_mut().find(|(_, q)| q.name == "LibReference").unwrap().1.value = "RES-0603".into();
+    let library = b"the project's own library".to_vec();
+    let (files, report) = render_new_with_files(&p, &parts, &[("P.SchLib".into(), library.clone())]).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let names: Vec<&str> = files.iter().map(|f| f.0.as_str()).collect();
+    assert_eq!(names.iter().filter(|n| n.eq_ignore_ascii_case("P.SchLib")).count(), 1, "{names:?}");
+    let alternate = names.iter().copied().find(|n| n.ends_with(".SchLib") && !n.eq_ignore_ascii_case("P.SchLib")).expect("the alternate symbols need a library of their own");
+    let src = save(files, "library-clash");
+    assert_eq!(std::fs::read(src.with_file_name("P.SchLib")).unwrap(), library);
+    assert_eq!(symbols(&std::fs::read(src.with_file_name(alternate)).unwrap()).keys().map(String::as_str).collect::<Vec<_>>(), ["RES-0603"]);
+    let r3 = lines(&src).into_iter().find(|l| l.contains("Designator=R3|")).unwrap();
+    assert!(r3.contains(&format!("AltLibLink_SourceLibraryName={alternate}")), "{r3}");
+    let variants = std::fs::read(src.with_extension("PrjPcbVariants")).unwrap();
+    assert!(symbols(&variants).values().any(|(name, _)| name.as_str() == alternate), "{:?}", symbols(&variants));
 }
 
 /// The ends of the pins of a library's symbol, by number, in the frame of the symbol.

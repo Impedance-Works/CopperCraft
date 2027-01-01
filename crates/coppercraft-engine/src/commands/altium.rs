@@ -116,11 +116,13 @@ cmd!(EXPORT_ALTIUM, "export.altium", "Altium Project", "Write the design back as
             written.extend(files.iter().filter(replaced).map(|f| f.0.clone()));
             Ok(())
         };
+        let mut without = vec![];
         let r = match &source {
             Some(source) => coppercraft_altium_import::writeback::export_unless(&coppercraft_model::panel::with_text(&s.project, false), &alternates, source, &dir, keep_work),
             None if s.project.sheets.is_empty() && s.project.boards.is_empty() => return Err(Error::Refused("the project has no sheets and no boards to write; add a sheet (sch.sheet.add) or a board (pcb.board.add), or give `source`, an Altium .PrjPcb or .PcbDoc this design came from".into())),
             None => {
-                let copied = altium_kept::other_files(s);
+                let (copied, missing) = altium_kept::other_files(s);
+                without = missing;
                 coppercraft_altium_import::writeback::export_new_unless(&with_models(&coppercraft_model::panel::with_text(&s.project, false)), &alternates, &copied, &dir, keep_work)
             }
         }
@@ -139,7 +141,7 @@ cmd!(EXPORT_ALTIUM, "export.altium", "Altium Project", "Write the design back as
             crate::altium_exports::remember_made(store, &marks);
         }
         s.altium_made.extend(marks);
-        r.warnings.splice(0..0, said);
+        r.warnings.splice(0..0, said.into_iter().chain(altium_kept::no_copy(&without)));
         if let Some(m) = super::eco::missing_sheets(s) {
             r.warnings.retain(|w| !(w.contains("no longer on any sheet") && w.contains("Update PCB")));
             r.warnings.insert(0, m);

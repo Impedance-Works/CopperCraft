@@ -128,16 +128,20 @@ pub fn ready(link: &AltiumLink, main: &Path, dir: &Path) {
 }
 
 /// The other files the project lists, with their bytes, from the copies in the project folder `dir`
-/// or the unpacked copy in `store`, for an export that has no originals to read them from. Those
-/// without a good copy are left out.
-pub fn copied(link: &AltiumLink, dir: Option<&Path>, store: Option<&Path>) -> Vec<(String, Vec<u8>)> {
+/// or the unpacked copy in `store`, for an export that has no originals to read them from, and the
+/// names of those without a good copy.
+pub fn copied(link: &AltiumLink, dir: Option<&Path>, store: Option<&Path>) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
     let main = store.and_then(|s| unpacked(link, s));
     let list = dir.and_then(|d| read_list(link, &list_in(link, d))).or_else(|| main.as_deref().and_then(|m| read_list(link, &m.with_file_name(LIST)))).unwrap_or_default();
     let left = limit();
-    list.into_iter().filter(|(_, hash)| !hash.is_empty()).filter_map(|(name, hash)| {
-        let bytes = dir.and_then(|d| read(d, &name, &hash, &left).ok()).or_else(|| at(main.as_deref()?, &name, &hash))?;
-        Some((name, bytes))
-    }).collect()
+    let (mut out, mut without) = (vec![], vec![]);
+    for (name, hash) in list.into_iter().filter(|(_, hash)| !hash.is_empty()) {
+        match dir.and_then(|d| read(d, &name, &hash, &left).ok()).or_else(|| at(main.as_deref()?, &name, &hash)) {
+            Some(bytes) => out.push((name, bytes)),
+            None => without.push(name),
+        }
+    }
+    (out, without)
 }
 
 /// The files a save into `dir` keeps copies of: those of the last import, or for a project saved

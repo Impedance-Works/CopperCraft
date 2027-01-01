@@ -185,6 +185,23 @@ fn an_export_writes_over_no_newer_other_file() {
     assert_eq!(read(&out, "Libs/Parts.PcbLib").as_deref(), Some("pads\0"));
 }
 
+/// New files name the Output Jobs and libraries they have no good copy of, as an export from the
+/// copies does, and leave them out.
+#[test]
+fn new_files_name_an_other_file_without_a_good_copy() {
+    let b = bench("others-new-missing");
+    drop(b.open());
+    std::fs::write(copy_of(&b.cc(), "Fab.OutJob"), "bad").unwrap();
+    std::fs::remove_file(copy_of(&b.cc(), "Libs/Parts.SchLib")).unwrap();
+    std::fs::rename(b.altium(), b.root.join("away")).unwrap();
+    let mut s = b.elsewhere(&b.cc().join("L.ccprj"), "other");
+    let out = b.root.join("out");
+    let r = export(&mut s, &out, json!({"new_files": true})).unwrap();
+    let said = r["warnings"][0].as_str().unwrap();
+    assert!(said.contains("Fab.OutJob, Libs/Parts.SchLib") && said.contains("no copy") && !said.contains("Report.html"), "{r}");
+    assert!(read(&out, "Fab.OutJob").is_none() && read(&out, "Libs/Parts.SchLib").is_none() && read(&out, "L.Annotation").is_some());
+}
+
 /// Without the originals, new files bring the Output Jobs and libraries the project kept copies
 /// of, list them in the new project, and read back to the same design.
 #[test]
