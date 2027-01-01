@@ -245,8 +245,8 @@ struct Net<'a> {
     links: Vec<(usize, usize, Hop)>,
     /// Joins of a pad to copper that only overlaps it.
     laps: Vec<(usize, usize, Hop)>,
-    /// One node for each pad.
-    pads: Vec<usize>,
+    /// Every layer node of each pad.
+    pads: Vec<Vec<usize>>,
 }
 
 impl<'a> Net<'a> {
@@ -334,7 +334,9 @@ impl<'a> Net<'a> {
         on.sort_unstable_by_key(|o| o.0);
         let others = self.nodes.len();
         let mine = self.barrel(at, on.iter().map(|o| o.0), 0.0, heights);
-        self.pads.extend(mine.first());
+        if !mine.is_empty() {
+            self.pads.push(mine.clone());
+        }
         for (m, (layer, size, geo)) in mine.into_iter().zip(on) {
             let Some(geo) = geo else { continue };
             // How far a spot is from the pad's copper, when that is within `reach`.
@@ -424,56 +426,76 @@ impl<'a> Net<'a> {
         let near = Near::of(&self.nodes);
         let joins = self.joins(&near, Some(&pieces(&self.joins(&near, None))));
         let whole = pieces(&joins);
-        if self.pads.iter().any(|&p| whole[p] != whole[self.pads[0]]) {
+        if self.pads.iter().flatten().any(|&p| whole[p] != whole[self.pads[0][0]]) {
             return None;
         }
-        // Grow from the first pad: each time, add the way to the nearest pad not reached yet.
-        let mut left: HashSet<usize> = self.pads[1..].iter().copied().collect();
-        let mut tree = vec![self.pads[0]];
-        let mut way = vec![];
+        // Each node of a pad counts as that pad, so a pad reached on one layer is reached.
+        let mut pad_of = vec![usize::MAX; self.nodes.len()];
+        for (pad, nodes) in self.pads.iter().enumerate() {
+            for &k in nodes {
+                pad_of[k] = pad;
+            }
+        }
+        // Grow from a pad with the fewest layers, trying each of its layers as the start: a
+        // through-hole pad is reached on the layer its copper uses, but changing layer in it adds
+        // its barrel height.
+        let root = (0..self.pads.len()).min_by_key(|&p| self.pads[p].len()).unwrap_or(0);
         // Kept from pad to pad, as a big net has thousands of each: only what a search set is reset.
         const UNSET: (f64, usize, f64) = (f64::INFINITY, usize::MAX, 0.0);
         let mut best = vec![UNSET; self.nodes.len()];
         let mut set = vec![];
         let mut queue = BinaryHeap::new();
-        while !left.is_empty() {
-            set.drain(..).for_each(|k: usize| best[k] = UNSET);
-            queue.clear();
-            for &t in &tree {
-                set.push(t);
-                best[t].0 = 0.0;
-                queue.push(Reverse((0, t)));
-            }
-            let mut found = None;
-            while let Some(Reverse((d, k))) = queue.pop() {
-                if d > key(best[k].0) {
-                    continue;
+        let mut shortest = f64::INFINITY;
+        let mut way: Option<Vec<Step>> = None;
+        for &start in &self.pads[root] {
+            let mut left: HashSet<usize> = (0..self.pads.len()).filter(|&p| p != root).collect();
+            let mut tree = vec![start];
+            let mut steps = vec![];
+            while !left.is_empty() {
+                set.drain(..).for_each(|k: usize| best[k] = UNSET);
+                queue.clear();
+                for &t in &tree {
+                    set.push(t);
+                    best[t].0 = 0.0;
+                    queue.push(Reverse((0, t)));
                 }
-                if left.remove(&k) {
-                    found = Some(k);
-                    break;
-                }
-                for &(to, (step, width)) in &joins[k] {
-                    let far = best[k].0 + step;
-                    if far < best[to].0 {
-                        best[to] = (far, k, width);
-                        set.push(to);
-                        queue.push(Reverse((key(far), to)));
+                let mut found = None;
+                while let Some(Reverse((d, k))) = queue.pop() {
+                    if d > key(best[k].0) {
+                        continue;
+                    }
+                    if left.remove(&pad_of[k]) {
+                        found = Some(k);
+                        break;
+                    }
+                    for &(to, (step, width)) in &joins[k] {
+                        let far = best[k].0 + step;
+                        if far < best[to].0 {
+                            best[to] = (far, k, width);
+                            set.push(to);
+                            queue.push(Reverse((key(far), to)));
+                        }
                     }
                 }
+                let mut k = found?;
+                while best[k].1 != usize::MAX {
+                    tree.push(k);
+                    let (far, from, width) = best[k];
+                    let (here, was) = (self.nodes[k].layer, self.nodes[from].layer);
+                    let layer = (here == was).then_some(here);
+                    let through = (here != was).then_some((was, here));
+                    steps.push(Step { layer, width, len: far - best[from].0, through });
+                    k = from;
+                }
             }
-            let mut k = found?;
-            while best[k].1 != usize::MAX {
-                tree.push(k);
-                let (far, from, width) = best[k];
-                let (here, was) = (self.nodes[k].layer, self.nodes[from].layer);
-                let layer = (here == was).then_some(here);
-                let through = (here != was).then_some((was, here));
-                way.push(Step { layer, width, len: far - best[from].0, through });
-                k = from;
+            set.drain(..).for_each(|k: usize| best[k] = UNSET);
+            let len: f64 = steps.iter().map(|s| s.len).sum();
+            if len < shortest {
+                shortest = len;
+                way = Some(steps);
             }
         }
-        Some(way)
+        way
     }
 
     /// What counts as the net's length: every track and arc while they do not join all its pads.
@@ -673,7 +695,9 @@ pub(crate) mod tests {
         on.sort_unstable_by_key(|o| o.0);
         let others = n.nodes.len();
         let mine = n.barrel(at, on.iter().map(|o| o.0), 0.0, heights);
-        n.pads.extend(mine.first());
+        if !mine.is_empty() {
+            n.pads.push(mine.clone());
+        }
         for (m, (layer, size, geo)) in mine.into_iter().zip(on) {
             let Some(geo) = geo else { continue };
             let off = |q: Point, reach: f64| geo.bbox.inflate(reach.ceil() as Coord).contains(q).then(|| distance(&Geo::capsule(q, q, 0), &geo).0).filter(|d| *d <= reach);
@@ -980,6 +1004,36 @@ pub(crate) mod tests {
         let base = net_delays(&plain, [N]).unwrap()[0];
         // Only the first dielectric: 0.2 mm with the two 17.5 um copper halves, at Dk 4.2.
         assert!((part.ps - base.ps - ps(0.235, 4.2)).abs() < 1e-6, "{part:?} {base:?}");
+    }
+
+    #[test]
+    fn through_hole_pads_used_on_one_layer_add_no_barrel_height() {
+        let through = |x: f64| pcb::Kind::Pad(Pad { name: "TH".into(), at: pt(mm(x), 0), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: Some(pcb::Hole { diameter: mm(0.4), slot: None, plated: true }), net: None });
+        for layer in [0, 1] {
+            let mut b = board(vec![through(0.0), through(10.0), track(layer, (0.0, 0.0), (10.0, 0.0))]);
+            b.stack = two_layers();
+            assert_eq!(net_length(&b, N), mm(10.0), "track on layer {layer}");
+        }
+    }
+
+    #[test]
+    fn a_through_hole_pad_that_changes_layer_counts_its_barrel_whatever_the_pad_order() {
+        let mut stack = two_layers();
+        stack.layers[1].dielectric_constant = Some(4.2);
+        let through = |x: f64| pcb::Kind::Pad(Pad { name: "TH".into(), at: pt(mm(x), 0), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: Some(pcb::Hole { diameter: mm(0.4), slot: None, plated: true }), net: None });
+        // 5 mm on top, 5 mm on the other side, and the middle through-hole pad's 1.535 mm barrel.
+        let want = 11.535;
+        for ends_through in [false, true] {
+            let end = |x, layer| if ends_through { through(x) } else { pad(x, 0.0, layer) };
+            for mid_first in [false, true] {
+                let (a, b, mid) = (end(0.0, TOP), end(10.0, Layer::Copper(1)), through(5.0));
+                let (top, bottom) = (track(0, (0.0, 0.0), (5.0, 0.0)), track(1, (5.0, 0.0), (10.0, 0.0)));
+                let items = if mid_first { vec![mid, a, b, top, bottom] } else { vec![a, b, top, mid, bottom] };
+                let mut b = board(items);
+                b.stack = stack.clone();
+                assert_eq!(net_length(&b, N), mm(want), "ends through {ends_through}, middle pad first {mid_first}");
+            }
+        }
     }
 
     #[test]
