@@ -122,7 +122,7 @@ impl Shell {
         if let Some(index) = board {
             let stroke = Stroke::new(1.5, view::palette().selected());
             let grips = self.poly_shown();
-            let partner = self.drag_view.is_some().then_some(&self.drag_partner[..]).unwrap_or(&[]);
+            let partner = if self.drag_view.is_some() { &self.drag_partner[..] } else { &[] };
             view::board_selected(p, xf, index, project, selection.iter().filter(|s| Some(**s) != grips).chain(partner), stroke, 40);
             view::board_selected(p, xf, index, project, &self.cross.whole, stroke, 15);
             if let Some(b) = project.boards.get(index).filter(|_| !selection.is_empty()) {
