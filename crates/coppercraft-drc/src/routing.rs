@@ -100,7 +100,7 @@ impl Ctx<'_> {
             }
             let Some(rule) = applicable(self.rules, &RuleKind::UnConnectedPin, &self.infos[o.info], None) else { continue };
             let net = self.infos[o.info].net.clone().unwrap_or_default();
-            let message = format!("{}: {} is on {net} but no track, via or pour reaches it; route it (pcb.route) or take it off the net", label(rule, ""), o.key);
+            let message = format!("{}: {} is on net {net} but no track, via or pour reaches it; route it (pcb.route) or take it off the net", label(rule, ""), o.key);
             let c = o.geo.core;
             found.push(Violation { kind: Kind::UnconnectedPin, message, at: pt((c.min.x + c.max.x) / 2, (c.min.y + c.max.y) / 2), items: vec![o.key.clone()] });
         }
@@ -230,7 +230,9 @@ mod tests {
         let mut b = board(Rule::new(RuleKind::UnConnectedPin, "UnConnectedPin", 1));
         let pad = Pad { name: "1".into(), at: pt(mm(5.0), mm(5.0)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(0)) };
         b.items.push(Item { id: Id(1), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Pad(pad) }.into());
+        let v = check(&b);
         assert_eq!(kinds(&b), vec![Kind::UnconnectedPin]);
+        assert!(v[0].message.contains("is on net A") && !v[0].message.contains(", net A"), "{}", v[0].message);
         b.items.push(track(2, Layer::Copper(0), pt(mm(5.0), mm(5.0)), pt(mm(9.0), mm(5.0))).into());
         assert!(kinds(&b).is_empty());
     }
