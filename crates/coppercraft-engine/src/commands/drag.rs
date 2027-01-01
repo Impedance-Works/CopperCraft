@@ -378,7 +378,7 @@ fn drag_beside(s: &mut Session, items: &[Sel], d: Point, pairs: &super::drag_tra
 }
 
 /// A stable place in the pick order, so the same picks drag alike whatever their order.
-fn pick_key(i: Sel) -> (u8, usize, u64, usize) {
+fn pick_key(i: Sel) -> (u8, usize, u64, u64) {
     match i {
         Sel::Board { board, id } => (0, board, id, 0),
         Sel::Part { board, id, item } => (1, board, id, item),
