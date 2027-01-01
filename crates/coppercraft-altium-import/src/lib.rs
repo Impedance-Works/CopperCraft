@@ -28,7 +28,7 @@ mod tuning;
 mod variants;
 mod wrapped;
 
-pub use pcb::{DIMENSION_REV, ISLANDS_REV, OWN_REV, board};
+pub use pcb::{DIMENSION_REV, ISLANDS_REV, OWN_REV, SHAPE_POUR_REV, board};
 pub use tuning::TUNING_REV;
 pub use sch::sheet;
 
@@ -168,8 +168,9 @@ pub fn board_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
         pcb::SPLIT_REV => split_plane(fresh).or_else(|| high_mechanical(fresh)).or_else(|| tenting_rule(fresh)),
         pcb::PADS_REV => removed_pads(fresh).or_else(|| boxed_text(fresh)),
         // A comparison gives the pours and tracks of an older import what was not read, and it the
-        // tuning patterns and dimensions.
-        pcb::ISLANDS_REV | pcb::OWN_REV | TUNING_REV | pcb::DIMENSION_REV => None,
+        // tuning patterns and dimensions. 18 to 22 are spoken for.
+        pcb::ISLANDS_REV | pcb::OWN_REV | TUNING_REV => None,
+        pcb::DIMENSION_REV..=pcb::SHAPE_POUR_REV => None,
         _ => Some(OTHERWISE.into()),
     })
 }

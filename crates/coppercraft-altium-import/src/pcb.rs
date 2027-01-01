@@ -374,14 +374,18 @@ pub(crate) fn polygon_codes(name: &str) -> String {
 
 fn region_polygon(r: &ap::Region, shape_based: bool) -> Polygon {
     if shape_based {
-        let mut outline = shape_ring(r);
-        if outline.len() > 1 && outline.first() == outline.last() {
-            outline.pop();
-        }
-        Polygon { outline, holes: r.holes(true).unwrap_or_default().iter().map(|h| ring(h)).filter(|h| h.len() > 2).collect() }
+        shape_polygon(r)
     } else {
         Polygon { outline: ring(&r.outline(false)), holes: r.holes(false).unwrap_or_default().iter().map(|h| ring(h)).filter(|h| h.len() > 2).collect() }
     }
+}
+
+fn shape_polygon(r: &ap::Region) -> Polygon {
+    let mut outline = shape_ring(r);
+    if outline.len() > 1 && outline.first() == outline.last() {
+        outline.pop();
+    }
+    Polygon { outline, holes: r.holes(true).unwrap_or_default().iter().map(|h| ring(h)).filter(|h| h.len() > 2).collect() }
 }
 
 /// The outline of a ShapeBasedRegions6 record, its arcs flattened to 10 degree chords in nm.
@@ -412,9 +416,15 @@ fn shape_ring(r: &ap::Region) -> Vec<Point> {
     out
 }
 
-/// Every region record, from Regions6 and from ShapeBasedRegions6 those that have no Regions6 twin.
-fn region_records<'a>(d: &'a PcbDoc) -> Vec<(&'a ap::Region, bool, &'static str, usize)> {
-    let (regions, shapes) = (d.regions(), d.shape_regions());
+/// Every region record, from Regions6 and, from [`SHAPE_POUR_REV`], from ShapeBasedRegions6 those
+/// that have no Regions6 twin.
+fn region_records<'a>(d: &'a PcbDoc, rev: u32) -> Vec<(&'a ap::Region, bool, &'static str, usize)> {
+    let regions = d.regions();
+    let mut out: Vec<_> = regions.iter().enumerate().map(|(i, r)| (r, false, "Regions6", i)).collect();
+    if rev < SHAPE_POUR_REV {
+        return out;
+    }
+    let shapes = d.shape_regions();
     let mut used = vec![false; shapes.len()];
     for r in regions {
         let Some(at) = r.start(false) else { continue };
@@ -427,7 +437,6 @@ fn region_records<'a>(d: &'a PcbDoc) -> Vec<(&'a ap::Region, bool, &'static str,
             used[k] = true;
         }
     }
-    let mut out: Vec<_> = regions.iter().enumerate().map(|(i, r)| (r, false, "Regions6", i)).collect();
     out.extend(shapes.iter().enumerate().filter(|(k, _)| !used[*k]).map(|(k, r)| (r, true, "ShapeBasedRegions6", k)));
     out
 }
@@ -455,9 +464,9 @@ pub(crate) fn unread_copper(d: &PcbDoc, i: usize) -> Vec<Polygon> {
     let mine = |q: Option<u16>| q.map(usize::from) == Some(i);
     let tracks = d.tracks().iter().filter(|t| mine(t.polygon())).map(|t| Kind::Track { layer: Layer::Copper(0), a: p(t.x1(), t.y1()), b: p(t.x2(), t.y2()), width: nm(t.width()) });
     let arcs = d.arcs().iter().filter(|a| mine(a.polygon())).map(|a| Kind::Arc { layer: Layer::Copper(0), arc: Arc::from_angles(p(a.cx(), a.cy()), nm(a.radius()), a.start_angle(), a.end_angle()), width: nm(a.width()) });
-    let lines = tracks.chain(arcs).filter_map(|k| coppercraft_model::outline::item_rings(&k, 0)).flatten();
-    let shapes = d.shape_regions().iter().filter(|r| mine(r.polygon())).map(|r| ring(&r.outline(true)));
-    lines.chain(shapes).filter(|r| r.len() >= 3).map(Polygon::new).collect()
+    let mut out: Vec<Polygon> = tracks.chain(arcs).filter_map(|k| coppercraft_model::outline::item_rings(&k, 0)).flatten().filter(|r| r.len() >= 3).map(Polygon::new).collect();
+    out.extend(d.shape_regions().iter().filter(|r| mine(r.polygon())).map(shape_polygon).filter(|p| p.outline.len() >= 3));
+    out
 }
 
 /// The farthest a corner may be from the origin: 10 m, in nm.
@@ -510,8 +519,12 @@ pub(crate) fn damaged(file: &str, d: &PcbDoc) -> Option<crate::Error> {
 /// part's side ([`coppercraft_model::pcb::VIA_REV`]); 8 reads keepouts on copper layers;
 /// 9 reads solder mask openings ([`MASK_REV`]); 10: see [`NAMES_REV`]; 11: see [`PART_NAMES_REV`];
 /// 12: see [`SPLIT_REV`], [`HIGH_REV`] and [`TENT_REV`]; 13: see [`PADS_REV`]; 14: see [`ISLANDS_REV`];
-/// 15: see [`OWN_REV`]; 16: see [`crate::TUNING_REV`]; 17: see [`DIMENSION_REV`].
-pub(crate) const BOARD_REV: u32 = DIMENSION_REV;
+/// 15: see [`OWN_REV`]; 16: see [`crate::TUNING_REV`]; 17: see [`DIMENSION_REV`];
+/// 18 to 22 are spoken for; 23: see [`SHAPE_POUR_REV`].
+pub(crate) const BOARD_REV: u32 = SHAPE_POUR_REV;
+/// The [`BOARD_REV`] from which copper of pours stored only as shape based regions, and of
+/// hatched polygons, is read.
+pub const SHAPE_POUR_REV: u32 = 23;
 /// The [`BOARD_REV`] from which dimensions are read.
 pub const DIMENSION_REV: u32 = crate::TUNING_REV + 1;
 /// The [`BOARD_REV`] from which a board says which tracks have settings of their own in the file;
@@ -877,8 +890,6 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
     let kept = |kind: Kind, flagged: bool| crate::keepout::read(kind, flagged && rev >= crate::keepout::KEEPOUT_REV);
     // The copper of a hatched polygon is its hatching tracks and arcs, with their widths.
     let mut hatch: BTreeMap<u16, Vec<(Layer, Polygon)>> = BTreeMap::new();
-    let any_hatch = d.polygons().iter().any(|p| p.get("HATCHSTYLE").is_some_and(|h| !h.eq_ignore_ascii_case("Solid")));
-    let mut loose_strokes: BTreeMap<Layer, Vec<Polygon>> = BTreeMap::new();
 
     for (i, t) in d.tracks().iter().enumerate() {
         let comp = owner(t.component(), n);
@@ -889,13 +900,8 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         };
         let layer = side(comp, cx.of(t));
         let raw = Kind::Track { layer, a, b: bb, width: nm(t.width()) };
-        if let Some(pi) = t.polygon() {
+        if rev >= SHAPE_POUR_REV && let Some(pi) = t.polygon() {
             add_hatch(&mut hatch, pi, layer, &raw);
-        } else if any_hatch
-            && layer.is_copper()
-            && let Some(poly) = stroke_polygon(&raw)
-        {
-            loose_strokes.entry(layer).or_default().push(poly);
         }
         put(&mut b, project, comp, "Tracks6", i, net(t.net()), kept(raw, t.is_keepout()));
     }
@@ -905,13 +911,8 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         let arc = comp.map_or(arc, |c| frames[c].arc(arc));
         let layer = side(comp, cx.of(t));
         let raw = Kind::Arc { layer, arc, width: nm(t.width()) };
-        if let Some(pi) = t.polygon() {
+        if rev >= SHAPE_POUR_REV && let Some(pi) = t.polygon() {
             add_hatch(&mut hatch, pi, layer, &raw);
-        } else if any_hatch
-            && layer.is_copper()
-            && let Some(poly) = stroke_polygon(&raw)
-        {
-            loose_strokes.entry(layer).or_default().push(poly);
         }
         put(&mut b, project, comp, "Arcs6", i, net(t.net()), kept(raw, t.is_keepout()));
     }
@@ -1029,7 +1030,7 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
     let on: Vec<Option<Layer>> = polys.iter().map(|pr| pr.get("LAYER").and_then(|l| AL::from_v7_name(&l)).map(|l| cx.layer(l)).filter(|l| l.is_copper())).collect();
     let mut fills: Vec<Vec<Polygon>> = vec![vec![]; polys.len()];
     let mut kept = vec![false; polys.len()];
-    for (r, shape_based, stream, idx) in region_records(d) {
+    for (r, shape_based, stream, idx) in region_records(d, rev) {
         let poly = region_polygon(r, shape_based);
         if poly.outline.len() < 3 {
             continue;
@@ -1082,11 +1083,10 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
             vec![]
         } else if !fill.is_empty() {
             fill
-        } else if let Some(v) = u16::try_from(i).ok().and_then(|k| hatch.get(&k)).filter(|v| !v.is_empty()) {
+        } else if rev >= SHAPE_POUR_REV
+            && let Some(v) = u16::try_from(i).ok().and_then(|k| hatch.get(&k)).filter(|v| !v.is_empty())
+        {
             v.iter().filter(|(l, _)| *l == layer).map(|(_, p)| p.clone()).collect()
-        } else if pr.get("HATCHSTYLE").is_some_and(|h| !h.eq_ignore_ascii_case("Solid")) {
-            let ring = Polygon::new(outline.clone());
-            loose_strokes.get(&layer).map_or_else(Vec::new, |v| v.iter().filter(|p| p.outline.iter().any(|q| coppercraft_model::outline::near(&ring.outline, *q, 1))).cloned().collect())
         } else {
             vec![]
         };

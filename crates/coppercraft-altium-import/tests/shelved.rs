@@ -218,7 +218,7 @@ fn named(p: &Project, src: &PathBuf) {
 /// until copper near it changes.
 #[test]
 fn shape_based_regions_are_read_as_pour_copper() {
-    let (src, _) = synthetic("shape-fill", "FALSE");
+    let (src, _, _dir) = synthetic("shape-fill", "FALSE");
     let mut doc = PcbDoc::read(&src).unwrap();
     let r = doc.regions_mut().remove(0);
     let outline: Vec<OutlineVertex> = r.outline(false).iter().map(|v| OutlineVertex { x: v.x as i32, y: v.y as i32, arc: None }).collect();
@@ -244,7 +244,7 @@ fn shape_based_regions_are_read_as_pour_copper() {
 /// read as the pour's fill and current until copper near it changes.
 #[test]
 fn hatched_pour_copper_counts_the_width_of_its_hatch_lines() {
-    let (src, _) = synthetic("hatch-fill", "FALSE");
+    let (src, _, _dir) = synthetic("hatch-fill", "FALSE");
     let mut doc = PcbDoc::read(&src).unwrap();
     doc.regions_mut().clear();
     doc.polygons_mut()[0].set("HATCHSTYLE", "45Degree");
@@ -276,6 +276,53 @@ fn hatched_pour_copper_counts_the_width_of_its_hatch_lines() {
     };
     p.boards[0].items.push(track.into());
     assert_eq!(coppercraft_pour::stale(&p.boards[0]), [id], "copper near it makes it out of date");
+}
+
+/// A board imported before shape based and hatched pour copper was read keeps its file byte for
+/// byte, with no warning that its copper changed.
+#[test]
+fn an_older_import_leaves_shape_based_and_hatched_pour_copper_alone() {
+    for shape in [false, true] {
+        let (src, _, _dir) = synthetic(if shape { "old-shape" } else { "old-hatch" }, "FALSE");
+        let mut doc = PcbDoc::read(&src).unwrap();
+        if shape {
+            let r = doc.regions_mut().remove(0);
+            let outline: Vec<OutlineVertex> = r.outline(false).iter().map(|v| OutlineVertex { x: v.x as i32, y: v.y as i32, arc: None }).collect();
+            let mut raw = build::region(1, &r.props(), &outline, true).raw().to_vec();
+            raw[10..12].copy_from_slice(&0u16.to_le_bytes());
+            doc.shape_regions_mut().push(Region::from_raw(raw));
+        } else {
+            doc.regions_mut().clear();
+            doc.polygons_mut()[0].set("HATCHSTYLE", "45Degree");
+            doc.tracks_mut().push(track(0, [3_000_000, 5_000_000, 5_000_000, 5_000_000, 100_000]));
+        }
+        doc.to_compound().write(&src).unwrap();
+        let original = std::fs::read(&src).unwrap();
+        let mut p = coppercraft_altium_import::import(&src).unwrap().project;
+        for it in p.boards[0].items.iter_mut() {
+            if let Kind::Pour(q) = &mut it.kind {
+                (q.fill, q.poured) = (Default::default(), 0);
+            }
+        }
+        p.boards[0].imported = coppercraft_altium_import::SHAPE_POUR_REV - 1;
+        let (r, _, bytes) = write_back(&p, &src);
+        assert!(r.changed.is_empty() && r.deleted.is_empty() && r.added.is_empty() && r.warnings.is_empty(), "{shape}: {:?}", r.warnings);
+        assert!(bytes == original, "{shape}: an older import changed its file");
+    }
+}
+
+/// A polygon with no fill of its own does not take ordinary copper drawn inside it.
+#[test]
+fn an_outline_only_polygon_does_not_take_ordinary_copper() {
+    let (src, _, _dir) = synthetic("outline-only", "FALSE");
+    let mut doc = PcbDoc::read(&src).unwrap();
+    doc.regions_mut().clear();
+    doc.polygons_mut()[0].set("HATCHSTYLE", "None");
+    doc.tracks_mut().push(track(0xFFFF, [3_000_000, 5_000_000, 5_000_000, 5_000_000, 100_000]));
+    doc.to_compound().write(&src).unwrap();
+    let p = coppercraft_altium_import::import(&src).unwrap().project;
+    let fill = p.boards[0].items.iter().find_map(|i| if let Kind::Pour(p) = &i.kind { Some(p.fill.len()) } else { None }).unwrap();
+    assert_eq!(fill, 0, "an outline-only polygon has no copper of its own");
 }
 
 /// Move the track of [`beside_a_track`] into the polygon.

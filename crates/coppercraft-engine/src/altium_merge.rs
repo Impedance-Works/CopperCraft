@@ -13,7 +13,7 @@ use crate::altium_heads::heads;
 use crate::altium_twins;
 use crate::commands::add_existing::{each_id, each_reference};
 use coppercraft_pour::{adopt, inner_first, pour_ids};
-use coppercraft_altium_import::{DIMENSION_REV, ISLANDS_REV, TUNING_REV, board_read_otherwise, sheet_read_otherwise};
+use coppercraft_altium_import::{DIMENSION_REV, ISLANDS_REV, SHAPE_POUR_REV, TUNING_REV, board_read_otherwise, sheet_read_otherwise};
 use coppercraft_connect::channels::LINK;
 use coppercraft_connect::erc_options::is_stock;
 use coppercraft_model::altium_link::base_name;
@@ -562,6 +562,47 @@ fn give_dimensions(ours: &mut Project, base: &Project, older: &[Id]) {
     }
 }
 
+/// [`give_islands`] for the copper of shape based and hatched pours, and the regions kept only in
+/// ShapeBasedRegions6.
+fn give_shape_pour(ours: &mut Project, base: &Project, older: &[Id]) {
+    let shape = |i: &Shared<pcb::Item>| i.origin.as_ref().is_some_and(|o| o.stream == "ShapeBasedRegions6");
+    for b in ours.boards.iter_mut().filter(|b| older.contains(&b.id)) {
+        let Some(from) = base.boards.iter().find(|x| x.id == b.id) else { continue };
+        let mut added = HashSet::new();
+        let more: Vec<_> = from.items.iter().filter(|i| shape(i) && !b.items.iter().any(|x| x.id == i.id)).cloned().collect();
+        for i in more {
+            added.insert(i.id);
+            b.items.push(i);
+        }
+        for c in &from.components {
+            let Some(k) = b.components.iter().position(|x| x.id == c.id) else { continue };
+            let more: Vec<_> = c.footprint.items.iter().filter(|i| shape(i) && !b.components[k].footprint.items.iter().any(|x| x.id == i.id)).cloned().collect();
+            for i in more {
+                added.insert(i.id);
+                b.components[k].footprint.items.push(i);
+            }
+        }
+        if !added.is_empty() {
+            let have: HashSet<Id> = b.keepout_kinds.iter().map(|k| k.id).collect();
+            b.keepout_kinds.extend(from.keepout_kinds.iter().filter(|k| added.contains(&k.id) && !have.contains(&k.id)).cloned());
+        }
+        for i in b.items.iter_mut() {
+            if !matches!(&i.kind, pcb::Kind::Pour(p) if p.fill.is_empty()) {
+                continue;
+            }
+            let Some(w) = from.items.iter().find(|x| x.id == i.id) else { continue };
+            if let (pcb::Kind::Pour(p), pcb::Kind::Pour(q)) = (&mut i.kind, &w.kind) {
+                p.fill.clone_from(&q.fill);
+                p.poured = q.poured;
+            }
+        }
+        let n = b.cutouts.len();
+        if n < from.cutouts.len() && from.cutouts[..n] == b.cutouts[..] {
+            b.cutouts.extend_from_slice(&from.cutouts[n..]);
+        }
+    }
+}
+
 /// A board imported before inner pours were put first ([`inner_first`]) has the pour order of the
 /// file, as has one where somebody chose that again. That is no change made here or in Altium, so
 /// the imports made now get the order of ours.
@@ -667,7 +708,7 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     }
     let mut ours = ours.clone();
     let older = |rev| boards.iter().filter(|b| b.1 != 0 && b.1 < rev).map(|b| ours.boards[b.0].id).collect::<Vec<Id>>();
-    let (islands, tuned, undimensioned) = (older(ISLANDS_REV), older(TUNING_REV), older(DIMENSION_REV));
+    let (islands, tuned, undimensioned, shape_pour) = (older(ISLANDS_REV), older(TUNING_REV), older(DIMENSION_REV), older(SHAPE_POUR_REV));
     // Before the names: only a document made here has no import of its own.
     sheets.into_iter().for_each(|(i, _, now)| ours.sheets[i].imported = now);
     boards.into_iter().for_each(|(i, _, now)| ours.boards[i].imported = now);
@@ -726,6 +767,7 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     give_own(&mut ours, &base, &tuned);
     give_tunings(&mut ours, &base, &tuned);
     give_dimensions(&mut ours, &base, &undimensioned);
+    give_shape_pour(&mut ours, &base, &shape_pour);
     unread_classes(&mut ours, &base);
     altium_twins::find(&ours, &base, &theirs, &mut ids);
     let asks: Vec<Ask> = asks.into_iter().map(|(here, there)| Ask {

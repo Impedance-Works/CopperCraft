@@ -104,7 +104,22 @@ fn turned(pl: Option<Placement>, by: Point) -> Point {
 
 /// Write an edited region into record `i` of Regions6 and its other copy. Says why when it
 /// cannot.
-pub(super) fn edit_region(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, was): (&Item, &Item), pl: Option<Placement>) -> Result<(), &'static str> {
+pub(super) fn edit_region(doc: &mut PcbDoc, cv: &Conv, i: usize, now_was: (&Item, &Item), pl: Option<Placement>) -> Result<(), &'static str> {
+    let other = twin(doc, i);
+    if other.is_none() && !doc.shape_regions().is_empty() {
+        return Err("its other copy in the file was not found");
+    }
+    let mut records = vec![(false, i)];
+    records.extend(other.map(|k| (true, k)));
+    write_region(doc, cv, &records, now_was, pl)
+}
+
+/// Write an edited region kept only in ShapeBasedRegions6, record `i`.
+pub(super) fn edit_shape_region(doc: &mut PcbDoc, cv: &Conv, i: usize, now_was: (&Item, &Item), pl: Option<Placement>) -> Result<(), &'static str> {
+    write_region(doc, cv, &[(true, i)], now_was, pl)
+}
+
+fn write_region(doc: &mut PcbDoc, cv: &Conv, records: &[(bool, usize)], (now, was): (&Item, &Item), pl: Option<Placement>) -> Result<(), &'static str> {
     let (Kind::Region { layer, polygon, kind }, Kind::Region { layer: l, polygon: p, kind: k }) = (&now.kind, &was.kind) else { return Err("it is no longer a region") };
     let same = (layer, kind) == (l, k);
     // On an internal plane, which is negative, a void is drawn as copper.
@@ -117,18 +132,14 @@ pub(super) fn edit_region(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, was): (&I
     if polygon.outline.len() < 3 {
         return Err("it has no area");
     }
-    let other = twin(doc, i);
-    if other.is_none() && !doc.shape_regions().is_empty() {
-        return Err("its other copy in the file was not found");
-    }
     let net = if now.net == was.net { None } else { Some(cv.net(now.net).ok_or("its net is new here and not in the file")?) };
     let ring = |r: &[Point]| r.iter().map(|&q| pl.map_or(q, |pl| pl.apply(q))).map(|q| (ap::nm_to_units(q.x), ap::nm_to_units(q.y))).collect::<Vec<_>>();
     let verts: Vec<ap::OutlineVertex> = ring(&polygon.outline).into_iter().map(|(x, y)| ap::OutlineVertex { x, y, arc: None }).collect();
     let holes: Vec<_> = polygon.holes.iter().map(|h| ring(h)).collect();
     let by = keepout::shift(polygon, p).map(|by| turned(pl, by)).map(|d| (d.x as f64 / 2.54, d.y as f64 / 2.54));
-    for (shape, i) in [(false, Some(i)), (true, other)] {
+    for &(shape, i) in records {
         let rs = if shape { doc.shape_regions_mut() } else { doc.regions_mut() };
-        let Some(r) = i.and_then(|i| rs.get_mut(i)) else { continue };
+        let Some(r) = rs.get_mut(i) else { continue };
         if !same {
             let mut props = r.props();
             props.set("V7_LAYER", &on.1);

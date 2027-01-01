@@ -337,6 +337,27 @@ fn copper_left_bare_opens_the_mask_and_is_written_back() {
     assert_eq!(boxes(&fresh), boxes(p));
 }
 
+/// A region the file keeps only in ShapeBasedRegions6 opens the mask like one in Regions6.
+#[test]
+fn copper_left_bare_in_a_shape_based_region_opens_the_mask() {
+    let tmp = folder("shape-bare");
+    let dir = tmp.path().to_path_buf();
+    let mut doc = two_layers();
+    let ring = [(0, 0), (40, 0), (40, 30), (0, 30)].map(|(x, y)| OutlineVertex { x: x * 10_000, y: y * 10_000, arc: None });
+    doc.shape_regions_mut().push(build::region(1, &PropRecord::from_pairs(&[("V7_LAYER", "TOP"), ("KIND", "0")]), &ring, true));
+    let rec = PropRecord::from_pairs(&[("PRIMITIVEINDEX", "0"), ("PRIMITIVEOBJECTID", "Region"), ("TYPE", "Mask"), ("PASTEMASKEXPANSIONMODE", "None"), ("SOLDERMASKEXPANSIONMODE", "Manual"), ("SOLDERMASKEXPANSION_MANUAL", "4mil")]);
+    let mut file = doc.to_compound();
+    for (name, data) in [("Header", vec![1, 0, 0, 0]), ("Data", Records { items: vec![rec], tail: vec![] }.encode())] {
+        file.streams.push(Stream { path: format!("/ExtendedPrimitiveInformation/{name}"), data });
+    }
+    let (src, original) = save(&PcbDoc::from_compound(file), &dir);
+    let got = import(&src).unwrap();
+    let p = &got.project;
+    assert_eq!(areas(p), [(Layer::TopSolder, [-4, -4, 44, 34], 0)]);
+    assert!(!got.warnings.iter().any(|w| w.contains("not imported")), "{:?}", got.warnings);
+    assert!(render(p, &src) == original, "an untouched board changed");
+}
+
 /// A via of the file covered in an edit is one Altium covers too.
 #[test]
 fn a_via_covered_by_an_edit_has_its_own_mask() {
