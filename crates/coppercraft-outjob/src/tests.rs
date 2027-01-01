@@ -1,13 +1,13 @@
 use super::*;
 use std::io::Read;
 
-fn led_project() -> coppercraft_model::Project {
+pub(super) fn led_project() -> coppercraft_model::Project {
     let mut s = coppercraft_engine::session();
     s.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
     s.project
 }
 
-fn scratch(name: &str) -> std::path::PathBuf {
+pub(super) fn scratch(name: &str) -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("coppercraft-outjob-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     d

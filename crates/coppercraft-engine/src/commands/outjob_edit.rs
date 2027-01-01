@@ -208,9 +208,10 @@ cmd!(OUTJOB_MOVE, "outjob.output.move", "Move Output", "Move an output up or dow
         let message = match to.cmp(&oi) {
             std::cmp::Ordering::Less => format!("Moved {} up", job.containers[ci].outputs[to].name),
             std::cmp::Ordering::Greater => format!("Moved {} down", job.containers[ci].outputs[to].name),
-            std::cmp::Ordering::Equal if to == 0 => format!("{} is already at the top of {}", job.containers[ci].outputs[to].name, job.containers[ci].name),
-            std::cmp::Ordering::Equal if to + 1 == len => format!("{} is already at the bottom of {}", job.containers[ci].outputs[to].name, job.containers[ci].name),
-            std::cmp::Ordering::Equal => format!("{} stayed at position {} of {}", job.containers[ci].outputs[to].name, to + 1, job.containers[ci].name),
+            std::cmp::Ordering::Equal => {
+                let at = if to == 0 { "at the top" } else if to + 1 == len { "at the bottom" } else { "in the middle" };
+                format!("{} is already {at} of {}", job.containers[ci].outputs[to].name, job.containers[ci].name)
+            }
         };
         Ok(json!({"job": path, "output": full, "index": to, "message": message}))
     });
@@ -421,7 +422,7 @@ fn step(s: &crate::Session, job: &Path, undo: bool) -> Result<Value, Error> {
     let found = history(|(u, r)| {
         let from = if undo { &mut *u } else { &mut *r };
         let i = from.iter().rposition(|x| x.0 == path)?;
-        Some(from.remove(i))
+        Some(from[i].clone())
     });
     let word = if undo { "undo" } else { "redo" };
     let Some((p, before, after, what)) = found else {
@@ -436,7 +437,13 @@ fn step(s: &crate::Session, job: &Path, undo: bool) -> Result<Value, Error> {
     let mut out = json!({"job": p});
     out[word] = json!(what);
     out["message"] = json!(format!("{} \"{what}\"", if undo { "Undid" } else { "Redid" }));
-    history(|(u, r)| if undo { r.push((p, before, after, what)) } else { u.push((p, before, after, what)) });
+    history(|(u, r)| {
+        let (from, to) = if undo { (&mut *u, &mut *r) } else { (&mut *r, &mut *u) };
+        if let Some(i) = from.iter().rposition(|x| x.0 == p && x.1 == before && x.2 == after) {
+            from.remove(i);
+        }
+        to.push((p, before, after, what));
+    });
     Ok(out)
 }
 
@@ -820,7 +827,33 @@ mod tests {
         std::fs::write(dir.join("z.ccoutjob"), j.to_text()).unwrap();
         let r = s.run("outjob.output.move", json!({"job": "z.ccoutjob", "output": "C/B", "by": 0})).unwrap();
         assert_eq!(r["index"], 1);
-        assert_eq!(r["message"], "B stayed at position 2 of C");
+        assert_eq!(r["message"], "B is already in the middle of C");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_undo_refused_for_an_outside_change_keeps_its_history() {
+        let (dir, mut s) = project("undo-outside");
+        let file = dir.join("JLCPCB.ccoutjob");
+        let before = std::fs::read_to_string(&file).unwrap();
+        let output = "Validation/Electrical Rules Check";
+        let r = s.run("outjob.output.enable", json!({"job": "JLCPCB.ccoutjob", "output": output, "enabled": false})).unwrap();
+        assert_eq!(r["enabled"], false, "{r}");
+        let after = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, format!("{after}\n")).unwrap();
+        let e = s.run("outjob.undo", json!({"job": "JLCPCB.ccoutjob"})).unwrap_err().to_string();
+        assert!(e.contains("changed outside CopperCraft"), "{e}");
+        std::fs::write(&file, &after).unwrap();
+        let r = s.run("outjob.undo", json!({"job": "JLCPCB.ccoutjob"})).unwrap();
+        assert_eq!(r["undo"], format!("Disable {output}"), "{r}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        std::fs::write(&file, format!("{before}\n")).unwrap();
+        let e = s.run("outjob.redo", json!({"job": "JLCPCB.ccoutjob"})).unwrap_err().to_string();
+        assert!(e.contains("changed outside CopperCraft"), "{e}");
+        std::fs::write(&file, &before).unwrap();
+        let r = s.run("outjob.redo", json!({"job": "JLCPCB.ccoutjob"})).unwrap();
+        assert_eq!(r["redo"], format!("Disable {output}"), "{r}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), after);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

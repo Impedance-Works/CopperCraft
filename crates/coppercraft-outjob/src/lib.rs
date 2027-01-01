@@ -31,7 +31,7 @@ pub use rows::{Finding, Line, ONLY_ON_BOARD, Parts, Rows, behind, built_params, 
 pub fn xlsx_workbook(sheet: &str, header: &[String], rows: &[Vec<String>]) -> Result<Vec<u8>> {
     xlsx::workbook(sheet, header, rows, &["Quantity", "Qty", "Item #", "Item"])
 }
-pub use run::{bills, not_held, variants_exist, Made, OpenNets, OutputReport, Report, date_from_epoch_days, run, run_with, today};
+pub use run::{bills, board_suffix, container_folder, expand, not_held, variants_exist, Made, OpenNets, OutputReport, Report, date_from_epoch_days, run, run_with, today};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -232,7 +232,7 @@ impl GerberSettings {
 }
 
 /// The layer a Gerber file is of: the part of its name after the last `-` (`F_Cu`).
-fn layer_of(name: &str) -> &str {
+pub fn layer_of(name: &str) -> &str {
     let base = name.rsplit_once('.').map_or(name, |x| x.0);
     base.rsplit_once('-').map_or(base, |x| x.1)
 }
