@@ -134,6 +134,21 @@ fn demo_ring() -> Ring {
     ring
 }
 
+/// Turn the timer off or on; what to say of it.
+pub(super) fn toggle() -> String {
+    let on = !prefs::frame_times();
+    prefs::set_frame_times(on).map_or_else(|e| e, |()| format!("Frame times {}", if on { "on" } else { "off" }))
+}
+
+impl super::Shell {
+    /// The timer over a sheet or board whose clear part is `free`.
+    pub(super) fn draw_frame_times(&mut self, p: &egui::Painter, free: Rect) {
+        if self.sheet_index().is_some() || self.board_index().is_some() {
+            self.frame_times.draw(p, free);
+        }
+    }
+}
+
 pub(super) struct FrameTimes {
     ring: Ring,
     mesh: Arc<egui::Mesh>,
@@ -164,7 +179,7 @@ impl FrameTimes {
     }
 
     /// Draw the box in the bottom right of `free`, clear of the panels.
-    pub(super) fn draw(&mut self, ui: &egui::Ui, p: &egui::Painter, free: Rect) {
+    pub(super) fn draw(&mut self, p: &egui::Painter, free: Rect) {
         if !self.on() {
             return;
         }

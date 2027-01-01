@@ -221,9 +221,7 @@ impl Shell {
         self.plane_note_overlay(ui.ctx(), rect);
         self.chord_hint(ui.ctx(), rect.min + vec2(12.0, 44.0));
         self.key_toast(ui.ctx(), rect);
-        if self.sheet_index().is_some() || self.board_index().is_some() {
-            self.frame_times.draw(ui, &p, free.unwrap_or(rect));
-        }
+        self.draw_frame_times(&p, free.unwrap_or(rect));
     }
 }
 
