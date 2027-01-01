@@ -416,3 +416,46 @@ fn a_pair_starts_on_the_layer_a_single_track_would() {
         assert!(!on.is_empty() && on.iter().all(|l| *l == pcb::Layer::Copper(want)), "{part}, bottom {bottom}: {on:?}, {:?}", s.messages.last());
     }
 }
+
+/// Routing east from (20, 20) with one piece clicked down to (30, 20).
+fn going_east() -> Shell {
+    let mut s = board();
+    s.tool = Tool::Route { points: vec![], net: None, layer: 0 };
+    for x in [20, 30] {
+        s.tool_click(pt(x * MM, 20 * MM), Click::Left, 1_000);
+    }
+    assert!(s.live.is_some());
+    s
+}
+
+#[test]
+fn a_click_just_off_the_last_piece_carries_straight_on() {
+    let mut s = going_east();
+    let off = pt(40 * MM, 20 * MM + 120_000);
+    let (at, guides) = s.tool_line(off, 1_000);
+    assert_eq!((at.y, guides.len()), (20 * MM, 1), "{at:?}");
+    s.tool_click(off, Click::Left, 1_000);
+    s.live_finish();
+    let tracks: Vec<_> = s.session.project.boards[0].items.iter().filter_map(|i| if let pcb::Kind::Track { a, b, .. } = i.kind { Some((a, b)) } else { None }).collect();
+    assert_eq!(tracks.len(), 1, "one straight line, no bend: {tracks:?}");
+    assert!(tracks[0].0.y == 20 * MM && tracks[0].1.y == 20 * MM);
+}
+
+#[test]
+fn the_magnet_lets_go_outside_its_band_and_with_ctrl() {
+    let mut s = going_east();
+    let step = super::super::board_props::step();
+    // Just outside the band: the point the grid gives, and a bend to it.
+    let out = pt(40 * MM, 20 * MM + 260_000);
+    let (at, guides) = s.tool_line(out, 1_000);
+    assert_eq!((at, guides.len()), (sch_snap::snap(out, step), 0));
+    // Behind the last point there is nothing to carry on to.
+    assert_eq!(s.tool_line(pt(25 * MM, 20 * MM + 100_000), 1_000).1.len(), 0);
+    // It catches a little nearer than it lets go.
+    let edge = pt(40 * MM, 20 * MM + 180_000);
+    assert_eq!(s.tool_line(edge, 1_000).1.len(), 0, "not caught from outside");
+    s.live_move(s.tool_point(pt(40 * MM, 20 * MM), 1_000));
+    assert_eq!(s.tool_line(edge, 1_000).1.len(), 1, "held once on the line");
+    s.opts.ctrl = true;
+    assert_eq!(s.tool_line(pt(40 * MM, 20 * MM + 100_000), 1_000), (pt(40 * MM, 20 * MM + 100_000), vec![]));
+}

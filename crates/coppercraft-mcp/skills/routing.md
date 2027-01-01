@@ -18,7 +18,9 @@ To change layer, use `pcb.route.interactive {"from": "J1.1", "to_points": [["12m
 it goes to each point or pad in turn, and `"via"` drops a via and carries on on the next signal layer down (`"via:top"` for a
 given layer). No route goes on an internal plane: give its net a pour there and drop vias to it. `mode` is walkaround, shove, hug_push, stop or ignore; `corner` is "45", "arc45", "90", "arc90" or "any"
 (`arc_radius` sizes the arcs, default four track widths); a `"flip"` stop swaps the two legs of each later
-corner so the bend sits at the other end (as Space does while routing); `"width:0.3mm"` sets the track width
+corner so the bend sits at the other end (as Space does while routing). With `"straight_on": true`, as the app
+routes by hand, each leg after the first carries straight on from the one before where it can (through a via
+too), else turns as little as it can, and a flip is for the next corner only; `"width:0.3mm"` sets the track width
 from there on (to neck down into a fine pad) and `"via_size:0.6mm/0.3mm"` the diameter and hole of later vias;
 `"partial": true` keeps the route up to where it got stuck (see `reached` and `blocked`). Every committed route
 leaves no clearance violations, and corners that are not needed are removed (your `through` and `to_points`
