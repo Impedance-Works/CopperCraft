@@ -225,7 +225,7 @@ mod tests {
     use super::*;
     use coppercraft_geom::{mm, pt};
     use coppercraft_model::Id;
-    use coppercraft_model::pcb::{DiffPair, Item, Kind, Layer, LayerStack, Net, NetClass, PairClass, Rule, RuleKind, StackKind, StackLayer};
+    use coppercraft_model::pcb::{DiffPair, Item, Kind, Layer, LayerStack, Net, NetClass, PairClass, Pad, PadShape, Rule, RuleKind, StackKind, StackLayer, Via};
     use coppercraft_model::rules::RuleValues;
     use coppercraft_model::rules::values::MatchedLengths;
 
@@ -414,6 +414,39 @@ mod tests {
         let reason = a.intra_unresolved.iter().find(|r| r.contains("A_P")).unwrap_or_else(|| panic!("{a:?}"));
         assert!(reason.contains("A delay") && reason.contains("has no Dk") && reason.contains("pcb.stackup.layer"), "{reason}");
         assert!(matches!(a.inter_block(), Some(InterBlock::Unresolved { .. })));
+    }
+
+    #[test]
+    fn group_limits_delay_target_counts_the_time_through_a_via() {
+        let mut b = Board {
+            nets: vec![Net { name: "A_P".into() }, Net { name: "A_N".into() }],
+            pairs: vec![DiffPair { name: "A".into(), positive: "A_P".into(), negative: "A_N".into() }],
+            stack: delay_stack(Some(4.2)),
+            rules: vec![delay_rule("A delay", 10, "InDifferentialPair('A')", Some(0.1), true)],
+            ..Default::default()
+        };
+        let mut put = |net: u32, kind: Kind| {
+            let id = Id(b.items.len() as u64 + 1);
+            b.items.push(Item { id, origin: None, net: Some(NetId(net)), kind }.into());
+        };
+        let y = |net: u32| mm(net as f64 * 5.0);
+        let pad = |net: u32, x: f64, layer: Layer| Kind::Pad(Pad { name: "1".into(), at: pt(mm(x), y(net)), angle: 0.0, layer, shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) });
+        let track = |net: u32, layer: u8, a: f64, e: f64| Kind::Track { layer: Layer::Copper(layer), a: pt(mm(a), y(net)), b: pt(mm(e), y(net)), width: mm(0.2) };
+        put(0, pad(0, 0.0, Layer::Copper(0)));
+        put(0, pad(0, 20.0, Layer::Copper(0)));
+        put(0, track(0, 0, 0.0, 20.0));
+        put(1, pad(1, 0.0, Layer::Copper(0)));
+        put(1, pad(1, 20.0, Layer::Copper(1)));
+        put(1, track(1, 0, 0.0, 10.0));
+        put(1, Kind::Via(Via { at: pt(mm(10.0), y(1)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }));
+        put(1, track(1, 1, 10.0, 20.0));
+        let limits = group_limits(&b);
+        let a = find_pair(&limits, "A");
+        assert!(a.over_own_limit, "{a:?}");
+        assert_eq!(a.intra_net, Some(NetId(0)));
+        let net = a.intra[0].net(NetId(0)).unwrap();
+        let target = net.target.as_ref().unwrap_or_else(|e| panic!("{e}"));
+        assert!(*target > net.length + mm(0.2), "{net:?}");
     }
 
     #[test]

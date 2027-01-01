@@ -369,6 +369,9 @@ fn open_file_locks_stop_a_save_until_even_if_open() {
     let r = save(true).unwrap();
     assert!(r.files.contains(&board) && r.files.contains(&set), "{:?}", r.files);
     assert!(board.exists() && set.exists(), "the requested files were not written");
+    let written = std::fs::read_to_string(&board).unwrap();
+    assert!(written.contains("(at 104 118 0)"), "the moved text was not written: {written}");
+    assert_eq!(std::fs::read(&set).unwrap(), sidecar_setting("mine", 1), "the .ccset does not hold the setting that was written");
     assert!(!last_temp().exists(), "the temporary folder is gone");
 }
 

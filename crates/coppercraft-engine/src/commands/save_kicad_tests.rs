@@ -846,6 +846,7 @@ fn save_twice(s: &mut Session, from: &Path, what: &str) {
 fn writes_nothing(s: &mut Session, from: &Path, what: &str) {
     let once = files(from);
     let r = save_kicad(s).unwrap_or_else(|e| panic!("{what}, again: {e}"));
+    assert_eq!(r["taken_out"], json!([]), "{what}: {r}");
     let now = files(from);
     for (name, text) in &now {
         let had = once.get(name).map(|t| String::from_utf8_lossy(t).into_owned()).unwrap_or_default();
@@ -1039,7 +1040,7 @@ fn a_deleted_part_is_listed_and_its_kicad_text_survives_a_refused_undo_save() {
     let part_id = s.project.boards[0].components.iter().find(|c| c.origin.as_ref().is_some_and(|o| o.stream == small::uid(200))).unwrap().id.0;
     s.run("edit.delete", json!({"items": [{"in": "board", "board": 0, "id": part_id}]})).unwrap();
     let r = save_kicad(&mut s).unwrap();
-    assert!(r["taken_out"].to_string().contains("R2"), "{r}");
+    assert_eq!(r["taken_out"], json!(["part R2"]), "{r}");
     assert!(!std::fs::read_to_string(&board_path).unwrap().contains(&raw), "the part was not taken out");
     writes_nothing(&mut s, &from, "the part is gone");
 
@@ -1058,7 +1059,7 @@ fn a_deleted_part_is_listed_and_its_kicad_text_survives_a_refused_undo_save() {
 
     step(&mut s, false);
     let r = save_kicad(&mut s).unwrap();
-    assert!(r["taken_out"].to_string().contains("R2"), "{r}");
+    assert_eq!(r["taken_out"], json!(["part R2"]), "{r}");
     assert!(!std::fs::read_to_string(&board_path).unwrap().contains(&raw), "the part was not taken out again");
     writes_nothing(&mut s, &from, "delete again");
 
