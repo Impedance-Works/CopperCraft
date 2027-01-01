@@ -241,6 +241,12 @@ fn writes_every_file_and_they_parse() {
 #[test]
 fn variant_flags_are_written_to_kicad_and_read_back() {
     let mut p = project();
+    // A variant names a part by item id, so the two resistors need ids of their own.
+    let mut sheet = (*p.sheets[1]).clone();
+    let mut r2 = (*sheet.items[0]).clone();
+    r2.id = Id(101);
+    sheet.items[0] = r2.into();
+    p.sheets[1] = sheet.into();
     p.variants.push(Variant {
         name: "Lite".into(),
         not_fitted: vec!["R2".into()],
