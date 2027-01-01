@@ -23,6 +23,8 @@ pub(super) static KINDS: AtomicU16 = AtomicU16::new(ALL_KINDS);
 thread_local! {
     /// One test's own filter: [`FILTER`] is shared with the tests that run beside it.
     pub(super) static ONLY: std::cell::Cell<Option<u16>> = const { std::cell::Cell::new(None) };
+    /// One test's own snap options: the statics are shared with the tests that run beside it.
+    pub(super) static TEST_SNAP: std::cell::Cell<Option<Snap>> = const { std::cell::Cell::new(None) };
 }
 
 /// The Selection Filter: bit `i` on means objects of `OBJECTS[i]` can be picked.
@@ -80,6 +82,10 @@ static DISTANCE: AtomicI64 = AtomicI64::new(203_200);
 static AXIS_RANGE: AtomicI64 = AtomicI64::new(508_000);
 
 pub fn snap() -> Snap {
+    #[cfg(test)]
+    if let Some(s) = TEST_SNAP.get() {
+        return s;
+    }
     Snap { grids: GRIDS.load(Relaxed), axes: AXES.load(Relaxed), objects: OBJECTS_ON.load(Relaxed), distance: DISTANCE.load(Relaxed), axis_range: AXIS_RANGE.load(Relaxed), kinds: KINDS.load(Relaxed) }
 }
 

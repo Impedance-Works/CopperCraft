@@ -390,6 +390,60 @@ fn a_hidden_layer_does_not_pull_a_route_to_it() {
     assert_eq!(started(&mut s, PAD), (None, 0), "single layer mode");
 }
 
+/// Run `f` with Snap To Objects on or off, then back as it was.
+fn with_snap_objects(on: bool, f: impl FnOnce()) {
+    let snap = super::super::board_props::snap();
+    super::super::board_props::TEST_SNAP.set(Some(super::super::board_props::Snap { objects: on, ..snap }));
+    f();
+    super::super::board_props::TEST_SNAP.set(None);
+}
+
+fn said_no_copper(s: &Shell) -> bool {
+    s.messages.items.iter().any(|m| m.text.contains("No copper here"))
+}
+
+#[test]
+fn a_route_on_copper_with_snapping_off_does_not_say_there_is_no_copper() {
+    use pcb::Layer::Copper;
+    with_snap_objects(false, || {
+        for (why, items, raw, on_track) in [
+            ("a pad", vec![(0, pad_at(PAD, Copper(0)))], PAD, false),
+            ("a via", vec![(0, via_at(PAD, 0, 1))], PAD, false),
+            ("a track", vec![(0, track_from(PAD, 0))], PAD + pt(4 * MM, 0), true),
+        ] {
+            let mut s = routing(&[], items, 0);
+            let want_start = if on_track { raw } else { s.tool_point(raw, 1_000) };
+            assert_eq!(started(&mut s, raw), (Some("A".into()), 0), "{why}");
+            let r = s.live.as_ref().expect("a route started").route();
+            assert_eq!(r.anchor(), want_start, "{why}: the start stays where it was");
+            assert!(!said_no_copper(&s), "{why}: {:?}", s.messages.items.iter().map(|m| &m.text).collect::<Vec<_>>());
+        }
+    });
+}
+
+#[test]
+fn a_free_track_on_an_empty_board_says_it_has_no_net() {
+    for objects in [true, false] {
+        with_snap_objects(objects, || {
+            let mut s = routing(&[], vec![], 0);
+            assert_eq!(started(&mut s, PAD), (None, 0), "snapping {objects}");
+            assert!(said_no_copper(&s), "snapping {objects}: {:?}", s.messages.items.iter().map(|m| &m.text).collect::<Vec<_>>());
+        });
+    }
+}
+
+#[test]
+fn a_route_on_pour_copper_stays_a_free_track_on_no_net() {
+    for objects in [true, false] {
+        with_snap_objects(objects, || {
+            let mut s = routing(&[], vec![], 0);
+            s.session.run("pcb.pour.add", json!({"board": 0, "net": "A", "layer": "top", "points": [[19 * MM, 9 * MM], [21 * MM, 9 * MM], [21 * MM, 11 * MM], [19 * MM, 11 * MM]]})).unwrap();
+            assert_eq!(started(&mut s, PAD), (None, 0), "snapping {objects}");
+            assert!(said_no_copper(&s), "snapping {objects}: {:?}", s.messages.items.iter().map(|m| &m.text).collect::<Vec<_>>());
+        });
+    }
+}
+
 #[test]
 fn a_pair_starts_on_the_layer_a_single_track_would() {
     for (part, bottom, now, want) in [("RES-0603", true, 0, 3), ("RES-0603", false, 3, 0), ("HDR-1x02-2.54", false, 3, 3)] {

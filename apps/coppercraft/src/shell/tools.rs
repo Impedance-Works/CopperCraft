@@ -597,20 +597,22 @@ impl Shell {
                 }
             }
             Tool::Route { .. } => {
-                let start = if self.live.is_none() { self.route_from(raw, tol) } else { None };
+                let starting = self.live.is_none();
+                let start = if starting { self.route_from(raw, tol) } else { None };
                 let (snapped, copper, on) = start.unwrap_or_else(|| {
                     let (at, copper) = self.board_snap(raw, tol);
                     (at, copper, None)
                 });
                 // Started on copper of another layer: route there, as Altium does.
                 self.route_layer_current(on);
-                if copper.is_none() && self.live.is_none() && self.layers[self.active_layer].id.is_copper() {
-                    self.messages.push("No copper here: starting a free track on no net (start on a pad, via or track to route a net)".into());
-                }
+                let no_copper_note = starting && self.layers[self.active_layer].id.is_copper();
                 // A click beside the pad the route starts on snaps back onto it, which would end
                 // the route before it began: take that as a click where the cursor is.
                 let copper = copper.filter(|_| self.live.as_ref().is_none_or(|l| !l.stops.is_empty() || snapped != l.from));
                 self.live_click(if copper.is_some() { snapped } else { at }, copper);
+                if no_copper_note && self.live.as_ref().is_some_and(|l| l.r.net().is_none()) {
+                    self.messages.push("No copper here: starting a free track on no net (start on a pad, via or track to route a net)".into());
+                }
             }
             // On a board the part's footprint goes on alone (designator R? and so on).
             Tool::PlacePart { part, rotation } if self.board_index().is_some() => {
