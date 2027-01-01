@@ -31,7 +31,7 @@ use layers::{bottom_side, outer_copper, paint_order};
 pub use layers::{board_layers, board_side, layer_color, layer_name, placed_kind, seen_kind};
 pub use coppercraft_render::{board_extent, footprint_box, layer_of, outline_points};
 use board_draw::{bounds, drill, owners, prim, primitives};
-pub use board_draw::{board, board_cached};
+pub use board_draw::{board, board_cached, board_text};
 pub mod budget;
 #[cfg(any(test, feature = "test-helpers"))]
 pub use find::pads;
@@ -1106,6 +1106,9 @@ pub fn symbol_ghost(p: &egui::Painter, xf: &Xf, symbol: &sch::Symbol, pl: &coppe
         if !matches!(s, sch::Shape::Text(_)) {
             shape(p, xf, s, symbol.style(i), &f, pl.rotation, "");
         }
+    }
+    if symbol.pins.is_empty() && symbol.shapes.is_empty() {
+        shape(p, xf, &sch::empty_symbol_shape(), sch::Style::default(), &f, pl.rotation, "");
     }
     for pin in symbol.pins.iter().filter(|pin| !pin.hidden && pin.part <= 1) {
         pin_line(p, xf.p(f(pin.at)), xf.p(f(pin.hot())), xf.stroke(254_000, 1.0, rgb(PIN)));

@@ -31,7 +31,10 @@ impl Shell {
                 Tool::Pour { points: vec![] }
             }
             "pcb.tools.component_placement.arrange_within_rectangle" => Tool::Arrange { corner: None },
-            "pcb.place.string" => Tool::Text,
+            "pcb.place.string" => {
+                self.show_panel("view.panel.properties");
+                Tool::Text
+            }
             "pcb.place.hole" => Tool::Hole,
             "pcb.tools.polygon_pours.repour_selected" => {
                 let b = &self.session.project.boards[board];
@@ -191,8 +194,12 @@ impl Shell {
                 cross(col);
             }
             Tool::Text => {
-                let h = xf.len(len(&self.opts.text_height).unwrap_or(1_000_000)).max(6.0);
-                p.text(c, Align2::LEFT_BOTTOM, &self.opts.text, FontId::proportional(h), self.layers[self.active_layer].color);
+                let board = self.board_index().unwrap_or(0);
+                let h = len(&self.opts.text_height).unwrap_or(1_000_000);
+                let layer = self.layers[self.active_layer].id;
+                if let Some(t) = coppercraft_engine::commands::board_text_at(&self.session, board, at, &self.opts.text, h, layer, self.opts.text_rotation) {
+                    view::board_text(p, xf, &t, self.layers[self.active_layer].color);
+                }
                 cross(on_board(Color32::WHITE));
             }
             Tool::Hole => {
@@ -257,12 +264,7 @@ impl Shell {
                     tool_rows::text(ui, "Text", "The text to place", &mut text, "", false);
                     self.tool_layer(ui, "The layer the text goes on", |_| true);
                     tool_rows::length(ui, "Height", "Height of the characters", &mut height, "", mm);
-                    rows::row(ui, "Rotation", &turn, |ui| {
-                        let choices = [(0.0, "0", "Upright"), (90.0, "90", "A quarter turn"), (180.0, "180", "A half turn"), (270.0, "270", "Three quarters of a turn")];
-                        if let Some(a) = rows::segmented(ui, ui.available_width(), rotation, &choices) {
-                            rotation = a;
-                        }
-                    });
+                    tool_rows::angle(ui, "Rotation", &turn, &mut rotation, "");
                 });
             });
             self.opts.text = text;
@@ -438,6 +440,66 @@ mod rotation_tests {
         assert_eq!((s.prop("autoposition").as_deref(), text(&s).1), (Some("true"), 0.0));
         s.session.run("edit.select", json!({"items": [part]})).unwrap();
         assert_eq!(s.prop("autoposition"), None);
+    }
+
+    #[test]
+    fn the_preview_of_a_bottom_side_string_is_the_placed_text() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|doc| doc.kind == super::super::DocKind::Pcb).unwrap();
+        s.active_layer = s.layers.iter().position(|l| l.id == pcb::Layer::BottomOverlay).unwrap();
+        let at = pt(mm(20.0), mm(20.0));
+        s.tool = Tool::Text;
+        s.opts.text = "REV A".into();
+        s.opts.text_height = "1mm".into();
+        s.opts.text_rotation = 90.0;
+        let xf = view::Xf { screen: egui::pos2(350.0, 350.0), centre: egui::pos2(at.x as f32 / view::NM_PER_MIL as f32, at.y as f32 / view::NM_PER_MIL as f32), zoom: 10.0 };
+        let preview = view::scene(|p| assert!(s.board_tool_draw(p, &xf, at)));
+        s.board_tool_click(at, Click::Left);
+        let t = s.session.project.boards[0].items.iter().find_map(|i| match &i.kind {
+            pcb::Kind::Text(t) => Some(t.clone()),
+            _ => None,
+        }).expect("the placed string");
+        assert!(t.mirror, "bottom-side text is mirrored");
+        let color = s.layers[s.active_layer].color;
+        let placed = view::scene(|p| view::board_text(p, &xf, &t, color));
+        assert_eq!(preview.len(), placed.len() + 2, "the preview is the text and the cross");
+        assert_eq!(format!("{:?}", &preview[..placed.len()]), format!("{:?}", &placed[..]), "preview and placed text are the same outline");
+    }
+
+    #[test]
+    fn the_shown_angle_is_the_placed_angle() {
+        let ctx = egui::Context::default();
+        let mut s = Shell::new(&ctx, None);
+        s.active = s.docs.iter().position(|doc| doc.kind == super::super::DocKind::Pcb).unwrap();
+        s.tool = Tool::Text;
+        s.opts.text_rotation = 45.0;
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 500.0));
+        fn shown(ctx: &egui::Context, s: &mut Shell, screen: egui::Rect) -> Vec<String> {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| assert!(s.board_tool_props(ui)));
+            out.textures_delta.clear();
+            fn words(shape: &Shape, out: &mut Vec<String>) {
+                match shape {
+                    Shape::Text(t) => out.push(t.galley.text().to_string()),
+                    Shape::Vec(v) => v.iter().for_each(|s| words(s, out)),
+                    _ => {}
+                }
+            }
+            let mut found = vec![];
+            out.shapes.iter().for_each(|c| words(&c.shape, &mut found));
+            found
+        }
+        assert!(shown(&ctx, &mut s, screen).iter().any(|w| w == "45"), "the panel shows the angle the tool keeps");
+        s.board_tool_click(pt(mm(20.0), mm(20.0)), Click::Left);
+        let placed = |s: &Shell| s.session.project.boards[0].items.iter().rev().find_map(|i| match &i.kind {
+            pcb::Kind::Text(t) => Some(t.angle),
+            _ => None,
+        }).expect("the placed string");
+        assert_eq!(placed(&s), 45.0);
+        s.dispatch("edit.rotate");
+        assert_eq!(s.opts.text_rotation, 135.0);
+        assert!(shown(&ctx, &mut s, screen).iter().any(|w| w == "135"), "Space turns the shown angle too");
+        s.board_tool_click(pt(mm(30.0), mm(20.0)), Click::Left);
+        assert_eq!(placed(&s), 135.0);
     }
 
     #[test]

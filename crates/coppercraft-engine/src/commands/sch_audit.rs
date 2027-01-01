@@ -172,7 +172,7 @@ cmd!(FOOTPRINT_CANDIDATES, "sch.tools.footprint_manager.candidates", "Footprints
         Ok(json!({"count": footprints.len(), "pins": pins, "footprints": footprints}))
     });
 
-cmd!(FOOTPRINT_SET, "sch.tools.footprint_manager.set", "Set Footprint", "Give components a footprint from the library: `footprint` is a library part id or a footprint name (library.search finds both; a name is refused, naming the parts, when footprints with different pads have it; `library`, as footprint.list gives it, says which is meant), for the parts named in `designators` (every unit of each). Parts already on a board take the new footprint there too. Refuses a footprint with different pad numbers from the pins of any selected component, naming them. A footprint other than the part's own marks the component Unverified.", edits: true,
+cmd!(FOOTPRINT_SET, "sch.tools.footprint_manager.set", "Set Footprint", "Give components a footprint from the library: `footprint` is a library part id or a footprint name (library.search finds both; a name is refused, naming the parts, when footprints with different pads have it; `library`, as footprint.list gives it, says which is meant), for the parts named in `designators` (every unit of each). Parts already on a board take the new footprint there too. Refuses a footprint with different pad numbers from the pins of any selected component that has pins, naming them; a footprint with pads on a component with no pins is accepted and its pads are named in `warnings`. A footprint other than the part's own marks the component Unverified.", edits: true,
     example: json!({"designators": ["R1"], "footprint": "RES-0603"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -191,10 +191,17 @@ cmd!(FOOTPRINT_SET, "sch.tools.footprint_manager.set", "Set Footprint", "Give co
             .ok_or_else(|| Error::Refused(format!("no library has a footprint `{want}`; find one with library.search or make it with library.create_part")))?;
         let name = part.footprint.name.clone();
         let selected = selected_footprint_parts(s, &a.designators)?;
-        if let Some((c, needed)) = selected.iter().find(|(_, needed)| !part.footprint.fits(needed)) {
+        if let Some((c, needed)) = selected.iter().find(|(_, needed)| !needed.is_empty() && !part.footprint.fits(needed)) {
             let (no_pad, no_pin) = super::choosefp::pairing(needed.iter().copied(), &part.footprint);
             let why = super::choosefp::mismatch_text(&no_pad, &no_pin).unwrap_or_default();
             return Err(Error::Refused(format!("{name} does not match the pin numbers of {}: {why}. Choose a footprint with the same numbers, or change the part's pins (part.open)", c.designator)));
+        }
+        let mut warnings = vec![];
+        let no_pin: Vec<String> = part.footprint.pad_names().into_iter().map(str::to_string).collect();
+        for (c, _) in selected.iter().filter(|(_, needed)| needed.is_empty()) {
+            if let Some(w) = super::choosefp::mismatch_text(&[], &no_pin) {
+                warnings.push(format!("{}: {w}", c.designator));
+            }
         }
         let mut changed = vec![];
         for sh in &mut s.project.sheets {
@@ -229,7 +236,11 @@ cmd!(FOOTPRINT_SET, "sch.tools.footprint_manager.set", "Set Footprint", "Give co
             }
         }
         super::variants::refresh_trust(s);
-        Ok(json!({"footprint": name, "from": part.id, "changed": changed, "on_board": on_board}))
+        let mut out = json!({"footprint": name, "from": part.id, "changed": changed, "on_board": on_board});
+        if !warnings.is_empty() {
+            out["warnings"] = json!(warnings);
+        }
+        Ok(out)
     });
 
 cmd!(RULE_CHECK, "sch.tools.component_rule_check", "Component Rule Check", "Check every schematic component for what a build needs: no footprint, no footprint in any library, no MPN (a part number to order), and a library part nobody checked against its datasheet, or a footprint other than the one it was checked with (`unverified`). Each finding names the component and the fix. Nothing changes; `ok` is true when there are no findings.", edits: false, effect: Reads,

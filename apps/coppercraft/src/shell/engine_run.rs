@@ -176,11 +176,13 @@ impl Shell {
         let save = ["project.save", "project.save_as", "project.save_copy"].contains(&id);
         match result {
             Ok(v) => {
+                self.action_succeeded();
                 if save {
                     self.save_succeeded();
                     if let Some(note) = v["note"].as_str() {
-                        self.notice = note.into();
-                        self.messages.note(msgs::Sev::Info, msgs::Kind::General, "", note.to_string()).source = "Save".into();
+                        let note = self.for_people(note);
+                        self.notice_action(note.clone());
+                        self.messages.note(msgs::Sev::Info, msgs::Kind::General, "", note).source = "Save".into();
                     }
                     // A copy is not the project that is open, so it stays off the Home list.
                     if id != "project.save_copy" && let Some(path) = v["path"].as_str() {
@@ -193,12 +195,15 @@ impl Shell {
                     self.transfer_succeeded();
                 }
                 let title = self.session.command(id).map(|c| c.title).unwrap_or(id);
-                let m = self.messages.note(msgs::Sev::Info, msgs::Kind::General, "", v["summary"].as_str().map_or_else(|| short(&v), str::to_string));
+                let said = v["summary"].as_str().map_or_else(|| short(&v), str::to_string);
+                let said = self.for_people(&said);
+                let m = self.messages.note(msgs::Sev::Info, msgs::Kind::General, "", said);
                 m.source = title.to_string();
                 self.rebuild_docs();
                 if save || id == "pcb.pour.repour" {
-                    for w in v["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-                        self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", w.to_string()).source = title.to_string();
+                    let warnings: Vec<String> = v["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|w| self.for_people(w)).collect();
+                    for w in warnings {
+                        self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", w).source = title.to_string();
                     }
                 }
                 match id {
@@ -210,12 +215,14 @@ impl Shell {
                     "project.add_existing_to_project" | "sch.place.add_sheet_from_file" => self.transfer_warnings("Added", title, &v),
                     "project.save_as" | "project.save_copy" => {
                         if let Some(w) = file_menu::left_behind_note(&v) {
+                            let w = self.for_people(&w);
                             self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", w).source = title.to_string();
                         }
                     }
                     "pcb.tools.update_from_pcb_libraries" | "pcb.tools.update_footprint_from_library" | "pcb.stackup" | "pcb.stackup.layer" | "pcb.stackup.apply" | "pcb.impedance.profile" | "pcb.impedance.delete" | "rules.set" | "rules.replace" | "rules.import" | "pcb.silk.tidy" => {
-                        for w in v["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str()) {
-                            self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", w.to_string()).source = title.to_string();
+                        let warnings: Vec<String> = v["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str()).map(|w| self.for_people(w)).collect();
+                        for w in warnings {
+                            self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", w).source = title.to_string();
                         }
                     }
                     _ => {}
@@ -224,7 +231,8 @@ impl Shell {
             }
             Err(e) => {
                 let title = self.session.command(id).map(|c| c.title).unwrap_or(id);
-                let m = self.messages.note(msgs::Sev::Error, msgs::Kind::General, "", e.to_string());
+                let why = self.for_people(&e.to_string());
+                let m = self.messages.note(msgs::Sev::Error, msgs::Kind::General, "", why);
                 m.source = title.to_string();
                 if save {
                     self.transfer_failed(msgs::SAVE, &e.to_string());

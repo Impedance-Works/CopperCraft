@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::DocKind;
 use crate::shell::msgs::{Msgs, Sev, tests::msgs};
 
 /// One frame of the panel at a size, and the texts it painted: what, where, and whether all of it shows.
@@ -151,4 +152,69 @@ fn an_empty_panel_offers_both_checks_and_a_rerun_replaces_their_rows() {
     let (erc, all) = (rows(&shell), shell.messages.design_len());
     shell.check_project();
     assert_eq!((erc, all), (first, shell.messages.design_len()));
+}
+/// A board with a clearance and a width violation, checked and listed in Messages.
+fn two_drc_messages(ctx: &egui::Context) -> Shell {
+    let mut shell = Shell::new(ctx, None);
+    shell.active = shell.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("a board");
+    shell.engine("pcb.outline.rect", serde_json::json!({"board": 0, "a": [0, 0], "b": ["80mm", "50mm"]})).unwrap();
+    for (y, net) in [("5mm", "A"), ("5.25mm", "B")] {
+        shell.engine("pcb.place.line", serde_json::json!({"board": 0, "layer": 0, "points": [["5mm", y], ["15mm", y]], "width": "0.2mm", "net": net})).unwrap();
+    }
+    shell.engine("pcb.place.line", serde_json::json!({"board": 0, "layer": 0, "points": [["30mm", "20mm"], ["40mm", "20mm"]], "width": "0.01mm", "net": "C"})).unwrap();
+    shell.run_drc_then(0, false, |_, _| {});
+    shell
+}
+
+#[test]
+fn the_menu_of_a_drc_message_waives_the_right_violation() {
+    let ctx = egui::Context::default();
+    let mut shell = two_drc_messages(&ctx);
+    let target = shell.messages.items.iter().find(|m| m.kind == Kind::Drc && m.violation.as_ref().is_some_and(|v| v["kind"] == "clearance")).expect("a clearance message").text.clone();
+    let mut time = 0.0;
+    let mut step = |shell: &mut Shell, events: Vec<egui::Event>| -> Vec<(String, Rect)> {
+        time += 0.1;
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1080.0, 500.0))), time: Some(time), focused: true, events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| shell.messages_panel(ui));
+        out.textures_delta.clear();
+        out.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some((t.galley.job.text.clone(), t.galley.rect.translate(t.pos.to_vec2()))),
+            _ => None,
+        }).collect()
+    };
+    for _ in 0..2 {
+        step(&mut shell, vec![]);
+    }
+    let shown = step(&mut shell, vec![]);
+    let at = shown.iter().find(|t| t.0 == target).unwrap_or_else(|| panic!("no {target:?} in {shown:?}")).1.center();
+    macro_rules! click {
+        ($shell:expr, $at:expr, $button:expr) => {{
+            let at = $at;
+            step(&mut $shell, vec![egui::Event::PointerMoved(at)]);
+            for pressed in [true, false] {
+                step(&mut $shell, vec![egui::Event::PointerButton { pos: at, pressed, button: $button, modifiers: egui::Modifiers::NONE }]);
+            }
+            step(&mut $shell, vec![])
+        }};
+    }
+    let menu = click!(shell, at, egui::PointerButton::Secondary);
+    let item = menu.iter().find(|t| t.0 == "Waive...").unwrap_or_else(|| panic!("no Waive... in {menu:?}")).1.center();
+    click!(shell, item, egui::PointerButton::Primary);
+    for _ in 0..3 {
+        step(&mut shell, vec![]);
+    }
+    let popup = step(&mut shell, vec![]);
+    assert!(popup.iter().any(|t| t.0 == "Why is this violation acceptable?"), "{popup:?}");
+    step(&mut shell, vec![egui::Event::Text("Checked with fab".into())]);
+    let shown = step(&mut shell, vec![]);
+    let waive = shown.iter().find(|t| t.0 == "Waive").unwrap_or_else(|| panic!("no Waive button in {shown:?}")).1.center();
+    click!(shell, waive, egui::PointerButton::Primary);
+    for _ in 0..2 {
+        step(&mut shell, vec![]);
+    }
+    let waivers = &shell.session.project.boards[0].options.as_ref().unwrap().waivers;
+    assert_eq!(waivers.len(), 1, "{:?}", shell.messages.last());
+    assert_eq!((waivers[0].kind.as_str(), waivers[0].reason.as_str()), ("clearance", "Checked with fab"));
+    assert!(shell.messages.items.iter().any(|m| m.kind == Kind::Drc && m.violation.as_ref().is_some_and(|v| v["kind"] == "width")), "the other violation stays");
+    assert!(shell.messages.items.iter().all(|m| m.kind != Kind::Drc || m.violation.as_ref().is_none_or(|v| v["kind"] != "clearance")), "the waived row is gone");
 }
