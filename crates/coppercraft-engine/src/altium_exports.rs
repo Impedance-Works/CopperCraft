@@ -763,7 +763,6 @@ fn alike(ours: &Project, sent: &Project, theirs: &Project, ids: &HashMap<u64, u6
 /// for when that cannot be told. The `asks` are the objects for which it must be told, each with
 /// the id of what it may be in `theirs`, as [`alike`] has it. `drawn` are the parts that export drew, as they were here.
 pub fn start_from(all: &[Export], from: Option<bool>, ours: &Project, base: &mut Project, theirs: &Project, same: impl Fn(&Project) -> HashMap<u64, u64>, next: &mut u64) -> Start {
-    let imported = base.clone();
     let mut ids = same(base);
     let Some(read) = all.iter().map(|e| e.project(ours, next)).collect::<Option<Vec<Project>>>().filter(|r| !r.is_empty()) else { return Start { ids, asks: vec![], drawn: Drawn::new(), unsure: vec![] } };
     let last = all.len() - 1;
@@ -826,9 +825,6 @@ pub fn start_from(all: &[Export], from: Option<bool>, ours: &Project, base: &mut
             ids.retain(|_, i| !gone.contains(i));
             still_there(base, ours, &mut ids, &same(&was));
         }
-        // New objects of another project that shares this one's exports come in as Altium's.
-        let gone = crate::altium_saved::drop_not_ours(base, &imported, ours, &all[*k].ours, all[*k].next());
-        ids.retain(|_, i| !gone.contains(i));
     }
     let likely = put.places(&read[last], |id| likely.contains(&id));
     let unsure = put.edited().filter(|j| from.is_none() && !sure.contains(j)).map(|j| (j, likely.contains(&j))).collect();

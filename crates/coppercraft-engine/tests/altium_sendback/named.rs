@@ -225,42 +225,88 @@ fn another_copy_of_the_design_takes_what_the_first_sent() {
     _ = std::fs::remove_dir_all(dir);
 }
 
-/// Two projects from one import: new objects made and sent in one arrive in the other beside its
-/// own work, for each kind that can be added to a sheet or board.
+/// Two projects of one import each make an object of one kind, under one id, and the first sends
+/// its own. In the second it is new from Altium, beside the second's own, and both go back.
 #[test]
-fn new_objects_come_in_beside_another_projects_work() {
-    for what in ["track", "part", "via", "pour"] {
-        let (mut one, dir) = begun(&format!("new-object-{what}"));
-        let file = dir.join("one/S.ccprj");
-        run(&mut one, "project.save", json!({"path": file, "overwrite": true}));
-        let mut two = coppercraft_engine::session();
-        two.altium_originals = Some(dir.join("kept"));
-        run(&mut two, "project.open", json!({"path": file}));
-        let count = |s: &Session| match what {
-            "track" => s.project.boards[0].items.iter().filter(|i| matches!(i.kind, pcb::Kind::Track { .. })).count(),
-            "part" => s.project.sheets.iter().flat_map(|sh| &sh.items).filter(|i| matches!(&i.kind, sch::Kind::Component(c) if c.designator == "R9")).count(),
-            "via" => s.project.boards[0].items.iter().filter(|i| matches!(i.kind, pcb::Kind::Via(_))).count(),
-            _ => s.project.boards[0].items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pour(_))).count(),
+fn what_one_project_adds_comes_in_beside_what_another_added() {
+    for what in ["track", "arc", "via", "pour", "part", "wire"] {
+        let (mut one, dir) = begun(&format!("both-add-{what}"));
+        let mut two = opened(&dir);
+        let on_sheet = |s: &Session, is: fn(&sch::Kind) -> bool| s.project.sheets[0].items.iter().filter(|i| is(&i.kind)).map(|i| i.id.0).collect::<Vec<_>>();
+        let on_board = |s: &Session, is: fn(&pcb::Kind) -> bool| s.project.boards[0].items.iter().filter(|i| is(&i.kind)).map(|i| i.id.0).collect::<Vec<_>>();
+        let has = |s: &Session| match what {
+            "track" => on_board(s, |k| matches!(k, pcb::Kind::Track { .. })),
+            "arc" => on_board(s, |k| matches!(k, pcb::Kind::Arc { .. })),
+            "via" => on_board(s, |k| matches!(k, pcb::Kind::Via(_))),
+            "pour" => on_board(s, |k| matches!(k, pcb::Kind::Pour(_))),
+            "part" => on_sheet(s, |k| matches!(k, sch::Kind::Component(_))),
+            _ => on_sheet(s, |k| matches!(k, sch::Kind::Wire { .. })),
         };
-        let was = count(&two);
-        match what {
-            "track" => run(&mut one, "pcb.place.line", json!({"board": 0, "layer": 0, "points": [["40mm", "20mm"], ["45mm", "20mm"]], "width": "0.2mm"})),
-            "part" => {
-                res(&mut one, 0, "R9", 1000, 6000);
-                run(&mut one, UPDATE, json!({}));
+        let add = |s: &mut Session, name: &str, x: i64| {
+            let was = has(s);
+            match what {
+                "track" => _ = run(s, "pcb.place.line", json!({"board": 0, "layer": 0, "points": [[mil(x), mil(1200)], [mil(x + 100), mil(1200)]], "width": "10mil"})),
+                "arc" => _ = run(s, "pcb.place.arc.arc_any_angle", json!({"board": 0, "layer": 0, "centre": [mil(x), mil(1200)], "start": [mil(x + 50), mil(1200)], "end": [mil(x), mil(1250)], "width": "10mil"})),
+                "via" => _ = run(s, "pcb.place.via", json!({"board": 0, "at": [mil(x), mil(1200)], "diameter": "24mil", "hole": "12mil"})),
+                "pour" => _ = run(s, "pcb.pour.add", json!({"board": 0, "layer": "top", "points": [[mil(x), mil(1100)], [mil(x + 200), mil(1100)], [mil(x + 200), mil(1300)], [mil(x), mil(1300)]]})),
+                "part" => {
+                    res(s, 0, name, 5 * x, 6000);
+                    run(s, UPDATE, json!({}));
+                }
+                _ => _ = run(s, "sch.place.wire", json!({"sheet": 0, "points": [[mil(5 * x), "7000mil"], [mil(5 * x + 300), "7000mil"]]})),
             }
-            "via" => run(&mut one, "pcb.place.via", json!({"board": 0, "at": ["50mm", "20mm"], "diameter": "0.6mm", "hole": "0.3mm"})),
-            _ => run(&mut one, "pcb.pour.add", json!({"board": 0, "layer": "top", "points": [["5mm", "5mm"], ["20mm", "5mm"], ["20mm", "15mm"], ["5mm", "15mm"]]})),
+            has(s).into_iter().filter(|i| !was.contains(i)).collect::<Vec<_>>()
         };
-        run(&mut one, "project.save", json!({}));
+        let had = has(&one).len();
+        let made = [add(&mut one, "R8", 500), add(&mut two, "R9", 1000)];
+        assert_eq!((made[0].len(), &made[0]), (1, &made[1]), "{what}: one id for two objects is what this test is about");
         send(&mut one, &dir);
-        run(&mut two, "sch.set_param", json!({"designator": "R1", "name": "Value", "value": "47k"}));
-        run(&mut two, RELOAD, json!({"keep": true}));
-        assert_eq!(count(&two), was + 1, "{what}");
-        assert!(part(&two, "R1").unwrap().params.iter().any(|p| p.name == "Value" && p.value == "47k"), "{what}");
         if what == "part" {
-            assert!(two.project.boards[0].components.iter().any(|c| c.designator == "R9"), "{what}");
+            // Both wait on the board in one place, so it cannot be told that they are two: that is said.
+            let was = two.project.clone();
+            let e = two.run(RELOAD, json!({"keep": true})).unwrap_err().to_string();
+            assert!(e.contains("R9 added to the board") && two.project == was, "{e}");
+            run(&mut two, "pcb.component.place", json!({"board": 0, "designator": "R9", "at": ["30mm", "30mm"]}));
         }
+        let r = run(&mut two, RELOAD, json!({"keep": true}));
+        assert_eq!(has(&two).len(), had + 2, "{what}: {r:#}");
+        assert!(has(&two).contains(&made[1][0]), "{what}: {r:#}");
+        send(&mut two, &dir);
+        run(&mut one, RELOAD, json!({"keep": true}));
+        assert_eq!((has(&one).len(), has(&opened(&dir)).len()), (had + 2, had + 2), "{what}: on both sides");
+        _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// What was sent and then undone, or deleted on purpose, stays gone here and is named, also though
+/// the undo gives the number of its id free again. What a close without a save took is not
+/// something deleted: it comes in from Altium's files.
+#[test]
+fn what_was_undone_after_it_was_sent_stays_gone_and_what_was_not_saved_comes_in() {
+    for how in ["undo", "delete", "close"] {
+        let (mut s, dir) = begun(&format!("gone-{how}"));
+        let file = dir.join("one/S.ccprj");
+        std::fs::create_dir_all(dir.join("one")).unwrap();
+        run(&mut s, "project.save", json!({"path": file}));
+        let tracks = |s: &Session| s.project.boards[0].items.iter().filter(|i| matches!(i.kind, pcb::Kind::Track { .. })).count();
+        let had = tracks(&s);
+        run(&mut s, "pcb.place.line", json!({"board": 0, "layer": 0, "points": [["500mil", "1200mil"], ["600mil", "1200mil"]], "width": "10mil"}));
+        let id = s.project.boards[0].items.last().unwrap().id;
+        send(&mut s, &dir);
+        match how {
+            "undo" => _ = run(&mut s, "edit.undo", json!({})),
+            "delete" => _ = run(&mut s, "edit.delete", json!({"items": [{"in": "board", "board": 0, "id": id}]})),
+            _ => {
+                s = coppercraft_engine::session();
+                s.altium_originals = Some(dir.join("kept"));
+                run(&mut s, "project.open", json!({"path": file}));
+            }
+        }
+        assert_eq!(tracks(&s), had, "{how}");
+        let here = run(&mut s, "project.altium_changes", json!({}))["here"].to_string();
+        assert_eq!(here.contains("removed"), how != "close", "{how}: {here}");
+        run(&mut s, RELOAD, json!({"keep": true}));
+        assert_eq!(tracks(&s), had + usize::from(how == "close"), "{how}");
         _ = std::fs::remove_dir_all(dir);
     }
 }
