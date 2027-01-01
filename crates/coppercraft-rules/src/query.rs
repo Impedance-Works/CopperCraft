@@ -565,6 +565,12 @@ pub fn rename_net_class(src: &str, old: &str, new: &str) -> Option<String> {
     rename_refs(src, Func::InNetClass, |n| eq_ci(n, old).then(|| new.to_string()))
 }
 
+/// The query with the component class `old` renamed to `new` where `InComponentClass` or
+/// `ComponentClass =` names it, compared as the query does. None when nothing changes.
+pub fn rename_component_class(src: &str, old: &str, new: &str) -> Option<String> {
+    rename_refs(src, Func::InComponentClass, |n| eq_ci(n, old).then(|| new.to_string()))
+}
+
 struct Parser {
     toks: Vec<(usize, Tok)>,
     i: usize,

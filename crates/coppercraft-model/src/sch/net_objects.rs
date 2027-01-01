@@ -102,7 +102,7 @@ impl Label {
     /// The box the label's text covers, down to its connection point.
     pub fn rect(&self) -> coppercraft_geom::Rect {
         let (angle, anchor) = self.readable();
-        let mut r = text_rect(&parse_overbar(&self.text).0, self.baseline(), anchor, self.height(), angle);
+        let mut r = text_rect_font(&self.font, &parse_overbar(&self.text).0, self.baseline(), anchor, self.height(), angle);
         r.add(self.at);
         r
     }

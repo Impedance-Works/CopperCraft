@@ -565,6 +565,17 @@ fn parameters_of_one_name_keep_their_own_values() {
     _ = std::fs::remove_dir_all(dir);
 }
 
+/// The harness records of `doc` as some Altium files have them: their owners are not said to be in
+/// the harness stream.
+fn harness_by_number(doc: &mut SchDoc) {
+    let owned: Vec<_> = doc.additional.as_mut().unwrap().records.iter_mut().filter(|r| r.get_str("OWNERINDEXADDITIONALLIST").is_some()).collect();
+    assert!(!owned.is_empty());
+    for r in owned {
+        r.remove("OWNERINDEXADDITIONALLIST");
+        r.set("OWNERINDEX", "1");
+    }
+}
+
 /// Some harness records count on the numbers the others have, so no part can be drawn anew on their
 /// sheet. The old one then stays whole, and is not given the value and number of the new one.
 #[test]
@@ -572,15 +583,7 @@ fn a_part_that_cannot_be_replaced_in_the_file_stays_whole() {
     let (mut s, dir) = drawn("fixed");
     run(&mut s, "sch.place.harness_connector", json!({"sheet": 0, "at": ["1000mil", "7000mil"], "type": "SPI", "entries": ["MOSI", "SCK"]}));
     imported(&mut s, &dir);
-    let file = dir.join("altium/Main.SchDoc");
-    let mut doc = SchDoc::read(&file).unwrap();
-    let owned: Vec<_> = doc.additional.as_mut().unwrap().records.iter_mut().filter(|r| r.get_str("OWNERINDEXADDITIONALLIST").is_some()).collect();
-    assert!(!owned.is_empty());
-    for r in owned {
-        r.remove("OWNERINDEXADDITIONALLIST");
-        r.set("OWNERINDEX", "1");
-    }
-    doc.write(&file).unwrap();
+    rounds::in_altium(&dir, harness_by_number);
     let before = records(&dir.join("altium"));
     let mut s = opened(&dir);
     replace(&mut s, "R2", "RES-1206");
