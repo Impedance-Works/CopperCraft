@@ -5,7 +5,7 @@ use super::*;
 use crate::keepout::{Kept, keeps_out, kept_out, net_of};
 pub use crate::drills::Drill;
 pub use crate::SLACK;
-pub use crate::geom::{Geo as Shape, distance, distance_within};
+pub use crate::geom::{Geo as Shape, distance, distance_within, nearer};
 use coppercraft_model::copper::rule_layers;
 use coppercraft_rules::values::{DiffPairsRouting, LayerWidths};
 pub use shapes::Info;
