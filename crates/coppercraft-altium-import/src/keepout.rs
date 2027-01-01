@@ -64,7 +64,7 @@ fn middle(ring: &[Point]) -> Option<(Arc, Coord)> {
     let end = if ring.get(end + 1) == Some(&first) { end + 1 } else { end };
     let sweep: f64 = ring[..=end].windows(2).map(|w| (angle(w[1]) - angle(w[0]) + 180.0).rem_euclid(360.0) - 180.0).sum();
     let inner = ring.iter().map(|p| p.distance(centre)).fold(outer, f64::min);
-    let width = (outer - inner - 2.0 * f64::from(BAND_ERR)).round() as Coord;
+    let width = (outer - inner - 2.0 * BAND_ERR as f64).round() as Coord;
     Some((Arc { centre, radius: ((outer + inner) / 2.0).round() as Coord, start: angle(first), sweep }, width))
 }
 
