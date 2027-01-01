@@ -224,8 +224,9 @@ impl Shell {
                 p.line_segment([c + egui::vec2(-r, r), c + egui::vec2(r, -r)], stroke);
             }
             Tool::Via => {
-                let d = len(&self.opts.via_diameter).unwrap_or(600_000);
-                let h = len(&self.opts.via_hole).unwrap_or(300_000);
+                let board = self.board_index().unwrap_or(0);
+                let net = self.via_net_at(board, at);
+                let (d, h) = self.via_size(board, net.as_deref());
                 p.circle_filled(c, xf.len(d / 2).max(2.0), view::palette().metal());
                 p.circle_filled(c, xf.len(h / 2).max(1.0), view::palette().hole());
             }
@@ -341,17 +342,34 @@ impl Shell {
             }
             Tool::Via => {
                 let mm = self.units_mm;
-                let mut diameter = self.opts.via_diameter.clone();
-                let mut hole = self.opts.via_hole.clone();
+                if let Some(b) = self.board_index() {
+                    self.via_sync_board(b);
+                }
+                let board = self.board_index().unwrap_or(0);
+                let net = self.opts.pointer.and_then(|at| self.via_net_at(board, at));
+                let (rd, rh) = self.via_size(board, net.as_deref());
+                let shown = |text: &str, rule: Coord| if text.trim().is_empty() { super::super::panels::len_text(rule, mm) } else { text.to_string() };
+                let mut diameter = shown(&self.opts.via_diameter, rd);
+                let mut hole = shown(&self.opts.via_hole, rh);
+                let focus = std::mem::take(&mut self.opts.focus);
+                let paused = self.opts.paused;
+                let (mut changed_d, mut changed_h) = (false, false);
                 tool_rows::panel(ui, title, "Click to place a via; Esc ends.", |ui| {
                     rows::section(ui, |ui| {
                         rows::say(ui, "Net", "The net of the copper the via lands on", "From what is under it", Tokens::get().text);
-                        tool_rows::length(ui, "Diameter", "The diameter of the via's copper", &mut diameter, "", mm);
-                        tool_rows::length(ui, "Hole", "The diameter of the drilled hole", &mut hole, "", mm);
+                        changed_d = tool_rows::length_focus(ui, "Diameter", "The diameter of the via's copper", &mut diameter, "Rule preferred", mm, focus && paused);
+                        changed_h = tool_rows::length_focus(ui, "Hole", "The diameter of the drilled hole", &mut hole, "Rule preferred", mm, false);
                     });
                 });
-                self.opts.via_diameter = diameter;
-                self.opts.via_hole = hole;
+                if changed_d {
+                    self.opts.via_diameter = diameter;
+                }
+                if changed_h {
+                    self.opts.via_hole = hole;
+                }
+                if changed_d || changed_h {
+                    self.via_fields_changed();
+                }
             }
             Tool::Wire { .. } => {
                 let mut width = self.opts.wire_width.clone();
