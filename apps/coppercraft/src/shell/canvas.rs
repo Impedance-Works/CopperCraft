@@ -126,6 +126,8 @@ impl Shell {
                     {
                         let _t = stages::time("view");
                         self.sheet_cache.update(key, project, si, committed, self.rep.marks.built());
+                        let nets = self.cross.netlist.as_ref().filter(|(edits, _)| *edits == self.session.edits).map(|(_, nets)| nets);
+                        self.sheet_cache.update_diff_pairs(self.session.edits, project, si, nets);
                     }
                     view::load_pictures(p.ctx(), &project.images);
                     let timed = stages::time("drawing");

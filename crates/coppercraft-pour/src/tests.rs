@@ -192,7 +192,7 @@ fn a_keepout_for_some_kinds_only_cuts_the_copper_it_forbids() {
         let area = next_id(&b);
         let ring = vec![pt(mm(4.0), mm(4.0)), pt(mm(6.0), mm(4.0)), pt(mm(6.0), mm(6.0)), pt(mm(4.0), mm(6.0))];
         b.items.push(Item { id: area, origin: None, net: None, kind: Kind::Region { layer: Layer::Copper(0), polygon: coppercraft_geom::Polygon::new(ring), kind: RegionKind::KeepOut } }.into());
-        b.keepout_kinds = kinds.map(|kinds| vec![KeepOutKinds { id: area, kinds }]).unwrap_or_default();
+        b.keepout_kinds = kinds.map(|kinds| vec![KeepOutKinds { id: area, kinds, owner: coppercraft_model::pcb::KeepOutOwner::Board }]).unwrap_or_default();
         repour_all(&mut b).unwrap();
         inside(stored(&b, id), pt(mm(5.0), mm(5.0)))
     };
@@ -213,11 +213,16 @@ fn a_footprint_keepout_does_not_take_the_kinds_of_a_board_keepout_with_its_id() 
     track(&mut b, Layer::Copper(0), Some(NetId(0)), pt(mm(1.0), mm(1.0)), pt(mm(19.0), mm(1.0)), mm(0.2));
     let id = next_id(&b);
     b.items.push(Item { id, origin: None, net: None, kind: keepout(3.0) }.into());
-    b.keepout_kinds = vec![KeepOutKinds { id, kinds: vec![KeptOut::Via] }];
+    b.keepout_kinds = vec![KeepOutKinds { id, kinds: vec![KeptOut::Via], owner: coppercraft_model::pcb::KeepOutOwner::Board }];
     let footprint = Footprint { items: vec![Item { id, origin: None, net: None, kind: keepout(0.0) }], ..Default::default() };
     b.components.push(Component { id: Id(id.0 + 1), origin: None, designator: "U1".into(), placement: coppercraft_model::geom::BoardPlacement { at: pt(mm(12.0), 0), ..Default::default() }, footprint, params: vec![], unique_id: String::new(), locked: false, part: String::new() }.into());
     repour_all(&mut b).unwrap();
     assert!(!inside(stored(&b, pour), pt(mm(13.0), mm(5.0))), "the part's keepout keeps the pour out");
+    // The other way round: the part's is looser, and the board's is for everything.
+    b.keepout_kinds[0].owner = coppercraft_model::pcb::KeepOutOwner::Component(Id(id.0 + 1));
+    repour_all(&mut b).unwrap();
+    assert!(inside(stored(&b, pour), pt(mm(13.0), mm(5.0))), "the part's keepout lets the pour in");
+    assert!(!inside(stored(&b, pour), pt(mm(4.0), mm(5.0))), "the board's keeps it out");
 }
 
 #[test]
