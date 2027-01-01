@@ -21,6 +21,7 @@ mod bom_table;
 mod bom_tests;
 mod stack_doc;
 mod back_annotate;
+mod review;
 mod board_open;
 mod clean_check;
 mod kicad_saved;
