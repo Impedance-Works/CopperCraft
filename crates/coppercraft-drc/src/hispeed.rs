@@ -340,11 +340,11 @@ fn lead_in(runs: &[Run], spans: &[Option<Vec<(f64, f64)>>], pads: &[PairPad], ot
     let ends: Vec<(Point, Point)> = runs.iter().map(Run::ends).collect();
     let mut intervals: Vec<Vec<(f64, f64)>> = vec![vec![]; runs.len()];
     for pad in pads {
-        let Some(sep) = other_pads.iter().map(|o| pad.at.distance(o.at)).filter(|d| *d > 0.0).min_by(|a, b| a.total_cmp(b)) else { continue };
         for (i, r) in runs.iter().enumerate() {
             if spans[i].is_none() || pad.on(r.layer).is_none() {
                 continue;
             }
+            let Some(sep) = other_pads.iter().filter(|o| o.on(r.layer).is_some()).map(|o| pad.at.distance(o.at)).filter(|d| *d > 0.0).min_by(|a, b| a.total_cmp(b)) else { continue };
             let pitch = r.width as f64 + max_gap(r.layer).unwrap_or(0.0);
             let bound = if sep > pitch { sep.min(LEAD_MOST) } else { 0.0 };
             let mut starts = vec![];
@@ -840,6 +840,21 @@ mod tests {
         track(&mut b, 1, pt(mm(25.0), mm(10.35)), pt(mm(35.0), mm(10.35)), mm(0.2));
         let v = check(&b);
         assert!(v.iter().any(|v| v.message.contains("USB_P runs")), "{v:?}");
+    }
+
+    #[test]
+    fn a_partner_pad_on_another_layer_does_not_shrink_the_lead_in_bound() {
+        let mut b = board(uncoupled_rule(0.1));
+        pad_at(&mut b, 0, (5.0, 9.0));
+        pad_at(&mut b, 1, (5.0, 11.0));
+        // USB_N also has a pad on the bottom, nearer the top pads than its top partner.
+        add_item(&mut b, 1, pcb::Kind::Pad(Pad { name: "B".into(), at: pt(mm(5.0), mm(10.0)), angle: 0.0, layer: Layer::Copper(1), shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(1)) }));
+        track(&mut b, 0, pt(mm(5.0), mm(9.0)), pt(mm(6.0), mm(10.0)), mm(0.2));
+        track(&mut b, 1, pt(mm(5.0), mm(11.0)), pt(mm(6.0), mm(10.35)), mm(0.2));
+        track(&mut b, 0, pt(mm(6.0), mm(10.0)), pt(mm(15.0), mm(10.0)), mm(0.2));
+        track(&mut b, 1, pt(mm(6.0), mm(10.35)), pt(mm(15.0), mm(10.35)), mm(0.2));
+        assert_eq!(apart_of(&b), [0, 0]);
+        assert!(kinds(&b).is_empty(), "{:?}", check(&b));
     }
 
     /// What the two sides have apart from each other, on a board whose sides never couple in part.
