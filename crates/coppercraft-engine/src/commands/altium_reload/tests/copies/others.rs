@@ -184,3 +184,34 @@ fn an_export_writes_over_no_newer_other_file() {
     export(&mut s, &out, json!({"overwrite": true})).unwrap();
     assert_eq!(read(&out, "Libs/Parts.PcbLib").as_deref(), Some("pads\0"));
 }
+
+/// Without the originals, new files bring the Output Jobs and libraries the project kept copies
+/// of, list them in the new project, and read back to the same design.
+#[test]
+fn new_files_bring_the_output_jobs_and_libraries() {
+    let b = bench("others-new-files");
+    drop(b.open());
+    std::fs::rename(b.altium(), b.root.join("away")).unwrap();
+    for store in [Some("new-store"), None] {
+        let out = b.root.join(format!("new-{}", store.unwrap_or("none")));
+        let mut s = crate::session();
+        s.altium_originals = store.map(|x| b.root.join(x));
+        s.run("project.open", json!({"path": b.cc().join("L.ccprj")})).unwrap();
+        let r = export(&mut s, &out, json!({"new_files": true})).unwrap();
+        assert_eq!(r["started_from"], "new files", "{r}");
+        for (f, text) in OTHERS {
+            assert_eq!(read(&out, f).as_deref(), Some(text), "{f}");
+        }
+        let prj = out.join("L.PrjPcb");
+        let listed = std::fs::read_to_string(&prj).unwrap();
+        for (f, _) in OTHERS {
+            assert!(listed.contains(&format!("DocumentPath={}", f.replace('/', "\\"))), "{f} is not listed in {listed}");
+        }
+        let imp = coppercraft_altium_import::import(&prj).unwrap();
+        let link = imp.project.altium.clone().unwrap();
+        let got = coppercraft_altium_import::kept::others::now(&link, &prj);
+        for (f, _) in OTHERS {
+            assert!(got.get(f).is_some_and(|h| !h.is_empty()), "{f} is not read back: {got:?}");
+        }
+    }
+}

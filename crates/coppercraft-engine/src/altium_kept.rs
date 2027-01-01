@@ -25,6 +25,14 @@ fn folder(path: &Path) -> Option<PathBuf> {
     folder_of(&coppercraft_model::file::locate(path).ok()?)
 }
 
+/// The other files the Altium project lists (Output Jobs, libraries and so on), from the copies
+/// beside the saved project or on this computer, for an export that writes new files.
+pub fn other_files(s: &Session) -> Vec<(String, Vec<u8>)> {
+    let Some(link) = s.project.altium.as_ref() else { return vec![] };
+    let dir = s.path.as_deref().and_then(folder);
+    others::copied(link, dir.as_deref(), s.altium_originals.as_deref())
+}
+
 /// What the open project has: its link, and its folder once it has one.
 fn here(s: &Session) -> Option<(&AltiumLink, PathBuf)> {
     Some((s.project.altium.as_ref()?, folder(s.path.as_deref()?)?))
@@ -237,11 +245,11 @@ pub fn start(s: &mut Session, given: Option<PathBuf>, from_copy: bool) -> crate:
             }
             // A copy that is there but damaged never becomes new files that nobody asked for.
             Err(why) if from_copy || gone && had_copies(s, &link) => {
-                return refuse(format!("{UNUSABLE}: {why}. Get the folder {DIR} of the project back from git or a backup; or give `source`, where the Altium files are as they were at the import (project.find_altium remembers that place); or pass {NEW_FILES} to write new Altium files from this design alone, without what only the originals held"));
+                return refuse(format!("{UNUSABLE}: {why}. Get the folder {DIR} of the project back from git or a backup; or give `source`, where the Altium files are as they were at the import (project.find_altium remembers that place); or pass {NEW_FILES} to write new Altium files from this design alone, with the project's other files from its copies, but without what only the originals held"));
             }
             Err(why) if gone => {
                 let first = link.lost.as_ref().map_or_else(|| format!("the Altium original {} is not there any more", link.path.display()), |l| l.why.clone());
-                return refuse(format!("{first}, and {why}. {NOT_THERE} with project.find_altium {{\"source\": \"/path/to/it\"}} (or give `source`), or pass {NEW_FILES} to write new Altium files from this design alone, without what only the originals held"));
+                return refuse(format!("{first}, and {why}. {NOT_THERE} with project.find_altium {{\"source\": \"/path/to/it\"}} (or give `source`), or pass {NEW_FILES} to write new Altium files from this design alone, with the project's other files from its copies, but without what only the originals held"));
             }
             Err(_) => {}
         }
