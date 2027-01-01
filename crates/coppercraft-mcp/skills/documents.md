@@ -61,7 +61,7 @@
  `{"top": "{Board}  REV {Rev}  {Date}", "bottom": "PANEL {PanelX} x {PanelY}  STEP {StepX} x {StepY}"}`. It is placed clear of the
  tooling holes, the fiducials and, when there is room, the V-score lines. The result gives each text as it was asked for (`text`) and as it
  prints (`shows`). Text too long or too tall for its strip is left off, and `warnings` says how much to shorten it or what `height` fits, so
- read `warnings`. Laying the panel out again keeps a strip's text unless you name it; `""` clears it.
+ read `warnings`. Laying the panel out again keeps a strip's text and its text width unless you name it; `""` clears it.
  Values in board text: `{Board}` (the board's name), `{Rev}`, `{Date}`, `{Fab}`; `{PanelX}` `{PanelY}` (the panel's size), `{Columns}`
  `{Rows}` `{Copies}`, `{Strip}` (the strip width), `{Separation}`; `{GapX}` `{GapY}` between copies, `{StepX}` `{StepY}` from one copy to
  the next; `{BoardX}` `{BoardY}`, `{Layers}`, `{Thickness}` of one board; and any project parameter by its name. They work in any board
