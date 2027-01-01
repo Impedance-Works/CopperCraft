@@ -266,7 +266,7 @@ impl Shell {
 
     /// Start placing `id`, with the value typed for it here.
     fn comps_place(&mut self, id: String) {
-        super::generics::remember_placed(&self.session, &mut self.pn.gen, &id);
+        super::generics::remember_placed(&self.session, &mut self.pn.generic, &id);
         if self.pn.comps.typed.0 == id {
             if self.pn.place_value.0 != id {
                 self.pn.place_des.clear();
@@ -341,7 +341,7 @@ impl Shell {
         let library = self.comps_seen();
         let key = ListKey { search: self.opts.search.clone(), filter: self.pn.lib_filter.clone(), scope: self.pn.lib_scope.clone(), tree: self.pn.lib_tree, folded: self.pn.comps.folded, library };
         let generic_scope = key.scope == super::generics::SCOPE;
-        let (session, shut, pick, gpick) = (&self.session, &self.pn.lib_closed, self.pn.lib_pick.as_deref(), self.pn.gen.picked.as_deref());
+        let (session, shut, pick, gpick) = (&self.session, &self.pn.lib_closed, self.pn.lib_pick.as_deref(), self.pn.generic.picked.as_deref());
         let mut made = false;
         let list = self.pn.comps.list.get_with(key, |key| {
             made = true;
@@ -350,7 +350,7 @@ impl Shell {
         if made {
             if generic_scope {
                 if !list.generic_picked && !list.picked {
-                    self.pn.gen.picked = list.first_generic.clone();
+                    self.pn.generic.picked = list.first_generic.clone();
                     self.pn.lib_pick = if list.first_generic.is_some() { None } else { list.first.clone() };
                 } else if list.generic_picked {
                     self.pn.lib_pick = None;
@@ -367,7 +367,7 @@ impl Shell {
         self.pn.comps.repeats.get(library, || self.session.library.duplicate_mpns());
         let picked = self.comps_picked(library);
         let generic_scope = self.pn.lib_scope == super::generics::SCOPE;
-        let generic_picked = self.pn.gen.picked.clone();
+        let generic_picked = self.pn.generic.picked.clone();
         // Drawn from here, so the rest of the shell can be read and changed beside it.
         let list = std::mem::take(&mut self.pn.comps.list);
         if let Some(found) = list.now() {
@@ -410,10 +410,10 @@ impl Shell {
                     Some(Clicked::Do(d)) => *act = Some(d),
                     Some(Clicked::Pick(id)) => {
                         self.pn.lib_pick = Some(id);
-                        self.pn.gen.picked = None;
+                        self.pn.generic.picked = None;
                     }
                     Some(Clicked::PickGeneric(name)) => {
-                        self.pn.gen.picked = Some(name);
+                        self.pn.generic.picked = Some(name);
                         self.pn.lib_pick = None;
                     }
                     Some(Clicked::Fold(name)) => {
@@ -451,25 +451,24 @@ impl Shell {
             }
             Line::Generic(name) => {
                 let Some(g) = coppercraft_parts::generics::by_name(name) else { return };
-                let Some(id) = super::generics::chosen_id(&self.session, &self.pn.gen, g) else { return };
-                let on = self.pn.gen.picked.as_deref() == Some(name.as_str()) || placing.as_deref() == Some(id.as_str());
+                let held = placing.as_deref().and_then(coppercraft_parts::generics::of_part).is_some_and(|(of, _)| of.name == g.name);
+                let on = self.pn.generic.picked.as_deref() == Some(name.as_str()) || held;
                 let r = super::generics::row(ui, g, on, Id::unique(("component generic", name.as_str())));
-                let id = || id.clone();
+                let id = || super::generics::chosen_id(&self.session, &self.pn.generic, g);
                 r.context_menu(|ui| {
                     for (name, what) in [("Place", Do::Place as fn(String) -> Do), ("Edit Part", Do::Edit), ("Edit Footprint", Do::Footprint), ("Find Similar", Do::Similar)] {
                         if ui.button(name).clicked() {
-                            out = Some(Clicked::Do(what(id())));
+                            out = id().map(|id| Clicked::Do(what(id)));
                         }
                     }
                 });
                 if r.double_clicked() || r.drag_started() {
-                    out = Some(Clicked::Do(Do::Place(id())));
+                    out = id().map(|id| Clicked::Do(Do::Place(id)));
                 } else if r.clicked() || r.secondary_clicked() {
                     out = Some(Clicked::PickGeneric(name.clone()));
                 }
-                if r.drag_started() {
-                    let chosen = id();
-                    super::generics::remember_placed(&self.session, &mut self.pn.gen, &chosen);
+                if r.drag_started() && let Some(chosen) = id() {
+                    super::generics::remember_placed(&self.session, &mut self.pn.generic, &chosen);
                     egui::DragAndDrop::set_payload(ui.ctx(), PartDrag(chosen));
                 }
                 if r.dragged() && let Some(at) = ui.ctx().pointer_latest_pos() {
@@ -652,7 +651,7 @@ impl Shell {
         self.pn.lib_scope.clear();
         self.opts.search.clear();
         self.pn.lib_pick = Some(id.to_string());
-        self.pn.gen.picked = None;
+        self.pn.generic.picked = None;
         self.pn.comps.filters = true;
     }
 }

@@ -1,5 +1,5 @@
 //! The Generic parts view of the Components panel: a row for each kind of part, the packages and
-//! pinout chosen under the list, and the rememberings of what was used last.
+//! pinout chosen under the list, and what was used last.
 
 use crate::shell::{Shell, panel_rows, part_rows, prop_rows as rows};
 use super::components::{Do, Line, Listing, about, picture, source, symbol, trust};
@@ -114,7 +114,7 @@ fn setup(s: &Session, state: &State, g: &'static Generic) -> Option<Setup> {
         return None;
     }
     let remembered = state.remembered.get(&g.name);
-    let from_sheet = sheet_choice(s, g);
+    let from_sheet = if remembered.is_none() { sheet_choice(s, g) } else { None };
     let package = remembered
         .and_then(|r| pkgs.iter().find(|(p, _)| *p == r.0.as_str()).map(|(p, _)| *p))
         .or_else(|| from_sheet.and_then(|c| pkgs.iter().find(|(p, _)| *p == c.package.as_str()).map(|(p, _)| *p)))
@@ -342,7 +342,7 @@ impl Shell {
     /// and value boxes, then the Details and Where used folds.
     pub(super) fn comps_generic_details(&mut self, ui: &mut Ui, name: &str, act: &mut Option<Do>) {
         let Some(g) = generics::by_name(name) else { return };
-        let Some(su) = setup(&self.session, &self.pn.gen, g) else { return };
+        let Some(su) = setup(&self.session, &self.pn.generic, g) else { return };
         let library = self.comps_seen();
         let Some(picked) = self.comps_picked_for(su.part.id.clone(), library) else { return };
         let from_fp = if su.later { equal_footprint(&self.session, &su.choices) } else { None };
@@ -358,7 +358,7 @@ impl Shell {
         let board = self.board_index().is_some();
         let pkgs = packages(g);
         let names: Vec<&str> = pkgs.iter().map(|(p, _)| *p).collect();
-        let mut filter = std::mem::take(&mut self.pn.gen.package_filter);
+        let mut filter = std::mem::take(&mut self.pn.generic.package_filter);
         let (mut want_pkg, mut want_pin) = (None, None);
         rows::section(ui, |ui| {
             if part_rows::beside(ui, |ui| rows::primary(ui, "Place", "Then click on the sheet to drop it. Space turns it, Esc stops."), |ui, wide| {
@@ -399,7 +399,7 @@ impl Shell {
                 self.comps_value(ui, &picked.part);
             }
         });
-        self.pn.gen.package_filter = filter;
+        self.pn.generic.package_filter = filter;
         if let Some(pkg) = want_pkg {
             self.generic_pick_package(g, &su.part.id, &pkg);
         } else if let Some(pin) = want_pin {
@@ -419,7 +419,7 @@ impl Shell {
     fn generic_pick_package(&mut self, g: &'static Generic, old_id: &str, package: &str) {
         let pkgs = packages(g);
         let Some((_, lines)) = pkgs.iter().find(|(p, _)| *p == package) else { return };
-        let current = setup(&self.session, &self.pn.gen, g).map_or(String::new(), |su| match su.selected {
+        let current = setup(&self.session, &self.pn.generic, g).map_or(String::new(), |su| match su.selected {
             Some(c) => c.pinout.clone(),
             None => String::new(),
         });
@@ -430,16 +430,16 @@ impl Shell {
         } else {
             String::new()
         };
-        self.pn.gen.remembered.insert(g.name.clone(), (package.to_string(), pinout));
-        if let Some(new_id) = chosen_id(&self.session, &self.pn.gen, g) {
+        self.pn.generic.remembered.insert(g.name.clone(), (package.to_string(), pinout));
+        if let Some(new_id) = chosen_id(&self.session, &self.pn.generic, g) {
             self.comps_part_swapped(&g.name, old_id, &new_id);
         }
     }
 
     fn generic_pick_pinout(&mut self, g: &'static Generic, old_id: &str, pinout: &str) {
-        let Some(su) = setup(&self.session, &self.pn.gen, g) else { return };
-        self.pn.gen.remembered.insert(g.name.clone(), (su.package, pinout.to_string()));
-        if let Some(new_id) = chosen_id(&self.session, &self.pn.gen, g) {
+        let Some(su) = setup(&self.session, &self.pn.generic, g) else { return };
+        self.pn.generic.remembered.insert(g.name.clone(), (su.package, pinout.to_string()));
+        if let Some(new_id) = chosen_id(&self.session, &self.pn.generic, g) {
             self.comps_part_swapped(&g.name, old_id, &new_id);
         }
     }

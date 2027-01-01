@@ -197,7 +197,7 @@ pub struct State {
     /// What the Components panel worked out, and which of its folds are open.
     comps: components::Panel,
     /// The Generic parts view: what is picked there and the packages and pinouts chosen so far.
-    gen: generics::State,
+    generic: generics::State,
     lib_filter: coppercraft_parts::Filter,
     /// The parameter names the library's parts have, for the parameter filter (with that size too).
     lib_params: Option<(usize, Vec<String>)>,

@@ -21,7 +21,7 @@ fn the_count_line_says_generics_types_and_manufacturer_parts() {
 fn no_pinout_chosen_gives_the_choose_later_part() {
     let (_ctx, s) = shell();
     let npn = generics::by_name("NPN transistor").unwrap();
-    assert_eq!(chosen_id(&s.session, &s.pn.gen, npn).as_deref(), Some("NPN-LATER"));
+    assert_eq!(chosen_id(&s.session, &s.pn.generic, npn).as_deref(), Some("NPN-LATER"));
 }
 
 #[test]
@@ -29,11 +29,11 @@ fn a_chosen_pinout_gives_its_part_id() {
     let (_ctx, mut s) = shell();
     let npn = generics::by_name("NPN transistor").unwrap();
     s.generic_pick_pinout(npn, "NPN-LATER", "1 E, 2 B, 3 C");
-    assert_eq!(chosen_id(&s.session, &s.pn.gen, npn).as_deref(), Some("SOT23-NPN-EBC"));
+    assert_eq!(chosen_id(&s.session, &s.pn.generic, npn).as_deref(), Some("SOT23-NPN-EBC"));
     let res = generics::by_name("Resistor").unwrap();
-    assert_eq!(chosen_id(&s.session, &s.pn.gen, res).as_deref(), Some("RES-0603"));
+    assert_eq!(chosen_id(&s.session, &s.pn.generic, res).as_deref(), Some("RES-0603"));
     s.generic_pick_package(res, "RES-0603", "0805 (2012 metric)");
-    assert_eq!(chosen_id(&s.session, &s.pn.gen, res).as_deref(), Some("RES-0805"));
+    assert_eq!(chosen_id(&s.session, &s.pn.generic, res).as_deref(), Some("RES-0805"));
 }
 
 #[test]
@@ -41,12 +41,12 @@ fn a_generic_starts_at_the_package_and_pinout_of_the_newest_part_on_the_sheets()
     let (_ctx, mut s) = shell();
     let npn = generics::by_name("NPN transistor").unwrap();
     s.session.run("sch.place.part", serde_json::json!({"sheet": 0, "part": "SOT23-NPN-EBC", "at": ["1000mil", "1000mil"], "designator": "Q1", "find_mpn": false})).unwrap();
-    assert_eq!(chosen_id(&s.session, &s.pn.gen, npn).as_deref(), Some("SOT23-NPN-EBC"));
+    assert_eq!(chosen_id(&s.session, &s.pn.generic, npn).as_deref(), Some("SOT23-NPN-EBC"));
     s.session.run("sch.place.part", serde_json::json!({"sheet": 0, "part": "SOT23-NPN", "at": ["2000mil", "1000mil"], "designator": "Q2", "find_mpn": false})).unwrap();
-    assert_eq!(chosen_id(&s.session, &s.pn.gen, npn).as_deref(), Some("SOT23-NPN"));
+    assert_eq!(chosen_id(&s.session, &s.pn.generic, npn).as_deref(), Some("SOT23-NPN"));
     // Remembered in this run wins over the sheet.
     s.generic_pick_pinout(npn, "SOT23-NPN", "1 E, 2 B, 3 C");
-    assert_eq!(chosen_id(&s.session, &s.pn.gen, npn).as_deref(), Some("SOT23-NPN-EBC"));
+    assert_eq!(chosen_id(&s.session, &s.pn.generic, npn).as_deref(), Some("SOT23-NPN-EBC"));
 }
 
 #[test]
