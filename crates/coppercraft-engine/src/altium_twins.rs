@@ -260,7 +260,14 @@ pub(crate) fn unecho(ours: &Project, base: &mut Project, theirs: &mut Project) -
             let Some((mine, value)) = o.components.iter().find(|c| c.id == id).and_then(|c| valued(&c.params)) else { continue };
             let Some(was) = param(&b.components[k].params, "Comment").filter(|v| !v.is_empty()).map(str::to_string) else { continue };
             set_comment(&mut b.components[k].params, mine);
-            if let Some(t) = there.as_mut() && let Some(j) = t.components.iter().position(|c| c.id == id && param(&c.params, "Comment") == Some(&was)) {
+            if let Some(t) = there.as_mut()
+                && let Some(j) = t.components.iter().position(|c| {
+                    c.id == id && {
+                        let now = param(&c.params, "Comment").filter(|v| !v.is_empty());
+                        now.is_some_and(|v| v == was.as_str() || param(&c.params, "Value") == Some(v))
+                    }
+                })
+            {
                 set_comment(&mut t.components[j].params, mine);
             }
             if was != value {
