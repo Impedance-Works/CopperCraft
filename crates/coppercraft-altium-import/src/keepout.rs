@@ -47,6 +47,9 @@ pub(crate) fn drawn(stream: &str, layer: Layer, region: &Polygon) -> Option<Kind
 /// How far rounding to Altium's units and turning with a part can move a point.
 const NEAR: f64 = 20.0;
 
+/// Extra room round the true arc in [`thick`], so a chord never cuts into it.
+const BAND_ERR: Coord = 1_002;
+
 /// The arc and width that [`thick`] made `ring` from. The ring begins with the outer side, so
 /// the longest run of points on one circle from its start is that.
 fn middle(ring: &[Point]) -> Option<(Arc, Coord)> {
@@ -61,7 +64,8 @@ fn middle(ring: &[Point]) -> Option<(Arc, Coord)> {
     let end = if ring.get(end + 1) == Some(&first) { end + 1 } else { end };
     let sweep: f64 = ring[..=end].windows(2).map(|w| (angle(w[1]) - angle(w[0]) + 180.0).rem_euclid(360.0) - 180.0).sum();
     let inner = ring.iter().map(|p| p.distance(centre)).fold(outer, f64::min);
-    Some((Arc { centre, radius: ((outer + inner) / 2.0).round() as Coord, start: angle(first), sweep }, (outer - inner).round() as Coord))
+    let width = (outer - inner - 2.0 * f64::from(BAND_ERR)).round() as Coord;
+    Some((Arc { centre, radius: ((outer + inner) / 2.0).round() as Coord, start: angle(first), sweep }, width))
 }
 
 /// The centre of the circle through three points.
@@ -77,22 +81,24 @@ fn centre(a: Point, b: Point, c: Point) -> Option<Point> {
 /// it starts, and one as wide as its radius is the whole disc.
 fn thick(arc: Arc, width: Coord) -> Polygon {
     const ERR: Coord = 1_000;
+    let e = BAND_ERR;
     let half = width / 2;
-    let side = |radius: Coord| Arc { radius, ..arc }.flatten(ERR);
-    let (outer, mut inner) = (side(arc.radius + half), if arc.radius > half { side(arc.radius - half) } else { vec![] });
+    let side = |radius: Coord| Arc { radius: radius + e, ..arc }.flatten(ERR);
+    let inner_radius = arc.radius - half - e;
+    let (outer, mut inner) = (side(arc.radius + half), if arc.radius > half + e { Arc { radius: inner_radius, ..arc }.flatten(ERR) } else { vec![] });
     inner.reverse();
     // The ends of a nearly full circle run into each other: closed, it covers the gap too.
     let gap = (360.0 - arc.sweep.abs()).max(0.0).to_radians() * arc.radius as f64;
     if inner.is_empty() || gap <= width as f64 {
         let full = |radius: Coord| Arc { radius, sweep: 360.0, ..arc }.flatten(ERR);
-        let mut ring = full(arc.radius + half);
+        let mut ring = full(arc.radius + half + e);
         if !inner.is_empty() {
-            ring.extend(full(arc.radius - half).into_iter().rev());
+            ring.extend(full(inner_radius).into_iter().rev());
         }
         return Polygon::new(ring);
     }
     let turn = 180.0_f64.copysign(arc.sweep);
-    let cap = |centre: Point, start: f64| Arc { centre, radius: half, start, sweep: turn }.flatten(ERR);
+    let cap = |centre: Point, start: f64| Arc { centre, radius: half + e, start, sweep: turn }.flatten(ERR);
     let mut ring = [outer, cap(arc.end_point(), arc.end_angle()), inner, cap(arc.start_point(), arc.start + 180.0)].concat();
     ring.dedup();
     Polygon::new(ring)

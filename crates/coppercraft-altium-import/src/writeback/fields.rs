@@ -290,7 +290,7 @@ pub(super) fn fmt_mil(units: i32) -> String {
 pub(super) fn true_type(t: &coppercraft_model::pcb::Text) -> Option<(&str, bool, bool)> {
     match &t.font {
         coppercraft_model::pcb::TextFont::Stroke | coppercraft_model::pcb::TextFont::StrokeAltium => None,
-        coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => Some((family.as_str(), *bold, *italic)),
+        coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => Some((super::sch::altium_family(family), *bold, *italic)),
     }
 }
 
