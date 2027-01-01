@@ -1363,6 +1363,24 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn turning_it_off_and_on_again_never_stacks_searches() {
+        let ctx = egui::Context::default();
+        let mut s = inter_shell(&ctx);
+        s.tune_tool("pcb.route.tune_length");
+        s.jobs.wait_not_at_all();
+        s.tune_suggest_opt_in(true);
+        for _ in 0..20 {
+            s.tune_suggest_opt_in(false);
+            s.tune_suggest_opt_in(true);
+            s.tune_suggest_frame();
+            let state = &s.tune_suggest;
+            assert!(!(state.looking.is_some() && state.stopping.is_some()), "a second search started before the first had stopped");
+        }
+        frames(&mut s, &ctx, "the last search", |s| s.tune_suggest.wanted || s.tune_suggest.looking.is_some() || s.tune_suggest.stopping.is_some());
+        assert_eq!(s.tune_suggest.viable.len(), 2);
+    }
+
+    #[test]
     fn an_edit_drops_the_running_search_and_the_next_waits_for_a_still_board() {
         let ctx = egui::Context::default();
         let mut s = inter_shell(&ctx);
