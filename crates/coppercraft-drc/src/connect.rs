@@ -111,17 +111,61 @@ fn entry_width(o: &Obj, kind: ObjectKind) -> Coord {
     }
 }
 
+/// The stretches of a track's or arc's centre line more than `gap` from the pad. None for other shapes.
+fn beyond(geo: &Geo, pad: &Geo, gap: f64) -> Option<Geo> {
+    if !geo.rings.is_empty() {
+        return None;
+    }
+    let mut out = geo.clone();
+    out.segs.clear();
+    for &(a, b) in &geo.segs {
+        let on = |t: f64| pt(a.x + ((b.x - a.x) as f64 * t).round() as Coord, a.y + ((b.y - a.y) as f64 * t).round() as Coord);
+        let away = |t: f64| distance(&Geo::capsule(on(t), on(t), 0), pad).0;
+        // The distance to a pad falls and then rises along a line: find where it is least.
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..40 {
+            let (m, n) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+            if away(m) <= away(n) { hi = n } else { lo = m }
+        }
+        let near = (lo + hi) / 2.0;
+        if away(near) > gap {
+            out.segs.push((a, b));
+            continue;
+        }
+        for (end, p) in [(0.0, a), (1.0, b)] {
+            if away(end) > gap {
+                let (mut out_t, mut in_t) = (end, near);
+                for _ in 0..40 {
+                    let m = (out_t + in_t) / 2.0;
+                    if away(m) > gap { out_t = m } else { in_t = m }
+                }
+                out.segs.push((p, on(out_t)));
+            }
+        }
+    }
+    Some(out)
+}
+
 impl Ctx<'_> {
     /// Copper of the pad's net that joins it to the pour or other copper of the net: each track,
     /// arc, via or region touching the pad that leaves it, and from which a pad, via or poured
-    /// copper can be reached without the pad, counts as many entries as it is spokes wide.
-    fn connecting_entries(&self, pad: &Obj, pos: usize, spoke_width: Coord) -> usize {
+    /// copper can be reached without the pad, counts as many entries as it is spokes wide. The
+    /// pour counts only past the relief's air gap, which ends `gap` from the pad: its spokes run to
+    /// the middle of the pad, so every track on the pad touches them there.
+    fn connecting_entries(&self, pad: &Obj, pos: usize, spoke_width: Coord, gap: Coord) -> usize {
         let Some(net) = pad.net else { return 0 };
         let of_net: Vec<&Obj> = self.objs.iter().filter(|o| o.net == Some(net) && o.owner != pad.owner).collect();
         let kind = |o: &Obj| self.infos[o.info].kind;
         let touching = |o: &Obj| {
             let near = o.geo.bbox.inflate(TOUCH as Coord);
             of_net.iter().copied().filter(|q| q.layer == o.layer && near.intersects(&q.geo.bbox) && geom::touches(&o.geo, &q.geo, TOUCH)).collect::<Vec<_>>()
+        };
+        // What is left of a blocked spoke is no pour.
+        let around = pad.geo.bbox.inflate(gap + spoke_width);
+        let joins = |at: &Obj, q: &Obj| {
+            kind(q) != ObjectKind::Polygon || q.layer != pos
+                || !(around.contains(q.geo.bbox.min) && around.contains(q.geo.bbox.max))
+                    && beyond(&at.geo, &pad.geo, (gap as f64 - at.geo.r).max(0.0)).is_none_or(|g| !g.segs.is_empty() && geom::touches(&g, &q.geo, TOUCH))
         };
         let mut entries: HashMap<usize, usize> = HashMap::new();
         for o in &of_net {
@@ -136,7 +180,7 @@ impl Ctx<'_> {
             let mut seen = HashSet::from([o.owner]);
             'way: while let Some(at) = ways.pop() {
                 for q in touching(at) {
-                    if seen.insert(q.owner) {
+                    if !seen.contains(&q.owner) && joins(at, q) && seen.insert(q.owner) {
                         if !matches!(kind(q), ObjectKind::Track | ObjectKind::Arc) {
                             entries.insert(o.owner, wide);
                             break 'way;
@@ -242,7 +286,7 @@ impl Ctx<'_> {
                 if least.is_some() && (good == 0 || good + self.objs.iter().filter(routed).count() >= asked) {
                     continue;
                 }
-                let total = good + if least.is_none() { self.connecting_entries(o, pos, conductor_width) } else { 0 };
+                let total = good + if least.is_none() { self.connecting_entries(o, pos, conductor_width, start + air_gap) } else { 0 };
                 if total >= asked || plane && 2 * total >= asked {
                     continue;
                 }
@@ -459,6 +503,17 @@ mod tests {
         let v = connects(&b);
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(v[0].message.contains("3 thermal spoke(s)"), "{}", v[0].message);
+
+        // Nor is one that only reaches what is left of the blocked spoke.
+        let mut b = board();
+        b.items.push(wire(3, 1, (7.0, 11.05), (13.0, 11.05), 0.25).into());
+        coppercraft_pour::repour_all(&mut b).unwrap();
+        b.items.push(wire(4, 0, (10.0, 10.0), (10.0, 10.65), 0.3).into());
+        let v = connects(&b);
+        assert!(v.len() == 1 && v[0].message.contains("3 thermal spoke(s)"), "{v:?}");
+        // One that goes on round the blocking track to the pour is.
+        b.items.push(wire(5, 0, (10.0, 10.0), (11.5, 8.5), 0.3).into());
+        assert!(connects(&b).is_empty(), "{:?}", connects(&b));
     }
 
     /// Turns the pad into part `U1`: pad 1 on the pour's net, and pads of net B at `others`,
