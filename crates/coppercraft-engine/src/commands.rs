@@ -179,6 +179,7 @@ pub mod libs;
 pub mod supplier;
 pub mod library;
 mod generics;
+mod mpns;
 mod net;
 mod objects;
 mod variant_update;
@@ -309,6 +310,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(save_kicad::all());
     v.extend(library::all());
     v.extend(generics::all());
+    v.extend(mpns::all());
     v.extend(libs::all());
     v.extend(contribute::all());
     v.extend(supplier::all());

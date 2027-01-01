@@ -36,7 +36,7 @@ words, and no arguments lists the guides.
 9. **Route.** `pcb.route {"from": "J1.1", "to": "R1.1", "width": "0.4mm"}`, one connection at a time; `through` takes
    points to pass and `"via"`. There is no autorouter. Differential pairs, fanout and length tuning: `routing`; ground
    pours and stitching: `copper`.
-10. **Check.** `pcb.drc {"board": 0}` must return `errors: 0`, then `design.check {"board": 0}` must say `ready: true`;
+10. **Check.** `pcb.drc {"board": 0}` must return `errors: 0`, then `design.check {"board": 0}` must say `ready: true` (fill missing MPNs first with `sch.component.fill_mpns {}`, or set one with `sch.component.set_mpn`);
     each failing check carries a `fix` (`checking`). `screenshot {"doc": "board:0"}` shows the board.
 11. **Save and output.** `project.save`, then the three steps at the end of the example make a zip of Gerbers, drill,
     BOM and pick and place for JLCPCB (`gerbers`, `export-sets`, `documents`).

@@ -194,6 +194,16 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("pinout", Kind::Text, false, "Pinout, as library.generics lists it; default the current pinout when the package keeps it."),
             p("generic", Kind::Text, false, "Generic part name, such as \"Resistor\"; default the one each part belongs to."),
         ] }),
+        "sch.component.set_mpn" => Some(const { &[
+            p("designators", Kind::Any, true, "Designator or list of designators of the parts to change."),
+            p("mpn", Kind::Text, true, "Manufacturer part number to set."),
+            p("manufacturer", Kind::Text, false, "Manufacturer name to set; default unchanged."),
+            p("lcsc", Kind::Text, false, "LCSC number to set; default unchanged."),
+        ] }),
+        "sch.component.fill_mpns" => Some(const { &[
+            p("designators", Kind::Any, false, "Designator or list of designators to fill; default every part."),
+            p("preview", Kind::Yes, false, "Only return what would be filled and left; default false."),
+        ] }),
         "sch.design.generate_netlist" => Some(const { &[
             p("format", Kind::Choice(&["json", "protel", "kicad"]), false, "Netlist format; default json."),
             p("sheet", Kind::Whole, false, "Sheet index to limit the netlist to."),

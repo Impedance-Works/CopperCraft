@@ -66,6 +66,7 @@
 
 ## design.check
 
+ To fill in missing MPNs first, `sch.component.fill_mpns {"preview": true}` shows what its value and package decide and `sch.component.fill_mpns {}` fills them in one undo step; `library.mpns` lists numbers that fit a part and `sch.component.set_mpn` sets one by designator.
  Fix and re-run until clean. Before ordering run `design.check {"board": 0}`:
  `"variant": "Lite"` checks another variant than the active one. `ready: true` means outline, ERC, DRC, routing, MPNs, annotation, one designator per part, schematic sync, placement, keepouts and current pours (no export refused for a stale one) all pass;
  each failing check carries a `fix`, its `count`, and its first 50 problems; when there are more, `more` says how many, and `"limit": 0` lists them all. Schematic sync covers the value (or the Comment standing in for it), order numbers and DNP: after `sch.set_param` on a

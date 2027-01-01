@@ -1,7 +1,8 @@
 //! Change Package: move a placed generic part to another of its packages or pinouts, keeping its
 //! connections by pin name, its value and the parameters the user added.
 
-use super::replace::{self, Names, Target, components, order_like, STANDARD};
+use super::mpns::{Auto, OrderKind, auto_of, order_kind};
+use super::replace::{self, Names, Target, STANDARD, components};
 use super::replace_keep::PinMap;
 use super::sheets::set_param;
 use crate::{Command, Error, Result, Session, params};
@@ -14,41 +15,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub fn all() -> Vec<&'static Command> {
     vec![&SET_PACKAGE]
-}
-
-/// The MPN and what goes with it that `mpn_for` gives a part with this value.
-struct Auto {
-    manufacturer: String,
-    mpn: String,
-    lcsc: Option<String>,
-}
-
-fn auto_of(id: &str, value: &str) -> Option<Auto> {
-    let (manufacturer, mpn) = coppercraft_parts::mpn::mpn_for(id, value)?;
-    let lcsc = coppercraft_parts::lcsc::lcsc_for(&mpn).map(str::to_string);
-    Some(Auto { manufacturer: manufacturer.to_string(), mpn, lcsc })
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum OrderKind {
-    Mpn,
-    Manufacturer,
-    Lcsc,
-    Other,
-}
-
-fn order_kind(name: &str) -> Option<OrderKind> {
-    let n = name.to_lowercase();
-    if n.contains("datasheet") || n.contains("componentlink") {
-        return None;
-    }
-    match coppercraft_model::order::order_field(name) {
-        Some(("MPN", _)) => Some(OrderKind::Mpn),
-        Some(("Manufacturer", _)) => Some(OrderKind::Manufacturer),
-        Some(("LCSC", _)) => Some(OrderKind::Lcsc),
-        Some(_) => Some(OrderKind::Other),
-        None => order_like(name).then_some(OrderKind::Other),
-    }
 }
 
 fn auto_value(a: Option<&Auto>, kind: OrderKind) -> String {
