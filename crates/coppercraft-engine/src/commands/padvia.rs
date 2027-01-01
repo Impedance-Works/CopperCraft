@@ -692,6 +692,36 @@ mod tests {
         assert_eq!(inner_flashes(&s), before);
     }
 
+    /// A lone board file has no project next id: after one is saved and opened again, ids that
+    /// only a split line or a removed pad shape still names must not be handed out again.
+    #[test]
+    fn a_lone_board_does_not_reuse_ids_it_still_names() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["60mm", "30mm"]})).unwrap();
+        s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
+        let split = s.run("pcb.board.split_line.add", json!({"a": ["20mm", "-5mm"], "b": ["20mm", "35mm"]})).unwrap()["id"].as_u64().unwrap();
+        let via = s.run("pcb.place.via", json!({"board": 0, "at": ["5mm", "10mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "SIG"})).unwrap()["id"].as_u64().unwrap();
+        s.run("pcb.tools.remove_unused_pad_shapes", json!({"board": 0, "all": true})).unwrap();
+        assert!(!s.project.boards[0].stripped_layers(coppercraft_model::Id(via), None).is_empty());
+        s.run("edit.delete", json!({"items": [{"in": "board", "board": 0, "id": via}]})).unwrap();
+
+        let dir = std::env::temp_dir().join(format!("coppercraft-lone-ids-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("B.ccpcb");
+        s.run("project.save", json!({"path": file})).unwrap();
+        let mut back = crate::session();
+        back.run("project.open", json!({"path": file})).unwrap();
+
+        let again = back.run("pcb.board.split_line.add", json!({"a": ["40mm", "-5mm"], "b": ["40mm", "35mm"]})).unwrap()["id"].as_u64().unwrap();
+        assert_ne!(again, split, "the new split line was given the saved one's id");
+        let new_via = back.run("pcb.place.via", json!({"board": 0, "at": ["5mm", "5mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "SIG"})).unwrap()["id"].as_u64().unwrap();
+        assert_ne!(new_via, via, "the new via was given the deleted via's id");
+        assert!(back.project.boards[0].stripped_layers(coppercraft_model::Id(new_via), None).is_empty(), "the deleted via's removed pad shapes came back on the new via");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A via at (5, 10) mm, ring 0.6 mm and hole 0.3 mm, on net SIG of a 4-layer board, then `more`.
     fn one_via(more: &[(&str, Value)]) -> (Session, coppercraft_model::Id) {
         let mut s = crate::session();

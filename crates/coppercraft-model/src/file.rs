@@ -1001,7 +1001,9 @@ pub fn canonical(text: &str) -> Result<String, Error> {
 fn max_id(p: &Project) -> u64 {
     let sch = p.sheets.iter().flat_map(|s| std::iter::once(s.id).chain(s.items.iter().map(|i| i.id)));
     let pcb = p.boards.iter().flat_map(|b| std::iter::once(b.id).chain(b.components.iter().flat_map(|c| std::iter::once(c.id).chain(c.footprint.items.iter().map(|i| i.id)))).chain(b.items.iter().chain(&b.shelved).map(|i| i.id))
-        .chain(b.arrays.iter().map(|a| a.id)).chain(b.unions.iter().map(|u| u.id)).chain(b.tunings.iter().map(|t| t.id)).chain(b.tables.iter().map(|t| t.id)));
+        .chain(b.arrays.iter().map(|a| a.id)).chain(b.unions.iter().map(|u| u.id)).chain(b.tunings.iter().map(|t| t.id)).chain(b.tables.iter().map(|t| t.id))
+        .chain(b.stripped.iter().map(|s| s.id)).chain(b.keepout_kinds.iter().map(|k| k.id)).chain(b.own_settings.iter().map(|o| o.id))
+        .chain(b.options.iter().flat_map(|o| o.splits.iter().map(|s| s.id))));
     sch.chain(pcb).chain(p.models.iter().map(|m| m.id)).map(|i| i.0).max().unwrap_or(0)
 }
 
