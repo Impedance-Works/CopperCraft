@@ -16,12 +16,13 @@ words, and no arguments lists the guides.
 
 1. **Spec.** Write down the parts, nets and board size first. `library.search {"query": "0603 res"}` lists the parts
    you can place; a part that is missing is made first (`new-parts`). `library.generics` lists generic parts by kind
-   with their packages and pinouts; where a package has more than one pinout, give the pinout from the datasheet of the
-   part you will buy, never a guess.
+   with their packages and pinouts.
 2. **Project and sheet.** `project.new {"name": ...}`, then `sch.sheet.add {"name": "Main"}`. Starting from KiCad or
    Altium files: `import`.
-3. **Parts.** `sch.place.part {"sheet": 0, "part": "RES-0603", "at": ["1700mil", "1200mil"], "value": "1k"}`, then
-   `sch.tools.annotate {}` numbers them. `inspect.pins {"designator": "R1"}` gives pin positions.
+3. **Parts.** `sch.place.part {"sheet": 0, "part": "RES-0603", "at": ["1700mil", "1200mil"], "value": "1k"}`, or a
+   generic by name (`"part": "Resistor", "package": "0603"`; give the pinout from the datasheet of the part you will
+   buy when a package has more than one, or `"pinout": "later"` to draw the sheet now and settle it before the board).
+   Then `sch.tools.annotate {}` numbers them. `inspect.pins {"designator": "R1"}` gives pin positions.
 4. **Power ports.** `sch.place.power_port {"sheet": 0, "at": [...], "net": "GND", "style": "power_ground", "angle": 270}`.
 5. **Connect.** `sch.connect {"from": "R1.2", "to": "D1.2"}`, `sch.place.wire`, `sch.place.net_label`; put a
    `sch.place.manual_junction` where a wire tees into another, and `sch.place.no_erc {"pin": ...}` on a pin left open on

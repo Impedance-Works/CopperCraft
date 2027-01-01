@@ -362,7 +362,7 @@ fn no_footprints(s: &Session) -> Vec<ErcViolation> {
         if !c.designator.ends_with('?') && !said.insert(c.designator.clone()) {
             return None;
         }
-        Some(ErcViolation { kind: KIND, message: format!("{} has no footprint, so Update PCB leaves it off the board", c.designator), fix: format!("{}; or, if it does not belong on the board, {}", super::choosefp::choose_footprint(s, c), super::needs::mark(&super::channels::drawn(&s.project, &c.designator))), at: Some(c.placement.at), items: vec![SchRef { sheet: si, id: item.id.0, pin: None }], ..Default::default() })
+        Some(ErcViolation { kind: KIND, message: format!("{}, so Update PCB leaves it off the board", super::choosefp::lacking(c, &c.designator)), fix: format!("{}; or, if it does not belong on the board, {}", super::choosefp::choose_footprint(s, c), super::needs::mark(&super::channels::drawn(&s.project, &c.designator))), at: Some(c.placement.at), items: vec![SchRef { sheet: si, id: item.id.0, pin: None }], ..Default::default() })
     }).collect()
 }
 

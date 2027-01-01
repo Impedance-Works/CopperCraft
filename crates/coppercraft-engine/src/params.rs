@@ -88,7 +88,9 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         ] }),
         "sch.place.part" => Some(const { &[
             p("sheet", Kind::Whole, true, "Sheet index."),
-            p("part", Kind::Text, true, "Library part id, such as \"RES-0603\"."),
+            p("part", Kind::Text, true, "Library part id, such as \"RES-0603\", or a generic part's name, such as \"Resistor\" (library.generics lists them)."),
+            p("package", Kind::Text, false, "Package of a generic part such as \"0603\" or \"SOT-23\"; leave out for a plain part id."),
+            p("pinout", Kind::Text, false, "Pinout of a generic part in its package, from the datasheet of the part you will buy, or \"later\" to place its symbol now; leave out for a plain part id."),
             p("at", Kind::Point, true, "Part origin [x, y]."),
             p("rotation", Kind::Angle, false, "Rotation in degrees counter-clockwise; default 0."),
             p("mirror", Kind::Yes, false, "Mirror the part; default false."),
@@ -97,6 +99,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("params", Kind::Any, false, "[{name, value}] parameter overrides; default none."),
             p("mpn", Kind::Text, false, "Manufacturer part number; default the library part's."),
             p("manufacturer", Kind::Text, false, "Manufacturer name; default the library part's."),
+            p("find_mpn", Kind::Yes, false, "Fill in an MPN and manufacturer for a value the library has none for; default true."),
             p("unit", Kind::Whole, false, "Unit number of a multi-unit part; default the next unit not yet placed."),
             p("inline", Kind::Yes, false, "Sit a two-pin part in line with a wire it lands on; default false."),
         ] }),
