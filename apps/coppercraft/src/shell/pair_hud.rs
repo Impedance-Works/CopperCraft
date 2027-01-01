@@ -268,7 +268,9 @@ mod tests {
 
     fn pass(ctx: &egui::Context, s: &Shell, now: Coord, got: &mut Option<String>, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
         super::super::popout::fake::pass(ctx, events, |ui| {
-            *got = s.pair_field(ui, "Width", "width", Some(now), "");
+            if let Some(typed) = s.pair_field(ui, "Width", "width", Some(now), "") {
+                *got = Some(typed);
+            }
         })
         .0
     }
