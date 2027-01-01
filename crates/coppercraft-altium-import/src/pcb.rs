@@ -376,6 +376,38 @@ fn region_polygon(r: &ap::Region) -> Polygon {
     Polygon { outline: ring(&r.outline(false)), holes: r.holes(false).unwrap_or_default().iter().map(|h| ring(h)).filter(|h| h.len() > 2).collect() }
 }
 
+/// The outline of a shape based region, its arcs cut into chords of at most 10 degrees, in nm.
+fn shape_ring(r: &ap::Region) -> Vec<Point> {
+    let sv = r.shape_outline();
+    let n = sv.len().saturating_sub(1);
+    let at = |x: f64, y: f64| pt(ap::units::units_f_to_nm(x).round() as Coord, ap::units::units_f_to_nm(y).round() as Coord);
+    let mut out = vec![];
+    for (i, v) in sv.iter().take(n).enumerate() {
+        out.push(at(f64::from(v.x), f64::from(v.y)));
+        if !v.is_round || v.radius <= 0 {
+            continue;
+        }
+        let next = sv[(i + 1) % n];
+        let (cx, cy, rad) = (f64::from(v.cx), f64::from(v.cy), f64::from(v.radius));
+        let angle = |x: f64, y: f64| (y - cy).atan2(x - cx).to_degrees();
+        let (from, to) = (angle(f64::from(v.x), f64::from(v.y)), angle(f64::from(next.x), f64::from(next.y)));
+        let ccw = (from - v.start_angle).rem_euclid(360.0).min((v.start_angle - from).rem_euclid(360.0)) <= (from - v.end_angle).rem_euclid(360.0).min((v.end_angle - from).rem_euclid(360.0));
+        let sweep = if ccw { (to - from).rem_euclid(360.0) } else { -(from - to).rem_euclid(360.0) };
+        let sweep = if sweep == 0.0 && v.x == next.x && v.y == next.y { if ccw { 360.0 } else { -360.0 } } else { sweep };
+        let steps = (sweep.abs() / 10.0).ceil().max(1.0) as usize;
+        for k in 1..steps {
+            let t = (from + sweep * k as f64 / steps as f64).to_radians();
+            out.push(at(cx + rad * t.cos(), cy + rad * t.sin()));
+        }
+    }
+    out.dedup();
+    out
+}
+
+fn shape_polygon(r: &ap::Region) -> Polygon {
+    Polygon { outline: shape_ring(r), holes: r.holes(true).unwrap_or_default().iter().map(|h| ring(h)).filter(|h| h.len() > 2).collect() }
+}
+
 /// What Altium poured for polygon `i` where the import keeps no fill: its hatch lines, at their
 /// widths, and its shape based regions (their arcs as chords). Only for telling whether it is out
 /// of date.
@@ -383,9 +415,9 @@ pub(crate) fn unread_copper(d: &PcbDoc, i: usize) -> Vec<Polygon> {
     let mine = |q: Option<u16>| q.map(usize::from) == Some(i);
     let tracks = d.tracks().iter().filter(|t| mine(t.polygon())).map(|t| Kind::Track { layer: Layer::Copper(0), a: p(t.x1(), t.y1()), b: p(t.x2(), t.y2()), width: nm(t.width()) });
     let arcs = d.arcs().iter().filter(|a| mine(a.polygon())).map(|a| Kind::Arc { layer: Layer::Copper(0), arc: Arc::from_angles(p(a.cx(), a.cy()), nm(a.radius()), a.start_angle(), a.end_angle()), width: nm(a.width()) });
-    let lines = tracks.chain(arcs).filter_map(|k| coppercraft_model::outline::item_rings(&k, 0)).flatten();
-    let shapes = d.shape_regions().iter().filter(|r| mine(r.polygon())).map(|r| ring(&r.outline(true)));
-    lines.chain(shapes).filter(|r| r.len() >= 3).map(Polygon::new).collect()
+    let mut out: Vec<Polygon> = tracks.chain(arcs).filter_map(|k| coppercraft_model::outline::item_rings(&k, 0)).flatten().filter(|r| r.len() >= 3).map(Polygon::new).collect();
+    out.extend(d.shape_regions().iter().filter(|r| mine(r.polygon())).map(shape_polygon).filter(|p| p.outline.len() >= 3));
+    out
 }
 
 /// The farthest a corner may be from the origin: 10 m, in nm.
