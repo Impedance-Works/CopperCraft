@@ -281,6 +281,17 @@ fn usb_4layer_step() {
     check(include_str!("../../../examples/usb-4layer/design.json"));
 }
 
+/// Repeated parts are written once and placed, and the reported size is what was written.
+#[test]
+fn repeated_parts_are_placed_and_the_bytes_counted() {
+    let p = design(include_str!("../../../examples/usb_led_board.json"));
+    let mut out = vec![];
+    let models = coppercraft_models::StepModels::new(&p);
+    let written = step::write_to(&p, 0, None, "2026-12-20T00:00:00", &mut vec![], &models, &mut out).unwrap();
+    assert_eq!(written.bytes, out.len() as u64);
+    assert!(String::from_utf8(out).unwrap().contains("MAPPED_ITEM("), "the board has repeated parts to place");
+}
+
 /// Counts what `write_to` hands over at once.
 #[derive(Default)]
 struct Pieces {

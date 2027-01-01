@@ -973,7 +973,7 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
     b.own_settings = crate::mask::own_settings(d, &b);
     let partial = b.keepout_kinds.len();
     if partial > 0 {
-        warnings.push(format!("{file}: {partial} keepout(s) keep out only some kinds of object (such as vias, or pads) in Altium. The design rule check goes by that and a new Altium file keeps it, but pours and routing here stay out of them altogether"));
+        warnings.push(format!("{file}: {partial} keepout(s) keep out only some kinds of object (such as vias, or pads) in Altium. The design rule check, pours and routing go by that, and a new Altium file keeps it"));
     }
     for (i, (pr, fill)) in polys.iter().zip(fills).enumerate() {
         let name = pr.get("NAME").map(|n| polygon_name(&n)).unwrap_or_else(|| format!("Polygon {i}"));

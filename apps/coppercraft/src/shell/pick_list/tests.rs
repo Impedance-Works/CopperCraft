@@ -705,7 +705,8 @@ fn more_rows_than_fit_show_one_page_and_keys_still_reach_the_rest() {
     b.r.s.session.run("edit.select", json!({"items": []})).unwrap();
     b.settle();
     b.click(at);
-    assert_eq!(b.list().unwrap().len(), 10);
+    let rows = b.list().unwrap();
+    assert_eq!(rows.len(), 10);
     let xf = view::Xf { screen: pos2(800.0, 400.0), centre: pos2(0.0, 0.0), zoom: 0.5 };
     let canvas = Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 1000.0));
     let (rect, shown) = b.r.s.pick_list_rect(canvas, &xf).expect("the list is open");
@@ -715,7 +716,7 @@ fn more_rows_than_fit_show_one_page_and_keys_still_reach_the_rest() {
     for _ in 0..ROWS {
         b.r.press(Key::ArrowDown);
     }
-    assert!(b.r.s.pick_list_row().is_some(), "a key reaches a row past the first page");
+    assert_eq!(b.r.s.pick_list_row(), Some(rows[ROWS]), "a key reaches a row past the first page");
 }
 
 #[test]

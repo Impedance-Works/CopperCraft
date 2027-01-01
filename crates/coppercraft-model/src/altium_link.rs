@@ -252,7 +252,11 @@ impl AltiumLink {
         let copied = self.files.iter().try_for_each(copy);
         let whole = copied.is_ok() && self.whole(&new.join(&main));
         if whole {
-            let _ = std::fs::rename(dir.join(EXPORTS), new.join(EXPORTS));
+            // With what is kept of each export beside it.
+            let kept = |n: &std::ffi::OsStr| n == EXPORTS || n.to_str().is_some_and(|n| n.starts_with("export-") && n.ends_with(".z"));
+            for f in std::fs::read_dir(&dir).into_iter().flatten().flatten().filter(|f| kept(&f.file_name())) {
+                let _ = std::fs::rename(f.path(), new.join(f.file_name()));
+            }
             let _ = std::fs::remove_dir_all(&dir);
             let _ = std::fs::rename(&new, &dir);
         }

@@ -3,7 +3,7 @@
 //! differ are written into the original `/FileHeader` records.
 //!
 //! Written back: parts moved, turned or mirrored (with every record they own), designator and
-//! parameter values, wires and buses (vertices), junctions, no-ERC marks, bus entries, net labels,
+//! parameter values, which of them are shown and where, wires and buses (vertices), junctions, no-ERC marks, bus entries, net labels,
 //! power ports, ports, free texts (position, text, orientation), the font of net labels, texts and
 //! text frames (the sheet's font table gains an entry when none matches), moved text frames and sheet
 //! symbols (position, size, name, file and their entries). New objects are copies of one of their
@@ -11,11 +11,12 @@
 //! ids, or written as on a new sheet when there is none; deleted objects go with everything they own, and OWNERINDEX is renumbered.
 
 use super::ends::{Ends, e5, from_top, way};
-use super::new::added::{Added, fits};
-use super::{Report, fmt_float, fonts, letters, older};
+use super::new::added::{Added, fits, own_colours};
+use super::part_edits::{self, Later};
+use super::{Report, fmt_float, fonts, letters, older, shown};
 use coppercraft_altium::sch::{PLAIN_POINTS, Record, RecordType as T, SchDoc, mil_e5_to_nm, point_names};
 use coppercraft_model::geom::Point;
-use coppercraft_model::sch::{Component, Item, Kind, PortIo, PowerStyle, SheetSymbol, Side, Sheet};
+use coppercraft_model::sch::{Component, Item, Kind, PortIo, PowerStyle, Shape, SheetSymbol, Side, Sheet};
 use coppercraft_model::{Origin, Param, Project};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -116,7 +117,7 @@ fn norm(a: f64) -> f64 {
 }
 
 /// An angle as Altium's ORIENTATION (quarter turns).
-fn quarter(a: f64) -> Result<i64, &'static str> {
+pub(super) fn quarter(a: f64) -> Result<i64, &'static str> {
     let q = a.rem_euclid(360.0) / 90.0;
     if (q - q.round()).abs() > 1e-6 {
         return Err("angles other than quarter turns");
@@ -206,7 +207,7 @@ fn set_vertices(r: &mut Record, mut a: &[Point], b: &[Point]) {
 }
 
 /// The records owned by `i`, at any depth, in file order.
-fn descendants(kids: &[Vec<usize>], i: usize) -> Vec<usize> {
+pub(super) fn descendants(kids: &[Vec<usize>], i: usize) -> Vec<usize> {
     let mut out = vec![];
     let mut todo = vec![i];
     while let Some(k) = todo.pop() {
@@ -223,7 +224,7 @@ fn descendants(kids: &[Vec<usize>], i: usize) -> Vec<usize> {
 
 /// A part's placement: mirror left to right, then quarter turns, then move.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Frame {
+pub(super) struct Frame {
     at: Point,
     q: i64,
     mirror: bool,
@@ -250,7 +251,7 @@ impl Frame {
         let p = turn(p - self.at, -self.q);
         if self.mirror { Point { x: -p.x, ..p } } else { p }
     }
-    fn apply(&self, p: Point) -> Point {
+    pub(super) fn apply(&self, p: Point) -> Point {
         turn(if self.mirror { Point { x: -p.x, ..p } } else { p }, self.q) + self.at
     }
     /// A sheet angle in the part's own frame, as the import reads it.
@@ -258,7 +259,7 @@ impl Frame {
         let d = a - self.q as f64 * 90.0;
         if self.mirror { 180.0 - d } else { d }
     }
-    fn to_sheet(&self, f: f64) -> f64 {
+    pub(super) fn sheet_angle(&self, f: f64) -> f64 {
         (if self.mirror { 180.0 - f } else { f }) + self.q as f64 * 90.0
     }
     fn swaps(&self) -> bool {
@@ -289,7 +290,7 @@ fn place_pin(r: &mut Record, to: impl Fn(Point) -> Point, turned: impl Fn(i64) -
 /// Re-place one record of a part (stored in sheet space) from part frame `o` to `n`.
 fn place(r: &mut Record, o: &Frame, n: &Frame, ends: &Ends) {
     let k = r.kind();
-    let t = |a: f64| n.to_sheet(o.to_frame(a));
+    let t = |a: f64| n.sheet_angle(o.to_frame(a));
     let tq = |q: i64| (t(q as f64 * 90.0) / 90.0).round().rem_euclid(4.0) as i64;
     if k == Some(T::Pin) {
         return place_pin(r, |p| n.apply(o.unapply(p)), tq, ends);
@@ -363,7 +364,7 @@ fn place_part(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, o: &Frame, n: &Fr
 fn altium_param(p: &&Param) -> bool {
     use coppercraft_model::part_text::{COMMENT_TEXT, DESIGNATOR_TEXT};
     use coppercraft_model::sch::{COMMENT_OFFSET, DESIGNATOR_OFFSET};
-    ![DESIGNATOR_OFFSET, COMMENT_OFFSET, DESIGNATOR_TEXT, COMMENT_TEXT, "_Footprint", "_FootprintName"].contains(&p.name.as_str())
+    ![DESIGNATOR_OFFSET, COMMENT_OFFSET, DESIGNATOR_TEXT, COMMENT_TEXT, "_Footprint", "_FootprintName", "_Replaced"].contains(&p.name.as_str())
 }
 
 /// What of `b`'s own parameters the SchDoc cannot take, so the export has to say so.
@@ -375,9 +376,6 @@ fn unwritten(a: Option<&Component>, b: &Component) -> Vec<&'static str> {
     }
     if differs(coppercraft_model::part_text::DESIGNATOR_TEXT) || differs(coppercraft_model::part_text::COMMENT_TEXT) {
         out.push("the place, rotation, font or size set on its designator or comment text");
-    }
-    if differs("_Footprint") || differs("_FootprintName") {
-        out.push("the footprint chosen for it");
     }
     if a.is_none() && b.attrs.locked {
         out.push("its lock");
@@ -404,52 +402,110 @@ fn names(c: &Component) -> impl Iterator<Item = &String> {
     c.params.iter().filter(altium_param).map(|p| &p.name)
 }
 
-/// `b` is `a` with only its placement, designator, parameters, unique id and CopperCraft's own
-/// parameters (with the footprint list a footprint choice rewrites) changed.
+/// Whether another footprint was chosen for the part than it has in `a`, which rewrites its list.
+fn chose_footprint(a: &Component, b: &Component) -> bool {
+    ["_Footprint", "_FootprintName"].iter().any(|n| coppercraft_model::param(&a.params, n) != coppercraft_model::param(&b.params, n))
+}
+
+/// `b` is `a` with only its placement, designator, description, parameters, shown texts, unique id and
+/// CopperCraft's own parameters (with the footprint list a footprint choice rewrites) changed.
 fn same_part(a: &Component, b: &Component) -> bool {
     let mut same = without_unread(a, b);
     same.attrs = b.attrs.clone();
     same.placement = b.placement;
     same.designator.clone_from(&b.designator);
     same.unique_id.clone_from(&b.unique_id);
-    if unwritten(Some(a), b).contains(&"the footprint chosen for it") {
+    if !b.description.is_empty() {
+        same.description.clone_from(&b.description);
+    }
+    if chose_footprint(a, b) {
         same.footprints.clone_from(&b.footprints);
     }
     same.params.clone_from(&b.params);
+    same.shown.clone_from(&b.shown);
+    if same.symbol.pins.len() == b.symbol.pins.len() {
+        for (p, q) in same.symbol.pins.iter_mut().zip(&b.symbol.pins) {
+            (p.hidden, p.hide_name, p.hide_number) = (q.hidden, q.hide_name, q.hide_number);
+        }
+    }
     &same == b
 }
 
-/// Write designator and parameter values of part `i` that differ from `a`'s. What could not be
-/// written goes to `left`.
-fn part_texts(doc: &mut SchDoc, i: usize, a: &Component, b: &Component, left: &mut Vec<&'static str>) {
+/// Write which pins of part `i` are hidden, and which show their name and number.
+fn pins_shown(doc: &mut SchDoc, i: usize, a: &Component, b: &Component) {
+    let shown = |c: &Component| c.symbol.pins.iter().map(|p| (p.hidden, p.hide_name, p.hide_number)).collect::<Vec<_>>();
+    let (was, now) = (shown(a), shown(b));
+    let records = crate::sch::pins_drawn(doc.objects(), doc.children(i), i);
+    if was == now || was.len() != now.len() || records.len() != now.len() {
+        return;
+    }
+    for (k, (hidden, no_name, no_number)) in records.into_iter().zip(now).zip(was).filter(|((_, n), w)| n != w).map(|x| x.0) {
+        let r = &mut doc.objects_mut()[k];
+        let rest = r.get_i64("PINCONGLOMERATE").unwrap_or(0) & !(4 | 8 | 16);
+        r.set("PINCONGLOMERATE", (rest | i64::from(hidden) << 2 | i64::from(!no_name) << 3 | i64::from(!no_number) << 4).to_string());
+    }
+}
+
+/// Write the designator, description, footprint, parameters and shown texts of part `i` that differ
+/// from `a`'s. The part stands where `b` has it when `there`, else where `a` has it.
+/// The records that takes besides its own go to `later`, and what could not be written to `left`.
+fn part_texts(doc: &mut SchDoc, i: usize, a: &Component, b: &Component, there: bool, later: &mut Later, left: &mut Vec<&'static str>) {
     if a.designator != b.designator {
         left.extend(match doc.designator_record(i) {
             Some(k) => put_text(&mut doc.objects_mut()[k], "TEXT", &b.designator).err(),
             None => Some("designators of parts without a designator record"),
         });
     }
-    let mut pairs: Vec<(&Param, &Param)> = vec![];
-    if names(a).eq(names(b)) {
-        pairs.extend(a.params.iter().filter(altium_param).zip(b.params.iter().filter(altium_param)));
-    } else {
-        left.push("added, deleted and renamed parameters");
-        pairs.extend(b.params.iter().filter(altium_param).filter_map(|q| Some((a.params.iter().find(|p| p.name == q.name)?, q))));
+    if a.description != b.description && !b.description.is_empty() {
+        left.extend(put_text(&mut doc.objects_mut()[i], "COMPONENTDESCRIPTION", &b.description).err());
     }
+    if let Some(footprint) = b.footprints.first().filter(|&f| chose_footprint(a, b) && a.footprints.first() != Some(f)) {
+        left.extend(later.footprint(doc, i, footprint).err());
+    }
+    // The Comment that only shows the Value stays when the design does not have it: a new part
+    // without a Comment of its own was written with that.
+    let mut with = None;
+    if let Some(shows) = a.params.iter().find(|p| p.name.eq_ignore_ascii_case("Comment") && p.value == "=Value")
+        && super::needs_comment(b) && coppercraft_model::param(&b.params, "Comment").is_none()
+    {
+        let at = a.params.iter().position(|p| std::ptr::eq(p, shows)).map_or(0, |k| k.min(b.params.len()));
+        with.get_or_insert_with(|| b.clone()).params.insert(at, shows.clone());
+    }
+    let b = with.as_ref().unwrap_or(b);
     let value_changed = coppercraft_model::param(&a.params, "Value") != coppercraft_model::param(&b.params, "Value");
+    let [was, has] = [a, b].map(|c| c.params.iter().filter(altium_param).collect::<Vec<_>>());
+    let pairs: Vec<(&Param, &Param)> = if names(a).eq(names(b)) {
+        was.into_iter().zip(has).collect()
+    } else {
+        left.extend(later.params(doc, i, &was, &has).err());
+        part_edits::same_params(&was, &has)
+    };
     for (p, q) in pairs {
         let now = if q.name.eq_ignore_ascii_case("Comment") && q.value.is_empty() {
             coppercraft_model::param(&b.params, "Value").filter(|v| !v.is_empty()).map_or("", |_| "=Value")
         } else {
             q.value.as_str()
         };
-        if p.value == now || p.value == q.value && !value_changed {
+        let same = p.value == now || p.value == q.value && !value_changed;
+        if p.name == q.name && same {
             continue;
         }
-        let k = doc.children(i).find(|&k| doc.objects()[k].kind() == Some(T::Parameter) && doc.objects()[k].get_str("NAME").is_some_and(|n| n.eq_ignore_ascii_case(&p.name)));
-        left.extend(match k {
-            Some(k) => put_text(&mut doc.objects_mut()[k], "TEXT", now).err(),
+        let named = |same: fn(&str, &str) -> bool| doc.children(i).find(|&k| doc.objects()[k].kind() == Some(T::Parameter) && doc.objects()[k].get_str("NAME").is_some_and(|n| same(&n, &p.name)));
+        left.extend(match named(|a, b| a == b).or_else(|| named(str::eq_ignore_ascii_case)) {
+            Some(k) => {
+                let r = &mut doc.objects_mut()[k];
+                // The same name in other capitals is no new parameter.
+                let name = if p.name == q.name { Ok(()) } else { put_text(r, "NAME", &q.name) };
+                name.and_then(|()| if same { Ok(()) } else { put_text(r, "TEXT", now) }).err()
+            }
             None => Some("parameters the part does not store"),
         });
+    }
+    let placed = if there { b.placement } else { a.placement };
+    match Frame::of(&doc.objects()[i], placed.rotation, placed.mirror) {
+        Ok(f) => left.extend(shown::write(doc, i, &f, a, b, later)),
+        Err(e) if a.shown != b.shown => left.push(e),
+        Err(_) => {}
     }
 }
 
@@ -483,22 +539,23 @@ fn part_data(r: &mut Record, a: &Component, b: &Component, new: bool) -> Vec<&'s
 
 /// Write what changed of part `i` from `a` to `b`: all that can be, as its wires are written where
 /// they now are. Returns what could not be written, and whether the part is where `b` has it.
-pub(super) fn component(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &Component, b: &Component, ends: &Ends) -> (Vec<&'static str>, bool) {
+pub(super) fn component(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &Component, b: &Component, later: &mut Later, ends: &Ends) -> (Vec<&'static str>, bool) {
     let mut left = part_data(&mut doc.objects_mut()[i], a, b, false);
     let same = coppercraft_model::sch::PartAttrs { design_item_id: b.attrs.design_item_id.clone(), kind: b.attrs.kind, library: b.attrs.library.clone(), ..a.attrs.clone() };
     if same != b.attrs {
         left.push("part locks (unlock them, or edit the SchDoc in Altium)");
     }
     if !same_part(a, b) {
-        left.push("part symbols, footprints and descriptions");
+        left.push("part symbols and footprints that were not chosen for the part");
     }
+    pins_shown(doc, i, a, b);
     let o = Frame::of(&doc.objects()[i], a.placement.rotation, a.placement.mirror);
     let placed = o.and_then(|o| place_part(doc, kids, i, &o, &o.moved(b.placement.at - a.placement.at, b.placement.rotation, b.placement.mirror)?, ends));
     let there = placed.is_ok() || a.placement == b.placement;
     if a.placement != b.placement {
         left.extend(placed.err());
     }
-    part_texts(doc, i, a, b, &mut left);
+    part_texts(doc, i, a, b, there, later, &mut left);
     left.dedup();
     (left, there)
 }
@@ -611,8 +668,8 @@ fn off_sheet_warning(file: &str, sheet: &Sheet) -> Option<String> {
 
 /// Write a text frame's or note's changes into its record.
 fn text_frame(r: &mut Record, a: &coppercraft_model::sch::TextFrame, b: &coppercraft_model::sch::TextFrame) -> Result<(), &'static str> {
-    if (a.size, a.note, &a.font, a.style.underline) != (b.size, b.note, &b.font, b.style.underline) {
-        return Err("text frame sizes, fonts and note status");
+    if !same_size(a.size, b.size) || (a.note, a.style.underline) != (b.note, b.style.underline) {
+        return Err("text frame sizes, underlines and note status");
     }
     if a.style.collapsed != b.style.collapsed {
         set_flag(r, "COLLAPSED", b.style.collapsed);
@@ -643,6 +700,25 @@ fn text_frame(r: &mut Record, a: &coppercraft_model::sch::TextFrame, b: &copperc
     Ok(())
 }
 
+/// Whether an object looks in the file as it does here: `was` is its style there. One placed here
+/// leaves open what an export then writes in so many words: the usual colours, and that a shape
+/// without a fill has none.
+fn same_style(was: &coppercraft_model::sch::Style, it: &Item) -> bool {
+    use super::new::{BODY, LINE};
+    let usual = |was: Option<u32>, now: Option<u32>, record: i64| was == now || now.is_none() && was == Some(crate::sch::rgb(record));
+    let filled = matches!(&it.kind, Kind::Shape(Shape::Rect { filled: true, .. } | Shape::RoundRect { filled: true, .. } | Shape::Polygon { filled: true, .. } | Shape::Ellipse { filled: true, .. }));
+    was.dash == it.style.dash && (was.hollow == it.style.hollow || !filled) && usual(was.color, it.style.color, LINE) && usual(was.fill, it.style.fill, BODY)
+}
+
+/// Whether two text sizes are one in the file, which has whole points only.
+fn same_size(a: i64, b: i64) -> bool {
+    let points = |size: i64| {
+        let size = if size > 0 { size } else { coppercraft_model::sch_look::TEXT_H };
+        (size + 127_000) / 254_000
+    };
+    points(a) == points(b)
+}
+
 /// Write one item's changes into record `i`; the error names what could not be written.
 pub(super) fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &Kind, now: &Kind, ends: &Ends) -> Result<(), &'static str> {
     if let (Kind::SheetSymbol(a), Kind::SheetSymbol(b)) = (was, now) {
@@ -668,7 +744,7 @@ pub(super) fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &
             move_pair(r, "CORNER.X", "CORNER.Y", *d - *b);
         }
         (Kind::NetLabel(a), Kind::NetLabel(b)) => {
-            if a.size != b.size {
+            if !same_size(a.size, b.size) {
                 return Err("net label sizes");
             }
             move_at(r, b.at - a.at);
@@ -709,7 +785,7 @@ pub(super) fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &
             }
         }
         (Kind::Text(a), Kind::Text(b)) if r.kind() == Some(T::Label) => {
-            if (a.size, a.justify) != (b.size, b.justify) {
+            if !same_size(a.size, b.size) || a.justify != b.justify {
                 return Err("text sizes and justification");
             }
             move_at(r, b.at - a.at);
@@ -740,6 +816,7 @@ pub(super) fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &
     match (was, now) {
         (Kind::NetLabel(a), Kind::NetLabel(b)) if a.font != b.font => fonts::set_face(doc, i, &b.font),
         (Kind::Text(a), Kind::Text(b)) if a.font != b.font => fonts::set_face(doc, i, &b.font),
+        (Kind::TextFrame(a), Kind::TextFrame(b)) if a.font != b.font => fonts::set_face(doc, i, &b.font),
         _ => Ok(()),
     }
 }
@@ -804,17 +881,17 @@ fn clear_points(r: &mut Record) {
 /// Whether `t` (a reference item) can be the pattern for new item `k`: same kind and look.
 fn pattern(t: &Kind, k: &Kind) -> bool {
     match (t, k) {
-        (Kind::NetLabel(a), Kind::NetLabel(b)) => a.size == b.size,
+        (Kind::NetLabel(a), Kind::NetLabel(b)) => same_size(a.size, b.size),
         (Kind::PowerPort(a), Kind::PowerPort(b)) => a.style == b.style,
         (Kind::Port(a), Kind::Port(b)) => a.vertical == b.vertical,
-        (Kind::Text(a), Kind::Text(b)) => (a.size, a.justify) == (b.size, b.justify),
-        (Kind::TextFrame(a), Kind::TextFrame(b)) => (a.size, a.note, a.style.underline) == (b.size, b.note, b.style.underline),
+        (Kind::Text(a), Kind::Text(b)) => same_size(a.size, b.size) && a.justify == b.justify,
+        (Kind::TextFrame(a), Kind::TextFrame(b)) => same_size(a.size, b.size) && (a.note, a.style.underline) == (b.note, b.style.underline),
         _ => std::mem::discriminant(t) == std::mem::discriminant(k),
     }
 }
 
 /// Why [`add`] can find nothing on the sheet to copy: such an object is written as on a new sheet.
-const UNLIKE: [&str; 4] = ["new parts unlike every part already on the sheet", "parts with binary records", "new objects of a kind or look the sheet has none of to copy", "new objects of this kind"];
+const UNLIKE: [&str; 5] = ["new parts unlike every part already on the sheet", "parts with binary records", "new objects of a kind or look the sheet has none of to copy", "new objects of this kind", super::shown::USUAL];
 
 /// Pictures added to a sheet: their `Storage` blocks, and the file name each hash went under.
 #[derive(Default)]
@@ -887,22 +964,19 @@ fn add(doc: &mut SchDoc, old: &[Record], kids: &[Vec<usize>], refs: &[(usize, &I
                 set_flag(&mut r, "ISMIRRORED", n.mirror);
             }
             fresh(&mut r, ids, &format!("{seed}/{k}"));
-            // The board links its part by this id, as a design written from scratch does. Parts of
-            // a multi-part component share it.
-            if k == 0 && !c.unique_id.is_empty() {
-                let id = super::altium_id(&c.unique_id);
-                if ids.insert(id.clone()) || c.part_count > 1 {
-                    r.set("UNIQUEID", id);
-                }
-            }
             doc.header.records.push(r);
         }
         let mut tc = tc.clone();
         if !read {
             older::unread(&mut tc.attrs.kind, &c.attrs.kind);
         }
+        let mut later = Later::default();
         let mut left = part_data(&mut doc.objects_mut()[base], &tc, c, read);
-        part_texts(doc, base, &tc, c, &mut left);
+        part_texts(doc, base, &tc, c, true, &mut later, &mut left);
+        pins_shown(doc, base, &tc, c);
+        let gone = std::mem::take(&mut later.gone);
+        later.insert(doc, &BTreeSet::new());
+        delete(doc, &[], &gone);
         return left.first().map_or(Ok(()), |what| Err(*what));
     }
     if matches!(it, Kind::PowerPort(p) if p.label != Point::default()) {
@@ -988,6 +1062,7 @@ fn add(doc: &mut SchDoc, old: &[Record], kids: &[Vec<usize>], refs: &[(usize, &I
     match (it, &refs.iter().find(|(i, _)| *i == ti).map(|(_, t)| &t.kind)) {
         (Kind::NetLabel(l), Some(Kind::NetLabel(t))) if l.font != t.font => fonts::set_face(doc, new, &l.font),
         (Kind::Text(l), Some(Kind::Text(t))) if l.font != t.font => fonts::set_face(doc, new, &l.font),
+        (Kind::TextFrame(l), Some(Kind::TextFrame(t))) if l.font != t.font => fonts::set_face(doc, new, &l.font),
         _ => Ok(()),
     }
 }
@@ -1021,6 +1096,33 @@ fn left_out(file: &str, c: &Component, what: &[&str]) -> Option<String> {
     (!what.is_empty()).then(|| format!("{file}: part {} was written back, but not {} (Altium's copy keeps its own: change it there)", c.designator, what.join(" or ")))
 }
 
+/// The warning for a part that has another in its place here, and in the file has not.
+fn still_the_old(file: &str, c: &Component, why: &str) -> String {
+    format!("{file}: {} was replaced here, and in the SchDoc is still the old part ({why}), though the wires are written as they now are: replace it in Altium too", c.designator)
+}
+
+/// What to call an object in a warning; one without a name of its own by where it is.
+pub(super) fn named(it: &Item) -> String {
+    let name = coppercraft_model::frame::item_name(it);
+    if !name.starts_with("a ") && !name.starts_with("an ") {
+        return name;
+    }
+    let at = super::stacking::area(it).centre();
+    format!("{name} at {:.2}, {:.2} mm", at.x as f64 / 1e6, at.y as f64 / 1e6)
+}
+
+/// The warning for edits to `objects` that the SchDoc does not hold.
+fn not_written(file: &str, what: &str, mut objects: Vec<String>) -> String {
+    const MOST: usize = 12;
+    let more = objects.len().saturating_sub(MOST);
+    objects.truncate(MOST);
+    if more > 0 {
+        objects.push(format!("{more} more"));
+    }
+    let list = if objects.is_empty() { String::new() } else { format!(": {}", objects.join(", ")) };
+    format!("{file}: edits were not written back ({what} are not written to SchDoc yet){list}. Make them in Altium")
+}
+
 /// Write `sheet` into `doc`, the SchDoc it was imported from. `imported` is the project as that
 /// import made it (its name and parameters).
 /// Returns the new `Storage` stream when pictures were added (the caller patches it in).
@@ -1047,38 +1149,65 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
     }
     let before = doc.header.records.clone();
     let mut seen = BTreeSet::new();
-    let mut stuck: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut stuck: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     let mut kept = BTreeSet::new();
     let mut ids = unique_ids(doc);
     ids.extend(whole.ids().iter().cloned());
-    // A new part keeps the id it has here, unless an object of a file has it.
-    for it in sheet.items.iter().filter(|i| i.origin.is_none()) {
+    let new_system = reference.system_font != sheet.system_font;
+    let mut pics = Pictures::default();
+    let ends = Ends::new(sheet);
+    // New items that nothing on the sheet is like.
+    let mut alone = vec![];
+    let mut later = Later::default();
+    // Records in /Additional name their owners in their own table. One that does not say so would
+    // point at a /FileHeader object: leave the numbering be.
+    let owned_elsewhere = doc.additional.as_ref().is_some_and(|a| a.records.iter().any(|r| r.owner_index().is_some() && r.get_bool("OWNERINDEXADDITIONALLIST") != Some(true)));
+    // Parts with another in their place, by item: each is drawn anew, under the unique id it has,
+    // and its records go with the deleted ones.
+    let is_replaced = |it: &Item| {
+        let k = key(it).filter(|k| k.0 == "FileHeader")?;
+        match (&old.get(&k)?.kind, &it.kind) {
+            (Kind::Component(a), Kind::Component(b)) => part_edits::replaced(a, b).then_some(k),
+            _ => None,
+        }
+    };
+    let mut again: BTreeMap<usize, (String, usize)> = sheet.items.iter().enumerate().filter_map(|(n, it)| Some((n, is_replaced(it)?))).collect();
+    // Where none can be drawn, the old part stays whole: it is not to get the new one's value.
+    let stays = if owned_elsewhere { std::mem::take(&mut again) } else { BTreeMap::new() };
+    // A part drawn anew keeps the id it has here, unless an object of a file has it.
+    for (_, it) in sheet.items.iter().enumerate().filter(|(n, i)| i.origin.is_none() || again.contains_key(n)) {
         if let Kind::Component(c) = &it.kind
             && !whole.has(&super::altium_id(&c.unique_id))
         {
             ids.remove(&super::altium_id(&c.unique_id));
         }
     }
-    let new_system = reference.system_font != sheet.system_font;
+    // A part on a board whose part on the sheets is gone still has that one's id: a new part must
+    // not get it, or Altium would take the two for one.
+    ids.extend(project.boards.iter().flat_map(|b| &b.components).flat_map(|c| c.unique_id.split('\\')).filter(|i| !i.is_empty()).map(str::to_string));
+    ids.extend(whole.said.iter().cloned());
+    let own = part_edits::own_ids(doc, sheet, &again, &mut ids);
     let settings = super::settings::write(doc, &reference, sheet, &mut ids, &mut kept);
     report.warnings.extend(settings.warnings);
     let mut added = settings.added;
-    let mut pics = Pictures::default();
-    let ends = Ends::new(sheet);
-    // New items that nothing on the sheet is like.
-    let mut alone = vec![];
+    // What a warning says is not written, for the check at the end.
+    let mut left = BTreeSet::new();
     for (n, it) in sheet.items.iter().enumerate() {
-        let Some(k) = key(it) else {
-            if it.origin.is_none() {
+        let Some(k) = key(it).filter(|_| !again.contains_key(&n)) else {
+            if it.origin.is_none() || again.contains_key(&n) {
                 let snapshot = doc.header.records.len();
                 match add(doc, &before[1..], &kids, &refs, &it.kind, &mut ids, &format!("{file}/new/{n}"), &project.images, &mut pics, &ends, sheet.imported >= crate::sch::LOOKS_REV) {
                     Ok(()) => {
                         added += doc.header.records.len() - snapshot;
                         // It may be a copy of one with other fonts.
                         if let Err(what) = fonts::write(doc, snapshot - 1, None, &it.kind) {
-                            *stuck.entry(what).or_default() += 1;
+                            stuck.entry(what).or_default().push(named(it));
                         }
-                        if matches!(it.kind, Kind::Component(_)) {
+                        if let Kind::Component(c) = &it.kind {
+                            // The board links its part by this id, as in a design written from scratch.
+                            if own.contains(&n) {
+                                doc.header.records[snapshot].set("UNIQUEID", super::altium_id(&c.unique_id));
+                            }
                             whole.is_in_file(it.id, &doc.header.records[snapshot]);
                         }
                         match (&it.kind, doc.header.records.last_mut()) {
@@ -1097,9 +1226,12 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
                     }
                     Err(what) => {
                         doc.header.records.truncate(snapshot);
+                        left.insert(it.id);
+                        seen.extend(again.get(&n).cloned());
                         match &it.kind {
+                            Kind::Component(c) if again.contains_key(&n) => report.warnings.push(still_the_old(file, c, what)),
                             Kind::Component(c) => report.warnings.push(format!("{file}: new part {} was not written back ({what} are not written to SchDoc yet), though wires drawn to it were: add it in Altium", c.designator)),
-                            _ => *stuck.entry(what).or_default() += 1,
+                            _ => stuck.entry(what).or_default().push(named(it)),
                         }
                     }
                 }
@@ -1110,6 +1242,10 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
         seen.insert(k.clone());
         if matches!(it.kind, Kind::Component(_) | Kind::SheetSymbol(_)) && k.0 == "FileHeader" {
             whole.is_in_file(it.id, &doc.objects()[k.1]);
+        }
+        if let Kind::Component(c) = &it.kind && stays.contains_key(&n) {
+            report.warnings.push(still_the_old(file, c, "no part can be drawn anew in a sheet whose harness records point at other objects"));
+            continue;
         }
         let as_read = if k.0 == "FileHeader" { older::as_imported(was, it, &doc.objects()[k.1], sheet.imported, &mut kept) } else { Ok(None) };
         let was = match &as_read {
@@ -1122,20 +1258,20 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
         // An object's own colour, fill and dash are not written to an existing record yet, but a port's colours are.
         if matches!(it.kind, Kind::Port(_)) && k.0 == "FileHeader" && (was.style.dash, was.style.hollow) == (it.style.dash, it.style.hollow) {
             port_colours(&mut doc.objects_mut()[k.1], &was.style, &it.style);
-        } else if was.style != it.style {
-            *stuck.entry("colour, fill and line style changes on existing objects").or_default() += 1;
+        } else if !same_style(&was.style, it) {
+            stuck.entry("colour, fill and line style changes on existing objects").or_default().push(named(it));
         }
         if k.0 == "FileHeader"
             && (new_system || was.kind != it.kind)
             && let Err(what) = fonts::write(doc, k.1, Some(&was.kind), &it.kind)
         {
-            *stuck.entry(what).or_default() += 1;
+            stuck.entry(what).or_default().push(named(it));
         }
         if was.kind == it.kind {
             continue;
         }
         if k.0 != "FileHeader" {
-            *stuck.entry("harness and blanket objects in /Additional").or_default() += 1;
+            stuck.entry("harness and blanket objects in /Additional").or_default().push(named(it));
             continue;
         }
         if let (Kind::Port(a), Kind::Port(b)) = (&was.kind, &it.kind)
@@ -1145,7 +1281,7 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
             continue;
         }
         if let (Kind::Component(a), Kind::Component(b)) = (&was.kind, &it.kind) {
-            let (left, there) = component(doc, &kids, k.1, a, b, &ends);
+            let (left, there) = component(doc, &kids, k.1, a, b, &mut later, &ends);
             report.warnings.extend(left_out(file, b, &unwritten(Some(a), b)));
             if !left.is_empty() {
                 let moved = if there { "" } else { ". It was moved, and its wires are written where it now is, so they may no longer meet it: check it in Altium" };
@@ -1156,23 +1292,29 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
         let snapshot = doc.header.records.clone();
         if let Err(what) = write_item(doc, &kids, k.1, &was.kind, &it.kind, &ends) {
             doc.header.records = snapshot;
-            *stuck.entry(what).or_default() += 1;
+            stuck.entry(what).or_default().push(named(it));
         }
     }
     // With the new ones, for the sheets written after this one.
     whole.uses(unique_ids(doc));
     if !alone.is_empty() {
         let snapshot = doc.header.records.clone();
-        match whole.append(sheet, &alone, doc, report) {
+        match whole.append(sheet, &alone, &own, doc, &ids, report) {
             Ok(n) => {
                 added += n;
+                whole.uses(unique_ids(doc));
                 report.warnings.extend(bar_warning(file, alone.iter().map(|&n| &*sheet.items[n])));
-                let parts = alone.iter().filter_map(|&n| if let Kind::Component(c) = &sheet.items[n].kind { Some(c) } else { None });
-                report.warnings.extend(parts.filter_map(|c| left_out(file, c, &unwritten(None, c).into_iter().filter(|w| w.starts_with("the footprint")).collect::<Vec<_>>())));
+                report.warnings.extend(alone.iter().filter_map(|&n| if let Kind::Component(c) = &sheet.items[n].kind { left_out(file, c, &[unwritten(None, c), own_colours(c)].concat()) } else { None }));
             }
             Err(e) => {
                 doc.header.records = snapshot;
-                report.warnings.push(format!("{file}: {} new objects were not written: {e}", alone.len()));
+                left.extend(alone.iter().map(|&n| sheet.items[n].id));
+                let (parts, new): (Vec<usize>, Vec<usize>) = alone.iter().partition(|n| again.contains_key(n));
+                seen.extend(parts.iter().filter_map(|n| again.get(n).cloned()));
+                report.warnings.extend(parts.iter().filter_map(|&n| if let Kind::Component(c) = &sheet.items[n].kind { Some(still_the_old(file, c, &e)) } else { None }));
+                if !new.is_empty() {
+                    report.warnings.push(format!("{file}: {} new objects were not written: {e}", new.len()));
+                }
             }
         }
     }
@@ -1182,16 +1324,15 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
         report.warnings.push(format!("{file}: {} compile masks that are not in this project are still in the SchDoc: if you deleted them, delete them in Altium too", masks.len()));
     }
     gone.extend(settings.gone);
+    gone.append(&mut later.gone);
     let harness_gone = old.keys().filter(|k| !seen.contains(*k) && k.0 != "FileHeader").count();
     // Kept records sit first, in their old order, whether or not deletions renumbered them.
     let changed_among = |doc: &SchDoc, del: &BTreeSet<usize>| (0..count).filter(|i| !del.contains(i)).enumerate().filter(|&(n, i)| doc.header.records[n + 1] != before[i + 1]).count();
-    // Records in /Additional name their owners in their own table. One that does not say so would
-    // point at a /FileHeader object: leave the numbering be.
-    let owned_elsewhere = doc.additional.as_ref().is_some_and(|a| a.records.iter().any(|r| r.owner_index().is_some() && r.get_bool("OWNERINDEXADDITIONALLIST") != Some(true)));
     let mut deleted = 0;
     let mut del = BTreeSet::new();
     if !gone.is_empty() && owned_elsewhere {
-        *stuck.entry("deletions in sheets whose harness records point at other objects").or_default() += gone.len();
+        let lost = refs.iter().filter(|(i, _)| gone.contains(i)).map(|(_, it)| named(it));
+        stuck.entry("deletions in sheets whose harness records point at other objects").or_default().extend(lost);
     } else {
         del.extend(gone.iter().copied());
         for &g in &gone {
@@ -1200,6 +1341,11 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
         deleted = delete(doc, &kids, &gone);
     }
     let changed = changed_among(doc, &del);
+    if owned_elsewhere && !later.is_empty() {
+        stuck.entry("added parameters and footprints in sheets whose harness records point at other objects").or_default();
+    } else {
+        added += later.insert(doc, &del);
+    }
     // The header counts the objects.
     let now = doc.objects().len();
     if now != count && doc.header.records[0].get_i64("WEIGHT") == Some(count as i64) {
@@ -1210,13 +1356,22 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
             *map.entry("FileHeader".into()).or_default() += n;
         }
     }
+    let lies: BTreeMap<(String, usize), usize> = reference.items.iter().enumerate().filter_map(|(n, it)| Some((key(it)?, n))).collect();
+    let restacked = super::stacking::changed(&sheet.items, |n, it| key(it).filter(|_| !again.contains_key(&n)).and_then(|k| lies.get(&k).copied()));
+    if !restacked.is_empty() {
+        stuck.entry("changes to what is drawn over what").or_default().extend(restacked);
+    }
     report.warnings.extend(older::warning(file, &kept));
-    for (what, n) in stuck {
-        report.warnings.push(format!("{file}: {n} edited objects were not written back ({what} are not written to SchDoc yet)"));
+    for (what, objects) in stuck {
+        report.warnings.push(not_written(file, what, objects));
     }
     if harness_gone > 0 {
         report.warnings.push(format!("{file}: {harness_gone} deleted harness or blanket objects are still in the SchDoc"));
     }
+    // A new picture is put in with the rest of the file.
+    left.extend(sheet.items.iter().filter(|i| i.origin.is_none() && matches!(i.kind, Kind::Image(_))).map(|i| i.id));
+    let now = crate::sch::sheet(&mut imported.clone(), doc, file, &mut vec![]);
+    super::net::sheet(sheet, &now, |i| old.get(&key(i)?).copied(), &left, report);
     if pics.blocks.is_empty() {
         return None;
     }
@@ -1275,8 +1430,24 @@ mod tests {
             let p = f.apply(pt(3, 1));
             assert_eq!(p, pl.apply(pt(3, 1)));
             assert_eq!(f.unapply(p), pt(3, 1));
-            assert!((norm(f.to_sheet(f.to_frame(30.0))) - 30.0).abs() < 1e-9);
+            assert!((norm(f.sheet_angle(f.to_frame(30.0))) - 30.0).abs() < 1e-9);
         }
+    }
+
+    #[test]
+    fn a_size_not_set_is_the_usual_one() {
+        assert!(same_size(0, coppercraft_model::sch_look::TEXT_H) && same_size(0, 1_778_000) && same_size(2_540_000, 2_600_000));
+        assert!(!same_size(0, 2_540_000) && !same_size(2_540_000, 2_794_000));
+    }
+
+    #[test]
+    fn a_look_left_open_is_the_one_an_export_writes() {
+        use coppercraft_model::sch::Style;
+        let usual = Some(crate::sch::rgb(super::super::new::LINE));
+        let item = |color| Item { id: coppercraft_model::Id(1), origin: None, kind: Kind::Shape(Shape::Rect { a: pt(0, 0), b: pt(1, 1), filled: false, width: 0 }), style: Style { color, ..Default::default() } };
+        let was = |color| Style { color, ..Default::default() };
+        assert!(same_style(&was(usual), &item(None)) && same_style(&was(None), &item(None)));
+        assert!(!same_style(&was(usual), &item(Some(0xFF_0000))) && !same_style(&was(Some(0xFF_0000)), &item(None)));
     }
 
     #[test]
