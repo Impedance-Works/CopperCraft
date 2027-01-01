@@ -167,7 +167,7 @@ fn deleting_a_big_selection_checks_each_id_once() {
     let id = s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[0, 0], ["1mm", 0]], "width": "0.2mm"})).unwrap()["ids"][0].as_u64().unwrap();
     let proto = (**s.project.boards[0].items.iter().find(|i| i.id.0 == id).unwrap()).clone();
     s.project.boards[0].items.clear();
-    let n = 40_000;
+    let n = 100_000;
     for _ in 0..n {
         let mut i = proto.clone();
         i.id = s.project.new_id();
@@ -178,5 +178,7 @@ fn deleting_a_big_selection_checks_each_id_once() {
     let r = s.run("edit.delete", json!({"items": items})).unwrap();
     let took = start.elapsed();
     assert_eq!(r["deleted"], n as u64, "{r}");
-    assert!(took < Duration::from_secs(5), "deleting {n} selected items took {took:?}");
+    // Far above the few seconds this takes, as the whole suite runs beside it; one search per id
+    // is a minute.
+    assert!(took < Duration::from_secs(30), "deleting {n} selected items took {took:?}");
 }
