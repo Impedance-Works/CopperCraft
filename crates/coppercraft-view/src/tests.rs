@@ -38,7 +38,7 @@ fn text_is_laid_out_once_with_two_windows() {
 fn picked(b: &pcb::Board, q: Point, tol: Coord) -> Option<(u64, Option<u64>)> {
     let mut cache = BoardPickCache::default();
     cache.update(0, 0, b);
-    under(b, q, tol, &Look { cache: &cache, active: None, shown: &|_| true, single: false, on: &|_| true }).first().map(|u| (u.id, u.item))
+    under(b, q, tol, &Look { cache: &cache, active: None, shown: &|_| true, single: false, looks: &[], on: &|_| true }).first().map(|u| (u.id, u.item))
 }
 
 fn pick_board(b: &pcb::Board, q: Point, tol: Coord) -> Option<u64> {
@@ -893,7 +893,7 @@ fn cached_picking_obeys_the_filter_and_tracks_edits() {
     cache.update(0, 0, &board);
     let q = pt(0, 0);
     let tol = 250_000;
-    let look = |cache: &BoardPickCache, board: &pcb::Board, q: Point, on: bool| under(board, q, tol, &Look { cache, active: None, shown: &|_| true, single: false, on: &|_| on }).first().map(|u| u.id);
+    let look = |cache: &BoardPickCache, board: &pcb::Board, q: Point, on: bool| under(board, q, tol, &Look { cache, active: None, shown: &|_| true, single: false, looks: &[], on: &|_| on }).first().map(|u| u.id);
     assert_eq!(pick_board(&board, q, tol), Some(11));
     assert_eq!(look(&cache, &board, q, true), Some(11));
     assert_eq!(look(&cache, &board, q, false), None);

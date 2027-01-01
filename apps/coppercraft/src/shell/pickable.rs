@@ -22,14 +22,16 @@ impl Shell {
         pickable(&self.layers, self.active_layer, &self.pn.show, l)
     }
 
-    /// The net of the copper under `q` on the active board, the current layer first: `Some(None)`
-    /// for copper on no net.
+    /// The net of the copper seen under `q` on the active board, the current layer first:
+    /// `Some(None)` for copper on no net.
     pub(super) fn copper_net(&self, q: Point, tol: Coord) -> Option<Option<String>> {
         let index = self.board_index()?;
         let b = self.session.project.boards.get(index)?;
         let now = self.layers.get(self.active_layer).map(|l| l.id);
-        let rank = |l| self.can_pick(l).then_some(u8::from(l != Layer::MultiLayer && Some(l) != now));
-        Some(self.pick_cache(index, b).copper_at(b, q, tol, &rank)?.and_then(|n| b.net_name(n)).map(str::to_string))
+        let looks = super::panels::layer_looks(&self.layers, self.active_layer, &self.pn.show);
+        let cache = self.pick_cache(index, b);
+        let look = crate::view::Look { cache: &cache, active: now, shown: &|l| self.can_pick(l), single: self.pn.show.single, looks: &looks, on: &|_| true };
+        Some(cache.seen_net(b, q, tol, &look)?.and_then(|n| b.net_name(n)).map(str::to_string))
     }
 
     /// Take out of a selection just made on the active board what cannot be picked now.
@@ -157,9 +159,9 @@ mod tests {
             assert!(!r1_there(s, pt(20 * MM, 10 * MM)), "{style:?}: not by its body, which is not on the layer");
         });
         let (mut s, [top, bottom, ..]) = shell();
-        for (layer, want) in [(Layer::Copper(0), [top, bottom]), (Layer::Copper(1), [bottom, top])] {
+        for (layer, want) in [(Layer::Copper(0), top), (Layer::Copper(1), bottom)] {
             on(&mut s, layer);
-            assert_eq!(s.picks_at(cross, 50_000), want.map(|id| Sel::Board { board: 0, id }), "the selected layer first, then the rest");
+            assert_eq!(s.picks_at(cross, 50_000), [Sel::Board { board: 0, id: want }], "the selected layer is painted over the other, which is not there");
         }
     }
 

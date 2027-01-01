@@ -3,6 +3,7 @@
 
 mod palette;
 mod par;
+mod cover;
 mod pick;
 #[cfg(any(test, feature = "test-helpers"))]
 mod scene;
