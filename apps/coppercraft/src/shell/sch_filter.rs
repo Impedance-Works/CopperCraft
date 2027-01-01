@@ -58,8 +58,8 @@ pub fn object_of(k: &sch::Kind) -> usize {
 }
 
 /// The item at `q` that the filter `f` lets through.
-pub fn pick(s: &sch::Sheet, q: Point, tol: Coord, f: u16) -> Option<u64> {
-    view::pick_sheet_where(s, q, tol, &|i| f == ALL || on(f, object_of(&i.kind)))
+pub fn pick(s: &sch::Sheet, q: Point, tol: Coord, f: u16, cache: &view::SheetCache) -> Option<u64> {
+    view::pick_sheet_where_cached(s, q, tol, &|i| f == ALL || on(f, object_of(&i.kind)), cache)
 }
 
 /// Keep the ids of `ids` that the filter `f` lets through.
@@ -97,10 +97,10 @@ mod tests {
         let sheet = sch::Sheet { items: vec![wire.into(), junction.into()], ..Default::default() };
         let q = pt(5_000_000, 0);
         // Everything on: the junction wins on top of the wire.
-        assert_eq!(pick(&sheet, q, 100_000, ALL), Some(2));
+        assert_eq!(pick(&sheet, q, 100_000, ALL, &Default::default()), Some(2));
         let only = |name: &str| 1u16 << OBJECTS.iter().position(|o| *o == name).unwrap();
-        assert_eq!(pick(&sheet, q, 100_000, only("Wires")), Some(1));
-        assert_eq!(pick(&sheet, q, 100_000, only("Components")), None);
+        assert_eq!(pick(&sheet, q, 100_000, only("Wires"), &Default::default()), Some(1));
+        assert_eq!(pick(&sheet, q, 100_000, only("Components"), &Default::default()), None);
         let mut ids = vec![1, 2];
         retain(&sheet, &mut ids, only("Other"));
         assert_eq!(ids, vec![2]);
