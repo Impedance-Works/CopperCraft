@@ -710,16 +710,16 @@ mod tests {
             "pins_csv": "1, VIN, power_in\n2, GND, power_in\n3, EN, in\n4, NC, nc\n5, VOUT, power_out", "footprint": {"generator": "sot23", "pins": 5}})
     }
 
-    fn dir(tag: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("coppercraft-lib-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
+    /// A new folder, removed when the first value is dropped.
+    fn dir(tag: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+        let t = tempfile::Builder::new().prefix(tag).tempdir().unwrap();
+        let d = t.path().to_path_buf();
+        (t, d)
     }
 
     #[test]
     fn symbol_only_parts_place_stay_off_the_board_and_are_flagged() {
-        let d = dir("symonly");
+        let (_tmp, d) = dir("symonly");
         let mut s = crate::session();
         let mut p = s.library.get("RES-0603").unwrap().clone();
         (p.id, p.footprint, p.mpn) = ("NET-TIE".into(), Default::default(), String::new());
@@ -767,7 +767,7 @@ mod tests {
 
     #[test]
     fn made_parts_place_wire_and_reach_the_board() {
-        let d = dir("make");
+        let (_tmp, d) = dir("make");
         let mut s = crate::session();
         s.run("project.new", json!({"name": "Mk"})).unwrap();
         let err = s.run("library.create_part", attiny()).unwrap_err().to_string();
@@ -804,7 +804,7 @@ mod tests {
     /// becomes a pin, the numbers used are kept with the part, and it places and reaches the board.
     #[test]
     fn a_qfn_made_from_datasheet_numbers_places_on_the_board() {
-        let d = dir("ipcqfn");
+        let (_tmp, d) = dir("ipcqfn");
         let mut s = crate::session();
         s.run("project.new", json!({"name": "Q"})).unwrap();
         s.run("project.save", json!({"path": d.join("q.ccprj")})).unwrap();
@@ -834,7 +834,7 @@ mod tests {
     /// copy of the folder opens with nothing else on disk.
     #[test]
     fn the_project_library_travels_with_the_project() {
-        let d = dir("travel");
+        let (_tmp, d) = dir("travel");
         let mut s = crate::session();
         s.run("project.new", json!({"name": "T"})).unwrap();
         s.run("project.save", json!({"path": d.join("t.ccprj")})).unwrap();
@@ -852,7 +852,7 @@ mod tests {
         s.run("project.save", json!({})).unwrap();
         assert_eq!(std::fs::read_to_string(d.join("t.cclib")).unwrap(), text);
         // Copy the folder somewhere else: it opens and places from the library file alone.
-        let e = dir("travel2");
+        let (_e, e) = dir("travel2");
         for f in std::fs::read_dir(&d).unwrap().map(|f| f.unwrap().path()).filter(|f| f.is_file()) {
             std::fs::copy(&f, e.join(f.file_name().unwrap())).unwrap();
         }
@@ -871,7 +871,7 @@ mod tests {
 
     #[test]
     fn update_from_shows_the_difference_before_copying() {
-        let d = dir("upd");
+        let (_tmp, d) = dir("upd");
         let mut s = crate::session();
         s.run("project.save", json!({"path": d.join("u.ccprj")})).unwrap();
         s.run("library.create_part", attiny()).unwrap();
@@ -912,7 +912,7 @@ mod tests {
 
     #[test]
     fn mismatches_are_refused_with_the_fix() {
-        let d = dir("bad");
+        let (_tmp, d) = dir("bad");
         let mut s = crate::session();
         s.run("project.save", json!({"path": d.join("x.ccprj")})).unwrap();
         let mut a = attiny();
@@ -934,7 +934,7 @@ mod tests {
 
     #[test]
     fn exposed_pad_packages_get_an_ep_pin() {
-        let d = dir("qfn");
+        let (_tmp, d) = dir("qfn");
         let mut s = crate::session();
         s.run("project.save", json!({"path": d.join("q.ccprj")})).unwrap();
         let pins: Vec<_> = (1..=16).map(|i| json!({"number": i.to_string(), "name": if i == 1 { "VDD".to_string() } else { format!("P{i}") }, "type": if i == 1 { "power_in" } else { "bidir" }})).collect();
@@ -945,7 +945,7 @@ mod tests {
 
     #[test]
     fn builtin_ids_and_mpns_are_refused() {
-        let d = dir("dup");
+        let (_tmp, d) = dir("dup");
         let mut s = crate::session();
         s.run("project.new", json!({"name": "Dup"})).unwrap();
         s.run("project.save", json!({"path": d.join("d.ccprj")})).unwrap();
@@ -955,7 +955,7 @@ mod tests {
 
     #[test]
     fn verifying_needs_a_datasheet_and_reaches_placed_parts() {
-        let d = dir("verify");
+        let (_tmp, d) = dir("verify");
         let mut s = crate::session();
         s.run("project.new", json!({"name": "V"})).unwrap();
         s.run("project.save", json!({"path": d.join("v.ccprj")})).unwrap();
@@ -985,7 +985,7 @@ mod tests {
     /// Wires never run over a pin end they should not join, and ERC flags one drawn by hand.
     #[test]
     fn connect_detours_around_neighbouring_pins_and_erc_flags_wires_over_pins() {
-        let d = dir("route");
+        let (_tmp, d) = dir("route");
         let mut s = crate::session();
         s.run("project.new", json!({"name": "R"})).unwrap();
         s.run("project.save", json!({"path": d.join("r.ccprj")})).unwrap();
@@ -1070,7 +1070,7 @@ mod tests {
 
     #[test]
     fn kicad_footprint_files_over_the_limit_are_refused_before_reading() {
-        let root = dir("kicad-large-footprint");
+        let (_root, root) = dir("kicad-large-footprint");
         let (syms, pretty) = (root.join("Fix.kicad_sym"), root.join("Fix.pretty"));
         std::fs::create_dir_all(&pretty).unwrap();
         std::fs::write(&syms, SYM).unwrap();
@@ -1106,7 +1106,7 @@ mod tests {
 
     #[test]
     fn kicad_folders_import_and_symbol_binds_to_a_chosen_footprint() {
-        let root = dir("kicad-folders");
+        let (_root, root) = dir("kicad-folders");
         let (syms, fps) = (root.join("symbols"), root.join("footprints/Fix.pretty"));
         std::fs::create_dir_all(&syms).unwrap();
         std::fs::create_dir_all(&fps).unwrap();
@@ -1138,7 +1138,7 @@ mod tests {
 
     #[test]
     fn a_placed_project_part_survives_a_linked_library_gaining_its_id() {
-        let d = dir("placed-clash");
+        let (_tmp, d) = dir("placed-clash");
         let mut s = crate::session();
         let file = d.join("p.ccprj");
         s.run("project.save", json!({"path": file})).unwrap();
@@ -1193,7 +1193,7 @@ mod tests {
 
     #[test]
     fn an_import_with_another_spelling_of_the_project_library_reloads_the_session() {
-        let root = dir("import-own");
+        let (_root, root) = dir("import-own");
         let (syms, fps) = (root.join("symbols"), root.join("footprints/Fix.pretty"));
         std::fs::create_dir_all(&syms).unwrap();
         std::fs::create_dir_all(&fps).unwrap();
@@ -1212,7 +1212,7 @@ mod tests {
 
     #[test]
     fn part_ids_that_differ_only_in_case_do_not_duplicate_a_pinned_or_project_part() {
-        let d = dir("case-id");
+        let (_tmp, d) = dir("case-id");
         let mut s = crate::session();
         s.run("project.save", json!({"path": d.join("c.ccprj")})).unwrap();
         let mut pinned = s.library.get("RES-0603").unwrap().clone();
@@ -1236,6 +1236,5 @@ mod tests {
         assert_eq!(s.run("library.create_part", second).unwrap()["id"], "TEAM-R2");
         let kept = coppercraft_parts::cclib::load(&d.join("c.cclib")).unwrap();
         assert_eq!(kept.iter().filter(|p| p.id.eq_ignore_ascii_case("team-r2")).count(), 1);
-        std::fs::remove_dir_all(d).ok();
     }
 }

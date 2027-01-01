@@ -1052,8 +1052,8 @@ pub fn cclib_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
 mod tests {
     #[test]
     fn a_link_to_a_folder_in_a_library_is_not_followed() {
-        let d = std::env::temp_dir().join(format!("coppercraft-lib-links-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path();
         let (lib, other) = (d.join("lib"), d.join("other"));
         std::fs::create_dir_all(lib.join("passives")).unwrap();
         std::fs::create_dir_all(&other).unwrap();
@@ -1063,6 +1063,5 @@ mod tests {
         std::os::unix::fs::symlink(&lib, lib.join("passives/round")).unwrap();
         std::os::unix::fs::symlink(&other, lib.join("out")).unwrap();
         assert_eq!(super::cclib_files(&lib), [lib.join("passives/r.cclib")]);
-        std::fs::remove_dir_all(&d).unwrap();
     }
 }
