@@ -136,6 +136,8 @@ pub struct Opts {
     pub via_board: Option<usize>,
     /// Choose Via Size opened from the Via tool.
     pub via_size_pick: Option<super::size_pick::SizePick>,
+    /// The rule's via size last looked up; see `via_rule_size`.
+    pub via_rule: std::cell::RefCell<Option<super::via_pick::RuleSize>>,
     /// Routing corner style, an index into boardtools::CORNERS.
     pub corner: u8,
     /// Space while routing: the other leg of each corner comes first.
@@ -195,7 +197,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { power_net: "GND".into(), label: "NET1".into(), increment_label: false, label_font: Default::default(), label_justify: Default::default(), wire_width: "Small".into(), wire_color: String::new(), width: "0.25mm".into(), via_diameter: String::new(), via_hole: String::new(), search: String::new(), width_set: false, route_via: None, via_board: None, via_size_pick: None, corner: 0, route_flip: false, arc_radius: None, bottom: false, mirror: (false, false), corner_radius: "0mm".into(), pour_net: None, text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, last_pick: None, focus: false, search_focus: false, paused: false, pointer: None, paused_layer: None, route_mode: 0, pair: Default::default(), plain_move: false, shift: false, carry: 0, preview_plain: false, drag_refused: None, drag_feedback: None, drag_drop_feedback: None, boxsel: None, ctrl: false, pick_list: None, hold: Default::default() }
+        Self { power_net: "GND".into(), label: "NET1".into(), increment_label: false, label_font: Default::default(), label_justify: Default::default(), wire_width: "Small".into(), wire_color: String::new(), width: "0.25mm".into(), via_diameter: String::new(), via_hole: String::new(), search: String::new(), width_set: false, route_via: None, via_board: None, via_size_pick: None, via_rule: Default::default(), corner: 0, route_flip: false, arc_radius: None, bottom: false, mirror: (false, false), corner_radius: "0mm".into(), pour_net: None, text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, last_pick: None, focus: false, search_focus: false, paused: false, pointer: None, paused_layer: None, route_mode: 0, pair: Default::default(), plain_move: false, shift: false, carry: 0, preview_plain: false, drag_refused: None, drag_feedback: None, drag_drop_feedback: None, boxsel: None, ctrl: false, pick_list: None, hold: Default::default() }
     }
 }
 

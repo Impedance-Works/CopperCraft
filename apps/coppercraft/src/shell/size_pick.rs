@@ -132,7 +132,7 @@ impl Shell {
     fn via_pick_limits(&self) -> Option<((Coord, Coord), [(Option<Coord>, Option<Coord>); 3])> {
         let board = self.board_index()?;
         let b = self.session.project.boards.get(board)?;
-        let net = self.opts.pointer.and_then(|at| self.via_net_at(board, at));
+        let net = self.via_hover_net();
         let world = coppercraft_drc::world::World::rules_only(b);
         let probe = world.info(b, coppercraft_model::rules::ObjectKind::Via, net.as_deref().and_then(|n| b.net(n)), None, None);
         let [min, max] = world.via_range(&probe);

@@ -7,6 +7,9 @@ use coppercraft_model::geom::{Coord, Point};
 use egui::Color32;
 use serde_json::{Value, json};
 
+/// The rule's via size for a board and net, and the state of the design it was read from.
+pub type RuleSize = ((usize, Option<String>, u64, u64), (Coord, Coord));
+
 /// A via waiting for its net.
 pub struct ViaPick {
     board: usize,
@@ -42,14 +45,27 @@ impl Shell {
     /// The preferred via of the RoutingVias rule for `net` (the whole board's with none, 0.6/0.3 mm
     /// without one), read the same way interactive routing and the pair tool do.
     pub(super) fn via_rule_size(&self, board: usize, net: Option<&str>) -> (Coord, Coord) {
+        // Asked for every frame while the tool is on, so kept until the design changes.
+        let key = (board, net.map(str::to_string), self.session.edits, self.session.project_generation());
+        if let Some((k, size)) = &*self.opts.via_rule.borrow() && *k == key {
+            return *size;
+        }
         let spec = self.session.project.boards.get(board).map(|b| coppercraft_route::preferred_via_for(b, net.and_then(|n| b.net(n))));
-        spec.map_or((600_000, 300_000), |v| (v.diameter, v.hole))
+        let size = spec.map_or((600_000, 300_000), |v| (v.diameter, v.hole));
+        *self.opts.via_rule.borrow_mut() = Some((key, size));
+        size
+    }
+
+    /// The net under the pointer as the canvas last found it. Cheap enough for every frame, where
+    /// `via_net_at` goes through the whole board.
+    pub(super) fn via_hover_net(&self) -> Option<String> {
+        self.hover_net.clone().filter(|n| n != "No Net")
     }
 
     /// The net the Via tool sees under `at`: the pointer's net, else the one net the point is on.
     pub(super) fn via_net_at(&self, board: usize, at: Point) -> Option<String> {
-        if let Some(n) = self.hover_net.as_deref().filter(|n| *n != "No Net") {
-            return Some(n.to_string());
+        if let Some(n) = self.via_hover_net() {
+            return Some(n);
         }
         let b = self.session.project.boards.get(board)?;
         match &coppercraft_engine::commands::via_net::touching_nets(b, at, 0)[..] {
@@ -183,7 +199,7 @@ impl Shell {
     pub(super) fn via_pick_popup(&mut self, ctx: &egui::Context, p: &egui::Painter, xf: &crate::view::Xf) {
         let (Some(v), Some((rows, sel))) = (self.align.via.as_ref(), self.via_pick_rows()) else { return };
         let c = xf.p(v.at);
-        let net = self.via_net_at(v.board, v.at);
+        let net = self.via_hover_net();
         let d = self.via_size(v.board, net.as_deref()).0;
         p.circle_stroke(c, xf.len(d / 2).max(3.0), egui::Stroke::new(1.5, crate::view::on_board(Color32::WHITE)));
         let mut chosen = None;

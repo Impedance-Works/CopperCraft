@@ -225,7 +225,7 @@ impl Shell {
             }
             Tool::Via => {
                 let board = self.board_index().unwrap_or(0);
-                let net = self.via_net_at(board, at);
+                let net = self.via_hover_net();
                 let (d, h) = self.via_size(board, net.as_deref());
                 p.circle_filled(c, xf.len(d / 2).max(2.0), view::palette().metal());
                 p.circle_filled(c, xf.len(h / 2).max(1.0), view::palette().hole());
@@ -346,7 +346,7 @@ impl Shell {
                     self.via_sync_board(b);
                 }
                 let board = self.board_index().unwrap_or(0);
-                let net = self.opts.pointer.and_then(|at| self.via_net_at(board, at));
+                let net = self.via_hover_net();
                 let (rd, rh) = self.via_size(board, net.as_deref());
                 let shown = |text: &str, rule: Coord| if text.trim().is_empty() { super::super::panels::len_text(rule, mm) } else { text.to_string() };
                 let mut diameter = shown(&self.opts.via_diameter, rd);
