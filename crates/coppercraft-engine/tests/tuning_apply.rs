@@ -795,3 +795,67 @@ fn cancelling_during_a_fix_all_rule_check_restores_the_board() {
         assert_eq!((s.edits, s.undo.len()), (edits, undo), "{stop_on}: cancelling the inter rule check adds no edit or undo step");
     }
 }
+
+#[test]
+fn cancelling_during_a_single_apply_rule_check_restores_the_board() {
+    use coppercraft_model::progress;
+    use std::sync::{Arc, Mutex};
+    let cancelling = |s: &mut Session, params: Value, stop_on: &str| {
+        let heard = Arc::new(Mutex::new(vec![]));
+        let to = heard.clone();
+        let want = stop_on.to_string();
+        let stop: progress::Sink = Arc::new(move |step, done, total| {
+            to.lock().unwrap().push((step.to_string(), done, total));
+            !step.contains(&want)
+        });
+        let e = progress::watch(stop, || s.run("pcb.tuning.apply", params)).unwrap_err().to_string();
+        assert!(e.contains("cancelled"), "{e}");
+        let heard = heard.lock().unwrap();
+        assert!(heard.iter().any(|h| h.0.contains(&stop_on)), "the rule check reports progress: {heard:?}");
+    };
+    for stop_on in [
+        "checking design rules before tuning",
+        "checked design rules before tuning",
+        "checking design rules after tuning",
+        "checked design rules after tuning",
+    ] {
+        let mut s = session();
+        bend(&mut s);
+        let sug = suggestion(&s);
+        let before = s.project.clone();
+        let (edits, undo, redo, dirty, selection) = (s.edits, s.undo.len(), s.redo.len(), s.dirty, s.selection.clone());
+        cancelling(&mut s, ask(&identity(&sug)), stop_on);
+        assert_eq!(s.project, before, "{stop_on}: cancelling intra single apply restores the board");
+        assert_eq!((s.edits, s.undo.len(), s.redo.len(), s.dirty), (edits, undo, redo, dirty), "{stop_on}: cancelling intra single apply adds no edit or undo step");
+        assert_eq!(s.selection, selection, "{stop_on}: selection unchanged");
+
+        let (mut s, suggestion) = inter_pair_with_target();
+        let before = s.project.clone();
+        let (edits, undo, redo, dirty, selection) = (s.edits, s.undo.len(), s.redo.len(), s.dirty, s.selection.clone());
+        cancelling(&mut s, json!({"board": 0, "mode": "inter", "suggestion": suggestion}), stop_on);
+        assert_eq!(s.project, before, "{stop_on}: cancelling inter single apply restores the board");
+        assert_eq!((s.edits, s.undo.len(), s.redo.len(), s.dirty), (edits, undo, redo, dirty), "{stop_on}: cancelling inter single apply adds no edit or undo step");
+        assert_eq!(s.selection, selection, "{stop_on}: selection unchanged");
+    }
+}
+
+#[test]
+fn cancelling_suggest_inside_an_apply_is_reported_as_cancelled() {
+    use coppercraft_model::progress;
+    use std::sync::Arc;
+    let stop: progress::Sink = Arc::new(|step, _, _| !step.contains("Suggesting length tuning"));
+    let (mut s, suggestion) = inter_pair_with_target();
+    let before = s.project.clone();
+    let (edits, undo) = (s.edits, s.undo.len());
+    let e = progress::watch(stop.clone(), || s.run("pcb.tuning.apply", json!({"board": 0, "mode": "inter", "suggestion": suggestion}))).unwrap_err().to_string();
+    assert_eq!(e, "cancelled", "single inter apply reports Cancel, not a stale suggestion");
+    assert_eq!(s.project, before, "cancelling during the suggestion report restores the board");
+    assert_eq!((s.edits, s.undo.len()), (edits, undo), "cancelling during the suggestion report adds no edit or undo step");
+    let mut s = inter_three_pairs();
+    let before = s.project.clone();
+    let (edits, undo) = (s.edits, s.undo.len());
+    let e = progress::watch(stop, || s.run("pcb.tuning.apply", json!({"board": 0, "mode": "inter", "group": "Bus", "all": true}))).unwrap_err().to_string();
+    assert_eq!(e, "cancelled", "inter Fix All reports Cancel, not a malformed or failed group");
+    assert_eq!(s.project, before, "cancelling during a Fix All report restores the board");
+    assert_eq!((s.edits, s.undo.len()), (edits, undo), "cancelling during a Fix All report adds no edit or undo step");
+}

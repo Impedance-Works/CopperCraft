@@ -121,7 +121,10 @@ cmd!(EXPORT_ALTIUM, "export.altium", "Altium Project", "Write the design back as
         }
         .map_err(|e| match e {
             Refusal::Altium(coppercraft_altium_import::Error::Kept(at)) => refuse(&at),
-            Refusal::Altium(e) => Error::Refused(format!("could not write the Altium files: {e}")),
+            Refusal::Altium(e) => {
+                let copy = backup.as_ref().map(|at| format!(". The files as they were are in {}", at.display())).unwrap_or_default();
+                Error::Refused(format!("could not write the Altium files: {e}{copy}"))
+            }
             Refusal::Newer(e) => e,
         })?;
         drop(hold);

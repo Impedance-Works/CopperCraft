@@ -331,7 +331,7 @@ fn entries(dir: &std::path::Path, ext: &str) -> Vec<std::path::PathBuf> {
     v
 }
 
-cmd!(LIB_IMPORT_KICAD, "library.import.kicad", "Import KiCad Library", "Turn KiCad symbol libraries (`symbols`: a `.kicad_sym` file, a list of them, or a folder of them such as KiCad's SharedSupport/symbols) and footprint libraries (`footprints`: `.pretty` folders, or a folder of them such as SharedSupport/footprints) into parts, added to the library file `out` (a .cclib; default: the project's own library, where library.search finds them). Each symbol is paired with the footprint named in its Footprint property; for symbols that name none (Device:R) pass `footprint`, such as \"R_0603_1608Metric\". Multi-unit symbols, pin types, graphics, every pad shape (roundrect and custom too), courtyard, silk, fab and the 3D model reference come across. `only` limits it to named symbols. Parts come in Unverified with their source recorded; check them against the datasheet before library.verify. Power symbols and symbols with no usable footprint are listed in `skipped` with the reason. `warnings` names each part and what of its KiCad files has no equivalent here (the first 100; `warnings_count` is how many there are). A symbol or footprint file over 1 GB is refused before it is read, naming the file, its size and the limit. To bind one symbol to one chosen footprint use part.create.", edits: false, effect: Files,
+cmd!(LIB_IMPORT_KICAD, "library.import.kicad", "Import KiCad Library", "Turn KiCad symbol libraries (`symbols`: a `.kicad_sym` file, a list of them, or a folder of them such as KiCad's SharedSupport/symbols) and footprint libraries (`footprints`: `.pretty` folders, or a folder of them such as SharedSupport/footprints) into parts, added to the library file `out` (a .cclib; default: the project's own library, where library.search finds them). Each symbol is paired with the footprint named in its Footprint property; for symbols that name none (Device:R) pass `footprint`, such as \"R_0603_1608Metric\". Multi-unit symbols, pin types, graphics, every pad shape (roundrect and custom too), courtyard, silk, fab and the 3D model reference come across. `only` limits it to named symbols. Parts come in Unverified with their source recorded; check them against the datasheet before library.verify. Power symbols and symbols with no usable footprint are listed in `skipped` with the reason. `warnings` names each part and what of its KiCad files has no equivalent here (the first 100; `warnings_count` is how many there are). A symbol or footprint file over 1 GB is refused before it is read, naming the file, its size and the limit; a symbol whose footprint file is too large is skipped with that reason, and the import is refused with it when no part comes in. To bind one symbol to one chosen footprint use part.create.", edits: false, effect: Files,
     example: json!({"symbols": "/path/to/Device.kicad_sym", "footprints": ["/path/to/Resistor_SMD.pretty"], "only": ["R"], "footprint": "R_0603_1608Metric"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -1066,6 +1066,29 @@ mod tests {
         let e = s.run("part.create", json!({"symbol": format!("{}:R", symbols.display()), "footprint": "RES-0603"})).unwrap_err().to_string();
         assert!(e.contains("Big.kicad_sym") && e.contains("limit") && e.contains("import again"), "{e}");
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn kicad_footprint_files_over_the_limit_are_refused_before_reading() {
+        let root = dir("kicad-large-footprint");
+        let (syms, pretty) = (root.join("Fix.kicad_sym"), root.join("Fix.pretty"));
+        std::fs::create_dir_all(&pretty).unwrap();
+        std::fs::write(&syms, SYM).unwrap();
+        let big = pretty.join("Big.kicad_mod");
+        let file = std::fs::File::create(&big).unwrap();
+        file.set_len((1u64 << 30) + 1).unwrap();
+        drop(file);
+        let mut s = crate::session();
+        let out = root.join("x.cclib");
+        let e = s.run("library.import.kicad", json!({"symbols": &syms, "footprints": &pretty, "footprint": "Big", "out": &out})).unwrap_err().to_string();
+        assert!(e.contains("Big.kicad_mod") && e.contains("limit") && e.contains("import again"), "{e}");
+        assert!(!out.exists(), "a refused import writes no library");
+        let e = s.run("part.create", json!({"symbol": format!("{}:R", syms.display()), "footprint": &big, "out": &out})).unwrap_err().to_string();
+        assert!(e.contains("Big.kicad_mod") && e.contains("limit") && e.contains("import again"), "{e}");
+        let e = s.run("part.create", json!({"symbol": "RES-0603", "footprint": &big, "out": &out})).unwrap_err().to_string();
+        assert!(e.contains("Big.kicad_mod") && e.contains("limit") && e.contains("import again"), "{e}");
+        assert!(!out.exists());
+        std::fs::remove_dir_all(root).ok();
     }
 
     const SYM: &str = r##"(kicad_symbol_lib (version 20241209)

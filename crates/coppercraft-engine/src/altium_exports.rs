@@ -132,16 +132,19 @@ fn newest(all: &mut Vec<Export>) {
 }
 
 /// Take the exports beside the project in `dir` into `store`: others who have the project made
-/// them. All that are known now, also when they could not be written there.
-pub fn adopt(link: &AltiumLink, store: &Path, dir: &Path) -> Vec<Export> {
+/// them. What to say when they could not be written there: without them there, a reload does not know
+/// what the others made.
+pub fn adopt(link: &AltiumLink, store: &Path, dir: &Path) -> Option<String> {
     let own = key(&link.files);
-    merge(link, store, &beside(dir, |of| of == own))
+    let e = merge(link, store, &beside(dir, |of| of == own)).1.err()?;
+    Some(format!("what others exported from these Altium files could not be kept on this computer ({e}): an object made there and then moved in Altium may be there twice when the files are loaded again. Free some space on the disk (or check that {} can be written to), then open the project again", link.folder(store).display()))
 }
 
-fn merge(link: &AltiumLink, store: &Path, there: &[(PathBuf, Export)]) -> Vec<Export> {
+/// All that are known now, and whether `store` has them.
+fn merge(link: &AltiumLink, store: &Path, there: &[(PathBuf, Export)]) -> (Vec<Export>, Result<(), String>) {
     let was = stored(link, store);
     if !link.folder(store).is_dir() {
-        return was;
+        return (was, Ok(()));
     }
     let mut all = was.clone();
     for (_, e) in there {
@@ -152,10 +155,8 @@ fn merge(link: &AltiumLink, store: &Path, there: &[(PathBuf, Export)]) -> Vec<Ex
     }
     newest(&mut all);
     let marks = |v: &[Export]| v.iter().map(|e| (e.files.clone(), e.at, e.taken)).collect::<Vec<_>>();
-    if marks(&all) != marks(&was) {
-        let _ = save(link, store, &all);
-    }
-    all
+    let saved = if marks(&all) != marks(&was) { save(link, store, &all) } else { Ok(()) };
+    (all, saved)
 }
 
 /// Put the exports in `store` beside the project in `dir`, for whoever gets the project. Without
@@ -167,7 +168,8 @@ pub fn share(link: &AltiumLink, store: &Path, dir: &Path) {
     }
     let own = key(&link.files);
     let there = beside(dir, |of| of == own);
-    let all = merge(link, store, &there);
+    // Beside the project is where they are put next, so a `store` that cannot take them is no loss here.
+    let all = merge(link, store, &there).0;
     for e in &all {
         let file = dir.join(DIR).join(name(&own, e));
         // What cannot be written there is asked about on the other computer.
