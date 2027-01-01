@@ -36,7 +36,7 @@ pub(crate) const PRESS: usize = 30 * MOVE;
 /// A click is one press as well: where a move had to stop looking, it looks this much further.
 pub(crate) const CLICK: usize = 5 * MOVE;
 const LAST: usize = MOVE / 4;
-/// And this much after each click, once, for the ways out of the pads.
+/// And this much before the first click, once, for the ways out of the pads.
 pub(crate) const ASIDE: usize = 3 * MOVE;
 /// How many clicks back a stuck pair tries again from.
 const BACK: usize = 3;
@@ -249,8 +249,9 @@ impl InteractivePair {
         let find = || Rc::new(leads(&Lane { sag: 0, ..self.lane(run, way.skip, way.walls) }, ends, gather, hard, toward, (self.turned(ends), None)));
         // Most clicks need this once, and every move after it. Were it part of the first move, it
         // would be cut short there, and on each move after that again. What is pushed away differs
-        // from move to move, so that is part of each.
-        let left = if way.stuck.is_empty() { self.aside.get() } else { 0 };
+        // from move to move, so that is part of each, and so are the ways into the last pads.
+        let first = self.undo.is_empty() && ends == self.st.run.ends;
+        let left = if first && way.stuck.is_empty() { self.aside.get() } else { 0 };
         let (l, cut) = if left > 0 {
             let (l, cost) = self.r.ix.aside(left, find);
             self.aside.set(left.saturating_sub(cost));
@@ -308,8 +309,12 @@ impl InteractivePair {
         let mut tried: Vec<(Option<Lead>, Option<Lead>)> = vec![];
         'ways: for hard in [false, true] {
             let at = |ends, toward: Option<Toward>| [Some(self.leads(run, ends, way, (gather, hard), None)), toward.map(|t| self.leads(run, ends, way, (gather, false), Some(t)))];
-            let outs = run.centre.is_empty().then(|| at(run.ends, out_to));
             let ins = if let Goal::Ends(e) = goal { Some(at(e, Toward::of(e, from, true))) } else { None };
+            // No way in: then no way out is worth looking for.
+            if ins.as_ref().is_some_and(|l| l.iter().flatten().all(|l| l.is_empty())) {
+                continue;
+            }
+            let outs = run.centre.is_empty().then(|| at(run.ends, out_to));
             let mut ways: VecDeque<_> = self.ways(run, outs.as_ref(), ins.as_ref(), target).into_iter().take(TRIES).collect();
             // Instead of a way that runs to one side and back: straight to the pointer, where the
             // pair can come together in front of it. Looked for when it is wanted.

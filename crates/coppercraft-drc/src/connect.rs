@@ -1,9 +1,11 @@
 //! PolygonConnect: a pad or via on a pour's net must join the poured copper the way the rule
 //! says. The check reads the stored fill, so it never pours. A relief connect asks for its
 //! entries (thermal spokes) of at least the conductor width across the air gap; a pad whose
-//! fill has fewer is thermally starved or hard to solder, and Altium reports it. A hole on an
-//! internal plane is measured against its PlaneConnect rule instead, whose relief starts further
-//! out, and is starved when less than half its spokes are left, as Altium's planes are.
+//! fill has fewer is thermally starved or hard to solder, and Altium reports it. A track, arc,
+//! via or region of the net that leaves the pad and reaches the pour or other copper of the net
+//! is an entry too, as wide as it is. A hole on an internal plane is measured against its
+//! PlaneConnect rule instead, whose relief starts further out, and is starved when less than
+//! half its spokes are left, as Altium's planes are.
 
 use super::*;
 use coppercraft_model::rules::values::{self, Joins};
@@ -77,7 +79,120 @@ fn spokes_at_least(inside: &[bool], step: f64, width: Coord) -> usize {
     good
 }
 
+/// Whether `geo` has copper outside the pad: a track wholly on the pad is no entry.
+fn leaves_pad(geo: &Geo, pad: &Geo) -> bool {
+    let out = |p: Point| !pad.reaches(p);
+    if geo.segs.iter().any(|&(a, b)| out(a) || out(b)) || geo.rings.iter().any(|r| r.iter().any(|&p| out(p))) {
+        return true;
+    }
+    if geo.r > 0.0 {
+        for &(a, b) in &geo.segs {
+            let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+            let len = dx.hypot(dy);
+            let (ux, uy) = if len > 0.0 { (-dy / len, dx / len) } else { (1.0, 0.0) };
+            for p in [a, b] {
+                for s in [-1.0, 1.0] {
+                    let q = pt((p.x as f64 + s * ux * geo.r).round() as Coord, (p.y as f64 + s * uy * geo.r).round() as Coord);
+                    if out(q) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// How wide a copper piece counts as: a track's or via's width, a region's narrower side.
+fn entry_width(o: &Obj, kind: ObjectKind) -> Coord {
+    match kind {
+        ObjectKind::Track | ObjectKind::Arc | ObjectKind::Via => (o.geo.r * 2.0).round() as Coord,
+        _ => o.geo.bbox.width().min(o.geo.bbox.height()),
+    }
+}
+
+/// The stretches of a track's or arc's centre line more than `gap` from the pad. None for other shapes.
+fn beyond(geo: &Geo, pad: &Geo, gap: f64) -> Option<Geo> {
+    if !geo.rings.is_empty() {
+        return None;
+    }
+    let mut out = geo.clone();
+    out.segs.clear();
+    for &(a, b) in &geo.segs {
+        let on = |t: f64| pt(a.x + ((b.x - a.x) as f64 * t).round() as Coord, a.y + ((b.y - a.y) as f64 * t).round() as Coord);
+        let away = |t: f64| distance(&Geo::capsule(on(t), on(t), 0), pad).0;
+        // The distance to a pad falls and then rises along a line: find where it is least.
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..40 {
+            let (m, n) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+            if away(m) <= away(n) { hi = n } else { lo = m }
+        }
+        let near = (lo + hi) / 2.0;
+        if away(near) > gap {
+            out.segs.push((a, b));
+            continue;
+        }
+        for (end, p) in [(0.0, a), (1.0, b)] {
+            if away(end) > gap {
+                let (mut out_t, mut in_t) = (end, near);
+                for _ in 0..40 {
+                    let m = (out_t + in_t) / 2.0;
+                    if away(m) > gap { out_t = m } else { in_t = m }
+                }
+                out.segs.push((p, on(out_t)));
+            }
+        }
+    }
+    Some(out)
+}
+
 impl Ctx<'_> {
+    /// Copper of the pad's net that joins it to the pour or other copper of the net: each track,
+    /// arc, via or region touching the pad that leaves it, and from which a pad, via or poured
+    /// copper can be reached without the pad, counts as many entries as it is spokes wide. The
+    /// pour counts only past the relief's air gap, which ends `gap` from the pad: its spokes run to
+    /// the middle of the pad, so every track on the pad touches them there.
+    fn connecting_entries(&self, pad: &Obj, pos: usize, spoke_width: Coord, gap: Coord) -> usize {
+        let Some(net) = pad.net else { return 0 };
+        let of_net: Vec<&Obj> = self.objs.iter().filter(|o| o.net == Some(net) && o.owner != pad.owner).collect();
+        let kind = |o: &Obj| self.infos[o.info].kind;
+        let touching = |o: &Obj| {
+            let near = o.geo.bbox.inflate(TOUCH as Coord);
+            of_net.iter().copied().filter(|q| q.layer == o.layer && near.intersects(&q.geo.bbox) && geom::touches(&o.geo, &q.geo, TOUCH)).collect::<Vec<_>>()
+        };
+        // What is left of a blocked spoke is no pour.
+        let around = pad.geo.bbox.inflate(gap + spoke_width);
+        let joins = |at: &Obj, q: &Obj| {
+            kind(q) != ObjectKind::Polygon || q.layer != pos
+                || !(around.contains(q.geo.bbox.min) && around.contains(q.geo.bbox.max))
+                    && beyond(&at.geo, &pad.geo, (gap as f64 - at.geo.r).max(0.0)).is_none_or(|g| !g.segs.is_empty() && geom::touches(&g, &q.geo, TOUCH))
+        };
+        let mut entries: HashMap<usize, usize> = HashMap::new();
+        for o in &of_net {
+            let wide = (entry_width(o, kind(o)) / spoke_width.max(1)) as usize;
+            let counts = matches!(kind(o), ObjectKind::Track | ObjectKind::Arc | ObjectKind::Fill | ObjectKind::Region | ObjectKind::Via);
+            if o.layer != pos || !counts || wide == 0 || entries.contains_key(&o.owner) || !o.geo.bbox.inflate(TOUCH as Coord).intersects(&pad.geo.bbox)
+                || !geom::touches(&o.geo, &pad.geo, TOUCH) || kind(o) != ObjectKind::Via && !leaves_pad(&o.geo, &pad.geo) {
+                continue;
+            }
+            // A via goes on from any layer. The way ends at the first thing that is no track.
+            let mut ways: Vec<&Obj> = of_net.iter().copied().filter(|q| q.owner == o.owner).collect();
+            let mut seen = HashSet::from([o.owner]);
+            'way: while let Some(at) = ways.pop() {
+                for q in touching(at) {
+                    if !seen.contains(&q.owner) && joins(at, q) && seen.insert(q.owner) {
+                        if !matches!(kind(q), ObjectKind::Track | ObjectKind::Arc) {
+                            entries.insert(o.owner, wide);
+                            break 'way;
+                        }
+                        ways.push(q);
+                    }
+                }
+            }
+        }
+        entries.into_values().sum()
+    }
+
     /// How many of a pad's spoke directions run into another pad of its footprint, or the
     /// `clearance` the pour keeps to it.
     fn spokes_blocked_by_footprint(&self, pad: &Obj, spokes: u8, angle: f64, width: Coord, air_gap: Coord, clearance: impl Fn(&Obj) -> Coord) -> usize {
@@ -171,20 +286,24 @@ impl Ctx<'_> {
                 if least.is_some() && (good == 0 || good + self.objs.iter().filter(routed).count() >= asked) {
                     continue;
                 }
+                let total = good + if least.is_none() { self.connecting_entries(o, pos, conductor_width, start + air_gap) } else { 0 };
+                if total >= asked || plane && 2 * total >= asked {
+                    continue;
+                }
                 // A spoke the pad's own footprint is in the way of cannot be had; anything else
                 // can be moved. One spoke at least is always asked for. KiCad makes no such allowance.
                 let gap = |o: &Obj| s.clearance.max(world::copper_clearance(self.rules, &me, &self.infos[o.info]));
                 let blocked = if plane || least.is_some() { 0 } else { self.spokes_blocked_by_footprint(o, spokes, angle, conductor_width, air_gap, gap) };
-                if good >= asked.min((spokes as usize).saturating_sub(blocked)).max(1) {
+                if total >= asked.min((spokes as usize).saturating_sub(blocked)).max(1) {
                     continue;
                 }
                 let net_name = info.net.clone().unwrap_or_default();
                 let pour_name = if p.name.is_empty() { item.id.0.to_string() } else { format!("{:?}", p.name) };
                 let rule = rule.map_or("PlaneConnect (Altium's default)".to_string(), |r| label(r, ""));
                 let message = if inside.iter().all(|&b| b) {
-                    format!("{rule}: {} on {net_name} joins pour {pour_name} directly; the rule asks for {spokes} thermal spokes", o.key)
+                    format!("{rule}: {} on net {net_name} joins pour {pour_name} directly; the rule asks for {spokes} thermal spokes", o.key)
                 } else {
-                    format!("{rule}: {} on {net_name} joins pour {pour_name} with {good} thermal spoke(s) of at least {}, the rule asks for {asked}; clear room around the pad, or relax the rule's entries",
+                    format!("{rule}: {} on net {net_name} joins pour {pour_name} with {good} thermal spoke(s) of at least {}, the rule asks for {asked}; move the copper that blocks a spoke, add a track to the pad, connect it solid, or relax the rule's Conductors",
                         o.key, mm_str(conductor_width))
                 };
                 found.push(Violation { kind: Kind::PolygonConnect, message, at, items: vec![o.key.clone(), ItemRef::Item(item.id)] });
@@ -341,6 +460,62 @@ mod tests {
         assert!(connects(&b)[0].message.contains("with 0 thermal"), "{:?}", connects(&b));
     }
 
+    fn wire(id: u64, net: u32, a: (f64, f64), z: (f64, f64), width: f64) -> Item {
+        Item { id: Id(id), origin: None, net: Some(NetId(net)), kind: pcb::Kind::Track { layer: Layer::Copper(0), a: pt(mm(a.0), mm(a.1)), b: pt(mm(z.0), mm(z.1)), width: mm(width) } }
+    }
+
+    /// A track of the net from the pad to the pour is another entry, as wide as it is.
+    #[test]
+    fn a_track_of_the_net_counts_as_a_spoke_by_its_width() {
+        let mut b = board();
+        b.items.push(wire(3, 1, (7.0, 10.8), (13.0, 10.8), 0.25).into());
+        coppercraft_pour::repour_all(&mut b).unwrap();
+        let v = connects(&b);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].message.contains("3 thermal spoke(s)") && v[0].message.contains("asks for 4"), "{}", v[0].message);
+        assert!(v[0].message.contains("Conductors"), "{}", v[0].message);
+        b.items.push(wire(4, 0, (10.0, 10.0), (10.0, 7.0), 0.3).into());
+        assert!(connects(&b).is_empty(), "{:?}", connects(&b));
+
+        // Two spokes need a track two spokes wide; one thinner than a spoke counts for none.
+        let mut b = board();
+        for (id, y) in [(3, 10.8), (4, 9.2)] {
+            b.items.push(wire(id, 1, (7.0, y), (13.0, y), 0.25).into());
+        }
+        coppercraft_pour::repour_all(&mut b).unwrap();
+        assert_eq!(connects(&b).len(), 1, "{:?}", connects(&b));
+        b.items.push(wire(5, 0, (10.0, 10.0), (10.0, 7.0), 0.6).into());
+        assert!(connects(&b).is_empty(), "{:?}", connects(&b));
+        b.items.pop();
+        b.items.push(wire(5, 0, (10.0, 10.0), (10.0, 7.0), 0.2).into());
+        let v = connects(&b);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].message.contains("2 thermal spoke(s)"), "{}", v[0].message);
+    }
+
+    /// A track that leaves the pad into the gap but reaches no copper is no entry.
+    #[test]
+    fn a_track_that_ends_in_nothing_is_not_an_entry() {
+        let mut b = board();
+        b.items.push(wire(3, 1, (7.0, 10.8), (13.0, 10.8), 0.25).into());
+        coppercraft_pour::repour_all(&mut b).unwrap();
+        b.items.push(wire(4, 0, (10.0, 10.2), (10.0, 10.5), 0.3).into());
+        let v = connects(&b);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].message.contains("3 thermal spoke(s)"), "{}", v[0].message);
+
+        // Nor is one that only reaches what is left of the blocked spoke.
+        let mut b = board();
+        b.items.push(wire(3, 1, (7.0, 11.05), (13.0, 11.05), 0.25).into());
+        coppercraft_pour::repour_all(&mut b).unwrap();
+        b.items.push(wire(4, 0, (10.0, 10.0), (10.0, 10.65), 0.3).into());
+        let v = connects(&b);
+        assert!(v.len() == 1 && v[0].message.contains("3 thermal spoke(s)"), "{v:?}");
+        // One that goes on round the blocking track to the pour is.
+        b.items.push(wire(5, 0, (10.0, 10.0), (11.5, 8.5), 0.3).into());
+        assert!(connects(&b).is_empty(), "{:?}", connects(&b));
+    }
+
     /// Turns the pad into part `U1`: pad 1 on the pour's net, and pads of net B at `others`,
     /// 0.4 mm clear of it.
     fn part(b: &mut Board, others: &[(f64, f64)]) {
@@ -486,5 +661,24 @@ mod tests {
         b.items.push(split.into());
         coppercraft_pour::repour_all(&mut b).unwrap();
         assert!(connects(&b).is_empty(), "{:?}", connects(&b));
+    }
+
+    #[test]
+    fn a_starved_relief_names_its_net_once() {
+        let mut b = board();
+        b.nets[0].name = "GND".into();
+        let pcb::Kind::Pad(pad) = &mut b.items[1].kind else { unreachable!() };
+        pad.shape = PadShape::Rect;
+        pad.size = pt(mm(2.0), mm(2.0));
+        pad.angle = 45.0;
+        let outline = coppercraft_model::outline::oriented_box(pad.at, pad.size.x, pad.size.y, pad.angle);
+        let gap = coppercraft_pour::offset_pad_border(&outline, 254_000);
+        let pcb::Kind::Pour(pour) = &mut b.items[0].kind else { unreachable!() };
+        pour.fill = vec![Polygon { outline: pour.outline.clone(), holes: vec![gap] }].into();
+        let v = connects(&b);
+        assert_eq!(v.len(), 1, "{v:?}");
+        let msg = &v[0].message;
+        assert!(msg.contains("on net GND") && !msg.contains("net GND on GND"), "{msg}");
+        assert_eq!(msg.matches("GND").count(), 1, "{msg}");
     }
 }

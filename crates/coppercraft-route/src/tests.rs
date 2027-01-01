@@ -421,7 +421,7 @@ fn keepout_restrictions_keep_tracks_and_vias_out() {
     b.keepout_kinds.clear();
     let mut r = route(&b, Mode::Stop);
     r.move_to(p(12.0, 10.0));
-    assert!(r.switch_layer().unwrap_err().contains("no room for a via"), "a keepout for everything keeps vias out");
+    assert_eq!(r.switch_layer().unwrap_err(), "no room for a via here: too close to a keepout");
 }
 
 /// A placed footprint keeps its library's item ids, which a board keepout may also have.

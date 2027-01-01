@@ -364,12 +364,14 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         ] }),
         "pcb.drc.waive" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),
-            p("violation", Kind::Any, true, "A violation from pcb.drc, with its kind, items and message."),
-            p("reason", Kind::Text, false, "Reason the violation is acceptable; needed to waive."),
+            p("violation", Kind::Any, false, "A violation from pcb.drc, with its kind, items and message, or a list of them."),
+            p("violations", Kind::Any, false, "A list of violations from pcb.drc, with their kind, items and message."),
+            p("reason", Kind::Text, false, "Reason the violations are acceptable; needed to waive."),
         ] }),
         "pcb.drc.unwaive" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),
-            p("violation", Kind::Any, false, "A violation from pcb.drc to unwaive; default remove every waiver."),
+            p("violation", Kind::Any, false, "A violation from pcb.drc, or a list of them, to unwaive; default remove every waiver."),
+            p("violations", Kind::Any, false, "A list of violations from pcb.drc to unwaive; default remove every waiver."),
         ] }),
         "pcb.panel.new" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),
