@@ -77,8 +77,8 @@ pub(super) struct Followed {
 /// After an update gave the pads new nets: move the copper of each net whose pads (`was`, before)
 /// all went to one other net along with them, and rename the net in the board's classes, pairs
 /// and rules when nothing else is on the other net. All nets move at once, so two may swap.
-/// Warns of copper and constraints left behind: the pads split between several nets, joined a
-/// net in use, or went with their parts while other parts took over the net.
+/// Warns of copper and constraints left behind: the pads split between several nets or went to
+/// no net, joined a net in use, or went with their parts while other parts took over the net.
 pub(super) fn follow_pads(b: &mut pcb::Board, was: &PadNets) -> Followed {
     let copper_net = |i: &pcb::Item| match &i.kind {
         pcb::Kind::Pour(p) => p.net.or(i.net),
@@ -119,10 +119,11 @@ pub(super) fn follow_pads(b: &mut pcb::Board, was: &PadNets) -> Followed {
             } else if !on.is_empty() {
                 warnings.push(format!("the pads of net {} joined those of other nets on {}{}", name(n), name(m), still(&name(n))));
             }
-        } else if dests.iter().flatten().any(|m| *m != n) && (items > 0 || !on.is_empty() && !dests.contains(&Some(n))) {
+        } else if dests.iter().any(|m| *m != Some(n)) && (items > 0 || !on.is_empty() && !dests.contains(&Some(n))) {
             let all: Vec<String> = dests.iter().map(|d| d.map_or("no net".into(), name)).collect();
+            let dest = if dests.len() == 1 { format!("are now on {}", all.join(", ")) } else { format!("are now on several nets ({})", all.join(", ")) };
             let copper = if items > 0 { format!(", so its tracks, vias and pours were left on {}: check them, and put each on its net with pcb.set_net", name(n)) } else { String::new() };
-            warnings.push(format!("the pads of net {} are now on several nets ({}){copper}{}", name(n), all.join(", "), still(&name(n))));
+            warnings.push(format!("the pads of net {} {dest}{copper}{}", name(n), still(&name(n))));
         } else if items > 0 && dests.is_empty() && now.values().any(|d| d.contains(&Some(n))) {
             warnings.push(format!("the parts that were on net {} were removed and other parts are on a net of that name now, but the tracks, vias and pours of the removed ones are still there: delete them{}", name(n), still("it")));
         }

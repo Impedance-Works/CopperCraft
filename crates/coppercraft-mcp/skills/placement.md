@@ -11,7 +11,7 @@ A part renamed or re-annotated on the schematic is not one of those: its footpri
 its routing, and takes the new name (`renamed`).
 When a net is renamed its tracks, vias and pours follow the pads (`copper_moved`), and so do the
 net classes, differential pairs and `InNet('...')` rules made on the board (`constraints_renamed`).
-Read `warnings`. They name nets whose copper was left because the pads split between several nets
+Read `warnings`. They name nets whose copper was left because the pads split between several nets or went to no net
 (use `pcb.set_net`), and placed parts that still have another footprint than the schematic's part.
 They name symbol pins with no pad of that number on the board (`J1 has pins with no pad on the board`):
 those are not connected, though the schematic shows a wire. This happens when the library part's pins were

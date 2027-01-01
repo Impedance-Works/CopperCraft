@@ -678,6 +678,32 @@ fn copper_of_a_net_that_splits_stays_and_is_named() {
 }
 
 #[test]
+fn copper_of_a_net_whose_pads_left_it_is_named() {
+    // Every pad leaves the net, so the schematic no longer has it.
+    let (mut s, [a, _]) = two_nets();
+    update(&mut s);
+    let ids = copper(&mut s, "A", 10);
+    delete(&mut s, &a);
+    let r = update(&mut s);
+    assert_eq!(copper_nets(&s, &ids), ["A"], "{r}");
+    let w = warnings(&r);
+    assert!(w.len() == 1 && ["net A are now on no net", "tracks, vias and pours were left on A", "pcb.set_net"].iter().all(|t| w[0].contains(t)) && !w[0].contains("several nets"), "{w:?}");
+    assert_eq!(warnings(&update(&mut s)), [""; 0]);
+
+    // One pad stays on the net and another goes to no net.
+    let (mut s, [a, _]) = two_nets();
+    update(&mut s);
+    let ids = copper(&mut s, "A", 10);
+    delete(&mut s, &a);
+    wire(&mut s, 0, &[(2200, 2000), (2400, 2000)]);
+    label(&mut s, 2300, 2000, "A");
+    let r = update(&mut s);
+    assert_eq!((pad_net(&s, "R1", "2"), copper_nets(&s, &ids)), ("A".into(), vec!["A".to_string()]), "{r}");
+    let w = warnings(&r);
+    assert!(w.len() == 1 && ["net A ", "no net", "tracks, vias and pours were left on A", "pcb.set_net"].iter().all(|t| w[0].contains(t)), "{w:?}");
+}
+
+#[test]
 fn copper_of_a_deleted_channel_is_named_when_another_takes_its_net() {
     let (mut s, ids) = two_copies();
     update(&mut s);
