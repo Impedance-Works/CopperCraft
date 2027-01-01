@@ -520,7 +520,8 @@ fn an_unnamed_pad_keeps_its_clearance_and_zone_connection() {
         let back = coppercraft_model::file::read_board(&text).unwrap();
         assert_eq!((&back.pad_classes, &back.rules), (&b.pad_classes, &b.rules));
     }
-    let out = dir.join("saved");
+    let apart = temp_dir("unnamed-pad-saved");
+    let out = apart.join("saved");
     let saved = coppercraft_kicad::save::save_into(&imported.project, &pro, &imported.read, &out).unwrap();
     assert!(saved.unwritten.is_empty(), "{:?}", saved.unwritten);
     let text = std::fs::read_to_string(out.join("b.kicad_pcb")).unwrap();
