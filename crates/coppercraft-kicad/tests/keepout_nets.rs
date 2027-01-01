@@ -132,3 +132,39 @@ fn kicad_lets_the_allowed_net_in_the_keepout_and_keeps_the_other_out() {
     let forbidden = kicad_not_allowed(&cli, &one_track(NetId(1)), "keepout-forbidden");
     assert!(!forbidden.is_empty(), "SIG was allowed through the keepout");
 }
+
+/// A part's keepout can have the id of a board keepout (a footprint keeps its library's item ids),
+/// and copies of an imported part share their ids.
+#[test]
+fn a_shared_keepout_id_leaves_each_keepout_its_own_setting() {
+    let part = |id: u64, x: f64, keepout: pcb::Item| {
+        let footprint = pcb::Footprint { items: vec![keepout], ..Default::default() };
+        let placement = coppercraft_model::geom::BoardPlacement { at: pt(mm(x), 0), ..Default::default() };
+        pcb::Component { id: Id(id), origin: None, designator: format!("U{id}"), placement, footprint, params: vec![], unique_id: String::new(), locked: false, part: String::new() }
+    };
+    // Whether the board's keepout, then each part's, keeps tracks and vias out, as read back.
+    let read_back = |p: &Project, tag: &str| {
+        let dir = temp_dir(tag);
+        let files = coppercraft_kicad::write_project(p, &dir, "keepout").unwrap();
+        let back = coppercraft_kicad::project::import_project(&files.boards[0]).unwrap().project;
+        std::fs::remove_dir_all(dir).ok();
+        let b = &back.boards[0];
+        let takes = |i: &pcb::Item, of_part| [KeptOut::Track, KeptOut::Via].map(|k| pcb::keeps_out(b.kept_out(i, of_part), k));
+        let board: Vec<_> = b.items.iter().filter(|i| i.is_keepout()).map(|i| takes(i, false)).collect();
+        let parts: Vec<_> = b.components.iter().flat_map(|c| &c.footprint.items).filter(|i| i.is_keepout()).map(|i| takes(i, true)).collect();
+        (board, parts, back)
+    };
+    let vias = vec![KeepOutKinds { id: Id(7), kinds: vec![KeptOut::Via] }];
+    let mut p = project(vec![area(7, Layer::Copper(0), None, 5.0)], vias.clone());
+    p.boards[0].components.push(part(20, 20.0, area(7, Layer::Copper(0), None, 0.0)).into());
+    let (board, parts, _) = read_back(&p, "keepout-shared");
+    assert_eq!((board, parts), (vec![[false, true]], vec![[true, true]]));
+
+    // Two copies of an imported part, whose own kinds are recorded, both keep them.
+    let mut imported = area(7, Layer::Copper(0), None, 0.0);
+    imported.origin = Some(coppercraft_model::Origin { file: "a.kicad_pcb".into(), stream: "u".into(), index: 0 });
+    let mut p = project(vec![], vias);
+    p.boards[0].components = vec![part(20, 5.0, imported.clone()).into(), part(21, 20.0, imported).into()];
+    let (_, parts, _) = read_back(&p, "keepout-copies");
+    assert_eq!(parts, [[false, true], [false, true]]);
+}

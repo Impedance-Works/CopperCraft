@@ -735,10 +735,10 @@ impl<'a> Sides<'a> {
     }
 
     /// The copper kinds `it` keeps out, when it is a rule area.
-    pub fn kept(&self, now: bool, it: &Item) -> Option<Vec<KeptOut>> {
+    pub fn kept(&self, now: bool, it: &Item, of_part: bool) -> Option<Vec<KeptOut>> {
         let Kind::Region { kind, .. } = &it.kind else { return None };
         match kind {
-            RegionKind::KeepOut | RegionKind::Cutout => Some(self.lm(now).kept_out(it.id, *kind).to_vec()),
+            RegionKind::KeepOut | RegionKind::Cutout => Some(self.lm(now).kept_out(it, of_part, *kind).to_vec()),
             _ => None,
         }
     }
@@ -793,7 +793,7 @@ impl Writer for OnBoard<'_> {
     }
 
     fn kept(&self, now: bool, it: &Item) -> Option<Vec<KeptOut>> {
-        self.s.kept(now, it)
+        self.s.kept(now, it, false)
     }
 
     fn point(&self, p: Point) -> (f64, f64) {

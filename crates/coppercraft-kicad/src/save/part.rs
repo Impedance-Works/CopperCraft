@@ -55,7 +55,7 @@ impl Writer for OnPart<'_> {
     }
 
     fn kept(&self, now: bool, it: &Item) -> Option<Vec<KeptOut>> {
-        self.s.kept(now, it)
+        self.s.kept(now, it, true)
     }
 
     fn point(&self, p: Point) -> (f64, f64) {
