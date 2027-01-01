@@ -26,7 +26,7 @@ mod rules_panel;
 mod schprops;
 pub(super) use params::eye;
 pub(super) use project::trust_badge;
-pub(super) use schprops::{fields as sch_fields, justify_pick, waived};
+pub(super) use schprops::{fields as sch_fields, justify_pick, value_text, waived};
 pub(in crate::shell) mod stack;
 pub(in crate::shell) mod stack_draw;
 mod partedit;
