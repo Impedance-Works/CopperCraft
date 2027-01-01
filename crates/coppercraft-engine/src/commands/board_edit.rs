@@ -272,7 +272,7 @@ fn options_json(b: &pcb::Board, o: &pcb::BoardOptions) -> Value {
     json!({"origin": [o.origin.x, o.origin.y], "grid": o.grid, "units": o.mm.map(|m| if m { "mm" } else { "mil" }), "text_font": font, "max_violations": o.max_violations.unwrap_or(pcb::DEFAULT_MAX_VIOLATIONS), "hidden_layers": o.hidden_layers.iter().map(|l| super::pour_manage::layer_arg(b, *l)).collect::<Vec<_>>()})
 }
 
-cmd!(BOARD_OPTIONS, "pcb.board.options", "Board Options", "Set the board's user origin (coordinates are shown from it; Edit > Origin > Set), its snap `grid`, its display `units` (mm or mil), the `text_font` new text takes (`stroke` or a TrueType family such as `Inter`, with `text_bold` and `text_italic`), and `max_violations`, how many violations pcb.drc lists before it stops (default 500, 0 for all). `hidden_layers` lists the layers the board opens without, such as `[\"mechanical13\"]` (`[]` shows them all). Give `origin: null` (or Origin > Reset) to go back to the absolute origin. With nothing set it gives the current options.", edits: true,
+cmd!(BOARD_OPTIONS, "pcb.board.options", "Board Options", "Set the board's user origin (coordinates are shown from it; Edit > Origin > Set), its snap `grid`, its display `units` (mm or mil), the `text_font` new text takes (`stroke` or a TrueType family such as `Inter`, with `text_bold` and `text_italic`), and `max_violations`, how many violations pcb.drc lists before it stops (default 500, 0 for all). `hidden_layers` lists the layers the board opens without, such as `[\"mechanical13\"]` (`[]` shows them all). Showing or hiding layers is a view setting: it is saved with the board, but undo leaves it as it is. Give `origin: null` (or Origin > Reset) to go back to the absolute origin. With nothing set it gives the current options.", edits: true,
     example: json!({"board": 0, "origin": ["5mm", "5mm"], "grid": "0.5mm", "units": "mm"}),
     run: |s, v| {
         let reset = v.get("origin").is_some_and(Value::is_null);
@@ -495,6 +495,57 @@ mod tests {
             assert!(e.contains("say which corner"), "{e}");
             assert_eq!(s.project.boards[0].outline.len(), 4);
         }
+    }
+
+    fn hidden(s: &Session) -> Vec<pcb::Layer> {
+        s.project.boards[0].options.as_ref().map_or_else(Vec::new, |o| o.hidden_layers.clone())
+    }
+
+    fn show(s: &mut Session, hidden: serde_json::Value) {
+        s.run("pcb.board.options", json!({"board": 0, "hidden_layers": hidden})).unwrap();
+    }
+
+    #[test]
+    fn showing_a_layer_is_no_undo_step_and_undo_leaves_it() {
+        use pcb::Layer::{MultiLayer, TopPaste};
+        let mut s = board();
+        show(&mut s, json!(["multi_layer"]));
+        s.run("pcb.board.add", json!({"name": "C"})).unwrap();
+        let (title, steps) = (s.can_undo().map(String::from), s.edits);
+        s.dirty = false;
+        show(&mut s, json!(["top_paste"]));
+        assert_eq!((hidden(&s), s.can_undo().map(String::from)), (vec![TopPaste], title), "a view change is no step");
+        assert!(s.dirty && s.edits > steps, "but it is saved and seen");
+        s.run("edit.undo", json!({})).unwrap();
+        assert_eq!((s.project.boards.len(), hidden(&s)), (1, vec![TopPaste]));
+        show(&mut s, json!(["multi_layer"]));
+        s.run("edit.redo", json!({})).unwrap();
+        assert_eq!((s.project.boards.len(), hidden(&s)), (2, vec![MultiLayer]), "nor does it end what can be redone");
+    }
+
+    #[test]
+    fn undo_of_a_step_that_also_set_layers_keeps_the_layers() {
+        let mut s = board();
+        s.run("pcb.board.options", json!({"board": 0, "grid": "5mil", "hidden_layers": ["top_paste"]})).unwrap();
+        s.run("edit.undo", json!({})).unwrap();
+        assert_eq!(s.run("pcb.board.options", json!({"board": 0})).unwrap()["grid"], board().run("pcb.board.options", json!({"board": 0})).unwrap()["grid"]);
+        assert_eq!(hidden(&s), [pcb::Layer::TopPaste]);
+    }
+
+    #[test]
+    fn hidden_layers_follow_the_stack_through_undo_and_redo() {
+        use pcb::Layer::Copper;
+        let mut s = board();
+        show(&mut s, json!(["bottom"]));
+        s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
+        assert_eq!(hidden(&s), [Copper(3)]);
+        // An inner layer, which only the 4-layer board has.
+        show(&mut s, json!([2, "bottom"]));
+        s.run("edit.undo", json!({})).unwrap();
+        assert_eq!(hidden(&s), [Copper(1)], "the bottom stays hidden as the bottom");
+        show(&mut s, json!([]));
+        s.run("edit.redo", json!({})).unwrap();
+        assert_eq!(hidden(&s), [Copper(2)], "a layer redo adds back is as it was then, and the rest as now");
     }
 
     #[test]
