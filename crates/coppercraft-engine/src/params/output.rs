@@ -190,6 +190,10 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("csv", Kind::Text, true, "Pin table with lines of number, name, type and side."),
         ] }),
         "library.footprints" => Some(const { &[] }),
+        "library.generics" => Some(const { &[
+            p("query", Kind::Text, false, "Words to find in generic part names, kinds, search words, packages or part ids; default none."),
+            p("package", Kind::Text, false, "Package text to narrow the packages listed; default any."),
+        ] }),
         "library.verify" => Some(const { &[
             p("part", Kind::Text, true, "Library part id to verify."),
             p("by", Kind::Text, true, "Name of the person who checked it."),
