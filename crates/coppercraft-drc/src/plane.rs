@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// Splits that share a drawn edge can cross by rounding: less than this is not an overlap.
+const SLIVER: Coord = 10_000;
+
 #[derive(Clone, Copy)]
 struct Split<'a> {
     pos: usize,
@@ -41,11 +44,11 @@ impl Ctx<'_> {
                     continue;
                 }
                 // One wholly inside the other is a normal island; identical outlines still overlap.
-                let (a_in_b, b_in_a) = (coppercraft_pour::encloses(&pb, &pa), coppercraft_pour::encloses(&pa, &pb));
+                let (a_in_b, b_in_a) = (coppercraft_pour::encloses(&pb, &pa, SLIVER), coppercraft_pour::encloses(&pa, &pb, SLIVER));
                 if a_in_b != b_in_a {
                     continue;
                 }
-                let shared = coppercraft_pour::shared_area(&pa, &pb);
+                let shared = coppercraft_pour::shared_area(&pa, &pb, SLIVER);
                 let Some(shape) = shared.first() else { continue };
                 let at = inside(shape);
                 let (first, second) = if ItemRef::Item(a.id) <= ItemRef::Item(b.id) { (a, b) } else { (b, a) };
@@ -168,6 +171,8 @@ mod tests {
             pour(2, Some(NetId(1)), Layer::Plane(0), 10.0, 0.0, 20.0, 10.0).into(),
         ];
         assert!(found(&b).is_empty(), "{:?}", found(&b));
+        b.items[1] = pour(2, Some(NetId(1)), Layer::Plane(0), 9.999, 0.0, 20.0, 10.0).into();
+        assert!(found(&b).is_empty(), "a micron is rounding: {:?}", found(&b));
         b.items[1] = pour(2, Some(NetId(1)), Layer::Plane(0), 10.0, 10.0, 20.0, 20.0).into();
         assert!(found(&b).is_empty(), "{:?}", found(&b));
     }
