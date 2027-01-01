@@ -569,14 +569,19 @@ fn at_tail(polygon: &Polygon, s: &Spot, e: Point, q: Point, width: Coord) -> boo
     local.iter().zip(local.iter().cycle().skip(1)).any(|(a, b)| tail(*a, half) && tail(*b, -half) || tail(*a, -half) && tail(*b, half))
 }
 
-/// Whether `polygon` covers a selected via, track end, pad or part pad.
-fn near_selected(board: &Board, polygon: &Polygon, selected: &HashSet<Id>) -> bool {
+/// Whether `polygon` covers a selected via, pad or part pad.
+fn near_selected_anchor(board: &Board, polygon: &Polygon, selected: &HashSet<Id>) -> bool {
     board.items.iter().filter(|i| selected.contains(&i.id)).any(|i| match &i.kind {
         pcb::Kind::Via(v) => polygon.contains(v.at),
-        pcb::Kind::Track { a, b, .. } => polygon.contains(*a) || polygon.contains(*b),
         pcb::Kind::Pad(p) => polygon.contains(p.at),
         _ => false,
     }) || board.components.iter().filter(|c| selected.contains(&c.id)).any(|c| c.footprint.items.iter().any(|i| matches!(&i.kind, pcb::Kind::Pad(p) if polygon.contains(c.placement.apply(p.at)))))
+}
+
+/// Whether `polygon` covers a selected via, track end, pad or part pad.
+fn near_selected(board: &Board, polygon: &Polygon, selected: &HashSet<Id>) -> bool {
+    board.items.iter().filter(|i| selected.contains(&i.id)).any(|i| matches!(&i.kind, pcb::Kind::Track { a, b, .. } if polygon.contains(*a) || polygon.contains(*b)))
+        || near_selected_anchor(board, polygon, selected)
 }
 
 /// The teardrops in `board` that an add replaces, or a remove takes away, for `objects`, `nets`
@@ -597,7 +602,8 @@ pub fn teardrops_in_scope(board: &Board, objects: &[Anchor], nets: Option<&[NetI
         let on = if owners.is_empty() {
             only.is_none_or(|sel| near_selected(board, polygon, sel))
         } else {
-            owners.iter().any(|(track, anchor, kind)| objects.contains(kind) && only.is_none_or(|sel| sel.contains(track) || sel.contains(anchor)))
+            owners.iter().any(|(_, _, kind)| objects.contains(kind))
+                && only.is_none_or(|sel| owners.iter().any(|(track, anchor, _)| sel.contains(track) || sel.contains(anchor)) || near_selected_anchor(board, polygon, sel))
         };
         on.then_some(t.id)
     }).collect()
