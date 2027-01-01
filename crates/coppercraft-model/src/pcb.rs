@@ -1211,7 +1211,9 @@ impl KeepOutKinds {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KeepOutOwner {
-    /// Not said, as by versions before 0.3. Reading a board finds the owner, or drops the entry.
+    /// Not said, as by versions before 0.3. Reading a board gives the entry to the keepout with its
+    /// id, or to each part when they are the same keepout in copies of one footprint, and drops it
+    /// otherwise ([`Board::own_keepout_kinds`]).
     #[default]
     Unknown,
     /// A free object of the board.

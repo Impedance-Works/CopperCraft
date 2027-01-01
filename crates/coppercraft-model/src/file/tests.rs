@@ -1359,24 +1359,28 @@ fn an_old_boards_entries_go_to_every_copy_of_a_part_and_nothing_else_changes() {
     let area = |id| pcb::Item { id: Id(id), origin: None, net: None, kind: pcb::Kind::Region { layer: pcb::Layer::Copper(0), polygon: Default::default(), kind: pcb::RegionKind::KeepOut } };
     let part = |id, footprint: &str, items| pcb::Component { id: Id(id), origin: None, designator: format!("U{id}"), placement: Default::default(), footprint: pcb::Footprint { name: footprint.into(), items, ..Default::default() }, params: vec![], unique_id: String::new(), locked: false, part: String::new() }.into();
     let entry = |id, owner| KeepOutKinds { id: Id(id), kinds: vec![KeptOut::Via], owner };
-    // Id 2 is in two copies of one footprint, 3 in the board and a part, 4 in different footprints.
+    // Id 2 is in two copies of one footprint, 3 in the board and a part, 4 in different footprints,
+    // 5 in two copies and on the board's shelf, 6 in two parts whose shapes differ.
+    let other = |id| pcb::Item { kind: pcb::Kind::Region { layer: pcb::Layer::Copper(1), polygon: Default::default(), kind: pcb::RegionKind::KeepOut }, ..area(id) };
     let mut b = pcb::Board {
         items: vec![area(1).into(), area(3).into()],
-        components: vec![part(10, "ANT", vec![area(2), area(3)]), part(11, "ANT", vec![area(2)]), part(12, "A", vec![area(4)]), part(13, "B", vec![area(4)])],
+        components: vec![part(10, "ANT", vec![area(2), area(3), area(5), area(6)]), part(11, "ANT", vec![area(2), area(5), other(6)]), part(12, "A", vec![area(4)]), part(13, "B", vec![area(4)])],
+        shelved: vec![area(5).into()],
         ..Default::default()
     };
-    b.keepout_kinds = [1, 2, 3, 4, 9].map(|id| entry(id, KeepOutOwner::Unknown)).into();
+    b.keepout_kinds = [1, 2, 3, 4, 5, 6, 9].map(|id| entry(id, KeepOutOwner::Unknown)).into();
     let old = write_board(&b).unwrap();
     let new = write_board(&read_board(&old).unwrap()).unwrap();
     let rest = |t: &str| t.lines().skip(1).filter(|l| !l.contains("keepout_kinds")).map(String::from).collect::<Vec<_>>();
     assert_eq!(rest(&old), rest(&new));
+    assert_eq!(write_board(&read_board(&new).unwrap()).unwrap(), new);
     let copies = [10, 11].map(|c| entry(2, KeepOutOwner::Component(Id(c))));
     assert_eq!(read_board(&new).unwrap().keepout_kinds, [vec![entry(1, KeepOutOwner::Board)], copies.to_vec()].concat());
-    assert_eq!(b.own_keepout_kinds(), [Id(3), Id(4)]);
+    assert_eq!(b.own_keepout_kinds(), [Id(3), Id(4), Id(5), Id(6)]);
     // Opening says which were dropped.
     let file = std::env::temp_dir().join(format!("cc-unowned-{}.ccpcb", std::process::id()));
     std::fs::write(&file, &old).unwrap();
     let opened = open(&file);
     std::fs::remove_file(&file).unwrap();
-    assert_eq!(opened.unwrap().unowned_kinds.iter().map(|(_, id)| *id).collect::<Vec<_>>(), [Id(3), Id(4)]);
+    assert_eq!(opened.unwrap().unowned_kinds.iter().map(|(_, id)| *id).collect::<Vec<_>>(), [Id(3), Id(4), Id(5), Id(6)]);
 }
