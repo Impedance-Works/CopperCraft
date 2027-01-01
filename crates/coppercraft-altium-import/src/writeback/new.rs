@@ -10,7 +10,8 @@ use super::ends::{Ends, e5};
 use super::{Conv, Rendered, Report, altium_id, copper::Known, letters, settings, write_board};
 use crate::{Error, pcb::Ctx};
 use coppercraft_altium::pcb::build::{self, CopperLayer, Dielectric};
-use coppercraft_altium::pcb::{OutlineArc, OutlineVertex, PcbDoc, Primitive, PropRecord, nm_to_units};
+use coppercraft_altium::ole::Stream;
+use coppercraft_altium::pcb::{Data, OutlineArc, OutlineVertex, PcbDoc, Primitive, PropRecord, Records, nm_to_units};
 use coppercraft_altium::sch::{PLAIN_POINTS, Record, RecordType as T, point_names};
 use coppercraft_model::{Param, Project};
 use coppercraft_model::expansion::{Expansions, MASK_GROWTH};
@@ -257,6 +258,7 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, lib_ref
     // drops the line there that keeps each plane back from the board's edge.
     ring.extend(ring.first().cloned().map(|v| OutlineVertex { arc: None, ..v }));
     let mut record = build::board_record(&copper(&nb.stack.layers, b, &mut joined)?, &ring);
+    layer_names(&mut record, b);
     if !joined.is_empty() {
         report.warnings.push(format!("{file}: the dielectric plies below {} are written as one of their total thickness, with the first one's material and Dk: split them in Altium under Design > Layer Stack Manager", joined.join(", ")));
     }
@@ -291,7 +293,63 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, lib_ref
         rec.set("SOURCELIBREFERENCE", lib_refs.get(&c.id).map_or("", String::as_str));
     }
     bodies(&nb, models, |_| true, &mut doc, file, report);
+    primitive_parameters(&nb, &mut doc);
     doc.to_bytes().map_err(|e| e.to_string())
+}
+
+/// PrimitiveParameters: the parameters of each part other than those its record and texts hold.
+fn primitive_parameters(b: &Board, doc: &mut PcbDoc) {
+    let mut items = vec![];
+    let mut lists = 0;
+    for (k, c) in b.components.iter().enumerate() {
+        let Some(uid) = doc.components().get(k).and_then(|r| r.get("UNIQUEID")) else { continue };
+        let ps = super::parts::stored_params(c);
+        if ps.is_empty() {
+            continue;
+        }
+        lists += 1;
+        let id = format!("Component#{k}");
+        let count = ps.len().to_string();
+        items.push(PropRecord::from_pairs(&[("PRIMITIVEID", uid.as_str()), ("ID", id.as_str()), ("VARIANTGUID", ""), ("COUNT", count.as_str())]));
+        for p in ps {
+            items.push(PropRecord::from_pairs(&[("NAME", p.name.as_str()), ("VALUE", p.value.as_str()), ("ISIMPORTED", "TRUE")]));
+        }
+    }
+    if items.is_empty() {
+        return;
+    }
+    let data = Data::Props(Records { items, ..Default::default() }).encode();
+    if !doc.compound.storages.iter().any(|s| s == "/PrimitiveParameters") {
+        doc.compound.storages.push("/PrimitiveParameters".into());
+    }
+    doc.compound.streams.retain(|s| !s.path.starts_with("/PrimitiveParameters/"));
+    doc.compound.streams.push(Stream { path: "/PrimitiveParameters/Data".into(), data });
+    doc.compound.streams.push(Stream { path: "/PrimitiveParameters/Header".into(), data: (lists as u32).to_le_bytes().to_vec() });
+}
+
+/// Put the names the board gives its non-copper stack layers and its mechanical layers into the
+/// Board6 record, where the older keys hold them.
+fn layer_names(rec: &mut PropRecord, b: &Board) {
+    for l in &b.stack.layers {
+        let Some(layer) = l.layer else { continue };
+        let id = match layer {
+            Layer::TopOverlay => 33,
+            Layer::BottomOverlay => 34,
+            Layer::TopPaste => 35,
+            Layer::BottomPaste => 36,
+            Layer::TopSolder => 37,
+            Layer::BottomSolder => 38,
+            _ => continue,
+        };
+        if !l.name.is_empty() {
+            rec.set(&format!("LAYER{id}NAME"), &l.name);
+        }
+    }
+    for (n, name) in &b.mechanical_names {
+        if (1..=16).contains(n) && !name.is_empty() {
+            rec.set(&format!("LAYER{}NAME", 56 + n), name);
+        }
+    }
 }
 
 /// ComponentBodies6 and its shape based twin for every footprint body of the parts `of`, each distinct STEP model

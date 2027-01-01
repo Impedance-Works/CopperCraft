@@ -28,9 +28,9 @@ mod tuning;
 mod variants;
 mod wrapped;
 
-pub use pcb::{DIMENSION_REV, ISLANDS_REV, OWN_REV, board};
+pub use pcb::{DIMENSION_REV, ISLANDS_REV, KEEPOUT_ARC_REV, OWN_REV, PART_PARAMS_REV, SHAPE_POUR_REV, board, board_specials};
 pub use tuning::TUNING_REV;
-pub use sch::sheet;
+pub use sch::{SPECIAL_REV, sheet, sheet_specials};
 
 /// `data` made smaller, for [`unpack`].
 pub fn pack(data: &[u8]) -> Vec<u8> {
@@ -156,6 +156,8 @@ pub fn sheet_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
         sch::POINTS_REV => unread_points(fresh),
         // See [`Imported::as_read_now`].
         sch::TEMPLATE_REV => None,
+        // A comparison gives an older sheet its special strings again; 7 is another branch.
+        7 | sch::SPECIAL_REV => None,
         _ => Some(OTHERWISE.into()),
     })
 }
@@ -168,8 +170,9 @@ pub fn board_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
         pcb::SPLIT_REV => split_plane(fresh).or_else(|| high_mechanical(fresh)).or_else(|| tenting_rule(fresh)),
         pcb::PADS_REV => removed_pads(fresh).or_else(|| boxed_text(fresh)),
         // A comparison gives the pours and tracks of an older import what was not read, and it the
-        // tuning patterns and dimensions.
-        pcb::ISLANDS_REV | pcb::OWN_REV | TUNING_REV | pcb::DIMENSION_REV => None,
+        // tuning patterns, dimensions, part parameters and shape based copper. 19 to 21 are other branches.
+        pcb::ISLANDS_REV | pcb::OWN_REV | TUNING_REV => None,
+        pcb::DIMENSION_REV..=pcb::SHAPE_POUR_REV => None,
         _ => Some(OTHERWISE.into()),
     })
 }
@@ -413,11 +416,12 @@ fn other_channel_names(design: &coppercraft_connect::channels::Design, boards: &
 }
 
 /// A PcbDoc holds only a part's comment and description: its other parameters are on the
-/// schematic. Each board part gets those it lacks from its schematic part, as Update PCB would
-/// give them: the one its unique id links to (every channel of a repeated sheet links to the same
-/// one), else the one with its designator; the units of a multi-unit part count as one. Where
-/// several schematic parts could be its own, it gets what they agree on, and is returned with the
-/// names of the parameters they do not.
+/// schematic. Each board part gets those from its schematic part, as Update PCB would give them,
+/// replacing the value of a parameter the file has under the same name (such a value may be older
+/// than the sheet's): the one its unique id links to (every channel of a repeated sheet links to
+/// the same one), else the one with its designator; the units of a multi-unit part count as one.
+/// Where several schematic parts could be its own, it gets what they agree on, and is returned with
+/// the names of the parameters they do not.
 pub(crate) fn params_from_schematic(sheets: &[Shared<Sheet>], board: &mut Board) -> Vec<String> {
     let mut by_uid: HashMap<&str, Vec<_>> = HashMap::new();
     let mut by_designator: HashMap<&str, Vec<_>> = HashMap::new();
@@ -458,8 +462,11 @@ pub(crate) fn params_from_schematic(sheets: &[Shared<Sheet>], board: &mut Board)
             c.params.push(Param { name: coppercraft_model::pcb::COMPONENT_KIND.into(), value: kind.label().into() });
         }
         let mut differ = vec![];
+        // These the PcbDoc's own record and texts hold, not PrimitiveParameters: the file's stay.
+        let record = |name: &str| ["Comment", "Description", coppercraft_model::pcb::COMPONENT_KIND, coppercraft_model::pcb::COMPONENT_HEIGHT].iter().any(|n| name.eq_ignore_ascii_case(n));
         for name in names {
-            if coppercraft_model::param(&c.params, name).is_some() {
+            let have = coppercraft_model::param(&c.params, name).is_some();
+            if have && record(name) {
                 continue;
             }
             let each: Vec<Option<&Param>> = found.iter().map(|f| f.params.iter().find(|p| p.name.eq_ignore_ascii_case(name))).collect();
@@ -469,8 +476,11 @@ pub(crate) fn params_from_schematic(sheets: &[Shared<Sheet>], board: &mut Board)
             let Some(first) = first else { continue };
             let agree = said.all(|p| p.value == first.value) && (one_part || each.iter().all(|p| p.is_some_and(|p| p.value == first.value)));
             if agree {
-                c.params.push((*first).clone());
-            } else {
+                match c.params.iter_mut().find(|q| q.name.eq_ignore_ascii_case(name)) {
+                    Some(q) => q.value.clone_from(&first.value),
+                    None => c.params.push((*first).clone()),
+                }
+            } else if !have {
                 differ.push(name);
             }
         }

@@ -511,7 +511,8 @@ impl InteractivePair {
     /// bends, and the places to go by before it.
     fn set_offs(&self, base: &[Point], to: Point, s: f64, fat: &Field) -> Vec<(bool, Vec<Point>)> {
         let start = base[base.len() - 1];
-        let mut list = vec![(self.r.flip, vec![])];
+        let swapped = self.bend_swapped(start, to);
+        let mut list = vec![(swapped, vec![])];
         if let Some(i) = base.len().checked_sub(2).filter(|_| !self.r.flip) {
             let d = unit(base[i], start);
             // Turning right where the two came together, or beside the pads they came from, may run
@@ -528,7 +529,7 @@ impl InteractivePair {
             }
             list.extend(firsts.into_iter().filter(|(_, p)| fat.clear(start, p[0]) && p.windows(2).all(|w| fat.clear(w[0], w[1]))));
         }
-        list.push((!self.r.flip, vec![]));
+        list.push((!swapped, vec![]));
         list
     }
 

@@ -525,7 +525,7 @@ impl Shell {
             let menu = super::summary::menu_id(id);
             let path = super::guide::menu_path(&self.ui.pcb_menus, menu).or_else(|| super::guide::menu_path(&self.ui.sch_menus, menu));
             // The shortest shortcut too, as Getting Started shows them: "Place > Wire (P,W)".
-            let chord = self.keys.map.bindings.iter().filter(|b| b.command == menu).map(|b| b.keys.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(",")).min_by_key(|k| (k.contains(','), k.len()));
+            let chord = self.keys.map.bindings.iter().filter(|b| b.command == menu).map(|b| super::keys::shortcut_text(&b.keys, super::keys::mac())).min_by_key(|k| (k.contains(','), k.len()));
             let name = path.map(|p| p.join(" > ")).or_else(|| self.session.command(id).map(|c| c.title.to_string()))?;
             Some(match chord {
                 Some(k) => format!("{name} ({k})"),

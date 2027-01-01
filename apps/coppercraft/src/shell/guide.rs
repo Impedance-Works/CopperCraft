@@ -38,6 +38,8 @@ pub(super) fn menu_path(nodes: &[outline::Node], command: &str) -> Option<Vec<St
 impl Shell {
     pub(super) fn getting_started(&mut self, ctx: &egui::Context) {
         let mut close = false;
+        let undo = self.keys.shortcut_or("edit.undo", self.context(), "Ctrl+Z");
+        let save = self.keys.shortcut_or("app.save", self.context(), "Ctrl+S");
         let shown = Popup { id: "getting_started", title: "Getting Started", subtitle: "", size: Size::Medium }.show(ctx, |ui, part| match part {
             Part::Body => {
                 ui.label("From an empty project to files a board house can make. Keys are pressed one after another, not together.");
@@ -50,7 +52,7 @@ impl Shell {
                         let path = menu_path(menus, command).unwrap_or_default();
                         let mut chords: Vec<String> = vec![];
                         for b in self.keys.map.bindings.iter().filter(|b| b.command == *command && (b.context == *editor || b.context == Context::Any)) {
-                            let k = b.keys.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(",");
+                            let k = super::keys::shortcut_text(&b.keys, super::keys::mac());
                             if !chords.contains(&k) {
                                 chords.push(k);
                             }
@@ -67,7 +69,7 @@ impl Shell {
                         ui.label(*what);
                     }
                     ui.add_space(6.0);
-                    ui.weak("Ctrl+Z undoes any step and Edit > Undo History lists them. Ctrl+S saves.");
+                    ui.weak(format!("{undo} undoes any step and Edit > Undo History lists them. {save} saves."));
                 });
             }
             Part::Buttons => {

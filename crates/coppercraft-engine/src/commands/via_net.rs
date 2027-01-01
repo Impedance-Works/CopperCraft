@@ -164,6 +164,32 @@ mod tests {
     }
 
     #[test]
+    fn a_via_without_sizes_takes_the_routing_vias_rule() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("rules.set", json!({"board": 0, "name": "RoutingVias", "values": {"WIDTH": "0.5mm", "HOLEWIDTH": "0.3mm"}})).unwrap();
+        let size = |s: &Session| {
+            let b = &s.project.boards[0];
+            let pcb::Kind::Via(v) = &b.items.iter().rev().find(|i| matches!(i.kind, pcb::Kind::Via(_))).expect("a via").kind else { unreachable!() };
+            (v.diameter, v.hole)
+        };
+        s.run("pcb.place.via", json!({"board": 0, "at": ["5mm", "5mm"]})).unwrap();
+        assert_eq!(size(&s), (500_000, 300_000));
+        // A net class rule wins for a via on its net.
+        s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["0mm", "0mm"], ["10mm", "0mm"]], "width": "0.25mm", "net": "SIG"})).unwrap();
+        s.run("pcb.class.set", json!({"board": 0, "name": "Power", "nets": ["SIG"]})).unwrap();
+        s.run("rules.set", json!({"board": 0, "name": "PowerVia", "kind": "RoutingVias", "scope1": "InNetClass('Power')", "values": {"MINWIDTH": "0.8mm", "WIDTH": "0.8mm", "MINHOLEWIDTH": "0.4mm", "HOLEWIDTH": "0.4mm"}})).unwrap();
+        s.run("pcb.place.via", json!({"board": 0, "at": ["5mm", "0mm"]})).unwrap();
+        assert_eq!(size(&s), (800_000, 400_000));
+        // With no rule left the old defaults stay.
+        for name in ["PowerVia", "RoutingVias"] {
+            s.run("rules.delete", json!({"board": 0, "name": name})).unwrap();
+        }
+        s.run("pcb.place.via", json!({"board": 0, "at": ["5mm", "-5mm"]})).unwrap();
+        assert_eq!(size(&s), (600_000, 300_000));
+    }
+
+    #[test]
     fn a_via_touches_a_pad_with_a_larger_shape_on_its_bottom() {
         let mut pad = simple_pad(PadShape::Round, (1.0, 1.0), 0.0, Layer::MultiLayer);
         pad.bottom = Some((PadShape::Round, pt(mm(2.0), mm(2.0))));

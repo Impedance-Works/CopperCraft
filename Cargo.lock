@@ -1250,6 +1250,7 @@ dependencies = [
  "coppercraft-model",
  "coppercraft-parts",
  "coppercraft-render",
+ "coppercraft-shapes",
  "earcutr",
  "egui",
  "image",

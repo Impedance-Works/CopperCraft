@@ -106,6 +106,7 @@ mod sch_edit_bad_input;
 mod sch_place_bad_input;
 mod select;
 mod sharing;
+mod sheet_special_texts;
 mod sheet_sync;
 mod silk_tidy;
 mod silkscreen_name;

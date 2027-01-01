@@ -102,7 +102,10 @@ impl Shell {
             c["document"] = json!({"name": d.name, "kind": if d.kind == DocKind::Pcb { "board" } else { "schematic" }});
             match &d.key {
                 DocKey::Design(..) => c["document"]["index"] = json!(d.sheet().or_else(|| d.board())),
-                DocKey::Part(kind, id) => c["document"] = json!({"part": id, "view": if *kind == DocKind::Pcb { "footprint" } else { "symbol" }}),
+                DocKey::Part(kind, key) => {
+                    let id = self.session.editing.iter().find(|p| p.key() == *key).map(|p| p.id.as_str());
+                    c["document"] = json!({"part": id, "view": if *kind == DocKind::Pcb { "footprint" } else { "symbol" }});
+                }
                 _ => {}
             }
         }

@@ -85,6 +85,12 @@ fn set_value(r: &mut Rule, key: &str, value: String) -> Vec<(String, String)> {
     }
 }
 
+/// Whether a rule's scopes cover every object, so it is board-wide.
+fn covers_everything(r: &Rule) -> bool {
+    let all = |q: &str| q.trim().is_empty() || q.trim().eq_ignore_ascii_case("all");
+    all(r.scope1()) && (!r.kind().is_binary() || all(r.scope2()))
+}
+
 /// `Name` unused in `rules`: `Clearance`, `Clearance_1`, ...
 fn free_name(rules: &[Rule], base: &str) -> String {
     let taken = |n: &str| rules.iter().any(|r| r.name().eq_ignore_ascii_case(n));
@@ -149,9 +155,11 @@ impl RulesEditor {
     /// Put rule `i` at place `at` (0 wins) among its kind, numbering them 1, 2, ...
     fn move_to(&mut self, i: usize, at: usize) {
         let mut order = self.ranked(&self.draft[i].kind());
-        let Some(from) = order.iter().position(|&j| j == i).filter(|from| *from != at) else { return };
-        order.remove(from);
-        order.insert(at.min(order.len()), i);
+        let Some(from) = order.iter().position(|&j| j == i) else { return };
+        if from != at {
+            order.remove(from);
+            order.insert(at.min(order.len()), i);
+        }
         for (p, j) in order.into_iter().enumerate() {
             self.draft[j].set_priority(p as i64 + 1);
         }
@@ -162,10 +170,11 @@ impl RulesEditor {
             self.status = Some((false, "Pick a kind of rule in the tree first".into()));
             return;
         };
+        let order = self.ranked(&kind);
         // Start from the lowest-priority rule of the kind, or the starter rule, as Altium copies defaults.
-        let template = self.ranked(&kind).last().map(|&i| self.draft[i].clone()).or_else(|| RuleSet::starter().rules.into_iter().find(|r| r.kind() == kind));
+        let template = order.last().map(|&i| self.draft[i].clone()).or_else(|| RuleSet::starter().rules.into_iter().find(|r| r.kind() == kind));
         let name = free_name(&self.draft, kind.name());
-        let priority = self.ranked(&kind).len() as i64 + 1;
+        let priority = order.len() as i64 + 1;
         let mut r = Rule::new(kind.clone(), &name, priority);
         if let Some(t) = template {
             let common = coppercraft_model::rules::rule::COMMON_KEYS;
@@ -174,7 +183,10 @@ impl RulesEditor {
             }
         }
         self.draft.push(r);
-        self.select(Sel::Rule(self.draft.len() - 1));
+        let i = self.draft.len() - 1;
+        let trailing = order.iter().rev().take_while(|&&j| covers_everything(&self.draft[j])).count();
+        self.move_to(i, order.len() - trailing);
+        self.select(Sel::Rule(i));
     }
 
     /// Delete rule `i` and show what is left of its kind.
