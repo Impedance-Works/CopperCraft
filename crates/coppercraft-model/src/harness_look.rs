@@ -18,6 +18,10 @@ const NAME_IN: Coord = 6 * UNIT;
 /// The brace is this deep where there is room, and at least the second deep where the box allows.
 const BRACE_DEPTH: Coord = 10 * UNIT;
 const BRACE_MIN: Coord = 2 * UNIT;
+/// How far the brace's arms stand off the first and last entry, to clear the names, and how close
+/// to a name an arm comes.
+const ARM_OFF: Coord = 7 * UNIT;
+const ARM_GAP: Coord = 3 * UNIT;
 
 /// Which way a signal goes at a harness entry, seen from the sheet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -94,10 +98,17 @@ pub fn connector(c: &HarnessConnector, font: &Font) -> ConnectorLook {
     let out = from_start(exit);
     let k = depth / 2;
     let offsets = c.entries.iter().map(|e| e.offset);
-    let lo = offsets.clone().min().map_or(out, |v| v - tick).min(out - 2 * k) - out;
-    let hi = offsets.max().map_or(out, |v| v + tick).max(out + 2 * k) - out;
+    let edge = if upright { c.size.x } else { c.size.y };
+    // Clear of the names where the box has room for it.
+    let off = |room: Coord| ARM_OFF.min(room).max(tick);
+    let lo = offsets.clone().min().map_or(out, |v| v - off(v)).min(out - 2 * k) - out;
+    let hi = offsets.max().map_or(out, |v| v + off(edge - v)).max(out + 2 * k) - out;
+    // Both arms run on towards the names, and stop just before the longer of the outer two.
+    let (first, last) = (c.entries.iter().min_by_key(|e| e.offset), c.entries.iter().max_by_key(|e| e.offset));
+    let outer = first.into_iter().chain(last).map(|e| text_ems(&e.name)).fold(0.0, f64::max);
+    let arm = (extent - name_in - (outer * EM * size as f64 * 1.1) as Coord - ARM_GAP).max(depth);
     let p = |s: Coord, d: Coord| exit + step(along, s) + step(into, d);
-    let mut brace = vec![p(lo, depth)];
+    let mut brace = vec![p(lo, arm), p(lo, depth)];
     let curve = |b: &mut Vec<Point>, ctrl: (Coord, Coord), end: (Coord, Coord)| {
         let start = *b.last().unwrap_or(&exit);
         let (ctrl, end) = (p(ctrl.0, ctrl.1), p(end.0, end.1));
@@ -113,6 +124,7 @@ pub fn connector(c: &HarnessConnector, font: &Font) -> ConnectorLook {
     curve(&mut brace, (0, k), (k, k));
     brace.push(p(hi - k, k));
     curve(&mut brace, (hi, k), (hi, depth));
+    brace.push(p(hi, arm));
 
     let deeper = inward(entries);
     let angle = if upright { 90.0 } else { 0.0 };
@@ -190,13 +202,31 @@ mod tests {
             let look = connector(&c, &Font::default());
             let exit = harness_exit_point(&c);
             assert!(look.brace.contains(&exit), "{side:?}");
-            // Nothing of the brace is further out than the tip, and it stays by the exit edge.
+            assert_eq!(look.brace[look.brace.len() / 2], exit, "{side:?}");
+            // Nothing of the brace is further out than the tip, and it ends before the entry edge.
             let into = inward(side);
             for q in &look.brace {
                 let d = (q.x - exit.x) * into.x + (q.y - exit.y) * into.y;
-                assert!((0..=BRACE_DEPTH).contains(&d), "{side:?} {d}");
+                assert!((0..700 * 25_400 - NAME_IN).contains(&d), "{side:?} {d}");
             }
             assert_eq!(look.ticks[0][0], harness_entry_point(&c, &c.entries[0]));
+        }
+    }
+
+    #[test]
+    fn both_arms_of_the_brace_end_together_just_before_the_longer_outer_name() {
+        for side in [Side::Left, Side::Right, Side::Top, Side::Bottom] {
+            let mut c = connector_on(side, 1500);
+            // A longer name between the outer two does not shorten the arms.
+            c.entries.push(HarnessEntry { name: "A_MUCH_LONGER_NAME".into(), offset: 200 * 25_400 });
+            let look = connector(&c, &Font::default());
+            let (exit, into) = (harness_exit_point(&c), inward(side));
+            let depth = |q: Point| (q - exit).dot(into);
+            let (a, b) = (depth(look.brace[0]), depth(*look.brace.last().unwrap()));
+            assert_eq!(a, b, "{side:?}");
+            let length = (text_ems("MLVDS_O_1") * EM * look.names[0].size as f64) as i64;
+            let gap = (depth(look.names[0].at) - a) as i64 - length;
+            assert!((ARM_GAP..=ARM_GAP + length / 5).contains(&gap), "{side:?} {gap}");
         }
     }
 
