@@ -201,13 +201,17 @@ mod tests {
         assert_eq!(set, [("Type9", Level::Fatal), ("connection_problem", Level::NoReport), ("duplicate_nets", Level::Fatal), ("net_short", Level::NoReport), ("unannotated", Level::Error)]);
         assert_eq!((o.matrix[0][0], o.matrix[0][16], o.matrix[1][2]), (Level::Warning, Level::Fatal, Level::Warning));
         // A file with neither section gets the defaults. Altium's own levels store nothing, and its
-        // matrix is kept: it says nothing of an open supply pin, where ours warns.
+        // matrix is kept: it says nothing of an open supply pin, where ours warns, and it warns of
+        // an IO pin on a supply, where ours does not.
         assert_eq!(opened(b"[Design]\nVersion=1.0\n"), ErcOptions::default());
         let mut stock = ErcOptions::default();
         stock.set_slots(7, UNCONNECTED, Level::NoReport);
+        stock.set_pins(PinType::Io, PinType::Power, Level::Warning);
         let was = file("\n", "Type1=1\nType12=2\nType14=1\nType59=0\n", "NNNNNNNNNNNWNNNWW");
-        assert_eq!(opened(&was), stock);
-        assert_eq!(opened(&was).pins(PinType::Power, PinType::Power), Level::NoReport);
+        let read = opened(&was);
+        assert_eq!(read, stock);
+        assert_eq!(read.pins(PinType::Io, PinType::Power), Level::Warning);
+        assert_eq!(read.pins(PinType::Power, PinType::Power), Level::NoReport);
         // A project imported before that cell differed stores no matrix: the file's stays, unremarked.
         assert_eq!(patch(&was, &[]), (was.clone(), vec![]));
     }
