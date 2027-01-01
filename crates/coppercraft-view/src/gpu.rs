@@ -9,7 +9,7 @@
 
 mod paint;
 
-use super::board_draw::Looks;
+use super::board_draw::{Hole, Looks};
 use super::{BoardCache, Coord, Lit, PadSide, Point, Prim, Tess, Xf, budget, drill, opacity, paint_group, par, pcb, pt};
 use egui::Color32;
 use egui_wgpu::wgpu;
@@ -54,7 +54,7 @@ pub fn start(ctx: &egui::Context, state: Option<&egui_wgpu::RenderState>, asked:
 /// Note why a board is drawn without the graphics card, and log it when it is not what it was.
 fn say(ctx: &egui::Context, why: Plain) {
     let now = (why, ctx.cumulative_frame_nr());
-    let was = ctx.data_mut(|d| std::mem::replace(d.get_temp_mut_or_insert_with(egui::Id::unique("boards without the graphics card"), || None), Some(now)));
+    let was: Option<(Plain, u64)> = ctx.data_mut(|d| d.get_temp_mut_or_insert_with(egui::Id::unique("boards without the graphics card"), || None).replace(now));
     if was.is_none_or(|(was, _)| was != why) {
         eprintln!("boards are drawn without the graphics card: {}", why.why());
     }
@@ -128,8 +128,6 @@ struct Fill {
 }
 
 type Bounds = coppercraft_model::geom::Rect;
-/// What [`drill`] gives.
-type Hole = (Point, Coord, Option<(Point, Point)>);
 
 /// What is painted together.
 #[derive(Clone, Default, Debug, PartialEq)]
@@ -438,6 +436,9 @@ enum Of {
     Holes(pcb::Layer),
 }
 
+/// A highlight: its number, and its net, parts and strength of the rest as in [`Lit`].
+type Shown = (u32, Option<pcb::NetId>, Option<std::collections::HashSet<super::Owner>>, f32);
+
 /// A board on the graphics card.
 pub(super) struct Kept {
     parts: Vec<(Of, Part)>,
@@ -448,7 +449,7 @@ pub(super) struct Kept {
     /// From what zoom (points per nanometre) each primitive can have a name on it, lowest first.
     named: Vec<(f32, u32)>,
     /// The highlights last shown, with the number each goes by.
-    lit: Vec<(u32, Option<pcb::NetId>, Option<std::collections::HashSet<super::Owner>>, f32)>,
+    lit: Vec<Shown>,
     count: u32,
     lost: Arc<AtomicBool>,
 }

@@ -220,7 +220,10 @@ fn painted(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &pcb::Board, l
     }
 }
 
-pub(super) fn drill(kind: &pcb::Kind) -> Option<(Point, Coord, Option<(Point, Point)>)> {
+/// Where a hole is, how wide, and a slot's two ends.
+pub(super) type Hole = (Point, Coord, Option<(Point, Point)>);
+
+pub(super) fn drill(kind: &pcb::Kind) -> Option<Hole> {
     match kind {
         pcb::Kind::Via(v) => Some((v.at, v.hole, None)),
         pcb::Kind::Pad(pad) => {
