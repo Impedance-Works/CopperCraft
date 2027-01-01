@@ -142,7 +142,12 @@ impl Shell {
             self.forget_editing_session();
         }
         if self.session.project_generation() != previous_generation {
+            // Undo and redo leave the layers on screen as they are (#307): only another project forgets them.
+            let views = std::mem::take(&mut self.layer_views);
             self.reset_project_references();
+            if self.session.project_replacement() == previous_replacement {
+                self.layer_views = views;
+            }
         }
     }
 

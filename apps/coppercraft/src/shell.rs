@@ -1387,4 +1387,23 @@ mod sheet_cache_tests {
         views.open(&mut layers, vec![], &a);
         assert_eq!(hidden(&layers), left);
     }
+
+    /// Undo does not change which layers are shown: showing or hiding a layer is not an undo step (#307).
+    #[test]
+    fn undo_leaves_the_layers_shown_alone() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.session.run("pcb.board.add", json!({"name": "Board"})).unwrap();
+        s.session.run("sch.sheet.add", json!({"name": "Sheet"})).unwrap();
+        let hidden = |s: &Shell| -> Vec<pcb::Layer> { s.layers.iter().filter(|l| !l.visible).map(|l| l.id).collect() };
+        // The board is on screen, and a layer is hidden by hand.
+        let board = s.session.project.boards[0].clone();
+        s.layer_views.open(&mut s.layers, vec![], &board);
+        s.layers[0].visible = false;
+        let before = hidden(&s);
+        s.engine("edit.undo", json!({}));
+        // The next frame draws the board again, as the canvas does.
+        let board = s.session.project.boards[0].clone();
+        s.layer_views.open(&mut s.layers, vec![], &board);
+        assert_eq!(hidden(&s), before, "undo changed which layers are shown");
+    }
 }
