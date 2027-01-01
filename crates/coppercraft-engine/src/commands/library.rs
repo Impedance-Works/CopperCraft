@@ -1049,7 +1049,6 @@ mod tests {
         assert_eq!(part.source, "imported from KiCad Fix:R");
         let e = s.run("library.import.kicad", json!({"symbols": dir.join("missing.kicad_sym")})).unwrap_err().to_string();
         assert!(e.contains("no symbol library"), "{e}");
-        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
@@ -1065,7 +1064,6 @@ mod tests {
         assert!(e.contains("Big.kicad_sym") && e.contains("limit") && e.contains("import again"), "{e}");
         let e = s.run("part.create", json!({"symbol": format!("{}:R", symbols.display()), "footprint": "RES-0603"})).unwrap_err().to_string();
         assert!(e.contains("Big.kicad_sym") && e.contains("limit") && e.contains("import again"), "{e}");
-        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
@@ -1088,7 +1086,6 @@ mod tests {
         let e = s.run("part.create", json!({"symbol": "RES-0603", "footprint": &big, "out": &out})).unwrap_err().to_string();
         assert!(e.contains("Big.kicad_mod") && e.contains("limit") && e.contains("import again"), "{e}");
         assert!(!out.exists());
-        std::fs::remove_dir_all(root).ok();
     }
 
     const SYM: &str = r##"(kicad_symbol_lib (version 20241209)
@@ -1133,7 +1130,6 @@ mod tests {
         assert!(e.contains("pins 2 have no pad"), "{e}");
         let e = s.run("part.create", json!({"symbol": "NOPE", "footprint": "RES-0603"})).unwrap_err().to_string();
         assert!(e.contains("library.search"), "{e}");
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
@@ -1193,7 +1189,7 @@ mod tests {
 
     #[test]
     fn placed_components_record_the_library_they_came_from() {
-        let d = dir("source-record");
+        let (_tmp, d) = dir("source-record");
         let mut s = crate::session();
         let file = d.join("p.ccprj");
         s.run("project.save", json!({"path": file})).unwrap();
@@ -1218,12 +1214,11 @@ mod tests {
         let mut again = crate::session();
         again.run("project.open", json!({"path": file})).unwrap();
         assert_eq!((source(&again, "R1").as_str(), source(&again, "R2").as_str(), source(&again, "U1").as_str()), ("Built-in", "", "Project"));
-        std::fs::remove_dir_all(d).ok();
     }
 
     #[test]
     fn a_part_placed_from_a_linked_library_follows_it_until_the_project_uses_the_id_too() {
-        let d = dir("linked-follow");
+        let (_tmp, d) = dir("linked-follow");
         let mut s = crate::session();
         let file = d.join("p.ccprj");
         s.run("project.save", json!({"path": file})).unwrap();
@@ -1260,12 +1255,11 @@ mod tests {
         let r = u.run("project.open", json!({"path": file})).unwrap();
         assert!(r["warnings"].to_string().contains("clash with library `team`") && r["warnings"].to_string().contains("TEAM-R1"), "{r}");
         assert_eq!(u.library.get("TEAM-R1").unwrap().mpn, "MINE");
-        std::fs::remove_dir_all(d).ok();
     }
 
     #[test]
     fn a_part_id_in_other_letters_is_the_same_id_for_a_project_part_and_a_library() {
-        let d = dir("case-clash");
+        let (_tmp, d) = dir("case-clash");
         let mut s = crate::session();
         let file = d.join("p.ccprj");
         s.run("project.save", json!({"path": file})).unwrap();
@@ -1288,12 +1282,11 @@ mod tests {
         assert!(r["warnings"].to_string().contains("Component_1") && r["warnings"].to_string().contains("team"), "{r}");
         assert_eq!(t.library.parts.iter().filter(|p| p.id.eq_ignore_ascii_case("component_1")).count(), 1);
         assert_eq!(t.library.get("Component_1").unwrap().mpn, "LOCAL-1");
-        std::fs::remove_dir_all(d).ok();
     }
 
     #[test]
     fn a_built_in_part_in_the_project_library_wins_over_a_different_linked_part() {
-        let d = dir("builtin-clash");
+        let (_tmp, d) = dir("builtin-clash");
         let mut s = crate::session();
         let file = d.join("p.ccprj");
         s.run("project.save", json!({"path": file})).unwrap();
@@ -1316,12 +1309,11 @@ mod tests {
         assert!(r["warnings"].to_string().contains("clash with library `team`") && r["warnings"].to_string().contains("RES-0603"), "{r}");
         assert_eq!(t.library.get("RES-0603").unwrap().description, builtin.description);
         assert_eq!(t.part_source("RES-0603"), "Built-in");
-        std::fs::remove_dir_all(d).ok();
     }
 
     #[test]
     fn undo_and_redo_a_clashing_library_and_undo_its_removal() {
-        let d = dir("clash-undo");
+        let (_tmp, d) = dir("clash-undo");
         let mut s = crate::session();
         let file = d.join("p.ccprj");
         s.run("project.save", json!({"path": file})).unwrap();
@@ -1353,7 +1345,6 @@ mod tests {
         s.undo();
         assert_eq!(s.project.libraries.len(), 1);
         assert_eq!(s.library.get("ATTINY85-20SU").unwrap().description, mine.description);
-        std::fs::remove_dir_all(d).ok();
     }
 
     #[test]
@@ -1372,7 +1363,6 @@ mod tests {
         let r = s.run("part.create", json!({"symbol": symbol, "footprint": footprint, "id": "SECOND", "out": root.join("sub/../p.cclib")})).unwrap();
         assert!(s.library.get("SECOND").is_some(), "{r}");
         assert_eq!(s.run("library.search", json!({"query": "SECOND"})).unwrap().as_array().unwrap().len(), 1);
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
