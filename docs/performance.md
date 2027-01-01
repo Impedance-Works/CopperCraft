@@ -133,7 +133,8 @@ Guard: <the test>; limit that can be lowered: <name, from, to>
   a board costs to show is in the `gpu` stage, not in `drawing` or `triangles`. Start the app with
   `COPPERCRAFT_PLAIN_BOARDS=1` to have egui draw them as it does where there is no graphics card: for
   comparing the two, or when a driver draws boards wrong. Both must give the same picture;
-  `BOARD_PICTURES=<a folder> cargo test -p coppercraft-view gpu` saves pairs to look at.
+  `BOARD_PICTURES=<a folder> cargo test -p coppercraft-view gpu` saves pairs to look at, and
+  `cargo test -p coppercraft-view every_graphics_driver -- --ignored` tries each driver of the computer.
   A timing run prints which of the two drew the boards, and why if it was egui; so does the frame timer's
   tooltip. `COPPERCRAFT_SCALE=0.5` shows on a 2x screen what a 1x screen shows.
 - **Stripped builds** give a profile with no names, and `perf.py` runs on a Mac only: build there.

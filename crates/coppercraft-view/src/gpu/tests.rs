@@ -337,7 +337,16 @@ fn apart(a: &RgbaImage, b: &RgbaImage, most: u8) -> f64 {
 /// with a net standing out, layers dimmed, from below.
 #[test]
 fn the_graphics_card_draws_what_egui_draws() {
+    let Some(card) = Card::new() else { return eprintln!("no graphics card here: nothing was compared") };
+    same_picture(card);
+}
+
+/// By hand, as it takes minutes: what the two tests of pictures do on the usual one.
+#[test]
+#[ignore = "takes minutes; run it after a change to how boards are drawn"]
+fn every_graphics_driver_draws_what_egui_draws() {
     Card::each(same_picture);
+    Card::each(same_after_edits);
 }
 
 fn same_picture(mut card: Card) {
@@ -387,7 +396,8 @@ fn same_picture(mut card: Card) {
 /// sent: each picture is, pixel for pixel, the one drawn from nothing.
 #[test]
 fn after_an_edit_the_picture_is_the_one_drawn_from_nothing() {
-    Card::each(same_after_edits);
+    let Some(card) = Card::new() else { return eprintln!("no graphics card here: nothing was compared") };
+    same_after_edits(card);
 }
 
 fn same_after_edits(mut card: Card) {
