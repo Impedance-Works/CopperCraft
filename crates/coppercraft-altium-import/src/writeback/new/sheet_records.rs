@@ -180,11 +180,6 @@ pub(super) struct W {
 }
 
 impl W {
-    /// Font id (from 1) for text `size` nanometres high in the schematic default (Times New
-    /// Roman): Altium sizes are points of 10 mil.
-    pub(super) fn font(&mut self, size: i64) -> i64 {
-        self.font_in(size, &coppercraft_model::pcb::TextFont::Stroke, false)
-    }
     /// The font id for a port's, sheet symbol's or the sheet's own font: the first, which is the
     /// system font, for one that has none.
     fn own_font(&mut self, font: &coppercraft_model::sch::Font) -> i64 {
