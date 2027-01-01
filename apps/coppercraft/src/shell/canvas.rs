@@ -83,6 +83,7 @@ impl Shell {
             return pointer::refuse_part(ui.ctx(), ui.clip_rect(), over_panel);
         }
         let kind = self.kind();
+        self.fp_own_layer();
         self.glide_keep(ui.ctx());
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         focus::take_keyboard(&resp);

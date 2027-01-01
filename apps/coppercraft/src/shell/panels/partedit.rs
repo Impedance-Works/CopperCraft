@@ -411,6 +411,7 @@ impl Shell {
 
     /// A footprint opens on the top silkscreen, where its outline is drawn.
     pub(in crate::shell) fn fp_default_layer(&mut self) {
+        self.fp_own_layer();
         if let Some(i) = self.layers.iter().position(|l| l.id == pcb::Layer::TopOverlay) {
             self.active_layer = i;
         }

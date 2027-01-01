@@ -72,6 +72,10 @@ pub(super) struct State {
     focus: bool,
     /// What to do after the save that waits for the shared-footprint question.
     pending: Option<Pending>,
+    /// A footprint tab is in front, so the current layer is the footprint's.
+    on_footprint: bool,
+    /// The current layer of the side not in front: the boards', or the footprints'.
+    other_layer: Option<coppercraft_model::pcb::Layer>,
 }
 
 fn mm(c: Coord) -> String {
@@ -167,21 +171,39 @@ impl Shell {
         out
     }
 
-    /// Edit Footprint on a board component: the selected parts, or the component a right-click menu came from.
+    /// Boards and footprints each keep their own current layer: swap them when the tab in front
+    /// goes from one to the other. A first footprint starts on the top silkscreen, where its outline is drawn.
+    pub(super) fn fp_own_layer(&mut self) {
+        let here = self.in_part_tab() && self.kind() == DocKind::Pcb;
+        if here == self.ld.on_footprint {
+            return;
+        }
+        self.ld.on_footprint = here;
+        let now = self.layers.get(self.active_layer).map(|l| l.id);
+        let back = std::mem::replace(&mut self.ld.other_layer, now).or(here.then_some(coppercraft_model::pcb::Layer::TopOverlay));
+        if let Some(i) = back.and_then(|id| self.layers.iter().position(|l| l.id == id)) {
+            self.active_layer = i;
+        }
+    }
+
+    /// Edit Footprint on a board component: the one a right-click menu came from, or the whole
+    /// selection when that one is in it, or there was no right-click.
     fn lib_edit_component(&mut self, from_menu: Option<(usize, String)>) {
-        let selected = self.selected_parts();
+        let mut selected = self.selected_parts();
+        if let Some(from) = from_menu.filter(|from| !selected.contains(from)) {
+            selected = vec![from];
+        }
         let parts: Vec<(usize, String, String)> = selected.iter().filter_map(|(board, d)| {
             let c = self.session.project.boards.get(*board)?.components.iter().find(|c| c.designator == *d)?;
             Some((*board, d.clone(), c.footprint.name.clone()))
         }).collect();
         let same_footprint = parts.len() > 1 && parts.iter().all(|p| p.2.eq_ignore_ascii_case(&parts[0].2));
-        let picked: Vec<(usize, String)> = if !selected.is_empty() { selected } else { from_menu.into_iter().collect() };
-        let Some((board, d)) = picked.first().cloned() else {
+        let Some((board, d)) = selected.first().cloned() else {
             self.notice = format!("{EDIT_FOOTPRINT}: select a component on the board first (or right-click it)");
             self.messages.push(self.notice.clone());
             return;
         };
-        if picked.len() > 1 && !same_footprint {
+        if selected.len() > 1 && !same_footprint {
             let list = parts.iter().map(|(_, d, f)| format!("{d} ({f})")).collect::<Vec<_>>().join(", ");
             self.transfer_failed(EDIT_FOOTPRINT, &format!("{list} use different footprints: select one part, or parts that share a footprint"));
             return;
@@ -922,9 +944,31 @@ mod tests {
         // With no selection, a right-click menu opens the part it was over.
         s.session.selection.clear();
         assert_eq!(open_right_click(&mut s, "R2"), "RES-0603-EDIT");
-        // A right-click on another part does not override a selection.
+        // A right-click acts on the part under it, whatever else is selected.
         select(&mut s, &["C1"]);
-        assert_eq!(open_right_click(&mut s, "R1"), "CAP-0603-EDIT");
+        assert_eq!(open_right_click(&mut s, "R1"), "RES-0603-EDIT");
+        // On one of several selected parts it acts on them all.
+        select(&mut s, &["R1", "R2"]);
+        assert_eq!(open_right_click(&mut s, "R2"), "RES-0603-EDIT");
+    }
+
+    #[test]
+    fn the_board_gets_its_own_layer_back_after_a_footprint() {
+        use coppercraft_model::pcb::Layer;
+        let mut s = shell();
+        let on = |s: &Shell| s.layers[s.active_layer].id;
+        let pick = |s: &mut Shell, l| s.active_layer = s.layers.iter().position(|x| x.id == l).unwrap();
+        pick(&mut s, Layer::Copper(1));
+        s.dispatch("app.new.library.pcb_library");
+        let footprint = s.active;
+        assert_eq!(on(&s), Layer::TopOverlay);
+        pick(&mut s, Layer::Mechanical(1));
+        s.active = s.docs.iter().position(|d| d.board().is_some()).unwrap();
+        s.fp_own_layer();
+        assert_eq!(on(&s), Layer::Copper(1), "the board's layer, not the footprint's");
+        s.active = footprint;
+        s.fp_own_layer();
+        assert_eq!(on(&s), Layer::Mechanical(1), "the footprint's layer is kept too");
     }
 
     fn open_right_click(s: &mut Shell, d: &str) -> String {
