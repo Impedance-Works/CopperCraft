@@ -63,6 +63,11 @@ fn same_shapes(a: &[pcb::Kind], mut b: Vec<pcb::Kind>) -> bool {
     a.len() == b.len() && a.iter().all(|x| b.iter().position(|y| y == x).map(|i| b.swap_remove(i)).is_some())
 }
 
+/// Whether two footprints draw the same silk, courtyard, copper and text of their own, ignoring ids.
+pub(super) fn same_graphics(a: &pcb::Footprint, b: &pcb::Footprint, c: &pcb::Component) -> bool {
+    same_shapes(&graphics(a, c), graphics(b, c))
+}
+
 /// Does the board part have other pads than the library part?
 pub(super) fn pads_differ(b: &pcb::Board, c: &pcb::Component, part: &coppercraft_parts::Part) -> bool {
     footprint_changes(b, c, part).is_some_and(|d| ["pads_added", "pads_removed", "pads_changed"].iter().any(|k| d[*k].as_array().is_some_and(|a| !a.is_empty())))
