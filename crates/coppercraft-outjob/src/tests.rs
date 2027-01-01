@@ -139,7 +139,7 @@ fn the_readme_and_fab_drawing_show_the_same_drill_table_with_slots() {
         angle: 0.0,
         layer: Layer::MultiLayer,
         shape: PadShape::Round,
-        size: pt(mm(diameter.max(slot.unwrap_or(0))), mm(diameter)),
+        size: pt(mm(diameter.max(slot.unwrap_or(0.0))), mm(diameter)),
         bottom: None,
         mid: None,
         expansion: Default::default(),
