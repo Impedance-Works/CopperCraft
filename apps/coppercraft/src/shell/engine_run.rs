@@ -213,7 +213,7 @@ impl Shell {
                             self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", w).source = title.to_string();
                         }
                     }
-                    "pcb.tools.update_from_pcb_libraries" | "pcb.tools.update_footprint_from_library" | "pcb.stackup" | "pcb.stackup.layer" | "pcb.stackup.apply" | "pcb.impedance.profile" | "pcb.impedance.delete" | "rules.set" | "rules.replace" | "rules.import" | "pcb.silk.tidy" => {
+                    "pcb.tools.update_from_pcb_libraries" | "pcb.tools.update_footprint_from_library" | "pcb.stackup" | "pcb.stackup.layer" | "pcb.stackup.apply" | "pcb.impedance.profile" | "pcb.impedance.delete" | "rules.set" | "rules.replace" | "rules.import" | "pcb.silk.tidy" | "sch.component.set_package" => {
                         for w in v["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str()) {
                             self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", w.to_string()).source = title.to_string();
                         }
