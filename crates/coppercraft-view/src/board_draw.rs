@@ -244,6 +244,16 @@ pub(super) fn net_labels(p: &egui::Painter, xf: &Xf, b: &pcb::Board, cache: &Boa
     };
     // Characters of the proportional font are about 0.6 of their height wide.
     let fit = |s: &str, room: f64| room / (s.chars().count().max(1) as f64 * 0.6);
+    // The name of a track, its length on the board and the track's, when it is wide and long enough for one.
+    let track = |i: usize| {
+        let (_, k, net) = &cache.prims[i];
+        let pcb::Kind::Track { a, b, width, .. } = k else { return None };
+        let s = name(*net, k).filter(|s| !s.is_empty() && xf.len(*width) >= 9.0)?;
+        let (label, length) = (s.chars().count() as f64 * 0.6 * track_names::height(*width), a.distance(*b));
+        (length >= label * track_names::ROOM).then_some((s, label, length))
+    };
+    let prims: Vec<(usize, f32)> = prims.collect();
+    cache.cover_tracks(prims.iter().map(|x| x.0).filter(|&i| track(i).is_some()));
     let mut written: Vec<track_names::Name> = vec![];
     for (i, bright) in prims {
         let (layer, k, net) = &cache.prims[i];
@@ -290,13 +300,9 @@ pub(super) fn net_labels(p: &egui::Painter, xf: &Xf, b: &pcb::Board, cache: &Boa
                     text(p, xf, v.at, s, size as Coord, Align2::CENTER_CENTER, 0.0, col);
                 }
             }
-            pcb::Kind::Track { a, b: e, width, .. } if xf.len(*width) >= 9.0 => {
-                let Some(s) = name(*net, k).filter(|s| !s.is_empty()) else { continue };
+            pcb::Kind::Track { a, b: e, width, .. } => {
+                let Some((s, label, length)) = track(i) else { continue };
                 let size = track_names::height(*width);
-                let (label, length) = (s.chars().count() as f64 * 0.6 * size, a.distance(*e));
-                if length < label * track_names::ROOM {
-                    continue;
-                }
                 let angle = upright(((e.y - a.y) as f64).atan2((e.x - a.x) as f64).to_degrees());
                 let half = vec2(xf.len(label as Coord), xf.len(size as Coord)) / 2.0;
                 let view = track_names::in_view(xf, *a, *e, p.clip_rect());

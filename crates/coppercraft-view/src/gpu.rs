@@ -218,6 +218,11 @@ fn reach(m: &Mark) -> Bounds {
     if m.style & ARC != 0 { Bounds::new(at(m.a), at(m.a)) } else { [at(m.a), at(m.b)].into_iter().collect() }.inflate(by)
 }
 
+/// A chunk of marks with `m` in it too.
+fn with((at, from): (Bounds, f32), m: &Mark) -> (Bounds, f32) {
+    (at.union(reach(m)), from.min(m.from_zoom))
+}
+
 /// The colours shapes can have at a time: what they come from, and the buffers holding them.
 struct Inked {
     from: Inks,
@@ -266,7 +271,8 @@ const CHUNK: usize = 512;
 /// [`Shapes`] and what of them is on the graphics card.
 struct Part {
     shapes: Shapes,
-    chunks: Vec<Bounds>,
+    /// Where each [`CHUNK`] of the marks is, and from what zoom any of it is drawn.
+    chunks: Vec<(Bounds, f32)>,
     marks: Arc<Upload>,
     points: Arc<Upload>,
     tris: Arc<Upload>,
@@ -275,7 +281,7 @@ struct Part {
 
 impl Part {
     fn new(mut shapes: Shapes, lost: &Arc<AtomicBool>) -> Self {
-        let chunks = shapes.marks.chunks(CHUNK).map(|c| c.iter().map(reach).fold(Bounds::EMPTY, |a, b| a.union(b))).collect();
+        let chunks = shapes.marks.chunks(CHUNK).map(|c| c.iter().fold((Bounds::EMPTY, f32::MAX), with)).collect();
         let vertex = wgpu::BufferUsages::VERTEX;
         Self {
             chunks,
@@ -301,7 +307,7 @@ impl Part {
         self.marks.change(first * size_of::<Mark>(), bytemuck::cast_slice(&new.marks));
         for (i, m) in new.marks.iter().enumerate() {
             let chunk = &mut self.chunks[(first + i) / CHUNK];
-            *chunk = chunk.union(reach(m));
+            *chunk = with(*chunk, m);
         }
         true
     }
@@ -337,8 +343,8 @@ impl Part {
         out
     }
 
-    /// What of it meets `view`.
-    fn steps(&self, view: &Bounds, ink: (Arc<Upload>, Arc<Upload>), out: &mut Vec<Step>) {
+    /// What of it meets `view` at `zoom` points a nanometre.
+    fn steps(&self, view: &Bounds, zoom: f32, ink: (Arc<Upload>, Arc<Upload>), out: &mut Vec<Step>) {
         let mut runs: Vec<(Range<u32>, u32)> = vec![];
         for (n, f) in self.shapes.fills.iter().enumerate() {
             for (_, r) in f.tiles.iter().filter(|t| view.intersects(&t.0)) {
@@ -352,7 +358,8 @@ impl Part {
             out.push(Step::Fills { points: self.points.clone(), tris: self.tris.clone(), ink: ink.1, runs });
         }
         let mut runs: Vec<Range<u32>> = vec![];
-        for (n, _) in self.chunks.iter().enumerate().filter(|c| view.intersects(c.1)) {
+        // The shader has the last word on the zoom: here only what is surely too small goes.
+        for (n, _) in self.chunks.iter().enumerate().filter(|(_, c)| view.intersects(&c.0) && zoom * 1.001 >= c.1) {
             let (from, to) = ((n * CHUNK) as u32, ((n + 1) * CHUNK).min(self.shapes.marks.len()) as u32);
             match runs.last_mut() {
                 Some(last) if last.end == from => last.end = to,
@@ -605,7 +612,7 @@ pub(super) fn draw(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &pcb::
                 _ if all => fade(i),
                 _ => 1.0,
             });
-            part.steps(&seen, ink, steps);
+            part.steps(&seen, xf.zoom / super::NM_PER_MIL, ink, steps);
         }
     };
     let flush = |steps: &mut Vec<Step>| {

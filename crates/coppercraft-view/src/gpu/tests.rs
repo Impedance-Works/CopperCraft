@@ -28,7 +28,7 @@ fn compare(kept: &mut Kept, new: &mut Kept, cache: &BoardCache, step: &str) {
         assert!(part.shapes == new.shapes, "{step}: shapes of {of:?}");
         let bytes = |p: &Part| [&p.marks, &p.points, &p.tris].map(|u| u.unsent().unwrap());
         assert!(bytes(part) == bytes(new), "{step}: bytes of {of:?}");
-        assert!(part.chunks.iter().zip(&new.chunks).all(|(a, b)| a.union(*b) == *a), "{step}: bounds of {of:?}");
+        assert!(part.chunks.iter().zip(&new.chunks).all(|(a, b)| a.0.union(b.0) == a.0 && a.1 <= b.1), "{step}: bounds of {of:?}");
         if matches!(of, Of::Layer(..)) {
             let lost = Arc::default();
             let ink = |p: &mut Part| {
