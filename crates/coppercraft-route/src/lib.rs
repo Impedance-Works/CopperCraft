@@ -49,7 +49,7 @@ mod pair_work_tests;
 pub use coppercraft_drc::ItemRef;
 pub use gate::{Checked, check_pair, check_route};
 pub use join::{Tie, Ties, join_duplicates};
-pub use live_pair::{InteractivePair, PairNumbers, PairProposal, PairStart, SteerOptions};
+pub use live_pair::{InteractivePair, PairNumbers, PairProposal, PairStart, SteerOptions, pair_start_near};
 pub use pair_find::Hop;
 pub use pairck::pair_geometry;
 pub use search::dedup;
