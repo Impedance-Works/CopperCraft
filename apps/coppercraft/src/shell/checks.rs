@@ -471,6 +471,7 @@ impl Shell {
             m.at = Some((board, at));
             m.detail = full.into();
             m.source = "Design Rule Check".into();
+            m.drc = (x["kind"].is_string() && x["message"].is_string()).then(|| json!({"kind": x["kind"], "items": x["items"].as_array().cloned().unwrap_or_default(), "message": x["message"]}));
         }
         // The summary rows say what ran; the DRC chip counts only the violations above.
         let checked = coppercraft_engine::commands::drc_report::evaluated(v).map_or(per_rule.len(), |c| c.len());

@@ -383,6 +383,17 @@ impl Shell {
         act
     }
 
+    /// Ask for the reason to waive the board finding `raw` in this panel, where it is typed.
+    pub(in crate::shell) fn start_board_waive(&mut self, board: usize, raw: &Value) {
+        let Some(c) = self.pn.checked.clone().filter(|c| c.board == board) else { return };
+        let Some(i) = c.found.iter().position(|f| f.raw == *raw) else { return };
+        self.pn.rules.class.clear();
+        self.pn.rules.rule = None;
+        self.pn.rules.picked = Some(i);
+        self.pn.rules.waiving = Some((i, String::new(), c.serial));
+        self.show_panel("view.panel.pcb_rules_and_violations");
+    }
+
     /// List a waived violation again.
     fn restore(&mut self, bi: usize, raw: &Value) {
         if self.engine("pcb.drc.unwaive", json!({"board": bi, "violation": raw})).is_some() {
@@ -412,6 +423,8 @@ impl Shell {
 mod tests {
     use super::*;
     use crate::shell::DocKind;
+    use coppercraft_model::Id;
+    use coppercraft_model::geom::{mm, pt};
     use egui::{Event, pos2};
 
     fn board(ctx: &egui::Context) -> Shell {
@@ -502,6 +515,31 @@ mod tests {
         shell.run_drc_then(0, false, |_, _| {});
         let again = shell.pn.checked.clone().unwrap();
         assert_eq!((again.total(), again.waived), (total - 1, 1));
+    }
+
+    #[test]
+    fn a_board_finding_carries_what_a_waiver_needs_from_messages() {
+        let ctx = egui::Context::default();
+        let mut shell = board(&ctx);
+        shell.engine("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["20mm", "20mm"]})).unwrap();
+        let s = [pt(-mm(1.0), -mm(1.0)), pt(mm(1.0), -mm(1.0)), pt(mm(1.0), mm(1.0)), pt(-mm(1.0), mm(1.0))];
+        let items: Vec<pcb::Item> = (0..4).map(|i| pcb::Item { id: Id(9), origin: None, net: None, kind: pcb::Kind::Track { layer: pcb::Layer::COURTYARD, a: s[i], b: s[(i + 1) % 4], width: 50_000 } }).collect();
+        let footprint = pcb::Footprint { name: "X".into(), items, ..Default::default() };
+        let c = pcb::Component { part: Default::default(), id: Id(1), origin: None, designator: "U1".into(), placement: coppercraft_model::geom::BoardPlacement { at: pt(mm(20.0), mm(10.0)), rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false };
+        shell.session.project.boards[0].components.push(c.into());
+        shell.run_drc_then(0, false, |_, _| {});
+        let m = shell.messages.items.iter().find(|m| m.kind == crate::shell::msgs::Kind::Drc && m.drc.is_some() && m.text.contains("U1 overhangs the board edge")).unwrap_or_else(|| panic!("no overhang row: {}", shell.messages.items.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join(" | ")));
+        let raw = m.drc.clone().unwrap();
+        assert_eq!(raw["kind"], "component_off_board");
+        let board = m.at.expect("the finding names its board").0;
+        shell.start_board_waive(board, &raw);
+        let checked = shell.pn.checked.clone().expect("a check");
+        let (i, _, serial) = shell.pn.rules.waiving.clone().expect("the panel asks for a reason");
+        assert_eq!(checked.found[i].raw, raw);
+        assert_eq!(serial, checked.serial);
+        shell.pn.rules.waiving = Some((i, "Edge module".into(), serial));
+        click(&ctx, &mut shell, "Waive");
+        assert_eq!(shell.session.project.boards[0].options.as_ref().unwrap().waivers.len(), 1);
     }
 
     #[test]

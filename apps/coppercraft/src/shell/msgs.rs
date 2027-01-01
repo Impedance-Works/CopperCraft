@@ -6,6 +6,7 @@ use coppercraft_model::geom::Point;
 use super::panel_parts::CONTROL;
 use super::panel_rows::{NOTE, TEXT};
 use egui::{Align2, Color32, FontId, Sense, Stroke, pos2, vec2};
+use serde_json::Value;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Sev {
@@ -54,6 +55,8 @@ pub struct Msg {
     pub text: String,
     /// The fix hint or longer explanation, shown in the tooltip and the detail strip.
     pub detail: String,
+    /// A board DRC violation as `kind`, `items` and `message`, what pcb.drc.waive takes.
+    pub drc: Option<Value>,
     /// Seconds since the epoch.
     pub secs: u64,
     /// Board index and place to show.
@@ -136,7 +139,7 @@ impl Msgs {
             Some(p) => (p.kind, p.source.clone(), p.doc.clone()),
             None => (Kind::General, self.source.clone(), self.doc.clone()),
         };
-        self.add(Msg { no: 0, sev, kind, rule: String::new(), doc, source, text, detail: String::new(), secs: 0, at: None, sch: None, waive: None, suppressed: false });
+        self.add(Msg { no: 0, sev, kind, rule: String::new(), doc, source, text, detail: String::new(), drc: None, secs: 0, at: None, sch: None, waive: None, suppressed: false });
     }
 
     pub fn extend(&mut self, lines: impl IntoIterator<Item = String>) {
@@ -162,7 +165,7 @@ impl Msgs {
     /// A message of `sev` and `kind` from the running command.
     pub fn note(&mut self, sev: Sev, kind: Kind, rule: &str, text: String) -> &mut Msg {
         let text = if rule.is_empty() { text } else { drop_rule_prefix(text) };
-        self.add(Msg { no: 0, sev, kind, rule: rule.into(), doc: String::new(), source: String::new(), text, detail: String::new(), secs: 0, at: None, sch: None, waive: None, suppressed: false });
+        self.add(Msg { no: 0, sev, kind, rule: rule.into(), doc: String::new(), source: String::new(), text, detail: String::new(), drc: None, secs: 0, at: None, sch: None, waive: None, suppressed: false });
         self.items.last_mut().unwrap()
     }
 

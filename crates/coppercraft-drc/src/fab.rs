@@ -25,7 +25,7 @@ impl Ctx<'_> {
         }
         for c in &board.components {
             let Some(yard) = courtyard(c).filter(|_| !at_edge(c)) else { continue };
-            let out: Vec<Point> = yard.iter().copied().filter(|p| !coppercraft_geom::ring_contains(&ring, *p)).collect();
+            let out: Vec<Point> = yard.iter().copied().filter(|p| !on_board(&ring, *p)).collect();
             // A notch in the outline can bite into a courtyard whose corners are all on the board.
             let notch = ring.iter().find(|p| coppercraft_geom::ring_contains(&yard, **p) && !yard.iter().any(|q| q.distance(**p) < 2.0));
             let at = match (out.first(), notch) {
@@ -187,6 +187,11 @@ impl Ctx<'_> {
     }
 }
 
+/// How far `outline_ring`'s straight pieces for an arc may fall inside the true arc: the error
+/// `Arc::flatten` is allowed there, so a point on the true outline can lie this far outside the
+/// ring (nm).
+pub(crate) const ARC_FLAT: f64 = 2_000.0;
+
 /// The board outline as one ring of points (arcs flattened).
 pub(crate) fn outline_ring(board: &Board) -> Vec<Point> {
     let mut ring: Vec<Point> = vec![];
@@ -194,12 +199,21 @@ pub(crate) fn outline_ring(board: &Board) -> Vec<Point> {
         match e {
             Edge::Line { a, .. } => ring.push(*a),
             Edge::Arc { arc } => {
-                let pts = arc.flatten(2000);
+                let pts = arc.flatten(ARC_FLAT as Coord);
                 ring.extend(&pts[..pts.len().saturating_sub(1)]);
             }
         }
     }
     ring
+}
+
+/// Whether `p` is on the board: inside the flattened outline, or no further outside it than the
+/// arcs' straight pieces fall short of the true curve.
+pub(crate) fn on_board(ring: &[Point], p: Point) -> bool {
+    if ring.len() < 3 {
+        return false;
+    }
+    coppercraft_geom::ring_contains(ring, p) || ring.iter().enumerate().any(|(i, a)| coppercraft_geom::distance_to_segment(p, *a, ring[(i + 1) % ring.len()]) <= ARC_FLAT)
 }
 
 /// The footprint marks the board edge (a [`Layer::BOARD_EDGE`] line, or a "PCB Edge" note as in
@@ -308,6 +322,37 @@ fn inset(ring: &[Point], grow: bool) -> Vec<Point> {
         let s = if grow { -1.0 } else { 1.0 };
         pt(ring[i].x + ((u.0 + v.0) * k * s).round() as i64, ring[i].y + ((u.1 + v.1) * k * s).round() as i64)
     }).collect()
+}
+
+/// A rounded rectangle board outline about `[x0, x1]` by `[y0, y1]` with corners of radius `r`,
+/// counter-clockwise, in tests.
+#[cfg(test)]
+pub(crate) fn rounded_rect_outline(x0: Coord, y0: Coord, x1: Coord, y1: Coord, r: Coord) -> Vec<Edge> {
+    let arc = |cx, cy, start| coppercraft_geom::Arc { centre: pt(cx, cy), radius: r, start, sweep: 90.0 };
+    let arcs = [arc(x1 - r, y0 + r, 270.0), arc(x1 - r, y1 - r, 0.0), arc(x0 + r, y1 - r, 90.0), arc(x0 + r, y0 + r, 180.0)];
+    let mut out = Vec::with_capacity(8);
+    for i in 0..4 {
+        let (prev, now) = (arcs[(i + 3) % 4], arcs[i]);
+        out.push(Edge::Line { a: prev.end_point(), b: now.start_point() });
+        out.push(Edge::Arc { arc: now });
+    }
+    out
+}
+
+/// The same rounded rectangle as a body's hull, its arcs flattened to `err` nm, in tests.
+#[cfg(test)]
+pub(crate) fn rounded_rect_hull(x0: Coord, y0: Coord, x1: Coord, y1: Coord, r: Coord, err: Coord) -> Vec<Point> {
+    let mut out = vec![];
+    for e in rounded_rect_outline(x0, y0, x1, y1, r) {
+        match e {
+            Edge::Line { a, .. } => out.push(a),
+            Edge::Arc { arc } => {
+                let pts = arc.flatten(err);
+                out.extend(&pts[..pts.len().saturating_sub(1)]);
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -597,6 +642,23 @@ mod tests {
         assert_eq!(kinds(&b), vec![Kind::ComponentClearance]);
         b.components[1].placement.mirror = true;
         assert!(kinds(&b).is_empty(), "{:?}", check(&b));
+    }
+
+    #[test]
+    fn a_courtyard_on_the_true_arc_is_not_overhanging_until_moved_out() {
+        let mut b = Board { outline: rounded_rect_outline(0, 0, mm(40.0), mm(30.0), mm(3.5)), ..Default::default() };
+        let centre = pt(mm(40.0) - mm(3.5), mm(30.0) - mm(3.5));
+        let corner = coppercraft_geom::Point::polar(centre, mm(3.5), 46.875);
+        let yard = || -> Vec<Item> {
+            let s = square(pt(0, 0), mm(1.0));
+            (0..4).map(|i| Item { id: Id(9), origin: None, net: None, kind: pcb::Kind::Track { layer: Layer::COURTYARD, a: s[i], b: s[(i + 1) % 4], width: 50_000 } }).collect()
+        };
+        b.components.push(part("U1", corner - pt(999_000, 999_000), yard()).into());
+        assert!(kinds(&b).is_empty(), "{:?}", check(&b));
+        b.components[0].placement.at = b.components[0].placement.at + pt(0, mm(0.02));
+        let v = check(&b);
+        assert_eq!(v.iter().map(|v| v.kind).collect::<Vec<_>>(), vec![Kind::ComponentOffBoard], "{v:?}");
+        assert!(v[0].message.contains("U1 overhangs the board edge"), "{}", v[0].message);
     }
 
     #[test]

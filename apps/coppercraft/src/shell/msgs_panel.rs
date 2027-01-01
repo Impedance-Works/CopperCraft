@@ -10,6 +10,7 @@ use super::prop_rows;
 use coppercraft_model::Id;
 use coppercraft_model::geom::Point;
 use egui::{Color32, FontId, Rect, Sense, Ui, pos2, text::LayoutJob, vec2};
+use serde_json::Value;
 use solidcraft_theme::Tokens;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -110,6 +111,7 @@ struct Acts {
     probe: Option<(usize, Point)>,
     sheet: Option<(Id, Point)>,
     waive: Option<(Id, Point, Option<String>)>,
+    waive_board: Option<(usize, Value)>,
     clear: Option<usize>,
     clear_all: bool,
     select: Option<u32>,
@@ -181,6 +183,12 @@ impl View {
                     if item(ui, true, label, &hover) {
                         acts.waive = Some((sheet, at, violation.cloned()));
                     }
+                }
+            }
+            if let (Some(raw), Some((board, _))) = (&m.drc, m.at) {
+                ui.separator();
+                if item(ui, true, "Waive...", "Accept this violation, with a reason") {
+                    acts.waive_board = Some((board, raw.clone()));
                 }
             }
             ui.separator();
@@ -453,6 +461,9 @@ impl Shell {
         }
         if let Some((sheet, at, violation)) = acts.waive {
             self.place_no_erc(sheet, at, violation.as_deref());
+        }
+        if let Some((board, raw)) = acts.waive_board {
+            self.start_board_waive(board, &raw);
         }
         if let Some((sheet, at)) = acts.sheet {
             self.go_to_sheet(sheet, at);
