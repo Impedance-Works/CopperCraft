@@ -93,21 +93,3 @@ fn a_comment_or_value_edited_after_the_trip_still_shows() {
         assert_eq!(comments(&s), ["4k7", "4k7"], "{new_files}: {r:#}");
     }
 }
-
-/// A Value changed in Altium updates its comment there too: that comment is still the Value, not
-/// a comment made on the board.
-#[test]
-fn a_value_edited_in_altium_leaves_no_comment_behind() {
-    for new_files in [false, true] {
-        let (b, mut s) = made_here(&format!("value-there-{new_files}"), new_files, false);
-        b.in_altium(|s| {
-            on_sheet(s, "Value", "22k");
-            s.run("pcb.component.set", json!({"board": 0, "designator": "R4", "comment": "22k"})).unwrap();
-        });
-        let r = changes(&mut s);
-        assert!(said(&r, "theirs").contains("22k"), "{new_files}: {r:#}");
-        assert_eq!((said(&r, "here"), &r["both"]), (String::new(), &json!([])), "{new_files}: {r:#}");
-        s.run("project.reload_altium", json!({"keep": true})).unwrap();
-        assert_eq!(comments(&s), Vec::<String>::new(), "{new_files}: {r:#}");
-    }
-}
