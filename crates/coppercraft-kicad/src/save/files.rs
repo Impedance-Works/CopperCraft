@@ -397,12 +397,11 @@ mod tests {
 
     #[test]
     fn no_file_is_written_over_another() {
-        let dir = std::env::temp_dir().join(format!("coppercraft-fill-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
         let file = |name: &str, text: &str| (PathBuf::from(name), text.as_bytes().to_vec());
         assert!(fill(&dir, &[file("a/b", "one"), file("a/c", "two")]).is_ok());
         assert!(fill(&dir, &[file("d", "one"), file("d", "two")]).unwrap_err().contains("nothing was written"));
         assert_eq!(std::fs::read_to_string(dir.join("d")).unwrap(), "one");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }

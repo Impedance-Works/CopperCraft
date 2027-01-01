@@ -210,7 +210,8 @@ mod tests {
 
     #[test]
     fn a_file_over_the_limit_is_refused_before_reading() {
-        let path = std::env::temp_dir().join(format!("coppercraft-kicad-limit-{}", std::process::id()));
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("limit");
         let file = std::fs::File::create(&path).unwrap();
         file.set_len(11).unwrap();
         drop(file);
@@ -218,6 +219,5 @@ mod tests {
         assert!(error.contains(&path.display().to_string()) && error.contains("11 bytes") && error.contains("10 bytes") && error.contains("limit") && error.contains("import again"), "{error}");
         std::fs::write(&path, "ok").unwrap();
         assert_eq!(read_text_within(&path, 2).unwrap(), "ok");
-        std::fs::remove_file(&path).ok();
     }
 }
