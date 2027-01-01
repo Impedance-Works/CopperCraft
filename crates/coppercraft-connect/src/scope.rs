@@ -75,7 +75,7 @@ pub fn effective_scope(project: &Project) -> NetScope {
     let any = |f: fn(&Kind) -> bool| project.sheets.iter().any(|s| s.items.iter().any(|i| f(&i.kind)));
     if any(|k| matches!(k, Kind::SheetSymbol(s) if !s.entries.is_empty())) {
         NetScope::Hierarchical
-    } else if any(|k| matches!(k, Kind::SheetSymbol(_))) && any(|k| matches!(k, Kind::Port(_))) {
+    } else if any(|k| matches!(k, Kind::SheetSymbol(_))) && any(|k| matches!(k, Kind::Port(p) if p.io != coppercraft_model::sch::PortIo::OffSheet)) {
         NetScope::Flat
     } else {
         NetScope::Global
