@@ -349,7 +349,9 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("as", Kind::Text, false, "New name to open a copy under; default NAME-EDIT for a built-in footprint."),
         ] }),
         "footprint.save" => Some(const { &[
-            p("footprint", Kind::Text, true, "Open footprint name to save."),
+            p("footprint", Kind::Text, true, "Open footprint name or tab id to save."),
+            p("library", Kind::Text, false, "Library that holds the footprint when two open ones have the name; default any library."),
+            p("part", Kind::Text, false, "Part that links to the footprint, to choose between open ones; default none."),
             p("replace", Kind::Yes, false, "Save over a library copy that changed since it was opened; default false."),
         ] }),
         "footprint.rename" => Some(const { &[

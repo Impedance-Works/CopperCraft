@@ -84,6 +84,7 @@ mod part_items;
 mod part_keys;
 mod part_params;
 mod part_text;
+mod parts_without_pins;
 mod pin_pad_case;
 mod pin_table;
 mod plane_stack;

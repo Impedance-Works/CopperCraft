@@ -75,14 +75,12 @@ impl Shell {
         self.hover_net.clone().filter(|n| n != "No Net")
     }
 
-    /// The net the Via tool sees under `at`: the pointer's net, else the one net the point is on.
+    /// The net the Via tool uses at `at`: the one net copper right there, else the pointer's net.
     pub(super) fn via_net_at(&self, board: usize, at: Point) -> Option<String> {
-        if let Some(n) = self.via_hover_net() {
-            return Some(n);
-        }
         let b = self.session.project.boards.get(board)?;
         match &coppercraft_engine::commands::via_net::touching_nets(b, at, 0)[..] {
             [one] => b.net_name(*one).map(str::to_string),
+            [] => self.via_hover_net(),
             _ => None,
         }
     }
@@ -221,7 +219,7 @@ impl Shell {
     pub(super) fn via_pick_popup(&mut self, ctx: &egui::Context, p: &egui::Painter, xf: &crate::view::Xf) {
         let (Some(v), Some((rows, sel))) = (self.align.via.as_ref(), self.via_pick_rows()) else { return };
         let c = xf.p(v.at);
-        let net = self.via_hover_net();
+        let net = self.via_net_at(v.board, v.at);
         let d = self.via_size(v.board, net.as_deref()).0;
         p.circle_stroke(c, xf.len(d / 2).max(3.0), egui::Stroke::new(1.5, crate::view::on_board(Color32::WHITE)));
         let mut chosen = None;
@@ -321,6 +319,40 @@ mod tests {
         assert!(s.via_pick_rows().is_none());
         assert_eq!(new(&s)[2], Some("VX1".to_string()));
         assert!(!s.via_pick_key("Down"));
+    }
+
+    #[test]
+    fn a_track_only_near_a_pour_does_not_open_the_chooser() {
+        let mut s = board_shell();
+        let (x, y) = (5_000_000, -50_000_000);
+        let at = Point { x, y };
+        let track_y = y + 500_000;
+        s.session.run("pcb.outline.rect", json!({"board": 0, "a": ["-60mm", "-60mm"], "b": ["60mm", "60mm"]})).unwrap();
+        s.session.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[0, track_y], ["10mm", track_y]], "width": "0.25mm", "net": "VX2"})).unwrap();
+        s.session.run("pcb.pour.add", json!({"board": 0, "layer": 0, "net": "GND", "points": [[0, y - 5_000_000], ["10mm", y - 5_000_000], ["10mm", y + 5_000_000], [0, y + 5_000_000]], "settings": {"remove_islands": false}})).unwrap();
+        s.session.run("pcb.class.set", json!({"board": 0, "name": "Power", "nets": ["VX2"]})).unwrap();
+        s.session.run("rules.set", json!({"board": 0, "name": "PowerVia", "kind": "RoutingVias", "scope1": "InNetClass('Power')", "values": {"MINWIDTH": "0.9mm", "WIDTH": "1.0mm", "MINHOLEWIDTH": "0.5mm", "HOLEWIDTH": "0.5mm"}})).unwrap();
+        // The pointer hovers the track's net within the pick distance, but the via lands on the pour.
+        s.hover_net = Some("VX2".into());
+        s.via_place(0, at);
+        assert!(s.via_pick_rows().is_none(), "one net is under the via's pad, so it places at once");
+        assert_eq!(vias_at(&s).last(), Some(&(at, Some("GND".into()))));
+    }
+
+    #[test]
+    fn a_via_just_off_a_track_takes_its_net_classes_size_and_net() {
+        let mut s = board_shell();
+        let y = -20_000_000;
+        s.session.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["0mm", y], ["10mm", y]], "width": "0.25mm", "net": "SIG"})).unwrap();
+        s.session.run("rules.set", json!({"board": 0, "name": "RoutingVias", "values": {"WIDTH": "0.4mm", "MINWIDTH": "0.4mm", "HOLEWIDTH": "0.2mm", "MINHOLEWIDTH": "0.2mm"}})).unwrap();
+        s.session.run("pcb.class.set", json!({"board": 0, "name": "Power", "nets": ["SIG"]})).unwrap();
+        s.session.run("rules.set", json!({"board": 0, "name": "PowerVia", "kind": "RoutingVias", "scope1": "InNetClass('Power')", "values": {"MINWIDTH": "0.8mm", "WIDTH": "0.8mm", "MINHOLEWIDTH": "0.4mm", "HOLEWIDTH": "0.4mm"}})).unwrap();
+        // The pointer is on the track, whose pad the net class makes bigger, though the click is off its copper.
+        s.hover_net = Some("SIG".into());
+        let at = Point { x: 5_000_000, y: y + 350_000 };
+        s.via_place(0, at);
+        assert_eq!(vias_at(&s).last(), Some(&(at, Some("SIG".into()))), "the via takes the net the pointer is on");
+        assert_eq!(last_via(&s, 0), (800_000, 400_000), "and the net class's via size");
     }
 
     #[test]

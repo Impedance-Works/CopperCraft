@@ -61,15 +61,27 @@ impl<'a> Book<'a> {
         kept(&self.areas, (edge, tol), || super::board_area(&self.edges(tol), edge, tol))
     }
 
-    /// The place in the pour order of the pour at item index `idx`. None for anything else.
-    pub fn rank(&self, idx: usize) -> Option<usize> {
+    /// Each item's place in the pour order, worked out once.
+    fn ranks(&self) -> &[Option<usize>] {
         self.ranks.get_or_init(|| {
             let mut ranks = vec![None; self.board.items.len()];
             for (n, i) in order::sequence(self.board).into_iter().enumerate() {
                 ranks[i] = Some(n);
             }
             ranks
-        })[idx]
+        })
+    }
+
+    /// The place in the pour order of the pour at item index `idx`. None for anything else.
+    pub fn rank(&self, idx: usize) -> Option<usize> {
+        self.ranks()[idx]
+    }
+
+    /// The ids of the board's pours in pour order, from the ranks worked out for [`Self::rank`].
+    pub fn ordered_ids(&self) -> Vec<Id> {
+        let mut order: Vec<(usize, Id)> = self.ranks().iter().enumerate().filter_map(|(i, r)| Some(((*r)?, self.board.items[i].id))).collect();
+        order.sort_unstable_by_key(|x| x.0);
+        order.into_iter().map(|x| x.1).collect()
     }
 
     /// The object a piece of copper came from, and its part.

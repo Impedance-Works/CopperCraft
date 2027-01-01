@@ -213,7 +213,7 @@ impl Shell {
                     // The parts go in the project's own library, beside its file.
                     let line = "Save the project first (File > Save Project As), then File > Import > Altium Library".to_string();
                     self.messages.push(line.clone());
-                    self.notice = line;
+                    self.notice_action(line);
                 } else if let Some(files) = crate::shell::dialog::FileDialog::new().set_title("Altium libraries or designs to take parts from").add_filter("Altium library or design", &["SchLib", "PcbLib", "IntLib", "SchDoc", "PcbDoc", "PrjPcb"]).pick_files() {
                     self.import_altium(&files);
                 }
