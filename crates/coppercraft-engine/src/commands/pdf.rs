@@ -167,6 +167,8 @@ mod tests {
         let base = make(&mut s, json!({"board": 0, "path": dir.join("base.pdf"), "variant": ""}));
         assert_eq!(active, lite, "the active variant is not the one drawn");
         assert_ne!(active, base, "the variant made no difference");
+        let text = coppercraft_render::pdf::text;
+        assert!(text(&base).contains("(D1)") && !text(&active).contains("(D1)"), "the active variant still bills D1");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
