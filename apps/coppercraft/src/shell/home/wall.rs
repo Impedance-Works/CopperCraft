@@ -35,7 +35,7 @@ pub(super) fn project_menu(resp: &egui::Response, p: &Project) -> Option<Act> {
     let mut act = None;
     resp.context_menu(|ui| {
         if ui.button(if p.pinned { "Unpin" } else { "Pin" }).clicked() {
-            act = Some(Act::Pin(p.path.clone()));
+            act = Some(Act::Pin(p.path.clone(), !p.pinned));
         }
         if ui.button("Remove from List").clicked() {
             act = Some(Act::Forget(p.path.clone()));
@@ -213,7 +213,7 @@ impl Shell {
         };
         let pin = if p.pinned { "Unpin" } else { "Pin" };
         if corner(ui, if missing { 62.0 } else { 32.0 }, "pin", pin, p.pinned) {
-            act = Some(Act::Pin(p.path.clone()));
+            act = Some(Act::Pin(p.path.clone(), !p.pinned));
         }
         if missing && corner(ui, 32.0, "remove", "Remove from list", true) {
             act = Some(Act::Forget(p.path.clone()));

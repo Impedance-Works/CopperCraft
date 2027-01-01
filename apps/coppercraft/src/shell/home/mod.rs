@@ -216,17 +216,18 @@ impl State {
         gone
     }
 
-    fn toggle_pin(&mut self, path: &Path) {
+    fn set_pin(&mut self, path: &Path, pin: bool) {
         self.reload();
-        let gone = match self.pinned.iter().position(|p| p == path) {
-            Some(i) => {
-                self.pinned.remove(i);
-                self.trim()
-            }
-            None => {
+        let gone = match (pin, self.pinned.iter().position(|p| p == path)) {
+            (true, None) => {
                 self.pinned.push(path.to_path_buf());
                 vec![]
             }
+            (false, Some(i)) => {
+                self.pinned.remove(i);
+                self.trim()
+            }
+            _ => return,
         };
         self.write();
         for path in gone {
@@ -354,7 +355,7 @@ pub(super) enum Act {
     Recent(PathBuf),
     /// Open the project with this kind of document in front.
     Doc(PathBuf, super::DocKind),
-    Pin(PathBuf),
+    Pin(PathBuf, bool),
     Forget(PathBuf),
     ClearRecent,
     Guide,
@@ -484,7 +485,7 @@ impl Shell {
                 self.home_open_doc(path, kind);
                 ctx.request_repaint();
             }
-            Some(Act::Pin(path)) => self.home.toggle_pin(&path),
+            Some(Act::Pin(path, pin)) => self.home.set_pin(&path, pin),
             Some(Act::Forget(path)) => self.home.forget(&path),
             Some(Act::ClearRecent) => self.dispatch("app.recent_projects.clear_recent_projects"),
         }
@@ -939,7 +940,7 @@ mod tests {
         assert_eq!(shell.home.pictures.drawn.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert!(shell.session.path.is_none() && shell.session.project.name == name, "Home opened a project");
 
-        shell.home.toggle_pin(&sheet);
+        shell.home.set_pin(&sheet, true);
         shell.home.clear_recent();
         shell.home.pictures.settle();
         assert_eq!(shell.home.recent(), std::slice::from_ref(&sheet));
@@ -963,7 +964,7 @@ mod tests {
         }
         let mut home = State::at(Some(data.clone()), true);
         home.remember(&paths[0]).unwrap();
-        home.toggle_pin(&paths[0]);
+        home.set_pin(&paths[0], true);
         for p in &paths[1..] {
             home.remember(p).unwrap();
         }
@@ -1041,7 +1042,7 @@ mod tests {
         for p in [&stay[2], &stay[1], &stay[0], &gone] {
             shell.home.remember(p).unwrap();
         }
-        shell.home.toggle_pin(&stay[0]);
+        shell.home.set_pin(&stay[0], true);
         for p in &stay {
             show(&ctx, &mut shell, p);
         }
@@ -1115,6 +1116,23 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Clicking Pin in a window that has not caught up with another window's pin keeps it pinned.
+    #[test]
+    fn a_stale_window_does_not_unpin_another_windows_pin() {
+        let dir = scratch("stale-pin");
+        let data = dir.join("data");
+        let p = dir.join("p.ccprj");
+        std::fs::write(&p, "").unwrap();
+        let mut a = State::at(Some(data.clone()), true);
+        a.remember(&p).unwrap();
+        let mut b = State::at(Some(data.clone()), true);
+        a.set_pin(&p, true);
+        b.set_pin(&p, true);
+        let after = State::at(Some(data), true);
+        assert!(after.pinned.contains(&p), "a pin from one window was lost");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Two windows share the lists on disk: each change starts from what is there now, and a
     /// picture goes only when neither list names its project.
     #[test]
@@ -1129,8 +1147,8 @@ mod tests {
         a.remember(&paths[0]).unwrap();
         b.remember(&paths[1]).unwrap();
         let mut stale = State::at(Some(data.clone()), true);
-        a.toggle_pin(&paths[0]);
-        b.toggle_pin(&paths[1]);
+        a.set_pin(&paths[0], true);
+        b.set_pin(&paths[1], true);
         let both = State::at(Some(data.clone()), true);
         assert_eq!(both.recent(), [paths[1].clone(), paths[0].clone()], "a project from one window is lost");
         assert_eq!(both.pinned, [paths[0].clone(), paths[1].clone()], "a pin from one window is lost");
@@ -1150,6 +1168,36 @@ mod tests {
         assert_eq!(after.recent(), [paths[1].clone()]);
         assert_eq!(after.pinned, [paths[1].clone()], "forgetting in one window lost the other pin");
         assert!(kept(&paths[1]) && !kept(&paths[0]), "the forgotten project's picture stayed");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A save an agent asks for through the open window lands on Home with its picture.
+    #[test]
+    fn a_save_an_agent_asks_for_draws_the_home_picture() {
+        let dir = scratch("agent-save");
+        let data = dir.join("data");
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.home = State::at(Some(data.clone()), true);
+        let script: Vec<serde_json::Value> = serde_json::from_str(EXAMPLES[0].source).unwrap();
+        for c in &script {
+            shell.session.run(c["command"].as_str().unwrap(), c["params"].clone()).unwrap();
+        }
+        let path = dir.join("board/Board.ccprj");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let picture = pictures::file(&data.join("pictures"), &path);
+        let req = serde_json::json!({"id": "project.save", "params": {"path": &path}});
+        shell.control_request("command.run", &req, false).unwrap();
+        shell.home.pictures.settle();
+        assert!(picture.is_file(), "a save by an agent left no picture");
+        assert_eq!(shell.home.recent(), [path.clone()]);
+        let other = dir.join("copy/Other.ccprj");
+        std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+        let steps = serde_json::json!({"steps": [{"command": "project.save", "params": {"path": &other}}]});
+        shell.control_request("command.script", &steps, false).unwrap();
+        shell.home.pictures.settle();
+        assert!(pictures::file(&data.join("pictures"), &other).is_file(), "a save in a script left no picture");
+        assert_eq!(shell.home.recent(), [other.clone(), path.clone()]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
