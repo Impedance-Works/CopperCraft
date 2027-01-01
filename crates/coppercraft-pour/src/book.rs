@@ -110,6 +110,23 @@ impl<'a> Book<'a> {
         self.source(c).map(|(item, part)| self.describe(item, part))
     }
 
+    /// The gap the pour at item index `idx` keeps to the board edge and cutouts: the pour's own
+    /// when set; else the best priority BoardOutlineClearance rule that applies to it, or `base`
+    /// when the board has no such rule.
+    pub fn edge_clearance(&self, idx: usize, base: &Settings) -> Coord {
+        let item = &self.board.items[idx];
+        let Kind::Pour(p) = &item.kind else { return base.edge_clearance };
+        if p.settings.edge_clearance.is_some() {
+            return base.edge_clearance;
+        }
+        let rules = of_kind(&self.board.rules, &RuleKind::BoardOutlineClearance);
+        if rules.is_empty() {
+            return base.edge_clearance;
+        }
+        let pour = self.describe(item, None);
+        rules.iter().copied().find(|r| r.applies(&pour, None)).and_then(|r| r.length("GAP")).map_or(0, |l| l.0)
+    }
+
     /// The gaps the pour at item index `idx` keeps, where the board-level settings are `base`.
     pub fn gaps(&self, idx: usize, base: &Settings) -> Gaps<'_, 'a> {
         let item = &*self.board.items[idx];
