@@ -511,3 +511,17 @@ fn every_line_has_a_status_and_says_what_the_variant_changed() {
     assert_eq!(problem(&t, "several_part_numbers")["details"], json!(["R1, R2: INVENTED-2, RC0603FR-0710KL"]), "{t}");
     assert!(!t["problems"].to_string().contains("no_supplier_number"), "a bill without the column does not ask for it: {t}");
 }
+
+#[test]
+fn a_part_kept_out_of_the_bom_is_not_an_alternate_footprint_error() {
+    let mut s = design();
+    let id = s.project.sheets[0].items.iter().find_map(|i| match &i.kind {
+        sch::Kind::Component(c) if c.designator == "R1" => Some(i.id.0),
+        _ => None,
+    }).unwrap();
+    s.run("sch.set_property", json!({"sheet": 0, "id": id, "name": "type", "value": "Standard (No BOM)"})).unwrap();
+    s.run("project.variant.add", json!({"name": "Lite"})).unwrap();
+    s.run("project.variant.alternate", json!({"variant": "Lite", "designator": "R1", "part": "RES-0805"})).unwrap();
+    let t = bom(&mut s, &["Designator"], json!({"variant": "Lite"}));
+    assert!(!t["problems"].to_string().contains("alternate_footprint") && t["errors"] == 0, "R1 is not in this BOM: {t}");
+}
