@@ -223,6 +223,9 @@ pub struct InteractivePair {
     pub(crate) own: Vec<OwnEnd>,
     /// The layer, width and gap of the unfinished tracks it carries on.
     carried: Option<(usize, Coord, Coord)>,
+    /// The way the tracks the pair carries on from run into the start, when it starts on two free
+    /// ends going the same way.
+    lead: Option<Point>,
     /// Items of the pair's nets, which are never pushed.
     pub(crate) own_items: HashSet<usize>,
     /// A board with only one net's copper and pads for each net, for the numbers.
@@ -251,6 +254,17 @@ pub fn pair_start_near(board: &Board, p: Point, slack: Coord, shown: &dyn Fn(Lay
     let layers = copper_layers(board);
     let seen = |l: usize| shown(layers[l]);
     near_pair(board, &layers, &pairs(board), p, None, slack as f64, &seen).map(|(_, (ends, _))| ends[0])
+}
+
+/// The way both tracks on `layer` run into `ends`, when each end is the free end of a track and
+/// the two go the same way.
+fn lead(board: &Board, own: &[OwnEnd], layer: Layer, ends: [Point; 2]) -> Option<Point> {
+    let track_end = |at: Point| !own.iter().any(|o| o.at == at && o.kind < 2);
+    let way = |at: Point| crate::free_end(board, layer, at).filter(|_| track_end(at));
+    let (u, v) = (way(ends[0])?, way(ends[1])?);
+    let (ux, uy, vx, vy) = (u.x as f64, u.y as f64, v.x as f64, v.y as f64);
+    let same = (ux * vy - uy * vx).abs() <= 0.02 * ux.hypot(uy) * vx.hypot(vy);
+    (same && ux * vx + uy * vy > 0.0).then_some(u)
 }
 
 impl InteractivePair {
@@ -322,8 +336,9 @@ impl InteractivePair {
         let own_items = board.items.iter().enumerate().filter(|(_, it)| mine(it)).map(|(i, _)| i).collect();
         let before = [pair.pos, pair.neg].map(|net| only_net(board, net));
         let mid = mid(ends);
-        let mut p = InteractivePair { r, pair, opts, neg_infos, asks: vec![OnceCell::new(); n], via_infos, via, own, carried: None, own_items, before, st: State { end: mid, ..Default::default() }, undo: vec![], head: Head::default(), cursor: None, cache: RefCell::default(), placed: RefCell::default(), work: Cell::default(), grace: Cell::default(), press: 0, stop: None };
+        let mut p = InteractivePair { r, pair, opts, neg_infos, asks: vec![OnceCell::new(); n], via_infos, via, own, carried: None, lead: None, own_items, before, st: State { end: mid, ..Default::default() }, undo: vec![], head: Head::default(), cursor: None, cache: RefCell::default(), placed: RefCell::default(), work: Cell::default(), grace: Cell::default(), press: 0, stop: None };
         p.carried = laid(board, &p.pair, ends).map(|(w, g)| (layer, w, g));
+        p.lead = lead(board, &p.own, p.r.ix.world.layers[layer], ends);
         p.open(layer, ends);
         p
     }
@@ -430,12 +445,13 @@ impl InteractivePair {
         self.st.runs.iter().flat_map(middle).chain(middle(&self.head.run)).collect()
     }
 
-    /// The way the centreline runs into [`InteractivePair::anchor`], through a layer change too.
+    /// The way the centreline runs into [`InteractivePair::anchor`], through a layer change too;
+    /// before anything is laid, the way of the tracks it carries on from.
     pub fn heading(&self) -> Option<Point> {
         self.st.runs.iter().chain([&self.st.run]).rev().find_map(|r| {
             let n = r.centre.len();
             (n >= 2).then(|| r.centre[n - 1] - r.centre[n - 2])
-        })
+        }).or(self.lead)
     }
 
     /// Whether the head's one bend from `a` to `b` is the second way round.
