@@ -120,28 +120,62 @@ fn fill_mpns_preview_changes_nothing_and_one_undo_takes_all_back() {
     assert_eq!(s.project, before, "one undo did not take all the fills back");
 }
 
+fn why(r: &Value, d: &str) -> String {
+    let groups = r["left"].as_array().unwrap();
+    let g = groups.iter().find(|g| g["designators"].as_array().unwrap().iter().any(|x| x == d)).unwrap_or_else(|| panic!("{d} is not in left: {r}"));
+    g["why"].as_str().unwrap().to_string()
+}
+
 #[test]
-fn an_unknown_value_is_left_or_gets_the_number_mpn_for_gives() {
+fn a_value_nobody_makes_or_no_value_gets_no_number() {
     let mut s = sheet();
-    place_resistor(&mut s, "R1", "10.7k");
+    for (d, v) in [("R1", "1.234k"), ("R2", "banana"), ("R3", "10k 0.1%"), ("R4", "")] {
+        place_resistor(&mut s, d, v);
+    }
     let r = run(&mut s, "sch.component.fill_mpns", json!({}));
-    let auto = coppercraft_parts::mpn::mpn_for("RES-0603", "10.7k");
-    let c = part(&s, "R1");
-    let filled = r["filled"].as_array().unwrap().iter().find(|e| e["designator"] == "R1");
-    let left = r["left"].to_string();
-    match auto {
-        Some((_, number)) => match filled {
-            Some(_) => assert_eq!(mpn(c), Some(number.as_str())),
-            None => {
-                assert_eq!(mpn(c), None);
-                assert!(left.contains("R1"), "{r}");
-            }
-        },
-        None => {
-            assert_eq!(mpn(c), None);
-            assert!(left.contains("R1"), "{r}");
+    assert_eq!(r["filled"], json!([]));
+    for d in ["R1", "R2", "R3", "R4"] {
+        assert_eq!(mpn(part(&s, d)), None, "{d}");
+        assert!(!why(&r, d).is_empty());
+    }
+}
+
+#[test]
+fn a_changed_footprint_is_not_given_the_number_of_the_old_one() {
+    let mut s = sheet();
+    place_resistor(&mut s, "R1", "10k");
+    for it in &mut s.project.sheets[0].items {
+        if let sch::Kind::Component(c) = &mut it.kind {
+            c.footprints = vec!["R_0805_2012Metric".into()];
         }
     }
+    let r = run(&mut s, "sch.component.fill_mpns", json!({}));
+    assert_eq!(mpn(part(&s, "R1")), None, "{r}");
+    assert!(why(&r, "R1").contains("footprint"), "{r}");
+    let list = run(&mut s, "library.mpns", json!({"designator": "R1"}));
+    assert!(list["mpns"].as_array().unwrap().iter().all(|m| m["mpn"].as_str().unwrap().starts_with("RC0805")), "{list}");
+}
+
+#[test]
+fn headers_are_filled_only_for_the_pitch_the_number_has() {
+    let mut s = sheet();
+    for (d, id) in [("J1", "HDR-1x04-2.54"), ("J2", "HDR-1x04-1.27")] {
+        run(&mut s, "sch.place.part", json!({"sheet": 0, "part": id, "at": ["1000mil", "1000mil"], "designator": d, "find_mpn": false}));
+    }
+    // The library part of the 2.54 mm header may hold its number already.
+    let r = run(&mut s, "sch.component.fill_mpns", json!({}));
+    assert_eq!(mpn(part(&s, "J1")), Some("TSW-104-07-G-S"), "{r}");
+    assert_eq!(mpn(part(&s, "J2")), None, "{r}");
+}
+
+#[test]
+fn a_do_not_fit_part_is_left_alone() {
+    let mut s = sheet();
+    place_resistor(&mut s, "R1", "10k");
+    run(&mut s, "sch.set_param", json!({"designator": "R1", "name": "DNP", "value": "Yes"}));
+    let r = run(&mut s, "sch.component.fill_mpns", json!({}));
+    assert_eq!(mpn(part(&s, "R1")), None);
+    assert!(why(&r, "R1").contains("DNP"), "{r}");
 }
 
 #[test]

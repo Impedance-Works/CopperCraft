@@ -4,7 +4,7 @@ use super::replace::Names;
 use super::sheets::set_param;
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::{Param, param, sch};
-use coppercraft_parts::{Part, generics, mpn};
+use coppercraft_parts::{Part, mpn};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -13,7 +13,7 @@ pub fn all() -> Vec<&'static Command> {
     vec![&LIB_MPNS, &SCH_COMPONENT_SET_MPN, &SCH_COMPONENT_FILL_MPNS]
 }
 
-/// The MPN and what goes with it that `mpn_for` gives a part with this value.
+/// The MPN and what goes with it that the built-in table gives a part.
 pub(super) struct Auto {
     pub(super) manufacturer: String,
     pub(super) mpn: String,
@@ -21,9 +21,14 @@ pub(super) struct Auto {
 }
 
 pub(super) fn auto_of(id: &str, value: &str) -> Option<Auto> {
-    let (manufacturer, mpn) = mpn::mpn_for(id, value)?;
-    let lcsc = coppercraft_parts::lcsc::lcsc_for(&mpn).map(str::to_string);
-    Some(Auto { manufacturer: manufacturer.to_string(), mpn, lcsc })
+    mpn::mpn_for(id, value).map(Auto::from)
+}
+
+impl From<(&str, String)> for Auto {
+    fn from((manufacturer, mpn): (&str, String)) -> Auto {
+        let lcsc = coppercraft_parts::lcsc::lcsc_for(&mpn).map(str::to_string);
+        Auto { manufacturer: manufacturer.to_string(), mpn, lcsc }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -65,11 +70,13 @@ fn component_value(c: &sch::Component) -> String {
     param(&c.params, "Value").map(str::trim).filter(|v| !v.is_empty()).map(str::to_string).or_else(|| coppercraft_model::params::comment(c)).unwrap_or_default()
 }
 
+/// The library part of `c` as it stands on the sheet: its own symbol, footprint and parameters.
 fn placed_part(s: &Session, c: &sch::Component) -> Part {
-    let mut p = match s.library.get(&c.lib_ref) {
-        Some(p) => p.clone(),
-        None => Part { id: c.lib_ref.clone(), ..Default::default() },
-    };
+    let mut p = s.library.get(&c.lib_ref).cloned().unwrap_or_else(|| Part {
+        id: c.lib_ref.clone(),
+        prefix: c.designator.chars().take_while(char::is_ascii_alphabetic).collect(),
+        ..Default::default()
+    });
     p.symbol = c.symbol.clone();
     if let Some(name) = c.footprints.iter().map(|f| f.trim()).find(|f| !f.is_empty()) {
         p.footprint.name = name.to_string();
@@ -203,40 +210,21 @@ cmd!(SCH_COMPONENT_SET_MPN, "sch.component.set_mpn", "Set MPN", "Set the MPN (ma
         Ok(json!({"designators": changed, "mpn": value}))
     });
 
-fn is_led(p: &Part) -> bool {
-    let fp = p.footprint.name.to_ascii_uppercase();
-    generics::of_part(&p.id).is_some_and(|(g, _)| g.kind == "LEDs")
-        || p.id.to_ascii_uppercase().starts_with("LED")
-        || fp.starts_with("LED_")
-        || fp.starts_with("CHIP_LED_")
+/// The number to fill in for a placed part, given all its units, or why it is left as it is.
+fn number_for(units: &[&sch::Component], part: &Part, value: &str) -> std::result::Result<Auto, &'static str> {
+    if units.iter().any(|c| order_value(&c.params, OrderKind::Mpn).is_some()) {
+        return Err("it already has an MPN");
+    }
+    if units.iter().any(|c| coppercraft_outjob::is_dnp(&c.params)) {
+        return Err("marked do not fit (DNP)");
+    }
+    if units.iter().any(|c| !c.attrs.kind.in_bom()) {
+        return Err("its Type keeps it out of the BOM");
+    }
+    mpn::decided(part, value).map(Auto::from)
 }
 
-fn is_transistor_or_diode(p: &Part) -> bool {
-    let kind = generics::of_part(&p.id).map(|(g, _)| g.kind.as_str());
-    if matches!(kind, Some("Transistors" | "Diodes")) {
-        return true;
-    }
-    if kind == Some("LEDs") {
-        return false;
-    }
-    !is_led(p) && matches!(p.category(), "Transistor" | "Diode")
-}
-
-fn value_is_base(value: &str, number: &str, part: &Part) -> bool {
-    let v = value.trim();
-    if v.is_empty() || v.eq_ignore_ascii_case(&part.id) {
-        return false;
-    }
-    if generics::of_part(&part.id).is_some_and(|(g, _)| g.name.eq_ignore_ascii_case(v)) {
-        return false;
-    }
-    if generics::transistor_kind(part).is_some_and(|k| k.eq_ignore_ascii_case(v)) {
-        return false;
-    }
-    number.trim().to_ascii_lowercase().starts_with(&v.to_ascii_lowercase())
-}
-
-cmd!(SCH_COMPONENT_FILL_MPNS, "sch.component.fill_mpns", "Fill in MPNs", "Fill in the MPN, manufacturer and LCSC number for every placed schematic part named by `designators` (default every part) that has none, as one undo step. Only parts whose value and package decide the part are filled: resistors, capacitors, LEDs, fixed regulators, crystals, pin headers and the like. A transistor or diode is filled only when its value is the base of the known MPN (value 2N7002 gives 2N7002LT1G), never when its value is only its kind or its library id. An MPN already there is never changed, and parts marked do not fit (DNP) or not in the BOM are left alone. Returns `filled` as `{designator, value, package, mpn, manufacturer, lcsc?}` and `left` grouped as `{designators, why}`; `preview` true gives the same answer and changes nothing.", edits: true,
+cmd!(SCH_COMPONENT_FILL_MPNS, "sch.component.fill_mpns", "Fill in MPNs", "Fill in the MPN, manufacturer and LCSC number for every placed schematic part named by `designators` (default every part) that has none, as one undo step. Only parts whose value and package decide the part are filled: resistors, capacitors, LEDs, fixed regulators, crystals, pin headers and the like. A transistor is filled only when its value names the part (2N7002 gives 2N7002LT1G), never from its kind or pinout, and a part whose footprint or pinout was changed is not given the number of the old one. An MPN already there is never changed, and parts marked do not fit (DNP) or not in the BOM are left alone. Returns `filled` as `{designator, value, package, mpn, manufacturer, lcsc?}` and `left` grouped as `{designators, why}`; `preview` true gives the same answer and changes nothing.", edits: true,
     example: json!({"designators": ["R1"], "preview": true}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -273,40 +261,16 @@ cmd!(SCH_COMPONENT_FILL_MPNS, "sch.component.fill_mpns", "Fill in MPNs", "Fill i
         groups.sort_by_cached_key(|(_, d, list)| (coppercraft_model::designator_key(d), list[0].0, list[0].1));
         let (mut filled, mut left): (Vec<Value>, Vec<(String, String)>) = (vec![], vec![]);
         for (_, _, list) in groups {
-            let Some(first) = s.project.sheets.get(list[0].0).and_then(|sh| sh.items.iter().find(|it| it.id.0 == list[0].1)) else { continue };
-            let sch::Kind::Component(c) = &first.kind else { continue };
-            let c = c.clone();
-            let designator = c.designator.clone();
-            let value = component_value(&c);
-            let part = placed_part(s, &c);
-            if order_value(&c.params, OrderKind::Mpn).is_some() {
-                left.push((designator, "it already has an MPN".into()));
-                continue;
-            }
-            if coppercraft_outjob::is_dnp(&c.params) {
-                left.push((designator, "marked do not fit (DNP)".into()));
-                continue;
-            }
-            if !c.attrs.kind.in_bom() {
-                left.push((designator, "its Type keeps it out of the BOM".into()));
-                continue;
-            }
-            let Some(package) = mpn::package_of(&part) else {
-                left.push((designator, "its package cannot be read".into()));
-                continue;
+            let units: Vec<&sch::Component> = super::replace::components(s).filter(|(si, id, _)| list.contains(&(*si, *id))).map(|(.., c)| c).collect();
+            let Some(&first) = units.first() else { continue };
+            let (designator, value, part) = (first.designator.clone(), component_value(first), placed_part(s, first));
+            let (package, auto) = match number_for(&units, &part, &value) {
+                Ok(auto) => (mpn::package_name(&part.footprint.name), auto),
+                Err(why) => {
+                    left.push((designator, why.into()));
+                    continue;
+                }
             };
-            if value.trim().is_empty() {
-                left.push((designator, "it has no value to go by".into()));
-                continue;
-            }
-            let Some(auto) = auto_of(&part.id, &value) else {
-                left.push((designator, "no known MPN for its value and package".into()));
-                continue;
-            };
-            if is_transistor_or_diode(&part) && !value_is_base(&value, &auto.mpn, &part) {
-                left.push((designator, "its value does not name the part to order; give its MPN from the distributor".into()));
-                continue;
-            }
             if !a.preview {
                 for &(si, id) in &list {
                     let Some(item) = s.project.sheets.get_mut(si).and_then(|sh| sh.items.iter_mut().find(|it| it.id.0 == id)) else { continue };
