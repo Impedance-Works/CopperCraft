@@ -214,6 +214,19 @@ fn via(from: Layer, to: Layer) -> Kind {
 }
 
 #[test]
+fn a_drill_table_groups_one_slot_size_whatever_way_it_turns() {
+    let pad = |id: u64, angle: f64| {
+        let hole = Some(Hole { diameter: 1_200_000, slot: Some(5_000_000), plated: false });
+        item(id, Kind::Pad(Pad { name: "1".into(), at: Point::ZERO, angle, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(5_000_000, 1_200_000), bottom: None, mid: None, expansion: Default::default(), hole, net: None }))
+    };
+    let board = Board { items: vec![pad(1, 0.0).into(), pad(2, 1.0).into()], ..Default::default() };
+    let table = FabTable { id: Id(9), kind: TableKind::Drill, layer: Layer::Mechanical(1), at: Point::ZERO, height: 1_000_000 };
+    let rows = crate::table::rows(&board, &table);
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert_eq!(rows[1][3], "2");
+}
+
+#[test]
 fn the_list_has_a_via_on_its_own_layers() {
     let mut b = board(Layer::Plane(0), vec![item(1, via(FOUR[0], FOUR[1])), item(2, via(FOUR[1], FOUR[3])), item(3, via(FOUR[0], Layer::Copper(9)))]);
     b.stripped = vec![Stripped { id: Id(2), pad: None, layers: vec![FOUR[1]] }];

@@ -12,7 +12,7 @@ fn rows_from(board: &Board, kind: TableKind, drills: &[Drill]) -> (&'static str,
     match kind {
         TableKind::Drill => {
             // One row per size, plated first, then by size; slots after round holes of a size.
-            let key = |d: &Drill| (d.plated, d.span, d.dia, slot_len(d));
+            let key = |d: &Drill| (d.plated, d.span, d.dia, d.slot_len);
             let mut sizes: Vec<_> = drills.iter().map(key).collect();
             sizes.sort_by_key(|&(plated, span, dia, len)| (!plated, span, dia, len));
             sizes.dedup();
@@ -47,11 +47,6 @@ fn rows_from(board: &Board, kind: TableKind, drills: &[Drill]) -> (&'static str,
             ("LAYER STACK", rows)
         }
     }
-}
-
-/// A slot's overall length (0 for a round hole).
-fn slot_len(d: &Drill) -> Coord {
-    d.slot.map_or(0, |(a, b)| ((b - a).x as f64).hypot((b - a).y as f64).round() as Coord + d.dia)
 }
 
 /// The rows of `t` as text: the header first, then one row per hole size or stack layer, then the
