@@ -331,7 +331,12 @@ fn update_schematic(s: &mut Session, board: usize, gate: &mut Gate) -> Result<Va
     };
     let mut swaps: Vec<PinSwap<'_>> = vec![];
     for c in &b.components {
-        let Some(symbol) = compiled.sch_components().find(|(_, sc)| sc.designator == c.designator).map(|(_, sc)| sc.symbol.clone()) else { continue };
+        let mut units = compiled.sch_components().filter(|(_, sc)| sc.designator == c.designator);
+        let Some((_, one)) = units.next() else { continue };
+        let mut symbol = one.symbol.clone();
+        for (_, sc) in units {
+            symbol.pins.extend(sc.symbol.pins.iter().cloned());
+        }
         let off: Vec<(String, Option<String>, Option<String>)> = pad_nets(&b, c).into_iter().filter_map(|(pad, n)| {
             let n = as_sch(n, &c.designator);
             let want = netlist.net_of(&c.designator, &pad).map(str::to_string);
@@ -526,6 +531,27 @@ mod tests {
         for c in &mut s.project.boards[0].components {
             c.designator = if c.designator == "R1" { "R2".into() } else { "R1".into() };
         }
+    }
+
+    #[test]
+    fn a_pin_swap_on_the_second_unit_of_a_multi_unit_part_goes_back() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "OPAMP-DUAL-SOIC8", "at": ["2000mil", "4000mil"], "designator": "U1", "unit": 1})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "OPAMP-DUAL-SOIC8", "at": ["2000mil", "2000mil"], "designator": "U1", "unit": 2})).unwrap();
+        s.run("sch.place.net_label", json!({"sheet": 0, "at": ["1500mil", "2100mil"], "text": "A"})).unwrap();
+        s.run("sch.place.net_label", json!({"sheet": 0, "at": ["1500mil", "1900mil"], "text": "B"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        s.run("pcb.swap_pins", json!({"pins": ["U1.5", "U1.6"]})).unwrap();
+        let r = s.run("sch.update_from_pcb", json!({})).unwrap();
+        assert_eq!(r["warnings"], json!([]), "{r}");
+        assert!(r["changes"].as_array().unwrap().iter().any(|c| c["action"] == "Swap Pins"), "{r}");
+        let unit2 = s.project.sheets[0].items.iter().find_map(|i| match &i.kind {
+            sch::Kind::Component(c) if c.designator == "U1" && c.part == 2 => Some(c.clone()),
+            _ => None,
+        }).unwrap();
+        assert!(unit2.symbol.pins.iter().find(|p| p.number == "6").unwrap().at.y > 0, "pin 6 moved to the IN+ spot: {:?}", unit2.symbol.pins);
     }
 
     #[test]
