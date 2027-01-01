@@ -20,6 +20,7 @@ mod library;
 pub mod merge;
 mod nets;
 mod remote;
+pub use nets::one_name_each as one_net_name_each;
 pub use diff::{Change, ChangeKind, Detail, alike, at as place_text, diff, pcb_object, same_nets, sch_object};
 pub use remote::{FileConflict, Pulled, Pushed, REMOTE, hide, redact, shown};
 

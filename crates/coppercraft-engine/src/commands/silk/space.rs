@@ -207,6 +207,20 @@ fn body(c: &Component, skip: impl Fn(&Item) -> bool) -> Rect {
     r
 }
 
+/// The most a solder mask opening can grow past its pad or via.
+fn mask_growth(b: &Board) -> Coord {
+    fn own(i: &Item) -> Coord {
+        match &i.kind {
+            Kind::Pad(p) => p.expansion.mask.unwrap_or(0),
+            Kind::Via(v) => v.mask.expansion.unwrap_or(0),
+            _ => 0,
+        }
+    }
+    let rule = of_kind(&b.rules, &RuleKind::SolderMaskExpansion).iter().filter_map(|r| r.length("EXPANSION")).map(|l| l.0).max().unwrap_or(0);
+    let item = b.items.iter().map(|i| own(i)).chain(b.components.iter().flat_map(|c| c.footprint.items.iter()).map(|i| own(i))).max().unwrap_or(0);
+    rule.max(item).max(0)
+}
+
 /// Where on the board [`body`] is.
 pub(super) fn body_hull(c: &Component, skip: impl Fn(&Item) -> bool) -> Option<Hull> {
     let (r, place) = (body(c, skip), Place::of(c));
@@ -228,7 +242,8 @@ impl Space {
 
     fn build(b: &Board, skip: &HashSet<(usize, Id)>, areas: Option<&[Rect]>) -> Space {
         // Past a part's own reach by what a mask opening can grow.
-        let near = |r: Rect| areas.is_none_or(|a| a.iter().any(|a| a.inflate(mm(3.0)).intersects(&r)));
+        let margin = mask_growth(b).max(mm(2.0)) + mm(1.0);
+        let near = |r: Rect| areas.is_none_or(|a| a.iter().any(|a| a.inflate(margin).intersects(&r)));
         let side = || Side { things: vec![], grid: RectGrid::new(mm(2.0)), bodies: RectGrid::new(mm(2.0)) };
         let widest = |kind: RuleKind, key: &str, usual: Coord| of_kind(&b.rules, &kind).iter().filter_map(|r| r.length(key)).map(|l| l.0).max().unwrap_or(usual);
         let silk_gap = widest(RuleKind::SilkToSilkClearance, "SILKTOSILKCLEARANCE", 254_000) + 6_000;

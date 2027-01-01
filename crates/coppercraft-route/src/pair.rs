@@ -239,7 +239,8 @@ pub(crate) fn coupled_gap(w: &World, board: &Board, pair: &Pair, l: usize) -> Co
 }
 
 /// The DiffPairsRouting rule's MaxUncoupledLength for the pair on copper layer `l`: how far the
-/// two may run wider than the gap (tuning bumps, fan-outs) before the pair counts as split.
+/// two may run wider than the gap (tuning bumps, separate runs) before the pair counts as split.
+/// The unavoidable fan-in from a pad to where the sides run coupled is not counted against it.
 pub(crate) fn max_uncoupled(w: &World, board: &Board, pair: &Pair, l: usize) -> Option<Coord> {
     let ip = w.info(board, ObjectKind::Track, Some(pair.pos), Some(l), None);
     let q = InPair { info: &ip, pair: &pair.name };

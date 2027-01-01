@@ -75,7 +75,7 @@ pub struct KeepOut {
 impl KeepOut {
     /// Whether this keepout takes the kind of object `info` is for.
     pub fn keeps_out(&self, info: &Info) -> bool {
-        self.only.as_ref().is_none_or(|kinds| kinds.contains(&kept_out(info)))
+        pcb::keeps_out(self.only.as_deref(), kept_out(info))
     }
 }
 
@@ -92,7 +92,7 @@ pub enum Keep {
 }
 
 /// The keepouts and board cutouts of `cx`'s board. What the Clearance rules see of a line is added to
-/// `cx.infos`. A line for some kinds of object only is left out: nothing here knows of kinds.
+/// `cx.infos`.
 fn keepouts(cx: &mut Ctx) -> Vec<KeepOut> {
     let board = cx.board;
     let all: Vec<usize> = (0..cx.copper.count()).collect();
@@ -100,7 +100,7 @@ fn keepouts(cx: &mut Ctx) -> Vec<KeepOut> {
     let mut add = |item: &Item, comp: Option<&Component>| {
         let place = comp.map_or(Place::FREE, Place::of);
         let key = || comp.map_or(ItemRef::Item(item.id), |c| ItemRef::Part { designator: c.designator.clone(), id: item.id });
-        let only = board.keepout_kinds.iter().find(|k| k.id == item.id).map(|k| k.kinds.clone());
+        let only = board.kept_out(item.id).map(|kinds| kinds.to_vec());
         let (layers, rings, keep, net) = match keeps_out(item, place, &cx.copper) {
             Some((on, Kept::Area(area))) => {
                 let rings = std::iter::once(area.outline).chain(area.holes).collect::<Vec<_>>();
