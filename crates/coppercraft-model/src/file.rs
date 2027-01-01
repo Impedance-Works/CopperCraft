@@ -1259,8 +1259,11 @@ pub fn own_files(path: &Path) -> Vec<PathBuf> {
     let Ok(file) = locate(path) else { return vec![] };
     let dir = dir_of(&file);
     let prev = read_previous(&file);
-    let docs: Vec<PathBuf> = prev.sheets.values().chain(prev.boards.values()).filter_map(|rel| Some(dir.join(relative(rel).ok()?))).collect();
-    std::iter::once(file).chain(docs).collect()
+    // Model files are named by their content's hash, so a changed model gets a new path in the
+    // header; logo and picture files are the project's own to write over.
+    let models: BTreeSet<&str> = prev.models.iter().map(|m| m.path.as_str()).collect();
+    let listed = prev.files.iter().filter(|rel| !models.contains(rel.as_str())).filter_map(|rel| Some(dir.join(relative(rel).ok()?)));
+    std::iter::once(file).chain(listed).collect()
 }
 
 /// Whether a path a project gives stays in the project's own folder.
