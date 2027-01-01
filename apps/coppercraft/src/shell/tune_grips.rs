@@ -421,6 +421,9 @@ impl Shell {
         }
         self.tune_settle(&mut h, self.tune.wait.0);
         self.tune_feedback(&h);
+        if h.unanswered {
+            self.jobs.ctx().request_repaint();
+        }
         self.tune.held = Some(h);
         true
     }

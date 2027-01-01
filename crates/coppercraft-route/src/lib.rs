@@ -38,6 +38,8 @@ mod gate_tests;
 #[cfg(test)]
 mod pair_grid_tests;
 #[cfg(test)]
+mod pair_in_line_tests;
+#[cfg(test)]
 mod pair_tests;
 #[cfg(test)]
 mod pair_via_tests;
@@ -55,7 +57,7 @@ pub use push::{Dragged, ends, new_clash, push_aside};
 pub use room::{ARC_TOLERANCE, Room, extent};
 pub use pair::{Pair, PairEnd, PairOptions, PairRoute, PairRules, Skew, pair_end, pair_rules, pair_width_limits, pairs, route_pair, skew};
 pub use skew_sites::{SkewSite, skew_sites};
-pub use stitch::{Anchor, Teardrop, TeardropOptions, Teardrops, ViaSpec, preferred_via, shield, stitch, stitching_vias, teardrops, teardrops_gone};
+pub use stitch::{Anchor, Teardrop, TeardropOptions, Teardrops, ViaSpec, preferred_via, shield, stitch, stitching_vias, teardrops, teardrops_gone, teardrops_in_scope};
 pub use tune::pattern;
 pub use tune::group_limits::{GroupLimits, InterBlock, PairLimits, group_limits};
 pub use tune::intra::{IntraSuggestion, suggest_intra};
@@ -672,8 +674,12 @@ impl InteractiveRoute {
 
     fn head_from(&self, f: &Field, found: &search::Found, moved: Pushed) -> Head {
         let end = *found.path.last().unwrap_or(&self.anchor);
-        let pieces = if self.opts.corner.arcs() && self.opts.mode != Mode::Ignore {
-            search::fillet(f, &found.path, self.opts.arc_radius.unwrap_or(self.width * 4), 1000)
+        let pieces = if self.opts.corner.arcs() {
+            // Ignoring obstacles, the arcs do too.
+            let all = |_: &Ob| true;
+            let open = Field::new(&self.ix, self.layer, self.width, &self.infos[self.layer], self.net, &all, &[]);
+            let f = if self.opts.mode == Mode::Ignore { &open } else { f };
+            search::fillet(f, &found.path, self.opts.arc_radius.unwrap_or(self.width * 4), 1000, &[])
         } else {
             found.path.windows(2).map(|w| Piece::Line(w[0], w[1])).collect()
         };

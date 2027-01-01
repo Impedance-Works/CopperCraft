@@ -102,7 +102,8 @@ fn a_part_on_a_new_sheet_is_linked_to_its_board_part() {
     let c = &mut p.boards[0].components[0];
     (c.origin, c.id, c.part, c.unique_id) = (None, Id(1 << 32), String::new(), String::new());
     let again = dir.join("again");
-    export(&p, &to.join("P.PrjPcb"), &again).unwrap();
+    let r = export(&p, &to.join("P.PrjPcb"), &again).unwrap();
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
     let new = SchDoc::read(&again.join("Child.SchDoc")).unwrap();
     let board = PcbDoc::read(&again.join("B.PcbDoc")).unwrap();
     let link = board.components()[0].get("SOURCEUNIQUEID").unwrap();

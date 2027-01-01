@@ -137,7 +137,7 @@ cmd!(DRAG_TRACK_END, "edit.move.drag_track_end", "Drag Track End", "Move the tra
         Ok(json!({"moved": moved, "from": [at.x, at.y], "to": [to.x, to.y]}))
     });
 
-cmd!(SLICE_TRACKS, "edit.slice_tracks", "Slice Tracks", "Cut every straight track that the line from `a` to `b` crosses, on every layer or only `layer`, into two tracks that meet at the crossing. With `gap` the cut leaves that much space between the two halves (Edit > Slice Tracks).", edits: true,
+cmd!(SLICE_TRACKS, "edit.slice_tracks", "Slice Tracks", "Cut every straight track that the line from `a` to `b` crosses, on every layer or only `layer`, into two tracks that meet at the crossing. With `gap` the cut leaves that much space between the two halves, and a half no longer than half the gap is removed (Edit > Slice Tracks).", edits: true,
     example: json!({"board": 0, "a": ["5mm", "0mm"], "b": ["5mm", "20mm"]}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -186,9 +186,12 @@ cmd!(SLICE_TRACKS, "edit.slice_tracks", "Slice Tracks", "Cut every straight trac
                 }
                 b.items.retain(|i| !matches!(&i.kind, pcb::Kind::Track { a, b, .. } if a == b));
             }
-            made.push(json!([id.0, new.0]));
+            made.push((id.0, new.0));
         }
-        Ok(json!({"cut": made.len(), "pairs": made}))
+        let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        let alive = |id: u64| b.items.iter().any(|i| i.id.0 == id);
+        let pairs: Vec<Vec<u64>> = made.iter().map(|&(old, new)| [old, new].into_iter().filter(|&id| alive(id)).collect()).collect();
+        Ok(json!({"cut": made.len(), "pairs": pairs}))
     });
 
 #[cfg(test)]
@@ -255,5 +258,22 @@ mod tests {
         let r = s.run("edit.slice_tracks", json!({"board": 0, "a": ["4.9mm", "-1mm"], "b": ["4.9mm", "1mm"], "gap": "0.4mm"})).unwrap();
         assert_eq!(r["cut"], 1, "{r}");
         assert_eq!(tracks(&s), [(0, 0, mm(4.7), 0)]);
+        let help = s.command("edit.slice_tracks").unwrap().help;
+        assert!(help.contains("removed"), "{help}");
+    }
+
+    #[test]
+    fn slice_pairs_name_only_tracks_that_remain() {
+        for (at, want) in [("4.9mm", (0, 0, mm(4.7), 0)), ("0.1mm", (mm(0.3), 0, mm(5.0), 0))] {
+            let mut s = crate::session();
+            s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+            s.run("pcb.place.line", json!({"board": 0, "points": [[0, 0], ["5mm", 0]], "width": "0.25mm", "layer": 0})).unwrap();
+            let r = s.run("edit.slice_tracks", json!({"board": 0, "a": [at, "-1mm"], "b": [at, "1mm"], "gap": "0.4mm"})).unwrap();
+            let ids: Vec<u64> = s.project.boards[0].items.iter().map(|i| i.id.0).collect();
+            for id in r["pairs"].as_array().unwrap().iter().flat_map(|p| p.as_array().unwrap()) {
+                assert!(ids.contains(&id.as_u64().unwrap()), "pair names removed track {id}: {r}");
+            }
+            assert_eq!(tracks(&s), [want]);
+        }
     }
 }
