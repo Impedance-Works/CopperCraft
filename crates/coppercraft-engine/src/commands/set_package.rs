@@ -345,13 +345,15 @@ cmd!(SET_PACKAGE, "sch.component.set_package", "Change Package", "Change a place
         for (i, p) in plans.iter().enumerate().filter(|(_, p)| !stays(p)) {
             groups.entry(p.part_id.clone()).or_default().push(i);
         }
-        let values: BTreeMap<String, Option<String>> = plans.iter().map(|p| (p.designator.clone(), p.value.clone())).collect();
-        let maps: BTreeMap<String, PinMap> = plans.iter().map(|p| (p.designator.clone(), p.map.clone())).collect();
         let (mut replaced, mut warnings) = (vec![], vec![]);
         for (part_id, idxs) in &groups {
             let part = s.library.get(part_id).cloned().ok_or_else(|| Error::Refused(format!("no part `{part_id}` in the library (try library.search)")))?;
             let group: Vec<Target> = idxs.iter().map(|&i| Target { designator: plans[i].designator.clone(), units: all[i].units.clone() }).collect();
-            let (r, w) = replace::apply(s, &group, &part, true, |t| (values.get(&t.designator).cloned().flatten(), maps.get(&t.designator).cloned().unwrap_or_default()))?;
+            let (r, w) = replace::apply(s, &group, &part, true, |t| {
+                // By its units: parts not numbered yet share the name "Q?".
+                let i = idxs.iter().copied().find(|&i| all[i].units == t.units).expect("each part of the group has a plan");
+                (plans[i].value.clone(), plans[i].map.clone())
+            })?;
             replaced.extend(r);
             warnings.extend(w);
             for &i in idxs {

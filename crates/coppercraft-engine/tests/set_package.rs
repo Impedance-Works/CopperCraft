@@ -225,3 +225,51 @@ fn a_value_that_was_only_the_library_id_follows_the_package() {
     assert_eq!(value("Q1").as_deref(), Some(pinouts[1].0.as_str()));
     assert_eq!(value("Q2").as_deref(), Some("NPN transistor"));
 }
+
+fn label_item_pins(s: &mut Session, id: u64, names: &[(&str, &str)]) {
+    let comp = s.project.sheets[0].items.iter().find_map(|it| match &it.kind {
+        sch::Kind::Component(c) if it.id.0 == id => Some(c.clone()),
+        _ => None,
+    }).unwrap_or_else(|| panic!("no component with id {id}"));
+    for &(name, net) in names {
+        let pin = comp.symbol.pins.iter().find(|p| p.name == name).unwrap_or_else(|| panic!("no pin {name}"));
+        let at = comp.placement.apply(pin.hot());
+        run(s, "sch.place.net_label", json!({"sheet": 0, "at": [at.x, at.y], "text": net}));
+    }
+}
+
+#[test]
+fn unnumbered_parts_each_keep_their_own_pin_map() {
+    let mut s = coppercraft_engine::session();
+    run(&mut s, "sch.sheet.add", json!({"name": "Main"}));
+    let a = run(&mut s, "sch.place.part", json!({"sheet": 0, "part": "SOT23-NPN-BEC", "at": ["4000mil", "4000mil"]}));
+    let b = run(&mut s, "sch.place.part", json!({"sheet": 0, "part": "SOT23-NPN-EBC", "at": ["8000mil", "4000mil"]}));
+    let (ida, idb) = (a["id"].as_u64().unwrap(), b["id"].as_u64().unwrap());
+    label_item_pins(&mut s, ida, &[("B", "A_BASE"), ("E", "A_EMIT"), ("C", "A_COLLECT")]);
+    label_item_pins(&mut s, idb, &[("B", "B_BASE"), ("E", "B_EMIT"), ("C", "B_COLLECT")]);
+    run(&mut s, "sch.component.set_package", json!({"sheet": 0, "ids": [ida, idb], "package": "SOT-323", "pinout": "1 B, 2 E, 3 C"}));
+    run(&mut s, "sch.tools.annotate", json!({}));
+    let n = coppercraft_connect::netlist(&s.project);
+    for (id, prefix) in [(ida, "A"), (idb, "B")] {
+        let d = s.project.sheets[0].items.iter().find_map(|it| match &it.kind {
+            sch::Kind::Component(c) if it.id.0 == id => Some(c.designator.clone()),
+            _ => None,
+        }).unwrap();
+        for (role, net) in [("B", format!("{prefix}_BASE")), ("E", format!("{prefix}_EMIT")), ("C", format!("{prefix}_COLLECT"))] {
+            let pin = pin_number(&s, "SOT323-NPN-BEC", role);
+            assert_eq!(n.net_of(&d, &pin), Some(net.as_str()), "{d} pin {role} is on the wrong net");
+        }
+    }
+}
+
+#[test]
+fn unnumbered_parts_each_keep_their_own_value() {
+    let mut s = coppercraft_engine::session();
+    run(&mut s, "sch.sheet.add", json!({"name": "Main"}));
+    let ids: Vec<u64> = [("10k", "1000mil"), ("22k", "3000mil")].into_iter().map(|(value, x)| {
+        run(&mut s, "sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [x, "1000mil"], "value": value}))["id"].as_u64().unwrap()
+    }).collect();
+    run(&mut s, "sch.component.set_package", json!({"sheet": 0, "ids": ids, "package": "0805 (2012 metric)"}));
+    let values: Vec<(&str, Option<&str>)> = s.project.sch_components().map(|(_, c)| (c.lib_ref.as_str(), coppercraft_model::param(&c.params, "Value"))).collect();
+    assert_eq!(values, [("RES-0805", Some("10k")), ("RES-0805", Some("22k"))]);
+}
