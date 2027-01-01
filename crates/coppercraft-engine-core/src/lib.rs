@@ -1101,6 +1101,13 @@ fn carry_view(from: &Project, to: &mut Project) {
 
 /// Whether all that differs between `before` and `after` is which layers are shown.
 fn only_view(before: &Project, after: &Project) -> bool {
+    // Asked after every edit: nothing to copy and compare unless some board shows other layers.
+    fn hidden(p: &Project) -> impl Iterator<Item = &[coppercraft_model::pcb::Layer]> {
+        p.boards.iter().map(|b| b.options.as_ref().map_or(&[][..], |o| &o.hidden_layers))
+    }
+    if hidden(before).eq(hidden(after)) {
+        return false;
+    }
     let mut same = before.clone();
     carry_view(after, &mut same);
     same == *after
