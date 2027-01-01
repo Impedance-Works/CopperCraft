@@ -1,8 +1,8 @@
 //! The list beside the pointer when a click on the board could mean several objects: a picture, a
 //! name and the layer of each. The click has already selected the best one, so the list never has to
 //! be answered, and an ordinary click on a pad or a part does not open it ([`Shell::pick_in_doubt`]);
-//! a second click in the same spot, or holding the primary button still over two or more objects,
-//! always does. A row under the pointer (or the arrow keys) lights up on the board; a click or Enter
+//! a second click in the same spot, or holding the primary button still (with no modifier key) over
+//! two or more objects, always does. A row under the pointer (or the arrow keys) lights up on the board; a click or Enter
 //! selects it; a click again in the same spot or Tab takes the next one; Esc or anything else done
 //! in the window closes it.
 
@@ -111,12 +111,13 @@ impl Shell {
     /// still down closes the list and drags from where the press was.
     pub(super) fn pick_list_hold(&mut self, resp: &egui::Response, xf: &view::Xf, raw: Option<Point>, tol: Coord) -> bool {
         let ctx = &resp.ctx;
-        let (now, origin, pointer, since, down) = ctx.input(|i| (
+        let (now, origin, pointer, since, down, modified) = ctx.input(|i| (
             i.time,
             i.pointer.press_origin(),
             i.pointer.latest_pos().or(i.pointer.interact_pos()),
             i.pointer.press_start_time(),
             i.pointer.primary_down(),
+            i.modifiers.any(),
         ));
         if self.opts.hold.fired {
             if !down {
@@ -134,7 +135,8 @@ impl Shell {
             && !self.opts.paused
             && self.drag.is_none()
             && self.opts.boxsel.is_none()
-            && self.board_index().is_some();
+            && self.board_index().is_some()
+            && !modified;
         if !down || !live {
             self.opts.hold.start = None;
             return false;
