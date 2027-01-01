@@ -374,7 +374,7 @@ impl Shell {
         let line = match short {
             Some(i) => {
                 let n = short_warning(list[i]).unwrap_or(0);
-                format!("made, but the board has {n} short circuit{}: see Messages", if n == 1 { "" } else { "s" })
+                format!("{done}, but the board has {n} short circuit{}: see Messages", if n == 1 { "" } else { "s" })
             }
             None => format!("{done} with {} warning{}: see Messages", list.len(), if list.len() == 1 { "" } else { "s" }),
         };

@@ -352,7 +352,7 @@ impl ExportWindow {
             State::Done(l) => l.warnings.iter().find_map(|w| super::msgs::short_warning(w)),
             _ => None,
         };
-        let short_title = short.map(|n| format!("made, but the board has {n} short circuit{}", if n == 1 { "" } else { "s" }));
+        let short_title = short.map(|n| format!("{}, but the board has {n} short circuit{}", self.kind.done, if n == 1 { "" } else { "s" }));
         let title = match &self.state {
             State::Done(_) => short_title.as_deref().unwrap_or(self.kind.done),
             State::Failed(_) => "Export failed",
