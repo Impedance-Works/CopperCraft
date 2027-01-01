@@ -1238,4 +1238,34 @@ mod tests {
         assert!(s.project_parts.contains(&"SHARED-ID".to_string()));
         std::fs::remove_dir_all(root).ok();
     }
+
+    #[test]
+    fn a_pinned_part_hidden_by_a_project_id_is_still_a_duplicate_in_its_library() {
+        let (root, _) = remote("pinned-shadow");
+        let url = root.join("team.git").to_string_lossy().to_string();
+        let proj = root.join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        let mut s = crate::session();
+        s.cache = root.join("cache");
+        s.run("project.save", json!({"path": proj.join("p.ccprj")})).unwrap();
+        s.run("library.add", json!({"name": "team", "url": url, "path": "parts.cclib"})).unwrap();
+        let mut ours = soic8("OURS-LDO");
+        ours["id"] = json!("SHARED-ID");
+        s.run("library.create_part", ours).unwrap();
+        let mut theirs = soic8("THEIRS-LDO");
+        theirs["id"] = json!("SHARED-ID");
+        theirs["library"] = json!("team");
+        s.run("library.create_part", theirs.clone()).unwrap();
+        let e = s.run("library.create_part", theirs).unwrap_err().to_string();
+        assert!(e.contains("team") && e.contains("SHARED-ID") && e.contains("already has a part"), "{e}");
+        let mut replaced = soic8("THEIRS-REPLACED");
+        replaced["id"] = json!("shared-id");
+        replaced["library"] = json!("team");
+        replaced["replace"] = json!(true);
+        assert_eq!(s.run("library.create_part", replaced).unwrap()["id"], "SHARED-ID");
+        let team = coppercraft_parts::cclib::load(&s.cache.join("team/parts.cclib")).unwrap();
+        let held: Vec<&str> = team.parts.iter().filter(|p| p.id.eq_ignore_ascii_case("SHARED-ID")).map(|p| p.mpn.as_str()).collect();
+        assert_eq!(held, ["THEIRS-REPLACED"], "the library holds one SHARED-ID, replaced in place");
+        std::fs::remove_dir_all(root).ok();
+    }
 }
