@@ -245,8 +245,8 @@ struct Net<'a> {
     links: Vec<(usize, usize, Hop)>,
     /// Joins of a pad to copper that only overlaps it.
     laps: Vec<(usize, usize, Hop)>,
-    /// One node for each pad.
-    pads: Vec<usize>,
+    /// Every layer node of each pad.
+    pads: Vec<Vec<usize>>,
 }
 
 impl<'a> Net<'a> {
@@ -334,7 +334,9 @@ impl<'a> Net<'a> {
         on.sort_unstable_by_key(|o| o.0);
         let others = self.nodes.len();
         let mine = self.barrel(at, on.iter().map(|o| o.0), 0.0, heights);
-        self.pads.extend(mine.first());
+        if !mine.is_empty() {
+            self.pads.push(mine.clone());
+        }
         for (m, (layer, size, geo)) in mine.into_iter().zip(on) {
             let Some(geo) = geo else { continue };
             // How far a spot is from the pad's copper, when that is within `reach`.
@@ -424,12 +426,19 @@ impl<'a> Net<'a> {
         let near = Near::of(&self.nodes);
         let joins = self.joins(&near, Some(&pieces(&self.joins(&near, None))));
         let whole = pieces(&joins);
-        if self.pads.iter().any(|&p| whole[p] != whole[self.pads[0]]) {
+        if self.pads.iter().flatten().any(|&p| whole[p] != whole[self.pads[0][0]]) {
             return None;
         }
+        // Each node of a pad counts as that pad, so a pad reached on one layer is reached.
+        let mut pad_of = vec![usize::MAX; self.nodes.len()];
+        for (pad, nodes) in self.pads.iter().enumerate() {
+            for &k in nodes {
+                pad_of[k] = pad;
+            }
+        }
         // Grow from the first pad: each time, add the way to the nearest pad not reached yet.
-        let mut left: HashSet<usize> = self.pads[1..].iter().copied().collect();
-        let mut tree = vec![self.pads[0]];
+        let mut left: HashSet<usize> = (1..self.pads.len()).collect();
+        let mut tree = self.pads[0].clone();
         let mut way = vec![];
         // Kept from pad to pad, as a big net has thousands of each: only what a search set is reset.
         const UNSET: (f64, usize, f64) = (f64::INFINITY, usize::MAX, 0.0);
@@ -449,7 +458,7 @@ impl<'a> Net<'a> {
                 if d > key(best[k].0) {
                     continue;
                 }
-                if left.remove(&k) {
+                if left.remove(&pad_of[k]) {
                     found = Some(k);
                     break;
                 }
@@ -673,7 +682,9 @@ pub(crate) mod tests {
         on.sort_unstable_by_key(|o| o.0);
         let others = n.nodes.len();
         let mine = n.barrel(at, on.iter().map(|o| o.0), 0.0, heights);
-        n.pads.extend(mine.first());
+        if !mine.is_empty() {
+            n.pads.push(mine.clone());
+        }
         for (m, (layer, size, geo)) in mine.into_iter().zip(on) {
             let Some(geo) = geo else { continue };
             let off = |q: Point, reach: f64| geo.bbox.inflate(reach.ceil() as Coord).contains(q).then(|| distance(&Geo::capsule(q, q, 0), &geo).0).filter(|d| *d <= reach);
@@ -980,6 +991,16 @@ pub(crate) mod tests {
         let base = net_delays(&plain, [N]).unwrap()[0];
         // Only the first dielectric: 0.2 mm with the two 17.5 um copper halves, at Dk 4.2.
         assert!((part.ps - base.ps - ps(0.235, 4.2)).abs() < 1e-6, "{part:?} {base:?}");
+    }
+
+    #[test]
+    fn through_hole_pads_used_on_one_layer_add_no_barrel_height() {
+        let through = |x: f64| pcb::Kind::Pad(Pad { name: "TH".into(), at: pt(mm(x), 0), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: Some(pcb::Hole { diameter: mm(0.4), slot: None, plated: true }), net: None });
+        for layer in [0, 1] {
+            let mut b = board(vec![through(0.0), through(10.0), track(layer, (0.0, 0.0), (10.0, 0.0))]);
+            b.stack = two_layers();
+            assert_eq!(net_length(&b, N), mm(10.0), "track on layer {layer}");
+        }
     }
 
     #[test]
