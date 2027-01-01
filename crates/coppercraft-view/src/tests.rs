@@ -72,7 +72,7 @@ fn a_hidden_pin_number_is_not_drawn_on_the_canvas() {
     use coppercraft_model::sch::{Component, Pin, PinType, Symbol};
     let xf = Xf { screen: Pos2::new(250.0, 250.0), centre: Pos2::ZERO, zoom: 1.0 };
     let drawn = |hide_number| {
-        let pin = Pin { number: "7".into(), name: String::new(), at: pt(0, 0), length: 5_080_000, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_number, hide_name: true, part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None };
+        let pin = Pin { number: "7".into(), name: String::new(), at: pt(0, 0), length: 5_080_000, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_number, hide_name: true, part: 0, number_size: 0, name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None };
         let symbol = Symbol { pins: vec![pin], ..Default::default() };
         let c = Component { designator: "U1".into(), part: 1, part_count: 1, placement: Default::default(), symbol, lib_ref: String::new(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default() };
         scene(|p| component_ghost(p, &xf, &c, &Default::default())).len()
@@ -921,7 +921,7 @@ fn show_hidden_fields_writes_the_parameters_a_part_does_not_draw() {
     let (off, on) = (texts(&c, false), texts(&c, true));
     assert_eq!(on, off + 2, "Mfr and Tol appear");
     // A parameter the part already draws is not written twice.
-    let shown = vec![coppercraft_model::params::ParamText { name: "Mfr".into(), at: pt(0, 0), size: 1_270_000, angle: 0.0, justify: Default::default(), show_name: false }];
+    let shown = vec![coppercraft_model::params::ParamText { name: "Mfr".into(), at: pt(0, 0), size: 1_270_000, angle: 0.0, justify: Default::default(), show_name: false, font: None }];
     let c = part(Some(shown));
     assert_eq!(texts(&c, true), texts(&c, false) + 1, "only Tol is added");
     // View > Show Parameters off: Mfr goes, the designator and comment stay.
@@ -1535,7 +1535,7 @@ mod joints {
     fn a_symbol_pin_rounds_only_its_connection_end() {
         let pin = sch::Pin {
             number: "1".into(), name: String::new(), at: Point::ZERO, length: 120 * MIL, angle: 0.0, electrical: sch::PinType::Passive, hidden: false,
-            hide_number: true, hide_name: true, part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None,
+            hide_number: true, hide_name: true, part: 0, number_size: 0, name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None,
         };
         let symbol = sch::Symbol { pins: vec![pin], ..Default::default() };
         let shapes = scene(|p| symbol_ghost(p, &xf(), &symbol, &Default::default(), false));
