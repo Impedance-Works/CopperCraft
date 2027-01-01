@@ -1059,6 +1059,32 @@ pub(crate) fn pins_drawn(objs: &[Record], children: impl Iterator<Item = usize>,
     children.filter(|&k| objs[k].kind() == Some(T::Pin) && int(&objs[k], "OWNERPARTDISPLAYMODE") == mode && (int(&objs[k], "OWNERPARTID") <= 0 || int(&objs[k], "OWNERPARTID") == part)).collect()
 }
 
+/// A pin record as its part places it.
+fn pin(o: &Record, f: &Frame, fonts: &Fonts) -> Pin {
+    let conglom = int(o, "PINCONGLOMERATE");
+    let (number_size, number_font) = pin_font(o, fonts, "PINDESIGNATOR_POSITIONCONGLOMERATE", "DESIGNATOR_CUSTOMFONTID");
+    let (name_size, name_font) = pin_font(o, fonts, "PINNAME_POSITIONCONGLOMERATE", "NAME_CUSTOMFONTID");
+    Pin {
+        number: text(o, "DESIGNATOR"),
+        name: text(o, "NAME"),
+        at: f.p(at(o)),
+        length: c(o, "PINLENGTH"),
+        angle: f.angle((conglom & 3) as f64 * 90.0),
+        electrical: pin_type(int(o, "ELECTRICAL")),
+        hidden: conglom & 4 != 0,
+        hide_name: conglom & 8 == 0,
+        hide_number: conglom & 16 == 0,
+        part: int(o, "OWNERPARTID").max(0) as u32,
+        number_size,
+        name_size,
+        number_font,
+        name_font,
+        hidden_net: None,
+        no_connect: false,
+        own_name: None,
+    }
+}
+
 /// Component record `i` with its children, drawing part `part` (default: the one placed).
 pub(crate) fn component(objs: &[Record], children: &[Vec<usize>], i: usize, fonts: &Fonts, part: Option<i64>) -> Component {
     let r = &objs[i];
@@ -1097,28 +1123,9 @@ pub(crate) fn component(objs: &[Record], children: &[Vec<usize>], i: usize, font
         }
         match o.kind() {
             Some(T::Pin) if mine => {
-                let conglom = int(o, "PINCONGLOMERATE");
-                let (number_size, number_font) = pin_font(o, fonts, "PINDESIGNATOR_POSITIONCONGLOMERATE", "DESIGNATOR_CUSTOMFONTID");
-                let (name_size, name_font) = pin_font(o, fonts, "PINNAME_POSITIONCONGLOMERATE", "NAME_CUSTOMFONTID");
-                symbol.pins.push(Pin {
-                    number: text(o, "DESIGNATOR"),
-                    name: text(o, "NAME"),
-                    at: f.p(at(o)),
-                    length: c(o, "PINLENGTH"),
-                    angle: f.angle((conglom & 3) as f64 * 90.0),
-                    electrical: pin_type(int(o, "ELECTRICAL")),
-                    hidden: conglom & 4 != 0,
-                    hide_name: conglom & 8 == 0,
-                    hide_number: conglom & 16 == 0,
-                    part: owner_part.max(0) as u32,
-                    number_size,
-                    name_size,
-                    number_font,
-                    name_font,
-                    // The Connect To net is a parameter owned by the pin, not a field of it.
-                    hidden_net: children[k].iter().map(|&m| &objs[m]).find(|p| p.kind() == Some(T::Parameter) && text(p, "NAME").eq_ignore_ascii_case(HIDDEN_NET)).map(|p| text(p, "TEXT")),
-                    no_connect: false, own_name: None,
-                });
+                // The Connect To net is a parameter owned by the pin, not a field of it.
+                let net = children[k].iter().map(|&m| &objs[m]).find(|p| p.kind() == Some(T::Parameter) && text(p, "NAME").eq_ignore_ascii_case(HIDDEN_NET)).map(|p| text(p, "TEXT"));
+                symbol.pins.push(Pin { hidden_net: net, ..pin(o, &f, fonts) });
             }
             Some(T::Designator) => {
                 designator = text(o, "TEXT");
