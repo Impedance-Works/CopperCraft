@@ -93,7 +93,8 @@ Text is the single-line stroke font unless you give `"font": "Inter"`, `"JetBrai
 with `"bold"` / `"italic"`; its height is the whole letter cell, so capitals come out about 60% of it).
 `pcb.board.options {"text_font": "Inter"}` makes a font the board's default for new text.
 `pcb.board.options {"hidden_layers": ["mechanical13", "mechanical15"]}` lists the layers the board opens without, in the app and in
-`screenshot` when you name no layers (`[]` shows all). An Altium board brings the list its last saved view had.
+`screenshot` when you name no layers (`[]` shows all). An Altium board brings the list its last saved view had. Changing the list is
+not an undo step, and `edit.undo` leaves it as it is.
 One pad, line or text inside a placed part is `{"in": "part", "board": 0, "id": <the part's id>, "item": <its id in the footprint>}`
 in a selection. A pad or line there belongs to the footprint: change it in the library, then update the PCB.
 Its designator and comment move on their own (`edit.move`, `edit.rotate`), and `pcb.text.set {"items": [{"in": "part", "board": 0, "id": 12, "item": 3}],
