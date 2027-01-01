@@ -30,7 +30,7 @@ use layers::{bottom_side, outer_copper, paint_order};
 pub use layers::{board_layers, board_side, layer_color, layer_name, placed_kind, seen_kind};
 pub use coppercraft_render::{board_extent, footprint_box, layer_of, outline_points};
 use board_draw::{bounds, drill, owners, prim, primitives};
-pub use board_draw::{board, board_cached};
+pub use board_draw::{board, board_cached, board_text};
 pub mod budget;
 #[cfg(any(test, feature = "test-helpers"))]
 pub use find::pads;
