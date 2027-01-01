@@ -543,9 +543,11 @@ impl InteractiveRoute {
             let walls = self.walls_of(&self.moved);
             let skip = |o: &Ob| o.src.is_some_and(|s| self.moved.items.contains(&s));
             let f = Field::new(&self.ix, self.layer, self.width, &self.infos[self.layer], self.net, &skip, &walls);
-            let mut stopped = search::stop(&f, self.anchor, p, Corner::Any, false);
-            let blocked = self.nearest_on_line(&stopped.blockers, &walls, p);
+            let direct = search::stop(&f, self.anchor, p, Corner::Any, false);
+            let blocked = self.nearest_on_line(&direct.blockers, &walls, p);
             if too_long {
+                // In the corner style in use, so that the command draws the same track to this end.
+                let mut stopped = search::stop(&f, self.anchor, p, self.opts.corner, self.bend_swapped(p));
                 stopped.reached = false;
                 self.head = self.head_from(&f, &stopped, Pushed::default());
             } else {

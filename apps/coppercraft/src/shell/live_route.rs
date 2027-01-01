@@ -550,6 +550,22 @@ mod tests {
         assert!(way < 3_000_000.0, "the long way round is not drawn: {way}");
     }
 
+    /// A click that stops short lays exactly the track that was shown.
+    #[test]
+    fn a_click_that_stops_short_lays_the_track_that_was_shown() {
+        let mut s = boxed();
+        s.live_click(p(10.0, 10.0), None);
+        let to = p(11.7, 10.4);
+        s.live_move(to);
+        let shown: Vec<_> = s.live.as_ref().expect("routing").prop.tracks.iter().filter(|t| t.a != t.b).map(|t| (t.a, t.b)).collect();
+        assert!(!shown.is_empty() && !s.live.as_ref().unwrap().prop.reached, "{shown:?}");
+        s.live_click(to, None);
+        s.live_finish();
+        let gnd = s.session.project.boards[0].net("GND");
+        let laid: Vec<_> = s.session.project.boards[0].items.iter().filter(|i| i.net != gnd).filter_map(|i| if let pcb::Kind::Track { a, b, .. } = &i.kind { Some((*a, *b)) } else { None }).collect();
+        assert_eq!(laid, shown);
+    }
+
     #[test]
     fn a_real_detour_of_twice_the_distance_is_still_offered() {
         let mut s = detour();
