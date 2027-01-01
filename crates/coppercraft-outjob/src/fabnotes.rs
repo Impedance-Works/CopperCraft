@@ -206,7 +206,7 @@ mod tests {
 
     #[test]
     fn the_drill_table_counts_routed_slots() {
-        let pad = |at: Point, dia: Coord, slot: Option<Coord>, plated: bool| {
+        let pad = |at: Point, dia: f64, slot: Option<f64>, plated: bool| {
             let hole = Hole { diameter: mm(dia), slot: slot.map(mm), plated };
             Item { id: Default::default(), origin: None, net: None, kind: Kind::Pad(Pad { name: "1".into(), at, angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(3.0), mm(2.0)), bottom: None, mid: None, expansion: Default::default(), hole: Some(hole), net: None }) }
         };
