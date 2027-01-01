@@ -24,9 +24,9 @@ pub fn draw_markup(v: &mut View, shapes: &[Markup], unit: Coord, width: f32) {
     }
 }
 
-/// Board or sheet `index` round a comment at `at` as a PNG: the design, the comment's markup and
-/// a dot on the spot.
-pub fn review_png(project: &coppercraft_model::Project, board: bool, index: usize, at: Point, shapes: &[Markup], size: u32) -> Result<Vec<u8>, String> {
+/// Board or sheet `index` round comment `number` at `at` as a PNG: the design (a sheet with its
+/// border and title block), the comment's markup, a dot on the spot and the number beside it.
+pub fn review_png(project: &coppercraft_model::Project, board: bool, index: usize, number: u64, at: Point, shapes: &[Markup], size: u32) -> Result<Vec<u8>, String> {
     let unit = review_text_height(board);
     let mut extent: Rect = std::iter::once(at).chain(shapes.iter().flat_map(Markup::points)).collect();
     for shape in shapes {
@@ -51,12 +51,20 @@ pub fn review_png(project: &coppercraft_model::Project, board: bool, index: usiz
     if let Some(b) = &flat {
         draw_board(&mut v, b, None);
     }
-    if let Some(s) = sheet {
-        draw_sheet_with(&mut v, s, &sheet_diff_pair_values(project, index));
+    if sheet.is_some() {
+        frame::draw_page(&mut v, project, index);
     }
-    let width = v.px(3.0);
+    let width = v.px(5.0);
     draw_markup(&mut v, shapes, unit, width);
-    v.disc(at, 0, v.px(7.0), 0xFFFFFF, 255);
-    v.disc(at, 0, v.px(5.0), REVIEW_COLOR, 255);
+    // Canvas units are turned back into design units to put the number up and right of the spot.
+    let px = |n: f32| (f64::from(v.px(n)) / f64::from(v.len(unit)) * unit as f64) as Coord;
+    let (off, height) = (px(22.0), px(18.0));
+    let beside = pt(at.x + off, at.y + off);
+    v.polyline(&[at, beside], v.px(2.0), REVIEW_COLOR, 255, false);
+    for (spot, radius) in [(at, 5.0), (beside, 14.0)] {
+        v.disc(spot, 0, v.px(radius + 2.0), 0xFFFFFF, 255);
+        v.disc(spot, 0, v.px(radius), REVIEW_COLOR, 255);
+    }
+    v.text(&number.to_string(), beside, height, 0.0, false, (0.5, 0.5), v.px(2.0), 0xFFFFFF);
     encode(&pm)
 }

@@ -288,15 +288,22 @@ fn read_all(file: &mut File) -> std::io::Result<String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// The whole file at `path`, under a shared lock, or `None` when there is none.
+fn read_file(path: &Path) -> std::io::Result<Option<String>> {
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    file.lock_shared()?;
+    Ok(Some(read_all(&mut file)?))
+}
+
 /// The comments file of the project at `project`: empty when there is none.
 pub fn load(project: &Path) -> std::io::Result<Loaded> {
-    match File::open(path_of(project)) {
-        Ok(mut file) => {
-            file.lock_shared()?;
-            parse(&read_all(&mut file)?)
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Loaded::default()),
-        Err(e) => Err(e),
+    match read_file(&path_of(project))? {
+        Some(text) => parse(&text),
+        None => Ok(Loaded::default()),
     }
 }
 
@@ -372,12 +379,12 @@ pub fn update<E: From<std::io::Error>>(project: &Path, choose: impl FnOnce(&Load
 /// A project saved to a new place takes its comments along: every line of the old file that the
 /// new one lacks is added to it.
 pub fn carry(from: &Path, to: &Path) -> std::io::Result<()> {
-    let old = match std::fs::read_to_string(path_of(from)) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e),
-    };
-    if path_of(from) == path_of(to) || std::fs::canonicalize(path_of(from)).ok().is_some_and(|a| std::fs::canonicalize(path_of(to)).ok() == Some(a)) {
+    let (from_path, to_path) = (path_of(from), path_of(to));
+    if from_path == to_path {
+        return Ok(());
+    }
+    let Some(old) = read_file(&from_path)? else { return Ok(()) };
+    if std::fs::canonicalize(&from_path).ok().is_some_and(|a| std::fs::canonicalize(&to_path).ok() == Some(a)) {
         return Ok(());
     }
     add_lines(to, |have| {
@@ -504,6 +511,20 @@ mod tests {
         let added = update(&project, |_| Ok::<_, std::io::Error>(vec![step(&c.id, Status::Open)])).unwrap();
         assert!(ms_of(&added[0].id).unwrap() < ms_of(&comment("now").id).unwrap() + FOLLOWED_AHEAD_MS);
         assert_eq!(now(&project), Status::Closed);
+    }
+
+    #[test]
+    fn a_last_line_cut_off_inside_a_letter_does_not_keep_the_comments_from_coming_along() {
+        let d = dir("carry-cut");
+        let (a, b) = (d.0.join("A.ccprj"), d.0.join("B.ccprj"));
+        add(&a, comment("one"));
+        let mut bytes = std::fs::read(path_of(&a)).unwrap();
+        // A stopped write in the middle of a comment and of its last character.
+        bytes.extend_from_slice(b"{\"id\":\"\xe2\x82");
+        std::fs::write(path_of(&a), &bytes).unwrap();
+        carry(&a, &b).unwrap();
+        let got = load(&b).unwrap();
+        assert_eq!((got.entries.len(), got.unreadable), (1, 1));
     }
 
     #[test]

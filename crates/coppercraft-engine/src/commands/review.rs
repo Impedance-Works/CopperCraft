@@ -117,7 +117,53 @@ fn shape_json(id: &str, shape: &Markup) -> Value {
     v
 }
 
-fn json_of(p: &Project, s: &Shown) -> Value {
+/// The schematic's nets, worked out when a comment first needs them and then kept for the rest of
+/// the command.
+type Nets = std::cell::OnceCell<coppercraft_connect::Netlist>;
+
+/// What a live object is called now, and the net it is on; `None` when it is not there any more.
+fn current(p: &Project, nets: &Nets, board: bool, doc: usize, t: &Target) -> Option<(String, String)> {
+    let netlist = || nets.get_or_init(|| coppercraft_connect::netlist(p));
+    if board {
+        let b = &p.boards[doc];
+        if let Some(c) = b.components.iter().find(|c| c.id == t.id) {
+            let net = if t.pin.is_empty() {
+                String::new()
+            } else {
+                c.footprint.items.iter().find_map(|i| match &i.kind {
+                    pcb::Kind::Pad(q) if q.name == t.pin => Some(i.net.and_then(|n| b.net_name(n)).unwrap_or_default().to_string()),
+                    _ => None,
+                })?
+            };
+            let label = if t.pin.is_empty() { c.designator.clone() } else { format!("{}.{}", c.designator, t.pin) };
+            return Some((label, net));
+        }
+        let item = b.items.iter().find(|i| i.id == t.id && pcb_object(&i.kind) == t.kind)?;
+        return Some((pcb_object(&item.kind).to_string(), item.net.and_then(|n| b.net_name(n)).unwrap_or_default().to_string()));
+    }
+    let item = p.sheets[doc].items.iter().find(|i| i.id == t.id)?;
+    match &item.kind {
+        sch::Kind::Component(c) => {
+            let net = if t.pin.is_empty() {
+                String::new()
+            } else {
+                netlist().nets.iter().find(|n| n.pins.iter().any(|r| r.designator == c.designator && r.pin == t.pin)).map(|n| n.name.clone()).unwrap_or_default()
+            };
+            let label = if t.pin.is_empty() { c.designator.clone() } else { format!("{}.{}", c.designator, t.pin) };
+            Some((label, net))
+        }
+        k if sch_object(k) == t.kind => {
+            let net = match k {
+                sch::Kind::Wire { .. } | sch::Kind::NetLabel(_) | sch::Kind::PowerPort(_) | sch::Kind::Port(_) => netlist().items.get(&(doc, item.id)).cloned().unwrap_or_default(),
+                _ => String::new(),
+            };
+            Some((sch_object(k).replace('_', " "), net))
+        }
+        _ => None,
+    }
+}
+
+fn json_of(p: &Project, nets: &Nets, s: &Shown) -> Value {
     let (c, a) = (&s.comment, &s.comment.anchor);
     let mut out = json!({
         "number": c.number, "id": c.id, "status": c.status.name(), "by": c.by, "at": c.at, "text": c.text,
@@ -129,9 +175,11 @@ fn json_of(p: &Project, s: &Shown) -> Value {
     out[key] = json!(s.spot.doc);
     out["name"] = json!(name.unwrap_or(&a.doc_name));
     if let Some(t) = &a.object {
-        out["object"] = json!({"id": t.id.0, "kind": t.kind, "label": t.label});
-        if !t.net.is_empty() {
-            out["net"] = json!(t.net);
+        let live = s.spot.doc.filter(|_| !s.spot.deleted).and_then(|i| current(p, nets, a.board, i, t));
+        let (label, net) = live.unwrap_or_else(|| (t.label.clone(), t.net.clone()));
+        out["object"] = json!({"id": t.id.0, "kind": t.kind, "label": label});
+        if !net.is_empty() {
+            out["net"] = json!(net);
         }
     }
     out
@@ -140,7 +188,7 @@ fn json_of(p: &Project, s: &Shown) -> Value {
 #[derive(Debug, Deserialize, Default)]
 #[serde(default)]
 struct Where {
-    sheet: Option<usize>,
+    sheet: Option<Which>,
     board: Option<usize>,
     part: Option<String>,
     pin: Option<String>,
@@ -276,21 +324,34 @@ fn on_sheet(p: &Project, sheet: usize, w: &Where, at: Option<Point>) -> Result<O
 }
 
 /// What a new comment is attached to.
+/// A sheet by its name, or by its index from 0.
+fn sheet_index(p: &Project, which: &Which) -> Result<usize> {
+    let found = match which {
+        Which::Number(i) => Some(*i).filter(|i| *i < p.sheets.len()),
+        Which::Id(name) => p.sheets.iter().position(|s| s.name.eq_ignore_ascii_case(name)).or_else(|| name.parse().ok().filter(|i| *i < p.sheets.len())),
+    };
+    found.map_or_else(|| {
+        let sheets: Vec<String> = p.sheets.iter().enumerate().map(|(i, s)| format!("{i} \"{}\"", s.name)).collect();
+        refused(format!("no such sheet; give `sheet` as a name or index of one of: {}", sheets.join(", ")))
+    }, Ok)
+}
+
 fn anchor(p: &Project, w: &Where) -> Result<Anchor> {
     if [w.part.is_some(), w.pin.is_some(), w.net.is_some(), w.object.is_some()].iter().filter(|x| **x).count() > 1 {
         return refused("give one of `part`, `pin`, `net` or `object`");
     }
     let at = w.at.map(P::pt);
-    let (board, doc, doc_name, found) = match (w.board, w.sheet) {
+    let (board, doc, doc_name, found) = match (w.board, &w.sheet) {
         (Some(i), None) => {
             let Some(b) = p.boards.get(i) else { return refused(format!("no board {i}; the project has {}", p.boards.len())) };
             (true, b.id, b.name.clone(), on_board(b, w, at)?)
         }
-        (None, Some(i)) => {
-            let Some(sh) = p.sheets.get(i) else { return refused(format!("no sheet {i}; the project has {}", p.sheets.len())) };
+        (None, Some(which)) => {
+            let i = sheet_index(p, which)?;
+            let sh = &p.sheets[i];
             (false, sh.id, sh.name.clone(), on_sheet(p, i, w, at)?)
         }
-        _ => return refused("say where: give `sheet` or `board` (its index, from 0)"),
+        _ => return refused("say where: give `sheet` or `board` (its index from 0; a sheet also goes by name)"),
     };
     let (object, at) = match found {
         Some((t, at)) => (Some(t), at),
@@ -329,7 +390,7 @@ impl Drawing {
     }
 }
 
-/// A comment by its number or its id.
+/// A comment by its number or its id (a sheet by its index or name).
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 enum Which {
@@ -373,7 +434,7 @@ fn write(s: &mut Session, choose: impl FnOnce(&Project, &[Comment]) -> Result<Ve
     }
     let all = read(s)?.0;
     let c = all.iter().find(|c| c.comment.id == on).map_or_else(|| refused("the comment was written but cannot be read back"), Ok)?;
-    Ok(json_of(&s.project, c))
+    Ok(json_of(&s.project, &Nets::new(), c))
 }
 
 /// The entry that adds `shape` to comment `c`.
@@ -447,30 +508,36 @@ cmd!(LIST, "review.list", "Comments", "List the review comments people left on t
             "todo" => matches!(c.comment.status, Status::Open | Status::Accepted),
             w => c.comment.status.name() == w,
         }));
-        let mut out = json!({"comments": all.iter().map(|c| json_of(&s.project, c)).collect::<Vec<_>>(), "file": review::path_of(&path)});
+        let nets = Nets::new();
+        let mut out = json!({"comments": all.iter().map(|c| json_of(&s.project, &nets, c)).collect::<Vec<_>>(), "file": review::path_of(&path)});
         if unreadable > 0 {
             out["unreadable_lines"] = json!(unreadable);
         }
         Ok(out)
     });
 
-cmd!(ADD, "review.add", "Add Comment", "Leave a review comment on a sheet or board, for somebody to accept and act on. Give `sheet` or `board` (index from 0) and what it is about: a `part` (\"R4\"), a `pin` (\"R4.1\"), a `net` (\"VIN\"), an `object` id, or just the spot `at` [x, y] (`at` also places the marker when you name an object). The comment follows its object when that moves. `markup` draws on the design, see review.markup. Comments are written at once to <project>.ccreview beside the project, which must have been saved; they are never in Gerbers, PDFs, the BOM or other outputs.", edits: false, effect: Files,
+cmd!(ADD, "review.add", "Add Comment", "Leave a review comment on a sheet or board, for somebody to accept and act on. Give `sheet` (name, or index from 0) or `board` (index from 0) and what it is about: a `part` (\"R4\"), a `pin` (\"R4.1\"), a `net` (\"VIN\"), an `object` id, or just the spot `at` [x, y] (`at` also places the marker when you name an object). The comment follows its object when that moves. `markup` draws on the design, see review.markup. Comments are written at once to <project>.ccreview beside the project, which must have been saved; they are never in Gerbers, PDFs, the BOM or other outputs. The first comment of a project also sets up its Git repository to merge comments (a line in .gitattributes). To add many at once, run a script with one review.add step each after a project.open step (`run` in the command line).", edits: false, effect: Files,
     example: json!({"board": 0, "part": "R1", "text": "Move this closer to the connector."}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { text: String, sheet: Option<usize>, board: Option<usize>, part: Option<String>, pin: Option<String>, net: Option<String>, object: Option<u64>, at: Option<P>, #[serde(default)] markup: Vec<Drawing>, author: Option<String> }
+        struct A { text: String, sheet: Option<Which>, board: Option<usize>, part: Option<String>, pin: Option<String>, net: Option<String>, object: Option<u64>, at: Option<P>, #[serde(default)] markup: Vec<Drawing>, author: Option<String> }
         let a: A = params("review.add", v)?;
         let (by, text) = (name(a.author)?, words(&a.text, "text")?);
         let w = Where { sheet: a.sheet, board: a.board, part: a.part, pin: a.pin, net: a.net, object: a.object, at: a.at };
         let anchor = anchor(&s.project, &w)?;
         let shapes = a.markup.into_iter().map(|d| d.shape(Point::ZERO)).collect::<Result<Vec<_>>>()?;
-        write(s, |_, _| {
+        let chosen = w.net.as_ref().filter(|_| w.at.is_none()).map(|net| format!("the marker is on one of the objects of net {net}, at `position`; give `at` to choose the spot"));
+        let mut out = write(s, |_, _| {
             let comment = Entry::new(&by, "", What::Comment { text, anchor });
             let id = comment.id.clone();
             let mut entries = vec![comment];
             entries.extend(shapes.into_iter().map(|m| drawn(&by, &id, m)));
             Ok(entries)
-        })
+        })?;
+        if let Some(chosen) = chosen {
+            out["note"] = json!(chosen);
+        }
+        Ok(out)
     });
 
 cmd!(REPLY, "review.reply", "Reply", "Answer a review comment (`comment` is its number or id from review.list): a question, an answer or a note in its thread. It changes no status.", edits: false, effect: Files,

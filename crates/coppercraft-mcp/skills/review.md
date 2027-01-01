@@ -17,7 +17,8 @@ others) the comment's `id` from `review.list` instead: `{"comment": "<id>"}`.
 1. `review.list {"status": "todo"}`: the open and accepted ones, oldest first, each with its number, text, sheet or
    board, position, object, net, thread and markup.
 2. `screenshot {"comment": 1}`: a close-up of the place with the reviewer's drawing on it. Read it before acting on
-   words like "this" or "here".
+   words like "this" or "here". It is a tool of the MCP server; the command line has no picture of a comment, so
+   go by `position`, `object` and `markup` there.
 3. Take it on with `review.accept {"comment": 1}`, or say why not with `review.decline {"comment": 1, "reason": "..."}`.
    Ask when it is unclear: `review.reply {"comment": 1, "text": "..."}`, and wait for the answer in a later `review.list`.
 4. Make the change with the usual commands and check it (`pcb.drc`, ERC, a screenshot).
@@ -29,11 +30,14 @@ with `author` (default `Agent`).
 
 ## Leave a comment
 
-`review.add` takes `sheet` or `board`, then one of `part`, `pin` (`"R1.2"`), `net`, `object` (an id) or `at`:
+`review.add` takes `sheet` (name or index) or `board`, then one of `part`, `pin` (`"R1.2"`), `net`, `object` (an id) or `at`:
 
 ```json
 {"board": 0, "part": "R1", "text": "Move this closer to J1.", "markup": [{"type": "arrow", "a": ["8mm", "8mm"], "b": ["6mm", "10mm"]}]}
 ```
+
+A `net` without `at` puts the marker on one of the net's objects; give `at` to choose. To add many at once, `run` a script:
+a `project.open` step, then one `review.add` step for each.
 
 The comment follows its object when that moves. Markup shapes are `pen` (`points`), `arrow`, `box` and `cloud`
 (`a`, `b`) and `text` (`at`, `text`); `review.markup` adds to a comment or erases from it.

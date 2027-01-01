@@ -223,8 +223,8 @@ impl CoppercraftTools {
         let at = coppercraft_model::geom::pt(found["position"][0].as_i64().unwrap_or(0), found["position"][1].as_i64().unwrap_or(0));
         let shapes: Vec<_> = found["markup"].as_array().into_iter().flatten().filter_map(|m| serde_json::from_value(m.clone()).ok()).collect();
         let size = a["size"].as_u64().map_or(render::DEFAULT_SIZE, |n| n as u32);
-        match render::review_png(&self.session.project, board, index, at, &shapes, size) {
-            Ok(png) => image_result(&png, "image/png", format!("Comment {} ({}), Y up. The dot is the spot; purple lines and text are the reviewer's markup. {}", found["number"], found["status"].as_str().unwrap_or(""), found["text"].as_str().unwrap_or(""))),
+        match render::review_png(&self.session.project, board, index, found["number"].as_u64().unwrap_or(0), at, &shapes, size) {
+            Ok(png) => image_result(&png, "image/png", format!("Comment {} ({}), Y up. The dot is the spot, with the comment's number beside it; purple lines and text are the reviewer's markup. {}", found["number"], found["status"].as_str().unwrap_or(""), found["text"].as_str().unwrap_or(""))),
             Err(e) => text_result(e, true),
         }
     }

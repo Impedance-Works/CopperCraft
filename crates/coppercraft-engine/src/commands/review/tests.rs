@@ -125,6 +125,23 @@ fn a_comment_and_its_markup_follow_the_part_and_stay_when_it_goes() {
 }
 
 #[test]
+fn a_comment_shows_the_current_name_and_net_after_a_rename_or_net_rename() {
+    let d = dir("renamed");
+    let mut s = saved(&d.0);
+    let added = run(&mut s, "review.add", json!({"board": 0, "pin": "R1.1", "text": "wider"}));
+    let sheet_added = run(&mut s, "review.add", json!({"sheet": 0, "pin": "R1.1", "text": "check"}));
+    assert_eq!((&added["object"]["label"], &added["net"]), (&json!("R1.1"), &json!("VIN")));
+    assert_eq!((&sheet_added["object"]["label"], &sheet_added["net"]), (&json!("R1.1"), &json!("VIN")));
+    run(&mut s, "pcb.component.set", json!({"board": 0, "designator": "R1", "new_designator": "R9"}));
+    run(&mut s, "pcb.design.netlist.edit_nets", json!({"board": 0, "rename": {"VIN": "POWER"}}));
+    let all = run(&mut s, "review.list", json!({}));
+    let comment = |n: usize| all["comments"].as_array().unwrap().iter().find(|c| c["number"] == n).unwrap().clone();
+    let (board, sheet) = (comment(1), comment(2));
+    assert_eq!((&board["object"]["label"], &board["net"], &board["deleted"]), (&json!("R9.1"), &json!("POWER"), &json!(false)));
+    assert_eq!((&sheet["object"]["label"], &sheet["deleted"]), (&json!("R9.1"), &json!(false)));
+}
+
+#[test]
 fn design_undo_leaves_comments_alone_and_they_dirty_nothing() {
     let d = dir("undo");
     let mut s = saved(&d.0);
@@ -288,4 +305,17 @@ fn comments_from_two_git_branches_merge_without_a_conflict() {
     lines.reverse();
     std::fs::write(&file, lines.join("\n")).unwrap();
     assert_eq!(run(&mut s, "review.list", json!({})), merged);
+}
+
+#[test]
+fn a_sheet_can_be_named_and_a_net_comment_says_where_it_went() {
+    let d = dir("names");
+    let mut s = saved(&d.0);
+    let sheet = s.project.sheets[0].name.clone();
+    let added = run(&mut s, "review.add", json!({"sheet": sheet.to_uppercase(), "net": "VIN", "text": "check"}));
+    assert_eq!(added["sheet"], 0);
+    assert!(added["note"].as_str().unwrap().contains("VIN"), "{added}");
+    assert!(run(&mut s, "review.add", json!({"sheet": 0, "part": "R1", "text": "x"})).get("note").is_none());
+    let refusal = s.run("review.add", json!({"sheet": "Nowhere", "part": "R1", "text": "x"})).unwrap_err().to_string();
+    assert!(refusal.contains(&format!("0 \"{sheet}\"")), "{refusal}");
 }
