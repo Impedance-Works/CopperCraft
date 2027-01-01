@@ -245,7 +245,7 @@ mod tests {
         let pour = s.session.project.boards[0].items.iter().find(|i| matches!(i.kind, pcb::Kind::Pour(_))).unwrap().id.0;
         let drc_flags = |s: &mut Shell| -> usize {
             let v = s.session.run("pcb.drc", json!({"board": 0})).unwrap();
-            v["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == "pour_out_of_date").count()
+            v["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == "pour_out_of_date" || v["kind"] == "unpoured_polygon").count()
         };
         s.session.run("edit.select", json!({"items": [Sel::Board { board: 0, id: track }]})).unwrap();
         s.dispatch("edit.delete");

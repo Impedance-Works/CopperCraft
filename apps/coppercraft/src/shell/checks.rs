@@ -948,13 +948,14 @@ mod tests {
             "title": "2 parts have no MPN, so the assembler can't buy them: C1, C10",
             "advice": "Open the BOM and fill in the MPN column, or set the part to Do Not Fit."
         }]});
-        shell.check_done(0, &v);
+        // Board 0 is the one a new project starts with.
+        shell.check_done(1, &v);
         let rows: Vec<_> = shell.messages.items.iter().filter(|m| m.source == "Check Design for Fabrication").collect();
         assert!(rows.iter().any(|m| m.text.starts_with("2 parts have no MPN, so the assembler can't buy them: C1, C10") && m.text.contains("Open the BOM")), "{:?}", rows.iter().map(|m| &m.text).collect::<Vec<_>>());
         assert!(rows.iter().any(|m| m.detail.contains("Open the BOM") && m.detail.contains("MPN")), "{:?}", rows.iter().map(|m| &m.detail).collect::<Vec<_>>());
         assert!(!rows.iter().any(|m| m.text == "C1" || m.text == "mpn: 2 problem(s)" || m.text.starts_with("and ")), "{:?}", rows.iter().map(|m| &m.text).collect::<Vec<_>>());
         let first = rows.len();
-        shell.check_done(1, &v);
+        shell.check_done(2, &v);
         let now: Vec<_> = shell.messages.items.iter().filter(|m| m.source == "Check Design for Fabrication").collect();
         assert_eq!(now.len(), first, "the old run's rows are gone");
         assert!(now.iter().all(|m| m.doc == "Two"), "{:?}", now.iter().map(|m| &m.doc).collect::<Vec<_>>());

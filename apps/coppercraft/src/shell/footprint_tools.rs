@@ -448,7 +448,7 @@ mod tests {
         let before = s.docs[s.active].key.clone();
         s.lib_edit_footprint("A");
         assert_eq!(s.session.editing.len(), 2);
-        assert_eq!(s.docs.len(), 2);
+        assert_eq!(tabs(&s).len(), 2);
         assert_ne!(s.docs[s.active].key, before, "opening it again shows its tab");
         let _ = std::fs::remove_dir_all(dir);
     }

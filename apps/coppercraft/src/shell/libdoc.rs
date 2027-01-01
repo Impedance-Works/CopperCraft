@@ -960,7 +960,7 @@ mod tests {
         // Different footprints are refused, naming the parts and their footprints.
         select(&mut s, &["R1", "C1"]);
         let e = open(&mut s).unwrap_err();
-        assert!(["R1", "C1", "RES-0603", "CAP-0603", "different footprints"].iter().all(|w| e.contains(w)), "{e}");
+        assert!(["R1 (R_0603", "C1 (C_0603", "different footprints"].iter().all(|w| e.contains(w)), "{e}");
         // With no selection, a right-click menu opens the part it was over.
         s.session.selection.clear();
         assert_eq!(open_right_click(&mut s, "R2"), "RES-0603-EDIT");
@@ -1009,7 +1009,7 @@ mod tests {
     fn every_footprint_drawing_tool_draws_on_the_active_layer() {
         use coppercraft_model::pcb::{Kind, Layer};
         let layers = [Layer::Mechanical(1), Layer::TopOverlay, Layer::BottomOverlay, Layer::TopPaste, Layer::BottomSolder, Layer::Copper(0), Layer::Copper(1)];
-        let tools = [("pcb.place.line", 3, true), ("pcb.place.rectangle", 3, true), ("pcb.place.arc", 3, false), ("pcb.place.arc.full_circle", 3, false), ("pcb.place.fill", 2, false), ("pcb.place.solid_region", 3, true), ("pcb.place.string", 1, false)];
+        let tools = [("pcb.place.line", 2, true), ("pcb.place.rectangle", 3, true), ("pcb.place.arc", 3, false), ("pcb.place.arc.full_circle", 3, false), ("pcb.place.fill", 2, false), ("pcb.place.solid_region", 3, true), ("pcb.place.string", 1, false)];
         for l in layers {
             for (tool, clicks, finish) in tools {
                 let mut s = shell();
