@@ -17,9 +17,7 @@ cmd!(PART_PAD_ADD, "part.pad.add", "Place Pad", "Add a pad to an open part's foo
         let p = draw(s, &a.part)?;
         let name = a.name.unwrap_or_else(|| next_number(pads(&p.footprint).map(|p| p.name.as_str())));
         let mut pad = make_pad(name.clone(), a.at.pt(), a.size.pt(), a.shape.as_deref(), a.hole.map(|h| h.0), a.angle)?;
-        if let Some(l) = pad_layer(a.layer.as_deref())? && pad.hole.is_none() {
-            pad.layer = l;
-        }
+        put_on_layer(&mut pad, pad_layer(a.layer.as_deref())?)?;
         a.stack.apply(&mut pad, a.shape.as_deref())?;
         let id = next_item_id(&p.footprint);
         p.footprint.items.push(pcb::Item { id: Id(id), origin: None, net: None, kind: pcb::Kind::Pad(pad) });
@@ -59,9 +57,7 @@ cmd!(PART_PAD_ARRAY, "part.pad.array", "Place Pad Array", "Add a row (or grid) o
                     return Err(Error::Refused(format!("`{}` already has pad {n}; give another `start`", p.id)));
                 }
                 let mut pad = make_pad(n.to_string(), pos(i, r)?, a.size.pt(), a.shape.as_deref(), a.hole.map(|h| h.0), a.angle)?;
-                if let Some(l) = layer && pad.hole.is_none() {
-                    pad.layer = l;
-                }
+                put_on_layer(&mut pad, layer)?;
                 a.stack.apply(&mut pad, a.shape.as_deref())?;
                 p.footprint.items.push(pcb::Item { id: Id(id), origin: None, net: None, kind: pcb::Kind::Pad(pad) });
                 names.push(n.to_string());
@@ -70,6 +66,18 @@ cmd!(PART_PAD_ARRAY, "part.pad.array", "Place Pad Array", "Add a row (or grid) o
         }
         Ok(json!({"pads": names}))
     });
+
+/// Put a surface pad on the copper `layer` asked for. A pad with a hole stays on every layer.
+fn put_on_layer(pad: &mut pcb::Pad, layer: Option<pcb::Layer>) -> Result<()> {
+    match layer {
+        Some(pcb::Layer::MultiLayer) if pad.hole.is_none() => Err(Error::Refused(format!("pad {} has no hole, so it cannot be on every layer (use top or bottom, or give it a `hole`)", pad.name))),
+        Some(l) if pad.hole.is_none() => {
+            pad.layer = l;
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
 
 /// The fields part.pad.set and part.pads.set change; unset ones stay as they are. `id` is one pad's
 /// footprint item, to change that pad alone when several share the name.
@@ -145,9 +153,7 @@ fn changed(pad: &pcb::Pad, a: &PadChange) -> Result<pcb::Pad> {
     if new.hole.is_none() && pad.hole.is_none() {
         new.layer = pad.layer;
     }
-    if let Some(l) = pad_layer(a.layer.as_deref())? {
-        new.layer = if new.hole.is_some() { pcb::Layer::MultiLayer } else { l };
-    }
+    put_on_layer(&mut new, pad_layer(a.layer.as_deref())?)?;
     a.stack.apply(&mut new, a.shape.as_deref())?;
     Ok(new)
 }

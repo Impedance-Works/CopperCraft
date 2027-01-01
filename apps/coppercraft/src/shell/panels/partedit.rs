@@ -1216,7 +1216,7 @@ mod tests {
         s.pe_click(pt(0, 0), true, 1_000);
         assert_eq!(pads(&s), before);
         assert!(s.messages.items.last().is_some_and(|m| m.text.contains("Pitch X")), "{:?}", s.messages.last());
-        s.pn.pe.pad.pitch = "1mm".into();
+        s.pn.pe.pad.pitch = "1".into();
         s.pn.pe.pad.count = "4mm".into();
         s.pe_click(pt(0, 0), true, 1_000);
         assert_eq!(pads(&s), before);

@@ -5,6 +5,24 @@ fn pad(s: &Session, n: &str) -> pcb::Pad {
 }
 
 #[test]
+fn a_surface_pad_goes_on_the_side_asked_for_and_never_on_every_layer() {
+    let mut s = crate::session();
+    s.run("part.new", json!({"id": "SIDES"})).unwrap();
+    s.run("part.pad.add", json!({"part": "SIDES", "at": [0, 0], "size": ["1mm", "1mm"], "layer": "bottom"})).unwrap();
+    s.run("part.pad.array", json!({"part": "SIDES", "at": ["3mm", 0], "count": 2, "pitch": ["2mm", 0], "size": ["1mm", "1mm"], "hole": "0.5mm", "layer": "bottom"})).unwrap();
+    let layers = |s: &Session| pads(&s.editing[0].footprint).map(|p| p.layer).collect::<Vec<_>>();
+    let before = [pcb::Layer::Copper(1), pcb::Layer::MultiLayer, pcb::Layer::MultiLayer];
+    assert_eq!(layers(&s), before, "a hole goes through every layer whatever is asked");
+    let e = s.run("part.pad.add", json!({"part": "SIDES", "at": ["9mm", 0], "size": ["1mm", "1mm"], "layer": "multilayer"})).unwrap_err().to_string();
+    assert!(e.contains("has no hole"), "{e}");
+    let e = s.run("part.pad.set", json!({"part": "SIDES", "pad": "1", "layer": "multilayer"})).unwrap_err().to_string();
+    assert!(e.contains("has no hole"), "{e}");
+    assert_eq!(layers(&s), before);
+    s.run("part.pad.set", json!({"part": "SIDES", "pad": "1", "layer": "top"})).unwrap();
+    assert_eq!(layers(&s)[0], pcb::Layer::Copper(0));
+}
+
+#[test]
 fn pad_stacks_take_expansions_slots_corners_and_a_bottom_side() {
     let mut s = crate::session();
     s.run("part.new", json!({"id": "STACK"})).unwrap();
