@@ -5,7 +5,7 @@
 
 use crate::index::{Field, Index, Key, Ob, Wall};
 use crate::shove::DEPTH;
-use crate::{InteractiveRoute, ItemRef, Mode, Moved, Options, Pushed, Start};
+use crate::{InteractiveRoute, ItemRef, Mode, Moved, Options, PairGap, Pushed, Start};
 use coppercraft_drc::world::{SLACK, Shape, distance};
 use coppercraft_geom::{Coord, Point, pt};
 use coppercraft_model::Id;
@@ -24,6 +24,11 @@ pub type Dragged = (Id, Option<[Point; 2]>);
 /// close to `keep` where it is now is pushed, and what that runs into in turn. With `apart` also
 /// the tracks of `keep` that only stretched and are now too close to others of `keep`.
 pub fn push_aside(board: &Board, keep: &[Dragged], dir: Point, apart: bool) -> Result<Vec<Moved>, Option<ItemRef>> {
+    push_aside_with(board, keep, dir, apart, &[])
+}
+
+/// [`push_aside`], keeping the pair rooms `pairs` between the dragged nets and their other halves.
+pub fn push_aside_with(board: &Board, keep: &[Dragged], dir: Point, apart: bool, pairs: &[PairGap]) -> Result<Vec<Moved>, Option<ItemRef>> {
     let mut idx: Vec<(usize, Option<[Point; 2]>)> = keep.iter().filter_map(|(id, was)| board.items.iter().position(|i| i.id == *id && ends(&i.kind).is_some()).map(|i| (i, *was))).collect();
     // The same dragged set pushes the same way whatever order it is listed in.
     idx.sort_by_key(|&(i, _)| (board.items[i].id, i));
@@ -31,6 +36,7 @@ pub fn push_aside(board: &Board, keep: &[Dragged], dir: Point, apart: bool) -> R
     let width = if let pcb::Kind::Track { width, .. } = board.items[first].kind { Some(width) } else { None };
     let opts = Options { mode: Mode::Shove, net: board.items[first].net, width, ..Default::default() };
     let mut r = InteractiveRoute::start(board, Start::Item(board.items[first].id), None, opts).map_err(|_| Some(ItemRef::Item(board.items[first].id)))?;
+    r.pair_gaps.extend_from_slice(pairs);
     // What was dragged counts as already moved: it is a wall, never a victim.
     let mut kept = Pushed::default();
     for &(i, _) in &idx {
@@ -67,7 +73,7 @@ pub fn push_aside(board: &Board, keep: &[Dragged], dir: Point, apart: bool) -> R
         for (lp, w) in pieces {
             // What cannot move (pads, parts' copper, arcs, the edge) stops the drag.
             let fixed = |o: &Ob| o.movable.is_some() || o.src.is_some_and(|s| r.moved.items.contains(&s));
-            let f = Field::new(&r.ix, lp, w, &info, net, &fixed, &[]);
+            let f = r.field(lp, w, &info, net, &fixed, &[]);
             if let Some(Key::Ob(o)) = f.hits(a, b).into_iter().find(|k| matches!(k, Key::Ob(_))) {
                 return Err(r.ix.obs[o].key.clone());
             }

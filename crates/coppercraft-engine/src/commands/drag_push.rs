@@ -5,9 +5,10 @@
 use super::board_mut;
 use super::drag_track::ARC_SLACK;
 use crate::{Error, Result, Session};
+use coppercraft_drc::world::{Shape, distance};
 use coppercraft_model::geom::Point;
 use coppercraft_model::{Id, pcb};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Push other nets' copper clear of every track and via that changed since `before`; returns how
 /// many lines and vias moved. What is pushed goes ahead of the drag `d`, as in Altium. With `apart`
@@ -22,18 +23,62 @@ pub(super) fn push_changed(s: &mut Session, board: usize, was: &pcb::Board, d: P
     }
     // One net alone cannot clash with itself.
     let net_of: HashMap<Id, _> = b.items.iter().map(|i| (i.id, i.net)).collect();
+    let dragged_nets: HashSet<pcb::NetId> = keep.iter().filter_map(|(id, _)| net_of.get(id).copied().flatten()).collect();
+    let gaps = pair_gaps(was, &dragged_nets);
     let apart = apart && keep.iter().any(|k| net_of[&k.0] != net_of[&keep[0].0]);
     let dragged = apart.then(|| b.clone());
     let bent = if arcs { chords(was, board_mut(s, board)?) } else { [const { vec![] }; 3] };
-    let n = push(s, board, &keep, &bent, d, false)?;
+    let n = push(s, board, &keep, &bent, d, false, &gaps)?;
     let Some(dragged) = dragged else { return Ok(n) };
     let Some(clash) = own_clash(was, board_mut(s, board)?, &before) else { return Ok(n) };
     // Two pieces of the drag are too close: once more, and what only stretched goes round the other.
     *board_mut(s, board)? = dragged;
-    match push(s, board, &keep, &bent, d, true) {
+    match push(s, board, &keep, &bent, d, true, &gaps) {
         Ok(n) if own_clash(was, board_mut(s, board)?, &before).is_none() => Ok(n),
         _ => Err(Error::Refused(clash)),
     }
+}
+
+/// The room each dragged net's pair keeps on each layer: the rule's gap, capped at the gap the two
+/// halves had before the drag. Looked up only for the nets that moved.
+fn pair_gaps(was: &pcb::Board, dragged: &HashSet<pcb::NetId>) -> Vec<coppercraft_route::PairGap> {
+    if dragged.is_empty() {
+        return vec![];
+    }
+    let names: Vec<&str> = dragged.iter().filter_map(|n| was.net_name(*n)).collect();
+    let named = names.iter().any(|n| n.ends_with('+') || n.ends_with('-') || n.ends_with('P') || n.ends_with('N'));
+    let defined = was.pairs.iter().any(|p| names.iter().any(|n| *n == p.positive.as_str() || *n == p.negative.as_str()));
+    if !named && !defined {
+        return vec![];
+    }
+    let layers = coppercraft_drc::world::copper_layers(was);
+    let mut out = vec![];
+    for pair in coppercraft_route::pairs(was) {
+        if !dragged.contains(&pair.pos) && !dragged.contains(&pair.neg) {
+            continue;
+        }
+        for &layer in &layers {
+            let Some(had) = pair_gap(was, &pair, layer) else { continue };
+            let gap = coppercraft_route::pair_rules(was, &pair, Some(layer)).gap;
+            out.push(coppercraft_route::PairGap { layer, nets: [pair.pos, pair.neg], gap, limit: had.floor() as i64 });
+        }
+    }
+    out
+}
+
+/// The least room between the edges of the two halves of `pair` on `layer`, from tracks and arcs.
+fn pair_gap(b: &pcb::Board, pair: &coppercraft_route::Pair, layer: pcb::Layer) -> Option<f64> {
+    let copper = |net| b.items.iter().filter(|i| i.net == Some(net)).flat_map(|i| match &i.kind {
+        pcb::Kind::Track { layer: l, a, b, width } if *l == layer => vec![Shape::capsule(*a, *b, *width)],
+        pcb::Kind::Arc { layer: l, arc, width } if *l == layer => arc.flatten(coppercraft_route::ARC_TOLERANCE).windows(2).map(|w| Shape::capsule(w[0], w[1], *width)).collect(),
+        _ => vec![],
+    }).collect::<Vec<_>>();
+    let (a, n) = (copper(pair.pos), copper(pair.neg));
+    if a.is_empty() || n.is_empty() {
+        return None;
+    }
+    let least = a.iter().flat_map(|p| n.iter().map(move |q| distance(p, q).0)).fold(f64::INFINITY, f64::min);
+    least.is_finite().then_some(least)
 }
 
 /// The arcs of `b` that are not where they were in `was`, as tracks along them with ids of their own.
@@ -53,12 +98,12 @@ fn chords(was: &pcb::Board, b: &pcb::Board) -> [Vec<pcb::Item>; 3] {
 }
 
 /// Push what is in the way of `keep` and of the lines of the first of `bent` that finds room, which are not on the board; `apart` as for [`coppercraft_route::push_aside`].
-fn push(s: &mut Session, board: usize, keep: &[coppercraft_route::Dragged], bent: &[Vec<pcb::Item>; 3], d: Point, apart: bool) -> Result<usize> {
+fn push(s: &mut Session, board: usize, keep: &[coppercraft_route::Dragged], bent: &[Vec<pcb::Item>; 3], d: Point, apart: bool, gaps: &[coppercraft_route::PairGap]) -> Result<usize> {
     let b = board_mut(s, board)?;
     let aside = |bent: &[pcb::Item]| {
         let all: Vec<_> = keep.iter().copied().chain(bent.iter().map(|i| (i.id, None))).collect();
         let with = if bent.is_empty() { None } else { Some(pcb::Board { items: b.items.iter().cloned().chain(bent.iter().cloned().map(Into::into)).collect(), ..b.clone() }) };
-        coppercraft_route::push_aside(with.as_ref().unwrap_or(b), &all, d, apart)
+        coppercraft_route::push_aside_with(with.as_ref().unwrap_or(b), &all, d, apart, gaps)
     };
     let mut moved = aside(&bent[0]);
     for wider in bent[1..].iter().filter(|w| !w.is_empty()) {

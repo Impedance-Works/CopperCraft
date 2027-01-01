@@ -4,8 +4,8 @@
 
 use coppercraft_engine::{Session, session, session_with};
 use coppercraft_model::Project;
-use coppercraft_model::geom::{mm, segment_distance};
-use coppercraft_model::pcb::{Board, Kind, Layer, NetId};
+use coppercraft_model::geom::{mm, pt, segment_distance};
+use coppercraft_model::pcb::{self, Board, Kind, Layer, NetId};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
@@ -131,6 +131,52 @@ fn check_drag(s: &mut Session, picks: &[u64], d: (i64, i64), mode: Option<&str>,
             assert_eq!(s.project.boards, rev.project.boards, "{tag}: pick order changed the board");
         }
     }
+}
+
+/// USB_P above USB_N, 0.6 mm apart, a track X away from both, in a board `top` high.
+fn fixed_pair_board(top: i64, x_y: i64) -> (Session, u64, u64, u64) {
+    let mut s = session();
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    s.run("pcb.outline.rect", json!({"a": [-mm(12.0), -mm(12.0)], "b": [mm(12.0), top]})).unwrap();
+    let p = line(&mut s, "USB_P", (-mm(4.0), 0), (mm(4.0), 0));
+    let n = line(&mut s, "USB_N", (-mm(6.0), -mm(0.6)), (mm(6.0), -mm(0.6)));
+    let x = line(&mut s, "X", (-mm(3.0), x_y), (mm(3.0), x_y));
+    (s, p, x, n)
+}
+
+/// A track that cannot move because it belongs to a locked part.
+fn fixed_track(s: &mut Session, net: &str, y: i64) {
+    let net = s.project.boards[0].net(net);
+    let (cid, tid) = (s.project.new_id(), s.project.new_id());
+    let kind = Kind::Track { layer: Layer::Copper(0), a: pt(-mm(11.5), y), b: pt(mm(11.5), y), width: mm(0.254) };
+    let footprint = pcb::Footprint { name: "FIX".into(), description: String::new(), items: vec![pcb::Item { id: tid, origin: None, net, kind }], bodies: vec![] };
+    let part = pcb::Component { id: cid, origin: None, designator: "FIX1".into(), placement: Default::default(), footprint, params: vec![], unique_id: String::new(), locked: true, part: String::new() };
+    s.project.boards[0].components.push(part.into());
+}
+
+#[test]
+fn shoving_with_x_picked_pushes_the_pair_partner_to_the_gap_rule() {
+    let (mut s, p, x, n) = fixed_pair_board(mm(12.0), mm(1.5));
+    let before = s.project.boards[0].clone();
+    let items = [p, x].map(|id| json!({"in": "board", "board": 0, "id": id}));
+    let r = s.run("pcb.drag", json!({"items": items, "dx": 0, "dy": -mm(0.25), "mode": "shove"})).unwrap();
+    let after = &s.project.boards[0];
+    assert_eq!(r["pushed"], 1, "{r}");
+    let moved = |b: &Board| b.items.iter().find(|i| i.id.0 == n).map(|i| i.kind.clone());
+    assert_ne!(moved(after), moved(&before), "the partner is pushed: {r}");
+    let rule = mm(0.254) as f64;
+    assert!(pair_gap(after) + 100.0 >= rule, "pair gap {} is below {rule}: {r}", pair_gap(after));
+}
+
+#[test]
+fn a_fixed_track_behind_the_partner_refuses_the_shove() {
+    let (mut s, p, x, _) = fixed_pair_board(mm(0.5), -mm(3.0));
+    fixed_track(&mut s, "X", -mm(1.1));
+    let before = s.project.boards[0].clone();
+    let items = [p, x].map(|id| json!({"in": "board", "board": 0, "id": id}));
+    let e = s.run("pcb.drag", json!({"items": items, "dx": 0, "dy": -mm(0.25), "mode": "shove"})).expect_err("no room for the pair gap").to_string();
+    assert!(e.contains("in the way"), "{e}");
+    assert_eq!(s.project.boards[0], before, "a refused drag changes nothing");
 }
 
 #[test]
