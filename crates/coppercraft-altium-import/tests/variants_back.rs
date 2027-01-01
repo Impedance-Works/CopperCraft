@@ -27,6 +27,7 @@ fn folder(name: &str) -> tempfile::TempDir {
     tempfile::Builder::new().prefix(name).tempdir().unwrap()
 }
 
+#[allow(dead_code)]
 struct Saved {
     _dir: tempfile::TempDir,
     path: PathBuf,
