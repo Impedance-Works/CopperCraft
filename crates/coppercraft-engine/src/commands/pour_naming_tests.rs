@@ -174,3 +174,11 @@ fn design_check_tells_apart_pours_that_share_a_name() {
     assert!(msg.starts_with("out-of-date pour \"GND\" on board \"B\","), "{msg}");
     assert!(!msg.contains("(Top Layer"), "{msg}");
 }
+
+#[test]
+fn pour_add_help_says_a_given_name_is_kept() {
+    let s = crate::session();
+    let help = s.command("pcb.pour.add").expect("the pour command").help;
+    assert!(help.contains("A given name is kept as it is, also when another pour has it"), "{help}");
+    assert!(!help.contains("already has is refused"), "{help}");
+}
