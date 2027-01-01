@@ -11,7 +11,7 @@ use egui::Ui;
 use serde_json::json;
 use std::collections::HashMap;
 
-const ENTRY_IO: &[(&str, &str)] = &[("Unspecified", "\"unspecified\""), ("Input", "\"input\""), ("Output", "\"output\""), ("Bidirectional", "\"bidirectional\"")];
+const ENTRY_IO: &[(&str, &str)] = &[("Unspecified", "\"unspecified\""), ("Input", "\"input\""), ("Output", "\"output\""), ("Bidirectional", "\"bidirectional\""), ("Off Sheet", "\"off_sheet\"")];
 
 impl Shell {
     /// The view of a selection on sheets.
@@ -80,5 +80,26 @@ impl Shell {
             self.update_selected_sheet_entry(name, io);
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use coppercraft_model::sch::PortIo;
+
+    #[test]
+    fn the_sheet_entry_io_picker_covers_every_port_direction() {
+        for (io, label) in [
+            (PortIo::Unspecified, "Unspecified"),
+            (PortIo::Input, "Input"),
+            (PortIo::Output, "Output"),
+            (PortIo::Bidirectional, "Bidirectional"),
+            (PortIo::OffSheet, "Off Sheet"),
+        ] {
+            let now = json!(io).to_string();
+            let found = ENTRY_IO.iter().find(|(_, v)| *v == now);
+            assert_eq!(found.map(|(l, _)| *l), Some(label), "{io:?} is in the picker as {label}");
+        }
     }
 }

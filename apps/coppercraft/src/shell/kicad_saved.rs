@@ -17,6 +17,7 @@ pub struct Card {
     name: String,
     written: Vec<String>,
     removed: Vec<String>,
+    taken_out: Vec<String>,
     settings: Vec<String>,
     unwritten: Vec<(String, usize)>,
     warnings: Vec<String>,
@@ -36,6 +37,7 @@ impl Card {
             name: name.into(),
             written: strings("written"),
             removed: strings("removed"),
+            taken_out: strings("taken_out"),
             settings: strings("settings"),
             unwritten,
             warnings: strings("warnings"),
@@ -116,7 +118,7 @@ fn draw(ui: &mut Ui, card: &Card) -> Option<Act> {
                 }
             });
         });
-        if card.written.is_empty() && card.removed.is_empty() {
+        if card.written.is_empty() && card.removed.is_empty() && card.taken_out.is_empty() {
             ui.add(egui::Label::new(RichText::new("No file needed a change.").size(t.font_label).color(t.text)).selectable(false).wrap());
         } else {
             if !card.written.is_empty() {
@@ -128,6 +130,13 @@ fn draw(ui: &mut Ui, card: &Card) -> Option<Act> {
                 }
                 ui.add(egui::Label::new(RichText::new("Removed").font(super::eco::view::bold(ui, t.font_label)).color(t.text)).selectable(false));
                 files(ui, &card.removed);
+            }
+        }
+        if !card.taken_out.is_empty() {
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(RichText::new("Taken out").font(super::eco::view::bold(ui, t.font_label)).color(t.text)).selectable(false));
+            for item in &card.taken_out {
+                ui.add(egui::Label::new(RichText::new(item.as_str()).size(t.font_small).color(t.text)).selectable(false).wrap());
             }
         }
         if !card.warnings.is_empty() {
@@ -400,6 +409,62 @@ mod tests {
         assert!(!card.gone(7.0, false));
         assert!(!card.gone(8.0, true));
         assert!(card.gone(16.0, false), "hovering held its time");
+    }
+
+    #[test]
+    fn taken_out_is_read_and_listed() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        let answer = json!({"written": ["small.kicad_pcb"], "taken_out": ["part R1", "track on /A"], "unwritten_by_kind": []});
+        let card = Card::from_answer("small", &answer);
+        assert_eq!(card.taken_out, strings(&["part R1", "track on /A"]));
+        shell.kicad_saved = Some(card);
+        let seen = paint(&ctx, &mut shell, 1.0, vec![]);
+        assert!(seen.iter().any(|t| t == "Taken out"), "{seen:?}");
+        for want in ["part R1", "track on /A"] {
+            assert!(seen.iter().any(|t| t == want), "{want} in {seen:?}");
+        }
+    }
+
+    #[test]
+    fn only_taken_out_does_not_say_no_file_needed_a_change() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        let answer = json!({"written": [], "removed": [], "taken_out": ["part R2"], "unwritten_by_kind": []});
+        shell.kicad_saved = Some(Card::from_answer("small", &answer));
+        let seen = paint(&ctx, &mut shell, 1.0, vec![]);
+        assert!(seen.iter().any(|t| t == "Taken out") && seen.iter().any(|t| t == "part R2"), "{seen:?}");
+        assert!(!seen.iter().any(|t| t == "No file needed a change."), "{seen:?}");
+    }
+
+    #[test]
+    fn empty_and_bad_lists_show_nothing_or_only_their_strings() {
+        let bad = json!({
+            "written": "small.kicad_pcb",
+            "removed": [1, null, "small.ccset", {"file": "x"}],
+            "taken_out": [false, null, "part R1"],
+            "settings": [2, "grid"],
+            "warnings": "bad",
+            "backup": 7,
+            "unwritten_by_kind": ["bad", {"kind": "K"}, {"kind": "K", "count": "two"}, {"kind": "K", "count": 3}]
+        });
+        let card = Card::from_answer("small", &bad);
+        assert!(card.written.is_empty(), "{:?}", card.written);
+        assert_eq!(card.removed, strings(&["small.ccset"]));
+        assert_eq!(card.taken_out, strings(&["part R1"]));
+        assert_eq!(card.settings, strings(&["grid"]));
+        assert!(card.warnings.is_empty());
+        assert_eq!(card.backup, None);
+        assert_eq!(card.unwritten, vec![("K".to_string(), 3)]);
+
+        for answer in [json!({"written": [], "removed": [], "taken_out": [], "unwritten_by_kind": []}), json!(null), json!([])] {
+            let ctx = egui::Context::default();
+            let mut shell = Shell::new(&ctx, None);
+            shell.kicad_saved = Some(Card::from_answer("small", &answer));
+            let seen = paint(&ctx, &mut shell, 1.0, vec![]);
+            assert!(seen.iter().any(|t| t == "No file needed a change."), "{seen:?}");
+            assert!(!seen.iter().any(|t| t == "Removed" || t == "Taken out"), "{seen:?}");
+        }
     }
 
     #[test]

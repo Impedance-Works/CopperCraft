@@ -30,6 +30,7 @@ mod ties;
 mod slots;
 mod tidy;
 mod util;
+pub use util::{read_text, read_text_within};
 pub mod wks;
 
 use coppercraft_model::Project;

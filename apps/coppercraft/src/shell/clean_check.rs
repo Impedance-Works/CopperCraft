@@ -1,7 +1,7 @@
 //! A check the person started that finds nothing says so in a small popup over the canvas, with a
 //! short celebration, instead of opening its report (#1170).
 
-use super::{Shell, dialog, drc_doc::{PASS, Report}};
+use super::{Shell, dialog, drc_doc::{PASS, Report}, props};
 use coppercraft_connect::erc_options::ErcOptions;
 use egui::{Align2, Color32, Id, Key, Modifiers, Order, Pos2, Rect, RichText, Sense, Stroke, vec2};
 use serde_json::Value;
@@ -82,11 +82,11 @@ impl Shell {
             return;
         }
         let (title, checked) = if c.report.erc {
-            ("No ERC Errors Detected", counted(self.session.project.sheets.len(), "sheet"))
+            ("No ERC Errors Detected", props::plural(self.session.project.sheets.len(), "sheet"))
         } else {
-            ("No DRC Errors Detected", counted(c.report.evaluated.len(), "rule"))
+            ("No DRC Errors Detected", props::plural(c.report.evaluated.len(), "rule"))
         };
-        let waived = (c.waived > 0).then(|| format!("{} waived", counted(c.waived, "violation")));
+        let waived = (c.waived > 0).then(|| format!("{} waived", props::plural(c.waived, "violation")));
         // What the check could not judge: an ERC has no such thing.
         let note = c.report.note.clone();
         let mut open = false;
@@ -123,10 +123,6 @@ impl Shell {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(stays - age));
         }
     }
-}
-
-fn counted(n: usize, what: &str) -> String {
-    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
 /// A ring and a tick that draw themselves, `done` from 0 to 1, and sparks that are gone at 1.

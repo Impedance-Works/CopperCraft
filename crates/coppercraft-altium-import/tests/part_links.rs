@@ -294,8 +294,13 @@ fn corpus_projects() -> Vec<std::path::PathBuf> {
 #[test]
 fn corpus_parts_keep_their_schematic_parts() {
     let (mut projects, mut parts) = (0, 0);
-    for prj in corpus_projects() {
-        let Ok(imported) = coppercraft_altium_import::import(&prj) else { continue };
+    let files = corpus_projects();
+    if files.is_empty() {
+        coppercraft_skips::skip("corpus_parts_keep_their_schematic_parts", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for prj in files {
+        let imported = coppercraft_altium_import::import(&prj).unwrap_or_else(|_| panic!("project {projects} is not imported"));
         let mut p = imported.project;
         p.name = "P".into();
         p.models.clear();
@@ -346,6 +351,9 @@ fn corpus_parts_keep_their_schematic_parts() {
         parts += before.len();
     }
     println!("{projects} projects, {parts} parts");
+    if coppercraft_altium::corpus_dir().is_some() {
+        assert!(projects > 0, "no project in the corpus was imported");
+    }
 }
 
 /// On a repeated sheet Altium's board has two names for a part: the sheet's (C1) in the record and

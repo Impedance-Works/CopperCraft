@@ -833,6 +833,9 @@ pub fn import(symbols: &Path, footprints: &[PathBuf], opts: &Options) -> Result<
             report.skipped.push((name, format!("footprint `{reference}` was not found in the footprint folders given")));
             continue;
         };
+        if !cache.contains_key(&path) && let Some(e) = crate::util::size_refusal(&path) {
+            return Err(e);
+        }
         let parsed = cache.entry(path.clone()).or_insert_with(|| read_footprint(&path));
         match parsed {
             Ok(p) => {

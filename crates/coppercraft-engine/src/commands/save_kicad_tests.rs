@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[path = "../../../coppercraft-kicad/tests/common/small.rs"]
 mod small;
+#[path = "../../../coppercraft-kicad/tests/common/page.rs"]
+mod page;
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
@@ -77,6 +79,21 @@ fn edit(s: &mut Session) {
     s.run("pcb.text.set", json!({"items": [{"in": "board", "board": 0, "id": id}], "x": at.x + 1_000_000})).unwrap();
 }
 
+/// A schematic with one part symbol, so that a symbol can be deleted and undone.
+fn with_symbol(from: &Path) {
+    let mut p = page::Page::new();
+    let root = format!("/{}", p.id);
+    p.part("R", (25.4, 25.4), 1, "(fields_autoplaced yes)", &[(&root, "R1", "")]);
+    let pins = page::pin("passive", 0.0, "~", "1", "") + &page::pin("passive", 4.0, "~", "2", "");
+    p.save(&from.with_extension("kicad_sch"), &[page::symbol("R", "", &[(1, pins)])]);
+}
+
+/// The raw KiCad text of the top-level node with `uuid`.
+fn raw_node(text: &str, uuid: &str) -> String {
+    let doc = coppercraft_kicad::sexpr::Doc::parse(text).unwrap();
+    doc.root().lists().find(|n| n.value("uuid").as_deref() == Some(uuid)).unwrap_or_else(|| panic!("no node {uuid}")).raw().to_string()
+}
+
 fn rewrite(path: &Path, from: &str, to: &str) {
     let text = std::fs::read_to_string(path).unwrap();
     assert!(text.contains(from), "{from}");
@@ -118,6 +135,52 @@ fn edits_made_here_in_kicad_and_here_again_are_all_kept() {
     let (s, _) = import(&from, &store);
     assert_eq!((text(&s).1.x, text(&s).2), (start.x + 2_000_000, "Rev  2".to_string()));
     assert_eq!(s.project.boards[0].impedance.len(), 1, "the settings file is read on import");
+}
+
+#[test]
+fn a_file_kicad_has_open_is_refused_until_even_if_open() {
+    let (_dir, from, store) = bench();
+    let (mut s, _) = import(&from, &store);
+    edit(&mut s);
+    let board = from.with_extension("kicad_pcb");
+    let sheet = from.with_extension("kicad_sch");
+    let lock = board.with_file_name("~small.kicad_pcb.lck");
+    std::fs::write(&lock, "").unwrap();
+    let before = files(&from);
+    let e = save_kicad(&mut s).unwrap_err().to_string();
+    assert!(e.contains("nothing was written") && e.contains("KiCad") && e.contains("small.kicad_pcb") && e.contains("~small.kicad_pcb.lck") && e.contains("close it") && e.contains("even_if_open: true"), "{e}");
+    assert_eq!(files(&from), before, "a refused save changed files");
+    assert!(!store.join(KICAD_BACKUPS).exists(), "a refused save made a backup");
+    // Only the files the save would write are checked: a lock beside a file it leaves alone does not refuse it.
+    std::fs::remove_file(&lock).unwrap();
+    let quiet = sheet.with_file_name("~small.kicad_sch.lck");
+    std::fs::write(&quiet, "").unwrap();
+    assert_eq!(save_kicad(&mut s).unwrap()["written"], json!(["small.kicad_pcb"]));
+    std::fs::remove_file(&quiet).unwrap();
+    edit(&mut s);
+    std::fs::write(&lock, "").unwrap();
+    let r = s.run("project.save_kicad", json!({"even_if_open": true})).unwrap();
+    assert_eq!(r["written"], json!(["small.kicad_pcb"]), "{r}");
+}
+
+#[test]
+fn locks_do_not_stop_an_empty_save_and_bad_even_if_open_is_refused() {
+    let (_dir, from, store) = bench();
+    let (mut s, _) = import(&from, &store);
+    let lock = from.with_extension("kicad_pcb").with_file_name("~small.kicad_pcb.lck");
+    std::fs::write(&lock, "").unwrap();
+    let before = files(&from);
+    let r = save_kicad(&mut s).unwrap();
+    assert_eq!((&r["written"], &r["removed"]), (&json!([]), &json!([])), "{r}");
+    assert_eq!(files(&from), before, "an empty save with a lock changed files");
+    edit(&mut s);
+    let before = files(&from);
+    let e = s.run("project.save_kicad", json!({"even_if_open": "yes"})).unwrap_err().to_string();
+    assert!(e.contains("bad params") && e.contains("boolean"), "{e}");
+    assert_eq!(files(&from), before, "bad params wrote files");
+    assert!(s.dirty, "bad params cleared unsaved changes");
+    let r = s.run("project.save_kicad", json!({"even_if_open": true})).unwrap();
+    assert_eq!(r["written"], json!(["small.kicad_pcb"]), "{r}");
 }
 
 #[test]
@@ -401,6 +464,26 @@ fn saving_removes_a_bare_canonical_sidecar_and_reports_it_as_removed() {
     let r = save_kicad(&mut s).unwrap();
     assert_eq!((&r["written"], &r["removed"], &r["backup"]), (&json!([]), &json!([]), &Value::Null), "saving again: {r}");
     assert!(!set.exists(), "saving again put the bare canonical sidecar back: {r}");
+}
+
+#[test]
+fn a_save_lists_written_and_removed_files_apart_and_backs_both_up() {
+    let (_dir, from, store) = bench();
+    let set = from.with_extension("ccset");
+    let bare = b"{\"format\":\"ccset 1\"}\n".to_vec();
+    std::fs::write(&set, &bare).unwrap();
+    let (mut s, _) = import(&from, &store);
+    edit(&mut s);
+    let board = from.with_extension("kicad_pcb");
+    let old_board = std::fs::read(&board).unwrap();
+    let r = save_kicad(&mut s).unwrap();
+    assert_eq!((&r["written"], &r["removed"]), (&json!(["small.kicad_pcb"]), &json!(["small.ccset"])), "{r}");
+    assert!(!set.exists(), "the bare sidecar stayed");
+    let backup = PathBuf::from(r["backup"].as_str().unwrap());
+    assert_eq!(std::fs::read(backup.join("small.ccset")).unwrap(), bare);
+    assert_eq!(std::fs::read(backup.join("small.kicad_pcb")).unwrap(), old_board);
+    let r = save_kicad(&mut s).unwrap();
+    assert_eq!((&r["written"], &r["removed"], &r["backup"]), (&json!([]), &json!([]), &Value::Null), "saving again: {r}");
 }
 
 #[test]
@@ -908,4 +991,94 @@ fn an_edit_made_while_a_save_runs_is_in_the_next_one() {
     assert_eq!(tracks(), before + 1);
     save_twice(&mut s, &from, "both lines");
     assert_eq!(tracks(), before + 2);
+}
+
+#[test]
+fn undoing_a_deleted_part_symbol_and_track_puts_their_kicad_text_back() {
+    let (_dir, from, store) = bench();
+    with_symbol(&from);
+    let board_path = from.with_extension("kicad_pcb");
+    let sheet_path = from.with_extension("kicad_sch");
+    // A setting only KiCad keeps, so that a rewritten track cannot be the same text.
+    rewrite(&board_path, &format!("\t\t(net \"/A\")\n\t\t(uuid \"{}\")", small::uid(6)), &format!("\t\t(net \"/A\")\n\t\t(locked yes)\n\t\t(uuid \"{}\")", small::uid(6)));
+    let before = (std::fs::read_to_string(&board_path).unwrap(), std::fs::read_to_string(&sheet_path).unwrap());
+    let (mut s, _) = import(&from, &store);
+    let part_id = s.project.boards[0].components.iter().find(|c| c.origin.as_ref().is_some_and(|o| o.stream == small::uid(100))).unwrap().id.0;
+    let track_id = s.project.boards[0].items.iter().find(|i| i.origin.as_ref().is_some_and(|o| o.stream == small::uid(6))).unwrap().id.0;
+    let symbol = s.project.sheets[0].items.iter().find(|i| matches!(&i.kind, coppercraft_model::sch::Kind::Component(_))).expect("the schematic symbol");
+    let symbol_id = symbol.id.0;
+    let symbol_uuid = symbol.origin.as_ref().unwrap().stream.clone();
+    let (part_raw, track_raw) = (raw_node(&before.0, &small::uid(100)), raw_node(&before.0, &small::uid(6)));
+    let symbol_raw = raw_node(&before.1, &symbol_uuid);
+    s.run("edit.delete", json!({"items": [
+        {"in": "board", "board": 0, "id": part_id},
+        {"in": "board", "board": 0, "id": track_id},
+        {"in": "sheet", "sheet": 0, "id": symbol_id},
+    ]})).unwrap();
+    let first = save_kicad(&mut s).unwrap();
+    assert!(first["written"].to_string().contains("small.kicad_pcb") && first["written"].to_string().contains("small.kicad_sch"), "{first}");
+    assert!(!std::fs::read_to_string(&board_path).unwrap().contains(&part_raw), "the part was not taken out");
+    assert!(!std::fs::read_to_string(&board_path).unwrap().contains(&track_raw), "the track was not taken out");
+    assert!(!std::fs::read_to_string(&sheet_path).unwrap().contains(&symbol_raw), "the symbol was not taken out");
+    step(&mut s, true);
+    save_twice(&mut s, &from, "undo delete");
+    let board_now = std::fs::read_to_string(&board_path).unwrap();
+    let sheet_now = std::fs::read_to_string(&sheet_path).unwrap();
+    assert!(board_now.contains(&part_raw), "the part lost KiCad's own text: {board_now}");
+    assert!(board_now.contains(&track_raw), "the track lost KiCad's own text: {board_now}");
+    assert!(sheet_now.contains(&symbol_raw), "the symbol lost KiCad's own text: {sheet_now}");
+}
+
+#[test]
+fn a_deleted_part_is_listed_and_its_kicad_text_survives_a_refused_undo_save() {
+    let (_dir, from, store) = bench();
+    let board_path = from.with_extension("kicad_pcb");
+    let before = std::fs::read_to_string(&board_path).unwrap();
+    let raw = raw_node(&before, &small::uid(200));
+    let (mut s, _) = import(&from, &store);
+    let part_id = s.project.boards[0].components.iter().find(|c| c.origin.as_ref().is_some_and(|o| o.stream == small::uid(200))).unwrap().id.0;
+    s.run("edit.delete", json!({"items": [{"in": "board", "board": 0, "id": part_id}]})).unwrap();
+    let r = save_kicad(&mut s).unwrap();
+    assert!(r["taken_out"].to_string().contains("R2"), "{r}");
+    assert!(!std::fs::read_to_string(&board_path).unwrap().contains(&raw), "the part was not taken out");
+    writes_nothing(&mut s, &from, "the part is gone");
+
+    step(&mut s, true);
+    let lock = board_path.with_file_name("~small.kicad_pcb.lck");
+    std::fs::write(&lock, "").unwrap();
+    let before_lock = files(&from);
+    let e = save_kicad(&mut s).unwrap_err().to_string();
+    assert!(e.contains("small.kicad_pcb") && e.contains("~small.kicad_pcb.lck"), "{e}");
+    assert_eq!(files(&from), before_lock, "a refused undo save changed files");
+    assert!(!std::fs::read_to_string(&board_path).unwrap().contains(&raw), "a refused undo save put the part back");
+    std::fs::remove_file(&lock).unwrap();
+
+    save_twice(&mut s, &from, "undo delete");
+    assert!(std::fs::read_to_string(&board_path).unwrap().contains(&raw), "the part lost KiCad's own text");
+
+    step(&mut s, false);
+    let r = save_kicad(&mut s).unwrap();
+    assert!(r["taken_out"].to_string().contains("R2"), "{r}");
+    assert!(!std::fs::read_to_string(&board_path).unwrap().contains(&raw), "the part was not taken out again");
+    writes_nothing(&mut s, &from, "delete again");
+
+    step(&mut s, true);
+    save_twice(&mut s, &from, "undo delete again");
+    assert!(std::fs::read_to_string(&board_path).unwrap().contains(&raw), "the part lost its KiCad text on the second undo");
+}
+
+#[test]
+fn undoing_a_title_that_was_not_there_leaves_no_empty_title() {
+    let (_dir, from, store) = bench();
+    let sheet = from.with_extension("kicad_sch");
+    let before = std::fs::read(&sheet).unwrap();
+    let (mut s, _) = import(&from, &store);
+    s.run("sch.sheet.set", json!({"sheet": 0, "title": "Mine"})).unwrap();
+    let r = save_kicad(&mut s).unwrap();
+    assert_eq!(r["written"], json!(["small.kicad_sch"]), "{r}");
+    let with_title = std::fs::read_to_string(&sheet).unwrap();
+    assert!(with_title.contains("(title \"Mine\")"), "{with_title}");
+    step(&mut s, true);
+    save_twice(&mut s, &from, "undo title");
+    assert_eq!(std::fs::read(&sheet).unwrap(), before, "the undo left a title block behind");
 }

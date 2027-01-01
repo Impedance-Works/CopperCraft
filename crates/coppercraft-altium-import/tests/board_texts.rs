@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 const ASSEMBLY: Layer = Layer::Mechanical(13);
 
 fn text(id: u64, layer: Layer, text: &str) -> Item {
-    let text = Text { layer, at: pt(id as i64 * 1_000_000, 0), text: text.into(), height: 1_016_000, stroke: 127_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+    let text = Text { layer, at: pt(id as i64 * 1_000_000, 0), text: text.into(), height: 1_016_000, width: None, stroke: 127_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
     Item { id: Id(id), origin: None, net: None, kind: Kind::Text(text) }
 }
 
@@ -174,7 +174,12 @@ fn text_that_wraps_in_altium_is_said() {
 /// Boards from the corpus have the same texts in a new file.
 #[test]
 fn corpus_texts_come_back() {
-    for (n, src) in coppercraft_altium::corpus_files(&["PcbDoc"]).into_iter().enumerate() {
+    let files = coppercraft_altium::corpus_files(&["PcbDoc"]);
+    if files.is_empty() {
+        coppercraft_skips::skip("corpus_texts_come_back", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for (n, src) in files.into_iter().enumerate() {
         let p = import(&src).unwrap().project;
         let (_, back) = there_and_back(&format!("corpus{n}"), &p);
         let (was, now) = (texts(&p.boards[0]), texts(&back.boards[0]));

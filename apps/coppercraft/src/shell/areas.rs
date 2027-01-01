@@ -365,36 +365,27 @@ impl Shell {
     /// The pour tool's extra settings, below its net and layer.
     pub(super) fn pour_props(&mut self, ui: &mut egui::Ui) {
         let mm = self.units_mm;
-        let mut clearance = self.areas.clearance.clone();
-        let mut connect = self.areas.connect;
-        let mut spoke_width = self.areas.spoke_width.clone();
-        let mut air_gap = self.areas.air_gap.clone();
-        let mut remove_islands = self.areas.remove_islands;
+        let a = &mut self.areas;
         rows::section(ui, |ui| {
-            tool_rows::length(ui, "Clearance", "How far the pour stays from other copper", &mut clearance, "Board rule", mm);
+            tool_rows::length(ui, "Clearance", "How far the pour stays from other copper", &mut a.clearance, "Board rule", mm);
             rows::row(ui, "Pad joins", "How pads on the net join the pour", |ui| {
-                let now = CONNECT.iter().find(|c| c.0 == connect).map_or("", |c| c.1);
+                let now = CONNECT.iter().find(|c| c.0 == a.connect).map_or("", |c| c.1);
                 rows::dropdown(ui, ui.available_width(), now, |ui| {
                     for (k, label) in CONNECT {
-                        if ui.selectable_label(connect == k, label).clicked() {
-                            connect = k;
+                        if ui.selectable_label(a.connect == k, label).clicked() {
+                            a.connect = k;
                         }
                     }
                 });
             });
-            if connect.starts_with("relief") {
-                tool_rows::length(ui, "Spokes", "Width of the spokes that join pads to the pour", &mut spoke_width, "Board rule", mm);
-                tool_rows::length(ui, "Air gap", "Gap between a pad and the pour around it", &mut air_gap, "Board rule", mm);
+            if a.connect.starts_with("relief") {
+                tool_rows::length(ui, "Spokes", "Width of the spokes that join pads to the pour", &mut a.spoke_width, "Board rule", mm);
+                tool_rows::length(ui, "Air gap", "Gap between a pad and the pour around it", &mut a.air_gap, "Board rule", mm);
             }
-            if let Some(on) = rows::toggle(ui, "Remove islands", "Takes away copper that joins nothing", remove_islands) {
-                remove_islands = on;
+            if let Some(on) = rows::toggle(ui, "Remove islands", "Takes away copper that joins nothing", a.remove_islands) {
+                a.remove_islands = on;
             }
         });
-        self.areas.clearance = clearance;
-        self.areas.connect = connect;
-        self.areas.spoke_width = spoke_width;
-        self.areas.air_gap = air_gap;
-        self.areas.remove_islands = remove_islands;
     }
 }
 

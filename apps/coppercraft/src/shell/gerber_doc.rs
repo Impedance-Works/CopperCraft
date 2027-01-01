@@ -9,11 +9,20 @@ use coppercraft_render::gerber::{self as gr, Px};
 use egui::{Color32, Rect, Sense, Ui, pos2, vec2};
 use std::path::{Path, PathBuf};
 
+/// The key of the picture drawn for this view.
+type ShotKey = (u32, u32, i64, i64, Vec<bool>, bool, u64);
+
 /// The picture last drawn: the view it was drawn for and the area of the files it covers.
 struct Shot {
-    key: (u32, u32, i64, i64, u64, bool, u64),
+    key: ShotKey,
     world: coppercraft_model::geom::Rect,
     tex: egui::TextureHandle,
+}
+
+/// The key of the picture for this view: its size and place, the layers shown, the side and the
+/// number of files.
+fn shot_key(w: u32, h: u32, zoom: f32, centre: egui::Pos2, shown: &[bool], bottom: bool, layers: usize) -> ShotKey {
+    (w, h, (zoom * 1000.0) as i64, ((centre.x * 1000.0) as i64) << 1 ^ (centre.y * 1000.0) as i64, shown.to_vec(), bottom, layers as u64)
 }
 
 /// One open preview.
@@ -194,8 +203,7 @@ impl Shell {
         p.rect_filled(rect, 0.0, Color32::BLACK);
         let ctx = ui.ctx().clone();
         if let Some(pv) = self.gv.open.get_mut(k) {
-            let mask = pv.shown.iter().enumerate().fold(0u64, |m, (i, v)| if *v { m | 1 << (i % 64) } else { m });
-            let key = (w, h, (zoom * 1000.0) as i64, ((centre.x * 1000.0) as i64) << 1 ^ (centre.y * 1000.0) as i64, mask, bottom, pv.layers.len() as u64);
+            let key = shot_key(w, h, zoom, centre, &pv.shown, bottom, pv.layers.len());
             let stale = pv.shot.as_ref().is_none_or(|s| s.key != key);
             // Redraw once the view is still; while it moves, the last picture moves with it.
             let flipped = pv.shot.as_ref().is_some_and(|s| s.key.5 != bottom);
@@ -261,6 +269,18 @@ mod tests {
         }
         for f in ["Board.ccprj", "Board.ccpcb", "design.json", "Board.PcbDoc"] {
             assert!(!is_fab(Path::new(f)), "{f}");
+        }
+    }
+
+    #[test]
+    fn the_picture_key_tells_layers_past_64_apart() {
+        let shown = vec![true; 70];
+        let at = egui::pos2(0.0, 0.0);
+        let base = shot_key(100, 100, 1.0, at, &shown, false, shown.len());
+        for i in [0, 63, 64, 69] {
+            let mut changed = shown.clone();
+            changed[i] = false;
+            assert_ne!(base, shot_key(100, 100, 1.0, at, &changed, false, changed.len()), "toggling layer {i} redraws the picture");
         }
     }
 }

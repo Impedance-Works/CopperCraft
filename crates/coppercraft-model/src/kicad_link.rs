@@ -7,6 +7,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+/// The raw text of KiCad objects that a save took out of its files, by file from the project's
+/// folder and then by uuid. Kept in memory only: undo can put them back as they were.
+pub type KicadRemoved = BTreeMap<String, BTreeMap<String, String>>;
+
 /// Where the originals are, and what they held at the import: saving back into them compares their
 /// fingerprints, so a file that has changed since must not be written over.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

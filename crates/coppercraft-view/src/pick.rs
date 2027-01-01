@@ -207,7 +207,7 @@ impl BoardPickCache {
             let own = c.placement.xf().unapply(q);
             // A little more than `tol` for the rounding of `own`.
             c.footprint.items.iter().rev().filter(move |i| on_copper(&i.kind, own, tol + 10)).filter_map(move |i| {
-                let k = placed_kind(c, &i.kind, flip, false);
+                let k = seen_kind(c, &i.kind, flip, false);
                 let net = if let Kind::Pad(pad) = &k { pad.net.or(i.net) } else { i.net };
                 on_copper(&k, q, tol).then(|| (layer_of(&k), net, middle(&k), ends(&k)))
             })
@@ -233,7 +233,8 @@ fn on_copper(k: &Kind, q: Point, tol: Coord) -> bool {
             // Into the pad's own frame, where it is an upright box.
             let (d, r) = (q - pad.at, -pad.angle.to_radians());
             let (x, y) = (d.x as f64 * r.cos() - d.y as f64 * r.sin(), d.x as f64 * r.sin() + d.y as f64 * r.cos());
-            x.abs() <= pad.size.x as f64 / 2.0 + tol && y.abs() <= pad.size.y as f64 / 2.0 + tol
+            [Some(pad.size), pad.mid.map(|m| m.1), pad.bottom.map(|b| b.1)].into_iter().flatten()
+                .any(|s| x.abs() <= s.x as f64 / 2.0 + tol && y.abs() <= s.y as f64 / 2.0 + tol)
         }
         _ => false,
     }
@@ -428,7 +429,7 @@ mod tests {
     /// Everything at the origin: tracks on both sides, a top pour, and U1 (id 9) with a pad (1),
     /// its designator (2) and an outline (3) there.
     fn board() -> Board {
-        let text = |text: &str| Kind::Text(Text { layer: Layer::TopOverlay, at: pt(-MM / 2, -MM / 2), text: text.into(), height: MM, stroke: MM / 10, angle: 0.0, mirror: false, font: Default::default(), text_box: None });
+        let text = |text: &str| Kind::Text(Text { layer: Layer::TopOverlay, at: pt(-MM / 2, -MM / 2), text: text.into(), height: MM, width: None, stroke: MM / 10, angle: 0.0, mirror: false, font: Default::default(), text_box: None });
         let pad = Kind::Pad(Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(MM / 2, MM / 2), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None });
         let line = Kind::Track { layer: Layer::TopOverlay, a: pt(-3 * MM, 0), b: pt(3 * MM, 0), width: MM / 10 };
         let edge = Kind::Track { layer: Layer::TopOverlay, a: pt(-3 * MM, 3 * MM), b: pt(3 * MM, 3 * MM), width: MM / 10 };
@@ -462,6 +463,30 @@ mod tests {
                 !under(&b, pt(n * MM / 2 - MM / 10, 0), 0, &look).is_empty()
             });
             assert_eq!(layers.map(half), want.map(Some));
+        }
+    }
+
+    #[test]
+    fn copper_under_a_point_follows_a_pads_middle_and_bottom_shapes() {
+        let size = |mm: i64| (PadShape::Rect, pt(mm * MM, mm * MM));
+        let hole = Some(coppercraft_model::pcb::Hole { diameter: MM / 2, slot: None, plated: true });
+        let pad = Kind::Pad(Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Rect, size: size(1).1, bottom: Some(size(4)), mid: Some(size(2)), expansion: Default::default(), hole, net: Some(NetId(7)) });
+        let mut b = board();
+        let piece = Item { net: Some(NetId(7)), ..item(30, pad.clone()) };
+        b.items = [piece.clone()].map(Into::into).into();
+        let mut part = (*b.components[0]).clone();
+        part.footprint.items = vec![piece];
+        let (loose, mut flipped) = (Board { components: vec![], ..b.clone() }, part.clone());
+        flipped.placement.mirror = true;
+        let with = |c: Component| Board { items: vec![], components: vec![c.into()], ..b.clone() };
+        for (name, b) in [("loose", loose), ("part", with(part)), ("flipped", with(flipped))] {
+            let mut cache = BoardPickCache::default();
+            cache.update(0, 0, &b);
+            let found = |mm: i64| cache.under(&b, pt(mm * MM / 10, 0), 0).next().is_some();
+            assert!(found(8), "{name}: inside the middle shape");
+            assert!(found(18), "{name}: inside the bottom shape");
+            assert!(!found(21), "{name}: outside every shape");
+            assert_eq!(cache.land_on(&b, pt(17 * MM / 10, 0), 0, NetId(7), &|_| true), Some(pt(0, 0)), "{name}: the pad is where a route lands");
         }
     }
 
@@ -616,7 +641,7 @@ mod tests {
         let mut b = board();
         let arc = |id, start, sweep| item(id, Kind::Arc { layer: Layer::Copper(0), arc: Arc { centre: pt(4 * MM, -2 * MM), radius: 3 * MM, start, sweep }, width: MM / 3 });
         let pad = |id, shape, hole| Kind::Pad(Pad { name: "1".into(), at: pt(id * MM, 5 * MM), angle: 33.0, layer: Layer::Copper(0), shape, size: pt(2 * MM, MM), bottom: None, mid: None, expansion: Default::default(), hole, net: None });
-        let text = Kind::Text(Text { layer: Layer::TopOverlay, at: pt(-6 * MM, -6 * MM), text: "ABC".into(), height: MM, stroke: MM / 10, angle: 40.0, mirror: true, font: Default::default(), text_box: None });
+        let text = Kind::Text(Text { layer: Layer::TopOverlay, at: pt(-6 * MM, -6 * MM), text: "ABC".into(), height: MM, width: None, stroke: MM / 10, angle: 40.0, mirror: true, font: Default::default(), text_box: None });
         let more = [
             arc(40, 20.0, 130.0), arc(41, 200.0, -75.0), arc(42, 0.0, 360.0),
             item(43, pad(-5, PadShape::Rect, None)), item(44, pad(-2, PadShape::Round, None)), item(45, pad(2, PadShape::Octagon, None)),

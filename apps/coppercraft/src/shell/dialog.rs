@@ -115,7 +115,12 @@ impl FileDialog {
     }
 
     pub fn pick_folders(self) -> Option<Vec<PathBuf>> {
-        self.pick_folder().map(|d| vec![d])
+        if automated() {
+            let dir = scratch();
+            note(format!("folders: {} -> {}", self.what(), dir.display()));
+            return Some(vec![dir]);
+        }
+        self.inner.pick_folders()
     }
 
     pub fn save_file(self) -> Option<PathBuf> {

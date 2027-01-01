@@ -47,7 +47,9 @@ pub fn side(s: &str) -> Result<Option<Side>, String> {
 /// Whether a power pin is a ground or negative supply, which goes at the bottom.
 pub fn is_ground(name: &str) -> bool {
     let n = name.trim().to_ascii_uppercase();
-    n.contains("GND") || n.starts_with("VSS") || n.starts_with("VEE") || n == "V-" || n == "EP" || n == "PAD" || n.contains("GROUND") || n == "0V"
+    let word = |g: &str| n == g || n.strip_prefix(g).is_some_and(|r| !r.chars().any(|c| c.is_alphabetic()));
+    n.contains("GND") || n.contains("GROUND") || n.starts_with("VSS") || n.starts_with("VEE") || n == "V-" || n == "0V"
+        || ["EP", "PAD", "THERMAL"].iter().any(|g| word(g))
 }
 
 /// Rows from pasted text: one pin a line, cells split by tabs (or commas or semicolons), as

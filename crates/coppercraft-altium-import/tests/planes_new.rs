@@ -277,6 +277,83 @@ fn the_newer_stack_keys_say_what_the_older_ones_do() {
     }
 }
 
+/// Altium drops an impedance profile without sizes for the layers of the newest stack keys.
+#[test]
+fn an_impedance_profile_has_its_sizes_on_every_copper_layer_of_the_newest_stack() {
+    use coppercraft_model::impedance::{ImpedanceProfile, profile_guid, solve};
+    let mut p = read(&folder("impedance-keys"), &original());
+    p.boards[0].stack.layers.iter_mut().filter(|l| l.kind == StackKind::Dielectric).for_each(|l| l.dielectric_constant = Some(4.2));
+    let (doc, ..) = there_and_back("impedance-none", &p);
+    assert!(!doc.board().unwrap().pairs().iter().any(|(k, _)| k.starts_with("V9_")), "a board without profiles is as before");
+    let profile = |name: &str, differential, target| ImpedanceProfile { name: name.into(), differential, target, ..Default::default() };
+    p.boards[0].impedance = vec![profile("50R", false, 50.0), profile("90R diff", true, 90.0), profile("Out of reach", false, 900.0)];
+    let (doc, _, back) = there_and_back("impedance-new", &p);
+    // Only what Altium writes of a profile: no file of its own with profiles has a tolerance.
+    assert!(doc.board_records().iter().all(|r| r.get("V9_IMPEDANCEPROFILE0_IMPEDANCE_TOLERANCE").is_none()));
+    let r = doc.board().unwrap();
+    let get = |k: String| r.get(&k).unwrap_or_else(|| panic!("no {k}"));
+    // The newest stack is the V8 one under other names.
+    let sub = get("LAYERSUBSTACK_V8_0ID".into());
+    assert_eq!((get("V9_SUBSTACK0_ID".into()), get("V9_MASTERSTACK_ID".into())), (sub.clone(), get("LAYERMASTERSTACK_V8ID".into())));
+    let (mut stacked, mut all) = (0, 0);
+    while let Some(id) = r.get(&format!("LAYER_V8_{all}ID")) {
+        let own = |p: &str| r.pairs().iter().filter_map(|(k, v)| Some((k.strip_prefix(p)?.trim_start_matches('_').to_string(), v.clone()))).filter(|(k, _)| !k.starts_with(|c: char| c.is_ascii_digit())).collect::<Vec<_>>();
+        assert_eq!(own(&format!("V9_CACHE_LAYER{all}_")), own(&format!("LAYER_V8_{all}")));
+        if r.contains(&format!("LAYER_V8_{all}_{sub}CONTEXT")) {
+            assert_eq!(own(&format!("V9_STACK_LAYER{all}_")), own(&format!("LAYER_V8_{all}")));
+            stacked += 1;
+        } else {
+            assert!(!r.contains(&format!("V9_STACK_LAYER{all}_ID")), "{id} is not in the stack");
+        }
+        all += 1;
+    }
+    assert!(stacked >= 11 && all > stacked, "{stacked} of {all}");
+    // One row per profile and copper layer, on where the profile has a width.
+    let copper: Vec<String> = coppercraft_altium::pcb::stack::Stack::older_copper(r).iter().map(|l| l.v7_id().unwrap().to_string()).collect();
+    let b = &p.boards[0];
+    let layers: Vec<_> = b.stack.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).map(|l| l.layer).collect();
+    let mut n = 0;
+    for p in &b.impedance {
+        let solved: Vec<_> = solve(&b.stack, p).into_iter().flatten().collect();
+        assert_eq!(solved.is_empty(), p.name == "Out of reach");
+        for (layer, v7) in layers.iter().zip(&copper) {
+            let t = |k: &str| get(format!("V9_TRACEIMPEDANCE{n}_{k}"));
+            assert_eq!((t("PROFILE_ID"), t("SUBSTACK_ID"), &t("LAYER_V7ID")), (profile_guid(&p.name), sub.clone(), v7));
+            let s = solved.iter().find(|s| Some(s.layer) == *layer);
+            assert_eq!(t("ENABLED"), if s.is_some() { "TRUE" } else { "FALSE" });
+            assert_eq!(t("TRACE_WIDTH"), build::mil(nm_to_units(s.map_or(0, |s| s.width))));
+            let of = |l: Option<Layer>| l.map_or("16973824".into(), |l| copper[layers.iter().position(|x| *x == Some(l)).unwrap()].clone());
+            assert_eq!((t("REF_TOP_V7ID"), t("REF_BOT_V7ID")), (of(s.and_then(|s| s.top_ref)), of(s.and_then(|s| s.bottom_ref))));
+            if let Some(gap) = s.and_then(|s| s.gap) {
+                assert_eq!(t("DIFF_PAIR_GAP"), build::mil(nm_to_units(gap)));
+            }
+            if s.is_some() {
+                let speed: f64 = t("PROPAGATION_SPEED").parse().unwrap();
+                assert!((0.1..0.3).contains(&speed), "mm in a ps: {speed}");
+            }
+            n += 1;
+        }
+    }
+    assert!(!r.contains(&format!("V9_TRACEIMPEDANCE{n}_PROFILE_ID")));
+    assert_eq!(back.boards[0].impedance, b.impedance);
+}
+
+#[test]
+fn the_origin_and_the_names_of_the_dielectrics_are_in_a_new_file() {
+    let mut p = read(&folder("origin"), &original());
+    let gaps = |p: &Project| p.boards[0].stack.layers.iter().filter(|l| l.kind == StackKind::Dielectric).map(|l| l.name.clone()).collect::<Vec<_>>();
+    let origin = |p: &Project| p.boards[0].options.as_ref().map_or(Default::default(), |o| o.origin);
+    let (doc, _, back) = there_and_back("origin-none", &p);
+    assert_eq!((doc.board().unwrap().get("ORIGINX"), origin(&back), gaps(&back)), (Some("0mil".into()), pt(0, 0), gaps(&p)));
+    p.boards[0].options.get_or_insert_default().origin = pt(nm(1250), -nm(300));
+    let mut names = (1..).map(|n| format!("Prepreg \u{3a9} {n}"));
+    for l in p.boards[0].stack.layers.iter_mut().filter(|l| l.kind == StackKind::Dielectric) {
+        l.name = names.next().unwrap();
+    }
+    let (_, _, back) = there_and_back("origin-set", &p);
+    assert_eq!((origin(&back), gaps(&back)), (pt(nm(1250), -nm(300)), gaps(&p)));
+}
+
 /// The board as if made here: its second plane has a pour of GND and one of VCC on it, the first none.
 fn made(name: &str) -> Project {
     let mut p = read(&folder(name), &original());
@@ -310,6 +387,7 @@ fn a_plane_made_here_is_a_plane_unless_copper_is_drawn_on_it() {
 
     // Its vias join it directly, as they do here, by a rule before the others.
     assert!(said.iter().any(|w| w.contains("PlaneConnect_Vias")), "{said:?}");
+    assert_eq!(doc.vias().len(), 4, "{said:?}");
     assert!(doc.vias().iter().all(|v| v.main()[31] == 2));
     let rule = back.boards[0].rules.iter().find(|r| r.name() == "PlaneConnect_Vias").unwrap();
     assert_eq!((rule.scope1(), rule.priority(), rule.get("PLANECONNECTSTYLE")), ("IsVia", 1, Some("Direct")));
@@ -704,7 +782,12 @@ fn an_altium_plane_made_a_signal_layer_has_no_copper_in_its_voids() {
 #[test]
 fn corpus_planes_come_back() {
     let mut wrong = vec![];
-    for (n, src) in coppercraft_altium::corpus_files(&["PcbDoc"]).into_iter().enumerate() {
+    let files = coppercraft_altium::corpus_files(&["PcbDoc"]);
+    if files.is_empty() {
+        coppercraft_skips::skip("corpus_planes_come_back", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for (n, src) in files.into_iter().enumerate() {
         let p = import(&src).unwrap().project;
         let (_, _, back) = there_and_back(&format!("corpus{n}"), &p);
         let (_, _, twice) = there_and_back(&format!("corpus{n}-twice"), &back);

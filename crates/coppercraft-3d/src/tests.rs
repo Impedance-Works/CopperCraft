@@ -328,7 +328,7 @@ fn limits_fall_back_to_generated_bodies_and_say_so() {
     let full = build(&board, &models);
     let drawn: usize = full.pieces.iter().map(|p| p.mesh.triangles.len()).sum();
     let parts = board.components.len();
-    let mut cache = BodyCache::limited(Limits { bytes: usize::MAX, triangles: drawn - 3 * models.0.triangles.len() });
+    let mut cache = BodyCache { limits: Some(Limits { bytes: usize::MAX, triangles: drawn - 3 * models.0.triangles.len() }), ..BodyCache::default() };
     let b = build_cached(&board, &models, &mut cache);
     assert!(b.capped >= 3 && b.capped < parts, "{} of {parts} capped", b.capped);
     assert_eq!(b.missing, 0);
@@ -340,6 +340,24 @@ fn limits_fall_back_to_generated_bodies_and_say_so() {
     cache.retry();
     let again = build_cached(&board, &models, &mut cache);
     assert_eq!((again.missing, again.capped), (0, 0));
+}
+
+#[test]
+fn a_part_capped_by_the_view_limits_returns_to_its_model_when_the_board_fits() {
+    let mut board = usb_board();
+    with_models(&mut board);
+    let models = BoxModels::new();
+    let full = build(&board, &models);
+    let drawn: usize = full.pieces.iter().map(|p| p.mesh.triangles.len()).sum();
+    let mut cache = BodyCache { limits: Some(Limits { bytes: usize::MAX, triangles: drawn - 3 * models.0.triangles.len() }), ..BodyCache::default() };
+    let capped = build_cached(&board, &models, &mut cache);
+    assert!(capped.capped >= 3);
+    let i = (0..board.components.len()).find(|&i| matches!(capped.bodies[i].source, Source::Generated { .. })).expect("a capped part");
+    let id = board.components[i].id;
+    board.components.retain(|c| c.id == id);
+    let again = build_cached(&board, &models, &mut cache);
+    assert_eq!(again.capped, 0);
+    assert!(matches!(again.bodies[0].source, Source::Model(_)), "{:?}", again.bodies[0].source);
 }
 
 #[test]

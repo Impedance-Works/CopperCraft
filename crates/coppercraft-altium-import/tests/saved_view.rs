@@ -36,5 +36,11 @@ fn special_strings_and_hidden_layers_come_in_and_go_back_unchanged() {
 
     let back = coppercraft_altium_import::writeback::export(&p, &src, &dir.join("out")).unwrap();
     assert!(back.changed.is_empty() && back.warnings.is_empty(), "{:?} {:?}", back.changed, back.warnings);
+    let out = PcbDoc::read(&dir.join("out").join("Board.PcbDoc")).unwrap();
+    let board = out.board().unwrap();
+    assert_eq!(board.get("2DCONFIGURATION").as_deref(), Some(view));
+    assert_eq!(board.get("TOGGLELAYERS").as_deref(), Some("0000"));
+    let texts: Vec<_> = out.texts().iter().map(|t| out.text_string(t)).collect();
+    assert!(texts.iter().any(|t| t.as_str() == ".Designator"), "{texts:?}");
     std::fs::remove_dir_all(&dir).ok();
 }

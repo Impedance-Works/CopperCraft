@@ -114,7 +114,7 @@ pub fn bar(menus: &[Node], keys: &Keys, ctx: Context) -> MenuBar {
     let mut used = vec!["Cmd+,".to_string(), "Cmd+Q".to_string()];
     MenuBar {
         title: "CopperCraft".into(),
-        version: crate::version_label(),
+        version: crate::version::label().into(),
         app: vec![Item::action("app.preferences", "Preferences\u{2026}", "").key("Cmd+,")],
         quit: Item::action("app.exit", "Quit CopperCraft", "").key("Cmd+Q"),
         menus: menus.iter().enumerate().map(|(i, m)| item(m, &i.to_string(), keys, ctx, &mut used)).collect(),

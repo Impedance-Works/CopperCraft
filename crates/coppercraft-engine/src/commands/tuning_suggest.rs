@@ -7,6 +7,7 @@ use super::nettools::{board_ref, layer_label};
 use crate::{Command, Error, params};
 use coppercraft_drc::GroupNet;
 use coppercraft_model::pcb::{Board, NetId};
+use coppercraft_model::progress;
 use coppercraft_route::{InterBlock, IntraSuggestion, PairLimits, Run, RunSelector, TuneOptions, group_limits, suggest_intra};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -287,7 +288,15 @@ cmd!(PCB_TUNING_SUGGEST, "pcb.tuning.suggest", "Suggest Tuning", "Report where t
                 None => limits.pairs.iter().collect(),
             };
             let mut suggestions = vec![];
-            for pair in pairs {
+            let total = pairs.len();
+            if total == 0 && !progress::report("Suggesting skew tuning (0 of 0 pairs done)", 0, 0) {
+                return Err(Error::Refused("cancelled".into()));
+            }
+            for (i, pair) in pairs.into_iter().enumerate() {
+                let step = format!("Suggesting skew tuning for pair {} ({} of {} pairs done)", pair.pair.name, i, total);
+                if !progress::report(&step, i, total) {
+                    return Err(Error::Refused("cancelled".into()));
+                }
                 match suggest_intra(b, pair.pair.pos, pair.pair.neg, &TuneOptions::default()) {
                     Ok(list) => suggestions.extend(list.into_iter().map(|s| intra_suggestion(b, a.board, pair, s))),
                     Err(reason) if a.pair.is_some() => return Err(Error::Refused(reason)),
@@ -321,12 +330,30 @@ cmd!(PCB_TUNING_SUGGEST, "pcb.tuning.suggest", "Suggest Tuning", "Report where t
         }
         let selector = RunSelector::new(b);
         let mut suggestions = vec![];
+        let total: usize = limits
+            .inter
+            .iter()
+            .filter(|group| filter.is_none_or(|want| group.rule == want))
+            .map(|group| {
+                let pairs_here = limits.pairs.iter().filter(|p| group.net(p.pair.pos).is_some() && group.net(p.pair.neg).is_some()).count();
+                group.nets.len().saturating_sub(pairs_here)
+            })
+            .sum();
+        if total == 0 && !progress::report("Suggesting length tuning (0 of 0 nets done)", 0, 0) {
+            return Err(Error::Refused("cancelled".into()));
+        }
+        let mut done = 0usize;
         for group in &limits.inter {
             if let Some(want) = filter && group.rule != want {
                 continue;
             }
             let pairs_here: Vec<&PairLimits> = limits.pairs.iter().filter(|p| group.net(p.pair.pos).is_some() && group.net(p.pair.neg).is_some()).collect();
             for pair in &pairs_here {
+                let step = format!("Suggesting length tuning for pair {} ({} of {} nets done)", pair.pair.name, done, total);
+                if !progress::report(&step, done, total) {
+                    return Err(Error::Refused("cancelled".into()));
+                }
+                done += 1;
                 let (Some(pos_entry), Some(neg_entry)) = (group.net(pair.pair.pos), group.net(pair.pair.neg)) else { continue };
                 if let Some(s) = pair_suggestion(b, &selector, a.board, &group.rule, pair, pos_entry, neg_entry) {
                     suggestions.push(s);
@@ -336,6 +363,11 @@ cmd!(PCB_TUNING_SUGGEST, "pcb.tuning.suggest", "Suggest Tuning", "Report where t
                 if pairs_here.iter().any(|p| p.pair.pos == entry.net || p.pair.neg == entry.net) {
                     continue;
                 }
+                let step = format!("Suggesting length tuning for {} ({} of {} nets done)", name(b, entry.net), done, total);
+                if !progress::report(&step, done, total) {
+                    return Err(Error::Refused("cancelled".into()));
+                }
+                done += 1;
                 let pair = limits.pairs.iter().find(|p| p.pair.pos == entry.net || p.pair.neg == entry.net);
                 if let Some(s) = single_suggestion(b, &selector, a.board, &group.rule, entry, pair) {
                     suggestions.push(s);

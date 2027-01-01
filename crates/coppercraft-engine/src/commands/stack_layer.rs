@@ -1,10 +1,10 @@
 //! One row of the Layer Stack Manager: a copper layer's name, kind and weight, or a dielectric's
 //! thickness, material and Dk.
 
-use super::{Len, board_mut};
+use super::board_mut;
 use crate::{Command, Error, params};
 use coppercraft_model::copper;
-use coppercraft_model::geom::{Coord, to_mm};
+use coppercraft_model::geom::to_mm;
 use coppercraft_model::pcb::{self, Ply, StackKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -13,14 +13,9 @@ pub fn all() -> Vec<&'static Command> {
     vec![&PCB_STACKUP_LAYER]
 }
 
-/// `"1oz"`, `"0.5oz"` or a length (`"35um"`).
-fn weight(v: &Value) -> Option<Coord> {
-    if let Some(s) = v.as_str()
-        && let Some(n) = s.trim().to_ascii_lowercase().strip_suffix("oz")
-    {
-        return n.trim().parse::<f64>().ok().map(|oz| (oz * 35_000.0).round() as Coord);
-    }
-    serde_json::from_value::<Len>(v.clone()).ok().map(|l| l.0)
+/// Whether `v` is a copper weight such as `"1oz"`, not a length.
+fn is_weight(v: &Value) -> bool {
+    v.as_str().is_some_and(|s| s.trim().to_ascii_lowercase().ends_with("oz"))
 }
 
 fn row(i: usize, l: &pcb::StackLayer) -> Value {
@@ -35,7 +30,7 @@ fn row(i: usize, l: &pcb::StackLayer) -> Value {
     json!({"index": i, "name": l.name, "kind": kind, "thickness_mm": to_mm(l.thickness), "material": l.material, "dk": l.dielectric_constant, "type": l.ply})
 }
 
-cmd!(PCB_STACKUP_LAYER, "pcb.stackup.layer", "Edit Stack Layer", "Change one layer of the stack, picked by `layer` (its name, or its row number from the top as pcb.stackup.layer with only `board` lists them): `thickness` (\"0.2mm\"; on copper also a weight like \"1oz\"), `dk` (the dielectric constant, 4.5 for FR-4, for impedance), `material` (\"FR-4\", \"Prepreg 2116\"), `name`, or `kind` (\"signal\" or \"plane\" for copper: a plane takes no tracks, and one made a signal layer keeps its polygons, \"core\" or \"prepreg\" for a dielectric, which also sets its material). The board's finished thickness follows; pcb.stackup sets the layer count.", edits: true,
+cmd!(PCB_STACKUP_LAYER, "pcb.stackup.layer", "Edit Stack Layer", "Change one layer of the stack, picked by `layer` (its name, or its row number from the top as pcb.stackup.layer with only `board` lists them): `thickness` (\"0.2mm\"; on copper also a weight like \"1oz\", which other layers refuse), `dk` (the dielectric constant, 4.5 for FR-4, for impedance), `material` (\"FR-4\", \"Prepreg 2116\"), `name`, or `kind` (\"signal\" or \"plane\" for copper: a plane takes no tracks, and one made a signal layer keeps its polygons, \"core\" or \"prepreg\" for a dielectric, which also sets its material). The board's finished thickness follows; pcb.stackup sets the layer count.", edits: true,
     example: json!({"board": 0, "layer": "Core", "thickness": "1.4mm", "dk": 4.6}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -61,7 +56,10 @@ cmd!(PCB_STACKUP_LAYER, "pcb.stackup.layer", "Edit Stack Layer", "Change one lay
         let mut plane = None;
         let l = &mut b.stack.layers[i];
         if let Some(t) = &a.thickness {
-            let t = weight(t).ok_or_else(|| Error::Refused(format!("thickness `{t}`: write it like \"0.2mm\", \"8mil\" or, on copper, \"1oz\"")))?;
+            if !is_copper && is_weight(t) {
+                return Err(Error::Refused(format!("{} is not copper, so give its thickness as a length like \"0.1mm\", not a copper weight {t}", l.name)));
+            }
+            let t = super::stackup::copper(t).map_err(|_| Error::Refused(format!("thickness `{t}`: write it like \"0.2mm\", \"8mil\" or, on copper, \"1oz\"")))?;
             let (lo, hi) = if is_copper { (5_000, 210_000) } else { (10_000, 3_000_000) };
             if !(lo..=hi).contains(&t) {
                 return Err(Error::Refused(format!("{:.3} mm is outside {:.3} to {:.2} mm for {} {}", to_mm(t), to_mm(lo), to_mm(hi), if is_copper { "copper layer" } else { "layer" }, l.name)));
@@ -140,6 +138,26 @@ mod tests {
         let e = s.run("pcb.stackup.layer", json!({"board": 0, "layer": "Nope"})).unwrap_err().to_string();
         assert!(e.contains(&diel), "{e}");
         assert!(s.run("pcb.stackup.layer", json!({"board": 0, "layer": diel, "thickness": "4mm"})).is_err());
+    }
+
+    #[test]
+    fn a_copper_weight_is_refused_on_a_paste_layer() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        let paste = coppercraft_model::pcb::StackLayer {
+            layer: Some(coppercraft_model::pcb::Layer::TopPaste),
+            name: "Top Paste".into(),
+            kind: coppercraft_model::pcb::StackKind::Paste,
+            thickness: 0,
+            material: String::new(),
+            dielectric_constant: None,
+            ply: None,
+            altium: None,
+        };
+        s.project.boards[0].stack.layers.push(paste);
+        let e = s.run("pcb.stackup.layer", json!({"board": 0, "layer": "Top Paste", "thickness": "1oz"})).unwrap_err().to_string();
+        assert!(e.contains("Top Paste") && e.contains("copper") && e.contains("1oz"), "{e}");
+        s.run("pcb.stackup.layer", json!({"board": 0, "layer": "Top Paste", "thickness": "0.1mm"})).unwrap();
     }
 
     /// An imported plane has a number of its own. Made a signal layer it takes tracks and keeps its

@@ -12,7 +12,12 @@ fn files() -> Vec<std::path::PathBuf> {
 
 #[test]
 fn record_streams_round_trip() {
-    for f in files() {
+    let files = files();
+    if files.is_empty() {
+        coppercraft_skips::skip("record_streams_round_trip", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for f in files {
         let c = Compound::read(&f).unwrap();
         for name in ["/FileHeader", "/Additional"] {
             let bytes = c.stream(name).unwrap();
@@ -25,7 +30,12 @@ fn record_streams_round_trip() {
 
 #[test]
 fn whole_file_round_trip() {
-    for f in files() {
+    let files = files();
+    if files.is_empty() {
+        coppercraft_skips::skip("whole_file_round_trip", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for f in files {
         let doc = SchDoc::read(&f).unwrap();
         let bytes = doc.to_compound().unwrap().to_bytes().unwrap();
         let again = Compound::from_bytes(&bytes).unwrap();
@@ -35,7 +45,12 @@ fn whole_file_round_trip() {
 
 #[test]
 fn edit_designator_changes_one_record() {
-    for f in files() {
+    let files = files();
+    if files.is_empty() {
+        coppercraft_skips::skip("edit_designator_changes_one_record", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for f in files {
         let mut doc = SchDoc::read(&f).unwrap();
         let Some(comp) = doc.summary().components.first().map(|c| c.index) else { continue };
         let before = doc.header.clone();
@@ -58,7 +73,12 @@ fn edit_designator_changes_one_record() {
 
 #[test]
 fn ownership_and_geometry_sanity() {
-    for f in files() {
+    let files = files();
+    if files.is_empty() {
+        coppercraft_skips::skip("ownership_and_geometry_sanity", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for f in files {
         let doc = SchDoc::read(&f).unwrap();
         let objs = doc.objects();
         for (i, r) in objs.iter().enumerate() {

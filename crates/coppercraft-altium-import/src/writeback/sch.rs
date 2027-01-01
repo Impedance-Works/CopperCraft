@@ -435,10 +435,19 @@ fn part_texts(doc: &mut SchDoc, i: usize, a: &Component, b: &Component, left: &m
         left.push("added, deleted and renamed parameters");
         pairs.extend(b.params.iter().filter(altium_param).filter_map(|q| Some((a.params.iter().find(|p| p.name == q.name)?, q))));
     }
-    for (p, q) in pairs.into_iter().filter(|(p, q)| p.value != q.value) {
+    let value_changed = coppercraft_model::param(&a.params, "Value") != coppercraft_model::param(&b.params, "Value");
+    for (p, q) in pairs {
+        let now = if q.name.eq_ignore_ascii_case("Comment") && q.value.is_empty() {
+            coppercraft_model::param(&b.params, "Value").filter(|v| !v.is_empty()).map_or("", |_| "=Value")
+        } else {
+            q.value.as_str()
+        };
+        if p.value == now || p.value == q.value && !value_changed {
+            continue;
+        }
         let k = doc.children(i).find(|&k| doc.objects()[k].kind() == Some(T::Parameter) && doc.objects()[k].get_str("NAME").is_some_and(|n| n.eq_ignore_ascii_case(&p.name)));
         left.extend(match k {
-            Some(k) => put_text(&mut doc.objects_mut()[k], "TEXT", &q.value).err(),
+            Some(k) => put_text(&mut doc.objects_mut()[k], "TEXT", now).err(),
             None => Some("parameters the part does not store"),
         });
     }
@@ -476,7 +485,7 @@ fn part_data(r: &mut Record, a: &Component, b: &Component, new: bool) -> Vec<&'s
 /// they now are. Returns what could not be written, and whether the part is where `b` has it.
 pub(super) fn component(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &Component, b: &Component, ends: &Ends) -> (Vec<&'static str>, bool) {
     let mut left = part_data(&mut doc.objects_mut()[i], a, b, false);
-    let same = coppercraft_model::sch::PartAttrs { design_item_id: b.attrs.design_item_id.clone(), kind: b.attrs.kind, ..a.attrs.clone() };
+    let same = coppercraft_model::sch::PartAttrs { design_item_id: b.attrs.design_item_id.clone(), kind: b.attrs.kind, library: b.attrs.library.clone(), ..a.attrs.clone() };
     if same != b.attrs {
         left.push("part locks (unlock them, or edit the SchDoc in Altium)");
     }
@@ -745,9 +754,14 @@ pub(super) fn altium_family(family: &str) -> &str {
     }
 }
 
-/// Every unique id in the file.
-fn unique_ids(doc: &SchDoc) -> BTreeSet<String> {
-    doc.header.records.iter().chain(doc.additional.iter().flat_map(|a| &a.records)).filter_map(|r| r.get_str("UNIQUEID")).collect()
+/// Whether `r` is the hidden parameter whose text is the id of its pin.
+fn is_pin_id(r: &Record) -> bool {
+    r.kind() == Some(T::Parameter) && r.get_str("NAME").as_deref() == Some("PinUniqueId")
+}
+
+/// Every unique id in the file, those of pins too.
+pub(super) fn unique_ids(doc: &SchDoc) -> BTreeSet<String> {
+    doc.header.records.iter().chain(doc.additional.iter().flat_map(|a| &a.records)).flat_map(|r| [r.get_str("UNIQUEID"), r.get_str("TEXT").filter(|_| is_pin_id(r))]).flatten().collect()
 }
 
 /// A copy of a record as a new object: its own unique id, and no index in the sheet (Altium
@@ -756,6 +770,9 @@ fn fresh(r: &mut Record, ids: &mut BTreeSet<String>, seed: &str) {
     r.remove("INDEXINSHEET");
     if r.get("UNIQUEID").is_some() {
         r.set("UNIQUEID", new_id(ids, seed));
+    }
+    if is_pin_id(r) {
+        r.set("TEXT", new_id(ids, seed));
     }
 }
 
@@ -832,6 +849,11 @@ fn add(doc: &mut SchDoc, old: &[Record], kids: &[Vec<usize>], refs: &[(usize, &I
         refs.iter().find(|(i, t)| pattern(&t.kind, it) && old[*i].is_text() && want.is_none_or(|w| old[*i].kind() == Some(w))).map(|(i, _)| *i)
     };
     if let Kind::Component(c) = it {
+        // A part with a Value and no Comment of its own is written as on a new sheet, so its
+        // comment is there even when the parts this sheet has to copy have none.
+        if super::needs_comment(c) {
+            return Err(UNLIKE[0]);
+        }
         // The most alike, as its record also has what is not read, such as the library it is from.
         let differs = |set: bool, same: bool| (read || set) && !same;
         let (ti, tc) = refs
@@ -1028,6 +1050,15 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
     let mut stuck: BTreeMap<&str, usize> = BTreeMap::new();
     let mut kept = BTreeSet::new();
     let mut ids = unique_ids(doc);
+    ids.extend(whole.ids().iter().cloned());
+    // A new part keeps the id it has here, unless an object of a file has it.
+    for it in sheet.items.iter().filter(|i| i.origin.is_none()) {
+        if let Kind::Component(c) = &it.kind
+            && !whole.has(&super::altium_id(&c.unique_id))
+        {
+            ids.remove(&super::altium_id(&c.unique_id));
+        }
+    }
     let new_system = reference.system_font != sheet.system_font;
     let settings = super::settings::write(doc, &reference, sheet, &mut ids, &mut kept);
     report.warnings.extend(settings.warnings);
@@ -1128,9 +1159,11 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
             *stuck.entry(what).or_default() += 1;
         }
     }
+    // With the new ones, for the sheets written after this one.
+    whole.uses(unique_ids(doc));
     if !alone.is_empty() {
         let snapshot = doc.header.records.clone();
-        match whole.append(sheet, &alone, doc, &mut ids, report) {
+        match whole.append(sheet, &alone, doc, report) {
             Ok(n) => {
                 added += n;
                 report.warnings.extend(bar_warning(file, alone.iter().map(|&n| &*sheet.items[n])));

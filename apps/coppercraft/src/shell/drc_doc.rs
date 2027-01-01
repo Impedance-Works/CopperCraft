@@ -223,11 +223,7 @@ impl Shell {
         }
         let Some(report) = self.docs.get(self.active).and_then(|d| d.page.report()).and_then(|k| self.check_reports.get(k)).cloned() else { return false };
         let t = solidcraft_theme::Tokens::get();
-        let full = ui.available_rect_before_wrap();
-        ui.painter().rect_filled(full, 0.0, t.file_background);
-        let area = super::docking::uncovered().map(|f| f.intersect(full)).filter(|r| r.width() > 300.0 && r.height() > 200.0).unwrap_or(full).shrink(t.space_16);
-        ui.allocate_rect(full, Sense::hover());
-        let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(area));
+        let ui = &mut super::stack_doc::page(ui);
         let warn = Color32::from_rgb(0xB5, 0x7F, 0x00);
         let pass = PASS;
         let total = report.found();
@@ -319,6 +315,7 @@ mod tests {
         let tab = s.docs.iter().position(|d| d.page.report().is_some_and(|k| k < 10)).expect("a report tab opened");
         assert_eq!(s.active, tab, "the report is the active document");
         assert!(s.dr_is(tab) && s.docs[tab].name.starts_with("DRC Report"));
+        assert_eq!((s.docs[tab].sheet(), s.docs[tab].board()), (None, None), "a report tab is neither a sheet nor a board");
         let r = s.check_reports[0].clone();
         assert_eq!(r.rows.len(), n, "the tab lists what pcb.drc found");
         assert_eq!(full_summary(&r.rows, &r.evaluated).iter().map(|x| x.1).sum::<usize>(), n);

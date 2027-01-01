@@ -205,7 +205,8 @@ fn a_folder_without_git_says_so_and_still_lists_change_orders() {
     run(&mut s, "project.save_as", json!({"path": dir.0.join("led.ccprj")}));
     std::fs::remove_dir_all(dir.0.join(".git")).unwrap();
     if coppercraft_vcs::open(&dir.0).is_ok() {
-        return; // The temporary folder is itself in a repository here.
+        coppercraft_skips::skip("a_folder_without_git_says_so_and_still_lists_change_orders", "a temporary folder outside a git repository");
+        return;
     }
     let texts = settle(&ctx, &mut s, WIDE);
     assert!(has(&texts, "This project has no history yet.") && !has(&texts, "not in a git repository"), "{texts:?}");
