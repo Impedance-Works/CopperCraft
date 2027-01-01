@@ -402,7 +402,7 @@ fn pnp_table_from_lines(all: &Rows, board: &Board, s: &PnpSettings) -> Table {
 fn netlist_parts(project: &Project) -> Vec<(String, String, String)> {
     let mut seen = BTreeSet::new();
     let mut parts: Vec<(String, String, String)> = vec![];
-    for (_, k) in coppercraft_connect::channels::parts(project).project.sch_components() {
+    for (_, k) in coppercraft_connect::channels::expand(project).project.sch_components() {
         if !seen.insert(k.designator.clone()) {
             continue;
         }
