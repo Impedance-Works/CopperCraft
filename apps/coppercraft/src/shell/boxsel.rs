@@ -382,6 +382,36 @@ mod tests {
         assert!(!area_inside(&b, 10, mm(0.05, 5.0), 100_000) && !area_inside(&b, 10, mm(7.95, 10.0), 100_000));
     }
 
+    /// A bottom track along y = 10 under something on the top layer, and what a drag across the
+    /// empty part of it over the track does: a box, or it takes the track along.
+    fn drag_over(top: Option<pcb::Kind>, single: bool) -> bool {
+        let mut s = shell(DocKind::Pcb);
+        let track = pcb::Kind::Track { layer: pcb::Layer::Copper(1), a: mm(0.0, 10.0), b: mm(20.0, 10.0), width: 250_000 };
+        let board = &mut s.session.project.boards[0];
+        board.items.push(item(901, track).into());
+        top.into_iter().for_each(|k| board.items.push(item(902, k).into()));
+        s.pn.show.single = single;
+        s.drag_begin(mm(10.0, 10.0), 100_000);
+        let boxed = s.opts.boxsel.is_some();
+        s.drag_end(mm(12.0, 13.0));
+        let moved = !matches!(s.session.project.boards[0].items.iter().find(|i| i.id.0 == 901).map(|i| &i.kind), Some(pcb::Kind::Track { a, .. }) if *a == mm(0.0, 10.0));
+        assert_ne!(boxed, moved, "a drag is a box or a move");
+        boxed
+    }
+
+    #[test]
+    fn a_drag_over_solid_copper_boxes_and_does_not_take_what_is_under_it() {
+        let outline = vec![mm(0.0, 0.0), mm(20.0, 0.0), mm(20.0, 20.0), mm(0.0, 20.0)];
+        let polygon = coppercraft_model::geom::Polygon { outline: outline.clone(), holes: vec![] };
+        let pour = |fill: Vec<_>| pcb::Kind::Pour(pcb::Pour { name: "GND".into(), layer: pcb::Layer::Copper(0), outline: outline.clone(), net: None, order: 0, remove_islands: false, settings: Default::default(), fill: fill.into(), poured: 0 });
+        assert!(drag_over(Some(pour(vec![polygon.clone()])), false), "a poured pour");
+        assert!(drag_over(Some(pcb::Kind::Region { layer: pcb::Layer::Copper(0), kind: pcb::RegionKind::Copper, polygon }), false), "a copper region");
+        assert!(drag_over(None, true), "in single layer mode the other layer is not there to take");
+        // Nothing is painted, so the track is in sight and drags.
+        assert!(!drag_over(Some(pour(vec![])), false), "an unpoured pour");
+        assert!(!drag_over(None, false), "the track alone");
+    }
+
     #[test]
     fn shift_adds_and_ctrl_toggles() {
         let s = |id| Sel::Board { board: 0, id };
