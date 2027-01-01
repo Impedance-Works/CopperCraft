@@ -584,6 +584,11 @@ fn near_selected(board: &Board, polygon: &Polygon, selected: &HashSet<Id>) -> bo
         || near_selected_anchor(board, polygon, selected)
 }
 
+/// Whether a selected via, pad or part pad of `net` on `layer` has its centre inside `polygon`.
+fn selected_under(spots: &[Spot], polygon: &Polygon, selected: &HashSet<Id>, net: Option<NetId>, layer: Option<usize>) -> bool {
+    spots.iter().any(|s| selected.contains(&s.owner) && Some(s.net) == net && layer.is_some_and(|l| s.layers.contains(&l)) && polygon.contains(s.at))
+}
+
 /// The teardrops in `board` that an add replaces, or a remove takes away, for `objects`, `nets`
 /// and `only` (the selected vias, pads, parts and tracks).
 pub fn teardrops_in_scope(board: &Board, objects: &[Anchor], nets: Option<&[NetId]>, only: Option<&HashSet<Id>>) -> Vec<Id> {
@@ -594,7 +599,7 @@ pub fn teardrops_in_scope(board: &Board, objects: &[Anchor], nets: Option<&[NetI
     let w = World::new(board);
     let spots = spots(board, &w);
     board.items.iter().filter_map(|t| {
-        let pcb::Kind::Region { polygon, kind: pcb::RegionKind::Teardrop, .. } = &t.kind else { return None };
+        let pcb::Kind::Region { layer, polygon, kind: pcb::RegionKind::Teardrop, .. } = &t.kind else { return None };
         if nets.is_some_and(|ns| t.net.is_none_or(|n| !ns.contains(&n))) {
             return None;
         }
@@ -603,7 +608,7 @@ pub fn teardrops_in_scope(board: &Board, objects: &[Anchor], nets: Option<&[NetI
             only.is_none_or(|sel| near_selected(board, polygon, sel))
         } else {
             owners.iter().any(|(_, _, kind)| objects.contains(kind))
-                && only.is_none_or(|sel| owners.iter().any(|(track, anchor, _)| sel.contains(track) || sel.contains(anchor)) || near_selected_anchor(board, polygon, sel))
+                && only.is_none_or(|sel| owners.iter().any(|(track, anchor, _)| sel.contains(track) || sel.contains(anchor)) || selected_under(&spots, polygon, sel, t.net, w.layer_pos(*layer)))
         };
         on.then_some(t.id)
     }).collect()

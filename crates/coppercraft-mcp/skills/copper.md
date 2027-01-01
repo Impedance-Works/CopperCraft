@@ -37,7 +37,7 @@ pours on every layer together; `"area": [[x1, y1], [x2, y2]]` limits it to a rec
 use the net's RoutingVias rule. `pcb.via_shield` fences a net with vias, `pcb.via_stitch.remove` takes stitching vias out again.
 `pcb.teardrops {"board": 0}` adds teardrops at vias and pads (`"action": "remove"` takes them away). In the app these are
 Tools > Via Stitching/Shielding and Tools > Teardrops.
-Teardrop options: `"objects": ["vias", "tht", "smd"]`, `"nets": [...]`, `"scope": "selected"` (selected vias, parts and
+Teardrop options: `"objects": ["vias", "tht", "smd"]`, `"nets": [...]`, `"scope": "selected"` (selected vias, pads, parts and
 tracks), `"length"`/`"width"` as fractions of the pad width (1 = 100%); running it again replaces the teardrops in scope.
 `pcb.via_shield {"board": 0, "net": "GND", "nets": ["CLK"], "pitch": "1.5mm"}` puts a row each side of the tracks
 (`"distance"` sets the offset; `diameter`/`hole` set the via size). Every via and teardrop is checked before it is kept and pours are repoured (in the app they wait for you, see `stale_pours`), so DRC
