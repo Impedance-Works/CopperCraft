@@ -44,9 +44,9 @@ pub struct Nets {
 impl Nets {
     pub fn of(board: &Board) -> Nets {
         let mut nets = vec![(vec![], None); board.nets.len()];
-        let at: HashMap<&str, usize> = board.nets.iter().enumerate().rev().map(|(i, n)| (n.name.as_str(), i)).collect();
+        let at: HashMap<String, usize> = board.nets.iter().enumerate().rev().map(|(i, n)| (n.name.to_ascii_lowercase(), i)).collect();
         for class in &board.classes {
-            for i in class.nets.iter().filter_map(|n| at.get(n.as_str())) {
+            for i in class.nets.iter().filter_map(|n| at.get(&n.to_ascii_lowercase())) {
                 if nets[*i].0.last() != Some(&class.name) {
                     nets[*i].0.push(class.name.clone());
                 }

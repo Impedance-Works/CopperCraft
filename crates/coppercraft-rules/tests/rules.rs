@@ -58,6 +58,38 @@ fn m(q: &str, o: &Obj) -> bool {
 }
 
 #[test]
+fn built_in_classes_match_through_property_comparisons_too() {
+    let pad = Obj { kind: Some(ObjectKind::Pad), net: Some("GND"), comp: Some("U1"), ..Default::default() };
+    let bare = Obj { kind: Some(ObjectKind::Track), ..Default::default() };
+    for q in ["InNetClass('All Nets')", "NetClass = 'All Nets'", "NetClass Like 'all*'"] {
+        assert!(m(q, &pad), "{q}");
+    }
+    for q in ["not InNetClass('All Nets')", "NetClass <> 'All Nets'", "NetClass <> 'all nets'"] {
+        assert!(!m(q, &pad), "{q}");
+    }
+    for q in ["InComponentClass('All Components')", "ComponentClass = 'All Components'", "ComponentClass Like 'all*'"] {
+        assert!(m(q, &pad), "{q}");
+    }
+    for q in ["not InComponentClass('All Components')", "ComponentClass <> 'All Components'"] {
+        assert!(!m(q, &pad), "{q}");
+    }
+    assert!(!m("NetClass = 'All Nets'", &bare) && m("NetClass <> 'All Nets'", &bare));
+    assert!(!m("ComponentClass = 'All Components'", &bare) && m("ComponentClass <> 'All Components'", &bare));
+}
+
+#[test]
+fn board_wide_clearance_is_between_different_nets() {
+    let mut same = clearance("Same", 1, "All", "All", 5);
+    same.set("NETSCOPE", "SameNetOnly");
+    let mut pair = clearance("Pair", 2, "All", "All", 4);
+    pair.set("NETSCOPE", "SameDiffPairs");
+    let rules = [same, pair, clearance("General", 3, "All", "All", 10)];
+    let wide = board_wide(&rules, &RuleKind::Clearance).expect("a clearance for different nets");
+    assert_eq!((wide.name(), wide.length("GAP")), ("General", Some(Length::mil(10))));
+    assert!(board_wide(&rules[..2], &RuleKind::Clearance).is_none());
+}
+
+#[test]
 fn query_parse_and_eval() {
     let gnd = track("GND");
     let pad = Obj {

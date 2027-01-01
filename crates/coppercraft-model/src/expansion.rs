@@ -138,7 +138,7 @@ impl<'a> Expansions<'a> {
             _ => (ObjectKind::Other, None, None, None, Layer::MultiLayer),
         };
         let net = own.or(item.net).and_then(|n| self.board.net_name(n));
-        let classes = net.map_or_else(Vec::new, |n| self.board.classes.iter().filter(|c| c.nets.iter().any(|x| x == n)).map(|c| c.name.clone()).collect());
+        let classes = net.map_or_else(Vec::new, |n| self.board.classes.iter().filter(|c| c.nets.iter().any(|x| x.eq_ignore_ascii_case(n))).map(|c| c.name.clone()).collect());
         let layer = copper::name(&self.layers, on, part.is_some_and(|c| c.placement.mirror));
         let part_classes = part.map_or_else(Vec::new, |c| self.board.component_classes_of(&c.designator));
         let own = name.zip(part).map_or_else(Vec::new, |(n, c)| self.board.pad_classes_of(&c.designator, n));
@@ -167,4 +167,30 @@ pub fn applied(board: &Board) -> Board {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pcb::{Net, NetClass, NetId, Pad, PadShape};
+
+    #[test]
+    fn a_net_class_member_matches_its_net_without_case() {
+        let mut rule = Rule::new(RuleKind::SolderMaskExpansion, "Mask", 1);
+        rule.set_scope1("InNetClass('Power')");
+        rule.set("EXPANSION", "0.2mm");
+        let board = Board {
+            nets: vec![Net { name: "GND".into() }],
+            classes: vec![NetClass { name: "Power".into(), nets: vec!["gnd".into()] }],
+            rules: vec![rule],
+            ..Default::default()
+        };
+        let pad = Item {
+            id: crate::Id(1),
+            origin: None,
+            net: Some(NetId(0)),
+            kind: Kind::Pad(Pad { name: "1".into(), at: crate::geom::pt(0, 0), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: crate::geom::pt(1_000_000, 1_000_000), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None }),
+        };
+        assert_eq!(Expansions::of(&board).of_item(&pad, None).mask, Some(200_000));
+    }
 }

@@ -187,6 +187,19 @@ fn scopes_know_pad_and_polygon_classes_and_through_vias() {
     assert!(says(&b, &pour, None, "InPolygonClass('ToEdge') and InPolygonClass('All Polygons') and not InPolygonClass('Other')"));
 }
 
+/// A net class member matches its net without case, as every other class lookup does.
+#[test]
+fn a_net_class_member_matches_its_net_without_case() {
+    let it = Item { net: Some(NetId(0)), ..item(1, Kind::Track { layer: FOUR[0], a: Point::ZERO, b: pt(1_000_000, 0), width: 100_000 }) };
+    let b = Board {
+        nets: vec![Net { name: "GND".into() }],
+        classes: vec![NetClass { name: "Power".into(), nets: vec!["gnd".into()] }],
+        ..Default::default()
+    };
+    let info = Info::item(&b, &Nets::of(&b), &Copper(FOUR.to_vec()), &it, None);
+    assert!(coppercraft_model::rules::Query::parse("InNetClass('Power')").unwrap().matches(&info));
+}
+
 /// Each piece `each_piece` gives on the layers `want` picks, as its object, layer, role, width (of
 /// a line, or a pad's in x) and whether it is bare.
 fn pieces(b: &Board, want: impl Fn(usize) -> bool) -> Vec<(Option<usize>, usize, usize, Role, i64, bool)> {
