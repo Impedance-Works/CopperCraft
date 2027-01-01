@@ -440,8 +440,12 @@ pub(crate) fn damaged(file: &str, d: &PcbDoc) -> Option<crate::Error> {
 /// part's side ([`coppercraft_model::pcb::VIA_REV`]); 8 reads keepouts on copper layers;
 /// 9 reads solder mask openings ([`MASK_REV`]); 10: see [`NAMES_REV`]; 11: see [`PART_NAMES_REV`];
 /// 12: see [`SPLIT_REV`], [`HIGH_REV`] and [`TENT_REV`]; 13: see [`PADS_REV`]; 14: see [`ISLANDS_REV`];
-/// 15: see [`OWN_REV`]; 16: see [`crate::TUNING_REV`]; 17: see [`DIMENSION_REV`].
-pub(crate) const BOARD_REV: u32 = DIMENSION_REV;
+/// 15: see [`OWN_REV`]; 16: see [`crate::TUNING_REV`]; 17: see [`DIMENSION_REV`];
+/// 18: see [`KEEPOUT_ARC_REV`].
+pub(crate) const BOARD_REV: u32 = KEEPOUT_ARC_REV;
+/// The [`BOARD_REV`] from which a keepout arc on copper is read with room for its chords, so a
+/// chord never cuts into the true arc.
+pub const KEEPOUT_ARC_REV: u32 = DIMENSION_REV + 1;
 /// The [`BOARD_REV`] from which dimensions are read.
 pub const DIMENSION_REV: u32 = crate::TUNING_REV + 1;
 /// The [`BOARD_REV`] from which a board says which tracks have settings of their own in the file;
@@ -834,7 +838,7 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         Some(c) if frames[c].pl.mirror => cx.flip(l),
         _ => l,
     };
-    let kept = |kind: Kind, flagged: bool| crate::keepout::read(kind, flagged && rev >= crate::keepout::KEEPOUT_REV);
+    let kept = |kind: Kind, flagged: bool| crate::keepout::read(kind, flagged && rev >= crate::keepout::KEEPOUT_REV, rev >= KEEPOUT_ARC_REV);
 
     for (i, t) in d.tracks().iter().enumerate() {
         let comp = owner(t.component(), n);

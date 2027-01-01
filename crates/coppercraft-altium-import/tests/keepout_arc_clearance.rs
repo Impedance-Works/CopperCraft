@@ -2,8 +2,8 @@
 //! keeps its clearance from the true arc, not just from the chords its keepout region holds.
 
 use coppercraft_altium::pcb::{Arc, PcbDoc, Primitive, Record, build};
-use coppercraft_altium_import::writeback::render_new;
-use coppercraft_model::geom::{Point, Polygon, pt};
+use coppercraft_altium_import::writeback::{export, render_new};
+use coppercraft_model::geom::{Arc as GArc, Coord, Point, Polygon, pt};
 use coppercraft_model::pcb::{Board, Edge, Item, Kind, Layer, LayerStack, Net, NetId, Pour, StackKind, StackLayer};
 use coppercraft_model::{Id, Project};
 
@@ -78,12 +78,14 @@ fn arc_gap(centre: Point, radius: f64, sweep: f64, fill: &[Polygon]) -> f64 {
     best
 }
 
-#[test]
-fn a_keepout_arc_pour_keeps_its_gap_from_the_true_arc() {
+fn empty_doc() -> (Project, PcbDoc) {
     let p = project();
     let (files, _) = render_new(&p).unwrap();
-    let mut doc = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
-    let (centre, radius, sweep, width) = (pt(5 * MM, 5 * MM), 3 * MM, 90.0, MM);
+    let doc = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
+    (p, doc)
+}
+
+fn add_keepout_arc(doc: &mut PcbDoc, centre: Point, radius: Coord, sweep: f64, width: Coord) -> Arc {
     let mut a = build::arc();
     a.set_cx(coppercraft_altium::pcb::nm_to_units(centre.x));
     a.set_cy(coppercraft_altium::pcb::nm_to_units(centre.y));
@@ -97,8 +99,72 @@ fn a_keepout_arc_pour_keeps_its_gap_from_the_true_arc() {
     a.set_layer_id(1);
     a.set_keepout(true);
     a.patch(56, &[31]);
+    doc.arcs_mut().push(a.clone());
+    a
+}
+
+/// The keepout region an import before [`coppercraft_altium_import::KEEPOUT_ARC_REV`] made of `arc`.
+fn old_region(arc: GArc, width: Coord) -> Polygon {
+    const ERR: Coord = 1_000;
+    let half = width / 2;
+    let side = |radius: Coord| GArc { radius, ..arc }.flatten(ERR);
+    let (outer, mut inner) = (side(arc.radius + half), if arc.radius > half { side(arc.radius - half) } else { vec![] });
+    inner.reverse();
+    let gap = (360.0 - arc.sweep.abs()).max(0.0).to_radians() * arc.radius as f64;
+    if inner.is_empty() || gap <= width as f64 {
+        let full = |radius: Coord| GArc { radius, sweep: 360.0, ..arc }.flatten(ERR);
+        let mut ring = full(arc.radius + half);
+        if !inner.is_empty() {
+            ring.extend(full(arc.radius - half).into_iter().rev());
+        }
+        return Polygon::new(ring);
+    }
+    let turn = 180.0_f64.copysign(arc.sweep);
+    let cap = |centre: Point, start: f64| GArc { centre, radius: half, start, sweep: turn }.flatten(ERR);
+    let mut ring = [outer, cap(arc.end_point(), arc.end_angle()), inner, cap(arc.start_point(), arc.start + 180.0)].concat();
+    ring.dedup();
+    Polygon::new(ring)
+}
+
+/// A board saved by an import from before keepout arc regions had room for their chords exports
+/// with no change: its keepout arc keeps its width over the original and in a new file.
+#[test]
+fn a_keepout_arc_saved_by_an_older_import_exports_unchanged() {
+    let (_p, mut doc) = empty_doc();
+    let (centre, radius, sweep, width) = (pt(5 * MM, 5 * MM), 3 * MM, 90.0, MM);
+    let a = add_keepout_arc(&mut doc, centre, radius, sweep, width);
+    let dir = tempfile::Builder::new().prefix("keepout-arc-old").tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("in")).unwrap();
+    let src = dir.path().join("in/B.PcbDoc");
+    doc.write(&src).unwrap();
+    let mut p = coppercraft_altium_import::import(&src).unwrap().project;
+    let nm = coppercraft_altium::pcb::units_to_nm;
+    let arc = GArc::from_angles(pt(nm(a.cx()), nm(a.cy())), nm(a.radius()), a.start_angle(), a.end_angle());
+    let old = old_region(arc, nm(a.width()));
+    let it = p.boards[0].items.iter_mut().find(|i| i.origin.as_ref().is_some_and(|o| o.stream == "Arcs6")).unwrap();
+    let Kind::Region { polygon, .. } = &mut it.kind else { unreachable!() };
+    *polygon = old;
+    p.boards[0].imported = coppercraft_altium_import::KEEPOUT_ARC_REV - 1;
+
+    let out = dir.path().join("out");
+    let r = export(&p, &src, &out).unwrap();
+    assert!(r.changed.is_empty() && r.deleted.is_empty() && r.added.is_empty() && r.warnings.is_empty(), "{:?} {:?} {:?}", r.changed, r.deleted, r.warnings);
+    let now = PcbDoc::read(&out.join("B.PcbDoc")).unwrap();
+    assert_eq!(now.arcs().len(), 1);
+    assert_eq!(now.arcs()[0].width(), a.width());
+
+    let (files, _) = render_new(&p).unwrap();
+    let new = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
+    assert_eq!(new.arcs().len(), 1);
+    assert_eq!(new.arcs()[0].width(), a.width());
+}
+
+#[test]
+fn a_keepout_arc_pour_keeps_its_gap_from_the_true_arc() {
+    let (_p, mut doc) = empty_doc();
+    let (centre, radius, sweep, width) = (pt(5 * MM, 5 * MM), 3 * MM, 90.0, MM);
+    let a = add_keepout_arc(&mut doc, centre, radius, sweep, width);
     let want = (a.cx(), a.cy(), a.radius(), a.width());
-    doc.arcs_mut().push(a);
     let dir = tempfile::Builder::new().prefix("keepout-arc").tempdir().unwrap();
     let src = dir.path().join("B.PcbDoc");
     doc.write(&src).unwrap();
