@@ -569,14 +569,24 @@ fn at_tail(polygon: &Polygon, s: &Spot, e: Point, q: Point, width: Coord) -> boo
     local.iter().zip(local.iter().cycle().skip(1)).any(|(a, b)| tail(*a, half) && tail(*b, -half) || tail(*a, -half) && tail(*b, half))
 }
 
-/// Whether `polygon` covers a selected via, track end, pad or part pad.
-fn near_selected(board: &Board, polygon: &Polygon, selected: &HashSet<Id>) -> bool {
+/// Whether `polygon` covers a selected via, pad or part pad.
+fn near_selected_anchor(board: &Board, polygon: &Polygon, selected: &HashSet<Id>) -> bool {
     board.items.iter().filter(|i| selected.contains(&i.id)).any(|i| match &i.kind {
         pcb::Kind::Via(v) => polygon.contains(v.at),
-        pcb::Kind::Track { a, b, .. } => polygon.contains(*a) || polygon.contains(*b),
         pcb::Kind::Pad(p) => polygon.contains(p.at),
         _ => false,
     }) || board.components.iter().filter(|c| selected.contains(&c.id)).any(|c| c.footprint.items.iter().any(|i| matches!(&i.kind, pcb::Kind::Pad(p) if polygon.contains(c.placement.apply(p.at)))))
+}
+
+/// Whether `polygon` covers a selected via, track end, pad or part pad.
+fn near_selected(board: &Board, polygon: &Polygon, selected: &HashSet<Id>) -> bool {
+    board.items.iter().filter(|i| selected.contains(&i.id)).any(|i| matches!(&i.kind, pcb::Kind::Track { a, b, .. } if polygon.contains(*a) || polygon.contains(*b)))
+        || near_selected_anchor(board, polygon, selected)
+}
+
+/// Whether a selected via, pad or part pad of `net` on `layer` has its centre inside `polygon`.
+fn selected_under(spots: &[Spot], polygon: &Polygon, selected: &HashSet<Id>, net: Option<NetId>, layer: Option<usize>) -> bool {
+    spots.iter().any(|s| selected.contains(&s.owner) && Some(s.net) == net && layer.is_some_and(|l| s.layers.contains(&l)) && polygon.contains(s.at))
 }
 
 /// The teardrops in `board` that an add replaces, or a remove takes away, for `objects`, `nets`
@@ -589,7 +599,7 @@ pub fn teardrops_in_scope(board: &Board, objects: &[Anchor], nets: Option<&[NetI
     let w = World::new(board);
     let spots = spots(board, &w);
     board.items.iter().filter_map(|t| {
-        let pcb::Kind::Region { polygon, kind: pcb::RegionKind::Teardrop, .. } = &t.kind else { return None };
+        let pcb::Kind::Region { layer, polygon, kind: pcb::RegionKind::Teardrop, .. } = &t.kind else { return None };
         if nets.is_some_and(|ns| t.net.is_none_or(|n| !ns.contains(&n))) {
             return None;
         }
@@ -597,7 +607,8 @@ pub fn teardrops_in_scope(board: &Board, objects: &[Anchor], nets: Option<&[NetI
         let on = if owners.is_empty() {
             only.is_none_or(|sel| near_selected(board, polygon, sel))
         } else {
-            owners.iter().any(|(track, anchor, kind)| objects.contains(kind) && only.is_none_or(|sel| sel.contains(track) || sel.contains(anchor)))
+            owners.iter().any(|(_, _, kind)| objects.contains(kind))
+                && only.is_none_or(|sel| owners.iter().any(|(track, anchor, _)| sel.contains(track) || sel.contains(anchor)) || selected_under(&spots, polygon, sel, t.net, w.layer_pos(*layer)))
         };
         on.then_some(t.id)
     }).collect()
@@ -624,29 +635,36 @@ pub fn teardrops_gone(board: &Board, gone: &HashSet<Id>) -> Vec<Id> {
 /// that a track or arc ends on or passes over on its own net, or that sits in a pad of its net
 /// (thermal vias), is not one.
 pub fn stitching_vias(board: &Board, net: Option<NetId>) -> Vec<Id> {
-    let mut ends: Vec<(Option<NetId>, Point, Coord)> = vec![];
-    let mut runs: Vec<(NetId, Point, Point, Coord)> = vec![];
+    let w = World::new(board);
+    let mut ends: Vec<(Option<NetId>, Option<usize>, Point, Coord)> = vec![];
+    let mut runs: Vec<(NetId, Option<usize>, Point, Point, Coord)> = vec![];
     for i in &board.items {
-        let (points, width) = match &i.kind {
-            pcb::Kind::Track { a, b, width, .. } => (vec![*a, *b], *width),
-            pcb::Kind::Arc { arc, width, .. } => (arc.flatten(10_000), *width),
+        let (layer, points, width) = match &i.kind {
+            pcb::Kind::Track { layer, a, b, width } => (w.layer_pos(*layer), vec![*a, *b], *width),
+            pcb::Kind::Arc { layer, arc, width } => (w.layer_pos(*layer), arc.flatten(10_000), *width),
             _ => continue,
         };
-        ends.extend(points.first().into_iter().chain(points.last()).map(|p| (i.net, *p, width)));
+        ends.extend(points.first().into_iter().chain(points.last()).map(|p| (i.net, layer, *p, width)));
         if let Some(net) = i.net {
-            runs.extend(points.windows(2).map(|s| (net, s[0], s[1], width)));
+            runs.extend(points.windows(2).map(|s| (net, layer, s[0], s[1], width)));
         }
     }
-    let pads: Vec<Spot> = spots(board, &World::new(board)).into_iter().filter(|s| s.kind != Anchor::Via).collect();
+    let pads: Vec<Spot> = spots(board, &w).into_iter().filter(|s| s.kind != Anchor::Via).collect();
+    let layers = w.layers.len();
     board.items.iter().filter_map(|i| {
         let pcb::Kind::Via(v) = &i.kind else { return None };
         if net.is_some_and(|n| i.net != Some(n)) {
             return None;
         }
+        let span = match (w.layer_pos(v.from), w.layer_pos(v.to)) {
+            (Some(a), Some(b)) => a.min(b)..=a.max(b),
+            _ => 0..=layers.saturating_sub(1),
+        };
+        let on = |l: Option<usize>| l.is_some_and(|l| span.contains(&l));
         let reach = |w: Coord| (v.diameter + w) as f64 / 2.0;
-        let used = ends.iter().any(|(n, p, w)| i.net == *n && p.distance(v.at) <= reach(*w))
-            || runs.iter().any(|(n, a, b, w)| i.net == Some(*n) && distance_to_segment(v.at, *a, *b) <= reach(*w))
-            || pads.iter().any(|p| i.net == Some(p.net) && p.contains(v.at));
+        let used = ends.iter().any(|(n, l, p, w)| i.net == *n && on(*l) && p.distance(v.at) <= reach(*w))
+            || runs.iter().any(|(n, l, a, b, w)| i.net == Some(*n) && on(*l) && distance_to_segment(v.at, *a, *b) <= reach(*w))
+            || pads.iter().any(|p| i.net == Some(p.net) && p.layers.iter().any(|&l| span.contains(&l)) && p.contains(v.at));
         (!used).then_some(i.id)
     }).collect()
 }
@@ -690,6 +708,23 @@ mod tests {
         let mut own = board.clone();
         own.items[1].net = Some(NetId(0));
         assert!(stitching_vias(&own, Some(NetId(0))).is_empty());
+    }
+
+    #[test]
+    fn a_track_on_another_layer_does_not_hide_a_blind_stitching_via() {
+        let net = NetId(0);
+        let stack = [Layer::Copper(0), Layer::Copper(1), Layer::Copper(2), Layer::Copper(3)].into_iter().map(|layer| pcb::StackLayer {
+            layer: Some(layer), name: format!("{layer:?}"), kind: pcb::StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None,
+        }).collect();
+        let mut board = Board { nets: vec![pcb::Net { name: "GND".into() }], stack: pcb::LayerStack { layers: stack }, ..Default::default() };
+        let via = Id(1);
+        board.items = vec![
+            pcb::Item { id: via, origin: None, net: Some(net), kind: pcb::Kind::Via(pcb::Via { at: pt(0, 0), diameter: 600_000, hole: 300_000, from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }) }.into(),
+            pcb::Item { id: Id(2), origin: None, net: Some(net), kind: pcb::Kind::Track { layer: Layer::Copper(3), a: pt(-2_000_000, 0), b: pt(2_000_000, 0), width: 250_000 } }.into(),
+        ];
+        assert_eq!(stitching_vias(&board, Some(net)), vec![via]);
+        board.items[1].kind = pcb::Kind::Track { layer: Layer::Copper(1), a: pt(-2_000_000, 0), b: pt(2_000_000, 0), width: 250_000 };
+        assert!(stitching_vias(&board, Some(net)).is_empty());
     }
 
     #[test]

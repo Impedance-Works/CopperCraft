@@ -181,7 +181,7 @@ fn add_vias(s: &mut Session, board: usize, n: pcb::NetId, v: ViaSpec, pts: Vec<c
     Ok(json!({"added": kept.len(), "dropped_by_drc": dropped, "ids": kept.iter().map(|i| i.0).collect::<Vec<_>>(), "repoured": pours.repoured, "stale_pours": pours.stale}))
 }
 
-cmd!(PCB_TEARDROPS, "pcb.teardrops", "Teardrops", "Add or remove teardrops: copper that widens a track where it meets a pad or via, so the joint survives drilling and flexing. `action` is \"add\" (the default; it replaces teardrops already in scope) or \"remove\"; `objects` picks \"vias\", \"tht\" (through-hole pads) and \"smd\" pads (all by default); `scope` \"selected\" limits it to the selected vias, components and tracks, and `nets` to some nets. `length` and `width` are fractions of the pad's width (1 = 100%). A teardrop that would come too close to other copper is left out; pours are repoured (in the app they wait for a repour, and `stale_pours` names them). Returns how many were added, removed and left out.", edits: true,
+cmd!(PCB_TEARDROPS, "pcb.teardrops", "Teardrops", "Add or remove teardrops: copper that widens a track where it meets a pad or via, so the joint survives drilling and flexing. `action` is \"add\" (the default; it replaces teardrops already in scope) or \"remove\"; `objects` picks \"vias\", \"tht\" (through-hole pads) and \"smd\" pads (all by default); `scope` \"selected\" limits it to the selected vias, pads, components and tracks, and `nets` to some nets. `length` and `width` are fractions of the pad's width (1 = 100%). A teardrop that would come too close to other copper is left out; pours are repoured (in the app they wait for a repour, and `stale_pours` names them). Returns how many were added, removed and left out.", edits: true,
     example: json!({"board": 0, "action": "add", "objects": ["vias", "tht", "smd"], "scope": "all", "length": 1.0, "width": 1.0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -197,7 +197,7 @@ cmd!(PCB_TEARDROPS, "pcb.teardrops", "Teardrops", "Add or remove teardrops: copp
             "selected" => {
                 let sel = selected(s, a.board);
                 if sel.is_empty() {
-                    return Err(Error::Refused("scope is \"selected\" but nothing on the board is selected (select vias, components or tracks, or use scope \"all\")".into()));
+                    return Err(Error::Refused("scope is \"selected\" but nothing on the board is selected (select vias, pads, components or tracks, or use scope \"all\")".into()));
                 }
                 Some(sel)
             }
@@ -292,7 +292,7 @@ cmd!(PCB_VIA_SHIELD, "pcb.via_shield", "Add Shielding", "Fence the tracks of `ne
         add_vias(s, a.board, n, via, pts, "shielding")
     });
 
-cmd!(PCB_VIA_STITCH_REMOVE, "pcb.via_stitch.remove", "Remove Stitching Vias", "Remove stitching and shielding vias: vias (of `net`, or every net) that no track or arc on their net touches and that sit in no pad of their net. Pours are repoured (in the app they wait for a repour, and `stale_pours` names them). Returns how many went.", edits: true,
+cmd!(PCB_VIA_STITCH_REMOVE, "pcb.via_stitch.remove", "Remove Stitching Vias", "Remove stitching and shielding vias: vias (of `net`, or every net) that no track or arc on their net on the layers the via joins touches and that sit in no pad of their net on those layers. Pours are repoured (in the app they wait for a repour, and `stale_pours` names them). Returns how many went.", edits: true,
     example: json!({"board": 0, "net": "GND"}),
     run: |s, v| {
         #[derive(Deserialize)]
