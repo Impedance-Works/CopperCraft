@@ -702,7 +702,7 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
             let i = key.1 as usize;
             let done = if stream == "Regions6" {
                 shapes::edit_region(doc, &cv, i, (it, was), pl)
-            } else if shapes::edit_keepout(doc, &cv, (stream, i), it, was, pl) {
+            } else if shapes::edit_keepout(doc, &cv, (stream, i), it, was, pl, board.imported >= crate::pcb::KEEPOUT_ARC_REV) {
                 Ok(())
             } else {
                 Err("a keepout can only be on copper or on the keepout layer")

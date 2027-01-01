@@ -139,10 +139,13 @@ pub(super) fn write(rec: &mut PropRecord, b: &Board) {
         rows.layer(id, false, &[("MECHENABLED", on)]);
     }
     // Those above 16 have no older keys.
-    for n in used.into_iter().filter(|n| (17..=32).contains(n)) {
+    let above: BTreeSet<u8> = used.iter().copied().chain(b.mechanical_names.keys().copied()).filter(|n| (17..=32).contains(n)).collect();
+    for n in above {
         let layer = AL::Mechanical(n);
         if let Some(id) = layer.v7_id() {
-            rows.row(id, &layer.name(), false, &[("MECHENABLED", Some("TRUE".into()))]);
+            let name = b.mechanical_names.get(&n).cloned().unwrap_or_else(|| layer.name());
+            let on = if used.contains(&n) { "TRUE" } else { "FALSE" };
+            rows.row(id, &name, false, &[("MECHENABLED", Some(on.into()))]);
         }
     }
 }

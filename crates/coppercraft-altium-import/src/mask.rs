@@ -77,6 +77,33 @@ pub(crate) fn tent_by_rule(d: &PcbDoc, b: &mut Board) -> Option<String> {
     Some(format!("a solder mask rule covers what it applies to with mask (Tented). {n} via(s) that follow it were covered here. Pads, and vias with a mask setting of their own, keep their own setting: check the solder mask files against Altium"))
 }
 
+/// A via whose mask expansion is the value its rule gives, and which follows the rule, is written
+/// with that value as its own where Altium needs a covered via to have one. Read again, it follows
+/// the rule as it did before.
+pub(crate) fn rule_mask_not_manual(b: &mut Board) {
+    let rules = Expansions::of(b);
+    let same = |i: &Item, part: Option<&Component>| match &i.kind {
+        Kind::Via(v) => {
+            let Some(exp) = v.mask.expansion else { return false };
+            let Some(rule) = rules.of_rules(i, part).mask else { return false };
+            ap::nm_to_units(exp) == ap::nm_to_units(rule.max(-v.diameter))
+        }
+        _ => false,
+    };
+    let free: Vec<usize> = b.items.iter().enumerate().filter(|(_, i)| same(i, None)).map(|(k, _)| k).collect();
+    let parts: Vec<(usize, usize)> = b.components.iter().enumerate().flat_map(|(c, part)| part.footprint.items.iter().enumerate().filter_map(move |(k, i)| same(i, Some(&**part)).then_some((c, k)))).collect();
+    for k in free {
+        if let Kind::Via(v) = &mut b.items[k].kind {
+            v.mask.expansion = None;
+        }
+    }
+    for (c, k) in parts {
+        if let Kind::Via(v) = &mut b.components[c].footprint.items[k].kind {
+            v.mask.expansion = None;
+        }
+    }
+}
+
 /// Altium keeps in each pad and via the expansion it last worked out from the rules, and its own
 /// fab files use that where the rule is now switched off. No enabled rule gives it here, so each
 /// takes it as its own. Returns what to tell the user.
