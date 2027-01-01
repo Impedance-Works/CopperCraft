@@ -37,7 +37,7 @@ Vias and pads keep the sides Altium leaves bare of solder mask, and go back the 
 Regions and fills that Altium leaves bare of mask, or puts paste on, come in with an area on the solder mask or paste layer beside them. It is an object of its own:
 moving, turning, mirroring or copying the copper takes it along (edit.move, pcb.drag, edit.rotate, edit.mirror, edit.copy, edit.duplicate), but edit.delete and edit.align do not, so list both there. Deleting it covers the copper in Altium too; a change to its shape is not written back.
 Where the solder mask or paste rule is switched off in Altium, each pad keeps the expansion Altium last worked out as its own, and `warnings` says so.
-Polygon pours keep Altium's stored fill, and their neck width as the pour's `min_width`. A hatched polygon, or one that does not pour over
+Polygon pours keep Altium's stored fill (also where the file keeps it only as shape-based regions), and their neck width as the pour's `min_width`. A hatched polygon's copper is its hatching lines, each at its own width, and is kept as its fill too. A hatched polygon, or one that does not pour over
 its own net, is named in `warnings`: its copper is right as imported, but `pcb.pour.repour` fills it solid and joins its net. A repour leaves out pieces below the smallest island the polygon has in Altium
 (`min_island_mm2` in the settings of `pcb.pour.set`; 0 keeps all), and the dead copper of a No Net polygon set to remove it. The smallest island goes back to Altium when exported, for new and edited pours. Internal planes have none, so they are filled from the plane rules, keeping
 every copper neck as Altium does (also on repour). `info` in the result lists notes that need no action, such as how many planes were filled.

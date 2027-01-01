@@ -708,6 +708,8 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
             let i = key.1 as usize;
             let done = if stream == "Regions6" {
                 shapes::edit_region(doc, &cv, i, (it, was), pl)
+            } else if stream == "ShapeBasedRegions6" {
+                shapes::edit_shape_region(doc, &cv, i, (it, was), pl)
             } else if shapes::edit_keepout(doc, &cv, (stream, i), it, was, pl, board.imported >= crate::pcb::KEEPOUT_ARC_REV) {
                 Ok(())
             } else {
@@ -837,7 +839,7 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
     for (stream, i) in old.keys().filter(|k| !cur.contains_key(*k)) {
         let i = *i as usize;
         let owner = owner_of(doc, stream, i);
-        let ok = (STREAMS.contains(&stream.as_str()) || stream == "Regions6") && !(stream == "Texts6" && owner.is_some());
+        let ok = (STREAMS.contains(&stream.as_str()) || stream == "Regions6" || stream == "ShapeBasedRegions6") && !(stream == "Texts6" && owner.is_some());
         if owner.is_some_and(|c| lost.contains(&c) || swapped.contains(&c)) {
             continue; // With its part, below.
         }
@@ -938,6 +940,7 @@ fn owner_of(doc: &PcbDoc, stream: &str, i: usize) -> Option<u16> {
         "Fills6" => doc.fills().get(i)?.component(),
         "Texts6" => doc.texts().get(i)?.component(),
         "Regions6" => doc.regions().get(i)?.component(),
+        "ShapeBasedRegions6" => doc.shape_regions().get(i)?.component(),
         crate::mask::OPENINGS => crate::mask::opens(doc, i).and_then(|(s, k)| owner_of(doc, s, k)),
         _ => None,
     }

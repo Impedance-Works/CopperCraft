@@ -123,6 +123,27 @@ fn a_deleted_region_is_gone_from_both_places() {
     assert!(d.regions().is_empty() && d.shape_regions().is_empty());
 }
 
+/// A region the file keeps only in ShapeBasedRegions6 is edited and deleted there.
+#[test]
+fn a_shape_only_region_is_edited_and_deleted_in_its_file() {
+    let (_, src, _dir) = board("shape-only");
+    let mut doc = PcbDoc::read(&src).unwrap();
+    doc.regions_mut().clear();
+    doc.to_compound().write(&src).unwrap();
+    let mut p = import(&src).unwrap().project;
+    assert_eq!(p.boards[0].items.len(), 4);
+    assert!(p.boards[0].items.iter().all(|i| i.origin.as_ref().is_some_and(|o| o.stream == "ShapeBasedRegions6")));
+    let Kind::Region { polygon, .. } = &mut p.boards[0].items[0].kind else { unreachable!() };
+    polygon.outline.iter_mut().for_each(|q| *q = *q + pt(MM, MM));
+    let (d, r) = written(&p, &src);
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert_eq!((d.regions().len(), d.shape_regions().len(), r.changed.get("ShapeBasedRegions6")), (0, 4, Some(&1)));
+    p.boards[0].items.remove(0);
+    let (d, r) = written(&p, &src);
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert_eq!((d.regions().len(), d.shape_regions().len(), r.deleted.get("ShapeBasedRegions6")), (0, 3, Some(&1)));
+}
+
 /// The free regions of real boards: every third moved, every third reshaped, every third deleted.
 #[test]
 fn real_regions_are_edited_and_deleted() {

@@ -8,26 +8,28 @@ pub(super) fn all() -> Vec<&'static Command> {
 
 // ---- footprint
 
-cmd!(PART_PAD_ADD, "part.pad.add", "Place Pad", "Add a pad to an open part's footprint. SMD by default; give `hole` (a drill diameter above 0) for a plated through-hole pad, or 0 for SMD. `name` (matching a pin number) defaults to the next free number; `shape` is rect, round, roundrect (SMD default) or octagon. The stack: `mask` and `paste` expansions (a length, negative shrinks; \"rule\" follows the board rules), `corner` (a rounded rectangle's corner, 0 to 100 percent), `slot` (a through-hole's slot length, longer than the hole), `plated` (default true) and, for a through-hole pad, `mid_size` and `mid_shape` when the inner copper layers differ from the top, and `bottom_size` and `bottom_shape` when the bottom side does ([0, 0] is the same as the top again).", edits: true,
+cmd!(PART_PAD_ADD, "part.pad.add", "Place Pad", "Add a pad to an open part's footprint. SMD by default; give `hole` (a drill diameter above 0) for a plated through-hole pad, or 0 for SMD. `name` (matching a pin number) defaults to the next free number and may be the same as another pad's (such as four shield tabs named SH); `shared_with` in the result says how many other pads share it. `shape` is rect, round, roundrect (SMD default) or octagon, and `layer` is top (default) or bottom copper for a surface pad; a pad with a hole goes through every layer. A non-plated hole may be exactly as big as its pad; a plated one needs a ring. The stack: `mask` and `paste` expansions (a length, negative shrinks; \"rule\" follows the board rules), `corner` (a rounded rectangle's corner, 0 to 100 percent), `slot` (a through-hole's slot length along the pad's own X axis, longer than the hole; the drill is across Y), `plated` (default true) and, for a through-hole pad, `mid_size` and `mid_shape` when the inner copper layers differ from the top, and `bottom_size` and `bottom_shape` when the bottom side does ([0, 0] is the same as the top again).", edits: true,
     example: json!({"part": "RES-0603-WIDE", "at": ["-0.8mm", "0mm"], "size": ["0.9mm", "1mm"]}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { part: String, at: P, size: P, name: Option<String>, shape: Option<String>, hole: Option<Len>, #[serde(default)] angle: f64, #[serde(flatten)] stack: Stack }
+        struct A { part: String, at: P, size: P, name: Option<String>, shape: Option<String>, hole: Option<Len>, layer: Option<String>, #[serde(default)] angle: f64, #[serde(flatten)] stack: Stack }
         let a: A = params("part.pad.add", v)?;
         let p = draw(s, &a.part)?;
         let name = a.name.unwrap_or_else(|| next_number(pads(&p.footprint).map(|p| p.name.as_str())));
         let mut pad = make_pad(name.clone(), a.at.pt(), a.size.pt(), a.shape.as_deref(), a.hole.map(|h| h.0), a.angle)?;
+        put_on_layer(&mut pad, pad_layer(a.layer.as_deref())?)?;
         a.stack.apply(&mut pad, a.shape.as_deref())?;
         let id = next_item_id(&p.footprint);
         p.footprint.items.push(pcb::Item { id: Id(id), origin: None, net: None, kind: pcb::Kind::Pad(pad) });
-        Ok(json!({"pad": name, "id": id}))
+        let shared = pads(&p.footprint).filter(|q| q.name == name).count().saturating_sub(1);
+        Ok(json!({"pad": name, "id": id, "shared_with": shared}))
     });
 
-cmd!(PART_PAD_ARRAY, "part.pad.array", "Place Pad Array", "Add a row (or grid) of pads, as a header or an IC side: `count` pads from `at`, each `pitch` [dx, dy] on from the last, numbered from `start` (default: the next free number). With `rows` and `row_pitch` it repeats the row, numbering on. Other fields as part.pad.add.", edits: true,
+cmd!(PART_PAD_ARRAY, "part.pad.array", "Place Pad Array", "Add a row (or grid) of pads, as a header or an IC side: `count` pads from `at`, each `pitch` [dx, dy] on from the last, numbered from `start` (default: the next free number); a number another pad already has is refused. With `rows` and `row_pitch` it repeats the row, numbering on. Other fields as part.pad.add.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "at": ["0mm", "0mm"], "count": 4, "pitch": ["2.54mm", "0mm"], "size": ["1.7mm", "1.7mm"], "hole": "1mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { part: String, at: P, count: usize, pitch: P, size: P, start: Option<u64>, #[serde(default = "one")] rows: usize, row_pitch: Option<P>, shape: Option<String>, hole: Option<Len>, #[serde(default)] angle: f64, #[serde(flatten)] stack: Stack }
+        struct A { part: String, at: P, count: usize, pitch: P, size: P, start: Option<u64>, #[serde(default = "one")] rows: usize, row_pitch: Option<P>, shape: Option<String>, hole: Option<Len>, layer: Option<String>, #[serde(default)] angle: f64, #[serde(flatten)] stack: Stack }
         fn one() -> usize {
             1
         }
@@ -39,6 +41,7 @@ cmd!(PART_PAD_ARRAY, "part.pad.array", "Place Pad Array", "Add a row (or grid) o
             return Err(Error::Refused("several `rows` need a `row_pitch` [dx, dy] between them".into()));
         }
         let p = draw(s, &a.part)?;
+        let layer = pad_layer(a.layer.as_deref())?;
         let first = a.start.unwrap_or_else(|| next_number(pads(&p.footprint).map(|p| p.name.as_str())).parse().unwrap_or(1));
         let (step, row, origin) = (a.pitch.pt(), a.row_pitch.map_or(pt(0, 0), P::pt), a.at.pt());
         let pos = |i: usize, r: usize| -> Result<Point> {
@@ -55,6 +58,7 @@ cmd!(PART_PAD_ARRAY, "part.pad.array", "Place Pad Array", "Add a row (or grid) o
                     return Err(Error::Refused(format!("`{}` already has pad {n}; give another `start`", p.id)));
                 }
                 let mut pad = make_pad(n.to_string(), pos(i, r)?, a.size.pt(), a.shape.as_deref(), a.hole.map(|h| h.0), a.angle)?;
+                put_on_layer(&mut pad, layer)?;
                 a.stack.apply(&mut pad, a.shape.as_deref())?;
                 p.footprint.items.push(pcb::Item { id: Id(id), origin: None, net: None, kind: pcb::Kind::Pad(pad) });
                 names.push(n.to_string());
@@ -64,22 +68,33 @@ cmd!(PART_PAD_ARRAY, "part.pad.array", "Place Pad Array", "Add a row (or grid) o
         Ok(json!({"pads": names}))
     });
 
+/// Put a surface pad on the copper `layer` asked for. A pad with a hole stays on every layer.
+fn put_on_layer(pad: &mut pcb::Pad, layer: Option<pcb::Layer>) -> Result<()> {
+    match layer {
+        Some(pcb::Layer::MultiLayer) if pad.hole.is_none() => Err(Error::Refused(format!("pad {} has no hole, so it cannot be on every layer (use top or bottom, or give it a `hole`)", pad.name))),
+        Some(l) if pad.hole.is_none() => {
+            pad.layer = l;
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The fields part.pad.set and part.pads.set change; unset ones stay as they are. `id` is one pad's
 /// footprint item, to change that pad alone when several share the name.
 #[derive(Deserialize)]
-struct PadChange { id: Option<u64>, name: Option<String>, at: Option<P>, size: Option<P>, shape: Option<String>, hole: Option<Len>, angle: Option<f64>, #[serde(flatten)] stack: Stack }
+struct PadChange { id: Option<u64>, name: Option<String>, at: Option<P>, size: Option<P>, shape: Option<String>, hole: Option<Len>, layer: Option<String>, angle: Option<f64>, #[serde(flatten)] stack: Stack }
 
-/// Change the pad with item `a.id`, or with none every pad named `pad_name` of `p`: the name
-/// afterwards, and the item ids of the pads changed.
-fn set_pad(p: &mut Part, pad_name: &str, a: &PadChange) -> Result<(String, Vec<u64>)> {
+/// The item ids of the pads of `p` called `name`.
+fn named(p: &Part, name: &str) -> Vec<u64> {
+    p.footprint.items.iter().filter(|i| matches!(&i.kind, pcb::Kind::Pad(q) if q.name == name)).map(|i| i.id.0).collect()
+}
+
+/// Change the pad with item `a.id`, or with none every pad of `p` in `named` (those called `pad_name`): the name
+/// afterwards, the item ids of the pads changed, and how many other pads share the name.
+fn set_pad(p: &mut Part, pad_name: &str, named: &[u64], a: &PadChange) -> Result<(String, Vec<u64>, usize)> {
     let id = p.id.clone();
-    if let Some(n) = &a.name
-        && n != pad_name
-        && pads(&p.footprint).any(|q| q.name == *n)
-    {
-        return Err(Error::Refused(format!("`{id}` already has pad {n}")));
-    }
-    let mut same: Vec<(u64, &mut pcb::Pad)> = p.footprint.items.iter_mut().filter_map(|i| if let pcb::Kind::Pad(q) = &mut i.kind { (q.name == pad_name).then_some((i.id.0, q)) } else { None }).collect();
+    let mut same: Vec<(u64, &mut pcb::Pad)> = p.footprint.items.iter_mut().filter_map(|i| if let pcb::Kind::Pad(q) = &mut i.kind { named.contains(&i.id.0).then_some((i.id.0, q)) } else { None }).collect();
     let list = same.iter().map(|q| q.0.to_string()).collect::<Vec<_>>().join(", ");
     match (same.as_slice(), a.id) {
         ([], _) => return Err(Error::Refused(format!("`{id}` has no pad {pad_name} (part.get lists them)"))),
@@ -97,7 +112,11 @@ fn set_pad(p: &mut Part, pad_name: &str, a: &PadChange) -> Result<(String, Vec<u
             e => e,
         })?;
     }
-    Ok((a.name.clone().unwrap_or_else(|| pad_name.into()), same.iter().map(|q| q.0).collect()))
+    let ids: Vec<u64> = same.iter().map(|q| q.0).collect();
+    drop(same);
+    let name = a.name.clone().unwrap_or_else(|| pad_name.into());
+    let shared = pads(&p.footprint).filter(|q| q.name == name).count().saturating_sub(1);
+    Ok((name, ids, shared))
 }
 
 /// `pad` with the fields of `a`.
@@ -134,25 +153,28 @@ fn changed(pad: &pcb::Pad, a: &PadChange) -> Result<pcb::Pad> {
     new.expansion = pad.expansion;
     (new.mid, new.bottom) = if new.hole.is_some() { (pad.mid, pad.bottom) } else { (None, None) };
     new.net = pad.net;
-    // A surface pad stays on its side of the board.
+    // A surface pad stays on its side of the board unless `layer` says otherwise.
     if new.hole.is_none() && pad.hole.is_none() {
         new.layer = pad.layer;
     }
+    put_on_layer(&mut new, pad_layer(a.layer.as_deref())?)?;
     a.stack.apply(&mut new, a.shape.as_deref())?;
     Ok(new)
 }
 
-cmd!(PART_PAD_SET, "part.pad.set", "Pad Properties", "Change a pad of an open part, found by name (`pad`; part.pads.set changes several in one step): `name`, `at`, `size`, `shape`, `hole` (a drill above 0 for through-hole, or 0 to make it SMD), `angle`, and the stack fields of part.pad.add (`mask`, `paste`, `corner`, `slot`, `plated`, `mid_size`, `mid_shape`, `bottom_size`, `bottom_shape`). Only the fields you give change. When several pads share the name (a thermal pad and its vias), the change goes to all of them, and `changed` in the result says how many; give one pad's footprint item `id` from part.get too to change that pad alone, which `at` needs.", edits: true,
+cmd!(PART_PAD_SET, "part.pad.set", "Pad Properties", "Change a pad of an open part, found by name (`pad`; part.pads.set changes several in one step): `name`, `at`, `size`, `shape`, `hole` (a drill above 0 for through-hole, or 0 to make it SMD), `layer` (top or bottom for a surface pad), `angle`, and the stack fields of part.pad.add (`mask`, `paste`, `corner`, `slot`, `plated`, `mid_size`, `mid_shape`, `bottom_size`, `bottom_shape`). A new `name` may be one another pad has; `shared_with` in the result says how many other pads share it. Only the fields you give change. When several pads share the name (a thermal pad and its vias), the change goes to all of them, and `changed` in the result says how many; give one pad's footprint item `id` from part.get too to change that pad alone, which `at` needs. A slot runs along the pad's own X axis and the drill across Y; a non-plated hole may be exactly as big as its pad, while a plated one needs a ring.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "pad": "1", "size": ["1.1mm", "1mm"]}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { part: String, pad: String, #[serde(flatten)] change: PadChange }
         let a: A = params("part.pad.set", v)?;
-        let (name, ids) = set_pad(edit(s, &a.part)?, &a.pad, &a.change)?;
-        Ok(json!({"pad": name, "changed": ids.len()}))
+        let p = edit(s, &a.part)?;
+        let ids = named(p, &a.pad);
+        let (name, ids, shared) = set_pad(p, &a.pad, &ids, &a.change)?;
+        Ok(json!({"pad": name, "changed": ids.len(), "shared_with": shared}))
     });
 
-cmd!(PART_PADS_SET, "part.pads.set", "Edit Pads", "Change several pads of an open part's footprint in one step. `pads` lists them: a pad name (\"3\"), or an object {\"pad\": \"3\"} with that pad's own new fields. Fields of part.pad.set given beside `pads` (`size`, `shape`, `hole`, `angle`, `mask`, `paste`, ...) go to every pad listed, and a pad's own fields win. A pad's `name` and `at` are changed in its own object only. A name several pads share changes all of them; the item `id` of one (from part.get) in its own object changes that pad alone, which `at` needs. `changed` in the result says how many pads changed. If any pad is refused, nothing changes.", edits: true,
+cmd!(PART_PADS_SET, "part.pads.set", "Edit Pads", "Change several pads of an open part's footprint in one step. `pads` lists them: a pad name (\"3\"), or an object {\"pad\": \"3\"} with that pad's own new fields. Fields of part.pad.set given beside `pads` (`size`, `shape`, `hole`, `angle`, `mask`, `paste`, ...) go to every pad listed, and a pad's own fields win. A pad's `name` and `at` are changed in its own object only. A name several pads share changes all of them; the item `id` of one (from part.get) in its own object changes that pad alone, which `at` needs. A slot runs along the pad's own X axis and the drill across Y. `changed` in the result says how many pads changed. If any pad is refused, nothing changes.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "pads": ["1", {"pad": "2", "angle": 0}], "size": ["1.1mm", "1mm"]}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -170,21 +192,26 @@ cmd!(PART_PADS_SET, "part.pads.set", "Edit Pads", "Change several pads of an ope
         }
         let p = edit(s, &a.part)?;
         let (mut done, mut changed) = (vec![], std::collections::BTreeSet::new());
-        for row in a.pads {
+        // A name is the one a pad had before this call, so two pads can swap names.
+        let rows: Vec<_> = a.pads.into_iter().map(|row| {
             let (pad, own) = match row {
                 Row::Name(pad) => (pad, Default::default()),
                 Row::One { pad, change } => (pad, change),
             };
+            let ids = named(p, &pad);
+            (pad, ids, own)
+        }).collect();
+        for (pad, ids, own) in rows {
             let mut fields = a.all.clone();
             fields.extend(own);
-            let (name, ids) = set_pad(p, &pad, &params("part.pads.set", Value::Object(fields))?)?;
+            let (name, ids, _) = set_pad(p, &pad, &ids, &params("part.pads.set", Value::Object(fields))?)?;
             done.push(name);
             changed.extend(ids);
         }
         Ok(json!({"pads": done, "changed": changed.len()}))
     });
 
-cmd!(PART_PAD_REMOVE, "part.pad.remove", "Delete Pad", "Remove a pad, by name, from an open part's footprint.", edits: true,
+cmd!(PART_PAD_REMOVE, "part.pad.remove", "Delete Pad", "Remove every pad with the given name from an open part's footprint.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "pad": "2"}),
     run: |s, v| {
         #[derive(Deserialize)]

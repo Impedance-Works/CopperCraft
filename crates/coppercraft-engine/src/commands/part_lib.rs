@@ -131,7 +131,8 @@ cmd!(PART_COPY, "part.copy", "Copy Component", "Open a copy of a part under a ne
             s.record_part_file(&to, &file);
         }
         let mpn = from.mpn.clone();
-        let copy = Part { id: to, mpn: String::new(), verified: None, checked_against: String::new(), ..from.clone() };
+        let mut copy = Part { id: to, mpn: String::new(), verified: None, checked_against: String::new(), ..from.clone() };
+        copy.rekey();
         let mut out = part::summary(&copy);
         out["copy_of"] = json!(from.id);
         if !mpn.is_empty() {

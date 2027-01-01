@@ -999,17 +999,19 @@ cmd!(SCH_WIRE, "sch.place.wire", "Wire", "Place a wire through `points`. Optiona
         Ok(out)
     });
 
-cmd!(SCH_NET_LABEL, "sch.place.net_label", "Net Label", "Place a net label: `text` names the net of the wire or pin end at `at`. `angle` (0, 90, 180 or 270, counter-clockwise) points the label away from that end: 0 reads to the right, 180 suits a pin on a part's left side and still reads left to right, ending at `at`. `font` is \"stroke\" (the schematic default) or a bundled family (Inter, JetBrains Mono, Liberation Sans), with `bold` and `italic`. `justify` says which point of the text sits on `at`: \"bottom_left\" (the default), \"bottom_centre\", \"middle_left\", \"top_right\" and so on. An overbar (active low) is written `~{FAULT}`, `~FAULT` for the whole name, or Altium's `F\\A\\U\\L\\T\\` or `/F/A/U/L/T`. The bar is drawn over the text; the net keeps the name as typed, so spell it the same way everywhere.", edits: true,
+cmd!(SCH_NET_LABEL, "sch.place.net_label", "Net Label", "Place a net label: `text` names the net of the wire or pin end at `at`. `angle` (0, 90, 180 or 270, counter-clockwise) points the label away from that end: 0 reads to the right. On the wiring end of a pin whose body is to the right, a label with no `angle` or `justify` is placed at angle 0 and justified \"bottom_right\", so its text runs away from the part; any angle or justification given is used as it is. `font` is \"stroke\" (the schematic default) or a bundled family (Inter, JetBrains Mono, Liberation Sans), with `bold` and `italic`. `justify` says which point of the text sits on `at`: \"bottom_left\" (the default), \"bottom_centre\", \"middle_left\", \"top_right\" and so on. An overbar (active low) is written `~{FAULT}`, `~FAULT` for the whole name, or Altium's `F\\A\\U\\L\\T\\` or `/F/A/U/L/T`. The bar is drawn over the text; the net keeps the name as typed, so spell it the same way everywhere.", edits: true,
     example: json!({"sheet": 0, "at": ["1200mil", "1000mil"], "text": "SDA", "angle": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { sheet: usize, at: P, text: String, #[serde(default)] angle: f64, font: Option<String>, bold: Option<bool>, italic: Option<bool>, #[serde(default)] justify: sch::Justify }
+        struct A { sheet: usize, at: P, text: String, angle: Option<f64>, font: Option<String>, bold: Option<bool>, italic: Option<bool>, justify: Option<sch::Justify> }
         let a: A = params("sch.place.net_label", v)?;
         if a.text.trim().is_empty() {
             return Err(Error::Refused("a net label needs `text`: the name of the net".into()));
         }
         let font = board::font_arg(&Default::default(), a.font.as_deref(), a.bold, a.italic)?;
-        push_sch(s, a.sheet, sch::Kind::NetLabel(sch::Label { at: a.at.pt(), text: a.text, angle: a.angle, size: 0, justify: a.justify, font }))
+        let at = a.at.pt();
+        let (angle, justify) = crate::sch_snap::net_label_place(s.project.sheets.get(a.sheet).map(|x| &**x), at, a.angle, a.justify);
+        push_sch(s, a.sheet, sch::Kind::NetLabel(sch::Label { at, text: a.text, angle, size: 0, justify, font }))
     });
 
 cmd!(SCH_POWER, "sch.place.power_port", "Power Port", "Place a power port on net `net`. An overbar (active low) is written `~{FAULT}`, `~FAULT` for the whole name, or Altium's `F\\A\\U\\L\\T\\` or `/F/A/U/L/T`.", edits: true,
@@ -1175,29 +1177,21 @@ cmd!(PCB_TRACK, "pcb.place.line", "Track", "Place tracks along `points` on a cop
         Ok(json!({"ids": ids.iter().map(|i| i.0).collect::<Vec<_>>()}))
     });
 
-cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. `diameter` and `hole` must be above zero and the hole smaller than the diameter. Without a net it takes the net of the copper it lands on (a track, pad, via or pour, on any layer), and the pours around it are repoured (in the app they wait for a repour, and `stale_pours` names them). Where it touches two or more nets it refuses until `net` names one; `\"net\": \"\"` places it on no net.", edits: true,
+cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. `diameter` and `hole` default to the preferred size of its net's RoutingVias rule (of the board's, or 0.6 mm and 0.3 mm without one), and both must be above zero with the hole smaller than the diameter. Without a net it takes the net of the copper it lands on (a track, pad, via or pour, on any layer), and the pours around it are repoured (in the app they wait for a repour, and `stale_pours` names them). Where it touches two or more nets it refuses until `net` names one; `\"net\": \"\"` places it on no net.", edits: true,
     example: json!({"board": 0, "at": ["1500mil", "1000mil"], "diameter": "24mil", "hole": "12mil", "net": "GND"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { board: usize, at: P, diameter: Len, hole: Len, net: Option<String> }
+        struct A { board: usize, at: P, diameter: Option<Len>, hole: Option<Len>, net: Option<String> }
         let a: A = params("pcb.place.via", v)?;
-        if a.diameter.0 <= 0 {
-            return Err(Error::Refused("a via needs a diameter above zero, e.g. \"diameter\": \"0.6mm\"".into()));
-        }
-        if a.hole.0 <= 0 {
-            return Err(Error::Refused("a via needs a hole above zero, e.g. \"hole\": \"0.3mm\"".into()));
-        }
-        if a.hole.0 >= a.diameter.0 {
-            return Err(Error::Refused(format!("the via hole ({:.3} mm) must be smaller than its diameter ({:.3} mm): make `hole` smaller or `diameter` bigger", a.hole.0 as f64 / 1e6, a.diameter.0 as f64 / 1e6)));
-        }
         let (id, refill, listed) = (s.project.new_id(), s.refill_pours, s.lists_stale_pours());
         let b = board_mut(s, a.board)?;
         let bottom = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);
         let at = a.at.pt();
+        let probe = a.diameter.map_or_else(|| coppercraft_route::preferred_via_for(b, None).diameter, |l| l.0);
         let net = match a.net {
             Some(n) if n.is_empty() => None,
             Some(n) => net_of(b, Some(n)),
-            None => match via_net::touching_nets(b, at, a.diameter.0)[..] {
+            None => match via_net::touching_nets(b, at, probe)[..] {
                 [] => None,
                 [one] => Some(one),
                 ref many => {
@@ -1207,7 +1201,19 @@ cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. `diameter` and `hole
                 }
             },
         };
-        b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Via(pcb::Via { at, diameter: a.diameter.0, hole: a.hole.0, from: pcb::Layer::Copper(0), to: bottom, mask: Default::default() }) }.into());
+        let preferred = coppercraft_route::preferred_via_for(b, net);
+        let diameter = a.diameter.map_or(preferred.diameter, |l| l.0);
+        let hole = a.hole.map_or(preferred.hole, |l| l.0);
+        if diameter <= 0 {
+            return Err(Error::Refused("a via needs a diameter above zero, e.g. \"diameter\": \"0.6mm\"".into()));
+        }
+        if hole <= 0 {
+            return Err(Error::Refused("a via needs a hole above zero, e.g. \"hole\": \"0.3mm\"".into()));
+        }
+        if hole >= diameter {
+            return Err(Error::Refused(format!("the via hole ({:.3} mm) must be smaller than its diameter ({:.3} mm): make `hole` smaller or `diameter` bigger", hole as f64 / 1e6, diameter as f64 / 1e6)));
+        }
+        b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Via(pcb::Via { at, diameter, hole, from: pcb::Layer::Copper(0), to: bottom, mask: Default::default() }) }.into());
         let stale = if listed { coppercraft_pour::stale(b) } else { vec![] };
         let pours = pour::touch(b, stale, refill)?;
         Ok(json!({"id": id.0, "net": net.and_then(|n| b.net_name(n)), "repoured": pours.repoured, "stale_pours": pours.stale}))

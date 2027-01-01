@@ -194,7 +194,9 @@ impl InteractivePair {
     /// vias keeps.
     pub fn place_vias(&mut self, ends: [Point; 2], to: Layer) -> Result<(), String> {
         let next = self.other_layer(to)?;
-        self.drop_at(ends, next)
+        self.drop_at(ends, next)?;
+        self.r.flip &= !self.opts.straight_on;
+        Ok(())
     }
 
     fn drop_at(&mut self, ends: [Point; 2], next: usize) -> Result<(), String> {

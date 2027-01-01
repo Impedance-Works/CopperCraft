@@ -233,6 +233,7 @@ impl Shell {
                     // A pour goes on a copper layer, or the top layer when the active layer is not copper (board_finish).
                     self.tool_layer(ui, "The copper layer the pour goes on", |l| matches!(l, pcb::Layer::Copper(_) | pcb::Layer::Plane(_)));
                 });
+                rows::section(ui, |ui| self.hold_props(ui));
                 self.pour_props(ui);
             });
             self.opts.pour_net = net;
@@ -329,7 +330,7 @@ impl Shell {
             ("pcb.route.arc_smaller", _) if board.is_some() => self.route_arc(0.8),
             ("pcb.route.arc_larger", _) if board.is_some() => self.route_arc(1.25),
             ("edit.properties", tool) if *tool != Tool::Select => {
-                self.opts.focus = matches!(tool, Tool::Power { .. } | Tool::Label { .. } | Tool::Tune(_))
+                self.opts.focus = matches!(tool, Tool::Power { .. } | Tool::Label { .. } | Tool::Tune(_) | Tool::Via)
                     || (board.is_none() && matches!(tool, Tool::PlacePart { .. }));
                 self.show_panel("view.panel.properties");
             }

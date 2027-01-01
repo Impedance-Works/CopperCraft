@@ -67,6 +67,40 @@ pub(super) fn length_focus(ui: &mut Ui, label: &str, tip: &str, value: &mut Stri
     })
 }
 
+/// A [`length_focus`] that also takes two lengths as "x, y", each given the unit when bare.
+pub(super) fn pair_focus(ui: &mut Ui, label: &str, tip: &str, value: &mut String, hint: &str, mm: bool, focus: bool) -> bool {
+    rows::row(ui, label, tip, |ui| {
+        let id = rows::window_id(ui, Id::unique(("tool-pair", label)));
+        let mut typed = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| value.clone());
+        let ok = |s: &str| {
+            let (x, y) = super::pad_array::pair(s);
+            let one = |t: &str| tools::len(&with_unit(t, mm)).is_some();
+            one(x) && y.is_none_or(one)
+        };
+        let wrong = !typed.trim().is_empty() && !ok(&typed);
+        let r = rows::entry(ui, vec2(ui.available_width(), rows::CONTROL), &mut typed, hint, wrong);
+        if focus {
+            r.request_focus();
+        }
+        if r.changed() {
+            let (x, y) = super::pad_array::pair(&typed);
+            *value = match y {
+                Some(y) => format!("{}, {}", with_unit(x, mm), with_unit(y, mm)),
+                None => with_unit(x, mm),
+            };
+        }
+        let typing = r.has_focus();
+        ui.data_mut(|d| {
+            if typing {
+                d.insert_temp(id, typed);
+            } else {
+                d.remove::<String>(id);
+            }
+        });
+        r.changed()
+    })
+}
+
 /// A color as #RRGGBB beside a swatch of it; empty is `default`, which the swatch then shows.
 pub(super) fn color(ui: &mut Ui, label: &str, tip: &str, value: &mut String, default: Color32) -> bool {
     rows::row(ui, label, tip, |ui| {
