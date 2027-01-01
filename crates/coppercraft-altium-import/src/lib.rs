@@ -28,7 +28,7 @@ mod tuning;
 mod variants;
 mod wrapped;
 
-pub use pcb::{DIMENSION_REV, ISLANDS_REV, OWN_REV, PART_PARAMS_REV, board, board_specials};
+pub use pcb::{DIMENSION_REV, ISLANDS_REV, KEEPOUT_ARC_REV, OWN_REV, PART_PARAMS_REV, board, board_specials};
 pub use tuning::TUNING_REV;
 pub use sch::{SPECIAL_REV, sheet, sheet_specials};
 
@@ -171,7 +171,7 @@ pub fn board_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
         pcb::PADS_REV => removed_pads(fresh).or_else(|| boxed_text(fresh)),
         // A comparison gives the pours and tracks of an older import what was not read, and it the
         // tuning patterns, dimensions and part parameters.
-        pcb::ISLANDS_REV | pcb::OWN_REV | TUNING_REV | pcb::DIMENSION_REV | 18..=21 | pcb::PART_PARAMS_REV => None,
+        pcb::ISLANDS_REV | pcb::OWN_REV | TUNING_REV | pcb::DIMENSION_REV | pcb::KEEPOUT_ARC_REV | 19..=21 | pcb::PART_PARAMS_REV => None,
         _ => Some(OTHERWISE.into()),
     })
 }

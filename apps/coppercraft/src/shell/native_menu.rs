@@ -109,6 +109,16 @@ fn tick_panels(items: &mut [Item], open: &[String]) {
     }
 }
 
+/// Tick View > Frame Times when the timer is shown.
+fn tick_frame_times(items: &mut [Item]) {
+    for i in items {
+        tick_frame_times(&mut i.children);
+        if !i.is_sep() && i.id.as_str() == super::frame_times::COMMAND {
+            i.label.insert_str(0, if super::frame_times::ticked(&i.id) { "\u{2713} " } else { "\u{2003}\u{2009}" });
+        }
+    }
+}
+
 /// The bar for one document type: the app menu, then each menu of `menus`.
 pub fn bar(menus: &[Node], keys: &Keys, ctx: Context) -> MenuBar {
     let mut used = vec!["Cmd+,".to_string(), "Cmd+Q".to_string()];
@@ -245,6 +255,7 @@ impl Shell {
     fn native_bar(&self, set: MenuSet) -> MenuBar {
         let mut bar = bar(self.menus_of(set), &self.keys, set.context());
         tick_panels(&mut bar.menus, &self.open_panels);
+        tick_frame_times(&mut bar.menus);
         #[cfg(target_os = "macos")]
         if self.updating() {
             bar.app.push(Item::action("app.check_updates", "Check for Updates…", ""));
@@ -394,7 +405,7 @@ mod tests {
         }
     }
 
-    /// Only an open panel has the tick, and only a panel that is not built says Soon.
+    /// Only an open panel and the frame timer have the tick, and only a panel that is not built says Soon.
     #[test]
     fn view_panels_ticks_the_open_panels() {
         let mut shell = Shell::new(&egui::Context::default(), None);
@@ -402,7 +413,7 @@ mod tests {
         for set in [MenuSet::Schematic, MenuSet::Pcb, MenuSet::SchLib, MenuSet::PcbLib] {
             let mut rows = vec![];
             flat(dump(&shell.native_bar(set))["menus"].as_array().unwrap(), &mut rows);
-            assert_eq!(rows.iter().filter(|r| r.1.contains('\u{2713}')).map(|r| r.0.as_str()).collect::<Vec<_>>(), ["view.panel.log"], "{set:?}");
+            assert_eq!(rows.iter().filter(|r| r.1.contains('\u{2713}')).map(|r| r.0.as_str()).collect::<Vec<_>>(), ["view.panel.log", "view.frame_times"], "{set:?}");
             let soon: Vec<_> = rows.iter().filter(|r| r.0.starts_with("view.panel.") && !r.2).map(|r| r.0.as_str()).collect();
             assert_eq!(soon, ["view.panel.snippets", "view.panel.todo"], "{set:?}");
         }

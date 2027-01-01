@@ -16,6 +16,8 @@
 //! print the time of the click or drag step itself ("op ms"). A "fps stages ms" line gives each
 //! stage's mean ms a frame (see stages.rs and docs/performance.md). `tabs` switches to the next
 //! schematic tab every 10 frames, and its "op ms" are the frames right after each switch.
+//! The canvas frame timer is left out of these headless runs, unless `COPPERCRAFT_FRAME_TIMES=1`
+//! is set: it then shows the same made-up set of frames every time, for a repeatable picture.
 //! `ui:x,y` clicks the window at screen point x,y (logical points from the top left, so a
 //! button in a dialog) with real pointer events, `dbl:x,y` double-clicks there, `rui:x,y` right-clicks
 //! there (a context menu), `type:text` types into the focused field and
@@ -200,7 +202,8 @@ fn stats(v: &mut [f32]) -> String {
     }
     v.sort_by(f32::total_cmp);
     let at = |q: f64| v[((v.len() as f64 * q).ceil() as usize).clamp(1, v.len()) - 1];
-    format!("mean {:.2} p50 {:.2} p95 {:.2} max {:.2}", v.iter().sum::<f32>() / v.len() as f32, at(0.5), at(0.95), at(1.0))
+    let (mean, _, max) = super::frame_times::mean_min_max(v.iter().copied()).unwrap_or((0.0, 0.0, 0.0));
+    format!("mean {mean:.2} p50 {:.2} p95 {:.2} max {max:.2}", at(0.5), at(0.95))
 }
 
 impl Dev {

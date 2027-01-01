@@ -300,6 +300,8 @@ pub(crate) fn numbered_edges(r: &PropRecord) -> Vec<(usize, Edge)> {
     let n = r.pairs().iter().filter(|(k, _)| k.strip_prefix("VX").is_some_and(|d| !d.is_empty() && d.bytes().all(|c| c.is_ascii_digit()))).count();
     let r = r.values();
     let at = |i: usize| -> Option<Point> { Some(pt(len(r.get(&format!("VX{i}")))?, len(r.get(&format!("VY{i}")))?)) };
+    // Altium repeats the first vertex at the end of an outline; that closing point is no edge.
+    let trailing = n > 1 && r.get(&format!("KIND{}", n - 1)).and_then(|k| k.trim().parse::<i64>().ok()) != Some(1) && at(0).zip(at(n - 1)).is_some_and(|(a, b)| a == b);
     let mut out = vec![];
     for i in 0..n {
         let (Some(a), Some(b)) = (at(i), at((i + 1) % n)) else { continue };
@@ -314,7 +316,7 @@ pub(crate) fn numbered_edges(r: &PropRecord) -> Vec<(usize, Edge)> {
                 continue;
             }
         }
-        if a != b {
+        if !(trailing && i == n - 1) {
             out.push((i, Edge::Line { a, b }));
         }
     }
@@ -328,8 +330,8 @@ pub(crate) fn is_cutout(r: &ap::Region) -> bool {
 
 /// The Regions6 records of the board's cutouts, in the order the import has them.
 pub(crate) fn cutouts(d: &PcbDoc) -> Vec<usize> {
-    let pours = d.polygons().len();
-    d.regions().iter().enumerate().filter(|(_, r)| is_cutout(r) && r.polygon().is_none_or(|p| usize::from(p) >= pours) && region_polygon(r).outline.len() >= 3).map(|(i, _)| i).collect()
+    let (pours, comps) = (d.polygons().len(), d.components().len());
+    d.regions().iter().enumerate().filter(|(_, r)| is_cutout(r) && owner(r.component(), comps).is_none() && r.polygon().is_none_or(|p| usize::from(p) >= pours) && region_polygon(r).outline.len() >= 3).map(|(i, _)| i).collect()
 }
 
 /// An edge chain as points, arcs flattened to 1 um.
@@ -438,12 +440,15 @@ pub(crate) fn damaged(file: &str, d: &PcbDoc) -> Option<crate::Error> {
 /// part's side ([`coppercraft_model::pcb::VIA_REV`]); 8 reads keepouts on copper layers;
 /// 9 reads solder mask openings ([`MASK_REV`]); 10: see [`NAMES_REV`]; 11: see [`PART_NAMES_REV`];
 /// 12: see [`SPLIT_REV`], [`HIGH_REV`] and [`TENT_REV`]; 13: see [`PADS_REV`]; 14: see [`ISLANDS_REV`];
-/// 15: see [`OWN_REV`]; 16: see [`crate::TUNING_REV`]; 17: see [`DIMENSION_REV`]; 18 to 21 are
-/// changes not merged here yet; 22: see [`PART_PARAMS_REV`].
+/// 15: see [`OWN_REV`]; 16: see [`crate::TUNING_REV`]; 17: see [`DIMENSION_REV`];
+/// 18: see [`KEEPOUT_ARC_REV`]; 19 to 21 are changes not merged here yet; 22: see [`PART_PARAMS_REV`].
 pub(crate) const BOARD_REV: u32 = PART_PARAMS_REV;
 /// The [`BOARD_REV`] from which a part's parameters other than Comment and Description are read
 /// from PrimitiveParameters.
 pub const PART_PARAMS_REV: u32 = 22;
+/// The [`BOARD_REV`] from which a keepout arc on copper is read with room for its chords, so a
+/// chord never cuts into the true arc.
+pub const KEEPOUT_ARC_REV: u32 = DIMENSION_REV + 1;
 /// The [`BOARD_REV`] from which dimensions are read.
 pub const DIMENSION_REV: u32 = crate::TUNING_REV + 1;
 /// The [`BOARD_REV`] from which a board says which tracks have settings of their own in the file;
@@ -511,7 +516,8 @@ pub(crate) fn stack_rows(d: &PcbDoc, cx: &Ctx) -> StackRead {
         let r = at.map(|i| &file.rows[i]);
         let mask = r.filter(|_| kind == StackKind::SolderMask);
         let thickness = if kind == StackKind::SolderMask { thick(out, r, name, 10_000) } else { 0 };
-        let l = StackLayer { layer: Some(cx.layer(al)), name: name.into(), kind, thickness, material: mask.and_then(|r| r.material.value.clone()).unwrap_or_default(), dielectric_constant: mask.and_then(|r| r.constant.value), ply: None, altium: None };
+        let old = || -> Option<String> { d.board()?.get(&format!("LAYER{}NAME", al.id()?)).map(|v| v.trim().to_string()).filter(|s| !s.is_empty()) };
+        let l = StackLayer { layer: Some(cx.layer(al)), name: r.and_then(|r| r.name.value.clone()).or_else(old).unwrap_or_else(|| name.into()), kind, thickness, material: mask.and_then(|r| r.material.value.clone()).unwrap_or_default(), dielectric_constant: mask.and_then(|r| r.constant.value), ply: None, altium: None };
         out.push(l, at);
     };
     side(&mut out, AL::TopOverlay, "Top Overlay", StackKind::Overlay);
@@ -674,6 +680,35 @@ pub(crate) fn write_layer_pairs(r: &mut PropRecord, b: &Board) {
     }
 }
 
+/// The names the board gives its mechanical layers, where they are not their usual ones.
+fn mechanical_names(d: &PcbDoc) -> BTreeMap<u8, String> {
+    let mut out = BTreeMap::new();
+    let Some(r) = d.board() else { return out };
+    for (prefix, sep) in [("V9_STACK_LAYER", "_"), ("LAYER_V8_", "")] {
+        let mut found = BTreeMap::new();
+        for i in 0.. {
+            let Some(id) = r.get(&format!("{prefix}{i}{sep}LAYERID")) else { break };
+            if let Ok(v) = id.trim().parse::<u32>()
+                && v & 0xFFFF_0000 == 0x0102_0000
+                && let Some(name) = r.get(&format!("{prefix}{i}{sep}NAME")).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+            {
+                found.insert((v & 0xFF) as u8, name);
+            }
+        }
+        if !found.is_empty() {
+            out = found;
+            break;
+        }
+    }
+    for n in 1..=16u8 {
+        if let Some(name) = r.get(&format!("LAYER{}NAME", 56 + n)).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            out.entry(n).or_insert(name);
+        }
+    }
+    out.retain(|n, name| (1..=32).contains(n) && *name != AL::Mechanical(*n).name());
+    out
+}
+
 /// What the board calls each part: the text of its designator. On a repeated sheet that is the
 /// channel's own name (J15A), and `SOURCEDESIGNATOR` is the one on the sheet (J15).
 pub(crate) fn names(d: &PcbDoc) -> Vec<Option<String>> {
@@ -701,7 +736,7 @@ pub(crate) fn board_as(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
 /// and no pour has its hash. All else is the same.
 pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<String>, rev: u32, layer_pairs: Vec<(u8, u8)>) -> (Board, Vec<Id>) {
     let cx = Ctx { high: rev >= HIGH_REV, ..Ctx::new(file, d, &layer_pairs) };
-    let mut b = Board { id: id(project), name: crate::base_name(file).trim_end_matches(".PcbDoc").trim_end_matches(".pcbdoc").into(), file: file.into(), stack: stack(d, &cx, warnings), layer_pairs, imported: BOARD_REV, ..Default::default() };
+    let mut b = Board { id: id(project), name: crate::base_name(file).trim_end_matches(".PcbDoc").trim_end_matches(".pcbdoc").into(), file: file.into(), stack: stack(d, &cx, warnings), layer_pairs, mechanical_names: mechanical_names(d), imported: BOARD_REV, ..Default::default() };
 
     let waived = d.compound.stream("/WaivedViolations/Header").and_then(|h| Some(u32::from_le_bytes(h.get(..4)?.try_into().ok()?))).unwrap_or(0);
     if waived > 0 {
@@ -806,7 +841,7 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         Some(c) if frames[c].pl.mirror => cx.flip(l),
         _ => l,
     };
-    let kept = |kind: Kind, flagged: bool| crate::keepout::read(kind, flagged && rev >= crate::keepout::KEEPOUT_REV);
+    let kept = |kind: Kind, flagged: bool| crate::keepout::read(kind, flagged && rev >= crate::keepout::KEEPOUT_REV, rev >= KEEPOUT_ARC_REV);
 
     for (i, t) in d.tracks().iter().enumerate() {
         let comp = owner(t.component(), n);
@@ -963,17 +998,21 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
             1 => RegionKind::Cutout,
             _ => RegionKind::KeepOut,
         };
-        if kind == RegionKind::BoardCutout {
-            let o = &poly.outline;
-            b.cutouts.push((0..o.len()).map(|k| Edge::Line { a: o[k], b: o[(k + 1) % o.len()] }).collect());
-            continue;
-        }
         let comp = owner(r.component(), n);
         let poly = match comp {
             Some(c) => Polygon { outline: poly.outline.iter().map(|q| frames[c].p(*q)).collect(), holes: poly.holes.iter().map(|h| h.iter().map(|q| frames[c].p(*q)).collect()).collect() },
             None => poly,
         };
         let layer = side(comp, layer);
+        if kind == RegionKind::BoardCutout {
+            if comp.is_some() {
+                put(&mut b, project, comp, "Regions6", i, net(r.net()), Kind::Region { layer, polygon: poly, kind });
+            } else {
+                let o = &poly.outline;
+                b.cutouts.push((0..o.len()).map(|k| Edge::Line { a: o[k], b: o[(k + 1) % o.len()] }).collect());
+            }
+            continue;
+        }
         put(&mut b, project, comp, "Regions6", i, net(r.net()), Kind::Region { layer, polygon: poly, kind });
     }
     b.keepout_kinds = crate::keepout::kinds(d, &b);
@@ -1016,6 +1055,7 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         if rev >= TENT_REV {
             warnings.extend(crate::mask::tent_by_rule(d, &mut b).map(|w| format!("{file}: {w}")));
         }
+        crate::mask::rule_mask_not_manual(&mut b);
         warnings.extend(crate::mask::keep_worked_out(d, &mut b).map(|w| format!("{file}: {w}")));
         let (bare, lost) = crate::mask::left_bare(d, &b);
         for (comp, i, netid, kind) in bare {
