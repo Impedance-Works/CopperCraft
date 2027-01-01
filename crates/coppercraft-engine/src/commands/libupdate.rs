@@ -253,7 +253,9 @@ fn update(s: &mut Session, targets: &[(usize, String)], part: Option<&Part>) -> 
     let mut updated: Vec<(usize, String)> = vec![];
     for (bi, (old, new)) in before.iter().zip(&s.project.boards).enumerate() {
         for (o, n) in old.components.iter().zip(&new.components) {
-            if pads(&o.footprint) != pads(&n.footprint) || o.footprint.bodies != n.footprint.bodies {
+            let same = o.footprint.name == n.footprint.name && pads(&o.footprint) == pads(&n.footprint) && o.footprint.bodies == n.footprint.bodies
+                && super::libsync::same_graphics(&o.footprint, &n.footprint, o);
+            if !same {
                 updated.push((bi, n.designator.clone()));
             }
         }
@@ -560,5 +562,28 @@ mod tests {
         let r = s.run("pcb.tools.update_from_pcb_libraries", json!({})).unwrap();
         assert_eq!(r["updated"].as_array().unwrap().len(), 0, "{r}");
         assert!(s.run("pcb.tools.update_footprint_from_library", json!({})).unwrap_err().to_string().contains("select the parts"));
+    }
+
+    #[test]
+    fn a_graphics_only_update_is_counted_as_updated() {
+        let mut s = board();
+        let lib = s.library.parts.iter_mut().rev().find(|p| p.id == "RES-0603").unwrap();
+        let kind = coppercraft_model::pcb::Kind::Text(coppercraft_model::pcb::Text {
+            layer: coppercraft_model::pcb::Layer::TopOverlay,
+            at: coppercraft_model::geom::pt(0, 0),
+            text: "FID".into(),
+            height: 800_000,
+            width: None,
+            stroke: 120_000,
+            angle: 0.0,
+            mirror: false,
+            font: Default::default(),
+            text_box: None,
+        });
+        lib.footprint.items.push(coppercraft_model::pcb::Item { id: coppercraft_model::Id(9999), origin: None, net: None, kind });
+        let r = s.run("pcb.tools.update_footprint_from_library", json!({"designators": ["R5"]})).unwrap();
+        assert_eq!((&r["updated"], &r["unchanged"], &r["changes"][0]["graphics_changed"]), (&json!(["R5"]), &json!(0), &json!(true)), "{r}");
+        let c = s.project.boards[0].components.iter().find(|c| c.designator == "R5").unwrap();
+        assert!(c.footprint.items.iter().any(|i| matches!(&i.kind, coppercraft_model::pcb::Kind::Text(t) if t.text == "FID")), "the new text is on the board");
     }
 }
