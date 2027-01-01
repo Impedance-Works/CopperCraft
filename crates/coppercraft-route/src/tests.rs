@@ -439,6 +439,22 @@ fn a_footprint_keepout_with_the_id_of_a_board_keepout_keeps_everything_out() {
     assert!(!prop.reached && prop.blocked == vec![ItemRef::Part { designator: "U1".into(), id }], "{prop:?}");
 }
 
+/// Copies of one footprint keep its item ids, and so the kinds recorded for their keepout.
+#[test]
+fn copies_of_a_footprint_keepout_keep_its_kinds() {
+    use coppercraft_model::pcb::{Component, Footprint, KeepOutKinds, KeptOut};
+    let keepout = |id| Item { id, origin: None, net: None, kind: Kind::Region { layer: Layer::Copper(0), polygon: coppercraft_geom::Polygon::new(square(p(15.0, 10.0), 1.5)), kind: coppercraft_model::pcb::RegionKind::KeepOut } };
+    let mut b = board();
+    let id = Id(next_id(&b));
+    let footprint = Footprint { name: "MOD".into(), items: vec![keepout(id)], ..Default::default() };
+    for (i, designator) in ["U1", "U2"].into_iter().enumerate() {
+        b.components.push(Component { id: Id(id.0 + 1 + i as u64), origin: None, designator: designator.into(), placement: Default::default(), footprint: footprint.clone(), params: vec![], unique_id: String::new(), locked: false, part: String::new() }.into());
+    }
+    b.keepout_kinds = vec![KeepOutKinds { id, kinds: vec![KeptOut::Via] }];
+    let prop = route(&b, Mode::Stop).move_to(p(25.0, 10.0));
+    assert!(prop.reached && prop.tracks.len() == 1, "a keepout for vias only lets tracks through: {prop:?}");
+}
+
 /// Everything drawn on the KeepOut layer keeps tracks as far off as the rule check asks.
 #[test]
 fn shapes_on_the_keepout_layer_are_obstacles() {

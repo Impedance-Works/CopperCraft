@@ -1347,17 +1347,28 @@ impl Board {
 
     /// The kinds of object the keepout `id` keeps out; none for one that keeps out everything.
     /// A placed footprint keeps its library's item ids, so two keepouts can have one id: which of
-    /// them the kinds were read for is not known then, and both keep out everything.
+    /// them the kinds were read for is not known then, and both keep out everything. Copies of one
+    /// footprint item are the same keepout, and all keep out the kinds read for it.
     pub fn kept_out(&self, id: Id) -> Option<&[KeptOut]> {
         let kinds = &self.keepout_kinds.iter().find(|k| k.id == id)?.kinds;
-        let parts = self.components.iter().flat_map(|c| &c.footprint.items);
         let keepout = |i: &&Item| i.id == id && match &i.kind {
             Kind::Region { kind: RegionKind::KeepOut, .. } => true,
             Kind::Track { layer, .. } | Kind::Arc { layer, .. } | Kind::Fill { layer, .. } | Kind::Region { layer, .. } => *layer == Layer::KeepOut,
             Kind::Pour(p) => p.layer == Layer::KeepOut,
             _ => false,
         };
-        (self.items.iter().map(|i| &**i).chain(parts).filter(keepout).take(2).count() < 2).then_some(kinds)
+        let free = self.items.iter().map(|i| &**i).filter(|i| keepout(i)).count();
+        let parts: Vec<(usize, usize, &Item)> = self.components.iter().enumerate().flat_map(|(c, comp)| {
+            comp.footprint.items.iter().enumerate().filter(|(_, i)| keepout(i)).map(move |(k, i)| (c, k, i))
+        }).collect();
+        if free > 1 || (free == 1 && !parts.is_empty()) {
+            return None;
+        }
+        let same = match parts.first() {
+            None => true,
+            Some(&(c0, k0, i0)) => parts.iter().all(|&(c, k, i)| k == k0 && i.kind == i0.kind && self.components[c].footprint.name == self.components[c0].footprint.name),
+        };
+        same.then_some(kinds)
     }
 
     /// Whether the keepout `id` keeps out an object of `kind`.
