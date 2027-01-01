@@ -266,7 +266,9 @@ cmd!(SCH_COMPONENT_FILL_MPNS, "sch.component.fill_mpns", "Fill in MPNs", "Fill i
             }
             None => super::replace::components(s).map(|(si, id, _)| (si, id)).collect(),
         };
-        let mut groups: Vec<(String, String, Vec<(usize, u64)>)> = vec![];
+        // A key, the designator and the units of each part.
+        type Group = (String, String, Vec<(usize, u64)>);
+        let mut groups: Vec<Group> = vec![];
         for (si, id) in items {
             let Some(item) = s.project.sheets.get(si).and_then(|sh| sh.items.iter().find(|it| it.id.0 == id)) else { continue };
             let sch::Kind::Component(c) = &item.kind else { continue };
