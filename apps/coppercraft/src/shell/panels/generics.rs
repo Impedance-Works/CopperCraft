@@ -2,6 +2,7 @@
 //! pinout chosen under the list, and what was used last.
 
 use crate::shell::{Shell, panel_rows, part_rows, prop_rows as rows};
+use super::generic_props::menu_line;
 use super::components::{Do, Line, Listing, about, picture, source, symbol, trust};
 use super::library::fit;
 use crate::shell::eco::view::bold;
@@ -54,7 +55,7 @@ fn packages<'a>(g: &'a Generic) -> Vec<(&'a str, Vec<&'a Choice>)> {
 }
 
 /// The package names under a generic's row, each cut at its first bracket or comma and without
-/// repeats.
+/// repeats. Three or more chip sizes in a row read "0201 to 2512".
 fn package_words(g: &Generic) -> String {
     let mut short: Vec<&str> = vec![];
     for (name, _) in packages(g) {
@@ -62,6 +63,11 @@ fn package_words(g: &Generic) -> String {
         if !word.is_empty() && !short.contains(&word) {
             short.push(word);
         }
+    }
+    let chips = short.iter().take_while(|w| w.len() == 4 && w.bytes().all(|b| b.is_ascii_digit())).count();
+    let range = (chips > 2).then(|| format!("{} to {}", short[0], short[chips - 1]));
+    if let Some(range) = &range {
+        short.splice(..chips, [range.as_str()]);
     }
     short.join(", ")
 }
@@ -327,11 +333,13 @@ fn pinout_menu(ui: &mut Ui, width: f32, now: Option<&str>, choices: &[&Choice]) 
     let text = now.unwrap_or("Choose a pinout");
     rows::dropdown_ink(ui, width, text, ink, |ui| {
         for c in choices {
-            let r = ui.selectable_label(now == Some(c.pinout.as_str()), c.pinout.as_str());
-            let r = if c.source.is_empty() { r } else { r.on_hover_text(c.source.as_str()) };
-            if r.clicked() {
+            if menu_line(ui, now == Some(c.pinout.as_str()), &c.pinout, &c.source).clicked() {
                 picked = Some(c.pinout.clone());
             }
+        }
+        ui.separator();
+        if ui.selectable_label(false, egui::RichText::new("Choose later").weak()).on_hover_text("Place the symbol now with no footprint, and choose before the board").clicked() {
+            picked = Some(String::new());
         }
     });
     picked

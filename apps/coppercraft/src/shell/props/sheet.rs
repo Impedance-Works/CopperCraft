@@ -53,7 +53,8 @@ impl Shell {
         v.under = format!("On sheet {}", on.name);
         if let sch::Kind::Component(c) = &item.kind {
             let unit = if c.part_count > 1 { format!(", part {} of {}", c.part, c.part_count) } else { String::new() };
-            (v.title, v.under) = (c.designator.clone(), format!("{}, on sheet {}{unit}", c.design_item_id(), on.name));
+            let generic = coppercraft_parts::generics::of_part(c.design_item_id()).map(|(g, _)| g.name.as_str());
+            (v.title, v.under) = (c.designator.clone(), format!("{}, on sheet {}{unit}", generic.unwrap_or(c.design_item_id()), on.name));
             v.trust(coppercraft_model::param(&c.params, "Verified"));
             v.extra = Extra::Part { sheet, item };
         } else if self.covered(sheet).is_some() {

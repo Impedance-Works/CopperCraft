@@ -380,7 +380,12 @@ impl Shell {
                 format!("{} of {all} parts", found.total)
             };
             let about = if generic_scope {
-                if typed { "Best match first" } else { "By kind" }
+                // With parts of two sorts after the generics the count needs the whole line.
+                match typed {
+                    true if found.part_groups.iter().filter(|g| g.1 > 0).count() > 1 => "",
+                    true => "Best match first",
+                    false => "By kind",
+                }
             } else if typed {
                 ""
             } else if self.pn.lib_tree {
@@ -578,13 +583,15 @@ impl Shell {
         } else if typed.0 != part.id {
             *typed = (part.id.clone(), own.clone());
         }
-        if own.is_empty() && !passive(&part.prefix) {
+        if own.is_empty() && !passive(&part.prefix) && coppercraft_parts::generics::of_part(&part.id).is_none() {
             return;
         }
         let hint = match part.prefix.as_str() {
             "C" => "Such as 100n",
             "L" => "Such as 10u",
-            _ => "Such as 4k7",
+            "R" => "Such as 4k7",
+            "Q" => "Such as 2N7002",
+            _ => "Optional",
         };
         let changed = rows::row(ui, "Value", "The value it is placed with", |ui| {
             let wide = ui.available_width();

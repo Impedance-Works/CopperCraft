@@ -299,9 +299,11 @@ fn make_plans(s: &Session, all: &[Target], generic: &'static Generic, package: &
                 value: param(&c.params, "Value").unwrap_or("").to_string(), package: pkg.clone(),
             }
         }).collect();
+        // A part placed with no value has its library id as the value: that follows the package.
+        let value = param(&first.params, "Value").map(|v| if v == first.lib_ref { part.id.clone() } else { v.to_string() });
         out.push(Plan {
             designator: t.designator.clone(), package: choice.package.clone(), pinout: choice.pinout.clone(), part_id: part.id,
-            value: param(&first.params, "Value").map(str::to_string), map, units,
+            value, map, units,
         });
     }
     Ok(out)

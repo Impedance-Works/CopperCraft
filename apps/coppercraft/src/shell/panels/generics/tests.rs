@@ -107,3 +107,18 @@ fn every_built_in_part_is_a_choice_a_hidden_value_or_a_manufacturer_part() {
     assert!(choices > 0 && hidden > 0 && manufacturer > 0);
     assert_eq!(choices + hidden + manufacturer, lib.parts.len());
 }
+
+#[test]
+fn a_row_of_chip_sizes_reads_as_a_range() {
+    assert_eq!(package_words(generics::by_name("Resistor").unwrap()), "0201 to 2512, Axial");
+    assert_eq!(package_words(generics::by_name("Inductor").unwrap()), "Power");
+}
+
+#[test]
+fn choosing_later_takes_a_chosen_pinout_back() {
+    let (_ctx, mut s) = shell();
+    let npn = generics::by_name("NPN transistor").unwrap();
+    s.generic_pick_pinout(npn, "NPN-LATER", "1 E, 2 B, 3 C");
+    s.generic_pick_pinout(npn, "SOT23-NPN-EBC", "");
+    assert_eq!(chosen_id(&s.session, &s.pn.generic, npn).as_deref(), Some("NPN-LATER"));
+}

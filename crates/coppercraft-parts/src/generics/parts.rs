@@ -80,7 +80,8 @@ fn duals(v: &mut Vec<Part>) {
 }
 
 /// The parts to place when the pinout is left for later: a symbol whose pins are numbered by what
-/// they do, and no footprint, so it cannot go on a board.
+/// they do, and no footprint, so it cannot go on a board. The value is the generic's name, which
+/// still reads well once a pinout is chosen.
 pub fn later() -> &'static [Part] {
     static PARTS: std::sync::OnceLock<Vec<Part>> = std::sync::OnceLock::new();
     PARTS.get_or_init(later_parts)
@@ -89,7 +90,7 @@ pub fn later() -> &'static [Part] {
 fn later_parts() -> Vec<Part> {
     let part = |id: &str, prefix: &str, what: &str, mut symbol: Symbol| {
         symbol.pins.iter_mut().for_each(|p| p.hide_number = true);
-        ic(id, prefix, &format!("{what}, pinout not chosen yet"), symbol, Footprint::default())
+        crate::generate::part(id, prefix, &format!("{what}, pinout not chosen yet"), what, symbol, Footprint::default())
     };
     let regulator = |id: &str, what: &str, pins: &[&str]| part(id, "U", what, ic_symbol(&pins.iter().map(|p| (*p, *p, side(p))).collect::<Vec<_>>()));
     let mut v = vec![

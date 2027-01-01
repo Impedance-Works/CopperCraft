@@ -211,3 +211,17 @@ fn a_connected_pin_is_never_put_on_another_function() {
     assert!(e.contains("named G") && e.contains("sch.component.replace"), "{e}");
     assert!(s.project == before);
 }
+
+#[test]
+fn a_value_that_was_only_the_library_id_follows_the_package() {
+    let pinouts = npn_pinouts();
+    let mut s = coppercraft_engine::session();
+    run(&mut s, "sch.sheet.add", json!({"name": "Main"}));
+    for (d, id) in [("Q1", pinouts[0].0.as_str()), ("Q2", "NPN-LATER")] {
+        run(&mut s, "sch.place.part", json!({"sheet": 0, "part": id, "at": [if d == "Q1" { "2000mil" } else { "4000mil" }, "4000mil"], "designator": d}));
+    }
+    run(&mut s, "sch.component.set_package", json!({"designators": ["Q1", "Q2"], "package": "SOT-23", "pinout": pinouts[1].1}));
+    let value = |d: &str| coppercraft_model::param(&part(&s, d).params, "Value").map(str::to_string);
+    assert_eq!(value("Q1").as_deref(), Some(pinouts[1].0.as_str()));
+    assert_eq!(value("Q2").as_deref(), Some("NPN transistor"));
+}

@@ -187,12 +187,27 @@ pub(in crate::shell) fn choice_row(ui: &mut Ui, label: &str, tip: &str, shown: &
     out
 }
 
+/// A pinout's source in a few words for its menu line: `onsemi style 21`, `TI LM1117`.
+fn short_source(source: &str) -> String {
+    let company = source.split(' ').next().unwrap_or("");
+    match source.rsplit_once(", ") {
+        Some((_, style)) if style.starts_with("style ") => format!("{company} {style}"),
+        _ => source.split(',').next().unwrap_or("").to_string(),
+    }
+}
+
+/// A line of a package or pinout menu, with where a pinout comes from at its right.
+pub(in crate::shell) fn menu_line(ui: &mut Ui, on: bool, name: &str, source: &str) -> egui::Response {
+    if source.is_empty() {
+        return ui.selectable_label(on, name);
+    }
+    ui.add(egui::Button::selectable(on, name).shortcut_text(egui::RichText::new(short_source(source)).weak())).on_hover_text(source)
+}
+
 fn options(ui: &mut Ui, list: &[(String, Value)], tips: Option<&[String]>, shown: &str, out: &mut Option<Value>) {
     for (i, (name, value)) in list.iter().enumerate() {
         let tip = tips.and_then(|t| t.get(i)).map_or("", String::as_str);
-        let r = ui.selectable_label(name == shown, name);
-        let r = if tip.is_empty() { r } else { r.on_hover_text(tip) };
-        if r.clicked() && name != shown {
+        if menu_line(ui, name == shown, name, tip).clicked() && name != shown {
             *out = Some(value.clone());
         }
     }
