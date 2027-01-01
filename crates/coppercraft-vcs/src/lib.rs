@@ -162,11 +162,6 @@ pub struct Repo {
 
 /// Make `dir` a repository (if it is not one already) with a `.gitignore` for outputs.
 pub fn init(dir: &Path) -> Result<Repo> {
-    init_with_driver(dir).map(|(repo, _)| repo)
-}
-
-/// Like [`init`], and whether the merge driver command was written.
-pub fn init_with_driver(dir: &Path) -> Result<(Repo, bool)> {
     std::fs::create_dir_all(dir)?;
     if !dir.join(".git").exists() {
         gix::init(dir).map_err(git)?;
@@ -176,8 +171,8 @@ pub fn init_with_driver(dir: &Path) -> Result<(Repo, bool)> {
         std::fs::write(&ignore, GITIGNORE)?;
     }
     let repo = open(dir)?;
-    let wrote = repo.install_merge_driver()?;
-    Ok((repo, wrote))
+    repo.install_merge_driver()?;
+    Ok(repo)
 }
 
 /// The shell command git runs to merge a Coppercraft file. Falls back to git's own line merge

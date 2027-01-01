@@ -17,17 +17,15 @@ impl Shell {
             Some(path) if kind.folder.is_empty() => Some(prefs::output_dir(path)),
             path => outjob_doc::project_dir(path).map(|d| d.join(kind.folder)),
         });
-        self.export_begin(kind, params, folder);
-    }
-
-    /// Open the export window with `folder` already chosen, not the last folder of `kind`.
-    pub(super) fn export_open_into(&mut self, kind: &'static Kind, params: Value, folder: std::path::PathBuf) {
-        self.export_begin(kind, params, Some(folder));
-    }
-
-    fn export_begin(&mut self, kind: &'static Kind, params: Value, folder: Option<std::path::PathBuf>) {
         let project = self.project_file();
         self.export = Some(ExportWindow::open(kind, project, folder, params));
+        self.export_look();
+    }
+
+    /// Open the export window for the Gerber X2 menu, into `folder`.
+    pub(super) fn export_open_x2(&mut self, kind: &'static Kind, params: Value, folder: std::path::PathBuf) {
+        let project = self.project_file();
+        self.export = Some(ExportWindow { x2: true, ..ExportWindow::open(kind, project, Some(folder), params) });
         self.export_look();
     }
 
@@ -45,7 +43,7 @@ impl Shell {
     }
 
     fn export_remember(&mut self, kind: &Kind, folder: &Path) {
-        if self.export.as_ref().is_some_and(is_x2) {
+        if self.export.as_ref().is_some_and(|w| w.x2) {
             return;
         }
         if let Some(key) = self.export_key(kind)
@@ -190,7 +188,7 @@ impl Shell {
             Ok(v) => Ok(listing(v)),
             Err(e) => Err(failed(e)),
         };
-        let x2 = self.export.as_ref().is_some_and(is_x2);
+        let x2 = self.export.as_ref().is_some_and(|w| w.x2);
         let written = match &outcome {
             Ok(list) if x2 && !list.warnings.iter().any(|w| super::msgs::short_warning(w).is_some()) => Some((list.files.len(), list.warnings.len())),
             _ => None,
@@ -223,11 +221,6 @@ impl Shell {
             self.notice_action(line);
         }
     }
-}
-
-/// Whether this export is the Gerber X2 menu's, which goes to the project's output folder and says so.
-fn is_x2(win: &ExportWindow) -> bool {
-    win.params.get("x2").and_then(Value::as_bool).unwrap_or(false)
 }
 
 /// What the window shows for an export that was refused: the question, if it can be written all the same.
