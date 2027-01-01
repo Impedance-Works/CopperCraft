@@ -125,7 +125,7 @@ fn say(bill: &Bill, kind: &str, parts: &[String], changed: bool) -> Option<Said>
     let has = |one: &str, many: &str| format!("{} {}.", named(&parts), if parts.len() == 1 { one } else { many });
     let text = match kind {
         "no_supplier_number" => has("has no supplier part number", "have no supplier part number"),
-        "no_part_number" => has("has no part number", "have no part number"),
+        "no_part_number" => has("has no MPN", "have no MPN"),
         "not_on_board" => has("is in the schematic but not on the board", "are in the schematic but not on the board"),
         "not_in_schematic" => has("is on the board but not in the schematic", "are on the board but not in the schematic"),
         _ => {
@@ -296,7 +296,7 @@ impl Shell {
             }
             ui.label("View");
             egui::ComboBox::from_id_salt("bom_view").selected_text(if self.bom.flat { "Flat" } else { "Base" }).width(90.0).show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.bom.flat, false, "Base").on_hover_text("One line for each part number");
+                ui.selectable_value(&mut self.bom.flat, false, "Base").on_hover_text("One line for each MPN");
                 ui.selectable_value(&mut self.bom.flat, true, "Flat").on_hover_text("One line for each part");
                 ui.separator();
                 if ui.button("Columns...").clicked() {

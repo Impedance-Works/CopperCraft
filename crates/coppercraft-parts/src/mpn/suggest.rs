@@ -21,15 +21,15 @@ pub struct Suggestion {
 /// `part` is as it stands on the sheet, so a footprint or pinout changed there counts. A transistor
 /// has a number only when its value names it: a pinout alone says nothing about which one to order.
 pub fn decided(part: &Part, value: &str) -> Result<(&'static str, String), &'static str> {
-    const UNKNOWN: &str = "no MPN is known for its value and package";
+    const UNKNOWN: &str = "no MPN is known for the value and package";
     let value = value.trim();
     let starter = crate::starter().iter().find(|p| p.id.eq_ignore_ascii_case(&part.id)).ok_or(UNKNOWN)?;
-    let (manufacturer, mpn) = mpn_for(&starter.id, value).ok_or(if value.is_empty() { "it has no value to go by" } else { UNKNOWN })?;
+    let (manufacturer, mpn) = mpn_for(&starter.id, value).ok_or(if value.is_empty() { "there is no value to go by" } else { UNKNOWN })?;
     if !same_package(part, starter) || pins(part) != pins(starter) {
-        return Err("its footprint or pinout is not the one the known MPN has");
+        return Err("the footprint or pinout is not the one the known MPN has");
     }
     if starter.category() == "Transistor" && !names(value, &mpn) {
-        return Err("pick its MPN by hand: several transistors share this package and pinout");
+        return Err("pick the MPN by hand: several transistors share this package and pinout");
     }
     Ok((manufacturer, mpn))
 }

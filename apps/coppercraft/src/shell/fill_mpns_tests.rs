@@ -48,7 +48,7 @@ fn opening_and_cancelling_the_dialog_changes_nothing() {
     assert_eq!((s.session.edits, s.session.undo.len()), (edits, undo), "preview changes nothing");
     let (designators, filled, left, mpn) = {
         let p = s.fill_mpns.preview.as_ref().expect("the dialog opened");
-        (p.designators.clone(), p.filled.len(), p.left.iter().any(|l| l.designators.iter().any(|d| d == "R2") && l.why.contains("already has an MPN")), p.filled.first().map(|f| f.mpn.clone()).unwrap_or_default())
+        (p.designators.clone(), p.filled.len(), p.left.iter().any(|l| l.designators.iter().any(|d| d == "R2") && l.why.contains("already set")), p.filled.first().map(|f| f.mpn.clone()).unwrap_or_default())
     };
     assert_eq!(designators, vec!["R1".to_string()]);
     assert_eq!(filled, 1);

@@ -218,13 +218,13 @@ cmd!(SCH_COMPONENT_SET_MPN, "sch.component.set_mpn", "Set MPN", "Set the MPN (ma
 /// The number to fill in for a placed part, given all its units, or why it is left as it is.
 fn number_for(units: &[&sch::Component], part: &Part, value: &str) -> std::result::Result<Auto, &'static str> {
     if units.iter().any(|c| order_value(&c.params, "MPN").is_some()) {
-        return Err("it already has an MPN");
+        return Err("an MPN is already set");
     }
     if units.iter().any(|c| coppercraft_outjob::is_dnp(&c.params)) {
         return Err("marked do not fit (DNP)");
     }
     if units.iter().any(|c| !c.attrs.kind.in_bom()) {
-        return Err("its Type keeps it out of the BOM");
+        return Err("the Type says not in the BOM");
     }
     mpn::decided(part, value).map(Auto::from)
 }

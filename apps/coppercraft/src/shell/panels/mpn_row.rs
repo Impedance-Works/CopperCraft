@@ -6,6 +6,7 @@ use crate::shell::Shell;
 use coppercraft_engine::Sel;
 use coppercraft_model::sch;
 use egui::{Response, Ui};
+use solidcraft_theme::Tokens;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -38,7 +39,8 @@ pub(in crate::shell) fn finish_sheet(shell: &mut Shell, v: &mut crate::shell::pr
 }
 
 fn menu_button(ui: &mut Ui) -> Response {
-    let r = rows::button(ui, "  ", 13.0);
+    let edge = egui::Stroke::new(1.0, Tokens::get().control_border);
+    let r = ui.add(egui::Button::new("").fill(egui::Color32::TRANSPARENT).stroke(edge).corner_radius(6).min_size(egui::Vec2::splat(rows::CONTROL)));
     rows::chevron(ui, r.rect.center(), true, ui.visuals().text_color());
     r.on_hover_text("MPNs that fit this value and package")
 }
@@ -97,7 +99,8 @@ pub(in crate::shell) fn row(ui: &mut Ui, id: &str, label: &str, tip: &str, f: &F
     rows::row(ui, label, tip, |ui| {
         let mut out = None;
         let show_menu = lists.mpns.is_some();
-        let width = (ui.available_width() - if show_menu { 40.0 } else { 0.0 }).max(60.0);
+        let button = if show_menu { rows::CONTROL + ui.spacing().item_spacing.x } else { 0.0 };
+        let width = (ui.available_width() - button).max(60.0);
         let (value, hint) = if f.now == MIXED {
             ("", "Various")
         } else if f.now.trim().is_empty() {
