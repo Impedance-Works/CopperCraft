@@ -496,7 +496,8 @@ impl Session {
     /// of an older project do: they then follow it when it moves to another commit.
     pub fn record_library_source(&mut self, name: &str) {
         let used: std::collections::HashSet<String> = self.pinned.iter().filter(|(_, (from, _))| from == name).map(|(id, _)| id.clone()).collect();
-        self.record_source(name, |c| c.attrs.library.is_empty() && used.contains(&c.lib_ref));
+        let uses = |id: &str| used.iter().any(|u| u.eq_ignore_ascii_case(id));
+        self.record_source(name, move |c| c.attrs.library.is_empty() && (uses(&c.lib_ref) || footprints::chosen_id(c).is_some_and(|f| uses(f))));
     }
 
     fn record_source(&mut self, source: &str, which: impl Fn(&coppercraft_model::sch::Component) -> bool) {
