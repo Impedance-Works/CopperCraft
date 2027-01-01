@@ -28,9 +28,12 @@ impl W {
             let part = if p.part == 0 && !multi { unit } else { p.part };
             let (at, length) = self.ends.pin(f.p(p.at), f.p(p.hot()), super::super::ends::way(conglom));
             let mut r = R::new(T::Pin).owner(Some((me, part))).s("FORMALTYPE", 1).int("ELECTRICAL", electrical as i64).s("PINCONGLOMERATE", conglom).steps("PINLENGTH", length).steps("LOCATION.X", at.0).steps("LOCATION.Y", at.1).text("NAME", &p.name).text("DESIGNATOR", &p.number);
-            for (size, conglom, id) in [(p.number_size, "PINDESIGNATOR_POSITIONCONGLOMERATE", "DESIGNATOR_CUSTOMFONTID"), (p.name_size, "PINNAME_POSITIONCONGLOMERATE", "NAME_CUSTOMFONTID")] {
-                if size > 0 {
-                    let font = self.font(size);
+            for (size, face, conglom, id) in [
+                (p.number_size, p.number_font.as_ref(), "PINDESIGNATOR_POSITIONCONGLOMERATE", "DESIGNATOR_CUSTOMFONTID"),
+                (p.name_size, p.name_font.as_ref(), "PINNAME_POSITIONCONGLOMERATE", "NAME_CUSTOMFONTID"),
+            ] {
+                if size > 0 || face.is_some() {
+                    let font = self.pin_font(size, face);
                     r = r.int(conglom, 16).int(id, font);
                 }
             }
@@ -195,7 +198,7 @@ pub(super) fn schlib(parts: &[Part], places: &super::fit::Places, file: &str, re
             w.unit(0, &p.unit(u), u, true, &Frame(place(u)), "");
         }
         for pin in (1..=units).flat_map(|u| p.unit(u).pins) {
-            sized += usize::from(pin.number_size > 0 || pin.name_size > 0);
+            sized += usize::from(pin.number_size > 0 || pin.name_size > 0 || pin.number_font.is_some() || pin.name_font.is_some());
             power_out += usize::from(pin.electrical == PinType::PowerOutput);
         }
         let mut recs: Vec<Record> = w.recs.drain(1..).collect();
@@ -231,7 +234,7 @@ pub(super) fn schlib(parts: &[Part], places: &super::fit::Places, file: &str, re
     }
     for (n, what) in [
         (off_grid, "pins off the 10 mil grid were written as text records, which Altium may not read in a library"),
-        (sized, "pins lose the text size set for their name or number (a library pin record has no place for it)"),
+        (sized, "pins lose the text size or font set for their name or number (a library pin record has no place for it)"),
         (power_out, "power output pins are written as power pins (Altium has no power output type)"),
     ] {
         if n > 0 {

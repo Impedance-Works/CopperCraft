@@ -6,14 +6,14 @@
  a disabled output is skipped by outjob.run.
  The templates start with a Validation container (design rules, electrical rules, design check) and set
  `stop_on_validation_errors`: enabled checks run before generating other outputs, including when `only` selects a fabrication output or container. When a check fails, outjob.run writes the validation reports and names the failure.
- Run a single container with `"only": "Fabrication"` to make only its files; the checks still run.
+ Run a single container with `"only": "Fabrication"` to make only its files; the checks still run. An `only` that names no container or output is refused, naming the ones there.
  Change an output's settings with `outjob.output.set {"job": "JLCPCB.ccoutjob", "output": "Assembly/Pick and Place", "settings": {"units": "mil"}}`
  (only the values to change; a wrong name is refused with the names that output has).
  `pcb.component_links {"board": 0}` lists how each board part is tied to a schematic part (linked, board only, schematic only); `pcb.component_link.set {"component": "R7", "schematic": "R2"}` ties a board part to a schematic part by unique id (omit `schematic` to unlink).
  `outjob.setup {"kind": "gerber"}` (or `nc_drill`) finds the project's Gerber or NC Drill output, writing the project's default Export Set and adding the output when missing (so it writes files), and returns its `job`, `output` and current `settings` (the Gerber Setup and NC Drill Setup dialogs edit exactly these).
  Add an output with `outjob.output.add {"job": "JLCPCB.ccoutjob", "kind": "design_check"}` (kinds: gerber, nc_drill, gerber_job, fab_notes,
  fab_drawing_pdf, ipc2581, pick_and_place, assembly_pdf, schematic_pdf, step, bom, netlist, drc_report, erc_report, design_check; it joins the
- container of its group, or a new one named after the group). drc_report, erc_report and design_check write HTML check reports when the job runs.
+ container of its group (or one named after it), or a new one). drc_report, erc_report and design_check write HTML check reports when the job runs.
  `outjob.output.delete`, `outjob.output.rename {"name": ...}` and `outjob.output.move {"by": -1}` edit the list; `outjob.undo {"job": ...}`
  and `outjob.redo` step through the edits of one job file.
  Each output writes into one container (a folder, or one zip): `outjob.output.link {"job": ..., "output": "Assembly/Assembly Drawing", "container": "Docs"}`

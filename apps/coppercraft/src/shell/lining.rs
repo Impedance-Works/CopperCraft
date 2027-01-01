@@ -10,7 +10,7 @@ use super::{DocKind, Shell, prefs, viewcmds};
 use crate::view::{self, Nearby};
 use coppercraft_engine::line_up::{Corner, Guide, Hold, Rule};
 use coppercraft_engine::{Sel, commands, sch_snap};
-use coppercraft_model::geom::{Coord, Point, Rect};
+use coppercraft_model::geom::{Coord, Point, Rect, pt};
 use coppercraft_model::{Id, copper, pcb, sch};
 use egui::{Align2, Color32, FontId, Shape, Stroke, vec2};
 
@@ -111,6 +111,9 @@ impl Shell {
         if (self.opts.ctrl || self.dev.ctrl) && matches!(self.tool, Tool::Route { .. }) {
             return (raw, None, vec![]);
         }
+        if let Some((at, guide)) = self.straight_on(raw, grid) {
+            return (at, None, vec![guide]);
+        }
         let reach = if o.axes { self.lining.reach.min(o.axis_range) } else { 0 };
         let rule = |near| Rule { near, reach, grid, on_grid: false, pitch: false };
         let look = |at: Rect, pads: bool, net: Option<pcb::NetId>| if reach > 0 { self.board_near(index, b, at, &[], pads, net) } else { vec![] };
@@ -153,6 +156,45 @@ impl Shell {
         };
         let cache = self.pick_cache(index, b);
         cache.land_on(b, raw, 0, net, &on).or_else(|| cache.land_on(b, raw, reach, net, &on)).or_else(track).map(|at| (at, net))
+    }
+
+    /// A magnet along the line of the last piece of the track being routed (Snap To Axes, off
+    /// with Ctrl): near it the end sits exactly on it, ahead, and the grid counts along it only.
+    fn straight_on(&self, raw: Point, grid: Coord) -> Option<(Point, Guide)> {
+        let l = self.live.as_ref().filter(|_| super::board_props::snap().axes && matches!(self.tool, Tool::Route { .. }))?;
+        let (from, way) = (l.route().anchor(), l.route().heading()?);
+        // A way within half a degree of 45 degree steps is that step; others need any angle.
+        let angle = (way.y as f64).atan2(way.x as f64).to_degrees();
+        let step = (angle / 45.0).round();
+        let exact = (angle - step * 45.0).abs() < 0.5;
+        let corner = l.route().corner();
+        let legal = match corner {
+            coppercraft_route::Corner::Any => true,
+            coppercraft_route::Corner::D90 | coppercraft_route::Corner::Arc90 => exact && step.rem_euclid(2.0) == 0.0,
+            _ => exact,
+        };
+        let angle = if exact { step * 45.0 } else { angle }.to_radians();
+        let (ux, uy) = (angle.cos(), angle.sin());
+        let along = |p: Point| (p.x - from.x) as f64 * ux + (p.y - from.y) as f64 * uy;
+        let away = |p: Point| ((p.x - from.x) as f64 * uy - (p.y - from.y) as f64 * ux).abs();
+        // It lets go a little further out than it catches, so the end does not flicker.
+        let on_now = along(l.end()) > 0.0 && away(l.end()) < 2.0;
+        let reach = if on_now { self.lining.reach } else { self.lining.reach * 3 / 4 };
+        if !legal || away(raw) > reach as f64 || along(raw) <= 0.0 {
+            return None;
+        }
+        let t = along(raw);
+        let near = sch_snap::snap(from + pt((ux * t).round() as Coord, (uy * t).round() as Coord), grid);
+        let at = match (exact, step.rem_euclid(4.0) as u8) {
+            (true, 0) => pt(near.x, from.y),
+            (true, 2) => pt(from.x, near.y),
+            (true, _) => pt(near.x, from.y + (near.x - from.x) * if ux * uy > 0.0 { 1 } else { -1 }),
+            (false, _) => {
+                let t = (t / grid as f64).round() * grid as f64;
+                from + pt((ux * t).round() as Coord, (uy * t).round() as Coord)
+            }
+        };
+        (along(at) > 0.0).then_some((at, Guide { a: from, b: at, gap: None }))
     }
 
     /// The copper a click of the routing tool would start or end on, for its marker.

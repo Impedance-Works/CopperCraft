@@ -257,8 +257,8 @@ impl Shell {
                 if rebuilt || first {
                     sync_layers(layers, layer, view::board_layers(board, &cache.used_layers()), board.stack.copper_count());
                 }
-                if let Some(o) = board.options.as_ref().filter(|_| first) {
-                    super::hide_layers(layers, &o.hidden_layers);
+                if first {
+                    super::hide_layers(layers, &self.layer_views.hidden(board));
                 }
                 super::recolor_layers(p.ctx(), layers, board.stack.copper_count());
                 let looks = panels::layer_looks(layers, *layer, show);

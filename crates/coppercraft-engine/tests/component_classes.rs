@@ -348,3 +348,17 @@ fn arrange_by_sheet_refuses_to_take_over_a_class_made_by_hand() {
     assert!(e.contains(&format!("two sheets would share the room and component class {}", rooms[1])) && e.contains("\"rename\""), "{e}");
     assert!(s.project == before, "a refused command changed the project");
 }
+
+#[test]
+fn a_component_class_rename_moves_rule_scopes_and_undo_puts_them_back() {
+    let mut s = led_board();
+    let d = s.project.boards[0].components[0].designator.clone();
+    s.run("pcb.component_class.set", json!({"name": "Grp", "components": [d]})).unwrap();
+    s.run("rules.set", json!({"name": "GrpGap", "kind": "Clearance", "scope1": "InComponentClass('Grp')", "scope2": "All", "values": {"GAP": "0.2mm"}})).unwrap();
+    s.run("pcb.component_class.set", json!({"name": "Grp", "rename": "Supply"})).unwrap();
+    let scope = |s: &Session| s.project.boards[0].rules.iter().find(|r| r.name() == "GrpGap").unwrap().scope1().to_string();
+    assert_eq!(scope(&s), "InComponentClass('Supply')");
+    s.undo();
+    assert!(s.project.boards[0].component_classes.iter().any(|c| c.name == "Grp"));
+    assert_eq!(scope(&s), "InComponentClass('Grp')");
+}

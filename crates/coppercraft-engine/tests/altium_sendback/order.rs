@@ -188,3 +188,97 @@ fn an_order_that_does_not_show_is_no_clash() {
     run(&mut s, RELOAD, json!({"keep": true}));
     assert!(super::rounds::labels(&s).contains(&"SCLK".into()));
 }
+
+/// Give the sheet a template with a filled title block, where Altium has it: before all that is
+/// drawn on the sheet.
+fn title_block(d: &mut SchDoc) {
+    let record = |all: &[(&str, &str)]| coppercraft_altium::sch::Record::new_text(all.iter().map(|(k, v)| (k.to_string(), v.as_bytes().to_vec())).collect());
+    for r in d.objects_mut() {
+        if let Some(o) = r.owner_index().filter(|o| *o > 0) {
+            r.set("OWNERINDEX", (o + 2).to_string());
+        }
+    }
+    let fill = [("RECORD", "14"), ("OWNERINDEX", "1"), ("OWNERPARTID", "-1"), ("LOCATION.X", "500"), ("LOCATION.Y", "500"), ("CORNER.X", "700"), ("CORNER.Y", "600"), ("AREACOLOR", "16777215"), ("ISSOLID", "T")];
+    d.header.records.splice(2..2, [record(&[("RECORD", "39"), ("OWNERPARTID", "-1"), ("FILENAME", "House.SchDot")]), record(&fill)]);
+}
+
+/// What lies on the title block, and under it, of the texts and the fill at 5000.
+fn on_the_block(s: &Session) -> (Vec<String>, Vec<String>) {
+    let items = &s.project.sheets[0].items;
+    let block = items.iter().position(|i| left(&i.kind) == Some(5000)).unwrap();
+    let texts = |all: &[coppercraft_model::Shared<sch::Item>]| all.iter().filter_map(|i| if let sch::Kind::Text(t) = &i.kind { Some(t.text.clone()) } else { None }).collect();
+    (texts(&items[block..]), texts(&items[..block]))
+}
+
+fn write_on_the_block(s: &mut Session, text: &str) {
+    run(s, "sch.place.text", json!({"sheet": 0, "at": ["5500mil", "5500mil"], "text": text}));
+}
+
+/// A sheet whose title block is filled, and a text on it that is in Altium's file.
+fn with_block(name: &str) -> PathBuf {
+    with_block_under(name, &["There"])
+}
+
+fn with_block_under(name: &str, texts: &[&str]) -> PathBuf {
+    let (mut s, dir) = drawn(name);
+    texts.iter().for_each(|t| write_on_the_block(&mut s, t));
+    imported(&mut s, &dir);
+    in_altium(&dir, title_block);
+    dir
+}
+
+#[test]
+fn a_text_placed_on_a_title_block_comes_back_on_it() {
+    let dir = with_block("order-block");
+    let mut s = opened(&dir);
+    assert_eq!(on_the_block(&s), (vec!["There".into()], vec![]));
+    write_on_the_block(&mut s, "Here");
+    let (back, said) = sent_back(&mut s, &dir);
+    assert_eq!(on_the_block(&back), (vec!["There".into(), "Here".into()], vec![]));
+    assert!(!said.contains("drawn over"), "{said}");
+}
+
+/// An older import had the title block over what is drawn on the sheet. That is no edit of anybody.
+#[test]
+fn the_title_block_of_an_older_import_is_no_change() {
+    let dir = with_block("order-block-old");
+    let older = || {
+        let mut s = opened(&dir);
+        let sheet = &mut s.project.sheets[0];
+        sheet.imported = 5;
+        let k = sheet.items.iter().position(|i| left(&i.kind) == Some(5000)).unwrap();
+        let block = sheet.items.remove(k);
+        sheet.items.push(block);
+        write_on_the_block(&mut s, "Here");
+        assert_eq!(on_the_block(&s), (vec!["Here".into()], vec!["There".into()]));
+        s
+    };
+    let (back, said) = sent_back(&mut older(), &dir);
+    assert!(!said.contains("drawn over"), "{said}");
+    assert_eq!(on_the_block(&back).1, [""; 0]);
+    let mut s = older();
+    in_altium(&dir, |d| super::rounds::relabel(d, "SCK", "SCLK"));
+    let r = run(&mut s, "project.altium_changes", json!({}));
+    assert_eq!((&r["here"], &r["theirs"]), (&json!(["text \"Here\" added on Main"]), &json!(["net label SCK renamed to SCLK"])), "{r}");
+    run(&mut s, RELOAD, json!({"keep": true}));
+    assert_eq!(on_the_block(&s), (vec!["There".into(), "Here".into()], vec![]));
+    let said = send(&mut s, &dir);
+    assert!(!said.contains("drawn over"), "{said}");
+}
+
+/// In an older import, one text was brought over the title block and another was left under it.
+#[test]
+fn an_order_given_around_the_title_block_of_an_older_import_is_kept() {
+    let dir = with_block_under("order-block-moved", &["Up", "Down"]);
+    let mut s = opened(&dir);
+    let sheet = &mut s.project.sheets[0];
+    sheet.imported = 5;
+    for what in ["block", "Up"] {
+        let k = sheet.items.iter().position(|i| if what == "Up" { matches!(&i.kind, sch::Kind::Text(t) if t.text == "Up") } else { left(&i.kind) == Some(5000) }).unwrap();
+        let it = sheet.items.remove(k);
+        sheet.items.push(it);
+    }
+    in_altium(&dir, |d| super::rounds::relabel(d, "SCK", "SCLK"));
+    run(&mut s, RELOAD, json!({"keep": true}));
+    assert_eq!(on_the_block(&s), (vec!["Up".into()], vec!["Down".into()]));
+}

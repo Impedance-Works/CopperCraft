@@ -2,7 +2,7 @@
 //! paste onto one layer), and the circular form of Paste Array.
 
 use super::board::{LayerArg, layer, move_text};
-use super::edit2::{Clip, insert, onto_stack, pasted, rename};
+use super::edit2::{Clip, insert, onto_stack, pasted, rename, shift};
 use super::{P, transform};
 use crate::{Command, Error, Result, Sel, Session, params};
 use coppercraft_model::geom::Point;
@@ -44,23 +44,6 @@ cmd!(PASTE_SPECIAL, "edit.paste_special", "Paste Special", "Paste a clipboard fr
             let b = s.project.boards.get(target).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {target}")))?;
             onto_stack(&mut clip, b, a.layer.is_some())?;
         }
-        if let Some(l) = &a.layer {
-            let b = s.project.boards.get(target).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {target}")))?;
-            let l = layer(b, l)?;
-            let last = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);
-            let was_last = from.map_or(last, pcb::Layer::Copper);
-            for i in &mut clip.board_items {
-                let copper = i.net.is_some() || matches!(i.kind, pcb::Kind::Pour(_));
-                if copper && !l.is_copper() {
-                    return Err(Error::Refused(format!("the clipboard has copper on a net and {} is not copper: paste onto a copper layer, or set keep_nets false", l.word())));
-                }
-                if let pcb::Kind::Text(t) = &mut i.kind {
-                    move_text(t, l, was_last, last, true);
-                } else if let Some(at) = on_layer(&mut i.kind) {
-                    *at = l;
-                }
-            }
-        }
         if !a.keep_nets {
             for i in clip.board_items.iter_mut().chain(clip.components.iter_mut().flat_map(|c| &mut c.footprint.items)) {
                 i.each_net(|net| *net = None);
@@ -69,8 +52,27 @@ cmd!(PASTE_SPECIAL, "edit.paste_special", "Paste Special", "Paste a clipboard fr
                 }
             }
         }
+        if let Some(l) = &a.layer {
+            let b = s.project.boards.get(target).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {target}")))?;
+            let l = layer(b, l)?;
+            let last = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);
+            let was_last = from.map_or(last, pcb::Layer::Copper);
+            for i in &mut clip.board_items {
+                let pour = matches!(i.kind, pcb::Kind::Pour(_));
+                if (i.net.is_some() || pour) && !l.is_copper() {
+                    let what = if pour { "a pour" } else { "copper on a net" };
+                    let fix = if pour { "paste onto a copper layer" } else { "paste onto a copper layer, or set keep_nets false" };
+                    return Err(Error::Refused(format!("the clipboard has {what} and {} is not copper: {fix}", l.word())));
+                }
+                if let pcb::Kind::Text(t) = &mut i.kind {
+                    move_text(t, l, was_last, last, true);
+                } else if let Some(at) = on_layer(&mut i.kind) {
+                    *at = l;
+                }
+            }
+        }
         let names = designators(&clip);
-        let delta = a.at.pt() - clip.at;
+        let delta = shift(a.at.pt(), clip.at)?;
         let before = s.project.clone();
         let (new, warning) = insert(s, clip, delta, target)?;
         if a.keep_designators {

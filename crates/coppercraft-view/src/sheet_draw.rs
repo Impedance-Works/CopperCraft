@@ -736,8 +736,9 @@ fn component_with(p: &egui::Painter, xf: &Xf, c: &sch::Component, labels: (sch::
     }
     // Visible parameters, each its own text as in Altium.
     let params = if SHOW_PARAMETERS.load(std::sync::atomic::Ordering::Relaxed) { coppercraft_model::params::component_params(c) } else { vec![] };
-    for (_, l) in params {
-        text_in(p, xf, &pins.face, l.at, &l.text, l.size, align(l.anchor), l.angle, rgb(PARAMETER));
+    for (name, l) in params {
+        let face = coppercraft_model::params::shown_font(c, &name, &pins.face);
+        text_in(p, xf, &face, l.at, &l.text, l.size, align(l.anchor), l.angle, rgb(PARAMETER));
     }
     if SHOW_HIDDEN_FIELDS.load(std::sync::atomic::Ordering::Relaxed) {
         // The parameters the part does not already draw, in grey under it.
