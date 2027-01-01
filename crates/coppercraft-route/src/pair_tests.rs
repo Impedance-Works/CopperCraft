@@ -626,3 +626,65 @@ fn shove_goes_as_far_with_arcs() {
 fn hug_push_goes_as_far_with_arcs() {
     goes_around_as_far_with_arcs(Mode::HugPush);
 }
+
+#[test]
+fn a_click_between_or_just_beside_the_first_pads_starts_the_pair() {
+    let b = board();
+    let on_pad = steer(&b, SteerOptions::default()).proposal().starts;
+    let between = InteractivePair::start(&b, &PairStart::At(p(3.0, 10.0)), None, SteerOptions::default()).expect("between the pads");
+    assert_eq!(between.proposal().starts, on_pad);
+    // Just outside a pad: as near as the screen tells, and the point it gives starts the pair.
+    let at = crate::pair_start_near(&b, p(2.55, 10.4), mm(0.2), &|_| true).expect("beside a pad");
+    let r = InteractivePair::start(&b, &PairStart::At(at), None, SteerOptions::default()).expect("start");
+    assert_eq!(r.proposal().starts, on_pad);
+    assert_eq!(crate::pair_start_near(&b, p(2.0, 10.4), mm(0.2), &|_| true), None, "a click well away is not a start");
+    assert_eq!(crate::pair_start_near(&b, p(3.0, 10.0), mm(0.2), &|_| false), None, "nothing on a hidden layer is a start");
+}
+
+#[test]
+fn a_click_between_the_last_pads_lands_both_tracks_as_the_preview_showed() {
+    let b = board();
+    let mut r = steer(&b, SteerOptions::default());
+    r.move_to(p(20.0, 10.0));
+    assert!(r.fix());
+    let shown = r.move_to(p(37.0, 10.0));
+    assert!(r.landing(), "the preview lands before the click: {shown:?}");
+    assert!(r.fix() && r.finished());
+    let done = applied(&b, &r.commit());
+    assert_clean(&done);
+    assert!(coppercraft_drc::ratsnest(&done).is_empty());
+}
+
+/// [`board`] with both tracks laid from the first pads to x = 10, `apart` between their centres.
+fn half_routed(apart: f64) -> Board {
+    let mut b = board();
+    for (net, from, to) in [(0, 10.4, 10.0 + apart / 2.0), (1, 9.6, 10.0 - apart / 2.0)] {
+        for (a, e) in [(p(3.0, from), p(4.0, from)), (p(4.0, from), p(4.0 + (from - to).abs(), to)), (p(4.0 + (from - to).abs(), to), p(10.0, to))] {
+            track(&mut b, net, a, e);
+        }
+    }
+    b
+}
+
+#[test]
+fn a_half_routed_pair_carries_on_at_the_width_and_gap_it_has() {
+    // 0.2 mm tracks with gaps closer than, as, and wider than the rules ask (0.254 mm).
+    for apart in [0.37, 0.45, 0.7] {
+        let b = half_routed(apart);
+        let tip = p(10.0, 10.0 + apart / 2.0);
+        let mut r = InteractivePair::start(&b, &PairStart::At(tip), None, SteerOptions::default()).expect("start");
+        assert_eq!(r.size(), (mm(0.2), mm(apart - 0.2)));
+        let c = r.move_to(p(20.0, 10.0));
+        assert!(c.reached, "apart {apart}: {c:?}");
+        assert_gap(&c);
+        assert!(r.fix());
+        // A gap the pair rule does not allow goes on as it was, and the check says so; nothing else is wrong.
+        let (said, other): (Vec<_>, Vec<_>) = breaks(&applied(&b, &r.commit())).into_iter().partition(|m| m.starts_with("DiffPairsRouting"));
+        assert_eq!(other, Vec::<String>::new(), "apart {apart}");
+        assert!(!said.is_empty(), "apart {apart}");
+    }
+    // Closer than the clearance: the reason, not a dead preview.
+    let b = half_routed(0.33);
+    let e = InteractivePair::start(&b, &PairStart::At(p(10.0, 10.165)), None, SteerOptions::default()).err().expect("refused");
+    assert!(e.contains("below the 0.15mm clearance"), "{e}");
+}

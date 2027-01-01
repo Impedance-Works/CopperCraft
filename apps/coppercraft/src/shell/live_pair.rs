@@ -163,8 +163,23 @@ impl Shell {
             if click != Click::Left {
                 return true;
             }
-            let Some((at, _, on)) = self.route_from(raw, tol) else { return true };
-            self.route_layer_current(on);
+            // On or just beside a pair's ends; else whatever copper a track would start on.
+            let Some(board) = self.board_index() else { return true };
+            let shown = |l| self.layers.iter().all(|x| x.id != l || x.visible);
+            let near = |shown: &dyn Fn(Layer) -> bool| coppercraft_route::pair_start_near(&self.session.project.boards[board], raw, tol, shown);
+            let (seen, any) = (near(&shown), near(&|_| true));
+            let at = match seen {
+                Some(at) => at,
+                None => {
+                    let Some((at, net, on)) = self.route_from(raw, tol) else { return true };
+                    if net.is_none() && any.is_some() {
+                        self.pair_refused("that pair's ends are on a hidden layer: show the layer first".into());
+                        return true;
+                    }
+                    self.route_layer_current(on);
+                    at
+                }
+            };
             self.pair_begin(at);
             return true;
         }

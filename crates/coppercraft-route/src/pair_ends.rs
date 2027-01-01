@@ -108,6 +108,49 @@ pub(crate) fn own_ends(board: &Board, r: &InteractiveRoute, pair: &Pair) -> Vec<
     out
 }
 
+/// Two ends this near are aimed at as one: a place between them is theirs.
+const BETWEEN: f64 = 3_000_000.0;
+
+/// The two ends of a pair that `p` is on, between, or within `slack` of, and how far off `p` is.
+pub(crate) fn near_ends(own: &[OwnEnd], p: Point, layer: Option<usize>, slack: f64) -> Option<(f64, Ends)> {
+    let near = own.iter().filter_map(|o| {
+        let (ends, on) = ends_at(own, o.at, layer, false).ok()?;
+        let [a, b] = ends;
+        let off = if a.distance(b) <= BETWEEN { crate::shove::closest(p, a, b).distance(p) } else { a.distance(p).min(b.distance(p)) };
+        (off <= o.reach + slack).then_some((off, (ends, on)))
+    });
+    near.min_by(|a, b| a.0.total_cmp(&b.0))
+}
+
+/// The pair with ends at or near `p`: the one whose copper is under `p`, else the nearest. Ends on
+/// a layer that is not `shown` do not count.
+pub(crate) fn near_pair(board: &Board, r: &InteractiveRoute, pairs: &[Pair], p: Point, layer: Option<usize>, slack: f64, shown: &dyn Fn(usize) -> bool) -> Option<(Pair, Ends)> {
+    let under = net_at(r, p, None, &HashSet::new());
+    let near = pairs.iter().filter_map(|pair| {
+        let mut own = own_ends(board, r, pair);
+        own.retain(|o| o.layer.is_none_or(shown));
+        let (off, ends) = near_ends(&own, p, layer, slack)?;
+        Some((!under.is_some_and(|n| n == pair.pos || n == pair.neg), off, pair, ends))
+    });
+    near.min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))).map(|(_, _, pair, ends)| (pair.clone(), ends))
+}
+
+/// The width and gap of the two tracks that stop at `ends`, where they run side by side at one
+/// width: a pair carried on from there keeps them.
+pub(crate) fn laid(board: &Board, pair: &Pair, ends: [Point; 2]) -> Option<(Coord, Coord)> {
+    let last = |net: NetId, end: Point| board.items.iter().find_map(|it| match &it.kind {
+        pcb::Kind::Track { a, b, width, .. } if it.net == Some(net) && a != b && (*a == end || *b == end) => Some((*width, if *a == end { *b } else { *a })),
+        _ => None,
+    });
+    let ((w, back), (other, from)) = (last(pair.pos, ends[0])?, last(pair.neg, ends[1])?);
+    let way = |a: Point, b: Point| ((b.x - a.x) as f64, (b.y - a.y) as f64);
+    let (u, v, across) = (way(back, ends[0]), way(from, ends[1]), way(ends[1], ends[0]));
+    let long = u.0.hypot(u.1);
+    let parallel = (u.0 * v.1 - u.1 * v.0).abs() <= 0.02 * long * v.0.hypot(v.1);
+    let gap = ((u.0 * across.1 - u.1 * across.0).abs() / long).round() as Coord - w;
+    (w == other && parallel && gap > 0 && gap <= 5 * w).then_some((w, gap))
+}
+
 /// Why a place is no start or finish for both tracks.
 #[derive(Debug)]
 pub(crate) enum Miss {

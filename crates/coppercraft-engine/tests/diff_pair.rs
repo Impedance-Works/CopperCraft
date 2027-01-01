@@ -197,6 +197,21 @@ fn refusals_name_the_problem_and_change_nothing() {
 }
 
 #[test]
+fn a_half_routed_pair_is_finished_at_the_width_and_gap_it_has() {
+    let mut s = session();
+    let r = s.run("pcb.route.diff_pair", json!({"from": "J1", "to_points": [["12mm", "10mm"]], "pair": "D"})).unwrap();
+    let end = r["ends"][0].clone();
+    let width = track_widths(&s)[0];
+    // The rule now asks for a wider gap than the tracks already there have.
+    s.run("rules.set", json!({"name": "DiffPairsRouting", "values": {"MINLIMIT": "0.2mm", "MOSTFREQGAP": "0.2mm", "MAXLIMIT": "0.2mm"}})).unwrap();
+    let r = s.run("pcb.route.diff_pair", json!({"from": end, "to_points": ["U1"], "pair": "D"})).unwrap();
+    assert_eq!(r["finished"], true, "{r}");
+    assert!(track_widths(&s).iter().all(|w| *w == width), "{:?}", track_widths(&s));
+    assert!(r["warnings"].to_string().contains("the gap must be at least"), "{r}");
+    assert!(routed(&s, "D+") && routed(&s, "D-"));
+}
+
+#[test]
 fn pairs_are_found_from_net_names() {
     let mut s = session();
     let b = &mut s.project.boards[0];
