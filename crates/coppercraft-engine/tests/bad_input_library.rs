@@ -106,6 +106,12 @@ fn part_set_validates_the_id_and_allows_its_own() {
     s.run("part.save", json!({"part": "R-1"})).unwrap();
     let r = s.run("part.set", json!({"part": "R-1", "id": "R-1", "value": "10k"})).unwrap();
     assert_eq!(r["part"], "R-1");
+    s.run("part.new", json!({"id": "R-2", "prefix": "R"})).unwrap();
+    for id in ["R-2", "r-2"] {
+        let e = s.run("part.set", json!({"part": "R-1", "id": id, "value": "22k"})).unwrap_err().to_string();
+        assert!(e.contains("already exists"), "{id}: {e}");
+    }
+    assert_eq!(s.run("part.get", json!({"part": "R-2"})).unwrap()["id"], "R-2");
     assert!(s.run("part.new", json!({"id": "Q\"T"})).unwrap_err().to_string().contains("quotes"));
     for bad in ["", " ", "A/B", "footprint:X", "A\"B"] {
         let e = s.run("part.set", json!({"part": "R-1", "id": bad, "value": "20k"})).unwrap_err().to_string();
