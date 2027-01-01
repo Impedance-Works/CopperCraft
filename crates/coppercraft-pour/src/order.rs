@@ -381,7 +381,8 @@ pub fn touched(board: &mut Board, id: Id, was: &[Point]) {
 }
 
 /// Put the new pour `id` in the order: above every other pour, or, when it encloses pours of
-/// other nets, just below those, so it never keeps them from filling.
+/// other nets, just below those, so it never keeps them from filling. One that only meets pours of its own net
+/// goes just below the filled one it joins.
 pub fn place(board: &mut Board, id: Id) {
     let all = areas(board, numbered(board));
     let Some(new) = all.iter().find(|a| a.id == id) else { return };
@@ -393,6 +394,13 @@ pub fn place(board: &mut Board, id: Id) {
         if new.holds(q) {
             after = Some(q.id);
         }
+    }
+    // Beside a filled pour of its net it fills after that one, which is then copper of its net to
+    // join. Not where a pour of another net is in the way: their order decides who gives way.
+    let clear = || !all.iter().any(|q| q.layer == new.layer && !q.joins(new) && q.id != id && q.bounds.meets(&new.bounds));
+    if after.is_none() && new.net.is_some() && clear() {
+        let drawn = [Polygon::new(new.pour.outline.clone())];
+        after = all.iter().rev().find(|q| q.id != id && q.layer == new.layer && q.joins(new) && q.bounds.meets(&new.bounds) && joined::fills_join(&drawn, &q.pour.fill)).map(|q| q.id);
     }
     let ids: Vec<Id> = numbered(board).into_iter().map(|i| board.items[i].id).filter(|i| *i != id).collect();
     let was = numbers(board);

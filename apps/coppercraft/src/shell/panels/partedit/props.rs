@@ -385,8 +385,10 @@ fn pad_tool_rows(ui: &mut Ui, opts: &mut PadOptions, through: bool, focus: bool)
             });
         });
     }
-    tool_rows::text(ui, "Pads a click", "How many pads one click places; Pitch X is the step between them", &mut opts.count, "", false);
-    tool_rows::length_focus(ui, "Pitch X", "Step between the pads of one click, in mm", &mut opts.pitch, "", true, false);
+    tool_rows::text(ui, "Pads a click", "How many pads one click places; Rows repeats them", &mut opts.count, "", false);
+    tool_rows::text(ui, "Rows", "How many rows one click places, down the page unless Row pitch says otherwise", &mut opts.rows, "", false);
+    tool_rows::pair_focus(ui, "Pitch X", "From one pad to the next, in mm; two lengths, as 2.54mm, 1mm, go across and up", &mut opts.pitch, "", true, false);
+    tool_rows::pair_focus(ui, "Row pitch", "From one row to the next, in mm; two lengths, as 1.27mm, -2.54mm, go across and up", &mut opts.row_pitch, "", true, false);
 }
 
 /// How far a part can be trusted, in a word or two, and its colour.
@@ -408,7 +410,7 @@ fn grid_text(symbol: bool) -> &'static str {
 fn tool_help(tool: PeTool) -> &'static str {
     match tool {
         PeTool::Pin => "Click to place a pin. Space turns it.",
-        PeTool::Pad | PeTool::ThPad => "Click to place the next pad. Pitch X is the step between the pads of one click.",
+        PeTool::Pad | PeTool::ThPad => "Click to place the next pad. Pitch X and Row pitch are the steps between the pads and rows of one click.",
         PeTool::Text => "Click to place it. Space turns it.",
         PeTool::Arc => "Click the center, the start, then the end.",
         PeTool::Ellipse => "Click the center, then a corner of the box it fits, or drag from one to the other.",

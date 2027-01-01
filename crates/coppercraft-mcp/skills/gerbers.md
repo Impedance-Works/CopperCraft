@@ -14,7 +14,9 @@
  outjob's Gerber settings take `layers` (file suffixes to keep), `exclude` (suffixes to drop) and `mechanical`.
  A suffix no Gerber has is refused with the ones there are; one this board has nothing on gives a warning.
  An outjob's Gerber job file and fab notes list the files its Gerber and drill outputs write, and no others.
- Drill files carry the local date and time they were written.
+ Drill files carry the local date and time they were written. The fab readme and the fabrication drawing show
+ the same drill table: one row per hole size (a slot as width x length), round or slot, plated or not (blind and
+ buried via spans by their layers), count, and the total.
  `export.gerbers`, `export.ipc2581`, `export.kicad` and an export set's Gerber or IPC-2581 outputs are refused, writing nothing, while a
  polygon pour is out of date (something moved or was added near it since it was poured): the error names the pours, and
  `pcb.tools.polygon_pours.repour_modified {"board": 0}` (Tools > Polygon Pours > Repour Modified) fixes it and leaves the others as
@@ -26,6 +28,8 @@
  Coordinates are relative to the board's user origin (Edit > Origin > Set, imported from Altium),
  so they line up with Altium's own Gerbers; `{"absolute": true}` (or `absolute` in an outjob) writes them from absolute zero.
  A part's X/Y in a pick and place file is the middle of its pad centres (Altium's Center-X/Y), not the footprint's origin; a part with no pads gets its origin.
+ The pick and place header's date and time are local, and its revision is the fab drawing's (the Revision
+ parameter, else the last commit, with + when changed since).
  Pick and place files are measured from the same user origin, so they match the Gerbers; in an outjob they follow its
  Gerber and drill outputs to absolute zero, and warn when those differ. With `export.gerbers {"absolute": true}` pass
  `"absolute": true` to `export.nc_drill`, `export.pick_and_place`, `reports.pick_place` and `reports.test_point_report` too. IPC-2581 keeps absolute
