@@ -392,7 +392,13 @@ pub fn focus_field(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug) {
     ui.memory_mut(|m| m.request_focus(id));
 }
 
+/// Whether the box that just lost the keyboard was left with Esc, which drops what was typed.
+pub fn dropped(ui: &Ui) -> bool {
+    ui.input(|i| i.key_pressed(egui::Key::Escape))
+}
+
 /// A one-line box `width` wide that returns the new text once typing ends with a change.
+/// Esc drops what was typed.
 pub fn field(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, width: f32, shown: Shown) -> Option<String> {
     let id = window_id(ui, Id::unique(("prop-field", id)));
     let edit = id.with("edit");
@@ -409,7 +415,7 @@ pub fn field(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, width: f32
     }
     if r.lost_focus() {
         ui.data_mut(|d| d.remove::<String>(id));
-        return (text != shown.value).then_some(text);
+        return (!dropped(ui) && text != shown.value).then_some(text);
     }
     if !r.has_focus() {
         // Left while it was not on screen: what was half typed then is not its value.
@@ -439,8 +445,7 @@ pub fn lines_field(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, show
     }
     if r.lost_focus() {
         ui.data_mut(|d| d.remove::<String>(id));
-        let dropped = ui.input(|i| i.key_pressed(egui::Key::Escape));
-        return (!dropped && text != shown.value).then_some(text);
+        return (!dropped(ui) && text != shown.value).then_some(text);
     }
     if !r.has_focus() {
         ui.data_mut(|d| d.remove::<String>(id));
