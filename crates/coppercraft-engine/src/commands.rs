@@ -4,7 +4,7 @@
 use coppercraft_commands_reports::{bom, navigator, netreports, schquery};
 use crate::{no_params, Command, Error, Result, Sel, Session, params};
 use coppercraft_model::geom::{BoardPlacement, Coord, Point, pt};
-use coppercraft_model::{Id, pcb, sch};
+use coppercraft_model::{Id, part_text, pcb, sch};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -884,9 +884,11 @@ fn reflect(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, swap_x: bool) 
             Some(sch::Kind::Component(c)) => {
                 // A placement mirrors in local coordinates before it rotates. A document-axis
                 // reflection reverses that rotation and, for a Y flip, adds a half turn.
+                let old = (c.placement.rotation, c.placement.mirror);
                 let half_turn = if swap_x { 0.0 } else { 180.0 };
                 c.placement.rotation = (half_turn - c.placement.rotation).rem_euclid(360.0);
                 c.placement.mirror = !c.placement.mirror;
+                reflect_texts(c, old, (c.placement.rotation, c.placement.mirror), swap_x);
             }
             Some(sch::Kind::Shape(sch::Shape::Arc { arc, .. })) => flip_arc(arc),
             Some(sch::Kind::NetLabel(l)) => l.angle = flip(l.angle),
@@ -910,6 +912,38 @@ fn reflect(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, swap_x: bool) 
         Sel::Part { .. } => {}
     }
     Ok(())
+}
+
+/// Keep the texts of `c` where their mirror image goes when `c` is reflected: the symbol frame
+/// mirrors their positions with the part, and their angles and justification are turned so the
+/// same readable sheet text follows.
+fn reflect_texts(c: &mut sch::Component, old: (f64, bool), new: (f64, bool), swap_x: bool) {
+    let shown_angle = |a: f64| {
+        let d = if old.1 { 180.0 - a } else { a };
+        (d + old.0).rem_euclid(360.0)
+    };
+    let symbol_angle = |d: f64| if new.1 { (180.0 + new.0 - d).rem_euclid(360.0) } else { (d - new.0).rem_euclid(360.0) };
+    let justify = |j: sch::Justify, d: f64| {
+        let (x, y) = sch::justify_anchor(j);
+        let upright = (d.rem_euclid(180.0) - 90.0).abs() < 45.0;
+        comp_params::justify_of(if swap_x != upright { (1.0 - x, y) } else { (x, 1.0 - y) })
+    };
+    if let Some(shown) = &mut c.shown {
+        for t in shown {
+            let d = shown_angle(t.angle);
+            t.angle = symbol_angle(d);
+            t.justify = justify(t.justify, d);
+        }
+    }
+    for name in [part_text::DESIGNATOR_TEXT, part_text::COMMENT_TEXT] {
+        let mut style = part_text::get(c, name);
+        if style.at.is_some() {
+            let d = shown_angle(style.angle);
+            style.angle = symbol_angle(d);
+            style.justify = justify(style.justify, d);
+            part_text::set(c, name, &style);
+        }
+    }
 }
 
 // ---- schematic

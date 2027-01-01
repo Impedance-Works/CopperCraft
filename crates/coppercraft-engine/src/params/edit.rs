@@ -294,8 +294,8 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         "edit.paste_special" => Some(const { &[
             p("clipboard", Kind::Any, true, "Clipboard from edit.copy, or its reply with a clipboard field."),
             p("at", Kind::Point, true, "Point to land the clipboard at [x, y]."),
-            p("sheet", Kind::Whole, false, "Sheet index; default 0."),
-            p("board", Kind::Whole, false, "Board index; default 0."),
+            p("sheet", Kind::Whole, false, "Sheet index; default the sheet the clipboard came from, else 0."),
+            p("board", Kind::Whole, false, "Board index; default the board the clipboard came from, else 0."),
             p("keep_nets", Kind::Yes, false, "Keep nets on board copper; default true."),
             p("keep_designators", Kind::Yes, false, "Keep the copied designators; default false."),
             p("layer", Kind::Layer, false, "Move pasted objects on one layer onto this layer; default keep their layers."),
@@ -313,8 +313,8 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         "edit.paste" => Some(const { &[
             p("clipboard", Kind::Any, true, "Clipboard from edit.copy, or its reply with a clipboard field."),
             p("at", Kind::Point, true, "Point to land the clipboard at [x, y]."),
-            p("sheet", Kind::Whole, false, "Sheet index; default 0."),
-            p("board", Kind::Whole, false, "Board index; default 0."),
+            p("sheet", Kind::Whole, false, "Sheet index; default the sheet the clipboard came from, else 0."),
+            p("board", Kind::Whole, false, "Board index; default the board the clipboard came from, else 0."),
             p("inline", Kind::Yes, false, "Sit a two-pin part in line with a wire it lands on; default false."),
         ] }),
         "edit.duplicate" => Some(const { &[
@@ -363,8 +363,8 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("column_step", Kind::Point, false, "Step across columns [dx, dy]; default 100mil right."),
             p("increment", Kind::Whole, false, "How much each copy increases trailing numbers; default 1."),
             p("direction", Kind::Choice(&["vertical_first", "horizontal_first", "none"]), false, "Order trailing numbers increase: vertical_first, horizontal_first or none; default vertical_first."),
-            p("sheet", Kind::Whole, false, "Sheet index; default 0."),
-            p("board", Kind::Whole, false, "Board index; default 0."),
+            p("sheet", Kind::Whole, false, "Sheet index; default the sheet the clipboard came from, else 0."),
+            p("board", Kind::Whole, false, "Board index; default the board the clipboard came from, else 0."),
             p("center", Kind::Point, false, "Center of a circular array [x, y]; default none."),
             p("angle", Kind::Angle, false, "Degrees between circular array copies; default 360 / count."),
             p("rotate", Kind::Yes, false, "Turn circular copies with the angle; default true."),
