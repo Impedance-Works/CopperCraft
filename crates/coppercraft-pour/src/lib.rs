@@ -215,6 +215,20 @@ pub fn cover_the_same(a: &[Polygon], b: &[Polygon], by: Coord) -> bool {
     geo::open(&geo::op(&of(a), &of(b), OverlayRule::Xor), by as f64 / 2.0, 1.0).is_empty()
 }
 
+fn polygon_shape(p: &Polygon) -> Shapes {
+    geo::union(&geo::polygon(&[std::slice::from_ref(&p.outline), &p.holes].concat()))
+}
+
+/// The area two polygons share, as polygons; none when they only touch or do not meet.
+pub fn shared_area(a: &Polygon, b: &Polygon) -> Vec<Polygon> {
+    geo::op(&polygon_shape(a), &polygon_shape(b), OverlayRule::Intersect).into_iter().filter(|s| geo::area(s) > 0.0).map(to_polygon).collect()
+}
+
+/// Whether all of `inner` lies inside `outer`, its edge included.
+pub fn encloses(outer: &Polygon, inner: &Polygon) -> bool {
+    !geo::op(&polygon_shape(inner), &polygon_shape(outer), OverlayRule::Difference).into_iter().any(|s| geo::area(&s) > 0.0)
+}
+
 /// Connection style for a target with the effective pour settings already applied.
 pub fn polygon_connection(settings: &Settings, overrides: &PourSettings, rule: Option<&Rule>, what: Joins) -> Connect {
     let via = what == Joins::Via;

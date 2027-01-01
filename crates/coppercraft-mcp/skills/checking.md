@@ -14,6 +14,9 @@
  `judged_by_box` in the result has their `count` and the first 20 `parts`; `part.body.add` gives a part a body),
  `silk_to_solder_mask` (silkscreen, text included, on a mask opening; SilkToSolderMaskClearance rule, whose
  `CLEARANCETOEXPOSEDCOPPER` TRUE, as on most Altium boards, measures to the pad copper showing through the opening instead), `keep_out`,
+ `split_plane_overlap` (two splits of different nets on one internal plane layer partly overlap, so only one net's copper is made
+ where they cross: move one outline so the two do not cross; a split wholly inside another is a normal island and is not reported,
+ and splits that only touch are fine),
  `silk_to_silk` (silk of two parts, or free text, too close; SilkToSilkClearance), `mask_sliver` (a mask web between
  openings thinner than MinimumSolderMaskSliver, starter 0.05 mm), `hole_to_hole` (drills closer than
  HoleToHoleClearance edge to edge), `net_antenna` (a track end that reaches nothing on its net: route it on or

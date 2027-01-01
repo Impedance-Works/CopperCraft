@@ -25,6 +25,7 @@ mod missing_layer;
 mod no_net;
 pub mod names;
 mod cut_off;
+mod plane;
 mod rats;
 mod scopes;
 mod parallel;
@@ -324,6 +325,9 @@ pub enum Kind {
     /// Pads or vias of the board's Altium file that the model cannot hold, so files for a fab can be
     /// wrong ([`Board::not_held`]). One for each sentence of the import.
     ImportLoss,
+    /// Two split-plane pours of different nets on one internal plane layer partly overlap, so only
+    /// one net's copper is made where they cross.
+    SplitPlaneOverlap,
 }
 
 impl Kind {
@@ -476,6 +480,7 @@ pub fn check_rules(board: &Board, rules: &[Rule]) -> Vec<Violation> {
     step(3, "Checking what the fab can make");
     cx.fab(board);
     cx.mfg(board);
+    cx.split_plane_overlaps(board);
     cx.report_stranded();
     step(4, "Checking for open connections");
     cx.routing(board);
