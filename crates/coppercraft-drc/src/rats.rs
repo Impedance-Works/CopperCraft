@@ -175,6 +175,10 @@ pub(crate) fn spanning<'a>(pads: &[(usize, NetId)], copper: impl Iterator<Item =
             islands.len() - 1
         });
     }
+    // A net all on one island has no lines, so its copper is not looked through.
+    let mut seen = std::collections::HashSet::new();
+    let open: std::collections::HashSet<NetId> = islands.iter().filter(|(n, _)| !seen.insert(*n)).map(|(n, _)| *n).collect();
+    places.retain(|(n, _), _| open.contains(n));
     for (root, net, owner, kind, pad, geo) in copper {
         if let Some(&k) = net.and_then(|n| places.get(&(n, root))) {
             for end in End::of(kind, pad, geo) {
@@ -186,7 +190,7 @@ pub(crate) fn spanning<'a>(pads: &[(usize, NetId)], copper: impl Iterator<Item =
         }
     }
     let mut nets: std::collections::BTreeMap<NetId, Vec<Island>> = Default::default();
-    for (net, ends) in islands {
+    for (net, ends) in islands.into_iter().filter(|(n, _)| open.contains(n)) {
         nets.entry(net).or_default().push(Island::new(ends.into_iter().map(|e| e.1).collect()));
     }
     let mut out = vec![];
