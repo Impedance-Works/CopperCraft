@@ -266,6 +266,32 @@ struct Went {
     found: Vec<Value>,
 }
 
+/// Why a pair that found no room could not finish: at the end pads P and N are the other way
+/// round from where it starts, seen along the way from one to the other.
+fn crossed(b: &pcb::Board, pair: &coppercraft_route::Pair, starts: [Point; 2], ends: Option<[Point; 2]>) -> Option<String> {
+    let ends = ends?;
+    let mid = |[p, q]: [Point; 2]| ((p.x + q.x) as f64 / 2.0, (p.y + q.y) as f64 / 2.0);
+    let ((x0, y0), (x1, y1)) = (mid(starts), mid(ends));
+    // The sine of the angle between the way there and the line from P to N: which side P is on.
+    let side = |[p, n]: [Point; 2]| {
+        let (dx, dy, px, py) = (x1 - x0, y1 - y0, (p.x - n.x) as f64, (p.y - n.y) as f64);
+        (dx * py - dy * px) / (dx.hypot(dy) * px.hypot(py))
+    };
+    // Pads nearly in line with the way there are on neither side.
+    let (from, to) = (side(starts), side(ends));
+    if !(from * to < 0.0 && from.abs() > 0.5 && to.abs() > 0.5) {
+        return None;
+    }
+    let pad = |at: Point, net: pcb::NetId| {
+        let part = b.components.iter().find_map(|c| c.footprint.items.iter().find_map(|i| match &i.kind {
+            pcb::Kind::Pad(p) if p.net.or(i.net) == Some(net) && c.placement.apply(p.at) == at => Some(format!("{}.{}", c.designator, p.name)),
+            _ => None,
+        }));
+        format!("{} ({})", part.unwrap_or_else(|| format!("the pad at {}", mm(at))), b.net_name(net).unwrap_or("?"))
+    };
+    Some(format!("at {} and {}, P and N are the other way round from where the pair starts, and there is no room to turn it over. Swap P and N at one end (in the schematic, if the part allows it), or leave room for the pair to loop round, on another layer if this one is full", pad(ends[0], pair.pos), pad(ends[1], pair.neg)))
+}
+
 /// Take the pair through the stops. With `partial` a stop it cannot reach is left where it got to
 /// and the next one tried from there; what was in the way of the first such stop is returned.
 fn through(b: &pcb::Board, r: &mut InteractivePair, a: &Steer) -> Result<Went> {
@@ -310,6 +336,9 @@ fn through(b: &pcb::Board, r: &mut InteractivePair, a: &Steer) -> Result<Went> {
         let last = r.aim(at);
         if !last.reached && !a.partial {
             let by = blocked(b, &last.blocked);
+            if by.is_empty() && let Some(why) = crossed(b, r.pair(), last.starts, r.lands_at(at)) {
+                return Err(Error::Refused(format!("pair {} could not reach {what} on {}: {why}", r.pair().name, layer_name(b, last.layer))));
+            }
             let by = if by.is_empty() { "the room there is for two tracks and their gap".to_string() } else { by.join(", ") };
             return Err(Error::Refused(format!(
                 "pair {} could not reach {what} on {}: blocked by {by}, {}. Put a point before it to go another way, add a \"via\" stop to use another layer, use \"mode\": \"shove\" to push other tracks aside, \"auto\" before a pad to let the pair find its own way there, or \"partial\": true to keep the part that fits",

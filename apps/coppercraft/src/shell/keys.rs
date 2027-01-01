@@ -29,6 +29,8 @@ pub struct Keys {
     pub to_system: Option<String>,
     /// Save after focused editor widgets have committed this frame.
     pending_save: Option<PendingSave>,
+    /// The text box that last had the keyboard.
+    typing_in: Option<egui::Id>,
     pcb_tab_selection: Option<PcbTabSelection>,
     /// Menu paths and their labels, from `accel::labels`.
     pub labels: Vec<(Context, String, String)>,
@@ -58,7 +60,7 @@ impl Keys {
     }
 
     pub fn new(base: Keymap) -> Self {
-        Self { map: base.clone(), symbol: with_symbol_chords(&base), in_symbol: false, base, chord: ChordState::default(), pending: None, typed: Vec::new(), clip: None, to_system: None, pending_save: None, pcb_tab_selection: None, labels: Vec::new(), toast: None }
+        Self { map: base.clone(), symbol: with_symbol_chords(&base), in_symbol: false, base, chord: ChordState::default(), pending: None, typed: Vec::new(), clip: None, to_system: None, pending_save: None, typing_in: None, pcb_tab_selection: None, labels: Vec::new(), toast: None }
     }
 
     /// Feed one stroke given as text (dev hook and tests); returns a resolved command.
@@ -368,6 +370,14 @@ impl Shell {
             ctx.copy_text(text);
         }
         if self.pause_keys(ctx) {
+            return;
+        }
+        // egui has by now taken the keyboard from a box that Esc leaves. That Esc was the box's:
+        // it must not also drop the selection or end a tool.
+        if ctx.text_edit_focused() {
+            self.keys.typing_in = ctx.memory(|m| m.focused());
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.keys.typing_in.is_some_and(|id| ctx.memory(|m| m.had_focus_last_frame(id))) {
             return;
         }
         // Tab while the suggestion preview is opted in cycles viable tuning suggestions.

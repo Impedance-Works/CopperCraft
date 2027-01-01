@@ -59,6 +59,13 @@ pub struct PcbPanel {
     primitives: Kept<(u64, usize, Of), Rc<Vec<Primitive>>>,
 }
 
+impl PcbPanel {
+    /// Drop the rows worked out from the design; what is picked stays.
+    pub(super) fn forget(&mut self) {
+        (self.nets, self.shown, self.primitives) = Default::default();
+    }
+}
+
 /// The pads of parts and the board's own pads, each with its net and the part it is on.
 fn pads(b: &pcb::Board) -> impl Iterator<Item = (Option<&pcb::Component>, &pcb::Item, &pcb::Pad, Option<pcb::NetId>)> {
     let parts = b.components.iter().flat_map(|c| c.footprint.items.iter().map(|i| (Some(&**c), i)));

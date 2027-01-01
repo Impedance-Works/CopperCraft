@@ -128,7 +128,7 @@ fn sheet_geo(item: &sch::Item, value: Option<&str>) -> Geo {
         sch::Kind::Junction { at: q } | sch::Kind::NoErc { at: q, .. } => at(*q, 1_270_000),
         sch::Kind::Port(p) => Geo::Boxed(Rect::new(p.at - pt(0, p.height / 2), p.at + pt(p.width, p.height / 2))),
         sch::Kind::SheetSymbol(s) => Geo::Boxed(Rect::new(s.at, s.at + pt(s.size.x, -s.size.y))),
-        sch::Kind::Text(t) => Geo::Boxed(sch::label_rect(&t.place())),
+        sch::Kind::Text(t) => Geo::Boxed(sch::label_rect_font(&t.font, &t.place())),
         sch::Kind::Shape(sh) => path.unwrap_or_else(|| Geo::Boxed(sh.bbox())),
         sch::Kind::Wire { .. } | sch::Kind::Bus { .. } | sch::Kind::SignalHarness { .. } | sch::Kind::BusEntry { .. } => path.unwrap_or_else(|| Geo::Path(vec![], 0)),
         sch::Kind::TextFrame(f) => Geo::Boxed({
