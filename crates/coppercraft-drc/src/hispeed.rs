@@ -241,14 +241,18 @@ impl Run {
 pub struct PairPad {
     pub at: Point,
     pub reach: f64,
-    /// The pad's copper on each layer it is on; no layer is every layer.
-    copper: Vec<(Option<Layer>, Geo)>,
+    /// The pad's copper on each layer it is on, and how far it reaches there; no layer is every layer.
+    copper: Vec<(Option<Layer>, Geo, f64)>,
 }
 
 impl PairPad {
-    fn on(&self, layer: Layer) -> Option<&Geo> {
-        self.copper.iter().find(|(l, _)| l.is_none_or(|l| l == layer)).map(|(_, geo)| geo)
+    fn on(&self, layer: Layer) -> Option<(&Geo, f64)> {
+        self.copper.iter().find(|(l, _, _)| l.is_none_or(|l| l == layer)).map(|(_, geo, reach)| (geo, *reach))
     }
+}
+
+fn half_size(size: Point) -> f64 {
+    size.x.max(size.y) as f64 / 2.0
 }
 
 /// Ends this close are drawn to meet a lead-in, as lengths count them.
@@ -257,15 +261,16 @@ const LEAD_MEET: f64 = 5_000.0;
 /// is not the end of a fan-in.
 const LEAD_MOST: f64 = 5_000_000.0;
 
-fn pair_pad(p: &Pad, at: Point, copper: Vec<(Option<Layer>, Geo)>) -> PairPad {
-    PairPad { at, reach: p.size.x.max(p.size.y) as f64 / 2.0, copper }
+fn pair_pad(p: &Pad, at: Point, copper: Vec<(Option<Layer>, Geo, f64)>) -> PairPad {
+    PairPad { at, reach: half_size(p.size), copper }
 }
 
 /// A pad that is not part of a footprint: its shape on its own layer, or on all of them.
 fn free_pad(p: &Pad) -> PairPad {
     let through = p.layer == Layer::MultiLayer || p.hole.as_ref().is_some_and(|h| h.plated);
     let geo = pad_geo(p.at, p.angle, p.shape, p.size);
-    pair_pad(p, p.at, geo.map(|g| ((!through).then_some(p.layer), g)).into_iter().collect())
+    let reach = half_size(p.size);
+    pair_pad(p, p.at, geo.map(|g| ((!through).then_some(p.layer), g, reach)).into_iter().collect())
 }
 
 fn item_pads(items: &[coppercraft_model::Shared<Item>]) -> Vec<PairPad> {
@@ -282,12 +287,13 @@ pub fn net_pads(board: &Board, net: NetId) -> Vec<PairPad> {
     let lands = |item: &Item, p: &Pad, part: Option<Id>, place: Place| {
         let (at, angle, gone) = (place.p(p.at), place.angle(p.angle), removed.pad(item.id, part, &p.name));
         let shapes = copper.pad(p, place).filter_map(|on| {
-            let geo = if copper.has_pad(p, &on, gone) {
-                pad_geo(at, angle, on.shape, on.size)
+            if copper.has_pad(p, &on, gone) {
+                Some((Some(copper.0[on.at]), pad_geo(at, angle, on.shape, on.size)?, half_size(on.size)))
             } else {
-                p.hole.as_ref().filter(|h| h.plated).map(|h| hole_geo(at, angle, h))
-            };
-            geo.map(|g| (Some(copper.0[on.at]), g))
+                let h = p.hole.as_ref().filter(|h| h.plated)?;
+                let length = h.slot.map_or(h.diameter, |s| s.max(h.diameter));
+                Some((Some(copper.0[on.at]), hole_geo(at, angle, h), length as f64 / 2.0))
+            }
         });
         pair_pad(p, at, shapes.collect())
     };
@@ -342,16 +348,17 @@ fn lead_in(runs: &[Run], spans: &[Option<Vec<(f64, f64)>>], pads: &[PairPad], ot
     for pad in pads {
         let Some(sep) = other_pads.iter().map(|o| pad.at.distance(o.at)).filter(|d| *d > 0.0).min_by(|a, b| a.total_cmp(b)) else { continue };
         for (i, r) in runs.iter().enumerate() {
-            if spans[i].is_none() || pad.on(r.layer).is_none() {
+            if spans[i].is_none() {
                 continue;
             }
+            let Some((geo, reach)) = pad.on(r.layer) else { continue };
             let pitch = r.width as f64 + max_gap(r.layer).unwrap_or(0.0);
             let bound = if sep > pitch { sep.min(LEAD_MOST) } else { 0.0 };
             let mut starts = vec![];
-            if ends[i].0.distance(pad.at) <= pad.reach + SLACK {
+            if ends[i].0.distance(pad.at) <= reach + SLACK && geo.reaches(ends[i].0) {
                 starts.push(true);
             }
-            if ends[i].1.distance(pad.at) <= pad.reach + SLACK {
+            if ends[i].1.distance(pad.at) <= reach + SLACK && geo.reaches(ends[i].1) {
                 starts.push(false);
             }
             for forward in starts {
@@ -412,7 +419,7 @@ fn walk_lead(runs: &[Run], spans: &[Option<Vec<(f64, f64)>>], ends: &[(Point, Po
             }
             for (end, way) in [(ends[j].0, true), (ends[j].1, false)] {
                 let across = end.distance(exit);
-                let joined = across <= LEAD_MEET || pads.iter().any(|p| p.on(r.layer).is_some_and(|g| g.reaches(exit) && g.reaches(end)));
+                let joined = across <= LEAD_MEET || pads.iter().any(|p| p.on(r.layer).is_some_and(|(g, _)| g.reaches(exit) && g.reaches(end)));
                 if joined && seen.insert((j, way)) {
                     reached.push((j, way, used + r.len + across, Some(at)));
                 }
@@ -969,6 +976,23 @@ mod tests {
         never("the other net's pad", &|b| mid_pad(b, 1, 0, PadShape::Round, (1.0, 1.0)));
         never("a pad on the other side", &|b| mid_pad(b, 0, 1, PadShape::Round, (1.0, 1.0)));
         never("a narrow pad both ends are near but not on", &|b| mid_pad(b, 0, 0, PadShape::Rect, (0.3, 1.0)));
+    }
+
+    #[test]
+    fn a_track_end_just_off_a_pad_is_not_a_lead_in_from_it() {
+        let mut b = board(uncoupled_rule(0.1));
+        pad_at(&mut b, 0, (5.0, 9.0));
+        pad_at(&mut b, 1, (5.0, 11.0));
+        trace(&mut b, 0, 0, (5.0, 9.0), (6.0, 10.0), 0.2);
+        trace(&mut b, 1, 0, (5.0, 11.0), (6.0, 10.35), 0.2);
+        trace(&mut b, 0, 0, (6.0, 10.0), (15.0, 10.0), 0.2);
+        trace(&mut b, 1, 0, (6.0, 10.35), (15.0, 10.35), 0.2);
+        // A long pad of USB_P lies by a branch that stops short of its copper: the branch is
+        // uncoupled length, not a fan-in from that pad.
+        add_item(&mut b, 0, pcb::Kind::Pad(Pad { name: "TP".into(), at: pt(mm(15.0), mm(8.0)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(2.0), mm(0.4)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(0)) }));
+        trace(&mut b, 0, 0, (15.0, 8.9), (15.0, 10.0), 0.2);
+        let v: Vec<_> = check(&b).into_iter().filter(|v| v.kind == Kind::DiffPair).collect();
+        assert!(v.iter().any(|v| v.message.contains("USB_P runs")), "{v:?}");
     }
 
     fn widths(min: f64, max: f64) -> LayerWidths {
