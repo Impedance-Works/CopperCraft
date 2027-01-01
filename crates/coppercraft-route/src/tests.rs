@@ -776,3 +776,38 @@ fn a_route_never_goes_on_an_internal_plane() {
         assert_eq!((r.layer(), r.proposal().vias.len()), (Layer::Copper(0), 3));
     }
 }
+
+/// A single track's corner is an arc, and the commit is the copper last shown.
+fn rounds_a_track_corner(mode: Mode) {
+    let b = board();
+    let mut r = InteractiveRoute::start(&b, Start::Point(p(5.0, 10.0)), None, Options { corner: Corner::Arc45, mode, ..Default::default() }).unwrap();
+    let shown = r.move_to(p(15.0, 14.0));
+    assert!(shown.reached && !shown.arcs.is_empty(), "{mode:?}: {shown:?}");
+    let laid = r.commit();
+    assert_eq!((laid.tracks, laid.arcs), (shown.tracks, shown.arcs));
+}
+
+#[test]
+fn walkaround_rounds_a_tracks_corner() {
+    rounds_a_track_corner(Mode::Walkaround);
+}
+
+#[test]
+fn shove_rounds_a_tracks_corner() {
+    rounds_a_track_corner(Mode::Shove);
+}
+
+#[test]
+fn hug_push_rounds_a_tracks_corner() {
+    rounds_a_track_corner(Mode::HugPush);
+}
+
+#[test]
+fn stop_rounds_a_tracks_corner() {
+    rounds_a_track_corner(Mode::Stop);
+}
+
+#[test]
+fn ignore_rounds_a_tracks_corner() {
+    rounds_a_track_corner(Mode::Ignore);
+}

@@ -11,11 +11,16 @@ pub use coppercraft_engine_core::*;
 use coppercraft_model::Project;
 
 pub mod altium_exports;
+mod altium_heads;
 pub mod altium_kept;
 pub mod altium_merge;
 mod altium_names;
+mod altium_net;
+mod altium_order;
 mod altium_rest;
+mod altium_saved;
 mod altium_twins;
+mod altium_whole;
 pub mod autosave;
 pub mod commands;
 pub mod line_up;

@@ -472,6 +472,23 @@ fn the_silkscreen_gerber_has_the_text_of_the_comment() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A mechanical part, such as a drawn jumper cap, can have pins that its footprint has no pads for.
+#[test]
+fn a_net_that_no_pad_can_be_on_is_not_added() {
+    let mut s = placed();
+    let b = &mut *s.project.boards[0];
+    let c = b.components.iter_mut().find(|c| c.designator == "R3").unwrap();
+    c.footprint.items.retain(|i| !matches!(i.kind, pcb::Kind::Pad(_)));
+    label(&mut s, 3000, 1000, -200, "LONE");
+    assert!(preview(&mut s, FORWARD).is_empty());
+    label(&mut s, 3000, 1000, 200, "A");
+    assert!(preview(&mut s, FORWARD).is_empty());
+    // A part with a pad for it brings it.
+    place(&mut s, "RES-0603", "R4", 1000, 3000);
+    label(&mut s, 1000, 3000, -200, "LONE");
+    assert!(ids(&preview(&mut s, FORWARD)).contains(&"add_net:LONE"));
+}
+
 fn orders(s: &mut Session, p: Value) -> Value {
     run(s, "project.change_orders", p)["change_orders"].clone()
 }

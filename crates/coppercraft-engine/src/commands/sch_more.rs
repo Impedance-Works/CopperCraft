@@ -123,9 +123,9 @@ pub fn pairs_from_netlist(b: &mut pcb::Board, netlist: &coppercraft_connect::Net
     let mut added = vec![];
     for (name, (positive, negative)) in sides {
         let (Some(positive), Some(negative)) = (positive, negative) else { continue };
-        if b.pairs.iter().any(|p| p.name == name) { continue }
-        b.pairs.push(pcb::DiffPair { name: name.clone(), positive, negative });
-        added.push(name);
+        if super::blanket::add_pair(b, pcb::DiffPair { name: name.clone(), positive, negative }) {
+            added.push(name);
+        }
     }
     added
 }

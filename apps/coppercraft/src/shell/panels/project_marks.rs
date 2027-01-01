@@ -39,7 +39,7 @@ impl Seen {
     /// Whether ERC would see the same now: it reads every sheet, the project's options, and the
     /// footprints of the parts.
     fn same_sheets(&self, p: &Project, library: u64) -> bool {
-        self.library == library && self.project.sheets == p.sheets && self.project.params == p.params && self.project.harness_types == p.harness_types
+        self.library == library && self.project.sheets == p.sheets && self.project.params == p.params && self.project.harness_types == p.harness_types && self.project.net_names == p.net_names
     }
 
     /// Whether DRC of `board` would see the same now: it reads that board, and on a panel the
