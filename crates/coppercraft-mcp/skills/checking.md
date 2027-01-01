@@ -25,7 +25,7 @@
  on a net that no track, via or pour reaches), `routing_layer` (a track on a layer its RoutingLayers rule turns off),
  `diff_pair` (a differential pair's track off the DiffPairsRouting width for its layer, its two nets closer than
  the minimum gap, or a net running apart from its partner for longer than the maximum uncoupled length, not counting
- the unavoidable fan-in from a pad to where the two sides first run together, on the pad's layer (nothing is left out of a track that gets there through a via or never does; at most the distance to the partner pad, and never more than 5 mm): route it with `pcb.route.diff_pair`;
+ the unavoidable fan-in from a pad to where the two sides first run together, on the pad's layer (the track may pass through other pads of its net; nothing is left out of one that gets there through a via or never does; at most the distance to the partner pad, and never more than 5 mm): route it with `pcb.route.diff_pair`;
  a pair rule with DRCCHECK FALSE, as an Altium board whose batch check leaves pair rules out has, reports
  nothing and still keeps the Width rule off its tracks; once a board has any pair of its own (`pcb.diff_pair.set`), nets only named like
  a pair are judged by the Width rule: `pcb.diff_pair.set {"auto": true}` adds them), `matched_length` (a net shorter than the longest under its MatchedLengths rule by
