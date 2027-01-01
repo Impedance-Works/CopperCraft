@@ -128,7 +128,7 @@ pub fn plan(project: &coppercraft_model::Project, o: &Opts) -> Vec<(usize, usize
                 groups[g].3.clone()
             }
             None => {
-                let k = (o.start_index..).find(|k| !used.contains(&format!("{prefix}{k}{}", o.suffix))).unwrap_or(o.start_index);
+                let k = (u64::from(o.start_index)..).find(|k| !used.contains(&format!("{prefix}{k}{}", o.suffix))).unwrap_or(u64::from(o.start_index));
                 let name = format!("{prefix}{k}{}", o.suffix);
                 used.insert(name.clone());
                 if c.part_count > 1 {
@@ -241,6 +241,14 @@ mod tests {
         assert_eq!(names(&s), ["R10x", "R1", "R2", "R3"]);
         // A scope of a sheet that does not exist is refused with the fix.
         assert!(s.run("sch.tools.annotate", json!({"sheets": [5]})).unwrap_err().to_string().contains("no sheet 5"));
+    }
+
+    #[test]
+    fn a_start_index_at_the_u32_limit_gives_each_part_its_own_number() {
+        let mut s = grid();
+        let r = s.run("sch.tools.annotate", json!({"start_index": 4_294_967_295_u32})).unwrap();
+        assert_eq!(r["annotated"], 4);
+        assert_eq!(names(&s), ["R4294967295", "R4294967296", "R4294967297", "R4294967298"]);
     }
 
     #[test]
