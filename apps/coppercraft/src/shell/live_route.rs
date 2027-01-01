@@ -29,6 +29,8 @@ pub struct Live {
     /// The width and via (diameter, hole) chosen before it started; None follows the rules.
     width0: Option<Coord>,
     via0: Option<(Coord, Coord)>,
+    /// The net of the copper the click picked to start on.
+    net0: Option<pcb::NetId>,
     /// Choose Width or Choose Via Size is open (size_pick.rs).
     pub(super) pick: Option<super::size_pick::SizePick>,
     /// It started with the corner flipped (Space before the first click).
@@ -86,18 +88,18 @@ impl Live {
 const NOT_COPPER: &str = " is not copper";
 
 impl Shell {
-    fn route_options(&self, width: Option<Coord>, via: Option<(Coord, Coord)>) -> Options {
-        Options { via, mode: MODES[self.opts.route_mode as usize].0, corner: CORNER_IDS[self.opts.corner as usize % CORNER_IDS.len()].0, width, arc_radius: self.opts.arc_radius, straight_on: true, ..Default::default() }
+    fn route_options(&self, width: Option<Coord>, via: Option<(Coord, Coord)>, net: Option<pcb::NetId>) -> Options {
+        Options { via, net, mode: MODES[self.opts.route_mode as usize].0, corner: CORNER_IDS[self.opts.corner as usize % CORNER_IDS.len()].0, width, arc_radius: self.opts.arc_radius, straight_on: true, ..Default::default() }
     }
 
-    fn live_begin(&mut self, board: usize, from: Point, layer: u8, width0: Option<Coord>, via0: Option<(Coord, Coord)>) -> Option<Live> {
+    fn live_begin(&mut self, board: usize, from: Point, layer: u8, width0: Option<Coord>, via0: Option<(Coord, Coord)>, net0: Option<pcb::NetId>) -> Option<Live> {
         let b = self.session.project.boards.get(board)?;
-        match InteractiveRoute::start(b, Start::Point(from), Some(pcb::Layer::Copper(layer)), self.route_options(width0, via0)) {
+        match InteractiveRoute::start(b, Start::Point(from), Some(pcb::Layer::Copper(layer)), self.route_options(width0, via0, net0)) {
             Ok(mut r) => {
                 if self.opts.route_flip {
                     r.flip_corner();
                 }
-                Some(Live { prop: r.proposal(), r, board, from, layer, width0, via0, pick: None, flip0: self.opts.route_flip, stops: vec![], cursor: None })
+                Some(Live { prop: r.proposal(), r, board, from, layer, width0, via0, net0, pick: None, flip0: self.opts.route_flip, stops: vec![], cursor: None })
             }
             Err(e) => {
                 self.messages.push(e);
@@ -165,7 +167,8 @@ impl Shell {
             let Some(layer) = self.route_start_layer(board) else { return };
             let width = len(&self.opts.width).filter(|_| self.opts.width_set);
             self.notice.clear();
-            self.live = self.live_begin(board, at, layer, width, self.opts.route_via);
+            let net = copper.as_ref().and_then(|c| c.as_deref()).and_then(|n| self.session.project.boards.get(board)?.net(n));
+            self.live = self.live_begin(board, at, layer, width, self.opts.route_via, net);
             if let Some(l) = &self.live {
                 // The width follows the Width rule (or the last width typed in).
                 if !self.opts.width_set {
@@ -278,7 +281,7 @@ impl Shell {
     /// Start the route again on copper layer `n`, from the same place.
     pub(super) fn live_restart(&mut self, n: u8) {
         let Some(old) = self.live.take() else { return };
-        self.live = self.live_begin(old.board, old.from, n, old.width0, old.via0);
+        self.live = self.live_begin(old.board, old.from, n, old.width0, old.via0, old.net0);
         if self.live.is_some() {
             self.tool = Tool::Route { points: vec![old.from], net: None, layer: n };
             self.active_layer = self.layers.iter().position(|l| l.id == pcb::Layer::Copper(n)).unwrap_or(self.active_layer);
@@ -297,7 +300,7 @@ impl Shell {
     /// Rebuild the route from its start with `stops` (Backspace, or a new mode or corner style).
     fn live_replay(&mut self, stops: Vec<Value>) {
         let Some(old) = self.live.take() else { return };
-        let Some(mut l) = self.live_begin(old.board, old.from, old.layer, old.width0, old.via0) else { return };
+        let Some(mut l) = self.live_begin(old.board, old.from, old.layer, old.width0, old.via0, old.net0) else { return };
         if l.flip0 != old.flip0 {
             l.r.flip_corner();
             l.flip0 = old.flip0;
@@ -445,9 +448,10 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{DocKind, Shell, tools::Tool};
+    use super::super::{DocKind, Shell, tools::{Click, Tool}};
     use coppercraft_model::geom::{Point, pt};
     use coppercraft_model::pcb;
+    use serde_json::json;
 
     fn p(x: f64, y: f64) -> Point {
         pt((x * 1e6) as i64, (y * 1e6) as i64)
@@ -463,6 +467,32 @@ mod tests {
 
     fn items(s: &Shell) -> Vec<pcb::Kind> {
         s.session.project.boards[0].items.iter().map(|i| i.kind.clone()).collect()
+    }
+
+    #[test]
+    fn a_route_started_on_a_via_takes_its_net_not_a_nearer_neighbours() {
+        let mut s = shell();
+        let a = p(20.0, 20.0);
+        let b = a + pt(400_000, 0);
+        s.session.run("pcb.place.via", json!({"board": 0, "at": [a.x, a.y], "diameter": "0.6mm", "hole": "0.3mm", "net": "A"})).unwrap();
+        s.session.run("pcb.place.via", json!({"board": 0, "at": [b.x, b.y], "diameter": "0.1mm", "hole": "0.05mm", "net": "B"})).unwrap();
+        // The pointer is on A's pad, nearer B's middle, which is within the snapping distance.
+        let raw = a + pt(250_000, 0);
+        s.tool_click(raw, Click::Left, 1_000);
+        let r = s.live.as_ref().expect("a route started").route();
+        assert_eq!(r.anchor(), a, "it starts at A's middle");
+        assert_eq!(r.net().and_then(|n| s.session.project.boards[0].net_name(n)), Some("A"));
+    }
+
+    #[test]
+    fn a_route_started_on_a_via_takes_its_net_over_a_pad_touching_it() {
+        let mut s = shell();
+        let a = p(20.0, 20.0);
+        s.session.run("pcb.place.via", json!({"board": 0, "at": [a.x, a.y], "diameter": "0.6mm", "hole": "0.3mm", "net": "A"})).unwrap();
+        s.session.run("pcb.place.pad", json!({"board": 0, "at": [a.x + 200_000, a.y], "size": ["1mm", "1mm"], "net": "B"})).unwrap();
+        s.tool_click(a, Click::Left, 1_000);
+        let r = s.live.as_ref().expect("a route started").route();
+        assert_eq!(r.net().and_then(|n| s.session.project.boards[0].net_name(n)), Some("A"));
     }
 
     #[test]
