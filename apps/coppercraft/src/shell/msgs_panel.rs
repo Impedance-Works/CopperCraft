@@ -421,7 +421,7 @@ impl Shell {
                     ui.painter().rect_filled(r, t.radius_sm, if on { t.accent_soft } else { t.hover });
                 }
                 icon(ui.painter(), pos2(r.left() + 16.0, r.top() + PAD + LINE / 2.0), m.sev);
-                let ink = if m.suppressed { t.form_dim } else { t.form_ink };
+                let ink = if m.suppressed { t.form_dim } else if m.kind == Kind::Transfer && m.sev == super::msgs::Sev::Error { t.error } else { t.form_ink };
                 let mut job = LayoutJob::simple(m.text.clone(), FontId::proportional(TEXT), ink, room);
                 let lines = ((r.height() - 2.0 * PAD) / LINE).round() as usize - 1;
                 (job.wrap.max_rows, job.sections[0].format.line_height) = (lines.max(1), Some(LINE));

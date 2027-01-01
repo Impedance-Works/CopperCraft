@@ -53,7 +53,7 @@ pub(crate) fn split(b: &Board, found: Vec<Violation>) -> Found {
     for v in found {
         let hit = by_message.get(&shown_in(&v.message)).and_then(|list| {
             let items = sorted(v.items.iter().map(|i| i.to_string()).collect());
-            list.iter().copied().find(|&i| waivers[i].kind == kind_text(&v) && waivers[i].items == items)
+            list.iter().copied().find(|&i| waivers[i].accepts(&kind_text(&v), &items, &v.message))
         });
         match hit {
             Some(i) => {

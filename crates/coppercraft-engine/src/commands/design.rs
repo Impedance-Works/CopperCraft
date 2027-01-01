@@ -662,7 +662,7 @@ pub(crate) fn board_pad(b: &pcb::Board, r: &str) -> Result<(Point, pcb::Layer, O
     Ok((c.placement.apply(pad.at), c.board_layer(pad.layer, b.stack.copper_count()), pad.net))
 }
 
-cmd!(EXPORT_GERBERS, "export.gerbers", "Gerber Files", "Write Gerber X2 layers, Excellon drill files and a job file for a board into `dir`. A relative `dir` is taken from the project's folder (or the working folder when unsaved). Every mechanical layer with objects on it gets its own file, but for the assembly (13), board-edge (14) and courtyard (15, 16) layers a fab does not build (16 is written when the board has its own objects on it, not only bottom-side parts' courtyards); `mechanical` lists the layer numbers to plot instead (`[]` for none). Blind and buried vias are not in the PTH file: each pair of layers they join has its own plated drill file (`<board>-L1-L2.drl`); tell the fab, as not every process offers them. Coordinates are relative to the board's user origin (Edit > Origin > Set); `absolute: true` writes them from the board's absolute zero, and pick and place and the test point report then need `absolute: true` as well. Refused while a polygon pour is out of date (repour first). Refused when the Altium import could not hold a pad, via or hole of the board (pcb.drc lists them as import_loss), as the copper or holes would be wrong: make the files in Altium from the original project, or give `export_anyway: true` to write them as they are, with those in `warnings`. `list` gives each file written with its size and whether it replaces one in `dir`, and with `preview: true` nothing is written and `dir` is not made. `removed` lists old files from an earlier CopperCraft export that this run no longer writes, which are moved to the Trash (with `preview: true`, they stay and `removed` lists what would go).", edits: false, effect: Files,
+cmd!(EXPORT_GERBERS, "export.gerbers", "Gerber Files", "Write Gerber X2 layers, Excellon drill files and a job file for a board into `dir`. A relative `dir` is taken from the project's folder (or the working folder when unsaved). Every mechanical layer with objects on it gets its own file, but for the assembly (13), board-edge (14) and courtyard (15, 16) layers a fab does not build (16 is written when the board has its own objects on it, not only bottom-side parts' courtyards); `mechanical` lists the layer numbers to plot instead (`[]` for none). Blind and buried vias are not in the PTH file: each pair of layers they join has its own plated drill file (`<board>-L1-L2.drl`); tell the fab, as not every process offers them. Coordinates are relative to the board's user origin (Edit > Origin > Set); `absolute: true` writes them from the board's absolute zero, and pick and place and the test point report then need `absolute: true` as well. Refused while a polygon pour is out of date (repour first). Refused when the Altium import could not hold a pad, via or hole of the board (pcb.drc lists them as import_loss), as the copper or holes would be wrong: make the files in Altium from the original project, or give `export_anyway: true` to write them as they are, with those in `warnings`. `warnings` first names any short circuits and then any open nets on the board: the files are still made. `list` gives each file written with its size and whether it replaces one in `dir`, and with `preview: true` nothing is written and `dir` is not made. `removed` lists old files from an earlier CopperCraft export that this run no longer writes, which are moved to the Trash (with `preview: true`, they stay and `removed` lists what would go).", edits: false, effect: Files,
     example: json!({"board": 0, "dir": "gerbers"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -690,9 +690,9 @@ cmd!(EXPORT_GERBERS, "export.gerbers", "Gerber Files", "Write Gerber X2 layers, 
             coppercraft_gerber::export(b, out, &opts).map_err(|e| format!("could not write Gerbers to {}: {e}", dir.display()))
         })?;
         let names: Vec<String> = files.iter().filter_map(|f| f.file_name()).map(|f| f.to_string_lossy().into_owned()).collect();
-        let mut warnings = coppercraft_gerber::silk_warnings(b, &opts);
+        let mut warnings = coppercraft_drc::fab_warnings(b);
+        warnings.extend(coppercraft_gerber::silk_warnings(b, &opts));
         warnings.extend(coppercraft_gerber::fab_warnings(b));
-        warnings.extend(coppercraft_drc::open_nets(b));
         if a.absolute && let Some(o) = b.options.as_ref().map(|o| o.origin).filter(|o| (o.x, o.y) != (0, 0)) {
             warnings.push(format!("these files are measured from the board's absolute zero, but pick and place and test point files from its user origin ({:.3}, {:.3}) mm: pass \"absolute\": true to export.pick_and_place, reports.pick_place and reports.test_point_report as well, or leave it off here", coppercraft_model::geom::to_mm(o.x), coppercraft_model::geom::to_mm(o.y)));
         }
@@ -871,7 +871,7 @@ pub(super) fn drc_result(s: &Session, board: usize, limit: Option<usize>, areas:
     Ok(DrcResult { count, errors, shown, capped: shown < count, kinds, violations, stale_pours: stale, stale_note, rules, rules_checked, waived, lapsed_waivers: found.lapsed, message, judged_by_box })
 }
 
-cmd!(OUTJOB_RUN, "outjob.run", "Run Export Set", "Run an Export Set (`job`: a .ccoutjob or Altium .OutJob file; default: Gerbers, drill, job file, readme and fab drawing PDF zipped; BOM, pick-and-place and assembly drawing PDF; schematic PDF) for a board into `dir` (default: the project's Project Outputs folder). `only` runs one container or output by name (a name the job has not got is refused, naming the ones it has). A relative path is taken from the project's folder. Nothing is written when a BOM, pick and place, assembly drawing or IPC-2581 output has errors in the `problems` of reports.bill_of_materials (a part deleted from the schematic, a value that is not the part number's, an alternate with another footprint), or a Gerber, drill or IPC-2581 output is of a board with a pad, via or hole that the Altium import could not hold (pcb.drc lists them as import_loss), so its copper or holes would be wrong; `export_anyway: true` writes them as they are, with the errors in `warnings`.", edits: false, effect: Files,
+cmd!(OUTJOB_RUN, "outjob.run", "Run Export Set", "Run an Export Set (`job`: a .ccoutjob or Altium .OutJob file; default: Gerbers, drill, job file, readme and fab drawing PDF zipped; BOM, pick-and-place and assembly drawing PDF; schematic PDF) for a board into `dir` (default: the project's Project Outputs folder). `only` runs one container or output by name (a name the job has not got is refused, naming the ones it has). A relative path is taken from the project's folder. Nothing is written when a BOM, pick and place, assembly drawing or IPC-2581 output has errors in the `problems` of reports.bill_of_materials (a part deleted from the schematic, a value that is not the part number's, an alternate with another footprint), or a Gerber, drill or IPC-2581 output is of a board with a pad, via or hole that the Altium import could not hold (pcb.drc lists them as import_loss), so its copper or holes would be wrong; `export_anyway: true` writes them as they are, with the errors in `warnings`. `warnings` first names any short circuits and then any open nets on the boards whose Gerber, drill or IPC-2581 files are made: the files are still made.", edits: false, effect: Files,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -919,7 +919,7 @@ cmd!(OUTJOB_RUN, "outjob.run", "Run Export Set", "Run an Export Set (`job`: a .c
                 c.outputs.retain(|o| o.kind.category() == "Validation"
                     && checks_only.is_none_or(|name| c.name.eq_ignore_ascii_case(name) || o.name.eq_ignore_ascii_case(name)));
             }
-            let details = match coppercraft_outjob::run_with(&checks, project, a.board, &dir, None, &made, &coppercraft_drc::open_nets) {
+            let details = match coppercraft_outjob::run_with(&checks, project, a.board, &dir, None, &made, &coppercraft_drc::fab_warnings) {
                 Ok(report) => {
                     let paths = report.outputs.iter().map(|o| o.path.display().to_string()).collect::<std::collections::BTreeSet<_>>();
                     format!(" (reports in {})", paths.into_iter().collect::<Vec<_>>().join(", "))
@@ -940,8 +940,12 @@ cmd!(OUTJOB_RUN, "outjob.run", "Run Export Set", "Run an Export Set (`job`: a .c
         }
         super::bom_checks::stop_both(&coppercraft_outjob::not_held(&job, project, a.board, only), &problems, a.export_anyway)?;
         warnings.extend(problems.iter().map(coppercraft_outjob::Finding::text));
-        let report = coppercraft_outjob::run_with(&job, project, a.board, &dir, a.only.as_deref(), &made, &coppercraft_drc::open_nets).map_err(|e| Error::Refused(e.to_string()))?;
+        let report = coppercraft_outjob::run_with(&job, project, a.board, &dir, a.only.as_deref(), &made, &coppercraft_drc::fab_warnings).map_err(|e| Error::Refused(e.to_string()))?;
         warnings.extend(report.warnings().map(String::from));
+        if let Some(i) = warnings.iter().position(|w| w.split_once(' ').is_some_and(|(n, r)| n.parse::<usize>().is_ok() && r.starts_with("short circuit"))) {
+            let w = warnings.remove(i);
+            warnings.insert(0, w);
+        }
         // The BOM and the assembly drawing find the same problems: say each once.
         let mut seen = std::collections::HashSet::new();
         warnings.retain(|w| seen.insert(w.clone()));

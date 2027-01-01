@@ -283,7 +283,8 @@ pub fn listing(result: &Value) -> Listing {
                 .collect()
         })
         .unwrap_or_default();
-    let warnings = strings(result.get("warnings"));
+    let mut warnings = strings(result.get("warnings"));
+    warnings.sort_by_key(|w| super::msgs::short_warning(w).is_none());
     let unmapped: Vec<String> = result
         .get("unmapped_rules")
         .and_then(Value::as_array)
@@ -347,8 +348,13 @@ impl ExportWindow {
     pub fn show(&mut self, ctx: &egui::Context) -> Option<Act> {
         let mut act = None;
         let running = matches!(&self.state, State::Running { .. });
+        let short = match &self.state {
+            State::Done(l) => l.warnings.iter().find_map(|w| super::msgs::short_warning(w)),
+            _ => None,
+        };
+        let short_title = short.map(|n| format!("made, but the board has {n} short circuit{}", if n == 1 { "" } else { "s" }));
         let title = match &self.state {
-            State::Done(_) => self.kind.done,
+            State::Done(_) => short_title.as_deref().unwrap_or(self.kind.done),
             State::Failed(_) => "Export failed",
             _ => self.kind.title,
         };
@@ -565,7 +571,11 @@ fn notes(ui: &mut egui::Ui, l: &Listing, show_all: &mut bool) {
     }
     let shown = if *show_all { l.warnings.len() } else { l.warnings.len().min(5) };
     for warning in &l.warnings[..shown] {
-        ui.label(warning);
+        if super::msgs::short_warning(warning).is_some() {
+            ui.label(RichText::new(warning).color(ui.visuals().error_fg_color));
+        } else {
+            ui.label(warning);
+        }
     }
     if !*show_all && l.warnings.len() > 5 {
         ui.label(format!("and {} more", l.warnings.len() - 5));

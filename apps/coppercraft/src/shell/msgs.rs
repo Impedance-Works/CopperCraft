@@ -334,10 +334,18 @@ const FAILED: &str = " failed: see Messages";
 /// The name a refused save, save as or save copy goes under.
 pub(super) const SAVE: &str = "Save";
 
+/// The short circuit count a fab export warning names, when `text` is that warning.
+pub(super) fn short_warning(text: &str) -> Option<usize> {
+    let (n, rest) = text.split_once(' ')?;
+    let n: usize = n.parse().ok()?;
+    rest.starts_with("short circuit").then_some(n)
+}
+
 impl Shell {
     /// Every warning in an import's or export's result, listed in the Messages panel, which
     /// opens, with one status line such as "Imported with 7 warnings: see Messages". With
-    /// none, only the last one's status line goes.
+    /// none, only the last one's status line goes. A fab's short circuit warning comes first,
+    /// as an error.
     pub(super) fn transfer_warnings(&mut self, done: &str, source: &str, result: &serde_json::Value) {
         // Notes that need no action (`info`) are listed without a status line or opening the panel.
         for i in result["info"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str) {
@@ -348,14 +356,28 @@ impl Shell {
             self.notice.clear();
             return;
         }
-        for (i, w) in list.iter().enumerate() {
-            let row = self.messages.note(Sev::Warning, Kind::Transfer, "", w.to_string());
+        let short = list.iter().position(|w| short_warning(w).is_some());
+        let mut order: Vec<usize> = (0..list.len()).collect();
+        if let Some(i) = short {
+            order.retain(|&j| j != i);
+            order.insert(0, i);
+        }
+        for (i, &j) in order.iter().enumerate() {
+            let w = list[j];
+            let sev = if short_warning(w).is_some() { Sev::Error } else { Sev::Warning };
+            let row = self.messages.note(sev, Kind::Transfer, "", w.to_string());
             row.source = source.into();
             if i == 0 {
                 self.msg_view.reveal = Some(row.no);
             }
         }
-        let line = format!("{done} with {} warning{}: see Messages", list.len(), if list.len() == 1 { "" } else { "s" });
+        let line = match short {
+            Some(i) => {
+                let n = short_warning(list[i]).unwrap_or(0);
+                format!("made, but the board has {n} short circuit{}: see Messages", if n == 1 { "" } else { "s" })
+            }
+            None => format!("{done} with {} warning{}: see Messages", list.len(), if list.len() == 1 { "" } else { "s" }),
+        };
         self.messages.push(line.clone());
         self.notice = line;
         self.show_panel("view.panel.messages");
