@@ -294,6 +294,10 @@ impl Shell {
         }
         if hit.is_none_or(|h| !self.session.selection.contains(&h)) {
             let _ = self.session.run("edit.select", json!({"items": hit.into_iter().collect::<Vec<_>>()}));
+            // A line picked by the press now has the point and segment grip it would have had if selected first.
+            if hit.is_some_and(|h| self.is_line_sel(h)) {
+                self.opts.drag_text = self.grip_at(start, tol).or_else(|| self.segment_at(start, tol));
+            }
         }
         self.grab_parts();
         self.drag = (!self.session.selection.is_empty()).then_some(start);
