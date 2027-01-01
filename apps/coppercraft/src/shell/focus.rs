@@ -183,6 +183,17 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn one_esc_in_a_field_drops_the_text_and_keeps_the_selection() {
+        let mut r = Rig::new(DocKind::Schematic);
+        let id = r.select(0);
+        r.edit("QZX");
+        r.press(Key::Escape);
+        assert_eq!(r.count("QZX"), 0);
+        assert_eq!(r.s.session.selection, [Sel::Sheet { sheet: 0, id }]);
+        assert!(!r.ctx.egui_wants_keyboard_input());
+    }
+
+    #[test]
     fn a_panel_that_comes_into_view_does_not_take_the_keyboard() {
         for kind in [DocKind::Schematic, DocKind::Pcb] {
             let mut r = Rig::new(kind);
