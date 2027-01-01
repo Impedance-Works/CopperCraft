@@ -723,9 +723,15 @@ fn pad(c: &Node, footprint: pcb::Expansion, ids: &mut Ids, items: &mut Vec<Item>
             match g.head() {
                 Some("gr_poly") => {
                     let pts: Vec<Point> = xy_list(g).into_iter().map(local).collect();
-                    if pts.len() >= 3 {
+                    let solid = filled(g) || g.find("fill").is_none();
+                    if pts.len() >= 3 && solid {
                         for &layer in &on_layers {
                             items.push(ids.item(Kind::Region { layer, polygon: Polygon { outline: pts.clone(), holes: vec![] }, kind: RegionKind::Copper }));
+                        }
+                        shapes += 1;
+                    } else if pts.len() >= 2 {
+                        for &layer in &on_layers {
+                            track_loop(ids, items, layer, &pts, w);
                         }
                         shapes += 1;
                     }
@@ -739,20 +745,33 @@ fn pad(c: &Node, footprint: pcb::Expansion, ids: &mut Ids, items: &mut Vec<Item>
                 Some("gr_rect") => {
                     let (a, b) = (p2(g, "start"), p2(g, "end"));
                     let pts = [a, (b.0, a.1), b, (a.0, b.1)].map(local).to_vec();
-                    for &layer in &on_layers {
-                        items.push(ids.item(Kind::Region { layer, polygon: Polygon { outline: pts.clone(), holes: vec![] }, kind: RegionKind::Copper }));
+                    if filled(g) {
+                        for &layer in &on_layers {
+                            items.push(ids.item(Kind::Region { layer, polygon: Polygon { outline: pts.clone(), holes: vec![] }, kind: RegionKind::Copper }));
+                        }
+                    } else {
+                        for &layer in &on_layers {
+                            track_loop(ids, items, layer, &pts, w);
+                        }
                     }
                     shapes += 1;
                 }
                 Some("gr_circle") => {
                     let (c0, e) = (p2(g, "center"), p2(g, "end"));
                     let r = ((e.0 - c0.0).powi(2) + (e.1 - c0.1).powi(2)).sqrt();
-                    let pts: Vec<Point> = (0..24).map(|i| {
-                        let a = i as f64 * std::f64::consts::TAU / 24.0;
-                        local((c0.0 + r * a.cos(), c0.1 + r * a.sin()))
-                    }).collect();
-                    for &layer in &on_layers {
-                        items.push(ids.item(Kind::Region { layer, polygon: Polygon { outline: pts.clone(), holes: vec![] }, kind: RegionKind::Copper }));
+                    if filled(g) {
+                        let pts: Vec<Point> = (0..24).map(|i| {
+                            let a = i as f64 * std::f64::consts::TAU / 24.0;
+                            local((c0.0 + r * a.cos(), c0.1 + r * a.sin()))
+                        }).collect();
+                        for &layer in &on_layers {
+                            items.push(ids.item(Kind::Region { layer, polygon: Polygon { outline: pts.clone(), holes: vec![] }, kind: RegionKind::Copper }));
+                        }
+                    } else {
+                        let arc = Arc { centre: local(c0), radius: mm(r), start: 0.0, sweep: 360.0 };
+                        for &layer in &on_layers {
+                            items.push(ids.item(Kind::Arc { layer, arc, width: w }));
+                        }
                     }
                     shapes += 1;
                 }
