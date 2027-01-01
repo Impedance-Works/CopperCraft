@@ -771,3 +771,22 @@ fn escape_cancels_a_hold_and_cancel_closes_the_list() {
     b.r.s.dispatch("app.cancel");
     assert_eq!(b.list(), None);
 }
+
+#[test]
+fn a_hold_does_not_swallow_shift_or_ctrl_clicks() {
+    let mut b = Bench::new();
+    b.r.s.session.run("edit.select", json!({"items": [b.via]})).unwrap();
+    b.r.frame(vec![Event::ModifiersChanged(Modifiers::SHIFT)]);
+    let p = b.hold(U1);
+    b.r.button(p, false);
+    b.r.frame(vec![Event::ModifiersChanged(Modifiers::NONE)]);
+    assert_eq!(b.selected(), [b.via, b.track], "Shift+click still adds to the selection");
+    let mut b = Bench::new();
+    b.r.s.session.run("edit.select", json!({"items": [b.via]})).unwrap();
+    b.r.frame(vec![Event::ModifiersChanged(Modifiers::COMMAND)]);
+    let p = b.hold(U1);
+    b.r.button(p, false);
+    assert_eq!(b.selected(), [b.via], "Ctrl+click still highlights the net instead of selecting");
+    assert_eq!(b.r.s.net_hl.map(|h| h.1), b.r.s.session.project.boards[b.board].net("VIN"), "the net is lit");
+    b.r.frame(vec![Event::ModifiersChanged(Modifiers::NONE)]);
+}
