@@ -1,6 +1,8 @@
 //! Riding vias are checked for room on every move; leading both tracks to them can take far
 //! longer, so it is done on a copy of the pair, on a thread of its own, when the pointer rests.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -8,7 +10,7 @@ use super::LivePair;
 use crate::shell::Shell;
 use crate::shell::tools::Tool;
 use coppercraft_model::geom::Point;
-use coppercraft_route::InteractivePair;
+use coppercraft_route::{InteractivePair, NEAREST};
 
 /// How long the pointer stays still before the tracks are routed.
 const REST: Duration = Duration::from_millis(50);
@@ -21,10 +23,34 @@ pub(super) struct Rest {
     job: Option<(u64, Receiver<InteractivePair>)>,
     /// A click waiting for the tracks.
     click: bool,
+    /// The free place nearest a refused one, shown faintly: its middle and its vias.
+    faint: Option<(Point, [Point; 2])>,
+    search: Option<Search>,
+}
+
+/// A look for a free place, for the stamp it began at.
+struct Search {
+    stamp: u64,
+    stop: Arc<AtomicBool>,
+    answer: Receiver<Option<(Point, [Point; 2])>>,
+}
+
+impl Drop for Search {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
 }
 
 impl Rest {
+    /// Something other than the pointer changed, so the faint place may not be free any more.
     pub(super) fn changed(&mut self) {
+        self.faint = None;
+        self.moved();
+    }
+
+    /// The pointer moved.
+    pub(super) fn moved(&mut self) {
+        self.search = None;
         self.stamp += 1;
         self.moved = Some(Instant::now());
         self.click = false;
@@ -42,9 +68,13 @@ impl LivePair {
         if self.rest.click {
             return None;
         }
+        // A click on the faint vias is a click on their place.
+        let (diameter, _) = self.r.pair().via();
+        let on = self.rest.faint.filter(|(mid, spots)| spots.iter().chain([mid]).any(|s| s.distance(at) <= diameter as f64 / 2.0));
+        let at = on.map_or(at, |f| f.0);
         if self.cursor != Some(at) {
             self.cursor = Some(at);
-            self.rest.changed();
+            self.rest.moved();
             self.prop = self.r.ride_look(at);
         }
         if self.r.pair().ride_ready() {
@@ -71,6 +101,7 @@ impl LivePair {
     /// click that was waiting: why it placed nothing, or None inside for placed.
     fn rest(&mut self, ctx: &egui::Context) -> Option<Option<String>> {
         if self.r.pair().ride_ready() {
+            self.look_near(ctx);
             return None;
         }
         if let Some((stamp, answer)) = &self.rest.job
@@ -98,6 +129,45 @@ impl LivePair {
         });
         self.rest.job = Some((self.rest.stamp, answer));
         None
+    }
+
+    /// Refused where the pointer rests: look for the nearest free place, and keep the one shown
+    /// for as long as the pointer is near it.
+    fn look_near(&mut self, ctx: &egui::Context) {
+        let Some((_, _, blocked)) = self.r.pair().riding() else {
+            (self.rest.faint, self.rest.search) = (None, None);
+            return;
+        };
+        let (Some(_), Some(at)) = (blocked, self.cursor) else { return };
+        if self.rest.faint.is_some_and(|f| f.0.distance(at) <= NEAREST as f64) {
+            return;
+        }
+        self.rest.faint = None;
+        if let Some(s) = self.rest.search.as_ref().filter(|s| s.stamp == self.rest.stamp) {
+            if let Ok(found) = s.answer.try_recv() {
+                self.rest.faint = found;
+            }
+            return;
+        }
+        let still = self.rest.moved.map_or(REST, |m| m.elapsed());
+        if still < REST {
+            ctx.request_repaint_after(REST - still);
+            return;
+        }
+        let (tell, answer) = channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (copy, flag, ctx) = (self.r.copy(), stop.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tell.send(copy.ride_nearest(&flag));
+            ctx.request_repaint();
+        });
+        self.rest.search = Some(Search { stamp: self.rest.stamp, stop, answer });
+    }
+
+    /// The faint vias to draw.
+    pub(in crate::shell) fn faint_vias(&self) -> Option<[Point; 2]> {
+        let (_, _, blocked) = self.r.pair().riding()?;
+        blocked.and(self.rest.faint).map(|f| f.1)
     }
 
     /// The tracks to the riding vias are still to come.

@@ -71,7 +71,7 @@ impl LivePair {
         if self.pick.is_none() && self.cursor != Some(at) && !self.rest.waiting() {
             self.cursor = Some(at);
             if self.riding() {
-                self.rest.changed();
+                self.rest.moved();
                 self.prop = self.r.ride_look(at);
             } else {
                 self.prop = self.r.show(at);

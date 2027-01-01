@@ -9,11 +9,27 @@ use crate::pair_shape::{along, unit};
 use crate::pair_steer::PRESS;
 use crate::pair_vias::nearest_first;
 use coppercraft_drc::ItemRef;
-use coppercraft_geom::{Point, Rect};
+use coppercraft_geom::{Point, Rect, pt};
+use std::sync::atomic::{AtomicBool, Ordering};
 use coppercraft_model::pcb::{Kind, Layer};
 
 /// The spacings tried, in parts of the rule's: wider only where the tracks cannot reach the closest.
 const SPREADS: [f64; 3] = [1.0, 1.2, 1.4];
+
+/// How far from the pointer a free place is looked for, in what steps, and how often the tracks are
+/// tried there.
+pub const NEAREST: i64 = 2_000_000;
+const STEP: i64 = 100_000;
+const TRIES: usize = 40;
+
+/// The places around a point, the closest first.
+fn rings() -> Vec<Point> {
+    let n = NEAREST / STEP;
+    let all = (-n..=n).flat_map(|x| (-n..=n).map(move |y| pt(x * STEP, y * STEP)));
+    let mut out: Vec<Point> = all.filter(|p| *p != Point::default() && p.distance(Point::default()) <= NEAREST as f64).collect();
+    out.sort_by_key(|p| (p.x * p.x + p.y * p.y, p.y, p.x));
+    out
+}
 
 /// Why the vias cannot go where the pointer is.
 #[derive(Clone, Debug)]
@@ -104,6 +120,37 @@ impl InteractivePair {
             self.reach(&mut ride, at);
         }
         self.riding = Some(ride);
+    }
+
+    /// The place closest to the pointer, within [`NEAREST`] of it, where the riding vias can go:
+    /// their tracks are led to them there, so a click on it places them. None when none is found,
+    /// or `stop` is set. It takes long: for a copy of the pair on a thread of its own.
+    pub fn ride_nearest(mut self, stop: &AtomicBool) -> Option<(Point, [Point; 2])> {
+        let mut ride = self.riding.take()?;
+        let at = ride.at?;
+        // Places too far from where the tracks of one just tried could not get to.
+        let (mut tries, mut dead): (usize, Vec<Point>) = (0, vec![]);
+        for off in rings() {
+            let near = at + off;
+            if tries == TRIES || stop.load(Ordering::Relaxed) {
+                break;
+            }
+            if dead.iter().any(|d| d.distance(near) < 3.0 * STEP as f64) {
+                continue;
+            }
+            self.unride(&ride);
+            self.look(&mut ride, near);
+            if ride.blocked.is_some() {
+                continue;
+            }
+            tries += 1;
+            self.reach(&mut ride, near);
+            if ride.routed {
+                return Some((near, ride.spots));
+            }
+            dead.push(near);
+        }
+        None
     }
 
     /// Whether the riding vias are known to go, or not: false while the tracks are still to be led.

@@ -559,3 +559,32 @@ fn a_click_before_the_vias_are_routed_places_them_when_they_are() {
     assert_eq!(live(&s).placed.pos.vias.len(), 1, "{:?}", said(&s));
     assert_eq!(shown(&live(&s).placed), shown_at_rest);
 }
+
+/// Where the vias are refused a free place nearby is shown, stays while the pointer is near it, and a
+/// click on it places the vias there.
+#[test]
+fn a_refused_place_offers_the_nearest_free_one_and_a_click_on_it_takes_it() {
+    let mut s = started();
+    click(&mut s, 14.0, 24.0);
+    // On the pads the pair came from.
+    s.pair_move(p(5.0, 20.25));
+    assert!(s.pair_key("view.switch_layer.next_layer"));
+    let faint = |s: &Shell| live(s).faint_vias();
+    for _ in 0..10_000 {
+        s.pair_rest();
+        if faint(&s).is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let spots = faint(&s).expect("a free place near the pads");
+    assert!(live(&s).pair().riding().is_some_and(|r| r.2.is_some()));
+    s.pair_move(p(5.05, 20.25));
+    assert_eq!(faint(&s), Some(spots), "it does not hop");
+    let on = coppercraft_model::geom::Point { x: (spots[0].x + spots[1].x) / 2, y: (spots[0].y + spots[1].y) / 2 };
+    s.pair_move(on);
+    assert!(s.pair_click(on, on, Click::Left, 100_000));
+    rested(&mut s);
+    assert_eq!(live(&s).placed.pos.vias.len() + live(&s).placed.neg.vias.len(), 2, "{:?}", said(&s));
+    assert_eq!(live(&s).placed.pos.vias[0].at.distance(spots[0]).min(live(&s).placed.pos.vias[0].at.distance(spots[1])), 0.0);
+}

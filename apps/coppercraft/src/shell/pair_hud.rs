@@ -64,7 +64,15 @@ fn readout(p: &egui::Painter, clip: Rect, c: egui::Pos2, lines: &[Line]) {
 /// Vias on the pointer that are not laid yet: grey while their tracks are still to come, red
 /// where they cannot go, with what is in the way ringed. Vias that can go are drawn as copper.
 const VIAS_WAITING: Color32 = Color32::from_gray(170);
+const VIAS_FAINT: Color32 = Color32::from_rgba_premultiplied(40, 110, 55, 140);
 const VIAS_REFUSED: Color32 = Color32::from_rgb(240, 80, 70);
+
+fn draw_via_rings(p: &egui::Painter, xf: &view::Xf, (diameter, hole): (Coord, Coord), spots: [Point; 2], colour: Color32) {
+    for at in spots {
+        p.circle(xf.p(at), xf.len(diameter) / 2.0, colour.gamma_multiply(0.35), Stroke::new(1.5, on_board(colour)));
+        p.circle_stroke(xf.p(at), xf.len(hole) / 2.0, Stroke::new(1.0, on_board(colour)));
+    }
+}
 
 fn draw_riding(p: &egui::Painter, xf: &view::Xf, pair: &InteractivePair) {
     let Some((_, spots, blocked)) = pair.riding() else { return };
@@ -73,11 +81,8 @@ fn draw_riding(p: &egui::Painter, xf: &view::Xf, pair: &InteractivePair) {
         None if !pair.ride_ready() => VIAS_WAITING,
         None => return,
     };
-    let (diameter, hole) = pair.via();
-    for at in spots {
-        p.circle(xf.p(at), xf.len(diameter) / 2.0, colour.gamma_multiply(0.35), Stroke::new(1.5, on_board(colour)));
-        p.circle_stroke(xf.p(at), xf.len(hole) / 2.0, Stroke::new(1.0, on_board(colour)));
-    }
+    let diameter = pair.via().0;
+    draw_via_rings(p, xf, pair.via(), spots, colour);
     if let Some(b) = blocked {
         if let Some(r) = b.at {
             let r = Rect::from_two_pos(xf.p(r.min), xf.p(r.max)).expand(3.0);
@@ -176,6 +181,9 @@ impl Shell {
             }
             draw_pushed(p, xf, &l.prop.pos.moved);
             draw_riding(p, xf, l.pair());
+            if let Some(spots) = l.faint_vias() {
+                draw_via_rings(p, xf, l.pair().via(), spots, VIAS_FAINT);
+            }
             for q in l.pair().corners() {
                 p.rect(Rect::from_center_size(xf.p(q), vec2(7.0, 7.0)), 0.0, Color32::WHITE, Stroke::new(1.5, on_board(CORNER)), egui::StrokeKind::Middle);
             }
