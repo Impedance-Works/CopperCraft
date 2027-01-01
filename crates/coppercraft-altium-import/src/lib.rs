@@ -351,6 +351,13 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
     out.warnings.extend((0..out.project.boards.len()).filter_map(|i| wrapped::warning(&out.project, i)));
     let design = coppercraft_connect::channels::expand(&sheets);
     out.project.net_names = coppercraft_connect::board_names::find(&design, &out.project.boards);
+    let has_power_and_port = out.project.sheets.iter().any(|s| {
+        s.items.iter().any(|i| matches!(i.kind, Kind::PowerPort(_)))
+            && s.items.iter().any(|i| matches!(&i.kind, Kind::Port(_)) || matches!(&i.kind, Kind::SheetSymbol(ss) if !ss.entries.is_empty()))
+    });
+    if has_power_and_port {
+        out.warnings.extend(coppercraft_connect::netlist(&out.project).port_scope_warnings());
+    }
     let unmatched = coppercraft_connect::variants::resolve(&mut out.project, &unique_ids);
     out.warnings.extend(unmatched.into_iter().map(|(v, n)| format!("variant {v} names {n}, which is no part of the design: that entry is kept and applies to nothing")));
     if !unsure.is_empty() {

@@ -95,6 +95,7 @@ impl Netlist {
         self.nets.iter_mut().for_each(|n| call(&mut n.name));
         self.nets.sort_by(|a, b| a.name.cmp(&b.name));
         self.items.values_mut().chain(self.directives.values_mut()).for_each(call);
+        self.port_scope.iter_mut().for_each(|(name, _)| call(name));
         self.bus_directives.values_mut().flatten().chain(self.entries.values_mut().filter_map(|e| e.1.as_mut())).for_each(call);
         self.about.values_mut().for_each(|a| call(&mut a.1));
         self.params = self.params.into_iter().map(|(mut name, params)| {
