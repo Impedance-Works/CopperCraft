@@ -3,8 +3,8 @@
 
 use super::found::{Checked, length};
 use super::pcb_panel::pick_chips;
-use super::{Shell, Ui, query};
-use crate::shell::dialog::{Kept, take_enter};
+use super::{Shell, Ui, pick_rows, query};
+use crate::shell::dialog::{Kept, Part, Popup, Size, field, take_enter};
 use crate::shell::panel_parts::{CONTROL, Col, More, Table, button, dim, empty, height_left, main_button, section};
 use crate::shell::panel_rows::{NOTE, ROW};
 use crate::shell::prop_rows;
@@ -14,6 +14,7 @@ use coppercraft_model::pcb::{self, RuleKind};
 use egui::{Color32, Rect, Stroke, vec2};
 use serde_json::{Value, json};
 use solidcraft_theme::Tokens;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 /// The least width with the three lists side by side.
@@ -39,9 +40,16 @@ pub struct RulesPanel {
     /// The class that is picked; empty is all of them.
     class: String,
     rule: Option<String>,
-    picked: Option<usize>,
-    /// The violation being waived, the reason typed so far, and the check it belongs to.
-    waiving: Option<(usize, String, u64)>,
+    /// The violations picked in the list, by their place in the check's list, and where a Shift
+    /// click takes its run from.
+    picked: BTreeSet<usize>,
+    anchor: Option<usize>,
+    /// The check the selection belongs to.
+    sel_serial: u64,
+    /// The violations being waived, the reason typed so far, and the check they belong to.
+    waiving: Option<(Vec<usize>, String, u64)>,
+    /// A DRC message asked to be waived: the board, the violation and the reason typed so far.
+    prompt: Option<(usize, Value, String)>,
     show_waived: bool,
     classes: Kept<(u64, usize, u64), Rc<Vec<Class>>>,
     shown: Kept<ShownKey, Rc<Vec<usize>>>,
@@ -77,8 +85,8 @@ fn applies_to(r: &pcb::Rule) -> String {
 /// What was asked for while drawing.
 enum Act {
     Go(usize),
-    Waive(usize, String),
-    Restore(usize),
+    Waive(Vec<usize>, String),
+    Restore(Vec<usize>),
 }
 
 impl Shell {
@@ -180,7 +188,9 @@ impl Shell {
         let table = Table { id: "rule_classes", cols: &cols, rows: list.len(), tip: "", selected: |i: usize| list[i].name == *now, cell };
         if let Some((i, _)) = table.show_more(ui, height, None, More { ink: Some(&ink), ..Default::default() }).picked {
             let p = &mut self.pn.rules;
-            (p.class, p.rule, p.picked, p.waiving) = (list[i].name.clone(), None, None, None);
+            (p.class, p.rule, p.waiving) = (list[i].name.clone(), None, None);
+            p.picked.clear();
+            p.anchor = None;
         }
     }
 
@@ -225,7 +235,8 @@ impl Shell {
             let p = &mut self.pn.rules;
             // A click on the picked rule lets go of it.
             p.rule = Some(rule).filter(|r| p.rule.as_ref() != Some(r) || edit.is_some());
-            (p.picked, p.waiving) = (None, None);
+            p.picked.clear();
+            (p.anchor, p.waiving) = (None, None);
         }
         if let Some(rule) = edit {
             self.open_rules_editor_at(bi, class.kind.clone(), rule.as_deref());
@@ -240,6 +251,11 @@ impl Shell {
             return dim(ui, if changed { "The board has changed since this check: run Design Rule Check again." } else { "Run Design Rule Check to list what breaks the rules." });
         };
         let p = &mut self.pn.rules;
+        if p.sel_serial != checked.serial {
+            p.sel_serial = checked.serial;
+            p.picked.clear();
+            p.anchor = None;
+        }
         if p.waiving.as_ref().is_some_and(|(_, _, serial)| *serial != checked.serial) {
             p.waiving = None;
         }
@@ -270,8 +286,8 @@ impl Shell {
         let act = act.or_else(|| self.waive_reason(ui));
         match act {
             Some(Act::Go(i)) => self.pn_zoom_to(GRect::new(checked.found[i].at, checked.found[i].at).inflate(1_000_000)),
-            Some(Act::Waive(i, reason)) => self.waive(bi, i, &reason),
-            Some(Act::Restore(i)) => self.restore(bi, &checked.found[i].raw),
+            Some(Act::Waive(ids, reason)) => self.waive(bi, &ids, &reason),
+            Some(Act::Restore(ids)) => self.restore(bi, &checked, &ids),
             None => {}
         }
     }
@@ -293,17 +309,23 @@ impl Shell {
         };
         let ink = |i: usize, _| checked.found[shown[i]].waived.is_some().then(|| Tokens::get().form_dim) as Option<Color32>;
         let (mut act, mut waiving) = (None, None);
+        let mut sel = self.pn.rules.picked.clone();
+        let mut anchor = self.pn.rules.anchor;
         let mut row = |_: &mut Ui, i: usize, r: &egui::Response| {
-            let (i, f) = (shown[i], &checked.found[shown[i]]);
-            if r.double_clicked() {
-                act = Some(Act::Go(i));
+            let (at, f) = (shown[i], &checked.found[shown[i]]);
+            if r.clicked() {
+                let held = r.ctx.input(|inp| inp.modifiers);
+                pick_rows(&mut sel, &mut anchor, shown.len(), |j| shown[j], i, held);
             }
+            if r.secondary_clicked() && !sel.contains(&at) {
+                sel = [at].into();
+                anchor = Some(at);
+            }
+            if r.double_clicked() {
+                act = Some(Act::Go(at));
+            }
+            let targets: Vec<usize> = if sel.contains(&at) { sel.iter().copied().collect() } else { vec![at] };
             r.context_menu(|ui| {
-                let fix = match f.raw["kind"].as_str() {
-                    Some("pour_out_of_date") => Some("Repour the polygon instead"),
-                    Some("pour_blocked") => Some("Move the polygon up in the pour order instead"),
-                    _ => None,
-                };
                 let item = |ui: &mut Ui, on: bool, text: &str, tip: &str| {
                     let hit = ui.add_enabled(on, egui::Button::new(text)).on_hover_text(tip).on_disabled_hover_text(tip).clicked();
                     if hit {
@@ -312,14 +334,24 @@ impl Shell {
                     hit
                 };
                 if item(ui, true, "Go To It", "Show it on the board") {
-                    act = Some(Act::Go(i));
+                    act = Some(Act::Go(at));
                 }
-                if f.waived.is_some() {
-                    if item(ui, true, "Remove Waiver", "Count it as a violation again and run the check") {
-                        act = Some(Act::Restore(i));
+                let waived: Vec<usize> = targets.iter().copied().filter(|&j| checked.found[j].waived.is_some()).collect();
+                let open: Vec<usize> = targets.iter().copied().filter(|&j| checked.found[j].waived.is_none()).collect();
+                if !waived.is_empty() && item(ui, true, "Remove Waiver", "Count it as a violation again and run the check") {
+                    act = Some(Act::Restore(waived));
+                }
+                if !open.is_empty() {
+                    let fix = open.iter().find_map(|&j| match checked.found[j].raw["kind"].as_str() {
+                        Some("pour_out_of_date") => Some("Repour the polygon instead"),
+                        Some("pour_blocked") => Some("Move the polygon up in the pour order instead"),
+                        _ => None,
+                    });
+                    let label = if open.len() > 1 { format!("Waive {}...", open.len()) } else { "Waive...".into() };
+                    let tip = fix.unwrap_or(if open.len() > 1 { "Accept these violations, with a reason" } else { "Accept this violation, with a reason" });
+                    if item(ui, fix.is_none(), &label, tip) {
+                        waiving = Some((open, String::new(), checked.serial));
                     }
-                } else if item(ui, fix.is_none(), "Waive...", fix.unwrap_or("Accept this violation, with a reason")) {
-                    waiving = Some((i, String::new(), checked.serial));
                 }
                 if item(ui, true, "Copy", "Copy the full message") {
                     ui.ctx().copy_text(f.message().to_string());
@@ -335,15 +367,16 @@ impl Shell {
                 }
             });
         };
-        let picked = self.pn.rules.picked;
+        let picked = sel.clone();
         // Room for the hint (two lines in a narrow panel) or the reason, and for what the list leaves out.
         let under = if wide { CONTROL + 10.0 } else { 2.0 * CONTROL + 14.0 } + if checked.total() > checked.found.len() - checked.waived { CONTROL } else { 0.0 };
         let height = (bottom - ui.cursor().top() - under).max(3.0 * ROW).min((shown.len() + 1) as f32 * ROW);
-        let table = Table { id: "rule_violations", cols: &cols, rows: shown.len(), tip: "", selected: |i: usize| picked == Some(shown[i]), cell };
+        let table = Table { id: "rule_violations", cols: &cols, rows: shown.len(), tip: "", selected: |i: usize| picked.contains(&shown[i]), cell };
         let done = table.show_more(ui, height, None, More { ink: Some(&ink), row: Some(&mut row), ..Default::default() });
+        self.pn.rules.picked = sel;
+        self.pn.rules.anchor = anchor;
         if let Some((i, _)) = done.picked {
             let i = shown[i];
-            self.pn.rules.picked = Some(i);
             let (sels, ids) = checked.found[i].objects(&self.session.project.boards[bi], bi);
             if self.pn.picks.0[query::BOARD].clear {
                 self.set_net_hl(None);
@@ -353,17 +386,23 @@ impl Shell {
             self.pcb_go(bi, sels, &ids);
         }
         if let Some(w) = waiving {
-            (self.pn.rules.picked, self.pn.rules.waiving) = (Some(w.0), Some(w));
+            self.pn.rules.waiving = Some(w);
         }
         act
     }
 
-    /// The hint under the violations, or the reason a violation is waived for being typed.
+    /// The hint under the violations, or the reason violations are waived for being typed.
     fn waive_reason(&mut self, ui: &mut Ui) -> Option<Act> {
         ui.add_space(4.0);
-        let Some((i, reason, _)) = &mut self.pn.rules.waiving else {
+        let Some((ids, reason, _)) = &mut self.pn.rules.waiving else {
             dim(ui, "Double-click a problem to go to it. Right-click to waive it with a reason.");
             return None;
+        };
+        let n = ids.len();
+        let (label, tip) = if n > 1 {
+            (format!("Waive {n}"), "Accept them: the check no longer counts them".to_string())
+        } else {
+            ("Waive".to_string(), "Accept it: the check no longer counts it".to_string())
         };
         let (mut waive, mut cancel) = (false, false);
         ui.horizontal(|ui| {
@@ -373,37 +412,103 @@ impl Shell {
                 r.request_focus();
             }
             waive = take_enter(ui, &r);
-            waive |= ui.add_enabled_ui(!reason.trim().is_empty(), |ui| button(ui, "Waive", "Accept it: the check no longer counts it").clicked()).inner;
+            waive |= ui.add_enabled_ui(!reason.trim().is_empty(), |ui| button(ui, &label, &tip).clicked()).inner;
             cancel = button(ui, "Cancel", "Keep it as a violation").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
         });
-        let act = (waive && !reason.trim().is_empty()).then(|| Act::Waive(*i, std::mem::take(reason)));
+        let act = (waive && !reason.trim().is_empty()).then(|| Act::Waive(ids.clone(), std::mem::take(reason)));
         if act.is_some() || cancel {
             self.pn.rules.waiving = None;
         }
         act
     }
 
-    /// List a waived violation again.
-    fn restore(&mut self, bi: usize, raw: &Value) {
-        if self.engine("pcb.drc.unwaive", json!({"board": bi, "violation": raw})).is_some() {
+    /// List waived violations again.
+    fn restore(&mut self, bi: usize, checked: &Checked, ids: &[usize]) {
+        let raws: Vec<Value> = ids.iter().filter_map(|&i| checked.found.get(i).map(|f| f.raw.clone())).collect();
+        if raws.is_empty() {
+            return;
+        }
+        if self.engine("pcb.drc.unwaive", json!({"board": bi, "violations": raws})).is_some() {
+            self.pn.rules.picked.clear();
+            self.pn.rules.anchor = None;
             self.run_drc_then(bi, false, |_, _| {});
         }
     }
 
-    /// Waive violation `i` of the last check. Nothing on the board moved, so the check still holds
-    /// without it and does not run again.
-    fn waive(&mut self, bi: usize, i: usize, reason: &str) {
-        let Some(raw) = self.pn.checked.as_ref().and_then(|c| c.found.get(i)).map(|f| f.raw.clone()) else { return };
-        if self.engine("pcb.drc.waive", json!({"board": bi, "violation": raw, "reason": reason})).is_none() {
-            return;
+    /// Waive violations `ids` of the last check. Nothing on the board moved, so the check still
+    /// holds without them and does not run again.
+    fn waive(&mut self, bi: usize, ids: &[usize], reason: &str) {
+        let raws: Vec<Value> = self.pn.checked.as_ref().filter(|c| c.board == bi)
+            .map(|c| ids.iter().filter_map(|&i| c.found.get(i).map(|f| f.raw.clone())).collect())
+            .unwrap_or_default();
+        if !raws.is_empty() {
+            self.waive_values(bi, raws, reason);
         }
-        let (edits, seen) = (self.session.edits, super::Seen::of(&self.session));
-        self.pn.rules.picked = None;
-        if let Some(c) = self.pn.checked.as_mut().map(Rc::make_mut) {
-            let Some((at, warning)) = c.found.get(i).map(|f| (f.at, f.warning)) else { return };
-            c.waive(i, reason.trim(), edits);
-            self.pn.marks.waived(seen, self.session.project.boards[bi].id.0, warning);
-            self.drop_finding(bi, at, raw["message"].as_str().unwrap_or_default());
+    }
+
+    /// Waive these violations of board `bi` with one reason, as one undo step. Returns true when
+    /// the engine took them.
+    pub(in crate::shell) fn waive_values(&mut self, bi: usize, raws: Vec<Value>, reason: &str) -> bool {
+        if raws.is_empty() || self.engine("pcb.drc.waive", json!({"board": bi, "violations": raws.clone(), "reason": reason})).is_none() {
+            return false;
+        }
+        let edits = self.session.edits;
+        let board_id = self.session.project.boards.get(bi).map(|b| b.id.0);
+        let mut hits = vec![];
+        if let Some(c) = self.pn.checked.as_ref().filter(|c| c.board == bi) {
+            let mut used = BTreeSet::new();
+            for raw in &raws {
+                if let Some(i) = (0..c.found.len()).find(|&i| !used.contains(&i) && c.found[i].waived.is_none() && c.found[i].raw == *raw) {
+                    used.insert(i);
+                    hits.push((i, c.found[i].at, c.found[i].warning, c.found[i].message().to_string()));
+                }
+            }
+        }
+        let ids: Vec<usize> = hits.iter().map(|h| h.0).collect();
+        if !ids.is_empty() && let Some(c) = self.pn.checked.as_mut().map(Rc::make_mut) {
+            c.waive_many(&ids, reason.trim(), edits);
+        }
+        for (_, at, warning, message) in hits {
+            if let Some(id) = board_id {
+                self.pn.marks.waived(super::Seen::of(&self.session), id, warning);
+            }
+            self.drop_finding(bi, at, &message);
+        }
+        self.messages.items.retain(|m| !(m.kind == crate::shell::msgs::Kind::Drc && m.at.is_some_and(|(b, _)| b == bi) && m.violation.as_ref().is_some_and(|v| raws.contains(v))));
+        self.pn.rules.picked.clear();
+        self.pn.rules.anchor = None;
+        true
+    }
+
+    /// Ask for the reason to waive a violation of board `bi`, as Messages' menu does.
+    pub(in crate::shell) fn waive_ask(&mut self, bi: usize, raw: Value) {
+        self.pn.rules.prompt = Some((bi, raw, String::new()));
+    }
+
+    /// Ask why a DRC message from Messages may be waived, then waive it.
+    pub(in crate::shell) fn waive_prompt(&mut self, ctx: &egui::Context) {
+        let Some((board, raw, mut reason)) = self.pn.rules.prompt.take() else { return };
+        let ready = !reason.trim().is_empty();
+        let (mut go, mut cancel) = (false, false);
+        let shown = Popup { id: "waive_violation", title: "Waive Violation", subtitle: raw["message"].as_str().unwrap_or(""), size: Size::Small }.show_modal(ctx, |ui, part| match part {
+            Part::Body => {
+                ui.label("Why is this violation acceptable?");
+                let r = field(ui, &mut reason, ui.available_width());
+                if !r.has_focus() && reason.is_empty() && !r.lost_focus() {
+                    r.request_focus();
+                }
+                go |= take_enter(ui, &r);
+            }
+            Part::Buttons => {
+                go |= crate::shell::dialog::main_button(ui, "Waive", ready).clicked();
+                cancel |= crate::shell::dialog::button(ui, "Cancel").clicked();
+            }
+            Part::Status => {}
+        });
+        if ready && (go || shown.enter) {
+            self.waive_values(board, vec![raw], reason.trim());
+        } else if !cancel && !shown.close {
+            self.pn.rules.prompt = Some((board, raw, reason));
         }
     }
 }
@@ -488,7 +593,7 @@ mod tests {
         let (i, total) = (checked.found.iter().position(|f| f.class == "Clearance").unwrap(), checked.total());
         let rows = |s: &Shell| s.messages.items.iter().filter(|m| m.kind == crate::shell::msgs::Kind::Drc && m.at.is_some()).count();
         let before = rows(&shell);
-        shell.pn.rules.waiving = Some((i, "Same signal".into(), checked.serial));
+        shell.pn.rules.waiving = Some((vec![i], "Same signal".into(), checked.serial));
         click(&ctx, &mut shell, "Waive");
         let now = shell.pn.checked.clone().unwrap();
         assert_eq!((now.total(), now.waived, now.edits), (total - 1, 1, shell.session.edits), "{:?}", shell.messages.last());
@@ -519,7 +624,7 @@ mod tests {
         shell.run_drc_then(0, false, |_, _| {});
         let before = shell.pn.checked.clone().unwrap();
         assert!(before.found.len() >= 5, "{:?}", before.found.len());
-        shell.pn.rules.waiving = Some((4, "For now".into(), before.serial));
+        shell.pn.rules.waiving = Some((vec![4], "For now".into(), before.serial));
         let seen = super::super::Seen::of(&shell.session);
         let v = shell.session.run("pcb.drc", json!({"board": 0, "limit": 1})).unwrap();
         shell.keep_check(Some(0), seen, &v);
@@ -528,7 +633,7 @@ mod tests {
         let shown = text(&ctx, &mut shell);
         assert!(shell.pn.rules.waiving.is_none(), "the old waive box is dropped when the list is replaced");
         assert!(!shown.contains("For now"), "{shown}");
-        shell.pn.rules.waiving = Some((0, "Acceptable".into(), after.serial));
+        shell.pn.rules.waiving = Some((vec![0], "Acceptable".into(), after.serial));
         click(&ctx, &mut shell, "Waive");
         assert_eq!(shell.pn.checked.clone().unwrap().waived, 1);
     }
@@ -545,6 +650,93 @@ mod tests {
         click(&ctx, &mut shell, "Edit in the Rules Editor");
         assert_eq!(shell.rules_open_at().as_deref(), Some("Mains"));
         assert_eq!(shell.session.edits, edits);
+    }
+
+    fn frame_mods(ctx: &egui::Context, shell: &mut Shell, mods: egui::Modifiers, mut events: Vec<Event>) -> Vec<(String, Rect)> {
+        events.insert(0, Event::ModifiersChanged(mods));
+        let screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1300.0, 420.0)));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, focused: true, ..Default::default() }, |ui| shell.pn_rules(ui));
+        out.textures_delta.clear();
+        out.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some((t.galley.job.text.clone(), t.galley.rect.translate(t.pos.to_vec2()))),
+            _ => None,
+        }).collect()
+    }
+
+    fn click_where(ctx: &egui::Context, shell: &mut Shell, on: &str, mods: egui::Modifiers) {
+        let all = frame_mods(ctx, shell, mods, vec![]);
+        let at = all.iter().find(|t| t.0 == on).unwrap_or_else(|| panic!("no {on:?} in {all:?}")).1.center();
+        frame_mods(ctx, shell, mods, vec![Event::PointerMoved(at)]);
+        for pressed in [true, false] {
+            frame_mods(ctx, shell, mods, vec![Event::PointerButton { pos: at, pressed, button: egui::PointerButton::Primary, modifiers: mods }]);
+        }
+        frame_mods(ctx, shell, mods, vec![]);
+    }
+
+    fn click_row(ctx: &egui::Context, shell: &mut Shell, nth: usize, mods: egui::Modifiers) {
+        for _ in 0..2 {
+            frame_mods(ctx, shell, mods, vec![]);
+        }
+        let mut rows: Vec<_> = frame_mods(ctx, shell, mods, vec![]).into_iter().filter(|t| t.0 == "Track on A and track on B").collect();
+        rows.sort_by(|a, b| a.1.top().total_cmp(&b.1.top()));
+        let at = rows[nth].1.center();
+        frame_mods(ctx, shell, mods, vec![Event::PointerMoved(at)]);
+        for pressed in [true, false] {
+            frame_mods(ctx, shell, mods, vec![Event::PointerButton { pos: at, pressed, button: egui::PointerButton::Primary, modifiers: mods }]);
+        }
+        frame_mods(ctx, shell, mods, vec![]);
+    }
+
+    fn three_close_pairs(ctx: &egui::Context) -> Shell {
+        let mut shell = board(ctx);
+        shell.engine("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["80mm", "80mm"]})).unwrap();
+        for k in 0..3u32 {
+            let (y, y2) = (format!("{}mm", 5 + 10 * k), format!("{}.25mm", 5 + 10 * k));
+            for (y, net) in [(&y, "A"), (&y2, "B")] {
+                shell.engine("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["5mm", y], ["15mm", y]], "width": "0.2mm", "net": net})).unwrap();
+            }
+        }
+        shell.run_drc_then(0, false, |_, _| {});
+        shell
+    }
+
+    #[test]
+    fn three_selected_violations_are_waived_at_once_with_one_reason() {
+        let ctx = egui::Context::default();
+        let mut shell = three_close_pairs(&ctx);
+        let before = shell.pn.checked.clone().unwrap();
+        assert!(before.found.iter().filter(|f| f.waived.is_none() && f.problem == "Track on A and track on B").count() >= 3, "{:?}", before.found.len());
+        let (plain, add) = (egui::Modifiers::NONE, egui::Modifiers::COMMAND);
+        click_row(&ctx, &mut shell, 0, plain);
+        click_row(&ctx, &mut shell, 2, egui::Modifiers::SHIFT);
+        assert_eq!(shell.pn.rules.picked.len(), 3, "Shift takes the run from the first row");
+        // Cmd/Ctrl adds and takes out one row.
+        click_row(&ctx, &mut shell, 1, add);
+        assert_eq!(shell.pn.rules.picked.len(), 2);
+        click_row(&ctx, &mut shell, 1, add);
+        assert_eq!(shell.pn.rules.picked.len(), 3);
+        // The right-click menu on a picked row keeps the three and says how many.
+        let rows: Vec<_> = frame_mods(&ctx, &mut shell, plain, vec![]).into_iter().filter(|t| t.0 == "Track on A and track on B").collect();
+        let at = rows[0].1.center();
+        frame_mods(&ctx, &mut shell, plain, vec![Event::PointerMoved(at)]);
+        for pressed in [true, false] {
+            frame_mods(&ctx, &mut shell, plain, vec![Event::PointerButton { pos: at, pressed, button: egui::PointerButton::Secondary, modifiers: plain }]);
+        }
+        let menu = frame_mods(&ctx, &mut shell, plain, vec![]);
+        assert!(menu.iter().any(|t| t.0 == "Waive 3..."), "{menu:?}");
+        click_where(&ctx, &mut shell, "Waive 3...", plain);
+        let waiving = shell.pn.rules.waiving.clone().expect("the waiver box opens for the three");
+        assert_eq!((waiving.0.len(), waiving.2), (3, before.serial));
+        shell.pn.rules.waiving.as_mut().unwrap().1 = "Same signal".into();
+        let labels: Vec<_> = frame_mods(&ctx, &mut shell, plain, vec![]).into_iter().map(|t| t.0).collect();
+        assert!(labels.iter().any(|t| t == "Waive 3"), "{labels:?}");
+        click_where(&ctx, &mut shell, "Waive 3", plain);
+        let now = shell.pn.checked.clone().unwrap();
+        assert_eq!((now.total(), now.waived), (before.total() - 3, 3), "{:?}", shell.messages.last());
+        assert_eq!(now.edits, shell.session.edits);
+        let waivers = &shell.session.project.boards[0].options.as_ref().unwrap().waivers;
+        assert_eq!(waivers.iter().filter(|w| w.reason == "Same signal").count(), 3);
+        assert_eq!(now.found.iter().filter(|f| f.waived.as_deref() == Some("Same signal")).count(), 3);
     }
 
     #[test]

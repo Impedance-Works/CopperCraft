@@ -808,6 +808,15 @@ pub(super) struct DrcResult {
     judged_by_box: Option<Value>,
 }
 
+/// Every violation pcb.drc would report on board `board` (open, waived or lapsed), for pcb.drc.waive.
+pub(crate) fn known_violations(s: &Session, board: usize) -> Result<Vec<Value>> {
+    let r = drc_result(s, board, Some(0), false)?;
+    let mut v = r.violations;
+    v.extend(r.waived);
+    v.extend(r.lapsed_waivers.into_iter().filter_map(|w| serde_json::to_value(w).ok()));
+    Ok(v)
+}
+
 /// Run DRC on board `board`, listing `limit` violations (the board's own limit when None, all when 0).
 pub(super) fn drc_result(s: &Session, board: usize, limit: Option<usize>, areas: bool) -> Result<DrcResult> {
     s.project.boards.get(board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", board)))?;

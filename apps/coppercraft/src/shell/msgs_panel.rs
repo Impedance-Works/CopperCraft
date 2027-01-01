@@ -110,6 +110,7 @@ struct Acts {
     probe: Option<(usize, Point)>,
     sheet: Option<(Id, Point)>,
     waive: Option<(Id, Point, Option<String>)>,
+    waive_drc: Option<(usize, serde_json::Value)>,
     clear: Option<usize>,
     clear_all: bool,
     select: Option<u32>,
@@ -172,6 +173,12 @@ impl View {
                     line += &format!("\t{}", m.detail);
                 }
                 ui.ctx().copy_text(line);
+            }
+            if let (Some(v), Some((board, _))) = (&m.violation, m.at) {
+                ui.separator();
+                if item(ui, true, "Waive...", "Accept this violation, with a reason") {
+                    acts.waive_drc = Some((board, v.clone()));
+                }
             }
             if let (Some((sheet, at)), Some((kind, place))) = (m.sch, &m.waive) {
                 ui.separator();
@@ -281,6 +288,7 @@ impl Shell {
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| dim(ui, &counts.checked.map_or_else(|| "Not checked yet".into(), checked_at)));
         }
         self.message_acts(acts);
+        self.waive_prompt(ui.ctx());
     }
 
     /// The chips, the search and Clear; in a table when it was checked too. True when that is left
@@ -453,6 +461,9 @@ impl Shell {
         }
         if let Some((sheet, at, violation)) = acts.waive {
             self.place_no_erc(sheet, at, violation.as_deref());
+        }
+        if let Some((board, raw)) = acts.waive_drc {
+            self.waive_ask(board, raw);
         }
         if let Some((sheet, at)) = acts.sheet {
             self.go_to_sheet(sheet, at);

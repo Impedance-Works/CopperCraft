@@ -63,6 +63,8 @@ pub struct Msg {
     /// The ERC kind a No ERC marker at `sch` would waive and what the marker would sit on,
     /// when the row is at a pin or an edge.
     pub waive: Option<(String, String)>,
+    /// The violation behind a pcb.drc row, as pcb.drc.waive takes it.
+    pub violation: Option<serde_json::Value>,
     /// An ERC row a No ERC marker waives: hidden unless the Suppressed chip is on, drawn grey.
     pub suppressed: bool,
 }
@@ -136,7 +138,7 @@ impl Msgs {
             Some(p) => (p.kind, p.source.clone(), p.doc.clone()),
             None => (Kind::General, self.source.clone(), self.doc.clone()),
         };
-        self.add(Msg { no: 0, sev, kind, rule: String::new(), doc, source, text, detail: String::new(), secs: 0, at: None, sch: None, waive: None, suppressed: false });
+        self.add(Msg { no: 0, sev, kind, rule: String::new(), doc, source, text, detail: String::new(), secs: 0, at: None, sch: None, waive: None, violation: None, suppressed: false });
     }
 
     pub fn extend(&mut self, lines: impl IntoIterator<Item = String>) {
@@ -162,7 +164,7 @@ impl Msgs {
     /// A message of `sev` and `kind` from the running command.
     pub fn note(&mut self, sev: Sev, kind: Kind, rule: &str, text: String) -> &mut Msg {
         let text = if rule.is_empty() { text } else { drop_rule_prefix(text) };
-        self.add(Msg { no: 0, sev, kind, rule: rule.into(), doc: String::new(), source: String::new(), text, detail: String::new(), secs: 0, at: None, sch: None, waive: None, suppressed: false });
+        self.add(Msg { no: 0, sev, kind, rule: rule.into(), doc: String::new(), source: String::new(), text, detail: String::new(), secs: 0, at: None, sch: None, waive: None, violation: None, suppressed: false });
         self.items.last_mut().unwrap()
     }
 
