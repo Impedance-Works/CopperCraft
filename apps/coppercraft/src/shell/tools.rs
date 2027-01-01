@@ -410,6 +410,7 @@ impl Shell {
             Tool::Select => {
                 self.set_net_hl(None);
                 let _ = self.session.run("edit.select", json!({"items": []}));
+                self.cross_frame();
             }
             _ => self.tool = Tool::Select,
         }

@@ -107,7 +107,7 @@ impl Shell {
             self.rebuild_docs();
         }
         if let Some(at) = self.docs.iter().position(|d| d.kind == kind && d.page == Page::Design(i)) {
-            self.active = at;
+            self.activate_doc(at);
             self.home.active = false;
         }
     }
