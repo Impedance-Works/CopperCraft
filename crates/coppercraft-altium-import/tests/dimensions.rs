@@ -172,7 +172,7 @@ fn a_dimensions_line_width_comes_back_in_a_new_file() {
     assert_eq!(dimensions(&p).iter().map(|d| d.line_width).collect::<Vec<_>>(), [5 * MIL]);
     export_new(&p, &dir.join("fresh")).unwrap();
     let back = import(&dir.join("fresh/Board.PcbDoc")).unwrap().project;
-    assert_eq!(dimensions(&back).iter().map(|d| (d.line_width, d.label())).collect::<Vec<_>>(), [(5 * MIL, "25.00 mm x 2".to_string())]);
+    assert_eq!(dimensions(&back).iter().map(|d| (d.line_width, d.label())).collect::<Vec<_>>(), [(5 * MIL, "25.00mm x 2".to_string())]);
 }
 
 /// A leader with bends is one dimension still.
