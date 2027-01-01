@@ -121,8 +121,9 @@ pub(super) fn follow_pads(b: &mut pcb::Board, was: &PadNets) -> Followed {
             }
         } else if dests.iter().any(|m| *m != Some(n)) && (items > 0 || !on.is_empty() && !dests.contains(&Some(n))) {
             let all: Vec<String> = dests.iter().map(|d| d.map_or("no net".into(), name)).collect();
+            let dest = if dests.len() == 1 { format!("are now on {}", all.join(", ")) } else { format!("are now on several nets ({})", all.join(", ")) };
             let copper = if items > 0 { format!(", so its tracks, vias and pours were left on {}: check them, and put each on its net with pcb.set_net", name(n)) } else { String::new() };
-            warnings.push(format!("the pads of net {} are now on several nets ({}){copper}{}", name(n), all.join(", "), still(&name(n))));
+            warnings.push(format!("the pads of net {} {dest}{copper}{}", name(n), still(&name(n))));
         } else if items > 0 && dests.is_empty() && now.values().any(|d| d.contains(&Some(n))) {
             warnings.push(format!("the parts that were on net {} were removed and other parts are on a net of that name now, but the tracks, vias and pours of the removed ones are still there: delete them{}", name(n), still("it")));
         }

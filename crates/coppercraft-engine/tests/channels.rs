@@ -687,7 +687,7 @@ fn copper_of_a_net_whose_pads_left_it_is_named() {
     let r = update(&mut s);
     assert_eq!(copper_nets(&s, &ids), ["A"], "{r}");
     let w = warnings(&r);
-    assert!(w.len() == 1 && ["net A ", "no net", "tracks, vias and pours were left on A", "pcb.set_net"].iter().all(|t| w[0].contains(t)), "{w:?}");
+    assert!(w.len() == 1 && ["net A are now on no net", "tracks, vias and pours were left on A", "pcb.set_net"].iter().all(|t| w[0].contains(t)) && !w[0].contains("several nets"), "{w:?}");
     assert_eq!(warnings(&update(&mut s)), [""; 0]);
 
     // One pad stays on the net and another goes to no net.
