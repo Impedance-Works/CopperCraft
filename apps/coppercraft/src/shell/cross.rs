@@ -581,6 +581,9 @@ mod tests {
     #[test]
     fn opening_another_sheet_by_tab_drops_the_old_documents_selection() {
         let mut shell = two_sheets();
+        // Both sheets have a tab once they have been opened.
+        shell.pn_open_doc(DocKind::Schematic, 1);
+        shell.pn_open_doc(DocKind::Schematic, 0);
         let main = select_wire(&mut shell, 0);
         let tab = shell.docs.iter().position(|d| d.sheet() == Some(1)).unwrap();
         shell.show_doc(tab);

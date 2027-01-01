@@ -336,7 +336,7 @@ cmd!(SCH_SHEET_ENTRY, "sch.place.sheet_entry", "Sheet Entry", "Add an entry to t
     });
 
 /// A sheet symbol on `sheet` by id, with the refusal a stranger can act on.
-fn entry_symbol_mut<'a>(s: &'a mut Session, sheet: usize, id: u64) -> Result<&'a mut sch::SheetSymbol> {
+fn entry_symbol_mut(s: &mut Session, sheet: usize, id: u64) -> Result<&mut sch::SheetSymbol> {
     let item = sheet_mut(s, sheet)?.items.iter_mut().find(|i| i.id == Id(id))
         .ok_or_else(|| Error::Refused(format!("no item {id} on sheet {sheet}")))?;
     match &mut item.kind {
