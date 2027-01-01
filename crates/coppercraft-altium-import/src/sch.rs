@@ -797,6 +797,17 @@ mod tests {
         assert_eq!(power, &sheet.system_font);
     }
 
+    #[test]
+    fn imported_ports_keep_a_fixed_style_not_automatic() {
+        let table = fonts(None);
+        for style in 0i64..=7 {
+            let port = regular_port(&rec(&format!("|RECORD=18|STYLE={style}|")), &table);
+            let want = [PortStyle::None, PortStyle::Left, PortStyle::Right, PortStyle::LeftRight][(style % 4) as usize];
+            assert_eq!((port.style, port.vertical, port.style_code()), (want, style >= 4, style), "STYLE {style}");
+            assert!(!port.style.is_auto(), "STYLE {style}");
+        }
+    }
+
     fn doc_of(records: &[&str]) -> coppercraft_altium::sch::SchDoc {
         use coppercraft_altium::{ole::{Compound, Stream}, sch::{RecordStream, SchDoc}};
         let records = std::iter::once("|HEADER=Protel for Windows - Schematic Capture Binary File Version 5.0|").chain(records.iter().copied()).map(rec).collect();
