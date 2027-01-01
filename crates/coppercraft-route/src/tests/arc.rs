@@ -177,3 +177,22 @@ fn follows_a_curved_channel() {
         assert_clear(&commit(&b, r).0);
     }
 }
+
+/// A narrow channel of large radius: one octagon round each stretch closed it.
+#[test]
+fn follows_a_narrow_channel_of_large_radius() {
+    for (radius, slack) in [(4.0, 0.25), (8.0, 0.4), (12.0, 0.4)] {
+        let mut b = board();
+        b.items.clear();
+        let half = (0.25 + 2.0 * 0.15 + slack) / 2.0 + 0.125;
+        let (inner, outer) = (radius - half, radius + half);
+        arc(&mut b, p(15.0, 5.0), inner, -4.0, 188.0);
+        arc(&mut b, p(15.0, 5.0), outer, -4.0, 188.0);
+        // Closed below, so the only way is round.
+        track(&mut b, 1, &[p(15.0 - outer, 4.3), p(15.0 - inner, 4.3)]);
+        track(&mut b, 1, &[p(15.0 + inner, 4.3), p(15.0 + outer, 4.3)]);
+        let mut r = InteractiveRoute::start(&b, Start::Point(p(15.0 - radius, 5.0)), None, Options { net: Some(NetId(0)), ..Default::default() }).expect("start");
+        assert!(r.move_to(p(15.0 + radius, 5.0)).reached, "radius {radius} slack {slack}");
+        assert_clear(&commit(&b, r).0);
+    }
+}

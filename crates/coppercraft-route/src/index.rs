@@ -418,12 +418,40 @@ impl<'a> Field<'a> {
         let s = self.shape(k);
         let r = (s.r + self.gap(k) as f64 + self.width as f64 / 2.0).ceil() as Coord + 2;
         let h = std::rc::Rc::new(match self.stretch(k) {
-            Some(n) => octagon_hull(self.ix.stretches[n].iter().copied(), r),
+            Some(n) => thin(octagon_hull(self.ix.stretches[n].iter().copied(), r), 8),
             None => octagon_hull(s.segs.iter().flat_map(|&(a, b)| [a, b]), r),
         });
         self.hulls.borrow_mut().insert(k, h.clone());
         h
     }
+}
+
+/// Takes edges off a convex polygon until at most `n` corners are left: the two sides next to an
+/// edge are run on until they meet, so the result still holds all of the polygon. Every corner is a
+/// node of the path search. The edge that adds the least area goes first.
+fn thin(mut h: Vec<Point>, n: usize) -> Vec<Point> {
+    while h.len() > n {
+        let len = h.len();
+        let cut = (0..len)
+            .filter_map(|i| {
+                let [a, b, c, d] = [len - 1, 0, 1, 2].map(|k| h[(i + k) % len]);
+                let (u, v) = (b - a, c - d);
+                let den = u.cross(v);
+                if den >= 0 {
+                    return None;
+                }
+                let t = (c - b).cross(v) as f64 / den as f64;
+                // Rounded away from the start of the side, so never into the polygon.
+                let out = |from: Coord, d: Coord| from + (d as f64 * t).abs().ceil() as Coord * d.signum();
+                let x = pt(out(b.x, u.x), out(b.y, u.y));
+                Some(((x - b).cross(c - b).unsigned_abs(), i, x))
+            })
+            .min_by_key(|&(area, ..)| area);
+        let Some((_, i, x)) = cut else { break };
+        h[i] = x;
+        h.remove((i + 1) % len);
+    }
+    convex_hull(h)
 }
 
 /// Convex hull of every point grown by an octagon whose sides are all at least `r` out.
