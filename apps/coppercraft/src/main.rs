@@ -31,7 +31,10 @@ fn window() -> eframe::Result {
     let (_events, inbox) = fmv_macos_events::Registration::install();
     #[cfg(not(target_os = "macos"))]
     let inbox = ();
-    let result = eframe::run_native("CopperCraft", splash::native_options(splash), Box::new(move |cc| Ok(Box::new(splash::Boot::new(&cc.egui_ctx, open, splash, inbox)))));
+    let result = eframe::run_native("CopperCraft", splash::native_options(splash), Box::new(move |cc| {
+        shell::fps_paint::FpsPaint::install(cc);
+        Ok(Box::new(splash::Boot::new(&cc.egui_ctx, open, splash, inbox)))
+    }));
     #[cfg(target_os = "macos")]
     solidcraft_3dx_client::stop();
     result
