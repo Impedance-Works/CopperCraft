@@ -31,9 +31,9 @@ pub(super) fn stream(w: &mut W, sheet: &Sheet, file: &str) -> Option<RecordStrea
         let seed = format!("{file}/{n}");
         match &it.kind {
             Kind::HarnessConnector(c) => connector(w, c, &seed, &mut out),
-            Kind::SignalHarness { points, .. } => {
+            Kind::SignalHarness { points, width, .. } => {
                 let unique = w.unique("", &seed);
-                out.push(R::new(T::SignalHarness).s("OWNERPARTID", -1).s("LINEWIDTH", 2).int("COLOR", super::ink(it.style.color, super::super::HARNESS_LINE)).points(points).s("UNIQUEID", unique).done());
+                out.push(R::new(T::SignalHarness).s("OWNERPARTID", -1).int("LINEWIDTH", crate::sch::line_fields(&coppercraft_model::sch::LineStyle { width: *width, color: None }, crate::sch::HARNESS_WIDTH).0).int("COLOR", super::ink(it.style.color, super::super::HARNESS_LINE)).points(points).s("UNIQUEID", unique).done());
             }
             _ => {}
         }

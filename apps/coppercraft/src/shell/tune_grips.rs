@@ -8,7 +8,7 @@ use super::props::spaced;
 use super::tools::Tool;
 use super::{Shell, lining};
 use crate::view::{Xf, on_board};
-use coppercraft_engine::Sel;
+use coppercraft_engine::{Sel, Session};
 use coppercraft_model::Id;
 use coppercraft_model::geom::{Coord, Point, pt};
 use coppercraft_model::pcb;
@@ -16,6 +16,9 @@ use coppercraft_model::tuning::{Lane, Tuning};
 use coppercraft_route::pattern;
 use egui::{Shape, Stroke, StrokeKind, vec2};
 use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::time::Duration;
 
 /// Starts the drag label of a held handle.
 const TAG: &str = "G:";
@@ -59,6 +62,10 @@ pub(super) struct Held {
     now: Point,
     /// What it last asked for.
     asked: Option<Change>,
+    /// `asked` has no answer yet: it shows until it has one.
+    unanswered: bool,
+    /// The change being tried, on a thread of its own.
+    checking: Option<(Change, Receiver<Result<(), String>>)>,
     refused: Option<String>,
     /// The last change that worked.
     good: Option<Change>,
@@ -66,9 +73,68 @@ pub(super) struct Held {
     dropped: bool,
 }
 
+impl Held {
+    /// The run to show: what the pointer asks for, or the last that could be while that cannot.
+    fn shown(&self) -> Option<Change> {
+        if self.unanswered { self.asked } else { self.good }
+    }
+}
+
+/// How long the window waits for the answer before it goes on without it.
+pub(super) struct Wait(pub Duration);
+
+impl Default for Wait {
+    fn default() -> Self {
+        // Tests want the answer in hand; those of what happens meanwhile set nought.
+        Wait(if cfg!(test) { Duration::from_secs(60) } else { Duration::from_millis(8) })
+    }
+}
+
+/// Work tried on a copy of the design on a thread of its own, one piece at a time: the window
+/// goes on, and what is asked for meanwhile is started when it is done.
+pub(super) struct Latest<K, V> {
+    running: Option<(K, Receiver<V>)>,
+}
+
+impl<K, V> Default for Latest<K, V> {
+    fn default() -> Self {
+        Latest { running: None }
+    }
+}
+
+impl<K, V> Latest<K, V> {
+    /// The answer, if there is one within `wait`, with what it was asked for. None in its place
+    /// when the thread died.
+    pub fn take(&mut self, wait: Duration) -> Option<(K, Option<V>)> {
+        let got = match self.running.as_ref()?.1.recv_timeout(wait) {
+            Err(RecvTimeoutError::Timeout) => return None,
+            got => got.ok(),
+        };
+        self.running.take().map(|(key, _)| (key, got))
+    }
+
+    /// Start `work` for `key`, unless something is still being worked out.
+    pub fn start(&mut self, key: K, work: impl FnOnce() -> Receiver<V>) {
+        if self.running.is_none() {
+            self.running = Some((key, work()));
+        }
+    }
+
+    pub fn busy(&self) -> bool {
+        self.running.is_some()
+    }
+}
+
 #[derive(Default)]
 pub(super) struct State {
     pub held: Option<Held>,
+    pub wait: Wait,
+    /// The run preview and the picked pattern's preview being worked out.
+    pub preview_try: RefCell<Latest<super::tune_tool::PreviewKey, super::tune_tool::Preview>>,
+    pub edit_try: RefCell<Latest<super::tune_tool::EditKey, super::tune_tool::EditPreview>>,
+    /// Keeps every preview waiting until it is sent or dropped (tests).
+    #[cfg(test)]
+    pub hold: Option<std::sync::Arc<std::sync::Mutex<()>>>,
     /// The Properties of the selected pattern (tune_select.rs).
     pub picked: Option<super::tune_select::Picked>,
 }
@@ -289,7 +355,7 @@ impl Shell {
             Grip::Start | Grip::End => self.tune_one().and_then(|(_, b, t)| host_lines(b, t)),
             Grip::Amplitude => None,
         };
-        self.tune.held = Some(Held { board, id, grip, start, host, now: start, asked: None, refused: None, good: None, dropped: false });
+        self.tune.held = Some(Held { board, id, grip, start, host, now: start, asked: None, unanswered: false, checking: None, refused: None, good: None, dropped: false });
         (self.drag, self.drag_view, self.opts.drag_refused, self.opts.drag_text) = (Some(start), None, None, Some(TAG.into()));
         self.clear_drag_feedback();
         true
@@ -329,9 +395,69 @@ impl Shell {
         }
     }
 
-    fn tune_checked(&self, board: usize, id: u64, change: Change) -> Result<(), String> {
-        let mut copy = self.session.clone();
-        copy.run("pcb.tuning.set", tuning_params(board, id, change)).map(|_| ()).map_err(|e| e.to_string())
+    /// Run `work` on a copy of the design. On a big board that takes several frames, so it has a
+    /// thread of its own, and the window is asked for another frame when it is done.
+    pub(super) fn tune_worker<R: Send + 'static>(&self, work: impl FnOnce(Session) -> R + Send + 'static) -> Receiver<R> {
+        let (tell, answer) = channel();
+        let (copy, ctx) = (self.session.clone(), self.jobs.ctx().clone());
+        #[cfg(test)]
+        let hold = self.tune.hold.clone();
+        std::thread::spawn(move || {
+            #[cfg(test)]
+            let _held = hold.as_ref().map(|h| h.lock());
+            let _ = tell.send(work(copy));
+            ctx.request_repaint();
+        });
+        answer
+    }
+
+    /// Try `change` on a copy of the design, and the drag goes on.
+    fn tune_try(&self, board: usize, id: u64, change: Change) -> Receiver<Result<(), String>> {
+        let params = tuning_params(board, id, change);
+        self.tune_worker(move |mut copy| copy.run("pcb.tuning.set", params).map(|_| ()).map_err(|e| e.to_string()))
+    }
+
+    /// Take in the answer to the change being tried, waiting `wait` for it, and try what the
+    /// pointer has asked for since.
+    fn tune_settle(&self, h: &mut Held, wait: Duration) {
+        while h.unanswered {
+            let Some(asked) = h.asked else { return };
+            let (tried, answer) = h.checking.take().unwrap_or_else(|| (asked, self.tune_try(h.board, h.id, asked)));
+            let got = match answer.recv_timeout(wait) {
+                Err(RecvTimeoutError::Timeout) => {
+                    h.checking = Some((tried, answer));
+                    return;
+                }
+                got => got.unwrap_or_else(|_| Err("the change could not be tried".into())),
+            };
+            h.unanswered = tried != asked;
+            match got {
+                Ok(()) => h.good = Some(tried),
+                Err(why) if tried == asked => h.refused = Some(why),
+                Err(_) => {}
+            }
+        }
+    }
+
+    /// The refused cursor, when what a held handle asks for cannot be.
+    fn tune_feedback(&mut self, h: &Held) {
+        self.opts.drag_refused = h.refused.is_some().then_some(h.now - h.start);
+    }
+
+    /// Each frame: the answer for a handle whose pointer has come to rest.
+    pub(super) fn tune_poll(&mut self, ctx: &egui::Context) {
+        if self.tune_held().is_none_or(|h| h.dropped || !h.unanswered) {
+            return;
+        }
+        let Some(mut h) = self.tune.held.take() else { return };
+        self.tune_settle(&mut h, Duration::ZERO);
+        self.tune_feedback(&h);
+        if h.unanswered {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        } else {
+            ctx.request_repaint();
+        }
+        self.tune.held = Some(h);
     }
 
     /// While a handle is held: the run with the pointer at `now`. A change that cannot be leaves
@@ -344,15 +470,15 @@ impl Shell {
         h.now = now;
         let change = self.tune_change(&h, now);
         if change != h.asked {
-            (h.asked, h.refused) = (change, None);
-            match change {
-                None => h.good = None,
-                Some(c) => match self.tune_checked(h.board, h.id, c) {
-                    Ok(()) => h.good = Some(c),
-                    Err(why) => h.refused = Some(why),
-                },
+            (h.asked, h.refused, h.unanswered) = (change, None, change.is_some());
+            if change.is_none() {
+                (h.good, h.checking) = (None, None);
             }
-            self.opts.drag_refused = h.refused.is_some().then_some(now - h.start);
+        }
+        self.tune_settle(&mut h, self.tune.wait.0);
+        self.tune_feedback(&h);
+        if h.unanswered {
+            self.jobs.ctx().request_repaint();
         }
         self.tune.held = Some(h);
         true
@@ -365,6 +491,11 @@ impl Shell {
         }
         (self.drag, self.opts.drag_text, self.opts.drag_refused) = (None, None, None);
         let Some(mut h) = self.tune.held.take() else { return true };
+        // What is let go of is answered before anything is done with it.
+        if h.checking.as_ref().is_some_and(|c| Some(c.0) != h.asked) {
+            h.checking = None;
+        }
+        self.tune_settle(&mut h, Duration::from_secs(600));
         if let Some(why) = h.refused.take() {
             self.messages.push(format!("Length Tuning Properties: {why}"));
             return true;
@@ -409,7 +540,7 @@ impl Shell {
     pub(super) fn tune_grips_draw(&self, p: &egui::Painter, xf: &Xf, hover: Option<Point>, tol: Coord) {
         let Some(base) = self.tune_base().filter(|_| self.drag_view.is_none()) else { return };
         let held = self.tune_held();
-        if let Some((h, change)) = held.and_then(|h| Some((h, h.good?))) {
+        if let Some((h, change)) = held.and_then(|h| Some((h, h.shown()?))) {
             self.tune_change_draw(p, xf, &base, h, change);
         }
         let hot = if held.is_none() { hover.and_then(|q| grip_at(&base, q, tol)) } else { None };

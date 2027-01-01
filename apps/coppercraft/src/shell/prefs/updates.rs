@@ -6,6 +6,7 @@ use super::super::dialog::{button, either_or, main_button};
 use super::super::recovery::After;
 use super::super::updates::{Kind, UPGRADE, View, amount};
 use super::Prefs;
+use crate::version::offered_full;
 use coppercraft_update::{Channel, State};
 use egui::{Align, Label, Layout, RichText, vec2};
 use std::time::SystemTime;
@@ -40,7 +41,7 @@ impl Shell {
 
 fn section(ui: &mut egui::Ui, view: &View, chosen: &mut Option<Channel>) -> Option<Act> {
     let t = solidcraft_theme::Tokens::get();
-    let (beta, version) = (view.beta(), view.label());
+    let beta = view.beta;
     ui.add_space(8.0);
     ui.separator();
     ui.add_space(4.0);
@@ -50,7 +51,7 @@ fn section(ui: &mut egui::Ui, view: &View, chosen: &mut Option<Channel>) -> Opti
     let (channel, waits) = match view.kind {
         Kind::Never(why) => {
             row(ui, "This version", |ui| {
-                value(ui, &version);
+                this_version(ui, view);
                 note(ui, why);
             });
             return None;
@@ -78,11 +79,11 @@ fn section(ui: &mut egui::Ui, view: &View, chosen: &mut Option<Channel>) -> Opti
                 note(ui, "The CopperCraft software source is not on this computer, so your system finds no updates.");
                 copy(ui, "Copy Command to Add It", format!("sudo cp /usr/share/coppercraft/apt.sources {SOURCE} && {UPGRADE}"));
             });
-            row(ui, "This version", |ui| value(ui, &version));
+            row(ui, "This version", |ui| this_version(ui, view));
             return None;
         }
     };
-    row(ui, "This version", |ui| value(ui, &version));
+    row(ui, "This version", |ui| this_version(ui, view));
     row(ui, "Status", |ui| {
         if waits {
             line(ui, t.form_dim, &format!("Looks for updates on {} after OK or Apply.", name(channel)), |_| None)
@@ -90,6 +91,14 @@ fn section(ui: &mut egui::Ui, view: &View, chosen: &mut Option<Channel>) -> Opti
             status(ui, view, channel, beta)
         }
     })
+}
+
+/// The version that runs, and under it when it was built.
+fn this_version(ui: &mut egui::Ui, view: &View) {
+    value(ui, &view.version);
+    if let Some(built) = &view.built {
+        note(ui, built);
+    }
 }
 
 /// The status line, its button, and what happens next.
@@ -104,13 +113,13 @@ fn status(ui: &mut egui::Ui, view: &View, channel: Channel, beta: bool) -> Optio
         State::Current => (t.form_success, format!("Up to date.{last}")),
         State::Downloading { version, received, total } => {
             let so_far = amount(*received, *total).map(|a| format!(": {a}")).unwrap_or_default();
-            (t.accent, format!("Downloading {version}{so_far}."))
+            (t.accent, format!("Downloading {}{so_far}.", offered_full(version)))
         }
-        State::Ready(version) => (t.accent, format!("{version} is ready.")),
-        State::Offered(version) => (t.accent, format!("{version} is available.")),
-        State::Installing(version) => (t.accent, format!("Installing {version}.")),
-        State::Installed(version) => (t.accent, format!("{version} is installed.")),
-        State::NotInstalled { version, why } => (t.warning, format!("Could not install {version}: {}.", why.trim_end_matches('.'))),
+        State::Ready(version) => (t.accent, subject(version, "is ready")),
+        State::Offered(version) => (t.accent, subject(version, "is available")),
+        State::Installing(version) => (t.accent, format!("Installing {}.", offered_full(version))),
+        State::Installed(version) => (t.accent, subject(version, "is installed")),
+        State::NotInstalled { version, why } => (t.warning, format!("Could not install {}: {}.", offered_full(version), why.trim_end_matches('.'))),
         State::Failed(why) => (t.form_dim, format!("Could not check: {}.{last}", why.trim_end_matches('.'))),
     };
     let act = line(ui, colour, &text, |ui| match view.state {
@@ -144,6 +153,13 @@ fn status(ui: &mut egui::Ui, view: &View, channel: Channel, beta: bool) -> Optio
         copy(ui, &format!("Copy Command to Switch to {}", name(to)), command);
     }
     act
+}
+
+/// A sentence about an offered version: "0.3.0 beta, built 31 December, 9:05 pm, is ready."
+fn subject(version: &str, says: &str) -> String {
+    let what = offered_full(version);
+    let comma = if what.contains(", built ") { "," } else { "" };
+    format!("{what}{comma} {says}.")
 }
 
 fn command(ui: &mut egui::Ui) {

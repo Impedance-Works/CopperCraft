@@ -30,8 +30,7 @@ fn describe(name: &str) -> &'static str {
     if span_of(name).is_some() {
         return "blind or buried via drill, between those layers only (Excellon, mm)";
     }
-    let base = name.rsplit_once('.').map_or(name, |x| x.0);
-    let suffix = base.rsplit_once('-').map_or(base, |x| x.1);
+    let suffix = crate::layer_of(name);
     match suffix {
         "F_Cu" => "top copper",
         "B_Cu" => "bottom copper",

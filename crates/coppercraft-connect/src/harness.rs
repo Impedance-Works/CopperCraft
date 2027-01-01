@@ -10,25 +10,13 @@
 //! is that signal too, with or without a connector on its sheet.
 
 use crate::spelling::{fold, same};
-use crate::{Strength, child_sheet, on};
-use coppercraft_model::geom::{Point, pt};
-use coppercraft_model::sch::{HarnessConnector, Kind, Side};
+use crate::{Strength, Uf, child_sheet, on};
+use coppercraft_model::geom::Point;
+use coppercraft_model::sch::{HarnessConnector, Kind};
 use coppercraft_model::{Id, Project};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-pub use coppercraft_model::contact::{harness_entry_point as entry_point, harness_entry_side as entry_side};
-
-/// Where the signal harness leaves the connector: the middle of its exit edge.
-pub fn exit_point(c: &HarnessConnector) -> Point {
-    let (x, y) = (c.at.x, c.at.y);
-    let (down, across) = (c.exit.unwrap_or(c.size.y / 2), c.exit.unwrap_or(c.size.x / 2));
-    match c.side {
-        Side::Left => pt(x, y - down),
-        Side::Right => pt(x + c.size.x, y - down),
-        Side::Top => pt(x + across, y),
-        Side::Bottom => pt(x + across, y - c.size.y),
-    }
-}
+pub use coppercraft_model::contact::{harness_entry_point as entry_point, harness_entry_side as entry_side, harness_exit_point as exit_point};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IssueKind {
@@ -64,30 +52,13 @@ pub struct Harnesses {
     /// The signal each of those net labels names: `SCK` for `SPI0.SCK`.
     pub signal_of: HashMap<(usize, usize), String>,
     pub issues: Vec<Issue>,
-    /// The names each harness has, by group: a signal harness's own name, a net label, port or
-    /// sheet entry on it, with the sheet it is on and how strong it is.
-    pub(crate) names: HashMap<usize, Vec<(usize, Strength, String)>>,
     /// The (sheet, group) of each harness that a port takes off its sheet.
     pub(crate) leaving: HashSet<(usize, usize)>,
-}
-
-struct U(Vec<usize>);
-impl U {
-    fn add(&mut self) -> usize {
-        self.0.push(self.0.len());
-        self.0.len() - 1
-    }
-    fn find(&mut self, mut x: usize) -> usize {
-        while self.0[x] != x {
-            self.0[x] = self.0[self.0[x]];
-            x = self.0[x];
-        }
-        x
-    }
-    fn join(&mut self, a: usize, b: usize) {
-        let (a, b) = (self.find(a), self.find(b));
-        self.0[a] = b;
-    }
+    /// What each group is called, and on which sheet: by its own lines, labels, ports and sheet entries.
+    pub(crate) names: HashMap<usize, BTreeSet<(String, usize)>>,
+    /// Of those, the ones a net label or a signal harness itself gives: what its signals are named
+    /// after on Altium's boards.
+    pub(crate) labelled: HashMap<usize, BTreeSet<(String, usize)>>,
 }
 
 fn mm(p: Point) -> String {
@@ -96,7 +67,7 @@ fn mm(p: Point) -> String {
 
 /// The harness and the signal of it that a net label names: `SPI0.SCK` is SCK of the one harness
 /// called SPI0 on the label's sheet. None when no harness there has the name, or several do.
-fn signal_named<'a>(text: &'a str, called: &HashMap<String, Vec<usize>>, u: &mut U) -> Option<(usize, &'a str)> {
+fn signal_named<'a>(text: &'a str, called: &HashMap<String, Vec<usize>>, u: &mut Uf) -> Option<(usize, &'a str)> {
     let (harnesses, signal) = text.rmatch_indices('.').filter(|(dot, _)| dot + 1 < text.len()).find_map(|(dot, _)| Some((called.get(&fold(&text[..dot]))?, &text[dot + 1..])))?;
     let group = u.find(harnesses[0]);
     harnesses.iter().all(|&h| u.find(h) == group).then_some((group, signal))
@@ -124,16 +95,17 @@ pub fn analyse(project: &Project, hier: bool) -> Harnesses {
 /// A port or entry on a harness, the sheet below the entry, and its node.
 type Held = ((usize, usize, usize), Option<usize>, usize);
 
-pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports: bool) -> Harnesses {
-    let mut u = U(vec![]);
+pub(crate) fn analyse_scoped<'a>(project: &'a Project, local_labels: bool, global_ports: bool) -> Harnesses {
+    let mut u = Uf::default();
     let mut keys: HashMap<String, usize> = HashMap::new();
-    let mut key = |u: &mut U, k: String| *keys.entry(k).or_insert_with(|| u.add());
+    let mut key = |u: &mut Uf, k: String| *keys.entry(k).or_insert_with(|| u.add());
     let label_key = |si: usize, t: &str| if local_labels { format!("L/{si}/{}", fold(t)) } else { format!("L/{}", fold(t)) };
     let mut conns: Vec<(usize, usize, usize)> = vec![]; // (sheet, item, node)
     let mut held: Vec<Held> = vec![];
     let mut called: Vec<HashMap<String, Vec<usize>>> = vec![]; // the harnesses of each name on each sheet
     let mut dotted: Vec<(usize, usize, &str)> = vec![]; // net labels that may name a signal of one
-    let mut found: Vec<(usize, Strength, String, usize)> = vec![]; // names of harnesses, with their sheet and node
+    let mut spelled: Vec<(usize, &str, usize)> = vec![]; // (node, name, sheet)
+    let mut labelled: Vec<(usize, &str, usize)> = vec![]; // the same from a net label or a harness
     let mut out = Harnesses::default();
 
     for (si, sheet) in project.sheets.iter().enumerate() {
@@ -141,13 +113,14 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
         let mut named: HashMap<String, Vec<usize>> = HashMap::new();
         for (ii, item) in sheet.items.iter().enumerate() {
             match &item.kind {
-                Kind::SignalHarness { points, name } => {
+                Kind::SignalHarness { points, name, .. } => {
                     let n = u.add();
                     if !name.is_empty() {
                         let k = key(&mut u, label_key(si, name));
                         u.join(n, k);
                         named.entry(fold(name)).or_default().push(n);
-                        found.push((si, Strength::Label, name.clone(), n));
+                        spelled.push((n, name, si));
+                        labelled.push((n, name, si));
                     }
                     lines.push((n, ii, points));
                 }
@@ -177,17 +150,14 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
         }
         // Names carried by labels, ports and sheet entries sitting on a harness.
         for (ii, item) in sheet.items.iter().enumerate() {
-            let mut carry = |at: &[Point], keys_: Vec<String>, name: Option<(&str, Strength)>, entry: Option<(usize, Option<usize>)>, u: &mut U| {
+            let mut carry = |at: &[Point], keys_: Vec<String>, name: &'a str, entry: Option<(usize, Option<usize>)>, u: &mut Uf| {
                 for l in &lines {
                     if at.iter().any(|p| touch(*p, l)) {
                         held.extend(entry.map(|(e, below)| ((si, ii, e), below, l.0)));
-                        if let Some((name, strength)) = name {
-                            // A sheet entry's name says what the harness is called, not what
-                            // `NAME.SIGNAL` labels may use.
-                            if strength != Strength::Entry {
-                                named.entry(fold(name)).or_default().push(l.0);
-                            }
-                            found.push((si, strength, name.to_string(), l.0));
+                        spelled.push((l.0, name, si));
+                        // A sheet entry's name says nothing to the labels beside it.
+                        if entry.is_none_or(|(_, below)| below.is_none()) {
+                            named.entry(fold(name)).or_default().push(l.0);
                         }
                         for k in &keys_ {
                             let kn = key(u, k.clone());
@@ -197,19 +167,22 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
                 }
             };
             match &item.kind {
-                Kind::NetLabel(l) if lines.iter().any(|h| touch(l.at, h)) => carry(&[l.at], vec![label_key(si, &l.text)], Some((&l.text, Strength::Label)), None, &mut u),
+                Kind::NetLabel(l) if lines.iter().any(|h| touch(l.at, h)) => {
+                    labelled.extend(lines.iter().filter(|h| touch(l.at, h)).map(|h| (h.0, l.text.as_str(), si)));
+                    carry(&[l.at], vec![label_key(si, &l.text)], &l.text, None, &mut u)
+                }
                 Kind::NetLabel(l) if l.text.contains('.') && crate::bus_range(&l.text).is_none() => dotted.push((si, ii, &l.text)),
                 Kind::Port(p) => {
                     let mut ks = vec![format!("P/{si}/{}", fold(&p.name))];
                     if global_ports {
                         ks.push(format!("PG/{}", fold(&p.name)));
                     }
-                    carry(&crate::port_ends(p), ks, Some((&p.name, Strength::Port)), Some((0, None)), &mut u)
+                    carry(&crate::port_ends(p), ks, &p.name, Some((0, None)), &mut u)
                 }
                 Kind::SheetSymbol(ss) => {
                     if let Some(child) = child_sheet(project, ss).filter(|&c| c != si) {
                         for (k, e) in ss.entries.iter().enumerate() {
-                            carry(&[crate::entry_point(ss, e)], vec![format!("P/{child}/{}", fold(&e.name))], Some((&e.name, Strength::Entry)), Some((k, Some(child))), &mut u);
+                            carry(&[crate::entry_point(ss, e)], vec![format!("P/{child}/{}", fold(&e.name))], &e.name, Some((k, Some(child))), &mut u);
                         }
                     }
                 }
@@ -234,9 +207,7 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
                         Some(child) => {
                             let here: Vec<_> = ss.entries.iter().enumerate().filter(|(_, e)| crate::entry_point(ss, e).distance(ex) < 1.0).collect();
                             held.extend(here.iter().map(|(k, _)| ((si, ii, *k), Some(child), n)));
-                            for (_, e) in &here {
-                                found.push((si, Strength::Entry, e.name.clone(), n));
-                            }
+                            spelled.extend(here.iter().map(|(_, e)| (n, e.name.as_str(), si)));
                             here.iter().map(|(_, e)| format!("P/{child}/{}", fold(&e.name))).collect()
                         }
                         None => continue,
@@ -249,7 +220,7 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
                 }
                 if let Kind::Port(p) = &item.kind {
                     named.entry(fold(&p.name)).or_default().push(n);
-                    found.push((si, Strength::Port, p.name.clone(), n));
+                    spelled.push((n, &p.name, si));
                 }
             }
         }
@@ -281,6 +252,12 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
     }
 
     out.leaving = keys.iter().filter_map(|(k, n)| Some((k.strip_prefix("P/")?.split_once('/')?.0.parse().ok()?, u.find(*n)))).collect();
+    for (n, name, si) in spelled {
+        out.names.entry(u.find(n)).or_default().insert((name.to_string(), si));
+    }
+    for (n, name, si) in labelled {
+        out.labelled.entry(u.find(n)).or_default().insert((name.to_string(), si));
+    }
     // Hierarchy: a port below a sheet entry is on the same harness as the entry (keys already
     // match by name). Group the connectors.
     let mut groups: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();
@@ -295,10 +272,6 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
         out.group_of.insert((si, ii), group);
         out.signal_of.insert((si, ii), signal.to_string());
         labels.entry(group).or_default().push((si, ii, signal));
-    }
-    for (si, strength, name, n) in found {
-        let group = u.find(n);
-        out.names.entry(group).or_default().push((si, strength, name));
     }
     let mut untyped = HashSet::new();
     for (key, below, n) in held {
@@ -392,8 +365,8 @@ fn group_issues(project: &Project, groups: &HashMap<usize, Vec<(usize, usize)>>,
 mod tests {
     use super::*;
     use crate::netlist;
-    use coppercraft_model::geom::{Placement, mil};
-    use coppercraft_model::sch::{self, HarnessEntry, PortIo, SheetEntry, SheetSymbol};
+    use coppercraft_model::geom::{Placement, mil, pt};
+    use coppercraft_model::sch::{self, HarnessEntry, PortIo, SheetEntry, SheetSymbol, Side};
 
     fn push(s: &mut sch::Sheet, kind: Kind) {
         s.items.push(sch::Item { id: Id(s.items.len() as u64 + 1), origin: None, style: Default::default(), kind }.into());
@@ -406,7 +379,7 @@ mod tests {
         push(s, Kind::Wire { points: pts.iter().map(|p| pt(mil(p.0), mil(p.1))).collect(), style: Default::default() });
     }
     fn harness(s: &mut sch::Sheet, pts: &[(f64, f64)], name: &str) {
-        push(s, Kind::SignalHarness { points: pts.iter().map(|p| pt(mil(p.0), mil(p.1))).collect(), name: name.into() });
+        push(s, Kind::SignalHarness { points: pts.iter().map(|p| pt(mil(p.0), mil(p.1))).collect(), name: name.into(), width: None });
     }
     fn connector(s: &mut sch::Sheet, ty: &str, at: (f64, f64), side: Side, names: &[&str]) {
         let entries = names.iter().enumerate().map(|(i, n)| HarnessEntry { name: (*n).into(), offset: mil(200.0 * (i as f64 + 1.0)) }).collect();
@@ -541,7 +514,7 @@ mod tests {
         }
         assert!(analyse(&p, false).issues.iter().any(|i| i.kind == IssueKind::TypeMismatch && i.message.contains("different types")));
         // A harness end in mid air.
-        push(&mut p.sheets[0], Kind::SignalHarness { points: vec![pt(mil(2500.0), mil(1500.0)), pt(mil(2500.0), mil(1000.0))], name: String::new() });
+        push(&mut p.sheets[0], Kind::SignalHarness { points: vec![pt(mil(2500.0), mil(1500.0)), pt(mil(2500.0), mil(1000.0))], name: String::new(), width: None });
         let h = analyse(&p, false);
         assert!(h.issues.iter().any(|i| i.kind == IssueKind::Dangling && i.message.contains("loose end")), "{:?}", h.issues);
         // The first harness's own ends are fine: no loose-end report for it.

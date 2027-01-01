@@ -294,7 +294,7 @@ pub(super) fn hold(ui: &Ui, response: &Response) -> (bool, bool) {
 }
 
 /// The one name of a command that the sheet and the board each have an id for.
-fn same(command: &str) -> &str {
+pub(super) fn same(command: &str) -> &str {
     match command {
         "sch.move.move" => "edit.move.move",
         "sch.move.drag" => "edit.move.drag",

@@ -479,10 +479,8 @@ fn clear(dir: &Path, goes: impl Fn(&str) -> bool) {
 
 /// The projects the lists on disk name now: Recent, then the pins.
 fn listed(data: &Path) -> Vec<PathBuf> {
-    let text = |name: &str| std::fs::read_to_string(data.join(name)).unwrap_or_default();
-    text("recent.txt").lines().filter_map(|l| l.split_once('\t').map(|(_, p)| PathBuf::from(p)))
-        .chain(text("pinned.txt").lines().filter(|l| !l.is_empty()).map(PathBuf::from))
-        .collect()
+    let (recent, _, pinned) = super::read_lists(Some(data));
+    recent.into_iter().chain(pinned).collect()
 }
 
 fn work(dir: &Path, queue: &Receiver<Job>, tx: &Sender<News>, drawn: &AtomicUsize, making: &Making) {
@@ -688,6 +686,18 @@ mod tests {
         assert_eq!(none.silk, [246, 246, 242]);
         board.fab = Some(coppercraft_model::pcb::FabSpec { finish: "HASL lead-free".into(), mask: "Blue".into(), silk: "White".into(), rules: None });
         assert_eq!(colours(&board).mask, [20, 60, 150]);
+    }
+
+    /// The worker reads the same lists as Home: bad lines, blank paths and repeats say nothing.
+    #[test]
+    fn listed_reads_only_well_formed_lines() {
+        let dir = std::env::temp_dir().join(format!("cc-listed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("recent.txt"), "100\t/a.ccprj\nno tab\nbad\t/b.ccprj\n200\t\n300\t/a.ccprj\n").unwrap();
+        std::fs::write(dir.join("pinned.txt"), "\n/c.ccprj\n\n/c.ccprj\n").unwrap();
+        assert_eq!(listed(&dir), [PathBuf::from("/a.ccprj"), PathBuf::from("/c.ccprj")]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Old studio pictures have different names, so Job::Keep clears them.

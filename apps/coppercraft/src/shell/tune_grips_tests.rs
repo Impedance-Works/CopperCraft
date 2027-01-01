@@ -7,9 +7,11 @@ use coppercraft_model::tuning::TuningSize;
 const MM: Coord = 1_000_000;
 const TOL: Coord = 300_000;
 
-/// A 20 mm track on net A tuned to `target`, selected.
-pub(in crate::shell) fn shell(target: &str, amplitude: Option<&str>) -> (Shell, u64) {
-    let mut s = Shell::new(&egui::Context::default(), None);
+/// A 20 mm track on net A tuned to `target`, selected, on the window `ctx`.
+fn shell_on(ctx: &egui::Context, target: &str, amplitude: Option<&str>) -> (Shell, u64) {
+    let mut s = Shell::new(ctx, None);
+    // Every step has its answer at once, whatever else the machine is doing.
+    s.tune.wait.0 = std::time::Duration::from_secs(60);
     for (name, x) in [("a", "0mm"), ("b", "20mm")] {
         s.session.run("pcb.place.pad", json!({"board": 0, "name": name, "at": [x, "0mm"], "size": ["0.25mm", "0.25mm"], "shape": "round", "net": "A"})).unwrap();
     }
@@ -25,6 +27,11 @@ pub(in crate::shell) fn shell(target: &str, amplitude: Option<&str>) -> (Shell, 
     select(&mut s, id);
     s.session.undo.clear();
     (s, id)
+}
+
+/// A 20 mm track on net A tuned to `target`, selected.
+pub(in crate::shell) fn shell(target: &str, amplitude: Option<&str>) -> (Shell, u64) {
+    shell_on(&egui::Context::default(), target, amplitude)
 }
 
 fn select(s: &mut Shell, id: u64) {
@@ -131,4 +138,103 @@ fn two_patterns_selected_show_no_handles() {
     s.drag_begin(b.start, TOL);
     assert!(s.tune.held.is_none());
     s.drag_end(b.start);
+}
+
+#[test]
+fn a_slow_check_does_not_hold_up_the_drag_and_release_waits_for_it() {
+    let (mut s, id) = shell("26mm", None);
+    s.tune.wait.0 = std::time::Duration::ZERO;
+    let was = base(&s, id);
+    let step = s.session.project.boards[0].tuning(Id(id)).unwrap().settings.amplitude_step;
+    let target = ((was.amplitude as f64 / step as f64).round() as i64 + 5) * step;
+    let (from, to) = (was.amplitude_at(), was.amplitude_point(target));
+    s.drag_begin(from, TOL);
+    s.drag_preview(to);
+    let h = s.tune.held.as_ref().unwrap();
+    assert_eq!(h.shown(), Some(Change::Amplitude(target)), "the preview follows the pointer");
+    let ctx = egui::Context::default();
+    let began = std::time::Instant::now();
+    while s.tune.held.as_ref().unwrap().unanswered && began.elapsed().as_secs() < 60 {
+        s.tune_poll(&ctx);
+        std::thread::yield_now();
+    }
+    assert_eq!(s.tune.held.as_ref().unwrap().good, Some(Change::Amplitude(target)), "the answer arrives with the pointer at rest");
+    s.drag_preview(was.amplitude_point(target + step));
+    s.drag_end(was.amplitude_point(target + step));
+    assert_eq!(s.session.project.boards[0].tuning(Id(id)).unwrap().settings.amplitude, target + step);
+    assert_eq!(s.session.undo.len(), 1);
+}
+
+#[test]
+fn escape_during_a_slow_check_changes_nothing() {
+    let (mut s, id) = shell("26mm", None);
+    s.tune.wait.0 = std::time::Duration::ZERO;
+    let before = s.session.project.clone();
+    let was = base(&s, id);
+    let step = s.session.project.boards[0].tuning(Id(id)).unwrap().settings.amplitude_step;
+    let target = ((was.amplitude as f64 / step as f64).round() as i64 + 5) * step;
+    s.drag_begin(was.amplitude_at(), TOL);
+    s.drag_preview(was.amplitude_point(target));
+    let (tell, answer) = std::sync::mpsc::channel();
+    let mut h = s.tune.held.take().unwrap();
+    (h.asked, h.unanswered, h.checking) = (Some(Change::Amplitude(target)), true, Some((Change::Amplitude(target), answer)));
+    s.tune.held = Some(h);
+    s.dispatch("app.cancel");
+    drop(tell);
+    assert!(s.tune.held.is_none() && s.drag.is_none());
+    let ctx = egui::Context::default();
+    s.tune_poll(&ctx);
+    assert_eq!(s.session.project, before, "Esc leaves the pattern as it was");
+    assert_eq!(s.session.undo.len(), 0, "Esc adds no undo step");
+}
+
+#[test]
+fn a_slow_refusal_is_reported_and_changes_nothing() {
+    let (mut s, id) = shell("26mm", Some("1mm"));
+    s.tune.wait.0 = std::time::Duration::ZERO;
+    let before = s.session.project.clone();
+    let b = base(&s, id);
+    let to = b.amplitude_point(b.step);
+    s.drag_begin(b.amplitude_at(), TOL);
+    s.drag_preview(to);
+    let ctx = egui::Context::default();
+    let began = std::time::Instant::now();
+    while s.tune.held.as_ref().is_some_and(|h| h.unanswered) && began.elapsed().as_secs() < 60 {
+        s.tune_poll(&ctx);
+        std::thread::yield_now();
+    }
+    let h = s.tune.held.as_ref().unwrap();
+    assert!(!h.unanswered && h.refused.is_some(), "the refused change arrives after the pointer rests");
+    assert_eq!(h.good, None, "a refused change never becomes the one shown");
+    s.drag_end(to);
+    assert_eq!(s.session.project, before, "a refused slow check leaves the pattern as it was");
+    assert_eq!(s.session.undo.len(), 0, "no undo for a refusal");
+    assert!(s.messages.items.iter().any(|m| m.text.contains("Length Tuning Properties:")), "it says why");
+}
+
+#[test]
+fn a_pending_slow_check_asks_for_the_frame_that_takes_its_answer() {
+    let ctx = egui::Context::default();
+    let (mut s, id) = shell_on(&ctx, "26mm", None);
+    s.tune.wait.0 = std::time::Duration::ZERO;
+    let was = base(&s, id);
+    let step = s.session.project.boards[0].tuning(Id(id)).unwrap().settings.amplitude_step;
+    let target = ((was.amplitude as f64 / step as f64).round() as i64 + 5) * step;
+    let to = was.amplitude_point(target);
+    s.drag_begin(was.amplitude_at(), TOL);
+    let (tell, answer) = std::sync::mpsc::channel();
+    let mut h = s.tune.held.take().unwrap();
+    (h.asked, h.unanswered, h.checking) = (Some(Change::Amplitude(target)), true, Some((Change::Amplitude(target), answer)));
+    s.tune.held = Some(h);
+    for _ in 0..4 {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
+        out.textures_delta.clear();
+    }
+    let mut out = ctx.run_ui(egui::RawInput::default(), |_| {
+        assert!(s.tune_move(to));
+    });
+    out.textures_delta.clear();
+    let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    assert_eq!(delay, std::time::Duration::ZERO, "the check waits with the pointer at rest, so the window must ask for another frame");
+    drop(tell);
 }

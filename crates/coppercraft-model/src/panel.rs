@@ -465,7 +465,7 @@ pub fn shown(project: &Project, bi: usize) -> Result<std::borrow::Cow<'_, Board>
 }
 
 fn max_id(project: &Project) -> u64 {
-    let b = project.boards.iter().flat_map(|b| b.components.iter().map(|c| c.id.0).chain(b.items.iter().map(|i| i.id.0)).chain([b.id.0]));
+    let b = project.boards.iter().flat_map(|b| b.components.iter().flat_map(|c| std::iter::once(c.id.0).chain(c.footprint.items.iter().map(|i| i.id.0))).chain(b.items.iter().map(|i| i.id.0)).chain([b.id.0]));
     b.max().unwrap_or(0)
 }
 
@@ -526,6 +526,7 @@ mod tests {
         let Kind::Pad(pad) = &last.footprint.items[0].kind else { panic!() };
         assert_eq!(pad.net, Some(NetId(6)));
         let mut ids: Vec<u64> = f.components.iter().map(|c| c.id.0).collect();
+        ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), 6);
         assert_eq!(base_designator("R1_6"), Some("R1"));

@@ -191,6 +191,11 @@ pub struct Session {
     pub library: coppercraft_parts::Library,
     /// Ids of the library parts that came from this project's own `.cclib`.
     pub project_parts: Vec<String>,
+    /// Parts the project's own library shares an id with in a linked library, where the project's
+    /// copy wins, as sentences for `warnings`.
+    pub library_clashes: Vec<String>,
+    /// The clashes that were there when `warnings` last named any.
+    told_clashes: Vec<String>,
     /// The parts this session has had from each project library file (id in lower case). Saving
     /// keeps every other part such a file holds: it was never loaded, so never deleted here.
     seen_parts: std::collections::HashSet<(std::path::PathBuf, String)>,
@@ -241,6 +246,12 @@ pub struct Session {
     /// Where copies of the Altium files behind imported projects are kept, to tell later what
     /// changed in them, and where the originals are on this computer. None (the default) keeps none.
     pub altium_originals: Option<std::path::PathBuf>,
+    /// The project folder whose copies of the Altium files were looked through, and the files whose
+    /// copy was good there: a save reads each of those once.
+    pub altium_copies: Option<(std::path::PathBuf, std::collections::BTreeMap<String, String>)>,
+    /// The files exports of this session wrote, each as it was then: one still like that is not one
+    /// of the originals.
+    pub altium_made: Vec<String>,
     /// The autosave project.open told of, while it is neither recovered nor discarded.
     pub waiting: Option<Waiting>,
     /// Moves a file to the Trash; tests use a folder of their own instead of the system's.
@@ -310,7 +321,7 @@ impl Session {
     /// and `session_with(project)` give one with every command.
     pub fn with(project: Project, registry: Vec<&'static Command>, hooks: Hooks) -> Session {
         options::learn(registry.iter().map(|c| ((c.example)(), c.help)));
-        let mut s = Session { project, document_baseline: None, document_baseline_unreadable: false, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), ids_saved: 0, way: None, selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, editing_now: false, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), moved_models: vec![], same_files: Default::default(), told: None, kicad_removed: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, watches_pours: false, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()), altium_originals: None, waiting: None, trash: hooks.trash };
+        let mut s = Session { project, document_baseline: None, document_baseline_unreadable: false, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), ids_saved: 0, way: None, selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, editing_now: false, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], library_clashes: vec![], told_clashes: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), moved_models: vec![], same_files: Default::default(), told: None, kicad_removed: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, watches_pours: false, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()), altium_originals: None, altium_copies: None, altium_made: vec![], waiting: None, trash: hooks.trash };
         s.refresh_stamp();
         s
     }
@@ -439,25 +450,97 @@ impl Session {
         self.project.sheets.iter().flat_map(|s| &s.items).any(|i| matches!(&i.kind, coppercraft_model::sch::Kind::Component(c) if c.lib_ref.eq_ignore_ascii_case(id) || chosen_id(c).is_some_and(|f| f.eq_ignore_ascii_case(id))))
     }
 
-    /// Put one project part into the library, replacing an older one with the same id.
+    /// Put one project part into the library, replacing an older one with the same id and making
+    /// it the parts placed under that id use.
     pub fn add_project_part(&mut self, part: coppercraft_parts::Part) {
         let base = self.library.base;
         let mut i = 0;
         self.library.parts.retain(|p| {
             i += 1;
-            i <= base || p.id != part.id
+            i <= base || !p.id.eq_ignore_ascii_case(&part.id)
         });
-        if !self.project_parts.contains(&part.id) {
+        self.pinned.retain(|k, _| !k.eq_ignore_ascii_case(&part.id));
+        if !self.project_parts.iter().any(|p| p.eq_ignore_ascii_case(&part.id)) {
             self.project_parts.push(part.id.clone());
         }
         self.library.parts.push(part);
     }
 
+    /// The [`Session::library_clashes`] for a result's `warnings`: all of them, or with `new_only`
+    /// those not there when they were last given, so that every save does not repeat them.
+    pub fn tell_clashes(&mut self, new_only: bool) -> Vec<String> {
+        let out = self.library_clashes.iter().filter(|c| !new_only || !self.told_clashes.contains(c)).cloned().collect();
+        self.told_clashes.clone_from(&self.library_clashes);
+        out
+    }
+
+    /// Note a clash over part `id` with linked library `name`.
+    pub fn add_clash(&mut self, name: &str, id: &str) {
+        let clash = format!("clash with library `{name}`: it has `{id}`, and the project library has another part with that id; the project library wins, so its copy is used. Give one of them another id to clear the clash");
+        if !self.library_clashes.contains(&clash) {
+            self.library_clashes.push(clash);
+        }
+    }
+
+    /// Record that the components using part `id` (or its footprint) came from the project library.
+    pub fn mark_from_project(&mut self, id: &str) {
+        self.record_source("Project", |c| c.lib_ref.eq_ignore_ascii_case(id) || footprints::chosen_id(c).is_some_and(|f| f.eq_ignore_ascii_case(id)));
+    }
+
+    /// The components that came from linked library `name` now belong to the project library.
+    pub fn forget_library_source(&mut self, name: &str) {
+        self.record_source("Project", |c| c.attrs.library.eq_ignore_ascii_case(name));
+    }
+
+    /// Record `name` on the components that have no library yet and use its parts now, as those
+    /// of an older project do: they then follow it when it moves to another commit.
+    pub fn record_library_source(&mut self, name: &str) {
+        let used: std::collections::HashSet<String> = self.pinned.iter().filter(|(_, (from, _))| from == name).map(|(id, _)| id.to_ascii_lowercase()).collect();
+        self.record_source(name, |c| {
+            c.attrs.library.is_empty()
+                && (used.contains(&c.lib_ref.to_ascii_lowercase()) || footprints::chosen_id(c).is_some_and(|f| used.contains(&f.to_ascii_lowercase())))
+        });
+    }
+
+    fn record_source(&mut self, source: &str, which: impl Fn(&coppercraft_model::sch::Component) -> bool) {
+        let wanted = |i: &coppercraft_model::sch::Item| matches!(&i.kind, coppercraft_model::sch::Kind::Component(c) if *c.attrs.library != *source && which(c));
+        for sheet in &mut self.project.sheets {
+            // Only what changes is touched: the rest stays shared with the undo history.
+            if !sheet.items.iter().any(|i| wanted(i)) {
+                continue;
+            }
+            for i in &mut sheet.items {
+                if wanted(i) && let coppercraft_model::sch::Kind::Component(c) = &mut i.kind {
+                    c.attrs.library = source.into();
+                    self.dirty = true;
+                }
+            }
+        }
+    }
+
+    /// Whether components using part `id` came from linked library `name`, and whether any came
+    /// from elsewhere (the project or the built-ins).
+    fn library_usage(&self, id: &str, name: &str) -> (bool, bool) {
+        let mut linked = false;
+        let mut other = false;
+        for (_, c) in self.project.sch_components() {
+            if !(c.lib_ref.eq_ignore_ascii_case(id) || footprints::chosen_id(c).is_some_and(|f| f.eq_ignore_ascii_case(id))) {
+                continue;
+            }
+            if !c.attrs.library.is_empty() && c.attrs.library.eq_ignore_ascii_case(name) {
+                linked = true;
+            } else {
+                other = true;
+            }
+        }
+        (linked, other)
+    }
+
     /// Where a library part comes from, for the Components panel: "Project", a pinned library's name, or "Built-in".
     pub fn part_source(&self, id: &str) -> String {
-        if self.project_parts.iter().any(|p| p == id) {
+        if self.project_parts.iter().any(|p| p.eq_ignore_ascii_case(id)) {
             "Project".into()
-        } else if let Some((lib, _)) = self.pinned.get(id) {
+        } else if let Some((lib, _)) = self.pinned.iter().find(|(k, _)| k.eq_ignore_ascii_case(id)).map(|(_, v)| v) {
             lib.clone()
         } else {
             "Built-in".into()
@@ -480,6 +563,7 @@ impl Session {
         };
         self.library.parts.truncate(self.library.base);
         self.project_parts.clear();
+        self.library_clashes.clear();
         self.footprints.clear();
         // An unsaved project has no folder: only libraries listed by an absolute path (or url) load.
         let dir = self.path.as_ref().map(|p| coppercraft_model::file::locate(p).unwrap_or_else(|_| p.clone())).and_then(|f| f.parent().map(std::path::Path::to_path_buf));
@@ -518,17 +602,8 @@ impl Session {
             && let Ok(coppercraft_parts::cclib::Contents { parts, footprints }) = coppercraft_parts::cclib::read(&own)
         {
             self.footprints.extend(footprints.into_iter().map(|f| Alone::new("Project", Some(own.clone()), f)));
-            // A part identical to a built-in stays the built-in (its trust is fixed in the program).
-            // A part of the same id in a pinned library that is checked out wins: the project's copy is only a record of what it used.
-            let pinned = &self.pinned;
-            let keep: Vec<_> = parts.into_iter().filter(|p| !pinned.contains_key(&p.id)).collect();
-            for p in keep {
-                // Had from the file even when it is the built-in the program already holds.
-                self.seen_parts.insert((own.clone(), p.id.to_ascii_lowercase()));
-                if builtin.contains(&p) {
-                    continue;
-                }
-                self.add_project_part(p);
+            for p in parts {
+                self.load_own_part(&own, p, builtin);
             }
         }
         for p in held {
@@ -541,6 +616,43 @@ impl Session {
                 self.footprints.push(f);
             }
         }
+    }
+
+    /// Take one part of `<project>.cclib` into the loaded library. A part identical to a built-in
+    /// stays the built-in, and one identical to a linked library's is used from there. A part
+    /// placed from a linked library keeps following it. Every other part wins over a linked one
+    /// with the same id, and the clash is reported.
+    fn load_own_part(&mut self, own: &std::path::Path, p: coppercraft_parts::Part, builtin: &[coppercraft_parts::Part]) {
+        // Had from the file even when it is the built-in the program already holds. One used
+        // from a linked library instead is not, so a save keeps it in the file.
+        let had = (own.to_path_buf(), p.id.to_ascii_lowercase());
+        let Some(name) = self.pinned.iter().find(|(id, _)| id.eq_ignore_ascii_case(&p.id)).map(|(_, (name, _))| name.clone()) else {
+            self.seen_parts.insert(had);
+            if !builtin.contains(&p) {
+                self.add_project_part(p);
+            }
+            return;
+        };
+        if self.library.get(&p.id) == Some(&p) {
+            return;
+        }
+        let (linked, other) = self.library_usage(&p.id, &name);
+        if linked && !other {
+            return;
+        }
+        self.add_clash(&name, &p.id);
+        self.seen_parts.insert(had);
+        if builtin.contains(&p) {
+            let base = self.library.base;
+            let mut i = 0;
+            self.library.parts.retain(|q| {
+                i += 1;
+                i <= base || !q.id.eq_ignore_ascii_case(&p.id)
+            });
+            self.pinned.retain(|k, _| !k.eq_ignore_ascii_case(&p.id));
+            return;
+        }
+        self.add_project_part(p);
     }
 
     /// What `<project>.cclib` at `path` is to hold: the project's own parts and every library
@@ -853,7 +965,7 @@ impl Session {
         self.ids_saved = self.ids_saved.max(saved.ids_saved);
         self.project.next_id = self.project.next_id.max(self.ids_saved);
         (self.path, self.on_disk, self.document_baseline, self.document_baseline_unreadable, self.waiting) = (saved.path, saved.on_disk, saved.document_baseline, saved.document_baseline_unreadable, saved.waiting);
-        (self.part_files, self.seen_parts) = (saved.part_files, saved.seen_parts);
+        (self.part_files, self.seen_parts, self.altium_copies) = (saved.part_files, saved.seen_parts, saved.altium_copies);
         saved.moved_models.into_iter().for_each(|m| self.follow_models(m));
         self.load_project_parts();
         self.move_history();
@@ -943,8 +1055,8 @@ pub fn cclib_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
 mod tests {
     #[test]
     fn a_link_to_a_folder_in_a_library_is_not_followed() {
-        let d = std::env::temp_dir().join(format!("coppercraft-lib-links-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path();
         let (lib, other) = (d.join("lib"), d.join("other"));
         std::fs::create_dir_all(lib.join("passives")).unwrap();
         std::fs::create_dir_all(&other).unwrap();
@@ -954,6 +1066,5 @@ mod tests {
         std::os::unix::fs::symlink(&lib, lib.join("passives/round")).unwrap();
         std::os::unix::fs::symlink(&other, lib.join("out")).unwrap();
         assert_eq!(super::cclib_files(&lib), [lib.join("passives/r.cclib")]);
-        std::fs::remove_dir_all(&d).unwrap();
     }
 }

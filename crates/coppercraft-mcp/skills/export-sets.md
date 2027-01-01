@@ -6,7 +6,7 @@
  a disabled output is skipped by outjob.run.
  The templates start with a Validation container (design rules, electrical rules, design check) and set
  `stop_on_validation_errors`: enabled checks run before generating other outputs, including when `only` selects a fabrication output or container. When a check fails, outjob.run writes the validation reports and names the failure.
- Run a single container with `"only": "Fabrication"` to skip validation.
+ Run a single container with `"only": "Fabrication"` to make only its files; the checks still run.
  Change an output's settings with `outjob.output.set {"job": "JLCPCB.ccoutjob", "output": "Assembly/Pick and Place", "settings": {"units": "mil"}}`
  (only the values to change; a wrong name is refused with the names that output has).
  `pcb.component_links {"board": 0}` lists how each board part is tied to a schematic part (linked, board only, schematic only); `pcb.component_link.set {"component": "R7", "schematic": "R2"}` ties a board part to a schematic part by unique id (omit `schematic` to unlink).
@@ -27,7 +27,7 @@
  confirmed JLCPCB number get the `LCSC` parameter when placed, and `design.check` lists the rest (check `lcsc`,
  non-blocking, on a board with JLCPCB rules; check `value`, also non-blocking, lists parts with no Value). Look numbers up at jlcpcb.com/parts by MPN. The JLCPCB job's CPL
  has `"jlcpcb": true`: Mid X/Y are the middle of each part's pads, rotations carry per-package offsets for
- SOT-23, SOIC/TSSOP, QFN, QFP, USB-C, JST and the like (rules in `coppercraft-outjob/src/jlc.rs`, sourced from the
+ SOT-23, SOIC/TSSOP, QFN, QFP, USB-C, JST and the like (rules in `crates/coppercraft-outjob/src/jlc.rs`, sourced from the
  JLCKicadTools community table because JLCPCB publishes none) and bottom parts are written `offset - rotation + 180`. The generic PnP prints each part's rotation as stored.
  Check orientations in JLCPCB's placement preview before paying. The `.ccoutjob` is plain JSON: edit
  its columns and file names to suit another assembler. The JLCPCB and PCBWay Gerbers carry the outline and V-score

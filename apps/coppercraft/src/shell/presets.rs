@@ -122,8 +122,6 @@ mod tests {
                     if x.context.overlaps(y.context) && x.when.overlaps(y.when) && x.keys != y.keys {
                         assert!(!y.keys.starts_with(&x.keys) && !x.keys.starts_with(&y.keys), "{}: {:?} / {:?} clash", p.id(), coppercraft_keymap::chord_text(&x.keys), coppercraft_keymap::chord_text(&y.keys));
                     }
-                    // The same keys in Any and a specific context: the specific one wins, but say so is not needed.
-                    let _ = Context::Any;
                 }
             }
         }

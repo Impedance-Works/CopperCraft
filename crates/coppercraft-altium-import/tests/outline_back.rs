@@ -38,23 +38,22 @@ fn vertices(e: &[Edge]) -> Vec<OutlineVertex> {
 
 /// A board with an outline, `stacks` layer stack regions, two cutouts and a track, as read from
 /// the Altium file at the path.
-fn board(name: &str, stacks: usize) -> (Project, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("cc-outline-back-{}-{name}", std::process::id()));
-    _ = std::fs::remove_dir_all(&dir);
+fn board(name: &str, stacks: usize) -> (Project, tempfile::TempDir, PathBuf) {
+    let dir = tempfile::Builder::new().prefix(name).tempdir().unwrap();
     let mut b = Board { name: "B".into(), file: "B.PcbDoc".into(), outline: outline(), ..Default::default() };
     b.cutouts = vec![ring(&[(5, 5), (10, 5), (10, 10), (5, 10)]), ring(&[(20, 5), (25, 5), (20, 10)])];
     b.items.push(Item { id: Id(9000), origin: None, net: None, kind: Kind::Track { layer: Layer::Copper(0), a: pt(0, 0), b: pt(5 * MM, 0), width: 200_000 } }.into());
     let mut p = Project::new("P");
     p.boards.push(b.into());
-    export_new(&p, &dir).unwrap();
-    let src = dir.join("B.PcbDoc");
+    export_new(&p, dir.path()).unwrap();
+    let src = dir.path().join("B.PcbDoc");
     let mut d = PcbDoc::read(&src).unwrap();
     for _ in 0..stacks {
         let props = PropRecord::from_pairs(&[("LAYER", "KEEPOUT"), ("ISBOARDCUTOUT", "TRUE"), ("LAYERSTACKID", "{1}")]);
         d.board_regions_mut().push(build::region(56, &props, &vertices(&outline()), false));
     }
     d.to_compound().write(&src).unwrap();
-    (import(&src).unwrap().project, src)
+    (import(&src).unwrap().project, dir, src)
 }
 
 fn written(p: &Project, src: &Path) -> (PcbDoc, Report) {
@@ -63,10 +62,9 @@ fn written(p: &Project, src: &Path) -> (PcbDoc, Report) {
     (PcbDoc::from_bytes(&files.iter().find(|f| f.0.rsplit('/').next() == Some(name.as_str())).unwrap().1).unwrap(), r)
 }
 
-fn back(d: &PcbDoc, src: &Path) -> Project {
-    let to = std::env::temp_dir().join(format!("cc-outline-back-{}-{}", std::process::id(), src.parent().unwrap().file_name().unwrap().to_string_lossy()));
-    std::fs::create_dir_all(&to).unwrap();
-    let to = to.join("Back.PcbDoc");
+fn back(d: &PcbDoc, _src: &Path) -> Project {
+    let dir = tempfile::tempdir().unwrap();
+    let to = dir.path().join("Back.PcbDoc");
     d.to_compound().write(&to).unwrap();
     import(&to).unwrap().project
 }
@@ -129,7 +127,7 @@ fn stack_follows(d: &PcbDoc, b: &Board) {
 
 #[test]
 fn a_changed_outline_is_written() {
-    let (mut p, src) = board("shape", 1);
+    let (mut p, _dir, src) = board("shape", 1);
     let was = PcbDoc::read(&src).unwrap();
     // The left side gets a step: two more corners.
     let mut o = p.boards[0].outline.clone();
@@ -155,7 +153,7 @@ fn a_changed_outline_is_written() {
 
 #[test]
 fn an_unreadable_corner_value_stays_unless_the_outline_changes() {
-    let (_, src) = board("unreadable", 0);
+    let (_, _dir, src) = board("unreadable", 0);
     let mut d = PcbDoc::read(&src).unwrap();
     d.board_records_mut().first_mut().unwrap().set("VX1", "not a length");
     d.to_compound().write(&src).unwrap();
@@ -182,16 +180,17 @@ fn an_unreadable_corner_value_stays_unless_the_outline_changes() {
 
 #[test]
 fn an_untouched_board_stays_byte_for_byte() {
-    let (p, src) = board("same", 1);
-    let (now, r) = written(&p, &src);
+    let (p, _dir, src) = board("same", 1);
+    let (files, r) = render(&p, &src).unwrap();
     assert!(r.warnings.is_empty() && r.changed.is_empty(), "{:?} {:?}", r.warnings, r.changed);
-    assert!(now.to_compound().streams.iter().zip(&PcbDoc::read(&src).unwrap().to_compound().streams).all(|(a, b)| a.data == b.data));
+    let written = files.into_iter().find(|f| f.0.rsplit('/').next() == Some(p.boards[0].file.as_str())).unwrap().1;
+    assert!(written == std::fs::read(&src).unwrap());
 }
 
 #[test]
 fn an_outline_that_cannot_be_written_is_a_warning() {
     for (name, stacks, edges, why) in [("two", 2, ring(&[(0, 0), (40, 0), (0, 30)]), "more than one layer stack region"), ("open", 1, ring(&[(0, 0), (40, 0), (0, 30)])[..2].to_vec(), "not closed"), ("none", 1, vec![], "no outline")] {
-        let (mut p, src) = board(name, stacks);
+        let (mut p, _dir, src) = board(name, stacks);
         let was = PcbDoc::read(&src).unwrap();
         p.boards[0].outline = edges;
         let (now, r) = written(&p, &src);
@@ -202,7 +201,7 @@ fn an_outline_that_cannot_be_written_is_a_warning() {
 
 #[test]
 fn split_lines_are_named_in_a_warning() {
-    let (mut p, src) = board("split", 1);
+    let (mut p, _dir, src) = board("split", 1);
     let line = coppercraft_model::pcb::SplitLine { id: Id(7000), a: pt(25 * MM, 0), b: pt(25 * MM, 30 * MM) };
     p.boards[0].options.get_or_insert_default().splits.push(line);
     let new = coppercraft_altium_import::writeback::render_new(&p).unwrap().1;
@@ -213,7 +212,7 @@ fn split_lines_are_named_in_a_warning() {
 
 #[test]
 fn cutouts_are_moved_reshaped_added_and_deleted() {
-    let (p, src) = board("cutouts", 0);
+    let (p, _dir, src) = board("cutouts", 0);
     let was = PcbDoc::read(&src).unwrap();
     let new = ring(&[(30, 5), (35, 5), (35, 15)]);
     type Edit = fn(&mut Vec<Vec<Edge>>, Vec<Edge>);
@@ -246,7 +245,7 @@ fn drawn(ring: &[Edge]) -> Item {
 
 #[test]
 fn a_cutout_drawn_as_a_region_is_written() {
-    let (p, src) = board("region", 1);
+    let (p, _dir, src) = board("region", 1);
     let was = PcbDoc::read(&src).unwrap();
     let new = ring(&[(30, 5), (35, 5), (35, 15)]);
     // Free on the board, and in a part that is turned and moved.
@@ -303,9 +302,8 @@ fn corpus_cutouts_come_and_go() {
         let (now, r) = written(&p, &file);
         assert!(!r.warnings.iter().any(|w| w.contains("not written")), "board {n}: {:?}", r.warnings.len());
         assert!(rest(&was) == rest(&now), "board {n}: a record of something else changed");
-        let dir = std::env::temp_dir().join(format!("cc-outline-back-{}-corpus-{n}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let src = dir.join("B.PcbDoc");
+        let dir = tempfile::Builder::new().prefix(&format!("corpus-{n}")).tempdir().unwrap();
+        let src = dir.path().join("B.PcbDoc");
         now.to_compound().write(&src).unwrap();
         let there = import(&src).unwrap().project;
         let cut = &there.boards[0].cutouts;
@@ -322,7 +320,6 @@ fn corpus_cutouts_come_and_go() {
             assert!(rest(&was) == rest(&now), "board {n}: {name} changed something else");
         }
         println!("board {n}: {} cutouts before, one drawn, moved and deleted", had.len());
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 

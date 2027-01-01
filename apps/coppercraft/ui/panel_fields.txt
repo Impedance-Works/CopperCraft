@@ -386,7 +386,7 @@
 - Inverted Margin
 + Use TrueType Font
 
-# Panels
+## Panels
 
 [part.symbol]
 # General
@@ -586,7 +586,7 @@
 - Put one change back
 - Report
 
-# Preferences pages
+## Preferences pages
 
 [prefs.general]
 # Startup
@@ -639,8 +639,8 @@
 - Name
 - Number
 # Auto-Increment During Placement
-+ Primary
-+ Secondary
+- Primary
+- Secondary
 - Remove Leading Zeroes
 # Port Cross References
 - Sheet Style

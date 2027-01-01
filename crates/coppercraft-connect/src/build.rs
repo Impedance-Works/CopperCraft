@@ -50,8 +50,16 @@ pub fn netlist(project: &Project) -> Netlist {
 
 /// The netlist of an expanded design, with sheet indexes into `design.project`.
 pub fn netlist_of(design: &channels::Design) -> Netlist {
+    let names = &design.project.net_names;
+    let (netlist, rightful) = compile(design, !names.is_empty());
+    board_names::called(netlist, &rightful, names)
+}
+
+/// The netlist with the names that CopperCraft's rules choose and, if `every`, all those that each
+/// net could have.
+pub(crate) fn compile(design: &channels::Design, every: bool) -> (Netlist, board_names::Rightful) {
     if net_scope(&design.project) == NetScope::KiCad {
-        return kicad::netlist_of(design);
+        return (kicad::netlist_of(design), Default::default());
     }
     let project = &*design.project;
     let mut psets: Vec<(usize, Vec<coppercraft_model::Param>)> = vec![];
@@ -73,10 +81,10 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
     let mut naming = naming::Naming::new(project);
     let from_altium = project.sheets_from_altium();
     let mut harness_named: HashMap<usize, (String, usize)> = HashMap::new();
-    for (group, names) in &hz.names {
+    for (group, names) in &hz.labelled {
         // Only a harness that a net label (or its own name) names gives its signals their names, as
         // on Altium's boards: one known by its ports and sheet entries alone leaves them as they are.
-        let mut list: Vec<naming::Name> = names.iter().filter(|x| x.1 == Strength::Label).map(|(si, s, n)| (*s, n.as_str(), *si)).collect();
+        let mut list: Vec<naming::Name> = names.iter().map(|(n, si)| (Strength::Label, n.as_str(), *si)).collect();
         naming.sort(&mut list);
         if let Some(&(_, name, si)) = list.first() {
             harness_named.insert(*group, (name.to_string(), si));
@@ -454,9 +462,13 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
     // (name, sheet the name came from, pins)
     let mut nets: Vec<(String, usize, Vec<PinRef>, usize)> = vec![];
     let mut about = HashMap::new();
+    let mut rightful: HashMap<usize, BTreeSet<(String, usize)>> = HashMap::new(); // by root, each name with its sheet
     for (root, (pins, mut nm)) in groups {
         if pins.is_empty() {
             continue;
+        }
+        if every {
+            rightful.insert(root, nm.iter().map(|x| (x.1.to_string(), x.2)).collect());
         }
         harness::drop_addresses(&mut nm, &signals);
         naming.sort(&mut nm);
@@ -572,5 +584,14 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         let mut said = HashSet::new();
         warnings.retain(|w| said.insert(w.clone()));
     }
-    Netlist { nets: out, warnings, about, items, loose_labels, port_groups, entries, params, directives, bus_directives, drawn: design.instances.iter().map(|i| i.sheet).collect(), first_channel: joints::first_channels(design), drawn_names: design.drawn_names(), places, unsure, altium_differs }
+    if every {
+        // Altium also calls a signal of a harness by the harness's name and its own.
+        for (si, ii, entry, n) in &harness_nodes {
+            let (Some(own), Some(names)) = (rightful.get_mut(&uf.find(*n)), hz.group_of.get(&(*si, *ii)).and_then(|g| hz.names.get(g))) else { continue };
+            own.extend(names.iter().map(|(name, sheet)| (format!("{name}.{entry}"), *sheet)));
+        }
+    }
+    let rightful = rightful.into_iter().filter_map(|(root, names)| Some((root_name.get(&root)?.clone(), names.into_iter().flat_map(|(name, si)| [Some(channels::net_name(&name, suffix_of(si))), design.instances[si].altium_net_name(&name), Some(name)]).flatten().collect()))).collect();
+    let netlist = Netlist { nets: out, warnings, about, items, loose_labels, port_groups, entries, params, directives, bus_directives, drawn: design.instances.iter().map(|i| i.sheet).collect(), first_channel: joints::first_channels(design), drawn_names: design.drawn_names(), places, unsure, altium_differs };
+    (netlist, rightful)
 }

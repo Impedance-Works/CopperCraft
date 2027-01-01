@@ -7,7 +7,7 @@ use coppercraft_altium_import::import;
 use coppercraft_altium_import::writeback::{export_new, render, render_new};
 use coppercraft_connect::netlist;
 use coppercraft_model::geom::{Point, pt};
-use coppercraft_model::sch::{HarnessConnector, HarnessEntry, HarnessType, Item, Kind, Port, Sheet, SheetEntry, SheetSymbol, Side, Style};
+use coppercraft_model::sch::{HarnessConnector, HarnessEntry, HarnessType, Item, Kind, LineWidth, Port, Sheet, SheetEntry, SheetSymbol, Side, Style};
 use coppercraft_model::{Id, Project};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -43,12 +43,12 @@ fn project() -> Project {
     for (k, side) in [Side::Right, Side::Left, Side::Top, Side::Bottom].into_iter().enumerate() {
         put(&mut child, None, connector(pt(10 * STEP, (20 + 10 * k as i64) * STEP), side, (k == 0).then_some(STEP)));
     }
-    put(&mut child, Some(0xFF_0000), Kind::SignalHarness { points: vec![pt(16 * STEP, 19 * STEP), pt(20 * STEP, 19 * STEP), pt(20 * STEP, 15 * STEP)], name: "MAIN".into() });
+    put(&mut child, Some(0xFF_0000), Kind::SignalHarness { points: vec![pt(16 * STEP, 19 * STEP), pt(20 * STEP, 19 * STEP), pt(20 * STEP, 15 * STEP)], name: "MAIN".into(), width: Some(LineWidth::Large) });
     put(&mut child, None, Kind::Port(Port { name: "BUS".into(), at: pt(20 * STEP, 15 * STEP), width: 5 * STEP, height: STEP, ..Default::default() }));
     let mut top = Sheet { id: Id(1), name: "Top".into(), file: "Top.SchDoc".into(), ..Default::default() };
     let entries = vec![SheetEntry { name: "BUS".into(), side: Side::Right, offset: STEP, ..Default::default() }, SheetEntry { name: "EN".into(), side: Side::Right, offset: 3 * STEP, ..Default::default() }];
     put(&mut top, None, Kind::SheetSymbol(SheetSymbol { name: "U_Child".into(), file: "Child.SchDoc".into(), at: pt(10 * STEP, 20 * STEP), size: pt(10 * STEP, 8 * STEP), entries, ..Default::default() }));
-    put(&mut top, None, Kind::SignalHarness { points: vec![pt(20 * STEP, 19 * STEP), pt(25 * STEP, 19 * STEP)], name: String::new() });
+    put(&mut top, None, Kind::SignalHarness { points: vec![pt(20 * STEP, 19 * STEP), pt(25 * STEP, 19 * STEP)], name: String::new(), width: None });
     p.sheets = vec![top.into(), child.into()];
     p
 }
@@ -108,16 +108,18 @@ fn an_entry_has_the_harness_type_of_the_sheet_below_it() {
 #[test]
 fn harnesses_come_back_from_a_new_project() {
     let p = project();
-    let dir = std::env::temp_dir().join(format!("coppercraft-harnesses-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     export_new(&p, &dir).unwrap();
     let back = import(&dir.join("harnesses.PrjPcb")).unwrap().project;
-    std::fs::remove_dir_all(&dir).unwrap();
     let child = back.sheets.iter().find(|s| s.name == "Child").unwrap();
     let connectors = |s: &Sheet| s.items.iter().filter_map(|i| match &i.kind { Kind::HarnessConnector(c) => Some(HarnessConnector { exit: c.exit.or(Some(if matches!(c.side, Side::Left | Side::Right) { c.size.y } else { c.size.x } / 2)), ..c.clone() }), _ => None }).collect::<Vec<_>>();
     assert_eq!(connectors(child), connectors(&p.sheets[1]));
-    let lines = |s: &Sheet| s.items.iter().filter_map(|i| match &i.kind { Kind::SignalHarness { points, .. } => Some((points.clone(), i.style.color)), _ => None }).collect::<Vec<_>>();
+    let lines = |s: &Sheet| s.items.iter().filter_map(|i| match &i.kind { Kind::SignalHarness { points, width, .. } => Some((points.clone(), i.style.color, *width)), _ => None }).collect::<Vec<_>>();
     assert_eq!(lines(child), lines(&p.sheets[1]));
+    // The usual width and colour stay unsaid.
+    let top = back.sheets.iter().find(|s| s.name == "Top").unwrap();
+    assert_eq!(lines(top), lines(&p.sheets[0]));
     // Altium has no name on the harness itself: it is a net label at its start.
     let label = child.items.iter().find_map(|i| match &i.kind { Kind::NetLabel(l) => Some((l.text.as_str(), l.at)), _ => None });
     assert_eq!(label, Some(("MAIN", pt(16 * STEP, 19 * STEP))));
@@ -134,8 +136,8 @@ fn an_object_deleted_beside_harnesses_leaves_the_sheet() {
     }
     let entries = vec![SheetEntry { name: "EN".into(), side: Side::Right, offset: STEP, ..Default::default() }];
     put(child, None, Kind::SheetSymbol(SheetSymbol { name: "U_Leaf".into(), file: "Leaf.SchDoc".into(), at: pt(40 * STEP, 20 * STEP), size: pt(10 * STEP, 8 * STEP), entries, ..Default::default() }));
-    let dir = std::env::temp_dir().join(format!("coppercraft-harness-delete-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     export_new(&p, &dir).unwrap();
     let prj = dir.join("harnesses.PrjPcb");
     let mut edited = import(&prj).unwrap().project;
@@ -150,7 +152,6 @@ fn an_object_deleted_beside_harnesses_leaves_the_sheet() {
     assert_eq!(now.objects().len(), was.objects().len() - 1);
     assert!(extra(&now) == extra(&was), "the harness records changed");
     let back = coppercraft_altium_import::sheet(&mut Project::new("harnesses"), &now, "Child.SchDoc", &mut vec![]);
-    std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(back.items.iter().map(|i| i.kind.clone()).collect::<Vec<_>>(), want);
 }
 
@@ -208,11 +209,10 @@ fn corpus_harnesses_are_all_written() {
             }
         }
         let nets = |p: &Project| netlist(p).nets.iter().map(|n| n.pins.iter().map(|q| (q.designator.clone(), q.pin.clone())).collect::<BTreeSet<_>>()).collect::<BTreeSet<_>>();
-        let dir = std::env::temp_dir().join(format!("coppercraft-harness-corpus-{}-{n}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
         export_new(&imp.project, &dir).unwrap();
         let back = import(&dir.join(&files[0].0)).unwrap().project;
-        std::fs::remove_dir_all(&dir).unwrap();
         let (a, b) = (nets(&imp.project), nets(&back));
         println!("project {n}: records {count:?}, {wrong} not the same; harness types same, other, missing {types:?}; nets {} and {}, {} differ", a.len(), b.len(), a.symmetric_difference(&b).count());
         assert_eq!(wrong, 0, "project {n}: harness records changed");

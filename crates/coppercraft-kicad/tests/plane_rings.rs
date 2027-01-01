@@ -89,7 +89,7 @@ fn repoured(b: Board) -> Project {
     p
 }
 
-fn write(b: Board, tag: &str) -> (std::path::PathBuf, coppercraft_kicad::Files) {
+fn write(b: Board, tag: &str) -> (TempDir, coppercraft_kicad::Files) {
     let p = repoured(b);
     let dir = temp_dir(tag);
     let f = coppercraft_kicad::write_project(&p, &dir, "rings").unwrap();
@@ -99,9 +99,8 @@ fn write(b: Board, tag: &str) -> (std::path::PathBuf, coppercraft_kicad::Files) 
 /// The inner layers each pad and via keeps its ring on, `None` for all of them, in board order, and
 /// the warnings of rings.
 fn rings(b: Board) -> (Vec<Option<Vec<String>>>, Vec<String>) {
-    let (dir, files) = write(b, "rings");
+    let (_dir, files) = write(b, "rings");
     let root = sexpr::parse(&std::fs::read_to_string(&files.boards[0]).unwrap()).unwrap();
-    std::fs::remove_dir_all(dir).ok();
     let kept = |n: &Node| n.find("zone_layer_connections").map(|k| (0..).map_while(|i| k.arg(i)).map(String::from).collect());
     let pads = root.find_all("footprint").flat_map(|f| f.find_all("pad").map(kept).collect::<Vec<_>>());
     (pads.chain(root.find_all("via").map(kept)).collect(), files.warnings.into_iter().filter(|w| w.contains("ring")).collect())
@@ -218,9 +217,8 @@ fn wide_thermal_flashes_fit_the_fill_and_leave_signal_layers_alone() {
         pad(2, "1", GND, 15.0, 5.0, 0.6),
         item(3, GND, Kind::Via(Via { at: pt(mm(25.0), mm(5.0)), diameter: mm(1.6), hole: mm(0.4), from: TOP, to: BOTTOM, mask: Default::default() })),
     ].map(Into::into).to_vec();
-    let (dir, files) = write(b, "thermal-flashes");
+    let (_dir, files) = write(b, "thermal-flashes");
     let root = sexpr::parse(&std::fs::read_to_string(&files.boards[0]).unwrap()).unwrap();
-    std::fs::remove_dir_all(dir).ok();
     for (n, drill, outer) in [(root.find("footprint").unwrap().find("pad").unwrap(), 1.0, 2.2), (root.find("via").unwrap(), 0.4, 1.6)] {
         let stack = n.find("padstack").expect("a thermal flash needs a layer-specific size");
         let size = |n: &Node| n.find("size").unwrap().arg(0).unwrap().parse::<f64>().unwrap();
@@ -330,7 +328,6 @@ fn kicad_finds_no_short_before_or_after_a_refill() {
         let (sig, other): (Vec<_>, Vec<_>) = faults.iter().partition(|(_, w)| w.contains("[SIG]"));
         assert_eq!((sig.len(), other.len()), (4, edge), "refill {refill}: {faults:#?}");
     }
-    std::fs::remove_dir_all(dir).ok();
 }
 
 /// A plane joins its own net's pads and vias by relief or directly, and KiCad's refill keeps them
@@ -360,7 +357,6 @@ fn same_net_via_and_pad_plane_connections_survive_refill() {
         let (dir, files) = write(b, &format!("rings-same-net-{style}"));
         let before = faults(&cli, &dir, &files.boards[0], false);
         let after = faults(&cli, &dir, &files.boards[0], true);
-        std::fs::remove_dir_all(dir).ok();
         assert!(before.is_empty(), "{style} before a refill: {before:#?}, after: {after:#?}");
         assert!(after.is_empty(), "{style} after a refill: {after:#?}");
     }
@@ -382,7 +378,6 @@ fn kicad_opens_a_pour_with_turned_spokes() {
         Some(cli) => drop(faults(&cli, &dir, &files.boards[0], false)),
         None => coppercraft_skips::skip("kicad_opens_a_pour_with_turned_spokes", "kicad-cli"),
     }
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
@@ -398,7 +393,6 @@ fn kicad_keeps_what_a_ring_joins_after_a_refill() {
     let touching = faults(&cli, &dir, &files.boards[0], false).iter().filter(|f| f.0 == "clearance").count();
     let faults = faults(&cli, &dir, &files.boards[0], true);
     let theirs = nets();
-    std::fs::remove_dir_all(dir).ok();
     assert_eq!(theirs, ours, "KiCad gave a via the net of the plane it touched");
     assert!(touching >= 3, "the rings that stay do not touch: {touching}");
     // As `board`, whose five loose SIG pads and vias need four joins: the track makes one of them,
@@ -542,9 +536,8 @@ fn check_aligned_cutout_fill(fills: &[Vec<Point>], what: &str, slack: i128) {
 
 #[test]
 fn exported_plane_with_aligned_rectangular_holes_has_no_slit_along_a_hole() {
-    let (dir, files) = write(plane_with_aligned_cutouts(), "rings-cutouts");
+    let (_dir, files) = write(plane_with_aligned_cutouts(), "rings-cutouts");
     let fills = plane_fills(&files.boards[0]);
-    std::fs::remove_dir_all(dir).ok();
     check_aligned_cutout_fill(&fills, "the exported plane ring", 0);
 }
 
@@ -553,9 +546,8 @@ fn exported_plane_with_aligned_rectangular_holes_has_no_slit_along_a_hole() {
 #[test]
 fn exported_plane_with_touching_holes_keeps_its_copper_and_has_no_slit() {
     let b = plane_with_cutouts(vec![square(4.0, 8.0, 6.0, 4.0), square(10.0, 12.0, 6.0, 4.0)]);
-    let (dir, files) = write(b, "rings-touching");
+    let (_dir, files) = write(b, "rings-touching");
     let fills = plane_fills(&files.boards[0]);
-    std::fs::remove_dir_all(dir).ok();
     assert_eq!(fills.len(), 1, "the plane with touching holes should remain one connected fill");
     let ring = &fills[0];
     let inside = mm(38.0) as i128 * mm(28.0) as i128;
@@ -582,9 +574,8 @@ fn plane_with_a_duplicate_cutout_vertex() -> Board {
 /// the same copper and holes as a clean cutout.
 #[test]
 fn exported_plane_with_a_duplicate_cutout_vertex_has_no_zero_length_edge() {
-    let (dir, files) = write(plane_with_a_duplicate_cutout_vertex(), "rings-duplicate");
+    let (_dir, files) = write(plane_with_a_duplicate_cutout_vertex(), "rings-duplicate");
     let fills = plane_fills(&files.boards[0]);
-    std::fs::remove_dir_all(dir).ok();
     check_aligned_cutout_fill(&fills, "the exported plane with a duplicate cutout vertex", 0);
 }
 
@@ -596,7 +587,6 @@ fn exported_gerber_and_kicad_plane_regions_have_no_zero_length_edge_for_a_duplic
     let dir = temp_dir("rings-duplicate-gerber");
     let files = coppercraft_kicad::write_project(&p, &dir, "rings").unwrap();
     let kicad = plane_fills(&files.boards[0]);
-    std::fs::remove_dir_all(dir).ok();
     let gerber: Vec<(String, String)> = coppercraft_gerber::render(&p.boards[0], &Default::default());
     let text = gerber.iter().find(|(n, _)| n.ends_with("-In1_Cu.gbr")).map(|(_, t)| t).expect("the plane's Gerber");
     let regions: Vec<Vec<Point>> = coppercraft_gerber::read::read_text("rings-In1_Cu.gbr", text)
@@ -621,9 +611,8 @@ fn angled_cutouts() -> Vec<Vec<Point>> {
 #[test]
 fn exported_plane_with_angled_holes_keeps_its_copper_and_has_no_slit() {
     let cuts = angled_cutouts();
-    let (dir, files) = write(plane_with_cutouts(cuts.clone()), "rings-angled");
+    let (_dir, files) = write(plane_with_cutouts(cuts.clone()), "rings-angled");
     let fills = plane_fills(&files.boards[0]);
-    std::fs::remove_dir_all(dir).ok();
     let holes = [pt(mm(8.0), mm(11.0)), pt(mm(20.0), mm(13.0))];
     let copper = [pt(mm(3.0), mm(20.0)), pt(mm(12.0), mm(15.0)), pt(mm(18.0), mm(9.0))];
     check_cutout_fill(&fills, &cuts, &holes, &copper, "the exported plane with angled holes", 0);
@@ -634,9 +623,8 @@ fn exported_plane_with_angled_holes_keeps_its_copper_and_has_no_slit() {
 #[test]
 fn exported_plane_with_touching_angled_holes_keeps_its_copper_and_has_no_slit() {
     let cuts = vec![diamond(8.0, 10.0, 3.0), diamond(14.0, 10.0, 3.0)];
-    let (dir, files) = write(plane_with_cutouts(cuts.clone()), "rings-angled-touching");
+    let (_dir, files) = write(plane_with_cutouts(cuts.clone()), "rings-angled-touching");
     let fills = plane_fills(&files.boards[0]);
-    std::fs::remove_dir_all(dir).ok();
     let holes = [pt(mm(8.0), mm(11.0)), pt(mm(14.0), mm(11.0))];
     let copper = [pt(mm(3.0), mm(20.0)), pt(mm(11.0), mm(11.0)), pt(mm(25.0), mm(20.0))];
     check_cutout_fill(&fills, &cuts, &holes, &copper, "the exported plane with touching angled holes", 0);
@@ -652,7 +640,6 @@ fn kicad_refills_plane_with_angled_cutouts_without_a_slit() {
     let before = faults(&cli, &dir, &files.boards[0], false);
     let after = faults(&cli, &dir, &files.boards[0], true);
     let fills = plane_fills(&files.boards[0]);
-    std::fs::remove_dir_all(dir).ok();
     let holes = [pt(mm(8.0), mm(11.0)), pt(mm(20.0), mm(13.0))];
     let copper = [pt(mm(3.0), mm(20.0)), pt(mm(12.0), mm(15.0)), pt(mm(18.0), mm(9.0))];
     assert!(before.is_empty(), "KiCad finds a fault in the angled plane before a refill: {before:#?}");
@@ -669,7 +656,6 @@ fn kicad_refills_plane_with_aligned_cutouts_without_a_slit() {
     let before = faults(&cli, &dir, &files.boards[0], false);
     let after = faults(&cli, &dir, &files.boards[0], true);
     let fills = plane_fills(&files.boards[0]);
-    std::fs::remove_dir_all(dir).ok();
     assert!(before.is_empty(), "KiCad finds a fault in the plane before a refill: {before:#?}");
     assert!(after.is_empty(), "KiCad finds a fault in the plane after a refill: {after:#?}");
     check_aligned_cutout_fill(&fills, "KiCad's refilled plane", 2 * mm(0.1) as i128 * mm(0.1) as i128);

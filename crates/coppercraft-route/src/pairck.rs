@@ -47,12 +47,12 @@ fn layer_name(board: &Board, l: Layer) -> String {
     board.stack.layers.iter().find(|s| s.layer == Some(l)).map(|s| s.name.clone()).unwrap_or_else(|| format!("{l:?}"))
 }
 
-/// Distance from `p` to the line through `a`, `b` and where it falls along it (0 at `a`).
+/// Signed distance from `p` to the line through `a`, `b` and where it falls along it (0 at `a`).
 fn across(a: Point, b: Point, p: Point) -> (f64, f64) {
     let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
     let len = dx.hypot(dy).max(1.0);
     let (px, py) = ((p.x - a.x) as f64, (p.y - a.y) as f64);
-    ((dx * py - dy * px).abs() / len, (dx * px + dy * py) / len)
+    ((dx * py - dy * px) / len, (dx * px + dy * py) / len)
 }
 
 /// The pair's straight tracks by net and layer, and how much copper of each width and layer is
@@ -89,15 +89,15 @@ fn best_neighbour(a: Point, b: Point, wa: Coord, len: f64, ns: &[Seg], neg: NetI
         if at_pad(c) || at_pad(d) {
             continue;
         }
-        let ((dc, tc), (dd, td)) = (across(a, b, c), across(a, b, d));
-        if (dc - dd).abs() > 0.02 * c.distance(d).max(1.0) {
-            continue; // not parallel
+        let ((sc, tc), (sd, td)) = (across(a, b, c), across(a, b, d));
+        if sc * sd < 0.0 || (sc - sd).abs() > 0.02 * c.distance(d).max(1.0) {
+            continue; // crosses, or not parallel
         }
         let overlap = (tc.max(td).min(len) - tc.min(td).max(0.0)).max(0.0);
         if overlap < 1.0 {
             continue;
         }
-        let gap = (dc + dd) / 2.0 - (wa + wc) as f64 / 2.0;
+        let gap = (sc.abs() + sd.abs()) / 2.0 - (wa + wc) as f64 / 2.0;
         if best.is_none_or(|(g, _)| gap < g) {
             best = Some((gap, overlap));
         }
@@ -204,4 +204,28 @@ pub fn pair_geometry(w: &World, board: &Board, pair: &Pair) -> Vec<String> {
 
     out.extend(via_warnings(board, pair, &spots, &np, &nn));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use coppercraft_geom::pt;
+
+    fn track(id: u64, net: u32, a: (f64, f64), b: (f64, f64)) -> pcb::Item {
+        pcb::Item { id: coppercraft_model::Id(id), origin: None, net: Some(NetId(net)), kind: pcb::Kind::Track { layer: Layer::Copper(0), a: pt(mm(a.0), mm(a.1)), b: pt(mm(b.0), mm(b.1)), width: mm(0.25) } }
+    }
+
+    #[test]
+    fn crossing_tracks_are_not_reported_as_a_coupled_run() {
+        let board = Board {
+            nets: vec![pcb::Net { name: "D+".into() }, pcb::Net { name: "D-".into() }],
+            items: vec![track(1, 0, (0.0, 0.0), (10.0, 0.0)).into(), track(2, 1, (2.0, -0.1), (8.0, 0.1)).into()],
+            rules: coppercraft_model::rules::RuleSet::starter().rules,
+            ..Default::default()
+        };
+        let w = World::rules_only(&board);
+        let pair = Pair { name: "D".into(), pos: NetId(0), neg: NetId(1) };
+        let warnings = pair_geometry(&w, &board, &pair);
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
 }

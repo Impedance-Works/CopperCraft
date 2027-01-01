@@ -243,19 +243,20 @@ pub(crate) fn fill_corners(a: Point, b: Point, angle: f64) -> [Point; 4] {
 /// other way); KiCad centres text unless told otherwise. Where it would read upside down the
 /// Gerbers turn it 180 degrees in place (`font::board_text`), so here the angle turns and the
 /// anchor moves to the opposite corner. Returns the point, the angle and the effects to write.
-fn text_effects(at: Point, height: Coord, stroke_w: Coord, angle: f64, mirror: bool) -> (Point, f64, Node) {
+fn text_effects(at: Point, height: Coord, width: Coord, stroke_w: Coord, angle: f64, mirror: bool) -> (Point, f64, Node) {
     let reads = norm_angle(if mirror { -angle } else { angle }).round();
     let turned = reads > 90.0 && reads <= 270.0;
     let h = if height > 0 { height } else { 1_000_000 };
+    let w = if width > 0 { width } else { h };
     let t = if stroke_w > 0 { stroke_w } else { h * 3 / 20 };
-    let e = node("effects").child(node("font").child(node("size").num(mm(h)).num(mm(h))).child(node("thickness").num(mm(t))));
+    let e = node("effects").child(node("font").child(node("size").num(mm(h)).num(mm(w))).child(node("thickness").num(mm(t))));
     let (x, y) = if turned { ("right", "top") } else { ("left", "bottom") };
     let mut justify = node("justify").atom(x).atom(y);
     if mirror {
         justify = justify.atom("mirror");
     }
     // KiCad's letters start a little way from the point.
-    let off = crate::project::text::inset(h, t, if turned { -1 } else { 1 });
+    let off = crate::project::text::inset(h, w, t, if turned { -1 } else { 1 });
     let off = Point { x: if mirror { -off.x } else { off.x }, y: off.y.abs() };
     (at - off.rotated(angle), norm_angle(if turned { angle + 180.0 } else { angle }), e.child(justify))
 }
@@ -369,7 +370,7 @@ pub fn footprint_items(
                 // turns it the other way.
                 let mirror = t.mirror != frame.place.mirror;
                 let angle = if frame.place.mirror { frame.place.rotation - t.angle } else { frame.place.rotation + t.angle };
-                let (at, angle, effects) = text_effects(frame.place.apply(t.at), t.height, t.stroke, angle, mirror);
+                let (at, angle, effects) = text_effects(frame.place.apply(t.at), t.height, t.wide(), t.stroke, angle, mirror);
                 let (x, y) = frame.pt(frame.place.unapply(at));
                 out.push(
                     node("fp_text")

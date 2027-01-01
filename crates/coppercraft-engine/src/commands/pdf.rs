@@ -1,7 +1,8 @@
 //! PDF documents (File > Schematic PDF): the schematic, the assembly drawing, the fabrication
 //! drawing and the bill of materials, each with a title block whose revision comes from version control.
 
-use super::design::{output_name, project_dir};
+use super::design::output_name;
+use super::{target, write_file};
 use crate::{Command, Error, Result, Session, params, params_part};
 use coppercraft_model::{Param, Project};
 use serde::Deserialize;
@@ -36,23 +37,8 @@ pub(super) fn document_project(s: &Session) -> Project {
     p
 }
 
-/// Where to write: `path` (a folder gets the default name), relative to the project's folder,
-/// or `Project Outputs/<default>` beside the project.
-fn target(s: &Session, path: Option<PathBuf>, default: &str) -> PathBuf {
-    let base = s.path.as_deref().map(project_dir).unwrap_or_default();
-    let p = match path {
-        Some(p) if p.is_relative() => base.join(p),
-        Some(p) => p,
-        None => base.join("Project Outputs"),
-    };
-    if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) { p } else { p.join(default) }
-}
-
 fn write(path: &Path, bytes: &[u8], warnings: Vec<String>) -> Result<Value> {
-    if let Some(d) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::create_dir_all(d).map_err(|e| Error::Refused(format!("could not make {}: {e}", d.display())))?;
-    }
-    std::fs::write(path, bytes).map_err(|e| Error::Refused(format!("could not write {}: {e} (is it open in a PDF viewer?)", path.display())))?;
+    write_file(path, bytes, "is it open in a PDF viewer?")?;
     let pages = String::from_utf8_lossy(bytes).matches("/Type /Page ").count();
     Ok(json!({"path": path, "pages": pages, "bytes": bytes.len(), "warnings": warnings}))
 }
@@ -78,7 +64,7 @@ cmd!(EXPORT_PDF_SCHEMATIC, "export.pdf.schematic", "Schematic PDF", "Write every
         let a: SchematicArgs = params("export.pdf.schematic", v)?;
         let p = document_project(s);
         let bytes = coppercraft_outjob::pdfs::schematic_variant(&p, &coppercraft_outjob::today(), a.settings, a.variant.as_deref()).map_err(Error::Refused)?;
-        write(&target(s, a.path, &format!("{}-Schematic.pdf", p.name)), &bytes, vec![])
+        write(&target(s, a.path, &format!("{}-Schematic.pdf", p.name), &["pdf"]), &bytes, vec![])
     });
 
 cmd!(EXPORT_PDF_ASSEMBLY, "export.pdf.assembly", "Assembly Drawing PDF", "Write the assembly drawing of board `board` to a PDF: the top side, the bottom side seen from below (when parts are on it), each with courtyards, pads, designators and a red pin-1 dot, then the bill of materials (for `variant` if given; not-fitted parts are marked DNP). `path` is a .pdf file or a folder, relative to the project's folder; default `Project Outputs/<project>-Assembly.pdf`.", edits: false, effect: Files,
@@ -91,7 +77,7 @@ cmd!(EXPORT_PDF_ASSEMBLY, "export.pdf.assembly", "Assembly Drawing PDF", "Write 
         let bytes = coppercraft_outjob::pdfs::assembly(&p, a.board, a.variant.as_deref(), &coppercraft_outjob::today(), &mut warnings).map_err(Error::Refused)?;
         let flat = coppercraft_model::panel::flatten_project(&p, a.board).map_err(Error::Refused)?;
         super::bom_checks::warn(s, &flat, a.board, a.variant.as_deref(), &mut warnings)?;
-        write(&target(s, a.path, &format!("{}-Assembly.pdf", p.name)), &bytes, warnings)
+        write(&target(s, a.path, &format!("{}-Assembly.pdf", p.name), &["pdf"]), &bytes, warnings)
     });
 
 cmd!(EXPORT_PDF_FAB_DRAWING, "export.pdf.fab_drawing", "Fabrication Drawing PDF", "Write the fabrication drawing of board `board` to a PDF: the outline with its overall dimensions and a symbol on every hole, the drill table, the layer stackup, and notes (material, finish, mask and silk colours, the fab rules template in force and its minimums). `path` is a .pdf file or a folder, relative to the project's folder; default `Project Outputs/<project>-Fab-Drawing.pdf`.", edits: false, effect: Files,
@@ -101,7 +87,7 @@ cmd!(EXPORT_PDF_FAB_DRAWING, "export.pdf.fab_drawing", "Fabrication Drawing PDF"
         super::needs::ready(s)?;
         let p = document_project(s);
         let bytes = coppercraft_outjob::pdfs::fab_drawing(&p, a.board, &coppercraft_outjob::today()).map_err(Error::Refused)?;
-        write(&target(s, a.path, &format!("{}-Fab-Drawing.pdf", p.name)), &bytes, vec![])
+        write(&target(s, a.path, &format!("{}-Fab-Drawing.pdf", p.name), &["pdf"]), &bytes, vec![])
     });
 
 cmd!(EXPORT_PDF_BOM, "export.pdf.bom", "Bill of Materials PDF", "Write the bill of materials of board `board` to a PDF on its own: the same table as reports.bill_of_materials, with the same `variant`, `columns`, `group`, `group_by`, `sort` and `include_not_fitted` params, on numbered pages whose title block names the project, the variant, the revision and the date. `path` is a .pdf file or a folder, relative to the project's folder; default `Project Outputs/<project>-BOM.pdf`. Returns the path, the page and row counts and the table's `warnings` and `problems`. A table with errors in `problems` is refused; `export_anyway: true` writes it as it is.", edits: false, effect: Files,
@@ -124,7 +110,7 @@ cmd!(EXPORT_PDF_BOM, "export.pdf.bom", "Bill of Materials PDF", "Write the bill 
         let table = (serde_json::from_value(t["columns"].take()).map_err(bad)?, serde_json::from_value::<Vec<Vec<String>>>(t["rows"].take()).map_err(bad)?);
         let (p, rows) = (document_project(s), table.1.len());
         let bytes = coppercraft_outjob::bom_file(&p, t["variant"].as_str(), table, coppercraft_outjob::BomFormat::Pdf).map_err(|e| Error::Refused(e.to_string()))?;
-        let mut out = write(&target(s, a.path, &format!("{}-BOM.pdf", p.name)), &bytes, vec![])?;
+        let mut out = write(&target(s, a.path, &format!("{}-BOM.pdf", p.name), &["pdf"]), &bytes, vec![])?;
         for (k, v) in [("rows", json!(rows)), ("variant", t["variant"].take()), ("warnings", t["warnings"].take()), ("problems", t["problems"].take())] {
             out[k] = v;
         }

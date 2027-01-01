@@ -82,6 +82,30 @@ fn bad_query_is_refused_with_its_position() {
     assert!(e.contains("kind"), "{e}");
 }
 
+/// Whichever name a parallel segment rule's layer setting is given by, one is stored, so a later change counts.
+#[test]
+fn the_layer_setting_of_a_parallel_rule_is_stored_once() {
+    let mut s = session();
+    let r = s.run("rules.set", json!({"name": "Parallel", "kind": "ParallelSegment", "values": {"PARALLELGAP": "0.2mm", "PARALLELLIMIT": "10mm", "LAYERCHECKING": "AdjacentLayers"}})).unwrap();
+    assert_eq!(r["rule"]["values"]["LAYERKIND"], "AdjacentLayers", "{r}");
+    assert!(r["rule"]["values"].get("LAYERCHECKING").is_none(), "{r}");
+    let r = s.run("rules.set", json!({"name": "Parallel", "values": {"LAYERKIND": "SameLayer"}})).unwrap();
+    assert_eq!(r["rule"]["values"]["LAYERKIND"], "SameLayer", "{r}");
+}
+
+/// A rule from an Altium file may carry LAYERCHECKING, which the checker reads first.
+#[test]
+fn an_imported_layer_checking_key_is_kept_and_changed() {
+    let mut s = coppercraft_engine::session();
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    s.run("rules.set", json!({"name": "Parallel", "kind": "ParallelSegment", "values": {"GAP": "0.2mm", "LIMIT": "10mm"}})).unwrap();
+    s.project.boards[0].rules.iter_mut().find(|r| r.name() == "Parallel").unwrap().set("LAYERCHECKING", "AdjacentLayers");
+    for (key, val) in [("LAYERKIND", "SameLayer"), ("LAYERCHECKING", "AdjacentLayers")] {
+        let r = s.run("rules.set", json!({"name": "Parallel", "values": {key: val}})).unwrap();
+        assert_eq!((&r["rule"]["values"]["LAYERCHECKING"], &r["rule"]["values"]["LAYERKIND"]), (&json!(val), &json!(val)), "{r}");
+    }
+}
+
 /// A new minimum clearance is for every pair of objects, as in Altium's simple table.
 #[test]
 fn a_new_gap_replaces_altiums_clearances_per_pair_of_objects() {
@@ -150,9 +174,12 @@ fn rule_keys_that_are_allowed() {
 fn preset_values_are_accepted() {
     for preset in ["starter", "altium"] {
         let mut s = session();
-        s.run("rules.reset", json!({"preset": preset})).unwrap();
+        let reset = s.run("rules.reset", json!({"preset": preset})).unwrap();
         let list = s.run("rules.list", json!({})).unwrap();
-        for r in list["rules"].as_array().unwrap() {
+        let rules = list["rules"].as_array().unwrap();
+        assert_eq!(rules.len() as u64, reset["rules"].as_u64().unwrap(), "{preset}: {list}");
+        assert!(rules.len() > 30, "{preset}: {list}");
+        for r in rules {
             s.run("rules.set", json!({"name": r["name"], "values": r["values"]})).unwrap();
             let mut new = r.clone();
             new["name"] = json!(format!("{} copy", r["name"].as_str().unwrap()));
@@ -194,6 +221,17 @@ fn rul_import_then_drc() {
     let text = std::fs::read_to_string(dir.join("out.ccrules")).unwrap();
     assert_eq!(text.lines().next(), Some(r#"{"format":"ccrules 1"}"#));
     assert_eq!(text.lines().count(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ccrules_error_counts_blank_lines() {
+    let dir = scratch("lines");
+    let path = dir.join("bad.ccrules");
+    std::fs::write(&path, "{\"format\":\"ccrules 1\"}\n\nnot json\n").unwrap();
+    let mut s = session();
+    let e = s.run("rules.import", json!({"path": path})).unwrap_err().to_string();
+    assert!(e.contains("line 3"), "{e}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

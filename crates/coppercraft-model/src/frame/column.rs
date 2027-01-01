@@ -312,7 +312,12 @@ impl Filler<'_> {
             if each.newest_first {
                 numbers.reverse();
             }
-            let entries = numbers.into_iter().enumerate().filter_map(|(i, n)| self.block(row, &row.cells, row.height, Some(n), i == 0)).collect();
+            let mut first = true;
+            let entries = numbers.into_iter().filter_map(|n| {
+                let block = self.block(row, &row.cells, row.height, Some(n), first)?;
+                first = false;
+                Some(block)
+            }).collect();
             out.push(Part::Many(List { row, each, entries, shown: 0 }));
         }
         out
@@ -498,5 +503,20 @@ mod tests {
         assert!(cut && cap < 4_000_000 && lines.len() == 2 && lines[1].ends_with("..."), "{lines:?}");
         let (lines, _, cut) = set(&"W".repeat(12), &c, room);
         assert!(!cut && lines.iter().all(|l| inter::width(l, false, 4_000_000) <= room), "a long word breaks: {lines:?}");
+    }
+
+    #[test]
+    fn the_first_drawn_revision_keeps_the_highlight_colour_when_the_newest_is_empty() {
+        let sheet = Sheet { size: pt(297_000_000, 210_000_000), ..Default::default() };
+        let mut f = Fields::default();
+        f.set("Title", "Main");
+        f.set("Rev1", "R1");
+        f.set("Rev2 By", "Sam");
+        let laid = column().lay(&sheet, &f).unwrap();
+        let colour = laid.prims.iter().find_map(|p| match p {
+            Prim::Text { text, rgb, .. } if text == "R1" => Some(*rgb),
+            _ => None,
+        });
+        assert_eq!(colour, Some(0xA8562A), "the first drawn revision is highlighted: {:?}", texts(&laid.prims));
     }
 }

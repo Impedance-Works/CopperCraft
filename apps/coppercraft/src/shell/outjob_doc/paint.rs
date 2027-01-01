@@ -10,11 +10,6 @@ pub(super) fn human_size(n: u64) -> String {
     }
 }
 
-/// Open a file or folder with the system's app for it.
-pub(super) fn open_path(p: &Path) {
-    let _ = crate::shell::dialog::launch(p);
-}
-
 /// Show a file in Finder (Explorer, or its folder elsewhere).
 pub(in crate::shell) fn reveal(p: &Path) {
     if crate::shell::dialog::automated() {
@@ -103,7 +98,7 @@ pub(super) fn variant_combo(ui: &mut Ui, id: String, width: f32, job: &OutJob, o
     pick
 }
 
-/// A tick or a cross in a circle, `d` across, centred in `r`.
+/// A tick or a cross in a circle that fits `r`, centred in `r`.
 pub(in crate::shell) fn mark(ui: &Ui, r: egui::Rect, ok: bool) {
     let t = solidcraft_theme::Tokens::get();
     let c = if ok { t.form_success } else { t.error };

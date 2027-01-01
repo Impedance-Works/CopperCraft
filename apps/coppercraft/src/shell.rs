@@ -151,6 +151,7 @@ mod outputs;
 mod cover;
 mod cross;
 mod live_route;
+mod route_keys;
 mod help;
 mod report;
 mod home;
@@ -167,6 +168,7 @@ mod turn;
 mod two_points;
 mod top_row;
 mod summary;
+mod text;
 mod outjob_doc;
 mod drc_doc;
 mod gerber_doc;
@@ -867,21 +869,22 @@ impl Shell {
             "app.smart_pdf" => return self.smart_pdf(board),
             "app.export.gerber_files" | "pcb.fabrication.gerber_files" => return self.export_open(&export_window::KINDS[1], json!({"board": board})),
             "app.export.altium" => {
-                // Only a design that came from Altium is written over its originals; one made
-                // here is written from scratch.
-                let mut source = self.session.project.altium.as_ref().filter(|l| l.there()).map(|l| l.path.clone());
-                if source.is_none() && self.session.came_from_altium() {
-                    source = crate::shell::dialog::FileDialog::new().set_title("The Altium project this design was imported from").add_filter("Altium design", &["PrjPcb", "PcbDoc", "SchDoc"]).pick_file();
+                // A design that came from Altium is written from its originals, which the command
+                // finds, or from the project's copies of them; one made here from scratch.
+                let mut params = json!({});
+                let there = self.session.project.altium.as_ref().is_some_and(|l| l.there());
+                if !there && coppercraft_engine::altium_kept::has_copies(&self.session) {
+                    params["from_copy"] = json!(true);
+                } else if !there && self.session.came_from_altium() {
+                    let source = crate::shell::dialog::FileDialog::new().set_title("The Altium project this design was imported from").add_filter("Altium design", &["PrjPcb", "PcbDoc", "SchDoc"]).pick_file();
                     if source.is_none() {
                         self.messages.push("Nothing was exported: this design came from Altium, so export needs its original project".into());
                         return;
                     }
+                    params["source"] = json!(source);
                 }
                 if let Some(dir) = crate::shell::dialog::FileDialog::new().set_title("Folder for the Altium files (not the originals' folder)").pick_folder() {
-                    let mut params = json!({"dir": dir});
-                    if let Some(source) = source {
-                        params["source"] = json!(source);
-                    }
+                    params["dir"] = json!(dir);
                     self.engine_start("export.altium", params);
                 }
                 return;
@@ -1269,12 +1272,25 @@ pub(crate) fn starts_at_home() -> bool {
 
 /// The line under the name on the Home page.
 pub(crate) fn home_version_line() -> String {
-    format!("Schematic capture and PCB design  ·  Version {}", crate::version_label())
+    format!("Schematic capture and PCB design  ·  Version {}", crate::version::label())
 }
 
 /// One line for Messages from a command's JSON result.
 fn short(v: &serde_json::Value) -> String {
     summary::line(v)
+}
+
+#[cfg(test)]
+mod tab_kind_tests {
+    use super::*;
+
+    #[test]
+    fn a_report_tab_shows_no_sheet_or_board() {
+        for kind in [DocKind::Schematic, DocKind::Pcb] {
+            let doc = Doc::new(DocKey::Erc, "Report".into(), kind, Page::Report(0));
+            assert_eq!((doc.sheet(), doc.board()), (None, None), "{kind:?}");
+        }
+    }
 }
 
 #[cfg(test)]

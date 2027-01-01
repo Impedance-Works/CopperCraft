@@ -23,6 +23,9 @@ pub(super) fn symbol_changes(old: &sch::Symbol, new: &sch::Symbol) -> Option<Val
                 if o.at != n.at || o.length != n.length || o.angle != n.angle { what.push("moved".to_string()) }
                 if o.electrical != n.electrical { what.push(format!("type {:?} -> {:?}", o.electrical, n.electrical)) }
                 if o.hidden != n.hidden { what.push("visibility".to_string()) }
+                if o.hide_number != n.hide_number { what.push("number visibility".to_string()) }
+                if o.hide_name != n.hide_name { what.push("name visibility".to_string()) }
+                if what.is_empty() { what.push("other".to_string()) }
                 changed.push(json!({"pin": n.number, "changes": what}));
             }
             _ => {}
@@ -208,8 +211,7 @@ cmd!(UPDATE_SYMBOLS, "library.update_symbols", "Update Symbols From Libraries", 
                 e["description_changed"] = json!(c.description != part.description);
                 e["units_changed"] = json!(c.part_count != part.unit_count());
                 e["sheet"] = json!(sh.name);
-                if let Some(h) = e.get("pins_changed").and_then(Value::as_array).filter(|p| p.iter().any(|x| x["changes"].as_array().is_some_and(|w| w.iter().any(|y| y == "moved")))) {
-                    let _ = h;
+                if e.get("pins_changed").and_then(Value::as_array).is_some_and(|p| p.iter().any(|x| x["changes"].as_array().is_some_and(|w| w.iter().any(|y| y == "moved")))) {
                     e["note"] = json!("a moved pin leaves its wire where it was; check the wiring after applying");
                 }
                 report.push(e);
@@ -264,7 +266,7 @@ cmd!(WHERE_USED, "library.where_used", "Where Used", "List where a library part 
                     None => c.footprints.iter().any(|f| f.eq_ignore_ascii_case(&fp_name)),
                 };
                 if !hit { continue }
-                let current = s.library.get(&c.lib_ref).map(|p| symbol_changes(&c.symbol, &p.unit(c.part.max(1))).is_none() && c.part_count == p.unit_count());
+                let current = s.library.get(&c.lib_ref).map(|p| symbol_changes(&c.symbol, &p.unit(c.part.max(1))).is_none() && c.part_count == p.unit_count() && c.description == p.description);
                 sheets.push(json!({"designator": c.designator, "sheet": sh.name, "lib_ref": c.lib_ref, "symbol_current": current}));
                 designators.push((c.designator.clone(), c.unique_id.clone()));
             }
@@ -405,6 +407,8 @@ mod tests {
         let mut s = placed();
         let lib = s.library.parts.iter_mut().rev().find(|p| p.id == "RES-0603").unwrap();
         lib.description = "another".into();
+        let w = s.run("library.where_used", json!({"part": "RES-0603"})).unwrap();
+        assert_eq!((&w["schematic"][0]["symbol_current"], &w["out_of_date"]), (&json!(false), &json!(1)), "{w}");
         let (before, undo) = (s.project.clone(), s.undo.len());
         let p = s.run("library.update_symbols", json!({})).unwrap();
         assert_eq!((&s.project, s.undo.len()), (&before, undo), "a preview changes nothing");
@@ -413,8 +417,22 @@ mod tests {
         let a = s.run("library.update_symbols", json!({"apply": true})).unwrap();
         assert_eq!(a["changes"], p["changes"]);
         assert_eq!(s.undo.len(), undo + 1);
+        let w = s.run("library.where_used", json!({"part": "RES-0603"})).unwrap();
+        assert_eq!((&w["schematic"][0]["symbol_current"], &w["out_of_date"]), (&json!(true), &json!(0)), "{w}");
         s.run("edit.undo", json!({})).unwrap();
         assert_eq!(s.project, before);
+    }
+
+    #[test]
+    fn a_pin_display_change_is_reported_with_a_reason() {
+        let mut s = placed();
+        let number = {
+            let lib = s.library.parts.iter_mut().rev().find(|p| p.id == "RES-0603").unwrap();
+            lib.symbol.pins[0].hide_number ^= true;
+            lib.symbol.pins[0].number.clone()
+        };
+        let p = s.run("library.update_symbols", json!({})).unwrap();
+        assert_eq!(p["changes"][0]["pins_changed"], json!([{"pin": number, "changes": ["number visibility"]}]), "{p}");
     }
 
     #[test]

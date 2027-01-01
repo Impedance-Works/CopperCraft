@@ -56,7 +56,7 @@ fn piece(b: &Board, layer: Layer, net: NetId, at: Point, radius: Coord) -> Resul
 fn named_and_cut(name: &str, p: &Project) -> (BTreeSet<String>, BTreeSet<String>, usize) {
     let (files, report) = render_new(p).unwrap();
     let doc = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
-    let back = read(&folder(name), &doc);
+    let back = read(folder(name).path(), &doc);
     let (b, back) = (&p.boards[0], &back.boards[0]);
     let to = back.stack.layers.iter().filter(|l| l.kind == StackKind::Plane).nth(1).unwrap().layer.unwrap();
     let place = |at: Point| format!("at {:.3}, {:.3} mm", at.x as f64 / 1e6, at.y as f64 / 1e6);

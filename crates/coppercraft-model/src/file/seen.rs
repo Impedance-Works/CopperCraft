@@ -121,16 +121,12 @@ impl Seen {
 
     /// The project at `path` for a session that left no word of it, only when it was last heard of:
     /// it is unsure of them all, and a file saved since differs. `listed`: so has the `.ccprj`, which lists what it never read.
-    /// `own` is the `.ccprj` it wrote itself last.
-    pub fn since(path: &Path, at: Option<SystemTime>, listed: bool, own: &Path) -> Seen {
+    pub fn since(path: &Path, at: Option<SystemTime>, listed: bool) -> Seen {
         let mut seen = Seen { unsure: true, ..Seen::now(path) };
         for (n, (file, hash)) in seen.files.iter_mut().enumerate() {
             let changed = !older(file, at);
             if changed || n == 0 && listed {
                 *hash = !*hash;
-            }
-            if n == 0 && changed && let (Some(project), Some(own)) = (&mut seen.project, own_content(own)) {
-                project.1 = own;
             }
         }
         seen

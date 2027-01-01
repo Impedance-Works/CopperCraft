@@ -151,7 +151,11 @@ cmd!(MAKE_LIBRARY, "sch.design.make_schematic_library", "Make Schematic Library"
         }
         let ids: Vec<String> = parts.iter().map(|p| p.id.clone()).collect();
         super::carry::merge(s, &path, &mut parts)?;
-        for p in parts { s.add_project_part(p) }
+        for p in parts {
+            let id = p.id.clone();
+            s.add_project_part(p);
+            s.mark_from_project(&id);
+        }
         Ok(json!({"path": path, "added": ids}))
     });
 
@@ -181,24 +185,14 @@ cmd!(SET_NET_CLASS, "sch.tools.set_net_class", "Set Net Class", "Put the net `ne
         Ok(json!({"net": a.net, "class": a.class.trim(), "sheet": sheet, "id": r["id"]}))
     });
 
-/// Names that pair up: the base and which side is positive.
-fn pair_base(name: &str) -> Option<(String, bool)> {
-    let up = name.to_ascii_uppercase();
-    for (pos, neg) in [("_P", "_N"), ("+", "-"), ("_DP", "_DN")] {
-        if let Some(b) = up.strip_suffix(pos) { return Some((name[..b.len()].trim_end_matches('_').to_string(), true)) }
-        if let Some(b) = up.strip_suffix(neg) { return Some((name[..b.len()].trim_end_matches('_').to_string(), false)) }
-    }
-    None
-}
-
-cmd!(MARK_PAIRS, "sch.tools.mark_differential_pair_nets", "Mark Differential Pair Nets", "Find nets that are the two sides of a pair by their names (USB_D+ and USB_D-, CLK_P and CLK_N, RX_DP and RX_DN) and mark each with a differential pair directive on one of its wires, so the board gets the pair. Pairs already marked are left alone. Returns the `pairs` marked and the `skipped` nets with no wire.", edits: true,
+cmd!(MARK_PAIRS, "sch.tools.mark_differential_pair_nets", "Mark Differential Pair Nets", "Find nets that are the two sides of a pair by their names (USB_D+ and USB_D-, CLK_P and CLK_N, RX_DP and RX_DN, RX_POS and RX_NEG) and mark each with a differential pair directive on one of its wires, so the board gets the pair. Pairs already marked are left alone. Returns the `pairs` marked and the `skipped` nets with no wire.", edits: true,
     example: json!({}),
     run: |s, v| {
         no_params("sch.tools.mark_differential_pair_nets", v)?;
         let nl = coppercraft_connect::netlist(&s.project);
         let mut found: std::collections::BTreeMap<String, (Option<String>, Option<String>)> = Default::default();
         for n in nl.nets.iter().filter(|n| !n.pins.is_empty()) {
-            let Some((base, pos)) = pair_base(&n.name) else { continue };
+            let Some((base, pos)) = super::blanket::pair_side(&n.name) else { continue };
             if base.is_empty() { continue }
             let e = found.entry(base).or_default();
             if pos { e.0 = Some(n.name.clone()) } else { e.1 = Some(n.name.clone()) }
@@ -212,10 +206,10 @@ cmd!(MARK_PAIRS, "sch.tools.mark_differential_pair_nets", "Mark Differential Pai
         for (base, (p, n)) in found {
             let (Some(p), Some(n)) = (p, n) else { continue };
             if nl.params.get(&p).is_some_and(|ps| coppercraft_model::param(ps, "DifferentialPair").is_some()) { continue }
-            let (Some((sp, ap)), Some((sn, an))) = (wire_of(s, &nl, &p, None), wire_of(s, &nl, &n, None)) else {
-                skipped.push(json!(if wire_of(s, &nl, &p, None).is_none() { &p } else { &n }));
-                continue;
-            };
+            let (wp, wn) = (wire_of(s, &nl, &p, None), wire_of(s, &nl, &n, None));
+            if wp.is_none() { skipped.push(json!(&p)); }
+            if wn.is_none() { skipped.push(json!(&n)); }
+            let (Some((sp, ap)), Some((sn, an))) = (wp, wn) else { continue };
             if marked.contains(&(sp, ap)) { continue }
             marked.push((sp, ap));
             let base = suffixes.iter().filter(|_| nl.drawn.iter().filter(|d| **d == sp).count() > 1).filter_map(|x| base.strip_suffix(x.as_str())).min_by_key(|b| b.len()).unwrap_or(&base);
@@ -270,6 +264,23 @@ mod tests {
         let r = s.run("sch.design.generate_netlist", json!({"format": "protel", "path": dir.join("out.net")})).unwrap();
         assert!(std::fs::read_to_string(r["path"].as_str().unwrap()).unwrap().contains("USB_D+"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_pair_with_no_wire_on_either_side_lists_both_nets_as_skipped() {
+        let mut s = crate::session();
+        s.run("project.new", json!({"name": "T"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+        for (i, (des, net)) in [("R1", "USB_D+"), ("R2", "USB_D-")].into_iter().enumerate() {
+            let y = format!("{}mil", 1000 + 1000 * i);
+            s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", y], "designator": des})).unwrap();
+            s.run("sch.place.net_label", json!({"sheet": 0, "at": ["800mil", y], "text": net})).unwrap();
+        }
+        let r = s.run("sch.tools.mark_differential_pair_nets", json!({})).unwrap();
+        let mut skipped: Vec<&str> = r["skipped"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+        skipped.sort();
+        assert_eq!(skipped, ["USB_D+", "USB_D-"], "{r}");
+        assert_eq!(r["count"], 0, "{r}");
     }
 
     #[test]

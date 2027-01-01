@@ -256,7 +256,7 @@ fn a_part_that_cannot_be_added_is_a_problem_and_the_rest_goes_on_without_it() {
     assert!(!has(&s, "R4"));
     run(&mut s, FORWARD, json!({"leave_out": ["add_component:R4"]}));
     assert!(!has(&s, "R4"));
-    assert!(preview(&mut s, FORWARD).iter().all(|c| c.object == "R4"));
+    assert_eq!(ids(&preview(&mut s, FORWARD)), ["add_component:R4"]);
 }
 
 #[test]
@@ -319,7 +319,9 @@ fn a_renamed_net_leaves_no_empty_net_behind() {
     // The other nets have new numbers: pads and copper are still on the right ones.
     assert_eq!((net(&s, "R1", "1"), net(&s, "R1", "2"), net(&s, "R2", "1"), net(&s, "R2", "2")), (Some("A"), Some("VCC"), Some("VCC"), Some("C")));
     let b = &s.project.boards[0];
-    assert!(b.items.iter().filter_map(|i| i.net).all(|n| b.net_name(n) == Some("VCC")));
+    let copper: Vec<_> = b.items.iter().filter_map(|i| i.net).collect();
+    assert!(!copper.is_empty(), "the routed copper stays on its net");
+    assert!(copper.iter().all(|&n| b.net_name(n) == Some("VCC")));
     assert!(preview(&mut s, FORWARD).is_empty());
 }
 
@@ -446,7 +448,7 @@ fn the_silkscreen_gerber_has_the_text_of_the_comment() {
     set(&mut s, "Comment", "=Value");
     let id = s.project.new_id();
     let mut b = (*s.project.boards[0]).clone();
-    let text = pcb::Text { layer: pcb::Layer::TopOverlay, at: coppercraft_model::geom::pt(0, 2_000_000), text: ".Comment".into(), height: 1_000_000, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+    let text = pcb::Text { layer: pcb::Layer::TopOverlay, at: coppercraft_model::geom::pt(0, 2_000_000), text: ".Comment".into(), height: 1_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
     b.components[0].footprint.items.push(pcb::Item { id, origin: None, net: None, kind: pcb::Kind::Text(text) });
     s.project.boards[0] = b.into();
     run(&mut s, FORWARD, json!({}));
@@ -468,6 +470,23 @@ fn the_silkscreen_gerber_has_the_text_of_the_comment() {
     assert!(special == typed(&mut s, "10k"), "the Gerber draws 10k");
     assert!(special != typed(&mut s, "=Value"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A mechanical part, such as a drawn jumper cap, can have pins that its footprint has no pads for.
+#[test]
+fn a_net_that_no_pad_can_be_on_is_not_added() {
+    let mut s = placed();
+    let b = &mut *s.project.boards[0];
+    let c = b.components.iter_mut().find(|c| c.designator == "R3").unwrap();
+    c.footprint.items.retain(|i| !matches!(i.kind, pcb::Kind::Pad(_)));
+    label(&mut s, 3000, 1000, -200, "LONE");
+    assert!(preview(&mut s, FORWARD).is_empty());
+    label(&mut s, 3000, 1000, 200, "A");
+    assert!(preview(&mut s, FORWARD).is_empty());
+    // A part with a pad for it brings it.
+    place(&mut s, "RES-0603", "R4", 1000, 3000);
+    label(&mut s, 1000, 3000, -200, "LONE");
+    assert!(ids(&preview(&mut s, FORWARD)).contains(&"add_net:LONE"));
 }
 
 fn orders(s: &mut Session, p: Value) -> Value {

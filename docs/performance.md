@@ -44,8 +44,8 @@ The build before is a release build of the commit you branched from: copy it asi
    5. Only then make the work itself faster.
 5. **A kept result must equal one made from nothing.** Test it after every kind of edit, with undo and
    redo, a drag, Esc and a delete. Compare everything that is drawn or picked from, not just the count.
-6. **Compare the two builds** with `perf.py --old --new`, on the action and on whatever else runs the
-   code you changed. Then run `release_check.py`.
+6. **Compare the two builds** with `scripts/bench/perf.py` (`--old` and `--new`), on the action and
+   on whatever else runs the code you changed. Then run `scripts/bench/release_check.py`.
 7. **Prove the output is the same.** `perf.py` does it in the same run: pictures for frame actions;
    violations, Gerbers and the saved project for commands. `--keep` leaves them to look at. A faster wrong
    answer is not a fix.
