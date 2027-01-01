@@ -355,6 +355,30 @@ fn values_read_as_they_do_in_the_tree() {
 }
 
 #[test]
+fn a_starved_relief_message_names_a_field_the_window_shows() {
+    use coppercraft_model::Id;
+    use coppercraft_model::geom::{mm, pt};
+    use coppercraft_model::pcb::{self, Edge, Layer, Net, NetId, Pad, PadShape, Pour};
+    let c = [pt(0, 0), pt(mm(20.0), 0), pt(mm(20.0), mm(20.0)), pt(0, mm(20.0))];
+    let outline = (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
+    let ring = vec![pt(mm(2.0), mm(2.0)), pt(mm(18.0), mm(2.0)), pt(mm(18.0), mm(18.0)), pt(mm(2.0), mm(18.0))];
+    let pour = Pour { name: "A".into(), layer: Layer::Copper(0), outline: ring, net: Some(NetId(0)), order: 0, remove_islands: false, settings: Default::default(), fill: Default::default(), poured: 0 };
+    let pad = Pad { name: "1".into(), at: pt(mm(10.0), mm(10.0)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(0)) };
+    let mut b = pcb::Board { outline, nets: vec![Net { name: "A".into() }, Net { name: "B".into() }], ..Default::default() };
+    b.items.push(pcb::Item { id: Id(1), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Pour(pour) }.into());
+    b.items.push(pcb::Item { id: Id(2), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Pad(pad) }.into());
+    for (id, y) in [(3, 10.8), (4, 9.2)] {
+        b.items.push(pcb::Item { id: Id(id), origin: None, net: Some(NetId(1)), kind: pcb::Kind::Track { layer: Layer::Copper(0), a: pt(mm(7.0), mm(y)), b: pt(mm(13.0), mm(y)), width: mm(0.25) } }.into());
+    }
+    coppercraft_pour::repour_all(&mut b).unwrap();
+    let v = coppercraft_drc::check(&b).into_iter().find(|v| v.kind == coppercraft_drc::Kind::PolygonConnect).expect("a starved relief");
+    let labels: Vec<&str> = kinds::fields(&RuleKind::PolygonConnect).into_iter().map(|f| match f {
+        kinds::F::Len(_, l) | kinds::F::Choice(_, l, _) | kinds::F::Bool(_, l) | kinds::F::Time(_, l) => l,
+    }).collect();
+    assert!(labels.iter().any(|l| v.message.contains(l)), "`{}` names none of {labels:?}", v.message);
+}
+
+#[test]
 fn a_connect_rule_with_values_apart_shows_a_heading_for_each() {
     let mut ui = Ui::new();
     let mut rule = Rule::new(RuleKind::PolygonConnect, "Apart", 1);
