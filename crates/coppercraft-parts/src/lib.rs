@@ -221,7 +221,7 @@ impl Part {
     /// Every word must hit: the whole id or MPN scores most, then a whole word, the start of a
     /// word, anywhere in the text, and last a misspelt word ("resitor", "capacitr": one letter
     /// wrong, two in words of seven or more). Words with digits are never matched loosely, so
-    /// "100nf" does not find 10nF.
+    /// "100nf" does not find 10nF. Equal terms in the table below mean the same thing.
     pub fn score(&self, query: &str) -> Option<u32> {
         // What a newcomer types for the kind of part: "button" finds the tactile switch.
         let kind = kind_of_prefix(&self.prefix).words;
@@ -234,26 +234,118 @@ impl Part {
                 && w.chars().all(|c| c.is_alphabetic())
                 && words.iter().any(|x| x.chars().count().abs_diff(w.chars().count()) <= k && strsim::damerau_levenshtein(w, x) <= k)
         };
-        query.to_lowercase().split_whitespace().try_fold(0, |total, w| {
-            let s = if w.len() <= 2 && w.chars().all(|c| c.is_ascii_alphabetic()) {
-                if w.eq_ignore_ascii_case(&self.prefix) { 40 } else if words.contains(&w) { 30 } else { return None }
+        let word_score = |w: &str| -> Option<u32> {
+            if w.len() <= 2 && w.chars().all(|c| c.is_ascii_alphabetic()) {
+                if w.eq_ignore_ascii_case(&self.prefix) { Some(40) } else if words.contains(&w) { Some(30) } else { None }
             } else if id == w || mpn == w {
-                100
+                Some(100)
             } else if id.starts_with(w) || mpn.starts_with(w) {
-                60
+                Some(60)
             } else if words.contains(&w) {
-                40
+                Some(40)
             } else if words.iter().any(|x| x.starts_with(w)) {
-                30
+                Some(30)
             } else if hay.contains(w) {
-                20
+                Some(20)
             } else if misspelt(w) {
-                5
+                Some(5)
             } else {
-                return None;
+                None
+            }
+        };
+        let same = same_terms();
+        let lower = query.to_lowercase();
+        let raw: Vec<&str> = lower.split_whitespace().collect();
+        let mut total = 0;
+        let mut i = 0;
+        let mut key = String::new();
+        while i < raw.len() {
+            let s = if let Some((next, group)) = synonym_hit(&raw, i, same, &mut key) {
+                i = next;
+                same.groups[group].iter().filter_map(|term| phrase_score(term, &words, &word_score)).filter(|&s| s > 5).max()?
+            } else {
+                let w = raw[i];
+                i += 1;
+                word_score(w)?
             };
-            Some(total + s)
-        })
+            total += s;
+        }
+        Some(total)
+    }
+}
+
+/// Groups of terms that mean the same kind of part, lower case. A search for any one of them
+/// also finds parts whose text uses another, so "PMOS", "P-MOS", "P channel" and "PFET" all find
+/// P-channel MOSFETs. Terms are matched as whole words (spaces and hyphens are alike).
+const SAME_WORDS: &[&[&str]] = &[
+    &["pmos", "p-mos", "p-mosfet", "p channel", "p-channel", "pfet", "p-fet", "p mosfet"],
+    &["nmos", "n-mos", "n-mosfet", "n channel", "n-channel", "nfet", "n-fet", "n mosfet"],
+    // Not "regulator": a switching one is no LDO.
+    &["ldo", "low dropout", "low-dropout"],
+    &["buck", "step-down"],
+    &["esd", "tvs"],
+    &["xtal", "crystal"],
+    &["pot", "potentiometer"],
+    &["cap", "capacitor"],
+    &["led", "light emitting diode"],
+];
+
+/// The equal-term table above, split into words and indexed once for every search.
+struct SameTerms {
+    groups: Vec<Vec<Vec<String>>>,
+    index: std::collections::HashMap<String, usize>,
+    max_span: usize,
+}
+
+fn lower_words(term: &str) -> Vec<String> {
+    term.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect()
+}
+
+fn same_terms() -> &'static SameTerms {
+    static SAME: std::sync::OnceLock<SameTerms> = std::sync::OnceLock::new();
+    SAME.get_or_init(|| {
+        let mut index = std::collections::HashMap::new();
+        let mut groups: Vec<Vec<Vec<String>>> = vec![];
+        let mut max_span = 1;
+        for group in SAME_WORDS {
+            let mut terms: Vec<Vec<String>> = vec![];
+            for &term in *group {
+                let lower = term.to_lowercase();
+                let words = lower_words(&lower);
+                if words.is_empty() { continue; }
+                let normalized = words.join(" ");
+                if terms.iter().any(|t| t.join(" ") == normalized) { continue; }
+                let g = groups.len();
+                index.entry(lower.clone()).or_insert(g);
+                index.entry(normalized).or_insert(g);
+                max_span = max_span.max(lower.split_whitespace().count()).max(words.len());
+                terms.push(words);
+            }
+            if !terms.is_empty() { groups.push(terms); }
+        }
+        SameTerms { groups, index, max_span }
+    })
+}
+
+fn synonym_hit(raw: &[&str], i: usize, same: &SameTerms, key: &mut String) -> Option<(usize, usize)> {
+    for j in (i + 1..=(i + same.max_span).min(raw.len())).rev() {
+        key.clear();
+        for (n, word) in raw[i..j].iter().enumerate() {
+            if n > 0 { key.push(' '); }
+            key.push_str(word);
+        }
+        if let Some(&group) = same.index.get(key.as_str()) { return Some((j, group)); }
+    }
+    None
+}
+
+fn phrase_score(term: &[String], words: &[&str], word_score: &impl Fn(&str) -> Option<u32>) -> Option<u32> {
+    if term.len() == 1 {
+        word_score(&term[0])
+    } else if words.windows(term.len()).any(|win| win.iter().zip(term).all(|(w, t)| *w == t.as_str())) {
+        Some(40)
+    } else {
+        None
     }
 }
 
@@ -576,6 +668,73 @@ mod tests {
         assert!(nf, "values are never matched loosely");
     }
 
+
+    #[test]
+    fn search_treats_equal_terms_alike() {
+        let lib = Library::default();
+        let ids = |q: &str| lib.search(q).map(|p| p.id.clone()).collect::<Vec<_>>();
+        for group in SAME_WORDS {
+            let first = ids(group[0]);
+            for term in &group[1..] {
+                assert_eq!(ids(*term), first, "{term} and {} find the same parts", group[0]);
+            }
+        }
+        for term in ["PMOS", "P-MOS", "P MOS", "P channel", "P-channel", "PFET", "p-fet"] {
+            let found = ids(term);
+            assert!(found.iter().any(|id| id == "AO3401A"), "{term} finds the P-channel MOSFET: {found:?}");
+            assert!(!found.iter().any(|id| matches!(id.as_str(), "AO3400A" | "BSS138" | "SOT23-NMOS")), "{term} finds no N-channel part: {found:?}");
+        }
+        for term in ["NMOS", "N-MOS", "N MOS", "N channel", "N-channel", "NFET", "n-fet"] {
+            let found = ids(term);
+            assert!(found.iter().any(|id| id == "AO3400A"), "{term} finds the N-channel MOSFET: {found:?}");
+            assert!(found.iter().any(|id| id == "BSS138"), "{term} finds the N-channel MOSFET BSS138");
+            let n = found.iter().position(|id| id == "AO3400A").expect("AO3400A is found");
+            assert!(found.iter().position(|id| id == "AO3401A").is_none_or(|p| n < p), "{term} lists no P-channel part above an N-channel one: {found:?}");
+        }
+        for (term, id) in [("regulator", "LDO-SOT23-5"), ("ldo", "LDO-SOT23-5"), ("low dropout", "LDO-SOT23-5"), ("buck", "TPS62160DSG"), ("step-down", "TPS62160DSG"), ("tvs", "USBLC6-2SC6"), ("esd", "USBLC6-2SC6"), ("xtal", "ABM8-24.000MHZ-B2-T"), ("crystal", "ABM8-24.000MHZ-B2-T"), ("cap", "CAP-0603"), ("capacitor", "CAP-0603"), ("led", "LED-0603"), ("light emitting diode", "LED-0603")] {
+            assert!(ids(term).iter().any(|found| found == id), "{term} finds {id}");
+        }
+        assert!(!ids("ldo").iter().any(|id| id == "TPS62160DSG"), "a step-down converter is no LDO");
+    }
+
+    #[test]
+    fn search_exact_numbers_stay_first_with_equal_terms() {
+        let lib = Library::default();
+        let first = |q: &str| lib.search(q).next().map(|p| p.id.clone());
+        for (q, id) in [("AO3401A", "AO3401A"), ("P-channel AO3401A", "AO3401A"), ("pmos AO3401A", "AO3401A"), ("LDO-SOT23-5", "LDO-SOT23-5"), ("regulator LDO-SOT23-5", "LDO-SOT23-5"), ("TPS62160DSG", "TPS62160DSG"), ("buck TPS62160DSG", "TPS62160DSG"), ("XTAL-3225-12M", "XTAL-3225-12M")] {
+            assert_eq!(first(q).as_deref(), Some(id), "{q}");
+        }
+    }
+
+    #[test]
+    fn search_leaves_words_outside_the_table_as_before() {
+        let lib = Library::default();
+        let old_score = |p: &Part, query: &str| -> Option<u32> {
+            let kind = kind_of_prefix(&p.prefix).words;
+            let hay = format!("{} {} {} {} {} {} {kind}", p.id, p.mpn, p.manufacturer, p.description, p.footprint.name, p.params.iter().map(|q| q.value.as_str()).collect::<Vec<_>>().join(" ")).to_lowercase();
+            let words: Vec<&str> = hay.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+            let (id, mpn) = (p.id.to_lowercase(), p.mpn.to_lowercase());
+            let misspelt = |w: &str| {
+                let k = if w.chars().count() >= 7 { 2 } else { 1 };
+                w.chars().count() >= 4 && w.chars().all(|c| c.is_alphabetic()) && words.iter().any(|x| x.chars().count().abs_diff(w.chars().count()) <= k && strsim::damerau_levenshtein(w, x) <= k)
+            };
+            query.to_lowercase().split_whitespace().try_fold(0, |total, w| {
+                let s = if w.len() <= 2 && w.chars().all(|c| c.is_ascii_alphabetic()) {
+                    if w.eq_ignore_ascii_case(&p.prefix) { 40 } else if words.contains(&w) { 30 } else { return None }
+                } else if id == w || mpn == w { 100 } else if id.starts_with(w) || mpn.starts_with(w) { 60 } else if words.contains(&w) { 40 } else if words.iter().any(|x| x.starts_with(w)) { 30 } else if hay.contains(w) { 20 } else if misspelt(w) { 5 } else { return None };
+                Some(total + s)
+            })
+        };
+        let old_hits = |q: &str| {
+            let base = lib.base.min(lib.parts.len());
+            let mut hits: Vec<(u32, usize)> = (base..lib.parts.len()).rev().chain(0..base).filter_map(|i| old_score(&lib.parts[i], q).map(|s| (s, i))).collect();
+            hits.sort_by(|a, b| b.0.cmp(&a.0));
+            hits.into_iter().map(|h| h.1).collect::<Vec<_>>()
+        };
+        for q in ["resistor", "0603", "sot23", "stm32", "npn", "100nf", "resitor 0603"] {
+            assert_eq!(lib.hits(q), old_hits(q), "order for `{q}` is unchanged");
+        }
+    }
 
     #[test]
     fn two_pin_parts_draw_no_pin_numbers() {
