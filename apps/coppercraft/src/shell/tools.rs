@@ -391,7 +391,7 @@ impl Shell {
     /// track or wire chain, a shape's corners, a half-drawn arc or dimension) and keeps the tool;
     /// the next leaves the tool. With the select tool Esc clears the selection.
     pub(super) fn cancel(&mut self) {
-        if self.review.close() {
+        if self.review.escape() {
             return;
         }
         if self.poly_drop() || self.tune_drop() {
@@ -689,6 +689,11 @@ impl Shell {
         self.lining_zoom(&xf);
         let tol = (PICK_PX / xf.zoom * view::NM_PER_MIL) as Coord;
         let raw = self.pointer(resp, &xf);
+        // Drawing on a comment takes the pointer.
+        if self.review_drawing(resp, &xf) {
+            self.review_draw(p, &xf);
+            return;
+        }
         // Read before the click: the right click that ends a tool must not also open the menu.
         let busy = self.tool != Tool::Select || self.opts.carry != 0;
         // A click on a comment's pin opens it and does nothing else.

@@ -29,7 +29,7 @@ impl Shell {
         let selected = self.session.selection.len();
         let Some(id) = target else {
             return vec![
-                Item("Add Comment", "add_comment", true), Line,
+                Item("Add Comment", "add_comment", true), Item("Comment and Draw", "comment_draw", true), Line,
                 place(), Line,
                 Item("Paste", "edit.paste", true), Item("Select All", "edit.select.all", true), Line,
                 Item("Fit Document", "view.fit_document", true), Item("Fit All Objects", "view.zoom_fit", true),
@@ -41,7 +41,7 @@ impl Shell {
             .and_then(|s| s.items.iter().find(|item| item.id.0 == id))
             .map(|item| &item.kind);
         let symbol = match kind { Some(sch::Kind::SheetSymbol(symbol)) => Some(symbol), _ => None };
-        let mut rows = vec![Item("Add Comment", "add_comment", true), Line];
+        let mut rows = vec![Item("Add Comment", "add_comment", true), Item("Comment and Draw", "comment_draw", true), Line];
         if let Some(symbol) = symbol {
             let linked = coppercraft_connect::child_sheet(&self.session.project, symbol).is_some();
             rows.extend([
@@ -102,6 +102,7 @@ impl Shell {
         let id = target.map(|id| id.0);
         match chosen {
             Some("add_comment") => self.review_new(),
+            Some("comment_draw") => self.review_new_drawing(),
             Some("open_sub_sheet") => {
                 if let Some(id) = id {
                     self.open_clicked_sheet_symbol(sheet, id);

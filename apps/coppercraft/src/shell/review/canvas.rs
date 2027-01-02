@@ -16,6 +16,17 @@ pub(super) const PIN: f32 = 10.0;
 /// A drawing's line width on screen.
 const LINE: f32 = 2.5;
 
+/// One drawn shape, over the design.
+fn paint(p: &Painter, xf: &view::Xf, unit: i64, shape: &Markup) {
+    let ink = view::rgb(REVIEW_COLOR);
+    for path in shape.paths(unit) {
+        p.add(egui::Shape::line(path.iter().map(|q| xf.p(*q)).collect(), Stroke::new(LINE, ink)));
+    }
+    if let Markup::Text { at, text } = shape {
+        p.text(xf.p(*at), Align2::LEFT_BOTTOM, text, FontId::proportional(xf.len(unit).clamp(9.0, 64.0)), ink);
+    }
+}
+
 /// A teardrop marker whose sharp corner is at `tip`, with `text` in it.
 pub(super) fn pin(p: &Painter, tip: Pos2, fill: Color32, text: &str, chosen: bool) -> Rect {
     let c = tip + vec2(PIN, -PIN);
@@ -33,7 +44,7 @@ pub(super) fn pin(p: &Painter, tip: Pos2, fill: Color32, text: &str, chosen: boo
 
 impl Shell {
     /// The board or sheet in front: (is a board, its index).
-    fn review_doc(&self) -> Option<(bool, usize)> {
+    pub(super) fn review_doc(&self) -> Option<(bool, usize)> {
         self.board_index().map(|b| (true, b)).or_else(|| self.sheet_index().map(|s| (false, s)))
     }
 
@@ -89,12 +100,22 @@ impl Shell {
         if prefs::get().review_drawings {
             let unit = review_text_height(board);
             for shape in here.iter().flat_map(|i| &i.shown.markup) {
-                for path in shape.paths(unit) {
-                    p.add(egui::Shape::line(path.iter().map(|q| xf.p(*q)).collect(), Stroke::new(LINE, ink)));
-                }
-                if let Markup::Text { at, text } = shape {
-                    p.text(xf.p(*at), Align2::LEFT_BOTTOM, text, FontId::proportional(xf.len(unit).clamp(9.0, 64.0)), ink);
-                }
+                paint(p, xf, unit, shape);
+            }
+        }
+        let unit = review_text_height(board);
+        // What is being drawn, and what a comment not yet added holds.
+        if let Some(Open::New { board: b, doc: d, shapes, .. }) = &self.review.open
+            && (*b, *d) == (board, doc)
+        {
+            shapes.iter().for_each(|s| paint(p, xf, unit, s));
+        }
+        if let Some(pencil) = &mut self.review.pencil {
+            if let Some(shape) = pencil.shape() {
+                paint(p, xf, unit, &shape);
+            }
+            if let Some((at, _)) = pencil.text {
+                pencil.field = xf.p(at);
             }
         }
         let mut pins: Vec<(String, Rect)> = vec![];
