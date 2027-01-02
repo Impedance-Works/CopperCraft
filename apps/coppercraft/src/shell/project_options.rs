@@ -4,7 +4,7 @@
 
 use super::dialog::{Part, Popup, Size, button, chip, field, main_button, take_enter};
 use super::jobs::Job;
-use super::{Shell, font_pick, prefs};
+use super::{Shell, font_pick, prefs, props};
 use coppercraft_connect::erc_options::{Check, ErcOptions, KINDS, Level, SLOT_NAMES, SLOTS, UNCONNECTED, kind, slot, slot_named};
 use coppercraft_connect::{HIGHER_PARAM, NUMBERS_PARAM, POWER_PARAM, naming_option};
 use coppercraft_engine::Session;
@@ -173,10 +173,6 @@ fn fed_by(a: usize, b: usize) -> &'static str {
     }
 }
 
-fn some(n: usize, what: &str) -> String {
-    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
-}
-
 impl Draft {
     fn new(session: &Session, ctx: &egui::Context) -> Draft {
         let params = &session.project.params;
@@ -255,9 +251,9 @@ impl Draft {
         let squares = (0..SLOTS).flat_map(|a| (a..SLOTS).map(move |b| (a, b))).filter(|&(a, b)| self.now.matrix[a][b] != default[a][b]).count();
         match (checks, squares) {
             (0, 0) => "Everything is at its default.".into(),
-            (n, 0) => format!("{} changed from the defaults.", some(n, "check")),
-            (0, n) => format!("{} of the matrix changed from the defaults.", some(n, "square")),
-            (n, m) => format!("{} and {} of the matrix changed from the defaults.", some(n, "check"), some(m, "square")),
+            (n, 0) => format!("{} changed from the defaults.", props::plural(n, "check")),
+            (0, n) => format!("{} of the matrix changed from the defaults.", props::plural(n, "square")),
+            (n, m) => format!("{} and {} of the matrix changed from the defaults.", props::plural(n, "check"), props::plural(m, "square")),
         }
     }
 

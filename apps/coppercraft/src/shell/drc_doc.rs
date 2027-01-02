@@ -56,6 +56,18 @@ impl Report {
         }
         rules
     }
+
+    /// Drop a violation that was waived, so the report and the status bar count follow at once.
+    pub(super) fn waive(&mut self, raw: &Value) {
+        let rule = coppercraft_engine::commands::drc_report::rule_class(raw["kind"].as_str().unwrap_or("?"));
+        let message = raw["message"].as_str().unwrap_or_default();
+        if let Some(i) = self.rows.iter().position(|r| r.rule == rule && r.message == message) {
+            self.rows.remove(i);
+        }
+        if let Some(t) = self.totals.iter_mut().find(|t| t.0 == rule && t.1 > 0) {
+            t.1 -= 1;
+        }
+    }
 }
 
 /// The objects of a violation as selections in the current project.
@@ -223,16 +235,13 @@ impl Shell {
         }
         let Some(report) = self.docs.get(self.active).and_then(|d| d.page.report()).and_then(|k| self.check_reports.get(k)).cloned() else { return false };
         let t = solidcraft_theme::Tokens::get();
-        let full = ui.available_rect_before_wrap();
-        ui.painter().rect_filled(full, 0.0, t.file_background);
-        let area = super::docking::uncovered().map(|f| f.intersect(full)).filter(|r| r.width() > 300.0 && r.height() > 200.0).unwrap_or(full).shrink(t.space_16);
-        ui.allocate_rect(full, Sense::hover());
-        let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(area));
+        let ui = &mut super::stack_doc::page(ui);
         let warn = Color32::from_rgb(0xB5, 0x7F, 0x00);
         let pass = PASS;
         let total = report.found();
         let label = report.count_label();
         let rules = report.summary();
+        let checked = if report.erc { rules.len() } else { report.evaluated.len() };
         let listed = report.rows.len();
         let mut jump = None;
         egui::ScrollArea::vertical().id_salt("drc-report").auto_shrink([false, false]).show(ui, |ui| {
@@ -241,13 +250,13 @@ impl Shell {
             egui::Frame::NONE.fill(t.file_surface).stroke(egui::Stroke::new(1.0, t.file_border)).corner_radius(t.radius_md).inner_margin(t.space_16).show(ui, |ui| {
                 ui.set_width(w - 2.0 * t.space_16 - 2.0);
                 ui.label(RichText::new(if report.erc { "Electrical Rules Check Report" } else { "Design Rule Verification Report" }).size(t.font_heading).strong().color(t.text));
-                ui.label(RichText::new(format!("{}  ·  {}  ·  {} rule{}", report.board_name, report.date, rules.len(), if rules.len() == 1 { "" } else { "s" })).size(t.font_small).color(t.text_dim));
-                if total == 0 && !report.erc && rules.is_empty() {
+                ui.label(RichText::new(format!("{}  ·  {}  ·  {} rule{}", report.board_name, report.date, checked, if checked == 1 { "" } else { "s" })).size(t.font_small).color(t.text_dim));
+                if total == 0 && !report.erc && checked == 0 {
                     ui.label(RichText::new("No rules were checked: every design rule is turned off, so nothing was verified").strong().color(t.error));
                 } else if total == 0 {
-                    ui.label(RichText::new(if report.erc { "ERC passed: 0 violations".to_string() } else { format!("DRC passed: {} rule(s) checked, 0 violations", rules.len()) }).strong().color(pass));
+                    ui.label(RichText::new(if report.erc { "ERC passed: 0 violations".to_string() } else { format!("DRC passed: {checked} rule(s) checked, 0 violations") }).strong().color(pass));
                 } else {
-                    ui.label(RichText::new(format!("{} finished: {label} violation(s) in {} rule(s)", if report.erc { "ERC" } else { "DRC" }, rules.len())).strong().color(t.error));
+                    ui.label(RichText::new(format!("{} finished: {label} violation(s) in {checked} rule(s)", if report.erc { "ERC" } else { "DRC" })).strong().color(t.error));
                 }
                 if listed < total {
                     ui.label(RichText::new(format!("Stopped listing early: showing {listed} of {total}. Board Options sets the limit; Reports > Design Rule Check writes them all.")).color(warn));

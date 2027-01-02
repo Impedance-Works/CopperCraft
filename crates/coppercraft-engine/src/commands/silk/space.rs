@@ -192,10 +192,11 @@ fn reach(i: &Item, place: Place) -> Rect {
     }
 }
 
-/// A part's pads and silkscreen outline in its footprint's frame, without the items `skip` takes.
+/// A part's pads and silkscreen outline in its footprint's frame, without `skip` or its callout lines.
 fn body(c: &Component, skip: impl Fn(&Item) -> bool) -> Rect {
+    let callouts: HashSet<Id> = super::callout::lines(c).map(|i| i.id).collect();
     let mut r = Rect::EMPTY;
-    for i in c.footprint.items.iter().filter(|i| !skip(i)) {
+    for i in c.footprint.items.iter().filter(|i| !skip(i) && !callouts.contains(&i.id)) {
         r = r.union(match &i.kind {
             Kind::Pad(p) => coppercraft_parts::tidy::pad_rect(p),
             Kind::Track { layer, a, b, .. } if overlay(*layer) => Rect::new(*a, *b),
@@ -205,6 +206,20 @@ fn body(c: &Component, skip: impl Fn(&Item) -> bool) -> Rect {
         });
     }
     r
+}
+
+/// The most a solder mask opening can grow past its pad or via.
+fn mask_growth(b: &Board) -> Coord {
+    fn own(i: &Item) -> Coord {
+        match &i.kind {
+            Kind::Pad(p) => p.expansion.mask.unwrap_or(0),
+            Kind::Via(v) => v.mask.expansion.unwrap_or(0),
+            _ => 0,
+        }
+    }
+    let rule = of_kind(&b.rules, &RuleKind::SolderMaskExpansion).iter().filter_map(|r| r.length("EXPANSION")).map(|l| l.0).max().unwrap_or(0);
+    let item = b.items.iter().map(|i| &**i).chain(b.components.iter().flat_map(|c| c.footprint.items.iter())).map(own).max().unwrap_or(0);
+    rule.max(item).max(0)
 }
 
 /// Where on the board [`body`] is.
@@ -228,7 +243,8 @@ impl Space {
 
     fn build(b: &Board, skip: &HashSet<(usize, Id)>, areas: Option<&[Rect]>) -> Space {
         // Past a part's own reach by what a mask opening can grow.
-        let near = |r: Rect| areas.is_none_or(|a| a.iter().any(|a| a.inflate(mm(3.0)).intersects(&r)));
+        let margin = mask_growth(b).max(mm(2.0)) + mm(1.0);
+        let near = |r: Rect| areas.is_none_or(|a| a.iter().any(|a| a.inflate(margin).intersects(&r)));
         let side = || Side { things: vec![], grid: RectGrid::new(mm(2.0)), bodies: RectGrid::new(mm(2.0)) };
         let widest = |kind: RuleKind, key: &str, usual: Coord| of_kind(&b.rules, &kind).iter().filter_map(|r| r.length(key)).map(|l| l.0).max().unwrap_or(usual);
         let silk_gap = widest(RuleKind::SilkToSilkClearance, "SILKTOSILKCLEARANCE", 254_000) + 6_000;
@@ -380,7 +396,9 @@ impl Space {
             self.courtyards.push(Hull::of(&[c.placement.at]));
             return;
         };
-        let drawn: Rect = c.footprint.items.iter().filter_map(|i| if let Kind::Track { layer, a, b, .. } = &i.kind { layer.is_courtyard().then_some([*a, *b]) } else { None }).flatten().collect();
+        let drawn: Rect = coppercraft_model::outline::courtyard_rings(&c.footprint, &Layer::is_courtyard, coppercraft_drc::ARC_TOLERANCE)
+            .map(|rings| rings.into_iter().flatten().collect())
+            .unwrap_or_else(|| c.footprint.items.iter().filter_map(|i| if let Kind::Track { layer, a, b, .. } = &i.kind { layer.is_courtyard().then_some([*a, *b]) } else { None }).flatten().collect());
         let courtyard = if drawn.is_empty() { body(c, &skipped).inflate(coppercraft_parts::tidy::COURTYARD_EXCESS) } else { drawn };
         self.bodies.push(Some(hull));
         self.courtyards.push(Hull::of(&corners(courtyard).map(|p| place.p(p))));
@@ -473,6 +491,27 @@ impl Space {
             let hides = t.what == What::Opening || t.what == What::Body && t.part != me && !self.round(t, &[me]);
             if hides && t.hull.distance(h) <= t.half as f64 {
                 *on.entry(t.part).or_insert(true) &= t.what == What::Opening;
+            }
+            false
+        });
+        on.into_iter().collect()
+    }
+
+    /// The same as [`Space::under`] by the glyph outlines of text `t` at `place`, not the box round it.
+    pub(super) fn under_text(&self, side: usize, t: &Text, place: Place, area: &Hull, me: usize) -> Vec<(usize, bool)> {
+        let placed = place.text(t);
+        let half = if placed.font.is_stroke() { placed.stroke / 2 } else { 0 };
+        let glyphs: Vec<Hull> = coppercraft_shapes::font::board_text(&placed).into_iter().map(|(a, b)| Hull::of(&[a, b])).collect();
+        if glyphs.is_empty() {
+            return self.under(side, area, me);
+        }
+        let s = &self.sides[side];
+        let mut on = BTreeMap::new();
+        s.grid.any_candidate(area.bbox, |i, _| {
+            let thing = &s.things[i];
+            let hides = thing.what == What::Opening || thing.what == What::Body && thing.part != me && !self.round(thing, &[me]);
+            if hides && glyphs.iter().any(|g| thing.hull.distance(g) <= (thing.half + half) as f64) {
+                *on.entry(thing.part).or_insert(true) &= thing.what == What::Opening;
             }
             false
         });

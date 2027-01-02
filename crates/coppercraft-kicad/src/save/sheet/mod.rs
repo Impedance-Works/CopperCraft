@@ -4,7 +4,7 @@
 pub(super) mod compare;
 mod library;
 mod names;
-mod nodes;
+pub(crate) mod nodes;
 mod object;
 mod pair;
 mod part;

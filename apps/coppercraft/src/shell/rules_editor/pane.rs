@@ -2,8 +2,10 @@
 //! a kind's rules in the order they win.
 
 use super::kinds::{self, F};
-use super::{RulesEditor, Sel, read_len, scope, set_value, show_len, tree::right};
+use super::{RulesEditor, Sel, read_len, scope, tree::right};
+use crate::shell::panels::len_number;
 use crate::shell::prop_rows::{self, text_box};
+use coppercraft_model::copper;
 use coppercraft_model::layer_name::{shown_in_scope, stored_in};
 use coppercraft_model::pcb::{Board, Rule, RuleKind};
 use coppercraft_model::rules::rule::{fmt_bool, parse_bool};
@@ -34,6 +36,81 @@ fn edit(ui: &mut Ui, id: &str, width: f32, text: &mut String, unit: &str, wrong:
     let r = ui.add_sized(size, text_box(ui, text, "", focused, wrong).id(id).min_size(size).desired_width(width - 20.0));
     ui.painter().text(pos2(r.rect.right() - 10.0, r.rect.center().y), Align2::RIGHT_CENTER, unit, FontId::proportional(13.0), Tokens::get().text_dim);
     r
+}
+
+/// One column of a differential pair rule's table.
+struct PairCol {
+    title: &'static str,
+    key: &'static str,
+    per_layer: bool,
+}
+
+impl PairCol {
+    /// The stored key of this column for a layer `prefix`, or the rule's one key.
+    fn key_for(&self, prefix: Option<&str>) -> Option<String> {
+        if !self.per_layer {
+            return Some(self.key.to_string());
+        }
+        Some(format!("{}{}", prefix?, self.key))
+    }
+}
+
+/// The columns of a differential pair rule: the layer widths it stores (the preferred one always)
+/// and its gaps.
+fn pair_cols(r: &Rule) -> Vec<PairCol> {
+    const WIDTHS: [(&str, &str); 3] = [("Min Width", "_MINWIDTH"), ("Preferred Width", "_PREFWIDTH"), ("Max Width", "_MAXWIDTH")];
+    const GAPS: [(&str, &str); 3] = [("Min Gap", "MINLIMIT"), ("Preferred Gap", "MOSTFREQGAP"), ("Max Gap", "MAXLIMIT")];
+    let stored = |suffix: &str| r.props().iter().any(|(k, _)| k.to_ascii_uppercase().ends_with(suffix));
+    let mut cols: Vec<PairCol> = WIDTHS.iter().filter(|(_, s)| *s == "_PREFWIDTH" || stored(s)).map(|&(title, key)| PairCol { title, key, per_layer: true }).collect();
+    cols.extend(GAPS.iter().map(|&(title, key)| PairCol { title, key, per_layer: false }));
+    cols
+}
+
+/// The board's copper layers, top to bottom, each with its own name and its rule key prefix.
+fn pair_layers(board: &Board) -> Vec<(String, Option<String>)> {
+    let layers = copper::layers(board);
+    let prefixes = copper::rule_layers(board);
+    let count = board.stack.copper_count().max(2);
+    layers
+        .iter()
+        .enumerate()
+        .map(|(n, &l)| {
+            let name = board.stack.layers.iter().find(|s| s.layer == Some(l)).map(|s| s.name.trim()).filter(|s| !s.is_empty()).map_or_else(|| l.title(count), |s| s.to_string());
+            (name, prefixes.get(n).cloned().flatten())
+        })
+        .collect()
+}
+
+fn pair_length(r: &Rule, col: &PairCol, prefix: Option<&str>) -> Option<i64> {
+    col.key_for(prefix).and_then(|k| r.get(&k)).and_then(parse_length)
+}
+
+/// The length every layer has for `col`, or none when a layer is unset or they differ.
+fn pair_common(r: &Rule, col: &PairCol, layers: &[(String, Option<String>)]) -> Option<i64> {
+    if !col.per_layer {
+        return r.get(col.key).and_then(parse_length);
+    }
+    let mut values = layers.iter().filter_map(|(_, p)| p.as_deref()).map(|p| pair_length(r, col, Some(p)));
+    let first = values.next()??;
+    values.all(|v| v == Some(first)).then_some(first)
+}
+
+/// A length in the window's unit, with the shortest text that reads back as the same nanometres.
+fn pair_number(nm: i64, mm: bool) -> String {
+    let (scale, unit) = if mm { (1e6, "mm") } else { (25_400.0, "mil") };
+    for dp in 0..=9 {
+        let mut s = format!("{:.*}", dp, nm as f64 / scale);
+        if s.contains('.') {
+            s = s.trim_end_matches('0').trim_end_matches('.').to_string();
+        }
+        if s == "-0" {
+            s = "0".into();
+        }
+        if parse_length(&format!("{s}{unit}")) == Some(nm) {
+            return s;
+        }
+    }
+    format!("{:.6}", nm as f64 / scale)
 }
 
 /// The heading over a connect rule's values for objects with `prefix`.
@@ -118,7 +195,7 @@ impl RulesEditor {
         }
         line(ui);
         ui.label(RichText::new("Constraints").size(15.0).strong());
-        self.constraints(ui, i, mm);
+        self.constraints(ui, i, mm, board);
     }
 
     /// Name, unique ID, enabled and comment.
@@ -157,7 +234,7 @@ impl RulesEditor {
     }
 
     /// The boxes of the constraints, the picture beside them, and what they come to under them.
-    fn constraints(&mut self, ui: &mut Ui, i: usize, mm: bool) {
+    fn constraints(&mut self, ui: &mut Ui, i: usize, mm: bool, board: &Board) {
         let kind = self.draft[i].kind();
         let clearance = kind == RuleKind::Clearance;
         let apart = self.draft[i].is_apart();
@@ -172,6 +249,9 @@ impl RulesEditor {
         let labels = label_width(ui, names);
         let picture = clearance && ui.available_width() >= labels + CONTROL + PICTURE.x + 24.0;
         ui.vertical(|ui| {
+            if kind == RuleKind::DiffPairsRouting {
+                self.pair_table(ui, i, board, mm);
+            }
             for p in prefixes {
                 if apart {
                     ui.label(RichText::new(apart_heading(p)).size(14.0).strong());
@@ -192,7 +272,7 @@ impl RulesEditor {
                 });
             }
         });
-        let gap = self.draft[i].length("GAP").map(|l| show_len(l.0, mm)).unwrap_or_default();
+        let gap = self.draft[i].length("GAP").map(|l| len_number(l.0, mm)).unwrap_or_default();
         if picture {
             gap_picture(ui, Rect::from_min_size(pos2(edge - PICTURE.x, from.y), PICTURE), &format!("{gap} {}", if mm { "mm" } else { "mil" }));
             ui.add_space((from.y + PICTURE.y + 10.0 - ui.cursor().top()).max(0.0));
@@ -204,6 +284,66 @@ impl RulesEditor {
             clearance_table(ui, &gap);
         }
         self.raw_values(ui, i);
+    }
+
+    /// The differential pair's widths and gaps: one row per copper layer and one for all of them.
+    fn pair_table(&mut self, ui: &mut Ui, i: usize, board: &Board, mm: bool) {
+        let cols = pair_cols(&self.draft[i]);
+        let layers = pair_layers(board);
+        let names = layers.iter().map(|l| l.0.to_string()).chain(std::iter::once("All layers".to_string()));
+        let label_w = label_width(ui, names).min(118.0);
+        let gap = 6.0;
+        let cell_w = ((ui.available_width() - label_w - gap * (cols.len() as f32 + 1.0)) / cols.len() as f32).clamp(52.0, 108.0);
+        let unit = if mm { "mm" } else { "mil" };
+        egui::Grid::new(("rules_ed_pairs", i)).striped(true).num_columns(cols.len() + 1).spacing(vec2(gap, 4.0)).show(ui, |ui| {
+            let _ = ui.allocate_exact_size(vec2(label_w, 26.0), Sense::hover());
+            for c in &cols {
+                let (r, _) = ui.allocate_exact_size(vec2(cell_w, 26.0), Sense::hover());
+                prop_rows::write_font(ui, r, r.left(), c.title, FontId::proportional(12.0), Tokens::get().text_dim, cell_w);
+            }
+            ui.end_row();
+            let rows = std::iter::once(None).chain(layers.iter().map(Some));
+            for (row, layer) in rows.enumerate() {
+                let (name, prefix, all) = match layer {
+                    None => ("All layers", None, true),
+                    Some((name, prefix)) => (name.as_str(), prefix.as_deref(), false),
+                };
+                label(ui, label_w, name);
+                for (c, col) in cols.iter().enumerate() {
+                    let id = format!("pair:{row}:{c}");
+                    let nm = if all { pair_common(&self.draft[i], col, &layers) } else { pair_length(&self.draft[i], col, prefix) };
+                    let shown = nm.map(|nm| pair_number(nm, mm)).unwrap_or_default();
+                    // The rule has one gap for every layer: it is set in the top row only.
+                    if !all && !col.per_layer {
+                        let (r, _) = ui.allocate_exact_size(vec2(cell_w, 26.0), Sense::hover());
+                        prop_rows::write_font(ui, r, r.left() + 6.0, &shown, FontId::proportional(12.0), Tokens::get().text_dim, cell_w - 6.0);
+                        continue;
+                    }
+                    let mut buf = self.bufs.remove(&id).unwrap_or(shown);
+                    let wrong = |buf: &str| !buf.trim().is_empty() && read_len(buf, mm).is_none();
+                    let bad = wrong(&buf);
+                    let r = edit(ui, &id, cell_w, &mut buf, unit, bad);
+                    if r.changed() && let Some(nm) = read_len(&buf, mm) {
+                        let value = format_length(nm);
+                        if all && col.per_layer {
+                            for prefix in layers.iter().filter_map(|(_, p)| p.as_deref()) {
+                                if let Some(key) = col.key_for(Some(prefix)) {
+                                    self.replace_value(i, &key, value.clone());
+                                }
+                            }
+                        } else if all {
+                            self.replace_value(i, col.key, value);
+                        } else if let Some(key) = col.key_for(prefix) {
+                            self.replace_value(i, &key, value);
+                        }
+                    }
+                    if r.has_focus() || wrong(&buf) {
+                        self.bufs.insert(id, buf);
+                    }
+                }
+                ui.end_row();
+            }
+        });
     }
 
     fn constraint(&mut self, ui: &mut Ui, i: usize, f: &F, prefix: &str, labels: f32, mm: bool) {
@@ -223,7 +363,7 @@ impl RulesEditor {
                 let bad = wrong(&buf);
                 let r = edit(ui, &own, CONTROL.min(ui.available_width()), &mut buf, "ps", bad);
                 if r.changed() && read(&buf).is_some() {
-                    set_value(&mut self.draft[i], &own, buf.trim().to_string());
+                    self.replace_value(i, &own, buf.trim().to_string());
                 }
                 if r.has_focus() || wrong(&buf) {
                     self.bufs.insert(own, buf);
@@ -237,7 +377,7 @@ impl RulesEditor {
                 prop_rows::dropdown(ui, width, kinds::worded(choices, &now), |ui| {
                     for (value, words) in choices {
                         if ui.selectable_label(now == *value, *words).clicked() {
-                            set_value(&mut self.draft[i], &own, value.to_string());
+                            self.replace_value(i, &own, value.to_string());
                         }
                     }
                 });
@@ -247,7 +387,7 @@ impl RulesEditor {
                 let on = value(&self.draft[i], prefix, key).and_then(parse_bool).unwrap_or(false);
                 ui.set_max_width(labels + 12.0 + CONTROL);
                 if let Some(on) = prop_rows::toggle(ui, name, "", on) {
-                    set_value(&mut self.draft[i], &own, fmt_bool(on).into());
+                    self.replace_value(i, &own, fmt_bool(on).into());
                 }
             }
         });
@@ -255,7 +395,7 @@ impl RulesEditor {
 
     fn length(&mut self, ui: &mut Ui, i: usize, key: &'static str, prefix: &str, mm: bool) {
         let own = format!("{prefix}{key}");
-        let shown = value(&self.draft[i], prefix, key).and_then(parse_length).map(|nm| show_len(nm, mm)).unwrap_or_default();
+        let shown = value(&self.draft[i], prefix, key).and_then(parse_length).map(|nm| len_number(nm, mm)).unwrap_or_default();
         let mut buf = self.bufs.remove(&own).unwrap_or(shown);
         let wrong = |buf: &str| !buf.trim().is_empty() && read_len(buf, mm).is_none();
         let width = CONTROL.min(ui.available_width());
@@ -264,7 +404,7 @@ impl RulesEditor {
         if r.changed()
             && let Some(nm) = read_len(&buf, mm)
         {
-            set_value(&mut self.draft[i], &own, format_length(nm));
+            self.replace_value(i, &own, format_length(nm));
         }
         // Keep what is being typed, and what cannot be read; else show the stored value again.
         if r.has_focus() || wrong(&buf) {

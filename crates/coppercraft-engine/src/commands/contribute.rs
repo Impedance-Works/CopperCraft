@@ -253,7 +253,7 @@ impl Names {
 /// The part as its library has it, or the reason it cannot be sent as it is.
 fn chosen(s: &Session, id: &str) -> Result<(Part, Option<String>)> {
     super::footprint::needs_part(id)?;
-    let open = s.editing.iter().find(|p| p.id == id);
+    let open = s.editing.iter().find(|p| p.id.eq_ignore_ascii_case(id));
     let Some(p) = s.library.get(id).or(open) else {
         return Err(refuse(format!("no library part `{id}`; library.search finds the ids")));
     };
@@ -328,7 +328,7 @@ fn plan(s: &Session, a: &Ask, pin: &LibraryPin, url: &str, theirs: Option<&Their
         out.rows[at]["in_library"] = json!("no");
         if let Some((_, q)) = held.clone().find(|(_, q)| !p.mpn.trim().is_empty() && q.mpn.trim().eq_ignore_ascii_case(p.mpn.trim())) {
             out.rows[at]["same_number"] = json!(q.id);
-            out.warnings.push(format!("{}: library {} has {} with the same maker's part number {}; send yours only if it is meant to be a second one", p.id, pin.name, q.id, p.mpn));
+            out.warnings.push(format!("{}: library {} has {} with the same MPN {}; send yours only if it is meant to be a second one", p.id, pin.name, q.id, p.mpn));
         }
         new.push(p);
     }
@@ -536,7 +536,7 @@ cmd!(CHECK, "library.contribute.check", "Check Parts to Contribute", "Look at li
         Ok(out)
     });
 
-cmd!(SEND, "library.contribute", "Contribute Part", "Send finished library parts to a library shared in git, for everyone who uses it. Run library.contribute.check first with the same params, show the user what it returns, and after their yes give its `digest` here: only what was shown is sent, and anything that changed since is refused with nothing sent. `parts` are library part ids, `library` the name of a git library the project lists (library.add adds one). Only the symbol, footprint, 3D model, name, maker and part number, description, electrical values and datasheet link are sent. Prices, supplier numbers, notes, other parameters, file locations, the project's name and who checked the part stay here, so a part is always sent as not verified. The parts go in one commit on top of the repository's newest one, on `branch` (default its default branch; a new name makes a branch, for a library where changes are reviewed first). A folder library may need `file`, the .cclib the parts go into. Nothing in the library is ever replaced: a part it already has is skipped, a different one with the same id or footprint name is refused. The commit shows your git name and email. The project, its pins and the local checkout do not change; library.update brings the sent part into a project. Refused, with nothing sent, when a part is not ready, the repository cannot be reached or you may not push to it.", edits: false, effect: Files,
+cmd!(SEND, "library.contribute", "Contribute Part", "Send finished library parts to a library shared in git, for everyone who uses it. Run library.contribute.check first with the same params, show the user what it returns, and after their yes give its `digest` here: only what was shown is sent, and anything that changed since is refused with nothing sent. `parts` are library part ids, `library` the name of a git library the project lists (library.add adds one). Only the symbol, footprint, 3D model, name, manufacturer and MPN, description, electrical values and datasheet link are sent. Prices, supplier numbers, notes, other parameters, file locations, the project's name and who checked the part stay here, so a part is always sent as not verified. The parts go in one commit on top of the repository's newest one, on `branch` (default its default branch; a new name makes a branch, for a library where changes are reviewed first). A folder library may need `file`, the .cclib the parts go into. Nothing in the library is ever replaced: a part it already has is skipped, a different one with the same id or footprint name is refused. The commit shows your git name and email. The project, its pins and the local checkout do not change; library.update brings the sent part into a project. Refused, with nothing sent, when a part is not ready, the repository cannot be reached or you may not push to it.", edits: false, effect: Files,
     example: json!({"parts": ["TLV9061IDBVR"], "library": "team-parts", "digest": "the digest library.contribute.check gave"}),
     run: |s, v| {
         let a: Ask = params("library.contribute", v)?;
@@ -571,5 +571,26 @@ fn send(s: &Session, a: &Ask, pin: &LibraryPin) -> Result<(Plan, String)> {
         Err(Pushed::Moved) => Err(none(format!("someone else added to library {} at the same moment; check again (library.contribute.check) and look at what is sent now", pin.name))),
         Err(Pushed::Refused(e)) => Err(none(format!("cannot push to {} on {} ({e}); check that you may write to it, or give `branch` a new name if that branch only takes reviewed changes", p.branch, pin.name))),
         Err(Pushed::Unknown(e)) => Err(refuse(format!("library {} stopped answering while the parts were sent ({e}). It cannot be told whether they arrived; check again when it answers (library.contribute.check says whether it has them)", pin.name))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_open_part_is_found_whatever_the_case_of_its_id() {
+        let mut s = crate::session();
+        let mut open = s.library.get("RES-0603").unwrap().clone();
+        open.description = "edited".into();
+        s.editing.push(open);
+        let (_, unsaved) = chosen(&s, "res-0603").unwrap();
+        assert!(unsaved.as_deref().is_some_and(|w| w.contains("part.save")), "an open edit is not sent as saved");
+        let mut fresh = s.library.get("RES-0603").unwrap().clone();
+        fresh.id = "NEW".into();
+        fresh.description = "new".into();
+        s.editing.push(fresh);
+        let (p, unsaved) = chosen(&s, "new").unwrap();
+        assert_eq!((p.id.as_str(), p.description.as_str(), unsaved.is_some()), ("NEW", "new", true));
     }
 }

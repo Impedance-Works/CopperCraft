@@ -56,10 +56,7 @@ fn footprint_vias_follow_the_stack_and_stray_vias_refuse_export() {
     let dir = std::env::temp_dir().join(format!("cc-stray-via-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     for (cmd, args) in [("export.gerbers", json!({"dir": dir.join("g")})), ("export.ipc2581", json!({"path": dir.join("t.xml")})), ("outjob.run", json!({"dir": dir.join("job")})), ("export.kicad", json!({"dir": dir.join("k")}))] {
-        let said = match s.run(cmd, args) {
-            Ok(r) => r.to_string(),
-            Err(e) => e.to_string(),
-        };
+        let said = s.run(cmd, args).unwrap_err().to_string();
         assert!(said.contains("in R1's footprint) from copper layer 1 to copper layer 4"), "{cmd}: {said}");
     }
     std::fs::remove_dir_all(&dir).ok();

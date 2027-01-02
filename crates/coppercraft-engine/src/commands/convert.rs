@@ -83,10 +83,13 @@ cmd!(TRACKS_TO_LINES, "pcb.tools.convert.convert_selected_tracks_to_lines", "Con
     example: json!({"board": 0, "items": [12], "layer": "mechanical1"}),
     run: |s, v| relayer(s, "pcb.tools.convert.convert_selected_tracks_to_lines", v, signal, pcb::Layer::Mechanical(1), "tracks"));
 
-cmd!(ARCS_TO_TRACKS, "pcb.tools.convert.convert_selected_arcs_to_tracks", "Convert Selected Arcs To Tracks", "Replace each selected arc with straight tracks that follow it to within `max_error` (default 0.025mm), on the same layer, width and net. Returns the new track `ids`.", edits: true,
+cmd!(ARCS_TO_TRACKS, "pcb.tools.convert.convert_selected_arcs_to_tracks", "Convert Selected Arcs To Tracks", "Replace each selected arc with straight tracks that follow it to within `max_error` (default 0.025mm, above zero), on the same layer, width and net. Returns the new track `ids`.", edits: true,
     example: json!({"board": 0, "items": [12], "max_error": "0.025mm"}),
     run: |s, v| {
         let a: A = params("pcb.tools.convert.convert_selected_arcs_to_tracks", v)?;
+        if a.max_error.is_some_and(|l| l.0 <= 0) {
+            return Err(Error::Refused("max_error must be more than 0 (for example \"0.025mm\")".into()));
+        }
         let err = a.max_error.map_or(25_000, |l| l.0).max(1_000);
         let ids = picked(s, a.board, &a.items);
         let arcs: Vec<(Id, Option<pcb::NetId>, pcb::Layer, Arc, i64)> = s.project.boards.get(a.board).map(|b| b.items.iter().filter(|i| ids.contains(&i.id.0)).filter_map(|i| match &i.kind {
@@ -130,7 +133,7 @@ pub(super) fn placed(k: &pcb::Kind, pl: &Placement, flip: Flip, designator: &str
             }
         }
         pcb::Kind::Fill { layer, a, b, angle } => {
-            coppercraft_model::outline::place_fill(a, b, angle, &pl);
+            coppercraft_model::outline::place_fill(a, b, angle, pl);
             *layer = side(*layer);
         }
         pcb::Kind::Region { layer, polygon, .. } => {
@@ -155,14 +158,23 @@ pub(super) fn placed(k: &pcb::Kind, pl: &Placement, flip: Flip, designator: &str
     k
 }
 
-cmd!(EXPLODE, "pcb.tools.convert.explode_component_to_free_primitives", "Explode Component to Free Primitives", "Break the selected components (or `designators`) into free pads, tracks, arcs, regions and texts where they sit, keeping each pad's net. The component itself is removed, so it no longer takes part in the BOM, pick and place or Update PCB; its 3D body is dropped.", edits: true,
+cmd!(EXPLODE, "pcb.tools.convert.explode_component_to_free_primitives", "Explode Component to Free Primitives", "Break the selected components (or `designators`) into free pads, tracks, arcs, regions, pours and texts where they sit, keeping each pad's net. A pour takes the next free `Polygon N` where its name is already in use on the board. The component itself is removed, so it no longer takes part in the BOM, pick and place or Update PCB; its 3D body is dropped.", edits: true,
     example: json!({"board": 0, "designators": ["R1"]}),
     run: |s, v| {
         let a: A = params("pcb.tools.convert.explode_component_to_free_primitives", v)?;
         let ids = picked(s, a.board, &a.items);
         let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let comps: Vec<usize> = match &a.designators {
-            Some(ds) => ds.iter().map(|d| b.components.iter().position(|c| &c.designator == d).ok_or_else(|| Error::Refused(format!("no component {d} on the board")))).collect::<Result<_>>()?,
+            Some(ds) => {
+                let mut comps = vec![];
+                for d in ds {
+                    let k = b.components.iter().position(|c| &c.designator == d).ok_or_else(|| Error::Refused(format!("no component {d} on the board")))?;
+                    if !comps.contains(&k) {
+                        comps.push(k);
+                    }
+                }
+                comps
+            }
             None => (0..b.components.len()).filter(|&k| ids.contains(&b.components[k].id.0)).collect(),
         };
         if comps.is_empty() {
@@ -188,24 +200,46 @@ cmd!(EXPLODE, "pcb.tools.convert.explode_component_to_free_primitives", "Explode
         }
         let mut out = serde_json::Map::new();
         for (d, comp, mut items) in made {
+            let mut moved: Vec<(Id, Id)> = vec![];
             for i in &mut items {
+                let old = i.id;
                 i.id = s.project.new_id();
+                moved.push((old, i.id));
             }
-            // Inner pads removed on the part stay removed on its free pads.
+            // Inner pads removed on the part stay removed on its free pads, and a via or keepout
+            // keeps the records keyed by its footprint item id.
             let b = board_mut(s, a.board)?;
-            let bare: Vec<pcb::Stripped> = items.iter().filter_map(|i| {
+            let mut bare: Vec<pcb::Stripped> = items.iter().filter_map(|i| {
                 let pcb::Kind::Pad(p) = &i.kind else { return None };
                 let layers = b.stripped_layers(comp, Some(&p.name)).to_vec();
                 (!layers.is_empty()).then_some(pcb::Stripped { id: i.id, pad: None, layers })
             }).collect();
-            b.stripped.retain(|x| x.id != comp);
+            for x in &b.stripped {
+                if let Some((_, new)) = moved.iter().find(|(old, _)| *old == x.id) {
+                    bare.push(pcb::Stripped { id: *new, ..x.clone() });
+                }
+            }
+            for k in &mut b.keepout_kinds {
+                if k.owner == pcb::KeepOutOwner::Component(comp) && let Some((_, new)) = moved.iter().find(|(old, _)| *old == k.id) {
+                    (k.id, k.owner) = (*new, pcb::KeepOutOwner::Board);
+                }
+            }
+            b.stripped.retain(|x| x.id != comp && moved.iter().all(|(old, _)| x.id != *old));
             b.stripped.extend(bare);
             out.insert(d, json!(items.iter().map(|i| i.id.0).collect::<Vec<_>>()));
-            board_mut(s, a.board)?.items.extend(items.into_iter().map(Into::into));
+            let b = board_mut(s, a.board)?;
+            for mut i in items {
+                if let pcb::Kind::Pour(p) = &mut i.kind {
+                    let wanted = p.name.clone();
+                    p.name = super::pour::free_name(b, &wanted);
+                }
+                b.items.push(i.into());
+            }
         }
         let b = board_mut(s, a.board)?;
         let gone: Vec<Id> = comps.iter().map(|&k| b.components[k].id).collect();
         b.components.retain(|c| !gone.contains(&c.id));
+        b.prune_keepout_kinds();
         s.selection.retain(|x| !matches!(x, Sel::Board { id, .. } if gone.iter().any(|g| g.0 == *id)));
         Ok(json!({"exploded": out}))
     });
@@ -238,7 +272,9 @@ cmd!(CREATE_UNION, "pcb.tools.convert.create_union_from_selected_objects", "Crea
         let ids = picked(s, a.board, &a.items);
         let id = s.project.new_id();
         let b = board_mut(s, a.board)?;
-        let known: Vec<Id> = ids.iter().filter(|x| b.items.iter().any(|i| i.id.0 == **x) || b.components.iter().any(|c| c.id.0 == **x)).map(|x| Id(*x)).collect();
+        let mut known: Vec<Id> = ids.iter().filter(|x| b.items.iter().any(|i| i.id.0 == **x) || b.components.iter().any(|c| c.id.0 == **x)).map(|x| Id(*x)).collect();
+        known.sort_unstable();
+        known.dedup();
         if known.len() < 2 {
             return Err(Error::Refused("select two or more board objects to make a union".into()));
         }
@@ -349,6 +385,45 @@ mod tests {
         }
         assert_eq!(coppercraft_drc::ratsnest(b).len(), pads, "the free pads stay connected as before");
         assert!(s.run("pcb.tools.convert.explode_component_to_free_primitives", json!({"designators": ["R3"]})).is_err());
+    }
+
+    #[test]
+    fn exploding_a_component_keeps_records_keyed_by_its_item_ids() {
+        use coppercraft_model::geom::{mm, pt};
+        use pcb::{KeptOut, Kind, Layer, Stripped};
+        let mut s = usb_led();
+        let k = s.project.boards[0].components.iter().position(|c| c.designator == "R3").unwrap();
+        let via_id = s.project.new_id();
+        let keep_id = s.project.new_id();
+        let b = &mut s.project.boards[0];
+        let c = &mut *b.components[k];
+        c.footprint.items.push(pcb::Item { id: via_id, origin: None, net: None, kind: Kind::Via(pcb::Via { at: pt(0, 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }) });
+        c.footprint.items.push(pcb::Item { id: keep_id, origin: None, net: None, kind: Kind::Track { layer: Layer::KeepOut, a: pt(0, 0), b: pt(mm(1.0), 0), width: mm(0.2) } });
+        let owner = pcb::KeepOutOwner::Component(c.id);
+        b.stripped.push(Stripped { id: via_id, pad: None, layers: vec![Layer::Copper(1)] });
+        b.keepout_kinds.push(pcb::KeepOutKinds { id: keep_id, kinds: vec![KeptOut::Via], owner });
+        let r = s.run("pcb.tools.convert.explode_component_to_free_primitives", json!({"designators": ["R3"]})).unwrap();
+        let ids: Vec<u64> = r["exploded"]["R3"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap()).collect();
+        let b = &s.project.boards[0];
+        let via = ids.iter().filter_map(|id| b.items.iter().find(|i| i.id.0 == *id)).find(|i| matches!(&i.kind, Kind::Via(_))).unwrap();
+        assert_eq!(b.stripped_layers(via.id, None), [Layer::Copper(1)]);
+        assert!(!b.stripped.iter().any(|x| x.id == via_id), "the old footprint item id is gone");
+        let keep = ids.iter().filter_map(|id| b.items.iter().find(|i| i.id.0 == *id)).find(|i| matches!(&i.kind, Kind::Track { layer: Layer::KeepOut, .. })).unwrap();
+        assert_eq!(b.kept_out(None, keep.id), Some(&[KeptOut::Via][..]));
+        assert!(!b.keepout_kinds.iter().any(|k| k.id == keep_id), "the old keepout item id is gone");
+    }
+
+    #[test]
+    fn exploding_a_component_named_twice_makes_its_primitives_once() {
+        let mut s = usb_led();
+        let b = &s.project.boards[0];
+        let n = b.items.len();
+        let c = b.components.iter().find(|c| c.designator == "R3").unwrap().clone();
+        let r = s.run("pcb.tools.convert.explode_component_to_free_primitives", json!({"board": 0, "designators": ["R3", "R3"]})).unwrap();
+        let b = &s.project.boards[0];
+        assert_eq!(b.items.len(), n + c.footprint.items.len(), "each free primitive once");
+        assert_eq!(r["exploded"]["R3"].as_array().unwrap().len(), c.footprint.items.len());
+        assert!(b.components.iter().all(|x| x.designator != "R3"));
     }
 
     /// Exploding changes what a part is, not what the fab gets: the Gerber shapes stay the same.

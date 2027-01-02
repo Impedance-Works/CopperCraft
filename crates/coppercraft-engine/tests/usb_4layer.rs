@@ -1,6 +1,7 @@
 //! The M4 exit check: examples/usb-4layer builds a 4-layer board (Sig/GND/PWR/Sig) with a USB-C
 //! to MCU pair routed by pcb.route.diff_pair and tuned, and it is ready to order.
 
+use super::support::walk;
 use serde_json::{Value, json};
 
 #[test]
@@ -44,13 +45,4 @@ fn usb_4layer_example_is_ready_and_matched() {
     assert!(text("-PTH.drl").contains("TF.FileFunction,Plated,1,4,PTH"));
     assert!(text("-job.gbrjob").contains("Plated,1,4,PTH,Drill"));
     std::fs::remove_dir_all(&dir).ok();
-}
-
-fn walk(d: &std::path::Path) -> Vec<std::path::PathBuf> {
-    let mut v = vec![];
-    for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
-        let p = e.path();
-        if p.is_dir() { v.extend(walk(&p)) } else { v.push(p) }
-    }
-    v
 }

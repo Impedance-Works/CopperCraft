@@ -15,19 +15,13 @@ use std::path::PathBuf;
 const STEP: i64 = 254_000;
 
 /// An empty folder that is deleted when the test is done.
-struct Folder(PathBuf);
+#[allow(dead_code)]
+struct Folder(PathBuf, tempfile::TempDir);
 
 impl Folder {
     fn new(name: &str) -> Folder {
-        let dir = std::env::temp_dir().join(format!("cc-new-sheet-looks-{}-{name}", std::process::id()));
-        _ = std::fs::remove_dir_all(&dir);
-        Folder(dir)
-    }
-}
-
-impl Drop for Folder {
-    fn drop(&mut self) {
-        _ = std::fs::remove_dir_all(&self.0);
+        let dir = tempfile::Builder::new().prefix(name).tempdir().unwrap();
+        Folder(dir.path().to_path_buf(), dir)
     }
 }
 
@@ -125,7 +119,7 @@ fn graphics_of_a_sheet_keep_their_colours() {
 }
 
 fn component(symbol: Symbol, rotation: f64) -> Component {
-    let shown = |name: &str| ParamText { name: name.into(), at: pt(0, 20 * STEP), size: 10 * STEP, angle: 0.0, justify: Default::default(), show_name: false };
+    let shown = |name: &str| ParamText { name: name.into(), at: pt(0, 20 * STEP), size: 10 * STEP, angle: 0.0, justify: Default::default(), show_name: false, font: None };
     Component {
         designator: "R1".into(),
         part: 1,
@@ -199,6 +193,58 @@ fn objects_keep_colours_of_their_own() {
     assert_eq!(texts(of(&doc, T::SheetSymbol)[0], &["AREACOLOR"]), ["65535"]);
 }
 
+/// Black is a colour of its own, not an absent one, and blankets and masks keep theirs too.
+#[test]
+fn black_and_directive_colours_survive_a_new_export() {
+    let black = Style { color: Some(0), ..Default::default() };
+    let symbol = SheetSymbol { name: "Child".into(), file: "Child.SchDoc".into(), size: pt(100 * STEP, 50 * STEP), ..Default::default() };
+    let blanket = coppercraft_model::sch::Blanket { points: vec![pt(0, 0), pt(100 * STEP, 0), pt(100 * STEP, 100 * STEP)], ..Default::default() };
+    let items = vec![
+        item(Kind::Junction { at: Point::ZERO }, black),
+        item(Kind::NoErc { at: Point::ZERO, violation: None }, black),
+        // Clear of the blanket: on its edge it would be the blanket's own.
+        item(Kind::ParameterSet(ParameterSet { at: pt(300 * STEP, 300 * STEP), ..Default::default() }), black),
+        item(Kind::BusEntry { a: Point::ZERO, b: pt(STEP, STEP) }, black),
+        item(Kind::SheetSymbol(symbol), Style { color: Some(0), fill: Some(0), ..Default::default() }),
+        item(Kind::Blanket(blanket), Style { color: Some(INK), fill: Some(0), dash: Dash::Dotted, ..Default::default() }),
+        item(Kind::CompileMask { a: Point::ZERO, b: pt(STEP, STEP) }, Style { color: Some(INK), fill: Some(0), ..Default::default() }),
+    ];
+    let mut s = sheet(items);
+    s.frame.sheet_color = Some(0);
+    let (doc, back) = written("blacks", s);
+    let get = |r: &Record, k: &str| r.get_i64(k);
+    let one = |t: T| of(&doc, t)[0];
+    assert_eq!(get(&doc.objects()[0], "AREACOLOR"), Some(0));
+    assert_eq!(get(one(T::Junction), "COLOR"), Some(0));
+    assert_eq!(get(one(T::NoErc), "COLOR"), Some(0));
+    assert_eq!(get(one(T::WarningSign), "COLOR"), Some(0));
+    assert_eq!(get(one(T::BusEntry), "COLOR"), Some(0));
+    assert_eq!((get(one(T::SheetSymbol), "COLOR"), get(one(T::SheetSymbol), "AREACOLOR")), (Some(0), Some(0)));
+    let ink = INK_ALTIUM.parse::<i64>().unwrap();
+    assert_eq!((get(one(T::Blanket), "COLOR"), get(one(T::Blanket), "AREACOLOR"), get(one(T::Blanket), "LINESTYLE")), (Some(ink), Some(0), Some(2)));
+    assert_eq!((get(one(T::CompileMask), "COLOR"), get(one(T::CompileMask), "AREACOLOR"), one(T::CompileMask).get_bool("ISSOLID")), (Some(ink), Some(0), Some(true)));
+    assert_eq!(back.frame.sheet_color, Some(0));
+    let style = |is: fn(&Kind) -> bool| back.items.iter().find(|i| is(&i.kind)).unwrap().style;
+    for is in [|k: &Kind| matches!(k, Kind::Junction { .. }), |k: &Kind| matches!(k, Kind::NoErc { .. }), |k: &Kind| matches!(k, Kind::ParameterSet(_)), |k: &Kind| matches!(k, Kind::BusEntry { .. })] {
+        assert_eq!(style(is).color, Some(0));
+    }
+    let of_symbol = style(|k| matches!(k, Kind::SheetSymbol(_)));
+    assert_eq!((of_symbol.color, of_symbol.fill), (Some(0), Some(0)));
+    let of_blanket = style(|k| matches!(k, Kind::Blanket(_)));
+    assert_eq!((of_blanket.color, of_blanket.fill, of_blanket.dash), (Some(INK), Some(0), Dash::Dotted));
+    let of_mask = style(|k| matches!(k, Kind::CompileMask { .. }));
+    assert_eq!((of_mask.color, of_mask.fill), (Some(INK), Some(0)));
+}
+
+/// A blanket drawn here, with no looks of its own, is dashed and filled as Altium draws a new one.
+#[test]
+fn a_plain_blanket_is_written_dashed_and_filled() {
+    let blanket = coppercraft_model::sch::Blanket { points: vec![pt(0, 0), pt(100 * STEP, 0), pt(100 * STEP, 100 * STEP)], ..Default::default() };
+    let (doc, _) = written("plain-blanket", sheet(vec![plain(Kind::Blanket(blanket))]));
+    let r = of(&doc, T::Blanket)[0];
+    assert_eq!((r.get_i64("LINESTYLE"), r.get_bool("ISSOLID")), (Some(1), Some(true)));
+}
+
 /// The system font is the first one, which everything without a font of its own uses.
 #[test]
 fn the_first_font_is_the_system_font() {
@@ -206,6 +252,25 @@ fn the_first_font_is_the_system_font() {
     let (doc, back) = written("system", Sheet { system_font: system_font.clone(), ..sheet(vec![]) });
     assert_eq!(texts(&doc.objects()[0], &["SYSTEMFONT", "FONTNAME1", "SIZE1", "BOLD1"]), ["1", "Arial", "12", "T"]);
     assert_eq!(back.system_font, system_font);
+}
+
+/// A text or pin with no face of its own is written in the sheet's system face, and a part's
+/// designator or comment in the face chosen for it.
+#[test]
+fn part_texts_and_pins_use_the_sheet_system_font_unless_chosen() {
+    let arial = TextFont::TrueType { family: "Arial".into(), bold: false, italic: false };
+    let pin = Pin { number: "1".into(), name: "A".into(), at: Point::ZERO, length: 10 * STEP, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 5 * STEP, name_size: 6 * STEP, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None };
+    let mut c = component(Symbol { pins: vec![pin], ..Default::default() }, 0.0);
+    let bold = TextFont::TrueType { family: "Arial".into(), bold: true, italic: false };
+    coppercraft_model::part_text::set(&mut c, coppercraft_model::part_text::DESIGNATOR_TEXT, &coppercraft_model::part_text::PartText { font: bold, ..Default::default() });
+    let (doc, _) = written("part-fonts", Sheet { system_font: Font { size: 10 * STEP, face: arial }, ..sheet(vec![plain(Kind::Component(c))]) });
+    let value = of(&doc, T::Parameter).into_iter().find(|r| r.get_str("NAME").as_deref() == Some("Value")).unwrap();
+    assert_eq!(font(&doc, value, "FONTID")[..2].join(" "), "Arial 10");
+    let designator = of(&doc, T::Designator)[0];
+    let id = designator.get_str("FONTID").unwrap();
+    assert_eq!(font(&doc, designator, "FONTID")[..2].join(" "), "Arial 10");
+    assert_eq!(doc.objects()[0].get_bool(&format!("BOLD{id}")), Some(true));
+    assert_eq!([font(&doc, of(&doc, T::Pin)[0], "DESIGNATOR_CUSTOMFONTID")[..2].join(" "), font(&doc, of(&doc, T::Pin)[0], "NAME_CUSTOMFONTID")[..2].join(" ")], ["Arial 5", "Arial 6"]);
 }
 
 #[test]
@@ -225,6 +290,75 @@ fn a_standard_paper_size_is_named() {
     assert_eq!(head("zoned", zoned), ["T", "no SHEETSTYLE", "no WORKSPACEORIENTATION"]);
 }
 
+/// The templates Altium reads from its border flags survive a new export, with or without the
+/// border lines.
+#[test]
+fn sheet_templates_survive_a_new_export() {
+    for (template, hide_border) in [("Standard", false), ("Standard", true), ("Edge Border", false), ("None", false)] {
+        let mut s = sheet(vec![]);
+        s.template = template.into();
+        s.frame.hide_border = hide_border;
+        let (doc, back) = written("templates", s);
+        assert_eq!((back.template.as_str(), back.frame.hide_border), (template, hide_border));
+        let h = &doc.objects()[0];
+        assert_eq!(h.get_bool("BORDERON").unwrap_or(false), template != "None" && !hide_border);
+        assert_eq!(h.get_bool("TITLEBLOCKON").unwrap_or(false), template == "Standard");
+    }
+}
+
+/// Shown part texts and pins keep their own fonts in a new sheet, and read back the same.
+#[test]
+fn part_text_and_pin_fonts_are_written_to_new_sheets() {
+    let sans = TextFont::TrueType { family: "Arial".into(), bold: true, italic: false };
+    let mono = TextFont::TrueType { family: "JetBrains Mono".into(), bold: false, italic: true };
+    let pin = Pin {
+        number: "1".into(), name: "A".into(), at: Point::ZERO, length: 10 * STEP, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false,
+        part: 0, number_size: 5 * STEP, name_size: 6 * STEP, name_font: Some(sans.clone()), number_font: Some(mono.clone()), hidden_net: None, no_connect: false, own_name: None,
+    };
+    let mut c = component(Symbol { pins: vec![pin], ..Default::default() }, 0.0);
+    if let Some(shown) = &mut c.shown {
+        shown[0].font = Some(sans.clone());
+        shown[1].font = Some(mono.clone());
+    }
+    let (doc, back) = written("part-fonts", sheet(vec![plain(Kind::Component(c))]));
+    let designator = of(&doc, T::Designator)[0];
+    assert_eq!(font(&doc, designator, "FONTID")[..2].join(" "), "Arial 10");
+    let value = of(&doc, T::Parameter).into_iter().find(|r| r.get_str("NAME").as_deref() == Some("Value")).unwrap();
+    assert_eq!(font(&doc, value, "FONTID")[..2].join(" "), "Courier New 10");
+    let pin = of(&doc, T::Pin)[0];
+    assert_eq!(font(&doc, pin, "DESIGNATOR_CUSTOMFONTID")[..2].join(" "), "Courier New 5");
+    assert_eq!(font(&doc, pin, "NAME_CUSTOMFONTID")[..2].join(" "), "Arial 6");
+    let Kind::Component(c) = &back.items[0].kind else { panic!("not a part") };
+    let shown = c.shown.as_ref().unwrap();
+    assert_eq!((&shown[0].font, &shown[1].font), (&Some(sans.clone()), &Some(mono.clone())));
+    assert_eq!((&c.symbol.pins[0].name_font, &c.symbol.pins[0].number_font), (&Some(sans), &Some(mono)));
+}
+
+/// A shown text and a pin that name no font draw in the sheet's system font, so they are written
+/// in it, and read back drawing the same.
+#[test]
+fn part_texts_and_pins_with_no_font_are_written_in_the_system_font() {
+    let arial = TextFont::TrueType { family: "Arial".into(), bold: false, italic: false };
+    let pin = Pin {
+        number: "1".into(), name: "A".into(), at: Point::ZERO, length: 10 * STEP, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false,
+        part: 0, number_size: 5 * STEP, name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None,
+    };
+    let c = component(Symbol { pins: vec![pin], ..Default::default() }, 0.0);
+    let mut s = sheet(vec![plain(Kind::Component(c))]);
+    s.system_font = coppercraft_model::sch::Font { size: 10 * STEP, face: arial.clone() };
+    let system = s.system_font.clone();
+    let (doc, back) = written("system-face", s);
+    let value = of(&doc, T::Parameter).into_iter().find(|r| r.get_str("NAME").as_deref() == Some("Value")).unwrap();
+    assert_eq!(font(&doc, value, "FONTID")[..2].join(" "), "Arial 10");
+    assert_eq!(font(&doc, of(&doc, T::Pin)[0], "DESIGNATOR_CUSTOMFONTID")[..2].join(" "), "Arial 5");
+    let Kind::Component(c) = &back.items[0].kind else { panic!("not a part") };
+    for text in c.shown.iter().flatten() {
+        assert_eq!(coppercraft_model::params::param_font(text, &back.system_font.face), arial, "{}", text.name);
+    }
+    assert_eq!(c.symbol.pins[0].number_face(&system), &arial);
+    assert_eq!(c.symbol.pins[0].name_face(&system), &arial);
+}
+
 /// Appended to a sheet that is there, every font number is that sheet's own.
 #[test]
 fn an_object_added_to_a_sheet_names_the_fonts_of_that_sheet() {
@@ -234,7 +368,7 @@ fn an_object_added_to_a_sheet_names_the_fonts_of_that_sheet() {
     let mut p = import(&dir.0.join("in/P.PrjPcb")).unwrap().project;
     let arial = |size: i64| Font { size: size * 254_000, face: TextFont::TrueType { family: "Arial".into(), bold: false, italic: false } };
     let symbol = SheetSymbol { name: "Child".into(), file: "Child.SchDoc".into(), at: pt(100 * STEP, 500 * STEP), size: pt(100 * STEP, 50 * STEP), entries: vec![SheetEntry { name: "OUT".into(), offset: 10 * STEP, font: arial(9), ..Default::default() }], name_font: arial(11), file_font: arial(13) };
-    let pin = Pin { number: "1".into(), name: "A".into(), at: Point::ZERO, length: 10 * STEP, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 5 * STEP, name_size: 6 * STEP, hidden_net: None, no_connect: false, own_name: None };
+    let pin = Pin { number: "1".into(), name: "A".into(), at: Point::ZERO, length: 10 * STEP, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 5 * STEP, name_size: 6 * STEP, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None };
     for (id, kind) in [Kind::SheetSymbol(symbol), Kind::Component(component(Symbol { pins: vec![pin], ..Default::default() }, 0.0))].into_iter().enumerate() {
         p.sheets[0].items.push(Item { id: Id(1 << 40 | id as u64), ..plain(kind) }.into());
     }

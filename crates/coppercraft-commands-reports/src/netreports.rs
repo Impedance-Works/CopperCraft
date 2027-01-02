@@ -183,9 +183,10 @@ cmd!(CONNECTIVITY, "reports.net_connectivity", "Net Connectivity", "What every s
         let nl = coppercraft_connect::netlist(&s.project);
         let mut on: BTreeMap<&str, (BTreeSet<usize>, BTreeSet<String>)> = BTreeMap::new();
         for ((sheet, id), net) in &nl.items {
-            let Some(sh) = s.project.sheets.get(*sheet) else { continue };
+            let drawn = nl.drawn.get(*sheet).copied().unwrap_or(*sheet);
+            let Some(sh) = s.project.sheets.get(drawn) else { continue };
             let e = on.entry(net).or_default();
-            e.0.insert(*sheet);
+            e.0.insert(drawn);
             let named = sh.items.iter().find(|i| i.id == *id).and_then(|i| match &i.kind {
                 sch::Kind::NetLabel(l) => Some(format!("net label {}", l.text)),
                 sch::Kind::PowerPort(p) => Some(format!("power port {}", p.net)),
@@ -253,5 +254,24 @@ mod tests {
         assert!(s.run("reports.measure_selected_objects", json!({})).is_err());
         assert_eq!(s.run("reports.report_single_pin_nets", json!({})).unwrap()["count"], 0);
         assert_eq!(s.run("reports.report_project_statistics", json!({})).unwrap()["boards"], 1);
+    }
+
+    #[test]
+    fn connectivity_keeps_the_drawn_sheet_and_label_on_repeated_channels() {
+        let mut s = coppercraft_engine::session();
+        s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Child"})).unwrap();
+        let part = s.run("sch.place.part", json!({"sheet": 1, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        let pin = &part["pins"][0]["at"];
+        let (x, y) = (pin["x"].as_i64().unwrap(), pin["y"].as_i64().unwrap());
+        s.run("sch.place.wire", json!({"sheet": 1, "points": [[x, y], [x - 25400 * 500, y]]})).unwrap();
+        s.run("sch.place.net_label", json!({"sheet": 1, "at": [x - 25400 * 200, y], "text": "MID"})).unwrap();
+        s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["4000mil", "5000mil"], "name": "Repeat(Ch, 1, 2)", "file": "Child", "entries": []})).unwrap();
+        s.run("sch.set_net_scope", json!({"scope": "Hierarchical"})).unwrap();
+        let r = s.run("reports.net_connectivity", json!({"net": "MID.2"})).unwrap();
+        assert_eq!(r["count"], 1, "{r:#}");
+        assert_eq!(r["nets"][0]["sheets"], json!(["Child"]), "{r:#}");
+        assert_eq!(r["nets"][0]["named_by"], json!(["net label MID"]), "{r:#}");
+        assert!(!r["nets"][0]["pins"].as_array().unwrap().is_empty());
     }
 }

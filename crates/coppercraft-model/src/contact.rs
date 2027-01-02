@@ -9,7 +9,7 @@
 
 use crate::sch::{HarnessConnector, HarnessEntry, Item, Kind, Port, Sheet, SheetEntry, SheetSymbol, Side};
 use coppercraft_geom::{Point, Rect, RectGrid, distance_to_segment, pt};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// How far apart two things on one spot can be (0.02 mil, the rounding of Altium's coordinates).
 pub const ROUNDING: f64 = 508.0;
@@ -28,6 +28,29 @@ pub fn entry_point(ss: &SheetSymbol, e: &SheetEntry) -> Point {
 /// The two ends where a port connects.
 pub fn port_ends(p: &Port) -> [Point; 2] {
     if p.vertical { [p.at, pt(p.at.x, p.at.y + p.width)] } else { [p.at, pt(p.at.x + p.width, p.at.y)] }
+}
+
+/// The end of each port on `sheet` a wire, bus or signal harness meets, when only one end is met, by item
+/// id: `true` for its `at` end and `false` for its far end. A port with a line on neither end, or
+/// on both, is left out.
+pub fn port_wire_ends(sheet: &Sheet) -> HashMap<crate::Id, bool> {
+    let wires: Vec<((), &[Point])> = sheet.items.iter().filter_map(|i| match &i.kind {
+        Kind::Wire { points, .. } | Kind::Bus { points, .. } | Kind::SignalHarness { points, .. } => Some(((), points.as_slice())),
+        _ => None,
+    }).collect();
+    if wires.is_empty() {
+        return HashMap::new();
+    }
+    let lines = Lines::new(wires);
+    sheet.items.iter().filter_map(|i| {
+        let Kind::Port(p) = &i.kind else { return None };
+        let [a, b] = port_ends(p);
+        match (lines.hit(a), lines.hit(b)) {
+            (true, false) => Some((i.id, true)),
+            (false, true) => Some((i.id, false)),
+            _ => None,
+        }
+    }).collect()
 }
 
 /// The side of a harness connector its entries are on: opposite its exit.
@@ -60,10 +83,11 @@ pub fn on_edge(at: Point, size: Point, side: Side, offset: i64) -> Point {
     }
 }
 
-/// Where on a sheet `item` connects, other than along a wire or bus.
-pub fn terminals(item: &Item) -> Vec<Point> {
+/// Where on a sheet `item` connects, other than along a wire or bus. `imported` is the sheet's
+/// [`Sheet::is_imported`].
+pub fn terminals(item: &Item, imported: bool) -> Vec<Point> {
     match &item.kind {
-        Kind::Component(c) => c.symbol.pins.iter().filter(|p| (p.part == 0 || p.part == c.part) && (!p.hidden || p.power_net().is_some())).map(|p| c.placement.apply(p.hot())).collect(),
+        Kind::Component(c) => c.symbol.pins.iter().filter(|p| (p.part == 0 || p.part == c.part) && (!p.hidden || p.power_net_on(imported).is_some())).map(|p| c.placement.apply(p.hot())).collect(),
         Kind::HarnessConnector(c) => c.entries.iter().map(|e| harness_entry_point(c, e)).collect(),
         Kind::SheetSymbol(s) => s.entries.iter().map(|e| entry_point(s, e)).collect(),
         Kind::Port(p) => port_ends(p).to_vec(),
@@ -278,6 +302,27 @@ impl<T: Copy + PartialEq> Contacts<T> {
     }
 }
 
+/// The line each net label on a bare pin gets under its name: a label whose connection
+/// point is a pin end with no wire on it gets a line along its text, so the name reads
+/// as belonging to that pin. Labels justified by their middle or top get none.
+pub fn bare_pin_lines(sheet: &Sheet) -> HashMap<crate::Id, [Point; 2]> {
+    let wires = Lines::new(sheet.items.iter().filter_map(|i| match &i.kind {
+        Kind::Wire { points, .. } => Some(((), points.as_slice())),
+        _ => None,
+    }));
+    let imported = sheet.is_imported();
+    let mut pins = HashSet::new();
+    for item in &sheet.items {
+        if matches!(item.kind, Kind::Component(_)) {
+            pins.extend(terminals(item, imported));
+        }
+    }
+    sheet.items.iter().filter_map(|item| match &item.kind {
+        Kind::NetLabel(l) if pins.contains(&l.at) && !wires.hit(l.at) => l.underline().map(|line| (item.id, line)),
+        _ => None,
+    }).collect()
+}
+
 /// Where junction dots go on a sheet without anyone placing them: a point where three or more
 /// connections meet (a wire end on the side of another wire, three wires at a corner, a wire
 /// crossing the end of a pin). Drawn from the geometry, so they appear and vanish as wires are added and
@@ -288,6 +333,7 @@ pub fn junction_points(sheet: &Sheet) -> Vec<Point> {
     // What can carry a dot: (where, whose, a wire's end, a wire's corner).
     let mut spots: Vec<(Point, usize, Part)> = vec![];
     let mut pins: HashMap<Point, usize> = HashMap::new();
+    let imported = sheet.is_imported();
     for item in &sheet.items {
         let me = wires.len() + points.len();
         if let Kind::Wire { points: line, .. } = &item.kind {
@@ -297,7 +343,7 @@ pub fn junction_points(sheet: &Sheet) -> Vec<Point> {
         }
         let note = matches!(item.kind, Kind::NetLabel(_) | Kind::ParameterSet(_));
         let pin = matches!(item.kind, Kind::Component(_));
-        for (k, at) in terminals(item).into_iter().enumerate() {
+        for (k, at) in terminals(item, imported).into_iter().enumerate() {
             points.push((me + k, at, note));
             if pin {
                 *pins.entry(at).or_default() += 1;

@@ -66,10 +66,13 @@ pub(crate) fn net_id(b: &mut pcb::Board, name: Option<String>) -> Option<pcb::Ne
     }))
 }
 
-pub(crate) fn push(s: &mut Session, board: usize, net: Option<String>, kind: pcb::Kind) -> Result<Value> {
+pub(crate) fn push(s: &mut Session, board: usize, net: Option<String>, mut kind: pcb::Kind) -> Result<Value> {
     let id = s.project.new_id();
     let b = board_mut(s, board)?;
     let net = net_id(b, net);
+    if let pcb::Kind::Pad(p) = &mut kind {
+        p.net = net;
+    }
     b.items.push(pcb::Item { id, origin: None, net, kind }.into());
     Ok(json!({"id": id.0}))
 }
@@ -202,13 +205,7 @@ cmd!(PCB_PLACE_HOLE, "pcb.place.hole", "Mounting Hole", "Place a mounting hole. 
             name: "MH".into(), at: a.at.pt(), angle: 0.0, layer: pcb::Layer::MultiLayer, shape: pcb::PadShape::Round, size: pt(pad, pad),
             bottom: None, mid: None, expansion: Default::default(), hole: Some(pcb::Hole { diameter: d, slot: None, plated: a.plated }), net: None,
         });
-        let out = push(s, a.board, a.net, kind)?;
-        // Keep the pad's own net in step with the item's.
-        let b = board_mut(s, a.board)?;
-        if let Some(it) = b.items.last_mut().map(|it| &mut **it) && let pcb::Kind::Pad(p) = &mut it.kind {
-            p.net = it.net;
-        }
-        Ok(out)
+        push(s, a.board, a.net, kind)
     });
 
 // ---- text
@@ -216,6 +213,42 @@ cmd!(PCB_PLACE_HOLE, "pcb.place.hole", "Mounting Hole", "Place a mounting hole. 
 /// 15% of the height, and never under 0.15 mm (the thinnest line fabs promise to print).
 pub(super) fn default_stroke(height: Coord) -> Coord {
     (height * 3 / 20).max(mm(0.15))
+}
+
+/// What a new board text is made of.
+struct NewText {
+    at: Point,
+    text: String,
+    height: Coord,
+    width: Option<Coord>,
+    stroke: Coord,
+    layer: pcb::Layer,
+    rotation: f64,
+    mirror: bool,
+    font: pcb::TextFont,
+}
+
+/// A new board text: mirrored text grows left from its anchor, so its anchor moves by the text's
+/// width to keep `at` the lower left corner as seen from the top; a width equal to the height is
+/// left out.
+fn text_item(values: &coppercraft_model::frame::Fields, t: NewText) -> pcb::Text {
+    let angle = t.rotation.rem_euclid(360.0);
+    let glyph = t.width.unwrap_or(t.height);
+    let measured = text_width(&values.fill_board(&values.fill_dots(&t.text, false)), &t.font, t.height, glyph);
+    let at = if t.mirror { t.at + pt(measured, 0).rotated(angle) } else { t.at };
+    pcb::Text { layer: t.layer, at, text: t.text, height: t.height, width: t.width.filter(|w| *w != t.height), stroke: t.stroke, angle, mirror: t.mirror, font: t.font, text_box: None }
+}
+
+/// The text `pcb.place.text` places for `text` on `layer` at `at`, with the default stroke and the
+/// board's default font. The app's String tool draws this item as its preview, so the preview and
+/// the placed text are the same. None when `layer` takes no text (an internal plane, keepout or
+/// multi-layer).
+pub fn board_text_at(s: &Session, board: usize, at: Point, text: &str, height: Coord, layer: pcb::Layer, rotation: f64) -> Option<pcb::Text> {
+    let b = s.project.boards.get(board)?;
+    let below = text_side(b, layer).ok()?;
+    let font = b.options.as_ref().map(|o| o.text_font.clone()).unwrap_or_default();
+    let values = coppercraft_model::frame::Fields::of_board(&s.project, board);
+    Some(text_item(&values, NewText { at, text: text.into(), height, width: None, stroke: default_stroke(height), layer, rotation, mirror: below, font }))
 }
 
 /// The font a text command asks for: `font` is `"stroke"` or a bundled TrueType family
@@ -285,7 +318,7 @@ pub(crate) fn text_width(text: &str, font: &pcb::TextFont, height: Coord, width:
     }
 }
 
-cmd!(PCB_PLACE_TEXT, "pcb.place.text", "String", "Place text on the board: on silkscreen (`top_silk`, the default, or `bottom_silk`), a mechanical layer (`mechanical1`), copper (`top`, `bottom`), or a mask or paste layer. `at` is the text's lower left corner as seen from the top; bottom-side text is mirrored so it reads from below and still starts at `at`. `height` is the letter height, and `width` (default the height) how wide each letter is, for condensed or stretched text. `font` is `stroke` (single-line, the default unless the board's options set another) or a TrueType family (`Inter`, `JetBrains Mono`) with optional `bold` and `italic`; TrueType height is the whole letter cell, descenders included. The text can show values that follow the design: `{Board}`, `{Rev}`, `{Date}`, `{Layers}`, `{BoardX}`..., as pcb.panel.auto lists them, and project parameters by name.", edits: true,
+cmd!(PCB_PLACE_TEXT, "pcb.place.text", "String", "Place text on the board: on silkscreen (`top_silk`, the default, or `bottom_silk`), a mechanical layer (`mechanical1`), copper (`top`, `bottom`), or a mask or paste layer. `at` is the text's lower left corner as seen from the top; bottom-side text is mirrored so it reads from below and still starts at `at`. `height` is the letter height, `width` (default the height) how wide each letter is, for condensed or stretched text, and `stroke` must be above zero. `font` is `stroke` (single-line, the default unless the board's options set another) or a TrueType family (`Inter`, `JetBrains Mono`) with optional `bold` and `italic`; TrueType height is the whole letter cell, descenders included. The text can show values that follow the design: `{Board}`, `{Rev}`, `{Date}`, `{Layers}`, `{BoardX}`..., as pcb.panel.auto lists them, and project parameters by name.", edits: true,
     example: json!({"board": 0, "at": ["2mm", "2mm"], "text": "REV A", "layer": "top_silk", "height": "1mm", "rotation": 0, "font": "Inter", "bold": true}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -304,21 +337,18 @@ cmd!(PCB_PLACE_TEXT, "pcb.place.text", "String", "Place text on the board: on si
         if a.width.is_some_and(|w| w.0 <= 0) {
             return Err(Error::Refused("text `width` must be more than 0, such as \"1mm\"".into()));
         }
-        let glyph = a.width.map_or(height, |w| w.0);
         let mirror = a.mirror.unwrap_or(below);
         let stroke = a.stroke.map_or(default_stroke(height), |w| w.0);
-        // Mirrored text grows left from its anchor; shift the anchor so `at` stays the lower left
-        // corner as seen from the top, like unmirrored text.
-        let angle = a.rotation.rem_euclid(360.0);
+        if stroke <= 0 {
+            return Err(Error::Refused("text `stroke` must be more than 0, e.g. \"0.15mm\"".into()));
+        }
         let base = b.options.as_ref().map(|o| o.text_font.clone()).unwrap_or_default();
         let font = font_arg(&base, a.font.as_deref(), a.bold, a.italic)?;
         // A value shows as what it stands for now.
         let values = coppercraft_model::frame::Fields::of_board(&s.project, a.board);
         super::strip_text::check(&s.project, &values, &a.text)?;
-        let width = text_width(&values.fill_board(&values.fill_dots(&a.text, false)), &font, height, glyph);
-        let at = if mirror { a.at.pt() + pt(width, 0).rotated(angle) } else { a.at.pt() };
-        let width = a.width.map(|w| w.0).filter(|w| *w != height);
-        push(s, a.board, None, pcb::Kind::Text(pcb::Text { layer: l, at, text: a.text, height, width, stroke, angle, mirror, font, text_box: None }))
+        let width = a.width.map(|w| w.0);
+        push(s, a.board, None, pcb::Kind::Text(text_item(&values, NewText { at: a.at.pt(), text: a.text, height, width, stroke, layer: l, rotation: a.rotation, mirror, font })))
     });
 
 cmd!(PCB_SET_TEXT, "pcb.set_text", "Edit String", "Change a free board text item (by `id`): its text (with values such as `{Rev}`, as pcb.place.text), height, width, layer, rotation, position, or `font` (`stroke` or a TrueType family, with `bold` and `italic`).", edits: true,
@@ -422,19 +452,14 @@ cmd!(PCB_PLACE_KEEPOUT, "pcb.place.keepout", "Keepout", "Mark an area where no c
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, a: Option<P>, b: Option<P>, #[serde(default)] points: Vec<P>, layer: Option<LayerArg> }
         let a: A = params("pcb.place.keepout", v)?;
-        let ring: Vec<Point> = match (a.a, a.b) {
+        let ring = match (a.a, a.b) {
             (Some(p), Some(q)) => {
                 let r = Rect::new(p.pt(), q.pt());
                 Polygon::rect(r).outline
             }
             _ => a.points.iter().map(|p| p.pt()).collect(),
         };
-        if ring.len() < 3 || coppercraft_model::geom::ring_area(&ring).abs() < 1.0 {
-            return Err(Error::Refused("a keepout needs an area: give corners `a` and `b`, or three or more `points`".into()));
-        }
-        if self_intersection(&ring).is_some() {
-            return Err(Error::Refused("the keepout's sides cross: reorder the points".into()));
-        }
+        let ring = super::areas::clean_ring(ring, "keepout", "give corners `a` and `b`, or three or more `points`")?;
         let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let l = layer(b, a.layer.as_ref().unwrap_or(&LayerArg::S("all".into())))?;
         if !matches!(l, pcb::Layer::Copper(_) | pcb::Layer::KeepOut) {
@@ -651,7 +676,9 @@ mod tests {
         assert!(get("NPTH.drl").contains("X3.5Y3.5") && get("PTH.drl").contains("X26.5Y3.5"));
         assert!(get("B_Silkscreen.gbr").matches("D01").count() > 10);
         assert!(get("B_Cu.gbr").contains("G36"));
-        // A non-plated hole is not copper, so a track near it on no net is not a short.
+        // A non-plated hole is not copper, so a track crossing it on no net is not a short.
+        s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["2mm", "3.5mm"], ["5mm", "3.5mm"]], "width": "0.2mm"})).unwrap();
+        let b = &s.project.boards[0];
         assert_eq!(coppercraft_drc::check(b).iter().filter(|v| v.kind == coppercraft_drc::Kind::Short).count(), 0);
     }
 

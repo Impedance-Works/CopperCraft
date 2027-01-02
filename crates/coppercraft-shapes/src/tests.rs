@@ -28,7 +28,8 @@ fn to_edge(ring: &[Point], p: Point) -> f64 {
 fn rounded_corners_err_on_the_side_each_user_picked() {
     let (size, r) = (pt(1_000_000, 600_000), 150_000);
     // Points on the true corner arc, a hair inside or outside of it.
-    let arc = |r: i64| (0..=90).map(move |a| Point::polar(pt(350_000, 150_000), r, f64::from(a)));
+    let corner = pt(350_000, 150_000);
+    let arc = |r: i64| (0..=90).map(move |a| Point::polar(corner, r, f64::from(a)));
     let inside = rounded_rect(Point::ZERO, size.x, size.y, r, 0.0, Corners::Inside(6));
     let outside = rounded_rect(Point::ZERO, size.x, size.y, r, 0.0, Corners::Outside(8));
     assert!(arc(r + 2).all(|p| !ring_contains(&inside, p)), "a chord never leaves the pad");
@@ -36,7 +37,7 @@ fn rounded_corners_err_on_the_side_each_user_picked() {
     // The most each is wrong by, as [`Corners`] says.
     let worst = |ring: &[Point]| arc(r).map(|p| to_edge(ring, p)).fold(0.0, f64::max);
     assert!(worst(&inside) < 0.0087 * r as f64);
-    let tips = outside.iter().map(|p| p.distance(pt(350_000, 150_000)) - r as f64).filter(|d| *d < 10_000.0).fold(0.0, f64::max);
+    let tips = outside.iter().filter(|p| p.x >= corner.x && p.y >= corner.y).map(|p| p.distance(corner) - r as f64).fold(0.0, f64::max);
     assert!(tips < 0.0049 * r as f64, "{tips}");
 }
 
@@ -45,7 +46,9 @@ fn a_pad_as_a_ring_matches_its_line() {
     let size = pt(1_400_000, 600_000);
     let Some(PadOutline::Line(a, b, width)) = pad_outline(pt(5, 7), 30.0, PadShape::Round, size, Corners::Inside(8)) else { panic!("an oval is a line") };
     assert_eq!(width, 600_000);
-    for p in pad_ring(pt(5, 7), 30.0, PadShape::Round, size, Corners::Inside(8)) {
+    let ring = pad_ring(pt(5, 7), 30.0, PadShape::Round, size, Corners::Inside(8));
+    assert!(!ring.is_empty(), "a round pad has an outline");
+    for p in ring {
         assert!((distance_to_segment(p, a, b) - 300_000.0).abs() < 2.0);
     }
     assert!(pad_outline(Point::ZERO, 0.0, PadShape::Rect, pt(0, 5), Corners::Inside(8)).is_none());
@@ -275,4 +278,25 @@ fn the_list_has_drawn_objects_by_role_and_gives_only_the_layers_asked_for() {
         assert_eq!(pieces(&b, |x| x == l), all.iter().copied().filter(|p| p.2 == l).collect::<Vec<_>>(), "layer {l}");
     }
     assert!(pieces(&b, |_| false).is_empty());
+}
+
+/// The table of advance widths in the model is what the bundled font files say.
+#[test]
+fn the_models_font_widths_are_those_of_the_bundled_fonts() {
+    use coppercraft_model::sch::{LabelPlace, label_rect_font};
+    for family in crate::ttf::FAMILIES {
+        for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
+            let file = crate::ttf::face(family, bold, italic);
+            let face = ttf_parser::Face::parse(file.data, 0).expect("bundled font");
+            let cell = i64::from(face.ascender()) - i64::from(face.descender());
+            let font = TextFont::TrueType { family: family.into(), bold, italic };
+            for c in ' '..='~' {
+                let Some(wide) = face.glyph_index(c).and_then(|g| face.glyph_hor_advance(g)) else { continue };
+                // At the height of the cell, a width is in the font's own units.
+                let place = LabelPlace { text: c.into(), at: Point::ZERO, anchor: (0.0, 0.0), size: cell, angle: 0.0, flipped: true };
+                let r = label_rect_font(&font, &place);
+                assert_eq!(r.max.x - r.min.x, i64::from(wide), "{family} bold {bold} italic {italic} {c:?}");
+            }
+        }
+    }
 }

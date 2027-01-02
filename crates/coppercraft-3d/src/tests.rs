@@ -328,7 +328,7 @@ fn limits_fall_back_to_generated_bodies_and_say_so() {
     let full = build(&board, &models);
     let drawn: usize = full.pieces.iter().map(|p| p.mesh.triangles.len()).sum();
     let parts = board.components.len();
-    let mut cache = BodyCache::limited(Limits { bytes: usize::MAX, triangles: drawn - 3 * models.0.triangles.len() });
+    let mut cache = BodyCache { limits: Some(Limits { bytes: usize::MAX, triangles: drawn - 3 * models.0.triangles.len() }), ..BodyCache::default() };
     let b = build_cached(&board, &models, &mut cache);
     assert!(b.capped >= 3 && b.capped < parts, "{} of {parts} capped", b.capped);
     assert_eq!(b.missing, 0);
@@ -340,6 +340,24 @@ fn limits_fall_back_to_generated_bodies_and_say_so() {
     cache.retry();
     let again = build_cached(&board, &models, &mut cache);
     assert_eq!((again.missing, again.capped), (0, 0));
+}
+
+#[test]
+fn a_part_capped_by_the_view_limits_returns_to_its_model_when_the_board_fits() {
+    let mut board = usb_board();
+    with_models(&mut board);
+    let models = BoxModels::new();
+    let full = build(&board, &models);
+    let drawn: usize = full.pieces.iter().map(|p| p.mesh.triangles.len()).sum();
+    let mut cache = BodyCache { limits: Some(Limits { bytes: usize::MAX, triangles: drawn - 3 * models.0.triangles.len() }), ..BodyCache::default() };
+    let capped = build_cached(&board, &models, &mut cache);
+    assert!(capped.capped >= 3);
+    let i = (0..board.components.len()).find(|&i| matches!(capped.bodies[i].source, Source::Generated { .. })).expect("a capped part");
+    let id = board.components[i].id;
+    board.components.retain(|c| c.id == id);
+    let again = build_cached(&board, &models, &mut cache);
+    assert_eq!(again.capped, 0);
+    assert!(matches!(again.bodies[0].source, Source::Model(_)), "{:?}", again.bodies[0].source);
 }
 
 #[test]
@@ -574,4 +592,118 @@ fn a_studio_picture_shows_the_board_its_tracks_and_its_chip() {
     let green = at(&card, 0.42, 0.45);
     assert!(green[3] == 255 && green[1] > green[0], "solid where the board is: {green:?}");
     assert!(take(&assembled(vec![], vec![], 1.6, 0, 0, 0), &b, &Shot::CARD).is_none(), "nothing to show");
+}
+
+/// Whether any triangle of `m` covers `(x, y)` seen from above.
+fn covers_point(m: &crate::Mesh, x: f64, y: f64) -> bool {
+    m.triangles.iter().any(|t| {
+        let p = t.map(|i| m.positions[i as usize]);
+        let area = (p[1].x - p[0].x) * (p[2].y - p[0].y) - (p[1].y - p[0].y) * (p[2].x - p[0].x);
+        if area.abs() < 1e-9 {
+            return false;
+        }
+        let side = |a: Vec3, b: Vec3| (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x);
+        let (u, v, w) = (side(p[0], p[1]), side(p[1], p[2]), side(p[2], p[0]));
+        (u >= -1e-9 && v >= -1e-9 && w >= -1e-9) || (u <= 1e-9 && v <= 1e-9 && w <= 1e-9)
+    })
+}
+
+/// Large, plated, unplated, slotted and edge holes stay round and open in the board's meshes.
+#[test]
+fn holes_are_round_and_open_in_the_3d_board() {
+    use coppercraft_model::geom::{mm, pt};
+    let c = [pt(0, 0), pt(mm(20.0), 0), pt(mm(20.0), mm(20.0)), pt(0, mm(20.0))];
+    let outline = (0..4).map(|i| pcb::Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
+    let pad = |id: u64, x: f64, w: f64, h: f64, hole: pcb::Hole| pcb::Item {
+        id: coppercraft_model::Id(id), origin: None, net: None,
+        kind: pcb::Kind::Pad(pcb::Pad { name: String::new(), at: pt(mm(x), mm(10.0)), angle: 0.0, layer: pcb::Layer::MultiLayer, shape: pcb::PadShape::Round, size: pt(mm(w), mm(h)), bottom: None, mid: None, expansion: Default::default(), hole: Some(hole), net: None }),
+    }.into();
+    let mut b = pcb::Board { outline, ..Default::default() };
+    b.items = vec![
+        pad(1, 0.0, 2.0, 2.0, pcb::Hole { diameter: mm(2.0), slot: None, plated: false }),
+        pad(2, 5.0, 3.2, 3.2, pcb::Hole { diameter: mm(3.2), slot: None, plated: false }),
+        pad(3, 11.0, 2.4, 2.4, pcb::Hole { diameter: mm(1.2), slot: None, plated: true }),
+        pad(4, 16.0, 2.0, 1.0, pcb::Hole { diameter: mm(0.5), slot: Some(mm(1.5)), plated: true }),
+    ];
+    let flat = board::Flat::of(&b);
+    let contour_at = |cx: f64, cy: f64| {
+        flat.holes.iter().position(|(c, _)| {
+            let n = c.len() as f64;
+            let (x, y) = (c.iter().map(|p| p.x as f64).sum::<f64>() / n / 1e6, c.iter().map(|p| p.y as f64).sum::<f64>() / n / 1e6);
+            (x - cx).hypot(y - cy) < 0.1
+        }).unwrap_or_else(|| panic!("no hole near ({cx}, {cy})"))
+    };
+    for (cx, r) in [(0.0, 1.0), (5.0, 1.6), (11.0, 0.6)] {
+        let c = &flat.holes[contour_at(cx, 10.0)].0;
+        assert!(c.len() >= 16, "hole at {cx} mm has only {} sides", c.len());
+        for (i, p) in c.iter().enumerate() {
+            let q = c[(i + 1) % c.len()];
+            let (px, py) = (p.x as f64 / 1e6, p.y as f64 / 1e6);
+            let (qx, qy) = (q.x as f64 / 1e6, q.y as f64 / 1e6);
+            for (x, y) in [(px, py), ((px + qx) / 2.0, (py + qy) / 2.0)] {
+                let d = (x - cx).hypot(y - 10.0);
+                assert!((d - r).abs() <= 0.0011, "hole at {cx} mm strays {:.4} mm from its circle", (d - r).abs());
+            }
+        }
+    }
+    let slot = &flat.holes[contour_at(16.0, 10.0)].0;
+    let dist = |x: f64, y: f64| {
+        let t = ((x - 15.5) / 1.0).clamp(0.0, 1.0);
+        (x - (15.5 + t)).hypot(y - 10.0)
+    };
+    for (i, p) in slot.iter().enumerate() {
+        let q = slot[(i + 1) % slot.len()];
+        let (px, py) = (p.x as f64 / 1e6, p.y as f64 / 1e6);
+        let (qx, qy) = (q.x as f64 / 1e6, q.y as f64 / 1e6);
+        for (x, y) in [(px, py), ((px + qx) / 2.0, (py + qy) / 2.0)] {
+            let d = dist(x, y);
+            assert!((d - 0.25).abs() <= 0.0011, "slot strays {:.4} mm from its shape", (d - 0.25).abs());
+        }
+    }
+    let meshes = board::meshes(&flat, board::thickness(&b));
+    for (x, y) in [(0.2, 10.0), (5.0, 10.0), (11.0, 10.0), (15.8, 10.0), (16.0, 10.0), (16.2, 10.0)] {
+        for (m, mesh) in &meshes {
+            assert!(!covers_point(mesh, x, y), "{m:?} covers the hole at ({x}, {y})");
+        }
+    }
+}
+
+/// Mounting holes stay open in 3D and through-hole leads are round or follow their slot.
+#[test]
+fn through_hole_leads_are_round_and_mounting_holes_stay_open() {
+    use coppercraft_model::geom::{BoardPlacement, Placement, mm, pt};
+    let track = |id: u64, a: coppercraft_geom::Point, b: coppercraft_geom::Point| pcb::Item {
+        id: coppercraft_model::Id(id), origin: None, net: None,
+        kind: pcb::Kind::Track { layer: pcb::Layer::COURTYARD, a, b, width: mm(0.05) },
+    }.into();
+    let pad = |id: u64, x: f64, w: f64, h: f64, hole: pcb::Hole| pcb::Item {
+        id: coppercraft_model::Id(id), origin: None, net: None,
+        kind: pcb::Kind::Pad(pcb::Pad { name: id.to_string(), at: pt(mm(x), 0), angle: 0.0, layer: pcb::Layer::MultiLayer, shape: pcb::PadShape::Round, size: pt(mm(w), mm(h)), bottom: None, mid: None, expansion: Default::default(), hole: Some(hole), net: None }),
+    }.into();
+    let items = vec![
+        track(10, pt(0, 0), pt(mm(1.0), 0)),
+        track(11, pt(0, mm(1.0)), pt(mm(1.0), mm(1.0))),
+        pad(1, 5.0, 2.0, 2.0, pcb::Hole { diameter: mm(2.0), slot: None, plated: false }),
+        pad(2, 10.0, 2.0, 2.0, pcb::Hole { diameter: mm(1.0), slot: None, plated: true }),
+        pad(3, 15.0, 2.0, 1.0, pcb::Hole { diameter: mm(0.5), slot: Some(mm(1.5)), plated: true }),
+    ];
+    let footprint = pcb::Footprint { name: "TEST".into(), description: String::new(), items, bodies: vec![] };
+    let placement = BoardPlacement::from_xf(Placement { at: pt(0, 0), rotation: 0.0, mirror: false });
+    let component = pcb::Component { id: coppercraft_model::Id(1), origin: None, part: Default::default(), designator: "J1".into(), placement, footprint, params: vec![], unique_id: "j1".into(), locked: false };
+    let frame = bodies::Frame::new(&component, 1.6 + board::COPPER, -board::COPPER);
+    let body = bodies::generated(&component, &frame);
+
+    assert!(!body.pieces.iter().any(|(_, m)| covers_point(m, 5.0, 0.0)), "the non-plated mounting hole is filled by a lead");
+    let near = |x: f64| body.pieces.iter().flat_map(|(_, m)| m.positions.iter().copied()).filter(move |p| (p.x - x).abs() < 1.5 && p.y.abs() < 1.0).collect::<Vec<_>>();
+    let pin = near(10.0);
+    assert!(pin.iter().any(|p| p.z < 0.0), "the plated pin has no lead through the board");
+    let far = pin.iter().map(|p| (p.x - 10.0).hypot(p.y)).fold(0.0, f64::max);
+    assert!((far - 0.35).abs() < 0.002, "the pin is not round: furthest vertex {far:.3} mm from its centre");
+    let slot = near(15.0);
+    assert!(slot.iter().any(|p| p.z < 0.0), "the slotted pin has no lead through the board");
+    let span = |k: usize| {
+        let (lo, hi) = slot.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| (lo.min(if k == 0 { p.x - 15.0 } else { p.y }), hi.max(if k == 0 { p.x - 15.0 } else { p.y })));
+        hi - lo
+    };
+    assert!((span(0) - 0.7 * 1.5).abs() < 0.02 && (span(1) - 0.7 * 0.5).abs() < 0.02, "the slotted pin is {:.2} x {:.2} mm, not the slot's shape", span(0), span(1));
 }

@@ -7,7 +7,9 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         "export.altium" => Some(const { &[
             p("dir", Kind::Text, true, "Folder to write the Altium files into."),
             p("source", Kind::Text, false, "Original Altium project or document to start from; default the file the design was imported from."),
-            p("new_files", Kind::Yes, false, "Write new files from this design alone; default false."),
+            p("new_files", Kind::Yes, false, "Write new files from this design alone, with the other files the project lists from its copies; default false."),
+            p("from_copy", Kind::Yes, false, "Write from the kept copy of the originals, without what was changed in Altium since; default false."),
+            p("overwrite", Kind::Yes, false, "Write over Altium files in `dir` that were changed since; default false."),
         ] }),
         "library.export.altium" => Some(const { &[
             p("dir", Kind::Text, true, "Folder to write the Altium library into."),
@@ -59,7 +61,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("only", Kind::Any, false, "List of family path prefixes to write; default all."),
         ] }),
         "library.search" => Some(const { &[
-            p("query", Kind::Text, false, "Words to search for in ids, part numbers, descriptions and parameters; default none."),
+            p("query", Kind::Text, false, "Words to search for in ids, part numbers, descriptions and parameters; equal terms like PMOS and P-channel find the same parts; default none."),
             p("package", Kind::Text, false, "Word of the footprint name to match; default any."),
             p("category", Kind::Text, false, "Category to match, such as Resistor or Capacitor; default any."),
             p("trust", Kind::Choice(&["verified", "reference-checked", "reference_checked", "unverified"]), false, "Trust level to match; default any."),
@@ -81,7 +83,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("board", Kind::Whole, false, "Board index; default 0."),
             p("dir", Kind::Text, false, "Folder to write the outputs into; default the project's Project Outputs folder."),
             p("job", Kind::Text, false, "Export Set file to run; default the built-in one."),
-            p("only", Kind::Text, false, "Name of one container or output to run; default all."),
+            p("only", Kind::Text, false, "Name of one container or output to run; default all. A name the job has not got is refused, naming the ones it has."),
             p("export_anyway", Kind::Yes, false, "Write the outputs even when there are errors; default false."),
         ] }),
         "outjob.setup" => Some(const { &[
@@ -158,7 +160,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         ] }),
         "library.create_part" => Some(const { &[
             p("mpn", Kind::Text, true, "Manufacturer part number."),
-            p("id", Kind::Text, false, "Part id; default made from the manufacturer part number."),
+            p("id", Kind::Text, false, "Part id without slashes or quotes; default made from the manufacturer part number."),
             p("manufacturer", Kind::Text, false, "Manufacturer name; default empty."),
             p("description", Kind::Text, false, "Description of the part; default empty."),
             p("value", Kind::Text, false, "Value parameter; default empty."),
@@ -302,6 +304,13 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("part", Kind::Text, false, "Library part id; give this or footprint."),
             p("footprint", Kind::Text, false, "Footprint name; give this or part."),
         ] }),
+        "library.update_placed" => Some(const { &[
+            p("designators", Kind::Any, false, "List of schematic designators whose symbols to update; default none."),
+            p("placed", Kind::Any, false, "List of {board, designator} pairs whose footprints to update; default none."),
+            p("part", Kind::Text, false, "Library part id to take the footprints from; default each part's own."),
+            p("apply", Kind::Yes, false, "Apply the changes; default false."),
+            p("allow_pin_changes", Kind::Yes, false, "Allow removed or swapped pins; default false."),
+        ] }),
         "export.pdf.schematic" => Some(const { &[
             p("path", Kind::Text, false, "PDF file or folder to write; default Project Outputs/<project>-Schematic.pdf."),
             p("variant", Kind::Text, false, "Variant to build for; default the active variant."),
@@ -322,7 +331,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         "export.pdf.fab_drawing" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),
             p("path", Kind::Text, false, "PDF file or folder to write; default Project Outputs/<project>-Fab-Drawing.pdf."),
-            p("variant", Kind::Text, false, "Variant to build for; default the active variant."),
+            p("variant", Kind::Text, false, "Variant name to check against the project; the drawing is the same for all."),
         ] }),
         "export.ipc2581" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),

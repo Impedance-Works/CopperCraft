@@ -2,9 +2,9 @@
 
 mod common;
 
-use common::temp_dir;
+use common::{TempDir, temp_dir};
 use coppercraft_kicad::compare::{Change, What, compare, compare_texts};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const PRO: &str = r#"{"board":{"design_settings":{"rules":{"min_clearance":0.15}}},
   "net_settings":{"classes":[{"name":"Default","clearance":0.2},{"name":"Power","clearance":0.3,"track_width":0.5}]}}"#;
@@ -28,7 +28,7 @@ const PCB: &str = r#"(kicad_pcb (version 20260206)
 
 const RULES: &str = "(version 1)\n# ours\n(rule \"hv\" (constraint clearance (min 2mm)) (condition \"A.NetClass == 'HV'\"))\n";
 
-fn project(tag: &str, stem: &str, files: &[(&str, &str)]) -> PathBuf {
+fn project(tag: &str, stem: &str, files: &[(&str, &str)]) -> TempDir {
     let dir = temp_dir(tag);
     for (ext, text) in files {
         std::fs::write(dir.join(format!("{stem}.{ext}")), text).unwrap();
@@ -44,8 +44,6 @@ fn planted(ext: &str, from: &str, to: &str) -> Vec<Change> {
     let changed: Vec<(&str, String)> = FILES.iter().map(|(e, t)| (*e, if *e == ext { assert!(t.contains(from), "{from}"); t.replacen(from, to, 1) } else { t.to_string() })).collect();
     let now = project("now", "other", &changed.iter().map(|(e, t)| (*e, t.as_str())).collect::<Vec<_>>());
     let out = compare(&was, &now).unwrap();
-    std::fs::remove_dir_all(was).ok();
-    std::fs::remove_dir_all(now).ok();
     out
 }
 
@@ -128,8 +126,6 @@ fn different_library_table_kinds_are_refused() {
             let said = compare(&was.join(a_name), &now.join(b_name)).unwrap_err();
             assert!(said.contains(a_name) && said.contains(b_name), "{a_name} vs {b_name}: {said}");
             assert!(said.contains("matching tables"), "{a_name} vs {b_name}: {said}");
-            std::fs::remove_dir_all(was).ok();
-            std::fs::remove_dir_all(now).ok();
         }
     }
 }
@@ -154,8 +150,6 @@ fn each_library_table_kind_is_compared_across_folders() {
             (What::Changed, name, object, "uri"),
             "{name}: {found:?}"
         );
-        std::fs::remove_dir_all(was).ok();
-        std::fs::remove_dir_all(now).ok();
     }
 }
 
@@ -171,8 +165,6 @@ fn boards_are_compared_alone_whatever_they_are_called() {
         (What::Changed, "old.kicad_pcb", "footprint R1 at 50 50 [f1]", "at", "(at 50 50)", "(at 51 50)"),
         "{found:?}"
     );
-    std::fs::remove_dir_all(was).ok();
-    std::fs::remove_dir_all(now).ok();
 }
 
 #[test]
@@ -191,8 +183,6 @@ fn a_design_block_library_table_is_compared() {
     let found = compare(&was.join("design-block-lib-table"), &now.join("design-block-lib-table")).unwrap();
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!((found[0].what, found[0].file.as_str(), found[0].object.as_str(), found[0].field.as_str()), (What::Changed, "design-block-lib-table", "lib blocks", "uri"));
-    std::fs::remove_dir_all(was).ok();
-    std::fs::remove_dir_all(now).ok();
 }
 
 #[test]
@@ -209,8 +199,6 @@ fn a_design_block_library_table_added_or_removed_is_told() {
     std::fs::remove_file(now.join("design-block-lib-table")).unwrap();
     let found = compare(&was, &now).unwrap();
     assert!(found.len() == 1 && found[0].what == What::Removed && found[0].file == "design-block-lib-table" && found[0].object == "the file", "{found:?}");
-    std::fs::remove_dir_all(was).ok();
-    std::fs::remove_dir_all(now).ok();
 }
 
 #[test]
@@ -226,6 +214,20 @@ fn a_missing_file_and_a_damaged_one_are_told() {
     assert!(said.contains("demo.kicad_pcb") && said.contains("damaged"), "{said}");
     let said = compare(&was, Path::new("/no/such/project")).unwrap_err();
     assert!(said.contains("is not there"), "{said}");
+}
+
+#[test]
+fn files_over_the_size_limit_are_refused_before_reading() {
+    let was = project("large-was", "demo", &FILES);
+    let now = project("large-now", "demo", &FILES);
+    let big = now.join("demo.kicad_pcb");
+    let file = std::fs::File::create(&big).unwrap();
+    file.set_len((1u64 << 30) + 1).unwrap();
+    drop(file);
+    let said = compare(&was, &now).unwrap_err();
+    assert!(said.contains("demo.kicad_pcb") && said.contains("limit") && said.contains("import again"), "{said}");
+    let said = compare(&was.join("demo.kicad_pcb"), &big).unwrap_err();
+    assert!(said.contains("demo.kicad_pcb") && said.contains("limit") && said.contains("import again"), "{said}");
     std::fs::remove_dir_all(was).ok();
     std::fs::remove_dir_all(now).ok();
 }

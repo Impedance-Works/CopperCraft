@@ -6,7 +6,7 @@ mod drawing;
 mod fields;
 
 use super::super::dialog::{Part, Popup, Size, button, main_button};
-use super::super::prop_rows::{chevron, text_box};
+use super::super::prop_rows::{chevron, dim, text_box};
 use super::super::view3d::{Inset, Source};
 use super::super::Shell;
 use super::SupplierJob;
@@ -171,10 +171,6 @@ impl Shell {
     }
 }
 
-fn dim(text: impl Into<String>, size: f32) -> RichText {
-    RichText::new(text).size(size).color(Tokens::get().text_dim)
-}
-
 /// The title of a column of the second step, all three on one line. Returns its place.
 fn column_head(ui: &mut Ui, width: f32, text: &str) -> Rect {
     let (head, _) = ui.allocate_exact_size(vec2(width, 32.0), Sense::hover());
@@ -316,7 +312,7 @@ fn numbers_step(ctx: &egui::Context, w: &mut Wizard, asked: &mut Asked, source: 
             asked.back |= button(ui, "Change package").clicked();
             ui.visuals_mut().override_text_color = quiet;
             let drawn = made.footprint.as_ref().is_some_and(|m| !m.1["standard"].as_str().unwrap_or_default().starts_with("IPC"));
-            ui.label(if drawn { "The maker's recommended pads, as drawn. Check the result against your datasheet before you order." } else { "IPC-7351B sizes. Check the result against your datasheet before you order." });
+            ui.label(if drawn { "The manufacturer's recommended pads, as drawn. Check the result against your datasheet before you order." } else { "IPC-7351B sizes. Check the result against your datasheet before you order." });
         }
     });
     asked.close |= shown.close;
@@ -374,7 +370,7 @@ fn numbers(ui: &mut Ui, form: &mut Form, made: &Made, focus: &mut Option<&'stati
             rows.form.refill();
         }
         if let Some(source) = form.source(made.footprint.as_ref().map(|m| &m.1)) {
-            ui.label(dim(source, 13.0));
+            ui.label(dim(&source, 13.0));
         }
     });
 }
@@ -516,7 +512,7 @@ fn result(ui: &mut Ui, form: &mut Form, made: &Made, paste: bool, solid: &mut Op
             ui.label(RichText::new(form.title()).size(15.0).strong()).on_hover_text(&fp.name);
             ui.add_space(3.0);
             let exposed = made.footprint.as_ref().and_then(|m| m.1["dims"]["ep_name"].as_str());
-            ui.label(dim(fields::pads_in_words(fp, exposed), 13.0));
+            ui.label(dim(&fields::pads_in_words(fp, exposed), 13.0));
         }
         None => {
             ui.painter().text(rect.center(), Align2::CENTER_CENTER, "The footprint shows here\nwhen the numbers are right.", FontId::proportional(13.0), view::on_board(Color32::from_gray(0xA8)));
@@ -530,7 +526,7 @@ fn result(ui: &mut Ui, form: &mut Form, made: &Made, paste: bool, solid: &mut Op
     ui.add_space(8.0);
     // Pads copied from the maker's own land drawing have no larger or smaller version.
     if matches!(form.kind, "usbc" | "osccc" | "sodfl") {
-        ui.label(dim("As the maker's drawing gives them.", 13.0));
+        ui.label(dim("As the manufacturer's drawing gives them.", 13.0));
         return;
     }
     if form.kind == "header" || form.kind == "bga" {

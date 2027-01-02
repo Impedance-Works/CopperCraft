@@ -103,7 +103,7 @@ fn a_wrong_net_a_split_a_joined_net_and_a_missing_part_block_beside_renamed_nets
     // A pin on the wrong net.
     let mut s = renamed();
     put(&mut s, "R4", "1", "OLD_A");
-    assert_eq!(said(&mut s).0, ["R4.1 is on OLD_A on the board but B in the schematic"]);
+    assert_eq!(said(&mut s).0, ["Pad R4-1 is on OLD_A on the board but B in the schematic"]);
     // A renamed net in two parts.
     let mut s = renamed();
     put(&mut s, "R2", "1", "NEW");
@@ -118,7 +118,7 @@ fn a_wrong_net_a_split_a_joined_net_and_a_missing_part_block_beside_renamed_nets
     let mut s = renamed();
     put(&mut s, "R3", "1", "OUT");
     let (wrong, _) = said(&mut s);
-    assert!(wrong.len() == 1 && wrong[0].starts_with("R3.1 is on OUT on the board but NetR2_2 in"), "{wrong:?}");
+    assert!(wrong.len() == 1 && wrong[0].starts_with("Pad R3-1 is on OUT on the board but NetR2_2 in"), "{wrong:?}");
     // A part that is not on the board, and one that is only there.
     let mut s = renamed();
     s.project.boards[0].components.retain(|c| c.designator != "R4");
@@ -189,7 +189,7 @@ fn a_part_from_no_sheet_says_so() {
     assert_eq!(said(&mut s).0, Vec::<String>::new(), "the same wiring is no difference");
     put(&mut s, "R4", "2", "IN");
     let (wrong, _) = said(&mut s);
-    assert!(wrong.iter().any(|w| w.starts_with("R4.2 is on IN")) && wrong.iter().any(|w| w.starts_with("R4 on the board was made from a schematic part that is on no sheet of this project")), "{wrong:?}");
+    assert!(wrong.iter().any(|w| w.starts_with("Pad R4-2 is on IN")) && wrong.iter().any(|w| w.starts_with("R4 on the board was made from a schematic part that is on no sheet of this project")), "{wrong:?}");
     // With nothing of that name either, it is only on the board.
     s.project.boards[0].components.iter_mut().find(|c| c.designator == "R4").unwrap().designator = "R40".into();
     let (wrong, _) = said(&mut s);
@@ -226,10 +226,27 @@ fn a_net_of_one_pin_that_altium_named_is_no_net() {
     assert_eq!(said(&mut s).0, Vec::<String>::new());
     // On a net somebody named, or with another pin on it, it is a difference.
     put(&mut s, "R1", "1", "VCC");
-    assert_eq!(said(&mut s).0, ["R1.1 is on VCC on the board but no net in the schematic"]);
+    assert_eq!(said(&mut s).0, ["Pad R1-1 is on VCC on the board but no net in the schematic"]);
     put(&mut s, "R1", "1", "NetR1_1");
     put(&mut s, "R1", "2", "NetR1_1");
     assert_eq!(said(&mut s).0.len(), 2);
+}
+
+#[test]
+fn an_unnumbered_pad_is_named_in_words_in_the_board_check() {
+    let mut s = row();
+    let c = s.project.boards[0].components.iter_mut().find(|c| c.designator == "R1").unwrap();
+    for i in &mut c.footprint.items {
+        if let pcb::Kind::Pad(p) = &mut i.kind && p.name == "1" {
+            p.name.clear();
+        }
+    }
+    put(&mut s, "R1", "", "VCC");
+    let (wrong, _) = said(&mut s);
+    assert!(wrong.iter().any(|w| w.starts_with("A pad of R1 that has no number is on VCC")), "{wrong:?}");
+    // The pad in the design file keeps its empty number.
+    let c = s.project.boards[0].components.iter().find(|c| c.designator == "R1").unwrap();
+    assert!(c.footprint.items.iter().any(|i| matches!(&i.kind, pcb::Kind::Pad(p) if p.name.is_empty())));
 }
 
 #[test]
@@ -241,7 +258,7 @@ fn a_part_a_variant_fits_in_place_of_another_is_that_part() {
         if let sch::Kind::Component(c) = &mut i.kind && c.designator == "R4" { c.unique_id = "ABCDEFGH".into() }
     }
     put(&mut s, "R4", "2", "IN");
-    assert_eq!(said(&mut s).0, ["R4.2 is on IN on the board but OUT in the schematic"]);
+    assert_eq!(said(&mut s).0, ["Pad R4-2 is on IN on the board but OUT in the schematic"]);
 }
 
 #[test]

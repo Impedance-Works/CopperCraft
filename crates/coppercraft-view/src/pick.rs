@@ -1,12 +1,15 @@
 //! What is under a point of the board, in the order clicks take it: [`under`] is the one list
 //! that hover, clicks, double-clicks and drags read.
 
-use super::{PadSide, board_side, layer_of, placed_kind, seen_kind, seg_dist, shape, show_special, text_ring};
+use super::cover::Cover;
+use super::{LayerLook, PadSide, SHOW_BODIES, board_side, layer_of, placed_kind, seen_kind, seg_dist, shape, show_special, text_ring};
 use coppercraft_model::geom::{Coord, Point, Rect, ring_area};
 use coppercraft_model::{Id, Shared};
+use coppercraft_gerber::font;
 use coppercraft_model::flip::Flip;
 use coppercraft_model::pcb::{Board, Component, Item, Kind, Layer, NetId};
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 
 /// The outlines that are expensive to build when picking on a dense board. Their geometry
 /// depends on the committed board; the filter and layers are applied at query time.
@@ -23,6 +26,9 @@ pub struct BoardPickCache {
     /// The id of each board item, in the same order: [`BoardPickCache::item`] reads this short list
     /// and not every object of the board.
     ids: Vec<u64>,
+    /// The boxes of each board pour's fill and of its holes: a plane has thousands of holes, and a
+    /// click looks closely only at the ones it is by.
+    pours: HashMap<u64, Vec<(Rect, Vec<Rect>)>>,
 }
 
 struct Part {
@@ -31,10 +37,12 @@ struct Part {
     body: Outline,
     /// Its placed texts (designator, comment and others) by footprint item id.
     texts: Vec<(u64, Outline)>,
+    /// The box outside which none of its primitives is hit, as [`reach`] tells for each.
+    reach: Rect,
 }
 
 #[derive(Debug, PartialEq)]
-struct Outline {
+pub(super) struct Outline {
     ring: Vec<Point>,
     bounds: Rect,
 }
@@ -58,7 +66,19 @@ impl Part {
         let deep = c.footprint.items.iter().filter(|i| matches!(&i.kind, Kind::Pad(p) if p.bottom.is_some() || p.mid.is_some()));
         let deep = deep.flat_map(|i| [PadSide::Mid, PadSide::Bottom].map(|s| s.see(&i.kind).into_owned())).filter_map(|k| shape::item_rings(&placed_kind(c, &k, flip, false), 0)).flatten();
         let rings: Vec<_> = shape::component_rings(c, 0).into_iter().chain(deep).collect();
-        Part { of: c.clone(), body: Outline::new(shape::hull(&rings)), texts: texts.collect() }
+        let reach = c.footprint.items.iter().fold(Rect::EMPTY, |r, i| {
+            let k = placed_kind(c, &i.kind, flip, false);
+            // A turned pad counts as its whole box to [`on_copper`], which reaches past its outline.
+            let turned = if let Kind::Pad(p) = &k {
+                let sizes = [Some(p.size), p.mid.map(|m| m.1), p.bottom.map(|b| b.1)];
+                let half = sizes.into_iter().flatten().map(|s| (s.x as f64).hypot(s.y as f64) as Coord / 2 + 1).max().unwrap_or(0);
+                Rect::new(p.at, p.at).inflate(half)
+            } else {
+                Rect::EMPTY
+            };
+            r.union(reach(&k)).union(turned)
+        });
+        Part { of: c.clone(), body: Outline::new(shape::hull(&rings)), texts: texts.collect(), reach }
     }
 }
 
@@ -76,6 +96,8 @@ impl BoardPickCache {
         self.text = b.items.iter().filter_map(|i| if let Kind::Text(t) = &i.kind { Some((i.id.0, Outline::new(text_ring(t)))) } else { None }).collect();
         self.boxes = b.items.iter().map(|i| self.text.get(&i.id.0).map_or_else(|| reach(&i.kind), |t| t.bounds)).collect();
         self.ids = b.items.iter().map(|i| i.id.0).collect();
+        let bounds = |ring: &Vec<Point>| ring.iter().copied().collect::<Rect>();
+        self.pours = b.items.iter().filter_map(|i| if let Kind::Pour(p) = &i.kind { Some((i.id.0, p.fill.iter().map(|f| (bounds(&f.outline), f.holes.iter().map(bounds).collect())).collect())) } else { None }).collect();
         // Outlining a part takes long, so only the parts that changed are outlined again.
         let made = (b.flip(), key.2);
         let mut old = std::mem::take(&mut self.parts);
@@ -86,6 +108,18 @@ impl BoardPickCache {
             let kept = old.remove(&c.id.0).filter(|p| Shared::same(&p.of, c));
             (c.id.0, kept.unwrap_or_else(|| Part::new(c, made.0, made.1)))
         }).collect();
+    }
+
+    /// Whether a primitive of part `c` can be within `tol` of `q`.
+    pub(super) fn part_by(&self, c: &Component, q: Point, tol: Coord) -> bool {
+        // Twice `tol`: a pad's box inflated by it reaches that far at its corners.
+        self.parts.get(&c.id.0).is_none_or(|p| !p.reach.is_empty() && p.reach.inflate(2 * tol + 10).contains(q))
+    }
+
+    /// Whether the fill of board pour `id` covers `q`.
+    pub(super) fn poured_at(&self, id: u64, p: &coppercraft_model::pcb::Pour, q: Point) -> bool {
+        let Some(boxes) = self.pours.get(&id) else { return false };
+        p.fill.iter().zip(boxes).any(|(f, (all, holes))| all.contains(q) && shape::contains(&f.outline, q) && !f.holes.iter().zip(holes).any(|(h, r)| r.contains(q) && shape::contains(h, q)))
     }
 
     /// Board item `id` of `b`, the board this was last updated from.
@@ -124,6 +158,11 @@ pub fn level_box(k: &Kind) -> Option<Rect> {
 }
 
 impl BoardPickCache {
+    /// Whether board item `n` can be within `tol` of `q`.
+    pub(super) fn near(&self, n: usize, q: Point, tol: Coord) -> bool {
+        self.boxes.get(n).is_none_or(|r| !r.is_empty() && r.inflate(tol).contains(q))
+    }
+
     /// The boxes near a place that something drawn or moved there lines up with.
     pub fn nearby(&self, b: &Board, want: &Nearby) -> Vec<Rect> {
         self.nearby_named(b, want).into_iter().map(|n| n.0).collect()
@@ -195,7 +234,12 @@ impl BoardPickCache {
 
     /// Each pad, via, track and arc within `tol` of `q`: its layer, its net, the middle of a pad or
     /// via, and the two layers a via goes between.
-    pub fn under(&self, b: &Board, q: Point, tol: Coord) -> impl Iterator<Item = (Layer, Option<NetId>, Option<Point>, Option<[Layer; 2]>)> {
+    pub fn under<'a>(&'a self, b: &'a Board, q: Point, tol: Coord) -> impl Iterator<Item = (Layer, Option<NetId>, Option<Point>, Option<[Layer; 2]>)> + 'a {
+        self.under_drawn(b, q, tol, &|_| true)
+    }
+
+    /// [`Self::under`] of the kinds `drawn` lets through.
+    pub(super) fn under_drawn<'a>(&'a self, b: &'a Board, q: Point, tol: Coord, drawn: &'a dyn Fn(&Kind) -> bool) -> impl Iterator<Item = (Layer, Option<NetId>, Option<Point>, Option<[Layer; 2]>)> + 'a {
         let ends = |k: &Kind| if let Kind::Via(v) = k { Some([v.from, v.to]) } else { None };
         let middle = |k: &Kind| match k {
             Kind::Pad(p) => Some(p.at),
@@ -203,24 +247,24 @@ impl BoardPickCache {
             _ => None,
         };
         let flip = b.flip();
-        let placed = b.components.iter().rev().flat_map(move |c| {
+        let placed = b.components.iter().rev().filter(move |c| self.part_by(c, q, tol)).flat_map(move |c| {
             let own = c.placement.xf().unapply(q);
             // A little more than `tol` for the rounding of `own`.
             c.footprint.items.iter().rev().filter(move |i| on_copper(&i.kind, own, tol + 10)).filter_map(move |i| {
-                let k = placed_kind(c, &i.kind, flip, false);
+                let k = seen_kind(c, &i.kind, flip, false);
                 let net = if let Kind::Pad(pad) = &k { pad.net.or(i.net) } else { i.net };
-                on_copper(&k, q, tol).then(|| (layer_of(&k), net, middle(&k), ends(&k)))
+                (drawn(&k) && on_copper(&k, q, tol)).then(|| (layer_of(&k), net, middle(&k), ends(&k)))
             })
         });
         // A turned round pad counts as its whole box here, which reaches past its outline.
         let near = move |r: &Rect| r.inflate(tol + (r.max.x - r.min.x).min(r.max.y - r.min.y) / 2).contains(q);
-        let loose = b.items.iter().zip(&self.boxes).rev().filter(move |(i, r)| near(r) && on_copper(&i.kind, q, tol)).map(move |(i, _)| (layer_of(&i.kind), i.net, middle(&i.kind), ends(&i.kind)));
+        let loose = b.items.iter().zip(&self.boxes).rev().filter(move |(i, r)| near(r) && drawn(&i.kind) && on_copper(&i.kind, q, tol)).map(move |(i, _)| (layer_of(&i.kind), i.net, middle(&i.kind), ends(&i.kind)));
         placed.chain(loose)
     }
 }
 
 /// Whether a pad, via, track or arc is within `tol` of `q`. A pad counts as the box round it.
-fn on_copper(k: &Kind, q: Point, tol: Coord) -> bool {
+pub(super) fn on_copper(k: &Kind, q: Point, tol: Coord) -> bool {
     let tol = tol as f64;
     match k {
         Kind::Track { a, b, width, .. } => seg_dist(q, *a, *b) <= *width as f64 / 2.0 + tol,
@@ -233,7 +277,8 @@ fn on_copper(k: &Kind, q: Point, tol: Coord) -> bool {
             // Into the pad's own frame, where it is an upright box.
             let (d, r) = (q - pad.at, -pad.angle.to_radians());
             let (x, y) = (d.x as f64 * r.cos() - d.y as f64 * r.sin(), d.x as f64 * r.sin() + d.y as f64 * r.cos());
-            x.abs() <= pad.size.x as f64 / 2.0 + tol && y.abs() <= pad.size.y as f64 / 2.0 + tol
+            [Some(pad.size), pad.mid.map(|m| m.1), pad.bottom.map(|b| b.1)].into_iter().flatten()
+                .any(|s| x.abs() <= s.x as f64 / 2.0 + tol && y.abs() <= s.y as f64 / 2.0 + tol)
         }
         _ => false,
     }
@@ -246,8 +291,13 @@ pub struct Look<'a> {
     pub shown: &'a dyn Fn(Layer) -> bool,
     /// Single layer mode: a part is taken only by what it has on a shown layer, not by its body.
     pub single: bool,
+    /// The layers as the board is drawn, for how see-through each is; none: all opaque.
+    pub looks: &'a [LayerLook],
     /// Whether the Selection Filter lets a kind through; `None` asks for whole parts.
     pub on: &'a dyn Fn(Option<&Kind>) -> bool,
+    /// Whether this kind of object is drawn at all. What is not drawn is neither listed nor covers
+    /// anything, unlike what `on` only leaves out.
+    pub drawn: &'a dyn Fn(&Kind) -> bool,
 }
 
 /// One object under the pointer: a board item or a part by `id`, or with `item` one primitive of
@@ -258,13 +308,34 @@ pub struct Under {
     pub item: Option<u64>,
     rank: u8,
     /// Within reach, but not under the pointer itself.
-    miss: bool,
+    pub miss: bool,
+    /// A whole part taken where a drag should not move it: on the far side of the board, or where only
+    /// its courtyard or a layer that is not shown reaches. A click takes it.
+    pub bare: bool,
+    /// Between the strokes of a text: in its box, with nothing of it painted here.
+    pub gap: bool,
     size: f64,
+    /// With all layers shown, how it stands among lines and pads, and how high its layer is painted.
+    zone: Zone,
+    height: usize,
+}
+
+/// Where a line, pad or part stands, best first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Zone {
+    /// On the active layer, or going through it.
+    Active,
+    /// Silkscreen and part bodies on the active side of the board.
+    Near,
+    /// Copper of the other layers, what is painted higher first.
+    Copper,
+    /// Everything else.
+    Other,
 }
 
 /// Whether something of kind `k` is on layer `l`: a via on every copper layer it joins, a
 /// through-hole pad on all of them.
-fn on_layer(k: &Kind, l: Layer) -> bool {
+pub(super) fn on_layer(k: &Kind, l: Layer) -> bool {
     match (k, l) {
         (Kind::Via(v), Layer::Copper(n)) => match (v.from, v.to) {
             (Layer::Copper(a), Layer::Copper(b)) => (a.min(b)..=a.max(b)).contains(&n),
@@ -275,17 +346,27 @@ fn on_layer(k: &Kind, l: Layer) -> bool {
     }
 }
 
+/// Whether text `t` is painted at `q`: on a stroke, or inside a TrueType letter.
+fn inked(t: &coppercraft_model::pcb::Text, q: Point) -> bool {
+    if t.font.is_stroke() {
+        font::board_text(t).iter().any(|(a, b)| seg_dist(q, *a, *b) <= t.stroke as f64 / 2.0)
+    } else {
+        font::board_outline(t).iter().any(|f| shape::contains(&f.outline, q) && !f.holes.iter().any(|h| shape::contains(h, q)))
+    }
+}
+
 /// Whether `q` is within `tol` of `k` (as placed on the board). Pours answer for their whole area.
-fn hit(k: &Kind, text: Option<&Outline>, q: Point, tol: Coord) -> bool {
+pub(super) fn hit(k: &Kind, text: Option<&Outline>, q: Point, tol: Coord) -> bool {
     match k {
         Kind::Track { a, b, width, .. } => seg_dist(q, *a, *b) <= (width / 2 + tol) as f64,
         Kind::Via(v) => q.distance(v.at) <= (v.diameter / 2 + tol) as f64,
         // Not in its holes, but near their edges.
         Kind::Region { polygon, .. } => shape::near(&polygon.outline, q, tol) && !polygon.holes.iter().any(|h| shape::contains(h, q) && !shape::at_edge(h, q, tol)),
-        Kind::Pour(p) => shape::contains(&p.outline, q),
+        Kind::Pour(p) => shape::near(&p.outline, q, tol),
         Kind::Arc { arc, width, .. } if !arc.is_circle() => shape::contains(&shape::arc_band(arc, width / 2 + tol), q),
         Kind::Arc { arc, width, .. } => (q.distance(arc.centre) - arc.radius as f64).abs() <= (width / 2 + tol) as f64,
         Kind::Text(t) => text.map_or_else(|| shape::near(&text_ring(t), q, tol), |o| o.near(q, tol)),
+        Kind::Dimension(d) => d.shapes().iter().any(|s| hit(s, None, q, tol)),
         k => shape::item_rings(k, 0).is_some_and(|rs| rs.iter().any(|r| shape::near(r, q, tol))),
     }
 }
@@ -301,6 +382,16 @@ fn reach(k: &Kind) -> Rect {
         Kind::Text(t) => text_ring(t).into_iter().collect(),
         // The largest of its copper, whichever side is worked on.
         Kind::Pad(_) => [PadSide::Top, PadSide::Mid, PadSide::Bottom].iter().flat_map(|s| shape::item_rings(&s.see(k), 0).unwrap_or_default()).flatten().collect(),
+        Kind::Dimension(d) => {
+            let mut r = Rect::EMPTY;
+            for s in d.shapes() {
+                match s {
+                    Kind::Text(t) => text_ring(&t).into_iter().for_each(|p| r.add(p)),
+                    s => r = r.union(shape::item_rings(&s, 0).unwrap_or_default().into_iter().flatten().collect()),
+                }
+            }
+            r
+        }
         k => shape::item_rings(k, 0).unwrap_or_default().into_iter().flatten().collect(),
     }
 }
@@ -325,6 +416,8 @@ struct Scan<'a> {
     /// The side of the board the active layer is on: true for the bottom.
     side: Option<bool>,
     pads: PadSide,
+    /// None in single layer mode, which hides and grays layers its own way.
+    cover: Option<Cover>,
 }
 
 impl Scan<'_> {
@@ -344,11 +437,47 @@ impl Scan<'_> {
         if self.side == Some(bottom) { 1 } else { 2 }
     }
 
+    fn zone(&self, k: &Kind) -> Zone {
+        match layer_of(k) {
+            _ if self.look.active.is_some_and(|l| on_layer(k, l)) => Zone::Active,
+            l @ (Layer::TopOverlay | Layer::BottomOverlay) if self.side == Some(l == Layer::BottomOverlay) => Zone::Near,
+            Layer::Copper(_) | Layer::Plane(_) | Layer::MultiLayer => Zone::Copper,
+            _ => Zone::Other,
+        }
+    }
+
+    fn height(&self, l: Layer) -> usize {
+        self.cover.as_ref().map_or(0, |c| c.height(l))
+    }
+
+    fn hidden(&self, l: Layer) -> bool {
+        self.cover.as_ref().is_some_and(|c| c.hides(l))
+    }
+
     /// `k` as a candidate, when it is shown, let through and under the point.
     fn see(&self, id: u64, item: Option<u64>, k: &Kind, text: Option<&Outline>) -> Option<Under> {
         let k = &*self.pads.see(k);
-        let seen = (self.look.on)(Some(k)) && (self.look.shown)(layer_of(k)) && hit(k, text, self.q, self.tol);
-        seen.then(|| Under { id, item, rank: self.rank(k), miss: !hit(k, text, self.q, 0), size: size(k) })
+        let l = layer_of(k);
+        let seen = (self.look.on)(Some(k)) && (self.look.drawn)(k) && (self.look.shown)(l) && hit(k, text, self.q, self.tol) && !self.hidden(l);
+        seen.then(|| {
+            let gap = matches!(k, Kind::Text(t) if !inked(t, self.q));
+            Under { id, item, rank: self.rank(k), miss: !hit(k, text, self.q, 0), size: size(k), zone: self.zone(k), height: self.height(l), bare: false, gap }
+        })
+    }
+
+    /// Whether the point is inside the body of `c` as it is drawn: what its pads, silkscreen and
+    /// drawn 3D bodies go round. Lines of other layers, as a courtyard, do not widen it.
+    fn on_body(&self, c: &Component, placed: &[(u64, Kind)]) -> bool {
+        let drawn = placed.iter().filter(|(_, k)| {
+            let solid = matches!(k, Kind::Pad(_)) || matches!(layer_of(k), Layer::TopOverlay | Layer::BottomOverlay | Layer::Copper(_));
+            solid && (self.look.drawn)(k) && (self.look.shown)(layer_of(k))
+        });
+        let mut rings: Vec<_> = drawn.filter_map(|(_, k)| shape::item_rings(&self.pads.see(k), 0)).flatten().collect();
+        let xf = c.placement.xf();
+        let bodies = c.footprint.bodies.iter().filter(|b| b.outline.len() > 2 && SHOW_BODIES.load(Ordering::Relaxed));
+        let shown = bodies.filter(|b| (self.look.shown)(if xf.mirror { b.layer.other_side(self.flip) } else { b.layer }));
+        rings.extend(shown.map(|b| b.outline.iter().map(|p| xf.apply(*p)).collect::<Vec<_>>()));
+        !rings.is_empty() && shape::near(&shape::hull(&rings), self.q, 0)
     }
 
     /// Part `c` and its own primitives.
@@ -359,11 +488,24 @@ impl Scan<'_> {
         if !on && !part.texts.iter().any(|(_, t)| t.near(self.q, self.tol)) {
             return;
         }
-        let whole = Under { id: c.id.0, item: None, rank: self.near_side(c.bottom()), miss: !body(0), size: ring_area(&part.body.ring).abs() };
+        let silk = if c.bottom() { Layer::BottomOverlay } else { Layer::TopOverlay };
+        let zone = if self.side == Some(c.bottom()) { Zone::Near } else { Zone::Other };
+        let whole = Under { id: c.id.0, item: None, rank: self.near_side(c.bottom()), miss: !body(0), size: ring_area(&part.body.ring).abs(), zone, height: self.height(silk), bare: false, gap: false };
         let placed: Vec<(u64, Kind)> = c.footprint.items.iter().map(|i| (i.id.0, seen_kind(c, &i.kind, self.flip, show_special()))).collect();
         let text = |id: u64| part.texts.iter().find(|t| t.0 == id).map(|t| &t.1);
         let shows = |(id, k): &(u64, Kind)| (self.look.shown)(layer_of(k)) && (!self.look.single || hit(&self.pads.see(k), text(*id), self.q, self.tol));
-        if on && (self.look.on)(None) && (placed.iter().any(shows) || (placed.is_empty() && !self.look.single)) {
+        // A body that is painted over still counts where one of its own pieces shows.
+        let piece = |(id, k): &(u64, Kind)| {
+            let k = self.pads.see(k);
+            (self.look.drawn)(&k) && (self.look.shown)(layer_of(&k)) && hit(&k, text(*id), self.q, 0) && !self.hidden(layer_of(&k))
+        };
+        let covered = self.hidden(silk) && !placed.iter().any(piece);
+        // The side looked at is the active layer's, the top for an inner one.
+        let far = c.bottom() != self.side.unwrap_or(false);
+        let inks = |p: &(u64, Kind)| piece(p) && !matches!(&p.1, Kind::Text(t) if !inked(t, self.q));
+        let bare = !placed.iter().any(inks) && (far || !self.on_body(c, &placed));
+        let whole = Under { bare, ..whole };
+        if on && !covered && (self.look.on)(None) && (placed.iter().any(shows) || (placed.is_empty() && !self.look.single)) {
             out.push(whole);
         }
         for (id, k) in &placed {
@@ -373,24 +515,32 @@ impl Scan<'_> {
             }
             // Pads and texts under the pointer stand on their own; a near miss inside the part, and
             // the lines drawn round it, are the part first.
-            out.extend(self.see(c.id.0, Some(*id), k, text).map(|u| match k {
-                Kind::Pad(_) | Kind::Text(_) | Kind::Via(_) if whole.miss || !u.miss => u,
-                _ => Under { size: whole.size + 1.0, item: u.item, ..whole },
+            out.extend(self.see(c.id.0, Some(*id), k, text).and_then(|u| match k {
+                Kind::Pad(_) | Kind::Text(_) | Kind::Via(_) if whole.miss || !u.miss => Some(u),
+                _ => (!covered).then_some(Under { size: whole.size + 1.0, item: u.item, bare: u.miss && whole.bare, ..whole }),
             }));
         }
     }
 }
 
-/// Everything under `q` within `tol`, in the order clicks take it, as in Altium. Things on the
-/// active layer come first, then parts and silkscreen on its side of the board, then the other
-/// layers, then regions, and pours last, so that neither hides what lies on it (of these too the
-/// active layer's and keep-outs first); among those the smallest first, and of equals the newest. A part's own
-/// lines come straight after the part. Nothing on a hidden layer is listed.
+/// Everything under `q` within `tol`, in the order clicks take it, as in Altium. Nothing on a
+/// hidden layer is listed.
+///
+/// With all layers shown, only what is seen at `q` is listed: what solid copper paints over there is
+/// left out. Lines, pads and parts come before regions, and pours last, so that neither hides what
+/// lies on it. Among each, what is right under `q` comes before a near miss. Of lines, pads and parts
+/// the active layer's come first, then parts and silkscreen on its side of the board, then the other
+/// copper as it is painted, highest first. Within a layer the smallest comes first, and of equals the
+/// newest; a part's own lines come straight after the part.
+///
+/// In single layer mode the order is the active layer, its side's parts and silkscreen, the rest,
+/// regions and pours.
 pub fn under(b: &Board, q: Point, tol: Coord, look: &Look) -> Vec<Under> {
-    let scan = Scan { q, tol, look, flip: b.flip(), side: board_side(b, look.active), pads: PadSide::of(b, look.active) };
+    let pads = PadSide::of(b, look.active);
+    let cover = (!look.single).then(|| Cover::at(b, q, look, &pads));
+    let scan = Scan { q, tol, look, flip: b.flip(), side: board_side(b, look.active), pads, cover };
     let (mut out, mut lines, mut via) = (vec![], vec![], 0.0_f64);
-    let near = |n: usize| look.cache.boxes.get(n).is_none_or(|r| !r.is_empty() && r.inflate(tol).contains(q));
-    for (_, i) in b.items.iter().enumerate().rev().filter(|(n, _)| near(*n)) {
+    for (_, i) in b.items.iter().enumerate().rev().filter(|(n, _)| look.cache.near(*n, q, tol)) {
         let Some(u) = scan.see(i.id.0, None, &i.kind, look.cache.text.get(&i.id.0)) else { continue };
         match i.kind {
             Kind::Track { .. } | Kind::Arc { .. } => lines.push(u),
@@ -404,8 +554,43 @@ pub fn under(b: &Board, q: Point, tol: Coord, look: &Look) -> Vec<Under> {
     // A via covers the ends of the tracks on it, however short they are.
     out.extend(lines.into_iter().map(|u| Under { size: u.size.max(via), ..u }));
     b.components.iter().rev().for_each(|c| scan.part(c, &mut out));
-    out.sort_by(|a, b| (a.rank, a.miss).cmp(&(b.rank, b.miss)).then(a.size.total_cmp(&b.size)));
+    if look.single {
+        out.sort_by(|a, b| (a.rank, a.miss).cmp(&(b.rank, b.miss)).then(a.size.total_cmp(&b.size)));
+    } else {
+        sort_seen(&mut out);
+    }
     out
+}
+
+/// The order of what is seen, as [`under`] tells it.
+fn sort_seen(out: &mut [Under]) {
+    // The rank of regions and pours: lines, pads and parts have less.
+    let flat = |u: &Under| u.rank >= 3;
+    // Copper of the active layer that the pointer only just misses goes before a part body.
+    let near_miss = out.iter().any(|u| !flat(u) && u.miss && u.zone == Zone::Active);
+    let key = |u: &Under| {
+        if flat(u) {
+            // Regions before pours, the active layer's (and keep-outs) first.
+            let (class, other) = if u.rank < 5 { (1, u.rank - 3) } else { (2, u.rank - 5) };
+            let height = if other == 0 { 0 } else { u.height };
+            return (class, u8::from(u.miss), other, std::cmp::Reverse(height));
+        }
+        let place = match u.zone {
+            Zone::Active => 0,
+            Zone::Near => 2,
+            Zone::Copper => 4,
+            Zone::Other => 6,
+        };
+        let place = match u.zone {
+            // Right after the active layer's near misses.
+            Zone::Near if !u.miss && near_miss => 11,
+            _ if u.miss => place + 10,
+            _ => place,
+        };
+        let height = if u.zone == Zone::Copper { u.height } else { 0 };
+        (0, 0, place, std::cmp::Reverse(height))
+    };
+    out.sort_by(|a, b| key(a).cmp(&key(b)).then(a.size.total_cmp(&b.size)));
 }
 
 #[cfg(test)]
@@ -458,10 +643,34 @@ mod tests {
             let mut cache = BoardPickCache::default();
             cache.update(0, 0, &b);
             let half = |l| (1..=5).rev().find(|n| {
-                let look = Look { cache: &cache, active: Some(l), shown: &|_| true, single: false, on: &|k| k.is_some() };
+                let look = Look { cache: &cache, active: Some(l), shown: &|_| true, single: false, looks: &[], drawn: &|_| true, on: &|k| k.is_some() };
                 !under(&b, pt(n * MM / 2 - MM / 10, 0), 0, &look).is_empty()
             });
             assert_eq!(layers.map(half), want.map(Some));
+        }
+    }
+
+    #[test]
+    fn copper_under_a_point_follows_a_pads_middle_and_bottom_shapes() {
+        let size = |mm: i64| (PadShape::Rect, pt(mm * MM, mm * MM));
+        let hole = Some(coppercraft_model::pcb::Hole { diameter: MM / 2, slot: None, plated: true });
+        let pad = Kind::Pad(Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Rect, size: size(1).1, bottom: Some(size(4)), mid: Some(size(2)), expansion: Default::default(), hole, net: Some(NetId(7)) });
+        let mut b = board();
+        let piece = Item { net: Some(NetId(7)), ..item(30, pad.clone()) };
+        b.items = [piece.clone()].map(Into::into).into();
+        let mut part = (*b.components[0]).clone();
+        part.footprint.items = vec![piece];
+        let (loose, mut flipped) = (Board { components: vec![], ..b.clone() }, part.clone());
+        flipped.placement.mirror = true;
+        let with = |c: Component| Board { items: vec![], components: vec![c.into()], ..b.clone() };
+        for (name, b) in [("loose", loose), ("part", with(part)), ("flipped", with(flipped))] {
+            let mut cache = BoardPickCache::default();
+            cache.update(0, 0, &b);
+            let found = |mm: i64| cache.under(&b, pt(mm * MM / 10, 0), 0).next().is_some();
+            assert!(found(8), "{name}: inside the middle shape");
+            assert!(found(18), "{name}: inside the bottom shape");
+            assert!(!found(21), "{name}: outside every shape");
+            assert_eq!(cache.land_on(&b, pt(17 * MM / 10, 0), 0, NetId(7), &|_| true), Some(pt(0, 0)), "{name}: the pad is where a route lands");
         }
     }
 
@@ -523,16 +732,28 @@ mod tests {
     fn at_origin(b: &Board, active: Layer, shown: &dyn Fn(Layer) -> bool) -> Vec<(u64, Option<u64>)> {
         let mut cache = BoardPickCache::default();
         cache.update(0, 0, b);
-        under(b, pt(0, 0), 10_000, &Look { cache: &cache, active: Some(active), shown, single: false, on: &|_| true }).iter().map(|u| (u.id, u.item)).collect()
+        under(b, pt(0, 0), 10_000, &Look { cache: &cache, active: Some(active), shown, single: false, looks: &[], drawn: &|_| true, on: &|_| true }).iter().map(|u| (u.id, u.item)).collect()
+    }
+
+    /// [`at_origin`] with every layer see-through, so that nothing is hidden and only the order shows.
+    fn through(b: &Board, active: Layer) -> Vec<(u64, Option<u64>)> {
+        let mut cache = BoardPickCache::default();
+        cache.update(0, 0, b);
+        let see = super::super::Color32::from_rgba_unmultiplied(200, 0, 0, 128);
+        let looks: Vec<LayerLook> = super::super::board_layers(b, &[]).into_iter().map(|l| LayerLook::new(l.0, see, true)).collect();
+        under(b, pt(0, 0), 10_000, &Look { cache: &cache, active: Some(active), shown: &|_| true, single: false, looks: &looks, drawn: &|_| true, on: &|_| true }).iter().map(|u| (u.id, u.item)).collect()
     }
 
     #[test]
     fn the_active_layer_comes_first_then_the_smallest() {
         let b = board();
         let (pad, text, line, part, top, bottom, pour) = ((9, Some(1)), (9, Some(2)), (9, Some(3)), (9, None), (20, None), (21, None), (22, None));
-        assert_eq!(at_origin(&b, Layer::Copper(0), &|_| true), [pad, top, text, part, line, bottom, pour]);
-        assert_eq!(at_origin(&b, Layer::Copper(1), &|_| true), [bottom, pad, text, top, part, line, pour]);
-        assert_eq!(at_origin(&b, Layer::TopOverlay, &|_| true), [text, part, line, pad, bottom, top, pour]);
+        assert_eq!(through(&b, Layer::Copper(0)), [pad, top, text, part, line, bottom, pour]);
+        assert_eq!(through(&b, Layer::Copper(1)), [bottom, pad, top, text, part, line, pour]);
+        assert_eq!(through(&b, Layer::TopOverlay), [text, part, line, pad, top, bottom, pour]);
+        // Solid copper hides what it is painted over: here the bottom track, then all but it.
+        assert_eq!(at_origin(&b, Layer::Copper(0), &|_| true), [pad, top, text, part, line, pour]);
+        assert_eq!(at_origin(&b, Layer::Copper(1), &|_| true), [bottom]);
     }
 
     #[test]
@@ -555,7 +776,7 @@ mod tests {
         b.items.push(region(30, RegionKind::Copper, Layer::Copper(0), 7 * MM).into());
         b.items.push(region(31, RegionKind::Copper, Layer::Copper(1), 5 * MM).into());
         for (active, want) in [(0, [30, 31, 22, 23]), (1, [31, 30, 23, 22])] {
-            let list = at_origin(&b, Layer::Copper(active), &|_| true);
+            let list = through(&b, Layer::Copper(active));
             assert_eq!(list[list.len() - 4..].iter().map(|u| u.0).collect::<Vec<_>>(), want, "layer {active}");
         }
     }
@@ -567,13 +788,33 @@ mod tests {
     }
 
     #[test]
+    fn a_pour_is_picked_on_every_edge_and_within_the_tolerance() {
+        let mut b = board();
+        let pour = b.items[2].clone();
+        b.items = vec![pour];
+        b.components.clear();
+        let mut cache = BoardPickCache::default();
+        cache.update(0, 0, &b);
+        let picks = |q: Point, tol: i64| !under(&b, q, tol, &Look { cache: &cache, active: None, shown: &|_| true, single: false, looks: &[], drawn: &|_| true, on: &|_| true }).is_empty();
+        for q in [pt(9 * MM, 0), pt(0, 9 * MM), pt(-9 * MM, 0), pt(0, -9 * MM)] {
+            assert!(picks(q, 0), "on the outline at {q:?}");
+        }
+        let tol = MM / 4;
+        for q in [pt(9 * MM + tol / 2, 0), pt(0, 9 * MM + tol / 2), pt(-9 * MM - tol / 2, 0), pt(0, -9 * MM - tol / 2)] {
+            assert!(picks(q, tol), "just outside the outline at {q:?}");
+        }
+        assert!(!picks(pt(9 * MM + tol * 2, 0), tol), "past the tolerance");
+    }
+
+    #[test]
     fn regions_come_after_everything_on_them_smallest_first() {
         let mut b = board();
         b.items.push(region(30, RegionKind::Copper, Layer::Copper(0), 7 * MM).into());
         b.items.push(region(31, RegionKind::KeepOut, Layer::KeepOut, 6 * MM).into());
         b.items.push(region(32, RegionKind::Cutout, Layer::Copper(1), 5 * MM).into());
-        for (active, regions) in [(Layer::Copper(0), [31, 30, 32]), (Layer::KeepOut, [31, 32, 30]), (Layer::TopOverlay, [31, 32, 30])] {
-            let list = at_origin(&b, active, &|_| true);
+        // The other layers' regions as they are painted, not by size.
+        for (active, regions) in [(Layer::Copper(0), [31, 30, 32]), (Layer::KeepOut, [31, 30, 32]), (Layer::TopOverlay, [31, 30, 32])] {
+            let list = through(&b, active);
             assert_eq!(list[list.len() - 4..], [(regions[0], None), (regions[1], None), (regions[2], None), (22, None)], "{active:?}");
             assert_eq!(list.len(), 10);
         }
@@ -583,7 +824,7 @@ mod tests {
         let hit = |b: &Board, q: Point| {
             let mut cache = BoardPickCache::default();
             cache.update(0, 0, b);
-            under(b, q, MM / 10, &Look { cache: &cache, active: None, shown: &|_| true, single: false, on: &|_| true }).len()
+            under(b, q, MM / 10, &Look { cache: &cache, active: None, shown: &|_| true, single: false, looks: &[], drawn: &|_| true, on: &|_| true }).len()
         };
         for (x, y, want) in [(0, 0, 1), (7 * MM + MM / 20, 0, 1), (8 * MM, 0, 0), (3 * MM, 3 * MM, 0), (4 * MM - MM / 20, 3 * MM, 1)] {
             assert_eq!(hit(&b, pt(x, y)), want, "{x}, {y}");
@@ -603,7 +844,7 @@ mod tests {
             let (mut cache, looks) = (BoardPickCache::default(), std::cell::Cell::new(0));
             cache.update(0, 0, &b);
             let on = |_: Option<&Kind>| { looks.set(looks.get() + 1); true };
-            assert_eq!(under(&b, pt(0, 0), 10_000, &Look { cache: &cache, active: None, shown: &|_| true, single: false, on: &on }).len(), 7);
+            assert_eq!(under(&b, pt(0, 0), 10_000, &Look { cache: &cache, active: None, shown: &|_| true, single: false, looks: &[], drawn: &|_| true, on: &on }).len(), 6);
             looks.get()
         };
         assert_eq!(looks(0), looks(5_000));
@@ -634,7 +875,7 @@ mod tests {
         let mut found = std::collections::HashSet::new();
         for tol in [0, MM / 7, MM] {
             for (x, y) in (-50..=50).flat_map(|x| (-50..=50).map(move |y| (x, y))) {
-                let at = |cache| under(&b, pt(x * MM / 5, y * MM / 5), tol, &Look { cache, active: Some(Layer::Copper(0)), shown: &|_| true, single: false, on: &|_| true });
+                let at = |cache| under(&b, pt(x * MM / 5, y * MM / 5), tol, &Look { cache, active: Some(Layer::Copper(0)), shown: &|_| true, single: false, looks: &[], drawn: &|_| true, on: &|_| true });
                 let list = at(&boxed);
                 assert_eq!(list, at(&plain), "{x}, {y} within {tol}");
                 found.extend(list.iter().map(|u| u.id));
@@ -662,7 +903,7 @@ mod tests {
     fn a_pad_only_near_the_pointer_comes_after_the_part_it_is_in() {
         let (b, mut cache) = (board(), BoardPickCache::default());
         cache.update(0, 0, &b);
-        let list = under(&b, pt(MM, MM), 2 * MM, &Look { cache: &cache, active: Some(Layer::Copper(0)), shown: &|_| true, single: false, on: &|_| true });
+        let list = under(&b, pt(MM, MM), 2 * MM, &Look { cache: &cache, active: Some(Layer::Copper(0)), shown: &|_| true, single: false, looks: &[], drawn: &|_| true, on: &|_| true });
         let at = |item| list.iter().position(|u| u.id == 9 && u.item == item).unwrap();
         assert!(at(None) < at(Some(1)), "{list:?}");
     }
@@ -673,6 +914,25 @@ mod tests {
         b.items = [track(20, Layer::Copper(0), MM / 10), item(23, Kind::Via(Via { at: pt(0, 0), diameter: 2 * MM, hole: MM, from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }))].map(Into::into).into();
         b.components.clear();
         assert_eq!(at_origin(&b, Layer::Copper(0), &|_| true), [(23, None), (20, None)]);
+    }
+
+    #[test]
+    fn a_dimensions_value_is_picked_where_it_is_written() {
+        let mut s = coppercraft_engine::session();
+        s.run("pcb.board.add", serde_json::json!({"name": "B"})).unwrap();
+        let r = s.run("pcb.place.dimension", serde_json::json!({"board": 0, "a": [0, 0], "b": ["10mm", 0], "offset": "3mm", "direction": "horizontal"})).unwrap();
+        let id = r["id"].as_u64().unwrap();
+        let b = &s.project.boards[0];
+        let Some(Kind::Dimension(d)) = b.items.iter().find(|i| i.id.0 == id).map(|i| &i.kind) else { panic!("no dimension {id}") };
+        let shapes = d.shapes();
+        let Some(t) = shapes.iter().find_map(|k| match k { Kind::Text(t) => Some(t), _ => None }) else { panic!("no value on dimension {id}") };
+        let text: Rect = text_ring(t).into_iter().collect();
+        let q = text.centre();
+        assert!(shapes.iter().all(|k| match k { Kind::Text(_) => true, s => !hit(s, None, q, 0) }), "the value is clear of the lines");
+        let mut cache = BoardPickCache::default();
+        cache.update(0, 0, b);
+        let look = Look { cache: &cache, active: Some(Layer::Copper(0)), shown: &|_| true, single: false, looks: &[], drawn: &|_| true, on: &|_| true };
+        assert_eq!(under(b, q, 0, &look).first().map(|u| u.id), Some(id));
     }
 
     #[test]

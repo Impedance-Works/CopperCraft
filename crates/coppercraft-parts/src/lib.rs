@@ -11,6 +11,9 @@ use coppercraft_model::{Id, Param};
 use serde::{Deserialize, Serialize};
 
 pub mod cclib;
+pub mod connectors;
+mod former;
+pub use former::is_builtin;
 pub mod generate;
 pub mod marks;
 pub mod ipc;
@@ -28,6 +31,7 @@ pub mod extra;
 pub mod stdlib;
 pub mod pkgname;
 mod more;
+mod sockets;
 pub mod trust;
 pub mod datasheet;
 
@@ -43,8 +47,26 @@ pub enum Error {
     Format { found: String },
 }
 
+/// A part's identity while open in the editor. Two copies are one part, and it is not saved.
+#[derive(Debug, Clone, Copy)]
+pub struct Key(u64);
+
+impl Default for Key {
+    fn default() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+impl PartialEq for Key {
+    fn eq(&self, _: &Self) -> bool { true }
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Part {
+    /// This open copy's identity in the editor, kept through a rename and not saved.
+    #[serde(skip)]
+    pub key: Key,
     /// Stable id within its library, also the file name.
     pub id: String,
     #[serde(default)]
@@ -131,6 +153,12 @@ impl Trust {
 }
 
 impl Part {
+    /// This open copy's identity in the editor.
+    pub fn key(&self) -> u64 { self.key.0 }
+
+    /// Give this copy an identity of its own, as a new part or a copy of another has.
+    pub fn rekey(&mut self) { self.key = Key::default(); }
+
     /// The files of its 3D models: its own, then each further one its footprint's bodies name.
     pub fn models(&self) -> impl Iterator<Item = &str> {
         std::iter::once(&self.model3d).chain(self.footprint.bodies.iter().map(|b| &b.file)).map(String::as_str).filter(|m| !m.is_empty())
@@ -154,9 +182,9 @@ impl Part {
         }
         s
     }
-    /// A part that is only a symbol: it names no footprint and has no pads, so it never goes on the board.
+    /// A part that is only a symbol: it names no footprint, has no pads or 3D bodies, so it never goes on the board.
     pub fn symbol_only(&self) -> bool {
-        self.footprint.name.is_empty() && self.footprint.items.is_empty()
+        self.footprint.name.is_empty() && self.footprint.items.is_empty() && self.footprint.bodies.is_empty()
     }
     pub fn trust(&self) -> Trust {
         if self.verified.is_some() {
@@ -197,7 +225,7 @@ impl Part {
     /// Every word must hit: the whole id or MPN scores most, then a whole word, the start of a
     /// word, anywhere in the text, and last a misspelt word ("resitor", "capacitr": one letter
     /// wrong, two in words of seven or more). Words with digits are never matched loosely, so
-    /// "100nf" does not find 10nF.
+    /// "100nf" does not find 10nF. Equal terms in the table below mean the same thing.
     pub fn score(&self, query: &str) -> Option<u32> {
         // What a newcomer types for the kind of part: "button" finds the tactile switch.
         let kind = kind_of_prefix(&self.prefix).words;
@@ -210,26 +238,119 @@ impl Part {
                 && w.chars().all(|c| c.is_alphabetic())
                 && words.iter().any(|x| x.chars().count().abs_diff(w.chars().count()) <= k && strsim::damerau_levenshtein(w, x) <= k)
         };
-        query.to_lowercase().split_whitespace().try_fold(0, |total, w| {
-            let s = if w.len() <= 2 && w.chars().all(|c| c.is_ascii_alphabetic()) {
-                if w.eq_ignore_ascii_case(&self.prefix) { 40 } else if words.contains(&w) { 30 } else { return None }
+        let word_score = |w: &str| -> Option<u32> {
+            if w.len() <= 2 && w.chars().all(|c| c.is_ascii_alphabetic()) {
+                if w.eq_ignore_ascii_case(&self.prefix) { Some(40) } else if words.contains(&w) { Some(30) } else { None }
             } else if id == w || mpn == w {
-                100
+                Some(100)
             } else if id.starts_with(w) || mpn.starts_with(w) {
-                60
+                Some(60)
             } else if words.contains(&w) {
-                40
+                Some(40)
             } else if words.iter().any(|x| x.starts_with(w)) {
-                30
+                Some(30)
             } else if hay.contains(w) {
-                20
+                Some(20)
             } else if misspelt(w) {
-                5
+                Some(5)
             } else {
-                return None;
+                None
+            }
+        };
+        let same = same_terms();
+        let lower = query.to_lowercase();
+        let raw: Vec<&str> = lower.split_whitespace().collect();
+        let mut total = 0;
+        let mut i = 0;
+        let mut key = String::new();
+        while i < raw.len() {
+            let s = if let Some((next, group)) = synonym_hit(&raw, i, same, &mut key) {
+                i = next;
+                same.groups[group].iter().filter_map(|term| phrase_score(term, &words, &word_score)).filter(|&s| s > 5).max()?
+            } else {
+                let w = raw[i];
+                i += 1;
+                word_score(w)?
             };
-            Some(total + s)
-        })
+            total += s;
+        }
+        Some(total)
+    }
+}
+
+/// Groups of terms that mean the same kind of part, lower case. A search for any one of them
+/// also finds parts whose text uses another, so "PMOS", "P-MOS", "P channel" and "PFET" all find
+/// P-channel MOSFETs. Terms are matched as whole words (spaces and hyphens are alike).
+const SAME_WORDS: &[&[&str]] = &[
+    &["pmos", "p-mos", "p-mosfet", "p channel", "p-channel", "pfet", "p-fet", "p mosfet"],
+    &["nmos", "n-mos", "n-mosfet", "n channel", "n-channel", "nfet", "n-fet", "n mosfet"],
+    // Not "regulator": a switching one is no LDO.
+    &["ldo", "low dropout", "low-dropout"],
+    &["buck", "step-down"],
+    &["esd", "tvs"],
+    &["xtal", "crystal"],
+    &["pot", "potentiometer"],
+    &["cap", "capacitor"],
+    &["led", "light emitting diode"],
+];
+
+/// The equal-term table above, split into words and indexed once for every search.
+struct SameTerms {
+    groups: Vec<Vec<Vec<String>>>,
+    index: std::collections::HashMap<String, usize>,
+    max_span: usize,
+}
+
+fn lower_words(term: &str) -> Vec<String> {
+    term.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect()
+}
+
+fn same_terms() -> &'static SameTerms {
+    static SAME: std::sync::OnceLock<SameTerms> = std::sync::OnceLock::new();
+    SAME.get_or_init(|| {
+        let mut index = std::collections::HashMap::new();
+        let mut groups: Vec<Vec<Vec<String>>> = vec![];
+        let mut max_span = 1;
+        for group in SAME_WORDS {
+            let mut terms: Vec<Vec<String>> = vec![];
+            for &term in *group {
+                let lower = term.to_lowercase();
+                let words = lower_words(&lower);
+                if words.is_empty() { continue; }
+                let normalized = words.join(" ");
+                let g = groups.len();
+                index.entry(lower.clone()).or_insert(g);
+                index.entry(normalized).or_insert(g);
+                max_span = max_span.max(lower.split_whitespace().count()).max(words.len());
+                // "low-dropout" and "low dropout" are the same words: both are looked up, one is kept.
+                if terms.contains(&words) { continue; }
+                terms.push(words);
+            }
+            if !terms.is_empty() { groups.push(terms); }
+        }
+        SameTerms { groups, index, max_span }
+    })
+}
+
+fn synonym_hit(raw: &[&str], i: usize, same: &SameTerms, key: &mut String) -> Option<(usize, usize)> {
+    for j in (i + 1..=(i + same.max_span).min(raw.len())).rev() {
+        key.clear();
+        for (n, word) in raw[i..j].iter().enumerate() {
+            if n > 0 { key.push(' '); }
+            key.push_str(word);
+        }
+        if let Some(&group) = same.index.get(key.as_str()) { return Some((j, group)); }
+    }
+    None
+}
+
+fn phrase_score(term: &[String], words: &[&str], word_score: &impl Fn(&str) -> Option<u32>) -> Option<u32> {
+    if term.len() == 1 {
+        word_score(&term[0])
+    } else if words.windows(term.len()).any(|win| win.iter().zip(term).all(|(w, t)| *w == t.as_str())) {
+        Some(40)
+    } else {
+        None
     }
 }
 
@@ -325,9 +446,32 @@ impl Default for Library {
     }
 }
 
+/// Starter part ids that are no longer listed, and the part each one is now.
+const RETIRED: [(&str, &str); 1] = [("TYPE-C-31-M-12", "USB-C-16P")];
+
+/// The parts that only their id finds, as no list or search shows them: the connectors with their
+/// earlier symbol.
+pub fn unlisted() -> impl Iterator<Item = &'static Part> {
+    connectors::plain().iter()
+}
+
+/// The id a starter part is listed under today, when `id` is one it had before.
+pub fn renamed(id: &str) -> Option<&'static str> {
+    RETIRED.iter().find(|(old, _)| old.eq_ignore_ascii_case(id)).map(|r| r.1)
+}
+
 impl Library {
+    /// The part with this id, the last added first. An id that a starter part once had finds the
+    /// part that took its place, so older projects and scripts keep working. The [`unlisted`] parts
+    /// are found too.
     pub fn get(&self, id: &str) -> Option<&Part> {
-        self.parts.iter().rev().find(|p| p.id.eq_ignore_ascii_case(id))
+        let by_id = |id: &str| self.parts.iter().rev().find(|p| p.id.eq_ignore_ascii_case(id)).or_else(|| unlisted().find(|p| p.id.eq_ignore_ascii_case(id)));
+        by_id(id).or_else(|| by_id(renamed(id)?))
+    }
+    /// Whether a component that says it is part `reference` is part `id` here, which it also is
+    /// under an id that part had before.
+    pub fn refers_to(&self, reference: &str, id: &str) -> bool {
+        reference.eq_ignore_ascii_case(id) || renamed(reference) == Some(id) && self.get(reference).is_some_and(|p| p.id == id)
     }
     /// Parts matching `query`, best match first (Part::score); equal scores list the project's
     /// own library first, then pinned libraries, then the built-ins.
@@ -365,13 +509,6 @@ impl Library {
         }
         dup
     }
-    /// The distinct footprint names of the parts, sorted, for a package picker.
-    pub fn packages(&self) -> Vec<String> {
-        let mut v: Vec<String> = self.parts.iter().map(|p| p.footprint.name.clone()).filter(|n| !n.is_empty()).collect();
-        v.sort();
-        v.dedup();
-        v
-    }
     /// The distinct parameter names of the parts, sorted, one of each whatever its case.
     pub fn param_names(&self) -> Vec<String> {
         let names = self.parts.iter().flat_map(|p| &p.params).filter(|q| !q.name.is_empty());
@@ -387,14 +524,7 @@ impl Library {
 }
 
 pub fn pin_type_name(p: PinType) -> &'static str {
-    match p {
-        PinType::Input => "in",
-        PinType::Output => "out",
-        PinType::Io => "bidir",
-        PinType::Power => "power",
-        PinType::PowerOutput => "power_out",
-        _ => "passive",
-    }
+    pintable::type_word(p)
 }
 
 // ---- built-ins
@@ -403,7 +533,7 @@ const LINE: Coord = 254_000; // 10 mil symbol lines
 const SILK: Coord = 150_000;
 
 fn pin(number: &str, name: &str, at: Point, angle: f64, length: Coord) -> Pin {
-    Pin { number: number.into(), name: name.into(), at, length, angle, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None }
+    Pin { number: number.into(), name: name.into(), at, length, angle, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None }
 }
 
 fn mils(x: f64, y: f64) -> Point {
@@ -489,16 +619,17 @@ pub fn builtin() -> Vec<Part> {
 /// What a new project can place with no setup: the hand-picked [`builtin`] parts plus the
 /// generated standard library ([`stdlib::families`]: every chip resistor and capacitor value,
 /// LEDs, headers, USB, crystals). Generated parts are all unverified and carry their
-/// `footprint_source`; the ones that fail [`stdlib::check`] or repeat a built-in id are left out.
+/// `footprint_source`; the ones that fail [`stdlib::check`] or repeat a built-in id or MPN are left out.
 /// Built once per process and shared: reading it again costs nothing.
 pub fn starter() -> &'static [Part] {
     static CACHE: std::sync::OnceLock<Vec<Part>> = std::sync::OnceLock::new();
     CACHE.get_or_init(|| {
         let mut parts = builtin();
         let mut seen: std::collections::HashSet<String> = parts.iter().map(|p| p.id.to_ascii_lowercase()).collect();
+        let numbers: std::collections::HashSet<String> = parts.iter().filter(|p| !p.mpn.is_empty()).map(|p| p.mpn.to_ascii_lowercase()).collect();
         for fam in stdlib::families() {
             for mut p in fam.parts {
-                if seen.contains(&p.id.to_ascii_lowercase()) || !stdlib::check(&p).is_empty() {
+                if numbers.contains(&p.mpn.to_ascii_lowercase()) || seen.contains(&p.id.to_ascii_lowercase()) || !stdlib::check(&p).is_empty() {
                     continue;
                 }
                 seen.insert(p.id.to_ascii_lowercase());
@@ -536,7 +667,7 @@ mod tests {
     fn search_finds_kind_words() {
         let lib = Library::default();
         assert!(lib.search("button").any(|p| p.id == "SW-TACT-6MM"));
-        assert!(lib.search("usb connector").any(|p| p.id == "USB-C-16P"));
+        assert!(lib.search("usb connector").any(|p| p.id == "USB-C-RECEPTACLE-16P"));
     }
 
     #[test]
@@ -557,7 +688,7 @@ mod tests {
         let ids = |q: &str| lib.search(q).map(|p| p.id.clone()).collect::<Vec<_>>();
         assert!(ids("resitor 0603").contains(&"RES-0603".to_string()), "one letter swapped");
         assert!(ids("capacitr").iter().any(|id| lib.get(id).unwrap().prefix == "C"), "one letter missing");
-        assert!(ids("conector").contains(&"USB-C-16P".to_string()));
+        assert!(ids("conector").contains(&"USB-C-RECEPTACLE-16P".to_string()));
         assert_eq!(ids("RES-0603").first().map(String::as_str), Some("RES-0603"), "the exact id comes first");
         let some = lib.parts.iter().find(|p| p.mpn.len() > 4 && !p.mpn.contains(char::is_whitespace)).expect("a part with an MPN");
         assert_eq!(lib.search(&some.mpn).next().map(|p| p.id.as_str()), Some(some.id.as_str()), "the exact MPN comes first");
@@ -568,11 +699,93 @@ mod tests {
 
 
     #[test]
+    fn search_treats_equal_terms_alike() {
+        let lib = Library::default();
+        let ids = |q: &str| lib.search(q).map(|p| p.id.clone()).collect::<Vec<_>>();
+        for group in SAME_WORDS {
+            let first = ids(group[0]);
+            for term in &group[1..] {
+                assert_eq!(ids(*term), first, "{term} and {} find the same parts", group[0]);
+            }
+        }
+        for term in ["PMOS", "P-MOS", "P MOS", "P channel", "P-channel", "PFET", "p-fet"] {
+            let found = ids(term);
+            assert!(found.iter().any(|id| id == "AO3401A"), "{term} finds the P-channel MOSFET: {found:?}");
+            assert!(!found.iter().any(|id| matches!(id.as_str(), "AO3400A" | "BSS138" | "SOT23-NMOS")), "{term} finds no N-channel part: {found:?}");
+        }
+        for term in ["NMOS", "N-MOS", "N MOS", "N channel", "N-channel", "NFET", "n-fet"] {
+            let found = ids(term);
+            assert!(found.iter().any(|id| id == "AO3400A"), "{term} finds the N-channel MOSFET: {found:?}");
+            assert!(found.iter().any(|id| id == "BSS138"), "{term} finds the N-channel MOSFET BSS138");
+            let n = found.iter().position(|id| id == "AO3400A").expect("AO3400A is found");
+            assert!(found.iter().position(|id| id == "AO3401A").is_none_or(|p| n < p), "{term} lists no P-channel part above an N-channel one: {found:?}");
+        }
+        for (term, id) in [("regulator", "LDO-SOT23-5"), ("ldo", "LDO-SOT23-5"), ("low dropout", "LDO-SOT23-5"), ("buck", "TPS62160DSG"), ("step-down", "TPS62160DSG"), ("tvs", "USBLC6-2SC6"), ("esd", "USBLC6-2SC6"), ("xtal", "ABM8-24.000MHZ-B2-T"), ("crystal", "ABM8-24.000MHZ-B2-T"), ("cap", "CAP-0603"), ("capacitor", "CAP-0603"), ("led", "LED-0603"), ("light emitting diode", "LED-0603")] {
+            assert!(ids(term).iter().any(|found| found == id), "{term} finds {id}");
+        }
+        assert!(!ids("ldo").iter().any(|id| id == "TPS62160DSG"), "a step-down converter is no LDO");
+    }
+
+    #[test]
+    fn search_exact_numbers_stay_first_with_equal_terms() {
+        let lib = Library::default();
+        let first = |q: &str| lib.search(q).next().map(|p| p.id.clone());
+        for (q, id) in [("AO3401A", "AO3401A"), ("P-channel AO3401A", "AO3401A"), ("pmos AO3401A", "AO3401A"), ("LDO-SOT23-5", "LDO-SOT23-5"), ("regulator LDO-SOT23-5", "LDO-SOT23-5"), ("TPS62160DSG", "TPS62160DSG"), ("buck TPS62160DSG", "TPS62160DSG"), ("XTAL-3225-12M", "XTAL-3225-12M")] {
+            assert_eq!(first(q).as_deref(), Some(id), "{q}");
+        }
+    }
+
+    #[test]
+    fn search_leaves_words_outside_the_table_as_before() {
+        let lib = Library::default();
+        let old_score = |p: &Part, query: &str| -> Option<u32> {
+            let kind = kind_of_prefix(&p.prefix).words;
+            let hay = format!("{} {} {} {} {} {} {kind}", p.id, p.mpn, p.manufacturer, p.description, p.footprint.name, p.params.iter().map(|q| q.value.as_str()).collect::<Vec<_>>().join(" ")).to_lowercase();
+            let words: Vec<&str> = hay.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+            let (id, mpn) = (p.id.to_lowercase(), p.mpn.to_lowercase());
+            let misspelt = |w: &str| {
+                let k = if w.chars().count() >= 7 { 2 } else { 1 };
+                w.chars().count() >= 4 && w.chars().all(|c| c.is_alphabetic()) && words.iter().any(|x| x.chars().count().abs_diff(w.chars().count()) <= k && strsim::damerau_levenshtein(w, x) <= k)
+            };
+            query.to_lowercase().split_whitespace().try_fold(0, |total, w| {
+                let s = if w.len() <= 2 && w.chars().all(|c| c.is_ascii_alphabetic()) {
+                    if w.eq_ignore_ascii_case(&p.prefix) { 40 } else if words.contains(&w) { 30 } else { return None }
+                } else if id == w || mpn == w { 100 } else if id.starts_with(w) || mpn.starts_with(w) { 60 } else if words.contains(&w) { 40 } else if words.iter().any(|x| x.starts_with(w)) { 30 } else if hay.contains(w) { 20 } else if misspelt(w) { 5 } else { return None };
+                Some(total + s)
+            })
+        };
+        let old_hits = |q: &str| {
+            let base = lib.base.min(lib.parts.len());
+            let mut hits: Vec<(u32, usize)> = (base..lib.parts.len()).rev().chain(0..base).filter_map(|i| old_score(&lib.parts[i], q).map(|s| (s, i))).collect();
+            hits.sort_by(|a, b| b.0.cmp(&a.0));
+            hits.into_iter().map(|h| h.1).collect::<Vec<_>>()
+        };
+        for q in ["resistor", "0603", "sot23", "stm32", "npn", "100nf", "resitor 0603"] {
+            assert_eq!(lib.hits(q), old_hits(q), "order for `{q}` is unchanged");
+        }
+    }
+
+    #[test]
     fn two_pin_parts_draw_no_pin_numbers() {
         for id in ["RES-0603", "CAP-0402", "LED-0603", "IND-4x4"] {
             let Some(p) = builtin().into_iter().find(|p| p.id == id) else { panic!("no {id}") };
             assert!(p.symbol.pins.iter().all(|p| p.hide_number && (p.hide_name || p.name != p.number)), "{id}");
         }
+    }
+
+    /// One physical part is listed once, and the id the second USB-C receptacle had still finds it.
+    #[test]
+    fn no_starter_part_repeats_another_ones_mpn() {
+        let mut lib = Library::default();
+        assert_eq!(lib.duplicate_mpns(), Default::default());
+        assert_eq!(lib.search("TYPE-C-31-M-12").filter(|p| p.mpn == "TYPE-C-31-M-12").count(), 1);
+        assert_eq!(lib.get("type-c-31-m-12").unwrap().id, "USB-C-16P");
+        // A project's own part with that id comes first.
+        let own = Part { id: "TYPE-C-31-M-12".into(), ..lib.get("USB-C-16P").unwrap().clone() };
+        assert!(lib.refers_to("type-c-31-m-12", "USB-C-16P") && !lib.refers_to("USB-C-16P", "TYPE-C-31-M-12"));
+        lib.add([own]);
+        assert_eq!(lib.get("TYPE-C-31-M-12").unwrap().id, "TYPE-C-31-M-12");
+        assert!(!lib.refers_to("TYPE-C-31-M-12", "USB-C-16P"));
     }
 
     #[test]
@@ -613,10 +826,6 @@ mod tests {
         for id in ["RES-0402", "CAP-0805", "LED-1206", "SOT23-NPN", "SOT23-NMOS", "LDO-SOT23-5", "SOIC-8", "TSSOP-20", "HDR-2x05-2.54", "JST-PH-4", "SW-TACT-6MM", "XTAL-3225", "USB-C-16P"] {
             assert!(lib.get(id).is_some(), "{id}");
         }
-        let mut ids: Vec<_> = lib.parts.iter().map(|p| &p.id).collect();
-        ids.sort();
-        ids.dedup();
-        assert_eq!(ids.len(), lib.parts.len(), "duplicate ids");
         let centres: Vec<i64> = lib.get("RES-0603").unwrap().footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p.at.x) } else { None }).collect();
         assert_eq!(centres, vec![mm(-0.825), mm(0.825)]);
         assert_eq!(lib.get("res-0603").unwrap().prefix, "R");
@@ -645,24 +854,29 @@ mod tests {
         expect("RES-0805", &[("1", -0.9125, 0.0, 1.025, 1.4), ("2", 0.9125, 0.0, 1.025, 1.4)]);
         expect("RES-1206", &[("1", -1.4625, 0.0, 1.125, 1.75), ("2", 1.4625, 0.0, 1.125, 1.75)]);
         expect("LED-1206", &[("1", -1.4, 0.0, 1.25, 1.75), ("2", 1.4, 0.0, 1.25, 1.75)]);
-        // SOT-23-5 (SOT23-5, LDO-SOT23-5): TI DBV0005A, E 2.60 to 3.00, L 0.30 to 0.60, b 0.30 to 0.50,
-        // e 0.95, at IPC-7351B density level B. Same numbers as `sot23_5_ti_dbv0005a` in ipc.rs.
-        let five = [("1", -1.155, 0.95, 1.41, 0.59), ("2", -1.155, 0.0, 1.41, 0.59), ("3", -1.155, -0.95, 1.41, 0.59), ("4", 1.155, -0.95, 1.41, 0.59), ("5", 1.155, 0.95, 1.41, 0.59)];
-        expect("SOT23-5", &five);
-        expect("LDO-SOT23-5", &five);
-        // SOT-23-3: span 2.10 to 2.64, b 0.30 to 0.50 and e 0.95 as TI DBZ0003A (4214838/F, in
-        // https://www.ti.com/lit/ds/symlink/tlv431.pdf). Lead length 0.40 to 0.60 is the generator's TO-236
-        // value and is NOT confirmed: TI's drawing excepts TO-236's minimum foot length and gives 0.20.
-        // SOT-23-6: TI DBV0006A (4214840/G, in https://www.ti.com/lit/ds/symlink/tlv9061.pdf); its b starts
-        // at 0.25, which is 0.01 mm narrower than the 0.30 used here. Both numbers are IPC-7351B level B
-        // worked from those ranges; the parts stay unverified.
-        expect("SOT23-NPN", &[("1", -0.9275, 0.95, 1.495, 0.59), ("2", -0.9275, -0.95, 1.495, 0.59), ("3", 0.9275, 0.0, 1.495, 0.59)]);
-        expect("SOT23-6", &[("1", -1.155, 0.95, 1.41, 0.59), ("2", -1.155, 0.0, 1.41, 0.59), ("3", -1.155, -0.95, 1.41, 0.59), ("4", 1.155, -0.95, 1.41, 0.59), ("5", 1.155, 0.0, 1.41, 0.59), ("6", 1.155, 0.95, 1.41, 0.59)]);
+        // The numbers each document prints: length along the lead, width, and rows from centre to centre.
+        // SOT-23: onsemi 98ASB42226B issue AV, recommended mounting footprint: 0.95 x 0.56, rows 1.95 apart.
+        let three = |x: f64, l: f64, w: f64| [("1", -x, 0.95, l, w), ("2", -x, -0.95, l, w), ("3", x, 0.0, l, w)];
+        for id in ["SOT23-NPN", "SOT23-NMOS", "LDO-SOT23-3", "BSS138", "MMBT3904", "MMBT3906"] {
+            expect(id, &three(0.975, 0.95, 0.56));
+        }
+        // SOT-23-5 and -6: TI DBV0005A (4214839/K) and DBV0006A (4214840/G): 1.1 x 0.6, rows 2.6 apart.
+        let five = |x: f64, l: f64, w: f64| [("1", -x, 0.95, l, w), ("2", -x, 0.0, l, w), ("3", -x, -0.95, l, w), ("4", x, -0.95, l, w), ("5", x, 0.95, l, w)];
+        let six = |x: f64, l: f64, w: f64| [("1", -x, 0.95, l, w), ("2", -x, 0.0, l, w), ("3", -x, -0.95, l, w), ("4", x, -0.95, l, w), ("5", x, 0.0, l, w), ("6", x, 0.95, l, w)];
+        expect("SOT23-5", &five(1.3, 1.1, 0.6));
+        expect("LDO-SOT23-5", &five(1.3, 1.1, 0.6));
+        expect("SOT23-6", &six(1.3, 1.1, 0.6));
+        // Parts whose own manufacturer prints other pads have those (datasheet.rs names the documents).
+        expect("AO3400A", &three(1.2, 0.8, 0.8));
+        expect("AO3401A", &three(1.2, 0.8, 0.8));
+        expect("MCP1700T-3302E/TT", &three(1.15, 1.05, 0.65));
+        expect("AP2112K-3.3TRG1", &five(1.2, 0.8, 0.55));
+        expect("USBLC6-2SC6", &six(1.15, 1.2, 0.6));
         let soic = pads("SOIC-8");
-        assert_eq!((soic[0].1, soic[0].2, soic[0].3, soic[0].4), (-2.475, 1.905, 1.95, 0.6));
-        assert_eq!((soic[7].1, soic[7].2), (2.475, 1.905));
+        assert_eq!((soic[0].1, soic[0].2, soic[0].3, soic[0].4), (-2.7, 1.905, 1.55, 0.6));
+        assert_eq!((soic[7].1, soic[7].2), (2.7, 1.905));
         let tssop = pads("TSSOP-20");
-        assert!((tssop[0].1 + 2.8625).abs() < 0.05 && (tssop[0].2 - 2.925).abs() < 1e-9 && (tssop[0].3 - 1.475).abs() < 0.05 && (tssop[0].4 - 0.4).abs() < 0.05);
+        assert_eq!((tssop[0].1, tssop[0].2, tssop[0].3, tssop[0].4), (-2.95, 2.925, 1.45, 0.45));
         expect("XTAL-3225", &[("1", -1.1, -0.85, 1.4, 1.2), ("2", 1.1, -0.85, 1.4, 1.2), ("3", 1.1, 0.85, 1.4, 1.2), ("4", -1.1, 0.85, 1.4, 1.2)]);
         // Same-numbered tact pads are the 6.5 mm apart pair.
         expect("SW-TACT-6MM", &[("1", -3.25, 2.25, 2.0, 2.0), ("1", 3.25, 2.25, 2.0, 2.0), ("2", -3.25, -2.25, 2.0, 2.0), ("2", 3.25, -2.25, 2.0, 2.0)]);
@@ -727,7 +941,7 @@ mod tests {
         assert!(ok, "{id} pad {n}: got {g:?}, want {want:?}");
     }
 
-    /// Reference values are the pads of KiCad 10's stock footprints (Y flipped to Y up).
+    /// Reference values: the document `packages::source` names, where it names one; otherwise the pads of KiCad 10's stock footprints (Y flipped to Y up).
     #[test]
     fn new_generators_match_kicad_reference_dimensions() {
         let lib = Library::default();
@@ -760,41 +974,41 @@ mod tests {
         near("dfn8 EP", fp(&d, "EP"), (0.0, 0.0, 1.55, 2.4));
         // TQFP-32 7x7 P0.8, LQFP-48 7x7 P0.5, TQFP-44 10x10 P0.8.
         let f = generate::qfp(32, 0.8, 7.0, None, None);
-        near("tqfp32 1", fp(&f, "1"), (-4.1625, 2.8, 1.475, 0.55));
-        near("tqfp32 9", fp(&f, "9"), (-2.8, -4.1625, 0.55, 1.475));
-        near("tqfp32 25", fp(&f, "25"), (2.8, 4.1625, 0.55, 1.475));
+        near("tqfp32 1", fp(&f, "1"), (-4.25, 2.8, 1.6, 0.55));
+        near("tqfp32 9", fp(&f, "9"), (-2.8, -4.25, 0.55, 1.6));
+        near("tqfp32 25", fp(&f, "25"), (2.8, 4.25, 0.55, 1.6));
         let f = generate::qfp(48, 0.5, 7.0, None, None);
         near("lqfp48 1", fp(&f, "1"), (-4.1625, 2.75, 1.475, 0.3));
         near("lqfp48 37", fp(&f, "37"), (2.75, 4.1625, 0.3, 1.475));
         let f = generate::qfp(44, 0.8, 10.0, None, None);
         near("tqfp44 1", fp(&f, "1"), (-5.6625, 4.0, 1.475, 0.55));
         // Diodes.
-        for (id, x, w, h) in [("D-SOD-123", 1.65, 0.9, 1.2), ("D-SOD-323", 1.05, 0.6, 0.45), ("D-SMA", 2.0, 2.5, 1.8), ("D-SMB", 2.15, 2.5, 2.3), ("D-SMC", 3.4, 2.5, 3.3)] {
+        for (id, x, w, h) in [("D-SOD-123", 1.65, 0.9, 1.2), ("D-SOD-323", 1.115, 0.63, 0.83), ("D-SMA", 2.0, 2.0, 2.0), ("D-SMB", 2.21, 2.159, 2.743), ("D-SMC", 3.25, 2.25, 3.79)] {
             close(id, "1", (-x, 0.0, w, h));
             close(id, "2", (x, 0.0, w, h));
         }
-        close("LED-PLCC2", "1", (-1.5, 0.0, 1.5, 2.6));
-        close("LED-PLCC2", "2", (1.5, 0.0, 1.5, 2.6));
+        close("LED-PLCC2", "1", (-1.55, 0.0, 1.5, 2.2));
+        close("LED-PLCC2", "2", (1.55, 0.0, 1.5, 2.2));
         // Power packages.
-        close("SOT-223", "1", (-3.15, 2.3, 2.0, 1.5));
-        close("SOT-223", "3", (-3.15, -2.3, 2.0, 1.5));
-        assert_eq!(pads("SOT-223").iter().filter(|p| p.0 == "2").map(|p| (p.1, p.4)).next_back(), Some((3.15, 3.8)));
+        close("SOT-223", "1", (-3.05, 2.3, 1.9, 0.95));
+        close("SOT-223", "3", (-3.05, -2.3, 1.9, 0.95));
+        assert_eq!(pads("SOT-223").iter().filter(|p| p.0 == "2").map(|p| (p.1, p.4)).next_back(), Some((3.05, 3.25)));
         close("SOT-89", "1", (-1.95, 1.5, 1.3, 0.9));
         close("SOT-89", "3", (-1.95, -1.5, 1.3, 0.9));
-        close("TO-252", "1", (-5.04, 2.28, 2.2, 1.2));
-        close("TO-252", "3", (-5.04, -2.28, 2.2, 1.2));
-        assert_eq!(pads("TO-252").iter().filter(|p| p.0 == "2").map(|p| (p.1, p.4)).next_back(), Some((1.26, 5.8)));
-        close("SOT-363", "1", (-0.8375, 0.65, 1.025, 0.35));
-        close("SOT-363", "6", (0.8375, 0.65, 1.025, 0.35));
-        close("MSOP-8", "1", (-2.1125, 0.975, 1.625, 0.4));
-        close("MSOP-8", "8", (2.1125, 0.975, 1.625, 0.4));
-        close("MSOP-10", "1", (-2.1, 1.0, 1.5, 0.35));
-        close("SSOP-16", "1", (-3.4125, 2.275, 1.775, 0.5));
-        close("SSOP-20", "1", (-3.5, 2.925, 1.9, 0.4));
-        close("SSOP-28", "1", (-3.5, 4.225, 1.9, 0.4));
-        close("SSOP-28", "28", (3.5, 4.225, 1.9, 0.4));
+        close("TO-252", "1", (-5.065, 2.285, 2.15, 1.3));
+        close("TO-252", "3", (-5.065, -2.285, 2.15, 1.3));
+        assert_eq!(pads("TO-252").iter().filter(|p| p.0 == "2").map(|p| (p.1, p.4)).next_back(), Some((1.6, 5.5)));
+        close("SOT-363", "1", (-0.92, 0.65, 0.66, 0.3));
+        close("SOT-363", "6", (0.92, 0.65, 0.66, 0.3));
+        close("MSOP-8", "1", (-2.2, 0.975, 1.45, 0.45));
+        close("MSOP-8", "8", (2.2, 0.975, 1.45, 0.45));
+        close("MSOP-10", "1", (-2.2, 1.0, 1.4, 0.3));
+        close("SSOP-16", "1", (-3.5, 2.275, 1.85, 0.45));
+        close("SSOP-20", "1", (-3.6, 2.925, 1.75, 0.45));
+        close("SSOP-28", "1", (-3.6, 4.225, 1.75, 0.45));
+        close("SSOP-28", "28", (3.6, 4.225, 1.75, 0.45));
         // Electrolytic caps and inductors.
-        for (id, x, w, h) in [("CAP-ELEC-4x5.4", 1.8, 2.6, 1.6), ("CAP-ELEC-5x5.4", 2.2, 3.0, 1.6), ("CAP-ELEC-6.3x5.4", 2.8, 3.5, 1.6), ("CAP-ELEC-6.3x7.7", 2.7, 3.5, 1.6), ("CAP-ELEC-8x10", 3.25, 3.5, 2.5), ("CAP-ELEC-10x10", 4.0, 4.0, 2.5), ("IND-4x4", 1.525, 1.5, 3.6), ("IND-6x6", 2.35, 1.6, 5.7), ("IND-8x8", 2.825, 2.85, 6.6)] {
+        for (id, x, w, h) in [("CAP-ELEC-4x5.4", 1.8, 2.6, 1.6), ("CAP-ELEC-5x5.4", 2.2, 3.0, 1.6), ("CAP-ELEC-6.3x5.4", 2.7, 3.5, 1.6), ("CAP-ELEC-6.3x7.7", 2.7, 3.5, 1.6), ("CAP-ELEC-8x10", 3.25, 3.5, 2.5), ("CAP-ELEC-10x10", 4.0, 4.0, 2.5), ("IND-4x4", 1.525, 1.5, 3.6), ("IND-6x6", 2.15, 2.0, 6.0), ("IND-8x8", 2.8, 2.6, 8.2)] {
             close(id, "1", (-x, 0.0, w, h));
             close(id, "2", (x, 0.0, w, h));
         }
@@ -820,7 +1034,6 @@ mod tests {
         assert!(matches!(fid.symbol.shapes.as_slice(), [Shape::Ellipse { .. }]));
         let fp = fid.footprint.items.iter().find_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p) } else { None }).unwrap();
         assert_eq!((fp.size.x, fp.expansion.mask), (mm(1.0), Some(mm(0.5))));
-        close("LED-PLCC2", "1", (-1.5, 0.0, 1.5, 2.6));
         // WS2812B 5050.
         close("WS2812B", "1", (-2.45, 1.65, 1.5, 0.9));
         close("WS2812B", "3", (2.45, -1.65, 1.5, 0.9));
@@ -847,6 +1060,8 @@ mod tests {
         assert_eq!((pin("ATMEGA328P-AU", "29"), pin("ATMEGA328P-AU", "18"), pin("ATMEGA328P-AU", "7")), ("PC6-RESET".into(), "AVCC".into(), "PB6-XTAL1".into()));
         assert_eq!((pin("STM32F103C8T6", "44"), pin("STM32F103C8T6", "7"), pin("STM32F103C8T6", "34")), ("BOOT0".into(), "NRST".into(), "PA13".into()));
         assert_eq!((pin("CH340C", "2"), pin("CH340C", "3"), pin("CH340C", "16")), ("TXD".into(), "RXD".into(), "VCC".into()));
+        // WCH's CH340 datasheet V3D, section 4: the C has its clock inside, so no crystal pins.
+        assert_eq!((pin("CH340C", "7"), pin("CH340C", "8")), ("NC".into(), "~OUT".into()));
         assert_eq!((pin("W25Q16JVSNIQ", "1"), pin("W25Q16JVSNIQ", "8")), ("~CS".into(), "VCC".into()));
         assert_eq!((pin("USBLC6-2SC6", "2"), pin("USBLC6-2SC6", "5")), ("GND".into(), "VBUS".into()));
         // LCSC numbers come only from a real lookup: none on the hand-picked parts, and the generated ones only from the looked-up table.
@@ -856,6 +1071,28 @@ mod tests {
         let rp = lib.get("RP2040").unwrap();
         assert_eq!(rp.symbol.pins.iter().find(|p| p.number == "1").unwrap().electrical, coppercraft_model::sch::PinType::Power);
         assert_eq!(rp.symbol.pins.iter().find(|p| p.number == "20").unwrap().electrical, coppercraft_model::sch::PinType::Input);
+    }
+
+    #[test]
+    fn pin_type_names_match_the_words_the_pin_table_reads() {
+        let words = [
+            (PinType::Input, "in"),
+            (PinType::Output, "out"),
+            (PinType::Io, "bidir"),
+            (PinType::Power, "power"),
+            (PinType::PowerOutput, "power_out"),
+            (PinType::Passive, "passive"),
+            (PinType::OpenCollector, "open_collector"),
+            (PinType::OpenEmitter, "open_emitter"),
+            (PinType::HiZ, "hiz"),
+        ];
+        for (kind, word) in words {
+            assert_eq!(pin_type_name(kind), word);
+            assert_eq!(pintable::pin_type(word).unwrap(), kind, "{word}");
+        }
+        let lib = Library::default();
+        let pg = lib.get("TPS62160DSG").unwrap().symbol.pins.iter().find(|p| p.number == "8").unwrap();
+        assert_eq!(pin_type_name(pg.electrical), "open_collector");
     }
 
     #[test]
@@ -888,17 +1125,16 @@ mod tests {
         assert_eq!(serde_json::from_value::<Part>(v).unwrap().trust(), Trust::Unverified);
     }
 
-    /// The SOT-23 pads have not been compared with KiCad or a named datasheet, so these claim no check.
+    /// Every SOT-23 names the manufacturer's document its pads are from: its own, or the package's.
     #[test]
-    fn sot23_built_ins_are_unverified() {
+    fn sot23_built_ins_name_the_document_of_their_pads() {
         let lib = Library::default();
-        for id in ["SOT23-NPN", "SOT23-NMOS", "SOT23-5", "SOT23-6", "LDO-SOT23-3", "LDO-SOT23-5", "AP2112K-3.3TRG1", "MCP1700T-3302E/TT", "AO3400A", "AO3401A", "BSS138", "MMBT3904", "MMBT3906", "USBLC6-2SC6"] {
+        for (id, doc) in [("SOT23-NPN", "98ASB42226B"), ("SOT23-NMOS", "98ASB42226B"), ("LDO-SOT23-3", "98ASB42226B"), ("BSS138", "98ASB42226B"), ("MMBT3904", "98ASB42226B"), ("MMBT3906", "98ASB42226B"), ("SOT23-5", "DBV0005A"), ("LDO-SOT23-5", "DBV0005A"), ("SOT23-6", "DBV0006A"), ("AO3400A", "PO-00001"), ("AO3401A", "PO-00001"), ("MCP1700T-3302E/TT", "C04-2104A"), ("AP2112K-3.3TRG1", "DS39724"), ("USBLC6-2SC6", "DS4260")] {
             let p = lib.get(id).unwrap();
-            assert_eq!((p.trust(), p.checked_against.as_str()), (Trust::Unverified, ""), "{id}");
-            assert!(p.footprint_source.is_some(), "{id} does not say how its footprint was made");
+            assert!(p.checked_against.contains(doc) && !p.checked_against.contains("KiCad"), "{id}: {}", p.checked_against);
+            assert!(p.footprint_source.is_some(), "{id} does not say where its footprint is from");
+            assert!(p.model3d.contains("SOT-23"), "{id}: {}", p.model3d);
         }
-        let note = lib.get("BSS138").unwrap().footprint_source.as_ref().unwrap()["note"].to_string();
-        assert!(note.contains("unconfirmed"), "{note}");
     }
 
     #[test]

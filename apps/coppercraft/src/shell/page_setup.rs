@@ -160,7 +160,7 @@ impl Shell {
         }
         self.preview_turn(0);
         let si = self.page.page;
-        let (set, edits) = (self.page.settings, self.session.edits as u64);
+        let (set, edits) = (self.page.settings, self.session.edits);
         let key = (si, set.colour_set, edits);
         if self.page.tex.as_ref().is_none_or(|t| t.0 != key) {
             let sheet = &self.session.project.sheets[si];

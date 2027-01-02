@@ -121,6 +121,26 @@ fn a_private_file_stays_private() {
 }
 
 #[test]
+fn a_file_of_only_comments_keeps_them() {
+    let home = Home::new("comments");
+    home.write(".cursor/mcp.json", "// mine");
+    let (ok, said) = home.setup(&["--yes", "--tool", "cursor"]);
+    assert!(ok, "{said}");
+    let text = home.read(".cursor/mcp.json");
+    assert!(text.starts_with("// mine\n{") && text.contains(CLI), "{text}");
+}
+
+#[test]
+fn print_shows_every_supported_tool() {
+    let home = Home::new("print");
+    let (ok, said) = home.setup(&["--print"]);
+    assert!(ok, "{said}");
+    for title in ["Claude Code", "Claude Desktop", "Codex", "Cursor", "VS Code", "Gemini CLI", "opencode"] {
+        assert!(said.contains(title), "{title} is missing: {said}");
+    }
+}
+
+#[test]
 fn no_tool_and_a_wrong_name_say_what_to_do() {
     let home = Home::new("none");
     let (ok, said) = home.setup(&["--yes"]);

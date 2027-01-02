@@ -7,7 +7,7 @@ use super::*;
 /// id. `place` has the record of a component that is in the file, and whether its footprint is new.
 /// Returns the new vias whose records could not hold their removed pads.
 pub(super) fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv: &Conv, (file, report): (&str, &mut Report), place: impl Fn(&coppercraft_model::pcb::Component) -> Option<(usize, bool)>, added_records: &mut BTreeMap<coppercraft_model::Id, (String, usize)>) -> Vec<coppercraft_model::Id> {
-    let mut regions = 0;
+    let (mut regions, mut dimensions) = (0, 0);
     let mut unflagged = vec![];
     let removed = removed_pads(board);
     let rules = connect::Rules::of(board);
@@ -15,16 +15,30 @@ pub(super) fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv
     let locked = board.locked_ids();
     for it in board.items.iter().filter(|it| it.origin.is_none()) {
         match &it.kind {
-            Kind::Pour(p) => pour_locked(doc, locked.contains(&it.id), |doc| add_pour(doc, cv, p, it.net, Some(known.stale.contains(&it.id)), file, report)),
+            Kind::Pour(p) => {
+                if !pour_locked(doc, locked.contains(&it.id), |doc| add_pour(doc, cv, p, it.net, Some(known.stale.contains(&it.id)), file, report)) {
+                    report.left.insert(it.id);
+                }
+            }
             Kind::Region { layer, polygon, kind } if copper::add_region(doc, cv, None, *layer, polygon, *kind, cv.net(it.net)) => {
-                known.keep_out(doc, it);
+                known.keep_out(doc, None, it);
                 *report.added.entry("Regions6".into()).or_default() += 1;
             }
-            Kind::Region { .. } => regions += 1,
+            Kind::Region { .. } => {
+                regions += 1;
+                report.left.insert(it.id);
+            }
+            Kind::Dimension(_) => {
+                dimensions += 1;
+                report.left.insert(it.id);
+            }
             _ => {
                 fresh.locked = locked.contains(&it.id);
                 match add_item(doc, cv, it, None, removed.get(&it.id), file, &mut fresh) {
-                    Err(e) => report.warnings.push(format!("{file}: a new {} was not written: {e}", kind_name(&it.kind))),
+                    Err(e) => {
+                        report.warnings.push(format!("{file}: a new {} was not written: {e}", kind_name(&it.kind)));
+                        report.left.insert(it.id);
+                    }
                     Ok(flagged) => {
                         rules.fill(doc, it, None);
                         unflagged.extend((!flagged).then_some(it.id));
@@ -44,8 +58,8 @@ pub(super) fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv
         }
     }
     for it in board.shelved.iter().filter(|it| it.origin.is_none()) {
-        if let Kind::Pour(p) = &it.kind {
-            pour_locked(doc, locked.contains(&it.id), |doc| add_pour(doc, cv, p, it.net, None, file, report));
+        if let Kind::Pour(p) = &it.kind && !pour_locked(doc, locked.contains(&it.id), |doc| add_pour(doc, cv, p, it.net, None, file, report)) {
+            report.left.insert(it.id);
         }
     }
     for c in &board.components {
@@ -57,6 +71,7 @@ pub(super) fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv
                 let ci = doc.components().len();
                 if ci >= 0xFFFF {
                     report.warnings.push(format!("{file}: {} was not written: the file has no room for more components", c.designator));
+                    report.left.insert(c.id);
                     continue;
                 }
                 report.warnings.extend(bars(file, c));
@@ -73,12 +88,13 @@ pub(super) fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv
             if let Kind::Region { layer, polygon, kind } = &it.kind
                 && copper::add_region(doc, cv, Some(owner), *layer, polygon, *kind, cv.net(it.net))
             {
-                known.keep_out(doc, it);
+                known.keep_out(doc, Some(c.id), it);
                 *report.added.entry("Regions6".into()).or_default() += 1;
                 continue;
             }
             if matches!(it.kind, Kind::Region { .. } | Kind::Pour(_)) {
                 regions += 1;
+                report.left.insert(it.id);
                 continue;
             }
             fresh.locked = locked.contains(&it.id);
@@ -88,12 +104,19 @@ pub(super) fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv
                     unflagged.extend((!flagged).then_some(it.id));
                     *report.added.entry(stream_of(&it.kind).into()).or_default() += 1;
                 }
-                Err(e) => report.warnings.push(format!("{file}: a {} of {} was not written: {e}", kind_name(&it.kind), c.designator)),
+                Err(e) => {
+                    report.warnings.push(format!("{file}: a {} of {} was not written: {e}", kind_name(&it.kind), c.designator));
+                    report.left.insert(it.id);
+                }
             }
         }
     }
     if regions > 0 {
         report.warnings.push(format!("{file}: {regions} new regions were not written (a board cutout with a hole in it, a pour inside a part, or a shape on a layer this file does not have): draw them in Altium"));
+    }
+    if dimensions > 0 {
+        let what = if dimensions == 1 { "1 dimension was" } else { &format!("{dimensions} dimensions were") };
+        report.warnings.push(format!("{file}: {what} not written: place what you need in Altium with Place > Dimension"));
     }
     unflagged
 }
@@ -132,7 +155,7 @@ pub(super) fn kind_name(k: &Kind) -> &'static str {
 fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, removed: Option<&BTreeSet<Layer>>, file: &str, fresh: &mut Fresh) -> Result<bool, String> {
     use ap::build;
     let keepout = fresh.known.keepouts.contains(&it.id);
-    let kinds = fresh.known.kinds(it.id);
+    let kinds = fresh.known.kinds(owner.map(|o| o.c.id), it.id);
     let pl = owner.map(|o| o.c.placement.xf());
     if let Some(e) = on_plane(&it.kind).filter(|_| !fresh.known.negative) {
         return Err(e);
@@ -292,10 +315,11 @@ fn component_record(fresh: &mut Fresh, c: &coppercraft_model::pcb::Component, fi
 }
 
 /// Run `add`, and lock the pour record it adds, if `locked` and it added one.
-fn pour_locked(doc: &mut PcbDoc, locked: bool, add: impl FnOnce(&mut PcbDoc)) {
+fn pour_locked(doc: &mut PcbDoc, locked: bool, add: impl FnOnce(&mut PcbDoc) -> bool) -> bool {
     let before = doc.polygons().len();
-    add(doc);
+    let added = add(doc);
     if locked && let Some(pr) = doc.polygons_mut().get_mut(before) {
         pr.set("LOCKED", "TRUE");
     }
+    added
 }

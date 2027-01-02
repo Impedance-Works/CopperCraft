@@ -2,7 +2,7 @@
 //! and says which pins would lose theirs.
 
 use coppercraft_engine::Session;
-use coppercraft_model::{geom::Point, sch};
+use coppercraft_model::{Param, geom::Point, param, sch};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -140,14 +140,14 @@ fn left_connections_are_left() {
 #[test]
 fn new_pins_join_nothing_but_the_net_they_are_named_after() {
     let mut s = row();
-    let third = |hidden: bool| move |y: &mut sch::Symbol| {
+    let third = |y: &mut sch::Symbol| {
         let mut p = y.pins[1].clone();
-        (p.number, p.name, p.hidden) = ("3".into(), "IN".into(), hidden);
+        (p.number, p.name, p.hidden) = ("3".into(), "IN".into(), false);
         // 200 mil further out on the same line, where the wire of pin 2 is.
-        p.at.x += if hidden { 0 } else { 5_080_000 };
+        p.at.x += 5_080_000;
         y.pins.push(p);
     };
-    variant(&mut s, "THREE", third(false));
+    variant(&mut s, "THREE", third);
     let before = nets(&s);
     match s.run(REPLACE, json!({"designators": ["R1"], "part": "THREE"})) {
         Ok(_) => {
@@ -191,6 +191,40 @@ fn a_name_that_moves_to_another_number_is_pointed_out() {
     assert!(r["warnings"].to_string().contains("R1 pin 1 was A, which is pin 2 of KA"), "{r}");
 }
 
+#[test]
+fn what_described_the_old_part_does_not_stay_beside_the_new_value() {
+    let mut s = row();
+    for (n, v) in [("Resistance", "10k"), ("Tolerance", "1%"), ("Nominal", "10k"), ("Shelf", "A3")] {
+        run(&mut s, "sch.component.set_param", json!({"designator": "R1", "name": n, "value": v}));
+    }
+    let r = run(&mut s, REPLACE, json!({"designators": ["R1"], "part": "RES-0805", "value": "4k7"}));
+    let c = part(&s, "R1");
+    let get = |n: &str| param(&c.params, n).unwrap_or("").to_string();
+    assert_eq!((get("Value"), get("Shelf")), ("4k7".into(), "A3".into()));
+    let old: Vec<&Param> = c.params.iter().filter(|p| p.value == "10k" || p.name == "Nominal" && !p.value.is_empty()).collect();
+    assert!(old.is_empty(), "{old:?}");
+    let cleared = r["replaced"][0]["cleared_parameters"].to_string();
+    assert!(cleared.contains("Nominal") && r["warnings"].to_string().contains("Nominal (was 10k)"), "{r}");
+}
+
+/// A parameter of the user's own is not emptied for a word it shares with a rating.
+#[test]
+fn only_a_whole_name_says_that_a_parameter_described_the_old_part() {
+    let own = ["Use case", "Current revision", "CurrentRevision", "Packaged by", "Test case", "Voltage domain", "Temperature sensor", "Power supply", "Showcase"];
+    let old = [
+        "Case", "Package / Case", "Case Size", "PackageType", "Tolerance", "Resistance (Ohms)", "DC Resistance (DCR) (Max)", "Rated Voltage", "VoltageRating", "Voltage - Rated", "Voltage - DC Reverse (Vr) (Max)", "Drain to Source Voltage (Vdss)",
+        "Current - Continuous Drain (Id) @ 25\u{b0}C", "Current - Output", "MAX_CURRENT", "Power", "Power (Watts)", "Power Rating", "Power - Max", "Operating Temperature", "Temperature Coefficient", "Dielectric Material", "Impedance @ Frequency", "Wattage",
+    ];
+    let mut s = row();
+    for n in own.iter().chain(&old) {
+        run(&mut s, "sch.component.set_param", json!({"designator": "R1", "name": n, "value": "as it was"}));
+    }
+    run(&mut s, REPLACE, json!({"designators": ["R1"], "part": "RES-0805", "value": "4k7"}));
+    let c = part(&s, "R1");
+    let with = |v: &str, names: &[&str]| names.iter().filter(|n| param(&c.params, n).unwrap_or_default() != v).map(|n| n.to_string()).collect::<Vec<_>>();
+    assert_eq!((with("as it was", &own), with("", &old)), (vec![], vec![]));
+}
+
 /// The parts of an imported design can be a few nanometres off their wires: R92 of LimeSDR-PCIe is,
 /// and the netlist joins it all the same.
 #[test]
@@ -225,7 +259,7 @@ fn update_pcb_lists_the_pins_that_a_swap_left_without_their_net() {
     }
     let check = run(&mut s, "design.check", json!({}));
     let differs = check["checks"].as_array().unwrap().iter().find(|c| c["name"] == "board_matches_schematic").unwrap();
-    for said in ["R1.1 is on IN on the board but no net in the schematic", "R1.2 is on OUT on the board but no net in the schematic"] {
+    for said in ["Pad R1-1 is on IN on the board but no net in the schematic", "Pad R1-2 is on OUT on the board but no net in the schematic"] {
         assert!(differs["details"].as_array().unwrap().contains(&json!(said)), "{said}: {differs}");
     }
 }

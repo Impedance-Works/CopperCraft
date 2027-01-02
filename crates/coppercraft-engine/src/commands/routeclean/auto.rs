@@ -92,8 +92,9 @@ pub(in crate::commands) fn replaced(s: &mut Session, board: usize, new: &[Id]) -
         }
     }
     b.items.extend(more);
-    b.items.retain(|i| !gone.contains(&i.id));
-    s.selection.retain(|x| !matches!(x, Sel::Board { board: k, id } if *k == board && gone.contains(&Id(*id))));
+    let drops = coppercraft_route::teardrops_gone(b, &gone.iter().copied().collect());
+    b.items.retain(|i| !gone.contains(&i.id) && !drops.contains(&i.id));
+    s.selection.retain(|x| !matches!(x, Sel::Board { board: k, id } if *k == board && (gone.contains(&Id(*id)) || drops.contains(&Id(*id)))));
     Ok(Replaced { ids: gone.iter().chain(cuts.keys()).map(|i| i.0).collect(), kept: false })
 }
 
@@ -398,13 +399,13 @@ fn closes(g: &Graph, joins: &[Vec<usize>], is_new: &[bool]) -> bool {
 /// The older vias that lead nowhere but to tracks: a pour or plane of the net may need the others.
 fn loose_vias(b: &pcb::Board, net: pcb::NetId, g: &Graph, fresh: &BTreeSet<Id>) -> BTreeSet<usize> {
     let held = holding(b, net);
-    let stay: BTreeSet<u64> = g.vias.iter().filter(|h| fresh.contains(&Id(h.id)) || b.is_locked(Id(h.id)) || held(h.at)).map(|h| h.node).collect();
+    let stay: BTreeSet<u64> = g.vias.iter().filter(|h| fresh.contains(&Id(h.id)) || b.is_locked(Id(h.id)) || held(h.at, h.radius)).map(|h| h.node).collect();
     g.via_nodes.iter().filter(|(v, _)| !stay.contains(v)).map(|(_, n)| *n).collect()
 }
 
-/// Whether a via of `net` at a place may be there for a pour, fill, region or plane of the net. A
-/// plane is on the nets of the pours on its layer; without one, its net is not known.
-pub(super) fn holding(b: &pcb::Board, net: pcb::NetId) -> impl Fn(Point) -> bool + '_ {
+/// Whether a via of `net` at a place, with its radius, may be there for a pour, fill, region or
+/// plane of the net. A plane is on the nets of the pours on its layer; without one, its net is not known.
+pub(super) fn holding(b: &pcb::Board, net: pcb::NetId) -> impl Fn(Point, Coord) -> bool + '_ {
     let layers = copper::layers(b);
     let pour = |i: &pcb::Item| if let pcb::Kind::Pour(p) = &i.kind { Some((p.layer, p.net.or(i.net)?)) } else { None };
     let poured: BTreeSet<usize> = b.items.iter().filter_map(|i| copper::position(&layers, pour(i)?.0)).collect();
@@ -414,9 +415,16 @@ pub(super) fn holding(b: &pcb::Board, net: pcb::NetId) -> impl Fn(Point) -> bool
         pcb::Kind::Fill { .. } | pcb::Kind::Region { .. } => i.net == Some(net),
         _ => false,
     }).map(|i| &i.kind).collect();
-    move |at| unknown || areas.iter().any(|k| match k {
+    // Copper that only meets the ring of the via joins it too.
+    let meets = |p: &Polygon, at: Point, radius: Coord| {
+        let edge = |ring: &Vec<Point>| (0..ring.len()).any(|i| distance_to_segment(at, ring[i], ring[(i + 1) % ring.len()]) <= radius as f64);
+        p.contains(at) || edge(&p.outline) || p.holes.iter().any(edge)
+    };
+    move |at, radius| unknown || areas.iter().any(|k| match k {
         pcb::Kind::Pour(p) => coppercraft_model::outline::contains(&p.outline, at),
-        _ => true,
+        pcb::Kind::Fill { a, b, angle, .. } => meets(&Polygon::new(coppercraft_model::outline::fill_ring(*a, *b, *angle)), at, radius),
+        pcb::Kind::Region { polygon, .. } => meets(polygon, at, radius),
+        _ => false,
     })
 }
 
@@ -656,6 +664,37 @@ mod tests {
     }
 
     #[test]
+    fn a_new_route_to_a_taller_bump_corner_leaves_no_piece_beside_it() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["50mm", "50mm"]})).unwrap();
+        pad(&mut s, "J", [10000, 20000]);
+        pad(&mut s, "R", [40000, 20000]);
+        s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [um([10000, 20000]), um([40000, 20000])], "width": "0.2mm", "net": "N"})).unwrap();
+        s.run("pcb.route.tune_length", json!({"net": "N", "target": 30_300_000, "style": "accordion", "corners": "square"})).unwrap();
+        let old: Vec<u64> = s.project.boards[0].items.iter().filter(|i| matches!(&i.kind, pcb::Kind::Track { .. })).map(|i| i.id.0).collect();
+        let r_pad = pt(40_000_000, 20_000_000);
+        let (last, corner) = s.project.boards[0].items.iter().find_map(|i| match &i.kind {
+            pcb::Kind::Track { a, b, .. } if *a == r_pad => Some((i.id.0, *b)),
+            pcb::Kind::Track { a, b, .. } if *b == r_pad => Some((i.id.0, *a)),
+            _ => None,
+        }).unwrap();
+        let at = [corner.x / 1000, corner.y / 1000];
+        let new = [[10000, 20000], [10000, 10000], [at[0], 10000], at];
+        let r = route(&mut s, &new);
+        let stayed: Vec<u64> = s.project.boards[0].items.iter().filter(|i| old.contains(&i.id.0)).map(|i| i.id.0).collect();
+        assert_eq!(stayed, vec![last], "{r}");
+        assert_eq!(unrouted(&mut s), 0, "{r}");
+        for i in &s.project.boards[0].items {
+            if let pcb::Kind::Track { a, b, width, .. } = i.kind {
+                assert!(a.distance(b) > width as f64, "{r}: short piece {} left", i.id.0);
+            }
+        }
+        let rest = long(&[at, [40000, 20000]]);
+        assert_eq!(copper(&s), long(&new) + rest, "{r}");
+    }
+
+    #[test]
     fn a_new_route_keeps_an_arc_way_to_a_branch() {
         let mut s = board(&[[15000, 20000], [15000, 18000]]);
         arc(&mut s, [14000, 18000], 1000, 0.0, 270.0);
@@ -731,6 +770,21 @@ mod tests {
     }
 
     #[test]
+    fn a_route_replaced_takes_a_last_bend_just_outside_the_pad_along() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["50mm", "50mm"]})).unwrap();
+        for (name, at) in [("A", [5000, 5000]), ("B", [15000, 5000])] {
+            s.run("pcb.place.pad", json!({"at": um(at), "layer": 0, "name": name, "net": "N", "size": ["0.4mm", "0.4mm"]})).unwrap();
+        }
+        line(&mut s, 0, &[[5000, 5000], [6000, 7500], [10000, 10000], [14780, 5000], [15000, 5000]]);
+        let old: Vec<u64> = s.project.boards[0].items.iter().filter(|i| matches!(&i.kind, pcb::Kind::Track { .. })).map(|i| i.id.0).collect();
+        let r = route(&mut s, &[[5000, 5000], [5000, 13000], [15000, 13000], [15000, 5000]]);
+        assert!(old.iter().all(|id| s.project.boards[0].items.iter().all(|i| i.id.0 != *id)), "{r}");
+        assert_eq!(unrouted(&mut s), 0, "{r}");
+    }
+
+    #[test]
     fn a_third_route_replaces_both_that_were_left_side_by_side() {
         let mut s = board(&HIGH);
         line(&mut s, 0, &LOW);
@@ -738,6 +792,30 @@ mod tests {
         let r = route(&mut s, &new);
         assert_eq!(copper(&s), long(&new), "{r}");
         assert_eq!(unrouted(&mut s), 0);
+    }
+
+    #[test]
+    fn a_fill_or_region_keeps_only_the_vias_it_touches() {
+        for kind in ["fill", "region"] {
+            // Away from the vias, over both, and with its edge on their rings but not their middles.
+            for (covers, a) in [(false, ["1mm", "1mm", "3mm", "3mm"]), (true, ["17mm", "11mm", "19mm", "21mm"]), (true, ["18.1mm", "11mm", "19mm", "21mm"])] {
+                let mut s = board(&[[15000, 20000], [18000, 20000]]);
+                line(&mut s, 1, &[[18000, 20000], [18000, 12000]]);
+                line(&mut s, 0, &[[18000, 12000], [10000, 12000]]);
+                for at in [[18000, 20000], [18000, 12000]] {
+                    via(&mut s, at);
+                }
+                if kind == "fill" {
+                    s.run("pcb.place.fill", json!({"net": "N", "layer": "top", "a": [a[0], a[1]], "b": [a[2], a[3]]})).unwrap();
+                } else {
+                    s.run("pcb.place.region", json!({"net": "N", "layer": "top", "kind": "copper", "points": [[a[0], a[1]], [a[2], a[1]], [a[2], a[3]], [a[0], a[3]]]})).unwrap();
+                }
+                let r = route(&mut s, &HIGH);
+                let left = vias(&s);
+                assert_eq!(left, if covers { 2 } else { 0 }, "{kind} covers={covers}: {r}");
+                assert_eq!(unrouted(&mut s), 0, "{kind} covers={covers}: {r}");
+            }
+        }
     }
 
     #[test]

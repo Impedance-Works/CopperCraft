@@ -99,6 +99,7 @@ fn board() -> Board {
         Edge::Line { a: pt(0, mm(20.0)), b: pt(0, 0) },
     ];
     Board {
+        mechanical_names: Default::default(),
         schematic_constraints: Default::default(),
         copied: Default::default(),
         component_classes: vec![],
@@ -183,7 +184,6 @@ fn a_text_width_is_written_to_kicad_and_read_back() {
     let back = coppercraft_kicad::project::import_project(&files.project).unwrap().project;
     let width = back.boards[0].items.iter().find_map(|i| if let pcb::Kind::Text(t) = &i.kind { Some(t.width) } else { None }).unwrap();
     assert_eq!(width, Some(mm(2.0)));
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
@@ -195,7 +195,6 @@ fn internal_parameters_stay_out_of_the_schematic() {
     let dir = temp_dir("internal");
     let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
     let text: String = files.schematics.iter().chain([&files.symbol_lib]).map(|f| std::fs::read_to_string(f).unwrap()).collect();
-    std::fs::remove_dir_all(&dir).ok();
     assert!(text.contains("\"Tolerance\""), "ordinary parameters are written");
     assert!(!text.contains("_FootprintName"), "internal ones are not");
 }
@@ -210,7 +209,6 @@ fn hidden_directive_parameters_stay_out_of_the_schematic() {
     let dir = temp_dir("hidden-params");
     let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
     let text: String = files.schematics.iter().map(|f| std::fs::read_to_string(f).unwrap()).collect();
-    std::fs::remove_dir_all(&dir).ok();
     assert!(text.contains("ClassName=Fast"), "shown parameters are written");
     assert!(!text.contains("DifferentialPair") && !text.contains("Rule=Wide"), "hidden ones are not");
     assert!(!text.contains("(text \"\""), "a directive with nothing to show leaves no empty text");
@@ -310,8 +308,6 @@ fn exported_kicad_10_files_open_edit_and_save() {
     let width = again.project.boards[0].items.iter().find_map(|i| if let pcb::Kind::Track { width, .. } = &i.kind { Some(*width) } else { None });
     assert!(width == Some(mm(0.35)), "{width:?}");
     assert!(again.project.sheets.iter().flat_map(|s| s.items.iter()).any(|i| matches!(&i.kind, sch::Kind::Component(c) if c.params.iter().any(|p| p.name == "Value" && p.value == "22k"))));
-    std::fs::remove_dir_all(&dir).ok();
-    std::fs::remove_dir_all(&out).ok();
 }
 
 fn check_ok(o: &std::process::Output, what: &str) {
@@ -527,7 +523,8 @@ fn scoped_mask_and_paste_rules_are_written_on_their_pads() {
 
     // With no rule for the whole board, R1's is still only R1's, and the rest get what our Gerbers use.
     p.boards[0].rules.retain(|r| !["Mask", "Paste"].contains(&r.name()));
-    let files = coppercraft_kicad::write_project(&p, &temp_dir("scoped-margins-only"), "demo").unwrap();
+    let only = temp_dir("scoped-margins-only");
+    let files = coppercraft_kicad::write_project(&p, &only, "demo").unwrap();
     let board = std::fs::read_to_string(&files.boards[0]).unwrap();
     assert!(board.contains("(pad_to_mask_clearance 0.05)") && board.contains("(pad_to_paste_clearance 0)"));
     for head in ["solder_mask_margin", "solder_paste_margin"] {
@@ -614,7 +611,6 @@ fn rules_are_written_so_that_the_same_one_wins_in_kicad() {
             assert_eq!(types.iter().any(|t| t == "clearance"), too_close, "{want:?}: {types:?}");
         }
     }
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// A footprint's cutout, pour cutout and keepout go out with it, in the right place for a part
@@ -654,7 +650,6 @@ fn footprint_cutouts_and_keepouts_reach_kicad() {
             assert!(!types.iter().any(|t| t == "invalid_outline" || t == "lib_footprint_mismatch"), "part {part}: {types:?}");
         }
     }
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// Exporting into a folder with a KiCad project keeps the libraries its tables list, however
@@ -681,7 +676,6 @@ fn library_tables_already_in_the_folder_are_kept() {
         assert!(files.warnings.len() == 1 && files.warnings[0].contains("sym-lib-table") && files.warnings[0].contains(said), "{:?}", files.warnings);
         assert!(std::fs::read_to_string(&table).unwrap().contains("demo.kicad_sym"));
     }
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// Every board after the first gets a KiCad project of its own with its classes and rules, and
@@ -709,7 +703,6 @@ fn every_board_keeps_its_classes_and_rules() {
         assert!(files.warnings.iter().any(|w| w.contains(&format!("{stem}.kicad_pro"))), "{:?}", files.warnings);
     }
     assert_eq!(files.unmapped_rules.iter().filter(|r| r.starts_with("board Panel B: Tall")).count(), 2, "{:?}", files.unmapped_rules);
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// A class's pair width and gap come back from its DiffPairsRouting rule, and the Default class
@@ -730,7 +723,6 @@ fn pair_sizes_of_classes_reach_the_project() {
     };
     assert_eq!(read(&p, "demo"), vec![(0.3, 0.4), (0.13, 0.18), (0.11, 0.16)]);
     assert_eq!(read(&project(), "plain"), vec![(0.2, 0.25), (0.2, 0.25)]);
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -739,7 +731,6 @@ fn pictures_left_out_are_named_by_sheet() {
     p.sheets[1].items.push(item(90, Kind::Image(sch::Image { a: pt(0, 0), b: pt(mm(10.0), mm(10.0)), hash: String::new(), keep_aspect: false, border: false })).into());
     let dir = temp_dir("pictures");
     let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
-    std::fs::remove_dir_all(&dir).ok();
     assert!(files.warnings.len() == 1 && files.warnings[0].contains("sheet Logic: 1 picture"), "{:?}", files.warnings);
 }
 
@@ -860,7 +851,6 @@ fn parts_say_when_they_are_left_out_of_bom_or_pick_and_place() {
     let dir = temp_dir("part-attr");
     let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
     let board = std::fs::read_to_string(&files.boards[0]).unwrap();
-    std::fs::remove_dir_all(&dir).ok();
     let attrs: Vec<&str> = board.split("(attr ").skip(1).map(|s| s.split(')').next().unwrap()).collect();
     assert_eq!(attrs, ["smd", "smd exclude_from_bom", "smd exclude_from_pos_files", "smd exclude_from_pos_files exclude_from_bom"]);
 }
@@ -877,5 +867,4 @@ fn special_strings_in_a_footprint_become_kicad_variables() {
     for words in ["${REFERENCE}", "${VALUE}", "PLAIN"] {
         assert!(board.contains(&format!("(fp_text user \"{words}\"")), "{words}");
     }
-    std::fs::remove_dir_all(&dir).ok();
 }

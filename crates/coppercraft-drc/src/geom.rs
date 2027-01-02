@@ -309,9 +309,13 @@ pub fn distance_within(a: &Geo, b: &Geo, limit: f64) -> Option<(f64, Point)> {
     let mut d = best.0 - a.r - b.r;
     let mut at = pt(best.1.0.round() as i64, best.1.1.round() as i64);
     // One shape inside the other's fill: the marker goes on the inner shape (the middle of its
-    // own bounds), not on the outer one's first corner.
-    let b_in_a = !a.rings.is_empty() && b.segs.first().is_some_and(|s| a.filled_contains(s.0));
-    let a_in_b = !b.rings.is_empty() && a.segs.first().is_some_and(|s| b.filled_contains(s.0));
+    // own bounds), not on the outer one's first corner. Every ring is probed, as a shape with
+    // separate loops or a hole can be inside another at any one of them.
+    let inside = |inner: &Geo, outer: &Geo| {
+        let mut probes = inner.rings.iter().filter_map(|r| r.first().copied()).chain(inner.segs.first().map(|s| s.0));
+        !outer.rings.is_empty() && probes.any(|p| outer.filled_contains(p))
+    };
+    let (b_in_a, a_in_b) = (inside(b, a), inside(a, b));
     if (b_in_a || a_in_b) && d > 0.0 {
         d = 0.0;
         let c = if b_in_a { b.core } else { a.core };
@@ -320,9 +324,63 @@ pub fn distance_within(a: &Geo, b: &Geo, limit: f64) -> Option<(f64, Point)> {
     (d < limit).then_some((d, at))
 }
 
+/// Whether the shapes are less than `limit` apart, as [`distance`] says. What their bounds already
+/// show to be further is not measured: most of what a path search looks at.
+pub fn nearer(a: &Geo, b: &Geo, limit: f64) -> bool {
+    // A nanometre more, so that rounding never decides here.
+    let cap = limit + a.r + b.r + 1.0;
+    if rect_gap(a.core, b.core) > cap || beside(a, b.core, cap) || beside(b, a.core, cap) {
+        return false;
+    }
+    distance_within(a, b, limit + 1.0).is_some_and(|(d, _)| d < limit)
+}
+
+/// All of `r` is further than `cap` from the line that the one segment of `g` lies on.
+fn beside(g: &Geo, r: Rect, cap: f64) -> bool {
+    let &[(a, b)] = &g.segs[..] else { return false };
+    let (dx, dy) = (b.x as f64 - a.x as f64, b.y as f64 - a.y as f64);
+    let (x, y) = ((r.min.x as f64 + r.max.x as f64) / 2.0 - a.x as f64, (r.min.y as f64 + r.max.y as f64) / 2.0 - a.y as f64);
+    let (w, h) = ((r.max.x as f64 - r.min.x as f64) / 2.0, (r.max.y as f64 - r.min.y as f64) / 2.0);
+    // A point has no line: everything is 0 and nothing is beside it.
+    (dx * y - dy * x).abs() - dx.abs() * h - dy.abs() * w > cap * (dx * dx + dy * dy).sqrt()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tracks, pads and filled shapes all over a small place, at limits near their distance.
+    #[test]
+    fn nearer_says_what_the_distance_says() {
+        let mut seed = 7_u64;
+        let mut next = |n: i64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as i64 % n
+        };
+        let mut shapes = vec![plane(), Geo::polygon(vec![])];
+        for k in 0..160 {
+            let (a, d) = (pt(next(150_000), next(150_000)), 1 + next(40_000));
+            shapes.push(match k % 5 {
+                0 => Geo::capsule(a, a, next(9_000)),
+                1 => Geo::capsule(a, a + pt(d, 0), next(9_000)),
+                2 => Geo::capsule(a, a + pt(d, -d), next(9_000)),
+                3 => Geo::capsule(a, pt(next(150_000), next(150_000)), next(9_000)),
+                _ => Geo::polygon(vec![vec![a, a + pt(d, next(5_000)), a + pt(d / 2, d)]]),
+            });
+        }
+        let mut near = 0;
+        for a in &shapes {
+            for b in &shapes {
+                let d = distance(a, b).0;
+                let limits = [0.0, 1.0, 5_000.0, 30_000.0, d - 1.0, d, d + 1e-6, d + 0.5, d + 2.0];
+                for limit in limits.into_iter().filter(|l| *l >= 0.0 && l.is_finite()) {
+                    assert_eq!(nearer(a, b, limit), d < limit, "{d} under {limit}: {:?} {:?}", a.segs.first(), b.segs.first());
+                    near += usize::from(d < limit);
+                }
+            }
+        }
+        assert!(near > 10_000, "{near}");
+    }
 
     /// A plane with a 12 x 12 array of square clearance holes: enough edges for a grid.
     fn plane() -> Geo {

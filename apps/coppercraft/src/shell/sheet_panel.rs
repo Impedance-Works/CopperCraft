@@ -426,13 +426,14 @@ impl Shell {
     /// Units, the grid and what points snap to: editor preferences, not part of the design.
     fn sheet_grid_rows(&mut self, ui: &mut Ui) {
         let mm = self.units_mm;
+        let mut saved = Ok(());
         if let Some(mm) = rows::row(ui, "Units", "", |ui| rows::segmented(ui, ui.available_width(), mm, &[(true, "mm", "Millimetres"), (false, "mil", "Thousandths of an inch")])) {
             self.units_mm = mm;
+            saved = prefs::set_units(mm);
         }
         if let Some(nm) = self.step_row(ui, "Grid", "Snap Grid", prefs::sheet_grid(), prefs::SHEET_STEPS) {
             self.vw_set_grid(nm);
         }
-        let mut saved = Ok(());
         if let Some(on) = rows::toggle(ui, "Show grid", "Draw the grid lines on sheets (Visible Grid)", prefs::sheet_grid_visible()) {
             saved = prefs::set_sheet_grid_visible(on);
         }
@@ -509,6 +510,16 @@ mod tests {
         assert_eq!((picks(sch_filter::ALL), picks(0), picks(0b101)), ("Everything".to_string(), "Nothing".to_string(), "2 of 12".to_string()));
     }
 
+    fn power_shell(ctx: &egui::Context) -> Shell {
+        let mut shell = Shell::new(ctx, None);
+        shell.engine("sch.sheet.add", json!({"name": "Power"}));
+        let index = shell.session.project.sheets.len() - 1;
+        let key = shell.doc_key(crate::shell::DocKind::Schematic, crate::shell::Page::Design(index)).unwrap();
+        shell.docs = vec![super::super::Doc::new(key, "Power".into(), crate::shell::DocKind::Schematic, crate::shell::Page::Design(index))];
+        shell.active = 0;
+        shell
+    }
+
     /// One frame of the panel, with the keyboard first put in the field called `focus`.
     fn typed(ctx: &egui::Context, shell: &mut Shell, focus: Option<&str>, events: Vec<egui::Event>) {
         let index = shell.sheet_index().unwrap();
@@ -553,11 +564,7 @@ mod tests {
     #[test]
     fn typed_notes_are_one_undo_step_and_clearing_them_brings_back_the_projects() {
         let ctx = egui::Context::default();
-        let mut shell = Shell::new(&ctx, None);
-        shell.engine("sch.sheet.add", json!({"name": "Power"}));
-        let key_ = shell.doc_key(crate::shell::DocKind::Schematic, crate::shell::Page::Design(shell.session.project.sheets.len() - 1)).unwrap();
-        shell.docs = vec![super::super::Doc::new(key_, "Power".into(), crate::shell::DocKind::Schematic, crate::shell::Page::Design(shell.session.project.sheets.len() - 1))];
-        shell.active = 0;
+        let mut shell = power_shell(&ctx);
         shell.engine("sch.sheet.template.apply", json!({"notes": ["For every sheet", "And this"]}));
         let steps = |shell: &Shell| shell.session.history().0.len();
         let before = steps(&shell);
@@ -591,6 +598,44 @@ mod tests {
         assert_eq!(s.params().iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Note1"]);
         shell.engine("sch.sheet.set", json!({"sheet": index, "template": "Column"}));
         assert!(drawn(&mut shell, 320.0).iter().any(|t| t == "Notes"));
+    }
+
+    #[test]
+    fn cancelling_keeps_existing_notes_and_redo_brings_back_an_undone_edit() {
+        let ctx = egui::Context::default();
+        let mut shell = power_shell(&ctx);
+        let index = shell.sheet_index().unwrap();
+        shell.engine("sch.sheet.set", json!({"sheet": index, "notes": ["Keep one", "Keep two"]}));
+        shell.engine("sch.sheet.template.apply", json!({"notes": ["For every sheet"]}));
+        let steps = |shell: &Shell| shell.session.history().0.len();
+        let note = |n: usize, v: &str| (format!("Note{n}"), v.to_string());
+        let kept = [note(1, "Keep one"), note(2, "Keep two")];
+        let before = steps(&shell);
+
+        write_notes(&ctx, &mut shell, &["Dropped"], Some(key(egui::Key::Escape)));
+        assert_eq!(own_notes(&shell), kept, "Esc keeps the sheet's notes");
+        assert_eq!(steps(&shell), before, "cancelling changes nothing");
+
+        write_notes(&ctx, &mut shell, &["", "Keep one", "  ", "\t", "Keep two", ""], None);
+        assert_eq!(own_notes(&shell), kept, "blank lines and whitespace-only lines do not change the list");
+        assert_eq!(steps(&shell), before, "nor make an undo step");
+
+        write_notes(&ctx, &mut shell, &["Keep one", "Keep two", "Third"], None);
+        assert_eq!(own_notes(&shell), [note(1, "Keep one"), note(2, "Keep two"), note(3, "Third")]);
+        assert_eq!(steps(&shell), before + 1);
+        shell.engine("edit.undo", json!({}));
+        assert_eq!(own_notes(&shell), kept);
+        assert_eq!(Fields::of(&shell.session.project, index).notes(), ["Keep one", "Keep two"]);
+        shell.engine("edit.redo", json!({}));
+        assert_eq!(own_notes(&shell), [note(1, "Keep one"), note(2, "Keep two"), note(3, "Third")]);
+
+        write_notes(&ctx, &mut shell, &["  ", "\t"], None);
+        assert!(own_notes(&shell).is_empty(), "whitespace-only text clears the sheet's notes");
+        assert_eq!(steps(&shell), before + 2);
+        assert_eq!(Fields::of(&shell.session.project, index).notes(), ["For every sheet"]);
+        shell.engine("edit.undo", json!({}));
+        assert_eq!(own_notes(&shell), [note(1, "Keep one"), note(2, "Keep two"), note(3, "Third")], "undo restores the cleared notes");
+        assert_eq!(Fields::of(&shell.session.project, index).notes(), ["Keep one", "Keep two", "Third"]);
     }
 
     #[test]

@@ -184,6 +184,15 @@ pub trait Primitive: Sized {
         self.set_flags(if v { self.flags() | 0x200 } else { self.flags() & !0x200 });
     }
 
+    /// Made by Altium's Teardrops command: bit 4 of the flags.
+    fn is_teardrop(&self) -> bool {
+        self.flags() & 0x10 != 0
+    }
+
+    fn set_teardrop(&mut self, v: bool) {
+        self.set_flags(if v { self.flags() | 0x10 } else { self.flags() & !0x10 });
+    }
+
     /// It cannot be moved by hand: bit 2 of the flags is off.
     fn is_locked(&self) -> bool {
         self.flags() & 0x04 == 0

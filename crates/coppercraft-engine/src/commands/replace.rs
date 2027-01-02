@@ -18,18 +18,28 @@ pub fn all() -> Vec<&'static Command> {
 /// The hidden component parameter listing the footprints a replaced part had, so Update PCB knows
 /// the placed footprint is to be swapped and not one chosen on the board: `name`, a tab and the
 /// library part it was from (older projects have only the name), with `|` between them. It starts
-/// with [`DONE`] once every board has the new one; it stays to say the part was replaced here.
-const REPLACED: &str = "_Replaced";
+/// with [`DONE`] once every board has the new one; it stays to say the part was replaced here. Before
+/// all that is [`IN_FILE`] once Altium's file came back with the new part.
+pub(crate) const REPLACED: &str = "_Replaced";
 const DONE: char = '!';
+const IN_FILE: char = coppercraft_altium_import::writeback::IN_FILE;
 
 /// The footprints `c` had before it was replaced, while a board may still have one of them.
 pub(super) fn waiting(c: &sch::Component) -> Option<&str> {
-    coppercraft_model::param(&c.params, REPLACED).filter(|v| !v.is_empty() && !v.starts_with(DONE))
+    coppercraft_model::param(&c.params, REPLACED).map(|v| v.trim_start_matches(IN_FILE)).filter(|v| !v.is_empty() && !v.starts_with(DONE))
 }
 
 /// What says that a part was replaced, whether or not the boards have followed.
 pub(super) fn mark(params: &[Param]) -> Option<&str> {
-    coppercraft_model::param(params, REPLACED).map(|v| v.trim_start_matches(DONE))
+    coppercraft_model::param(params, REPLACED).map(|v| v.trim_start_matches([IN_FILE, DONE]))
+}
+
+/// A reload found the part in Altium's file as it was exported, when its parameters were `then`:
+/// unless it was replaced once more since, it is not one to be drawn again.
+pub(crate) fn settle_in_file(params: &mut [Param], then: &[Param]) {
+    if mark(params).is_some() && mark(params) == mark(then) {
+        params.iter_mut().filter(|p| p.name == REPLACED && !p.value.starts_with(IN_FILE)).for_each(|p| p.value.insert(0, IN_FILE));
+    }
 }
 
 /// The name of a footprint in the mark, and the library part it was from.
@@ -65,7 +75,7 @@ pub(super) fn settle(s: &mut Session, board: usize, swapped: &[String]) {
         if matches!(&it.kind, sch::Kind::Component(c) if done.contains(&c.designator) && waiting(c).is_some())
             && let sch::Kind::Component(c) = &mut it.kind
         {
-            c.params.iter_mut().filter(|p| p.name == REPLACED).for_each(|p| p.value.insert(0, DONE));
+            c.params.iter_mut().filter(|p| p.name == REPLACED).for_each(|p| p.value.insert(p.value.starts_with(IN_FILE).into(), DONE));
         }
     }
 }
@@ -95,6 +105,44 @@ fn maybe_order(name: &str) -> bool {
     coppercraft_model::order::custom_order_number(name) || ["mfr", "mfg", "vendor", "distributor", "order", "stock"].iter().any(|w| n.contains(w))
 }
 
+/// What a rating is of, and the words that may stand beside it in the name of one.
+const RATED: [&str; 12] = ["resistance", "capacitance", "inductance", "impedance", "tolerance", "voltage", "wattage", "current", "dielectric", "temperature", "package", "case"];
+const RATED_HOW: [&str; 47] = [
+    "rating", "rated", "max", "maximum", "min", "minimum", "typ", "typical", "nominal", "operating", "working", "continuous", "peak", "surge", "ripple", "saturation", "leakage", "quiescent", "forward", "reverse", "breakdown",
+    "threshold", "isolation", "input", "output", "supply", "drain", "gate", "collector", "emitter", "base", "junction", "ambient", "range", "coefficient", "characteristic", "strength", "material", "type", "size", "style", "code",
+    "dc", "ac", "v", "a", "ohms",
+];
+
+/// Does this parameter say what the old part itself was, and not what the user noted about it? The
+/// whole name has to: `Voltage - Rated` and `Package / Case` do, `Use case` and `Current revision` do not.
+fn rating(name: &str) -> bool {
+    let words = words_of(name);
+    let power = words.iter().any(|w| w == "power") && words.iter().all(|w| ["power", "rating", "rated", "max", "maximum", "dissipation"].contains(&w.as_str()));
+    power || words.iter().any(|w| RATED.contains(&w.as_str())) && words.iter().all(|w| RATED.contains(&w.as_str()) || RATED_HOW.contains(&w.as_str()))
+}
+
+/// Could this parameter, which is kept, be a rating of the old part (`Clamping Voltage` 9V)? One
+/// that is has a number.
+fn maybe_rating(name: &str, value: &str) -> bool {
+    value.contains(|c: char| c.is_ascii_digit()) && words_of(name).iter().any(|w| RATED.contains(&w.as_str()) || ["power", "dissipation", "rectified"].contains(&w.as_str()))
+}
+
+/// The words of a parameter's name, in small letters.
+fn words_of(name: &str) -> Vec<String> {
+    // Without its unit or condition: `Power (Watts)`, `Current - Drain (Id) @ 25 C`.
+    let name = name.split(['(', '@']).next().unwrap_or_default();
+    let mut spaced = String::new();
+    for c in name.chars() {
+        // `VoltageRating` is two words.
+        if c.is_uppercase() && spaced.ends_with(char::is_lowercase) {
+            spaced.push(' ');
+        }
+        spaced.push(c);
+    }
+    let n = spaced.to_lowercase().replace(" to source", "");
+    n.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect()
+}
+
 fn has(params: &[Param], name: &str) -> bool {
     params.iter().any(|p| p.name.eq_ignore_ascii_case(name))
 }
@@ -107,13 +155,21 @@ fn new_params(c: &sch::Component, old: Option<&Part>, part: &Part, value: Option
         if has(&out, &p.name) || STANDARD.iter().any(|n| n.eq_ignore_ascii_case(&p.name)) {
             continue;
         }
-        if order_like(&p.name) {
+        let new = coppercraft_model::param(&out, "Value").unwrap_or_default();
+        let was = coppercraft_model::param(&c.params, "Value").unwrap_or_default();
+        let old_value = p.value == was && p.value != new && was.chars().any(char::is_numeric) && was.chars().any(char::is_alphabetic);
+        if order_like(&p.name) || old_value || (rating(&p.name) && p.value != new) {
             // Emptied rather than removed, so that Update PCB clears the board's copy too.
             out.push(Param { name: p.name.clone(), value: String::new() });
         } else if !old.is_some_and(|o| has(&o.params, &p.name)) {
             kept.push(p.clone());
             out.push(p.clone());
         }
+    }
+    // The text an Altium part shows beside it and gives its board part: the new value, and never the old.
+    if has(&c.params, "Comment") && !has(&out, "Comment") {
+        let value = coppercraft_model::param(&out, "Value").is_some_and(|v| !v.is_empty());
+        out.push(Param { name: "Comment".into(), value: if value { "=Value".into() } else { part.id.clone() } });
     }
     for p in c.params.iter().filter(|p| DRAWN.contains(&p.name.as_str())) {
         out.retain(|o| o.name != p.name);
@@ -260,13 +316,14 @@ fn replace(s: &mut Session, t: &Target, part: &Part, value: Option<&str>, pins: 
     }
     let own: Vec<u64> = t.units.iter().map(|u| u.1).collect();
     let (mut off, mut gained, mut kept) = (vec![], vec![], vec![]);
-    let (mut wires, mut moved, mut renumbered) = (vec![], vec![], vec![]);
+    let (mut wires, mut moved, mut cleared, mut renumbered) = (vec![], vec![], vec![], vec![]);
     let mut dropped = BTreeSet::new();
     let (mut before, mut after) = (BTreeSet::new(), BTreeSet::new());
     let (mut footprint, mut value_change, mut old_part) = (Value::Null, Value::Null, String::new());
     for &(si, id, unit) in &t.units {
         let sheet = &s.project.sheets[si];
-        let Some(sch::Kind::Component(c)) = sheet.items.iter().find(|it| it.id.0 == id).map(|it| &it.kind) else { continue };
+        let Some(it) = sheet.items.iter().find(|it| it.id.0 == id) else { continue };
+        let sch::Kind::Component(c) = &it.kind else { continue };
         let old = s.library.get(&c.lib_ref);
         let mut next = c.clone();
         next.symbol = part.unit(unit.max(1));
@@ -293,8 +350,10 @@ fn replace(s: &mut Session, t: &Target, part: &Part, value: Option<&str>, pins: 
             names.push(if from.is_empty() || from.contains('|') { was_fp.clone() } else { format!("{was_fp}\t{from}") });
         }
         dropped.extend(lost_hidden(c).map(str::to_string));
-        if !names.is_empty() {
-            next.params.push(Param { name: REPLACED.into(), value: names.join("|") });
+        // With no footprint to swap, it is for the export to Altium: another symbol by the same name.
+        let drawn = names.is_empty() && next.symbol != c.symbol && it.origin.as_ref().is_some_and(coppercraft_model::Origin::is_altium);
+        if drawn || !names.is_empty() {
+            next.params.push(Param { name: REPLACED.into(), value: if drawn { DONE.into() } else { names.join("|") } });
         }
         let shown_value = |p: &[Param]| coppercraft_model::param(p, "Value").unwrap_or("").to_string();
         footprint = json!({"old": was_fp, "new": part.footprint.name});
@@ -307,6 +366,10 @@ fn replace(s: &mut Session, t: &Target, part: &Part, value: Option<&str>, pins: 
         before.extend(c.symbol.pins.iter().map(|p| p.number.clone()));
         after.extend(next.symbol.pins.iter().map(|p| p.number.clone()));
 
+        for p in &c.params {
+            let p_json = json!({"name": p.name, "value": p.value});
+            if !p.value.is_empty() && !STANDARD.contains(&p.name.as_str()) && next.params.iter().any(|n| n.name == p.name && n.value.is_empty()) && !cleared.contains(&p_json) { cleared.push(p_json) }
+        }
         let drawn = sch::part_designator(&next);
         if let Some(map) = pins {
             match keep::fit(sheet, id, c, &mut next, &own, map) {
@@ -370,10 +433,19 @@ fn replace(s: &mut Session, t: &Target, part: &Part, value: Option<&str>, pins: 
     for (pin, name, other) in renumbered {
         warnings.push(format!("{d} pin {pin} was {name}, which is pin {other} of {}: if the connection should follow the name, undo and give `pins`: {{\"{pin}\": \"{other}\"}}", part.id));
     }
+    if !cleared.is_empty() {
+        let list: Vec<String> = cleared.iter().map(|p| format!("{} (was {})", p["name"].as_str().unwrap_or(""), p["value"].as_str().unwrap_or(""))).collect();
+        warnings.push(format!("{d}: emptied, as they described the old part: {}", list.join(", ")));
+    }
     let mut ask: Vec<&str> = kept.iter().filter(|p| p["value"] != "").filter_map(|p| p["name"].as_str()).filter(|n| maybe_order(n)).collect();
     ask.dedup();
     if !ask.is_empty() {
         warnings.push(format!("{d}: {} may still say how the old part is ordered, and was kept: check it, or clear it with sch.component.set_param", ask.join(", ")));
+    }
+    let text = |p: &Value, k: &str| p[k].as_str().unwrap_or_default().to_string();
+    let rated: BTreeSet<String> = kept.iter().map(|p| (text(p, "name"), text(p, "value"))).filter(|(n, v)| !maybe_order(n) && maybe_rating(n, v)).map(|(n, v)| format!("{n} ({v})")).collect();
+    if !rated.is_empty() {
+        warnings.push(format!("{d}: {} may describe the old part, and was kept: check it, or clear it with sch.component.set_param", rated.into_iter().collect::<Vec<_>>().join(", ")));
     }
     warnings.extend(variants.iter().cloned());
     if !dropped.is_empty() {
@@ -383,7 +455,7 @@ fn replace(s: &mut Session, t: &Target, part: &Part, value: Option<&str>, pins: 
     if s.project.boards.iter().any(|b| b.components.iter().any(|c| boards.contains(&c.designator))) {
         warnings.push(format!("{d} is on the board: run Design > Update PCB (pcb.update_from_schematic) to swap its footprint"));
     }
-    let out = json!({"designator": d, "old_part": old_part, "ids": own, "footprint": footprint, "value": value_change, "kept_parameters": kept, "moved": moved, "wires_added": wires_added,
+    let out = json!({"designator": d, "old_part": old_part, "ids": own, "footprint": footprint, "value": value_change, "kept_parameters": kept, "cleared_parameters": cleared, "moved": moved, "wires_added": wires_added,
         "pins_off_wire": off, "pins_new_contacts": gained, "pins_removed": removed, "pins_added": added, "variants": variants});
     Ok((out, warnings))
 }
@@ -394,10 +466,11 @@ fn swapped(s: &Session, all: &[Target], part: &Part) -> Vec<keep::Swapped> {
     all.iter().filter(|t| !t.designator.ends_with('?')).map(|t| {
         let units: BTreeSet<u32> = t.units.iter().map(|u| u.2.max(1)).collect();
         let new: Vec<sch::Pin> = units.iter().flat_map(|u| part.unit(*u).pins).collect();
+        let imported = t.units.first().is_some_and(|u| s.project.sheets[u.0].is_imported());
         keep::Swapped {
             names: coppercraft_connect::channels::names(&s.project, &t.designator).into_iter().chain([t.designator.clone()]).collect(),
             old_pins: components(s).filter(|c| t.units.iter().any(|u| (u.0, u.1) == (c.0, c.1))).flat_map(|c| c.2.symbol.pins.iter().map(|p| p.number.clone())).collect(),
-            by_name: new.iter().filter(|p| p.power_net().is_some()).map(|p| p.number.clone()).collect(),
+            by_name: new.iter().filter(|p| p.power_net_on(imported).is_some()).map(|p| p.number.clone()).collect(),
             new_pins: new.into_iter().map(|p| p.number).collect(),
         }
     }).collect()
@@ -425,7 +498,7 @@ enum Connections {
     Leave,
 }
 
-cmd!(REPLACE, "sch.component.replace", "Replace Component", "Swap placed components for another library part. `designators` (or `sheet` and `ids`) become library part `part`; all units of a multi-unit part go together. Every pin keeps its connection: when the new symbol's pins are elsewhere it is moved or turned onto the wires (`moved`), or short wires are drawn (`wires_added`). If a connected pin cannot keep its net the command refuses, names each such pin and changes nothing. `pins` ({\"1\": \"3\"}, old number to new) says which new pin takes over when the numbers differ. `connections`: \"leave\" moves and draws nothing and swaps the part anyway: `pins_off_wire`, `pins_new_contacts` and `warnings` say what to wire. Each part keeps its id, designator, DNP and the parameters you added yourself (`kept_parameters`); symbol, footprint, value (or `value`), description, order numbers and datasheet are the new part's. A placed footprint changes at the next Update PCB.", edits: true,
+cmd!(REPLACE, "sch.component.replace", "Replace Component", "Swap placed components for another library part. `designators` (or `sheet` and `ids`) become library part `part`; all units of a multi-unit part go together. Every pin keeps its connection: when the new symbol's pins are elsewhere it is moved or turned onto the wires (`moved`), or short wires are drawn (`wires_added`). If a connected pin cannot keep its net the command refuses, names each such pin and changes nothing. `pins` ({\"1\": \"3\"}, old number to new) says which new pin takes over when the numbers differ. `connections`: \"leave\" moves and draws nothing and swaps the part anyway: `pins_off_wire`, `pins_new_contacts` and `warnings` say what to wire. Each part keeps its id, designator, DNP and the parameters you added yourself (`kept_parameters`); symbol, footprint, value (or `value`), description, order numbers and datasheet are the new part's, and what else described the old part, such as its resistance or tolerance, is emptied (`cleared_parameters`). A placed footprint changes at the next Update PCB.", edits: true,
     example: json!({"designators": ["R1"], "part": "RES-0805"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -506,6 +579,21 @@ mod tests {
         library.get(id).unwrap().footprint.name.clone()
     }
 
+    fn wide_0603(s: &Session) -> coppercraft_parts::Part {
+        let mut part = s.library.get("RES-0603").unwrap().clone();
+        part.id = "RES-0603-WIDE".into();
+        for i in &mut part.footprint.items {
+            if let coppercraft_model::pcb::Kind::Pad(p) = &mut i.kind {
+                p.size.x += 200_000;
+            }
+        }
+        part
+    }
+
+    fn pad_sizes(f: &coppercraft_model::pcb::Footprint) -> Vec<coppercraft_model::geom::Point> {
+        f.items.iter().filter_map(|i| match &i.kind { coppercraft_model::pcb::Kind::Pad(p) => Some(p.size), _ => None }).collect()
+    }
+
     #[test]
     fn replace_takes_the_new_parts_fields_and_update_pcb_swaps_the_footprint() {
         let mut s = crate::session();
@@ -543,6 +631,20 @@ mod tests {
         s.run("edit.undo", json!({})).unwrap();
         s.run("edit.undo", json!({})).unwrap();
         assert!(s.project.sheets == before.0 && s.project.boards == before.1, "one undo each restores everything");
+    }
+
+    #[test]
+    fn a_rating_that_is_kept_is_named() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        for (name, value) in [("Clamping Voltage", "9V"), ("Power Dissipation", "1W"), ("Use Case", "shunt"), ("Shelf", "A3")] {
+            s.run("sch.component.set_param", json!({"designator": "R1", "name": name, "value": value})).unwrap();
+        }
+        let r = s.run("sch.component.replace", json!({"designator": "R1", "part": "RES-0805"})).unwrap();
+        let said: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(serde_json::Value::as_str).filter(|w| w.contains("may describe the old part")).collect();
+        assert_eq!(said, ["R1: Clamping Voltage (9V) may describe the old part, and was kept: check it, or clear it with sch.component.set_param"]);
+        assert_eq!(param(&part(&s, "R1").1.params, "Power Dissipation"), Some(""), "it can only be the old part's");
     }
 
     #[test]
@@ -598,16 +700,7 @@ mod tests {
     fn same_footprint_name_with_other_pads_is_still_swapped() {
         let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
-        let mut other = s.library.get("RES-0603").unwrap().clone();
-        other.id = "RES-0603-WIDE".into();
-        for i in &mut other.footprint.items {
-            if let coppercraft_model::pcb::Kind::Pad(p) = &mut i.kind {
-                p.size.x += 200_000;
-            }
-        }
-        let pad_sizes = |f: &coppercraft_model::pcb::Footprint| -> Vec<_> {
-            f.items.iter().filter_map(|i| match &i.kind { coppercraft_model::pcb::Kind::Pad(p) => Some(p.size), _ => None }).collect()
-        };
+        let other = wide_0603(&s);
         let wide = pad_sizes(&other.footprint);
         let mut same = other.clone();
         same.id = "RES-0603-WIDE-2".into();
@@ -628,16 +721,7 @@ mod tests {
     fn old_pads_kept_under_the_wanted_name_are_warned_about_until_fixed() {
         let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
-        let mut wide = s.library.get("RES-0603").unwrap().clone();
-        wide.id = "RES-0603-WIDE".into();
-        for i in &mut wide.footprint.items {
-            if let coppercraft_model::pcb::Kind::Pad(p) = &mut i.kind {
-                p.size.x += 200_000;
-            }
-        }
-        let pad_sizes = |f: &coppercraft_model::pcb::Footprint| -> Vec<_> {
-            f.items.iter().filter_map(|i| match &i.kind { coppercraft_model::pcb::Kind::Pad(p) => Some(p.size), _ => None }).collect()
-        };
+        let wide = wide_0603(&s);
         let wanted = pad_sizes(&wide.footprint);
         s.library.add([wide]);
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();

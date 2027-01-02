@@ -96,7 +96,9 @@ fn a_job_of_the_base_design_is_not_built_as_the_active_variant() {
     // An Altium job says so too.
     std::fs::write(dir.join("a.OutJob"), "[OutputJobFile]\nVersion=1.0\nVariantName=[No Variations]\n[OutputGroup1]\nName=G\nOutputType1=BOM_PartType\nOutputName1=BOM\nOutputEnabled1=1\nOutputType2=Pick Place\nOutputName2=PnP\nOutputEnabled2=1\n").unwrap();
     let r = s.run("outjob.run", json!({"job": dir.join("a.OutJob"), "dir": dir})).unwrap();
-    for o in r["outputs"].as_array().unwrap() {
+    let outputs = r["outputs"].as_array().unwrap();
+    assert_eq!(outputs.len(), 2, "{r}");
+    for o in outputs {
         let text = std::fs::read_to_string(Path::new(o["path"].as_str().unwrap()).join(o["files"][0].as_str().unwrap())).unwrap();
         assert!(text.contains("R2"), "{o}: {text}");
     }
@@ -508,4 +510,40 @@ fn every_line_has_a_status_and_says_what_the_variant_changed() {
     assert!(line["problems"].to_string().contains("several_part_numbers") && line["problems"].to_string().contains("value_part_number"), "{line}");
     assert_eq!(problem(&t, "several_part_numbers")["details"], json!(["R1, R2: INVENTED-2, RC0603FR-0710KL"]), "{t}");
     assert!(!t["problems"].to_string().contains("no_supplier_number"), "a bill without the column does not ask for it: {t}");
+}
+
+#[test]
+fn a_mechanical_part_not_on_the_board_is_still_in_the_bom() {
+    let mut s = design();
+    let placement = |s: &mut Session| s.run("reports.pick_place", json!({})).unwrap()["rows"].clone();
+    let before = placement(&mut s);
+    s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "4000mil"], "designator": "H1", "value": "heatsink"})).unwrap();
+    part(&mut s, "H1", |c| c.footprints.clear());
+    s.run("sch.component.not_on_board", json!({"designators": ["H1"], "type": "Mechanical"})).unwrap();
+    set(&mut s, "H1", "MPN", "HEAT-1");
+    let t = bom(&mut s, &["Designator", "Quantity", "MPN"], json!({}));
+    assert_eq!(cells(&t, "H1"), ["1", "HEAT-1"], "{t}");
+    assert_eq!(t["problems"], json!([]), "{t}");
+    assert_eq!(placement(&mut s), before, "the pick and place file is unchanged");
+    // The variant leaves it off as it does any other part.
+    s.run("project.variant.add", json!({"name": "Lite"})).unwrap();
+    s.run("project.variant.fit", json!({"variant": "Lite", "designators": ["H1"], "fitted": false})).unwrap();
+    let lite = bom(&mut s, &["Designator", "Quantity", "MPN", "Fitted"], json!({"variant": "Lite", "include_not_fitted": true}));
+    assert_eq!(cells(&lite, "H1"), ["0", "HEAT-1", "No"], "{lite}");
+    assert_eq!(lite["not_fitted"], json!(["H1"]), "{lite}");
+    assert_eq!(lite["problems"], json!([]), "{lite}");
+    // A Standard part with no footprint is still named as not on the board.
+    s.run("sch.component.not_on_board", json!({"designators": ["H1"], "clear": true})).unwrap();
+    let plain = bom(&mut s, &["Designator", "MPN"], json!({}));
+    assert!(plain["rows"].as_array().unwrap().iter().all(|r| r[0] != "H1"), "{plain}");
+    assert_eq!(problem(&plain, "not_on_board")["parts"], json!(["H1"]), "{plain}");
+}
+
+#[test]
+fn a_mechanical_part_on_the_board_is_listed_once() {
+    let mut s = design();
+    part(&mut s, "R2", |c| c.attrs.kind = sch::PartType::Mechanical);
+    let t = bom(&mut s, &["Designator", "Quantity"], json!({}));
+    assert_eq!(t["rows"].as_array().unwrap().iter().filter(|r| r[0] == "R2").count(), 1, "{t}");
+    assert_eq!(cells(&t, "R2"), ["1"], "{t}");
 }

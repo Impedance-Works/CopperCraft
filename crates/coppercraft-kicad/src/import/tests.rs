@@ -14,8 +14,8 @@ fn a_symbol_with_an_absurd_unit_number_is_skipped_with_the_reason() {
 
 #[test]
 fn symbol_and_footprint_files_over_the_size_limit_are_refused_before_reading() {
-    let dir = std::env::temp_dir().join(format!("coppercraft-kicad-import-large-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     let symbols = dir.join("Big.kicad_sym");
     let footprint = dir.join("Big.kicad_mod");
     for path in [&symbols, &footprint] {
@@ -28,6 +28,42 @@ fn symbol_and_footprint_files_over_the_size_limit_are_refused_before_reading() {
     assert!(e.contains("Big.kicad_sym") && e.contains("limit") && e.contains("import again"), "{e}");
     let e = pair(&symbols, "R", &footprint).map(|_| ()).unwrap_err();
     assert!(e.contains("Big.kicad_sym") && e.contains("too large"), "{e}");
+}
+
+#[test]
+fn an_oversized_footprint_refuses_the_library_import_and_pairing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
+    std::fs::create_dir_all(&dir).unwrap();
+    let symbols = dir.join("Small.kicad_sym");
+    std::fs::write(&symbols, r#"(kicad_symbol_lib (version 20241209) (symbol "R" (property "Reference" "R") (property "Value" "R") (property "Footprint" "Fix:Big") (symbol "R_1_1" (pin passive line (at 0 3.81 270) (length 1.27) (name "~") (number "1")) (pin passive line (at 0 -3.81 90) (length 1.27) (name "~") (number "2")))))"#).unwrap();
+    let footprint = dir.join("Big.kicad_mod");
+    let file = std::fs::File::create(&footprint).unwrap();
+    file.set_len(crate::util::MAX_FILE_BYTES + 1).unwrap();
+    drop(file);
+    let e = import(&symbols, std::slice::from_ref(&dir), &Options::default()).map(|_| ()).unwrap_err();
+    assert!(e.contains("Big.kicad_mod") && e.contains("limit") && e.contains("import again"), "{e}");
+    let e = pair(&symbols, "R", &footprint).map(|_| ()).unwrap_err();
+    assert!(e.contains("Big.kicad_mod") && e.contains("limit") && e.contains("import again"), "{e}");
+}
+
+#[test]
+fn a_library_still_imports_its_other_parts_when_one_footprint_is_too_large() {
+    let dir = std::env::temp_dir().join(format!("coppercraft-kicad-import-large-mixed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let symbols = dir.join("Small.kicad_sym");
+    let sym = |name: &str, fp: &str| format!(r#"(symbol "{name}" (property "Reference" "R") (property "Value" "{name}") (property "Footprint" "{fp}") (symbol "{name}_1_1" (pin passive line (at 0 3.81 270) (length 1.27) (name "~") (number "1")) (pin passive line (at 0 -3.81 90) (length 1.27) (name "~") (number "2"))))"#);
+    std::fs::write(&symbols, format!("(kicad_symbol_lib (version 20241209) {} {})", sym("Good", "Fix:Good"), sym("Bad", "Fix:Big"))).unwrap();
+    std::fs::write(dir.join("Good.kicad_mod"), MOD).unwrap();
+    let big = dir.join("Big.kicad_mod");
+    let file = std::fs::File::create(&big).unwrap();
+    file.set_len(crate::util::MAX_FILE_BYTES + 1).unwrap();
+    drop(file);
+    let r = import(&symbols, std::slice::from_ref(&dir), &Options::default()).unwrap();
+    let ids: Vec<&str> = r.parts.iter().map(|p| p.part.id.as_str()).collect();
+    assert_eq!(ids.len(), 1, "{ids:?} {:?}", r.skipped);
+    assert!(r.skipped.iter().any(|(n, why)| n == "Bad" && why.contains("Big.kicad_mod") && why.contains("limit")), "{:?}", r.skipped);
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -64,18 +100,19 @@ const MOD: &str = r#"(footprint "RES" (version 20241229) (descr "two pads")
   (model "${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0603_1608Metric.step" (offset (xyz 0 0 0))))
 "#;
 
-fn fixture(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("coppercraft-kicad-import-{name}-{}", std::process::id()));
+fn fixture(name: &str) -> (tempfile::TempDir, PathBuf) {
+    let tmp = tempfile::Builder::new().prefix(name).tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     let pretty = dir.join("Fix.pretty");
     std::fs::create_dir_all(&pretty).unwrap();
     std::fs::write(dir.join("Fix.kicad_sym"), SYM).unwrap();
     std::fs::write(pretty.join("RES.kicad_mod"), MOD).unwrap();
-    dir
+    (tmp, dir)
 }
 
 #[test]
 fn a_symbol_and_its_footprint_become_an_unverified_part() {
-    let dir = fixture("basic");
+    let (_tmp, dir) = fixture("basic");
     let r = import(&dir.join("Fix.kicad_sym"), &[dir.join("Fix.pretty")], &Options::default()).unwrap();
     let ids: Vec<_> = r.parts.iter().map(|p| p.part.id.as_str()).collect();
     // The power symbol is skipped, OA2 extends OA.
@@ -101,12 +138,11 @@ fn a_symbol_and_its_footprint_become_an_unverified_part() {
     assert!(r1.footprint.items.iter().any(|i| matches!(&i.kind, Kind::Track { layer, .. } if *layer == Layer::COURTYARD)));
     // The part file round-trips.
     assert_eq!(coppercraft_parts::cclib::parse(&coppercraft_parts::cclib::to_text(std::slice::from_ref(r1))).unwrap()[0], *r1);
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
 fn units_pins_arcs_and_styles() {
-    let dir = fixture("units");
+    let (_tmp, dir) = fixture("units");
     let r = import(&dir.join("Fix.kicad_sym"), &[dir.join("Fix.pretty")], &Options { only: vec!["OA".into()], ..Default::default() }).unwrap();
     // Pin 2 is only in unit 2's alternate style 1; OA's pad 1 exists but pad 2 too (custom pad). Pairing passes.
     let oa = &r.parts[0];
@@ -124,16 +160,14 @@ fn units_pins_arcs_and_styles() {
     }
     assert!(oa.warnings.iter().any(|w| w.contains("alternate")));
     // A symbol naming no footprint is skipped unless one is given.
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
 fn a_missing_footprint_skips_the_symbol_with_the_reason() {
-    let dir = fixture("missing");
+    let (_tmp, dir) = fixture("missing");
     let r = import(&dir.join("Fix.kicad_sym"), &[], &Options::default()).unwrap();
     assert!(r.parts.is_empty());
     assert!(r.skipped.iter().any(|(n, why)| n == "R" && why.contains("Fix:RES")), "{:?}", r.skipped);
-    std::fs::remove_dir_all(dir).ok();
 }
 
 /// A part alone on a board with an outline round it.
@@ -241,7 +275,7 @@ fn kicad_fill_types_map_to_our_body_fill() {
       (polyline (pts (xy -4 -4) (xy 4 -4) (xy 0 4) (xy -4 -4)) (stroke (width 0) (type default)) (fill (type none))))
     (symbol "F_1_1" (pin passive line (at 0 7 270) (length 1.27) (name "A" (effects)) (number "1" (effects))))))
 "##;
-    let dir = fixture("fills");
+    let (_tmp, dir) = fixture("fills");
     std::fs::write(dir.join("Fix.kicad_sym"), sym).unwrap();
     let r = import(&dir.join("Fix.kicad_sym"), &[dir.join("Fix.pretty")], &Options::default()).unwrap();
     let shapes = &r.parts[0].part.symbol.shapes;
@@ -252,7 +286,6 @@ fn kicad_fill_types_map_to_our_body_fill() {
     // The small outline arrowhead is solid; background and none triangles are only outlined (the body fill shows through).
     assert_eq!(polys, vec![true, false]);
     assert_eq!(shapes.iter().filter(|s| matches!(s, coppercraft_model::sch::Shape::Polyline { .. })).count(), 1);
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
@@ -499,8 +532,8 @@ fn a_through_hole_custom_pads_shapes_are_on_every_copper_layer() {
 
 #[test]
 fn a_library_file_with_an_absurd_number_is_refused_by_name() {
-    let dir = std::env::temp_dir().join(format!("coppercraft-kicad-absurd-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     let (land, symbols) = (dir.join("R.kicad_mod"), dir.join("L.kicad_sym"));
     std::fs::write(&land, "(footprint \"R\" (layer \"F.Cu\") (tedit 5E300123)\n (pad \"1\" smd rect (at -9e18 0) (size 1 1) (layers \"F.Cu\")))").unwrap();
     std::fs::write(&symbols, "(kicad_symbol_lib (version 20231120)\n (symbol \"R\" (symbol \"R_1_1\" (pin passive line (at inf 0 0) (length 1) (name \"~\") (number \"1\")))))").unwrap();
@@ -508,13 +541,12 @@ fn a_library_file_with_an_absurd_number_is_refused_by_name() {
     assert!(e.contains("R.kicad_mod: ") && e.contains("line 2") && e.contains("-9e18"), "{e}");
     let e = pair(&symbols, "R", &land).unwrap_err();
     assert!(e.contains("L.kicad_sym: ") && e.contains("line 2") && e.contains("inf"), "{e}");
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
 fn folders_and_non_utf8_library_files_are_refused_in_plain_words() {
-    let dir = std::env::temp_dir().join(format!("coppercraft-kicad-oddlib-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     let sym = dir.join("L.kicad_sym");
     std::fs::create_dir(&sym).unwrap();
     let e = import(&sym, &[], &Options::default()).unwrap_err();
@@ -531,7 +563,6 @@ fn folders_and_non_utf8_library_files_are_refused_in_plain_words() {
     std::fs::write(&fp, [0xffu8, 0x00]).unwrap();
     let e = read_footprint(&fp).err().unwrap();
     assert!(e.contains("R.kicad_mod") && e.contains("UTF-8"), "{e}");
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]

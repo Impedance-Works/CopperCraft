@@ -1,37 +1,13 @@
 //! Today's date, for everything that stamps one (reports, output names, part verification).
 
 /// Today's date as `YYYY-MM-DD` on the user's clock (local time, as Altium dates its reports).
-/// The system `date` knows the time zone; where it is missing the UTC date stands in. Asked once a
-/// minute at most, as the app asks every frame.
 pub fn today() -> String {
-    use std::sync::Mutex;
-    use std::time::{Duration, Instant};
-    static CACHE: Mutex<Option<(Instant, String)>> = Mutex::new(None);
-    let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, d)) = c.as_ref().filter(|(at, _)| at.elapsed() < Duration::from_secs(60)) {
-        return d.clone();
-    }
-    let d = local_date(None).unwrap_or_else(utc_today);
-    *c = Some((Instant::now(), d.clone()));
-    d
+    jiff::ZonedDateTime::now().date().to_string()
 }
 
-/// The date the system `date` gives, in the user's time zone or in `tz` (a `TZ` value).
-fn local_date(tz: Option<&str>) -> Option<String> {
-    let mut cmd = std::process::Command::new("date");
-    cmd.arg("+%Y-%m-%d");
-    if let Some(tz) = tz {
-        cmd.env("TZ", tz);
-    }
-    let out = cmd.output().ok().filter(|o| o.status.success())?;
-    let s = String::from_utf8(out.stdout).ok()?.trim().to_string();
-    (s.len() == 10 && s.as_bytes()[4] == b'-' && s.as_bytes()[7] == b'-').then_some(s)
-}
-
-/// Today's date as `YYYY-MM-DD` (UTC).
-fn utc_today() -> String {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    date_from_epoch_days((secs / 86400) as i64)
+/// The seconds this computer's time zone is ahead of UTC at Unix time `secs`.
+pub fn local_offset(secs: i64) -> i64 {
+    jiff::Timestamp::from_second(secs).map_or(0, |t| i64::from(jiff::tz::TimeZone::system().to_offset(t).seconds()))
 }
 
 /// Format a calendar day relative to the Unix epoch as `YYYY-MM-DD`.
@@ -54,19 +30,39 @@ pub fn date_of(secs: i64) -> String {
     date_from_epoch_days(secs.div_euclid(86400))
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The date follows the time zone: two zones 26 hours apart never share one, so a date taken
-    /// from UTC is the wrong day for part of every day somewhere.
     #[test]
-    fn the_date_is_the_local_one() {
-        let (west, east) = (local_date(Some("Etc/GMT+12")).expect("date"), local_date(Some("Etc/GMT-14")).expect("date"));
-        assert!(west < east, "{west} {east}");
-        // Whichever zone this machine is in, its date is one of the days now in use on Earth.
-        let here = today();
-        assert!(west <= here && here <= east, "{west} {here} {east}");
+    fn today_is_the_local_date_without_the_date_program() {
+        if let Ok(hours) = std::env::var("COPPERCRAFT_DATE_CHILD") {
+            let there = || {
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+                date_of(now + hours.parse::<i64>().unwrap() * 3600)
+            };
+            // Midnight may pass between the two.
+            let (before, got, after) = (there(), today(), there());
+            assert!(got == before || got == after, "{hours} hours from UTC: {got}, not {before}");
+            return;
+        }
+        let empty = std::env::temp_dir().join(format!("cc-date-empty-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&empty);
+        std::fs::create_dir_all(&empty).unwrap();
+        // Two zones 26 hours apart never share a date, so the UTC date is wrong in one of them.
+        for (tz, hours) in [("Etc/GMT+12", "-12"), ("Etc/GMT-14", "14")] {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("--nocapture")
+                .arg("today_is_the_local_date_without_the_date_program")
+                .env("COPPERCRAFT_DATE_CHILD", hours)
+                .env("TZ", tz)
+                .env("PATH", &empty)
+                .current_dir(&empty)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{tz}: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        }
+        std::fs::remove_dir_all(&empty).unwrap();
     }
 
     #[test]

@@ -5,7 +5,7 @@
 use super::dialog::{Part, Popup, Size, button, main_button};
 use super::jobs::{Job, Update, Worker};
 use super::{Shell, msgs, recovery};
-use coppercraft_engine::altium_exports::exports;
+use coppercraft_engine::altium_exports::{exports, holder};
 use coppercraft_engine::commands::altium_reload::{OVER_ORIGINALS, altium_now, keep_copy};
 use coppercraft_model::AltiumLink;
 use egui::{Align, Context, Frame, Label, Layout, Margin, RichText, Sense, Stroke, Ui, vec2};
@@ -448,8 +448,8 @@ impl Shell {
             }
             Some(Do::Compare) => {
                 let label = format!("{} in Altium", self.altium.changed.iter().map(|f| file_name(f)).collect::<Vec<_>>().join(", "));
-                let (project, store) = (self.session.project.clone(), self.session.altium_originals.clone());
-                self.run_job("Reading the Altium files", true, move |_| altium_now(&project, store.as_deref()).map_err(|e| e.to_string()), move |shell, got| match got.and_then(|p| p) {
+                let (project, who, store) = (self.session.project.clone(), holder(&self.session), self.session.altium_originals.clone());
+                self.run_job("Reading the Altium files", true, move |_| altium_now(&project, &who, store.as_deref()).map_err(|e| e.to_string()), move |shell, got| match got.and_then(|p| p) {
                     Ok(from) => shell.compare_with(label, from),
                     Err(e) => drop(shell.messages.note(msgs::Sev::Error, msgs::Kind::General, "", e)),
                 });
@@ -462,19 +462,33 @@ impl Shell {
         let Some(v) = &self.altium.ask else { return };
         let rows: Vec<(String, String, String)> = v["asks"].as_array().into_iter().flatten().map(|a| {
             let text = |k: &str| a[k].as_str().unwrap_or_default().to_string();
-            (text("object"), text("here"), text("there"))
+            match a["document"].as_str() {
+                Some(d) => (capital(d), "Changed here".into(), "Changed there too".into()),
+                None => (text("object"), text("here"), text("there")),
+            }
         }).collect();
-        let body = if rows.len() == 1 {
+        // Of a document it is not known whether anything in it moved.
+        let documents = v["asks"].as_array().is_some_and(|a| a.iter().any(|a| a["document"].is_string()));
+        let body = if documents {
+            "Altium's files have some of what was changed here before that export, but not all.".to_string()
+        } else if rows.len() == 1 {
             "This object was made here and is in a different place in Altium's files.".to_string()
         } else {
             format!("These {} objects were made here and are in a different place in Altium's files.", rows.len())
         };
-        let taken = if rows.len() == 1 {
+        let taken = if documents {
+            "What differs from that export was changed in Altium, and is taken."
+        } else if rows.len() == 1 {
             "Altium's place is taken. The object is there once."
         } else {
             "Altium's place is taken. Each object is there once."
         };
-        let both = "Both are kept: the one made here and the one in Altium's files.";
+        let both = if documents {
+            "What was changed here is kept beside Altium's changes. If both changed the same thing, nothing is loaded and it is named."
+        } else {
+            "Both are kept: the one made here and the one in Altium's files."
+        };
+        let yes = if documents { "Yes, Take Altium's Changes" } else { "Yes, They Moved" };
         let (mut act, mut close) = (None, false);
         let shown = Popup { id: "altium_moved", title: "Load Changes From Altium", subtitle: "Keeping the changes made here", size: Size::Note { width: 820, foot: "" } }.show_modal(ctx, |ui, part| match part {
             Part::Body => {
@@ -501,7 +515,7 @@ impl Shell {
                 });
             }
             Part::Buttons => {
-                if main_button(ui, "Yes, They Moved", true).clicked() {
+                if main_button(ui, yes, true).clicked() {
                     act = Some(true);
                 }
                 if button(ui, "No, Keep Both").clicked() {

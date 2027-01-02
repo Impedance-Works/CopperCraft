@@ -5,8 +5,8 @@
 use crate::spread::spread;
 use coppercraft_drc::ItemRef;
 use coppercraft_engine::Session;
-use coppercraft_model::geom::{Coord, Point, pt};
-use coppercraft_model::pcb::{Board, Kind, Layer};
+use coppercraft_model::geom::{Coord, Point, distance_to_segment, pt};
+use coppercraft_model::pcb::{self, Board, Kind, Layer};
 use coppercraft_model::{Id, Project, Shared};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -71,13 +71,6 @@ fn line(k: &Kind) -> (Option<Layer>, Point, Point, Coord) {
     }
 }
 
-fn from_line(q: Point, a: Point, b: Point) -> f64 {
-    let (d, v) = (b - a, q - a);
-    let len2 = d.dot(d) as f64;
-    let t = if len2 == 0.0 { 0.0 } else { (v.dot(d) as f64 / len2).clamp(0.0, 1.0) };
-    (v.x as f64 - d.x as f64 * t).hypot(v.y as f64 - d.y as f64 * t)
-}
-
 /// Whether two pieces of copper of different nets are closer than the board's 0.15 mm clearance.
 fn clash(p: &(Option<u32>, Kind), q: &(Option<u32>, Kind)) -> bool {
     let ((lp, a, b, w), (lq, c, d, v)) = (line(&p.1), line(&q.1));
@@ -86,7 +79,7 @@ fn clash(p: &(Option<u32>, Kind), q: &(Option<u32>, Kind)) -> bool {
     }
     let side = |p: Point, q: Point, r: Point| (q - p).cross(r - p).signum();
     let cross = side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0;
-    let gap = [from_line(a, c, d), from_line(b, c, d), from_line(c, a, b), from_line(d, a, b)].into_iter().fold(f64::MAX, f64::min);
+    let gap = [distance_to_segment(a, c, d), distance_to_segment(b, c, d), distance_to_segment(c, a, b), distance_to_segment(d, a, b)].into_iter().fold(f64::MAX, f64::min);
     cross || gap - ((w + v) as f64 / 2.0) < 150_002.0
 }
 
@@ -148,9 +141,10 @@ fn a_dragged_via_leaves_far_vias_alone() {
             assert!(vias(&dragged(&mut s, id, d, "shove").unwrap()) == was, "a via moved when dragged by {d:?}");
         }
     }
-    // Down and to the right it is a pad that stops it, not a via far away.
-    let why = dragged(&mut s, id, pt(989_949, -989_949), "shove").err().unwrap_or_default();
-    assert!(!why.contains("via"), "{why}");
+    // Down and to the right it goes past the pad, and no via far away moves.
+    let d = pt(989_949, -989_949);
+    let now = vias(&dragged(&mut s, id, d, "shove").unwrap());
+    assert!(now == was, "a via moved when dragged by {d:?}");
 }
 
 /// Out in small steps and back the same way: each place looks the same both times, the way there
@@ -223,16 +217,19 @@ fn faults(s: &Session) -> HashSet<(Id, Id)> {
     found.filter_map(|v| if let [ItemRef::Item(p), ItemRef::Item(q)] = v.items[..] { Some((p, q)) } else { None }).filter(|(p, q)| free.contains_key(p) && free.contains_key(q)).collect()
 }
 
-/// The id of the track that starts at `a` and ends at `b`.
-fn track(s: &Session, a: Point, b: Point) -> u64 {
-    s.project.boards[0].items.iter().find(|i| matches!(i.kind, Kind::Track { a: p, b: q, .. } if (p, q) == (a, b))).unwrap().id.0
+/// The id of the track of `net` that passes nearest to `at`: an exact end would move with a part's pads.
+fn track(s: &Session, net: &str, at: Point) -> u64 {
+    let b = &s.project.boards[0];
+    let far = |i: &pcb::Item| if let Kind::Track { a, b, .. } = i.kind { Some(distance_to_segment(at, a, b)) } else { None };
+    let on = b.items.iter().filter(|i| i.net.is_some_and(|n| b.nets[n.0 as usize].name == net)).filter_map(|i| Some((far(i)?, i.id.0)));
+    on.min_by(|p, q| p.0.total_cmp(&q.0)).unwrap_or_else(|| panic!("no track of {net}")).1
 }
 
 /// Two boards, each with two tracks of two nets and a drag that puts one on what stretches with the other.
 fn two_nets() -> [(Session, [u64; 2], (i64, i64)); 2] {
     let (h, f) = (hub(), four_square());
-    let on_hub = [track(&h, pt(10_175_000, 47_250_000), pt(11_500_000, 48_575_000)), track(&h, pt(7_755_000, 46_716_402), pt(12_615_000, 46_716_402))];
-    let on_four = [track(&f, pt(20_000_000, 11_825_000), pt(18_247_178, 11_825_000)), track(&f, pt(18_385_206, 12_959_532), pt(18_607_795, 12_736_944))];
+    let on_hub = [track(&h, "J2_CC1", pt(10_837_500, 47_912_500)), track(&h, "DN1_D-", pt(10_200_000, 46_716_402))];
+    let on_four = [track(&f, "NetJ1_B5", pt(19_100_000, 11_825_000)), track(&f, "USB_D+", pt(18_496_500, 12_848_238))];
     [(h, on_hub, (350_000, 450_000)), (f, on_four, (-3_000_000, 1_100_000))]
 }
 
@@ -314,9 +311,11 @@ fn a_track_that_stretches_over_a_dragged_via_goes_round_it() {
 #[test]
 fn a_nudged_pair_keeps_its_clearance() {
     let mut s = four();
-    let net = |s: &Session, id| s.project.boards[0].items.iter().find(|i| i.id == Id(id)).and_then(|i| s.project.boards[0].net_name(i.net?).map(str::to_string));
-    assert_eq!([47, 54].map(|i| net(&s, i).unwrap()), ["USB_D+", "USB_D-"]);
-    group(&mut s, &[47, 54], (-50_000, 0), "shove").unwrap();
+    let b = &s.project.boards[0];
+    let tracks = [13_750_000, 13_250_000].map(|x| b.items.iter().find(|i| matches!(i.kind, Kind::Track { a, .. } if a == pt(x, 7_707_000))).unwrap());
+    assert_eq!(tracks.map(|i| b.net_name(i.net.unwrap()).unwrap()), ["USB_D+", "USB_D-"]);
+    let ids = tracks.map(|i| i.id.0);
+    group(&mut s, &ids, (-50_000, 0), "shove").unwrap();
     assert!(faults(&s).is_empty(), "{:?}", faults(&s));
 }
 

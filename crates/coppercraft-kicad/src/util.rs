@@ -32,6 +32,21 @@ fn shown_size(bytes: u64) -> String {
     format!("{n:.1} {unit} ({bytes} bytes)")
 }
 
+fn too_large(path: &Path, bytes: u64, limit: u64) -> String {
+    format!(
+        "{}: it is too large to import: {}, over the limit of {} for a KiCad file; check it is the right file, remove what you do not need in KiCad, or split it into smaller files, then import again",
+        path.display(),
+        shown_size(bytes),
+        shown_size(limit)
+    )
+}
+
+/// The refusal for a file over [`MAX_FILE_BYTES`], when it is one.
+pub(crate) fn size_refusal(path: &Path) -> Option<String> {
+    let file = std::fs::metadata(path).ok()?;
+    (file.len() > MAX_FILE_BYTES).then(|| too_large(path, file.len(), MAX_FILE_BYTES))
+}
+
 /// Read a file as text, telling a folder, a file over `limit` bytes or bytes that are not UTF-8
 /// apart from a damaged file.
 pub fn read_text_within(path: &Path, limit: u64) -> Result<String, String> {
@@ -41,12 +56,7 @@ pub fn read_text_within(path: &Path, limit: u64) -> Result<String, String> {
     if let Ok(file) = std::fs::metadata(path)
         && file.len() > limit
     {
-        return Err(format!(
-            "{}: it is too large to import: {}, over the limit of {} for a KiCad file; check it is the right file, remove what you do not need in KiCad, or split it into smaller files, then import again",
-            path.display(),
-            shown_size(file.len()),
-            shown_size(limit)
-        ));
+        return Err(too_large(path, file.len(), limit));
     }
     std::fs::read_to_string(path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::InvalidData {
@@ -210,7 +220,8 @@ mod tests {
 
     #[test]
     fn a_file_over_the_limit_is_refused_before_reading() {
-        let path = std::env::temp_dir().join(format!("coppercraft-kicad-limit-{}", std::process::id()));
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("limit");
         let file = std::fs::File::create(&path).unwrap();
         file.set_len(11).unwrap();
         drop(file);
@@ -218,6 +229,32 @@ mod tests {
         assert!(error.contains(&path.display().to_string()) && error.contains("11 bytes") && error.contains("10 bytes") && error.contains("limit") && error.contains("import again"), "{error}");
         std::fs::write(&path, "ok").unwrap();
         assert_eq!(read_text_within(&path, 2).unwrap(), "ok");
-        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn size_limits_are_checked_at_the_boundary_and_sizes_read_plainly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("f.kicad_sym");
+        std::fs::write(&file, "ok").unwrap();
+        assert_eq!(read_text_within(&file, 2).unwrap(), "ok");
+        let e = read_text_within(&file, 1).unwrap_err();
+        assert!(e.contains("f.kicad_sym") && e.contains("2 bytes") && e.contains("1 bytes") && e.contains("limit"), "{e}");
+        let folder = dir.join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        let e = read_text_within(&folder, 10).unwrap_err();
+        assert!(e.contains("folder") && e.contains("not a file"), "{e}");
+        let e = read_text_within(&dir.join("missing"), 10).unwrap_err();
+        assert!(e.contains("missing") && e.contains("could not be read"), "{e}");
+        let bad = dir.join("bad.kicad_mod");
+        std::fs::write(&bad, [0xffu8]).unwrap();
+        let e = read_text_within(&bad, 10).unwrap_err();
+        assert!(e.contains("bad.kicad_mod") && e.contains("UTF-8"), "{e}");
+        assert_eq!(shown_size(0), "0 bytes");
+        assert_eq!(shown_size(1023), "1023 bytes");
+        assert_eq!(shown_size(1024), "1.0 KB (1024 bytes)");
+        assert_eq!(shown_size(1_048_576), "1.0 MB (1048576 bytes)");
+        assert_eq!(shown_size(MAX_FILE_BYTES), "1.0 GB (1073741824 bytes)");
     }
 }

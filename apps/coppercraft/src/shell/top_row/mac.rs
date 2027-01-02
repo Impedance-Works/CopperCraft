@@ -26,7 +26,13 @@ pub(super) fn keep(title: &str, movable: bool, edited: bool) {
 fn merge(window: &NSWindow, mtm: MainThreadMarker) {
     let mask = window.styleMask();
     if !mask.contains(NSWindowStyleMask::FullSizeContentView) {
+        // AppKit keeps the content's size, so the window loses its title bar's height: a window
+        // that filled the screen would leave a strip of desktop under the menu bar.
+        let filled = window.isZoomed().then(|| window.frame());
         window.setStyleMask(mask | NSWindowStyleMask::FullSizeContentView);
+        if let Some(frame) = filled {
+            window.setFrame_display(frame, true);
+        }
     }
     if !window.titlebarAppearsTransparent() {
         window.setTitlebarAppearsTransparent(true);

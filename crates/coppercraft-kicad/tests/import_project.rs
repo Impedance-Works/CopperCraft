@@ -8,7 +8,7 @@ mod raster;
 
 use common::*;
 use coppercraft_kicad::project::import_project;
-use coppercraft_model::geom::{Point, Rect, pt};
+use coppercraft_model::geom::{Point, Polygon, Rect, distance_to_segment, mm, pt};
 use coppercraft_model::pcb::{Board, Kind, RuleKind};
 use plot::{Apart, PIXEL, plotted_apart};
 use raster::{layers, raster};
@@ -50,7 +50,6 @@ fn the_corpus_plots_as_kicad_plots_it() {
         // A file of a few bytes for a board that is not drawn yet.
         if read.as_ref().is_err_and(|e| e.contains("has no copper layers")) {
             skipped += 1;
-            std::fs::remove_dir_all(&dir).ok();
             continue;
         }
         let r = read.unwrap_or_else(|e| {
@@ -82,7 +81,7 @@ fn the_corpus_plots_as_kicad_plots_it() {
                 failed.push(format!("{name} {what}: {n}"));
             }
         }
-        if std::env::var_os("COPPERCRAFT_KEEP").is_some() { println!("kept {}", dir.display()) } else { std::fs::remove_dir_all(&dir).ok(); }
+        if std::env::var_os("COPPERCRAFT_KEEP").is_some() { println!("kept {}", dir.display()) }
     }
     println!("boards compared {compared}, {upgraded} of them brought up to date by KiCad first; {skipped} without copper layers skipped");
     assert!(failed.is_empty(), "{failed:#?}");
@@ -163,7 +162,6 @@ fn texts_stand_where_kicad_puts_them() {
             bad.push(format!("{what}: off by {d:.2?}, width {:.2} KiCad {:.2}", size(&o), size(&k)));
         }
     }
-    std::fs::remove_dir_all(&dir).ok();
     assert!(bad.is_empty(), "{} of {} texts are elsewhere: {bad:#?}", bad.len(), cells.len());
 }
 
@@ -226,7 +224,6 @@ fn pads_of_every_shape_plot_as_kicad_plots_them() {
     if kept {
         println!("kept {}", dir.display());
     } else {
-        std::fs::remove_dir_all(&dir).ok();
     }
     assert!(bad.is_empty(), "{} differences in {n} pads:\n{}", bad.len(), bad.join("\n"));
 }
@@ -255,7 +252,6 @@ fn letters_of_outline_fonts_plot_as_kicad_plots_them() {
     assert!(o.status.success(), "{}", out_text(&o));
     assert!(import_project(&file).unwrap().warnings.iter().any(|w| w.contains("shapes KiCad stored")));
     let apart = plotted_apart(&cli, &file, None, &dir);
-    std::fs::remove_dir_all(&dir).ok();
     for layer in ["Mask Top", "Mask Bottom", "Copper Top", "Copper Bottom", "Legend Top"] {
         let a = apart.iter().find(|a| a.what == layer).unwrap_or_else(|| panic!("no {layer}"));
         assert_eq!(a.n, 0, "{layer}: {}", a.some);
@@ -299,7 +295,6 @@ fn smoothed_zones_pour_as_kicad_pours_them() {
     let o = run(&cli, &["pcb", "drc", "--refill-zones", "--save-board", "-o", dir.join("drc.txt").to_str().unwrap(), file.to_str().unwrap()]);
     assert!(o.status.success(), "{}", out_text(&o));
     let mut board = (*import_project(&file).unwrap().project.boards[0]).clone();
-    std::fs::remove_dir_all(&dir).ok();
     let areas = |b: &Board| b.items.iter().filter_map(|i| if let Kind::Pour(p) = &i.kind { Some(p.fill.iter().map(|f| f.area().abs()).sum::<f64>() / 1e12) } else { None }).collect::<Vec<_>>();
     let mut kicad = areas(&board);
     // Where two of one net overlap, KiCad gives the 2 by 10 mm to one of them and we to both.
@@ -323,7 +318,6 @@ fn pads_and_settings_become_rules() {
     std::fs::write(dir.join("own.kicad_pro"), r#"{"board": {"design_settings": {"rules": {"min_copper_edge_clearance": 0.0, "min_hole_to_hole": 0.25}}}}"#).unwrap();
     std::fs::write(dir.join("own.kicad_dru"), "(version 1) (rule all (constraint clearance (min 1mm)))").unwrap();
     let board = (*import_project(&file).unwrap().project.boards[0]).clone();
-    std::fs::remove_dir_all(&dir).ok();
     let class = |name: &str| board.pad_classes.iter().find(|c| c.name == name).map(|c| c.pads.join(" ")).unwrap_or_default();
     assert_eq!((class("PadClearance_0.7mm"), class("PadClearance_0.3mm"), class("PadConnect_1")), ("U1-2".into(), "U1-1 U1-3".into(), "U1-2".into()));
     let mut gaps: Vec<_> = board.rules.iter().filter(|r| r.kind() == RuleKind::Clearance).map(|r| (r.priority(), r.name().to_string())).collect();
@@ -346,7 +340,6 @@ fn made(name: &str, items: &str, rules: &str, severities: &str, custom: &str) ->
     std::fs::write(dir.join("b.kicad_pro"), settings).unwrap();
     std::fs::write(dir.join("b.kicad_dru"), format!("(version 1) {custom}")).unwrap();
     let board = (*import_project(&file).unwrap().project.boards[0]).clone();
-    std::fs::remove_dir_all(&dir).ok();
     board
 }
 
@@ -360,6 +353,19 @@ fn via(x: f64, size: f64, net: &str) -> String {
 
 fn found(b: &Board, kind: coppercraft_drc::Kind) -> usize {
     coppercraft_drc::check(b).iter().filter(|v| v.kind == kind).count()
+}
+
+/// Edge-to-edge gap from the fill to a circle of radius `r` at `at`, in nanometres.
+fn fill_gap(fill: &[Polygon], at: Point, r: i64) -> f64 {
+    let mut best = f64::INFINITY;
+    for p in fill {
+        for ring in std::iter::once(&p.outline).chain(&p.holes) {
+            for i in 0..ring.len() {
+                best = best.min(distance_to_segment(at, ring[i], ring[(i + 1) % ring.len()]));
+            }
+        }
+    }
+    best - r as f64
 }
 
 /// Vias 0.1 mm apart, and tracks 0.3 mm apart on an inner layer and on the top one.
@@ -418,7 +424,6 @@ fn many_custom_rules_stay_few() {
         let start = std::time::Instant::now();
         let r = import_project(&dir.join("b.kicad_pcb")).unwrap();
         println!("{} rules in {:?}", r.project.boards[0].rules.len(), start.elapsed());
-        std::fs::remove_dir_all(&dir).ok();
         r
     };
     let rules = |n: usize, net: &dyn Fn(usize) -> String, limits: &dyn Fn(usize) -> String| (0..n).map(|i| format!("(rule r{i} {} (condition \"{}\"))\n", limits(i), net(i))).collect::<String>();
@@ -451,7 +456,6 @@ fn a_pair_is_routed_at_the_pair_width_of_its_class() {
     std::fs::write(dir.join("b.kicad_pro"), r#"{"net_settings": {"classes": [{"name": "Default", "clearance": 0.1, "track_width": 0.2, "diff_pair_width": 0.3, "diff_pair_gap": 0.2},
         {"name": "Usb", "track_width": 0.25, "diff_pair_width": 0.18, "diff_pair_gap": 0.125}], "netclass_patterns": [{"netclass": "Usb", "pattern": "USB_*"}]}}"#).unwrap();
     let project = import_project(&dir.join("b.kicad_pcb")).unwrap().project;
-    std::fs::remove_dir_all(&dir).ok();
     for layer in 0..4 {
         let mut s = coppercraft_engine::session();
         s.project = project.clone();
@@ -475,4 +479,77 @@ fn pads_keep_their_clearance_and_the_reliefs_of_a_solid_zone() {
     let join = b.rules.iter().find(|r| r.name() == "PadConnect_1").unwrap();
     let size = |k: &str| join.length(k).map(|l| l.0);
     assert_eq!((join.get("CONNECTSTYLE"), size("AIRGAPWIDTH"), size("RELIEFCONDUCTORWIDTH")), (Some("Relief"), Some(600_000), Some(500_000)));
+}
+
+/// A pad with no name keeps what it says for itself: its clearance in pours and DRC, its way of
+/// joining zones, and the value through our own save and through KiCad's.
+#[test]
+fn an_unnamed_pad_keeps_its_clearance_and_zone_connection() {
+    let dir = temp_dir("unnamed-pad");
+    let pro = dir.join("b.kicad_pro");
+    let uuid = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
+    let part = |name: &str, x: f64, net: &str, more: &str, n: u32| {
+        format!("(footprint \"MountingHole:MH\" (layer \"F.Cu\") (uuid \"{}\") (at {x} 10) (property \"Reference\" \"{name}\" (at 0 0 0) (layer \"F.SilkS\") (uuid \"{}\")) (pad \"\" thru_hole circle (at 0 0) (size 2 2) (drill 1) (layers \"*.Cu\" \"*.Mask\") (net \"{net}\") {more} (uuid \"{}\")))\n", uuid(n), uuid(n + 1), uuid(n + 2))
+    };
+    let outline = format!("(gr_rect (start 0 0) (end 20 20) (stroke (width 0.1) (type solid)) (fill no) (layer \"Edge.Cuts\") (uuid \"{}\"))\n", uuid(50));
+    let zone = format!("(zone (net \"GND\") (layer \"F.Cu\") (uuid \"{}\") (name \"ground\") (hatch edge 0.5) (connect_pads (clearance 0.2)) (min_thickness 0.2) (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5)) (polygon (pts (xy 1 1) (xy 19 1) (xy 19 19) (xy 1 19))))\n", uuid(30));
+    let track = format!("(segment (start 6.35 9.9) (end 6.35 10.1) (width 0.2) (layer \"B.Cu\") (net \"B\") (uuid \"{}\"))\n", uuid(40));
+    let body = format!("{outline}{}{}{zone}{track}", part("MH1", 5.0, "A", "(clearance 0.7) (zone_connect 2)", 10), part("MH2", 15.0, "GND", "(zone_connect 2)", 20));
+    std::fs::write(dir.join("b.kicad_pcb"), format!("{HEAD}{body})\n")).unwrap();
+    std::fs::write(&pro, r#"{"board":{"design_settings":{"rules":{"min_copper_edge_clearance":0.2,"min_hole_to_hole":0.25}}},"net_settings":{"classes":[{"name":"Default","clearance":0.2}]}}"#).unwrap();
+    let mut imported = import_project(&pro).unwrap();
+    assert!(!imported.warnings.iter().any(|w| w.contains("pad with no name")), "{:?}", imported.warnings);
+    {
+        let b = &imported.project.boards[0];
+        let own = b.pad_classes_of("MH1", "");
+        assert!(own.iter().any(|c| c == "PadClearance_0.7mm") && own.iter().any(|c| c == "PadConnect_1"), "{own:?}");
+        assert_eq!(b.pad_classes_of("MH2", ""), ["PadConnect_1".to_string()]);
+        assert_eq!(b.rules.iter().find(|r| r.name() == "PadClearance_0.7mm").unwrap().length("GAP").unwrap().0, 700_000);
+        assert_eq!(b.rules.iter().find(|r| r.name() == "PadConnect_1").unwrap().get("CONNECTSTYLE"), Some("Direct"));
+        let hits = coppercraft_drc::check(b).into_iter().filter(|v| v.kind == coppercraft_drc::Kind::Clearance && v.items.iter().any(|i| matches!(i, coppercraft_drc::ItemRef::Pad { designator, pad } if designator.as_str() == "MH1" && pad.is_empty()))).count();
+        assert_eq!(hits, 1, "the pad's own clearance is checked");
+    }
+    coppercraft_pour::repour_all(&mut imported.project.boards[0]).unwrap();
+    {
+        let b = &imported.project.boards[0];
+        let pour = b.items.iter().find_map(|i| if let Kind::Pour(p) = &i.kind { Some(p) } else { None }).unwrap();
+        let gap = fill_gap(&pour.fill, pt(mm(5.0), -mm(10.0)), mm(1.0));
+        assert!((gap - mm(0.7) as f64).abs() < mm(0.03) as f64, "the pour keeps {gap} nm from the pad, not 700000");
+        assert!(pour.fill.iter().any(|p| p.contains(pt(mm(15.78), -mm(9.22)))), "the pad that joins directly has no copper round it");
+        let text = coppercraft_model::file::write_board(b).unwrap();
+        let back = coppercraft_model::file::read_board(&text).unwrap();
+        assert_eq!((&back.pad_classes, &back.rules), (&b.pad_classes, &b.rules));
+    }
+    let apart = temp_dir("unnamed-pad-saved");
+    let out = apart.join("saved");
+    let saved = coppercraft_kicad::save::save_into(&imported.project, &pro, &imported.read, &out).unwrap();
+    assert!(saved.unwritten.is_empty(), "{:?}", saved.unwritten);
+    let text = std::fs::read_to_string(out.join("b.kicad_pcb")).unwrap();
+    assert!(text.contains("(clearance 0.7)") && text.contains("(zone_connect 2)"), "{text}");
+    let again = import_project(&out.join("b.kicad_pro")).unwrap();
+    let b = &again.project.boards[0];
+    assert!(b.pad_classes_of("MH1", "").iter().any(|c| c == "PadClearance_0.7mm"));
+    let pour = b.items.iter().find_map(|i| if let Kind::Pour(p) = &i.kind { Some(p) } else { None }).unwrap();
+    let gap = fill_gap(&pour.fill, pt(mm(5.0), -mm(10.0)), mm(1.0));
+    assert!((gap - mm(0.7) as f64).abs() < mm(0.03) as f64, "the saved KiCad board keeps {gap} nm, not 700000");
+}
+
+/// Pads that share only what their name or their part leaves empty do not take one another's clearance.
+#[test]
+fn pads_with_no_name_or_part_keep_their_own_clearances_apart() {
+    let uuid = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
+    let pad = |name: &str, x: f64, net: &str, more: &str, n: u32| format!("(pad \"{name}\" smd rect (at {x} 0) (size 1 1) (layers \"F.Cu\" \"F.Mask\") (net \"{net}\") {more} (uuid \"{}\"))", uuid(n));
+    let part = |designator: &str, x: f64, pads: &str, n: u32| format!("(footprint \"X\" (layer \"F.Cu\") (uuid \"{}\") (at {x} 10) (property \"Reference\" \"{designator}\" (at 0 0 0) (layer \"F.SilkS\") (uuid \"{}\")) {pads})", uuid(n), uuid(n + 1));
+    let track = format!("(segment (start 15.95 9) (end 15.95 11) (width 0.2) (layer \"F.Cu\") (net \"A\") (uuid \"{}\"))", uuid(40));
+    let cases = [
+        // Two pads with no name on one part, one with a clearance of its own.
+        format!("{}{}", part("MH1", 15.0, &format!("{}{}", pad("", -10.0, "A", "(clearance 0.7)", 1), pad("", 0.0, "GND", "", 2)), 10), track),
+        // Pads with the same name on two parts that have no designator.
+        format!("{}{}{}", part("", 5.0, &pad("1", 0.0, "A", "(clearance 0.7)", 1), 10), part("", 15.0, &pad("1", 0.0, "GND", "", 2), 20), track),
+    ];
+    for (i, items) in cases.iter().enumerate() {
+        let b = made(&format!("no-own-name-{i}"), items, "", "", "");
+        let hits: Vec<_> = coppercraft_drc::check(&b).into_iter().filter(|v| v.kind == coppercraft_drc::Kind::Clearance).collect();
+        assert!(hits.is_empty(), "case {i}: a pad with no clearance of its own gets one of 0.7 mm: {hits:?}");
+    }
 }

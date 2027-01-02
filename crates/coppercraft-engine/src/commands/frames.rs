@@ -189,7 +189,7 @@ cmd!(PROJECT_LOGO, "project.logo", "Company Logo", "Set the company logo every t
         let path = a.path.ok_or_else(|| Error::Refused("give the logo's `path` (a .png file), or `clear`: true to remove it".into()))?;
         let path = if path.is_relative() { s.path.as_deref().map(super::design::project_dir).unwrap_or_default().join(path) } else { path };
         let bytes = std::fs::read(&path).map_err(|e| Error::Refused(format!("could not read {}: {e}", path.display())))?;
-        let Some((w, h)) = png_size(&bytes) else {
+        let Some((w, h)) = png_size(&bytes).filter(|&(w, h)| w > 0 && h > 0) else {
             return Err(Error::Refused(format!("{} is not a PNG image; save the logo as PNG first", path.display())));
         };
         s.project.logo = bytes.into();
@@ -292,6 +292,25 @@ mod tests {
     }
 
     #[test]
+    fn bad_note_input_changes_nothing_and_blank_entries_are_left_out() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.sheet.set", json!({"sheet": 0, "notes": ["Kept"]})).unwrap();
+        let (project, steps) = (s.project.clone(), s.history().0.len());
+        assert!(s.run("sch.sheet.set", json!({"sheet": 0, "notes": "not a list"})).is_err());
+        assert!(s.run("sch.sheet.set", json!({"sheet": 0, "notes": ["Fine", 2]})).is_err());
+        assert!(s.project == project && s.history().0.len() == steps, "a refused command changes nothing");
+        let note_params = |s: &crate::Session| s.project.sheets[0].params.iter().filter(|p| coppercraft_model::frame::in_list(&p.name, "note")).map(|p| (p.name.clone(), p.value.clone())).collect::<Vec<_>>();
+        s.run("sch.sheet.set", json!({"sheet": 0, "notes": ["First", " ", "\t", "Second"]})).unwrap();
+        assert_eq!(note_params(&s), [("Note1".to_string(), "First".to_string()), ("Note2".to_string(), "Second".to_string())], "blank entries are left out");
+        s.run("sch.sheet.set", json!({"sheet": 0, "notes": ["  "]})).unwrap();
+        assert!(note_params(&s).is_empty(), "whitespace-only entries clear the list");
+        s.run("sch.sheet.template.apply", json!({"notes": ["Project"]})).unwrap();
+        s.run("sch.sheet.set", json!({"sheet": 0, "params": [{"name": "Note1", "value": "  "}]})).unwrap();
+        assert_eq!(coppercraft_model::frame::Fields::of(&s.project, 0).notes(), ["Project"], "a blank own note does not hide the project's");
+    }
+
+    #[test]
     fn erc_warns_off_the_sheet_and_under_the_title_block() {
         let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
@@ -328,4 +347,27 @@ mod tests {
             assert!(off.is_empty(), "{name}: {off:#?}");
         }
     }
+    #[test]
+    fn a_logo_png_must_have_pixels() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-logo-pixels-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = |w: u32, h: u32, file: &std::path::Path| {
+            let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+            b.extend_from_slice(&w.to_be_bytes());
+            b.extend_from_slice(&h.to_be_bytes());
+            std::fs::write(file, b).unwrap();
+        };
+        let zero = dir.join("zero.png");
+        png(0, 1, &zero);
+        let mut s = crate::session();
+        let e = s.run("project.logo", json!({"path": zero})).unwrap_err().to_string();
+        assert!(e.contains("PNG"), "{e}");
+        assert!(s.project.logo.is_empty());
+        let one = dir.join("one.png");
+        png(1, 1, &one);
+        s.run("project.logo", json!({"path": one})).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
 }

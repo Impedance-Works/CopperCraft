@@ -4,9 +4,11 @@
 
 use super::board::{LayerArg, layer};
 use super::{P, edit2::extent};
+use super::select::seg_touches_rect;
 use crate::{Command, Error, Result, Sel, Session, params};
 use coppercraft_model::geom::{Coord, Point, Rect, distance_to_segment, pt, ring_contains, segment_distance};
 use coppercraft_model::{Id, pcb};
+use coppercraft_parts::label::world_rect;
 use serde::Deserialize;
 use std::ops::RangeInclusive;
 use serde_json::{Value, json};
@@ -52,7 +54,8 @@ fn board_of(s: &Session, a: &A) -> Result<usize> {
     if i < s.project.boards.len() { Ok(i) } else { Err(Error::Refused(format!("no board {i} (the project has {})", s.project.boards.len()))) }
 }
 
-/// The copper layers an object is on: `None` for every copper layer (vias, through-hole pads).
+/// The copper layers an object is on: `None` for every copper layer (vias), and `MultiLayer` for
+/// through-hole pads, which callers treat as every copper layer.
 pub(super) fn item_layer(k: &pcb::Kind) -> Option<pcb::Layer> {
     match k {
         pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } | pcb::Kind::Fill { layer, .. } | pcb::Kind::Region { layer, .. } => Some(*layer),
@@ -90,24 +93,15 @@ impl Piece {
     fn touches_geometry(&self, o: &Piece) -> bool {
         match (self.pad, o.pad) {
             (Some(_), Some(_)) => false,
-            (Some(r), None) => seg_hits_rect(&o.segs, r.inflate(o.half)),
-            (None, Some(r)) => seg_hits_rect(&self.segs, r.inflate(self.half)),
+            (Some(r), None) => o.segs.iter().any(|&(a, b)| seg_touches_rect(a, b, r, o.half)),
+            (None, Some(r)) => self.segs.iter().any(|&(a, b)| seg_touches_rect(a, b, r, self.half)),
             (None, None) => self.segs.iter().any(|&(a, b)| o.segs.iter().any(|&(c, d)| segment_distance(a, b, c, d) <= (self.half + o.half) as f64)),
         }
     }
 }
 
-fn seg_hits_rect(segs: &[(Point, Point)], r: Rect) -> bool {
-    let c = [r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)];
-    segs.iter().any(|&(a, b)| r.contains(a) || r.contains(b) || (0..4).any(|i| segment_distance(a, b, c[i], c[(i + 1) % 4]) == 0.0))
-}
-
 fn arc_segs(arc: &coppercraft_model::geom::Arc) -> Vec<(Point, Point)> {
     arc.flatten(2_000).windows(2).map(|p| (p[0], p[1])).collect()
-}
-
-fn world_rect(pl: &coppercraft_model::geom::Placement, r: Rect) -> Rect {
-    [r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)].into_iter().map(|p| pl.apply(p)).collect()
 }
 
 fn routing_piece(i: &pcb::Item, board: usize) -> Option<Piece> {
@@ -338,20 +332,7 @@ fn run(s: &mut Session, v: Value, id: &str, how: How, add: bool) -> Result<Value
     let a: A = params(id, v)?;
     let board = board_of(s, &a)?;
     let hit = hits(s, &a, board, how, id)?;
-    if a.replace {
-        s.selection.clear();
-    }
-    let before = s.selection.len();
-    if add {
-        for sel in &hit {
-            if !s.selection.contains(sel) {
-                s.selection.push(*sel);
-            }
-        }
-    } else {
-        s.selection.retain(|x| !hit.contains(x));
-    }
-    Ok(json!({"matched": hit.len(), "selected": s.selection.len(), "changed": s.selection.len().abs_diff(before), "items": hit}))
+    Ok(super::select::apply_selection(s, a.replace, false, add, &hit))
 }
 
 cmd!(LASSO, "edit.select.lasso_select", "Lasso Select", "Select every object of `board` (or of schematic `sheet`) that lies wholly inside the shape drawn through `points` (three or more corners).", edits: false, effect: Selects,

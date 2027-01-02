@@ -56,7 +56,12 @@ pub(crate) fn each_reference(p: &mut Project, follow: &mut impl FnMut(u64) -> Id
             }
         }
         b.stripped.iter_mut().for_each(|x| x.id = follow(x.id.0));
-        b.keepout_kinds.iter_mut().for_each(|x| x.id = follow(x.id.0));
+        for x in &mut b.keepout_kinds {
+            x.id = follow(x.id.0);
+            if let coppercraft_model::pcb::KeepOutOwner::Component(c) = &mut x.owner {
+                *c = follow(c.0);
+            }
+        }
         b.own_settings.iter_mut().for_each(|x| x.id = follow(x.id.0));
         b.locked.iter_mut().for_each(|x| x.id = follow(x.id.0));
         b.unions.iter_mut().flat_map(|u| &mut u.members).for_each(|m| *m = follow(m.0));
@@ -126,6 +131,11 @@ pub fn merge(p: &mut Project, mut inc: Project) -> usize {
             a.child.clone_from(&files[i]);
         }
     }
+    for n in inc.net_names {
+        if !p.net_names.iter().any(|x| x.sheets == n.sheets) {
+            p.net_names.push(n);
+        }
+    }
     for h in inc.harness_types {
         if !p.harness_types.iter().any(|t| t.name == h.name) {
             p.harness_types.push(h);
@@ -186,7 +196,7 @@ cmd!(PROJECT_ADD_EXISTING, "project.add_existing_to_project", "Add Existing to P
         }
         let path = match s.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok()).and_then(|f| f.parent().map(|d| d.join(&a.path))) {
             Some(p) if a.path.is_relative() => p,
-            _ => a.path.clone(),
+            _ => a.path,
         };
         let file = coppercraft_model::file::locate(&path).map_err(|e| Error::Refused(e.to_string()))?;
         if let Some(own) = s.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok())

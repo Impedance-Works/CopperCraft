@@ -22,14 +22,16 @@ impl Shell {
         pickable(&self.layers, self.active_layer, &self.pn.show, l)
     }
 
-    /// The net of the copper under `q` on the active board, the current layer first: `Some(None)`
-    /// for copper on no net.
+    /// The net of the copper seen under `q` on the active board, the current layer first:
+    /// `Some(None)` for copper on no net.
     pub(super) fn copper_net(&self, q: Point, tol: Coord) -> Option<Option<String>> {
         let index = self.board_index()?;
         let b = self.session.project.boards.get(index)?;
         let now = self.layers.get(self.active_layer).map(|l| l.id);
-        let rank = |l| self.can_pick(l).then_some(u8::from(l != Layer::MultiLayer && Some(l) != now));
-        Some(self.pick_cache(index, b).copper_at(b, q, tol, &rank)?.and_then(|n| b.net_name(n)).map(str::to_string))
+        let looks = super::panels::layer_looks(&self.layers, self.active_layer, &self.pn.show);
+        let cache = self.pick_cache(index, b);
+        let look = crate::view::Look { cache: &cache, active: now, shown: &|l| self.can_pick(l), single: self.pn.show.single, looks: &looks, drawn: &|k| self.pn.show.kinds[crate::view::object_kind(k)], on: &|_| true };
+        Some(cache.seen_net(b, q, tol, &look)?.and_then(|n| b.net_name(n)).map(str::to_string))
     }
 
     /// Take out of a selection just made on the active board what cannot be picked now.
@@ -157,10 +159,41 @@ mod tests {
             assert!(!r1_there(s, pt(20 * MM, 10 * MM)), "{style:?}: not by its body, which is not on the layer");
         });
         let (mut s, [top, bottom, ..]) = shell();
-        for (layer, want) in [(Layer::Copper(0), [top, bottom]), (Layer::Copper(1), [bottom, top])] {
+        for (layer, want) in [(Layer::Copper(0), top), (Layer::Copper(1), bottom)] {
             on(&mut s, layer);
-            assert_eq!(s.picks_at(cross, 50_000), want.map(|id| Sel::Board { board: 0, id }), "the selected layer first, then the rest");
+            assert_eq!(s.picks_at(cross, 50_000), [Sel::Board { board: 0, id: want }], "the selected layer is painted over the other, which is not there");
         }
+    }
+
+    #[test]
+    fn a_pour_covers_when_it_is_drawn_whatever_the_selection_filter_lets_through() {
+        let (mut s, [_, bottom, ..]) = shell();
+        on(&mut s, Layer::Copper(0));
+        let at = pt(10 * MM, 9 * MM);
+        let outline = [(-3, -3), (3, -3), (3, 3), (-3, 3)].map(|(x, y)| at + pt(x * MM, y * MM)).to_vec();
+        let kind = coppercraft_model::pcb::Kind::Pour(coppercraft_model::pcb::Pour {
+            name: "GND".into(), layer: Layer::Copper(0), outline: outline.clone(), net: None, order: 0,
+            remove_islands: false, settings: Default::default(),
+            fill: vec![coppercraft_model::geom::Polygon { outline: outline.clone(), holes: vec![] }].into(), poured: 0,
+        });
+        let slot = crate::view::object_kind(&kind);
+        s.session.project.boards[0].items.push(coppercraft_model::pcb::Item { id: coppercraft_model::Id(9001), origin: None, net: None, kind }.into());
+        s.session.edits += 1;
+        // Hidden in Layers and Display, the pour is not seen and cannot hide the bottom track.
+        s.pn.show.kinds[slot] = false;
+        assert_eq!(s.picks_at(at, 50_000), [Sel::Board { board: 0, id: bottom }], "hidden kind");
+        // Shown, but left out by the Selection Filter, it is still drawn over the track.
+        s.pn.show.kinds[slot] = true;
+        struct Restore;
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                super::super::board_props::ONLY.set(None);
+            }
+        }
+        let _restore = Restore;
+        let polygons = super::super::board_props::OBJECTS.iter().position(|o| *o == "Polygons").unwrap() as u16;
+        super::super::board_props::ONLY.set(Some(super::super::board_props::ALL & !(1 << polygons)));
+        assert_eq!(s.picks_at(at, 50_000), [], "filtered kind");
     }
 
     #[test]

@@ -45,23 +45,61 @@ fn part(k: i64) -> Component {
 }
 
 /// A project of a board with parts R1 to R3 and a free track, as read from the Altium file at the path.
-fn board(name: &str) -> (Project, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("cc-parts-back-{}-{name}", std::process::id()));
-    _ = std::fs::remove_dir_all(&dir);
+fn board(name: &str) -> (Project, PathBuf, tempfile::TempDir) {
+    let dir = tempfile::Builder::new().prefix(name).tempdir().unwrap();
     let mut b = Board { name: "B".into(), file: "B.PcbDoc".into(), nets: vec![Net { name: "GND".into() }], ..Default::default() };
     b.components.extend((1..=3).map(|k| part(k).into()));
     b.items.push(item(9000, Some(0), Kind::Track { layer: Layer::Copper(0), a: pt(0, 0), b: pt(5 * MM, 0), width: 200_000 }).into());
     let mut p = Project::new("P");
     p.boards.push(b.into());
-    export_new(&p, &dir).unwrap();
-    let src = dir.join("B.PcbDoc");
-    (import(&src).unwrap().project, src)
+    export_new(&p, dir.path()).unwrap();
+    let src = dir.path().join("B.PcbDoc");
+    (import(&src).unwrap().project, src, dir)
 }
 
 fn written(p: &Project, src: &Path) -> (PcbDoc, Report) {
     let (files, r) = render(p, src).unwrap();
     let name = &p.boards[0].file;
     (PcbDoc::from_bytes(&files.iter().find(|f| f.0.rsplit('/').next() == Some(name.as_str())).unwrap().1).unwrap(), r)
+}
+
+/// A board like [`board`], with two parameters of its own in PrimitiveParameters on every part.
+fn params_board(name: &str) -> (Project, PathBuf, tempfile::TempDir) {
+    let dir = tempfile::Builder::new().prefix(name).tempdir().unwrap();
+    let mut b = Board { name: "B".into(), file: "B.PcbDoc".into(), nets: vec![Net { name: "GND".into() }], ..Default::default() };
+    for k in 1..=3 {
+        let mut c = part(k);
+        c.params.push(Param { name: "Tolerance".into(), value: format!("{k}%") });
+        c.params.push(Param { name: "Maker".into(), value: format!("M{k}") });
+        b.components.push(c.into());
+    }
+    b.items.push(item(9000, Some(0), Kind::Track { layer: Layer::Copper(0), a: pt(0, 0), b: pt(5 * MM, 0), width: 200_000 }).into());
+    let mut p = Project::new("P");
+    p.boards.push(b.into());
+    export_new(&p, dir.path()).unwrap();
+    let src = dir.path().join("B.PcbDoc");
+    (import(&src).unwrap().project, src, dir)
+}
+
+/// Raw bytes of each PrimitiveParameters list, head and parameters.
+fn raw_lists(d: &PcbDoc) -> Vec<Vec<Vec<u8>>> {
+    let Some(coppercraft_altium::pcb::Data::Props(r)) = d.streams.get("PrimitiveParameters") else { return vec![] };
+    let mut out = vec![];
+    let mut items = r.items.iter();
+    while let Some(h) = items.next() {
+        let n = h.get_i64("COUNT").unwrap_or(0).max(0) as usize;
+        let mut list = vec![h.raw().to_vec()];
+        list.extend(items.by_ref().take(n).map(|p| p.raw().to_vec()));
+        out.push(list);
+    }
+    out
+}
+
+/// Write `doc` back and import it again.
+fn read_back(doc: &PcbDoc, src: &Path) -> Project {
+    let to = src.with_file_name("Back.PcbDoc");
+    doc.to_compound().write(&to).unwrap();
+    import(&to).unwrap().project
 }
 
 /// The records of each stream, each with the designator of its part in place of the part's number.
@@ -143,7 +181,7 @@ fn the_parameter_lists_of_other_parts_stay_theirs() {
     use coppercraft_altium::ole::Stream;
     use coppercraft_altium::pcb::{Data, PropRecord, Records};
     for numbered in [true, false] {
-        let (mut p, src) = board(if numbered { "lists" } else { "lists-by-id" });
+        let (mut p, src, _dir) = board(if numbered { "lists" } else { "lists-by-id" });
         let d = PcbDoc::read(&src).unwrap();
         let mut items = vec![];
         for k in [2, 0, 1] {
@@ -159,6 +197,7 @@ fn the_parameter_lists_of_other_parts_stay_theirs() {
         c.streams.push(Stream { path: "/PrimitiveParameters/Data".into(), data: Data::Props(Records { items, ..Default::default() }).encode() });
         c.write(&src).unwrap();
         let was = PcbDoc::read(&src).unwrap();
+        p = import(&src).unwrap().project;
         assert_eq!(lists(&was, &[]).len(), 3);
         p.boards[0].components.retain(|c| c.designator != "R1");
         let (now, _) = written(&p, &src);
@@ -174,7 +213,7 @@ fn the_parameter_lists_of_other_parts_stay_theirs() {
 
 #[test]
 fn a_deleted_part_leaves_the_file_with_all_it_owns() {
-    let (mut p, src) = board("deleted");
+    let (mut p, src, _dir) = board("deleted");
     let was = PcbDoc::read(&src).unwrap();
     p.boards[0].components.retain(|c| c.designator != "R1");
     let (now, r) = written(&p, &src);
@@ -187,7 +226,7 @@ fn a_deleted_part_leaves_the_file_with_all_it_owns() {
 #[test]
 fn a_swapped_footprint_takes_the_place_of_the_old_one() {
     for again in [false, true] {
-        let (mut p, src) = board(if again { "again" } else { "swapped" });
+        let (mut p, src, _dir) = board(if again { "again" } else { "swapped" });
         let was = PcbDoc::read(&src).unwrap();
         let c = &mut p.boards[0].components[1];
         c.footprint = footprint("NEW", 3, 50_000);
@@ -222,7 +261,7 @@ fn a_swapped_footprint_takes_the_place_of_the_old_one() {
 
 #[test]
 fn a_pad_added_to_a_part_is_written() {
-    let (mut p, src) = board("pad");
+    let (mut p, src, _dir) = board("pad");
     let mut pad = footprint("OLD", 3, 50_000).items.remove(2);
     pad.net = None;
     p.boards[0].components[2].footprint.items.push(pad);
@@ -272,3 +311,91 @@ fn corpus_parts_are_deleted_and_swapped() {
         println!("{} parts deleted of {}, {} records of others kept, {} warnings", gone.len(), was.components().len(), owned(&now).len(), r.warnings.len());
     }
 }
+
+#[test]
+fn a_changed_parameter_value_goes_back_and_comes_in_again() {
+    let (mut p, src, _dir) = params_board("change-param");
+    let was = PcbDoc::read(&src).unwrap();
+    p.boards[0].components[1].params.iter_mut().find(|q| q.name == "Tolerance").unwrap().value = "5%".into();
+    let (now, r) = written(&p, &src);
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert_eq!(r.changed.get("PrimitiveParameters"), Some(&1), "{r:?}");
+    let (before, after) = (raw_lists(&was), raw_lists(&now));
+    assert!(before.len() == 3 && after.len() == 3 && before[0] == after[0] && before[2] == after[2], "other lists stay byte for byte");
+    assert!(before[1] != after[1], "the changed part's list changed");
+    assert_eq!(lists(&now, &[]).len(), 3);
+    let back = read_back(&now, &src);
+    let c = &back.boards[0].components[1];
+    assert_eq!((coppercraft_model::param(&c.params, "Tolerance"), coppercraft_model::param(&c.params, "Maker")), (Some("5%"), Some("M2")));
+}
+
+#[test]
+fn an_added_and_a_removed_parameter_go_back_and_come_in_again() {
+    let (mut p, src, _dir) = params_board("add-remove-param");
+    let c = &mut p.boards[0].components[0];
+    c.params.retain(|q| q.name != "Maker");
+    c.params.push(Param { name: "Rating".into(), value: "2W".into() });
+    let (now, r) = written(&p, &src);
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert!(r.added.contains_key("PrimitiveParameters") && r.deleted.contains_key("PrimitiveParameters"), "{r:?}");
+    assert_eq!(lists(&now, &[]).len(), 3);
+    let back = read_back(&now, &src);
+    let c = &back.boards[0].components[0];
+    assert_eq!(coppercraft_model::param(&c.params, "Rating"), Some("2W"));
+    assert_eq!(coppercraft_model::param(&c.params, "Maker"), None);
+    assert_eq!(coppercraft_model::param(&c.params, "Tolerance"), Some("1%"));
+}
+
+#[test]
+fn a_replaced_parts_parameters_go_back_and_come_in_again() {
+    let (mut p, src, _dir) = params_board("replace-param");
+    let c = &mut p.boards[0].components[1];
+    c.footprint = footprint("NEW", 3, 50_000);
+    c.params.retain(|q| q.name != "Maker");
+    c.params.iter_mut().find(|q| q.name == "Tolerance").unwrap().value = "2%".into();
+    c.params.push(Param { name: "Rating".into(), value: "1W".into() });
+    let (now, r) = written(&p, &src);
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    let back = read_back(&now, &src);
+    let c = &back.boards[0].components[1];
+    assert_eq!(c.footprint.name, "NEW");
+    assert_eq!(coppercraft_model::param(&c.params, "Tolerance"), Some("2%"));
+    assert_eq!(coppercraft_model::param(&c.params, "Rating"), Some("1W"));
+    assert_eq!(coppercraft_model::param(&c.params, "Maker"), None);
+}
+
+#[test]
+fn an_unchanged_board_with_parameters_is_written_byte_for_byte() {
+    let (p, src, _dir) = params_board("unchanged-params");
+    let (files, r) = render(&p, &src).unwrap();
+    assert!(r.changed.is_empty() && r.added.is_empty() && r.deleted.is_empty() && r.warnings.is_empty(), "{r:?}");
+    let bytes = files.iter().find(|(f, _)| f.rsplit('/').next() == Some("B.PcbDoc")).unwrap().1.clone();
+    assert!(bytes == std::fs::read(&src).unwrap(), "an unchanged board is byte for byte the original");
+    assert_eq!(lists(&PcbDoc::from_bytes(&bytes).unwrap(), &[]).len(), 3);
+}
+
+#[test]
+fn a_file_without_primitive_parameters_gets_one_for_a_changed_part() {
+    let (mut p, src, _dir) = board("no-param-stream");
+    assert!(PcbDoc::read(&src).unwrap().streams.get("PrimitiveParameters").is_none());
+    p.boards[0].components[0].params.push(Param { name: "Tolerance".into(), value: "1%".into() });
+    let (now, r) = written(&p, &src);
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    let back = read_back(&now, &src);
+    assert_eq!(coppercraft_model::param(&back.boards[0].components[0].params, "Tolerance"), Some("1%"));
+}
+
+#[test]
+fn an_older_import_leaves_its_unread_parameters_alone() {
+    let (mut p, src, _dir) = params_board("older-params");
+    p.boards[0].imported = coppercraft_altium_import::PART_PARAMS_REV - 1;
+    for c in &mut p.boards[0].components {
+        c.params.retain(|q| q.name != "Tolerance" && q.name != "Maker");
+    }
+    assert!(coppercraft_altium_import::board_read_otherwise(coppercraft_altium_import::PART_PARAMS_REV - 1, &p).is_none());
+    let (files, r) = render(&p, &src).unwrap();
+    assert!(r.changed.is_empty() && r.warnings.is_empty(), "{r:?}");
+    let bytes = files.iter().find(|(f, _)| f.rsplit('/').next() == Some("B.PcbDoc")).unwrap().1.clone();
+    assert!(bytes == std::fs::read(&src).unwrap(), "an older import leaves the file as it was");
+}
+

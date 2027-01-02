@@ -24,6 +24,9 @@ pub(super) struct Clip {
     pub board_items: Vec<pcb::Item>,
     #[serde(default)]
     pub components: Vec<pcb::Component>,
+    /// What the copied keepouts keep out, when not everything.
+    #[serde(default)]
+    pub keepout_kinds: Vec<pcb::KeepOutKinds>,
     /// The names of the copied copper's nets: every net number in the clipboard indexes this list,
     /// since one board's numbers mean other nets on another board.
     #[serde(default)]
@@ -66,7 +69,7 @@ fn bind_nets(i: &mut pcb::Item, names: &[String], b: &mut pcb::Board) -> bool {
 }
 
 pub(super) fn collect(s: &Session, items: &[Sel]) -> Result<Clip> {
-    let mut clip = Clip { kind: String::new(), at: Point::ZERO, sheet_items: vec![], board_items: vec![], components: vec![], nets: vec![], last_copper: None };
+    let mut clip = Clip { kind: String::new(), at: Point::ZERO, sheet_items: vec![], board_items: vec![], components: vec![], keepout_kinds: vec![], nets: vec![], last_copper: None };
     let mut bounds = Rect::EMPTY;
     for &sel in items {
         let kind = match sel {
@@ -92,10 +95,12 @@ pub(super) fn collect(s: &Session, items: &[Sel]) -> Result<Clip> {
                 if let Some(c) = b.components.iter().find(|c| c.id == Id(id)) {
                     let mut c = (**c).clone();
                     c.footprint.items.iter_mut().for_each(|i| name_nets(i, b, &mut clip.nets));
+                    clip.keepout_kinds.extend(b.keepout_kinds.iter().filter(|k| k.owner == pcb::KeepOutOwner::Component(c.id)).cloned());
                     clip.components.push(c);
                 } else {
                     let mut i = (**b.items.iter().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id} on board {board}")))?).clone();
                     name_nets(&mut i, b, &mut clip.nets);
+                    clip.keepout_kinds.extend(b.kept_out(None, i.id).map(|kinds| pcb::KeepOutKinds { id: i.id, kinds: kinds.to_vec(), owner: pcb::KeepOutOwner::Board }));
                     clip.board_items.push(i);
                 }
             }
@@ -153,11 +158,28 @@ pub(super) fn onto_stack(clip: &mut Clip, b: &pcb::Board, chosen: bool) -> Resul
     Ok(())
 }
 
+/// The offset from `from` to `to`, or a refusal when it is beyond the coordinate range.
+pub(super) fn shift(to: Point, from: Point) -> Result<Point> {
+    match (to.x.checked_sub(from.x), to.y.checked_sub(from.y)) {
+        (Some(x), Some(y)) => Ok(pt(x, y)),
+        _ => Err(Error::Refused("the paste point and the clipboard's `at` are beyond the coordinate range; give `at` nearer the clipboard's reference point".into())),
+    }
+}
+
 /// Add the clipboard's objects to sheet or board `target`, moved by `delta`. Returns them, and a
 /// warning when some had to be left on no net.
 pub(super) fn insert(s: &mut Session, mut clip: Clip, delta: Point, target: usize) -> Result<(Vec<Sel>, Option<&'static str>)> {
     if clip.kind == "board" {
+        if s.project.boards.get(target).is_none() {
+            return Err(Error::Refused(format!("no board {target} to paste on (pcb.board.add first, or give `board`)")));
+        }
         onto_stack(&mut clip, board_mut(s, target)?, false)?;
+    } else if clip.kind == "sheet" {
+        if s.project.sheets.get(target).is_none() {
+            return Err(Error::Refused(format!("no sheet {target} to paste on (sch.sheet.add first, or give `sheet`)")));
+        }
+    } else {
+        return Err(Error::Refused(format!("this is not a CopperCraft clipboard (kind `{}`); use the JSON edit.copy returned", clip.kind)));
     }
     let mut out = vec![];
     let mut named = true;
@@ -176,19 +198,34 @@ pub(super) fn insert(s: &mut Session, mut clip: Clip, delta: Point, target: usiz
         }
         "board" => {
             for mut item in clip.board_items {
+                let kinds = pcb::KeepOutKinds::find(&clip.keepout_kinds, None, item.id).map(<[_]>::to_vec);
                 item.id = s.project.new_id();
+                if let Some(kinds) = kinds {
+                    board_mut(s, target)?.keepout_kinds.push(pcb::KeepOutKinds { id: item.id, kinds, owner: pcb::KeepOutOwner::Board });
+                }
                 item.origin = None;
+                if let pcb::Kind::Pour(p) = &mut item.kind {
+                    let wanted = p.name.clone();
+                    p.name = super::pour::free_name(board_mut(s, target)?, &wanted);
+                }
                 named &= bind_nets(&mut item, &clip.nets, board_mut(s, target)?);
                 out.push(Sel::Board { board: target, id: item.id.0 });
                 board_mut(s, target)?.items.push(item.into());
             }
             for mut c in clip.components {
+                let was = pcb::KeepOutOwner::Component(c.id);
                 c.id = s.project.new_id();
+                let mut kinds: Vec<_> = clip.keepout_kinds.iter().filter(|k| k.owner == was).map(|k| pcb::KeepOutKinds { owner: pcb::KeepOutOwner::Component(c.id), ..k.clone() }).collect();
                 c.origin = None;
+                c.locked = false;
                 let new = unannotated(&c.designator);
                 rename(&mut c, new);
-                let b = board_mut(s, target)?;
                 super::silk::callout::strip(&mut c);
+                let was: Vec<_> = c.footprint.items.iter().map(|i| i.id).collect();
+                s.project.own_items(&mut c.footprint);
+                pcb::KeepOutKinds::follow(&mut kinds, c.id, &was, &c.footprint.items);
+                let b = board_mut(s, target)?;
+                b.keepout_kinds.extend(kinds);
                 for i in &mut c.footprint.items {
                     named &= bind_nets(i, &clip.nets, b);
                 }
@@ -198,7 +235,7 @@ pub(super) fn insert(s: &mut Session, mut clip: Clip, delta: Point, target: usiz
                 board_mut(s, target)?.components.push(c.into());
             }
         }
-        k => return Err(Error::Refused(format!("this is not a CopperCraft clipboard (kind `{k}`); use the JSON edit.copy returned"))),
+        _ => unreachable!(),
     }
     let out_of_range = std::cell::Cell::new(false);
     let translate = |p: Point| {
@@ -246,7 +283,7 @@ cmd!(EDIT_COPY, "edit.copy", "Copy", "Copy `items` (or the selection) and return
         Ok(json!({"count": items.len(), "clipboard": clip}))
     });
 
-cmd!(EDIT_PASTE, "edit.paste", "Paste", "Paste a clipboard from edit.copy so its middle lands on `at`. Everything gets a new id and the new objects become the selection. Schematic parts get the designator `R?` (annotate again); board footprints lose their schematic link; nets are kept by name, and added to the board if it has not got them. Goes to the sheet or board the objects came from unless `sheet` or `board` says otherwise. With `inline` true a two-pin part that lands on a wire with both pins sits in line with it, as in sch.place.part, and `wires_split` says which wire was cut.", edits: true,
+cmd!(EDIT_PASTE, "edit.paste", "Paste", "Paste a clipboard from edit.copy so its middle lands on `at`. Everything gets a new id and the new objects become the selection. Schematic parts get the designator `R?` (annotate again); board footprints lose their schematic link and come out unlocked; nets are kept by name, and added to the board if it has not got them. A copied pour keeps its name where the board has no pour of that name, and otherwise takes the next free `Polygon N`. Goes to the sheet or board the objects came from unless `sheet` or `board` says otherwise. With `inline` true a two-pin part that lands on a wire with both pins sits in line with it, as in sch.place.part, and `wires_split` says which wire was cut.", edits: true,
     example: json!({"clipboard": {"kind": "sheet", "at": [0, 0], "sheet_items": []}, "at": ["2000mil", "1000mil"], "sheet": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -256,7 +293,7 @@ cmd!(EDIT_PASTE, "edit.paste", "Paste", "Paste a clipboard from edit.copy so its
         let raw = a.clipboard.get("clipboard").cloned().unwrap_or(a.clipboard);
         let clip: Clip = params("edit.paste", raw)?;
         let target = if clip.kind == "board" { a.board } else { a.sheet }.unwrap_or(0);
-        let delta = a.at.pt() - clip.at;
+        let delta = shift(a.at.pt(), clip.at)?;
         let before = s.project.clone();
         let (new, warning) = insert(s, clip, delta, target)?;
         s.selection = new.clone();
@@ -265,7 +302,7 @@ cmd!(EDIT_PASTE, "edit.paste", "Paste", "Paste a clipboard from edit.copy so its
         Ok(out)
     });
 
-cmd!(EDIT_DUPLICATE, "edit.duplicate", "Duplicate", "Copy `items` (or the selection) and paste the copy `offset` away (default 100mil right and down). The copies become the selection. With `inline` true a two-pin part that lands on a wire with both pins sits in line with it, as in sch.place.part, and `wires_split` says which wire was cut.", edits: true,
+cmd!(EDIT_DUPLICATE, "edit.duplicate", "Duplicate", "Copy `items` (or the selection) and paste the copy `offset` away (default 100mil right and down). The copies become the selection. A copied pour takes the next free `Polygon N` where its name is already in use on the board. With `inline` true a two-pin part that lands on a wire with both pins sits in line with it, as in sch.place.part, and `wires_split` says which wire was cut.", edits: true,
     example: json!({"offset": ["100mil", "-100mil"]}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -313,17 +350,7 @@ pub(super) fn extent(s: &Session, sel: Sel) -> Option<Rect> {
 
 /// The box one board object fills.
 pub(super) fn kind_box(k: &pcb::Kind) -> Rect {
-    match k {
-        pcb::Kind::Track { a, b, width, .. } => Rect::new(*a, *b).inflate(width / 2),
-        pcb::Kind::Arc { arc, width, .. } => arc.bbox().inflate(width / 2),
-        pcb::Kind::Via(v) => Rect::new(v.at, v.at).inflate(v.diameter / 2),
-        pcb::Kind::Pad(p) => Rect::new(p.at, p.at).inflate(p.size.x.max(p.size.y) / 2),
-        pcb::Kind::Fill { a, b, angle, .. } => coppercraft_model::outline::fill_ring(*a, *b, *angle).into_iter().collect(),
-        pcb::Kind::Region { polygon, .. } => polygon.bbox(),
-        pcb::Kind::Pour(p) => p.outline.iter().copied().collect(),
-        pcb::Kind::Text(t) => super::align::board_text_box(t),
-        pcb::Kind::Dimension(d) => d.bbox(),
-    }
+    coppercraft_model::outline::kind_box(k, &super::align::board_text_box)
 }
 
 #[derive(Deserialize, Clone, Copy, PartialEq)]
@@ -397,7 +424,7 @@ cmd!(EDIT_ALIGN, "edit.align", "Align", "Line up `items` (or the selection). `mo
                 }
                 let horiz = a.mode == Mode::DistributeH;
                 let (lo, hi) = (|r: &Rect| if horiz { r.min.x } else { r.min.y }, |r: &Rect| if horiz { r.max.x } else { r.max.y });
-                let mut b = boxes.clone();
+                let mut b = boxes;
                 b.sort_by_key(|(_, r)| lo(r));
                 // Equal gaps between edges (as Altium does), so mixed sizes space visibly evenly.
                 let span = hi(&b[b.len() - 1].1) - lo(&b[0].1);
@@ -502,7 +529,7 @@ cmd!(EDIT_MIRROR, "edit.mirror", "Mirror", "Flip `items` (or the selection) abou
         Ok(json!({"mirrored": items.len()}))
     });
 
-cmd!(PCB_SELECT_CONNECTED, "pcb.select_connected", "Select Connected Copper", "Select every track, arc, via, pad and pour on the same net as `item` (or the one selected object). The object must have a net.", edits: false, effect: Selects,
+cmd!(PCB_SELECT_CONNECTED, "pcb.select_connected", "Select Connected Copper", "Select every track, arc, via, pad, pour, region and fill on the same net as `item` (or the one selected object). The object must have a net.", edits: false, effect: Selects,
     example: json!({"item": {"in": "board", "board": 0, "id": 40}}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -737,6 +764,53 @@ mod tests {
     }
 
     #[test]
+    fn locked_parts_duplicate_and_paste_as_unlocked_copies() {
+        let mut s = board_with(&[("R1", 10, 5)]);
+        s.run("pcb.lock", json!({"designators": ["R1"]})).unwrap();
+        let id = s.project.boards[0].components[0].id.0;
+        let item = || json!({"in": "board", "board": 0, "id": id});
+        s.run("edit.select", json!({"items": [item()]})).unwrap();
+        let r = s.run("edit.duplicate", json!({"offset": ["10mm", "0mm"]})).unwrap();
+        assert_eq!(r["duplicated"], 1, "{r}");
+        let b = &s.project.boards[0];
+        assert_eq!(b.components.len(), 2);
+        assert!(b.components[0].locked, "the original stays locked");
+        let copy = b.components.iter().find(|c| c.id.0 != id).unwrap();
+        assert_eq!((copy.designator.as_str(), copy.locked), ("R?", false));
+        assert_eq!((copy.placement.at.x, copy.placement.at.y), (20_000_000, 5_000_000));
+        let clip = s.run("edit.copy", json!({"items": [item()]})).unwrap()["clipboard"].clone();
+        assert_eq!(s.run("edit.paste", json!({"clipboard": clip, "at": ["30mm", "5mm"]})).unwrap()["pasted"], 1);
+        assert_eq!(s.run("edit.paste_special", json!({"clipboard": clip, "at": ["40mm", "5mm"]})).unwrap()["pasted"], 1);
+        assert_eq!(s.project.boards[0].components.len(), 4);
+        assert!(s.project.boards[0].components.iter().filter(|c| c.id.0 != id).all(|c| !c.locked));
+    }
+
+    /// Copies of a part share its footprint's item ids: each still has what its keepout keeps out.
+    #[test]
+    fn copies_of_a_part_keep_what_its_keepout_keeps_out() {
+        use coppercraft_model::pcb::{self, KeepOutKinds, KeepOutOwner, KeptOut};
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        let id = s.run("pcb.place.footprint", json!({"board": 0, "part": "RES-0603", "at": [0, 0], "designator": "R1"})).unwrap()["id"].as_u64().unwrap();
+        let area = s.project.new_id();
+        let b = &mut s.project.boards[0];
+        let kind = pcb::Kind::Region { layer: pcb::Layer::Copper(0), polygon: Default::default(), kind: pcb::RegionKind::KeepOut };
+        b.components[0].footprint.items.push(pcb::Item { id: area, origin: None, net: None, kind });
+        b.keepout_kinds.push(KeepOutKinds { id: area, kinds: vec![KeptOut::Via], owner: KeepOutOwner::Component(Id(id)) });
+        s.run("edit.duplicate", json!({"items": [{"in": "board", "board": 0, "id": id}], "offset": ["10mm", "0mm"]})).unwrap();
+        let clip = s.run("edit.copy", json!({"items": [{"in": "board", "board": 0, "id": id}]})).unwrap()["clipboard"].clone();
+        s.run("edit.paste", json!({"clipboard": clip, "at": ["30mm", "5mm"]})).unwrap();
+        let kept = |s: &Session| {
+            let b = &s.project.boards[0];
+            b.components.iter().map(|c| c.footprint.items.iter().find(|i| i.is_keepout()).and_then(|i| b.kept_out(Some(c.id), i.id)).map(<[_]>::to_vec)).collect::<Vec<_>>()
+        };
+        assert_eq!(kept(&s), vec![Some(vec![KeptOut::Via]); 3]);
+        // A deleted part takes its entry with it.
+        s.run("edit.delete", json!({"items": [{"in": "board", "board": 0, "id": id}]})).unwrap();
+        assert_eq!((kept(&s).len(), s.project.boards[0].keepout_kinds.len()), (2, 2));
+    }
+
+    #[test]
     fn align_and_distribute() {
         let (mut s, ids) = sheet();
         s.run("edit.align", json!({"items": ids, "mode": "left"})).unwrap();
@@ -931,11 +1005,8 @@ mod tests {
         let first = s.project.boards[0].items[0].id.0;
         let r = s.run("pcb.select_connected", json!({"item": {"in": "board", "board": 0, "id": first}})).unwrap();
         assert_eq!(r["selected"], 2);
-        let none = s.project.boards[0].items.iter().find(|i| matches!(i.kind, pcb::Kind::Via(_))).unwrap().id.0;
-        assert!(none > 0);
         s.project.boards[0].items[0].net = None;
         assert!(s.run("pcb.select_connected", json!({"item": {"in": "board", "board": 0, "id": first}})).is_err());
-        let _: Value = json!(null);
     }
 
     /// Two boards whose net lists are in a different order, with GND copper of every sort on the
@@ -1020,7 +1091,8 @@ mod tests {
     fn paste_special_without_nets_clears_pads_too() {
         let (mut s, clip) = gnd_on_two_boards();
         let r = s.run("edit.paste_special", json!({"clipboard": clip, "at": [0, 0], "board": 1, "keep_nets": false})).unwrap();
-        assert!(pasted_nets(&s, 1).iter().all(Option::is_none), "{:?}", pasted_nets(&s, 1));
+        let nets = pasted_nets(&s, 1);
+        assert!(!nets.is_empty() && nets.iter().all(Option::is_none), "{nets:?}");
         assert!(r.get("warnings").is_none(), "{r}");
     }
 }
@@ -1034,6 +1106,7 @@ pub(crate) fn lockable(k: &pcb::Kind) -> bool {
 fn parts(s: &Session, board: usize, names: &Option<Vec<String>>) -> Result<Vec<Sel>> {
     let b = s.project.boards.get(board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {board}")))?;
     match names {
+        Some(n) if n.is_empty() => Err(Error::Refused("no parts named: give `designators`, or select them first".into())),
         Some(n) => n.iter().map(|d| b.components.iter().find(|c| &c.designator == d).map(|c| Sel::Board { board, id: c.id.0 }).ok_or_else(|| Error::Refused(format!("no component {d} on board {board} (inspect.list shows the designators)")))).collect(),
         None => {
             let v: Vec<Sel> = s.selection.iter().copied().filter(|x| matches!(x, Sel::Board { board: bd, id } if *bd == board && b.components.iter().any(|c| c.id.0 == *id))).collect();
@@ -1116,12 +1189,15 @@ fn pack_rows(boxes: &[(Sel, Rect)], x0: i64, y0: i64, w: i64, h: i64, gap: i64) 
     Ok(moves)
 }
 
-cmd!(PCB_ARRANGE_SHEET, "pcb.arrange.by_sheet", "Arrange By Sheet", "Tools > Component Placement > Arrange Within Room, one room per schematic sheet: group the board's parts by the sheet they are drawn on. Each sheet gets a room named after it (or after the component class that already holds exactly its parts, as a board from Altium has), and a sheet used several times gets one for each channel, such as `Amp.2` (an existing room of that name is reused and its bounding box filled; otherwise a new room is made, sized to fit and laid in a row to the right of the board, `gap` apart, default 2mm). The parts are packed into their room, largest first, and the component class of the room's name is set to the sheet's parts, so pcb.drc checks they stay inside (refused, with the fix, when a class of that name made by hand holds other parts). Locked parts stay put (and are reported by pcb.drc when that leaves them outside their room). Refuses when parts do not fit an existing room. Parts not on any sheet are left alone.", edits: true,
+cmd!(PCB_ARRANGE_SHEET, "pcb.arrange.by_sheet", "Arrange By Sheet", "Tools > Component Placement > Arrange Within Room, one room per schematic sheet: group the board's parts by the sheet they are drawn on. Each sheet gets a room named after it (or after the component class that already holds exactly its parts, as a board from Altium has), and a sheet used several times gets one for each channel, such as `Amp.2` (an existing room of that name is reused and its bounding box filled; otherwise a new room is made, sized to fit and laid in a row to the right of the board and any rooms already there, 5 mm apart and 5 mm clear of the rightmost one). The parts are packed into their room, largest first, `gap` apart (default 2mm), and the component class of the room's name is set to the sheet's parts, so pcb.drc checks they stay inside (refused, with the fix, when a class of that name made by hand holds other parts). Locked parts stay put (and are reported by pcb.drc when that leaves them outside their room). Refuses when parts do not fit an existing room. Parts not on any sheet are left alone.", edits: true,
     example: json!({"board": 0, "gap": "2mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, gap: Option<Len> }
         let a: A = params("pcb.arrange.by_sheet", v)?;
+        if a.gap.is_some_and(|g| g.0 < 0) {
+            return Err(Error::Refused("gap cannot be negative: give a length such as \"2mm\", or leave it out".into()));
+        }
         let gap = a.gap.map_or(2_000_000, |g| g.0);
         if s.project.boards.get(a.board).is_none() {
             return Err(Error::Refused(format!("no board {}", a.board)));
@@ -1150,10 +1226,7 @@ cmd!(PCB_ARRANGE_SHEET, "pcb.arrange.by_sheet", "Arrange By Sheet", "Tools > Com
             return Err(Error::Refused("no board parts belong to a schematic sheet; run pcb.update_from_schematic first".into()));
         }
         let b = &s.project.boards[a.board];
-        let board_box: Rect = b.outline.iter().flat_map(|e| match e {
-            pcb::Edge::Line { a, b } => vec![*a, *b],
-            pcb::Edge::Arc { arc } => { let r = arc.bbox(); vec![r.min, r.max] }
-        }).collect();
+        let board_box = coppercraft_model::panel::outline_box(b);
         // Where new rooms start: right of the board and of every room already there.
         let mut next_x = rooms::rooms(b).iter().flat_map(|r| r.1.iter().map(|p| p.x)).chain([board_box.max.x]).max().unwrap_or(0) + 5_000_000;
         let top = board_box.max.y;
@@ -1219,6 +1292,14 @@ cmd!(PCB_ARRANGE_RECTANGLE, "pcb.arrange.within_rectangle", "Arrange Within Rect
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, designators: Option<Vec<String>>, x: Option<crate::commands::Len>, y: Option<crate::commands::Len>, width: Option<crate::commands::Len>, height: Option<crate::commands::Len>, gap: Option<crate::commands::Len> }
         let a: A = params("pcb.arrange.within_rectangle", v)?;
+        if a.gap.is_some_and(|g| g.0 < 0) {
+            return Err(Error::Refused("gap cannot be negative: give a length such as \"2mm\", or leave it out".into()));
+        }
+        for (name, size) in [("width", a.width), ("height", a.height)] {
+            if size.is_some_and(|l| l.0 <= 0) {
+                return Err(Error::Refused(format!("{name} must be more than 0 when given (for example \"30mm\")")));
+            }
+        }
         let sels = parts(s, a.board, &a.designators)?;
         let gap = a.gap.map_or(2_000_000, |g| g.0);
         let mut boxes: Vec<(Sel, Rect)> = vec![];

@@ -8,10 +8,7 @@ pub fn check_near(board: &Board, ids: &HashSet<Id>) -> Vec<Violation> {
     if ids.is_empty() {
         return vec![];
     }
-    let mut rules = effective_rules(board);
-    for r in rules.iter_mut().filter(|r| silent(r) && r.kind() != RuleKind::DiffPairsRouting) {
-        r.set_enabled(false);
-    }
+    let rules = checked_rules(board);
     let mut cx = Ctx::flatten(board, &rules);
     cx.pairs_near(ids);
     cx.edges_some(board, Some(ids));

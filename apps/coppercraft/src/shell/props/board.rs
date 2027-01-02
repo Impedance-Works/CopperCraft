@@ -371,8 +371,9 @@ impl Shell {
     }
 
     /// The view of a selection on a board.
-    pub(super) fn board_view(&self, board: usize, sel: &[Sel]) -> Option<View> {
-        let b = self.session.project.boards.get(board)?;
+    pub(super) fn board_view(&mut self, board: usize, sel: &[Sel]) -> Option<View> {
+        let board_ref = self.session.project.boards.get(board)?.clone();
+        let b = &*board_ref;
         let last = b.stack.copper_count().max(2) as u8 - 1;
         let places = Places::new(b, sel);
         let one = sel.len() == 1;
@@ -451,7 +452,7 @@ impl Shell {
     }
 
     /// The title, notes and folds of one object on a board.
-    fn one_on_board(&self, v: &mut View, b: &pcb::Board, s: Sel, places: &Places) {
+    fn one_on_board(&mut self, v: &mut View, b: &pcb::Board, s: Sel, places: &Places) {
         let len = |c: Coord| len_text(c, self.units_mm);
         let spaced = |c: Coord| super::spaced(c, self.units_mm);
         v.under = format!("On {}", b.name);
@@ -490,7 +491,8 @@ impl Shell {
                     }
                     Kind::Pour(p) => {
                         under.push(format!("{} Layer", self.layer_name(p.layer).trim_end_matches(" Layer")));
-                        order_row(v, b, i.id);
+                        let ids = self.pour_order(board);
+                        order_row(v, ids.as_slice(), i.id);
                     }
                     Kind::Text(_) => under = vec![format!("On {}", b.name)],
                     Kind::Dimension(d) => {
@@ -545,8 +547,7 @@ fn corners_row(v: &mut View, k: &Kind) {
 }
 
 /// The pour's place among all of the board's, as Polygon Pour Manager numbers them.
-fn order_row(v: &mut View, b: &pcb::Board, id: Id) {
-    let ids = coppercraft_pour::pour_ids(b);
+fn order_row(v: &mut View, ids: &[Id], id: Id) {
     let place = |n: usize| format!("{} of {}", n + 1, ids.len());
     let Some(now) = ids.iter().position(|i| *i == id).map(place) else { return };
     let rows = &mut v.groups[0].rows;
