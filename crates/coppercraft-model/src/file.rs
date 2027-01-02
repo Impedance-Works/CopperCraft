@@ -1195,6 +1195,8 @@ fn save_lone(project: &Project, path: &Path, library: Option<Change>) -> Result<
         ("parameters", !project.params.is_empty()),
         ("variants", !project.variants.is_empty()),
         ("harness types", !project.harness_types.is_empty()),
+        ("net names", !project.net_names.is_empty()),
+        ("a font", !project.font.is_default()),
         ("libraries", project.libraries.iter().any(|l| !(l.name == "project" && l.url.is_empty()))),
         ("a logo", !project.logo.is_empty() || project.logo_missing),
         ("images", !project.images.is_empty()),

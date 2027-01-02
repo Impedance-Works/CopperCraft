@@ -1185,6 +1185,8 @@ fn a_lone_document_that_would_lose_project_data_is_refused() {
     add("parameters", &|p| p.params = full.params.clone());
     add("variants", &|p| p.variants.push(Default::default()));
     add("harness types", &|p| p.harness_types = full.harness_types.clone());
+    add("net names", &|p| p.net_names = full.net_names.clone());
+    add("a font", &|p| p.font = pcb::TextFont::TrueType { family: "Roboto".into(), bold: false, italic: false });
     add("libraries", &|p| p.libraries.push(crate::LibraryPin { name: "vendor".into(), url: "git:x".into(), rev: String::new(), path: String::new() }));
     add("a logo", &|p| p.logo = full.logo.clone());
     add("images", &|p| drop(p.add_image(vec![1, 2, 3])));
