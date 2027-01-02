@@ -3,7 +3,8 @@
 
 use super::tuning_patterns::{MM, board, faults, joined, line, pad, session};
 use coppercraft_engine::Session;
-use coppercraft_model::geom::pt;
+use coppercraft_model::geom::{Arc, pt};
+use coppercraft_model::pcb;
 use coppercraft_model::tuning::{Lane, Straight, Tuning, TuningCorners, TuningSettings};
 use coppercraft_model::{Id, Origin};
 use serde_json::json;
@@ -47,6 +48,47 @@ pub fn set(s: &mut Session, id: u64, mut ask: serde_json::Value) -> (i64, i64) {
 
 pub fn near(a: i64, b: i64) -> bool {
     (a - b).abs() < 1000
+}
+
+/// An imported pattern with one large round bump, 1 mm high and 1 mm in radius.
+fn round_bump() -> (Session, u64) {
+    let mut s = session();
+    pad(&mut s, "a", "A", 0.0, 0.0);
+    pad(&mut s, "b", "A", 20.0, 0.0);
+    let left = Id(line(&mut s, "A", (0.0, 0.0), (9.0, 0.0)));
+    let right = Id(line(&mut s, "A", (11.0, 0.0), (20.0, 0.0)));
+    let middle = s.project.new_id();
+    let arc = Arc { centre: pt(10 * MM, 0), radius: MM, start: 180.0, sweep: -180.0 };
+    s.project.boards[0].items.push(pcb::Item { id: middle, origin: None, net: Some(pcb::NetId(0)), kind: pcb::Kind::Arc { layer: pcb::Layer::Copper(0), arc, width: 200_000 } }.into());
+    let lane = Lane { base: vec![Straight { a: pt(0, 0), b: pt(20 * MM, 0), width: 200_000 }], members: vec![left, middle, right] };
+    let id = import(&mut s, vec![lane], 0, 2 * MM);
+    let t = &mut s.project.boards[0].tunings[0];
+    t.settings.corners = TuningCorners::Rounded;
+    t.settings.target = None;
+    t.settings.single_side = true;
+    (s, id)
+}
+
+/// The radii of the arcs a pattern has now.
+fn radii(s: &Session, id: u64) -> Vec<i64> {
+    let b = board(s);
+    b.tuning(Id(id)).unwrap().lanes.iter().flat_map(|l| b.lane_items(l)).filter_map(|i| if let pcb::Kind::Arc { arc, .. } = i.kind { Some(arc.radius) } else { None }).collect()
+}
+
+#[test]
+fn dragging_the_height_keeps_an_imported_patterns_large_corners() {
+    let (mut s, id) = round_bump();
+    let was = board(&s).clone();
+    assert_eq!(radii(&s, id), vec![MM], "the imported bump has a large round corner");
+    let r = s.run("pcb.tuning.set", json!({"id": id, "amplitude": "1.4mm", "keep_run": true})).unwrap();
+    assert_eq!(r["pattern"]["amplitude"].as_i64(), Some(1_400_000), "{r}");
+    let now = radii(&s, id);
+    assert!(!now.is_empty());
+    assert!(now.iter().all(|r| (*r - MM).abs() <= 2), "the corners keep their radius: {now:?}");
+    joined(board(&s), id);
+    assert!(faults(&s).is_empty(), "{:?}", faults(&s));
+    assert!(s.undo().is_some());
+    assert_eq!(*board(&s), was, "one undo brings the imported pattern back");
 }
 
 #[test]

@@ -232,17 +232,20 @@ pub(super) struct Pattern {
     pub both: bool,
     /// The smallest radius an arc may have on the inner track.
     pub least: f64,
+    /// The corner radius old copper had, which is kept where it fits.
+    pub keep: Option<f64>,
 }
 
 impl Pattern {
     pub fn new(opts: &TuneOptions, w: f64, d: f64) -> Pattern {
         let u = (opts.spacing.map_or(3.0 * w, |g| g as f64) + w + d).round();
-        Pattern { style: opts.style, u, amp: opts.amplitude.map_or(opts.style.default_amplitude(w), |a| a as f64), w, d, both: false, least: 0.75 * w }
+        Pattern { style: opts.style, u, amp: opts.amplitude.map_or(opts.style.default_amplitude(w), |a| a as f64), w, d, both: false, least: 0.75 * w, keep: None }
     }
 
     /// The corner radius for a bump `h` high, or how far 45 degrees cuts back each side. An
     /// arc is never under three quarters of a track width, on the inner track of a pair either
-    /// (tighter than that, 45 degrees is as smooth), but where old copper had tighter ones.
+    /// (tighter than that, 45 degrees is as smooth), but where old copper had tighter ones; old
+    /// copper's radius is kept where it fits.
     fn size(&self, bend: Bend, h: f64) -> f64 {
         let saw = self.style == Style::Sawtooth;
         let half = if saw { f64::MAX } else { h / 2.0 };
@@ -250,7 +253,11 @@ impl Pattern {
             Corners::Square => 0.0,
             Corners::Rounded => {
                 let most = self.u / if saw { 4.0 } else { 2.0 };
-                (most.min(half) * bend.fit).max(self.least + self.d / 2.0).min(self.u / 2.0).round()
+                let r = match self.keep {
+                    Some(r) => r.min(most).min(if saw { f64::MAX } else { h }),
+                    None => most.min(half) * bend.fit,
+                };
+                r.max(self.least + self.d / 2.0).min(self.u / 2.0).round()
             }
             // At its largest the top of a bump is half of a regular octagon.
             Corners::Lines => (0.293 * self.u * bend.fit).max(self.w / 2.0 + 0.3 * self.d).min(0.293 * self.u).min(half),

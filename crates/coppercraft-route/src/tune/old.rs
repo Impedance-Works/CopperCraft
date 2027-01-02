@@ -91,9 +91,21 @@ pub(super) fn beside(t: &Tuning) -> Vec<Vec<usize>> {
     }
 }
 
-/// The largest radius of the arcs in pattern `t`, which has one track.
-pub(super) fn radius(board: &Board, t: &Tuning) -> f64 {
-    let [lane] = &t.lanes[..] else { return f64::MAX };
-    let arcs = board.lane_items(lane).filter_map(|i| if let Kind::Arc { arc, .. } = i.kind { Some(arc.radius as f64) } else { None });
-    arcs.reduce(f64::max).unwrap_or(f64::MAX)
+/// The radius of the arcs in pattern `t`: its largest for one track, or its smallest for a pair,
+/// which is the inner track's. None when it has no arcs.
+pub(super) fn radius(board: &Board, t: &Tuning) -> Option<f64> {
+    let mut out: Option<f64> = None;
+    let pair = t.lanes.len() > 1;
+    for lane in &t.lanes {
+        for i in board.lane_items(lane) {
+            let Kind::Arc { arc, .. } = i.kind else { continue };
+            let r = arc.radius as f64;
+            out = Some(match out {
+                Some(x) if pair => x.min(r),
+                Some(x) => x.max(r),
+                None => r,
+            });
+        }
+    }
+    out
 }
