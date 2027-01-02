@@ -156,6 +156,7 @@ mod drag_track;
 mod drag_via;
 mod guides;
 mod drawing;
+pub mod review;
 mod blanket;
 pub(crate) mod replace;
 mod replace_keep;
@@ -299,6 +300,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(drag::all());
     v.extend(resize::all());
     v.extend(drawing::all());
+    v.extend(review::all());
     v.extend(sch_more::all());
     v.extend(blanket::all());
     v.extend(replace::all());
@@ -479,7 +481,7 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
         s.dirty = false;
         let waiting = crate::autosave::saved(s, old.as_deref());
         s.refresh_stamp();
-        let warnings: Vec<String> = save_as::not_saved(s, &path).into_iter().chain(kept).chain(s.tell_clashes(true)).collect();
+        let warnings: Vec<String> = save_as::not_saved(s, &path).into_iter().chain(kept).chain(s.tell_clashes(true)).chain(review::saved(s, old.as_deref(), &path)).collect();
         let mut out = json!({"path": path, "new_repository": repo, "warnings": warnings});
         save_as::tell(&mut out, fate);
         save_as::tell_copies(&mut out, first_copies, &path);
