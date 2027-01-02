@@ -2,7 +2,7 @@
 //! Dimensions come from the manufacturers' drawings as far as the footprint generators know them,
 //! and were compared with KiCad's stock footprints; none of these parts is marked verified.
 
-use super::generate::{Items, Side, ic_symbol, label, line, part, pin1_marker};
+use super::generate::{Items, label, line, part, pin1_marker};
 use super::{LINE, Part, mms, smd, two_pin_symbol};
 use coppercraft_model::Param;
 use coppercraft_model::sch::{Shape, Symbol};
@@ -57,15 +57,12 @@ pub fn jst_sh(pins: usize) -> Option<Part> {
         it.add(smd("M1", mms(s * (half + 1.3), -1.875), mms(1.2, 1.8)));
     }
     it.line((-(half + 2.1), -3.2), (half + 2.1, -3.2));
-    let names: Vec<String> = (1..=pins).map(|i| i.to_string()).collect();
-    let mut list: Vec<(&str, &str, Side)> = names.iter().map(|s| (s.as_str(), s.as_str(), Side::Left)).collect();
-    list.push(("MP", "M1", Side::Bottom));
     let mut p = part(
-        &format!("JST-SH-{pins}"),
+        &format!("JST-SH-{pins}-SIDE"),
         "J",
         &format!("JST SH, {pins} pins, 1.0 mm pitch, SMD side entry, SM{pins:02}B-SRSS-TB (M1 are the mounting tabs)"),
         "",
-        ic_symbol(&list),
+        crate::connectors::wire_header(pins, true),
         it.finish(&format!("JST_SH_SM{pins:02}B-SRSS-TB_1x{pins:02}-1MP_P1.00mm_Horizontal"), ""),
     );
     p.mpn = format!("SM{pins:02}B-SRSS-TB");
@@ -75,8 +72,8 @@ pub fn jst_sh(pins: usize) -> Option<Part> {
 }
 
 /// LM75AD (NXP, SO8): I2C temperature sensor. Pin table from the LM75A datasheet rev. 04 (10 July 2007),
-/// table 3. NXP gives the SOT96-1 package outline but no land pattern, so the pads are the standard
-/// SOIC-8 ones (IPC-7351B, as in KiCad); the outline's lead pitch and tip span fit them.
+/// table 3. NXP gives the SOT96-1 package outline but no land pattern, so the pads are the
+/// SOIC-8 ones Microchip prints; the outline's lead pitch and tip span fit them.
 pub fn lm75ad() -> Part {
     use super::generate::{Side, typed_symbol};
     use coppercraft_model::sch::PinType::{Input, Io, OpenCollector, Power};
@@ -98,7 +95,7 @@ pub fn lm75ad() -> Part {
     p.footprint_source = Some(serde_json::json!({
         "kind": "datasheet_package_outline", "document": p.datasheet, "revision": "Rev. 04, fig 13 SOT96-1 (SO8), page 17",
         "dims": "e 1.27, HE 5.8 to 6.2, E 3.8 to 4.0, Lp 0.4 to 1.0, bp 0.36 to 0.49",
-        "note": "no land pattern in the datasheet; pads follow IPC-7351B SOIC-8 (KiCad Package_SO SOIC-8_3.9x4.9mm_P1.27mm)",
+        "note": "no land pattern in the datasheet; pads are the ones Microchip prints for SOIC-8 (drawing C04-2057A)",
     }));
     p
 }
@@ -107,5 +104,6 @@ pub fn all() -> Vec<Part> {
     let mut v = vec![lm358(), hc49_smd(), lm75ad()];
     v.extend((2..=6).filter_map(jst_sh));
     v.extend(super::more::all());
+    v.extend(super::sockets::all());
     v
 }

@@ -435,7 +435,8 @@ fn framed(s: &mut Session, sheet: usize, parts: &[(&str, i32)], words: &str) {
 }
 
 /// A `Top_2` that was drawn in Altium is not the sheet `Top` made here, however alike: that one was
-/// never exported, so both are kept; once exported, it cannot be told, and nothing is changed.
+/// never exported, so both are kept; once exported, it cannot be told, and keeping mine still keeps
+/// both, with Altium's as another.
 #[test]
 fn another_top_2_in_altium_is_not_the_sheet_made_here() {
     type Parts = &'static [(&'static str, i32)];
@@ -450,18 +451,57 @@ fn another_top_2_in_altium_is_not_the_sheet_made_here() {
                 s.run("export.altium", json!({"dir": b.root.join("out")})).unwrap();
             }
             foreign_top_2(&b, theirs);
-            let was = s.project.clone();
-            let r = s.run("project.reload_altium", json!({"keep": true}));
             if exported {
-                let e = r.unwrap_err().to_string();
-                assert!(e.contains("Top.SchDoc made here was exported as Top_2.SchDoc"), "{n}: {e}");
-                assert_eq!(s.project, was);
-                continue;
+                let r = changes(&mut s);
+                assert_eq!(r["can_keep"], true, "{n}: {r:#}");
+                let next = r["next"].as_str().unwrap();
+                assert!(next.contains("\"keep\": true") && next.contains("\"keep\": false"), "{n}: {next}");
+                let said = r["warnings"].to_string();
+                assert!(said.contains("Top.SchDoc made here was exported as Top_2.SchDoc") && said.contains("keeps both"), "{n}: {said}");
+                let e = s.run("project.reload_altium", json!({})).unwrap_err().to_string();
+                assert!(e.contains("\"keep\": true") && e.contains("\"keep\": false"), "{n}: {e}");
             }
-            let kept = r.unwrap()["kept"].to_string();
+            let r = s.run("project.reload_altium", json!({"keep": true})).unwrap();
+            assert_eq!(r["warnings"].to_string().contains("Both are in the design now"), exported, "{n}: {r:#}");
+            let kept = r["kept"].to_string();
             assert!(kept.contains("Top (made here)") && !kept.contains("A/Top.SchDoc"), "{n}: {kept}");
             let now = held(&s.project);
             assert!(s.project.sheets.len() == 3 && !now.iter().any(|x| x.contains("mine") && x.contains("theirs")), "{n}: {now:?}");
         }
     }
+}
+
+/// Files that came from an export keep a sheet made here beside a same-named export in them too.
+#[test]
+fn an_ambiguous_sheet_is_kept_beside_altiums_when_the_files_come_from_the_export() {
+    let b = bench("aside-export", &["A"]);
+    let mut s = b.open();
+    s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+    framed(&mut s, 1, &[("R77", 1000)], "mine");
+    s.run("export.altium", json!({"dir": b.root.join("out")})).unwrap();
+    foreign_top_2(&b, &[("R5", 2000)]);
+    let r = changes(&mut s);
+    assert_eq!(r["can_keep"], true, "{r:#}");
+    let r = s.run("project.reload_altium", json!({"keep": true, "from_export": true})).unwrap();
+    let now = held(&s.project);
+    assert_eq!(s.project.sheets.len(), 3, "{r:#} {now:?}");
+    assert!(now.iter().any(|x| x.contains("R77") && x.contains("mine")), "{now:?}");
+    assert!(now.iter().any(|x| x.contains("R5") && x.contains("theirs")), "{now:?}");
+}
+
+/// When an exported sheet may be another in Altium, taking Altium's drops the one made here.
+#[test]
+fn taking_altiums_sheet_drops_the_one_made_here() {
+    let b = bench("take-theirs", &["A"]);
+    let mut s = b.open();
+    s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+    framed(&mut s, 1, &[("R77", 1000)], "mine");
+    s.run("export.altium", json!({"dir": b.root.join("out")})).unwrap();
+    foreign_top_2(&b, &[("R5", 2000)]);
+    let r = changes(&mut s);
+    assert_eq!(r["can_keep"], true, "{r:#}");
+    let r = s.run("project.reload_altium", json!({"keep": false})).unwrap();
+    let now = held(&s.project);
+    assert!(s.project.sheets.len() == 2 && now.iter().any(|x| x.contains("theirs")) && !now.iter().any(|x| x.contains("mine")), "{r:#} {now:?}");
+    assert_eq!(changes(&mut s)["state"], "same");
 }

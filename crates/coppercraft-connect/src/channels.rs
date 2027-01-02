@@ -172,6 +172,32 @@ pub fn key_board_by_path(drawn: &Project, symbols: &HashMap<Id, String>, d: &Des
     key_board(d, board);
 }
 
+/// Give a board part the name of its channel when the board still calls it as the sheet does (R1
+/// for R1A): an Altium board record holds that source name, and the channel's own name is what
+/// the board shows. A board name of its own (R1_CH1) stays, as does a name another part has.
+/// True when a part was renamed.
+pub fn name_board(d: &Design, board: &mut pcb::Board) -> bool {
+    let mut named = false;
+    let index = crate::variants::Index::new(d);
+    let mut taken: std::collections::HashSet<String> = board.components.iter().map(|c| c.designator.clone()).collect();
+    for c in &mut board.components {
+        let Some(name) = index.name_of(&c.part) else { continue };
+        let drawn = d.drawn.get(name).map_or(name, String::as_str);
+        if c.designator != drawn || name == drawn || taken.contains(name) {
+            continue;
+        }
+        taken.insert(name.to_string());
+        named = true;
+        let old = std::mem::replace(&mut c.designator, name.to_string());
+        for item in &mut c.footprint.items {
+            if let coppercraft_model::pcb::Kind::Text(t) = &mut item.kind && t.text == old {
+                t.text = name.to_string();
+            }
+        }
+    }
+    named
+}
+
 /// A step of a key (`40:3`) as a step of Altium's path: `\\3SYMBOL`.
 pub fn id_step<'a>(step: &str, uid: impl Fn(Id) -> Option<&'a str>) -> Option<String> {
     let (id, number) = step.split_once(':').unwrap_or((step, ""));
@@ -583,12 +609,25 @@ pub(crate) fn common(a: &str, b: &str) -> String {
 /// A net's name in a channel. The channel goes before `_P`/`_N` and `+`/`-`, so both sides of a
 /// differential pair still pair up by name.
 pub(crate) fn net_name(name: &str, suffix: &str) -> String {
-    before_side(name, suffix, &["_DP", "_DN", "_POS", "_NEG", "_P", "_N", "+", "-"])
+    before_side(name, suffix, &SIDES)
+}
+
+/// How the name of one side of a differential pair can end.
+const SIDES: [&str; 8] = ["_DP", "_DN", "_POS", "_NEG", "_P", "_N", "+", "-"];
+
+/// `name` without its side of a pair, and that side.
+pub(crate) fn split_side(name: &str) -> (&str, &str) {
+    name.split_at(side_at(name, &SIDES))
+}
+
+/// Where the first of `sides` that `name` ends in starts, or its end.
+fn side_at(name: &str, sides: &[&str]) -> usize {
+    let side = sides.iter().find(|s| name.len() > s.len() && name.is_char_boundary(name.len() - s.len()) && name[name.len() - s.len()..].eq_ignore_ascii_case(s));
+    name.len() - side.map_or(0, |s| s.len())
 }
 
 /// `name` with `suffix` after it, or before the first of `sides` that it ends in.
 pub(crate) fn before_side(name: &str, suffix: &str, sides: &[&str]) -> String {
-    let side = sides.iter().find(|s| name.len() > s.len() && name.is_char_boundary(name.len() - s.len()) && name[name.len() - s.len()..].eq_ignore_ascii_case(s));
-    let at = name.len() - if suffix.is_empty() { 0 } else { side.map_or(0, |s| s.len()) };
+    let at = if suffix.is_empty() { name.len() } else { side_at(name, sides) };
     format!("{}{suffix}{}", &name[..at], &name[at..])
 }

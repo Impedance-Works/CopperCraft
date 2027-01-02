@@ -189,3 +189,23 @@ fn generated_outputs_are_not_copied() {
     assert!(std::fs::read_to_string(b.root.join("out/L.PrjPcb")).unwrap().contains(entries));
     assert!(!b.root.join("out/Outputs").exists());
 }
+
+/// A store that cannot take what others exported, as on a full disk, is said.
+#[test]
+fn records_that_cannot_be_kept_here_are_said() {
+    let b = Bench::new("review-unkept");
+    let mut s = b.with_via();
+    export(&mut s, &b.root.join("out"), json!({})).unwrap();
+    let project = b.cc().join("L.ccprj");
+    let mut t = b.told(&project, "victim", &b.prj);
+    // A folder is where the store of them is written.
+    let store = t.project.altium.as_ref().unwrap().folder(&b.root.join("victim")).join("exports.json");
+    std::fs::remove_file(&store).unwrap();
+    std::fs::create_dir(&store).unwrap();
+    let said = |r: &Value| r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("could not be kept on this computer"));
+    let r = t.run("project.open", json!({"path": project})).unwrap();
+    assert!(said(&r) && t.project.altium.is_some() && !t.project.sheets.is_empty(), "{r:#}");
+    edit_sheet(&b.prj, "Main.SchDoc");
+    let r = t.run("project.reload_altium", json!({"keep": false})).unwrap();
+    assert!(said(&r), "{r:#}");
+}

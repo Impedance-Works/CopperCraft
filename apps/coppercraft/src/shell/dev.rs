@@ -15,7 +15,12 @@
 //! (mils, default the view centre) a little further each frame without dropping it; both also
 //! print the time of the click or drag step itself ("op ms"). A "fps stages ms" line gives each
 //! stage's mean ms a frame (see stages.rs and docs/performance.md). `tabs` switches to the next
-//! schematic tab every 10 frames, and its "op ms" are the frames right after each switch.
+//! schematic tab every 10 frames, and its "op ms" are the frames right after each switch. `zoom`
+//! turns the wheel over `COPPERCRAFT_FPS_AT`, from the view to a pad's size and back, and `move` moves
+//! the pointer round it (after `COPPERCRAFT_CLICKS="cmd:pcb.route.interactive;x,y"` that routes).
+//! Timing runs do not wait for the screen: fps_paint.rs draws and times their frames.
+//! The canvas frame timer is left out of these headless runs, unless `COPPERCRAFT_FRAME_TIMES=1`
+//! is set: it then shows the same made-up set of frames every time, for a repeatable picture.
 //! `ui:x,y` clicks the window at screen point x,y (logical points from the top left, so a
 //! button in a dialog) with real pointer events, `dbl:x,y` double-clicks there, `rui:x,y` right-clicks
 //! there (a context menu), `type:text` types into the focused field and
@@ -176,14 +181,16 @@ fn lint(c: &str) -> Result<(), String> {
 /// A COPPERCRAFT_FPS run: frames left, and per frame the time since the last frame and the time
 /// spent drawing the canvas.
 pub struct Fps {
-    left: u32,
-    total: u32,
+    pub(super) left: u32,
+    pub(super) total: u32,
     last: Option<std::time::Instant>,
-    base: Option<(egui::Pos2, f32)>,
+    pub(super) base: Option<(egui::Pos2, f32)>,
     frames: Vec<f32>,
     pub canvas: Vec<f32>,
-    /// `pan`, `select`, `drag` or `tabs` (COPPERCRAFT_FPS_MODE).
-    mode: String,
+    /// `pan`, `zoom`, `move`, `select`, `drag` or `tabs` (COPPERCRAFT_FPS_MODE).
+    pub(super) mode: String,
+    /// The passes egui had run when the count began.
+    pub(super) passes: u64,
     /// The time of each frame's click or drag step.
     op: Vec<f32>,
 }
@@ -200,7 +207,8 @@ fn stats(v: &mut [f32]) -> String {
     }
     v.sort_by(f32::total_cmp);
     let at = |q: f64| v[((v.len() as f64 * q).ceil() as usize).clamp(1, v.len()) - 1];
-    format!("mean {:.2} p50 {:.2} p95 {:.2} max {:.2}", v.iter().sum::<f32>() / v.len() as f32, at(0.5), at(0.95), at(1.0))
+    let (mean, _, max) = super::frame_times::mean_min_max(v.iter().copied()).unwrap_or((0.0, 0.0, 0.0));
+    format!("mean {mean:.2} p50 {:.2} p95 {:.2} max {max:.2}", at(0.5), at(0.95))
 }
 
 impl Dev {
@@ -214,7 +222,7 @@ impl Dev {
 
 /// A run that times `total` frames of `mode`.
 fn timing(total: u32, mode: String) -> Fps {
-    Fps { left: total, total, last: None, base: None, frames: vec![], canvas: vec![], mode, op: vec![] }
+    Fps { left: total, total, last: None, base: None, frames: vec![], canvas: vec![], mode, passes: 0, op: vec![] }
 }
 
 impl Shell {
@@ -257,7 +265,8 @@ impl Shell {
             }
             // Read for each step: a `view:` before it changes how far a click reaches.
             let zoom = self.docs.get(self.active).map(|d| d.zoom).unwrap_or(0.1);
-            let tol = (8.0 / zoom * crate::view::NM_PER_MIL) as coppercraft_model::geom::Coord;
+            let nm = crate::view::NM_PER_MIL;
+            let tol = (8.0 / zoom * nm).clamp(1.0, FAR as f32 * nm) as coppercraft_model::geom::Coord;
             if let Err(why) = self.dev_step(c.trim(), &mut steps, tol) {
                 return self.dev_refuse(why);
             }
@@ -289,6 +298,8 @@ impl Shell {
         let all = [
             (self.board_open.busy(ctx), OPENING),
             (self.job_running(), "a background task"),
+            // Taken in by the tool as it draws.
+            (matches!(self.tool, super::tools::Tool::Tune(_)) && (self.tune.preview_try.borrow().busy() || self.tune.edit_try.borrow().busy()), "a tuning preview"),
             (self.oj.checking(), "the export set check"),
             (self.sheet_marks.busy(), "the sheet marks"),
             (self.blocked.busy(), "the marks of the poured copper"),
@@ -502,6 +513,7 @@ impl Shell {
         f.left -= 1;
         if k == 0 {
             super::stages::start();
+            f.passes = ctx.cumulative_pass_nr();
         }
         let tol = (8.0 / z * crate::view::NM_PER_MIL) as coppercraft_model::geom::Coord;
         let at = |q: egui::Pos2| Point { x: mil(q.x as f64), y: mil(q.y as f64) };
@@ -522,11 +534,7 @@ impl Shell {
             }
             // Press on the object, then move it a further 50 mil each frame, back and forth.
             "drag" => {
-                let from = std::env::var("COPPERCRAFT_FPS_AT").ok().and_then(|v| {
-                    let (x, y) = v.split_once(',')?;
-                    Some(egui::pos2(x.trim().parse().ok()?, y.trim().parse().ok()?))
-                });
-                let from = from.unwrap_or(c);
+                let from = super::fps_modes::fps_at().unwrap_or(c);
                 if k == 0 {
                     self.drag_begin(at(from), tol);
                     if self.drag.is_none() {
@@ -537,6 +545,9 @@ impl Shell {
                 let to = from + egui::vec2(50.0 * if step < 20.0 { step } else { 40.0 - step }, 0.0);
                 timed(self, &|s| s.drag_preview(at(to)));
             }
+            // The wheel turns in `fps_raw`, as real input.
+            "zoom" => {}
+            "move" => self.dev.cursor = Some(at(super::fps_modes::path(k, c, z))),
             _ => {
                 let Some(doc) = self.docs.get_mut(self.active) else { return };
                 // Pan a circle of 300 px about the fitted view while zooming between 1x and 8x of it.
@@ -560,12 +571,13 @@ impl Shell {
             let canvas = stats(&mut f.canvas);
             eprintln!("fps stages ms {}", super::stages::take(f.frames.len()));
             eprintln!(
-                "fps {} {kind} frames {} frame ms {} canvas ms {canvas}{} op ms {}",
+                "fps {} {kind} frames {} frame ms {} canvas ms {canvas}{} op ms {} passes {:.2}",
                 f.mode,
                 f.frames.len(),
                 stats(&mut f.frames),
                 if canvas == "none" { why } else { "" },
-                stats(&mut f.op)
+                stats(&mut f.op),
+                (ctx.cumulative_pass_nr() - f.passes) as f32 / f.total.max(2).saturating_sub(1) as f32
             );
             // A timing run with COPPERCRAFT_SHOT ends with a picture of what it timed.
             match self.dev.shot.take() {
@@ -671,6 +683,7 @@ impl Shell {
     /// Play a `ui:`, `type:` or `press:` step as raw input: move, press and release over three
     /// frames for a click, one frame for text or a key, then a frame for the UI to answer.
     pub(super) fn dev_raw_input(&mut self, raw: &mut egui::RawInput) {
+        self.fps_raw(raw);
         let Some((step, n)) = self.dev.raw.as_mut() else { return };
         let click = matches!(step, Raw::Click(..) | Raw::RightClick(..));
         if click && *n == 0 && self.dev.clicked.is_some_and(|t| t.elapsed().as_secs_f32() < 0.5) {
@@ -761,6 +774,16 @@ mod tests {
         run(&mut s, "view:2000,2000,3;cmd:pcb.route.interactive;2040,2000");
         let pad = coppercraft_model::geom::pt(50_800_000, 50_800_000);
         assert!(matches!(&s.tool, Tool::Route { points, .. } if points.first().is_some_and(|p| *p != pad)), "the start jumped to the pad");
+    }
+
+    #[test]
+    fn a_click_after_a_tiny_view_zoom_still_reaches_the_pad() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
+        s.session.run("pcb.place.pad", serde_json::json!({"board": 0, "name": "1", "at": ["2000mil", "2000mil"], "size": ["0.5mm", "0.5mm"], "shape": "round", "net": "A"})).expect("place the pad");
+        run(&mut s, "view:2000,2000,1e-30;2040,2000");
+        assert!(s.dev.refused.is_none(), "{:?}", s.dev.refused);
+        assert!(!s.session.selection.is_empty(), "the click picked nothing");
     }
 
     #[test]

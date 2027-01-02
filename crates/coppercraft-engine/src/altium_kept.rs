@@ -25,20 +25,41 @@ fn folder(path: &Path) -> Option<PathBuf> {
     folder_of(&coppercraft_model::file::locate(path).ok()?)
 }
 
+/// The other files the Altium project lists (Output Jobs, libraries and so on), from the copies
+/// beside the saved project or on this computer, for an export that writes new files, and the names
+/// of those without a good copy.
+pub fn other_files(s: &Session) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
+    let Some(link) = s.project.altium.as_ref() else { return (vec![], vec![]) };
+    let dir = s.path.as_deref().and_then(folder);
+    others::copied(link, dir.as_deref(), s.altium_originals.as_deref())
+}
+
+/// What to say of the other files the project lists that have no copy, or none.
+pub fn no_copy(names: &[String]) -> Option<String> {
+    (!names.is_empty()).then(|| format!("the .PrjPcb lists {}, of which the project has no copy: put {} beside the new files, or take them out of the project in Altium", some(names), if names.len() == 1 { "it" } else { "them" }))
+}
+
 /// What the open project has: its link, and its folder once it has one.
 fn here(s: &Session) -> Option<(&AltiumLink, PathBuf)> {
     Some((s.project.altium.as_ref()?, folder(s.path.as_deref()?)?))
 }
 
 /// After a project was opened: on a computer that has no unpacked copy of its Altium files, make
-/// one, and take in what others exported. What cannot be read is said when it is needed.
-pub fn opened(s: &Session) {
-    let (Some((link, dir)), Some(store)) = (here(s), &s.altium_originals) else { return };
+/// one, and take in what others exported. What cannot be read is said when it is needed, and what
+/// cannot be written now.
+pub fn opened(s: &Session) -> Option<String> {
+    let (Some((link, dir)), Some(store)) = (here(s), &s.altium_originals) else { return None };
     if !link.folder(store).is_dir() && kept::listed(link, &dir) {
         let _ = kept::unpack(link, &dir, store);
     }
     others::follow(link, &dir, store);
-    adopt(link, store, &dir);
+    take_in(s, link, store)
+}
+
+/// Take in what others exported, from beside the open project. What to say when that failed.
+fn take_in(s: &Session, link: &AltiumLink, store: &Path) -> Option<String> {
+    let file = coppercraft_model::file::locate(s.path.as_deref()?).ok()?;
+    adopt(link, store, &file, &s.project, s.dirty)
 }
 
 /// Before the project is written to `file`: give its folder a copy of each Altium file. What to
@@ -68,16 +89,17 @@ pub fn told(file: &Path) -> Option<String> {
 
 /// After the project was written to `file`: put the exports made here beside its copies.
 pub fn after_save(s: &Session, file: &Path) {
-    if let (Some(link), Some(store), Some(dir)) = (&s.project.altium, &s.altium_originals, folder_of(file)) {
-        share(link, store, &dir);
+    if let (Some(link), Some(store)) = (&s.project.altium, &s.altium_originals) {
+        share(link, store, file, &s.project);
     }
 }
 
 /// Put an export just made beside the saved project, as it may go to someone else without another
 /// save. With unsaved changes the next save does it.
 pub fn exported(s: &Session) {
-    if let (Some((link, dir)), Some(store), false) = (here(s), &s.altium_originals, s.dirty) {
-        share(link, store, &dir);
+    let file = s.path.as_deref().filter(|_| !s.dirty).and_then(|p| coppercraft_model::file::locate(p).ok());
+    if let (Some(link), Some(store), Some(file)) = (&s.project.altium, &s.altium_originals, file) {
+        share(link, store, &file, &s.project);
     }
 }
 
@@ -106,12 +128,10 @@ pub fn copy(s: &Session) -> Result<(PathBuf, Option<tempfile::TempDir>), String>
 
 /// [`copy`], and what others exported, for looking at what changed in Altium: a session can get its
 /// store after the project was opened. Without a copy the look says so.
-pub fn ready(s: &Session) {
-    let Some(store) = &s.altium_originals else { return };
+pub fn ready(s: &Session) -> Option<String> {
+    let store = s.altium_originals.as_ref()?;
     let _ = copy(s);
-    if let Some((link, dir)) = here(s) {
-        adopt(link, store, &dir);
-    }
+    take_in(s, here(s)?.0, store)
 }
 
 /// Whether there is a copy of all the Altium files, by name alone.
@@ -173,7 +193,10 @@ pub fn holds_originals(link: Option<&AltiumLink>, source: Option<&Path>, dir: &P
     });
     let theirs = |main: &Path, f: &str| {
         let file = main.with_file_name("").join(f);
-        folder_of(&file).is_some_and(|d| same(&d, dir)) || same(&file, &dir.join(f))
+        // A document outside the folder is never written by its path from there, so `..` out of
+        // `dir`, which may lead to it, does not count.
+        let below = Path::new(f).components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir));
+        folder_of(&file).is_some_and(|d| same(&d, dir)) || below && same(&file, &dir.join(f))
     };
     source.into_iter().chain(known).any(|main| {
         folder_of(main).is_some_and(|d| same(&d, dir)) || link.is_some_and(|l| l.files.keys().any(|f| theirs(main, l.place(f))))
@@ -222,17 +245,16 @@ pub fn start(s: &mut Session, given: Option<PathBuf>, from_copy: bool) -> crate:
                 let since = (!now.changed.is_empty()).then(|| format!("written from the project's copy of the Altium files as they were at the import. What was changed in Altium since is not in the result ({})", now.changed.join(", ")));
                 // Files that may be the originals are there, and may hold more than the copy.
                 let near = link.lost.as_ref().filter(|l| gone && !l.near.is_empty()).map(|l| format!("written from the project's copy of the Altium files as they were at the import. {}: if they are this design's and were changed since, that is not in the result", l.why));
-                let out = others::left_out(&file);
-                let out = (!out.is_empty()).then(|| format!("the .PrjPcb lists {}, of which the project has no copy: put {} beside the new files, or take them out of the project in Altium", some(&out), if out.len() == 1 { "it" } else { "them" }));
+                let out = no_copy(&others::left_out(&file));
                 return Ok(Start { source: Some(file), copied: true, said: since.into_iter().chain(near).chain(out).collect(), hold });
             }
             // A copy that is there but damaged never becomes new files that nobody asked for.
             Err(why) if from_copy || gone && had_copies(s, &link) => {
-                return refuse(format!("{UNUSABLE}: {why}. Get the folder {DIR} of the project back from git or a backup; or give `source`, where the Altium files are as they were at the import (project.find_altium remembers that place); or pass {NEW_FILES} to write new Altium files from this design alone, without what only the originals held"));
+                return refuse(format!("{UNUSABLE}: {why}. Get the folder {DIR} of the project back from git or a backup; or give `source`, where the Altium files are as they were at the import (project.find_altium remembers that place); or pass {NEW_FILES} to write new Altium files from this design alone, with the project's other files from its copies, but without what only the originals held"));
             }
             Err(why) if gone => {
                 let first = link.lost.as_ref().map_or_else(|| format!("the Altium original {} is not there any more", link.path.display()), |l| l.why.clone());
-                return refuse(format!("{first}, and {why}. {NOT_THERE} with project.find_altium {{\"source\": \"/path/to/it\"}} (or give `source`), or pass {NEW_FILES} to write new Altium files from this design alone, without what only the originals held"));
+                return refuse(format!("{first}, and {why}. {NOT_THERE} with project.find_altium {{\"source\": \"/path/to/it\"}} (or give `source`), or pass {NEW_FILES} to write new Altium files from this design alone, with the project's other files from its copies, but without what only the originals held"));
             }
             Err(_) => {}
         }

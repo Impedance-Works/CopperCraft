@@ -10,7 +10,8 @@ use super::ends::{Ends, e5};
 use super::{Conv, Rendered, Report, altium_id, copper::Known, letters, settings, write_board};
 use crate::{Error, pcb::Ctx};
 use coppercraft_altium::pcb::build::{self, CopperLayer, Dielectric};
-use coppercraft_altium::pcb::{OutlineArc, OutlineVertex, PcbDoc, Primitive, PropRecord, nm_to_units};
+use coppercraft_altium::ole::Stream;
+use coppercraft_altium::pcb::{Data, OutlineArc, OutlineVertex, PcbDoc, Primitive, PropRecord, Records, nm_to_units};
 use coppercraft_altium::sch::{PLAIN_POINTS, Record, RecordType as T, point_names};
 use coppercraft_model::{Param, Project};
 use coppercraft_model::expansion::{Expansions, MASK_GROWTH};
@@ -19,8 +20,8 @@ use coppercraft_model::pcb::{Board, Component as PcbComponent, Edge, Item, Kind 
 use coppercraft_model::sch::{Component, Justify, Kind, LabelRoom, PinType, PortIo, PowerStyle, Shape, Sheet, Side, Style};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use sheet_records::{Face, Frame, HEADER, LINE, R, W, from_top, ink, quarter, sheet_doc};
-pub(super) use sheet_records::justification;
+use sheet_records::{Face, Frame, HEADER, R, W, from_top, ink, quarter, sheet_doc};
+pub(super) use sheet_records::{BODY, LINE, footprint_records, justification, param_record};
 
 /// Write `project` as new Altium files into `dir`: `<name>.PrjPcb`, its SchDocs and PcbDocs.
 pub fn export_new(project: &Project, dir: &Path) -> Result<Report, Error> {
@@ -30,12 +31,13 @@ pub fn export_new(project: &Project, dir: &Path) -> Result<Report, Error> {
 /// [`export_new`] with the library's `parts`, for the symbols of the alternates that variants fit,
 /// and the folders it writes nothing in (`kept`, links followed).
 pub fn export_new_with(project: &Project, parts: &[coppercraft_parts::Part], dir: &Path, kept: &BTreeSet<PathBuf>) -> Result<Report, Error> {
-    export_new_unless(project, parts, dir, |files| super::keep_out(files, dir, kept))
+    export_new_unless(project, parts, &[], dir, |files| super::keep_out(files, dir, kept))
 }
 
-/// [`export_new_with`], unless `refuse`, which sees every file before one is written, says no.
-pub fn export_new_unless<E: From<Error>>(project: &Project, parts: &[coppercraft_parts::Part], dir: &Path, refuse: impl FnOnce(&[(String, Vec<u8>)]) -> Result<(), E>) -> Result<Report, E> {
-    let (files, report) = render_new_with(project, parts)?;
+/// [`export_new_with`], with the project's other files (`others`), unless `refuse`, which sees
+/// every file before one is written, says no.
+pub fn export_new_unless<E: From<Error>>(project: &Project, parts: &[coppercraft_parts::Part], others: &[(String, Vec<u8>)], dir: &Path, refuse: impl FnOnce(&[(String, Vec<u8>)]) -> Result<(), E>) -> Result<Report, E> {
+    let (files, report) = render_new_with_files(project, parts, others)?;
     refuse(&files)?;
     // Written from scratch, a file holds only what CopperCraft models: never over an existing one.
     if let Some(to) = files.iter().map(|(rel, _)| dir.join(rel)).find(|to| to.symlink_metadata().is_ok()) {
@@ -76,6 +78,12 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
 
 /// [`render_new`] with the library's `parts`.
 pub fn render_new_with(project: &Project, parts: &[coppercraft_parts::Part]) -> Result<Rendered, Error> {
+    render_new_with_files(project, parts, &[])
+}
+
+/// [`render_new_with`] with the project's other files (Output Jobs, libraries and the like), which
+/// a new project writes as they are and lists in its project file.
+pub fn render_new_with_files(project: &Project, parts: &[coppercraft_parts::Part], others: &[(String, Vec<u8>)]) -> Result<Rendered, Error> {
     let mut report = Report::default();
     let mut files = vec![];
     let mut taken = BTreeSet::new();
@@ -98,12 +106,22 @@ pub fn render_new_with(project: &Project, parts: &[coppercraft_parts::Part]) -> 
     for (board, file) in project.boards.iter().zip(&board_files) {
         files.push((file.clone(), added::board(project, board, file, &links, &mut report)?));
     }
+    for f in &harness_files {
+        taken.insert(f.to_ascii_lowercase());
+    }
+    let mut extra: Vec<(String, &[u8])> = vec![];
+    for (name, bytes) in others {
+        let name = name.replace('\\', "/");
+        if taken.insert(name.to_ascii_lowercase()) {
+            extra.push((name, bytes.as_slice()));
+        }
+    }
     let scope = crate::prj::scope_line(coppercraft_connect::altium_scope(project));
     let naming: String = coppercraft_connect::NAMING_PARAMS.iter().map(|n| crate::prj::naming_line(project, n) + "\r\n").collect();
     let format = coppercraft_model::param(&project.params, coppercraft_connect::channel_names::FORMAT_PARAM).map(|f| format!("{}={f}\r\n", coppercraft_connect::channel_names::FORMAT_PARAM)).unwrap_or_default();
     let mut text = format!("[Design]\r\nVersion=1.0\r\n{scope}\r\n{naming}{format}ChannelRoomNamingStyle=0\r\nOutputPath=Project Outputs\r\n");
-    for (k, f) in sheet_files.iter().chain(&board_files).chain(&harness_files).enumerate() {
-        text.push_str(&crate::prj::document(k + 1, f));
+    for (k, f) in sheet_files.iter().chain(&board_files).chain(&harness_files).chain(extra.iter().map(|(f, _)| f)).enumerate() {
+        text.push_str(&crate::prj::document(k + 1, &f.replace('/', "\\")));
     }
     if !project.variants.is_empty() {
         let paths = links::Paths::new(project, &links);
@@ -127,10 +145,12 @@ pub fn render_new_with(project: &Project, parts: &[coppercraft_parts::Part]) -> 
     if !text.is_ascii() {
         text.insert(0, '\u{feff}');
     }
+    files.extend(extra.into_iter().map(|(f, bytes)| (f, bytes.to_vec())));
     files.insert(0, (prj, text.into_bytes()));
     report.files = files.iter().map(|(f, _)| f.clone()).collect();
     let mut out = (files, report);
     alternates::finish(project, None, parts, &mut out)?;
+    out.1.whole()?;
     Ok(out)
 }
 
@@ -238,6 +258,7 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, lib_ref
     // drops the line there that keeps each plane back from the board's edge.
     ring.extend(ring.first().cloned().map(|v| OutlineVertex { arc: None, ..v }));
     let mut record = build::board_record(&copper(&nb.stack.layers, b, &mut joined)?, &ring);
+    layer_names(&mut record, b);
     if !joined.is_empty() {
         report.warnings.push(format!("{file}: the dielectric plies below {} are written as one of their total thickness, with the first one's material and Dk: split them in Altium under Design > Layer Stack Manager", joined.join(", ")));
     }
@@ -260,7 +281,7 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, lib_ref
     let dims = dimensions::take(&mut nb, &doc, file, report);
     // Compared before a plane becomes a signal layer, which its pours were not poured on.
     let known = Known { stale: coppercraft_pour::stale(b).into_iter().collect(), negative: true, ..Known::forget(&mut nb) };
-    write_board(&nb, &known, &[], None, &mut doc, file, report);
+    write_board(&nb, &known, Default::default(), None, &mut doc, file, report);
     dimensions::add(dims, &mut doc, report);
     planes.finish(&mut doc, &known, file, report);
     if let Some(r) = doc.board_records_mut().first_mut() {
@@ -272,7 +293,63 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, lib_ref
         rec.set("SOURCELIBREFERENCE", lib_refs.get(&c.id).map_or("", String::as_str));
     }
     bodies(&nb, models, |_| true, &mut doc, file, report);
+    primitive_parameters(&nb, &mut doc);
     doc.to_bytes().map_err(|e| e.to_string())
+}
+
+/// PrimitiveParameters: the parameters of each part other than those its record and texts hold.
+fn primitive_parameters(b: &Board, doc: &mut PcbDoc) {
+    let mut items = vec![];
+    let mut lists = 0;
+    for (k, c) in b.components.iter().enumerate() {
+        let Some(uid) = doc.components().get(k).and_then(|r| r.get("UNIQUEID")) else { continue };
+        let ps = super::parts::stored_params(c);
+        if ps.is_empty() {
+            continue;
+        }
+        lists += 1;
+        let id = format!("Component#{k}");
+        let count = ps.len().to_string();
+        items.push(PropRecord::from_pairs(&[("PRIMITIVEID", uid.as_str()), ("ID", id.as_str()), ("VARIANTGUID", ""), ("COUNT", count.as_str())]));
+        for p in ps {
+            items.push(PropRecord::from_pairs(&[("NAME", p.name.as_str()), ("VALUE", p.value.as_str()), ("ISIMPORTED", "TRUE")]));
+        }
+    }
+    if items.is_empty() {
+        return;
+    }
+    let data = Data::Props(Records { items, ..Default::default() }).encode();
+    if !doc.compound.storages.iter().any(|s| s == "/PrimitiveParameters") {
+        doc.compound.storages.push("/PrimitiveParameters".into());
+    }
+    doc.compound.streams.retain(|s| !s.path.starts_with("/PrimitiveParameters/"));
+    doc.compound.streams.push(Stream { path: "/PrimitiveParameters/Data".into(), data });
+    doc.compound.streams.push(Stream { path: "/PrimitiveParameters/Header".into(), data: (lists as u32).to_le_bytes().to_vec() });
+}
+
+/// Put the names the board gives its non-copper stack layers and its mechanical layers into the
+/// Board6 record, where the older keys hold them.
+fn layer_names(rec: &mut PropRecord, b: &Board) {
+    for l in &b.stack.layers {
+        let Some(layer) = l.layer else { continue };
+        let id = match layer {
+            Layer::TopOverlay => 33,
+            Layer::BottomOverlay => 34,
+            Layer::TopPaste => 35,
+            Layer::BottomPaste => 36,
+            Layer::TopSolder => 37,
+            Layer::BottomSolder => 38,
+            _ => continue,
+        };
+        if !l.name.is_empty() {
+            rec.set(&format!("LAYER{id}NAME"), &l.name);
+        }
+    }
+    for (n, name) in &b.mechanical_names {
+        if (1..=16).contains(n) && !name.is_empty() {
+            rec.set(&format!("LAYER{}NAME", 56 + n), name);
+        }
+    }
 }
 
 /// ComponentBodies6 and its shape based twin for every footprint body of the parts `of`, each distinct STEP model
@@ -620,8 +697,8 @@ fn display_unit(recs: &[Record]) -> u8 {
 }
 
 /// A compile mask's record, with the fields AltiumSharp names for it.
-pub(super) fn mask_record(a: Point, b: Point) -> Record {
-    R::new(T::CompileMask).s("OWNERPARTID", -1).at(a).corner(b).s("COLOR", LINE).s("AREACOLOR", 16_448_250).done()
+pub(super) fn mask_record(a: Point, b: Point, style: &Style) -> Record {
+    R::new(T::CompileMask).s("OWNERPARTID", -1).at(a).corner(b).s("COLOR", ink(style.color, LINE)).s("AREACOLOR", ink(style.fill, 16_448_250)).flag("ISSOLID", style.fill.is_some()).int("LINESTYLE", style.dash.to_altium()).done()
 }
 
 pub(super) mod added;

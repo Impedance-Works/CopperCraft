@@ -71,7 +71,7 @@ impl Shell {
         // Its OK would write the old project's rules into this one.
         self.rules_ed = Default::default();
         // The last project's import and export notice (its Messages rows go with the clear below).
-        self.notice.clear();
+        self.clear_notice();
         // Compare and its chooser are about the old project's documents.
         (self.cmp, self.store) = Default::default();
         self.variants = Default::default();
@@ -91,10 +91,14 @@ impl Shell {
     fn forget_editing_session(&mut self) {
         self.net_hl = None;
         self.cross.net = None;
-        (self.live, self.drag, self.drag_view) = (None, None, None);
+        (self.live, self.drag, self.drag_view, self.st.entry_drag) = (None, None, None, None);
         self.tune.held = None;
         self.live_pair = None;
+        // An undo keeps the view: these go only with the project.
+        self.layer_views = Default::default();
+        self.pn.forget_view();
         self.clear_drag_feedback();
+        self.via_forget_picked();
         self.tool = tools::Tool::Select;
         self.plan.forget();
         self.jumps.forget();
@@ -107,7 +111,6 @@ impl Shell {
         self.sheet_cache = Default::default();
         self.bar = Default::default();
         self.board_cache = Default::default();
-        self.layer_views = Default::default();
         self.tiles.forget();
         self.board_pick_cache = Default::default();
         (self.cross.netlist, self.cross.drawn) = (None, None);
@@ -212,6 +215,7 @@ impl Shell {
         self.docs = docs;
         self.pn.path.clone_from(&self.session.path);
         self.active = active.unwrap_or_else(|| self.after_close(self.active.min(self.docs.len().saturating_sub(1))));
+        self.fp_own_layer();
     }
 
     pub(super) fn kind(&self) -> DocKind {

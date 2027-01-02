@@ -39,6 +39,12 @@ mod gate_tests;
 #[cfg(test)]
 mod pair_grid_tests;
 #[cfg(test)]
+mod pair_in_line_tests;
+#[cfg(test)]
+mod pair_clean_tests;
+#[cfg(test)]
+mod pair_straight_tests;
+#[cfg(test)]
 mod pair_tests;
 #[cfg(test)]
 mod pair_via_tests;
@@ -49,23 +55,23 @@ pub use stretched::Stretched;
 pub use coppercraft_drc::ItemRef;
 pub use gate::{Checked, check_pair, check_route};
 pub use join::{Tie, Ties, join_duplicates};
-pub use live_pair::{InteractivePair, PairNumbers, PairProposal, PairStart, SteerOptions};
+pub use live_pair::{InteractivePair, PairNumbers, PairProposal, PairStart, SteerOptions, pair_start_near};
 pub use pair_find::Hop;
 pub use pairck::pair_geometry;
 pub use search::dedup;
-pub use push::{Dragged, ends, new_clash, push_aside};
+pub use push::{Dragged, ends, new_clash, push_aside, push_aside_with};
 pub use room::{ARC_TOLERANCE, Room, extent};
 pub use pair::{Pair, PairEnd, PairOptions, PairRoute, PairRules, Skew, pair_end, pair_rules, pair_width_limits, pairs, route_pair, skew};
 pub use skew_sites::{SkewSite, skew_sites};
-pub use stitch::{Anchor, Teardrop, TeardropOptions, Teardrops, ViaSpec, preferred_via, shield, stitch, stitching_vias, teardrops, teardrops_gone};
+pub use stitch::{Anchor, Teardrop, TeardropOptions, Teardrops, ViaSpec, preferred_via, preferred_via_for, shield, stitch, stitching_vias, teardrops, teardrops_gone, teardrops_in_scope, teardrops_of};
 pub use tune::pattern;
 pub use tune::group_limits::{GroupLimits, InterBlock, PairLimits, group_limits};
 pub use tune::intra::{IntraSuggestion, suggest_intra};
 pub use tune::{Along, Corners, NoRoom, PatternOptions, RouteDirection, Run, RunSelector, RunTuned, Style, TuneOptions, Tuned, select_run, select_run_directed, tune_fitted, tune_fitted_with, tune_length, tune_length_with, tune_pair, tune_pair_with, tune_run};
 
 use coppercraft_drc::Info;
-use coppercraft_drc::world::Shape;
-use coppercraft_geom::{Arc, Coord, Point, mm};
+use coppercraft_drc::world::{Shape, distance};
+use coppercraft_geom::{Arc, Coord, Point, mm, pt};
 use coppercraft_model::Id;
 use coppercraft_model::pcb::{self, Board, Layer, NetId};
 use coppercraft_model::rules::ObjectKind;
@@ -129,6 +135,15 @@ impl Corner {
     }
 }
 
+/// The room a pair's two halves keep on a layer while one of them is dragged: the rule's gap,
+/// capped at the gap they had before the drag when that was less.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PairGap {
+    pub layer: Layer,
+    pub nets: [NetId; 2],
+    pub gap: Coord,
+}
+
 /// Where a route starts.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Start {
@@ -155,6 +170,10 @@ pub struct Options {
     /// Keep every fixed point (click or waypoint) as a corner when glossing on commit; by default
     /// commit may cut corners across them.
     pub keep_points: bool,
+    /// Take the bend that carries on from the piece before (see [`InteractiveRoute::heading`]),
+    /// and let Space hold for one piece only, as routing by hand does. Off, every leg is planned
+    /// alike and a flip holds until the next, so a recorded route gives the same copper.
+    pub straight_on: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -329,6 +348,8 @@ pub struct InteractiveRoute {
     laid: Vec<Wall>,
     head: Head,
     flip: bool,
+    /// The way the track the route starts on runs into the start, when it starts on a free end.
+    lead: Option<Point>,
     /// Where each fix ended (kept by gloss with `keep_points`).
     points: HashSet<Point>,
     /// Free tracks by (layer, end point), and free vias by position, for finding lines.
@@ -336,6 +357,8 @@ pub struct InteractiveRoute {
     vias_at: HashMap<Point, Vec<usize>>,
     /// Which way pushed copper goes (a drag's direction), when it is known.
     push_dir: Option<Point>,
+    /// Pair rooms a push keeps, for the nets whose partner is being dragged.
+    pair_gaps: Vec<PairGap>,
 }
 
 /// What a route of one net starts with.
@@ -382,6 +405,7 @@ impl InteractiveRoute {
         let ix = Index::new(board);
         let is_item = matches!(from, Start::Item(_));
         let is_point = matches!(from, Start::Point(_));
+        let from_pad = matches!(from, Start::Pad(_));
         let (at, own_layer, net) = match from {
             Start::Pad(r) => {
                 let (des, num) = r.rsplit_once('.').ok_or_else(|| format!("`{r}` is not a pad reference like \"R1.2\""))?;
@@ -436,7 +460,16 @@ impl InteractiveRoute {
                 _ => {}
             }
         }
-        Ok(InteractiveRoute { board: board.clone(), ix, opts, net, width, via, layer, infos, via_info, anchor: at, fixed: vec![], vias: vec![], pair_holes: vec![], moved: Pushed::default(), sent: 0, laid: vec![], head, flip: false, points: HashSet::new(), ends, vias_at, push_dir: None })
+        // On a pad, part's or free, or on a via, there is no one way to carry on.
+        let on_pad = || {
+            let free = |id: &Id| board.items.iter().any(|i| i.id == *id && matches!(i.kind, pcb::Kind::Pad(_)));
+            ix.near(layer, coppercraft_geom::Rect::new(at, at)).map(|i| &ix.obs[i]).any(|o| {
+                let pad = o.key.as_ref().is_some_and(|k| if let ItemRef::Item(id) = k { free(id) } else { is_pad(k) });
+                pad && coppercraft_drc::world::distance(&Shape::capsule(at, at, 0), &o.shape).0 <= 0.0
+            })
+        };
+        let lead = free_end(board, ix.world.layers[layer], at).filter(|_| !from_pad && !vias_at.contains_key(&at) && !on_pad());
+        Ok(InteractiveRoute { board: board.clone(), ix, opts, net, width, via, layer, infos, via_info, anchor: at, fixed: vec![], vias: vec![], pair_holes: vec![], moved: Pushed::default(), sent: 0, laid: vec![], head, flip: false, lead, points: HashSet::new(), ends, vias_at, push_dir: None, pair_gaps: vec![] })
     }
 
     pub fn net(&self) -> Option<NetId> {
@@ -488,7 +521,31 @@ impl InteractiveRoute {
         let [min, max] = self.ix.world.via_range(&probe);
         [min, self.ix.world.preferred_via(&probe).unzip(), max]
     }
-    /// Swap which end of a one-bend head gets the bend (Space while routing), in every mode.
+    /// The way the track runs into [`InteractiveRoute::anchor`]: the last fixed piece, through a
+    /// via or layer change too, else the track whose free end the route started on. The next
+    /// piece carries straight on from it where it can.
+    pub fn heading(&self) -> Option<Point> {
+        let Some((_, _, last)) = self.fixed.iter().rev().find(|f| !matches!(f.2, Piece::Line(a, b) if a == b)) else { return self.lead };
+        Some(match last {
+            Piece::Line(a, b) => *b - *a,
+            Piece::Arc(arc) => {
+                let r = self.anchor - arc.centre;
+                let along = pt(-r.y, r.x);
+                if along.dot(self.anchor - arc.mid_point()) >= 0 { along } else { pt(r.y, -r.x) }
+            }
+        })
+    }
+
+    /// Whether the head to `p` takes the second of its two one-bend paths: the one that turns
+    /// less from the [`InteractiveRoute::heading`], or the other one after Space.
+    pub fn bend_swapped(&self, p: Point) -> bool {
+        let way = self.heading().filter(|_| self.opts.straight_on);
+        way.is_some_and(|h| search::second_is_straighter(h, self.anchor, p, self.opts.corner)) != self.flip
+    }
+
+    /// Swap which end of a one-bend head gets the bend (Space while routing), in every mode. It
+    /// holds until the next [`InteractiveRoute::fix`] with [`Options::straight_on`], else until
+    /// the next flip.
     pub fn flip_corner(&mut self) {
         self.flip = !self.flip;
     }
@@ -503,6 +560,58 @@ impl InteractiveRoute {
         self.proposal()
     }
 
+    /// Like [`InteractiveRoute::move_to`], for the app's live preview only: a way longer than
+    /// three times the 45 degree distance plus ten millimetres counts as no way. The head then
+    /// stops short of the first thing in its way, and the second value names the nearest thing
+    /// on the straight line ("U3.4 (GND)").
+    pub fn preview_to(&mut self, p: Point) -> (Proposal, Option<String>) {
+        let head = self.plan(p);
+        let way: f64 = head.pieces.iter().map(|x| match x {
+            Piece::Line(a, b) => a.distance(*b),
+            Piece::Arc(arc) => arc.radius as f64 * arc.sweep.abs().to_radians(),
+        }).sum();
+        let straight = search::cost(self.anchor, p, Corner::D45) as f64;
+        let too_long = head.reached && way > 3.0 * straight + mm(10.0) as f64;
+        if !head.reached || too_long {
+            let walls = self.walls_of(&self.moved);
+            let skip = |o: &Ob| o.src.is_some_and(|s| self.moved.items.contains(&s));
+            let f = Field::new(&self.ix, self.layer, self.width, &self.infos[self.layer], self.net, &skip, &walls);
+            let direct = search::stop(&f, self.anchor, p, Corner::Any, false);
+            let blocked = self.nearest_on_line(&direct.blockers, &walls, p);
+            if too_long {
+                // In the corner style in use, so that the command draws the same track to this end.
+                let mut stopped = search::stop(&f, self.anchor, p, self.opts.corner, self.bend_swapped(p));
+                stopped.reached = false;
+                self.head = self.head_from(&f, &stopped, Pushed::default());
+            } else {
+                self.head = head;
+            }
+            return (self.proposal(), blocked);
+        }
+        self.head = head;
+        (self.proposal(), None)
+    }
+
+    /// Name the nearest of the obstacles `keys` along the straight line from the anchor to `p`.
+    fn nearest_on_line(&self, keys: &[Key], walls: &[Wall], p: Point) -> Option<String> {
+        let (a, d) = (self.anchor, p - self.anchor);
+        let len2 = (d.x as f64) * (d.x as f64) + (d.y as f64) * (d.y as f64);
+        let line = Shape::capsule(a, p, self.width);
+        let mut best: Option<(f64, Key)> = None;
+        for &k in keys {
+            let shape = match k {
+                Key::Ob(i) => &self.ix.obs[i].shape,
+                Key::Wall(i) => &walls[i].shape,
+            };
+            let at = distance(&line, shape).1;
+            let t = if len2 > 0.0 { ((at.x - a.x) as f64 * d.x as f64 + (at.y - a.y) as f64 * d.y as f64) / len2 } else { 0.0 };
+            if best.is_none_or(|(b, _)| t < b) {
+                best = Some((t, k));
+            }
+        }
+        best.map(|(_, k)| self.describe(k, walls))
+    }
+
     /// Keep the proposed head (a click) and continue from its end.
     pub fn fix(&mut self) {
         let head = std::mem::take(&mut self.head);
@@ -511,6 +620,8 @@ impl InteractiveRoute {
         self.anchor = head.end;
         self.points.insert(head.end);
         self.head = Head { end: head.end, reached: true, ..Default::default() };
+        // Space was for that piece: the next one carries straight on again.
+        self.flip &= !self.opts.straight_on;
     }
 
     /// The next copper layer down that takes tracks, from the bottom back to the top.
@@ -639,12 +750,26 @@ impl InteractiveRoute {
         match k {
             Key::Ob(i) => {
                 let ob = &self.ix.obs[i];
-                // Name the net too: "item 712 (USB_DN1_P)" says which route is in the way.
-                let net = ob.net.and_then(|n| self.board.net_name(n)).map(|n| format!(" ({n})")).unwrap_or_default();
-                ob.key.as_ref().map_or_else(|| "the board edge".to_string(), |k| format!("{k}{net}"))
+                let Some(key) = &ob.key else { return "the board edge".into() };
+                let name = coppercraft_drc::names::brief(&self.board, key);
+                // A pad's name leaves out its net, which says which route is in the way.
+                match ob.net.and_then(|n| self.board.net_name(n)) {
+                    Some(n) if matches!(key, ItemRef::Pad { .. }) => format!("{name} ({n})"),
+                    _ => name,
+                }
             }
-            Key::Wall(i) => format!("moved copper on {}", walls[i].layer.map_or("every layer".to_string(), |l| format!("{:?}", self.ix.world.layers[l]))),
+            Key::Wall(i) => {
+                let layer = walls[i].layer.map(|l| self.ix.world.layers[l].title(self.board.stack.copper_count().max(2)));
+                format!("moved copper on {}", layer.unwrap_or_else(|| "every layer".into()))
+            }
         }
+    }
+
+    /// A field that also keeps the room of the pair halves in `self.pair_gaps`.
+    pub(crate) fn field<'a>(&'a self, layer: usize, width: Coord, info: &'a Info, net: Option<NetId>, skip: &'a dyn Fn(&Ob) -> bool, walls: &'a [Wall]) -> Field<'a> {
+        let mut f = Field::new(&self.ix, layer, width, info, net, skip, walls);
+        f.pairs = &self.pair_gaps;
+        f
     }
 
     /// Walls for copper already pushed aside, and laid.
@@ -723,20 +848,29 @@ impl InteractiveRoute {
         let found = match self.opts.mode {
             Mode::Ignore => {
                 let paths = search::corner_paths(self.anchor, p, corner);
-                let path = paths[usize::from(self.flip).min(paths.len() - 1)].clone();
+                let path = paths[usize::from(self.bend_swapped(p)).min(paths.len() - 1)].clone();
                 let blockers = path.windows(2).flat_map(|w| f.hits(w[0], w[1])).collect();
                 search::Found { path: search::dedup(path), reached: true, blockers }
             }
-            Mode::Stop => search::stop(&f, self.anchor, p, corner, self.flip),
-            _ => search::walk(&f, self.anchor, p, corner, self.flip),
+            Mode::Stop => {
+                let found = search::stop(&f, self.anchor, p, corner, self.bend_swapped(p));
+                // Carrying straight on is a preference: where it is in the way, the other bend.
+                let other = (!found.reached && !self.flip).then(|| search::stop(&f, self.anchor, p, corner, !self.bend_swapped(p)));
+                other.filter(|o| o.reached).unwrap_or(found)
+            }
+            _ => search::walk(&f, self.anchor, p, corner, self.bend_swapped(p)),
         };
         self.head_from(&f, &found, Pushed::default())
     }
 
     fn head_from(&self, f: &Field, found: &search::Found, moved: Pushed) -> Head {
         let end = *found.path.last().unwrap_or(&self.anchor);
-        let pieces = if self.opts.corner.arcs() && self.opts.mode != Mode::Ignore {
-            search::fillet(f, &found.path, self.opts.arc_radius.unwrap_or(self.width * 4), 1000)
+        let pieces = if self.opts.corner.arcs() {
+            // Ignoring obstacles, the arcs do too.
+            let all = |_: &Ob| true;
+            let open = Field::new(&self.ix, self.layer, self.width, &self.infos[self.layer], self.net, &all, &[]);
+            let f = if self.opts.mode == Mode::Ignore { &open } else { f };
+            search::fillet(f, &found.path, self.opts.arc_radius.unwrap_or(self.width * 4), 1000, &[])
         } else {
             found.path.windows(2).map(|w| Piece::Line(w[0], w[1])).collect()
         };
@@ -792,6 +926,21 @@ impl InteractiveRoute {
         }
         self.fixed = out;
     }
+}
+
+/// The way the one track or arc that ends at `at` on `layer` runs into it.
+fn free_end(board: &Board, layer: Layer, at: Point) -> Option<Point> {
+    let mut found = board.items.iter().filter_map(|it| match &it.kind {
+        pcb::Kind::Track { layer: l, a, b, .. } if *l == layer && a != b && (*a == at || *b == at) => Some(at - if *a == at { *b } else { *a }),
+        pcb::Kind::Arc { layer: l, arc, .. } if *l == layer && (arc.start_point() == at || arc.end_point() == at) => {
+            let r = at - arc.centre;
+            let along = pt(-r.y, r.x);
+            Some(if along.dot(at - arc.mid_point()) >= 0 { along } else { pt(r.y, -r.x) })
+        }
+        _ => None,
+    });
+    let first = found.next();
+    first.filter(|_| found.next().is_none())
 }
 
 fn is_pad(k: &ItemRef) -> bool {

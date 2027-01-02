@@ -18,7 +18,9 @@ To change layer, use `pcb.route.interactive {"from": "J1.1", "to_points": [["12m
 it goes to each point or pad in turn, and `"via"` drops a via and carries on on the next signal layer down (`"via:top"` for a
 given layer). No route goes on an internal plane: give its net a pour there and drop vias to it. `mode` is walkaround, shove, hug_push, stop or ignore; `corner` is "45", "arc45", "90", "arc90" or "any"
 (`arc_radius` sizes the arcs, default four track widths); a `"flip"` stop swaps the two legs of each later
-corner so the bend sits at the other end (as Space does while routing); `"width:0.3mm"` sets the track width
+corner so the bend sits at the other end (as Space does while routing). With `"straight_on": true`, as the app
+routes by hand, each leg after the first carries straight on from the one before where it can (through a via
+too), else turns as little as it can, and a flip is for the next corner only; `"width:0.3mm"` sets the track width
 from there on (to neck down into a fine pad) and `"via_size:0.6mm/0.3mm"` the diameter and hole of later vias;
 `"partial": true` keeps the route up to where it got stuck (see `reached` and `blocked`). Every committed route
 leaves no clearance violations, and corners that are not needed are removed (your `through` and `to_points`
@@ -59,7 +61,9 @@ and design.check blocks (`matched_lengths`, message "pair USB: ...") when a pair
 that: one such rule checks each pair on its own. Without `CHECKNETSINDIFFPAIR` a MatchedLengths rule is a group (on a net
 class or a bus): every net under it must be within the tolerance of the longest. To match by time instead, give
 `"DELAYTOLERANCE": "5ps"` in place of `TOLERANCE`: each track counts at the speed of its layer and width, worked out from
-the layer stack (every dielectric needs a Dk, `pcb.stackup.layer`), and vias are not counted. Altium rules in delay units come in this way. A net can fall under both a skew
+the layer stack (every dielectric needs a Dk, `pcb.stackup.layer`), and each via or plated through hole used to change layer adds
+an estimate of the time through the board between those layers from the dielectrics' Dk; it ignores the via's own capacitance,
+so treat the via time as an estimate. Altium rules in delay units come in this way. A net can fall under both a skew
 rule and a group rule; both are checked; `diff_pairs` in its result
 lists every routed pair. It also warns (`diff_pair_geometry`, not blocking) when a pair's tracks are off the
 DiffPairsRouting width, its side-by-side runs off the rule's gap (both set the impedance; runs wider than the gap,
@@ -72,12 +76,15 @@ Steer both tracks of a pair corner by corner with
 `pcb.route.diff_pair {"from": "J1", "to_points": [["12mm", "8mm"], "via:bottom", ["20mm", "8mm"], "via:top", "U1"]}`:
 a point is a corner of the line half way between the two, `"via"` drops two vias together (`"via:bottom"` names the
 layer) and the width and gap of the new layer hold from there, a pad or part finishes it, `"flip"` puts the bend at
-the other end and `"back"` takes the last corner or layer change back. The vias go where the pair is on its way to
+the other end and `"back"` takes the last corner or layer change back. With `straight_on` true, as the app routes
+by hand, each leg after the first carries straight on from the one before where it can, and a flip is for the next
+corner only; without it the legs are planned alike and a flip holds until the next. The vias go where the pair is on its way to
 the point before them. Settings hold from the stop they stand at: `"width:0.2mm"`, `"gap:0.15mm"` (`"width:rule"`
 goes back), `"via_size:0.45mm/0.2mm"`, `"via_spacing:0.6mm"`, `"gather:1mm"` (how far from the pads the two come together),
 `"arc_radius:1mm"`, `"mode:hug_push"` (also walkaround, shove, stop, and ignore, which goes straight over other copper and names it in `blocked`),
 `"corner:arc45"`, `"ground_vias:on"`. `warnings` names the sizes you asked for that a rule does not allow. Check `impedance` against `target`,
-`mismatch` against `tolerance` and `apart` against `apart_limit` in the result. To stop half way, end on a point: the
+`mismatch` against `tolerance` and `apart` against `apart_limit` in the result (the unavoidable fan-in from pads to
+where the pair couples does not count as apart). To stop half way, end on a point: the
 result's `ends` say where the two tracks are, and `"from": [x, y]` at one of them carries on later, also after
 saving. A stop that cannot be reached is refused with what is in the way (`"partial": true` keeps what fits): put a
 point before it, add a via, or use another mode. When a corner turns out to be a dead end the pair goes on from
@@ -97,7 +104,7 @@ port to the same length), both nets go up to that group's longest net (or `{"net
 `amplitude` (bump height, default 4x the width, or 10x for a trombone) and `spacing` (gap between bumps, default 3x the width) are
 optional. It only adds length, keeps every bump inside clearance (and away from branches, pads, vias and the net's other copper) and refuses when there is not enough straight
 track to fit the length; then run design.check again to see `matched: true`. A `net` with no target is brought
-up to the longest net under its MatchedLengths rule (a net class works too), else to its pair partner; `target_from: "rules"` with a `target` leaves a net already on it alone. To place
+up to the longest net under its MatchedLengths rule (a net class works too), else to its pair partner; `target_from: "rules"` with a `target` leaves a net already on it alone. When a MatchedLengths rule could not be checked (its scope cannot be evaluated, or a delay rule lacks a Dk), `unchecked_lengths` in the result of the tuning commands names it with the reason and what to do next; a scope CopperCraft cannot evaluate does not say which nets it holds, so the note says the rule could not be checked rather than guessing whether the net in hand is in it. To place
 the bumps yourself, give a track: `{"item": 42, "from": [x, y], "to": [x, y], "side": "left"}` puts them on track
 42 only, starting at `from` and growing towards `to` (both default to the track's ends); then the result's
 `short` says how much is still missing, so tune the next track (it refuses only when no bump fits there).
@@ -155,7 +162,7 @@ recomputing the report after every edit, up to 64 edits (exactly 64 is allowed w
 blocking suggestion reason, a malformed suggestion report, a failed step or needing more edits refuses the whole Fix All with nothing changed;
 on success it is one undo step and the result has `all`, `rule`/`group`, `applied` and `patterns`. The result
 names `rule` (also `group`), `kind`, `pair`, `net`, `before`, `after`, `target` and `patterns`; a refused step
-changes nothing.
+changes nothing. Cancelling a running suggestion report, apply or Fix All stops it at the next report and leaves the board as it was.
 To change a pattern already placed, use `pcb.tuning.set` (the app's tuning tool does this when you click a
 placed pattern: keys 1/2 change its miter and 3/4 its space, comma and full stop its amplitude, Space its
 corners and S toggles Single Side on a Sawtooth; click or Enter keeps the change as one undo step, Esc cancels it).
@@ -171,7 +178,7 @@ sides for `"accordion"` and `"sawtooth"` when there is room, while `"trombone"` 
 `match_to` takes the other net's length once: give it again
 when that net changes; only a target from the rules is read again. With `clip` false the bumps fill the run and `message` says how far
 from the target that is; giving a target ends them there again. A new pattern has `size` `"auto"` unless you give `amplitude` or `spacing` when creating it: with `"auto"`, leave `amplitude` and `space` out and they are worked out to reach the target (starting from amplitudes of 4x the width, 10x for a trombone, and spaces of 3x the width),
-again at each `pcb.tuning.set`. Giving `amplitude` or `space` to `pcb.tuning.set` makes the pattern `"manual"`: both values stay (the one given and the other as it was) and later target changes keep them, changing only the number of bumps. `"size": "auto"` works them out again and must not be given with `amplitude` or `space` (leave them out); `"size": "manual"` without either keeps the current size. With an `item`, new bumps get the ordinary size and may be `short`: `pcb.tuning.match_target` then fits them.
+again at each `pcb.tuning.set`. Giving `amplitude` or `space` to `pcb.tuning.set` makes the pattern `"manual"`: both values stay (the one given and the other as it was) and later target changes keep them, changing only the number of bumps. `"size": "auto"` works them out again and must not be given with `amplitude` or `space` (leave them out); `"size": "manual"` without either keeps the current size. To change the height alone, add `"keep_run": true`: the ends and the side of the bumps stay, and the length is what fits there. With an `item`, new bumps get the ordinary size and may be `short`: `pcb.tuning.match_target` then fits them.
 Rerouting the rest of the net never changes a pattern: `difference` in the list shows how far off it is, and
 `pcb.tuning.match_target {"id": 40}` fits it again. A target from the rules is read again first; the length of a net given in `match_to` is not (give it again with `pcb.tuning.set`). A pattern of `size` `"auto"` gets the size that reaches the target; a `"manual"` one keeps its amplitude and space, and gets more or fewer bumps. A change with no room is refused and changes nothing, and so is one that leaves the net short because it
 has a shorter way round beside the bumps. `pcb.tuning.delete {"id": 40}` puts the straight track
@@ -185,7 +192,7 @@ changed here, a pattern goes back into the Altium file as a pattern when it can 
 ## Nets on tracks and vias
 
 A track or via on the wrong net (or on none) moves with `pcb.set_net {"items": [{"in": "board", "board": 0, "id": 12}], "net": "GND"}`
-(`"net": null` for no net); footprint pads take their nets from the schematic instead.
-`pcb.place.via` without `net` takes the net of the copper it lands on; where it touches two or more nets it
+(`"net": null` for no net); footprint pads take their nets from the schematic instead. A teardrop goes along when all that it joins is in `items`; when only its track, via or pad is, it is removed.
+`pcb.place.via` without `net` takes the net of the copper it lands on; `diameter` and `hole` default to the preferred size of that net's RoutingVias rule (the board's rule, or 0.6 mm and 0.3 mm without one), and both must be above zero with the hole smaller than the diameter. Where it touches two or more nets it
 refuses ("the via at (5.00mm, 0.20mm) touches VIN and GND; pass \"net\" ..."), so give `"net": "GND"`, or
 `"net": ""` for a via on no net.

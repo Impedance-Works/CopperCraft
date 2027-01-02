@@ -10,8 +10,8 @@ fn part() -> Component {
         placement: Placement { at: pt(25_400_000, 25_400_000), rotation: 90.0, mirror: false },
         symbol: Symbol {
             pins: vec![
-                Pin { number: "1".into(), name: "A".into(), at: pt(-2_540_000, 0), length: 2_540_000, angle: 180.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None },
-                Pin { number: "2".into(), name: "B".into(), at: pt(2_540_000, 0), length: 2_540_000, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None },
+                Pin { number: "1".into(), name: "A".into(), at: pt(-2_540_000, 0), length: 2_540_000, angle: 180.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None },
+                Pin { number: "2".into(), name: "B".into(), at: pt(2_540_000, 0), length: 2_540_000, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None },
             ],
             shapes: vec![Shape::Rect { a: pt(-2_540_000, -1_016_000), b: pt(2_540_000, 1_016_000), width: 254_000, filled: false }],
             ..Default::default()
@@ -254,11 +254,11 @@ fn an_untouched_part_writes_back_and_only_a_changed_type_or_lock_is_refused() {
     // Moved, attributes as imported: written.
     let mut moved = part();
     moved.placement = Placement { at: moved.placement.at + pt(2_540_000, 0), ..moved.placement };
-    assert_eq!(super::super::sch::component(&mut doc, &kids, at, &was, &moved, &Ends::default()), (vec![], true));
+    assert_eq!(super::super::sch::component(&mut doc, &kids, at, &was, &moved, &mut Default::default(), &Ends::default()), (vec![], true));
     // Lock changed by the user: refused, naming what could not be written.
     let mut locked = part();
     locked.attrs.locked = true;
-    let (left, there) = super::super::sch::component(&mut doc, &kids, at, &was, &locked, &Ends::default());
+    let (left, there) = super::super::sch::component(&mut doc, &kids, at, &was, &locked, &mut Default::default(), &Ends::default());
     assert!(there && left.len() == 1 && left[0].contains("lock"), "{left:?}");
 }
 
@@ -401,6 +401,59 @@ fn a_hidden_pin_net_and_a_compile_mask_survive_a_fresh_export() {
     assert!(back.items.iter().any(|i| i.kind == mask));
 }
 
+fn hidden_pin_part(designator: &str, number: &str, name: &str, x: i64, uid: &str, electrical: PinType) -> Component {
+    let mut c = part();
+    c.designator = designator.into();
+    c.unique_id = uid.into();
+    c.placement.at = pt(x, 25_400_000);
+    let p = &mut c.symbol.pins[0];
+    (p.number, p.name, p.hidden, p.electrical) = (number.into(), name.into(), true, electrical);
+    c.symbol.pins.truncate(1);
+    c
+}
+
+fn digit_pins_project(imported: u32) -> Project {
+    let mut sheet = one_sheet(vec![
+        Kind::Component(hidden_pin_part("R1", "5", "5", 0, "AAAAAAAA", PinType::Passive)),
+        Kind::Component(hidden_pin_part("R2", "5", "5", 10_000_000, "AAAAAAAB", PinType::Passive)),
+        Kind::Component(hidden_pin_part("R3", "1", "GND", 20_000_000, "AAAAAAAC", PinType::Power)),
+        Kind::Component(hidden_pin_part("R4", "1", "GND", 30_000_000, "AAAAAAAD", PinType::Power)),
+    ]);
+    sheet.imported = imported;
+    let mut p = Project::new("scratch");
+    p.sheets.push(sheet.into());
+    p
+}
+
+#[test]
+fn digit_named_hidden_pins_do_not_join_in_a_new_altium_sheet() {
+    let project = digit_pins_project(0);
+    let sheet = &*project.sheets[0];
+    let bytes = sheet_doc(sheet, &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut Links::default(), &mut Report::default()).unwrap();
+    let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
+    let mut back = Project::new("scratch");
+    let sheet = crate::sch::sheet(&mut back, &doc, "Main.SchDoc", &mut vec![]);
+    back.sheets.push(sheet.into());
+    let net = coppercraft_connect::netlist(&back);
+    assert_eq!((net.net_of("R1", "5"), net.net_of("R2", "5")), (None, None));
+    assert_eq!(net.net_of("R3", "1"), Some("GND"));
+    assert_eq!(net.net_of("R3", "1"), net.net_of("R4", "1"));
+}
+
+#[test]
+fn an_imported_sheets_digit_named_hidden_pin_exports_as_before() {
+    let project = digit_pins_project(1);
+    let sheet = &*project.sheets[0];
+    let bytes = sheet_doc(sheet, &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut Links::default(), &mut Report::default()).unwrap();
+    let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
+    let mut back = Project::new("scratch");
+    let sheet = crate::sch::sheet(&mut back, &doc, "Main.SchDoc", &mut vec![]);
+    back.sheets.push(sheet.into());
+    let net = coppercraft_connect::netlist(&back);
+    assert_eq!(net.net_of("R1", "5"), Some("5"));
+    assert_eq!(net.net_of("R1", "5"), net.net_of("R2", "5"));
+}
+
 #[test]
 fn a_new_ports_colours_are_written() {
     let port = Port { at: pt(0, 0), name: "SIG".into(), io: PortIo::Input, width: 15_240_000, height: 2_540_000, vertical: false, text_color: Some(0x11_2233), ..Default::default() };
@@ -503,7 +556,7 @@ fn an_untouched_project_name_label_is_not_written_back() {
     let imported = Project::new("Board");
     let mut p = imported.clone();
     let sheet = crate::sch::sheet(&mut p, &doc, "Main.SchDoc", &mut vec![]);
-    assert!(matches!(&sheet.items[0].kind, Kind::Text(t) if t.text == "Board.PrjPcb"), "{:?}", sheet.items[0].kind);
+    assert!(matches!(&sheet.items[0].kind, Kind::Text(t) if t.text == "=ProjectName"), "{:?}", sheet.items[0].kind);
     let before = doc.header.records.clone();
     for name in ["Board", "Renamed"] {
         p.name = name.into();
@@ -517,7 +570,8 @@ fn an_untouched_project_name_label_is_not_written_back() {
 #[test]
 fn a_sheet_from_an_older_import_is_refused_and_nothing_written() {
     let bytes = sheet_doc(&one_sheet(vec![]), &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut Links::default(), &mut Report::default()).unwrap();
-    let dir = std::env::temp_dir().join(format!("coppercraft-old-import-{}", std::process::id()));
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     std::fs::create_dir_all(&dir).unwrap();
     let (source, out) = (dir.join("Main.SchDoc"), dir.join("out"));
     std::fs::write(&source, bytes).unwrap();
@@ -530,7 +584,6 @@ fn a_sheet_from_an_older_import_is_refused_and_nothing_written() {
     let err = crate::writeback::export(&p, &source, &out).unwrap_err().to_string();
     assert!(err.contains("import it again first"), "{err}");
     assert!(!out.exists(), "nothing was written");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

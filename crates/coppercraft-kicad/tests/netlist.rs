@@ -23,7 +23,6 @@ fn differences(cli: &Path, project: &Project, tag: &str) -> Option<String> {
         .map(|(_, pins)| pins.iter().filter(|(r, _)| !r.starts_with('#')).map(|(r, p)| format!("{r}.{p}")).collect::<BTreeSet<_>>())
         .filter(|g| g.len() > 1)
         .collect();
-    std::fs::remove_dir_all(&dir).ok();
     if ours == theirs {
         if !renamed.is_empty() {
             return Some(format!("{tag}\n  the same nets, but other names: {}\n", renamed.join(", ")));
@@ -281,7 +280,6 @@ fn sheet_pins_and_hierarchical_labels_keep_their_side_and_orientation() {
 
     let back = coppercraft_kicad::project::import_project(&files.project).unwrap().project;
     assert_eq!(groups(&back), groups(&p), "the exported sheets read back as the same nets");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -310,7 +308,6 @@ fn automatic_scope_with_ports_and_empty_sheet_symbols_writes_global_labels() {
     let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
     let top = std::fs::read_to_string(dir.join("demo.kicad_sch")).unwrap();
     let child = std::fs::read_to_string(dir.join("Child.kicad_sch")).unwrap();
-    std::fs::remove_dir_all(&dir).ok();
     assert!(files.warnings.is_empty(), "{:?}", files.warnings);
     for text in [&top, &child] {
         assert!(text.contains("(global_label \"SIG\""), "{text}");
@@ -342,7 +339,6 @@ fn flat_bus_ports_join_cross_sheet_labels_in_kicad_too() {
     let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
     let a = std::fs::read_to_string(dir.join("A.kicad_sch")).unwrap();
     let b = std::fs::read_to_string(dir.join("B.kicad_sch")).unwrap();
-    std::fs::remove_dir_all(&dir).ok();
     assert!(files.warnings.is_empty(), "{:?}", files.warnings);
     for text in [&a, &b] {
         assert!(text.contains("(global_label \"D0\""), "{text}");
@@ -389,7 +385,6 @@ fn kicad_reads_the_examples_netlists() {
         let mut s = coppercraft_engine::session();
         s.run_script(&json!(steps)).unwrap_or_else(|e| panic!("{name}: {e}"));
         wrong += &differences(&cli, &s.project, name).unwrap_or_default();
-        std::fs::remove_dir_all(&dir).ok();
     }
     assert!(wrong.is_empty(), "{wrong}");
 }
@@ -496,7 +491,6 @@ fn things_a_little_off_each_other_are_written_on_one_point() {
         assert!(!ours.is_empty(), "{tag}: nothing is joined");
         let dir = temp_dir(tag);
         let written = joined_on_sheet(&coppercraft_kicad::write_project(&p, &dir, "demo").unwrap().root_sheet);
-        std::fs::remove_dir_all(&dir).ok();
         assert_eq!(p, before, "{tag}: the project itself stays as it is");
         if ours != written {
             wrong += &format!("{tag}\n  ours:    {ours:?}\n  written: {written:?}\n");
@@ -584,7 +578,6 @@ fn kicad_reads_repeated_sheets_with_their_channel_names() {
         assert!(nl.get(net).unwrap().pins.iter().any(|x| x.designator == want.2), "{tag}: {net}");
         let dir = temp_dir(tag);
         let files = coppercraft_kicad::write_project(p, &dir, "demo").unwrap();
-        std::fs::remove_dir_all(&dir).ok();
         assert!(files.warnings.is_empty(), "{tag}: {:?}", files.warnings);
     }
     let Some(cli) = kicad_cli() else { return coppercraft_skips::skip("kicad_reads_repeated_sheets_with_their_channel_names", "kicad-cli") };
@@ -609,7 +602,6 @@ fn a_repeated_sheets_label_stays_as_drawn_in_global_scope() {
     let dir = temp_dir("repeated-label");
     let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
     let text = std::fs::read_to_string(dir.join("Ch.kicad_sch")).unwrap();
-    std::fs::remove_dir_all(&dir).ok();
     assert!(files.warnings.is_empty(), "{:?}", files.warnings);
     let root = coppercraft_kicad::sexpr::parse(&text).unwrap();
     let labels: Vec<_> = ["label", "global_label"].into_iter().flat_map(|k| root.find_all(k).map(move |n| (k, n.arg(0).unwrap_or("").to_string()))).collect();
@@ -645,7 +637,6 @@ fn a_repeated_sheet_is_one_file_with_a_reference_for_each_channel() {
     assert_eq!(refs, [["R10.1", "R10.2", "R10.3"], ["R11.1", "R11.2", "R11.3"]]);
     // Three sheets on the parent, each with a pin SIG, on pages of their own.
     let top = std::fs::read_to_string(dir.join("demo.kicad_sch")).unwrap();
-    std::fs::remove_dir_all(&dir).ok();
     for want in ["\"Amp1\"", "\"Amp2\"", "\"Amp3\"", "(page \"2\")", "(page \"3\")", "(page \"4\")", "(label \"SIG2\"", "(label \"Amp_EN\""] {
         assert!(top.contains(want), "no {want}");
     }
@@ -663,7 +654,6 @@ fn the_board_part_of_a_channel_points_at_its_own_sheet_instance() {
     let dir = temp_dir("board");
     coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
     let board = coppercraft_kicad::sexpr::parse(&std::fs::read_to_string(dir.join("demo.kicad_pcb")).unwrap()).unwrap();
-    std::fs::remove_dir_all(&dir).ok();
     let paths: Vec<&str> = board.find_all("footprint").map(|f| f.find("path").and_then(|x| x.arg(0)).expect("a path")).collect();
     // /root/sheet symbol of the channel/part for the channels, /root/part for R7.
     assert_eq!(paths.iter().map(|x| x.matches('/').count()).collect::<Vec<_>>(), [3, 3, 2], "{paths:?}");
@@ -717,7 +707,6 @@ fn kicad_reads_shared_pins_and_leaves_masked_parts_out() {
             let want = [("R1", "yes", "yes"), ("R2", "no", "no"), ("R3", "no", "yes"), ("R4", "no", "yes")].map(|(r, dnp, on)| (r.to_string(), dnp.to_string(), on.to_string()));
             assert_eq!(marks, want);
         }
-        std::fs::remove_dir_all(&dir).ok();
     }
     let Some(cli) = kicad_cli() else { return coppercraft_skips::skip("kicad_reads_shared_pins_and_leaves_masked_parts_out", "kicad-cli") };
     let wrong: String = [("shared", &shared), ("masked", &masked)].iter().filter_map(|(tag, p)| differences(&cli, p, tag)).collect();
@@ -739,7 +728,6 @@ fn a_part_marked_as_not_on_the_board_is_left_off_in_kicad_too() {
     coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
     let mut marks: Vec<(String, String)> = symbols(&dir, "demo.kicad_sch").into_iter().map(|s| (s.2[0].clone(), s.1)).collect();
     let text = std::fs::read_to_string(dir.join("demo.kicad_sch")).unwrap();
-    std::fs::remove_dir_all(&dir).ok();
     marks.sort();
     assert_eq!(marks, [("R1", "yes"), ("R2", "no"), ("R3", "no")].map(|(r, on)| (r.to_string(), on.to_string())));
     // A logo is not bought; a mechanical part is.
@@ -756,7 +744,6 @@ fn a_part_not_fitted_in_only_some_channels_is_warned_about() {
         let dir = temp_dir("fit");
         let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
         let dnp: Vec<String> = symbols(&dir, "Amp.kicad_sch").into_iter().filter(|s| s.0 == "yes").map(|s| s.2[0].clone()).collect();
-        std::fs::remove_dir_all(&dir).ok();
         (dnp, files.warnings)
     };
     // Every channel: the one symbol is Do Not Populate. One channel: KiCad's symbol cannot say it.
@@ -774,11 +761,9 @@ fn a_sheet_symbol_that_cannot_be_repeated_is_warned_about() {
     }
     let dir = temp_dir("bad");
     let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
-    std::fs::remove_dir_all(&dir).ok();
     assert!(files.warnings.iter().any(|w| w.contains("Repeat(Amp, 3, 1)") && w.contains("first channel 3 is after the last 1")), "{:?}", files.warnings);
     let dir = temp_dir("plain");
     let files = coppercraft_kicad::write_project(&flat(), &dir, "demo").unwrap();
-    std::fs::remove_dir_all(&dir).ok();
     assert!(files.warnings.is_empty(), "{:?}", files.warnings);
 }
 
@@ -931,7 +916,6 @@ fn nets_kicad_joins_or_leaves_apart_are_warned_about() {
     for (tag, p, want) in renamed() {
         let dir = temp_dir(tag);
         let said = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap().warnings;
-        std::fs::remove_dir_all(&dir).ok();
         let ok = if want.is_empty() { said.is_empty() } else { said.len() == 1 && want.iter().all(|w| said[0].contains(w)) };
         if !ok {
             wrong += &format!("{tag}: wanted {want:?}, warned {said:?}\n");
@@ -1014,7 +998,6 @@ fn harness_labels_survive_kicad_and_come_back() {
                 wrong += &format!("{tag}: ours {ours:?}\n written {written:?}\n saved {saved:?}\n");
             }
         }
-        std::fs::remove_dir_all(&dir).ok();
     }
     assert!(wrong.is_empty(), "{wrong}");
     if cli.is_none() {
@@ -1051,7 +1034,6 @@ fn a_harness_label_avoids_an_expanded_bus_member() {
         let root = coppercraft_kicad::sexpr::parse(&std::fs::read_to_string(sheet).unwrap()).unwrap();
         labels.extend(root.find_all("global_label").filter_map(|n| n.arg(0).map(str::to_string)));
     }
-    std::fs::remove_dir_all(&dir).ok();
     assert!(!labels.is_empty(), "{bus}: no harness global label was written");
     let clashes: Vec<&String> = labels.iter().filter(|l| members.contains(l)).collect();
     assert!(clashes.is_empty(), "harness labels {clashes:?} are members of bus {bus}");
@@ -1088,7 +1070,6 @@ fn a_harness_label_avoids_a_name_after_kicad_escaping() {
     assert!(labels.iter().any(|l| l == "NetR1_A{brace}slash}B"), "a literal escape word is not kept apart: {labels:?}");
     assert!(labels.iter().any(|l| l == "NetR1_A\u{e000}\u{e001}B"), "private-use characters changed: {labels:?}");
     let back = coppercraft_kicad::project::import_project(&files.project).unwrap();
-    std::fs::remove_dir_all(&dir).ok();
     assert_eq!(groups(&back.project), groups(&p), "a harness label collides with another net after KiCad escaping");
 }
 
@@ -1140,7 +1121,6 @@ fn a_harness_label_suffix_avoids_a_name_after_kicad_escaping() {
     let clashes: Vec<&String> = generated.iter().filter(|l| members.contains(*l)).collect();
     assert!(clashes.is_empty(), "harness labels {clashes:?} are members of bus {bus}");
     let back = coppercraft_kicad::project::import_project(&files.project).unwrap();
-    std::fs::remove_dir_all(&dir).ok();
     assert_eq!(groups(&back.project), groups(&p), "a harness label suffix collides with another net after KiCad escaping");
 }
 
@@ -1182,7 +1162,6 @@ fn a_harness_label_avoids_a_hierarchical_name_after_kicad_escaping() {
     assert!(labels.iter().any(|l| l == "NetR1_A{slash}B\u{e000}\u{e001}"), "harness label changed: {labels:?}");
     assert!(labels.iter().any(|l| l == "NetR1_A{brace}slash}B\u{e000}\u{e001}"), "hierarchical name changed: {labels:?}");
     let back = coppercraft_kicad::project::import_project(&files.project).unwrap();
-    std::fs::remove_dir_all(&dir).ok();
     assert_eq!(groups(&back.project), groups(&p), "a harness label collides with a hierarchical net after KiCad escaping");
 }
 
@@ -1233,7 +1212,6 @@ fn dotted_harness_signal_joins_in_compiler_and_survives_kicad_reimport() {
         let back = coppercraft_kicad::project::import_project(&files.project).unwrap();
         let reimported = groups(&back.project);
         let back_nets = coppercraft_connect::netlist(&back.project);
-        std::fs::remove_dir_all(&dir).ok();
         assert_ne!(back_nets.net_of("R3", "1"), back_nets.net_of("R4", "1"), "{back_nets:#?}");
         assert_eq!(reimported, groups(&p), "{tag}: dotted harness signal split on KiCad export: {:?}", files.warnings);
     }
@@ -1261,7 +1239,6 @@ fn harness_fields_avoid_existing_channel_and_net_names() {
             }
         }
         let back = coppercraft_kicad::project::import_project(&files.project).unwrap();
-        std::fs::remove_dir_all(&dir).ok();
         assert!(fields.iter().any(|f| f.as_str() == next), "{tag}: no {next} field in {fields:?}");
         assert!(fields.iter().all(|f| f.as_str() != base), "{tag}: {base} shadows an existing name in {fields:?}");
         assert_eq!(groups(&back.project), groups(&p), "{tag}: generated fields changed the nets: {:?}", files.warnings);
@@ -1303,7 +1280,6 @@ fn a_label_that_joins_or_names_a_net_still_does_in_kicad() {
         let dir = temp_dir(tag);
         coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
         let written = joined_on_sheet(&dir.join("A.kicad_sch"));
-        std::fs::remove_dir_all(&dir).ok();
         let ours: Groups = coppercraft_connect::netlist(&p).nets.iter().map(|n| n.pins.iter().filter(|p| p.designator != "R3" || !matches!(tag, "crossing" | "under-bus")).map(|p| format!("{}.{}", p.designator, p.pin)).collect::<BTreeSet<_>>()).filter(|g| g.len() > 1).collect();
         if ours != written {
             wrong += &format!("{tag}\n  ours:    {ours:?}\n  written: {written:?}\n");
@@ -1352,7 +1328,6 @@ fn a_design_read_from_kicad_goes_out_with_the_names_it_came_with() {
         let dir = temp_dir(tag);
         let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
         let back = coppercraft_kicad::project::import_project(&files.project).unwrap().project;
-        std::fs::remove_dir_all(&dir).ok();
         let names = coppercraft_kicad::kicad_net_names(&back);
         let twice: Vec<_> = names.iter().filter(|(ours, k)| **ours != k.replace("{slash}", "/")).collect();
         if !twice.is_empty() {
@@ -1407,7 +1382,6 @@ fn pads_on_no_net_get_the_names_kicad_gives_them() {
         let conflicts: Vec<_> = report["schematic_parity"].as_array().unwrap().iter().filter(|v| v["type"] == "net_conflict").collect();
         assert!(conflicts.is_empty(), "{conflicts:#?}");
     }
-    std::fs::remove_dir_all(&dir).ok();
     if cli.is_none() {
         coppercraft_skips::skip("pads_on_no_net_get_the_names_kicad_gives_them", "kicad-cli");
     }
@@ -1483,7 +1457,6 @@ fn board_against_kicad(cli: &Path, p: &Project, tag: &str) -> String {
     if !files.warnings.is_empty() {
         out.clear();
     }
-    std::fs::remove_dir_all(&dir).ok();
     if out.is_empty() { out } else { format!("{tag}\n{out}") }
 }
 
@@ -1545,7 +1518,6 @@ fn nets_named_twice_have_kicads_name() {
         }
         let dir = temp_dir(tag);
         let files = coppercraft_kicad::write_project(p, &dir, "demo").unwrap();
-        std::fs::remove_dir_all(&dir).ok();
         if !files.warnings.is_empty() {
             wrong += &format!("{tag}: {:?}\n", files.warnings);
         }
@@ -1609,7 +1581,6 @@ fn board_probe_nets(p: &Project, tag: &str, ys: &[i64]) -> Result<Vec<String>, S
     let dir = temp_dir(tag);
     let files = coppercraft_kicad::write_project(p, &dir, "demo").unwrap();
     let root = coppercraft_kicad::sexpr::parse(&std::fs::read_to_string(&files.boards[0]).unwrap()).unwrap();
-    std::fs::remove_dir_all(&dir).ok();
     let at = |seg: &coppercraft_kicad::sexpr::Node, which: &str| -> Option<(i64, i64)> {
         let point = seg.find(which)?;
         Some((coppercraft_kicad::sexpr::nanometres(point.arg(0)?)?, coppercraft_kicad::sexpr::nanometres(point.arg(1)?)?))
@@ -1696,4 +1667,36 @@ fn review_unnumbered_parts_nets_stay_apart() {
         }
     }
     assert!(wrong.is_empty(), "{wrong}");
+}
+
+fn hidden_digit_project(imported: u32) -> Project {
+    let mut d = Draw::new(1, "A");
+    d.hidden("R1", 100.0, 100.0, "5", sch::PinType::Power)
+        .hidden("R2", 100.0, 80.0, "5", sch::PinType::Power)
+        .hidden("R3", 100.0, 60.0, "GND", sch::PinType::Power)
+        .hidden("R4", 100.0, 40.0, "GND", sch::PinType::Power);
+    let mut p = project(vec![d]);
+    p.sheets[0].imported = imported;
+    p
+}
+
+#[test]
+fn digit_named_hidden_pins_do_not_join_in_a_new_kicad_project() {
+    let dir = temp_dir("hidden-digits-kicad");
+    let files = coppercraft_kicad::write_project(&hidden_digit_project(0), &dir, "demo").unwrap();
+    let back = coppercraft_kicad::project::import_project(&files.project).unwrap().project;
+    let net = coppercraft_connect::netlist(&back);
+    assert_ne!(net.net_of("R1", "1"), net.net_of("R2", "1"));
+    assert_eq!(net.net_of("R3", "1"), Some("GND"));
+    assert_eq!(net.net_of("R3", "1"), net.net_of("R4", "1"));
+}
+
+#[test]
+fn an_imported_sheets_digit_named_hidden_pin_exports_as_before() {
+    let dir = temp_dir("imported-digits-kicad");
+    let files = coppercraft_kicad::write_project(&hidden_digit_project(1), &dir, "demo").unwrap();
+    let back = coppercraft_kicad::project::import_project(&files.project).unwrap().project;
+    let net = coppercraft_connect::netlist(&back);
+    assert_eq!(net.net_of("R1", "1"), Some("5"));
+    assert_eq!(net.net_of("R1", "1"), net.net_of("R2", "1"));
 }

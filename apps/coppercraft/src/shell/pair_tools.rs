@@ -56,7 +56,8 @@ impl Shell {
             Some(z) => format!(", {z} ohm differential (the profile does not solve on this layer: check the stackup in Layer Stack Manager)"),
             None => String::new(),
         };
-        Some(format!("{name}: {} tracks, {} gap{target}", super::panels::len_text(r.width, true), super::panels::len_text(r.gap, true)))
+        let mm = self.units_mm;
+        Some(format!("{name}: {} tracks, {} gap{target}", super::panels::len_text(r.width, mm), super::panels::len_text(r.gap, mm)))
     }
 
     /// Start a pair tool from a menu or key. False for any other command.

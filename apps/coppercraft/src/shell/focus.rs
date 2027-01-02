@@ -127,6 +127,31 @@ pub(super) mod tests {
             serde_json::to_string(&self.s.session.project.sheets[0]).unwrap().matches(text).count()
         }
 
+        /// Where a point of the active drawing is on screen.
+        fn at(&self, p: coppercraft_model::geom::Point) -> Pos2 {
+            let doc = &self.s.docs[self.s.active];
+            let (canvas, _) = doc.drawn.expect("the drawing has been drawn");
+            doc.to_screen(canvas, pos2(p.x as f32 / crate::view::NM_PER_MIL, p.y as f32 / crate::view::NM_PER_MIL))
+        }
+
+        /// Drag the pointer from one screen place to another and wait for the edit.
+        fn drag(&mut self, from: Pos2, to: Pos2) {
+            self.frame(vec![Event::PointerMoved(from)]);
+            self.button(from, true);
+            for t in [0.25, 0.5, 0.75] {
+                self.frame(vec![Event::PointerMoved(from + (to - from) * t)]);
+            }
+            self.button(to, false);
+            self.time += 1.0;
+            self.frame(vec![]);
+            let start = std::time::Instant::now();
+            while self.s.job_running() && start.elapsed().as_secs() < 10 {
+                self.frame(vec![]);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            self.frame(vec![]);
+        }
+
         /// P,W starts a wire or a track: the keyboard is the drawing's.
         fn assert_shortcuts_work(&mut self, how: &str) {
             let before = serde_json::to_string(&self.s.session.project.sheets[0]).unwrap();
@@ -171,15 +196,26 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn enter_and_esc_finish_an_edit_and_give_the_keyboard_back() {
+    fn enter_keeps_an_edit_esc_drops_it_and_both_give_the_keyboard_back() {
         for key in [Key::Enter, Key::Escape] {
             let mut r = Rig::new(DocKind::Schematic);
             r.select(0);
             r.edit("QZX");
             r.press(key);
-            assert!(key != Key::Enter || r.count("QZX") == 1, "Enter keeps the edit");
+            assert_eq!(r.count("QZX"), usize::from(key == Key::Enter), "{}", key.name());
             r.assert_shortcuts_work(key.name());
         }
+    }
+
+    #[test]
+    fn one_esc_in_a_field_drops_the_text_and_keeps_the_selection() {
+        let mut r = Rig::new(DocKind::Schematic);
+        let id = r.select(0);
+        r.edit("QZX");
+        r.press(Key::Escape);
+        assert_eq!(r.count("QZX"), 0);
+        assert_eq!(r.s.session.selection, [Sel::Sheet { sheet: 0, id }]);
+        assert!(!r.ctx.egui_wants_keyboard_input());
     }
 
     #[test]
@@ -246,6 +282,84 @@ pub(super) mod tests {
             assert_eq!(r.s.dock_tab[1].as_deref(), Some("view.panel.components"));
         }
         assert!(!r.ctx.egui_wants_keyboard_input());
+    }
+
+    fn select_wire(r: &mut Rig, id: Option<u64>) {
+        let items: Vec<Sel> = id.map(|id| Sel::Sheet { sheet: 0, id }).into_iter().collect();
+        r.s.session.run("edit.select", json!({"items": items})).unwrap();
+        for _ in 0..3 {
+            r.frame(vec![]);
+        }
+    }
+
+    /// A sheet with two parts joined by a three-part wire: pin to 20 mm above, across, down to pin.
+    fn rig_with_hooked_wire() -> (Rig, u64, [coppercraft_model::geom::Point; 4]) {
+        use coppercraft_engine::sch_snap;
+        use coppercraft_model::geom::pt;
+        use coppercraft_model::sch;
+        let mut r = Rig::new(DocKind::Schematic);
+        r.s.session.run("sch.tools.annotate", json!({})).unwrap();
+        let mut parts: Vec<sch::Component> = r.s.session.project.sheets[0].items.iter().filter_map(|i| match &i.kind {
+            sch::Kind::Component(c) => Some(c.clone()),
+            _ => None,
+        }).collect();
+        parts.sort_by_key(|c| c.placement.at.x);
+        let a = sch_snap::pin_ends(&parts[0]).nth(1).expect("R1 pin 2");
+        let b = sch_snap::pin_ends(&parts[1]).nth(0).expect("R2 pin 1");
+        let up = pt(0, 20_000_000);
+        let points = [a, a + up, b + up, b];
+        let id = r.s.session.run("sch.place.wire", json!({"sheet": 0, "points": points.map(|p| [p.x, p.y])})).unwrap()["id"].as_u64().unwrap();
+        r.s.dispatch("view.zoom_fit");
+        for _ in 0..3 {
+            r.frame(vec![]);
+        }
+        (r, id, points)
+    }
+
+    /// Dragging a segment of an unselected wire keeps its ends on the pins, as it does when the
+    /// wire is selected first, for every segment of the wire.
+    #[test]
+    fn dragging_an_unselected_wire_segment_stays_on_its_pins_like_a_selected_one() {
+        use coppercraft_model::geom::{Point, pt};
+        use coppercraft_model::sch;
+        let g = 2_540_000;
+        let (mut r, wire, pts) = rig_with_hooked_wire();
+        let before = coppercraft_connect::netlist(&r.s.session.project);
+        let wire_of = |project: &coppercraft_model::Project| project.sheets[0].items.iter().find_map(|i| match &i.kind {
+            sch::Kind::Wire { points, .. } if i.id.0 == wire => Some(points.clone()),
+            _ => None,
+        }).expect("the wire");
+        // A plain click selects the wire and moves nothing.
+        let was = r.s.session.project.clone();
+        let mid = pt((pts[1].x + pts[2].x) / 2, (pts[1].y + pts[2].y) / 2);
+        r.click(r.at(mid));
+        assert_eq!(r.s.session.selection, [Sel::Sheet { sheet: 0, id: wire }]);
+        assert_eq!(r.s.session.project, was);
+        for seg in 0..3 {
+            let (a, b) = (pts[seg], pts[seg + 1]);
+            let start = pt((a.x + b.x) / 2, (a.y + b.y) / 2);
+            let by = if a.x == b.x { pt(2 * g, 0) } else { pt(0, 2 * g) };
+            let dragged = |r: &mut Rig, selected: bool| -> (coppercraft_model::Project, Vec<Point>) {
+                select_wire(r, selected.then_some(wire));
+                let (from, to) = (r.at(start), r.at(start + by));
+                r.drag(from, to);
+                let points = wire_of(&r.s.session.project);
+                (r.s.session.project.clone(), points)
+            };
+            let ends = |points: &[Point]| (points[0], *points.last().unwrap());
+            let (unselected, unselected_pts) = dragged(&mut r, false);
+            assert_eq!(ends(&unselected_pts), (pts[0], pts[3]), "segment {seg}: ends stay on pins");
+            assert_eq!(coppercraft_connect::netlist(&unselected), before, "segment {seg}: netlist is the same");
+            r.s.session.undo();
+            r.frame(vec![]);
+            let (selected, selected_pts) = dragged(&mut r, true);
+            assert_eq!(unselected_pts, selected_pts, "segment {seg}: same points as when selected first");
+            assert_eq!(unselected, selected, "segment {seg}: same design as when selected first");
+            assert_eq!(ends(&selected_pts), (pts[0], pts[3]), "segment {seg}: selected still on pins");
+            r.s.session.undo();
+            r.frame(vec![]);
+            assert_eq!(coppercraft_connect::netlist(&r.s.session.project), before, "segment {seg}: undo puts it back");
+        }
     }
 
     #[test]

@@ -20,12 +20,13 @@ pub use runs::{NoRoom, RouteDirection, Run, RunSelector, select_run, select_run_
 pub use shape::{Corners, Path, Piece};
 
 use crate::index::{Index, Ob};
-use clear::{Planned, apart, bumps_of, clear};
+use clear::{ALLOWED, Planned, apart, bumps_of, clear};
 use coppercraft_drc::net_length;
 use coppercraft_drc::world::{Shape, distance};
 use coppercraft_geom::{Coord, Point, Rect, pt};
 use coppercraft_model::Id;
 use coppercraft_model::pcb::{self, Board, NetId};
+use coppercraft_model::rules::ObjectKind;
 use coppercraft_model::tuning::TuningCorners;
 use serde::Serialize;
 use shape::{Bend, Bumps, CHORD, Frame, Pattern, Place, corner_ways, length, solve};
@@ -334,7 +335,11 @@ fn along(board: &Board, ix: &Index, (s, net): (&Seg, NetId), partner: Option<(&S
     let margin = u.max(if style == Style::Trombone { u } else { amp }) + w + d / 2.0;
     let ((lo, hi), taken) = stretch(board, ix, s, net, partner, (lo, hi), local(al.from).0);
     let why = taken.first().map_or(String::new(), |j| format!(" (on track {}, {})", al.track.0, j.what));
-    let short = || format!("track {} is too short for bumps {} apart (pick a longer track, or lower the gap){why}", al.track.0, mm(u));
+    let short = || match partner {
+        // This track alone would do: what is short is the other half beside it.
+        Some((q, qn)) if l - 2.0 * margin >= u => format!("{} runs straight beside track {} for only {} (track {}), too short for bumps {} apart (pick a track where both run straight, or lower the gap){why}", board.net_name(qn).unwrap_or("the other half"), al.track.0, mm(q.a.distance(q.b)), q.id.0, mm(u)),
+        _ => format!("track {} is too short for bumps {} apart (pick a longer track, or lower the gap){why}", al.track.0, mm(u)),
+    };
     if hi - lo - 2.0 * margin < u {
         return Err(short());
     }
@@ -502,7 +507,7 @@ fn attempt(board: &Board, ix: &Index, net: NetId, opts: &TuneOptions, form: &Pat
     let segs = segs(board, ix, net);
     if let Some(al) = opts.along {
         let s = segs.iter().find(|s| s.id == al.track).ok_or_else(|| format!("item {} is not a straight track of {name} (click a track of the net)", al.track.0))?;
-        let (k, paths) = along(board, ix, (s, net), None, need, (opts, form), al)?;
+        let (k, paths) = along(board, ix, (s, net), None, need, (opts, form), al).map_err(|why| crowded(board, ix, net, std::slice::from_ref(s)).unwrap_or(why))?;
         for (_, p) in paths {
             gained_into(&mut out, s, p, k);
         }
@@ -541,6 +546,14 @@ fn attempt(board: &Board, ix: &Index, net: NetId, opts: &TuneOptions, form: &Pat
             }
         }
     }
+    // Where every stretch that could take a bump is too close to the pair partner, that is why.
+    let takes = |s: &&Seg| {
+        let p = Pattern { both: form.both(opts.style), ..Pattern::new(opts, s.width as f64, 0.0) };
+        s.a.distance(s.b) - 2.0 * (p.u.max(p.amp) + s.width as f64) >= p.u
+    };
+    if let Some(why) = crowded(board, ix, net, parts.iter().filter(takes)) {
+        return Err(Short { why, have: Some(most) });
+    }
     if room {
         return Err(Short { why: format!("the meanders on {name} would break a clearance rule (give a smaller amplitude)"), have: Some(0.0) });
     }
@@ -552,6 +565,28 @@ fn attempt(board: &Board, ix: &Index, net: NetId, opts: &TuneOptions, form: &Pat
         joint.unwrap_or_default()
     );
     Err(Short { why, have: Some(most) })
+}
+
+/// That every one of `stretches` of `net` runs closer to its differential pair partner than the
+/// clearance rule allows, with both distances of the first.
+fn crowded<'a>(board: &Board, ix: &Index, net: NetId, stretches: impl IntoIterator<Item = &'a Seg>) -> Option<String> {
+    let pair = coppercraft_drc::diff_pairs(board).into_iter().find(|p| p.pos == net || p.neg == net)?;
+    let mate = if pair.pos == net { pair.neg } else { pair.pos };
+    let info = |n, l| ix.world.info(board, ObjectKind::Track, Some(n), Some(l), None);
+    let capsule = |s: &Seg| Shape::capsule(s.a, s.b, s.width);
+    let theirs = segs(board, ix, mate);
+    let mut first = None;
+    for a in stretches {
+        let near = theirs.iter().filter(|b| b.layer == a.layer).find_map(|b| {
+            let (have, want) = (distance(&capsule(a), &capsule(b)).0, ix.world.clearance(&info(net, a.layer), &info(mate, b.layer)) as f64);
+            (have + (ALLOWED as f64) < want).then_some((have, want))
+        })?;
+        first.get_or_insert(near);
+    }
+    let (have, want) = first?;
+    let name = |n| board.net_name(n).unwrap_or("?");
+    let mm = |v: f64| format!("{:.4}mm", v / 1e6);
+    Some(format!("{} runs {} from {}, its pair partner, and the clearance rule asks for {}: move the two further apart first", name(net), mm(have), name(mate), mm(want)))
 }
 
 /// Bumps on one stretch of track.
@@ -824,6 +859,16 @@ mod tests {
         assert!((t[0].after - mm(22.0)).abs() < 1000, "{}", t[0].after);
         let e = tune_pair(&b, NetId(0), NetId(1), &TuneOptions { target: mm(20.0), ..opts.clone() }).unwrap_err();
         assert!(e.contains("skew tuning"), "{e}");
+    }
+
+    #[test]
+    fn pair_tuning_blames_the_partner_when_it_is_the_one_in_short_pieces() {
+        let mut b = board();
+        b.items.pop();
+        track(&mut b, 2, 1, pt(mm(9.0), mm(0.4)), pt(mm(9.8), mm(0.4)));
+        let opts = TuneOptions { target: mm(22.0), along: Some(Along { track: Id(1), from: pt(mm(3.0), 0), to: pt(mm(17.0), 0), side: None }), ..Default::default() };
+        let e = tune_pair(&b, NetId(0), NetId(1), &opts).unwrap_err();
+        assert!(e.starts_with("D- runs straight beside track 1 for only 0.800mm (track 2)"), "{e}");
     }
 
     /// The path joins up from end to end, turns smoothly at every arc, and as points near it.

@@ -282,4 +282,148 @@ mod tests {
         super::silk::clear_crowded(&mut s.project.boards[0], &[id]);
         assert!(!crowded(&s, "R1"));
     }
+
+    #[test]
+    fn a_dragged_designator_on_a_far_mask_opening_is_set_clear() {
+        let mm = coppercraft_model::geom::mm;
+        let mut s = apart();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["40mm", "25mm"]})).unwrap();
+        s.run("pcb.component.place", json!({"board": 0, "designator": "R2", "at": ["35mm", "10mm"]})).unwrap();
+        let pad = s.run("pcb.place.pad", json!({"board": 0, "at": ["25mm", "15mm"], "size": ["1mm", "1mm"]})).unwrap()["id"].as_u64().unwrap();
+        s.run("pcb.items.set", json!({"items": [{"in": "board", "board": 0, "id": pad}], "mask_expansion": "5mm"})).unwrap();
+        assert!(!crowded(&s, "R1") && !crowded(&s, "R2"));
+        let before = label(&s, "R1");
+        let from = s.project.boards[0].components.iter().find(|c| c.designator == "R1").unwrap().placement.xf().apply(before.0);
+        drag_part(&mut s, "R1", mm(25.0) - from.x, mm(9.0) - from.y);
+        assert!(!crowded(&s, "R1"), "{:?}", super::silk::crowded(&s.project.boards[0]));
+        assert_ne!(label(&s, "R1"), before);
+    }
+
+    #[test]
+    fn update_pcb_clears_a_new_parts_crowded_designator_and_preview_leaves_it_alone() {
+        use coppercraft_model::pcb::Kind;
+        let mut s = crate::session();
+        let mut p = s.library.get("RES-0603").unwrap().clone();
+        p.id = "CROWDED".into();
+        for i in &mut p.footprint.items {
+            if let Kind::Text(t) = &mut i.kind {
+                t.at = coppercraft_model::geom::pt(0, 0);
+            }
+        }
+        s.library.parts.push(p);
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "CROWDED", "at": ["600mil", "2100mil"], "designator": "R1"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["30mm", "20mm"]})).unwrap();
+        let before = s.project.clone();
+        let steps = s.history().0.len();
+        let preview = s.run("pcb.update_from_schematic", json!({"preview": true})).unwrap();
+        assert!(preview["changes"].as_array().unwrap().iter().any(|c| c["kind"] == "add_component" && c["object"] == "R1"), "{preview}");
+        assert!(s.project == before && s.history().0.len() == steps, "preview changes nothing");
+        let bad = s.run("pcb.update_from_schematic", json!({"leave_out": ["not_a_change"]})).unwrap_err().to_string();
+        assert!(bad.contains("not_a_change"), "{bad}");
+        assert!(s.project == before && s.history().0.len() == steps, "a refused update changes nothing");
+        let r = s.run("pcb.update_from_schematic", json!({})).unwrap();
+        assert_eq!(r["added"], json!(["R1"]), "{r}");
+        assert!(!crowded(&s, "R1"), "{:?}", super::silk::crowded(&s.project.boards[0]));
+        let t = label(&s, "R1");
+        assert_ne!(t.0, coppercraft_model::geom::pt(0, 0), "the designator was moved off its pads");
+        s.undo();
+        assert!(s.project.boards[0].components.is_empty(), "undo removes the new part");
+        s.redo();
+        assert_eq!(label(&s, "R1"), t, "redo puts the cleared designator back");
+    }
+
+    #[test]
+    fn update_pcb_leaves_an_existing_crowded_designator_where_it_is() {
+        let mm = coppercraft_model::geom::mm;
+        let mut s = two_parts();
+        set_label(&mut s, "R1", coppercraft_model::geom::pt(mm(-0.5), mm(1.8)));
+        assert!(crowded(&s, "R1"));
+        let before = label(&s, "R1");
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "2100mil"], "designator": "R3"})).unwrap();
+        let r = s.run("pcb.update_from_schematic", json!({})).unwrap();
+        assert_eq!(r["added"], json!(["R3"]), "{r}");
+        assert_eq!(label(&s, "R1"), before);
+        assert!(crowded(&s, "R1"));
+    }
+
+    #[test]
+    fn a_turned_and_mirrored_part_keeps_its_designators_reading_and_size_clear() {
+        let mut s = apart();
+        s.run("pcb.component.place", json!({"board": 0, "designator": "R2", "at": ["20mm", "10mm"], "bottom": true})).unwrap();
+        s.run("pcb.component.place", json!({"board": 0, "designator": "R1", "at": ["10mm", "10mm"], "rotation": 90, "bottom": true})).unwrap();
+        assert!(!crowded(&s, "R1") && !crowded(&s, "R2"));
+        let before = label(&s, "R1");
+        let (dx, dy) = onto(&s, "R1", "R2");
+        drag_part(&mut s, "R1", dx, dy);
+        assert!(!crowded(&s, "R1"), "{:?}", super::silk::crowded(&s.project.boards[0]));
+        let after = label(&s, "R1");
+        assert_ne!(after.0, before.0, "the label moved relative to its part");
+        assert_eq!((after.1, after.2), (before.1, before.2), "size and reading direction stay");
+        s.undo();
+        assert_eq!(label(&s, "R1"), before);
+    }
+
+    #[test]
+    fn a_drag_preview_sets_the_designator_clear_without_changing_the_session() {
+        let mut s = apart();
+        let before = label(&s, "R1");
+        let project = s.project.clone();
+        let id = s.project.boards[0].components.iter().find(|c| c.designator == "R1").unwrap().id.0;
+        let (dx, dy) = onto(&s, "R1", "R2");
+        let params = json!({"items": [{"in": "board", "board": 0, "id": id}], "dx": dx, "dy": dy});
+        let (during, _) = s.preview_with_result("pcb.drag", params.clone()).unwrap();
+        assert!(!super::silk::crowded(&during.boards[0]).iter().any(|v| v["designator"] == "R1"));
+        assert!(s.project == project && label(&s, "R1") == before, "cancel leaves the design as it was");
+        s.run("pcb.drag", params).unwrap();
+        let after = label(&s, "R1");
+        assert!(!crowded(&s, "R1") && after != before);
+        s.undo();
+        assert_eq!(label(&s, "R1"), before);
+        s.redo();
+        assert_eq!(label(&s, "R1"), after);
+    }
+
+    #[test]
+    fn a_part_dragged_from_the_selection_sets_its_designator_clear() {
+        let mut s = apart();
+        let id = s.project.boards[0].components.iter().find(|c| c.designator == "R1").unwrap().id.0;
+        s.run("edit.select", json!({"items": [{"in": "board", "board": 0, "id": id}]})).unwrap();
+        let before = label(&s, "R1");
+        let (dx, dy) = onto(&s, "R1", "R2");
+        s.run("pcb.drag", json!({"dx": dx, "dy": dy})).unwrap();
+        assert!(!crowded(&s, "R1"), "{:?}", super::silk::crowded(&s.project.boards[0]));
+        assert_ne!(label(&s, "R1"), before);
+    }
+
+    #[test]
+    fn a_drag_with_no_items_or_a_missing_item_changes_nothing() {
+        let mut s = apart();
+        let before = s.project.clone();
+        let steps = s.history().0.len();
+        let bad = s.run("pcb.drag", json!({"items": [], "dx": 0, "dy": 0})).unwrap_err().to_string();
+        assert!(bad.contains("nothing selected"), "{bad}");
+        assert!(s.project == before && s.history().0.len() == steps, "nothing changed");
+        let bad = s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": 9_999_999}], "dx": 100, "dy": 0})).unwrap_err().to_string();
+        assert!(bad.contains("9999999"), "{bad}");
+        assert!(s.project == before && s.history().0.len() == steps, "nothing changed");
+    }
+
+    #[test]
+    fn a_clear_or_locked_designator_is_left_alone() {
+        let mm = coppercraft_model::geom::mm;
+        let mut s = apart();
+        let id = s.project.boards[0].components.iter().find(|c| c.designator == "R1").unwrap().id;
+        let before = label(&s, "R1");
+        super::silk::clear_crowded(&mut s.project.boards[0], &[id, coppercraft_model::Id(9_999_999)]);
+        assert_eq!(label(&s, "R1"), before);
+        set_label(&mut s, "R1", coppercraft_model::geom::pt(mm(-0.5), mm(-0.5)));
+        assert!(crowded(&s, "R1"));
+        s.run("pcb.lock", json!({"board": 0, "designators": ["R1"]})).unwrap();
+        let locked = label(&s, "R1");
+        super::silk::clear_crowded(&mut s.project.boards[0], &[id]);
+        assert_eq!(label(&s, "R1"), locked);
+        assert!(crowded(&s, "R1"));
+    }
 }

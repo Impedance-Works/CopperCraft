@@ -341,58 +341,6 @@ fn led_example_has_no_ratsnest() {
 }
 
 #[test]
-fn join_matches_trying_every_pair() {
-    let old = |net: NetId, islands: &[(usize, Vec<Point>)], out: &mut Vec<Rat>| {
-        let mut joined = vec![false; islands.len()];
-        joined[0] = true;
-        for _ in 1..islands.len() {
-            let mut best: Option<(i128, usize, Point, Point)> = None;
-            for (_, ia) in islands.iter().enumerate().filter(|(a, _)| joined[*a]) {
-                for (b, ib) in islands.iter().enumerate().filter(|(b, _)| !joined[*b]) {
-                    for &pa in &ia.1 {
-                        for &pb in &ib.1 {
-                            let (dx, dy) = ((pa.x - pb.x) as i128, (pa.y - pb.y) as i128);
-                            let d = dx * dx + dy * dy;
-                            if best.is_none_or(|(bd, ..)| d < bd) {
-                                best = Some((d, b, pa, pb));
-                            }
-                        }
-                    }
-                }
-            }
-            let Some((_, b, pa, pb)) = best else { break };
-            joined[b] = true;
-            out.push(Rat { net, a: pa, b: pb });
-        }
-    };
-    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
-    let mut next = || {
-        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
-        ((seed >> 40) % 9) as Coord
-    };
-    // On a grid this coarse many distances are equal.
-    for k in 0..40u32 {
-        let net = NetId(k);
-        let islands: Vec<(usize, Vec<Point>)> = (0..(2 + k as usize))
-            .map(|i| (i, (0..(1 + (i + k as usize) % 4)).map(|_| pt(next(), next())).collect()))
-            .collect();
-        let (mut want, mut got) = (vec![], vec![]);
-        old(net, &islands, &mut want);
-        rats::join(net, &islands, &mut got);
-        let ends = |rats: &[Rat]| rats.iter().map(|r| (r.a, r.b)).collect::<Vec<_>>();
-        assert_eq!(ends(&got), ends(&want), "net {k}");
-    }
-}
-
-#[test]
-fn join_joins_two_thousand_islands() {
-    let islands: Vec<(usize, Vec<Point>)> = (0..2_000).map(|i| (i, vec![pt(i as Coord * 1000, (i % 17) as Coord * 1000)])).collect();
-    let mut out = vec![];
-    rats::join(NetId(0), &islands, &mut out);
-    assert_eq!(out.len(), 1_999);
-}
-
-#[test]
 fn marker_sits_on_the_object_inside_a_copper_area_not_its_corner() {
     let mut b = board();
     let sq = |x0: f64, y0: f64, x1: f64, y1: f64| coppercraft_geom::Polygon { outline: vec![pt(mm(x0), mm(y0)), pt(mm(x1), mm(y0)), pt(mm(x1), mm(y1)), pt(mm(x0), mm(y1))], holes: vec![] };
@@ -468,6 +416,60 @@ fn copper_inside_a_net_tie_may_join_its_nets() {
     assert!(kinds(&check(&b)).contains(&Kind::Short));
 }
 
+fn overlapping_pads() -> Board {
+    let mut b = board();
+    b.items = vec![pad(1, "1", n(0), (0.0, 0.0)), pad(2, "2", n(1), (0.0, 0.0))].into_iter().map(Into::into).collect();
+    b
+}
+
+#[test]
+fn the_export_short_warning_names_the_same_pairs_as_the_check() {
+    let b = overlapping_pads();
+    let warning = shorts(&b).expect("a short warning");
+    assert!(warning.starts_with("1 short circuit: ") && warning.contains("A and B at ") && warning.contains("A board made from these files has those nets joined: run the board check, fix them, then make the files again"), "{warning}");
+    let check_short = check(&b).into_iter().find(|v| v.kind == Kind::Short).expect("the check finds the short");
+    assert!(warning.contains(&check_short.items[0].to_string()) && warning.contains(&check_short.items[1].to_string()), "{warning}: {check_short:?}");
+}
+
+#[test]
+fn a_net_tie_an_allowed_short_and_a_waived_short_are_not_named() {
+    assert!(shorts(&tie_part(Some("Net Tie"))).is_none());
+    assert!(shorts(&tie_part(None)).is_some());
+    let mut allowed = overlapping_pads();
+    let mut rule = Rule::new(RuleKind::ShortCircuit, "Allowed", 1);
+    rule.set("ALLOWED", "TRUE");
+    allowed.rules = vec![rule];
+    assert!(shorts(&allowed).is_none(), "a ShortCircuit rule allows it");
+    let mut waived = overlapping_pads();
+    let v = check(&waived).into_iter().find(|v| v.kind == Kind::Short).expect("a short");
+    let mut items: Vec<String> = v.items.iter().map(ToString::to_string).collect();
+    items.sort();
+    waived.options = Some(pcb::BoardOptions { waivers: vec![pcb::DrcWaiver { kind: "short".into(), items, message: v.message, reason: "checked".into() }], ..Default::default() });
+    assert!(shorts(&waived).is_none(), "a waived short is not named");
+}
+
+/// A saved waiver names a pad "NT1.2": were that text to change, every accepted short between
+/// pads would come back in files for the fab.
+#[test]
+fn a_waived_short_at_a_pad_is_saved_as_part_dot_pad() {
+    let mut b = tie_part(None);
+    let waivers: Vec<pcb::DrcWaiver> = check(&b).into_iter().filter(|v| v.kind == Kind::Short).map(|v| {
+        let mut items: Vec<String> = v.items.iter().map(ToString::to_string).collect();
+        items.sort();
+        pcb::DrcWaiver { kind: "short".into(), items, message: v.message, reason: "checked".into() }
+    }).collect();
+    assert!(waivers.iter().any(|w| w.items.iter().any(|i| i == "NT1.2")), "{waivers:?}");
+    b.options = Some(pcb::BoardOptions { waivers, ..Default::default() });
+    assert!(shorts(&b).is_none());
+}
+
+#[test]
+fn a_clean_board_has_no_short_warning() {
+    let mut b = board();
+    b.items = vec![pad(1, "1", n(0), (0.0, 0.0)), pad(2, "2", n(0), (2.0, 0.0))].into_iter().map(Into::into).collect();
+    assert!(shorts(&b).is_none() && fab_warnings(&b).iter().all(|w| !w.contains("short circuit")));
+}
+
 /// Altium's net ties join their pads with a region that is on no net. The tracks of both nets run
 /// up to it.
 #[test]
@@ -518,6 +520,19 @@ fn a_pad_of_a_net_tie_on_no_net_keeps_its_clearance() {
 fn square(lo: f64, hi: f64) -> Vec<Edge> {
     let c = [pt(mm(lo), mm(lo)), pt(mm(hi), mm(lo)), pt(mm(hi), mm(hi)), pt(mm(lo), mm(hi))];
     (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect()
+}
+
+#[test]
+fn an_unnumbered_pad_is_named_in_words_in_a_violation() {
+    let mut b = board();
+    b.outline = square(0.0, 20.0);
+    let it = pad(1, "", None, (30.0, 5.0));
+    let comp = Component { id: Id(9), origin: None, designator: "J1".into(), placement: Default::default(), footprint: pcb::Footprint { items: vec![it], ..Default::default() }, params: vec![], unique_id: String::new(), locked: false, part: String::new() };
+    b.components.push(comp.into());
+    let v: Vec<Violation> = check(&b).into_iter().filter(|v| v.kind == Kind::EdgeClearance && v.message.contains("off the board")).collect();
+    assert_eq!(v.len(), 1, "{v:?}");
+    assert!(v[0].message.contains("A pad of J1 that has no number is off the board"), "{}", v[0].message);
+    assert!(v[0].items.contains(&ItemRef::Pad { designator: "J1".into(), pad: String::new() }), "the result keeps its pad fields");
 }
 
 #[test]

@@ -6,7 +6,7 @@
 //! file comes back byte for byte and a moved track changes only that track's bytes.
 //!
 //! Written back: tracks, arcs, vias, pads, fills and texts (position, size, layer, net, text
-//! string), component designators, comments, descriptions and locks, component moves, rotations
+//! string), component designators, comments, descriptions, locks and parameters (see `parts`), component moves, rotations
 //! and flips (Components6 plus every record the component owns, 3D bodies and regions included),
 //! pours (net, name, order, island removal, smallest island, a moved or reshaped outline; the fill stays as Altium
 //! poured it, so the report asks for a repour), deleted primitives, deleted components with all they
@@ -31,9 +31,9 @@ use coppercraft_altium::pcb::{self as ap, Layer as AL, PcbDoc, Primitive, PropRe
 use coppercraft_connect::erc_options::{LEVEL_PREFIX, is_option};
 use coppercraft_model::flip::Flip;
 use coppercraft_model::geom::{Arc, BoardPlacement, Placement, Point, Polygon, pt};
-use coppercraft_model::pcb::{Board, COMPONENT_HEIGHT, COMPONENT_KIND, Item, Kind, Layer, NetId, Pad, PadShape, Pour, RegionKind, StackKind, VIA_REV};
+use coppercraft_model::pcb::{Board, COMPONENT_HEIGHT, Item, Kind, Layer, NetId, Pad, PadShape, Pour, RegionKind, StackKind, VIA_REV};
 use coppercraft_model::sch::Sheet;
-use coppercraft_model::{Origin, Project, Shared};
+use coppercraft_model::{Id, Origin, Project, Shared};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -42,10 +42,12 @@ mod connect;
 mod copper;
 mod ends;
 mod fonts;
+mod net;
 mod nets;
 mod new;
 mod older;
 mod outline;
+mod part_edits;
 mod part_texts;
 mod parts;
 mod planes;
@@ -54,7 +56,9 @@ mod sch;
 mod settings;
 mod setup;
 mod shapes;
+mod shown;
 mod stack_v8;
+mod stacking;
 mod tunings;
 mod fields;
 mod carry;
@@ -63,7 +67,9 @@ mod adding;
 mod removing;
 
 pub use planes::NewPlanes;
-pub use new::{Models, export_library, export_new, export_new_unless, export_new_with, render_library, render_new, render_new_with, there_and_back};
+pub use stacking::Cover;
+pub use part_edits::{IN_FILE, is_replaced};
+pub use new::{Models, export_library, export_new, export_new_unless, export_new_with, render_library, render_new, render_new_with, render_new_with_files, there_and_back};
 use fields::{bars, corner, fields, fmt_float, fmt_mil, other_fields_differ, param, put, put_component, put_component_props, same_on_every_layer, set_bool, set_net, set_text_string, shape_code, special_text, true_type};
 use carry::{carry, copper_keepouts, move_keepout, turn, v7_name};
 use carry::footprint_layer;
@@ -71,6 +77,8 @@ use pour_records::{VERTEX_KEYS, add_pour, as_written, blind_in_bottom_part, corn
 use adding::add_new;
 use removing::{close_up, delete, mid_ids, put_pad_flags, remove_at, removed_pads, warn_full_pads, write_pad_flags};
 pub(crate) use removing::object_id;
+pub(crate) use sch::owned_elsewhere;
+pub(crate) use shapes::without_copy;
 
 /// Whether schematic part `c` has no comment of its own to write, but a value to show as one.
 fn needs_comment(c: &coppercraft_model::sch::Component) -> bool {
@@ -92,6 +100,10 @@ pub struct Report {
     pub unwritten: Vec<Unwritten>,
     /// The boards written new with internal planes, whose copper Altium makes by rules of its own.
     pub planes: Vec<NewPlanes>,
+    /// The objects of the document being written that a warning says are left out.
+    left: BTreeSet<Id>,
+    /// What the design has and no file would, with nothing in `warnings` about it.
+    missing: Vec<String>,
 }
 
 /// An edit that was not written.
@@ -104,6 +116,11 @@ pub struct Unwritten {
 }
 
 impl Report {
+    /// Refuse the export when something would go missing without a word.
+    fn whole(&self) -> Result<(), Error> {
+        crate::pcb::some_of(&self.missing).map_or(Ok(()), |(_, names)| Err(Error::Missing(names)))
+    }
+
     /// Record edits to `part` of `file` that were not written, as (object, what), with one warning.
     fn lost(&mut self, file: &str, part: &str, edits: Vec<(String, String)>) {
         if edits.is_empty() {
@@ -217,6 +234,7 @@ pub fn render_with(project: &Project, parts: &[coppercraft_parts::Part], source:
     let mut changed_params = vec![];
     // The variants as the .PrjPcb has them.
     let mut file_variants = None;
+    let mut said = BTreeSet::new();
     // The .PrjPcb with the net options and the check levels written into it.
     let mut project_file = None;
     let mut outside = Vec::new();
@@ -240,10 +258,11 @@ pub fn render_with(project: &Project, parts: &[coppercraft_parts::Part], source:
             }
             let (patched, left) = erc_levels::patch(&scoped, &project.params);
             if !left.is_empty() {
-                changed_params.push(format!("{}: the .PrjPcb has its own setting for {}, and this project uses the default, so the file keeps what it had: to change it there, set the level you want with sch.erc.set_level or sch.erc.set_matrix and export again", file_name(source), left.join(", ")));
+                changed_params.push(format!("{}: the .PrjPcb has its own setting for {}, and this project uses the default, so the file keeps what it had: to have the default there too, set it in Altium under Project Options", file_name(source), left.join(", ")));
             }
             project_file = Some(patched);
             // The file names parts; the project says which they are now.
+            said = prj.named().iter().flat_map(|n| n.1.split('\\')).filter(|i| !i.is_empty()).map(str::to_string).collect();
             file_variants = Some((std::mem::take(&mut was.variants), prj.unique_ids()));
             for d in prj.documents() {
                 let slashed = d.replace('\\', "/");
@@ -331,6 +350,7 @@ pub fn render_with(project: &Project, parts: &[coppercraft_parts::Part], source:
     let whole = ext(source) == "prjpcb";
     let has: Vec<String> = if whole { names.clone() } else { project.sheets.iter().map(|s| s.file.clone()).chain(project.boards.iter().map(|b| b.file.clone())).collect() };
     let mut added = new::added::Added::new(project, &has);
+    added.said = said;
     if whole {
         report.warnings.extend(added.other_names());
     } else {
@@ -343,17 +363,24 @@ pub fn render_with(project: &Project, parts: &[coppercraft_parts::Part], source:
     }
     // The sheets as the import read them, for the part parameters it gave each board.
     let mut sheets: Vec<coppercraft_model::Shared<coppercraft_model::sch::Sheet>> = vec![];
+    let mut symbols = std::collections::HashMap::new();
     if !project.variants.is_empty() || rel.iter().any(|r| ext(r) == "pcbdoc") {
         let mut scratch = imported.clone();
         for (r, name) in rel.iter().zip(&names).filter(|(r, _)| ext(r) == "schdoc") {
             let doc = coppercraft_altium::sch::SchDoc::read(&src_dir.join(r)).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?;
-            sheets.push(crate::sheet(&mut scratch, &doc, name, &mut vec![]).into());
+            let sheet = crate::sheet(&mut scratch, &doc, name, &mut vec![]);
+            symbols.extend(crate::sch::symbol_ids(&doc, &sheet));
+            sheets.push(sheet.into());
         }
     }
     // A board part has the parameters of the sheets under the top alone, as at import.
     let mut compiled = Project { sheets: sheets.clone(), ..imported.clone() };
     compiled.params.extend(project.params.iter().filter(|p| p.name.eq_ignore_ascii_case(coppercraft_connect::top::TOP_PARAM) && coppercraft_model::param(&imported.params, &p.name).is_none()).cloned());
     let compiled = coppercraft_connect::top::only(std::borrow::Cow::Owned(compiled));
+    // And the names of parts on repeated sheets, as the import worked them out.
+    let drawn = Project { sheets: sheets.clone(), ..imported.clone() };
+    let design = coppercraft_connect::channels::parts(&drawn);
+    let channels = Channels { drawn: &drawn, symbols: &symbols, design: &design };
     if whole && !sheets.is_empty() {
         let original = Project { sheets: sheets.clone(), ..imported.clone() };
         report.warnings.extend(added.since(&original, &file_name(source)));
@@ -373,7 +400,8 @@ pub fn render_with(project: &Project, parts: &[coppercraft_parts::Part], source:
                 let mut doc = PcbDoc::from_bytes(&bytes).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?;
                 let linked = added.linked(board);
                 let board = linked.as_ref().unwrap_or(board);
-                write_board(board, &copper::Known::of(board), &compiled.sheets, Some(&project.models), &mut doc, &name, &mut report);
+                let read = AsRead { sheets: &compiled.sheets, channels: Some(&channels) };
+                write_board(board, &copper::Known::of(board), read, Some(&project.models), &mut doc, &name, &mut report);
                 coppercraft_altium::patch::pcb_doc(&doc, &bytes).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?
             }
             ("schdoc", _) => match sheet_of(project, &name).map(|k| &project.sheets[k]) {
@@ -419,6 +447,7 @@ pub fn render_with(project: &Project, parts: &[coppercraft_parts::Part], source:
     report.files = files.iter().map(|f| f.0.clone()).collect();
     let mut out = (files, report);
     new::alternates::finish(project, Some(source), parts, &mut out)?;
+    out.1.whole()?;
     Ok(out)
 }
 
@@ -568,20 +597,53 @@ impl Move {
     }
 }
 
+/// The sheets of the files, and what names the parts on the repeated ones.
+#[derive(Default, Clone, Copy)]
+struct AsRead<'a> {
+    sheets: &'a [Shared<Sheet>],
+    channels: Option<&'a Channels<'a>>,
+}
+
+impl AsRead<'_> {
+    /// Name the parts of repeated sheets on `b`, read from the file, as the import of that revision did.
+    fn name(&self, imported: u32, b: &mut Board) {
+        // An older import kept the sheet's names, and is compared with them.
+        if let Some(c) = self.channels.filter(|_| imported >= crate::pcb::CHANNEL_REV) {
+            coppercraft_connect::channels::key_board_by_path(c.drawn, c.symbols, c.design, b);
+            coppercraft_connect::channels::name_board(c.design, b);
+        }
+    }
+}
+
+struct Channels<'a> {
+    drawn: &'a Project,
+    symbols: &'a std::collections::HashMap<coppercraft_model::Id, String>,
+    design: &'a coppercraft_connect::channels::Design<'a>,
+}
+
 /// Patch `doc` so it matches `board`, recording what changed in `report`. `original` has the
 /// project's 3D models when `doc` is the file the board is from. One written from scratch gets
 /// its design rules, layer stack and 3D bodies elsewhere.
-fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], original: Option<&[coppercraft_model::Model]>, doc: &mut PcbDoc, file: &str, report: &mut Report) {
+fn write_board(board: &Board, known: &copper::Known, as_read: AsRead, original: Option<&[coppercraft_model::Model]>, doc: &mut PcbDoc, file: &str, report: &mut Report) {
     // Nothing here looks at the fill of a plane, or at a pour's hash: see [`as_written`] and
     // [`pours_to_repour`].
     let read = |doc: &PcbDoc| crate::pcb::unpoured(&mut Project::new("reference"), doc, file, &mut vec![], board.imported, board.layer_pairs.clone()).0;
     let mut reference = read(doc);
+    let design = board;
+    report.left.clear();
     // Renumber first, so what follows compares like with like.
     let plan = nets::plan(board, &reference, file);
     nets::apply(&plan, board, doc, file, report);
     reference = read(doc);
     file_orders(board, &mut reference, doc, file);
-    crate::params_from_schematic(sheets, &mut reference);
+    let adjusted = (1..crate::pcb::PART_PARAMS_REV).contains(&board.imported).then(|| {
+        let mut b = (*board).clone();
+        crate::pcb::board_specials(&mut b, &reference);
+        b
+    });
+    let board = adjusted.as_ref().unwrap_or(board);
+    crate::params_from_schematic(as_read.sheets, &mut reference);
+    as_read.name(board.imported, &mut reference);
     if board.imported < crate::pcb::LAYERS_REV {
         forget_mids(&mut reference, doc, board.imported);
     }
@@ -679,7 +741,9 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
             let i = key.1 as usize;
             let done = if stream == "Regions6" {
                 shapes::edit_region(doc, &cv, i, (it, was), pl)
-            } else if shapes::edit_keepout(doc, &cv, (stream, i), it, was, pl) {
+            } else if stream == "ShapeBasedRegions6" {
+                shapes::edit_shape_region(doc, &cv, i, (it, was), pl)
+            } else if shapes::edit_keepout(doc, &cv, (stream, i), it, was, pl, board.imported >= crate::pcb::KEEPOUT_ARC_REV) {
                 Ok(())
             } else {
                 Err("a keepout can only be on copper or on the keepout layer")
@@ -808,7 +872,7 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
     for (stream, i) in old.keys().filter(|k| !cur.contains_key(*k)) {
         let i = *i as usize;
         let owner = owner_of(doc, stream, i);
-        let ok = (STREAMS.contains(&stream.as_str()) || stream == "Regions6") && !(stream == "Texts6" && owner.is_some());
+        let ok = (STREAMS.contains(&stream.as_str()) || stream == "Regions6" || stream == "ShapeBasedRegions6") && !(stream == "Texts6" && owner.is_some());
         if owner.is_some_and(|c| lost.contains(&c) || swapped.contains(&c)) {
             continue; // With its part, below.
         }
@@ -859,7 +923,34 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
     // Where each part is in the file now: `None` for a new one.
     let place = |c: &coppercraft_model::pcb::Component| parts::index(c, file).map(|i| (i as usize - lost.range(..i as u16).count(), swapped.contains(&(i as u16))));
     let mut added_records = BTreeMap::new();
+    let had = doc.components().len();
     unflagged.extend(add_new(board, known, doc, &cv, (file, report), place, &mut added_records));
+    if original.is_some() {
+        let mut sync = vec![];
+        let mut next_new = had;
+        for c in &board.components {
+            let at = match parts::index(c, file) {
+                Some(i) => {
+                    let i = i as usize;
+                    let at = i.saturating_sub(lost.range(..i as u16).count());
+                    if at >= had { continue; }
+                    at
+                }
+                None if c.origin.is_none() => {
+                    let at = next_new;
+                    if at >= doc.components().len() { continue; }
+                    next_new += 1;
+                    at
+                }
+                None => continue,
+            };
+            let was = c.origin.as_ref().filter(|o| o.file == file && o.stream == "Components6").and_then(|o| ref_comps.get(&o.index).copied());
+            if was.is_none_or(|w| parts::stored_params(c) != parts::stored_params(w)) {
+                sync.push((at, &**c, c.origin.is_none() || board.imported >= crate::pcb::PART_PARAMS_REV));
+            }
+        }
+        parts::sync_parameters(doc, &sync, report);
+    }
     tunings::finish(board, doc, &tuning_kept, &added_records, file, report);
     warn_full_pads(board, &unflagged, unsure, file, report);
     if let Some(models) = original {
@@ -868,6 +959,10 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
         setup::write_stack(board, doc, file, report);
         setup::check_profiles(board, &reference, file, report);
     }
+    let left = std::mem::take(&mut report.left);
+    let mut now = read(doc);
+    as_read.name(board.imported, &mut now);
+    net::board(design, &now, &reference, file, known, &left, report);
 }
 
 /// The component that owns record `i` of a primitive stream.
@@ -880,6 +975,7 @@ fn owner_of(doc: &PcbDoc, stream: &str, i: usize) -> Option<u16> {
         "Fills6" => doc.fills().get(i)?.component(),
         "Texts6" => doc.texts().get(i)?.component(),
         "Regions6" => doc.regions().get(i)?.component(),
+        "ShapeBasedRegions6" => doc.shape_regions().get(i)?.component(),
         crate::mask::OPENINGS => crate::mask::opens(doc, i).and_then(|(s, k)| owner_of(doc, s, k)),
         _ => None,
     }

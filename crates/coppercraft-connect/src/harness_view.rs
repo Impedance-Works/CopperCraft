@@ -53,6 +53,15 @@ impl Evidence {
         }
     }
 
+    fn entry(&mut self, io: PortIo) {
+        match io {
+            PortIo::Input => self.input_pin = true,
+            PortIo::Output => self.source = true,
+            PortIo::Bidirectional => self.two_way = true,
+            PortIo::Unspecified | PortIo::OffSheet => {}
+        }
+    }
+
     fn flow(self) -> Flow {
         match self {
             // Something sends it here and a port says it leaves here: no telling.
@@ -96,9 +105,17 @@ pub fn connectors(sheet: &Sheet) -> HashMap<Id, Connector> {
         .collect();
     let nets = netlist(&project);
     let mut ports: HashMap<&str, Vec<PortIo>> = HashMap::new();
+    let mut entry_ios: HashMap<&str, Vec<PortIo>> = HashMap::new();
     for item in sheet_items {
         if let Kind::Port(p) = &item.kind && let Some(net) = nets.items.get(&(0, item.id)) {
             ports.entry(net).or_default().push(p.io);
+        }
+        if let Kind::SheetSymbol(s) = &item.kind {
+            for (k, e) in s.entries.iter().enumerate() {
+                if let Some((_, Some(net))) = nets.entries.get(&(0, item.id, k)) {
+                    entry_ios.entry(net).or_default().push(e.io);
+                }
+            }
         }
     }
     for net in &nets.nets {
@@ -115,6 +132,7 @@ pub fn connectors(sheet: &Sheet) -> HashMap<Id, Connector> {
             }
         }
         ports.get(net.name.as_str()).into_iter().flatten().for_each(|io| seen.port(*io));
+        entry_ios.get(net.name.as_str()).into_iter().flatten().for_each(|io| seen.entry(*io));
         for (id, k) in here.iter().filter_map(|&n| entries.get(n)) {
             if let Some(c) = out.get_mut(id) {
                 c.flows[*k] = seen.flow();
@@ -128,7 +146,7 @@ pub fn connectors(sheet: &Sheet) -> HashMap<Id, Connector> {
 fn marker(connector: Id, n: usize, at: coppercraft_model::geom::Point) -> Shared<Item> {
     let pin = Pin {
         number: "1".into(), name: String::new(), at, length: 0, angle: 0.0, electrical: PinType::Passive,
-        hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0,
+        hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, name_font: None, number_font: None,
         hidden_net: None, no_connect: false, own_name: None,
     };
     let part = Component {
@@ -149,7 +167,7 @@ fn colour_at(sheet: &Sheet, p: coppercraft_model::geom::Point) -> Option<u32> {
 mod tests {
     use super::*;
     use coppercraft_model::geom::{Point, pt};
-    use coppercraft_model::sch::{HarnessConnector, HarnessEntry, LineStyle, Port, Side};
+    use coppercraft_model::sch::{HarnessConnector, HarnessEntry, LineStyle, Port, SheetEntry, SheetSymbol, Side};
 
     fn mil(x: i64, y: i64) -> Point {
         pt(x * 25_400, y * 25_400)
@@ -213,5 +231,42 @@ mod tests {
         for (k, (pins, port, want)) in cases.iter().enumerate() {
             assert_eq!(found.flow(k), *want, "{pins:?} {port:?}");
         }
+    }
+
+    #[test]
+    fn sheet_entries_also_show_the_way_a_signal_goes() {
+        use Flow::*;
+        use PortIo as P;
+        let ios = [P::Input, P::Output, P::Bidirectional, P::Unspecified, P::OffSheet];
+        let mut sheet = Sheet::default();
+        let entries = ios.iter().enumerate().map(|(k, _)| HarnessEntry { name: format!("S{k}"), offset: mil(100 + 100 * k as i64, 0).x }).collect();
+        let c = HarnessConnector { at: mil(0, 2000), size: mil(500, 1400), type_name: "T".into(), side: Side::Left, entries, exit: None };
+        let entry_at: Vec<Point> = c.entries.iter().map(|e| entry_point(&c, e)).collect();
+        let id = add(&mut sheet, Kind::HarnessConnector(c), None);
+        let symbol = SheetSymbol {
+            at: mil(1000, 2000), size: mil(500, 600), name: "Child".into(), file: "Child.SchDoc".into(),
+            entries: ios.iter().enumerate().map(|(k, io)| SheetEntry { name: format!("E{k}"), side: Side::Left, offset: mil(100 + 100 * k as i64, 0).x, io: *io, ..Default::default() }).collect(),
+            ..Default::default()
+        };
+        for (k, at) in entry_at.iter().enumerate() {
+            let to = coppercraft_model::contact::entry_point(&symbol, &symbol.entries[k]);
+            add(&mut sheet, Kind::Wire { points: vec![*at, to], style: LineStyle::default() }, None);
+        }
+        add(&mut sheet, Kind::SheetSymbol(symbol), None);
+        let Some(found) = connectors(&sheet).remove(&id) else { unreachable!("connector missing") };
+        for (k, want) in [Out, In, Both, Unknown, Unknown].into_iter().enumerate() {
+            assert_eq!(found.flow(k), want, "entry {k}");
+        }
+    }
+
+    #[test]
+    fn a_connector_with_no_entries_or_harness_still_gives_unknown() {
+        let mut sheet = Sheet::default();
+        let c = HarnessConnector { at: mil(0, 0), size: mil(100, 100), type_name: "EMPTY".into(), side: Side::Left, entries: vec![], exit: None };
+        let id = add(&mut sheet, Kind::HarnessConnector(c), None);
+        let found = connectors(&sheet);
+        let Some(found) = found.get(&id) else { unreachable!("connector missing") };
+        assert_eq!((found.color, found.flow(0)), (None, Flow::Unknown));
+        assert!(connectors(&Sheet::default()).is_empty());
     }
 }

@@ -45,6 +45,11 @@ impl Prj {
         self.sections.iter().filter(|(n, _)| n.eq_ignore_ascii_case("Design")).find_map(|(_, kv)| get(kv, key))
     }
 
+    /// The value of `key` in the `[Annotate]` section.
+    fn annotate(&self, key: &str) -> Option<&str> {
+        self.sections.iter().filter(|(n, _)| n.eq_ignore_ascii_case("Annotate")).find_map(|(_, kv)| get(kv, key))
+    }
+
     /// Set Flat where Altium's Automatic means that and ours does not, once `p` has its sheets.
     pub fn settle_scope(&self, p: &mut Project) {
         if net_scope(p) == NetScope::Automatic && self.scope_mode().is_none_or(|m| scope_of(m).is_some()) && coppercraft_connect::ports_alone(p) {
@@ -108,13 +113,18 @@ impl Prj {
     /// The Altium unique id each variant's Variation lines give a designator, which finds the
     /// part whatever it is called now.
     pub fn unique_ids(&self) -> BTreeMap<String, String> {
-        let mut out = BTreeMap::new();
+        self.named().into_iter().collect()
+    }
+
+    /// Those of every line.
+    pub fn named(&self) -> Vec<(String, String)> {
+        let mut out = vec![];
         for (k, val) in self.sections("ProjectVariant").flatten() {
             if !k.starts_with("Variation") {
                 continue;
             }
             if let (Some(d), Some(u)) = (field(val, "Designator"), field(val, "UniqueId").filter(|u| !u.is_empty())) {
-                out.insert(d.to_string(), u.to_string());
+                out.push((d.to_string(), u.to_string()));
             }
         }
         out
@@ -145,7 +155,9 @@ impl Prj {
             p.params.retain(|q| !q.name.eq_ignore_ascii_case(name));
             p.params.insert(0, Param { name: name.into(), value: "1".into() });
         }
-        if let Some(format) = self.design(FORMAT_PARAM).map(str::trim).filter(|f| !f.is_empty() && *f != DEFAULT_FORMAT) {
+        // [Annotate] counts only where [Design] says nothing: a stated default is a format too.
+        let stated = [self.design(FORMAT_PARAM), self.annotate("PhysicalNamingFormat")].into_iter().flatten().map(str::trim).find(|f| !f.is_empty());
+        if let Some(format) = stated.filter(|f| *f != DEFAULT_FORMAT) {
             p.params.retain(|q| !q.name.eq_ignore_ascii_case(FORMAT_PARAM));
             p.params.insert(0, Param { name: FORMAT_PARAM.into(), value: format.into() });
         }
@@ -350,6 +362,22 @@ mod tests {
         assert_eq!(with_naming(usual, &read(usual)), usual);
         assert_eq!(with_naming(usual, &read(alpha)), alpha);
         assert_eq!(with_naming(alpha, &read(usual)), usual);
+    }
+
+    #[test]
+    fn an_annotate_naming_format_is_read_when_the_design_has_none() {
+        let read = |f: &[u8]| {
+            let mut p = Project::new("P");
+            Prj::parse(&String::from_utf8_lossy(f)).apply(&mut p);
+            coppercraft_model::param(&p.params, FORMAT_PARAM).map(str::to_string)
+        };
+        assert_eq!(read(b"[Annotate]\r\nPhysicalNamingFormat=$Component$ChannelAlpha\r\n").as_deref(), Some("$Component$ChannelAlpha"));
+        let usual = b"[Annotate]\r\nPhysicalNamingFormat=$Component_$RoomName\r\n";
+        assert_eq!(read(usual), None);
+        let usual_design = b"[Design]\r\nChannelDesignatorFormatString=$Component_$RoomName\r\n[Annotate]\r\nPhysicalNamingFormat=$Component$ChannelAlpha\r\n";
+        assert_eq!(read(usual_design), None);
+        let other_design = b"[Design]\r\nChannelDesignatorFormatString=$Component$ChannelAlpha\r\n[Annotate]\r\nPhysicalNamingFormat=$Component_$RoomName\r\n";
+        assert_eq!(read(other_design).as_deref(), Some("$Component$ChannelAlpha"));
     }
 
     #[test]

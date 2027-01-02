@@ -125,7 +125,7 @@ pub(super) fn same_pads(a: &pcb::Footprint, b: &pcb::Footprint) -> bool {
 /// What footprint `c` has when alternate part `alt` has another, or one of that name with other pads.
 pub(super) fn another_land(s: &Session, c: &sch::Component, alt: &Part) -> Option<String> {
     let named = c.footprints.first().map_or("", |f| f.trim());
-    if !named.is_empty() && !named.eq_ignore_ascii_case(&alt.footprint.name) {
+    if !named.is_empty() && !alt.has_footprint(named) {
         return Some(named.to_string());
     }
     land(s, c).filter(|p| !same_pads(&p.footprint, &alt.footprint)).map(|p| format!("the {} with other pads", p.footprint.name))
@@ -136,7 +136,7 @@ pub(super) fn another_land(s: &Session, c: &sch::Component, alt: &Part) -> Optio
 pub(super) fn land<'a>(s: &'a Session, c: &sch::Component) -> Option<&'a Part> {
     if chosen_id(c).is_some() { return chosen(s, c) }
     let named = c.footprints.first().map_or("", |f| f.trim());
-    s.library.get(&c.lib_ref).filter(|p| !p.symbol_only() && (named.is_empty() || p.footprint.name.eq_ignore_ascii_case(named)))
+    s.library.get(&c.lib_ref).filter(|p| !p.symbol_only() && (named.is_empty() || p.has_footprint(named)))
 }
 
 /// Has this placed component no footprint to put on a board? None was chosen for it, and its
@@ -359,6 +359,26 @@ mod tests {
         let r = s.run("pcb.update_from_schematic", json!({})).unwrap();
         assert!(pin_warnings(&r).is_empty(), "{r}");
         assert_eq!(pad_net(&s, "A4B9").as_deref(), Some("VBUS"));
+    }
+
+    #[test]
+    fn an_oversized_kicad_mod_footprint_is_refused_and_leaves_the_part_as_it_was() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-choosefp-large-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let big = dir.join("Big.kicad_mod");
+        let file = std::fs::File::create(&big).unwrap();
+        file.set_len((1u64 << 30) + 1).unwrap();
+        drop(file);
+        let mut s = crate::session();
+        s.run("part.open", json!({"part": "RES-0603", "as": "R"})).unwrap();
+        let before = s.editing[0].clone();
+        let edits = s.edits;
+        let e = s.run("part.footprint.use", json!({"part": "R", "from": &big})).unwrap_err().to_string();
+        assert!(e.contains("Big.kicad_mod") && e.contains("limit") && e.contains("import again"), "{e}");
+        assert_eq!(s.editing[0], before);
+        assert_eq!(s.edits, edits, "the refusal is not an edit to undo");
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

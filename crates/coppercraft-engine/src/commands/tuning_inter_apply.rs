@@ -13,7 +13,8 @@
 
 use super::Len;
 use super::nettools::board_ref;
-use super::tuning_apply::{At, MAX_FIX_ALL_STEPS, checked};
+use super::tuning::with_unchecked;
+use super::tuning_apply::{At, MAX_FIX_ALL_STEPS, cancelled, checked};
 use super::tuning_drc::{FaultKey, faults, kind_name, new_faults};
 use crate::{Error, Result, Session};
 use coppercraft_drc::Violation;
@@ -417,6 +418,9 @@ pub(super) fn apply(s: &mut Session, board: usize, suggestion: &Value, at: At) -
     let suggestion_value = s
         .run_within("pcb.tuning.suggest", json!({"board": board, "mode": "inter", "rule": want.rule.as_str()}))
         .map_err(|e| {
+            if cancelled(&e) {
+                return e;
+            }
             Error::Refused(format!(
                 "the inter-pair suggestion for rule {} ({}) is stale: cannot recompute pcb.tuning.suggest: {e}. The board or rules changed since it was made; ask for suggestions again (nothing was changed)",
                 want.rule,
@@ -619,7 +623,12 @@ fn fix_all_with_limit(s: &mut Session, board: usize, group: &str, max_edits: usi
         loop {
             let report = s
                 .run_within("pcb.tuning.suggest", json!({"board": board, "mode": "inter", "group": group}))
-                .map_err(|e| Error::Refused(format!("could not fix group {group}: {e} (nothing was changed)")))?;
+                .map_err(|e| {
+                    if cancelled(&e) {
+                        return e;
+                    }
+                    Error::Refused(format!("could not fix group {group}: {e} (nothing was changed)"))
+                })?;
             let Some(suggestion) = next_fixable(group, &report)?.cloned() else {
                 break;
             };
@@ -636,7 +645,9 @@ fn fix_all_with_limit(s: &mut Session, board: usize, group: &str, max_edits: usi
             patterns.extend(done.get("patterns").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64));
             applied.push(done);
         }
-        Ok(json!({
+        let b = board_ref(s, board)?;
+        let nets: Vec<NetId> = applied.iter().filter_map(|v| v["net_id"].as_u64()).map(|n| NetId(n as u32)).collect();
+        Ok(with_unchecked(json!({
             "board": board,
             "mode": "inter",
             "rule": group,
@@ -644,7 +655,7 @@ fn fix_all_with_limit(s: &mut Session, board: usize, group: &str, max_edits: usi
             "all": true,
             "applied": applied,
             "patterns": patterns,
-        }))
+        }), b, &nets))
     })();
     if result.is_err() {
         s.project = snapshot;
@@ -917,7 +928,11 @@ fn finish(s: &Session, board: usize, want: &Want, fresh: &Fresh, tuned_result: &
     } else {
         (json!([before.pos]), json!([after_pos]), before.pos, after_pos)
     };
-    Ok(json!({
+    let mut nets = vec![net_id];
+    if let Some(p) = partner_id {
+        nets.push(p);
+    }
+    Ok(with_unchecked(json!({
         "board": board,
         "mode": "inter",
         "rule": fresh.rule.clone(),
@@ -946,7 +961,7 @@ fn finish(s: &Session, board: usize, want: &Want, fresh: &Fresh, tuned_result: &
         "repoured": repoured,
         "stale_pours": stale_pours,
         "pair_skew": tuned_result.get("pair").cloned().unwrap_or(Value::Null),
-    }))
+    }), b, &nets))
 }
 
 fn mm(v: Coord) -> String {

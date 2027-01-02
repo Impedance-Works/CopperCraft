@@ -289,7 +289,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("a", Kind::Point, true, "Start of the cut line [x, y]."),
             p("b", Kind::Point, true, "End of the cut line [x, y]."),
             p("layer", Kind::Layer, false, "Layer to cut tracks on by number or name; default every layer."),
-            p("gap", Kind::Length, false, "Gap left between the cut halves, not negative and shorter than either half; default 0."),
+            p("gap", Kind::Length, false, "Gap left between the cut halves, not negative and shorter than twice the longer half (a half no longer than half the gap is removed); default 0."),
         ] }),
         "edit.paste_special" => Some(const { &[
             p("clipboard", Kind::Any, true, "Clipboard from edit.copy, or its reply with a clipboard field."),
@@ -373,7 +373,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         ] }),
         "edit.find_text" => Some(const { &[
             p("text", Kind::Text, true, "Text to find."),
-            p("in", Kind::Any, false, "List of fields to search: designators, values, net_labels, power_ports, ports or text; default all."),
+            p("in", Kind::Any, false, "List of fields to search: designators, values, net_labels, power_ports, ports or text (free text, frames and notes); default all."),
             p("case_sensitive", Kind::Yes, false, "Match case; default false."),
             p("whole_word", Kind::Yes, false, "Match whole words only; default false."),
         ] }),
@@ -381,7 +381,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("find", Kind::Text, true, "Text to find."),
             p("replace", Kind::Text, true, "Text to replace it with."),
             p("dry_run", Kind::Yes, false, "Only list what would change; default false."),
-            p("in", Kind::Any, false, "List of fields to search: designators, values, net_labels, power_ports, ports or text; default all."),
+            p("in", Kind::Any, false, "List of fields to search: designators, values, net_labels, power_ports, ports or text (free text, frames and notes); default all."),
             p("case_sensitive", Kind::Yes, false, "Match case; default false."),
             p("whole_word", Kind::Yes, false, "Match whole words only; default false."),
         ] }),

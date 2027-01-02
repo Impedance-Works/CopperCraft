@@ -63,6 +63,7 @@ impl Shell {
     /// Start pasting: the clipboard follows the cursor until a click, if it fits this editor.
     fn pe_paste_tool(&mut self, symbol: bool) {
         let want = if symbol { "symbol" } else { "footprint" };
+        let copy = self.keys.shortcut_or("edit.copy", self.context(), "Ctrl+C");
         let why = match self.keys.clip.as_ref().map(|c| c["kind"].as_str().unwrap_or("")) {
             Some(kind) if kind == want => {
                 self.pe_put_down();
@@ -71,7 +72,7 @@ impl Shell {
             }
             Some(kind @ ("symbol" | "footprint")) => format!("Paste: the clipboard holds part of a {kind}, and this is the {want}. Open the other tab to paste it"),
             Some(_) => format!("Paste: the clipboard holds objects from a sheet or a board, not a {want}"),
-            None => "Paste: nothing copied yet (select objects and press Ctrl+C)".into(),
+            None => format!("Paste: nothing copied yet (select objects and press {copy})"),
         };
         self.messages.push(why);
     }

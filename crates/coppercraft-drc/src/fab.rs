@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::keepout::{Kept, keeps_out, kept_out, net_of};
+use coppercraft_model::outline::courtyard_rings;
 use coppercraft_model::rules::values::ComponentClearance;
 use std::collections::hash_map::Entry;
 
@@ -25,7 +26,7 @@ impl Ctx<'_> {
         }
         for c in &board.components {
             let Some(yard) = courtyard(c).filter(|_| !at_edge(c)) else { continue };
-            let out: Vec<Point> = yard.iter().copied().filter(|p| !coppercraft_geom::ring_contains(&ring, *p)).collect();
+            let out: Vec<Point> = yard.iter().copied().filter(|p| !on_board(&ring, *p)).collect();
             // A notch in the outline can bite into a courtyard whose corners are all on the board.
             let notch = ring.iter().find(|p| coppercraft_geom::ring_contains(&yard, **p) && !yard.iter().any(|q| q.distance(**p) < 2.0));
             let at = match (out.first(), notch) {
@@ -65,7 +66,6 @@ impl Ctx<'_> {
         if only.is_some() {
             let _ = coppercraft_model::progress::report("Checking keepouts", 0, 0);
         }
-        let some: HashMap<Id, &[KeptOut]> = board.keepout_kinds.iter().map(|k| (k.id, &k.kinds[..])).collect();
         let mut zones: Vec<Zone> = vec![];
         let mut add = |cx: &Self, item: &Item, xf: Place, comp: Option<&Component>| {
             let (layers, geos, line) = match keeps_out(item, xf, &cx.copper) {
@@ -74,7 +74,7 @@ impl Ctx<'_> {
                 None => return,
             };
             let key = comp.map_or(ItemRef::Item(item.id), |c| ItemRef::Part { designator: c.designator.clone(), id: item.id });
-            zones.push(Zone { layers, geos, line, key, part: comp.map(|c| c.designator.clone()), net: net_of(item).and_then(|n| board.net_name(n)), only: some.get(&item.id).copied() });
+            zones.push(Zone { layers, geos, line, key, part: comp.map(|c| c.designator.clone()), net: net_of(item).and_then(|n| board.net_name(n)), only: board.kept_out(comp.map(|c| c.id), item.id) });
         };
         for item in &board.items {
             add(self, item, Place::FREE, None);
@@ -100,7 +100,7 @@ impl Ctx<'_> {
                 let info = &self.infos[o.info];
                 // A footprint's own keepout does not apply to its own copper.
                 let own = matches!((&o.key, part), (ItemRef::Pad { designator: d, .. } | ItemRef::Part { designator: d, .. }, Some(k)) if d == k);
-                if own || only.is_some_and(|kinds| !kinds.contains(&kept_out(info))) || self.ringless.contains(&o.owner) || net.is_some() && *net == info.net.as_deref() {
+                if own || !pcb::keeps_out(*only, kept_out(info)) || self.ringless.contains(&o.owner) || net.is_some() && *net == info.net.as_deref() {
                     continue;
                 }
                 let near = o.geo.bbox.inflate(reach);
@@ -155,7 +155,7 @@ impl Ctx<'_> {
             .components
             .iter()
             .flat_map(|c| {
-                let yards = if drawn { drawn_courtyards(c) } else { courtyard(c).map(|ring| (usize::from(c.placement.mirror), Geo::polygon(vec![ring]))).into_iter().collect() };
+                let yards = if drawn { drawn_courtyards(c) } else { courtyard_shape(c).map(|geo| (usize::from(c.placement.mirror), geo)).into_iter().collect() };
                 yards.into_iter().map(|(side, geo)| (side, geo, Info::part(board, c)))
             })
             .collect();
@@ -173,7 +173,7 @@ impl Ctx<'_> {
                     continue;
                 }
                 let (d, at) = distance(a, b);
-                // Courtyards were shrunk by 1 um, so touching ones are fine at a 0 gap.
+                // Courtyards have 1 um of slack, so touching ones are fine at a 0 gap.
                 if d + SLACK >= gap as f64 && d > 0.0 {
                     continue;
                 }
@@ -188,6 +188,11 @@ impl Ctx<'_> {
     }
 }
 
+/// How far `outline_ring`'s straight pieces for an arc may fall inside the true arc: the error
+/// `Arc::flatten` is allowed there, so a point on the true outline can lie this far outside the
+/// ring (nm).
+pub(crate) const ARC_FLAT: f64 = 2_000.0;
+
 /// The board outline as one ring of points (arcs flattened).
 pub(crate) fn outline_ring(board: &Board) -> Vec<Point> {
     let mut ring: Vec<Point> = vec![];
@@ -195,12 +200,21 @@ pub(crate) fn outline_ring(board: &Board) -> Vec<Point> {
         match e {
             Edge::Line { a, .. } => ring.push(*a),
             Edge::Arc { arc } => {
-                let pts = arc.flatten(2000);
+                let pts = arc.flatten(ARC_FLAT as Coord);
                 ring.extend(&pts[..pts.len().saturating_sub(1)]);
             }
         }
     }
     ring
+}
+
+/// Whether `p` is on the board: inside the flattened outline, or no further outside it than the
+/// arcs' straight pieces fall short of the true curve.
+pub(crate) fn on_board(ring: &[Point], p: Point) -> bool {
+    if ring.len() < 3 {
+        return false;
+    }
+    coppercraft_geom::ring_contains(ring, p) || ring.iter().enumerate().any(|(i, a)| coppercraft_geom::distance_to_segment(p, *a, ring[(i + 1) % ring.len()]) <= ARC_FLAT)
 }
 
 /// The footprint marks the board edge (a [`Layer::BOARD_EDGE`] line, or a "PCB Edge" note as in
@@ -211,6 +225,24 @@ pub(crate) fn at_edge(c: &Component) -> bool {
         pcb::Kind::Text(t) => t.text.to_ascii_lowercase().contains("pcb edge"),
         _ => false,
     })
+}
+
+/// A component's courtyard on the board: its closed courtyard loops (a loop inside another is a
+/// hole in it, outer loops shrink by 1 um and holes grow by 1 um, and loops that overlap count as
+/// one area), or the box round it when any courtyard line is left open.
+fn courtyard_shape(c: &Component) -> Option<Geo> {
+    let Some(rings) = courtyard_rings(&c.footprint, &Layer::is_courtyard, ARC_TOLERANCE) else {
+        return Some(Geo::polygon(vec![courtyard(c)?]));
+    };
+    let area: Vec<f64> = rings.iter().map(|r| coppercraft_geom::ring_area(r).abs()).collect();
+    let holes: Vec<bool> = rings.iter().enumerate().map(|(i, r)| {
+        let depth = rings.iter().enumerate().filter(|&(j, o)| j != i && area[j] > area[i] && r.iter().all(|p| coppercraft_geom::ring_contains(o, *p))).count();
+        depth % 2 == 1
+    }).collect();
+    let offset: Vec<Vec<Point>> = rings.iter().zip(&holes).map(|(r, &hole)| inset(r, hole)).collect();
+    let merged = coppercraft_pour::fill_rings(&offset);
+    let world = merged.into_iter().map(|r| r.into_iter().map(|p| c.placement.apply(p)).collect()).collect();
+    Some(Geo::polygon(world))
 }
 
 /// A component's courtyard in world coordinates, shrunk by 1 um so touching courtyards do not
@@ -309,6 +341,37 @@ fn inset(ring: &[Point], grow: bool) -> Vec<Point> {
         let s = if grow { -1.0 } else { 1.0 };
         pt(ring[i].x + ((u.0 + v.0) * k * s).round() as i64, ring[i].y + ((u.1 + v.1) * k * s).round() as i64)
     }).collect()
+}
+
+/// A rounded rectangle board outline about `[x0, x1]` by `[y0, y1]` with corners of radius `r`,
+/// counter-clockwise, in tests.
+#[cfg(test)]
+pub(crate) fn rounded_rect_outline(x0: Coord, y0: Coord, x1: Coord, y1: Coord, r: Coord) -> Vec<Edge> {
+    let arc = |cx, cy, start| coppercraft_geom::Arc { centre: pt(cx, cy), radius: r, start, sweep: 90.0 };
+    let arcs = [arc(x1 - r, y0 + r, 270.0), arc(x1 - r, y1 - r, 0.0), arc(x0 + r, y1 - r, 90.0), arc(x0 + r, y0 + r, 180.0)];
+    let mut out = Vec::with_capacity(8);
+    for i in 0..4 {
+        let (prev, now) = (arcs[(i + 3) % 4], arcs[i]);
+        out.push(Edge::Line { a: prev.end_point(), b: now.start_point() });
+        out.push(Edge::Arc { arc: now });
+    }
+    out
+}
+
+/// The same rounded rectangle as a body's hull, its arcs flattened to `err` nm, in tests.
+#[cfg(test)]
+pub(crate) fn rounded_rect_hull(x0: Coord, y0: Coord, x1: Coord, y1: Coord, r: Coord, err: Coord) -> Vec<Point> {
+    let mut out = vec![];
+    for e in rounded_rect_outline(x0, y0, x1, y1, r) {
+        match e {
+            Edge::Line { a, .. } => out.push(a),
+            Edge::Arc { arc } => {
+                let pts = arc.flatten(err);
+                out.extend(&pts[..pts.len().saturating_sub(1)]);
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -421,7 +484,7 @@ mod tests {
         other.rules.push(r);
         assert!(ids(&other).is_empty(), "{:?}", found(&other));
         // A keepout for vias, or on the copper's own net, lets these in.
-        b.keepout_kinds = vec![KeepOutKinds { id: Id(1), kinds: vec![KeptOut::Via] }];
+        b.keepout_kinds = vec![KeepOutKinds { id: Id(1), kinds: vec![KeptOut::Via], owner: KeepOutOwner::Board }];
         assert!(ids(&b).is_empty());
         b.keepout_kinds.clear();
         b.items[0].net = Some(NetId(0));
@@ -483,12 +546,29 @@ mod tests {
         };
         assert_eq!(inside(&b), [1, 2, 3, 4, 6, 7]);
         for (kind, ids) in [(KeptOut::Via, &[1][..]), (KeptOut::Track, &[2, 3]), (KeptOut::Copper, &[4]), (KeptOut::SmdPad, &[6]), (KeptOut::ThroughPad, &[7])] {
-            b.keepout_kinds = vec![KeepOutKinds { id: Id(5), kinds: vec![kind] }];
+            b.keepout_kinds = vec![KeepOutKinds { id: Id(5), kinds: vec![kind], owner: KeepOutOwner::Board }];
             assert_eq!(inside(&b), ids, "{kind:?}");
         }
         // What another keepout keeps out changes nothing here.
         b.keepout_kinds[0].id = Id(99);
         assert_eq!(inside(&b).len(), 6);
+        // A part's keepout can have the id of a board keepout, and another part's too: each has its own.
+        let polygon = coppercraft_geom::Polygon { outline: square(at(30.0), mm(2.0)), holes: vec![] };
+        b.components.push(part("U1", pt(0, 0), vec![Item { id: Id(5), origin: None, net: None, kind: pcb::Kind::Region { layer: top, polygon, kind: RegionKind::KeepOut } }]).into());
+        b.items.push(Item { id: Id(8), origin: None, net: None, kind: pcb::Kind::Track { layer: top, a: at(30.0), b: at(30.5), width: mm(0.2) } }.into());
+        b.keepout_kinds = vec![KeepOutKinds { id: Id(5), kinds: vec![KeptOut::Via], owner: KeepOutOwner::Board }];
+        assert_eq!(inside(&b), [1, 8]);
+        let polygon = coppercraft_geom::Polygon { outline: square(at(50.0), mm(2.0)), holes: vec![] };
+        b.components.push(part("U2", pt(0, 0), vec![Item { id: Id(5), origin: None, net: None, kind: pcb::Kind::Region { layer: top, polygon, kind: RegionKind::KeepOut } }]).into());
+        b.items.push(Item { id: Id(9), origin: None, net: None, kind: pcb::Kind::Track { layer: top, a: at(50.0), b: at(50.5), width: mm(0.2) } }.into());
+        for (k, id) in [20, 21].into_iter().enumerate() {
+            let mut c = (*b.components[k]).clone();
+            c.id = Id(id);
+            b.components[k] = c.into();
+        }
+        let entry = |owner, kind| KeepOutKinds { id: Id(5), kinds: vec![kind], owner };
+        b.keepout_kinds = vec![entry(KeepOutOwner::Component(Id(20)), KeptOut::Via), entry(KeepOutOwner::Component(Id(21)), KeptOut::Track)];
+        assert_eq!(inside(&b), [1, 2, 3, 4, 6, 7, 9], "the board's keeps everything out, U1's vias and U2's tracks");
     }
 
     #[test]
@@ -543,6 +623,150 @@ mod tests {
         assert!(kinds(&b).is_empty());
     }
 
+    /// Courtyard lines through every point, closed or open at the last end.
+    fn tracks(points: &[Point], close: bool) -> Vec<Item> {
+        let n = if close { points.len() } else { points.len() - 1 };
+        (0..n).map(|i| Item {
+            id: Id(9), origin: None, net: None,
+            kind: pcb::Kind::Track { layer: Layer::COURTYARD, a: points[i], b: points[(i + 1) % points.len()], width: 50_000 },
+        }).collect()
+    }
+
+    fn small() -> Vec<Item> {
+        tracks(&square(pt(0, 0), mm(0.5)), true)
+    }
+
+    fn with_gap(b: &mut Board, gap: &str) {
+        let mut r = Rule::new(RuleKind::ComponentClearance, "Parts", 1);
+        r.set("GAP", gap);
+        b.rules.push(r);
+    }
+
+    #[test]
+    fn courtyards_use_their_closed_loops_and_holes() {
+        let mut two = tracks(&square(pt(mm(-2.0), 0), mm(1.0)), true);
+        two.extend(tracks(&square(pt(mm(2.0), 0), mm(1.0)), true));
+        let mut b = Board { components: vec![part("U1", pt(0, 0), two.clone()), part("U2", pt(0, 0), small())].into_iter().map(Into::into).collect(), ..Default::default() };
+        with_gap(&mut b, "0mm");
+        assert!(kinds(&b).is_empty(), "in the gap: {:?}", check(&b));
+        // One loop of U2 far away and one inside U1's loop still overlaps it.
+        let mut inside = b.clone();
+        let mut u2 = tracks(&square(pt(mm(10.0), 0), mm(0.5)), true);
+        u2.extend(tracks(&square(pt(mm(-2.0), 0), mm(0.5)), true));
+        inside.components[1] = part("U2", pt(0, 0), u2).into();
+        assert_eq!(kinds(&inside), vec![Kind::ComponentClearance]);
+        b.components[1].placement.at = pt(mm(-0.5), 0);
+        assert!(kinds(&b).is_empty(), "touching a loop: {:?}", check(&b));
+        b.components[1].placement.at = pt(mm(-0.5) - 2000, 0);
+        assert_eq!(kinds(&b), vec![Kind::ComponentClearance], "2 um into a loop: {:?}", check(&b));
+        // A ring: a part in the hole is clear, one crossing the ring is not.
+        let mut ring = tracks(&square(pt(0, 0), mm(3.0)), true);
+        ring.extend(tracks(&square(pt(0, 0), mm(1.0)), true));
+        let mut b = Board { components: vec![part("U1", pt(0, 0), ring), part("U2", pt(0, 0), small())].into_iter().map(Into::into).collect(), ..Default::default() };
+        with_gap(&mut b, "0mm");
+        assert!(kinds(&b).is_empty(), "in the hole: {:?}", check(&b));
+        b.components[1].placement.at = pt(mm(3.0), 0);
+        assert_eq!(kinds(&b), vec![Kind::ComponentClearance], "crossing the ring: {:?}", check(&b));
+        // An open outline is boxed.
+        let open = tracks(&[pt(mm(-2.0), mm(-2.0)), pt(mm(2.0), mm(-2.0)), pt(mm(2.0), mm(2.0))], false);
+        let mut b = Board { components: vec![part("U1", pt(0, 0), open), part("U2", pt(mm(-1.5), mm(1.5)), small())].into_iter().map(Into::into).collect(), ..Default::default() };
+        with_gap(&mut b, "0mm");
+        assert_eq!(kinds(&b), vec![Kind::ComponentClearance], "open outline box: {:?}", check(&b));
+    }
+
+    #[test]
+    fn courtyards_follow_rotation_and_the_bottom_side() {
+        let mut two = tracks(&square(pt(mm(-2.0), 0), mm(1.0)), true);
+        two.extend(tracks(&square(pt(mm(2.0), 0), mm(1.0)), true));
+        let mut b = Board { components: vec![part("U1", pt(0, 0), two), part("U2", pt(mm(2.0), 0), small())].into_iter().map(Into::into).collect(), ..Default::default() };
+        b.components[0].placement.rotation = 90.0;
+        with_gap(&mut b, "0mm");
+        assert!(kinds(&b).is_empty(), "in the turned gap: {:?}", check(&b));
+        b.components[1].placement.at = pt(0, mm(2.0));
+        assert_eq!(kinds(&b), vec![Kind::ComponentClearance], "in a turned loop: {:?}", check(&b));
+        // A bottom part's courtyard is mirrored, and only meets other bottom parts.
+        let mut yard = tracks(&square(pt(0, mm(-3.0)), mm(1.0)), true);
+        yard.extend(tracks(&square(pt(0, mm(1.0)), mm(1.0)), true));
+        let mut b = Board { components: vec![part("U1", pt(0, 0), yard), part("U2", pt(0, mm(1.0)), small())].into_iter().map(Into::into).collect(), ..Default::default() };
+        b.components[0].placement.mirror = true;
+        b.components[1].placement.mirror = true;
+        with_gap(&mut b, "0mm");
+        assert!(kinds(&b).is_empty(), "in the mirrored gap: {:?}", check(&b));
+        b.components[1].placement.at = pt(0, mm(0.5));
+        assert!(kinds(&b).is_empty(), "touching a mirrored loop: {:?}", check(&b));
+        b.components[1].placement.at = pt(0, mm(0.5) - 2000);
+        assert_eq!(kinds(&b), vec![Kind::ComponentClearance], "2 um into a mirrored loop: {:?}", check(&b));
+        b.components[1].placement.mirror = false;
+        assert!(kinds(&b).is_empty(), "opposite side: {:?}", check(&b));
+    }
+
+    #[test]
+    fn courtyard_loops_touch_but_do_not_overlap() {
+        let square_part = |d: &str, a: Point, rotation: f64| {
+            let mut c = part(d, a, tracks(&square(pt(0, 0), mm(1.0)), true));
+            c.placement.rotation = rotation;
+            c
+        };
+        let mut b = Board { components: vec![square_part("U1", pt(0, 0), 0.0), square_part("U2", pt(mm(2.0), 0), 0.0)].into_iter().map(Into::into).collect(), ..Default::default() };
+        with_gap(&mut b, "0mm");
+        assert!(kinds(&b).is_empty(), "touching squares: {:?}", check(&b));
+        b.components[1].placement.at = pt(mm(2.0) - 2000, 0);
+        assert_eq!(kinds(&b), vec![Kind::ComponentClearance], "2 um deep: {:?}", check(&b));
+        // Two squares turned 45 degrees that meet along a slanted edge are fine; a little deeper is not.
+        let c = 1_414_214;
+        let mut b = Board { components: vec![square_part("U1", pt(0, 0), 45.0), square_part("U2", pt(c, c), 45.0)].into_iter().map(Into::into).collect(), ..Default::default() };
+        with_gap(&mut b, "0mm");
+        assert!(kinds(&b).is_empty(), "touching at a slant: {:?}", check(&b));
+        b.components[1].placement.at = pt(c - 2000, c - 2000);
+        assert_eq!(kinds(&b), vec![Kind::ComponentClearance], "2 um deep at a slant: {:?}", check(&b));
+        // A part exactly filling a hole touches it and is clear.
+        let mut ring = tracks(&square(pt(0, 0), mm(3.0)), true);
+        ring.extend(tracks(&square(pt(0, 0), mm(1.0)), true));
+        let mut b = Board { components: vec![part("U1", pt(0, 0), ring), part("U2", pt(0, 0), tracks(&square(pt(0, 0), mm(1.0)), true))].into_iter().map(Into::into).collect(), ..Default::default() };
+        with_gap(&mut b, "0mm");
+        assert!(kinds(&b).is_empty(), "filling the hole: {:?}", check(&b));
+        b.components[1].placement.at = pt(5000, 0);
+        assert_eq!(kinds(&b), vec![Kind::ComponentClearance], "pushing out of the hole: {:?}", check(&b));
+    }
+
+    #[test]
+    fn courtyard_loops_merge_and_fall_back() {
+        // Leftover open lines make the whole courtyard fall back to its box.
+        let mut mark = tracks(&square(pt(0, 0), mm(0.1)), true);
+        let open = tracks(&[pt(mm(-2.0), mm(-2.0)), pt(mm(2.0), mm(-2.0)), pt(mm(2.0), mm(2.0)), pt(mm(-2.0), mm(2.0))], false);
+        mark.extend(open);
+        let mut b = Board { components: vec![part("U1", pt(0, 0), mark), part("U2", pt(mm(1.6), 0), small())].into_iter().map(Into::into).collect(), ..Default::default() };
+        with_gap(&mut b, "0mm");
+        assert_eq!(kinds(&b), vec![Kind::ComponentClearance], "open outline box: {:?}", check(&b));
+        // The same outline drawn twice, reversed and from another corner, is still one outline.
+        let s = square(pt(0, 0), mm(2.0));
+        let mut twice = tracks(&s, true);
+        let mut rev = s;
+        rev.reverse();
+        twice.extend(tracks(&rev, true));
+        let mut b = Board { components: vec![part("U1", pt(0, 0), twice), part("U2", pt(0, 0), small())].into_iter().map(Into::into).collect(), ..Default::default() };
+        with_gap(&mut b, "0mm");
+        assert_eq!(kinds(&b), vec![Kind::ComponentClearance], "doubled outline: {:?}", check(&b));
+        // Two loops that partly overlap are one area, not a hole where they overlap.
+        let mut overlap = tracks(&square(pt(mm(-0.5), 0), mm(1.0)), true);
+        overlap.extend(tracks(&square(pt(mm(0.5), 0), mm(1.0)), true));
+        let mut b = Board { components: vec![part("U1", pt(0, 0), overlap), part("U2", pt(0, 0), tracks(&square(pt(0, 0), mm(0.25)), true))].into_iter().map(Into::into).collect(), ..Default::default() };
+        with_gap(&mut b, "0mm");
+        assert_eq!(kinds(&b), vec![Kind::ComponentClearance], "overlapping loops: {:?}", check(&b));
+    }
+
+    #[test]
+    fn a_gap_rule_measures_plain_box_courtyards_as_before() {
+        let yard = || tracks(&square(pt(0, 0), mm(1.0)), true);
+        let mut b = Board { components: vec![part("U1", pt(0, 0), yard()), part("U2", pt(mm(2.0) + 195_000, 0), yard())].into_iter().map(Into::into).collect(), ..Default::default() };
+        with_gap(&mut b, "0.2mm");
+        let v = check(&b);
+        assert_eq!(v.iter().map(|v| v.kind).collect::<Vec<_>>(), vec![Kind::ComponentClearance]);
+        assert!(v[0].message.contains("courtyards are 0.197 mm apart"), "{}", v[0].message);
+        b.components[1].placement.at = pt(mm(2.0) + 197_000, 0);
+        assert!(kinds(&b).is_empty(), "{:?}", check(&b));
+    }
+
     #[test]
     fn arc_and_region_courtyards_count_when_bodies_are_checked() {
         let arc = Item { id: Id(9), origin: None, net: None, kind: pcb::Kind::Arc { layer: Layer::COURTYARD, arc: coppercraft_geom::Arc { centre: pt(0, 0), radius: mm(1.0), start: 0.0, sweep: 360.0 }, width: 50_000 } };
@@ -581,6 +805,23 @@ mod tests {
         assert_eq!(kinds(&b), vec![Kind::ComponentClearance]);
         b.components[1].placement.mirror = true;
         assert!(kinds(&b).is_empty(), "{:?}", check(&b));
+    }
+
+    #[test]
+    fn a_courtyard_on_the_true_arc_is_not_overhanging_until_moved_out() {
+        let mut b = Board { outline: rounded_rect_outline(0, 0, mm(40.0), mm(30.0), mm(3.5)), ..Default::default() };
+        let centre = pt(mm(40.0) - mm(3.5), mm(30.0) - mm(3.5));
+        let corner = coppercraft_geom::Point::polar(centre, mm(3.5), 46.875);
+        let yard = || -> Vec<Item> {
+            let s = square(pt(0, 0), mm(1.0));
+            (0..4).map(|i| Item { id: Id(9), origin: None, net: None, kind: pcb::Kind::Track { layer: Layer::COURTYARD, a: s[i], b: s[(i + 1) % 4], width: 50_000 } }).collect()
+        };
+        b.components.push(part("U1", corner - pt(999_000, 999_000), yard()).into());
+        assert!(kinds(&b).is_empty(), "{:?}", check(&b));
+        b.components[0].placement.at = b.components[0].placement.at + pt(0, mm(0.02));
+        let v = check(&b);
+        assert_eq!(v.iter().map(|v| v.kind).collect::<Vec<_>>(), vec![Kind::ComponentOffBoard], "{v:?}");
+        assert!(v[0].message.contains("U1 overhangs the board edge"), "{}", v[0].message);
     }
 
     #[test]

@@ -155,6 +155,7 @@ struct End<'a> {
     /// "input port A", "output sheet entry TX of sheet symbol MCU".
     what: String,
     slot: usize,
+    entry: bool,
     group: Option<usize>,
     net: Option<&'a str>,
 }
@@ -163,10 +164,10 @@ fn ends<'a>(c: &'a Ctx, v: &View<'a>) -> Vec<End<'a>> {
     let mut out = vec![];
     for item in &v.sheet.items {
         match &item.kind {
-            sch::Kind::Port(x) => out.push(End { item: item.id.0, at: x.at, what: format!("{} port {}", word(x.io), x.name), slot: port_slot(x.io), group: c.netlist.port_groups.get(&(v.si, item.id)).copied(), net: c.netlist.items.get(&(v.si, item.id)).map(String::as_str) }),
+            sch::Kind::Port(x) => out.push(End { item: item.id.0, at: x.at, what: format!("{} port {}", word(x.io), x.name), slot: port_slot(x.io), entry: false, group: c.netlist.port_groups.get(&(v.si, item.id)).copied(), net: c.netlist.items.get(&(v.si, item.id)).map(String::as_str) }),
             sch::Kind::SheetSymbol(ss) => out.extend(ss.entries.iter().enumerate().map(|(k, e)| {
                 let on = c.netlist.entries.get(&(v.si, item.id, k));
-                End { item: item.id.0, at: entry_point(ss, e), what: format!("{} sheet entry {} of sheet symbol {}", word(e.io), e.name, ss.name), slot: port_slot(e.io) + 4, group: on.map(|x| x.0), net: on.and_then(|x| x.1.as_deref()) }
+                End { item: item.id.0, at: entry_point(ss, e), what: format!("{} sheet entry {} of sheet symbol {}", word(e.io), e.name, ss.name), slot: port_slot(e.io) + 4, entry: true, group: on.map(|x| x.0), net: on.and_then(|x| x.1.as_deref()) }
             })),
             _ => {}
         }
@@ -197,7 +198,7 @@ fn problems(c: &Ctx, v: &View, out: &mut Vec<ErcViolation>) {
             let more = if met.len() > 1 { format!(" and {} more", met.len() - 1) } else { String::new() };
             let message = format!("{} on {} at {} shares a net with {}{more}", x.what, v.sheet.name, loc(x.at), met[0].0);
             let kind = if other == x.slot { "similar_objects" } else { "connection_problem" };
-            let supply = if other == slot(PinType::Power) { "make it unspecified (a port that carries a supply has no direction), or bring the supply to the sheet with a power port; " } else { "" };
+            let supply = if other == slot(PinType::Power) { let through = if x.entry { "sheet entry" } else { "port" }; format!("a supply goes through a {through} whose I/O Type is Unspecified, or joins by a power port of the same name; ") } else { String::new() };
             let fix = format!("{supply}if a type is wrong, change it: a port's with sch.set_property {{\"name\": \"io\"}}, a sheet entry's with sch.sheet_entry.set, a pin's in its library part; if the two are meant to meet, stop reporting the pair with sch.erc.set_matrix {{\"a\": \"{}\", \"b\": \"{}\", \"level\": \"No Report\"}}, or mark this one with sch.place.no_erc {{\"sheet\": {}, \"at\": [{}, {}], \"violation\": \"{kind}\"}}", SLOT_NAMES[x.slot], SLOT_NAMES[other], v.si, x.at.x, x.at.y);
             let items = std::iter::once(SchRef { sheet: v.si, id: x.item, pin: None }).chain(met.into_iter().map(|m| m.1)).collect();
             push(c, out, kind, [x.slot, other], x.at, items, [message, fix]);

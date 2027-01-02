@@ -57,6 +57,7 @@ impl InteractivePair {
             return Err("the pair is already on that layer".into());
         }
         if let Some(vias) = self.turn(next) {
+            self.r.flip &= !self.opts.straight_on;
             return Ok(vias);
         }
         self.press = PRESS;
@@ -84,6 +85,7 @@ impl InteractivePair {
         }
         let vias = out?;
         self.st.dropped = cursor.or(Some(self.st.end));
+        self.r.flip &= !self.opts.straight_on;
         Ok(vias)
     }
 

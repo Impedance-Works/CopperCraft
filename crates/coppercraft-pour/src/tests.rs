@@ -4,6 +4,7 @@ use coppercraft_model::pcb::{Item, NetId, Pour, RegionKind, Text, TextFont};
 use crate::flat::Geo;
 
 mod inner;
+mod joined;
 mod nested;
 mod scoped;
 
@@ -182,6 +183,49 @@ fn plain() -> Board {
 }
 
 #[test]
+fn a_keepout_for_some_kinds_only_cuts_the_copper_it_forbids() {
+    use coppercraft_model::pcb::{KeepOutKinds, KeptOut};
+    let fills = |kinds: Option<Vec<KeptOut>>| {
+        let mut b = plain();
+        let id = add_pour(&mut b, Layer::Copper(0), Some(NetId(0)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+        track(&mut b, Layer::Copper(0), Some(NetId(0)), pt(mm(1.0), mm(1.0)), pt(mm(9.0), mm(1.0)), mm(0.2));
+        let area = next_id(&b);
+        let ring = vec![pt(mm(4.0), mm(4.0)), pt(mm(6.0), mm(4.0)), pt(mm(6.0), mm(6.0)), pt(mm(4.0), mm(6.0))];
+        b.items.push(Item { id: area, origin: None, net: None, kind: Kind::Region { layer: Layer::Copper(0), polygon: coppercraft_geom::Polygon::new(ring), kind: RegionKind::KeepOut } }.into());
+        b.keepout_kinds = kinds.map(|kinds| vec![KeepOutKinds { id: area, kinds, owner: coppercraft_model::pcb::KeepOutOwner::Board }]).unwrap_or_default();
+        repour_all(&mut b).unwrap();
+        inside(stored(&b, id), pt(mm(5.0), mm(5.0)))
+    };
+    assert!(fills(Some(vec![KeptOut::Via])), "a keepout for vias only lets the pour through");
+    assert!(!fills(Some(vec![KeptOut::Copper])), "a keepout for pours keeps the pour out");
+    assert!(!fills(None), "a keepout for everything keeps the pour out");
+}
+
+// A placed footprint keeps its library's item ids, so its keepout can have the id of a board keepout
+// whose kinds an import recorded.
+#[test]
+fn a_footprint_keepout_does_not_take_the_kinds_of_a_board_keepout_with_its_id() {
+    use coppercraft_model::pcb::{Component, Footprint, KeepOutKinds, KeptOut};
+    let square = |x: f64| coppercraft_geom::Polygon::new(vec![pt(mm(x), mm(4.0)), pt(mm(x + 2.0), mm(4.0)), pt(mm(x + 2.0), mm(6.0)), pt(mm(x), mm(6.0))]);
+    let keepout = |x| Kind::Region { layer: Layer::Copper(0), polygon: square(x), kind: RegionKind::KeepOut };
+    let mut b = plain();
+    let pour = add_pour(&mut b, Layer::Copper(0), Some(NetId(0)), pt(0, 0), pt(mm(20.0), mm(10.0)));
+    track(&mut b, Layer::Copper(0), Some(NetId(0)), pt(mm(1.0), mm(1.0)), pt(mm(19.0), mm(1.0)), mm(0.2));
+    let id = next_id(&b);
+    b.items.push(Item { id, origin: None, net: None, kind: keepout(3.0) }.into());
+    b.keepout_kinds = vec![KeepOutKinds { id, kinds: vec![KeptOut::Via], owner: coppercraft_model::pcb::KeepOutOwner::Board }];
+    let footprint = Footprint { items: vec![Item { id, origin: None, net: None, kind: keepout(0.0) }], ..Default::default() };
+    b.components.push(Component { id: Id(id.0 + 1), origin: None, designator: "U1".into(), placement: coppercraft_model::geom::BoardPlacement { at: pt(mm(12.0), 0), ..Default::default() }, footprint, params: vec![], unique_id: String::new(), locked: false, part: String::new() }.into());
+    repour_all(&mut b).unwrap();
+    assert!(!inside(stored(&b, pour), pt(mm(13.0), mm(5.0))), "the part's keepout keeps the pour out");
+    // The other way round: the part's is looser, and the board's is for everything.
+    b.keepout_kinds[0].owner = coppercraft_model::pcb::KeepOutOwner::Component(Id(id.0 + 1));
+    repour_all(&mut b).unwrap();
+    assert!(inside(stored(&b, pour), pt(mm(13.0), mm(5.0))), "the part's keepout lets the pour in");
+    assert!(!inside(stored(&b, pour), pt(mm(4.0), mm(5.0))), "the board's keeps it out");
+}
+
+#[test]
 fn narrow_sliver_is_removed() {
     // A pour 10 x 10 mm on net A with a B track running 0.4 mm inside its top edge: the strip
     // left above the track's clearance is 0.4 - 0.1 - 0.254 = 0.046 mm, under the minimum width.
@@ -287,6 +331,33 @@ fn the_box_round_stroke_text_on_copper_covers_its_tails() {
     let low = crate::flat::flatten(&b, 100).iter().map(|c| c.geo.bounds().0.y).min().unwrap();
     let drawn = coppercraft_model::stroke_font::strokes("Hygj", height, false).iter().map(|(a, b)| a.y.min(b.y)).min().unwrap() - stroke / 2;
     assert!(drawn < -height / 4 && low <= drawn, "{low} {drawn}");
+}
+
+/// The stroke font Altium writes is wider than CopperCraft's own: the pour keeps the gap it asks
+/// from the text the new Altium file shows, and leaves copper far from it.
+#[test]
+fn a_pour_clears_the_stroke_text_a_new_altium_file_writes() {
+    let mut b = plain();
+    let id = add_pour(&mut b, Layer::Copper(0), Some(NetId(0)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+    pour_mut(&mut b, id).remove_islands = false;
+    let text = Text { layer: Layer::Copper(0), at: pt(mm(1.0), mm(4.0)), text: "1111".into(), height: mm(1.0), width: None, stroke: mm(0.15), angle: 0.0, mirror: false, font: TextFont::Stroke, text_box: None };
+    let tid = next_id(&b);
+    b.items.push(Item { id: tid, origin: None, net: None, kind: Kind::Text(text.clone()) }.into());
+    repour_all(&mut b).unwrap();
+    let fill = stored(&b, id);
+    let s = Settings::default();
+    let written = Text { font: TextFont::StrokeAltium, width: None, ..text };
+    let mut gap = f64::INFINITY;
+    for (a, c) in coppercraft_shapes::font::board_text(&written) {
+        for p in [a, c, pt((a.x + c.x) / 2, (a.y + c.y) / 2)] {
+            assert!(!inside(fill, p), "the written text at {p:?} lies in the pour");
+        }
+        for (u, v) in edges(fill) {
+            gap = gap.min(segment_distance(a, c, u, v) - text.stroke as f64 / 2.0);
+        }
+    }
+    assert!(gap >= s.clearance as f64, "the written text is only {gap} nm from the pour, under its clearance {}", s.clearance);
+    assert!(inside(fill, pt(mm(7.0), mm(2.0))), "copper far from the text stays");
 }
 
 /// Two copper layers of tracks, vias and pads, with four overlapping pours on each.
@@ -400,7 +471,7 @@ fn every_edit_that_changes_a_fill_refills_it() {
     use coppercraft_model::pcb::{Footprint, NetClass, Pad, PadShape};
     let (mut b, ids) = busy();
     let c = [pt(0, 0), pt(mm(42.0), 0), pt(mm(42.0), mm(38.0)), pt(0, mm(38.0))];
-    let ring = |c: [Point; 4]| (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect::<Vec<_>>();
+    let ring = |c: [Point; 4]| (0..4).map(|i| coppercraft_model::pcb::Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect::<Vec<_>>();
     b.outline = ring(c);
     let square = |x: f64, y: f64| [pt(mm(x), mm(y)), pt(mm(x + 2.0), mm(y)), pt(mm(x + 2.0), mm(y + 2.0)), pt(mm(x), mm(y + 2.0))];
     let through = |net| Kind::Pad(Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.6), mm(1.6)), bottom: None, mid: None, expansion: Default::default(), hole: Some(coppercraft_model::pcb::Hole { diameter: mm(0.8), slot: None, plated: true }), net: Some(net) });
@@ -830,6 +901,46 @@ fn a_plane_with_no_net_never_joins_its_splits_in_either_pour_order() {
         assert!(at(left, 2.0) && at(right, 7.0) && !at(plane, 2.0) && !at(plane, 7.0) && at(plane, 4.5), "plane first {plane_first}: {:.2} mm2", area(stored(&b, plane)) / 1e12);
         let found: Vec<_> = coppercraft_drc::check(&b).into_iter().filter(|v| matches!(v.kind, coppercraft_drc::Kind::Clearance | coppercraft_drc::Kind::Short)).map(|v| v.message).collect();
         assert!(found.is_empty(), "plane first {plane_first}: {found:?}");
+        assert!(stale(&b).is_empty());
+    }
+}
+
+/// A net split takes its area from a smaller split of no net, and two same-net splits do not
+/// overlap, whichever pour fills first.
+#[test]
+fn plane_splits_that_overlap_do_not_share_copper() {
+    for net_first in [true, false] {
+        let mut b = plane_board();
+        let net = add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(0, 0), pt(mm(8.0), mm(8.0)));
+        let none = add_pour(&mut b, Layer::Plane(0), None, pt(mm(4.0), mm(4.0)), pt(mm(10.0), mm(10.0)));
+        for it in b.items.iter_mut() {
+            let id = it.id;
+            if let Kind::Pour(p) = &mut it.kind {
+                p.remove_islands = false;
+                p.order = u32::from((id == net) != net_first);
+            }
+        }
+        repour_all(&mut b).unwrap();
+        assert!(inside(stored(&b, net), pt(mm(5.0), mm(5.0))) && !inside(stored(&b, none), pt(mm(5.0), mm(5.0))), "net owns the overlap, net first {net_first}");
+        assert!(inside(stored(&b, none), pt(mm(9.0), mm(9.0))), "the rest of the no-net split stays, net first {net_first}");
+        let found: Vec<_> = coppercraft_drc::check(&b).into_iter().filter(|v| matches!(v.kind, coppercraft_drc::Kind::Clearance | coppercraft_drc::Kind::Short)).map(|v| v.message).collect();
+        assert!(found.is_empty(), "net first {net_first}: {found:?}");
+        assert!(stale(&b).is_empty());
+    }
+    for first in [true, false] {
+        let mut b = plane_board();
+        let one = add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(0, 0), pt(mm(8.0), mm(8.0)));
+        let other = add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(mm(4.0), mm(4.0)), pt(mm(10.0), mm(10.0)));
+        for it in b.items.iter_mut() {
+            let id = it.id;
+            if let Kind::Pour(p) = &mut it.kind {
+                p.remove_islands = false;
+                p.order = u32::from((id == one) != first);
+            }
+        }
+        repour_all(&mut b).unwrap();
+        assert!(!(inside(stored(&b, one), pt(mm(5.0), mm(5.0))) && inside(stored(&b, other), pt(mm(5.0), mm(5.0)))), "same-net splits overlap, first {first}");
+        assert!(inside(stored(&b, one), pt(mm(2.0), mm(2.0))) && inside(stored(&b, other), pt(mm(9.0), mm(9.0))), "first {first}");
         assert!(stale(&b).is_empty());
     }
 }

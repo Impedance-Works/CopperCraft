@@ -35,9 +35,8 @@ fn on(p: &Project) -> Vec<(u8, usize)> {
 }
 
 /// A board with one object of each kind on Mechanical 16, 17 and 32, read from an Altium file.
-fn board(name: &str) -> (Project, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("coppercraft-high-mech-{}", std::process::id())).join(name);
-    std::fs::remove_dir_all(&dir).ok();
+fn board(name: &str) -> (Project, tempfile::TempDir, PathBuf) {
+    let dir = tempfile::Builder::new().prefix(name).tempdir().unwrap();
     let mut p = Project::new("P");
     let c = [(0, 0), (50, 0), (50, 50), (0, 50)].map(|(x, y)| pt(x * MM, y * MM));
     let outline = (0..4).map(|k| Edge::Line { a: c[k], b: c[(k + 1) % 4] }).collect();
@@ -45,9 +44,9 @@ fn board(name: &str) -> (Project, PathBuf) {
     let kinds = [16, 17, 32].into_iter().flat_map(|k| drawn(Layer::Mechanical(k), i64::from(k) * MM));
     b.items.extend(kinds.zip(100..).map(|(kind, id)| Item { id: Id(id), origin: None, net: None, kind }.into()));
     p.boards.push(b.into());
-    export_new(&p, &dir).unwrap();
-    let src = dir.join("P.PrjPcb");
-    (import(&src).unwrap().project, src)
+    export_new(&p, dir.path()).unwrap();
+    let src = dir.path().join("P.PrjPcb");
+    (import(&src).unwrap().project, dir, src)
 }
 
 fn back(p: &Project, src: &Path) -> Project {
@@ -60,13 +59,13 @@ fn back(p: &Project, src: &Path) -> Project {
 
 #[test]
 fn objects_on_mechanical_17_to_32_are_read_on_their_own_layer() {
-    let (p, _) = board("read");
+    let (p, _dir, _) = board("read");
     assert_eq!(on(&p), [(16, 6), (17, 6), (32, 6)]);
 }
 
 #[test]
 fn an_object_moves_to_a_high_mechanical_layer_and_back() {
-    let (mut p, src) = board("moved");
+    let (mut p, _dir, src) = board("moved");
     for it in p.boards[0].items.iter_mut().filter(|i| !matches!(i.kind, Kind::Region { .. })) {
         for l in it.kind.layers_mut() {
             *l = match *l {
@@ -82,7 +81,7 @@ fn an_object_moves_to_a_high_mechanical_layer_and_back() {
 /// A board from before has them on Mechanical 16, which is no edit.
 #[test]
 fn an_older_import_leaves_them_where_the_file_has_them() {
-    let (mut p, src) = board("older");
+    let (mut p, _dir, src) = board("older");
     let fresh = p.clone();
     p.boards[0].imported = 11;
     for it in p.boards[0].items.iter_mut().filter(|i| !matches!(i.kind, Kind::Region { .. })) {
@@ -95,7 +94,7 @@ fn an_older_import_leaves_them_where_the_file_has_them() {
 /// What is on a mechanical layer that is off can not be seen in Altium.
 #[test]
 fn a_new_file_has_the_mechanical_layers_in_use_on() {
-    let (mut p, _) = board("on");
+    let (mut p, _dir, _) = board("on");
     let on = |p: &Project| {
         let files = render_new(p).unwrap().0;
         let doc = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
@@ -113,4 +112,18 @@ fn a_new_file_has_the_mechanical_layers_in_use_on() {
     p.boards[0].items.clear();
     p.boards[0].layer_pairs.clear();
     assert_eq!(on(&p), (vec![1], vec![1]));
+}
+
+/// Each mechanical layer has one row in a new file, not one for its older keys and another for its own.
+#[test]
+fn a_new_file_has_one_row_for_each_mechanical_layer() {
+    let (p, _dir, _) = board("rows");
+    let files = render_new(&p).unwrap().0;
+    let doc = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
+    let r = doc.board().unwrap();
+    let ids: Vec<u32> = (0..).map_while(|n| Some(r.get(&format!("LAYER_V8_{n}LAYERID"))?.parse::<u32>().unwrap())).filter(|id| id >> 16 == 0x0102).collect();
+    let mut once = ids.clone();
+    once.sort();
+    once.dedup();
+    assert_eq!(ids, once, "one row per mechanical layer: {ids:?}");
 }

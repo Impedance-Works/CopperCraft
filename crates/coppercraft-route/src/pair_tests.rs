@@ -292,7 +292,8 @@ fn the_pair_comes_together_where_it_is_told_and_the_loose_part_is_marked() {
     let end = |c: &PairProposal| c.apart.iter().map(|s| s.a.x.max(s.b.x)).max().unwrap_or(0);
     assert!(end(&near) < mm(4.0), "{}", end(&near));
     assert_eq!(end(&far), mm(6.0));
-    assert!(far.numbers.apart > near.numbers.apart && near.numbers.apart > 0);
+    assert_eq!(near.numbers.apart, 0, "the short fan-in from the pads is not apart");
+    assert!(far.numbers.apart > 0);
 }
 
 #[test]
@@ -550,4 +551,161 @@ fn a_pair_keeps_off_a_line_on_the_keepout_layer() {
     b.rules.insert(0, open);
     let across = go(&b, Mode::Stop);
     assert!(across.reached, "{:?}", across.blocked);
+}
+
+/// Round corners on an empty board, with the gap no wider than the clearance: the arcs are drawn,
+/// and the commit is the copper last shown.
+fn rounds_a_corner(mode: Mode) {
+    let b = board();
+    let mut r = steer(&b, SteerOptions { corner: Corner::Arc45, mode, ..Default::default() });
+    let gap = r.min_gap(0);
+    r.set_size(None, Some(gap)).expect("size");
+    let at = p(20.0, 14.0);
+    let shown = r.move_to(at);
+    assert!(shown.reached && shown.end == at && !shown.pos.arcs.is_empty() && !shown.neg.arcs.is_empty(), "{mode:?}: {shown:?}");
+    let v = breaks(&applied(&b, &shown));
+    assert!(v.iter().all(|m| m.starts_with("DiffPairsRouting")), "{v:#?}");
+    assert!(r.fix());
+    let laid = r.commit();
+    assert_eq!((laid.pos.tracks, laid.pos.arcs, laid.neg.tracks, laid.neg.arcs), (shown.pos.tracks, shown.pos.arcs, shown.neg.tracks, shown.neg.arcs));
+}
+
+#[test]
+fn walkaround_rounds_a_pairs_corner() {
+    rounds_a_corner(Mode::Walkaround);
+}
+
+#[test]
+fn shove_rounds_a_pairs_corner() {
+    rounds_a_corner(Mode::Shove);
+}
+
+#[test]
+fn hug_push_rounds_a_pairs_corner() {
+    rounds_a_corner(Mode::HugPush);
+}
+
+#[test]
+fn stop_rounds_a_pairs_corner() {
+    rounds_a_corner(Mode::Stop);
+}
+
+#[test]
+fn ignore_rounds_a_pairs_corner() {
+    rounds_a_corner(Mode::Ignore);
+}
+
+/// Round corners go where sharp ones do: a corner with no room for an arc stays sharp.
+fn goes_around_as_far_with_arcs(mode: Mode) {
+    let b = crowded();
+    let reached = |corner| {
+        let mut r = steer(&b, SteerOptions { corner, mode, ..Default::default() });
+        (8..=35)
+            .filter(|x| {
+                let c = r.move_to(p(f64::from(*x), 13.0));
+                assert_eq!(breaks(&applied(&b, &c)), Vec::<String>::new(), "{mode:?} {corner:?} at {x}");
+                c.reached
+            })
+            .count()
+    };
+    let (sharp, round) = (reached(Corner::D45), reached(Corner::Arc45));
+    assert!(round >= sharp, "{mode:?}: {round} of the places with arcs, {sharp} without");
+}
+
+#[test]
+fn walkaround_goes_as_far_with_arcs() {
+    goes_around_as_far_with_arcs(Mode::Walkaround);
+}
+
+#[test]
+fn shove_goes_as_far_with_arcs() {
+    goes_around_as_far_with_arcs(Mode::Shove);
+}
+
+#[test]
+fn hug_push_goes_as_far_with_arcs() {
+    goes_around_as_far_with_arcs(Mode::HugPush);
+}
+
+#[test]
+fn a_click_between_or_just_beside_the_first_pads_starts_the_pair() {
+    let b = board();
+    let on_pad = steer(&b, SteerOptions::default()).proposal().starts;
+    let between = InteractivePair::start(&b, &PairStart::At(p(3.0, 10.0)), None, SteerOptions::default()).expect("between the pads");
+    assert_eq!(between.proposal().starts, on_pad);
+    // Just outside a pad: as near as the screen tells, and the point it gives starts the pair.
+    let at = crate::pair_start_near(&b, p(2.55, 10.4), mm(0.2), &|_| true).expect("beside a pad");
+    let r = InteractivePair::start(&b, &PairStart::At(at), None, SteerOptions::default()).expect("start");
+    assert_eq!(r.proposal().starts, on_pad);
+    assert_eq!(crate::pair_start_near(&b, p(2.0, 10.4), mm(0.2), &|_| true), None, "a click well away is not a start");
+    assert_eq!(crate::pair_start_near(&b, p(3.0, 10.0), mm(0.2), &|_| false), None, "nothing on a hidden layer is a start");
+}
+
+#[test]
+fn a_click_between_the_last_pads_lands_both_tracks_as_the_preview_showed() {
+    let b = board();
+    let mut r = steer(&b, SteerOptions::default());
+    r.move_to(p(20.0, 10.0));
+    assert!(r.fix());
+    let shown = r.move_to(p(37.0, 10.0));
+    assert!(r.landing(), "the preview lands before the click: {shown:?}");
+    assert!(r.fix() && r.finished());
+    let done = applied(&b, &r.commit());
+    assert_clean(&done);
+    assert!(coppercraft_drc::ratsnest(&done).is_empty());
+}
+
+/// [`board`] with both tracks laid from the first pads to x = 10, `apart` between their centres.
+fn half_routed(apart: f64) -> Board {
+    let mut b = board();
+    for (net, from, to) in [(0, 10.4, 10.0 + apart / 2.0), (1, 9.6, 10.0 - apart / 2.0)] {
+        for (a, e) in [(p(3.0, from), p(4.0, from)), (p(4.0, from), p(4.0 + (from - to).abs(), to)), (p(4.0 + (from - to).abs(), to), p(10.0, to))] {
+            track(&mut b, net, a, e);
+        }
+    }
+    b
+}
+
+#[test]
+fn a_half_routed_pair_carries_on_at_the_width_and_gap_it_has() {
+    // 0.2 mm tracks with gaps closer than, as, and wider than the rules ask (0.254 mm).
+    for apart in [0.37, 0.45, 0.7] {
+        let b = half_routed(apart);
+        let tip = p(10.0, 10.0 + apart / 2.0);
+        let mut r = InteractivePair::start(&b, &PairStart::At(tip), None, SteerOptions::default()).expect("start");
+        assert_eq!(r.size(), (mm(0.2), mm(apart - 0.2)));
+        let c = r.move_to(p(20.0, 10.0));
+        assert!(c.reached, "apart {apart}: {c:?}");
+        assert_gap(&c);
+        assert!(r.fix());
+        // A gap the pair rule does not allow goes on as it was, and the check says so; nothing else is wrong.
+        let (said, other): (Vec<_>, Vec<_>) = breaks(&applied(&b, &r.commit())).into_iter().partition(|m| m.starts_with("DiffPairsRouting"));
+        assert_eq!(other, Vec::<String>::new(), "apart {apart}");
+        assert!(!said.is_empty(), "apart {apart}");
+    }
+    // Closer than the clearance: the reason, not a dead preview.
+    let b = half_routed(0.33);
+    let e = InteractivePair::start(&b, &PairStart::At(p(10.0, 10.165)), None, SteerOptions::default()).err().expect("refused");
+    assert!(e.contains("below the 0.15mm clearance"), "{e}");
+}
+
+#[test]
+fn a_click_looks_only_at_the_pairs_with_copper_near_it() {
+    let mut b = board();
+    // Two hundred pairs more, each with pads of its own far from the first.
+    for i in 0..200u32 {
+        let first = b.nets.len() as u32;
+        b.nets.extend(["P", "N"].map(|side| Net { name: format!("S{i}_{side}") }));
+        let x = 45.0 + f64::from(i);
+        pad(&mut b, first, p(x, 10.4), 0);
+        pad(&mut b, first + 1, p(x, 9.6), 0);
+    }
+    let all = crate::pairs(&b);
+    assert_eq!(all.len(), 201);
+    let seen = |at: Point| crate::pair_ends::candidates(&b, &all, at, 0.0).iter().map(|x| x.pos).collect::<Vec<_>>();
+    assert_eq!(seen(p(20.0, 3.0)), Vec::<NetId>::new(), "empty board");
+    // On a pad and between the two of one end: that pair alone.
+    for at in [p(3.0, 10.4), p(3.0, 10.0)] {
+        assert_eq!(seen(at), [NetId(0)]);
+    }
 }

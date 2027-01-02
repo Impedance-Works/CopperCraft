@@ -140,6 +140,15 @@ pub fn flatten_on(board: &Board, tol: Coord, want: impl Fn(usize) -> bool) -> Ve
     let copper = Copper::of(board);
     let mut out = vec![];
     each_piece(board, &copper, want, |p| {
+        if p.role == Role::KeepOut {
+            let item = match p.component {
+                Some(c) => &board.components[c].footprint.items[p.index],
+                None => &board.items[p.index],
+            };
+            if !keeps_out(board.kept_out(p.component.map(|c| board.components[c].id), item.id), KeptOut::Copper) {
+                return;
+            }
+        }
         // A plane's fill passes over the pads listed on it, but they stay part of its stamp: saved
         // planes are still up to date. So do the pads that a non-plated hole takes all of.
         let drilled = p.role == Role::Pad && p.bare && !matches!(copper.0[p.on[0]], Layer::Plane(_));
@@ -176,30 +185,41 @@ fn pad_geo(at: Point, angle: f64, shape: PadShape, size: Point) -> Option<Geo> {
     })
 }
 
-/// The box of what is plotted of a text, its strokes' width round it first: an outline font can be
-/// much wider than the stroke font.
+/// What is plotted of a text as its copper, shaped as the Altium file writes it too: its strokes'
+/// width round them, or its outline font's filled outline.
 fn text_box(t: &Text, xf: Place) -> Vec<Geo> {
-    let (lo, hi, s) = match &t.font {
+    let t = xf.0.map_or_else(|| t.clone(), |pl| coppercraft_shapes::font::placed_text(t, &pl));
+    let mut points: Vec<Point> = vec![];
+    let mut stroke = 0.0;
+    match &t.font {
         TextFont::Stroke | TextFont::StrokeAltium => {
-            let w = coppercraft_model::stroke_font::width_spaced(&t.text, t.wide(), t.font.altium_spacing());
-            let (x0, x1) = if t.mirror { (-w, 0) } else { (0, w) };
-            // Strokes reach half their width past the glyph box.
-            (pt(x0, -coppercraft_model::stroke_font::depth(&t.text, t.height)), pt(x1, t.height), t.stroke as f64 / 2.0)
+            let mut add = |u: &Text| points.extend(coppercraft_shapes::font::board_text(u).into_iter().flat_map(|(a, b)| [a, b]));
+            add(&t);
+            if !t.font.altium_spacing() || t.wide() != t.height {
+                add(&Text { font: TextFont::StrokeAltium, width: None, ..t.clone() });
+            }
+            stroke = t.stroke as f64 / 2.0;
         }
-        TextFont::TrueType { family, bold, italic } => {
-            let drawn = coppercraft_shapes::ttf::outlines_sized(&t.text, family, *bold, *italic, t.height, t.wide(), t.mirror);
-            let points = || drawn.iter().flat_map(|p| p.outline.iter().copied());
-            let Some(first) = points().next() else { return vec![] };
-            let lo = points().fold(first, |m, p| pt(m.x.min(p.x), m.y.min(p.y)));
-            let hi = points().fold(first, |m, p| pt(m.x.max(p.x), m.y.max(p.y)));
-            (lo, hi, 0.0)
+        TextFont::TrueType { .. } => {
+            let mut add = |u: &Text| points.extend(coppercraft_shapes::font::board_outline(u).into_iter().flat_map(|g| std::iter::once(g.outline).chain(g.holes).flatten()));
+            add(&t);
+            if t.width.is_some() {
+                add(&Text { width: None, ..t.clone() });
+            }
         }
-    };
-    let ring = [lo, pt(hi.x, lo.y), hi, pt(lo.x, hi.y)].map(|p| xf.p(t.at + p.rotated(t.angle)));
-    let mut out = vec![];
-    if s > 0.0 {
-        out.extend((0..ring.len()).map(|i| Geo::Cap(ring[i], ring[(i + 1) % ring.len()], s)));
     }
-    out.push(Geo::Poly(vec![ring.to_vec()]));
+    let hull = coppercraft_geom::convex_hull(points);
+    let mut out = vec![];
+    match hull.as_slice() {
+        [] => {}
+        [p] => out.push(Geo::Cap(*p, *p, stroke)),
+        [a, b] => out.push(Geo::Cap(*a, *b, stroke)),
+        h => {
+            out.push(Geo::Poly(vec![h.to_vec()]));
+            if stroke > 0.0 {
+                out.extend((0..h.len()).map(|i| Geo::Cap(h[i], h[(i + 1) % h.len()], stroke)));
+            }
+        }
+    }
     out
 }

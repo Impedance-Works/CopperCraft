@@ -10,18 +10,13 @@ use std::path::PathBuf;
 
 const FILE: &str = "Board.PcbDoc";
 
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).ok();
-    }
-}
+#[allow(dead_code)]
+struct Dir(PathBuf, tempfile::TempDir);
 
 /// A board file with the copper layers `stack` (Altium id and name), `rules` and `waived` waivers.
 fn board(test: &str, stack: &[(u8, &str)], rules: &[(u16, &[(&str, &str)])], waived: u32) -> (Dir, Imported) {
-    let d = Dir(std::env::temp_dir().join(format!("coppercraft-pair-rules-{}-{test}", std::process::id())));
-    std::fs::remove_dir_all(&d.0).ok();
+    let temp = tempfile::Builder::new().prefix(test).tempdir().unwrap();
+    let d = Dir(temp.path().to_path_buf(), temp);
     std::fs::create_dir_all(d.0.join("in")).unwrap();
     let mut kv = vec![("RECORD".to_string(), "Board".to_string())];
     for (i, (id, name)) in stack.iter().enumerate() {
