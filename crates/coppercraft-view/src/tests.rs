@@ -235,11 +235,12 @@ fn every_net_name_on_a_sheet_draws_its_overbar() {
         let words: Vec<(String, Pos2)> = shapes.iter().filter_map(|s| if let Shape::Text(t) = s { Some((t.galley.text().to_string(), t.pos)) } else { None }).collect();
         (words, shapes.len())
     };
-    let kinds = |name: &str| [
+    let kinds = |name: &str| vec![
         label(1, at, name).kind,
         sch::Kind::PowerPort(sch::PowerPort { at, net: name.into(), show_net: true, ..Default::default() }),
         sch::Kind::Port(sch::Port { at, name: name.into(), width: 20_320_000, height: 2_540_000, ..Default::default() }),
         sch::Kind::SheetSymbol(sch::SheetSymbol { at, size: pt(20_320_000, 10_160_000), entries: vec![sch::SheetEntry { name: name.into(), offset: 5_080_000, ..Default::default() }], ..Default::default() }),
+        sch::Kind::HarnessConnector(sch::HarnessConnector { at, size: pt(20_320_000, 10_160_000), type_name: "T".into(), side: sch::Side::Right, entries: vec![sch::HarnessEntry { name: name.into(), offset: 5_080_000 }], exit: None }),
     ];
     for (barred, plain) in kinds("/F/A/U/L/T_NOTFAULT").into_iter().zip(kinds("FAULT_NOTFAULT")) {
         let what = format!("{barred:?}");
