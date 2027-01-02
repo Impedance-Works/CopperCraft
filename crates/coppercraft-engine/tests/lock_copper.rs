@@ -182,7 +182,7 @@ fn deleting_a_tuning_pattern_leaves_a_locked_track_in_line_with_it() {
 fn converting_leaves_locked_tracks_and_arcs() {
     let mut s = open_board();
     let t = line(&mut s, "N", json!(0), ["0mm", "0mm"], ["10mm", "0mm"]);
-    let drawn = line(&mut s, "N", json!("mechanical1"), ["0mm", "5mm"], ["10mm", "5mm"]);
+    let drawn = s.run("pcb.place.drawing_line", json!({"board": 0, "layer": "mechanical1", "points": [["0mm", "5mm"], ["10mm", "5mm"]], "width": "0.2mm"})).unwrap()["ids"][0].as_u64().unwrap();
     let arc = s.run("pcb.place.arc", json!({"board": 0, "layer": 0, "centre": ["0mm", "10mm"], "radius": "2mm", "start": 0, "end": 90, "width": "0.2mm", "net": "N"})).unwrap();
     let arc = arc["ids"][0].as_u64().or_else(|| arc["id"].as_u64()).unwrap();
     lock(&mut s, &[t, drawn, arc]);
