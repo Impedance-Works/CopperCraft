@@ -38,7 +38,7 @@ fn text_is_laid_out_once_with_two_windows() {
 fn picked(b: &pcb::Board, q: Point, tol: Coord) -> Option<(u64, Option<u64>)> {
     let mut cache = BoardPickCache::default();
     cache.update(0, 0, b);
-    under(b, q, tol, &Look { cache: &cache, active: None, shown: &|_| true, single: false, on: &|_| true }).first().map(|u| (u.id, u.item))
+    under(b, q, tol, &Look { cache: &cache, active: None, shown: &|_| true, single: false, looks: &[], drawn: &|_| true, on: &|_| true }).first().map(|u| (u.id, u.item))
 }
 
 fn pick_board(b: &pcb::Board, q: Point, tol: Coord) -> Option<u64> {
@@ -78,6 +78,20 @@ fn a_hidden_pin_number_is_not_drawn_on_the_canvas() {
         scene(|p| component_ghost(p, &xf, &c, &Default::default())).len()
     };
     assert!(drawn(false) > drawn(true), "the number is one more shape");
+}
+
+#[test]
+fn an_empty_symbol_is_drawn_and_picked_at_its_small_box() {
+    use coppercraft_model::sch::{Component, EMPTY_SYMBOL_HALF};
+    let xf = Xf { screen: Pos2::new(250.0, 250.0), centre: Pos2::ZERO, zoom: 1.0 };
+    let c = Component { designator: "LOGO1".into(), part: 1, part_count: 1, placement: Default::default(), symbol: Default::default(), lib_ref: String::new(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default() };
+    let small = sch::empty_symbol_box(&c).expect("an empty symbol has a small box");
+    assert_eq!((small.width(), small.height()), (2 * EMPTY_SYMBOL_HALF, 2 * EMPTY_SYMBOL_HALF));
+    let sheet = sheet_of(vec![sch::Item { id: coppercraft_model::Id(1), origin: None, style: Default::default(), kind: sch::Kind::Component(c.clone()) }]);
+    assert_eq!(pick_sheet(&sheet, pt(EMPTY_SYMBOL_HALF, 0), 0), Some(1), "the outline is clickable");
+    let shapes = scene(|p| component_ghost(p, &xf, &c, &Default::default()));
+    assert!(shapes.iter().any(|s| matches!(s, Shape::Text(t) if t.galley.text() == "LOGO1")), "the designator is drawn");
+    assert!(shapes.iter().any(|s| !matches!(s, Shape::Text(_))), "the outline is drawn too");
 }
 
 #[test]
@@ -221,11 +235,12 @@ fn every_net_name_on_a_sheet_draws_its_overbar() {
         let words: Vec<(String, Pos2)> = shapes.iter().filter_map(|s| if let Shape::Text(t) = s { Some((t.galley.text().to_string(), t.pos)) } else { None }).collect();
         (words, shapes.len())
     };
-    let kinds = |name: &str| [
+    let kinds = |name: &str| vec![
         label(1, at, name).kind,
         sch::Kind::PowerPort(sch::PowerPort { at, net: name.into(), show_net: true, ..Default::default() }),
         sch::Kind::Port(sch::Port { at, name: name.into(), width: 20_320_000, height: 2_540_000, ..Default::default() }),
         sch::Kind::SheetSymbol(sch::SheetSymbol { at, size: pt(20_320_000, 10_160_000), entries: vec![sch::SheetEntry { name: name.into(), offset: 5_080_000, ..Default::default() }], ..Default::default() }),
+        sch::Kind::HarnessConnector(sch::HarnessConnector { at, size: pt(20_320_000, 10_160_000), type_name: "T".into(), side: sch::Side::Right, entries: vec![sch::HarnessEntry { name: name.into(), offset: 5_080_000 }], exit: None }),
     ];
     for (barred, plain) in kinds("/F/A/U/L/T_NOTFAULT").into_iter().zip(kinds("FAULT_NOTFAULT")) {
         let what = format!("{barred:?}");
@@ -1073,7 +1088,7 @@ fn cached_picking_obeys_the_filter_and_tracks_edits() {
     cache.update(0, 0, &board);
     let q = pt(0, 0);
     let tol = 250_000;
-    let look = |cache: &BoardPickCache, board: &pcb::Board, q: Point, on: bool| under(board, q, tol, &Look { cache, active: None, shown: &|_| true, single: false, on: &|_| on }).first().map(|u| u.id);
+    let look = |cache: &BoardPickCache, board: &pcb::Board, q: Point, on: bool| under(board, q, tol, &Look { cache, active: None, shown: &|_| true, single: false, looks: &[], drawn: &|_| true, on: &|_| on }).first().map(|u| u.id);
     assert_eq!(pick_board(&board, q, tol), Some(11));
     assert_eq!(look(&cache, &board, q, true), Some(11));
     assert_eq!(look(&cache, &board, q, false), None);

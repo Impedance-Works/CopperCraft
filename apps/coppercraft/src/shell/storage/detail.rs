@@ -424,7 +424,7 @@ impl Shell {
         let name = format!("{}-Change-Order-{}.csv", self.session.project.name, i + 1);
         if let Some(said) = save_list("Export Change Order", &name, |plain| export(i + 1, &orders[i], plain)) {
             self.messages.push(said.clone());
-            self.notice = said;
+            self.notice_action(said);
         }
     }
 }

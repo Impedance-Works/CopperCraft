@@ -145,7 +145,7 @@ impl RulesEditor {
             None => {}
             Some(_) if turned || (r.double_clicked() && line.open.is_some()) => self.turn(line.fold),
             Some(sel) => {
-                if r.clicked() {
+                if r.clicked() || r.secondary_clicked() {
                     self.select(sel.clone());
                 }
                 r.context_menu(|ui| act = self.line_menu(ui, sel));

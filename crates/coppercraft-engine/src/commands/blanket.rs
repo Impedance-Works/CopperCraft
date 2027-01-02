@@ -486,7 +486,8 @@ mod tests {
         assert_eq!(warnings(&mut s, json!({})), [""; 0]);
         assert_eq!((s.project.boards[0].classes[0].nets.len(), s.project.boards[0].pairs.len()), (2, 1));
         let floating = |s: &mut crate::Session| {
-            let r = s.run("design.check", json!({"limit": 0})).unwrap().to_string();
+            let r = s.run("design.check", json!({"limit": 0})).unwrap();
+            let r = r["checks"].as_array().unwrap().iter().map(|c| c["details"].to_string() + c["fix"].as_str().unwrap_or("")).collect::<String>();
             (r.matches("blanket USB on Top at (40.64mm, 20.32mm) covers no net").count(), r.contains("sch.resize"))
         };
         assert_eq!(floating(&mut s), (0, false));

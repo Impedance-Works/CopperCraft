@@ -6,6 +6,7 @@ use coppercraft_drc::{Info, ItemRef};
 use coppercraft_geom::{Coord, Point, Rect, convex_hull, pt};
 use coppercraft_model::pcb::{self, Board, NetId};
 use coppercraft_model::rules::{Clearances, ObjectInfo, ObjectKind, RuleKind, of_kind};
+use crate::PairGap;
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, RTree};
 use std::cell::{Cell, RefCell};
@@ -66,6 +67,8 @@ pub(crate) struct Index {
     /// The stretch of arc each chord of one belongs to, and the corners of the octagon round each.
     arc_of: HashMap<usize, usize>,
     stretches: Vec<Vec<Point>>,
+    /// The convex hull of each stretch's chord ends: closer than the octagon, but more corners.
+    pub(crate) close: Vec<Vec<Point>>,
     /// Obstacles looked at so far, and how many may be before the searches give up.
     pub used: Cell<usize>,
     limit: Cell<usize>,
@@ -145,14 +148,25 @@ impl Index {
             .collect();
         let outline = of_kind(&world.rules, &RuleKind::BoardOutlineClearance).into_iter().filter_map(|r| r.length("GAP")).map(|l| l.0);
         let max_gap = outline.fold(Clearances::of(&world.rules).reach(), i64::max);
-        let (arc_of, stretches) = stretches(&obs, n);
-        Index { world, obs, trees, max_gap, arc_of, stretches, used: Cell::new(0), limit: Cell::new(usize::MAX), gaps: RefCell::default() }
+        let (arc_of, stretches, close) = stretches(&obs, n);
+        Index { world, obs, trees, max_gap, arc_of, stretches, close, used: Cell::new(0), limit: Cell::new(usize::MAX), gaps: RefCell::default() }
     }
 
     /// From here on the searches may look at `n` more obstacles in all; None is no limit. This is
     /// what the time of a mouse move goes to, and unlike the time it is the same on every run.
     pub fn allow(&self, n: Option<usize>) {
         self.limit.set(n.map_or(usize::MAX, |n| self.used.get() + n));
+    }
+
+    /// `f` with an allowance of its own, `n`, beside the one of the move: what comes of it, and how
+    /// much it looked at.
+    pub fn aside<T>(&self, n: usize, f: impl FnOnce() -> T) -> (T, usize) {
+        let (used, limit) = (self.used.get(), self.limit.get());
+        self.allow(Some(n));
+        let out = f();
+        let cost = self.used.get() - used;
+        self.limit.set(limit.saturating_add(cost));
+        (out, cost)
     }
 
     pub fn use_up(&self, n: usize) {
@@ -198,9 +212,12 @@ impl Index {
     }
 }
 
+/// Which stretch each arc obstacle is of, then each stretch's octagon corners and its close hull.
+type Stretches = (HashMap<usize, usize>, Vec<Vec<Point>>, Vec<Vec<Point>>);
+
 /// An arc is many short chords. Corners taken from each would swamp the path search, so every run of
 /// chords that turns up to 22.5 degrees gets one octagon to walk round.
-fn stretches(obs: &[Ob], layers: usize) -> (HashMap<usize, usize>, Vec<Vec<Point>>) {
+fn stretches(obs: &[Ob], layers: usize) -> Stretches {
     const MAX_STEP: f64 = 20.0;
     // Half the octagon's 45 degrees: longer stretches lose narrow curved channels.
     const MAX_TURN: f64 = 23.0;
@@ -233,8 +250,10 @@ fn stretches(obs: &[Ob], layers: usize) -> (HashMap<usize, usize>, Vec<Vec<Point
         });
     }
     let of = runs.iter().enumerate().flat_map(|(n, run)| run.iter().map(move |&i| (i, n))).collect();
-    let corners = runs.iter().map(|run| bounding_octagon(run.iter().flat_map(|&i| obs[i].shape.segs.iter().flat_map(|&(a, b)| [a, b])))).collect();
-    (of, corners)
+    let ends = |run: &Vec<usize>| run.iter().flat_map(|&i| obs[i].shape.segs.iter().flat_map(|&(a, b)| [a, b])).collect::<Vec<_>>();
+    let corners = runs.iter().map(|run| bounding_octagon(ends(run).into_iter())).collect();
+    let close = runs.iter().map(|run| convex_hull(ends(run))).collect();
+    (of, corners, close)
 }
 
 /// The corners of the smallest octagon with 45 degree sides that holds the points.
@@ -274,6 +293,8 @@ pub(crate) struct Field<'a> {
     pub walls: &'a [Wall],
     /// Same-net copper to keep clear of anyway (a pair's other pads on its own nets).
     pub own: Option<&'a dyn Fn(&Ob) -> bool>,
+    /// Pair rooms to keep between the two halves, from the push of a drag.
+    pub pairs: &'a [PairGap],
     /// Obstacles measured so far: what the time of a search goes to.
     pub looked: Cell<usize>,
     /// How much under its gap copper may measure before it is too close.
@@ -283,11 +304,13 @@ pub(crate) struct Field<'a> {
     /// The same for each wall asked about so far.
     wall_numbers: RefCell<Vec<Option<usize>>>,
     hulls: RefCell<HashMap<Key, std::rc::Rc<Vec<Point>>>>,
+    /// Whether the hulls round arcs are the close ones.
+    close: Cell<bool>,
 }
 
 impl<'a> Field<'a> {
     pub fn new(ix: &'a Index, layer: usize, width: Coord, info: &'a Info, net: Option<NetId>, skip: &'a dyn Fn(&Ob) -> bool, walls: &'a [Wall]) -> Field<'a> {
-        Field { ix, layer, width, info, net, skip, walls, own: None, looked: Cell::new(0), slack: ROUNDING, number: ix.gaps.borrow_mut().number(info), wall_numbers: RefCell::default(), hulls: RefCell::default() }
+        Field { ix, layer, width, info, net, skip, walls, own: None, pairs: &[], looked: Cell::new(0), slack: ROUNDING, number: ix.gaps.borrow_mut().number(info), wall_numbers: RefCell::default(), hulls: RefCell::default(), close: Cell::new(false) }
     }
 
     fn see(&self, o: &Ob) -> bool {
@@ -306,20 +329,40 @@ impl<'a> Field<'a> {
         !(self.skip)(o) || self.own.is_some_and(|f| f(o))
     }
 
-    /// The clearance to keep from a key.
+    /// The clearance to keep from a key, widened to a pair's room when the two are tracks or arcs of its halves.
     pub fn gap(&self, k: Key) -> Coord {
         // Copper may not touch a keepout (DRC flags within 1 nm).
         if matches!(k, Key::Ob(i) if self.ix.obs[i].info.is_none() && matches!(self.ix.obs[i].zone, Some(Keep::Out))) {
             return 2;
         }
-        match k {
+        let gap = match k {
             Key::Ob(i) => self.ix.gap((self.number, self.info), i),
             Key::Wall(i) => {
                 let info = &self.walls[i].info;
                 let n = *place(&mut self.wall_numbers.borrow_mut(), i).get_or_insert_with(|| self.ix.gaps.borrow_mut().number(info));
                 self.ix.known_gap(self.number, n + 1, || self.ix.world.clearance(self.info, info))
             }
+        };
+        if self.pairs.is_empty() {
+            return gap;
         }
+        let other = match k {
+            Key::Ob(i) => self.ix.obs[i].info.map(|n| (&self.ix.world.infos[n], self.ix.obs[i].net)),
+            Key::Wall(i) => Some((&self.walls[i].info, self.walls[i].net)),
+        };
+        // As in DRC, the gap of a pair is between its tracks and arcs, not its pads, vias or pours.
+        let line = |i: &Info| matches!(i.kind, ObjectKind::Track | ObjectKind::Arc);
+        let Some((Some(a), Some(b))) = other.filter(|(o, _)| line(self.info) && line(o)).map(|(_, net)| (self.net, net)) else { return gap };
+        let layer = self.ix.world.layers.get(self.layer).copied();
+        if a == b {
+            return gap;
+        }
+        self.pairs.iter().find(|p| Some(p.layer) == layer && p.nets.contains(&a) && p.nets.contains(&b)).map_or(gap, |p| gap.max(p.gap))
+    }
+
+    /// The farthest the searches must look, widened for the pair rooms.
+    fn reach(&self) -> Coord {
+        self.pairs.iter().fold(self.ix.max_gap, |m, p| m.max(p.gap))
     }
 
     /// How far copper of this field has to stay from a board obstacle; None when it need not.
@@ -396,7 +439,7 @@ impl<'a> Field<'a> {
     /// Calls `f` per hit; `f` returns true to stop.
     fn each_hit(&self, a: Point, b: Point, width: Coord, mut f: impl FnMut(Key) -> bool) {
         let cap = Shape::capsule(a, b, width);
-        let around = |a, b| Rect::new(a, b).inflate(width / 2 + self.ix.max_gap + 2);
+        let around = |a, b| Rect::new(a, b).inflate(width / 2 + self.reach() + 2);
         let q = around(a, b);
         // A long slanted track is looked up in steps: the box around all of it holds half the board.
         let d = b - a;
@@ -444,6 +487,12 @@ impl<'a> Field<'a> {
         }
     }
 
+    /// Take the hulls round arcs close to them, or as the plain octagons.
+    pub fn set_close(&self, close: bool) {
+        self.close.set(close);
+        self.hulls.borrow_mut().clear();
+    }
+
     /// The convex octagon hull our centreline must stay out of, around a key: for a chord of an
     /// arc, around its whole stretch.
     pub fn hull(&self, k: Key) -> std::rc::Rc<Vec<Point>> {
@@ -453,12 +502,41 @@ impl<'a> Field<'a> {
         let s = self.shape(k);
         let r = (s.r + self.gap(k) as f64 + self.width as f64 / 2.0).ceil() as Coord + 2;
         let h = std::rc::Rc::new(match self.stretch(k) {
+            Some(n) if self.close.get() => thin(octagon_hull(self.ix.close[n].iter().copied(), r), 8),
             Some(n) => octagon_hull(self.ix.stretches[n].iter().copied(), r),
             None => octagon_hull(s.segs.iter().flat_map(|&(a, b)| [a, b]), r),
         });
         self.hulls.borrow_mut().insert(k, h.clone());
         h
     }
+}
+
+/// Takes edges off a convex polygon until at most `n` corners are left: the two sides next to an
+/// edge are run on until they meet, so the result still holds all of the polygon. Every corner is a
+/// node of the path search. The edge that adds the least area goes first.
+fn thin(mut h: Vec<Point>, n: usize) -> Vec<Point> {
+    while h.len() > n {
+        let len = h.len();
+        let cut = (0..len)
+            .filter_map(|i| {
+                let [a, b, c, d] = [len - 1, 0, 1, 2].map(|k| h[(i + k) % len]);
+                let (u, v) = (b - a, c - d);
+                let den = u.cross(v);
+                if den >= 0 {
+                    return None;
+                }
+                let t = (c - b).cross(v) as f64 / den as f64;
+                // Rounded away from the start of the side, so never into the polygon.
+                let out = |from: Coord, d: Coord| from + (d as f64 * t).abs().ceil() as Coord * d.signum();
+                let x = pt(out(b.x, u.x), out(b.y, u.y));
+                Some(((x - b).cross(c - b).unsigned_abs(), i, x))
+            })
+            .min_by_key(|&(area, ..)| area);
+        let Some((_, i, x)) = cut else { break };
+        h[i] = x;
+        h.remove((i + 1) % len);
+    }
+    convex_hull(h)
 }
 
 /// Convex hull of every point grown by an octagon whose sides are all at least `r` out.

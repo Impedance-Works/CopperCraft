@@ -57,7 +57,7 @@ fn one(project: &Project, board: usize, dir: PathBuf, name: &str, kind: coppercr
     let mut job = OutJob::new(&project.name);
     job.containers.push(Container { name: name.into(), folder: String::new(), zip: false, outputs: vec![Output::new(name, kind)], extra: Default::default() });
     let (report, list, _) = super::staged::export(&dir, &[], preview, |out| {
-        coppercraft_outjob::run_with(&job, project, board, out, None, &|_, _| None, &coppercraft_drc::open_nets).map_err(|e| e.to_string())
+        coppercraft_outjob::run_with(&job, project, board, out, None, &|_, _| None, &coppercraft_drc::fab_warnings).map_err(|e| e.to_string())
     })?;
     let files: Vec<PathBuf> = report.outputs.iter().flat_map(|o| o.files.iter().map(|f| dir.join(f))).collect();
     let warnings: Vec<&str> = report.warnings().collect();
@@ -68,7 +68,7 @@ fn one(project: &Project, board: usize, dir: PathBuf, name: &str, kind: coppercr
     Ok(result)
 }
 
-cmd!(EXPORT_NC_DRILL, "export.nc_drill", "NC Drill Files", "Write the NC drill files of board `board` (Excellon, plated and non-plated holes in separate files, slots as routed slots) into `dir`, relative to the project's folder; default `Project Outputs`. Coordinates are relative to the board's user origin; `absolute: true` writes them from the board's absolute zero. `units`, if given, is mm or mil; the files are in millimetres. The same files the Export Set puts in the fabrication zip. Refused when the Altium import could not hold a pad, via or hole of the board (pcb.drc lists them as import_loss), as the copper or holes would be wrong: make the files in Altium from the original project, or give `export_anyway: true` to write them as they are, with those in `warnings`. `list` gives each file written with its size and whether it replaces one in `dir`, and with `preview: true` nothing is written and `dir` is not made.", edits: false, effect: Files,
+cmd!(EXPORT_NC_DRILL, "export.nc_drill", "NC Drill Files", "Write the NC drill files of board `board` (Excellon, plated and non-plated holes in separate files, slots as routed slots) into `dir`, relative to the project's folder; default `Project Outputs`. Coordinates are relative to the board's user origin; `absolute: true` writes them from the board's absolute zero. `units`, if given, is mm or mil; the files are in millimetres. The same files the Export Set puts in the fabrication zip. `warnings` first names any short circuits and then any open nets on the board: the files are still made. Refused when the Altium import could not hold a pad, via or hole of the board (pcb.drc lists them as import_loss), as the copper or holes would be wrong: make the files in Altium from the original project, or give `export_anyway: true` to write them as they are, with those in `warnings`. `list` gives each file written with its size and whether it replaces one in `dir`, and with `preview: true` nothing is written and `dir` is not made.", edits: false, effect: Files,
     example: json!({"board": 0, "dir": "Project Outputs"}),
     run: |s, v| {
         let a: A = params("export.nc_drill", v)?;
@@ -87,7 +87,7 @@ fn name_missing(s: &Session, r: &mut Value) {
     }
 }
 
-cmd!(EXPORT_PICK_AND_PLACE, "export.pick_and_place", "Pick and Place Files", "Write the pick and place file of board `board` (CSV, one line per fitted part: designator, comment, layer, footprint, centre X and Y (the middle of its pad centres, as Altium writes them) from the board's user origin as the Gerbers are, rotation, description) for the assembler's machines into `dir`, relative to the project's folder; default `Project Outputs`. `units` is mm (default) or mil. `absolute: true` measures from the board's absolute zero, for Gerbers written that way. Fab specific layouts (JLCPCB) come from Export Set templates. `list` gives each file written with its size and whether it replaces one in `dir`, and with `preview: true` nothing is written and `dir` is not made.", edits: false, effect: Files,
+cmd!(EXPORT_PICK_AND_PLACE, "export.pick_and_place", "Pick and Place Files", "Write the pick and place file of board `board` (CSV, one line per fitted part: designator, comment, layer, footprint, centre X and Y (the middle of its pad centres, as Altium writes them) from the board's user origin as the Gerbers are, rotation, description) for the assembler's machines into `dir`, relative to the project's folder; default `Project Outputs`. `units` is mm (default) or mil. `absolute: true` measures from the board's absolute zero, for Gerbers written that way. The Altium layout header shows the local date and time, and the same revision as the fabrication drawing (the Revision parameter, else the last commit, with + when changed since). Fab specific layouts (JLCPCB) come from Export Set templates. `list` gives each file written with its size and whether it replaces one in `dir`, and with `preview: true` nothing is written and `dir` is not made.", edits: false, effect: Files,
     example: json!({"board": 0, "dir": "Project Outputs", "units": "mm"}),
     run: |s, v| {
         let a: A = params("export.pick_and_place", v)?;

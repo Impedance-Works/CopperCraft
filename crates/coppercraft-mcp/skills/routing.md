@@ -76,7 +76,9 @@ Steer both tracks of a pair corner by corner with
 `pcb.route.diff_pair {"from": "J1", "to_points": [["12mm", "8mm"], "via:bottom", ["20mm", "8mm"], "via:top", "U1"]}`:
 a point is a corner of the line half way between the two, `"via"` drops two vias together (`"via:bottom"` names the
 layer) and the width and gap of the new layer hold from there, a pad or part finishes it, `"flip"` puts the bend at
-the other end and `"back"` takes the last corner or layer change back. The vias go where the pair is on its way to
+the other end and `"back"` takes the last corner or layer change back. With `straight_on` true, as the app routes
+by hand, each leg after the first carries straight on from the one before where it can, and a flip is for the next
+corner only; without it the legs are planned alike and a flip holds until the next. The vias go where the pair is on its way to
 the point before them. Settings hold from the stop they stand at: `"width:0.2mm"`, `"gap:0.15mm"` (`"width:rule"`
 goes back), `"via_size:0.45mm/0.2mm"`, `"via_spacing:0.6mm"`, `"gather:1mm"` (how far from the pads the two come together),
 `"arc_radius:1mm"`, `"mode:hug_push"` (also walkaround, shove, stop, and ignore, which goes straight over other copper and names it in `blocked`),
@@ -190,7 +192,7 @@ changed here, a pattern goes back into the Altium file as a pattern when it can 
 ## Nets on tracks and vias
 
 A track or via on the wrong net (or on none) moves with `pcb.set_net {"items": [{"in": "board", "board": 0, "id": 12}], "net": "GND"}`
-(`"net": null` for no net); footprint pads take their nets from the schematic instead.
-`pcb.place.via` without `net` takes the net of the copper it lands on (its hole must be above zero and smaller than its diameter); where it touches two or more nets it
+(`"net": null` for no net); footprint pads take their nets from the schematic instead. A teardrop goes along when all that it joins is in `items`; when only its track, via or pad is, it is removed.
+`pcb.place.via` without `net` takes the net of the copper it lands on; `diameter` and `hole` default to the preferred size of that net's RoutingVias rule (the board's rule, or 0.6 mm and 0.3 mm without one), and both must be above zero with the hole smaller than the diameter. Where it touches two or more nets it
 refuses ("the via at (5.00mm, 0.20mm) touches VIN and GND; pass \"net\" ..."), so give `"net": "GND"`, or
 `"net": ""` for a via on no net.

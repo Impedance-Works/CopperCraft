@@ -93,8 +93,22 @@ pub(super) fn blocked(b: &pcb::Board, by: &[ItemRef]) -> Vec<String> {
     v
 }
 
+/// What a blocker is in a message: a pad is named as [`coppercraft_drc::names::pad_name`] does.
+pub(super) fn message_name_of(b: &pcb::Board, r: &ItemRef) -> String {
+    match r {
+        ItemRef::Pad { designator, pad } => coppercraft_drc::names::pad_name(designator, pad),
+        _ => name_of(b, r),
+    }
+}
+
+pub(super) fn blocked_message(b: &pcb::Board, by: &[ItemRef]) -> Vec<String> {
+    let mut v: Vec<String> = by.iter().map(|r| message_name_of(b, r)).collect();
+    v.dedup();
+    v
+}
+
 fn not_reached(b: &pcb::Board, what: &str, p: &Proposal) -> Error {
-    let by = blocked(b, &p.blocked);
+    let by = blocked_message(b, &p.blocked);
     let by = if by.is_empty() { "the board edge or a keepout".to_string() } else { by.join(", ") };
     Error::Refused(format!(
         "could not reach {what} on {}: blocked by {by}, the route stops at {}. Add a `through` point around it, try another layer, or use \"mode\": \"shove\" to push other tracks aside",
@@ -323,6 +337,7 @@ cmd!(PCB_ROUTE_INTERACTIVE, "pcb.route.interactive", "Interactive Routing", "Rou
 /// half-extent function's inputs (size, world angle).
 struct FanPad {
     name: String,
+    label: String,
     at: Point,
     layer: pcb::Layer,
     out: Option<f64>,
@@ -365,6 +380,7 @@ cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for 
                 if pad.net.or(it.net) != Some(net) || pad.hole.is_some() || !matches!(pad.layer, pcb::Layer::Copper(_)) || (!a.pads.is_empty() && !a.pads.contains(&name)) {
                     continue;
                 }
+                let label = coppercraft_drc::names::pad_name(&c.designator, &pad.name);
                 let at = c.placement.apply(pad.at);
                 let d = at - centre;
                 let angle = if c.bottom() { c.placement.rotation - pad.angle } else { c.placement.rotation + pad.angle };
@@ -378,7 +394,7 @@ cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for 
                     out = Some(if along >= 0.0 { long } else { long + 180.0 });
                 }
                 let layer = c.board_layer(pad.layer, copper as usize);
-                list.push(FanPad { name, at, layer, out, size: pad.size, angle });
+                list.push(FanPad { name, label, at, layer, out, size: pad.size, angle });
             }
         }
         for want in &a.pads {
@@ -397,6 +413,7 @@ cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for 
         let mut ids = vec![];
         let mut fanned = vec![];
         let mut skipped = vec![];
+        let mut said = vec![];
         // Routes start at a pad's position, not its name: two pads can share one (a connector shell).
         for p in &list {
             // Already connected: a track of the net ends on the pad centre.
@@ -404,6 +421,7 @@ cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for 
                 // Once per name: a connector's two GND pads are one line, not two the same.
                 let row = json!({"pad": p.name, "why": "already has a track"});
                 if !skipped.contains(&row) {
+                    said.push(format!("{} (already has a track)", p.label));
                     skipped.push(row);
                 }
                 continue;
@@ -448,7 +466,7 @@ cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for 
                     let prop = r.move_to(to);
                     if !prop.reached || prop.tracks.len() != 1 {
                         if why.is_empty() {
-                            why = format!("going out: blocked by {}", blocked(&work, &prop.blocked).join(", "));
+                            why = format!("going out: blocked by {}", blocked_message(&work, &prop.blocked).join(", "));
                         }
                         continue;
                     }
@@ -470,12 +488,19 @@ cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for 
                     ids.extend(ch.apply(&mut work, &mut new.into_iter()).into_iter().map(|i| i.0));
                     fanned.push(p.name.clone());
                 }
-                None if a.via_in_pad => skipped.push(json!({"pad": p.name, "why": why})),
-                None => skipped.push(json!({"pad": p.name, "why": format!("{why} (or try \"via_in_pad\": true)")})),
+                None if a.via_in_pad => {
+                    said.push(format!("{} ({why})", p.label));
+                    skipped.push(json!({"pad": p.name, "why": why}));
+                }
+                None => {
+                    let why = format!("{why} (or try \"via_in_pad\": true)");
+                    said.push(format!("{} ({why})", p.label));
+                    skipped.push(json!({"pad": p.name, "why": why}));
+                }
             }
         }
         if fanned.is_empty() {
-            return Err(Error::Refused(format!("no pad on {} could be fanned out: {}. Move the part, or route these pads by hand", a.net, skipped.iter().map(|x| format!("{} ({})", x["pad"].as_str().unwrap_or(""), x["why"].as_str().unwrap_or(""))).collect::<Vec<_>>().join(", "))));
+            return Err(Error::Refused(format!("no pad on {} could be fanned out: {}. Move the part, or route these pads by hand", a.net, said.join(", "))));
         }
         let pours = repour_crossed(&mut work, &was, s.refill_pours, s.lists_stale_pours())?;
         *board_mut(s, a.board)? = work;

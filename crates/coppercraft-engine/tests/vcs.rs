@@ -196,6 +196,38 @@ fn a_project_saved_inside_an_existing_repository_gets_the_merge_driver() {
     let _ = std::fs::remove_dir_all(&clone);
 }
 
+/// Issue 389: a save sets up the merge driver only when it is missing or its program is gone,
+/// and says so once.
+#[test]
+fn a_save_sets_up_the_merge_driver_only_when_it_is_missing_or_gone_and_says_so() {
+    if Command::new("git").arg("--version").output().is_err() {
+        coppercraft_skips::skip("a_save_sets_up_the_merge_driver_only_when_it_is_missing_or_gone_and_says_so", "git");
+        return;
+    }
+    let dir = scratch("driver-note");
+    assert!(git(&dir, &["init", "-q"]).status.success());
+    let file = dir.join("LED Board.ccprj");
+    let mut s = led();
+    let first = s.run("project.save", json!({"path": file})).unwrap();
+    assert!(first["note"].as_str().is_some_and(|n| n.contains("merge driver")), "{first}");
+    let config = dir.join(".git/config");
+    let text = std::fs::read_to_string(&config).unwrap();
+    assert!(text.contains("merge-driver %O %A %B"), "{text}");
+    let mtime = std::fs::metadata(&config).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let again = s.run("project.save", json!({})).unwrap();
+    assert!(again.get("note").is_none(), "{again}");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), text);
+    assert_eq!(std::fs::metadata(&config).unwrap().modified().unwrap(), mtime);
+    let gone = format!("'{}' merge-driver %O %A %B", dir.join("gone/coppercraft-cli").display());
+    assert!(git(&dir, &["config", "merge.coppercraft.driver", &gone]).status.success());
+    let moved = s.run("project.save", json!({})).unwrap();
+    assert!(moved["note"].as_str().is_some_and(|n| n.contains("merge driver")), "{moved}");
+    let text = std::fs::read_to_string(&config).unwrap();
+    assert!(!text.contains("gone/coppercraft-cli") && text.contains("merge-driver %O %A %B"), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A saved project whose own library has parts A and B sharing one footprint, both open.
 fn open_parts(tag: &str) -> (PathBuf, Session) {
     let dir = scratch(tag);

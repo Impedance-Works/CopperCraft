@@ -14,7 +14,9 @@
  Nets are matched by name, and sheets, boards, parts and copper added on both sides are all kept (one side's
  get new ids). Two different sheets added under one file name conflict: rename one file (`git mv`) and its path in
  the .ccprj, commit, merge again. The first save or `vcs.commit` sets this up in an existing repository as well, with a
- `.gitattributes` in the project's folder; commit that file so clones use it too.
+ `.gitattributes` in the project's folder; commit that file so clones use it too. The driver command
+ is only written when it is missing or the program it names is gone, so the app and the command line
+ leave each other's setting alone; a save that writes it says so in `note`.
  In a library the parts both sides added are all kept with their symbols and footprints; a part changed on both sides conflicts.
  Opening the merged project links each board part to its schematic part again where ids clashed. If both branches
  gave a new part the same designator, a board part of that name is linked to neither: `design.check` names them;

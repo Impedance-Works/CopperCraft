@@ -86,7 +86,20 @@ pub struct Matches {
     pub count: usize,
     /// The pads of board parts it matched ("U1.3"): they light up, but only whole parts are selected.
     pads: Vec<String>,
+    /// Graphics inside parts it matched but did not select, such as silkscreen lines.
+    primitives: usize,
     warnings: Vec<String>,
+}
+
+/// The line that says how many objects a query matched.
+fn matched_text(count: usize, primitives: usize) -> String {
+    if count == 0 && primitives > 0 {
+        format!("0 objects match ({} {} inside parts are not selected)", primitives, if primitives == 1 { "line" } else { "lines" })
+    } else if count == 1 {
+        "1 object matches".into()
+    } else {
+        format!("{count} objects match")
+    }
 }
 
 type Answer = Result<Matches, String>;
@@ -244,7 +257,7 @@ impl Find {
                 say(ui, e, t.form_error);
             }
             Some((_, Ok(m))) => {
-                say(ui, &(if m.count == 1 { "1 object matches".into() } else { format!("{} objects match", m.count) }), if m.count == 0 { t.form_dim } else { t.form_success });
+                say(ui, &matched_text(m.count, m.primitives), if m.count == 0 { t.form_dim } else { t.form_success });
                 m.warnings.iter().for_each(|w| {
                     say(ui, w, t.form_dim);
                 });
@@ -409,7 +422,7 @@ impl Shell {
         let texts = |k: &str| found[k].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
         let items: Vec<Sel> = found["items"].as_array().into_iter().flatten().filter_map(|i| sel(side, i)).collect();
         let find = &mut self.pn.finds[side];
-        find.out = Some((key, Ok(Matches { count: found["count"].as_u64().unwrap_or(0) as usize, pads: texts("pads"), warnings: texts("warnings") })));
+        find.out = Some((key, Ok(Matches { count: found["count"].as_u64().unwrap_or(0) as usize, pads: texts("pads"), primitives: found["footprint_primitives"].as_u64().unwrap_or(0) as usize, warnings: texts("warnings") })));
         find.used(&q);
         if picks.clear {
             self.set_net_hl(None);
@@ -417,7 +430,8 @@ impl Shell {
         }
         let around = if side == BOARD { self.pn_light(doc, items.iter().filter_map(owner).collect()) } else { self.pn_light_sheet(doc, &items) };
         if picks.select {
-            self.pn_pick(items.into_iter().filter(|s| !matches!(s, Sel::Part { .. })).collect(), picks.clear);
+            let picked: Vec<Sel> = items.into_iter().filter(|s| !matches!(s, Sel::Part { .. }) || self.part_text(s)).collect();
+            self.pn_pick(picked, picks.clear);
         }
         if picks.zoom && let Some(r) = around {
             self.pn_zoom_to(r);
@@ -568,5 +582,21 @@ mod tests {
         (0..30).for_each(|i| f.used(&format!("q{i}")));
         f.used("q15");
         assert_eq!((f.history.len(), f.history.last().unwrap().as_str(), f.history[0].as_str()), (20, "q15", "q10"));
+    }
+
+    #[test]
+    fn the_pcb_filter_selects_part_texts_and_says_when_only_lines_match() {
+        let mut s = shell(DocKind::Pcb);
+        let texts = apply(&mut s, BOARD, "IsText");
+        assert!(texts > 0);
+        assert_eq!(s.session.selection.len(), texts);
+        assert!(s.session.selection.iter().any(|x| s.part_text(x)), "a part's text is selected");
+        let n = apply(&mut s, BOARD, "IsTrack and InComponent('R1')");
+        assert_eq!(n, 0);
+        let m = s.pn.finds[BOARD].out.as_ref().unwrap().1.as_ref().unwrap();
+        assert!(m.primitives > 0);
+        let line = matched_text(m.count, m.primitives);
+        assert!(line.contains("0 objects match") && line.contains("inside parts are not selected"), "{line}");
+        assert_eq!(matched_text(0, 12), "0 objects match (12 lines inside parts are not selected)");
     }
 }
