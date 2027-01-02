@@ -1423,13 +1423,18 @@ fn fill_void(a: Point, b: Point, angle: f64) -> Polygon {
     Polygon { outline: outline.to_vec(), holes: vec![] }
 }
 
-/// The gap text `t` makes in a plane, in the coordinates `t` has.
-fn text_voids(t: &Text) -> Vec<Polygon> {
-    if t.font.is_stroke() {
+/// The gap text `t` makes in a plane, in the coordinates `t` has. None for text that covers
+/// nothing, as one with no stroke width does: it stays a text.
+fn text_voids(t: &Text) -> Option<Vec<Polygon>> {
+    let polys: Vec<Polygon> = if t.font.is_stroke() {
+        if t.stroke <= 0 {
+            return None;
+        }
         coppercraft_shapes::font::board_text(t).into_iter().map(|(a, b)| capsule(a, b, t.stroke)).collect()
     } else {
         coppercraft_shapes::font::board_outline(t)
-    }
+    };
+    (!polys.is_empty()).then_some(polys)
 }
 
 /// The void that `kind`, drawn on plane `layer`, makes in Altium: a gap of its own shape, strokes
@@ -1440,7 +1445,7 @@ fn void_polygons(kind: &Kind, layer: Layer, texts: bool) -> Option<Vec<Polygon>>
         Kind::Arc { layer: x, arc, width } if *x == layer => Some(arc.flatten(1_000).windows(2).map(|w| capsule(w[0], w[1], *width)).collect()),
         Kind::Fill { layer: x, a, b, angle } if *x == layer => Some(vec![fill_void(*a, *b, *angle)]),
         Kind::Region { layer: x, polygon, kind: RegionKind::Copper | RegionKind::Teardrop } if *x == layer => Some(vec![polygon.clone()]),
-        Kind::Text(t) if texts && t.layer == layer => Some(text_voids(t)),
+        Kind::Text(t) if texts && t.layer == layer => text_voids(t),
         _ => None,
     }
 }
@@ -1472,15 +1477,15 @@ fn plane_voids_as(b: &mut Board, project: &mut Project, layer: Layer, texts: boo
         let placed: Vec<Option<Vec<Polygon>>> = {
             let place = coppercraft_shapes::Place::of(c);
             c.footprint.items.iter().map(|it| match &it.kind {
-                Kind::Text(t) if t.layer == layer => Some(
-                    text_voids(&place.text(t))
+                Kind::Text(t) if t.layer == layer => text_voids(&place.text(t)).map(|polys| {
+                    polys
                         .into_iter()
                         .map(|poly| Polygon {
                             outline: poly.outline.into_iter().map(|q| pl.unapply(q)).collect(),
                             holes: poly.holes.into_iter().map(|h| h.into_iter().map(|q| pl.unapply(q)).collect()).collect(),
                         })
-                        .collect(),
-                ),
+                        .collect()
+                }),
                 _ => None,
             }).collect()
         };

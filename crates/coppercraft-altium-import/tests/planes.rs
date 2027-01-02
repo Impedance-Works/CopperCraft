@@ -201,7 +201,8 @@ fn text_and_part_graphics_on_plane(doc: &mut PcbDoc) {
 fn text_and_footprint_graphics_on_a_plane_are_voids_and_stay_as_they_were_in_altium() {
     let (dir, src) = synthetic("art", text_and_part_graphics_on_plane);
     let imp = coppercraft_altium_import::import(&src).unwrap();
-    assert!(imp.warnings.is_empty(), "{:?}", imp.warnings);
+    // The file gives no thicknesses, which is said and has nothing to do with the plane.
+    assert!(imp.warnings.iter().all(|w| w.contains("does not give all of the layer stack")), "{:?}", imp.warnings);
     let b = &imp.project.boards[0];
     let all: Vec<&Item> = b.items.iter().map(|i| &**i).chain(b.components.iter().flat_map(|c| c.footprint.items.iter())).collect();
     assert!(!all.iter().any(|i| match &i.kind {

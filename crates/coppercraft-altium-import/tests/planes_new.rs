@@ -657,6 +657,8 @@ fn drawn(doc: &mut PcbDoc, layer: AL, only: &str) {
         t.set_layer(layer);
         t.set_x(2000 * MIL);
         t.set_y(1500 * MIL);
+        t.set_height(100 * MIL);
+        t.set_stroke_width(10 * MIL);
         doc.texts_mut().push(t);
     }
 }
@@ -755,6 +757,18 @@ fn voids_of_an_altium_plane_stay_voids() {
             assert!(!said.iter().any(|w| w.contains("cut its copper in Altium")), "{what}: {said:?}");
         }
     }
+}
+
+/// Text with no stroke width covers nothing, so it cuts nothing: it stays a text and the board is
+/// still written.
+#[test]
+fn text_that_covers_nothing_on_a_plane_stays_a_text() {
+    let mut doc = original();
+    drawn(&mut doc, AL::Plane(3), "text");
+    doc.texts_mut().last_mut().unwrap().set_stroke_width(0);
+    let p = read(folder("thin-text").path(), &doc);
+    assert_eq!(p.boards[0].items.iter().filter(|i| matches!(i.kind, Kind::Text(_))).count(), 1);
+    there_and_back("thin-text-back", &p);
 }
 
 /// A line moved from a signal layer onto an Altium plane is copper there, whatever file it is from.
