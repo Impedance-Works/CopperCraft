@@ -67,12 +67,16 @@ pub(crate) fn ordered(a: &ItemRef, b: &ItemRef) -> (ItemRef, ItemRef) {
 /// turned to read.
 pub fn text_box(t: &Text, xf: Place) -> Option<Vec<Point>> {
     let t = &xf.words(t);
-    let r: Rect = match &t.font {
-        coppercraft_model::pcb::TextFont::Stroke | coppercraft_model::pcb::TextFont::StrokeAltium => font::strokes_sized(&t.text, t.height, t.wide(), t.mirror, t.font.altium_spacing()).iter().flat_map(|(a, b)| [*a, *b]).collect(),
-        coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => {
-            shapes::ttf::outlines_sized(&t.text, family, *bold, *italic, t.height, t.wide(), t.mirror).iter().flat_map(|p| p.outline.iter().copied()).collect()
-        }
-    };
+    let mut r = Rect::EMPTY;
+    for (line, off) in font::text_lines(t) {
+        let q: Rect = match &t.font {
+            coppercraft_model::pcb::TextFont::Stroke | coppercraft_model::pcb::TextFont::StrokeAltium => font::strokes_sized(&line, t.height, t.wide(), t.mirror, t.font.altium_spacing()).iter().flat_map(|(a, b)| [*a + off, *b + off]).collect(),
+            coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => {
+                shapes::ttf::outlines_sized(&line, family, *bold, *italic, t.height, t.wide(), t.mirror).iter().flat_map(|p| p.outline.iter().map(|&q| q + off)).collect()
+            }
+        };
+        r = r.union(q);
+    }
     if r.is_empty() {
         return None;
     }
@@ -435,6 +439,35 @@ mod tests {
             b.items[0] = window.into();
             assert_eq!(kinds(&b).len(), found, "{layer:?}");
         }
+    }
+
+    #[test]
+    fn a_boxed_text_box_wraps_and_follows_its_letter_width() {
+        use coppercraft_model::pcb::{Text, TextBox, TextFont};
+        let height = 1_000_000;
+        let words = "AA AA";
+        let normal = coppercraft_model::stroke_font::width_spaced(words, height, true);
+        let text = |width, text_box| Text {
+            layer: Layer::TopOverlay,
+            at: pt(0, 0),
+            text: words.into(),
+            height,
+            width,
+            stroke: 0,
+            angle: 0.0,
+            mirror: false,
+            font: TextFont::StrokeAltium,
+            text_box,
+        };
+        let plain = Rect::new(pt(0, 0), pt(normal, height));
+        let b = |t: &Text| super::text_box(t, Place::FREE).unwrap().into_iter().collect::<Rect>();
+        let boxed = text(None, Some(TextBox { width: normal * 6 / 10, height: 5_000_000, justify: 3 }));
+        let narrow = b(&boxed);
+        assert!(narrow.width() < plain.width() && narrow.height() > plain.height(), "{narrow:?} vs {plain:?}");
+        let wider = text(Some(2 * height), Some(TextBox { width: normal * 15 / 10, height: 5_000_000, justify: 3 }));
+        let one = b(&text(None, Some(TextBox { width: normal * 15 / 10, height: 5_000_000, justify: 3 })));
+        let two = b(&wider);
+        assert!(two.width() < one.width() && two.height() > one.height(), "{two:?} vs {one:?}");
     }
 
     #[test]

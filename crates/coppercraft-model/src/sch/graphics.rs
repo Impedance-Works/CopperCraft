@@ -231,10 +231,11 @@ pub fn wrap_text(text: &str, size: i64, width: i64) -> Vec<String> {
 }
 
 /// `text` word-wrapped so no line is wider than `width` as `measure` measures it (a single word
-/// wider than that gets a line of its own). Blank lines stay.
+/// wider than that gets a line of its own). Blank lines stay, and a carriage return before a line
+/// break is dropped.
 pub fn wrap_by(text: &str, width: i64, measure: impl Fn(&str) -> i64) -> Vec<String> {
     let mut out = vec![];
-    for para in text.split('\n') {
+    for para in text.split('\n').map(|p| p.strip_suffix('\r').unwrap_or(p)) {
         let mut line = String::new();
         for word in para.split_whitespace() {
             if !line.is_empty() && measure(&format!("{line} {word}")) > width {

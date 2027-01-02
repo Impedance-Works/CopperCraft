@@ -158,21 +158,14 @@ pub fn footprint_box(c: &pcb::Component) -> Rect {
     r
 }
 
-/// The corners of a board text's box. Outline fonts use their ink.
+/// The corners of a board text's box, from the strokes or outlines it is drawn with.
 fn text_corners(t: &pcb::Text) -> [Point; 4] {
-    if !t.font.is_stroke() {
-        let r: Rect = coppercraft_shapes::font::board_outline(t).iter().flat_map(|p| p.outline.iter().copied()).collect();
-        if !r.is_empty() {
-            return [r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)];
-        }
-    }
-    let wide = if t.font.is_stroke() { coppercraft_model::stroke_font::width_spaced(&t.text, t.wide(), t.font.altium_spacing()) as f64 } else { t.wide() as f64 * t.text.chars().count() as f64 };
-    let len = wide * if t.mirror { -1.0 } else { 1.0 };
-    let (s, c) = t.angle.to_radians().sin_cos();
-    let along = coppercraft_model::geom::pt((len * c).round() as i64, (len * s).round() as i64);
-    let above = |h: i64| coppercraft_model::geom::pt((-(h as f64) * s).round() as i64, (h as f64 * c).round() as i64);
-    let (up, low) = (above(t.height), above(if t.font.is_stroke() { -coppercraft_model::stroke_font::depth(&t.text, t.height) } else { 0 }));
-    [t.at + low, t.at + along + low, t.at + up, t.at + along + up]
+    let r: Rect = if t.font.is_stroke() {
+        coppercraft_shapes::font::board_text(t).iter().flat_map(|(a, b)| [*a, *b]).collect()
+    } else {
+        coppercraft_shapes::font::board_outline(t).iter().flat_map(|p| p.outline.iter().copied()).collect()
+    };
+    if r.is_empty() { [t.at; 4] } else { [r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)] }
 }
 
 /// The area a board drawing covers: its outline plus its parts, free objects and text, and its tables.

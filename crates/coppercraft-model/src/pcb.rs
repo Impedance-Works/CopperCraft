@@ -598,7 +598,7 @@ impl Text {
 
 /// The box of a text that has one in Altium, from its `at` along and up from the text's angle.
 /// Altium wraps the text in it, and only there shows several lines, or special strings among other
-/// words. Kept for an export back: the text is drawn here as without it.
+/// words. The box and the text as typed are kept for an export back; drawing wraps to its width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TextBox {
     pub width: Coord,
