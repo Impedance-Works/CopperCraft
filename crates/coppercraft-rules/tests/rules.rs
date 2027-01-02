@@ -385,7 +385,7 @@ fn every_connect_value_is_read_for_its_own_object() {
     }
     for (what, n) in all.into_iter().zip([20.0, 30.0, 40.0]) {
         let p = PolygonConnect::of(&polygon, what);
-        assert_eq!((p.style, p.conductor_width, p.entries, p.air_gap), (Some(ConnectStyle::Direct), mil(n), Some(2), mil(n + 1.0)), "{what:?}");
+        assert_eq!((p.style, p.conductor_width, p.entries, p.angle, p.air_gap), (Some(ConnectStyle::Direct), mil(n), Some(2), Some(45.0), mil(n + 1.0)), "{what:?}");
         // An SMD pad does not reach a plane.
         let n = if what == Joins::SmdPad { 20.0 } else { n };
         let p = PlaneConnect::of(&plane, what);
@@ -393,5 +393,5 @@ fn every_connect_value_is_read_for_its_own_object() {
     }
     polygon.remove("VIA.AIRGAPWIDTH");
     let p = PolygonConnect::of(&polygon, Joins::Via);
-    assert_eq!((p.conductor_width, p.air_gap), (mil(40.0), mil(11.0)));
+    assert_eq!((p.conductor_width, p.air_gap, p.angle), (mil(40.0), mil(11.0), Some(45.0)));
 }
