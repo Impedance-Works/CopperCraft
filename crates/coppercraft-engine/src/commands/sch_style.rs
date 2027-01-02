@@ -145,7 +145,7 @@ impl Style {
             } else {
                 format!("{} {iface} {what} on {} ({}) could be carried by a harness", group.len(), sheet.name, listed.join(", "))
             };
-            let fix = format!("define the bundle with sch.harness.type {{\"name\": \"{iface}\", \"signals\": [...]}} and place a connector with sch.place.harness_connector");
+            let fix = format!("see sch.harness.types for a built-in type, or define the bundle with sch.harness.type {{\"name\": \"{iface}\", \"signals\": [...]}} and place a connector with sch.place.harness_connector");
             self.add("interface_without_harness", si, first.id, first.at, message, fix);
         }
     }
@@ -319,7 +319,10 @@ fn active_low_fix(name: &str, names: &HashSet<String>) -> Option<String> {
         while j < cs.len() && cs[j].is_ascii_uppercase() {
             j += 1;
         }
-        (j >= i + 3 && !cs.get(j).is_some_and(|c| c.is_ascii_alphanumeric())).then_some((i, j))
+        let letters = j - i - 1;
+        // nCS1 is a numbered signal, nRF52 is a part.
+        j += usize::from(cs.get(j).is_some_and(char::is_ascii_digit));
+        (letters >= 2 && !cs.get(j).is_some_and(|c| c.is_ascii_alphanumeric())).then_some((i, j))
     });
     if let Some((i, j)) = hit {
         let before: String = cs[..i].iter().collect();

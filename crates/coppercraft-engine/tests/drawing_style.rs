@@ -73,6 +73,10 @@ fn part_like_names_and_prefixed_suffixes_get_the_right_advice() {
     let f = findings(&mut one, "active_low_name");
     assert_eq!(f.len(), 1, "{f:?}");
     assert_eq!(f[0]["fix"], json!(rename_fix("SPI_CSn", "SPI_~{CS}")));
+
+    let mut numbered = session();
+    numbered.run("sch.place.net_label", json!({"sheet": 0, "at": ["1000mil", "1000mil"], "text": "nCS1"})).unwrap();
+    assert_eq!(findings(&mut numbered, "active_low_name")[0]["fix"], json!(rename_fix("nCS1", "~{CS1}")));
 }
 
 #[test]
@@ -104,9 +108,8 @@ fn an_interface_already_in_a_harness_stays_silent() {
     }
     let f = findings(&mut b, "interface_without_harness");
     assert_eq!(f.len(), 1, "{f:?}");
-    if b.run("sch.harness.types", json!({})).is_err() {
-        assert!(!f[0]["fix"].as_str().unwrap().contains("sch.harness.types"), "{f:?}");
-    }
+    assert!(f[0]["fix"].as_str().unwrap().contains("sch.harness.types"), "{f:?}");
+    b.run("sch.harness.types", json!({})).unwrap();
 }
 
 #[test]
