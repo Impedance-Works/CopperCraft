@@ -59,7 +59,7 @@ fn imported(dir: &Temp, on_board: bool) -> Session {
     // These tests are for a design whose own part is not in the library (the case before the
     // import filled it): leave it out.
     s.library.parts.retain(|p| p.id != "MYFET");
-    s.project_parts.retain(|p| p.id != "MYFET");
+    s.project_parts.retain(|id| id != "MYFET");
     s
 }
 
