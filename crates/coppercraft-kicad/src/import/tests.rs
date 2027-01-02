@@ -417,6 +417,25 @@ fn what_a_custom_pad_loses_is_said() {
 }
 
 #[test]
+fn custom_pad_unfilled_shapes_keep_their_strokes() {
+    let text = r#"(footprint "PORT"
+      (pad "1" smd custom (at 0 0) (size 0.3 0.3) (layers "F.Cu" "F.Mask") (options (anchor circle))
+        (primitives
+          (gr_circle (center 0 0) (end 0.662 0) (width 0.3) (fill no))
+          (gr_rect (start 1 -0.5) (end 2 0.5) (width 0.1) (fill no)))))"#;
+    let f = parse_footprint(text).unwrap().footprint;
+    // A circle drawn as a ring is a stroke, not a disc that would fill the opening inside it.
+    assert!(f.items.iter().any(|i| matches!(&i.kind,
+        Kind::Arc { layer: Layer::Copper(0), arc, width }
+        if *arc == Arc { centre: pt(0, 0), radius: mm(0.662), start: 0.0, sweep: 360.0 } && *width == mm(0.3))), "{:?}", f.items);
+    // An unfilled rectangle keeps its four sides.
+    let sides = f.items.iter().filter(|i| matches!(&i.kind, Kind::Track { layer: Layer::Copper(0), width, .. } if *width == mm(0.1))).count();
+    assert_eq!(sides, 4, "{:?}", f.items);
+    // Neither unfilled shape becomes a filled copper region.
+    assert!(!f.items.iter().any(|i| matches!(&i.kind, Kind::Region { .. })), "{:?}", f.items);
+}
+
+#[test]
 fn a_hole_without_a_mask_layer_gets_no_mask_opening() {
     let text = r#"(footprint "THERMAL"
       (pad "1" thru_hole circle (at 0 0) (size 0.5 0.5) (drill 0.2) (layers "*.Cu"))
