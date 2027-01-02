@@ -283,7 +283,8 @@ pub fn listing(result: &Value) -> Listing {
                 .collect()
         })
         .unwrap_or_default();
-    let warnings = strings(result.get("warnings"));
+    let mut warnings = strings(result.get("warnings"));
+    warnings.sort_by_key(|w| super::msgs::short_warning(w).is_none());
     let unmapped: Vec<String> = result
         .get("unmapped_rules")
         .and_then(Value::as_array)
@@ -336,19 +337,26 @@ pub struct ExportWindow {
     pub params: Value,
     pub run: u64,
     pub state: State,
+    /// The Gerber X2 menu's: its folder is not remembered, and the status bar names it when done.
+    pub x2: bool,
     show_all: bool,
 }
 
 impl ExportWindow {
     pub fn open(kind: &'static Kind, project: String, folder: Option<PathBuf>, params: Value) -> Self {
-        Self { kind, project, folder, params, run: 0, state: State::Looking, show_all: false }
+        Self { kind, project, folder, params, run: 0, state: State::Looking, x2: false, show_all: false }
     }
 
     pub fn show(&mut self, ctx: &egui::Context) -> Option<Act> {
         let mut act = None;
         let running = matches!(&self.state, State::Running { .. });
+        let short = match &self.state {
+            State::Done(l) => l.warnings.iter().find_map(|w| super::msgs::short_warning(w)),
+            _ => None,
+        };
+        let short_title = short.map(|n| format!("{}, but the board has {n} short circuit{}", self.kind.done, if n == 1 { "" } else { "s" }));
         let title = match &self.state {
-            State::Done(_) => self.kind.done,
+            State::Done(_) => short_title.as_deref().unwrap_or(self.kind.done),
             State::Failed(_) => "Export failed",
             _ => self.kind.title,
         };
@@ -565,7 +573,11 @@ fn notes(ui: &mut egui::Ui, l: &Listing, show_all: &mut bool) {
     }
     let shown = if *show_all { l.warnings.len() } else { l.warnings.len().min(5) };
     for warning in &l.warnings[..shown] {
-        ui.label(warning);
+        if super::msgs::short_warning(warning).is_some() {
+            ui.label(RichText::new(warning).color(ui.visuals().error_fg_color));
+        } else {
+            ui.label(warning);
+        }
     }
     if !*show_all && l.warnings.len() > 5 {
         ui.label(format!("and {} more", l.warnings.len() - 5));
@@ -826,7 +838,7 @@ mod tests {
         ];
         for (state, expected) in cases {
             let ctx = egui::Context::default();
-            let mut w = ExportWindow { kind: &KINDS[0], project: "p".to_string(), folder: Some(PathBuf::from("/tmp/out")), params: serde_json::json!({}), run: 0, state, show_all: false };
+            let mut w = ExportWindow { kind: &KINDS[0], project: "p".to_string(), folder: Some(PathBuf::from("/tmp/out")), params: serde_json::json!({}), run: 0, state, x2: false, show_all: false };
             let texts = warm(&ctx, &mut w);
             for want in expected {
                 assert!(texts.iter().any(|t| t == want), "missing {want:?} in {texts:?}");
@@ -844,7 +856,7 @@ mod tests {
         let destination = PathBuf::from("/tmp/coppercraft-export-destination");
         let mut copy_listing = sample();
         copy_listing.dir = destination.clone();
-        let mut copy = ExportWindow { kind: &KINDS[0], project: "p".to_string(), folder: Some(destination.clone()), params: serde_json::json!({}), run: 0, state: State::Ready(copy_listing), show_all: false };
+        let mut copy = ExportWindow { kind: &KINDS[0], project: "p".to_string(), folder: Some(destination.clone()), params: serde_json::json!({}), run: 0, state: State::Ready(copy_listing), x2: false, show_all: false };
         let texts = warm(&ctx, &mut copy);
         assert!(texts.iter().any(|t| t == "Will be written"), "{texts:?}");
         assert!(texts.iter().any(|t| t.contains("export-destination")), "the destination folder is shown: {texts:?}");
@@ -854,7 +866,7 @@ mod tests {
         let mut list = sample();
         list.dir = destination.clone();
         list.files[0].replaces = true;
-        let mut replace = ExportWindow { kind: &KINDS[0], project: "p".to_string(), folder: Some(destination.clone()), params: serde_json::json!({}), run: 0, state: State::Ready(list), show_all: false };
+        let mut replace = ExportWindow { kind: &KINDS[0], project: "p".to_string(), folder: Some(destination.clone()), params: serde_json::json!({}), run: 0, state: State::Ready(list), x2: false, show_all: false };
         let texts = warm(&ctx, &mut replace);
         assert!(texts.iter().any(|t| t == "Will be written"), "{texts:?}");
         assert!(texts.iter().any(|t| t.contains("export-destination")), "the destination folder is shown: {texts:?}");
@@ -866,7 +878,7 @@ mod tests {
     #[test]
     fn ready_export_button_gives_export() {
         let ctx = egui::Context::default();
-        let mut w = ExportWindow { kind: &KINDS[0], project: "p".to_string(), folder: None, params: serde_json::json!({}), run: 0, state: State::Ready(sample()), show_all: false };
+        let mut w = ExportWindow { kind: &KINDS[0], project: "p".to_string(), folder: None, params: serde_json::json!({}), run: 0, state: State::Ready(sample()), x2: false, show_all: false };
         frame(&ctx, &mut w, vec![]);
         let (_, texts) = frame(&ctx, &mut w, vec![]);
         let at = texts.iter().find(|t| t.0 == "Export").expect("the Export button").1.center();
@@ -881,13 +893,13 @@ mod tests {
     #[test]
     fn esc_closes_ready_but_not_running() {
         let ctx = egui::Context::default();
-        let mut ready = ExportWindow { kind: &KINDS[0], project: "p".to_string(), folder: None, params: serde_json::json!({}), run: 0, state: State::Ready(sample()), show_all: false };
+        let mut ready = ExportWindow { kind: &KINDS[0], project: "p".to_string(), folder: None, params: serde_json::json!({}), run: 0, state: State::Ready(sample()), x2: false, show_all: false };
         warm(&ctx, &mut ready);
         let (act, _) = frame(&ctx, &mut ready, key(egui::Key::Escape));
         assert_eq!(act, Some(Act::Close));
 
         let ctx = egui::Context::default();
-        let mut running = ExportWindow { kind: &KINDS[0], project: "p".to_string(), folder: None, params: serde_json::json!({}), run: 0, state: State::Running { since: -5.0 }, show_all: false };
+        let mut running = ExportWindow { kind: &KINDS[0], project: "p".to_string(), folder: None, params: serde_json::json!({}), run: 0, state: State::Running { since: -5.0 }, x2: false, show_all: false };
         warm(&ctx, &mut running);
         let (act, _) = frame(&ctx, &mut running, key(egui::Key::Escape));
         assert_eq!(act, None);
@@ -903,6 +915,7 @@ mod tests {
             params: serde_json::json!({}),
             run: 0,
             state: State::Stopped { listing: None, why: vec!["nope".to_string()] },
+            x2: false,
             show_all: false,
         };
         warm(&ctx, &mut w);

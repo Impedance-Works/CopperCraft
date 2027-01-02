@@ -522,7 +522,7 @@ impl Shell {
         let s = &self.session;
         let used = self.pn.comps.used.get_with((id.to_string(), s.document_change_revision(), s.project_generation()), |(id, ..)| {
             let on = |sheet: usize| s.project.sheets[sheet].items.iter().filter_map(move |i| match &i.kind {
-                sch::Kind::Component(c) if c.lib_ref == *id => Some(Use { sheet, id: i.id.0, designator: sch::part_designator(c), on: s.project.sheets[sheet].name.clone() }),
+                sch::Kind::Component(c) if s.library.refers_to(&c.lib_ref, id) => Some(Use { sheet, id: i.id.0, designator: sch::part_designator(c), on: s.project.sheets[sheet].name.clone() }),
                 _ => None,
             });
             (0..s.project.sheets.len()).flat_map(on).collect()

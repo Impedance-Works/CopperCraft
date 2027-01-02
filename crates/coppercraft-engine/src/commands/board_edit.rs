@@ -150,7 +150,7 @@ fn connection(b: &pcb::Board, start: Id) -> Vec<Id> {
     done
 }
 
-cmd!(UNROUTE, "pcb.route.unroute", "Unroute", "Remove routing (tracks, arcs and vias): on `net`, joined to `component`'s pads, the one connection through track or via `item`, or with none of these, all of it. Pads, pours and fills stay.", edits: true,
+cmd!(UNROUTE, "pcb.route.unroute", "Unroute", "Remove routing (tracks, arcs and vias): on `net`, joined to `component`'s pads, the one connection through track or via `item`, or with none of these, all of it. Teardrops go with their tracks; pads, pours and fills stay.", edits: true,
     example: json!({"board": 0, "net": "GND"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -183,6 +183,8 @@ cmd!(UNROUTE, "pcb.route.unroute", "Unroute", "Remove routing (tracks, arcs and 
         } else {
             b.items.iter().filter(|i| routing(&i.kind)).map(|i| i.id).collect()
         };
+        let mut gone = gone;
+        gone.extend(coppercraft_route::teardrops_gone(b, &gone.iter().copied().collect()));
         let b = board_mut(s, a.board)?;
         b.items.retain(|i| !gone.contains(&i.id));
         s.selection.retain(|x| !matches!(x, Sel::Board { board, id } if *board == a.board && gone.contains(&Id(*id))));

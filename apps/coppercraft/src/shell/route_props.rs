@@ -1,9 +1,10 @@
 //! Properties for Interactive Routing: width, via, layer, conflict mode, corner style and whether a
 //! new route replaces the old one.
 
+use super::panels::with_unit;
 use super::prop_rows as rows;
 use super::tools::Tool;
-use super::{Shell, prefs};
+use super::{Shell, prefs, tool_rows};
 use crate::view;
 use coppercraft_engine::line_up::Hold;
 use coppercraft_keymap::Context;
@@ -191,11 +192,12 @@ impl Shell {
         let width_key = self.keys.shortcut("pcb.route.choose_width", Context::Pcb);
         let mm = self.units_mm;
         let sizes = self.size_rows(false);
+        let shown = tool_rows::shown_length(&self.opts.width, mm);
         let mut typed = None;
         let mut picked = None;
         rows::row(ui, "Width", &with_key("Track width", width_key.as_deref()), |ui| {
             let width = if sizes.is_some() { (ui.available_width() - 42.0).max(60.0) } else { ui.available_width() };
-            if let Some(text) = rows::field(ui, "route_width", width, rows::Shown { value: &self.opts.width, hint: "", unit: "" }) {
+            if let Some(text) = rows::field(ui, "route_width", width, rows::Shown { value: &shown, hint: "", unit: "" }) {
                 typed = Some(text);
             }
             if let Some((now, list)) = &sizes {
@@ -208,7 +210,7 @@ impl Shell {
             }
         });
         if let Some(text) = typed {
-            self.opts.width = text;
+            self.opts.width = with_unit(&text, mm);
             self.route_width_typed();
         }
         if let Some(size) = picked {
@@ -377,6 +379,54 @@ mod tests {
         s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
         s.dispatch("pcb.route.interactive");
         s
+    }
+
+    fn pass(ctx: &egui::Context, s: &mut Shell, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
+        super::super::popout::fake::pass(ctx, events, |ui| {
+            s.tool_properties(ui);
+        })
+        .0
+    }
+
+    fn row_value(shown: &[(String, egui::Rect)], label: &str) -> (String, egui::Rect) {
+        let (_, l) = shown.iter().find(|(t, _)| t == label).unwrap_or_else(|| panic!("no {label}: {shown:?}"));
+        shown
+            .iter()
+            .filter(|(_, r)| r.center().y >= l.top() - 2.0 && r.center().y <= l.bottom() + 2.0 && r.center().x > l.right())
+            .min_by(|a, b| a.1.center().x.total_cmp(&b.1.center().x))
+            .map(|(t, r)| (t.clone(), *r))
+            .unwrap_or_else(|| panic!("no value beside {label}: {shown:?}"))
+    }
+
+    fn type_in(ctx: &egui::Context, s: &mut Shell, at: egui::Pos2, text: &str) {
+        for events in super::super::popout::fake::click(at) {
+            pass(ctx, s, events);
+        }
+        let all = egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND };
+        pass(ctx, s, vec![all, egui::Event::Text(text.into())]);
+        let key = |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        pass(ctx, s, vec![key(true)]);
+        pass(ctx, s, vec![key(false)]);
+        pass(ctx, s, vec![]);
+    }
+
+    #[test]
+    fn the_width_shows_in_the_boards_unit_and_takes_a_typed_unit() {
+        for mm in [false, true] {
+            let ctx = egui::Context::default();
+            let mut s = routing();
+            s.units_mm = mm;
+            let shown = pass(&ctx, &mut s, vec![]);
+            let (value, at) = row_value(&shown, "Width");
+            assert_eq!(value, super::super::panels::len_text(250_000, mm), "the box shows the board's unit");
+            let other = if mm { "10mil" } else { "0.3mm" };
+            type_in(&ctx, &mut s, at.center(), other);
+            let want = if mm { 254_000 } else { 300_000 };
+            assert_eq!(super::super::tools::len(&s.opts.width), Some(want), "the typed length is taken");
+            let shown = pass(&ctx, &mut s, vec![]);
+            let (value, _) = row_value(&shown, "Width");
+            assert_eq!(value, super::super::panels::len_text(want, mm), "and then shown in the board's unit");
+        }
     }
 
     #[test]

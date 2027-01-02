@@ -354,3 +354,48 @@ mod box_tests {
         assert!(!r.intersects(via[0]), "{r:?}");
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::panels::len_number;
+    use super::super::tools::len;
+    use super::super::Shell;
+    use coppercraft_model::geom::Coord;
+
+    fn pass(ctx: &egui::Context, s: &Shell, now: Coord, got: &mut Option<String>, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
+        super::super::popout::fake::pass(ctx, events, |ui| {
+            if let Some(typed) = s.pair_field(ui, "Width", "width", Some(now), "") {
+                *got = Some(typed);
+            }
+        })
+        .0
+    }
+
+    #[test]
+    fn pair_lengths_show_and_take_the_boards_unit() {
+        for mm in [false, true] {
+            let ctx = egui::Context::default();
+            let mut s = Shell::new(&ctx, None);
+            s.units_mm = mm;
+            let mut got = None;
+            let shown = pass(&ctx, &s, 250_000, &mut got, vec![]);
+            let unit = if mm { "mm" } else { "mil" };
+            assert!(shown.iter().any(|(t, _)| t == &len_number(250_000, mm)), "{shown:?}");
+            assert!(shown.iter().any(|(t, _)| t == unit), "the row shows its unit: {shown:?}");
+            let at = shown.iter().find(|(t, _)| t == &len_number(250_000, mm)).unwrap().1.center();
+            for events in super::super::popout::fake::click(at) {
+                pass(&ctx, &s, 250_000, &mut got, events);
+            }
+            let all = egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND };
+            let other = if mm { "10mil" } else { "0.3mm" };
+            pass(&ctx, &s, 250_000, &mut got, vec![all, egui::Event::Text(other.into())]);
+            let key = |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+            pass(&ctx, &s, 250_000, &mut got, vec![key(true)]);
+            pass(&ctx, &s, 250_000, &mut got, vec![key(false)]);
+            let want = if mm { 254_000 } else { 300_000 };
+            assert_eq!(got.as_deref().and_then(len), Some(want), "the typed length is taken: {got:?}");
+            let shown = pass(&ctx, &s, want, &mut got, vec![]);
+            assert!(shown.iter().any(|(t, _)| t == &len_number(want, mm)), "then shown in the board's unit: {shown:?}");
+        }
+    }
+}

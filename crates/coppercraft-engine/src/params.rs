@@ -11,6 +11,7 @@ mod pcb;
 mod pcb_place;
 mod pcb_tools;
 mod project;
+mod review;
 mod sch;
 mod sch_place;
 
@@ -125,6 +126,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             .or_else(|| pcb_place::stated(id))
             .or_else(|| pcb_tools::stated(id))
             .or_else(|| project::stated(id))
+            .or_else(|| review::stated(id))
             .or_else(|| sch::stated(id))
             .or_else(|| sch_place::stated(id)),
     }

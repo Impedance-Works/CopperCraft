@@ -345,7 +345,7 @@ fn update_schematic(s: &mut Session, board: usize, gate: &mut Gate) -> Result<Va
                 Some((other, _, _)) => {
                     to.insert(other.clone(), pad.clone());
                 }
-                None => warnings.push(format!("{}.{pad} is on {} on the board but {} in the schematic, and no pin of {} swaps with it: run Update PCB to bring the board in line", c.designator, n.as_deref().unwrap_or("no net"), off.iter().find(|o| o.0 == *pad).and_then(|o| o.2.as_deref()).unwrap_or("no net"), c.designator)),
+                None => warnings.push(format!("{} is on {} on the board but {} in the schematic, and no pin of {} swaps with it: run Update PCB to bring the board in line", coppercraft_drc::names::pad_name(&c.designator, pad), n.as_deref().unwrap_or("no net"), off.iter().find(|o| o.0 == *pad).and_then(|o| o.2.as_deref()).unwrap_or("no net"), c.designator)),
             }
         }
         // Only whole swaps (every moved pin lands somewhere and is replaced).

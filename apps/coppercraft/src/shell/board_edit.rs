@@ -839,6 +839,9 @@ impl Shell {
             let f = |c: Coord| super::panels::len_text(c, mm);
             (self.be.grid, self.be.ox, self.be.oy) = (f(g), f(x), f(y));
             self.units_mm = mm;
+            if let Err(e) = super::prefs::set_units(mm) {
+                self.messages.push(e);
+            }
         }
         self.be.opts_open = !shown.close && !cancel;
         if reset {

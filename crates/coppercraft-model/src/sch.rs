@@ -31,6 +31,12 @@ impl Sheet {
         use crate::frame::{NEW, Orientation, PAPERS, paper_size};
         Sheet { id, name: name.into(), file, size: paper_size(&PAPERS[0], Orientation::Landscape), template: NEW.into(), ..Default::default() }
     }
+    /// Whether the sheet came from an Altium or KiCad file, told from what a saved project already
+    /// holds: the Altium importer's revision, or an object's origin in either program's file. A
+    /// sheet made in CopperCraft has neither.
+    pub fn is_imported(&self) -> bool {
+        self.imported > 0 || self.items.iter().any(|i| i.origin.as_ref().is_some_and(|o| o.is_altium() || o.is_kicad()))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -301,6 +307,22 @@ mod tests {
         let (at, angle, anchor) = p.text_place(10);
         assert_eq!((angle, anchor, at.x), (90.0, 1.0, 0));
         assert_eq!(at.y, 1000 - 10 - 100);
+    }
+
+    #[test]
+    fn a_bus_and_a_harness_turn_a_port_like_a_wire() {
+        let points = vec![pt(-100, 0), pt(0, 0)];
+        for line in [
+            Kind::Wire { points: points.clone(), style: Default::default() },
+            Kind::Bus { points: points.clone(), style: Default::default() },
+            Kind::SignalHarness { points: points.clone(), name: String::new(), width: None },
+        ] {
+            let port = Port { at: pt(0, 0), name: "P".into(), io: PortIo::Output, width: 1000, height: 200, ..Default::default() };
+            let items = [Kind::Port(port), line].into_iter().enumerate();
+            let items = items.map(|(i, kind)| Item { id: Id(i as u64 + 1), origin: None, style: Default::default(), kind }.into()).collect();
+            let sheet = Sheet { items, ..Default::default() };
+            assert_eq!(crate::contact::port_wire_ends(&sheet).get(&Id(1)), Some(&true), "{}", sheet.items[1].kind.title());
+        }
     }
 
     #[test]

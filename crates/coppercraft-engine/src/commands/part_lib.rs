@@ -26,7 +26,7 @@ fn home(s: &Session, id: &str) -> Result<Option<(String, PathBuf)>> {
     let file = s.part_files.get(&id).cloned().or_else(|| s.pinned.get(&id).map(|(_, f)| f.clone())).or_else(|| s.project_parts.contains(&id).then(|| s.project_lib_path()).flatten());
     match file {
         // The project's own record of a built-in part it uses is that built-in part.
-        Some(f) if read(&f)?.parts.iter().any(|p| p.id == id && (s.pinned.contains_key(&id) || !coppercraft_parts::starter().contains(p))) => Ok(Some((id, f))),
+        Some(f) if read(&f)?.parts.iter().any(|p| p.id == id && (s.pinned.contains_key(&id) || !coppercraft_parts::is_builtin(p))) => Ok(Some((id, f))),
         _ if open.is_some() => Ok(None),
         _ if s.project_parts.contains(&id) => Err(Error::Refused("save the project first (project.save {\"path\": \"design.ccprj\"}); its parts are kept in <project>.cclib beside it".into())),
         _ => Err(Error::Refused(format!("{id} is built in and cannot change; part.copy makes a copy that can"))),
@@ -52,10 +52,7 @@ fn check_free(s: &Session, id: &str) -> Result<()> {
 
 /// The designators placed from part `id`, or given its footprint, each once.
 fn placed(s: &Session, id: &str) -> Vec<String> {
-    let mut v: Vec<String> = s.project.sch_components().filter(|(_, c)| c.lib_ref.eq_ignore_ascii_case(id) || choosefp::chosen_id(c).is_some_and(|f| f.eq_ignore_ascii_case(id))).map(|(_, c)| c.designator.clone()).collect();
-    v.sort();
-    v.dedup();
-    v
+    super::libupdate::placed_symbols(s, id)
 }
 
 cmd!(PART_RENAME, "part.rename", "Rename Component", "Rename a part to `to` (its own name is allowed), in its library and in the editor if it is open. The components placed from it on the schematic follow (`placed`), so they stay linked. Edits not saved yet stay unsaved. The library file is written at once, so undo does not rename it back: rename it again. Built-in parts cannot be renamed; copy one with part.copy.", edits: true,

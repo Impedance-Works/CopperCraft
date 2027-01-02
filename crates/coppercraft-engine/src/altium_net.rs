@@ -406,7 +406,7 @@ mod tests {
         part(&mut theirs, "R2").lib_ref = "47k".into();
         let wire = ours.sheets[0].items.iter().position(|i| matches!(i.kind, sch::Kind::Wire { .. })).unwrap();
         let wire = ours.sheets[0].items.remove(wire);
-        let sides = line_up(&ours, was, theirs, &[], None).unwrap();
+        let sides = line_up(&ours, was, theirs, &[], None, false).unwrap();
         let why = |change: &dyn Fn(&mut Project)| {
             let mut new = ours.clone();
             part(&mut new, "R2").lib_ref = "47k".into();
@@ -431,7 +431,7 @@ mod tests {
         part(&mut ours, "R1").attrs.locked = true;
         ours.params.push(rev("A"));
         part(&mut theirs, "R2").lib_ref = "47k".into();
-        let sides = line_up(&ours, was.clone(), theirs, &[], None).unwrap();
+        let sides = line_up(&ours, was.clone(), theirs, &[], None, false).unwrap();
         let mut loaded = ours.clone();
         part(&mut loaded, "R2").lib_ref = "47k".into();
         assert_eq!(check(&sides, &loaded), Ok(()));
@@ -450,10 +450,10 @@ mod tests {
         theirs.boards[0].components.iter_mut().filter(|c| c.designator == "R1").for_each(|c| c.part.clear());
         let mut loaded = ours.clone();
         gone(&mut loaded);
-        let said = check(&line_up(&ours, was.clone(), theirs.clone(), &[], None).unwrap(), &loaded).unwrap_err();
+        let said = check(&line_up(&ours, was.clone(), theirs.clone(), &[], None, false).unwrap(), &loaded).unwrap_err();
         assert!(said.contains("R1 (changed here, it would be gone)"), "{said}");
         let mut loaded = was.clone();
         gone(&mut loaded);
-        assert_eq!(check(&line_up(&was, was.clone(), theirs, &[], None).unwrap(), &loaded), Ok(()));
+        assert_eq!(check(&line_up(&was, was.clone(), theirs, &[], None, false).unwrap(), &loaded), Ok(()));
     }
 }

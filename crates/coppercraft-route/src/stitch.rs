@@ -7,9 +7,13 @@ use coppercraft_drc::Info;
 use coppercraft_drc::world::{Keep, Shape, World, distance};
 use coppercraft_geom::{Coord, Point, Polygon, Rect, RectGrid, convex_hull, distance_to_segment, pt};
 use coppercraft_model::Id;
+use coppercraft_model::copper::{layers, position};
 use coppercraft_model::pcb::{self, Board, Layer, NetId, PadShape};
 use coppercraft_model::rules::{Clearances, ObjectKind};
 use std::collections::HashSet;
+
+mod owners;
+pub use owners::{teardrops_gone, teardrops_in_scope, teardrops_of};
 
 const CELL: Coord = 1_000_000;
 
@@ -139,11 +143,12 @@ fn positions(l: Layer, mirror: bool, n: usize) -> Vec<usize> {
     }
 }
 
-fn spots(board: &Board, w: &World) -> Vec<Spot> {
+/// The pads and vias of `board`. `copper` is its copper layers, top to bottom.
+fn spots(board: &Board, copper: &[Layer], on: impl Fn(NetId) -> bool) -> Vec<Spot> {
     let n = copper_count(board);
     let mut out = vec![];
     let mut pad = |p: &pcb::Pad, net: Option<NetId>, pl: Option<coppercraft_geom::Placement>, owner: Id| {
-        let Some(net) = p.net.or(net) else { return };
+        let Some(net) = p.net.or(net).filter(|n| on(*n)) else { return };
         let layers = positions(p.layer, pl.is_some_and(|x| x.mirror), n);
         if layers.is_empty() {
             return;
@@ -166,8 +171,8 @@ fn spots(board: &Board, w: &World) -> Vec<Spot> {
         }
     }
     for i in &board.items {
-        let (pcb::Kind::Via(v), Some(net)) = (&i.kind, i.net) else { continue };
-        let (Some(a), Some(b)) = (w.layer_pos(v.from), w.layer_pos(v.to)) else { continue };
+        let (pcb::Kind::Via(v), Some(net)) = (&i.kind, i.net.filter(|n| on(*n))) else { continue };
+        let (Some(a), Some(b)) = (position(copper, v.from), position(copper, v.to)) else { continue };
         let r = v.diameter as f64 / 2.0;
         out.push(Spot { at: v.at, net, layers: (a.min(b)..=a.max(b)).collect(), angle: 0.0, half: (r, r), round: true, kind: Anchor::Via, owner: i.id });
     }
@@ -185,7 +190,6 @@ struct Placed {
 /// Checks new copper against the board as DRC sees it, skipping pours (they are repoured).
 pub(crate) struct Fit {
     w: World,
-    pours: HashSet<Id>,
     placed: Vec<Placed>,
     /// The board copper by layer, leaving out pours: indexes into `w.objs`.
     copper: Vec<RectGrid>,
@@ -214,7 +218,7 @@ impl Fit {
         let keepouts = RectGrid::from_entries(CELL, w.keepouts.iter().enumerate().map(|(i, k)| (i, k.shape.bbox)).collect());
         let edges = RectGrid::from_entries(CELL, w.edges.iter().enumerate().map(|(i, &(a, b))| (i, Rect::new(a, b))).collect());
         let reach = Clearances::of(&w.rules).reach();
-        Fit { w, pours, placed: vec![], copper, placed_grid: (0..n).map(|_| RectGrid::new(CELL)).collect(), keepouts, edges, reach }
+        Fit { w, placed: vec![], copper, placed_grid: (0..n).map(|_| RectGrid::new(CELL)).collect(), keepouts, edges, reach }
     }
 
     /// Whether `shape` of `net` on `layers` clears everything; same-net copper is skipped when
@@ -299,7 +303,7 @@ pub fn teardrops(board: &Board, o: &TeardropOptions) -> Teardrops {
         return Teardrops { cancelled: true, ..Default::default() };
     }
     let mut fit = Fit::new(board);
-    let spots = spots(board, &fit.w);
+    let spots = spots(board, &fit.w.layers, |_| true);
     let mut spot_grid: Vec<RectGrid> = (0..fit.w.layers.len()).map(|_| RectGrid::new(CELL)).collect();
     for (i, s) in spots.iter().enumerate() {
         let b = s.bounds();
@@ -521,110 +525,6 @@ pub fn shield(board: &Board, net: NetId, nets: &[NetId], pitch: Coord, via: ViaS
     place_vias(board, net, via, None, pts.into_iter(), (pitch as f64 * 0.6) as Coord)
 }
 
-/// How far a teardrop's tail may be off the track's line or length, in nanometres.
-const TAIL_OFF: f64 = 8.0;
-
-/// The tracks, and the pads or vias under their ends, that `t` is a teardrop for.
-fn tear_owners(t: &pcb::Item, board: &Board, spots: &[Spot], w: &World) -> Vec<(Id, Id, Anchor)> {
-    let (pcb::Kind::Region { layer, polygon, kind: pcb::RegionKind::Teardrop }, Some(net)) = (&t.kind, t.net) else { return vec![] };
-    let Some(l) = w.layer_pos(*layer) else { return vec![] };
-    let mut out = vec![];
-    for i in &board.items {
-        let (pcb::Kind::Track { layer: tl, a, b, width }, Some(n)) = (&i.kind, i.net) else { continue };
-        if n != net || w.layer_pos(*tl) != Some(l) {
-            continue;
-        }
-        for (e, q) in [(*a, *b), (*b, *a)] {
-            let Some(s) = spots.iter().find(|s| s.net == net && s.layers.contains(&l) && s.contains(e)) else { continue };
-            if at_tail(polygon, s, e, q, *width) {
-                out.push((i.id, s.owner, s.kind));
-            }
-        }
-    }
-    out
-}
-
-/// Whether `polygon` has the tail `drop_shape` makes for a track of `width` leaving `e` towards `q`:
-/// the farthest hull edge is `width` across, square to the track and centred on its line, no
-/// further along it than `q`, and the drop reaches from `s` at `e` out to that tail.
-fn at_tail(polygon: &Polygon, s: &Spot, e: Point, q: Point, width: Coord) -> bool {
-    let (dx, dy) = ((q.x - e.x) as f64, (q.y - e.y) as f64);
-    let len = dx.hypot(dy);
-    if len < 1.0 || width <= 0 {
-        return false;
-    }
-    let u = (dx / len, dy / len);
-    let ring = &polygon.outline;
-    if ring.len() < 3 {
-        return false;
-    }
-    let local: Vec<(f64, f64)> = ring.iter().map(|&p| {
-        let (x, y) = ((p.x - e.x) as f64, (p.y - e.y) as f64);
-        (x * u.0 + y * u.1, x * u.1 - y * u.0)
-    }).collect();
-    let min = local.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
-    let far = local.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
-    let exit = s.exit(e, u);
-    let back = s.exit(e, (-u.0, -u.1));
-    if min < -back - TAIL_OFF || min > exit + TAIL_OFF || far < exit - TAIL_OFF || far > len + TAIL_OFF {
-        return false;
-    }
-    let half = width as f64 / 2.0;
-    let tail = |p: (f64, f64), side: f64| (p.0 - far).abs() <= TAIL_OFF && (p.1 - side).abs() <= TAIL_OFF;
-    local.iter().zip(local.iter().cycle().skip(1)).any(|(a, b)| tail(*a, half) && tail(*b, -half) || tail(*a, -half) && tail(*b, half))
-}
-
-/// Whether `polygon` covers a selected via, track end, pad or part pad.
-fn near_selected(board: &Board, polygon: &Polygon, selected: &HashSet<Id>) -> bool {
-    board.items.iter().filter(|i| selected.contains(&i.id)).any(|i| match &i.kind {
-        pcb::Kind::Via(v) => polygon.contains(v.at),
-        pcb::Kind::Track { a, b, .. } => polygon.contains(*a) || polygon.contains(*b),
-        pcb::Kind::Pad(p) => polygon.contains(p.at),
-        _ => false,
-    }) || board.components.iter().filter(|c| selected.contains(&c.id)).any(|c| c.footprint.items.iter().any(|i| matches!(&i.kind, pcb::Kind::Pad(p) if polygon.contains(c.placement.apply(p.at)))))
-}
-
-/// The teardrops in `board` that an add replaces, or a remove takes away, for `objects`, `nets`
-/// and `only` (the selected vias, pads, parts and tracks).
-pub fn teardrops_in_scope(board: &Board, objects: &[Anchor], nets: Option<&[NetId]>, only: Option<&HashSet<Id>>) -> Vec<Id> {
-    let any = board.items.iter().any(|i| matches!(&i.kind, pcb::Kind::Region { kind: pcb::RegionKind::Teardrop, .. }));
-    if !any || objects.is_empty() {
-        return vec![];
-    }
-    let w = World::new(board);
-    let spots = spots(board, &w);
-    board.items.iter().filter_map(|t| {
-        let pcb::Kind::Region { polygon, kind: pcb::RegionKind::Teardrop, .. } = &t.kind else { return None };
-        if nets.is_some_and(|ns| t.net.is_none_or(|n| !ns.contains(&n))) {
-            return None;
-        }
-        let owners = tear_owners(t, board, &spots, &w);
-        let on = if owners.is_empty() {
-            only.is_none_or(|sel| near_selected(board, polygon, sel))
-        } else {
-            owners.iter().any(|(track, anchor, kind)| objects.contains(kind) && only.is_none_or(|sel| sel.contains(track) || sel.contains(anchor)))
-        };
-        on.then_some(t.id)
-    }).collect()
-}
-
-/// The teardrops in `board` whose track end or pad/via `gone` removes. A teardrop goes only when
-/// every track and pad or via it sits on is in `gone`: one a surviving track still owns stays.
-pub fn teardrops_gone(board: &Board, gone: &HashSet<Id>) -> Vec<Id> {
-    let any = board.items.iter().any(|i| matches!(&i.kind, pcb::Kind::Region { kind: pcb::RegionKind::Teardrop, .. }));
-    let affects = board.items.iter().any(|i| gone.contains(&i.id) && matches!(&i.kind, pcb::Kind::Track { .. } | pcb::Kind::Via(_) | pcb::Kind::Pad(_)))
-        || board.components.iter().any(|c| gone.contains(&c.id));
-    if !any || !affects {
-        return vec![];
-    }
-    let w = World::new(board);
-    let spots = spots(board, &w);
-    board.items.iter().filter(|t| matches!(&t.kind, pcb::Kind::Region { kind: pcb::RegionKind::Teardrop, .. }) && {
-        let owners = tear_owners(t, board, &spots, &w);
-        !owners.is_empty() && owners.iter().all(|(track, anchor, _)| gone.contains(track) || gone.contains(anchor))
-    }).map(|t| t.id).collect()
-}
-
 /// Vias of `net` (or any net) that only join pours: the ones stitching and shielding place. A via
 /// that a track or arc ends on or passes over on its own net, or that sits in a pad of its net
 /// (thermal vias), is not one.
@@ -642,7 +542,7 @@ pub fn stitching_vias(board: &Board, net: Option<NetId>) -> Vec<Id> {
             runs.extend(points.windows(2).map(|s| (net, s[0], s[1], width)));
         }
     }
-    let pads: Vec<Spot> = spots(board, &World::new(board)).into_iter().filter(|s| s.kind != Anchor::Via).collect();
+    let pads: Vec<Spot> = spots(board, &layers(board), |_| true).into_iter().filter(|s| s.kind != Anchor::Via).collect();
     board.items.iter().filter_map(|i| {
         let pcb::Kind::Via(v) = &i.kind else { return None };
         if net.is_some_and(|n| i.net != Some(n)) {
