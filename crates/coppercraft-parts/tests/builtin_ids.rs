@@ -123,7 +123,7 @@ fn renamed(saved: &str) -> Vec<Part> {
 #[test]
 fn built_in_ids_stay_put() {
     let mut parts = Library::default().parts;
-    parts.extend_from_slice(coppercraft_parts::generics::later());
+    parts.extend(coppercraft_parts::unlisted().cloned());
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(LIST);
     let saved = std::fs::read_to_string(&path).unwrap();
     parts.extend(renamed(&saved));

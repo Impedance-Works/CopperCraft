@@ -628,7 +628,7 @@ impl Session {
         let had = (own.to_path_buf(), p.id.to_ascii_lowercase());
         let Some(name) = self.pinned.iter().find(|(id, _)| id.eq_ignore_ascii_case(&p.id)).map(|(_, (name, _))| name.clone()) else {
             self.seen_parts.insert(had);
-            if !builtin.contains(&p) && !coppercraft_parts::generics::later().contains(&p) {
+            if !coppercraft_parts::is_builtin(&p) && !coppercraft_parts::unlisted().any(|q| q.same_but_note(&p)) {
                 self.add_project_part(p);
             }
             return;
@@ -691,6 +691,8 @@ impl Session {
             let pinned = self.pinned.contains_key(&o.id);
             let seen = self.seen_parts.contains(&(path.to_path_buf(), o.id.to_ascii_lowercase()));
             match parts.iter_mut().find(|p| p.id.eq_ignore_ascii_case(&o.id)) {
+                // Only the program's note of what the pads were compared with is new: the file stays as it is.
+                Some(p) if *p != o && p.same_but_note(&o) => *p = whole,
                 // The file's copy of a built-in was changed after it was read (a pull, or an
                 // older part.save) while the session holds the untouched built-in: the file's stays.
                 Some(p) if seen && !pinned && *p != o && builtin.contains(p) => *p = whole,

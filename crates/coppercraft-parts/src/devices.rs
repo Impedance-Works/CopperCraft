@@ -187,17 +187,17 @@ pub fn all() -> Vec<Part> {
         table("1 GND p B\n3 VIN p L\n2 VOUT s R"),
         pk::sot223(),
     ));
-    v.push(device("AP2112K-3.3TRG1", "Diodes Incorporated", "U", "3.3 V 600 mA LDO regulator with enable, SOT-23-5", table("1 VIN p L\n3 EN i L\n2 GND p B\n4 NC c B\n5 VOUT s R"), super::generate::sot23(5)));
-    v.push(device("MCP1700T-3302E/TT", "Microchip", "U", "3.3 V 250 mA low-quiescent LDO regulator, SOT-23-3", table("3 VIN p L\n1 GND p B\n2 VOUT s R"), super::generate::sot23(3)));
-    v.push(device("AO3400A", "Alpha & Omega Semiconductor", "Q", "N-channel MOSFET 30 V 5.7 A, SOT-23: 1 gate, 2 source, 3 drain", nmos_symbol("1", "3", "2"), super::generate::sot23(3)));
-    v.push(device("AO3401A", "Alpha & Omega Semiconductor", "Q", "P-channel MOSFET -30 V -4 A, SOT-23: 1 gate, 2 source, 3 drain", pmos_symbol("1", "3", "2"), super::generate::sot23(3)));
+    v.push(device("AP2112K-3.3TRG1", "Diodes Incorporated", "U", "3.3 V 600 mA LDO regulator with enable, SOT-23-5", table("1 VIN p L\n3 EN i L\n2 GND p B\n4 NC c B\n5 VOUT s R"), pk::sot23_pads(5, 1.2, (0.8, 0.55))));
+    v.push(device("MCP1700T-3302E/TT", "Microchip", "U", "3.3 V 250 mA low-quiescent LDO regulator, SOT-23-3", table("3 VIN p L\n1 GND p B\n2 VOUT s R"), pk::sot23_pads(3, 1.15, (1.05, 0.65))));
+    v.push(device("AO3400A", "Alpha & Omega Semiconductor", "Q", "N-channel MOSFET 30 V 5.7 A, SOT-23: 1 gate, 2 source, 3 drain", nmos_symbol("1", "3", "2"), pk::sot23_pads(3, 1.2, (0.8, 0.8))));
+    v.push(device("AO3401A", "Alpha & Omega Semiconductor", "Q", "P-channel MOSFET -30 V -4 A, SOT-23: 1 gate, 2 source, 3 drain", pmos_symbol("1", "3", "2"), pk::sot23_pads(3, 1.2, (0.8, 0.8))));
     v.push(device("BSS138", "", "Q", "N-channel MOSFET 50 V 220 mA logic level, SOT-23: 1 gate, 2 source, 3 drain", nmos_symbol("1", "3", "2"), super::generate::sot23(3)));
     v.push(device("MMBT3904", "", "Q", "NPN transistor 40 V 200 mA, SOT-23: 1 base, 2 emitter, 3 collector", npn_symbol("1", "3", "2"), super::generate::sot23(3)));
     v.push(device("MMBT3906", "", "Q", "PNP transistor -40 V -200 mA, SOT-23: 1 base, 2 emitter, 3 collector", pnp_symbol("1", "3", "2"), super::generate::sot23(3)));
     v.push(device("1N4148W", "", "D", "Switching diode 100 V 150 mA, SOD-123: 1 cathode, 2 anode", diode_symbol(false), pk::sod123()));
     let mut ss34 = device("SS34", "Vishay", "D", "Schottky diode 40 V 3 A, SMC (DO-214AB): 1 cathode, 2 anode", diode_symbol(true), pk::smc());
     ss34.datasheet_rev = "Vishay 88751, revision 23-Apr-2020 (SS32 to SS36, SMC only)".into();
-    ss34.checked_against = "Package and polarity follow Vishay 88751 (SMC DO-214AB, band = cathode). Pads are the library SMC land (2.5 x 3.3 mm at +/-3.4 mm), which sits inside the datasheet mounting pad layout limits (pad width at least 3.20, gap at most 4.69 mm). SMA parts (SK34A, SS34A) are different MPNs.".into();
+    ss34.checked_against = "Package and polarity follow Vishay 88751 (SMC DO-214AB, band = cathode). Pads are the library SMC land (2.25 x 3.79 mm at +/-3.25 mm, onsemi 98AON97675F issue B), which sits inside the datasheet mounting pad layout limits (pad width at least 3.20, length at least 1.52, gap at most 4.69 mm). SMA parts (SK34A, SS34A) are different MPNs.".into();
     v.push(ss34);
     v.push(device("B5819W", "", "D", "Schottky diode 40 V 1 A, SOD-123: 1 cathode, 2 anode", diode_symbol(true), pk::sod123()));
     v.push(device(
@@ -206,14 +206,14 @@ pub fn all() -> Vec<Part> {
         "U",
         "Low-capacitance ESD protection for two USB data lines, SOT-23-6",
         table("1 I/O1 c L\n3 I/O2 c L\n2 GND p B\n5 VBUS p T\n4 I/O2 c R\n6 I/O1 c R"),
-        super::generate::sot23(6),
+        pk::sot23_pads(6, 1.15, (1.2, 0.6)),
     ));
     v.push(device(
         "CH340C",
         "WCH (Jiangsu Qinheng)",
         "U",
         "USB to serial UART bridge, SOIC-16",
-        table("5 UD+ b L\n6 UD- b L\n7 XI c L\n8 XO c L\n15 R232 i L\n2 TXD o R\n3 RXD i R\n9 ~CTS i R\n10 ~DSR i R\n11 ~RI i R\n12 ~DCD i R\n13 ~DTR o R\n14 ~RTS o R\n16 VCC p T\n4 V3 p T\n1 GND p B"),
+        table("5 UD+ b L\n6 UD- b L\n7 NC c L\n8 ~OUT o L\n15 R232 i L\n2 TXD o R\n3 RXD i R\n9 ~CTS i R\n10 ~DSR i R\n11 ~RI i R\n12 ~DCD i R\n13 ~DTR o R\n14 ~RTS o R\n16 VCC p T\n4 V3 p T\n1 GND p B"),
         super::generate::soic(16, 1.27),
     ));
     v.push(device(

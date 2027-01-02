@@ -91,14 +91,16 @@ fn every_pinout_matches_its_symbol_and_footprint() {
     }
 }
 
-/// An older part of a choice differs from the one placed now only in its pads, never its pins.
+/// An older part of a choice differs from the one placed now in its pads or its drawing, never in
+/// its pins' numbers and names.
 #[test]
 fn an_older_part_has_the_same_pins() {
     let lib = Library::default();
+    let pins = |id: &str| lib.get(id).unwrap().symbol.pins.iter().map(|p| (p.number.clone(), p.name.clone())).collect::<std::collections::BTreeSet<_>>();
     let mut found = 0;
     for c in all().iter().flat_map(|g| &g.choices) {
         for id in &c.older {
-            assert_eq!(lib.get(id).unwrap().symbol.pins, lib.get(&c.part).unwrap().symbol.pins, "{id} and {}", c.part);
+            assert_eq!(pins(id), pins(&c.part), "{id} and {}", c.part);
             found += 1;
         }
     }

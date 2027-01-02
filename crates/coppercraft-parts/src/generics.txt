@@ -406,16 +406,16 @@ Pin header ; connector jumper
   1.27 mm, 2 x 39 | HDR-2x39-1.27
   1.27 mm, 2 x 40 | HDR-2x40-1.27
 Wire connector ; connector plug
-  JST PH, 2 pins | JST-PH-2
-  JST PH, 3 pins | JST-PH-3
-  JST PH, 4 pins | JST-PH-4
-  JST PH, 5 pins | JST-PH-5
-  JST PH, 6 pins | JST-PH-6
+  JST PH, 2 pins | JST-PH-2-SIDE, JST-PH-2
+  JST PH, 3 pins | JST-PH-3-SIDE, JST-PH-3
+  JST PH, 4 pins | JST-PH-4-SIDE, JST-PH-4
+  JST PH, 5 pins | JST-PH-5-SIDE, JST-PH-5
+  JST PH, 6 pins | JST-PH-6-SIDE, JST-PH-6
 Screw terminal ; connector block
   5.00 mm, 2 ways | TERM-2-5.00
   5.08 mm, 2 ways | TERM-2-5.08
 USB-C socket ; connector receptacle type-c
-  16 pins, HRO TYPE-C-31-M-12 | USB-C-16P
+  16 pins, HRO TYPE-C-31-M-12 | USB-C-RECEPTACLE-16P, USB-C-16P
 USB-A socket ; connector receptacle
   Through hole, right angle | USB-A-RECEPTACLE-THT
 

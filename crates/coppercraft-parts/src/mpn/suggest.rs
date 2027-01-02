@@ -26,7 +26,7 @@ pub struct Suggestion {
 pub fn decided(part: &Part, value: &str) -> Result<(&'static str, String), &'static str> {
     const UNKNOWN: &str = "no MPN is known for the value and package";
     let value = value.trim();
-    let starter = crate::starter().iter().find(|p| p.id.eq_ignore_ascii_case(&part.id)).ok_or(UNKNOWN)?;
+    let starter = crate::starter().iter().chain(crate::unlisted()).find(|p| p.id.eq_ignore_ascii_case(&part.id)).ok_or(UNKNOWN)?;
     let (manufacturer, mpn) = mpn_for(&starter.id, value).ok_or(if value.is_empty() { "there is no value to go by" } else { UNKNOWN })?;
     if !same_package(part, starter) || pins(part) != pins(starter) {
         return Err("the footprint or pinout is not the one the known MPN has");

@@ -50,7 +50,7 @@ Starter parts get an orderable MPN and Manufacturer from their value when placed
 capacitors `"1u"`, LEDs `"Red"`, LDOs `"3.3V"`); for anything else give `mpn` (and `manufacturer`) to
 `sch.place.part`, or set it later: `sch.component.fill_mpns {}` fills the ones its value and package decide,
 `library.mpns {"designator": "C1"}` lists numbers that fit, and `sch.component.set_mpn {"designators": ["C1"], "mpn": "CL10C180JB8NNNC"}` sets one (or `sch.set_param {"designator": "C1", "name": "MPN", "value": "..."}`).
-USB-C receptacle (`USB-C-16P`): pins go by contact number, not signal name (`inspect.pins` lists both):
+USB-C receptacle (`USB-C-RECEPTACLE-16P`, all pins on its left): pins go by contact number, not signal name (`inspect.pins` lists both):
 VBUS `A4B9` and `B4A9`, GND `A1B12` and `B1A12`, CC1 `A5`, CC2 `B5`, D+ `A6` and `B6`, D- `A7` and `B7`,
 SBU1 `A8`, SBU2 `B8`, shell `S1`. Connect every one of the repeated pins (`sch.connect {"from": "J1.B4A9", "to": "J1.A4B9"}`).
 A data net that ends on two contacts is auto-named after a number (`NetJ1_A6`), which pairs with nothing: put a

@@ -221,7 +221,7 @@ pub(super) fn write(s: &Session, path: &Path, c: &mut cclib::Contents) -> Result
 
 /// A project library's record of a built-in part it uses: a built-in never changes.
 fn record_of_builtin(p: &Part) -> bool {
-    coppercraft_parts::starter().contains(p)
+    coppercraft_parts::is_builtin(p)
 }
 
 /// The footprint part `id` of `parts` links to, when it is named `name`.
