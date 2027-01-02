@@ -109,6 +109,12 @@ impl Layer {
         }
         r
     }
+
+    /// Whether this is a non-plated drill layer: its X2 function says so, or its name does when
+    /// the file has none (`board-NPTH.drl`).
+    pub fn non_plated(&self) -> bool {
+        self.function.contains("NonPlated") || (self.kind == Kind::Drill && self.function.is_empty() && has_tag(&self.name.to_ascii_lowercase(), "npth"))
+    }
 }
 
 /// The copper layer number an X2 file function names, if it says.
@@ -267,9 +273,9 @@ fn read_text_inner(name: &str, text: &str, x2: Option<&mut X2>) -> Layer {
         l == "M48" || l.starts_with("; #@! TF.FileFunction,Plated") || l.starts_with("; #@! TF.FileFunction,NonPlated")
     });
     let (objs, function, skipped) = if drill { excellon(text) } else { gerber(text, x2) };
-    let function = if function.is_empty() && drill { "Plated".to_string() } else { function };
     let from_function = copper_from_function(&function).is_some();
-    let (kind, side, mut copper) = classify(name, &function);
+    // A drill file is one whatever its name ends in.
+    let (kind, side, mut copper) = classify(name, if drill && function.is_empty() { "Plated" } else { &function });
     // Altium names no X2 file function on its copper but writes the layer's place in the stack.
     if kind == Kind::Copper
         && !from_function
@@ -1309,6 +1315,18 @@ mod tests {
         assert_eq!(eval(&"(".repeat(100_000), &v), 0.0);
         assert_eq!(eval(&"-".repeat(100_000), &v), 0.0);
         assert_eq!(eval(&"+".repeat(100_000), &v), 0.0);
+    }
+
+    #[test]
+    fn a_drill_without_x2_leaves_its_function_empty_and_reads_plating_from_its_name() {
+        let d = "M48\nMETRIC\nT1C1.0\n%\nT1\nX0Y0\nM30\n";
+        let l = read_text("board-NPTH.drl", d);
+        assert_eq!((l.kind, l.function.as_str()), (Kind::Drill, ""));
+        assert!(l.non_plated());
+        let l = read_text("board-PTH.drl", d);
+        assert_eq!(l.function, "");
+        assert!(!l.non_plated());
+        assert_eq!(read_text("board.tap", d).kind, Kind::Drill);
     }
 
     #[test]
