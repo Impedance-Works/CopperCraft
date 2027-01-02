@@ -362,7 +362,8 @@ impl Shell {
         if !self.tune_suggest_takes_tab() || ctx.egui_wants_keyboard_input() {
             return false;
         }
-        if !ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
+        // `pcb_tab_events` marks a Tab that is the board's, so it moves no keyboard focus.
+        if !ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab) || i.consume_key(egui::Modifiers::COMMAND, egui::Key::Tab)) {
             return false;
         }
         self.tune_suggest_cycle();
