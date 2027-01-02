@@ -253,7 +253,7 @@ fn describe(id: &str, p: &Value, picked: usize, v: &Value) -> Option<String> {
         }
         "project.save" => {
             let name = v["path"].as_str().and_then(|f| std::path::Path::new(f).file_name()).map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-            format!("Saved {name}{}", if v["new_repository"] == true { " and started its revision history" } else { "" })
+            format!("Saved {name}{}", if v["new_repository"].is_string() { " and started its revision history" } else { "" })
         }
         "project.variant.set_active" => match &v["active"] {
             Value::Null => "Showing the base design with every part fitted".into(),
@@ -294,6 +294,8 @@ mod tests {
         assert_eq!(d("sch.place.part", json!({}), json!({"designator": "C?", "pins": 2})), "Placed C? (2 pins)");
         assert_eq!(d("pcb.component.set", json!({"designators": ["R1", "R2"], "locked": true}), json!({"components": [{"designator": "R1"}, {"designator": "R2"}]})), "Changed 2 components");
         assert_eq!(d("pcb.component.set", json!({"designator": "R1", "locked": true}), json!({"component": {"designator": "R1"}})), "Changed R1");
+        assert_eq!(d("project.save", json!({}), json!({"path": "/tmp/proj.ccprj", "new_repository": "/tmp/proj"})), "Saved proj.ccprj and started its revision history");
+        assert_eq!(d("project.save", json!({}), json!({"path": "/tmp/proj.ccprj", "new_repository": null})), "Saved proj.ccprj");
         // A command's own message stays; a query with nothing set says nothing.
         assert_eq!(d("vcs.commit", json!({}), json!({"message": "Move R1"})), "Move R1");
         assert_eq!(add("pcb.board.options", &json!({"board": 0}), 0, json!({"grid": 1})).get("message"), None);
