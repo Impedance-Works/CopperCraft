@@ -303,9 +303,15 @@ fn session_key() -> String {
 }
 
 /// Where pinned libraries are checked out, shared by every project: `COPPERCRAFT_LIBRARIES`, else
-/// `libraries` in [`app_data`].
+/// `libraries` in [`app_data`]. Before 0.3 that was in `~/.local/share/Coppercraft` on Linux too:
+/// one that is there stays in use, so its libraries need not be fetched again.
 pub fn library_cache() -> std::path::PathBuf {
-    library_cache_in(|k| std::env::var_os(k))
+    let now = library_cache_in(|k| std::env::var_os(k));
+    if cfg!(target_os = "linux") && !now.exists() && std::env::var_os("COPPERCRAFT_LIBRARIES").is_none()
+        && let Some(old) = std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".local/share/Coppercraft/libraries")) && old.is_dir() {
+        return old;
+    }
+    now
 }
 
 fn library_cache_in(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> std::path::PathBuf {
