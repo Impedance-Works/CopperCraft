@@ -993,6 +993,8 @@ mod tests {
         let is = |q: &str, o: &Pad| Query::parse(q).unwrap().matches(o);
         let (of_part, free) = (Pad(Some("IC8")), Pad(None));
         assert!(is("IsComponentPad", &of_part) && !is("IsComponentPad", &free));
+        assert!(is("ComponentClass = 'All Components'", &of_part) && !is("ComponentClass = 'All Components'", &free));
+        assert!(!is("ComponentClass <> 'all components'", &of_part));
         assert!(is("Name = 'IC8-H14'", &of_part) && is("Name = 'H14'", &of_part) && is("Name = 'H14'", &free));
         assert!(!is("Name = 'IC8-H1'", &of_part) && !is("Name = 'IC80-H14'", &of_part) && !is("Name = 'IC8-H14'", &free));
     }
