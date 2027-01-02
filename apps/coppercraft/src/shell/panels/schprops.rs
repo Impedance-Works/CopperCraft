@@ -297,7 +297,7 @@ fn rows_of(project: Option<&Project>, item: &sch::Item, mm: bool, one: bool) -> 
         }
         sch::Kind::Shape(sh) => {
             let (width, filled) = match sh {
-                sch::Shape::Line { width, .. } | sch::Shape::Polyline { width, .. } | sch::Shape::Arc { width, .. } | sch::Shape::Bezier { width, .. } => (Some(*width), None),
+                sch::Shape::Line { width, .. } | sch::Shape::Polyline { width, .. } | sch::Shape::ArrowLine { width, .. } | sch::Shape::Arc { width, .. } | sch::Shape::Bezier { width, .. } => (Some(*width), None),
                 sch::Shape::Polygon { width, filled, .. } | sch::Shape::Rect { width, filled, .. } | sch::Shape::RoundRect { width, filled, .. } | sch::Shape::Ellipse { width, filled, .. } => (Some(*width), Some(*filled)),
                 sch::Shape::Text(_) => (None, None),
             };

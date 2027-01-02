@@ -37,15 +37,18 @@ impl std::fmt::Display for Length {
     }
 }
 
+/// Round a nanometre count to whole nanometres when it fits in an `i64`.
+pub fn checked_nm(nm: f64) -> Option<i64> {
+    let r = nm.round();
+    (r.is_finite() && r >= i64::MIN as f64 && r < i64::MAX as f64).then_some(r as i64)
+}
+
 /// Parse an Altium length (`10mil`, `0.254mm`, `0.1in`, `25um`, `3.5` = mil) into nanometres.
 pub fn parse_length(s: &str) -> Option<i64> {
     let s = s.trim();
     let split = s.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(s.len());
     let (num, unit) = s.split_at(split);
     let v: f64 = num.trim().parse().ok()?;
-    if !v.is_finite() {
-        return None;
-    }
     let nm = match unit.trim().to_ascii_lowercase().as_str() {
         "" | "mil" | "mils" => v * NM_PER_MIL as f64,
         "mm" => v * 1_000_000.0,
@@ -54,7 +57,7 @@ pub fn parse_length(s: &str) -> Option<i64> {
         "cm" => v * 10_000_000.0,
         _ => return None,
     };
-    Some(nm.round() as i64)
+    checked_nm(nm)
 }
 
 /// Nanometres to Altium text: mil, rounded to 1/10000 mil, trailing zeros trimmed.
@@ -92,6 +95,9 @@ mod tests {
         assert_eq!(parse_length(" -1mil "), Some(-25_400));
         assert_eq!(parse_length("10 furlongs"), None);
         assert_eq!(parse_length(""), None);
+        assert_eq!(parse_length("999999999999999mm"), None);
+        assert_eq!(parse_length("-999999999999999mm"), None);
+        assert_eq!(parse_length("1e300mm"), None);
     }
 
     #[test]

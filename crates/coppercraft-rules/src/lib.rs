@@ -24,5 +24,5 @@ pub use query::{Expr, Func, ObjectInfo, ObjectKind, ParseError, Query};
 pub use rul::{RulFile, RulLine};
 pub use rule::Rule;
 pub use set::{RuleSet, applicable, board_wide, of_kind};
-pub use units::{Length, format_length, parse_length};
+pub use units::{Length, checked_nm, format_length, parse_length};
 pub use values::RuleValues;

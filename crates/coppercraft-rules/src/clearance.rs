@@ -5,7 +5,7 @@ use crate::kind::RuleKind;
 use crate::query::{ObjectInfo, ObjectKind};
 use crate::rule::{Rule, parse_bool};
 use crate::set::of_kind;
-use crate::units::parse_length;
+use crate::units::{checked_nm, parse_length};
 
 /// Which nets a Clearance rule is between (`NETSCOPE`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,7 +47,7 @@ impl Gaps {
             let (pair, gap) = entry.split_once(':')?;
             let (a, b) = pair.split_once('-')?;
             let name = |s: &str| s.trim().trim_start_matches("ClearanceObj_").to_ascii_lowercase();
-            let gap = gap.trim().parse::<f64>().map_or_else(|_| parse_length(gap), |v| Some((v * 2.54).round() as i64))?;
+            let gap = gap.trim().parse::<f64>().map_or_else(|_| parse_length(gap), |v| checked_nm(v * 2.54))?;
             Some((name(a), name(b), gap))
         }).collect();
         Gaps { gap: rule.length("GAP").map(|l| l.0), types, skips_own_pads: rule.get("IGNOREPADTOPADCLEARANCEINFOOTPRINT").and_then(parse_bool) == Some(true) }
@@ -210,12 +210,12 @@ mod tests {
     #[test]
     fn a_table_gives_its_pairs_their_own_gap_either_way_round() {
         let mut r = rule(1, "DifferentNets", "8.1mil", "All", "All");
-        r.set("OBJECTCLEARANCES", "ClearanceObj_Via-ClearanceObj_Poly:192900;ClearanceObj_Track-ClearanceObj_Hole:0;nonsense");
+        r.set("OBJECTCLEARANCES", "ClearanceObj_Via-ClearanceObj_Poly:192900;ClearanceObj_Via-ClearanceObj_Fill:1e300;ClearanceObj_Track-ClearanceObj_Hole:0;nonsense");
         let rules = [r];
         let all = Clearances::of(&rules);
-        let [via, poly, track] = [ObjectKind::Via, ObjectKind::Polygon, ObjectKind::Track].map(|k| Obj(k, "N", None));
-        // 19.29 mil and 8.1 mil.
-        assert_eq!([(&via, &poly), (&poly, &via), (&via, &track)].map(|(a, b)| all.between(a, b).map(|r| r.1)), [Some(489_966), Some(489_966), Some(205_740)]);
+        let [via, poly, track, fill] = [ObjectKind::Via, ObjectKind::Polygon, ObjectKind::Track, ObjectKind::Fill].map(|k| Obj(k, "N", None));
+        // 19.29 mil and 8.1 mil; a value too large for an integer is left out rather than clamped.
+        assert_eq!([(&via, &poly), (&poly, &via), (&via, &track), (&via, &fill)].map(|(a, b)| all.between(a, b).map(|r| r.1)), [Some(489_966), Some(489_966), Some(205_740), Some(205_740)]);
         assert_eq!((all.uniform(), all.reach()), (None, 489_966));
     }
 

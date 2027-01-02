@@ -8,7 +8,7 @@ use super::outline::{ring, same_edge};
 use super::pad::{margins, more_of_a_pad};
 use super::text::hidden;
 use super::unused::point;
-use crate::import::{child_text, model_or_why, num};
+use crate::import::{child_text, model_or_why_board, num};
 use crate::sexpr::Node;
 use coppercraft_model::geom::{BoardPlacement, Polygon};
 use coppercraft_model::pcb::{Body, COMPONENT_KIND, Component, Edge, Footprint, Item, KeepOutOwner, Kind, Layer, RegionKind};
@@ -106,7 +106,6 @@ impl Cx<'_> {
         let around = margins(n, self.margins);
         let (mut items, mut cut, mut models) = (vec![], vec![], vec![]);
         let Node::List(children) = n else { return (items, cut, models) };
-        let mut dimensions = false;
         for c in children {
             let Some(head) = c.head() else { continue };
             let uuid = child_text(c, "uuid").unwrap_or("").to_string();
@@ -117,8 +116,8 @@ impl Cx<'_> {
                 "model" => models.push((c, who.to_string())),
                 "fp_text_box" => items.extend(self.text_box(c, frame, &uuid, who)),
                 "table" => items.extend(self.table(c, frame, &uuid, who)),
-                "image" | "barcode" => self.notes.fab(&format!("a {} of a part is left out", head.trim_start_matches("fp_").replace('_', " ")), who),
-                "dimension" => dimensions = true,
+                "barcode" => items.extend(self.barcode(c, frame, &uuid, who)),
+                "dimension" => items.extend(self.dimension(c, frame, who)),
                 _ if head.starts_with("fp_") => {
                     if names(c).contains(&"Edge.Cuts") {
                         let drawn = edges(c, &|p| frame.place.apply(frame.local(p)));
@@ -131,9 +130,6 @@ impl Cx<'_> {
                 }
                 _ => {}
             }
-        }
-        if dimensions {
-            self.notes.note("dimensions drawn in a part are left out", who);
         }
         (items, cut, models)
     }
@@ -152,7 +148,7 @@ impl Cx<'_> {
     fn bodies(&mut self, models: Vec<(&Node, String)>) -> Vec<Body> {
         let mut out = vec![];
         for (m, _) in models {
-            match model_or_why(m) {
+            match model_or_why_board(m) {
                 Ok(Some((file, place))) => out.push(Body { file, ..Body::for_model(vec![], Some(place)) }),
                 Ok(None) => {}
                 Err((file, why)) => {

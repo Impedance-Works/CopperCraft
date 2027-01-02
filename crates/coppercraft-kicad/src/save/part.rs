@@ -3,7 +3,7 @@
 use super::board::{Grouped, Sides, duplicate_items, grouped, item_group_change, net_of, nodes_by_uuid};
 use super::item::{Log, Writer, faced, object};
 use super::merge::{identified, merge, place as place_at, points, points_but, ten, with, without};
-use crate::import::model_or_why;
+use crate::import::model_or_why_board;
 use crate::models::{Written, model_node};
 use crate::pcb::{Frame, Nets, component_node, field, footprint_items};
 use crate::sexpr::{Doc, Edits, Node, Ref, node};
@@ -39,7 +39,7 @@ impl Writer for OnPart<'_> {
     fn nodes(&self, now: bool, it: &Item) -> Vec<Node> {
         let (b, c) = (self.s.board(now), self.parts[usize::from(now)]);
         let frame = Frame::placed(self.place.xf());
-        let (nodes, _) = footprint_items(self.s.lm(now), &frame, c.id, Some(&Nets { board: b, names: &self.s.none }), std::slice::from_ref(it), "n", &|p| b.stripped_layers(c.id, Some(&p.name)).to_vec().into());
+        let (nodes, _) = footprint_items(self.s.lm(now), &frame, Some(c), Some(&Nets { board: b, names: &self.s.none }), std::slice::from_ref(it), "n", &|p| b.stripped_layers(c.id, Some(&p.name)).to_vec().into());
         let nodes = self.s.ten(now, it, nodes);
         match &it.kind {
             Kind::Text(t) => nodes.into_iter().map(|n| faced(n, t)).collect(),
@@ -135,7 +135,7 @@ fn models<'a>(e: &mut Edits<'a>, old: Ref<'a>, was: &Component, now: &Component)
     if was == new {
         return;
     }
-    let there = old.find_all("model").filter(|m| matches!(model_or_why(&m.to_node()), Ok(Some(_))));
+    let there = old.find_all("model").filter(|m| matches!(model_or_why_board(&m.to_node()), Ok(Some(_))));
     let mut other = vec![];
     for (at, was) in there.zip(&was) {
         match new.iter().position(|n| n == was) {
@@ -362,7 +362,7 @@ pub(super) fn new(s: &Sides, root: Ref, c: &Component, path: Option<&str>, fitte
             }
         }
         // Each thing in it gets an id of its own; `placed` takes those of the items, in order.
-        let nodes = |i: &Item| footprint_items(s.lm(true), &Frame::placed(c.placement.xf()), c.id, None, std::slice::from_ref(i), "n", &|_| Default::default()).0.len();
+        let nodes = |i: &Item| footprint_items(s.lm(true), &Frame::placed(c.placement.xf()), Some(c), None, std::slice::from_ref(i), "n", &|_| Default::default()).0.len();
         log.within = Some(c.id);
         let mut ids = c.footprint.items.iter().flat_map(|i| std::iter::repeat_n(i, nodes(i)));
         for f in v.iter_mut() {
@@ -419,7 +419,7 @@ pub(super) fn place(text: &str, s: &Sides, moved: &HashMap<String, Vec<Option<(B
             at
         };
         if let Some((was, now)) = moved.get(&*u).and_then(|v| v.get(at)).copied().flatten() {
-            move_part(&mut e, s, n, was, now);
+            move_part(&mut e, s, n, was, now)?;
         }
     }
     let text = e.apply()?;
@@ -493,7 +493,64 @@ fn layers_swapped<'a>(e: &mut Edits<'a>, s: &Sides, pad: Ref<'a>) {
     }
 }
 
-fn move_part<'a>(e: &mut Edits<'a>, s: &Sides, n: Ref<'a>, was: BoardPlacement, now: BoardPlacement) {
+/// The way a barcode at `angle` reads once its part is moved. KiCad keeps it in board coordinates,
+/// and draws one on a back layer mirrored before it turns it.
+/// `moved` is where a point of the board goes with the part.
+fn barcode_angle(angle: f64, back: bool, flip: bool, moved: &dyn Fn(Point) -> Point) -> f64 {
+    let sign = |back| if back { -1.0 } else { 1.0 };
+    let (sin, cos) = angle.to_radians().sin_cos();
+    let along = Point { x: (cos * sign(back) * 1e9).round() as i64, y: (sin * sign(back) * 1e9).round() as i64 };
+    let d = moved(along) - moved(Point::ZERO);
+    let turned = (d.y as f64 * sign(back != flip)).atan2(d.x as f64 * sign(back != flip)).to_degrees();
+    norm_angle((turned * 1e4).round() / 1e4)
+}
+
+/// Move a dimension in a part. KiCad keeps its points on the board, and says of a horizontal or
+/// vertical one how far its line is from the first end, along one axis.
+fn move_dimension<'a>(e: &mut Edits<'a>, c: Ref<'a>, flip: bool, turn: &dyn Fn(f64) -> f64, on_board: &dyn Fn((i64, i64)) -> (i64, i64)) -> Result<(), String> {
+    let kind = c.value("type").unwrap_or_default();
+    let height = c.find("height").and_then(|h| h.arg(0).zip(h.nm(0)));
+    let orientation = c.find("orientation").and_then(|o| o.arg(0));
+    match (&*kind, height) {
+        ("aligned", Some((word, h))) if flip => e.replace(word, &super::merge::length(-h)),
+        ("orthogonal", Some((word, h))) => {
+            let across = if orientation.is_some_and(|o| o.raw() == "1") { (h, 0) } else { (0, h) };
+            let (from, to) = (on_board((0, 0)), on_board(across));
+            let (x, y) = (to.0 - from.0, to.1 - from.1);
+            if x.abs() > 1 && y.abs() > 1 {
+                return Err("a part with a horizontal or vertical KiCad dimension can only be turned by quarter turns: turn it by 90 degrees, or delete the dimension".into());
+            }
+            let upright = x.abs() > y.abs();
+            let new = if upright { x } else { y };
+            if new != h {
+                e.replace(word, &super::merge::length(new));
+            }
+            let axis = Node::Atom(if upright { "1" } else { "0" }.into());
+            match orientation {
+                Some(o) if o.raw() != if upright { "1" } else { "0" } => e.replace(o, &axis),
+                None if upright => e.append(c, &node("orientation").child(axis)),
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    if let Some(ends) = c.find("pts") {
+        points(e, ends, on_board);
+    }
+    if let Some(text) = c.find("gr_text") {
+        if let Some(at) = text.find("at") {
+            let to = on_board((at.nm(0).unwrap_or(0), at.nm(1).unwrap_or(0)));
+            place_at(e, at, to, turn(at.num(2).unwrap_or(0.0)));
+        }
+        if let Some(letters) = text.find("render_cache") {
+            points(e, letters, on_board);
+        }
+        justified(e, text, flip, false);
+    }
+    Ok(())
+}
+
+fn move_part<'a>(e: &mut Edits<'a>, s: &Sides, n: Ref<'a>, was: BoardPlacement, now: BoardPlacement) -> Result<(), String> {
     let flip = was.mirror != now.mirror;
     let turn = |a: f64| {
         let own = if was.mirror { was.rotation - a } else { a - was.rotation };
@@ -511,6 +568,14 @@ fn move_part<'a>(e: &mut Edits<'a>, s: &Sides, n: Ref<'a>, was: BoardPlacement, 
     for c in n.lists() {
         match c.head() {
             "zone" => points(e, c, &on_board),
+            "barcode" => {
+                if let Some(at) = c.find("at") {
+                    let back = c.value("layer").is_some_and(|l| l.starts_with("B."));
+                    let to = on_board((at.nm(0).unwrap_or(0), at.nm(1).unwrap_or(0)));
+                    place_at(e, at, to, barcode_angle(at.num(2).unwrap_or(0.0), back, flip, &|p| b.apply(a.unapply(p))));
+                }
+            }
+            "dimension" => move_dimension(e, c, flip, &turn, &on_board)?,
             "pad" | "property" | "fp_text" => {
                 let mut across_the_point = false;
                 if let Some(at) = c.find("at") {
@@ -538,12 +603,14 @@ fn move_part<'a>(e: &mut Edits<'a>, s: &Sides, n: Ref<'a>, was: BoardPlacement, 
             points(e, letters, &on_board);
         }
         if flip {
-            c.find("layer").into_iter().chain(c.find("layers")).chain(c.find_all("filled_polygon").filter_map(|f| f.find("layer"))).for_each(|l| other_side(e, s, l));
+            let within = c.find_all("filled_polygon").chain(c.find_all("gr_text")).filter_map(|f| f.find("layer"));
+            c.find("layer").into_iter().chain(c.find("layers")).chain(within).for_each(|l| other_side(e, s, l));
         }
     }
     if flip && let Some(l) = n.find("layer") {
         other_side(e, s, l);
     }
+    Ok(())
 }
 
 /// Swap the layers named in `list` for those across the board.

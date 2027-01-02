@@ -104,9 +104,7 @@ pub(super) fn variables(root: &Node, name: &str, file: &str, settings: &Value) -
 }
 
 /// What a board holds that no place here has, by the head of its node.
-const LEFT_OUT: [(&str, &str); 4] = [
-    ("image", "a picture is left out"),
-    ("barcode", "a barcode is left out"),
+const LEFT_OUT: [(&str, &str); 2] = [
     ("target", "an alignment target is left out"),
     ("gr_bbox", "a drawn frame is left out"),
 ];
@@ -207,6 +205,10 @@ impl Cx<'_> {
                     let made = self.text(n, n.arg(0).unwrap_or(""), None, &frame, uuid, n.arg(0).unwrap_or(""));
                     self.items.extend(made);
                 }
+                "barcode" => {
+                    let made = self.barcode(n, &frame, uuid, "");
+                    self.items.extend(made);
+                }
                 "gr_text_box" => {
                     let made = self.text_box(n, &frame, uuid, n.arg(0).unwrap_or(""));
                     self.items.extend(made);
@@ -216,12 +218,11 @@ impl Cx<'_> {
                     self.items.extend(made);
                 }
                 "dimension" => {
-                    let made = self.dimension(n);
+                    let made = self.dimension(n, &frame, "");
                     self.items.extend(made);
                 }
                 // Read once the board has all its tracks.
                 "generated" => {}
-                "embedded_files" if matches!(n, Node::List(v) if v.len() > 1) => self.notes.note("files embedded in the board are left out", ""),
                 _ => match LEFT_OUT.iter().find(|(h, _)| *h == head) {
                     Some((_, text)) => self.notes.fab(text, ""),
                     None if !head.starts_with("gr_") => {}
@@ -284,6 +285,8 @@ fn shared_names(parts: &[coppercraft_model::pcb::Component]) -> Vec<String> {
 }
 
 pub(super) fn import(root: &Node, src: &Source, out: &mut Imported) -> Result<(), String> {
+    let (models, other_files) = super::embedded::models(root);
+    out.embedded_models = models;
     let copper = layers::copper(root);
     if copper.len() < 2 {
         return Err(format!("{} has no copper layers: the file is damaged; open and save it in KiCad", src.file));
@@ -302,6 +305,14 @@ pub(super) fn import(root: &Node, src: &Source, out: &mut Imported) -> Result<()
         items: vec![], pours: Pours::default(), keepouts: vec![], keepout_rules: crate::dru::keepout_rules(src.rules), unused: vec![], origins: Origins::new(src.file),
     };
     let mut read = cx.read(root);
+    // KiCad's pictures are for reference and are in none of its fabrication files, so none is read.
+    let pictures = root.find_all("image").count() + root.find_all("footprint").map(|f| f.find_all("image").count()).sum::<usize>();
+    if pictures > 0 {
+        out.info.push(format!("Reference pictures on the board are not drawn ({pictures}): KiCad puts none in its fabrication files"));
+    }
+    if other_files > 0 {
+        cx.notes.note("files embedded in the board are left out", "");
+    }
     if let Some(w) = stack::setup(root, "solder_mask_min_width").filter(|w| *w > 0.0) {
         cx.notes.fab(&format!("KiCad leaves out solder mask narrower than {w} mm between openings, and files made here keep it; tell your fab, or make the openings smaller"), "");
     }

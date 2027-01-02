@@ -884,9 +884,9 @@ fn compare(prop: &str, op: CmpOp, lit: &Literal, o: &dyn ObjectInfo) -> bool {
             CmpOp::Ge => v.to_lowercase() >= s.to_lowercase(),
         }
     };
-    let list = |l: &[String]| match op {
-        CmpOp::Ne => !any_ci(l, s),
-        _ => l.iter().any(|v| cmp_str(v)),
+    let list = |l: &[String], extra: Option<&str>| match op {
+        CmpOp::Ne => !any_ci(l, s) && !extra.is_some_and(|v| eq_ci(v, s)),
+        _ => l.iter().any(|v| cmp_str(v)) || extra.is_some_and(cmp_str),
     };
     // A panel copy's own name or its board's.
     let either = |own: Option<&str>, board: Option<&str>| match op {
@@ -903,9 +903,9 @@ fn compare(prop: &str, op: CmpOp, lit: &Literal, o: &dyn ObjectInfo) -> bool {
             }
         }
         "net" => either(o.net(), o.net_on_board()),
-        "netclass" => list(o.net_classes()),
+        "netclass" => list(o.net_classes(), o.net().is_some().then_some("All Nets")),
         "component" | "designator" => either(o.component(), o.component_on_board()),
-        "componentclass" => list(o.component_classes()),
+        "componentclass" => list(o.component_classes(), o.component().is_some().then_some("All Components")),
         "layer" => match op {
             CmpOp::Eq => o.layer().is_some_and(|l| layer_eq(l, s)),
             CmpOp::Ne => !o.layer().is_some_and(|l| layer_eq(l, s)),
@@ -914,7 +914,7 @@ fn compare(prop: &str, op: CmpOp, lit: &Literal, o: &dyn ObjectInfo) -> bool {
         "footprint" => o.footprint().is_some_and(cmp_str),
         "polygon" | "polygonname" => o.polygon().is_some_and(cmp_str),
         "differentialpair" => o.diff_pair().is_some_and(cmp_str),
-        "padclass" => list(o.pad_classes()),
+        "padclass" => list(o.pad_classes(), None),
         // Altium calls pad 1 of U1 `U1-1` here; plain `1` is taken too.
         "name" => o.name().is_some_and(|n| {
             let mut parts = o.component().into_iter().chain(o.component_on_board()).filter(|_| o.kind() == ObjectKind::Pad);

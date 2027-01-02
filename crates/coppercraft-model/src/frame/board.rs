@@ -239,7 +239,7 @@ mod tests {
     fn a_text_filled_in_alone_is_the_boards() {
         let text = |id: u64, at: Point, along: Option<panel::Along>| Item {
             id: crate::Id(id), net: None, origin: along.map(|a| panel::strip_origin("JLCPCB", true, a)),
-            kind: Kind::Text(Text { layer: Layer::TopOverlay, at, text: "N {Board}".into(), height: 1_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None }),
+            kind: Kind::Text(Text { layer: Layer::TopOverlay, at, text: "N {Board}".into(), height: 1_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None, on_baseline: false }),
         };
         let mut p = Project::new("P");
         let items = vec![text(1, pt(0, 0), None), text(2, pt(50_000_000, 0), Some(panel::Along::Right))];

@@ -101,15 +101,21 @@ pub fn per_plot(name: &str) -> bool {
 }
 
 /// A footprint string as Altium converts it ([`fill`]): `.Designator`, `.Comment` (the value when
-/// the part has no comment) and any `.Name` the part has a parameter for.
-pub fn special(c: &pcb::Component, text: &str) -> String {
-    fill(text, false, |name| {
+/// the part has no comment) and any `.Name` the part has a parameter for. In a text with a box
+/// (`boxed`) each `.Name` among other words is filled too.
+pub fn special_boxed(c: &pcb::Component, text: &str, boxed: bool) -> String {
+    fill(text, boxed, |name| {
         if name.eq_ignore_ascii_case("Designator") {
             return Some(&c.designator);
         }
         let value = || name.eq_ignore_ascii_case("Comment").then(|| crate::param(&c.params, "Value")).flatten();
         crate::param(&c.params, name).or_else(value)
     })
+}
+
+/// [`special_boxed`] for a text without a box.
+pub fn special(c: &pcb::Component, text: &str) -> String {
+    special_boxed(c, text, false)
 }
 
 /// Which of a board part's own texts `t` is: `Some(false)` its designator, `Some(true)` its
@@ -175,6 +181,7 @@ mod tests {
             unique_id: String::new(), locked: false, part: String::new(),
         };
         let text = |s: &str| pcb::Text {
+            on_baseline: false,
             layer: pcb::Layer::TopOverlay, at: crate::geom::pt(0, 0), text: s.into(), height: 1, width: None,
             stroke: 0, angle: 0.0, mirror: false, font: TextFont::default(), text_box: None,
         };

@@ -583,6 +583,26 @@ fn a_harness_width_of_its_own_needs_the_newest_sheet_number() {
 }
 
 #[test]
+fn an_arrow_line_needs_the_newest_sheet_number() {
+    let base = &*sample().sheets[0];
+    let mut s = base.clone();
+    let id = Id(base.items.iter().map(|i| i.id.0).max().unwrap_or(0) + 1);
+    s.items.push(sch::Item { id, origin: None, style: Default::default(), kind: sch::Kind::Shape(sch::Shape::ArrowLine { points: vec![pt(0, 0), pt(100, 0)], width: 254_000, start_arrow: true, end_arrow: false, head_size: 0 }) }.into());
+    let text = sheet_text(&s).unwrap();
+    assert_eq!(tag(&text), SHEET_FORMAT);
+    assert_eq!(sheet_text(&parse_sheet(&text, "s").unwrap()).unwrap(), text);
+    // One inside a part's symbol too.
+    let mut s = base.clone();
+    let arrow = sch::Shape::ArrowLine { points: vec![pt(0, 0), pt(100, 0)], width: 254_000, start_arrow: true, end_arrow: false, head_size: 1 };
+    let part = sch::Component {
+        designator: "R1".into(), part: 1, part_count: 1, placement: Default::default(), symbol: sch::Symbol { shapes: vec![arrow], ..Default::default() }, lib_ref: "RES".into(),
+        description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default(),
+    };
+    s.items.push(sch::Item { id, origin: None, style: Default::default(), kind: sch::Kind::Component(part) }.into());
+    assert_eq!(tag(&sheet_text(&s).unwrap()), SHEET_FORMAT);
+}
+
+#[test]
 fn a_via_closed_inside_a_footprint_needs_the_newest_board_number() {
     let board = |protection| {
         let mut c = component(2, "U1", 0);
@@ -696,7 +716,7 @@ fn seen_and_own_files_cover_the_logo_and_pictures() {
 #[test]
 fn text_fonts_round_trip_and_stroke_text_writes_no_font() {
     let mut p = sample();
-    let text = |font: pcb::TextFont| pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "T".into(), height: 1_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font, text_box: None });
+    let text = |font: pcb::TextFont| pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "T".into(), height: 1_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font, text_box: None, on_baseline: false });
     let tt = pcb::TextFont::TrueType { family: "JetBrains Mono".into(), bold: false, italic: true };
     for font in [pcb::TextFont::Stroke, tt.clone()] {
         let id = p.new_id();
@@ -718,7 +738,7 @@ fn a_text_width_round_trips_and_raises_the_board_number_only_when_set() {
         let mut b = pcb::Board::default();
         b.items = vec![pcb::Item {
             id: Id(1), origin: None, net: None,
-            kind: pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "W".into(), height: 1_000_000, width, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None }),
+            kind: pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "W".into(), height: 1_000_000, width, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None, on_baseline: false }),
         }.into()];
         b
     };

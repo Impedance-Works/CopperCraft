@@ -418,7 +418,7 @@ fn auto_panel(s: &mut Session, pi: usize, ci: usize, a: &A) -> crate::Result<Val
                 // change the size the fab reads off the outline).
                 if a.vcut_marks.unwrap_or(r.flag("vcut_mark_on_outline")) {
                     let th = r.len("vcut_mark_height");
-                    let text = |at: Point, angle: f64| Kind::Text(pcb::Text { layer: Layer::OUTLINE_MARKS, at, text: "V-CUT".into(), height: th, width: None, stroke: th / 8, angle, mirror: false, font: Default::default(), text_box: None });
+                    let text = |at: Point, angle: f64| Kind::Text(pcb::Text { layer: Layer::OUTLINE_MARKS, at, text: "V-CUT".into(), height: th, width: None, stroke: th / 8, angle, mirror: false, font: Default::default(), text_box: None, on_baseline: false });
                     let mut unlabelled = 0;
                     // Each label sits on the line's side toward the panel centre, so it stays inside.
                     let tl = coppercraft_gerber::font::strokes("V-CUT", th, false).iter().map(|(a, b)| a.x.max(b.x)).max().unwrap_or(th * 4);

@@ -181,6 +181,9 @@ pub fn ring(edges: &[Edge]) -> Vec<Point> {
         }
     }
     pts.dedup();
+    while pts.len() > 1 && pts.first() == pts.last() {
+        pts.pop();
+    }
     pts
 }
 
@@ -202,11 +205,11 @@ pub fn array_box(project: &Project, a: &EmbeddedBoard) -> Rect {
 pub fn transform_array(a: &mut EmbeddedBoard, f: &dyn Fn(Point) -> Point, turn: f64) -> Result<(), String> {
     let turn = turn.rem_euclid(360.0);
     let quarters = (turn / 90.0).round();
+    if a.rows * a.cols > 1 && turn != 0.0 && (turn - quarters * 90.0).abs() > 1e-9 {
+        return Err(format!("the array of {} ({} x {}) turns by 90, 180 or 270 degrees only: use one of those, or place one copy (rows 1, cols 1) to turn it by {turn} degrees", a.child, a.rows, a.cols));
+    }
     a.at = f(a.at);
     if a.rows * a.cols > 1 && turn != 0.0 {
-        if (turn - quarters * 90.0).abs() > 1e-9 {
-            return Err(format!("the array of {} ({} x {}) turns by 90, 180 or 270 degrees only: use one of those, or place one copy (rows 1, cols 1) to turn it by {turn} degrees", a.child, a.rows, a.cols));
-        }
         for _ in 0..quarters as u32 % 4 {
             (a.rows, a.cols, a.spacing) = (a.cols, a.rows, pt(-a.spacing.y, a.spacing.x));
         }
@@ -376,7 +379,7 @@ pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
     let mut out = panel.clone();
     out.arrays.clear();
     out.not_held = not_held(project, bi);
-    let mut next = project.next_id.max(1).max(max_id(project) + 1);
+    let mut next = project.next_id.max(1).max(crate::file::max_id(project) + 1);
     let mut id = || {
         next += 1;
         Id(next - 1)
@@ -476,11 +479,6 @@ pub fn shown(project: &Project, bi: usize) -> Result<std::borrow::Cow<'_, Board>
     }
 }
 
-fn max_id(project: &Project) -> u64 {
-    let b = project.boards.iter().flat_map(|b| b.components.iter().flat_map(|c| std::iter::once(c.id.0).chain(c.footprint.items.iter().map(|i| i.id.0))).chain(b.items.iter().map(|i| i.id.0)).chain([b.id.0]));
-    b.max().unwrap_or(0)
-}
-
 /// The project with board `bi` flattened and its text filled in, so outputs that take a project work on a panel. A copy
 /// keeps its board part's key, so variants apply to it; entries for parts only on a board are
 /// copied to their copies.
@@ -578,5 +576,56 @@ mod tests {
         assert!(f.items.iter().all(|i| f.stripped_layers(i.id, None) == [Layer::Copper(1)]));
         assert!(f.components.iter().all(|c| f.stripped_layers(c.id, Some("1")) == [Layer::Copper(2)]));
         assert_eq!(f.stripped[0], own);
+    }
+
+    #[test]
+    fn flatten_ids_clear_ids_of_every_object_in_the_project() {
+        let make = || {
+            let mut p = Project::new("P");
+            p.boards.push(child().into());
+            let arr = EmbeddedBoard { id: Id(20), child: "child".into(), at: Point::ZERO, rows: 1, cols: 1, spacing: pt(mm(12.0), 0), rotation: 0.0, mirror: false };
+            p.boards.push(Board { id: Id(9), name: "Panel".into(), file: "Panel.ccpcb".into(), arrays: vec![arr], ..Default::default() }.into());
+            p.next_id = 1;
+            p
+        };
+        let cleared = |p: &Project, high: u64| {
+            let f = flatten(p, 1).unwrap();
+            f.components.iter().map(|c| c.id.0).chain(f.items.iter().map(|i| i.id.0)).all(|id| id > high)
+        };
+        let p = make();
+        assert!(cleared(&p, 20), "an array id beyond the panel is reused");
+        let mut p = make();
+        let sheet = crate::sch::Sheet { id: Id(30), items: vec![crate::sch::Item { id: Id(31), origin: None, style: Default::default(), kind: crate::sch::Kind::Junction { at: Point::ZERO } }.into()], ..Default::default() };
+        p.sheets.push(sheet.into());
+        assert!(cleared(&p, 31), "a sheet item id is reused");
+        let mut p = make();
+        p.models.push(crate::Model::new(Id(40), "M".into(), vec![]));
+        assert!(cleared(&p, 40), "a model id is reused");
+        let mut p = make();
+        let mut panel = (*p.boards[1]).clone();
+        panel.shelved.push(Item { id: Id(50), origin: None, net: None, kind: Kind::Track { layer: crate::pcb::Layer::Copper(0), a: Point::ZERO, b: Point::ZERO, width: 0 } }.into());
+        panel.unions.push(crate::pcb::Union { id: Id(51), members: vec![] });
+        panel.tunings.push(crate::tuning::Tuning { id: Id(52), origin: None, settings: Default::default(), lanes: vec![] });
+        panel.tables.push(crate::pcb::FabTable { id: Id(53), kind: crate::pcb::TableKind::Drill, layer: crate::pcb::Layer::Copper(0), at: Point::ZERO, height: 1_000_000 });
+        p.boards[1] = panel.into();
+        assert!(cleared(&p, 53), "a shelved item, union, tuning or table id is reused");
+    }
+
+    #[test]
+    fn a_refused_turn_leaves_the_array_as_it_was() {
+        let mut a = EmbeddedBoard { id: Id(10), child: "child".into(), at: pt(mm(5.0), mm(5.0)), rows: 2, cols: 1, spacing: pt(mm(12.0), mm(7.0)), rotation: 10.0, mirror: false };
+        let was = a.clone();
+        let e = transform_array(&mut a, &|p| pt(p.x + mm(1.0), p.y + mm(2.0)), 30.0).unwrap_err();
+        assert!(e.contains("90, 180 or 270"), "{e}");
+        assert_eq!(a, was);
+    }
+
+    #[test]
+    fn a_ring_lists_each_corner_once() {
+        let r = [pt(0, 0), pt(mm(10.0), 0), pt(mm(10.0), mm(5.0)), pt(0, mm(5.0))];
+        let outline: Vec<Edge> = (0..4).map(|i| Edge::Line { a: r[i], b: r[(i + 1) % 4] }).collect();
+        assert_eq!(ring(&outline), r.to_vec());
+        let circle = ring(&[Edge::Arc { arc: Arc { centre: Point::ZERO, radius: mm(5.0), start: 0.0, sweep: 360.0 } }]);
+        assert!(circle.len() > 2 && circle.first() != circle.last(), "{} points", circle.len());
     }
 }

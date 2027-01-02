@@ -524,10 +524,13 @@ pub(crate) fn damaged(file: &str, d: &PcbDoc) -> Option<crate::Error> {
 /// 15: see [`OWN_REV`]; 16: see [`crate::TUNING_REV`]; 17: see [`DIMENSION_REV`];
 /// 18: see [`KEEPOUT_ARC_REV`]; 19 to 21 and 24 are changes not merged here yet; 22: see [`PART_PARAMS_REV`];
 /// 23: see [`SHAPE_POUR_REV`]; 25: see [`CHANNEL_REV`]; 26: see [`TEARDROP_REV`];
-/// 27 and 28 are other branches; 29: see [`PLANE_VOID_REV`].
-pub(crate) const BOARD_REV: u32 = PLANE_VOID_REV;
+/// 27 and 28 are not used; 29: see [`PLANE_VOID_REV`]; 30: see [`BASELINE_REV`].
+pub(crate) const BOARD_REV: u32 = BASELINE_REV;
 /// The [`BOARD_REV`] from which text and the copper of parts drawn on an internal plane are voids.
 pub use coppercraft_model::pcb::PLANE_VOID_REV;
+/// The [`BOARD_REV`] from which TrueType text without a box has its place on the baseline, where
+/// its ink starts ([`coppercraft_model::pcb::Text::on_baseline`]).
+pub const BASELINE_REV: u32 = PLANE_VOID_REV + 1;
 /// The [`BOARD_REV`] from which copper that Altium marks as a teardrop is one here, not plain copper.
 pub const TEARDROP_REV: u32 = CHANNEL_REV + 1;
 /// The [`BOARD_REV`] from which a part whose record holds its sheet's name has its channel's
@@ -1062,7 +1065,8 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
                 }
             }
         }
-        let mut tx = Text { layer: cx.of(t), at: p(t.x(), t.y()), text, height: nm(t.height()), width: None, stroke: nm(t.stroke_width()), angle: norm(t.rotation()), mirror: t.mirrored(), font: font_of(t.true_type()), text_box: t.text_box().map(|(w, h, justify)| TextBox { width: nm(w), height: nm(h), justify }) };
+        let mut tx = Text { layer: cx.of(t), at: p(t.x(), t.y()), text, height: nm(t.height()), width: None, stroke: nm(t.stroke_width()), angle: norm(t.rotation()), mirror: t.mirrored(), font: font_of(t.true_type()), text_box: t.text_box().map(|(w, h, justify)| TextBox { width: nm(w), height: nm(h), justify }), on_baseline: false };
+        tx.on_baseline = rev >= BASELINE_REV && !tx.font.is_stroke() && tx.text_box.is_none();
         if let Some(c) = comp {
             let fr = &frames[c];
             tx.at = fr.p(tx.at);

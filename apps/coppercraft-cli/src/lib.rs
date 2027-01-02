@@ -23,7 +23,7 @@ const HELP: &str = concat!("coppercraft-cli <command>
   netlist <project>          the schematic's nets
   convert <x.PrjPcb|x.SchDoc|x.PcbDoc|x.kicad_pro|x.kicad_pcb|x.kicad_sch> <out-dir> [--overwrite]
         import an Altium or KiCad design and write it as a .ccprj project in <out-dir>
-        (an Altium import fills the project's own .cclib with the parts it placed)
+        (an import fills the project's own .cclib with the parts it placed)
   lib import-kicad <symbols.kicad_sym> <footprints.pretty>... [--out <library.cclib>] [--only <name>]... [--footprint <name>]
         convert a KiCad symbol library and its footprint folders into one unverified .cclib file
         (--out defaults to ./<symbol library name>.cclib; --only picks symbols by name; --footprint forces one footprint)

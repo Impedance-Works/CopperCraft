@@ -511,7 +511,7 @@ impl Dimension {
         let stroke = (self.text_height / 8).max(mm(0.1).min(width));
         let mut out: Vec<Kind> = lines.into_iter().map(|(a, b)| Kind::Track { layer, a, b, width }).collect();
         out.extend(arcs.into_iter().map(|arc| Kind::Arc { layer, arc, width }));
-        out.extend(labels.into_iter().map(|((at, angle), text)| Kind::Text(Text { layer, at, text, height: self.text_height, width: None, stroke, angle, mirror: false, font: Default::default(), text_box: None })));
+        out.extend(labels.into_iter().map(|((at, angle), text)| Kind::Text(Text { layer, at, text, height: self.text_height, width: None, stroke, angle, mirror: false, font: Default::default(), text_box: None, on_baseline: false })));
         out
     }
 
@@ -715,6 +715,19 @@ impl Dimension {
                 _ => {}
             }
         }
+    }
+
+    /// The dimension of a part placed at `pl`, as it lies on the board: on the other side's layer
+    /// where the part is on the bottom. Draw its shapes from this, not before placing it, so its
+    /// text reads as on the board in every output.
+    #[must_use]
+    pub fn placed(&self, pl: &Placement, flip: impl Into<crate::flip::Flip>) -> Dimension {
+        let mut d = self.clone();
+        if pl.mirror {
+            d.layer = d.layer.other_side(flip);
+        }
+        d.transform(pl);
+        d
     }
 
     /// Move its points by a map that turns by `turn` degrees and does not mirror (the editor's

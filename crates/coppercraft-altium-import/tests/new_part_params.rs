@@ -72,7 +72,7 @@ fn pin_parameters_survive_new_libraries() {
 fn board_special_strings_survive_new_files() {
     let dir = folder("board-special");
     let mut c = placed();
-    let text = PcbText { layer: Layer::TopOverlay, at: pt(0, 1_000_000), text: ".Designator".into(), height: 1_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+    let text = PcbText { layer: Layer::TopOverlay, at: pt(0, 1_000_000), text: ".Designator".into(), height: 1_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None, on_baseline: false };
     c.footprint.items.push(PcbItem { id: Id(2), origin: None, net: None, kind: PcbKind::Text(text) });
     c.params.push(Param { name: "Comment".into(), value: "=Value".into() });
     c.params.push(Param { name: "Value".into(), value: "10k".into() });
