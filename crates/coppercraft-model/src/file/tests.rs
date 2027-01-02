@@ -1410,7 +1410,7 @@ fn a_missing_file_is_known_by_each_name_a_save_gives() {
     p.sheets.push(sch::Sheet::new(id, "A/B", "A.ccsch".into()).into());
     let text = std::fs::read_to_string(&header).unwrap();
     let n = id.0;
-    for (file, ours) in [("A_B".into(), true), ("a_b".into(), true), (format!("A_B-{n}"), true), (format!("A_B-{n}-2"), true), ("A_B-7".into(), false), (format!("A_B-{n}5"), false), ("A_Bus".into(), false), ("A".into(), false)] {
+    for (file, ours) in [("A_B".into(), true), ("a_b".into(), true), (format!("A_B-{n}"), true), (format!("A_B-{n}-2"), true), (format!("A_B-{n}-1"), false), (format!("A_B-{n}-0"), false), (format!("A_B-{n}-01"), false), (format!("A_B-{n}-02"), false), ("A_B-7".into(), false), (format!("A_B-{n}5"), false), ("A_Bus".into(), false), ("A".into(), false)] {
         let file: String = file;
         std::fs::write(&header, format!("{text}{{\"sheet\":{{\"id\":{n},\"path\":\"{file}.ccsch\"}}}}\n")).unwrap();
         let (known, _) = guess_known(&p, &header, &dir.join("autosave.ccprj"));

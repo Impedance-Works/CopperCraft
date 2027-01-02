@@ -122,7 +122,7 @@ fn share<'a, T: PartialEq + 'a>(now: impl ExactSizeIterator<Item = &'a T>, mut o
 fn named_after(e: &Entry, name: &str, fallback: &str) -> bool {
     let stem = Path::new(&e.rel).file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
     let Some(rest) = stem.strip_prefix(&super::sanitise(name, fallback).to_lowercase()) else { return false };
-    let again = |n: &str| n.is_empty() || n.strip_prefix('-').is_some_and(|n| n.parse::<u32>().is_ok());
+    let again = |n: &str| n.is_empty() || n.strip_prefix('-').is_some_and(|n| !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit()) && n.parse::<u32>().is_ok_and(|n| n >= 2));
     rest.is_empty() || rest.strip_prefix(&format!("-{}", e.id.0)).is_some_and(again)
 }
 
