@@ -70,6 +70,24 @@ impl Report {
     }
 }
 
+/// The status bar badge tooltip for a check report.
+fn badge_hover(name: &str, n: usize) -> String {
+    format!("{} in the last {name} run. Click to open the report", super::props::plural(n, "violation"))
+}
+
+/// The summary heading line at the top of a check report.
+fn summary_heading(erc: bool, total: usize, label: &str, checked: usize) -> String {
+    let rules = super::props::plural(checked, "rule");
+    if total == 0 && !erc && checked == 0 {
+        "No rules were checked: every design rule is turned off, so nothing was verified".to_string()
+    } else if total == 0 {
+        if erc { "ERC passed: 0 violations".to_string() } else { format!("DRC passed: {rules} checked, 0 violations") }
+    } else {
+        let violations = if total == 1 { "violation" } else { "violations" };
+        format!("{} finished: {label} {violations} in {rules}", if erc { "ERC" } else { "DRC" })
+    }
+}
+
 /// The objects of a violation as selections in the current project.
 fn selection(s: &Shell, report: &Report, row: &Row) -> Vec<Sel> {
     let mut out: Vec<Sel> = row.objs.iter().filter_map(|o| match o {
@@ -182,7 +200,7 @@ impl Shell {
             let n = report.found();
             ui.separator();
             let colour = if n == 0 { PASS } else { t.error };
-            let resp = ui.add(egui::Label::new(RichText::new(format!("{name}: {}", report.count_label())).monospace().color(colour)).sense(Sense::click())).on_hover_text(format!("{n} violation(s) in the last {name} run. Click to open the report"));
+            let resp = ui.add(egui::Label::new(RichText::new(format!("{name}: {}", report.count_label())).monospace().color(colour)).sense(Sense::click())).on_hover_text(badge_hover(name, n));
             if resp.clicked() {
                 show = Some(i);
             }
@@ -250,14 +268,9 @@ impl Shell {
             egui::Frame::NONE.fill(t.file_surface).stroke(egui::Stroke::new(1.0, t.file_border)).corner_radius(t.radius_md).inner_margin(t.space_16).show(ui, |ui| {
                 ui.set_width(w - 2.0 * t.space_16 - 2.0);
                 ui.label(RichText::new(if report.erc { "Electrical Rules Check Report" } else { "Design Rule Verification Report" }).size(t.font_heading).strong().color(t.text));
-                ui.label(RichText::new(format!("{}  ·  {}  ·  {} rule{}", report.board_name, report.date, checked, if checked == 1 { "" } else { "s" })).size(t.font_small).color(t.text_dim));
-                if total == 0 && !report.erc && checked == 0 {
-                    ui.label(RichText::new("No rules were checked: every design rule is turned off, so nothing was verified").strong().color(t.error));
-                } else if total == 0 {
-                    ui.label(RichText::new(if report.erc { "ERC passed: 0 violations".to_string() } else { format!("DRC passed: {checked} rule(s) checked, 0 violations") }).strong().color(pass));
-                } else {
-                    ui.label(RichText::new(format!("{} finished: {label} violation(s) in {checked} rule(s)", if report.erc { "ERC" } else { "DRC" })).strong().color(t.error));
-                }
+                ui.label(RichText::new(format!("{}  ·  {}  ·  {}", report.board_name, report.date, super::props::plural(checked, "rule"))).size(t.font_small).color(t.text_dim));
+                let colour = if total == 0 && (report.erc || checked > 0) { pass } else { t.error };
+                ui.label(RichText::new(summary_heading(report.erc, total, &label, checked)).strong().color(colour));
                 if listed < total {
                     ui.label(RichText::new(format!("Stopped listing early: showing {listed} of {total}. Board Options sets the limit; Reports > Design Rule Check writes them all.")).color(warn));
                 }
@@ -406,5 +419,25 @@ mod tests {
         assert!(s.check_reports.is_empty());
         assert_eq!(s.messages.design_len(), 0);
         assert_eq!(s.messages.last().map(String::as_str), Some("Log entry from the previous project"));
+    }
+
+    #[test]
+    fn report_summary_and_badge_hover_use_singular_and_plural() {
+        assert_eq!(summary_heading(false, 0, "0", 0), "No rules were checked: every design rule is turned off, so nothing was verified");
+        assert_eq!(summary_heading(false, 0, "0", 1), "DRC passed: 1 rule checked, 0 violations");
+        assert_eq!(summary_heading(false, 0, "0", 19), "DRC passed: 19 rules checked, 0 violations");
+        assert_eq!(summary_heading(false, 1, "1", 1), "DRC finished: 1 violation in 1 rule");
+        assert_eq!(summary_heading(false, 1, "1", 19), "DRC finished: 1 violation in 19 rules");
+        assert_eq!(summary_heading(false, 7, "7", 1), "DRC finished: 7 violations in 1 rule");
+        assert_eq!(summary_heading(false, 7, "7", 19), "DRC finished: 7 violations in 19 rules");
+        assert_eq!(summary_heading(false, 736, "500+ (736 found)", 19), "DRC finished: 500+ (736 found) violations in 19 rules");
+        assert_eq!(summary_heading(true, 0, "0", 0), "ERC passed: 0 violations");
+        assert_eq!(summary_heading(true, 1, "1", 1), "ERC finished: 1 violation in 1 rule");
+        assert_eq!(summary_heading(true, 3, "3", 2), "ERC finished: 3 violations in 2 rules");
+
+        assert_eq!(badge_hover("DRC", 0), "0 violations in the last DRC run. Click to open the report");
+        assert_eq!(badge_hover("DRC", 1), "1 violation in the last DRC run. Click to open the report");
+        assert_eq!(badge_hover("DRC", 7), "7 violations in the last DRC run. Click to open the report");
+        assert_eq!(badge_hover("ERC", 1), "1 violation in the last ERC run. Click to open the report");
     }
 }
