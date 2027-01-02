@@ -111,11 +111,11 @@ impl Style {
     }
 
     fn name_findings(&mut self, si: usize, sheet: &sch::Sheet, names: &HashSet<String>, what: &str, n: &NameAt) {
-        if let Some(fix) = active_low_fix(&n.name, names) {
-            self.add("active_low_name", si, n.id, n.at, format!("{what} {} on {} is active low, written without an overbar", n.name, sheet.name), fix);
+        if let Some(new) = active_low_fix(&n.name, names) {
+            self.add("active_low_name", si, n.id, n.at, format!("{what} {} on {} is active low, written without an overbar", n.name, sheet.name), rename_fix(&n.name, &new));
         }
-        if let Some(fix) = supply_fix(&n.name) {
-            self.add("supply_name", si, n.id, n.at, format!("{what} {} on {} names a supply without the plus and voltage form the guide asks for", n.name, sheet.name), fix);
+        if let Some(new) = supply_fix(&n.name) {
+            self.add("supply_name", si, n.id, n.at, format!("{what} {} on {} names a supply without the plus and voltage form the guide asks for", n.name, sheet.name), rename_fix(&n.name, &new));
         }
     }
 
@@ -129,8 +129,13 @@ impl Style {
         }
         for (word, group) in groups {
             let Some(iface) = interface_of(&word) else { continue };
+            let carried = sheet.items.iter().any(|it| match &it.kind {
+                sch::Kind::HarnessConnector(hc) => interface_of(first_word(&hc.type_name)) == Some(iface),
+                sch::Kind::SignalHarness { name, .. } => interface_of(first_word(name)) == Some(iface),
+                _ => false,
+            }) || group.iter().any(|n| n.name.trim().trim_end_matches(|c: char| c.is_ascii_digit()).eq_ignore_ascii_case(iface));
             let pair = DIFF_INTERFACES.contains(&iface) && has_pair(&group);
-            if group.len() < 4 && !pair {
+            if carried || (group.len() < 4 && !pair) {
                 continue;
             }
             let first = group[0];
@@ -140,7 +145,7 @@ impl Style {
             } else {
                 format!("{} {iface} {what} on {} ({}) could be carried by a harness", group.len(), sheet.name, listed.join(", "))
             };
-            let fix = format!("see sch.harness.types for a built-in type, or define the bundle with sch.harness.type {{\"name\": \"{iface}\", \"signals\": [...]}} and place a connector with sch.place.harness_connector");
+            let fix = format!("define the bundle with sch.harness.type {{\"name\": \"{iface}\", \"signals\": [...]}} and place a connector with sch.place.harness_connector");
             self.add("interface_without_harness", si, first.id, first.at, message, fix);
         }
     }
@@ -294,26 +299,29 @@ fn active_low_fix(name: &str, names: &HashSet<String>) -> Option<String> {
         slashed = true;
     }
     if let Some(base) = text.strip_suffix('#').filter(|b| !b.is_empty()) {
-        return Some(format!("~{{{base}}}"));
+        return Some(bar_last(base));
     }
     if let Some(base) = text.strip_suffix('n').filter(|b| b.chars().last().is_some_and(|c| c.is_ascii_uppercase())) {
         // TXn beside TXp is half of a pair.
-        return if names.contains(&format!("{base}p").to_ascii_lowercase()) { None } else { Some(format!("~{{{base}}}")) };
+        return if names.contains(&format!("{base}p").to_ascii_lowercase()) { None } else { Some(bar_last(base)) };
     }
     if let Some(base) = text.strip_suffix("_N").filter(|b| !b.is_empty() && !b.ends_with('_')) {
         let pair = format!("{}_P", base).to_ascii_lowercase();
-        return if names.contains(&pair) { None } else { Some(format!("~{{{base}}}")) };
+        return if names.contains(&pair) { None } else { Some(bar_last(base)) };
     }
     let cs: Vec<char> = text.chars().collect();
-    let hit = cs.iter().enumerate().find(|&(i, c)| {
+    let hit = cs.iter().enumerate().find_map(|(i, c)| {
         let start = i == 0 || !cs[i - 1].is_ascii_alphanumeric();
-        start && *c == 'n' && cs.get(i + 1).is_some_and(|c| c.is_ascii_uppercase()) && cs.get(i + 2).is_some_and(|c| c.is_ascii_uppercase())
-    }).map(|(i, _)| i);
-    if let Some(i) = hit {
+        if !(start && *c == 'n') {
+            return None;
+        }
         let mut j = i + 1;
-        while j < cs.len() && cs[j].is_ascii_alphanumeric() {
+        while j < cs.len() && cs[j].is_ascii_uppercase() {
             j += 1;
         }
+        (j >= i + 3 && !cs.get(j).is_some_and(|c| c.is_ascii_alphanumeric())).then_some((i, j))
+    });
+    if let Some((i, j)) = hit {
         let before: String = cs[..i].iter().collect();
         let signal: String = cs[i + 1..j].iter().collect();
         let after: String = cs[j..].iter().collect();
@@ -323,6 +331,18 @@ fn active_low_fix(name: &str, names: &HashSet<String>) -> Option<String> {
         return Some(format!("~{{{text}}}"));
     }
     None
+}
+
+/// Put a bar over the last part of a name: `SPI_CS` becomes `SPI_~{CS}`.
+fn bar_last(base: &str) -> String {
+    match base.rsplit_once('_') {
+        Some((head, tail)) if !head.is_empty() && !tail.is_empty() => format!("{head}_~{{{tail}}}"),
+        _ => format!("~{{{base}}}"),
+    }
+}
+
+fn rename_fix(old: &str, new: &str) -> String {
+    format!("rename every use of {old} to {new} (every port, sheet entry, net label, power port and harness signal with it)")
 }
 
 /// `name` written as the guide asks for a supply, when it is a voltage name without a plus or in

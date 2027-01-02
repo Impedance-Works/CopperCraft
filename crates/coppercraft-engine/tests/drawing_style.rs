@@ -36,10 +36,16 @@ fn active_low_names_are_reported_on_every_kind_of_name_and_fixed_with_a_bar() {
     assert_eq!(f.len(), 5, "{f:?}");
     let mut fixes: Vec<String> = f.iter().map(|x| x["fix"].as_str().unwrap().to_string()).collect();
     fixes.sort();
-    assert_eq!(fixes, ["~{CS}", "~{RESET}", "~{RESET}", "~{RESET}", "~{RESET}"]);
+    let mut want = vec![rename_fix("nRESET", "~{RESET}"), rename_fix("RESET_N", "~{RESET}"), rename_fix("RESETn", "~{RESET}"), rename_fix("RESET#", "~{RESET}"), rename_fix("nCS", "~{CS}")];
+    want.sort();
+    assert_eq!(fixes, want);
     for x in &f {
         assert!(x["message"].as_str().unwrap().contains("Top"), "{x}");
     }
+}
+
+fn rename_fix(old: &str, new: &str) -> String {
+    format!("rename every use of {old} to {new} (every port, sheet entry, net label, power port and harness signal with it)")
 }
 
 #[test]
@@ -50,6 +56,57 @@ fn good_names_and_differential_pairs_stay_silent() {
         s.run("sch.place.net_label", json!({"sheet": 0, "at": [at, "1000mil"], "text": name})).unwrap();
     }
     assert!(findings(&mut s, "active_low_name").is_empty());
+}
+
+#[test]
+fn part_like_names_and_prefixed_suffixes_get_the_right_advice() {
+    let mut s = session();
+    for (i, name) in ["nRF52_SWD", "SYNC_IN", "GPION", "n3V3", "1V8_EN", "12VIN", "5V_USB", "V3P3", "3V3A", "~{RESET}"].iter().enumerate() {
+        let at = format!("{}mil", 1000 + 200 * i);
+        s.run("sch.place.net_label", json!({"sheet": 0, "at": [at, "1000mil"], "text": name})).unwrap();
+    }
+    assert!(findings(&mut s, "active_low_name").is_empty());
+    assert!(findings(&mut s, "supply_name").is_empty());
+
+    let mut one = session();
+    one.run("sch.place.net_label", json!({"sheet": 0, "at": ["1000mil", "1000mil"], "text": "SPI_CSn"})).unwrap();
+    let f = findings(&mut one, "active_low_name");
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(f[0]["fix"], json!(rename_fix("SPI_CSn", "SPI_~{CS}")));
+}
+
+#[test]
+fn a_sheet_entry_and_port_both_say_to_rename_every_use() {
+    let mut s = session();
+    s.run("sch.place.port", json!({"sheet": 0, "at": ["3000mil", "1000mil"], "name": "RESET_N"})).unwrap();
+    s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["1000mil", "3000mil"], "name": "Sub", "file": "Sub.SchDoc", "entries": [{"name": "RESET_N", "side": "left", "offset": "200mil", "io": "input"}]})).unwrap();
+    let f = findings(&mut s, "active_low_name");
+    assert_eq!(f.len(), 2, "{f:?}");
+    for x in &f {
+        assert_eq!(x["fix"], json!(rename_fix("RESET_N", "~{RESET}")), "{x}");
+    }
+}
+
+#[test]
+fn an_interface_already_in_a_harness_stays_silent() {
+    let mut s = session();
+    s.run("sch.place.harness_connector", json!({"sheet": 0, "at": ["1000mil", "1000mil"], "type": "USB", "entries": ["D_P", "D_N"]})).unwrap();
+    for (i, name) in ["USB_VBUS", "USB_GND", "USB_CC1", "USB_CC2"].iter().enumerate() {
+        let at = format!("{}mil", 1000 + 200 * i);
+        s.run("sch.place.port", json!({"sheet": 0, "at": [at, "3000mil"], "name": name})).unwrap();
+    }
+    assert!(findings(&mut s, "interface_without_harness").is_empty());
+
+    let mut b = session();
+    for (i, name) in ["SPI_SCK", "SPI_MOSI", "SPI_MISO", "SPI_CS"].iter().enumerate() {
+        let at = format!("{}mil", 1000 + 200 * i);
+        b.run("sch.place.port", json!({"sheet": 0, "at": [at, "1000mil"], "name": name})).unwrap();
+    }
+    let f = findings(&mut b, "interface_without_harness");
+    assert_eq!(f.len(), 1, "{f:?}");
+    if b.run("sch.harness.types", json!({})).is_err() {
+        assert!(!f[0]["fix"].as_str().unwrap().contains("sch.harness.types"), "{f:?}");
+    }
 }
 
 #[test]
@@ -122,11 +179,13 @@ fn voltage_supply_names_ask_for_a_plus() {
     assert_eq!(f.len(), 4, "{f:?}");
     let mut fixes: Vec<String> = f.iter().map(|x| x["fix"].as_str().unwrap().to_string()).collect();
     fixes.sort();
-    assert_eq!(fixes, ["+3V3", "+3V3", "+5V0", "+5V0"]);
+    let mut want = vec![rename_fix("5V", "+5V0"), rename_fix("3V3", "+3V3"), rename_fix("3.3V", "+3V3"), rename_fix("5V0", "+5V0")];
+    want.sort();
+    assert_eq!(fixes, want);
     for (name, want) in [("1.25V", "+1V25"), ("1V05", "+1V05"), ("+12V", "+12V0"), ("3.30V", "+3V3")] {
         let mut one = session();
         one.run("sch.place.net_label", json!({"sheet": 0, "at": ["1000mil", "1000mil"], "text": name})).unwrap();
-        assert_eq!(findings(&mut one, "supply_name")[0]["fix"], want);
+        assert_eq!(findings(&mut one, "supply_name")[0]["fix"], json!(rename_fix(name, want)));
     }
     let mut good = session();
     for (i, name) in ["+5V0", "+3V3", "+1V1", "+1V05", "+1V25", "VBUS", "VIN", "VBAT", "GND"].iter().enumerate() {
