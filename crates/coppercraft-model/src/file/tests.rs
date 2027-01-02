@@ -1460,6 +1460,19 @@ fn a_pattern_that_lost_copper_in_a_merge_opens_as_tracks() {
     assert_eq!((b.items.len(), b.tunings.len()), (2, 0));
 }
 
+#[test]
+fn a_pattern_with_no_members_or_lanes_opens_as_tracks() {
+    use crate::tuning::*;
+    let mut b = tuned_board();
+    b.tunings[0].lanes[0].members.clear();
+    b.tunings[0].lanes[0].base = vec![Straight { a: pt(0, 0), b: pt(0, 0), width: 200_000 }];
+    let back = read_board(&write_board(&b).unwrap()).unwrap();
+    assert_eq!((back.items.len(), back.tunings.len()), (3, 0));
+    b.tunings[0].lanes.clear();
+    let back = read_board(&write_board(&b).unwrap()).unwrap();
+    assert_eq!((back.items.len(), back.tunings.len()), (3, 0));
+}
+
 /// Entries of 0.2 named no owner. One goes to the only keepout with its id; with two, neither has it.
 #[test]
 fn a_keepout_entry_keeps_its_owner_and_an_old_one_gets_the_only_one() {
