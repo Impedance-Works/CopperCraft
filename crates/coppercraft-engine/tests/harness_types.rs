@@ -173,10 +173,11 @@ fn a_barred_harness_signal_draws_its_bar_and_its_address_label_joins_it() {
     // SPI0.~{CS} as a net label joins the ~{CS} entry of the harness SPI0.
     let mut s = sheet();
     let c = run(&mut s, "sch.place.harness_connector", json!({"sheet": 0, "at": ["1000mil", "4000mil"], "type": "SPI", "entries": ["~{CS}"]}));
-    let at = c["entry_points"][0]["at"].clone();
+    let xy = |p: &Value, right: i64| json!([p["x"].as_i64().unwrap() + right, p["y"]]);
+    let at = xy(&c["entry_points"][0]["at"], 0);
     run(&mut s, "sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "2000mil"], "designator": "R1"}));
     run(&mut s, "sch.connect", json!({"from": "R1.1", "to": at}));
-    let (exit, exit2) = (c["exit"].clone(), json!([c["exit"][0].as_i64().unwrap() + 500 * 25_400, c["exit"][1]]));
+    let (exit, exit2) = (xy(&c["exit"], 0), xy(&c["exit"], 500 * 25_400));
     run(&mut s, "sch.place.signal_harness", json!({"sheet": 0, "points": [exit, exit2], "name": "SPI0"}));
     run(&mut s, "sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["5000mil", "2000mil"], "designator": "R2"}));
     run(&mut s, "sch.place.wire", json!({"sheet": 0, "points": [["5200mil", "2000mil"], ["5600mil", "2000mil"]]}));
