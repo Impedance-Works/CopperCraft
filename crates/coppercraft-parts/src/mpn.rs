@@ -189,8 +189,8 @@ const CAPACITORS: [(&str, u64, &str); 17] = [
 ];
 
 fn capacitor(size: &str, v: &str) -> Option<&'static str> {
-    let pf = (parse_value(v, 'f')? * 1e12).round() as u64;
-    CAPACITORS.iter().find(|(s, p, _)| *s == size && *p == pf).map(|(.., m)| *m)
+    let pf = parse_value(v, 'f')? * 1e12;
+    CAPACITORS.iter().find(|(s, p, _)| *s == size && pf.is_finite() && (pf - *p as f64).abs() <= 1e-6 * pf.abs().max(*p as f64)).map(|(.., m)| *m)
 }
 
 /// The colours the chip LEDs come in, their order code suffix and the one size that has them.
@@ -271,6 +271,8 @@ mod tests {
         for (v, want) in [("10.7k", "RC0603FR-0710K7L"), ("49.9R", "RC0603FR-0749R9L"), ("9.1k", "RC0603FR-079K1L"), ("976k", "RC0603FR-07976KL"), ("10M", "RC0603FR-0710ML")] {
             assert_eq!(number("RES-0603", v).as_deref(), Some(want), "{v}");
         }
+        // A capacitor value is matched as it is, not rounded to the nearest stocked one.
+        assert_eq!(number("CAP-0603", "17.6p"), None);
     }
 
     #[test]
