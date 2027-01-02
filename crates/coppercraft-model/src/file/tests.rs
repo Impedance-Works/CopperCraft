@@ -228,7 +228,7 @@ fn recorded_paths_are_kept_and_new_documents_go_beside() {
     p.sheets.push(sch::Sheet { id, name: "Main".into(), ..Default::default() }.into());
     save(&p, &header).unwrap();
     let files = tree(&dir);
-    assert!(files.contains_key("sch/Supply.ccsch") && !files.contains_key("Renamed.ccsch"));
+    assert!(files.contains_key("sch/Renamed.ccsch") && !files.contains_key("sch/Supply.ccsch") && !files.contains_key("Renamed.ccsch"));
     assert!(files.contains_key("Main.ccsch"), "{:?}", files.keys());
     // A second new sheet with the same name gets its id in the file name.
     let id2 = p.new_id();
@@ -565,13 +565,15 @@ fn doc_names_match_what_save_writes() {
     assert_eq!((fresh.project.as_str(), fresh.sheets.as_slice(), fresh.boards.as_slice()), ("LED Board.ccprj", &["Main.ccsch".to_string()][..], &["LED Board.ccpcb".to_string()][..]));
     let dir = scratch("names");
     let header = save(&p, &dir).unwrap();
-    // A rename keeps the saved file name, as save does.
+    // A sheet rename takes its new name for its file, as save does; a board keeps its file name.
     p.sheets[0].name = "Power".into();
     let saved = doc_names(&p, Some(&header));
-    assert_eq!(saved.sheets, ["Main.ccsch"]);
+    assert_eq!(saved.sheets, ["Power.ccsch"]);
+    save(&p, &header).unwrap();
     for (rel, _) in [&saved.sheets[..], &saved.boards[..]].concat().iter().map(|r| (r, ())) {
         assert!(dir.join(rel).is_file(), "{rel}");
     }
+    assert!(!dir.join("Main.ccsch").exists());
 }
 
 /// A new sheet never takes the name of a file the project does not list, on this save or a later one.

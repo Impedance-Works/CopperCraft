@@ -272,7 +272,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         ] }),
         "sch.sheet.set" => Some(const { &[
             p("sheet", Kind::Whole, false, "Sheet index; default 0."),
-            p("name", Kind::Text, false, "New sheet name."),
+            p("name", Kind::Text, false, "New sheet name; its saved file takes the new name at the next save."),
             p("size", Kind::Text, false, "Paper size, such as A4 or Letter."),
             p("orientation", Kind::Text, false, "Landscape or portrait."),
             p("template", Kind::Text, false, "Border and title block template name."),

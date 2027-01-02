@@ -99,6 +99,7 @@ mod project_lib;
 mod props_leftovers;
 mod recover;
 mod remove_document;
+mod rename_sheet;
 mod replace_keeps;
 mod replace_swaps;
 mod resize;

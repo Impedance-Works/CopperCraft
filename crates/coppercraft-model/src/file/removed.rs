@@ -21,6 +21,8 @@ pub struct Doomed {
 pub struct Left {
     dir: PathBuf,
     docs: BTreeMap<Id, (String, Option<u64>)>,
+    /// The names the sheets had when their files were last read or saved.
+    names: BTreeMap<Id, String>,
     /// The documents this session read from the `.ccprj` in `dir`, or left in it with its last save.
     /// Any other it lists is somebody else's, also one with an id that was known: ids are used
     /// again. None when that is not known, as outside a session.
@@ -45,6 +47,55 @@ impl Left {
         self.docs.insert(id, (rel.into(), holds));
     }
 
+    /// Note the file and name of each document the `.ccprj` at `header` lists.
+    pub fn remember(&mut self, header: &Path, sheets: &[(Id, String)]) {
+        let dir = dir_of(header);
+        if self.dir != real(&dir) {
+            *self = Left { dir: real(&dir), ..Default::default() };
+        }
+        for e in read_previous(header).order {
+            if !self.docs.contains_key(&e.id) && super::relative(&e.rel).is_ok() {
+                self.note(&dir, e.id, &e.rel);
+            }
+        }
+        for (id, name) in sheets {
+            self.names.entry(*id).or_insert_with(|| name.clone());
+        }
+    }
+
+    /// Remember that sheet `id` is now called `name`, after a save.
+    pub fn named(&mut self, dir: &Path, id: Id, name: &str) {
+        let dir = real(dir);
+        if self.dir != dir {
+            *self = Left { dir, ..Default::default() };
+        }
+        self.names.insert(id, name.to_string());
+    }
+
+    /// The name sheet `id` had when the project in `dir` was last read or saved.
+    pub fn was_named(&self, dir: &Path, id: Id) -> Option<&str> {
+        if self.dir != real(dir) {
+            return None;
+        }
+        self.names.get(&id).map(String::as_str)
+    }
+
+    /// Whether the file of document `id` at `rel` changed since it was last read or saved: None
+    /// when that is not known.
+    pub fn changed_since(&self, dir: &Path, id: Id, rel: &str) -> Option<bool> {
+        if self.dir != real(dir) {
+            return None;
+        }
+        let (was, held) = self.docs.get(&id)?;
+        if was.as_str() != rel {
+            return None;
+        }
+        Some(match hash(&self.dir.join(rel)) {
+            Some(now) => *held != Some(now),
+            None => held.is_some(),
+        })
+    }
+
     /// This session has just read the `.ccprj` at `header`, or saved to it: it knows what that
     /// lists but for `kept`.
     pub fn know(&mut self, header: &Path, kept: &[Entry]) {
@@ -64,6 +115,7 @@ impl Left {
     /// The documents in `ids` have new ids: their files go with them.
     pub fn renumber(&mut self, ids: &BTreeMap<Id, Id>) {
         self.docs = std::mem::take(&mut self.docs).into_iter().map(|(id, file)| (ids.get(&id).copied().unwrap_or(id), file)).collect();
+        self.names = std::mem::take(&mut self.names).into_iter().map(|(id, name)| (ids.get(&id).copied().unwrap_or(id), name)).collect();
     }
 
     pub fn known(&self, dir: &Path) -> Option<&BTreeSet<Entry>> {
