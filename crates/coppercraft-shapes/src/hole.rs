@@ -44,7 +44,7 @@ pub fn drills(board: &Board) -> Vec<Drill> {
     let copper = Copper::of(board);
     let mut out = vec![];
     let mut add = |item: &Item, place: Place| match &item.kind {
-        Kind::Via(v) if copper.via(v, place).is_some() => out.push(Drill { at: place.p(v.at), dia: v.hole, slot: None, plated: true, span: copper.blind(v, place), protection: v.mask.protection }),
+        Kind::Via(v) => out.push(Drill { at: place.p(v.at), dia: v.hole, slot: None, plated: true, span: copper.blind(v, place), protection: v.mask.protection }),
         Kind::Pad(p) => {
             if let Some(h) = &p.hole {
                 let at = place.p(p.at);

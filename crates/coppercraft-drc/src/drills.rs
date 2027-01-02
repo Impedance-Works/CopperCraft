@@ -45,7 +45,7 @@ impl Ctx<'_> {
         let mut visit = |item: &Item, xf: Place, comp: Option<&Component>| {
             let (geo, span, net, plated) = match &item.kind {
                 pcb::Kind::Via(v) => {
-                    let Some(span) = self.copper.via(v, xf) else { return };
+                    let span = self.copper.via(v, xf).unwrap_or((0, n - 1));
                     (Geo::capsule(xf.p(v.at), xf.p(v.at), v.hole), span, item.net, true)
                 }
                 pcb::Kind::Pad(p) => {
