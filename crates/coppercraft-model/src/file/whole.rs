@@ -313,7 +313,7 @@ fn set_aside(path: &Path) -> io::Result<Done> {
 
 /// Whether the file at `path`, if any, can be replaced, as far as that can be told beforehand.
 fn replaceable(path: &Path) -> io::Result<()> {
-    if path.is_dir() {
+    if path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
         return Err(io::ErrorKind::IsADirectory.into());
     }
     #[cfg(windows)]
