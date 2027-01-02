@@ -570,7 +570,7 @@ pub(crate) fn compile(design: &channels::Design, every: bool) -> (Netlist, board
     if project.sheets.len() > design.instances.iter().map(|i| i.sheet + 1).max().unwrap_or(0) {
         // Each channel says the same of its own copy of the sheet; another sheet keeps its own.
         let mut said = HashSet::new();
-        warnings.retain(|(si, w)| si.is_none_or(|si| said.insert((design.instances.get(si).map(|i| i.sheet), w.clone()))));
+        warnings.retain(|(si, w)| said.insert((si.and_then(|si| design.instances.get(si)).map(|i| i.sheet), w.clone())));
     }
     let warnings: Vec<String> = warnings.into_iter().map(|(_, w)| w).collect();
     if every {
