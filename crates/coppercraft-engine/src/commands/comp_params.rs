@@ -51,7 +51,8 @@ pub(super) fn to_param_text(c: &sch::Component, name: &str, l: &LabelPlace) -> P
 }
 
 /// Turn a part with automatic labels into one with an explicit list, keeping where they draw.
-fn make_explicit(c: &mut sch::Component, drawn: (sch::LabelPlace, Option<sch::LabelPlace>)) {
+/// `hiding` is the text about to be hidden: its place set by hand waits until it is shown again.
+fn make_explicit(c: &mut sch::Component, drawn: (sch::LabelPlace, Option<sch::LabelPlace>), hiding: Option<&str>) {
     if c.shown.is_some() {
         return;
     }
@@ -64,13 +65,16 @@ fn make_explicit(c: &mut sch::Component, drawn: (sch::LabelPlace, Option<sch::La
         list.push(to_param_text(c, "Comment", &v));
     }
     c.shown = Some(list);
-    placed_by_list(c, "Designator");
-    placed_by_list(c, "Comment");
+    for name in ["Designator", "Comment"] {
+        if hiding.is_none_or(|h| !h.eq_ignore_ascii_case(name)) {
+            placed_by_list(c, name);
+        }
+    }
 }
 
 /// The place and size of built-in text `name` are in the shown list now: drop what was set by
 /// hand, which would win over it, and the dragged offset. A chosen font stays, and so does a lock.
-fn placed_by_list(c: &mut sch::Component, name: &str) {
+pub(super) fn placed_by_list(c: &mut sch::Component, name: &str) {
     use coppercraft_model::part_text::{self, PartText};
     let (key, offset) = if name == "Designator" { (part_text::DESIGNATOR_TEXT, sch::DESIGNATOR_OFFSET) } else { (part_text::COMMENT_TEXT, sch::COMMENT_OFFSET) };
     let PartText { font, locked, .. } = part_text::get(c, key);
@@ -111,10 +115,17 @@ fn next_place(room: &sch::LabelRoom, c: &sch::Component, name: &str) -> ParamTex
     to_param_text(c, name, l)
 }
 
+/// The item, copied now if undo still shares it. A [`sch::LabelRoom`] knows a part by its address,
+/// so a part that will change is copied before the room is built, or its own text is in its way.
+pub(super) fn owned(item: &mut coppercraft_model::Shared<sch::Item>) -> &mut sch::Item {
+    item
+}
+
 /// Show or hide parameter text `name` on `c`, turning automatic labels into an explicit list and
-/// placing a newly shown text clear of other objects. `drawn` is where its automatic labels draw.
+/// placing a newly shown text clear of other objects; the designator and comment go back to their
+/// own place when it is free. `drawn` is where its automatic labels draw.
 pub(super) fn set_visible(room: &sch::LabelRoom, c: &mut sch::Component, drawn: (sch::LabelPlace, Option<sch::LabelPlace>), name: &str, visible: bool) {
-    make_explicit(c, drawn);
+    make_explicit(c, drawn, (!visible).then_some(name));
     if !visible {
         if let Some(l) = &mut c.shown {
             l.retain(|t| !t.name.eq_ignore_ascii_case(name));
@@ -124,7 +135,7 @@ pub(super) fn set_visible(room: &sch::LabelRoom, c: &mut sch::Component, drawn: 
     if c.shown.as_ref().is_some_and(|l| l.iter().any(|t| t.name.eq_ignore_ascii_case(name))) {
         return;
     }
-    let t = next_place(room, c, name);
+    let t = super::labels::automatic_place(room, c, name).unwrap_or_else(|| next_place(room, c, name));
     if let Some(l) = &mut c.shown {
         l.push(t);
     }
@@ -207,6 +218,7 @@ cmd!(SCH_COMPONENT_SET_PARAM, "sch.component.set_param", "Set Component Paramete
             (super::SCH_SET_PARAM.run)(s, json!({"sheet": si, "id": id.0, "name": "Designator", "value": value}))?;
         }
         // Where the automatic labels draw now, kept if the part gets an explicit list.
+        owned(&mut s.project.sheets[si].items[ii]);
         let room = sch::LabelRoom::new(&s.project.sheets[si]);
         let drawn = match &s.project.sheets[si].items[ii].kind { sch::Kind::Component(c) => room.labels(c), _ => unreachable!() };
         let item = &mut s.project.sheets[si].items[ii];
@@ -286,7 +298,7 @@ cmd!(SCH_COMPONENT_SET_PARAM, "sch.component.set_param", "Set Component Paramete
         Ok(json!({"sheet": si, "id": id.0, "designator": c.designator, "name": name, "value": coppercraft_model::params::value_of(c, &name), "visible": visible}))
     });
 
-cmd!(SCH_COMPONENT_SET_PIN, "sch.component.set_pin", "Show Or Hide Pin", "Hide or show one pin of a placed schematic part, as the eye in the Pins list of its Properties does. Name the part by `sheet` and `id` or by `designator`, and the pin by its number `pin`. A hidden pin is not drawn but stays in the netlist; only this placed part changes, not its library part.", edits: true,
+cmd!(SCH_COMPONENT_SET_PIN, "sch.component.set_pin", "Show Or Hide Pin", "Hide or show one pin of a placed schematic part, as the eye in the Pins list of its Properties does. Name the part by `sheet` and `id` or by `designator`, and the pin by its number `pin`. A hidden pin is not drawn but still joins by name, except that on a sheet made here a name of only digits joins no net; only this placed part changes, not its library part.", edits: true,
     example: json!({"designator": "U1", "pin": "8", "hidden": true}),
     run: |s, v| {
         #[derive(Deserialize)]
