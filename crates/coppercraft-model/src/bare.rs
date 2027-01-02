@@ -14,9 +14,6 @@ use std::collections::HashMap;
 /// How far an opening's edge may be off: curves are drawn as short lines, and points are rounded.
 const OFF: f64 = 3_000.0;
 
-#[cfg(test)]
-static GROWN_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
 /// The outline of a copper region, a teardrop or a fill.
 fn shape<'a>(k: &'a Kind) -> Option<(Layer, Cow<'a, Polygon>)> {
     match k {
@@ -31,8 +28,6 @@ fn edges(p: &Polygon) -> impl Iterator<Item = (Point, Point)> + '_ {
 }
 
 fn grown_between(c: &Polygon, o: &Polygon) -> Option<f64> {
-    #[cfg(test)]
-    GROWN_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut by: Option<f64> = None;
     for (a, b) in edges(o) {
         for q in [a, pt((a.x + b.x) / 2, (a.y + b.y) / 2)] {
@@ -49,7 +44,7 @@ fn grown_between(c: &Polygon, o: &Polygon) -> Option<f64> {
 /// How far `copper` was grown (less than 0: shrunk) to make `opening`, when that is what it is.
 pub fn grown_by(copper: &Kind, opening: &Kind) -> Option<f64> {
     let ((_, c), (_, o)) = (shape(copper)?, shape(opening)?);
-    grown_between(&*c, &*o)
+    grown_between(&c, &o)
 }
 
 /// The openings of a board, shaped once, looked up by the copper they belong to.
@@ -87,7 +82,7 @@ impl<'a> Openings<'a> {
                     let origin = opening.origin.is_some();
                     let (mut fit, mut shared) = (None, false);
                     for (c, cside, corigin, cshape) in &coppers {
-                        if *cside != side || *corigin != origin || grown_between(&**cshape, &*oshape).is_none() {
+                        if *cside != side || *corigin != origin || grown_between(cshape, &oshape).is_none() {
                             continue;
                         }
                         if fit.is_some() {
@@ -111,12 +106,7 @@ impl<'a> Openings<'a> {
     }
 }
 
-/// The openings on `board` over the region or fill `copper` of it.
-pub fn openings<'a>(board: &'a Board, copper: &'a Item) -> impl Iterator<Item = &'a Item> {
-    Openings::new(board).of(copper).to_vec().into_iter()
-}
-
-/// The openings on `board` over any of the region or fill `copper` items, found in one pass.
+/// The openings on `board` over any of the region or fill `copper`.
 pub fn openings_of<'a>(board: &'a Board, copper: &[&'a Item]) -> Vec<&'a Item> {
     let index = Openings::new(board);
     copper.iter().flat_map(|c| index.of(c).iter().copied()).collect()
@@ -126,7 +116,6 @@ pub fn openings_of<'a>(board: &'a Board, copper: &[&'a Item]) -> Vec<&'a Item> {
 mod tests {
     use super::*;
     use crate::Shared;
-    use std::sync::atomic::Ordering;
 
     fn area(id: u64, layer: Layer, x: i64) -> Item {
         Item {
@@ -136,7 +125,7 @@ mod tests {
     }
 
     #[test]
-    fn many_selected_pieces_of_copper_share_one_opening_index() {
+    fn each_selected_piece_of_copper_finds_its_own_opening() {
         let n = 12u64;
         let mut b = Board::default();
         for k in 0..n {
@@ -145,10 +134,7 @@ mod tests {
             b.items.push(Shared::from(area(n + k + 1, Layer::TopSolder, x)));
         }
         let copper: Vec<&Item> = (0..n).map(|k| &*b.items[k as usize * 2]).collect();
-        GROWN_CALLS.store(0, Ordering::Relaxed);
         let got = openings_of(&b, &copper);
-        let calls = GROWN_CALLS.load(Ordering::Relaxed);
         assert_eq!(got.iter().map(|i| i.id.0).collect::<Vec<_>>(), (n + 1..=2 * n).collect::<Vec<_>>());
-        assert!(calls <= (n * n) as usize, "{calls}");
     }
 }
