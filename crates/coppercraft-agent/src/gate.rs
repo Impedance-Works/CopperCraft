@@ -64,7 +64,7 @@ const READS: &[&str] = &[
     "pcb.tools.net_length_report", "pcb.tools.select_net_by_layer", "pcb.tuning.list", "pcb.tuning.suggest", "project.altium_changes", "project.change_orders", "project.navigator", "project.summary", "project.variant.list", "reports.bill_of_materials", "reports.board_information",
     "reports.component_cross_reference", "reports.measure_distance", "reports.measure_selected_objects", "reports.net_connectivity", "reports.net_status_list", "reports.pick_place", "reports.report_duplicate_net_names",
     "reports.report_project_hierarchy", "reports.report_project_statistics", "reports.report_single_pin_nets", "reports.routing_status", "reports.silkscreen_cut", "rules.list", "sch.design.sheet_sync.preview", "sch.erc",
-    "sch.blanket.nets", "sch.erc.options", "sch.navigator.net", "sch.parameters.table", "sch.select.query", "sch.sheet.frame", "sch.sheet.template.list", "sch.style.check", "sch.tools.component_management", "sch.tools.component_rule_check", "sch.tools.find_component",
+    "sch.blanket.nets", "sch.erc.options", "sch.harness.types", "sch.navigator.net", "sch.parameters.table", "sch.select.query", "sch.sheet.frame", "sch.sheet.template.list", "sch.style.check", "sch.tools.component_management", "sch.tools.component_rule_check", "sch.tools.find_component",
     "sch.tools.footprint_manager", "sch.tools.footprint_manager.candidates", "sch.tools.generate_footprint_report", "vcs.diff", "vcs.log", "vcs.releases", "vcs.status",
 ];
 

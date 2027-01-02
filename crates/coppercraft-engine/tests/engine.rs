@@ -61,6 +61,7 @@ mod failed_save;
 mod footprint_bottom;
 mod footprint_cutout;
 mod footprints;
+mod harness_types;
 mod hierarchy;
 mod hole_keepout;
 mod inline_parts;

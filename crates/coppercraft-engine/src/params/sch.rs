@@ -423,9 +423,10 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("sheet", Kind::Whole, false, "Sheet index; default 0."),
         ] }),
         "sch.harness.type" => Some(const { &[
-            p("name", Kind::Text, true, "Harness type name, such as SPI."),
-            p("signals", Kind::Any, true, "List of signal names."),
+            p("name", Kind::Text, true, "Harness type name, such as SPI or HDMI."),
+            p("signals", Kind::Any, false, "List of signal names, such as [\"SCK\", \"MOSI\"]; leave out for a built-in type's signals, matched without regard to case."),
         ] }),
+        "sch.harness.types" => Some(&[]),
         _ => None,
     }
 }
