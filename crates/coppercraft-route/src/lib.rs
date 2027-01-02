@@ -65,7 +65,7 @@ pub use stitch::{Anchor, Teardrop, TeardropOptions, Teardrops, ViaSpec, preferre
 pub use tune::pattern;
 pub use tune::group_limits::{GroupLimits, InterBlock, PairLimits, group_limits};
 pub use tune::intra::{IntraSuggestion, suggest_intra};
-pub use tune::{Along, Corners, NoRoom, PatternOptions, RouteDirection, Run, RunSelector, RunTuned, Style, TuneOptions, Tuned, select_run, select_run_directed, tune_fitted, tune_fitted_with, tune_length, tune_length_with, tune_pair, tune_pair_with, tune_run};
+pub use tune::{Along, Corners, NoRoom, PatternOptions, RouteDirection, Run, RunSelector, RunTuned, Style, TuneOptions, Tuned, select_run, select_run_directed, tune_fitted, tune_fitted_with, tune_length, tune_length_with, tune_pair, tune_pair_fitted, tune_pair_with, tune_run};
 
 use coppercraft_drc::Info;
 use coppercraft_drc::world::{Shape, distance};

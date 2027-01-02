@@ -36,9 +36,36 @@ pub(super) fn gap(board: &Board, ix: &Index, net: NetId, layer: usize) -> Coord 
     ix.world.clearance(&info, &info)
 }
 
+/// A trombone put by hand is one U, so only its height can take it to a target: when the ordinary
+/// height leaves `t` short, draw it `again` with room to grow, and give the options that did it.
+/// `ends` is the length before and after, and the target.
+fn or_taller<T>(opts: &TuneOptions, width: Coord, t: T, ends: impl Fn(&T) -> (Coord, Coord, Coord), again: impl Fn(&TuneOptions) -> Result<T, String>) -> (T, TuneOptions) {
+    let (before, after, target) = ends(&t);
+    if opts.along.is_some() && opts.style == Style::Trombone && opts.amplitude.is_none() && target - after > 1_000 {
+        // Each leg is about half of what is added, so this height is more than enough.
+        let amplitude = (target - before).max(opts.style.default_amplitude(width as f64) as Coord);
+        let tall = TuneOptions { amplitude: Some(amplitude), ..opts.clone() };
+        if let Ok(higher) = again(&tall)
+            && ends(&higher).1 > after
+        {
+            return (higher, tall);
+        }
+    }
+    (t, opts.clone())
+}
+
+/// [`super::tune_pair_with`], a trombone growing as high as the target needs; with the options
+/// that drew it.
+pub fn tune_pair_fitted(board: &Board, pos: NetId, neg: NetId, opts: &TuneOptions, form: &PatternOptions) -> Result<(Vec<Tuned>, TuneOptions), String> {
+    let t = tune_pair_with(board, pos, neg, opts, form)?;
+    let width = board.items.iter().filter(|i| i.net == Some(pos)).filter_map(|i| if let Kind::Track { width, .. } = i.kind { Some(width) } else { None }).max();
+    let longest = |t: &Vec<Tuned>| t.iter().fold((0, 0, 0), |m, t| (m.0.max(t.before), m.1.max(t.after), m.2.max(t.target)));
+    Ok(or_taller(opts, width.unwrap_or(0), t, longest, |o| tune_pair_with(board, pos, neg, o, form)))
+}
+
 /// [`super::tune_length`] with bumps of the size that reaches the target: the ordinary one when it
-/// does. Bumps put on one track by hand ([`TuneOptions::along`]) keep the ordinary size. The error
-/// is that of the size that comes nearest.
+/// does. Bumps put on one track by hand ([`TuneOptions::along`]) keep the ordinary size, but a
+/// trombone grows as high as the target needs. The error is that of the size that comes nearest.
 pub fn tune_fitted(board: &Board, net: NetId, opts: &TuneOptions) -> Result<(Tuned, TuneOptions), String> {
     let form = PatternOptions::from_options(opts);
     tune_fitted_with(board, net, opts, &form)
@@ -48,7 +75,11 @@ pub fn tune_fitted(board: &Board, net: NetId, opts: &TuneOptions) -> Result<(Tun
 pub fn tune_fitted_with(board: &Board, net: NetId, opts: &TuneOptions, form: &PatternOptions) -> Result<(Tuned, TuneOptions), String> {
     let ix = Index::new(board);
     let mut nearest = match attempt(board, &ix, net, opts, form, "") {
-        Ok(t) => return Ok((t, opts.clone())),
+        Ok(t) => {
+            let width = board.items.iter().filter(|i| i.net == Some(net)).filter_map(|i| if let Kind::Track { width, .. } = i.kind { Some(width) } else { None }).max();
+            let again = |o: &TuneOptions| attempt(board, &ix, net, o, form, "").map_err(|e| e.why);
+            return Ok(or_taller(opts, width.unwrap_or(0), t, |t| (t.before, t.after, t.target), again));
+        }
         Err(e) => e,
     };
     // Nothing a size can help with.

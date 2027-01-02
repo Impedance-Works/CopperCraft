@@ -91,3 +91,32 @@ fn a_pair_is_never_left_further_apart_in_length_than_its_rule_allows() {
     assert!(e.contains("over the pair's 0.02 mm tolerance") && !e.contains("No room"), "{e}");
     assert_eq!(board(&s).items, copper);
 }
+
+#[test]
+fn a_trombone_put_by_hand_grows_as_high_as_its_target_needs() {
+    for pair in [false, true] {
+        let mut s = session();
+        let mut first = 0;
+        for (net, y) in [("D+", 0.0), ("D-", -0.4)] {
+            pad(&mut s, "a", net, 0.0, y);
+            pad(&mut s, "b", net, 30.0, y);
+            let id = line(&mut s, net, (0.0, y), (30.0, y));
+            first = if first == 0 { id } else { first };
+        }
+        let mut params = json!({"item": first, "style": "trombone", "target": "36mm"});
+        if pair {
+            params["pair"] = json!("D");
+        }
+        let r = s.run("pcb.route.tune_length", params).unwrap();
+        let id = r["tuned"][0]["patterns"][0].as_u64().unwrap();
+        let got = s.run("pcb.tuning.list", json!({})).unwrap()["patterns"][0].clone();
+        assert_eq!(got["size"], "auto", "{got}");
+        assert_eq!(got["short"], 0, "pair {pair}: {got}");
+        // The height kept with the pattern is one that draws it again.
+        assert!(got["amplitude"].as_i64().unwrap() > 2_500_000, "{got}");
+        s.run("pcb.tuning.set", json!({"id": id, "target": "35mm"})).unwrap();
+        let got = s.run("pcb.tuning.list", json!({})).unwrap()["patterns"][0].clone();
+        assert!(got["difference"].as_i64().unwrap().abs() < 1_000, "pair {pair}: {got}");
+        assert!(faults(&mut s).is_empty(), "{:?}", faults(&mut s));
+    }
+}
