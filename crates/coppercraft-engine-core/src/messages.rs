@@ -198,13 +198,16 @@ fn describe(id: &str, p: &Value, picked: usize, v: &Value) -> Option<String> {
             many => format!("Flipped {}", n(many.len() as u64, "component", "components")),
         },
         "pcb.items.set" => format!("Changed {}", n(num(&v["changed"]), "object", "objects")),
-        "pcb.component.set" => {
-            let d = text(&v["component"]["designator"]);
-            match p.get("new_designator") {
-                Some(_) => format!("Renamed {} to {d}", p.get("designator").map_or(String::new(), text)),
-                None => format!("Changed {d}"),
+        "pcb.component.set" => match v.get("components").and_then(Value::as_array) {
+            Some(many) => format!("Changed {}", n(many.len() as u64, "component", "components")),
+            None => {
+                let d = text(&v["component"]["designator"]);
+                match p.get("new_designator") {
+                    Some(_) => format!("Renamed {} to {d}", p.get("designator").map_or(String::new(), text)),
+                    None => format!("Changed {d}"),
+                }
             }
-        }
+        },
         "pcb.board.options" => {
             let mut said = vec![];
             if let Some(g) = p.get("grid") {
@@ -289,6 +292,8 @@ mod tests {
         assert_eq!(d("sch.place.wire", json!({"points": [[0, 0], [1, 0], [1, 1]]}), json!({"id": 4})), "Placed a wire of 2 segments");
         assert_eq!(d("sch.place.power_port", json!({"net": "GND"}), json!({"id": 5})), "Placed power port GND");
         assert_eq!(d("sch.place.part", json!({}), json!({"designator": "C?", "pins": 2})), "Placed C? (2 pins)");
+        assert_eq!(d("pcb.component.set", json!({"designators": ["R1", "R2"], "locked": true}), json!({"components": [{"designator": "R1"}, {"designator": "R2"}]})), "Changed 2 components");
+        assert_eq!(d("pcb.component.set", json!({"designator": "R1", "locked": true}), json!({"component": {"designator": "R1"}})), "Changed R1");
         // A command's own message stays; a query with nothing set says nothing.
         assert_eq!(d("vcs.commit", json!({}), json!({"message": "Move R1"})), "Move R1");
         assert_eq!(add("pcb.board.options", &json!({"board": 0}), 0, json!({"grid": 1})).get("message"), None);
