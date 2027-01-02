@@ -482,8 +482,13 @@ impl Ctx<'_> {
             }
             // A dimension plots the lines, arcs and text it draws.
             Kind::Dimension(d) => {
+                let d = xf.0.map_or_else(|| d.clone(), |pl| d.placed(&pl, self.flip));
+                let free = self.out.free_mech.clone();
                 for kind in d.shapes() {
-                    self.item(&Item { id: item.id, origin: None, net: None, kind }, xf);
+                    self.item(&Item { id: item.id, origin: None, net: None, kind }, Place::FREE);
+                }
+                if xf.0.is_some() {
+                    self.out.free_mech = free;
                 }
             }
         }

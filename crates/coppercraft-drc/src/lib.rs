@@ -607,7 +607,11 @@ impl<'a> Ctx<'a> {
             pcb::Kind::Text(t) if t.layer.is_copper() => self.text(t, xf, item.net, owner, &key),
             // One owner for all it draws, so its own lines and text never clash.
             pcb::Kind::Dimension(d) if d.layer.is_copper() => {
-                for kind in d.shapes() {
+                let (shapes, xf) = match xf.0 {
+                    Some(pl) => (d.placed(&pl, self.copper.count()).shapes(), Place::FREE),
+                    None => (d.shapes(), xf),
+                };
+                for kind in shapes {
                     match kind {
                         pcb::Kind::Text(text) => self.text(&text, xf, item.net, owner, &key),
                         kind => self.shape(&kind, xf, item.net, owner, &key),

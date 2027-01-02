@@ -63,6 +63,7 @@ pub struct Piece<'a> {
 }
 
 /// The object whose pieces are listed.
+#[derive(Clone, Copy)]
 struct Owner<'a> {
     id: Id,
     net: Option<NetId>,
@@ -141,7 +142,13 @@ impl<W: Fn(usize) -> bool, F: FnMut(Piece)> List<'_, W, F> {
                 }
             }
             // The lines, arcs and text a copper dimension plots.
-            Kind::Dimension(d) if d.layer.is_copper() => d.shapes().iter().for_each(|k| self.object(k, of)),
+            Kind::Dimension(d) if d.layer.is_copper() => match of.place.0 {
+                Some(pl) => {
+                    let free = Owner { place: Place::FREE, ..*of };
+                    d.placed(&pl, self.copper.count()).shapes().iter().for_each(|k| self.object(k, &free));
+                }
+                None => d.shapes().iter().for_each(|k| self.object(k, of)),
+            },
             _ => {}
         }
     }
@@ -186,6 +193,44 @@ impl<W: Fn(usize) -> bool, F: FnMut(Piece)> List<'_, W, F> {
         if let Some(h) = &pad.hole && !self.all.is_empty() {
             let (a, b) = hole_ends(at, angle, h);
             (self.out)(Piece { net, at, angle, ..of.piece(&self.all, Role::Hole(h.plated), Cover::Shape(Shape::Line(a, b, h.diameter))) });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use coppercraft_model::dimension::{DimKind, Dimension};
+    use coppercraft_model::geom::{Placement, mm, pt};
+    use coppercraft_model::pcb::{Component, Footprint, Item};
+
+    fn copper(board: &Board) -> Vec<String> {
+        let mut out = vec![];
+        each_piece(board, &Copper::of(board), |_| true, |p| {
+            let cover = match &p.cover {
+                Cover::Shape(Shape::Line(a, b, w)) => format!("{a:?} {b:?} {w}"),
+                Cover::Shape(Shape::Arc(a, w)) => format!("{a:?} {w}"),
+                Cover::Shape(Shape::Area(g)) => format!("{g:?}"),
+                Cover::Text(t, _) => format!("{t:?}"),
+                _ => "other".into(),
+            };
+            out.push(format!("{:?} {cover}", p.on));
+        });
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn a_copper_dimension_in_a_part_covers_what_the_same_one_on_the_board_does() {
+        let dim = Dimension::new(DimKind::Linear, Layer::Copper(0), vec![pt(0, 0), pt(6_000_000, 0)]);
+        let item = |d: Dimension| Item { id: Id(0), origin: None, net: None, kind: Kind::Dimension(d) };
+        for (rotation, mirror) in [(180.0, false), (30.0, true)] {
+            let placement = Placement { at: pt(mm(10.0), mm(10.0)), rotation, mirror };
+            let part = Component { part: Default::default(), id: Id(1), origin: None, designator: "D1".into(), placement: coppercraft_model::geom::BoardPlacement::from_xf(placement), footprint: Footprint { name: "D".into(), items: vec![item(dim.clone())], ..Default::default() }, params: vec![], unique_id: String::new(), locked: false };
+            let in_part = Board { components: vec![part.into()], ..Default::default() };
+            let free = Board { items: vec![item(dim.placed(&placement, in_part.flip())).into()], ..Default::default() };
+            assert!(!copper(&free).is_empty(), "the dimension covers nothing");
+            assert_eq!(copper(&in_part), copper(&free), "turned {rotation}, bottom {mirror}");
         }
     }
 }

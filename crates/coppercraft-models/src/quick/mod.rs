@@ -7,6 +7,7 @@
 //! kernel.
 
 mod curve;
+pub mod original;
 mod solid;
 mod surface;
 #[cfg(test)]

@@ -75,6 +75,25 @@ fn place(dir: &Path, footprint: &Path, bottom: bool, angle: f64) -> (Session, Va
     (s, r)
 }
 
+/// Two copies of the same part, U1 and U2, on the board.
+fn two_parts(dir: &Path, footprint: &Path) -> Session {
+    std::fs::write(dir.join("Fix.kicad_sym"), "(kicad_symbol_lib (symbol \"R\" (property \"Reference\" \"U\") (property \"Value\" \"R\") (symbol \"R_1_1\" (pin passive line (at 0 3.81 270) (length 1.27) (name \"~\") (number \"1\")) (pin passive line (at 0 -3.81 90) (length 1.27) (name \"~\") (number \"2\")))))").unwrap();
+    let mut s = coppercraft_engine::session();
+    s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["60mm", "60mm"]})).unwrap();
+    s.run("project.save", json!({"path": dir.join("t.ccprj")})).unwrap();
+    s.run("part.create", json!({"symbol": format!("{}:R", dir.join("Fix.kicad_sym").display()), "footprint": footprint, "id": "TWO"})).unwrap();
+    for (i, d) in ["U1", "U2"].iter().enumerate() {
+        s.run("sch.place.part", json!({"sheet": 0, "part": "TWO", "at": [format!("{}mm", 10 * (i + 1)), "10mm"], "designator": d})).unwrap();
+    }
+    s.run("pcb.update_from_schematic", json!({})).unwrap();
+    for (i, d) in ["U1", "U2"].iter().enumerate() {
+        s.run("pcb.component.place", json!({"board": 0, "designator": d, "at": [format!("{}mm", 10 * (i + 1)), "30mm"]})).unwrap();
+    }
+    s
+}
+
 /// U1's body corners, mm from its position and the board face it is on.
 fn corners(s: &Session, bottom: bool) -> Vec<Vec3> {
     let b: Board3d = coppercraft_3d::build(&s.project.boards[0], &StepModels::new(&s.project));
@@ -313,5 +332,97 @@ fn a_further_model_is_attached_sized_and_moved_with_the_origin() {
     s.run("pcb.component.set", json!({"designator": "U1", "footprint": "TWO"})).unwrap();
     let at: Vec<Vec3> = corners(&s, false).into_iter().map(|v| Vec3::new(v.x - 0.8, v.y, v.z)).collect();
     assert!(miss(&at, &KICAD[0]) < 0.01 && miss(&at, &KICAD[6]) < 0.01, "{} and {} mm", miss(&at, &KICAD[0]), miss(&at, &KICAD[6]));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The STEP file holds the model's own solid, once, placed for each use of it.
+#[test]
+fn the_step_file_keeps_the_models_own_geometry() {
+    let dir = folder("own");
+    for pair_of in [[1, 4], [3, 2], [7, 7], [9, 9], [11, 11]] {
+        let [a, b] = pair_of.map(|i| &KICAD[i]);
+        let (mut s, _) = placed(&dir, &pair(&dir, a, b), a.0, a.1);
+        let r = s.run("export.step", json!({"path": dir.join("own.step")})).unwrap();
+        assert_eq!(r["models"], json!({"original": 1, "triangles": 0}), "{r}");
+        let text = std::fs::read_to_string(dir.join("own.step")).unwrap();
+        // The board's solid and the box, which both models name.
+        assert_eq!(text.matches("MANIFOLD_SOLID_BREP(").count(), 2, "{pair_of:?}");
+        assert_eq!(text.matches("MAPPED_ITEM('U1'").count(), 2, "{pair_of:?}");
+        let step = coppercraft_models::mesh_of_step(text.as_bytes()).unwrap();
+        let at: Vec<Vec3> = step.positions.iter().map(|v| {
+            let face = if a.0 { -COPPER } else { coppercraft_3d::build(&s.project.boards[0], &StepModels::new(&s.project)).thickness + COPPER };
+            Vec3::new(v.x - 30.0, v.y - 30.0, v.z - face)
+        }).collect();
+        assert!(miss(&at, a) < 0.01 && miss(&at, b) < 0.01, "{pair_of:?}: {} and {} mm", miss(&at, a), miss(&at, b));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A model that can't be copied as it is goes in as triangles, and the result says so.
+#[test]
+fn a_stretched_model_is_written_as_triangles_and_said() {
+    let dir = folder("stretch");
+    let (a, b) = (&KICAD[4], &KICAD[6]);
+    let (mut s, _) = placed(&dir, &pair(&dir, a, b), false, 0.0);
+    let r = s.run("export.step", json!({"path": dir.join("b.step")})).unwrap();
+    assert_eq!(r["models"], json!({"original": 0, "triangles": 1}), "{r}");
+    assert!(warned(&r, &["U1", "triangles", "stretches"]), "{r}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A mirrored model stays as triangles, and the warning says it mirrors.
+#[test]
+fn a_mirrored_model_is_written_as_triangles_and_said() {
+    let dir = folder("mirror");
+    let a = Case(false, 0.0, [1.0, 2.0, 0.5], [0.0; 3], [-1.0, 1.0, 1.0], [[0.0; 3]; 4]);
+    let (mut s, _) = placed(&dir, &model(&quoted(&dir.join("box.step")), &a), false, 0.0);
+    let r = s.run("export.step", json!({"path": dir.join("m.step")})).unwrap();
+    assert_eq!(r["models"], json!({"original": 0, "triangles": 1}), "{r}");
+    assert!(warned(&r, &["U1", "triangles", "mirror"]), "{r}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Two parts sharing a model file read it once, not once for each part.
+#[test]
+fn parts_that_share_a_model_read_its_file_once() {
+    struct Removing<'a> {
+        inner: StepModels<'a>,
+        calls: std::cell::Cell<usize>,
+        remove_at: usize,
+        file: PathBuf,
+    }
+    impl coppercraft_3d::Models for Removing<'_> {
+        fn mesh(&self, r: &coppercraft_3d::ModelRef) -> Option<std::sync::Arc<coppercraft_3d::Mesh>> {
+            let n = self.calls.get() + 1;
+            self.calls.set(n);
+            let m = self.inner.mesh(r);
+            if n == self.remove_at {
+                let _ = std::fs::remove_file(&self.file);
+            }
+            m
+        }
+    }
+    let dir = folder("shared");
+    let text = model(&quoted(&dir.join("box.step")), &KICAD[0]);
+    std::fs::write(dir.join("TWO.kicad_mod"), format!("(footprint \"TWO\" (pad \"1\" smd rect (at -0.8 0) (size 0.9 0.9) (layers \"F.Cu\")) (pad \"2\" smd rect (at 0.8 0) (size 0.9 0.9) (layers \"F.Cu\")) {text})")).unwrap();
+    let s = two_parts(&dir, &dir.join("TWO.kicad_mod"));
+    let mut p = s.project;
+    let mut board = p.boards[0].clone().into_inner();
+    for c in &mut board.components {
+        let mut comp = c.clone().into_inner();
+        for b in &mut comp.footprint.bodies {
+            if b.model.is_some() {
+                b.model = None;
+                b.file = dir.join("box.step").to_string_lossy().into_owned();
+            }
+        }
+        *c = comp.into();
+    }
+    p.boards[0] = board.into();
+    let models = Removing { inner: StepModels::new(&p), calls: 0.into(), remove_at: 4, file: dir.join("box.step") };
+    let mut out = vec![];
+    let mut warnings = vec![];
+    let written = coppercraft_outjob::step::write_to(&p, 0, None, "x", &mut warnings, &models, &mut out).unwrap();
+    assert_eq!((written.original, written.triangles), (2, 0), "{warnings:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }

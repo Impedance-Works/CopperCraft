@@ -4,6 +4,15 @@ use crate::Session;
 use coppercraft_model::{Project, pcb::Kind, sch};
 use serde_json::{Value, json};
 
+/// Fill the project's own library from the parts placed on its sheets and board.
+pub(super) fn fill_library(s: &mut Session) {
+    for p in super::sch_design::sheet_parts(s) {
+        if s.library.get(&p.id) != Some(&p) {
+            s.add_project_part(p);
+        }
+    }
+}
+
 /// Make an imported project the open one, and say what is in it.
 pub(super) fn show(s: &mut Session, p: Project, warnings: &[String], info: &[String]) -> Value {
     let count = |f: fn(&Kind) -> bool| p.boards.iter().map(|b| b.items.iter().filter(|i| f(&i.kind)).count()).sum::<usize>();
