@@ -387,7 +387,7 @@ cmd!(LIB_UPDATE, "library.update", "Update Library", "Move a pinned library to a
         let (mut changed, mut added, mut removed) = (vec![], vec![], vec![]);
         for n in &new {
             match old.iter().find(|o| o.id == n.id) {
-                Some(o) if o == n => {}
+                Some(o) if o.same_but_note(n) => {}
                 Some(o) => changed.push(json!({"id": n.id, "differs": part_diff(o, n)})),
                 None => added.push(n.id.clone()),
             }
