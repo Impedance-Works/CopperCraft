@@ -854,6 +854,34 @@ fn parts_say_when_they_are_left_out_of_bom_or_pick_and_place() {
     assert_eq!(attrs, ["smd", "smd exclude_from_bom", "smd exclude_from_pos_files", "smd exclude_from_pos_files exclude_from_bom"]);
 }
 
+/// A TrueType footprint text on its baseline is placed from the words it shows, not the special
+/// string it is written as.
+#[test]
+fn a_true_type_footprint_text_uses_the_words_it_shows() {
+    let font = pcb::TextFont::TrueType { family: "Liberation Sans".into(), bold: false, italic: false };
+    let text = |words: &str| pcb::Item { id: Id(400), origin: None, net: None, kind: pcb::Kind::Text(pcb::Text { layer: Layer::TopOverlay, at: pt(mm(1.0), mm(2.0)), text: words.into(), height: mm(1.0), width: None, stroke: mm(0.15), angle: 0.0, mirror: false, font: font.clone(), text_box: None, on_baseline: true }) };
+    let exported = |p: &Project, name: &str| {
+        let dir = temp_dir(name);
+        let files = coppercraft_kicad::write_project(p, &dir, "demo").unwrap();
+        std::fs::read_to_string(&files.boards[0]).unwrap()
+    };
+    let fp_at = |board: &str| {
+        let start = board.find("(fp_text user").expect("the footprint text");
+        let rest = &board[start..];
+        let at = rest.find("(at ").expect("its place");
+        rest[at + 4..].split(')').next().unwrap().to_string()
+    };
+    let mut p = project();
+    p.boards[0].components[0].footprint.items.push(text(".Designator"));
+    let board = exported(&p, "fp-baseline-special");
+    let at = fp_at(&board);
+    if let pcb::Kind::Text(t) = &mut p.boards[0].components[0].footprint.items.last_mut().unwrap().kind {
+        t.text = "R1".into();
+    }
+    let board = exported(&p, "fp-baseline-literal");
+    assert_eq!(fp_at(&board), at, "the special string moved the text");
+}
+
 /// A part's `.Designator` and `.Comment` text follow the part in KiCad too.
 #[test]
 fn special_strings_in_a_footprint_become_kicad_variables() {

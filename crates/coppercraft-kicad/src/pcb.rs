@@ -309,6 +309,7 @@ pub fn footprint_items(
     lm: &LayerMap,
     frame: &Frame,
     part: Id,
+    component: Option<&Component>,
     nets: Option<&Nets>,
     items: &[Item],
     seed: &str,
@@ -372,7 +373,11 @@ pub fn footprint_items(
                 // turns it the other way.
                 let mirror = t.mirror != frame.place.mirror;
                 let angle = if frame.place.mirror { frame.place.rotation - t.angle } else { frame.place.rotation + t.angle };
-                let placed = coppercraft_model::pcb::Text { at: frame.place.apply(t.at), angle, mirror, ..t.clone() };
+                let shown = match component {
+                    Some(c) if t.text.starts_with('.') => coppercraft_model::part_text::special(c, &t.text),
+                    _ => t.text.clone(),
+                };
+                let placed = coppercraft_model::pcb::Text { at: frame.place.apply(t.at), angle, mirror, text: shown, ..t.clone() };
                 let (at, angle, effects) = text_effects(coppercraft_shapes::font::cell_corner(&placed), t.height, t.wide(), t.stroke, angle, mirror);
                 let (x, y) = frame.pt(frame.place.unapply(at));
                 out.push(
@@ -448,7 +453,7 @@ pub(crate) fn field(name: &str, value: &str, layer: &str, hide: bool, seed: &str
 /// warns of a part on the board whose pads have the setting where the library's do not.
 pub fn footprint_file(lm: &LayerMap, fp: &Footprint, name: &str, models: &Written, removed: &dyn Fn(&Pad) -> PadLayers) -> Node {
     let frame = Frame::library();
-    let (items, has_hole) = footprint_items(lm, &frame, Id(0), None, &fp.items, &format!("fp/{name}"), removed);
+    let (items, has_hole) = footprint_items(lm, &frame, Id(0), None, None, &fp.items, &format!("fp/{name}"), removed);
     node("footprint")
         .str(name)
         .child(node("version").int(20_260_206))
@@ -504,7 +509,7 @@ pub(crate) fn component_node(
     models: &Written,
 ) -> Node {
     let frame = Frame::placed(c.placement.xf());
-    let (items, has_hole) = footprint_items(lm, &frame, c.id, Some(nets), &c.footprint.items, seed, &|p| removed(c.id, p.at, Some(&p.name)));
+    let (items, has_hole) = footprint_items(lm, &frame, c.id, Some(c), Some(nets), &c.footprint.items, seed, &|p| removed(c.id, p.at, Some(&p.name)));
     let bottom = c.placement.mirror;
     let side = if c.placement.mirror { "B.Cu" } else { "F.Cu" };
     let (silk, fab) = if c.placement.mirror { ("B.SilkS", "B.Fab") } else { ("F.SilkS", "F.Fab") };
