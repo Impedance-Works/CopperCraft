@@ -160,6 +160,7 @@ pub mod review;
 mod blanket;
 pub(crate) mod replace;
 mod replace_keep;
+mod set_package;
 mod component_mgmt;
 mod sch_audit;
 mod sch_design;
@@ -180,6 +181,8 @@ mod carry;
 pub mod libs;
 pub mod supplier;
 pub mod library;
+mod generics;
+mod mpns;
 mod net;
 mod objects;
 mod variant_update;
@@ -301,6 +304,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(sch_more::all());
     v.extend(blanket::all());
     v.extend(replace::all());
+    v.extend(set_package::all());
     v.extend(component_mgmt::all());
     v.extend(sch_audit::all());
     v.extend(sch_design::all());
@@ -310,6 +314,8 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(kicad::all());
     v.extend(save_kicad::all());
     v.extend(library::all());
+    v.extend(generics::all());
+    v.extend(mpns::all());
     v.extend(libs::all());
     v.extend(contribute::all());
     v.extend(supplier::all());
@@ -710,6 +716,9 @@ cmd!(EDIT_MOVE, "edit.move", "Move", "Move `items` (or the selection) by dx, dy.
         let d = pt(a.dx.0, a.dy.0);
         let items = targets(s, a.t)?;
         drag::refuse_locked(s, &items)?;
+        if let Some(out) = tuning::slide_moved(s, &items, d)? {
+            return Ok(out);
+        }
         let (before, mut out) = (s.project.clone(), json!({}));
         for sel in bare::with_openings(s, items.clone()) {
             transform(s, sel, &|p| p + d, 0.0)?;

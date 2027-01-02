@@ -76,12 +76,19 @@ pub fn map_key(key: &str, mut id: impl FnMut(u64) -> Id) -> String {
     key.split('/').map(step).collect::<Vec<_>>().join("/")
 }
 
-/// A design variant: which parts are not fitted, and parameter overrides.
+/// A design variant: which parts are not fitted, which are not in the bill of materials or the
+/// position files or not on the board, and parameter overrides.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct StoredVariant {
     pub name: String,
     #[serde(default)]
     pub not_fitted: Vec<PartRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_in_bom: Vec<PartRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_in_pos_files: Vec<PartRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_on_board: Vec<PartRef>,
     #[serde(default)]
     pub overrides: Vec<(PartRef, Param)>,
     /// The variant the editors show and the BOM and pick and place build when none is named.
@@ -94,7 +101,7 @@ impl StoredVariant {
     /// Entries whose key goes through one of these item ids become the name they were made with,
     /// which opening the project resolves again: after a merge two parts can have had one id.
     pub fn by_name(&mut self, ids: impl Fn(u64) -> bool) {
-        for r in self.not_fitted.iter_mut().chain(self.overrides.iter_mut().map(|(r, _)| r)) {
+        for r in self.not_fitted.iter_mut().chain(self.not_in_bom.iter_mut()).chain(self.not_in_pos_files.iter_mut()).chain(self.not_on_board.iter_mut()).chain(self.overrides.iter_mut().map(|(r, _)| r)) {
             if let PartRef::Part { part, was } = r && !was.is_empty() && key_names(part, &ids) {
                 *r = PartRef::Legacy(std::mem::take(was));
             }
@@ -104,14 +111,15 @@ impl StoredVariant {
     /// The variant by the names its entries were made with, for listing what was written. What is
     /// fitted is `coppercraft_connect::variants::view`.
     pub fn as_written(&self) -> Variant {
-        Variant { name: self.name.clone(), not_fitted: self.not_fitted.iter().map(|r| r.was().to_string()).collect(), overrides: self.overrides.iter().map(|(r, q)| (r.was().to_string(), q.clone())).collect(), active: self.active }
+        let names = |r: &PartRef| r.was().to_string();
+        Variant { name: self.name.clone(), not_fitted: self.not_fitted.iter().map(names).collect(), not_in_bom: self.not_in_bom.iter().map(names).collect(), not_in_pos_files: self.not_in_pos_files.iter().map(names).collect(), not_on_board: self.not_on_board.iter().map(names).collect(), overrides: self.overrides.iter().map(|(r, q)| (r.was().to_string(), q.clone())).collect(), active: self.active }
     }
 }
 
 /// A variant written by name, to be resolved (`coppercraft_connect::variants::load`).
 impl From<Variant> for StoredVariant {
     fn from(v: Variant) -> Self {
-        StoredVariant { name: v.name, not_fitted: v.not_fitted.into_iter().map(PartRef::Legacy).collect(), overrides: v.overrides.into_iter().map(|(n, q)| (PartRef::Legacy(n), q)).collect(), active: v.active }
+        StoredVariant { name: v.name, not_fitted: v.not_fitted.into_iter().map(PartRef::Legacy).collect(), not_in_bom: v.not_in_bom.into_iter().map(PartRef::Legacy).collect(), not_in_pos_files: v.not_in_pos_files.into_iter().map(PartRef::Legacy).collect(), not_on_board: v.not_on_board.into_iter().map(PartRef::Legacy).collect(), overrides: v.overrides.into_iter().map(|(n, q)| (PartRef::Legacy(n), q)).collect(), active: v.active }
     }
 }
 

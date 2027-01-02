@@ -72,7 +72,8 @@ fn places(was: Placement, wanted: &[Wanted]) -> Vec<(Coord, Placement)> {
 }
 
 /// Place `new` (item `id` of `sheet`, now `old`) so that every connected pin of `old` keeps its
-/// connection, and give the wires that takes. Else each pin that would lose it, and why.
+/// connection, and give the wires that takes. Else each pin that would lose it, and why. A locked
+/// part stays where it is.
 pub(super) fn fit(sheet: &sch::Sheet, id: u64, old: &sch::Component, new: &mut sch::Component, own: &[u64], map: &PinMap) -> Result<Vec<Vec<Point>>, Vec<Lost>> {
     let (mut wanted, mut lost): (Vec<Wanted>, Vec<Lost>) = (vec![], vec![]);
     for p in shown(old) {
@@ -93,7 +94,8 @@ pub(super) fn fit(sheet: &sch::Sheet, id: u64, old: &sch::Component, new: &mut s
 
     let mut best: Option<(Coord, Placement, Vec<Vec<Point>>)> = None;
     let mut why: Vec<Lost> = vec![];
-    for (k, (least, place)) in places(old.placement, &wanted).into_iter().enumerate() {
+    let tried = if old.attrs.locked { 1 } else { usize::MAX };
+    for (k, (least, place)) in places(old.placement, &wanted).into_iter().take(tried).enumerate() {
         if best.as_ref().is_some_and(|b| b.0 <= least) { continue }
         new.placement = place;
         let (mut stubs, mut fails) = (vec![], vec![]);
@@ -142,7 +144,12 @@ pub(super) fn fit(sheet: &sch::Sheet, id: u64, old: &sch::Component, new: &mut s
             why = fails;
         }
     }
-    let Some((_, place, wires)) = best else { return Err(why) };
+    let Some((_, place, wires)) = best else {
+        if old.attrs.locked {
+            why.iter_mut().for_each(|(_, w)| w.push_str(" where the part is, and it is locked: untick Locked in its Properties, or sch.set_property locked false, to let it move"));
+        }
+        return Err(why);
+    };
     new.placement = place;
     Ok(wires)
 }
@@ -155,11 +162,13 @@ pub(super) struct Swapped {
     pub new_pins: BTreeSet<String>,
     /// New pins that join a net by name, as a hidden power pin does.
     pub by_name: BTreeSet<String>,
+    /// Old pin number to new, as this part is being swapped.
+    pub map: PinMap,
 }
 
-type Pin<'a> = (&'a str, &'a str);
+type Pin = (String, String);
 
-fn listed<'a>(pins: impl Iterator<Item = &'a Pin<'a>>) -> String {
+fn listed<'a>(pins: impl Iterator<Item = &'a Pin>) -> String {
     let mut names: Vec<String> = pins.map(|(d, p)| format!("{d}.{p}")).collect();
     let more = names.len().saturating_sub(4);
     names.truncate(4);
@@ -167,35 +176,39 @@ fn listed<'a>(pins: impl Iterator<Item = &'a Pin<'a>>) -> String {
 }
 
 /// Every pin of the replaced parts whose net has other pins on it now: (part, old number, why).
-pub(super) fn changed(before: &Netlist, after: &Netlist, parts: &[Swapped], map: &PinMap) -> Vec<(String, String, String)> {
+pub(super) fn changed(before: &Netlist, after: &Netlist, parts: &[Swapped]) -> Vec<(String, String, String)> {
     let part = |d: &str| parts.iter().find(|p| p.names.contains(d));
-    let is_new = |p: &Swapped, pin: &str| !p.old_pins.iter().any(|o| mapped(map, o) == pin);
+    let is_new = |p: &Swapped, pin: &str| !p.old_pins.iter().any(|o| mapped(&p.map, o) == pin);
     let mut nets_of: BTreeMap<Pin, BTreeSet<usize>> = BTreeMap::new();
     let mut now: Vec<BTreeSet<Pin>> = vec![];
     let mut out = vec![];
     for n in &after.nets {
-        let all: Vec<Pin> = n.pins.iter().map(|p| (p.designator.as_str(), p.pin.as_str())).collect();
-        let named = |(d, pin): Pin| part(d).is_some_and(|p| is_new(p, pin) && p.by_name.contains(pin));
-        let kept: BTreeSet<Pin> = all.into_iter().filter(|p| !named(*p)).collect();
-        for &(d, pin) in &kept {
-            nets_of.entry((d, pin)).or_default().insert(now.len());
+        let all: Vec<Pin> = n.pins.iter().map(|p| (p.designator.clone(), p.pin.clone())).collect();
+        let named = |(d, pin): &Pin| part(d).is_some_and(|p| is_new(p, pin) && p.by_name.contains(pin));
+        let kept: BTreeSet<Pin> = all.into_iter().filter(|p| !named(p)).collect();
+        for (d, pin) in &kept {
+            nets_of.entry((d.clone(), pin.clone())).or_default().insert(now.len());
             if kept.len() > 1 && part(d).is_some_and(|p| is_new(p, pin)) {
-                out.push((d.to_string(), pin.to_string(), format!("it is new, and would be on {}", n.name)));
+                out.push((d.clone(), pin.clone(), format!("it is new, and would be on {}", n.name)));
             }
         }
         now.push(kept);
     }
     for n in &before.nets {
         let ours: Vec<_> = n.pins.iter().filter(|p| part(&p.designator).is_some()).collect();
-        let was: BTreeSet<Pin> = n.pins.iter().map(|p| (p.designator.as_str(), if part(&p.designator).is_some() { mapped(map, &p.pin) } else { &p.pin })).collect();
+        let was: BTreeSet<Pin> = n.pins.iter().map(|p| {
+            let pin = match part(&p.designator) { Some(x) => mapped(&x.map, &p.pin).to_string(), None => p.pin.clone() };
+            (p.designator.clone(), pin)
+        }).collect();
         if ours.is_empty() || was.len() < 2 { continue }
         // The net as it is now: the one with most of its pins.
         let none = BTreeSet::new();
         let is = was.iter().filter_map(|p| nets_of.get(p)).flatten().map(|k| &now[*k]).max_by_key(|k| k.intersection(&was).count()).unwrap_or(&none);
         if *is == was { continue }
-        let foreign: BTreeSet<Pin> = was.difference(is).copied().filter(|p| part(p.0).is_none()).collect();
+        let foreign: BTreeSet<Pin> = was.difference(is).filter(|p| part(&p.0).is_none()).cloned().collect();
         for p in ours {
-            let key = (p.designator.as_str(), mapped(map, &p.pin));
+            let pin = match part(&p.designator) { Some(x) => mapped(&x.map, &p.pin).to_string(), None => p.pin.clone() };
+            let key = (p.designator.clone(), pin);
             let why = if !is.contains(&key) {
                 match nets_of.get(&key).and_then(|k| k.first()).filter(|k| now[**k].len() > 1) {
                     Some(k) => format!("it would be on {} instead", after.nets[*k].name),
