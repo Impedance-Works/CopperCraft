@@ -11,7 +11,7 @@ use coppercraft_geom::{Coord, Point, Rect};
 use coppercraft_model::pcb::{Board, Item, Kind};
 use coppercraft_model::tuning::{Lane, Straight, TargetFrom, ends, Tuning, TuningCorners, TuningSettings, TuningSize, TuningStyle};
 use coppercraft_model::Id;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Two points this close are one: Altium's unit is 2.54 nm.
 pub(super) const SAME: f64 = 10.0;
@@ -170,16 +170,28 @@ pub fn straighten(board: &mut Board, id: Id) -> Result<Vec<Straightened>, String
         }
         laid.push(ids);
     }
+    let mut found: HashMap<Id, Option<usize>> = HashMap::new();
+    for ids in &laid {
+        for id in ids {
+            found.insert(*id, None);
+        }
+    }
+    if !found.is_empty() {
+        for (i, item) in board.items.iter().enumerate() {
+            #[cfg(test)]
+            crate::count();
+            if let Some(at) = found.get_mut(&item.id) {
+                *at = Some(i);
+            }
+        }
+    }
     let ix = Index::new(board);
     let mut gone = HashSet::new();
     let mut out = vec![];
     for ids in laid {
         let last = ids.len().checked_sub(1).ok_or_else(|| format!("tuning pattern {} does not say what track it replaced: turn it into tracks (pcb.tuning.convert)", id.0))?;
         let mut leads = [vec![], vec![]];
-        let mut at = vec![];
-        for id in &ids {
-            at.push(board.items.iter().position(|i| i.id == *id).ok_or_else(|| no_pattern(board, *id))?);
-        }
+        let at: Vec<usize> = ids.iter().map(|id| found.get(id).copied().flatten().ok_or_else(|| no_pattern(board, *id))).collect::<Result<_, _>>()?;
         for (end, lead) in leads.iter_mut().enumerate() {
             let at = at[if end == 0 { 0 } else { last }];
             while let Some(j) = in_line(board, &ix, at, end, &gone) {
@@ -262,4 +274,38 @@ pub fn lane_length(board: &Board, lane: &Lane) -> f64 {
         Kind::Arc { arc, .. } => Some(Piece::Arc(arc).length()),
         _ => None,
     }).sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use coppercraft_geom::{mm, pt};
+    use coppercraft_model::pcb::{Layer, Net, NetId};
+
+    #[test]
+    fn straightening_finds_its_tracks_in_one_pass_over_the_board() {
+        let mut b = Board { nets: vec![Net { name: "A".into() }, Net { name: "Z".into() }], ..Default::default() };
+        let mut next = 1u64;
+        let mut add = |b: &mut Board, net: Option<NetId>, kind: Kind| {
+            let id = Id(next);
+            next += 1;
+            b.items.push(Item { id, origin: None, net, kind }.into());
+            id
+        };
+        for i in 0..2_000i64 {
+            let x = mm(i as f64 * 0.1);
+            let kind = Kind::Track { layer: Layer::Copper(0), a: pt(x, mm(10.0)), b: pt(x, mm(11.0)), width: mm(0.1) };
+            add(&mut b, Some(NetId(1)), kind);
+        }
+        let base: Vec<Straight> = (0..100i64).map(|i| Straight { a: pt(mm(i as f64), 0), b: pt(mm((i + 1) as f64), 0), width: mm(0.2) }).collect();
+        let members: Vec<Id> = base.iter().map(|s| add(&mut b, Some(NetId(0)), Kind::Track { layer: Layer::Copper(0), a: s.a, b: s.b, width: s.width })).collect();
+        let pid = Id(next);
+        b.tunings.push(Tuning { id: pid, origin: None, settings: TuningSettings::default(), lanes: vec![Lane { base, members }] });
+        crate::WORK.with(|c| c.set(0));
+        let out = straighten(&mut b, pid).unwrap();
+        let work = crate::WORK.with(|c| c.get());
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].tracks.len(), 100);
+        assert_eq!(work, b.items.len() as u64);
+    }
 }
