@@ -60,7 +60,7 @@ impl Shell {
         let file = part_fp::save_path(&self.session, from);
         let in_file = file.as_deref().filter(|f| f.exists()).and_then(|f| coppercraft_parts::cclib::load(f).ok()).unwrap_or_default();
         // The project's record of a built-in part it uses is not one of its own.
-        let mut ids: Vec<String> = in_file.iter().filter(|p| !coppercraft_parts::starter().contains(p)).map(|p| p.id.clone()).collect();
+        let mut ids: Vec<String> = in_file.iter().filter(|p| !coppercraft_parts::is_builtin(p)).map(|p| p.id.clone()).collect();
         ids.extend(self.session.editing.iter().map(|p| p.id.clone()).filter(|id| !coppercraft_engine::commands::footprint::is_footprint(id) && part_fp::save_path(&self.session, id) == file));
         ids.sort_by_key(|id| id.to_lowercase());
         ids.dedup();
