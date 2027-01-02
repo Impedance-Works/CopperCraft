@@ -103,8 +103,8 @@ impl BoardPickCache {
 mod tests {
     use super::*;
     use coppercraft_model::Id;
-    use coppercraft_model::geom::{Polygon, pt};
-    use coppercraft_model::pcb::{Board, Item, NetId, Pour, Via};
+    use coppercraft_model::geom::{BoardPlacement, Polygon, pt};
+    use coppercraft_model::pcb::{Board, Component, Footprint, Item, NetId, Pad, PadShape, Pour, Via};
     use std::collections::HashSet;
 
     const MM: i64 = 1_000_000;
@@ -193,5 +193,37 @@ mod tests {
         let via = Item { id: Id(5), origin: None, net: None, kind: Kind::Via(Via { at: pt(0, 0), diameter: MM, hole: MM / 2, from: TOP, to: INNER, mask: Default::default() }) };
         let items = [via, track(1, TOP, 8 * MM), track(4, BOTTOM, 8 * MM)];
         assert_eq!(at(&items, pt(MM / 4, 0), TOP).0, [5, 1]);
+    }
+
+    /// The boxes a look is cut short by are remade with the board, and hiding is applied on top.
+    #[test]
+    fn what_covers_follows_a_moved_part_a_changed_hole_and_a_hidden_layer() {
+        let square = |x: i64, r: i64| vec![pt(x - r, -r), pt(x + r, -r), pt(x + r, r), pt(x - r, r)];
+        let holed = |x: i64| {
+            let mut i = pour(3, TOP);
+            if let Kind::Pour(p) = &mut i.kind {
+                p.fill = vec![Polygon { outline: p.outline.clone(), holes: vec![square(x, MM)] }].into();
+            }
+            i
+        };
+        let pad = Kind::Pad(Pad { name: "1".into(), at: pt(0, 0), angle: 45.0, layer: TOP, shape: PadShape::Round, size: pt(MM, MM), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None });
+        let part = |x: i64| Component { part: Default::default(), id: Id(9), origin: None, designator: "U1".into(), placement: BoardPlacement { at: pt(x, 0), rotation: 0.0, mirror: false }, footprint: Footprint { items: vec![Item { id: Id(1), origin: None, net: None, kind: pad.clone() }], ..Default::default() }, params: vec![], unique_id: String::new(), locked: false };
+        let board = |hole: i64, part_at: i64| Board { items: vec![track(2, INNER, MM / 2).into(), holed(hole).into()].into(), components: vec![part(part_at).into()], ..Default::default() };
+        let mut cache = BoardPickCache::default();
+        // Whether the inner track's net is seen at the origin, after edit `edits`.
+        let mut sees = |edits: u64, b: Board, hidden: bool| {
+            cache.update(edits, 0, &b);
+            let shown = |l: Layer| !(hidden && l == TOP);
+            let look = Look { cache: &cache, active: Some(BOTTOM), shown: &shown, single: false, looks: &[], drawn: &|_| true, on: &|_| true };
+            let listed = pick::under(&b, pt(0, 0), 0, &look).iter().any(|u| u.id == 2);
+            assert_eq!(cache.seen_net(&b, pt(0, 0), 0, &look).flatten() == Some(NetId(2)), listed);
+            listed
+        };
+        assert!(sees(1, board(0, 9 * MM), false), "in the hole");
+        assert!(!sees(2, board(5 * MM, 9 * MM), false), "the hole moved away");
+        assert!(sees(3, board(0, 9 * MM), false), "and back");
+        assert!(!sees(4, board(0, 0), false), "the part moved over it");
+        assert!(sees(4, board(0, 0), true), "with its layer hidden");
+        assert!(sees(5, board(0, 9 * MM), false), "the part moved away");
     }
 }
