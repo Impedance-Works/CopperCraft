@@ -310,6 +310,22 @@ mod tests {
     }
 
     #[test]
+    fn a_bus_and_a_harness_turn_a_port_like_a_wire() {
+        let points = vec![pt(-100, 0), pt(0, 0)];
+        for line in [
+            Kind::Wire { points: points.clone(), style: Default::default() },
+            Kind::Bus { points: points.clone(), style: Default::default() },
+            Kind::SignalHarness { points: points.clone(), name: String::new(), width: None },
+        ] {
+            let port = Port { at: pt(0, 0), name: "P".into(), io: PortIo::Output, width: 1000, height: 200, ..Default::default() };
+            let items = [Kind::Port(port), line].into_iter().enumerate();
+            let items = items.map(|(i, kind)| Item { id: Id(i as u64 + 1), origin: None, style: Default::default(), kind }.into()).collect();
+            let sheet = Sheet { items, ..Default::default() };
+            assert_eq!(crate::contact::port_wire_ends(&sheet).get(&Id(1)), Some(&true), "{}", sheet.items[1].kind.title());
+        }
+    }
+
+    #[test]
     fn automatic_port_arrows_point_by_the_end_their_wire_meets() {
         let (w, h) = (1000, 200);
         let (left, right) = ((pt(-100, 0), pt(0, 0)), (pt(w, 0), pt(w + 100, 0)));

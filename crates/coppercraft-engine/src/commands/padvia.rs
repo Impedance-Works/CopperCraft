@@ -206,7 +206,7 @@ fn joined(b: &pcb::Board, l: pcb::Layer, net: Option<pcb::NetId>, at: Point, r: 
         pcb::Kind::Track { layer, a, b: e, width } => *layer == l && i.net == Some(net) && distance_to_segment(at, *a, *e) <= (r + width / 2) as f64,
         pcb::Kind::Arc { layer, arc, width } => *layer == l && i.net == Some(net) && arc.flatten(ERR).windows(2).any(|w| distance_to_segment(at, w[0], w[1]) <= (r + width / 2) as f64),
         pcb::Kind::Pour(p) => p.layer == l && p.net.or(i.net) == Some(net) && (Polygon::new(p.outline.clone()).contains(at) || p.fill.iter().any(|f| f.contains(at))),
-        pcb::Kind::Region { layer, polygon, kind: pcb::RegionKind::Copper } => *layer == l && i.net == Some(net) && polygon.contains(at),
+        pcb::Kind::Region { layer, polygon, kind: pcb::RegionKind::Copper | pcb::RegionKind::Teardrop } => *layer == l && i.net == Some(net) && polygon.contains(at),
         pcb::Kind::Fill { layer, a, b: e, angle } => *layer == l && i.net == Some(net) && Polygon::new(coppercraft_model::outline::fill_ring(*a, *e, *angle)).contains(at),
         _ => false,
     })
@@ -256,7 +256,7 @@ impl<'a> Copper<'a> {
             let (l, pts, w): (pcb::Layer, Vec<Point>, Coord) = match &i.kind {
                 pcb::Kind::Track { layer, a, b, width } => (*layer, vec![*a, *b], width / 2),
                 pcb::Kind::Arc { layer, arc, width } => (*layer, arc.flatten(ERR), width / 2),
-                pcb::Kind::Region { layer, polygon, kind: pcb::RegionKind::Copper } => (*layer, polygon.outline.clone(), 0),
+                pcb::Kind::Region { layer, polygon, kind: pcb::RegionKind::Copper | pcb::RegionKind::Teardrop } => (*layer, polygon.outline.clone(), 0),
                 pcb::Kind::Fill { layer, a, b, angle } => (*layer, coppercraft_model::outline::fill_ring(*a, *b, *angle).into_iter().collect(), 0),
                 _ => continue,
             };

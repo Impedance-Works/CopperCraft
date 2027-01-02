@@ -459,38 +459,6 @@ fn add_hatch(hatch: &mut BTreeMap<u16, Vec<(Layer, Polygon)>>, pi: u16, layer: L
     }
 }
 
-/// The outline of a shape based region, its arcs cut into chords of at most 10 degrees, in nm.
-fn shape_ring(r: &ap::Region) -> Vec<Point> {
-    let sv = r.shape_outline();
-    let n = sv.len().saturating_sub(1);
-    let at = |x: f64, y: f64| pt(ap::units::units_f_to_nm(x).round() as Coord, ap::units::units_f_to_nm(y).round() as Coord);
-    let mut out = vec![];
-    for (i, v) in sv.iter().take(n).enumerate() {
-        out.push(at(f64::from(v.x), f64::from(v.y)));
-        if !v.is_round || v.radius <= 0 {
-            continue;
-        }
-        let next = sv[(i + 1) % n];
-        let (cx, cy, rad) = (f64::from(v.cx), f64::from(v.cy), f64::from(v.radius));
-        let angle = |x: f64, y: f64| (y - cy).atan2(x - cx).to_degrees();
-        let (from, to) = (angle(f64::from(v.x), f64::from(v.y)), angle(f64::from(next.x), f64::from(next.y)));
-        let ccw = (from - v.start_angle).rem_euclid(360.0).min((v.start_angle - from).rem_euclid(360.0)) <= (from - v.end_angle).rem_euclid(360.0).min((v.end_angle - from).rem_euclid(360.0));
-        let sweep = if ccw { (to - from).rem_euclid(360.0) } else { -(from - to).rem_euclid(360.0) };
-        let sweep = if sweep == 0.0 && v.x == next.x && v.y == next.y { if ccw { 360.0 } else { -360.0 } } else { sweep };
-        let steps = (sweep.abs() / 10.0).ceil().max(1.0) as usize;
-        for k in 1..steps {
-            let t = (from + sweep * k as f64 / steps as f64).to_radians();
-            out.push(at(cx + rad * t.cos(), cy + rad * t.sin()));
-        }
-    }
-    out.dedup();
-    out
-}
-
-fn shape_polygon(r: &ap::Region) -> Polygon {
-    Polygon { outline: shape_ring(r), holes: r.holes(true).unwrap_or_default().iter().map(|h| ring(h)).filter(|h| h.len() > 2).collect() }
-}
-
 /// What Altium poured for polygon `i` where the import keeps no fill: its hatch lines, at their
 /// widths, and its shape based regions (their arcs as chords). Only for telling whether it is out
 /// of date.
@@ -554,9 +522,14 @@ pub(crate) fn damaged(file: &str, d: &PcbDoc) -> Option<crate::Error> {
 /// 9 reads solder mask openings ([`MASK_REV`]); 10: see [`NAMES_REV`]; 11: see [`PART_NAMES_REV`];
 /// 12: see [`SPLIT_REV`], [`HIGH_REV`] and [`TENT_REV`]; 13: see [`PADS_REV`]; 14: see [`ISLANDS_REV`];
 /// 15: see [`OWN_REV`]; 16: see [`crate::TUNING_REV`]; 17: see [`DIMENSION_REV`];
-/// 18: see [`KEEPOUT_ARC_REV`]; 19 to 21 are changes not merged here yet; 22: see [`PART_PARAMS_REV`];
-/// 23: see [`SHAPE_POUR_REV`].
-pub(crate) const BOARD_REV: u32 = SHAPE_POUR_REV;
+/// 18: see [`KEEPOUT_ARC_REV`]; 19 to 21 and 24 are changes not merged here yet; 22: see [`PART_PARAMS_REV`];
+/// 23: see [`SHAPE_POUR_REV`]; 25: see [`CHANNEL_REV`]; 26: see [`TEARDROP_REV`].
+pub(crate) const BOARD_REV: u32 = TEARDROP_REV;
+/// The [`BOARD_REV`] from which copper that Altium marks as a teardrop is one here, not plain copper.
+pub const TEARDROP_REV: u32 = CHANNEL_REV + 1;
+/// The [`BOARD_REV`] from which a part whose record holds its sheet's name has its channel's
+/// ([`coppercraft_connect::channels::name_board`]).
+pub(crate) const CHANNEL_REV: u32 = 25;
 /// The [`BOARD_REV`] from which copper of pours stored only as shape based regions, and of
 /// hatched polygons, is read.
 pub const SHAPE_POUR_REV: u32 = 23;
@@ -1121,6 +1094,7 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         let kind = match r.kind().unwrap_or(0) {
             _ if is_cutout(r) => RegionKind::BoardCutout,
             0 if layer == Layer::KeepOut || crate::keepout::is_region(rev, r.is_keepout(), layer) || props.get_bool("ISKEEPOUT") == Some(true) => RegionKind::KeepOut,
+            0 if rev >= TEARDROP_REV && r.is_teardrop() && layer.is_copper() => RegionKind::Teardrop,
             0 => RegionKind::Copper,
             1 => RegionKind::Cutout,
             _ => RegionKind::KeepOut,

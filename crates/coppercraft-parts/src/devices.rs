@@ -187,10 +187,10 @@ pub fn all() -> Vec<Part> {
         table("1 GND p B\n3 VIN p L\n2 VOUT s R"),
         pk::sot223(),
     ));
-    v.push(device("AP2112K-3.3TRG1", "Diodes Incorporated", "U", "3.3 V 600 mA LDO regulator with enable, SOT-23-5", table("1 VIN p L\n3 EN i L\n2 GND p B\n4 NC c B\n5 VOUT s R"), super::generate::sot23(5)));
-    v.push(device("MCP1700T-3302E/TT", "Microchip", "U", "3.3 V 250 mA low-quiescent LDO regulator, SOT-23-3", table("3 VIN p L\n1 GND p B\n2 VOUT s R"), super::generate::sot23(3)));
-    v.push(device("AO3400A", "Alpha & Omega Semiconductor", "Q", "N-channel MOSFET 30 V 5.7 A, SOT-23: 1 gate, 2 source, 3 drain", nmos_symbol("1", "3", "2"), super::generate::sot23(3)));
-    v.push(device("AO3401A", "Alpha & Omega Semiconductor", "Q", "P-channel MOSFET -30 V -4 A, SOT-23: 1 gate, 2 source, 3 drain", pmos_symbol("1", "3", "2"), super::generate::sot23(3)));
+    v.push(device("AP2112K-3.3TRG1", "Diodes Incorporated", "U", "3.3 V 600 mA LDO regulator with enable, SOT-23-5", table("1 VIN p L\n3 EN i L\n2 GND p B\n4 NC c B\n5 VOUT s R"), pk::sot23_pads(5, 1.2, (0.8, 0.55))));
+    v.push(device("MCP1700T-3302E/TT", "Microchip", "U", "3.3 V 250 mA low-quiescent LDO regulator, SOT-23-3", table("3 VIN p L\n1 GND p B\n2 VOUT s R"), pk::sot23_pads(3, 1.15, (1.05, 0.65))));
+    v.push(device("AO3400A", "Alpha & Omega Semiconductor", "Q", "N-channel MOSFET 30 V 5.7 A, SOT-23: 1 gate, 2 source, 3 drain", nmos_symbol("1", "3", "2"), pk::sot23_pads(3, 1.2, (0.8, 0.8))));
+    v.push(device("AO3401A", "Alpha & Omega Semiconductor", "Q", "P-channel MOSFET -30 V -4 A, SOT-23: 1 gate, 2 source, 3 drain", pmos_symbol("1", "3", "2"), pk::sot23_pads(3, 1.2, (0.8, 0.8))));
     v.push(device("BSS138", "", "Q", "N-channel MOSFET 50 V 220 mA logic level, SOT-23: 1 gate, 2 source, 3 drain", nmos_symbol("1", "3", "2"), super::generate::sot23(3)));
     v.push(device("MMBT3904", "", "Q", "NPN transistor 40 V 200 mA, SOT-23: 1 base, 2 emitter, 3 collector", npn_symbol("1", "3", "2"), super::generate::sot23(3)));
     v.push(device("MMBT3906", "", "Q", "PNP transistor -40 V -200 mA, SOT-23: 1 base, 2 emitter, 3 collector", pnp_symbol("1", "3", "2"), super::generate::sot23(3)));
@@ -206,7 +206,7 @@ pub fn all() -> Vec<Part> {
         "U",
         "Low-capacitance ESD protection for two USB data lines, SOT-23-6",
         table("1 I/O1 c L\n3 I/O2 c L\n2 GND p B\n5 VBUS p T\n4 I/O2 c R\n6 I/O1 c R"),
-        super::generate::sot23(6),
+        pk::sot23_pads(6, 1.15, (1.2, 0.6)),
     ));
     v.push(device(
         "CH340C",
