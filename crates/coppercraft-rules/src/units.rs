@@ -40,7 +40,7 @@ impl std::fmt::Display for Length {
 /// Round a nanometre count to whole nanometres when it fits in an `i64`.
 pub fn checked_nm(nm: f64) -> Option<i64> {
     let r = nm.round();
-    (r.is_finite() && r >= i64::MIN as f64 && r < i64::MAX as f64).then(|| r as i64)
+    (r.is_finite() && r >= i64::MIN as f64 && r < i64::MAX as f64).then_some(r as i64)
 }
 
 /// Parse an Altium length (`10mil`, `0.254mm`, `0.1in`, `25um`, `3.5` = mil) into nanometres.
