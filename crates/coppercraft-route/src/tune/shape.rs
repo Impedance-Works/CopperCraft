@@ -253,10 +253,7 @@ impl Pattern {
             Corners::Square => 0.0,
             Corners::Rounded => {
                 let most = self.u / if saw { 4.0 } else { 2.0 };
-                let r = match self.keep {
-                    Some(r) => r.min(most).min(if saw { f64::MAX } else { h }),
-                    None => most.min(half) * bend.fit,
-                };
+                let r = self.keep.map_or(most.min(half), |r| r.min(most).min(if saw { f64::MAX } else { h })) * bend.fit;
                 r.max(self.least + self.d / 2.0).min(self.u / 2.0).round()
             }
             // At its largest the top of a bump is half of a regular octagon.
