@@ -219,6 +219,17 @@ fn two_labels_on_a_bus_short_it_in_altium_only() {
     assert!(w.len() == 1 && w[0].contains("sheet entry D[0..1] at") && w[0].contains("is on the bus names D[0..3] and D[2..3]") && w[0].contains("D0 and D2 are shorted together"), "{w:?}");
 }
 
+/// One end has two shorted pairs from two labels; saying the first does not hide the second.
+#[test]
+fn a_second_short_on_a_bus_end_is_still_said_when_the_first_is() {
+    let (n, w) = altium(vec![sheet("Top", &[Bus(&["D[0..3]", "D[2..3]"], &[], &["D[0..3]"])])]);
+    assert_eq!(n, NONE);
+    let w = shorted(&w);
+    assert_eq!(w.len(), 2, "{w:?}");
+    assert!(w.iter().any(|w| w.contains("D0 and D2 are shorted together")), "{w:?}");
+    assert!(w.iter().any(|w| w.contains("D1 and D3 are shorted together")), "{w:?}");
+}
+
 /// A port with a bus on each end is on both, whichever is on the left, and it is said that this
 /// joins their nets. Altium was not asked about this one.
 #[test]

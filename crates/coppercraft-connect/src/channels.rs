@@ -559,8 +559,8 @@ pub fn expand(project: &Project) -> Design<'_> {
                             }
                             c.unique_id = link(&node.path, item.id);
                         }
-                        // Each channel has its own pair.
-                        Kind::ParameterSet(p) => p.params.iter_mut().filter(|q| q.name.eq_ignore_ascii_case("DifferentialPair") && !q.value.is_empty()).for_each(|q| q.value.push_str(&node.suffix)),
+                        // Each channel has its own pair; Altium's `True` and `False` stay as they are.
+                        Kind::ParameterSet(p) => p.params.iter_mut().filter(|q| q.name.eq_ignore_ascii_case("DifferentialPair") && !q.value.is_empty() && !q.value.eq_ignore_ascii_case("true") && !q.value.eq_ignore_ascii_case("false")).for_each(|q| q.value.push_str(&node.suffix)),
                         _ => {}
                     }
                     items.push(copy);

@@ -1,7 +1,7 @@
 //! Board texts in a box whose justification or outline font has not been measured against Altium.
 
 use coppercraft_model::pcb::{Board, Kind, Layer, Text};
-use coppercraft_model::{Project, part_text::special};
+use coppercraft_model::{Project, part_text::special_boxed};
 use std::collections::BTreeMap;
 
 /// Whether `t`, with its values filled in, is a boxed text whose case was not measured: a
@@ -32,7 +32,7 @@ pub(crate) fn warning(project: &Project, bi: usize) -> Option<String> {
     let flip = b.flip();
     for c in &b.components {
         c.footprint.items.iter().for_each(|i| if let Kind::Text(t) = &i.kind {
-            check(Text { text: special(c, &t.text), ..t.clone() }, if c.placement.mirror { t.layer.other_side(flip) } else { t.layer });
+            check(Text { text: special_boxed(c, &t.text, t.text_box.is_some()), ..t.clone() }, if c.placement.mirror { t.layer.other_side(flip) } else { t.layer });
         });
     }
     let n: usize = found.values().sum();

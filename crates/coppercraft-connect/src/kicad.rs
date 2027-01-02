@@ -198,7 +198,7 @@ struct Compiler<'a> {
     unwired: Vec<usize>,
     sides: Vec<(usize, Point, usize, usize)>,
     loose: BTreeSet<(usize, Id)>,
-    warnings: Vec<String>,
+    warnings: Vec<(Option<usize>, String)>,
     aliases: Aliases<'a>,
     /// Of each compiled sheet.
     places: Vec<Place>,
@@ -303,7 +303,7 @@ impl<'a> Compiler<'a> {
     fn symbol(&mut self, project: &Project, d: &mut Drawn<'a>, si: usize, id: Id, ss: &'a SheetSymbol) {
         let child = child_sheet(project, ss).filter(|&c| c != si);
         if child.is_none() {
-            self.warnings.push(format!("sheet symbol {} on {}: no sheet to open (check its file name)", ss.name, project.sheets[si].name));
+            self.warnings.push((Some(si), format!("sheet symbol {} on {}: no sheet to open (check its file name)", ss.name, project.sheets[si].name)));
         }
         for (k, e) in ss.entries.iter().enumerate() {
             let n = self.uf.add();
@@ -380,7 +380,7 @@ impl<'a> Compiler<'a> {
         self.sides.extend(corner_on_side.into_iter().map(|(at, n, m)| (si, at, n, m)));
         for (at, pin) in &d.never {
             if contacts.wires.hit(*at) {
-                self.warnings.push(format!("pin {pin} is of the unconnected kind, so the wire to it joins nothing; take the wire away, or give the symbol's pin another type"));
+                self.warnings.push((Some(si), format!("pin {pin} is of the unconnected kind, so the wire to it joins nothing; take the wire away, or give the symbol's pin another type")));
             }
         }
         let buses = Lines::new(d.buses.iter().copied());
@@ -450,7 +450,7 @@ impl<'a> Compiler<'a> {
         ports.iter().for_each(|p| at.entry((p.sheet, p.name.as_str())).or_default().push(p));
         for e in &entries {
             let Some(below) = at.get(&(e.child, e.name.as_str())) else {
-                self.warnings.push(format!("sheet entry {} on {} has no port {} on sheet {}", e.name, project.sheets[e.sheet].name, e.name, project.sheets[e.child].name));
+                self.warnings.push((Some(e.sheet), format!("sheet entry {} on {} has no port {} on sheet {}", e.name, project.sheets[e.sheet].name, e.name, project.sheets[e.child].name)));
                 continue;
             };
             for p in below {
@@ -567,7 +567,7 @@ fn renamed(base: &str, taken: &mut HashMap<String, usize>) -> Option<String> {
 
 pub(crate) fn netlist_of(design: &channels::Design) -> Netlist {
     let project = &*design.project;
-    let mut c = Compiler { aliases: aliases(project), places: places(design), warnings: design.issues.iter().map(|i| i.message.clone()).collect(), ..Default::default() };
+    let mut c = Compiler { aliases: aliases(project), places: places(design), warnings: design.issues.iter().map(|i| (None, i.message.clone())).collect(), ..Default::default() };
     for (si, sheet) in project.sheets.iter().enumerate() {
         c.sheet(project, si, sheet);
     }
@@ -601,19 +601,21 @@ pub(crate) fn netlist_of(design: &channels::Design) -> Netlist {
         // Net names here are one whatever their capitals.
         let mut name = base.clone();
         if let Some(other) = renamed(&base, &mut taken) {
-            warnings.push(format!("two separate nets are named {base}, give or take capitals, so one is called {other}; rename one of them"));
-            about.insert(warnings[warnings.len() - 1].clone(), (NetIssue::Duplicate, other.clone()));
+            warnings.push((best.map(|n| n.sheet), format!("two separate nets are named {base}, give or take capitals, so one is called {other}; rename one of them")));
+            about.insert(warnings[warnings.len() - 1].1.clone(), (NetIssue::Duplicate, other.clone()));
             name = other;
         }
         if let Some(best) = best && let others = other_names(best, &g.names) && !others.is_empty() {
-            warnings.push(format!("net {name} also named {}", others.join(", ")));
-            about.insert(warnings[warnings.len() - 1].clone(), (NetIssue::Names, name.clone()));
+            warnings.push((Some(best.sheet), format!("net {name} also named {}", others.join(", "))));
+            about.insert(warnings[warnings.len() - 1].1.clone(), (NetIssue::Names, name.clone()));
         }
         root_name.insert(*root, name.clone());
         nets.push(Net { name, pins: g.pins.iter().map(|p| p.pin.clone()).collect::<BTreeSet<_>>().into_iter().collect() });
     }
     nets.sort_by(|a, b| a.name.cmp(&b.name));
-    joints::split_pins(&nets, &mut warnings, &mut about);
+    let mut split = vec![];
+    joints::split_pins(&nets, &mut split, &mut about);
+    warnings.extend(split.into_iter().map(|w| (None, w)));
 
     let mut params: BTreeMap<String, Vec<Param>> = BTreeMap::new();
     let (mut directives, mut bus_directives) = (BTreeMap::new(), BTreeMap::new());
@@ -626,11 +628,12 @@ pub(crate) fn netlist_of(design: &channels::Design) -> Netlist {
             nets.iter().for_each(|n| params.entry(n.clone()).or_default().extend(ps.iter().cloned()));
             bus_directives.insert((*si, *id), nets.into_iter().collect());
         } else if !on_blanket.contains(node) {
-            warnings.push(format!("a parameter set ({}) touches no net; put its tip on a wire", ps.iter().map(|p| format!("{}={}", p.name, p.value)).collect::<Vec<_>>().join(", ")));
+            warnings.push((Some(*si), format!("a parameter set ({}) touches no net; put its tip on a wire", ps.iter().map(|p| format!("{}={}", p.name, p.value)).collect::<Vec<_>>().join(", "))));
         }
     }
     let mut said = HashSet::new();
-    warnings.retain(|w| said.insert(w.clone()));
+    warnings.retain(|(si, w)| si.is_none_or(|si| said.insert((design.instances.get(si).map(|i| i.sheet), w.clone()))));
+    let warnings: Vec<String> = warnings.into_iter().map(|(_, w)| w).collect();
 
     let wire: HashMap<usize, Id> = items.iter().map(|i| (i.2, i.1)).collect();
     let mut unsure: Vec<Unsure> = sides.into_iter().filter(|s| uf.find(s.2) != uf.find(s.3)).map(|(sheet, at, a, b)| Unsure { sheet, at, corner: wire[&a], side: wire[&b] }).collect();

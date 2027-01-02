@@ -17,8 +17,8 @@
  A suffix no Gerber has is refused with the ones there are; one this board has nothing on gives a warning.
  An outjob's Gerber job file and fab notes list the files its Gerber and drill outputs write, and no others.
  Drill files carry the local date and time they were written. The fab readme and the fabrication drawing show
- the same drill table: one row per hole size (a slot as width x length), round or slot, plated or not (blind and
- buried via spans by their layers), count, and the total.
+ the same drill table: one row per hole size (a slot as width x length), round or slot, plated or not (a blind or
+ buried via shows its layers with the plating, like `Yes (L1-L2)`), count, and the total.
  `export.gerbers`, `export.ipc2581`, `export.kicad` and an export set's Gerber or IPC-2581 outputs are refused, writing nothing, while a
  polygon pour is out of date (something moved or was added near it since it was poured): the error names the pours, and
  `pcb.tools.polygon_pours.repour_modified {"board": 0}` (Tools > Polygon Pours > Repour Modified) fixes it and leaves the others as

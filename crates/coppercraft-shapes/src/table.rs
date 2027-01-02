@@ -9,16 +9,24 @@ use coppercraft_model::pcb::{Board, FabTable, Kind, StackKind, TableKind, Text};
 type DrillKey = (bool, Option<(u8, u8)>, Coord, Coord);
 
 fn drill_key(d: &Drill) -> DrillKey {
-    (d.plated, d.span, d.dia, slot_len(d))
+    (d.plated, d.span, d.dia, d.slot_len)
 }
 
 /// The hole sizes of `drills`, in drill table order, each with its holes.
 fn drill_groups(drills: &[Drill]) -> Vec<(DrillKey, Vec<&Drill>)> {
     // Plated first, then by size; slots after round holes of a size.
-    let mut keys: Vec<DrillKey> = drills.iter().map(drill_key).collect();
-    keys.sort_by_key(|&(plated, span, dia, len)| (!plated, span, dia, len));
-    keys.dedup();
-    keys.into_iter().map(|k| (k, drills.iter().filter(|d| drill_key(d) == k).collect())).collect()
+    let mut keyed: Vec<(DrillKey, &Drill)> = drills.iter().map(|d| (drill_key(d), d)).collect();
+    keyed.sort_by_key(|(k, _)| (!k.0, k.1, k.2, k.3));
+    let mut groups: Vec<(DrillKey, Vec<&Drill>)> = vec![];
+    for (key, drill) in keyed {
+        if groups.last().is_some_and(|(last, _)| *last == key) {
+            let last = groups.len() - 1;
+            groups[last].1.push(drill);
+        } else {
+            groups.push((key, vec![drill]));
+        }
+    }
+    groups
 }
 
 /// Each hole size's holes, in the order of [`drill_rows`].
@@ -26,17 +34,20 @@ pub fn drill_sizes(drills: &[Drill]) -> Vec<Vec<&Drill>> {
     drill_groups(drills).into_iter().map(|(_, g)| g).collect()
 }
 
-/// The drill table's rows: a header, one row per hole size (size, round or slot, plated or not,
-/// count), then the total. `drills` are the board's holes, the same ones the drill files list.
+/// The drill table's rows: a header, one row per hole size (size, round or slot, plated or not
+/// with the layers a blind or buried via joins, count), then the total. `drills` are the board's
+/// holes, the same ones the drill files list.
 pub fn drill_rows(drills: &[Drill]) -> Vec<Vec<String>> {
     let mm = |nm: Coord| format!("{:.2}", nm as f64 / 1e6);
     let mut rows = vec![vec!["Size (mm)".into(), "Shape".into(), "Plated".into(), "Count".into()]];
     for ((plated, span, dia, len), group) in drill_groups(drills) {
         let size = if len > 0 { format!("{} x {}", mm(dia), mm(len)) } else { mm(dia) };
-        rows.push(vec![size, if len > 0 { "Slot" } else { "Round" }.into(), match span {
-            Some(s) => crate::span_name(s),
-            None => if plated { "Yes" } else { "No" }.into(),
-        }, group.len().to_string()]);
+        let plated = if plated { "Yes" } else { "No" };
+        let layers = match span {
+            Some(s) => format!("{plated} ({})", crate::span_name(s)),
+            None => plated.into(),
+        };
+        rows.push(vec![size, if len > 0 { "Slot" } else { "Round" }.into(), layers, group.len().to_string()]);
     }
     rows.push(vec!["Total".into(), String::new(), String::new(), drills.len().to_string()]);
     rows
@@ -60,16 +71,11 @@ fn rows_from(board: &Board, kind: TableKind, drills: &[Drill]) -> (&'static str,
                 let dk = l.dielectric_constant.map(|d| format!("{d:.2}")).unwrap_or_default();
                 rows.push(vec![l.name.clone(), kind.into(), l.material.clone(), if l.thickness > 0 { format!("{:.4}", l.thickness as f64 / 1e6) } else { String::new() }, dk]);
             }
-            let total: Coord = board.stack.layers.iter().map(|l| l.thickness).sum();
+            let total = board.thickness();
             rows.push(vec!["Total".into(), String::new(), String::new(), format!("{:.4}", total as f64 / 1e6), String::new()]);
             ("LAYER STACK", rows)
         }
     }
-}
-
-/// A slot's overall length (0 for a round hole).
-fn slot_len(d: &Drill) -> Coord {
-    d.slot.map_or(0, |(a, b)| ((b - a).x as f64).hypot((b - a).y as f64).round() as Coord + d.dia)
 }
 
 /// The rows of `t` as text: the header first, then one row per hole size or stack layer, then the

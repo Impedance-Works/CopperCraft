@@ -42,7 +42,7 @@ impl Field for i64 {
 
 impl Field for f64 {
     fn parse(s: &str) -> Option<Self> {
-        s.trim().parse().ok()
+        s.split_whitespace().next()?.parse().ok()
     }
     fn emit(&self) -> String {
         let s = format!("{self:.6}");

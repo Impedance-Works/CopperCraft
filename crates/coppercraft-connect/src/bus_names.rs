@@ -1,6 +1,7 @@
 //! Bus ranges, repeated channels' bus members and messages' positions.
 
 use super::*;
+use coppercraft_model::geom::{Rect, RectGrid};
 
 /// The most nets of a bus that are listed. A wider range is a slip or a hostile file:
 /// `D[0..999999999]` would fill the memory.
@@ -62,11 +63,33 @@ pub(super) fn fan_bus(sheet: &coppercraft_model::sch::Sheet, at: Point, port: &s
     };
     // Everything joined end to end with the lines already in `net`.
     let flood = |lines: &[Vec<Point>], mut net: Vec<bool>| {
-        loop {
-            let more: Vec<usize> = (0..lines.len()).filter(|&i| !net[i] && (0..lines.len()).any(|j| net[j] && meet(&lines[i], &lines[j]))).collect();
-            if more.is_empty() { return net }
-            more.into_iter().for_each(|i| net[i] = true);
+        let grid = RectGrid::from_entries(10_160_000, lines.iter().enumerate().filter_map(|(i, line)| {
+            let first = line.first()?;
+            let mut rect = Rect::new(*first, *first);
+            line.iter().for_each(|p| rect.add(*p));
+            Some((i, rect.inflate(1)))
+        }).collect());
+        let mut adj = vec![vec![]; lines.len()];
+        for (i, line) in lines.iter().enumerate() {
+            for p in [line.first(), line.last()].into_iter().flatten() {
+                for j in grid.candidates_at(*p) {
+                    if j != i && meet(line, &lines[j]) {
+                        adj[i].push(j);
+                        adj[j].push(i);
+                    }
+                }
+            }
         }
+        let mut todo: Vec<usize> = (0..lines.len()).filter(|&i| net[i]).collect();
+        while let Some(j) = todo.pop() {
+            for &i in &adj[j] {
+                if !net[i] {
+                    net[i] = true;
+                    todo.push(i);
+                }
+            }
+        }
+        net
     };
     let (wires, buses) = (of(false), of(true));
     let mine = flood(&wires, wires.iter().map(|w| touch(at, w)).collect());

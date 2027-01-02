@@ -116,6 +116,30 @@ fn query_parse_and_eval() {
     assert_eq!(lenient.warnings.len(), 1);
 }
 
+#[test]
+fn built_in_net_and_component_classes_match_the_same_way_in_properties() {
+    let gnd = track("GND");
+    let part = Obj { comp: Some("U1"), ..Default::default() };
+    let loose = Obj::default();
+    for (q, on, off) in [
+        ("NetClass = 'All Nets'", true, false),
+        ("NetClass Like 'all*'", true, false),
+        ("NetClass >= 'All Nets'", true, false),
+        ("NetClass <> 'All Nets'", false, true),
+        ("InNetClass('All Nets')", true, false),
+    ] {
+        assert_eq!((m(q, &gnd), m(q, &loose)), (on, off), "{q}");
+    }
+    for (q, on, off) in [
+        ("ComponentClass = 'All Components'", true, false),
+        ("ComponentClass Like 'all*'", true, false),
+        ("ComponentClass <> 'All Components'", false, true),
+        ("InComponentClass('All Components')", true, false),
+    ] {
+        assert_eq!((m(q, &part), m(q, &loose)), (on, off), "{q}");
+    }
+}
+
 fn clearance(name: &str, prio: i64, s1: &str, s2: &str, gap: i64) -> Rule {
     let mut r = Rule::new(RuleKind::Clearance, name, prio);
     r.set_scope1(s1);
@@ -160,6 +184,18 @@ fn priority_resolution() {
     let set = RuleSet { rules: vec![w2, w1] };
     assert_eq!(applicable(&set.rules, &RuleKind::Width, &vcc, None).unwrap().name(), "PowerWidth");
     assert_eq!(applicable(&set.rules, &RuleKind::Width, &gnd, None).unwrap().name(), "Width");
+}
+
+#[test]
+fn board_wide_skips_clearance_rules_for_one_net_or_one_pair() {
+    let mut same = clearance("SameNetOnly", 1, "All", "All", 9);
+    same.set("NETSCOPE", "SameNetOnly");
+    let mut pair = clearance("Pairs", 2, "All", "All", 4);
+    pair.set("NETSCOPE", "SameDiffPairs");
+    let different = clearance("Different", 3, "All", "All", 6);
+    let rules = [same, pair, different];
+    assert_eq!(gap(board_wide(&rules, &RuleKind::Clearance)), Some(Length::mil(6)));
+    assert_eq!(gap(board_wide(&rules[..1], &RuleKind::Clearance)), None);
 }
 
 const SAMPLE: &str = "|SELECTION=FALSE|LAYER=UNKNOWN|LOCKED=FALSE|POLYGONOUTLINE=FALSE|USERROUTED=TRUE|UNIONINDEX=0|RULEKIND=Clearance|NETSCOPE=DifferentNets|LAYERKIND=SameLayer|SCOPE1EXPRESSION=InNetClass('Mains')|SCOPE2EXPRESSION=All|NAME=Mains Clearance|ENABLED=TRUE|PRIORITY=1|COMMENT=Creepage per IEC 62368|UNIQUEID=ABCDEFGH|DEFINEDBYLOGICALDOCUMENT=FALSE|GAP=78.74mil|GENERICCLEARANCE=78.74mil|OBJECTCLEARANCES=|FUTUREKEY=keep me\r\n\
@@ -349,7 +385,7 @@ fn every_connect_value_is_read_for_its_own_object() {
     }
     for (what, n) in all.into_iter().zip([20.0, 30.0, 40.0]) {
         let p = PolygonConnect::of(&polygon, what);
-        assert_eq!((p.style, p.conductor_width, p.entries, p.air_gap), (Some(ConnectStyle::Direct), mil(n), Some(2), mil(n + 1.0)), "{what:?}");
+        assert_eq!((p.style, p.conductor_width, p.entries, p.angle, p.air_gap), (Some(ConnectStyle::Direct), mil(n), Some(2), Some(45.0), mil(n + 1.0)), "{what:?}");
         // An SMD pad does not reach a plane.
         let n = if what == Joins::SmdPad { 20.0 } else { n };
         let p = PlaneConnect::of(&plane, what);
@@ -357,5 +393,5 @@ fn every_connect_value_is_read_for_its_own_object() {
     }
     polygon.remove("VIA.AIRGAPWIDTH");
     let p = PolygonConnect::of(&polygon, Joins::Via);
-    assert_eq!((p.conductor_width, p.air_gap), (mil(40.0), mil(11.0)));
+    assert_eq!((p.conductor_width, p.air_gap, p.angle), (mil(40.0), mil(11.0), Some(45.0)));
 }

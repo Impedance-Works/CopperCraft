@@ -82,6 +82,16 @@ fn bad_query_is_refused_with_its_position() {
     assert!(e.contains("kind"), "{e}");
 }
 
+#[test]
+fn a_length_outside_64_bit_nanometres_is_refused() {
+    let mut s = session();
+    for values in [json!({"GAP": "999999999999999mm"}), json!({"GAP": 1e30})] {
+        let e = s.run("rules.set", json!({"name": "Huge", "kind": "Clearance", "values": values})).unwrap_err().to_string();
+        assert!(e.contains("GAP"), "{values}: {e}");
+        assert!(s.project.boards[0].rules.iter().all(|r| r.name() != "Huge"), "a refused command changes nothing");
+    }
+}
+
 /// Whichever name a parallel segment rule's layer setting is given by, one is stored, so a later change counts.
 #[test]
 fn the_layer_setting_of_a_parallel_rule_is_stored_once() {
@@ -221,6 +231,26 @@ fn rul_import_then_drc() {
     let text = std::fs::read_to_string(dir.join("out.ccrules")).unwrap();
     assert_eq!(text.lines().next(), Some(r#"{"format":"ccrules 1"}"#));
     assert_eq!(text.lines().count(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_rul_export_refuses_values_its_lines_cannot_hold() {
+    let dir = scratch("rul-bars");
+    let mut s = session();
+    for (i, text) in ["a|b", "a\nb"].into_iter().enumerate() {
+        s.run("rules.set", json!({"name": "C", "kind": "Clearance", "comment": text, "values": {"GAP": "0.2mm"}})).unwrap();
+        let rul = dir.join(format!("c{i}.RUL"));
+        let e = s.run("rules.export", json!({"path": rul})).unwrap_err().to_string();
+        assert!(e.contains("C") && e.contains("COMMENT") && e.contains(".ccrules"), "{text:?}: {e}");
+        assert!(!rul.exists(), "nothing is half-written");
+        let cc = dir.join(format!("c{i}.ccrules"));
+        s.run("rules.export", json!({"path": cc})).unwrap();
+        let mut t = session();
+        t.run("rules.import", json!({"path": cc, "replace": true})).unwrap();
+        let rule = |s: &Session| s.project.boards[0].rules.iter().find(|r| r.name() == "C").cloned();
+        assert_eq!(rule(&t), rule(&s), "{text:?}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
