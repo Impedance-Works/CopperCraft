@@ -234,6 +234,12 @@ fn courtyard_shape(c: &Component) -> Option<Geo> {
     let Some(rings) = courtyard_rings(&c.footprint, &Layer::is_courtyard, ARC_TOLERANCE) else {
         return Some(Geo::polygon(vec![courtyard(c)?]));
     };
+    Some(courtyard_area(c, &rings))
+}
+
+/// Closed courtyard rings as one area in world coordinates: a ring inside another is a hole,
+/// outer rings shrink by 1 um and holes grow by 1 um, and overlapping rings merge.
+fn courtyard_area(c: &Component, rings: &[Vec<Point>]) -> Geo {
     let area: Vec<f64> = rings.iter().map(|r| coppercraft_geom::ring_area(r).abs()).collect();
     let holes: Vec<bool> = rings.iter().enumerate().map(|(i, r)| {
         let depth = rings.iter().enumerate().filter(|&(j, o)| j != i && area[j] > area[i] && r.iter().all(|p| coppercraft_geom::ring_contains(o, *p))).count();
@@ -242,7 +248,7 @@ fn courtyard_shape(c: &Component) -> Option<Geo> {
     let offset: Vec<Vec<Point>> = rings.iter().zip(&holes).map(|(r, &hole)| inset(r, hole)).collect();
     let merged = coppercraft_pour::fill_rings(&offset);
     let world = merged.into_iter().map(|r| r.into_iter().map(|p| c.placement.apply(p)).collect()).collect();
-    Some(Geo::polygon(world))
+    Geo::polygon(world)
 }
 
 /// A component's courtyard in world coordinates, shrunk by 1 um so touching courtyards do not
@@ -288,13 +294,17 @@ fn drawn_courtyards(c: &Component) -> Vec<(usize, Geo)> {
             match &i.kind {
                 pcb::Kind::Track { layer, a, b, .. } if *layer == on => edges.push(Edge::Line { a: *a, b: *b }),
                 pcb::Kind::Arc { layer, arc, .. } if *layer == on => edges.push(Edge::Arc { arc: *arc }),
-                pcb::Kind::Region { layer, polygon, .. } if *layer == on => rings.push(polygon.outline.clone()),
+                pcb::Kind::Region { layer, polygon, .. } if *layer == on => {
+                    if polygon.outline.len() >= 3 {
+                        rings.push(polygon.outline.clone());
+                    }
+                    rings.extend(polygon.holes.iter().filter(|h| h.len() >= 3).cloned());
+                }
                 _ => {}
             }
         }
         rings.extend(coppercraft_pour::loops(&edges, ARC_TOLERANCE));
-        let world = |ring: &Vec<Point>| inset(ring, false).into_iter().map(|p| c.placement.apply(p)).collect();
-        (!rings.is_empty()).then(|| (side ^ usize::from(c.placement.mirror), Geo::polygon(rings.iter().map(world).collect())))
+        (!rings.is_empty()).then(|| (side ^ usize::from(c.placement.mirror), courtyard_area(c, &rings)))
     }).collect()
 }
 
@@ -805,6 +815,30 @@ mod tests {
         assert_eq!(kinds(&b), vec![Kind::ComponentClearance]);
         b.components[1].placement.mirror = true;
         assert!(kinds(&b).is_empty(), "{:?}", check(&b));
+    }
+
+    #[test]
+    fn drawn_courtyards_merge_loops_and_keep_region_holes() {
+        let drawn = || {
+            let mut r = Rule::new(RuleKind::ComponentClearance, "Drawn", 1);
+            r.set("GAP", "0mm");
+            r.set("CHECKBODIES", "FALSE");
+            r
+        };
+        // Two overlapping loops are one area, not a hole where they overlap.
+        let mut overlap = tracks(&square(pt(mm(-0.5), 0), mm(1.0)), true);
+        overlap.extend(tracks(&square(pt(mm(0.5), 0), mm(1.0)), true));
+        let mut b = Board { components: vec![part("U1", pt(0, 0), overlap), part("U2", pt(0, 0), tracks(&square(pt(0, 0), mm(0.25)), true))].into_iter().map(Into::into).collect(), ..Default::default() };
+        b.rules.push(drawn());
+        assert_eq!(kinds(&b), vec![Kind::ComponentClearance], "overlapping loops: {:?}", check(&b));
+        // A region courtyard keeps its hole.
+        let polygon = coppercraft_geom::Polygon { outline: square(pt(0, 0), mm(3.0)), holes: vec![square(pt(0, 0), mm(1.0))] };
+        let region = |d: &str, at: Point| part(d, at, vec![Item { id: Id(9), origin: None, net: None, kind: pcb::Kind::Region { layer: Layer::COURTYARD, polygon: polygon.clone(), kind: RegionKind::Copper } }]);
+        let mut b = Board { components: vec![region("U1", pt(0, 0)), part("U2", pt(0, 0), small())].into_iter().map(Into::into).collect(), ..Default::default() };
+        b.rules.push(drawn());
+        assert!(kinds(&b).is_empty(), "in the hole: {:?}", check(&b));
+        b.components[1].placement.at = pt(mm(2.0), 0);
+        assert_eq!(kinds(&b), vec![Kind::ComponentClearance], "in the ring: {:?}", check(&b));
     }
 
     #[test]
