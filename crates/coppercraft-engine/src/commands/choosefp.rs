@@ -125,7 +125,7 @@ pub(super) fn same_pads(a: &pcb::Footprint, b: &pcb::Footprint) -> bool {
 /// What footprint `c` has when alternate part `alt` has another, or one of that name with other pads.
 pub(super) fn another_land(s: &Session, c: &sch::Component, alt: &Part) -> Option<String> {
     let named = c.footprints.first().map_or("", |f| f.trim());
-    if !named.is_empty() && !named.eq_ignore_ascii_case(&alt.footprint.name) {
+    if !named.is_empty() && !alt.has_footprint(named) {
         return Some(named.to_string());
     }
     land(s, c).filter(|p| !same_pads(&p.footprint, &alt.footprint)).map(|p| format!("the {} with other pads", p.footprint.name))
@@ -136,7 +136,7 @@ pub(super) fn another_land(s: &Session, c: &sch::Component, alt: &Part) -> Optio
 pub(super) fn land<'a>(s: &'a Session, c: &sch::Component) -> Option<&'a Part> {
     if chosen_id(c).is_some() { return chosen(s, c) }
     let named = c.footprints.first().map_or("", |f| f.trim());
-    s.library.get(&c.lib_ref).filter(|p| !p.symbol_only() && (named.is_empty() || p.footprint.name.eq_ignore_ascii_case(named)))
+    s.library.get(&c.lib_ref).filter(|p| !p.symbol_only() && (named.is_empty() || p.has_footprint(named)))
 }
 
 /// Has this placed component no footprint to put on a board? None was chosen for it, and its
@@ -148,15 +148,35 @@ pub(super) fn no_footprint(s: &Session, c: &sch::Component) -> bool {
     }
 }
 
+/// The generic whose choose-later part `c` was placed from, if it is one.
+pub(super) fn later_generic(c: &sch::Component) -> Option<&'static coppercraft_parts::generics::Generic> {
+    match coppercraft_parts::generics::of_part(&c.lib_ref) {
+        Some((g, None)) => Some(g),
+        _ => None,
+    }
+}
+
+/// What `c` lacks for the board, in words: its package and pinout for a choose-later part, else a footprint.
+pub(super) fn lacking(c: &sch::Component, name: &str) -> String {
+    match later_generic(c) {
+        Some(_) => format!("{name} has no package and pinout yet"),
+        None => format!("{name} has no footprint"),
+    }
+}
+
 /// How to give the library part `part`, and so what is placed from it, a footprint.
 pub(super) fn give_part_footprint(part: &str) -> String {
     format!("part.open {{\"part\": \"{part}\"}}, then part.footprint.use {{\"part\": \"{part}\", \"from\": a footprint or part from library.search}} (or part.footprint.generate, or draw one with part.pad.add), then part.save")
 }
 
-/// How to give placed component `c` a footprint: for its library part, or for it alone.
+/// How to give placed component `c` a footprint: for its library part, or for it alone. A
+/// choose-later generic part needs its package and pinout chosen first.
 pub(super) fn choose_footprint(s: &Session, c: &sch::Component) -> String {
     // A channel's part (R1.2) is chosen for by the name it is drawn with.
     let name = super::channels::drawn(&s.project, &c.designator);
+    if let Some(g) = later_generic(c) {
+        return format!("choose the package and pinout of {name} with sch.component.set_package {{\"designators\": [\"{name}\"], \"package\": ..., \"pinout\": ...}}; library.generics {{\"query\": \"{}\"}} lists them", g.name);
+    }
     let here = format!("sch.tools.footprint_manager.set {{\"designators\": [\"{}\"], \"footprint\": a footprint name}} (Tools > Footprint Manager) chooses one for {name} only", name);
     if s.library.get(&c.lib_ref).is_none() { return here }
     format!("{here}; for every {}: {}", c.lib_ref, give_part_footprint(&c.lib_ref))

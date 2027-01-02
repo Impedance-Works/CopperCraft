@@ -429,9 +429,11 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value, copy: bool) -> crate::R
             .map_err(|e| Error::Refused(format!("saved to {}, but copying the project's other files from {} stopped: {e}", path.display(), old_dir.display())))?;
         let old_file = current(s);
         let orders = old_file.as_deref().map(coppercraft_model::change_order::path_of);
-        let renamed: Vec<&Path> = [old_file.as_deref(), own_lib.as_deref(), orders.as_deref()].into_iter().flatten().collect();
+        let comments = old_file.as_deref().map(coppercraft_model::review::path_of);
+        let renamed: Vec<&Path> = [old_file.as_deref(), own_lib.as_deref(), orders.as_deref(), comments.as_deref()].into_iter().flatten().collect();
         left = left_behind(&old_dir, &new_dir, &carried, &renamed);
     }
+    let comments = super::review::saved(s, old.as_deref(), &path);
     let (repo, driver) = vcs::ensure_repo(&path)?;
     s.path = Some(path.clone());
     if let Some(models) = models {
@@ -449,6 +451,7 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value, copy: bool) -> crate::R
     let warnings: Vec<String> = not_saved(s, &path).into_iter().chain(kept)
         .chain(absent.iter().map(|n| format!("{n} was missing when the project was opened, so it is not in the project saved here, and Update PCB there takes its parts off the board. To bring it along, put its file back, open the old project and save it here again")))
         .chain(s.tell_clashes(true))
+        .chain(comments)
         .collect();
     left.truncate(LEFT_LISTED);
     let mut out = json!({"path": path, "copied": copied, "left_behind": left, "left_behind_count": count, "new_repository": repo, "warnings": warnings});
@@ -580,6 +583,32 @@ mod tests {
 
     fn files(dir: &std::path::Path) -> std::collections::BTreeMap<String, Vec<u8>> {
         std::fs::read_dir(dir).unwrap().flatten().filter(|e| e.path().is_file()).map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read(e.path()).unwrap())).collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_as_carries_comments_when_git_cannot_be_set_up() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("coppercraft-save-as-attributes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("b")).unwrap();
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
+        s.run("project.save", json!({"path": dir.join("a/one.ccprj")})).unwrap();
+        s.run("review.add", json!({"board": 0, "at": [0, 0], "text": "kept"})).unwrap();
+        let attrs = dir.join("b/.gitattributes");
+        std::fs::write(&attrs, "*.txt text\n").unwrap();
+        std::fs::set_permissions(&attrs, std::fs::Permissions::from_mode(0o444)).unwrap();
+        // Permissions do not stop root.
+        let protected = std::fs::OpenOptions::new().write(true).open(&attrs).is_err();
+        let result = s.run("project.save_as", json!({"path": dir.join("b/two.ccprj")}));
+        std::fs::set_permissions(&attrs, std::fs::Permissions::from_mode(0o644)).unwrap();
+        if protected {
+            let refusal = result.unwrap_err().to_string();
+            assert!(refusal.contains("git repository"), "{refusal}");
+            assert_eq!(coppercraft_model::review::load(&dir.join("b/two.ccprj")).unwrap().entries.len(), 1);
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// Two projects in one folder would share sheet and board files, so a save that would make

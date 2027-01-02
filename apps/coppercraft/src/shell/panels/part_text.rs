@@ -216,7 +216,7 @@ impl Shell {
         rows::header(ui, &title, &under, None);
         let fields = merged(all.iter().map(|t| t.fields(mm, alone)));
         let id = format!("part_text:{}", self.picked_labels().join(","));
-        let sets = Look { group: 0, id: &id, lists: &Lists::default(), mm, note: None }.sections(ui, &mut self.pn.cells, fields.iter());
+        let sets = Look { group: 0, id: &id, lists: &Lists::default(), mm, note: None, notes: &[] }.sections(ui, &mut self.pn.cells, fields.iter());
         for Set { prop, value, .. } in sets {
             let value = if matches!(&*prop, "x" | "y" | "size") { json!(with_unit(value.as_str().unwrap_or_default(), mm)) } else { value };
             let mut texts: Vec<Value> = all.iter().map(Shown::named).collect();

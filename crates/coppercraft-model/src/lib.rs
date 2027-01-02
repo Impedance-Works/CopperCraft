@@ -31,6 +31,7 @@ pub mod part_text;
 pub mod pcb;
 pub mod planning;
 pub mod progress;
+pub mod review;
 pub mod rooms;
 pub mod sch;
 pub mod sch_look;

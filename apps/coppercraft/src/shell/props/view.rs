@@ -72,6 +72,8 @@ pub(super) struct Key {
     selection: Vec<Sel>,
     /// The layer bar, whose names the rows use: a board still being opened has not filled it yet.
     layers: Vec<(coppercraft_model::pcb::Layer, &'static str)>,
+    /// The package picked while a pinout is still to choose.
+    pending: Option<String>,
 }
 
 #[derive(Default)]
@@ -92,6 +94,8 @@ pub struct View {
     pub points: Vec<(&'static str, Point)>,
     pub lists: Lists,
     pub note: Option<(&'static str, String)>,
+    /// Notes under more rows, such as what a generic part waits for.
+    pub notes: Vec<(&'static str, String)>,
     /// A few words below everything.
     pub foot: String,
     /// The help behind the closed Editing corners fold.
@@ -141,11 +145,15 @@ impl Shell {
         let (edits, project, mm, active) = (self.session.edits, self.session.project_replacement(), self.units_mm, self.active);
         let layers: Vec<_> = self.layers.iter().map(|l| (l.id, l.name)).collect();
         let old = self.pn.props.take();
-        let same = |k: &Key| k.edits == edits && k.project == project && k.mm == mm && k.active == active && k.selection == self.session.selection && k.layers == layers;
+        if old.as_ref().and_then(|v| v.key.as_ref()).is_some_and(|k| k.selection != self.session.selection) {
+            self.pn.generic_pick = None;
+        }
+        let pending = self.pn.generic_pick.clone();
+        let same = |k: &Key| k.edits == edits && k.project == project && k.mm == mm && k.active == active && k.selection == self.session.selection && k.layers == layers && k.pending == pending;
         if old.as_ref().is_some_and(|v| v.key.as_ref().is_some_and(same)) {
             return old;
         }
-        let key = Key { edits, project, mm, active, selection: self.session.selection.clone(), layers };
+        let key = Key { edits, project, mm, active, selection: self.session.selection.clone(), layers, pending };
         let mut v = match *key.selection.first()? {
             Sel::Sheet { .. } => self.sheet_view(&key.selection)?,
             s => self.board_view(s.board()?, &key.selection)?,
@@ -225,7 +233,7 @@ impl Shell {
         }
         let mut out = vec![];
         let cells: &mut Cells = &mut self.pn.cells;
-        let look = |group: usize| Look { group, id: &v.id, lists: &v.lists, mm: self.units_mm, note: v.note.as_ref() };
+        let look = |group: usize| Look { group, id: &v.id, lists: &v.lists, mm: self.units_mm, note: v.note.as_ref(), notes: &v.notes };
         if v.groups.len() == 1 || v.only.is_some() {
             let n = v.only.unwrap_or(0);
             out.extend(look(0).sections(ui, cells, v.groups[n].rows.iter()).into_iter().map(|s| (Some(n), s)));
@@ -438,6 +446,9 @@ impl Shell {
         }
         let items = v.items(group);
         let prop = set.prop.as_str();
+        if matches!(g.run, Run::Sheet) && super::super::panels::generic_props::picked(self, &items, set) {
+            return;
+        }
         let mut p = match (set.ed, value) {
             (Ed::Font(_), font) => font,
             (_, value) => match board::half(&v.points, prop, &value).filter(|_| matches!(g.run, Run::Items)) {

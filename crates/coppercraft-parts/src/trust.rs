@@ -70,6 +70,8 @@ const MODELS: &[(&str, &str)] = &[
 
 /// The KiCad stock 3D model (relative, no extension) for a footprint name, when there is a matching one.
 pub fn model_for(name: &str) -> Option<String> {
+    // The body is the same whichever manufacturer's pads are under it.
+    let name = if name.starts_with("SOT-23-") { name.split('_').next().unwrap_or(name) } else { name };
     if let Some((_, m)) = MODELS.iter().find(|(n, _)| *n == name) {
         return Some((*m).into());
     }
@@ -97,22 +99,13 @@ pub fn annotate(mut p: Part) -> Part {
     if let Some(m) = model_for(&p.footprint.name) {
         p.model3d = format!("{MODEL_DIR}/{}.3dshapes/{}.step", m.split_once('/').map_or("", |x| x.0), m.split_once('/').map_or("", |x| x.1));
     }
-    // SOT-23 footprints are worked from package drawing ranges and have not been compared with
-    // KiCad's library or with the datasheet the part names, so they claim no check.
-    let sot23 = p.footprint.name.strip_prefix("SOT-23-").and_then(|n| n.parse::<usize>().ok());
-    if let Some(pins) = sot23
-        && let Ok((_, mut record)) = crate::ipc::generate("sot23", &serde_json::json!({ "pins": pins }))
-    {
-        record["note"] = if pins == 3 {
-            "not compared with KiCad or this part's datasheet; the 0.40 mm minimum lead length (JEDEC TO-236) is unconfirmed, TI DBZ0003A gives 0.20"
-        } else {
-            "not compared with KiCad or this part's datasheet"
-        }
-        .into();
-        p.footprint_source = Some(record);
+    // Pads typed from a manufacturer's drawing: the package's, or (below) the part's own.
+    if let Some(source) = crate::packages::source(&p.footprint.name).filter(|_| p.checked_against.is_empty()) {
+        p.footprint_source.get_or_insert_with(|| serde_json::json!({"kind": "package_drawing", "document": source}));
+        p.checked_against = source.into();
     }
     // Footprints of everything else but the generic inductors were compared with KiCad's stock library.
-    if !p.id.starts_with("IND-") && sot23.is_none() && p.checked_against.is_empty() {
+    if !p.id.starts_with("IND-") && !p.footprint.name.starts_with("SOT-23-") && p.checked_against.is_empty() {
         p.checked_against = format!("KiCad 10 stock footprint library (pad positions and sizes), footprint {}", p.footprint.name);
         // Generic chip passives follow the IPC-7351B standard, not one manufacturer's part, so they are never Verified.
         if (p.id.starts_with("RES-") || p.id.starts_with("CAP-")) && p.footprint.name.contains("Metric") {
@@ -153,7 +146,7 @@ pub fn annotate(mut p: Part) -> Part {
         if p.datasheet.is_empty() {
             p.datasheet = land.datasheet.into();
         }
-        if p.datasheet_rev.is_empty() {
+        if p.datasheet_rev.is_empty() && p.datasheet == land.datasheet {
             p.datasheet_rev = land.rev.into();
         }
         if d.within(0.05) {

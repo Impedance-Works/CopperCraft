@@ -61,6 +61,24 @@ fn best<'a>(params: impl Iterator<Item = &'a Param>, field: &str) -> Option<(&'a
     params.filter(|p| given(&p.value)).filter_map(|p| order_field(&p.name).filter(|(f, s)| *f == field && *s != Source::Other).map(|(_, s)| (p, s))).min_by_key(|(_, s)| *s)
 }
 
+/// What a part says for an order field, as the BOM reads it: the field itself, else the best other
+/// name of it. A field that is there but empty was cleared, and says nothing.
+pub fn order_value<'a>(params: &'a [Param], field: &str) -> Option<&'a str> {
+    match param(params, field) {
+        Some(own) => given(own).then(|| own.trim()),
+        None => best(params.iter(), field).map(|(p, _)| p.value.trim()),
+    }
+}
+
+/// Make `field` say `value`. An empty value clears it, under its other names too.
+pub fn set_order(params: &mut Vec<Param>, field: &str, value: &str) {
+    if let Some(p) = params.iter_mut().find(|p| p.name.eq_ignore_ascii_case(field)) {
+        p.value = value.to_string();
+    } else if !value.is_empty() || order_value(params, field).is_some() {
+        params.push(Param { name: field.to_string(), value: value.to_string() });
+    }
+}
+
 /// Give a part each order field it has only under another name. One that is there but empty was
 /// cleared, and stays so.
 pub fn fill_order(params: &mut Vec<Param>) {
