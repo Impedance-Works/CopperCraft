@@ -172,7 +172,7 @@ impl InteractiveRoute {
         };
         let lp = self.ix.world.layer_pos(layer);
         let joint = |p: Point| -> bool {
-            let on_via = self.vias_at.get(&p).is_some_and(|v| v.iter().any(|&i| self.board.items[i].net == net));
+            let on_via = lp.is_some_and(|l| self.vias_at.get(&p).is_some_and(|v| v.iter().any(|&i| self.board.items[i].net == net && matches!(&self.board.items[i].kind, pcb::Kind::Via(via) if self.via_span(via).contains(&l)))));
             let on_pad = lp.is_some_and(|l| self.pad_at(l, p, net));
             on_via || on_pad
         };

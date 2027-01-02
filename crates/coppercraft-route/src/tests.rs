@@ -173,6 +173,19 @@ fn a_shoved_via_leaves_tracks_on_layers_it_does_not_reach() {
     assert!(!prop.moved.iter().any(|m| matches!(m, Moved::Line { ids, .. } if ids.contains(&below))), "the track below followed the blind via: {:?}", prop.moved);
 }
 
+/// A blind via does not split a track line on a layer it does not reach.
+#[test]
+fn a_blind_via_does_not_split_a_line_on_another_layer() {
+    let mut b = planes(board(), false);
+    via_between(&mut b, 1, p(15.0, 10.3), Layer::Copper(0), Layer::Copper(1));
+    let ids = track_on(&mut b, 1, Layer::Copper(3), &[p(10.0, 10.3), p(15.0, 10.3), p(20.0, 10.3)]);
+    let (i, j) = (b.items.iter().position(|it| it.id == ids[0]).unwrap(), b.items.iter().position(|it| it.id == ids[1]).unwrap());
+    let r = InteractiveRoute::start(&b, Start::Point(p(5.0, 10.0)), Some(Layer::Copper(3)), Options::default()).expect("start");
+    let (items, pts) = r.line(i);
+    assert_eq!(items, vec![i, j]);
+    assert_eq!(pts, vec![p(10.0, 10.3), p(15.0, 10.3), p(20.0, 10.3)]);
+}
+
 /// A via pushed aside does not land on a hole of its own net, whose copper it may touch.
 #[test]
 fn a_shoved_via_keeps_clear_of_a_hole_of_its_own_net() {
