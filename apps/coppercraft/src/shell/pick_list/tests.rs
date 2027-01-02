@@ -206,7 +206,7 @@ fn a_via_on_a_track_offers_both() {
 }
 
 #[test]
-fn a_region_is_offered_last_and_a_box_can_start_inside_it() {
+fn a_region_is_not_offered_where_covered_and_a_box_can_start_inside_it() {
     let mut b = Bench::new();
     for (id, kind, layer, half) in [(9001, pcb::RegionKind::Copper, Layer::Copper(0), 6_000_000), (9002, pcb::RegionKind::KeepOut, Layer::KeepOut, 5_000_000)] {
         let outline = [(-1, -1), (1, -1), (1, 1), (-1, 1)].map(|(x, y)| VIA + pt(x * half, y * half)).to_vec();
@@ -220,9 +220,8 @@ fn a_region_is_offered_last_and_a_box_can_start_inside_it() {
     b.click(VIA);
     assert_eq!(b.selected(), [b.via], "what lies on a region is taken first");
     let l = b.r.s.opts.pick_list.as_ref().unwrap();
-    assert_eq!(l.rows[2..].iter().map(|r| r.sel).collect::<Vec<_>>(), [keepout], "the copper hidden behind the via is not offered");
-    let words: Vec<_> = l.rows[2..].iter().map(|r| (r.title.as_str(), r.detail.as_str(), r.picture.is_empty())).collect();
-    assert_eq!(words, [("Keepout", "Keep-Out Layer", false)]);
+    assert!(l.rows.iter().all(|r| r.sel != keepout && r.sel != copper), "both are painted over here, so neither is offered");
+    assert_eq!(l.rows.len(), 2);
     // On its own it is picked by a click, moved by its edge, and gives a box from inside.
     b.r.press(Key::Escape);
     let inside = VIA + pt(0, 5_500_000);
@@ -287,12 +286,20 @@ fn a_pad_with_a_text_or_a_track_on_it_opens_at_once_with_everything() {
     assert_eq!((b.selected(), b.list()), (&[pad][..], Some(vec![pad, b.text, b.part])));
 
     let (mut b, pad, _, at) = pad_over_a_pour();
-    let made = b.r.s.session.run("pcb.place.line", json!({"board": b.board, "layer": 1, "points": [[at.x, at.y - 3_000_000], [at.x, at.y + 3_000_000]], "width": "0.25mm"})).unwrap();
+    let made = b.r.s.session.run("pcb.place.line", json!({"board": b.board, "layer": 0, "points": [[at.x, at.y - 3_000_000], [at.x, at.y + 3_000_000]], "width": "0.25mm"})).unwrap();
     let track = Sel::Board { board: b.board, id: made["ids"][0].as_u64().unwrap() };
     b.r.s.session.run("edit.select", json!({"items": []})).unwrap();
     b.settle();
     b.click(at);
-    assert_eq!((b.selected(), b.list()), (&[pad][..], Some(vec![pad, b.part, track])));
+    assert_eq!((b.selected(), b.list()), (&[pad][..], Some(vec![pad, track, b.part])));
+
+    // A track of the other side under the pad is not seen there, so there is nothing to choose.
+    let (mut b, pad, _, at) = pad_over_a_pour();
+    b.r.s.session.run("pcb.place.line", json!({"board": b.board, "layer": 1, "points": [[at.x, at.y - 3_000_000], [at.x, at.y + 3_000_000]], "width": "0.25mm"})).unwrap();
+    b.r.s.session.run("edit.select", json!({"items": []})).unwrap();
+    b.settle();
+    b.click(at);
+    assert_eq!((b.selected(), b.list()), (&[pad][..], None));
 }
 
 /// Pours of other layers behind a track or another pour are not offered, however often one clicks;
