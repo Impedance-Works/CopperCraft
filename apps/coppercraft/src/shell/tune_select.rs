@@ -215,7 +215,7 @@ mod tests {
         properties_frame(&ctx, &mut s, vec![]);
         assert_eq!(settings(&s).style, TuningStyle::Sawtooth, "{:?}", s.messages.last());
         assert_eq!(whole(&s).0, whole(&s).1, "every new bump is highlighted");
-        for y in ["1.5mm", "-1.5mm"] {
+        for y in ["0.7mm", "-0.7mm"] {
             s.session.run("pcb.place.line", serde_json::json!({"board": 0, "layer": 0, "points": [["0.5mm", y], ["19.5mm", y]], "width": "0.2mm", "net": "B"})).unwrap();
         }
         click_properties(&ctx, &mut s, "Trombone");
@@ -229,7 +229,7 @@ mod tests {
         let ctx = egui::Context::default();
         let (mut s, id) = shell("26mm", None);
         let member = s.session.project.boards[0].tuning(Id(id)).unwrap().lanes[0].members[1];
-        for y in ["1.5mm", "-1.5mm"] {
+        for y in ["0.7mm", "-0.7mm"] {
             s.session.run("pcb.place.line", serde_json::json!({"board": 0, "layer": 0, "points": [["0.5mm", y], ["19.5mm", y]], "width": "0.2mm", "net": "B"})).unwrap();
         }
         s.session.run("edit.select", serde_json::json!({"items": [coppercraft_engine::Sel::Board { board: 0, id: member.0 }]})).unwrap();
