@@ -19,8 +19,10 @@
  STEP: `export.step {"board": 0}` writes the assembled board as one STEP file (AP214, mm, Z up, bottom face at z = 0): the
  laminate with its holes and slots plus a coloured solid per fitted component, named by designator, for
  checking fit in a mechanical CAD tool. A part with a STEP model (embedded in the project, or a KiCad stock model
- for a standard chip footprint) is placed from it, as a mesh of planar faces; other parts are built from the
- footprint, and `warnings` counts them. Files with models run to megabytes. Optional `path` (a .step file or folder) and `variant`; default
+for a standard chip footprint) keeps that file's own geometry and colours, written once per model and placed
+for each part; other parts are built from the footprint, and `warnings` counts them. A model that can't be
+copied (one the part stretches, say) is written as triangles, which makes a much bigger file: the result's
+`models` is `{"original": n, "triangles": m}` and `warnings` names the parts and why. Optional `path` (a .step file or folder) and `variant`; default
  `Project Outputs/<project>-3D.step`. Export sets have it as kind `step`, in the Export group.
  One output at a time (the app's File > Fabrication Outputs, Assembly Outputs and Export buttons), each with the
  Export Set's own generator and an optional `dir` (relative to the project; default `Project Outputs`), returning

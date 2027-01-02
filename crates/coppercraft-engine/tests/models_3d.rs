@@ -315,3 +315,38 @@ fn a_further_model_is_attached_sized_and_moved_with_the_origin() {
     assert!(miss(&at, &KICAD[0]) < 0.01 && miss(&at, &KICAD[6]) < 0.01, "{} and {} mm", miss(&at, &KICAD[0]), miss(&at, &KICAD[6]));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The STEP file holds the model's own solid, once, placed for each use of it.
+#[test]
+fn the_step_file_keeps_the_models_own_geometry() {
+    let dir = folder("own");
+    for pair_of in [[1, 4], [3, 2], [7, 7], [9, 9], [11, 11]] {
+        let [a, b] = pair_of.map(|i| &KICAD[i]);
+        let (mut s, _) = placed(&dir, &pair(&dir, a, b), a.0, a.1);
+        let r = s.run("export.step", json!({"path": dir.join("own.step")})).unwrap();
+        assert_eq!(r["models"], json!({"original": 1, "triangles": 0}), "{r}");
+        let text = std::fs::read_to_string(dir.join("own.step")).unwrap();
+        // The board's solid and the box, which both models name.
+        assert_eq!(text.matches("MANIFOLD_SOLID_BREP(").count(), 2, "{pair_of:?}");
+        assert_eq!(text.matches("MAPPED_ITEM('U1'").count(), 2, "{pair_of:?}");
+        let step = coppercraft_models::mesh_of_step(text.as_bytes()).unwrap();
+        let at: Vec<Vec3> = step.positions.iter().map(|v| {
+            let face = if a.0 { -COPPER } else { coppercraft_3d::build(&s.project.boards[0], &StepModels::new(&s.project)).thickness + COPPER };
+            Vec3::new(v.x - 30.0, v.y - 30.0, v.z - face)
+        }).collect();
+        assert!(miss(&at, a) < 0.01 && miss(&at, b) < 0.01, "{pair_of:?}: {} and {} mm", miss(&at, a), miss(&at, b));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A model that can't be copied as it is goes in as triangles, and the result says so.
+#[test]
+fn a_stretched_model_is_written_as_triangles_and_said() {
+    let dir = folder("stretch");
+    let (a, b) = (&KICAD[4], &KICAD[6]);
+    let (mut s, _) = placed(&dir, &pair(&dir, a, b), false, 0.0);
+    let r = s.run("export.step", json!({"path": dir.join("b.step")})).unwrap();
+    assert_eq!(r["models"], json!({"original": 0, "triangles": 1}), "{r}");
+    assert!(warned(&r, &["U1", "triangles", "stretches"]), "{r}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

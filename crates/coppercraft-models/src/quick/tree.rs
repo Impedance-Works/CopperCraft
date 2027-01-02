@@ -39,7 +39,7 @@ fn not_surface(name: &str) -> bool {
     )
 }
 
-type Found = Vec<(u32, Units, Vec<Frame>)>;
+pub type Found = Vec<(u32, Units, Vec<Frame>)>;
 
 impl<'f, 'a> Tree<'f, 'a> {
     pub fn new(file: &'f File<'a>) -> Self {
@@ -171,8 +171,20 @@ impl<'f, 'a> Tree<'f, 'a> {
         None
     }
 
+    /// An item's own colour, packed.
+    pub fn colour_of(&self, id: u32) -> Option<u32> {
+        self.colours.get(&id).copied()
+    }
+
     /// Every visible solid, meshed once, and its places.
     pub fn solids(&self) -> Read<Vec<(Solid, Vec<Frame>)>> {
+        self.found()?.into_iter().map(|(item, units, places)| {
+            Ok((Shape { file: self.file, units }.solid(item, |i| self.colour_of(i))?, places))
+        }).collect()
+    }
+
+    /// Every visible solid, its units and its places.
+    pub fn found(&self) -> Read<Found> {
         let mut found: Found = vec![];
         let mut met = HashSet::new();
         let parts: HashSet<u32> = self.children.values().flatten().map(|c| c.1).collect();
@@ -187,9 +199,7 @@ impl<'f, 'a> Tree<'f, 'a> {
         if self.solids.iter().any(|s| !met.contains(s)) {
             return Err("a solid outside the products");
         }
-        found.into_iter().map(|(item, units, places)| {
-            Ok((Shape { file: self.file, units }.solid(item, |i| self.colours.get(&i).copied())?, places))
-        }).collect()
+        Ok(found)
     }
 
     fn product(&self, p: u32, at: &Frame, depth: usize, found: &mut Found, met: &mut HashSet<u32>) -> Read<()> {

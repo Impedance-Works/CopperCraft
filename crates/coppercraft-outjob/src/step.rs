@@ -2,8 +2,10 @@
 //! holes and slots, and every fitted component's body, each a solid of planar faces (`MANIFOLD_SOLID_BREP`)
 //! in colour. Millimetres, Z up, the board's bottom face at z = 0, as in the 3D view.
 //!
-//! Component bodies come from coppercraft-3d, so they match the 3D view: a part whose 3D model the caller
-//! can tessellate (`write_with`) is placed from it; the others are built from the footprint.
+//! Component bodies come from coppercraft-3d, so they match the 3D view. A part whose 3D model is a STEP
+//! file keeps that file's own geometry ([`original`]); the others are written from their meshes.
+
+mod original;
 
 use coppercraft_3d::{Material, Models, Source, What};
 use coppercraft_model::Project;
@@ -431,6 +433,9 @@ fn find_twins(pieces: &[coppercraft_3d::Piece], bodies: &[coppercraft_3d::BodyIn
     let mut firsts: Vec<usize> = vec![];
     let mut placed: HashMap<usize, (usize, [V; 3])> = HashMap::new();
     for i in 0..bodies.len() {
+        if at[i].is_empty() {
+            continue;
+        }
         let kind = board.components.get(i).map(|c| c.footprint.name.as_str());
         let same = |r: usize| kind.is_some() && board.components.get(r).map(|c| c.footprint.name.as_str()) == kind && shape[r] == shape[i];
         let pts = firsts.iter().any(|&r| same(r)).then(|| points_of(i));
@@ -498,6 +503,9 @@ fn colours(d: &mut Data<'_>, solids: &[(usize, (u8, u8, u8), bool)]) -> Vec<usiz
 pub struct Written {
     pub bytes: u64,
     pub solids: usize,
+    /// Parts whose 3D model is written as its own STEP geometry, and as triangles.
+    pub original: usize,
+    pub triangles: usize,
 }
 
 /// Why [`write_to`] stopped.
@@ -517,10 +525,11 @@ impl std::fmt::Display for Failed {
     }
 }
 
-/// Write the assembled board `bi` as a STEP file into `out`, entity by entity: a big board's file is
-/// several gigabytes and is never held in memory. `variant` decides which parts are fitted. A part
-/// whose 3D model `models` can tessellate is placed from it, the others are built from their
-/// footprints. Give a buffered writer. On an error what `out` holds is not a whole file.
+/// Write the assembled board `bi` as a STEP file into `out`, entity by entity, so the file is
+/// never held in memory. `variant` decides which parts are fitted. A part whose 3D model `models`
+/// can read is placed from it, with the model's own STEP geometry where that can be copied and as
+/// triangles where not (said in `warnings`); the others are built from their footprints. Give a
+/// buffered writer. On an error what `out` holds is not a whole file.
 pub fn write_to(project: &Project, bi: usize, variant: Option<&str>, when: &str, warnings: &mut Vec<String>, models: &dyn Models, out: &mut dyn Write) -> Result<Written, Failed> {
     let refused = |why: &str| Failed::Refused(why.to_string());
     let mut board = project.boards.get(bi).map(|x| &**x).ok_or_else(|| Failed::Refused(format!("no board {bi}")))?.clone();
@@ -533,9 +542,11 @@ pub fn write_to(project: &Project, bi: usize, variant: Option<&str>, when: &str,
     if board.outline.is_empty() {
         return Err(refused("the board has no outline, so there is no board body to export (draw a board shape first)"));
     }
-    let coppercraft_3d::Board3d { mut pieces, bodies, .. } = coppercraft_3d::build(&board, models);
+    let coppercraft_3d::Board3d { mut pieces, bodies, thickness, .. } = coppercraft_3d::build(&board, models);
     // Only the laminate and the part bodies are written: let the copper, mask and silk go.
     pieces.retain(|p| !matches!(p.what, What::Board(m) if m != Material::Core));
+    let originals = original::Originals::find(project, &board, &bodies, thickness, models);
+    pieces.retain(|p| !matches!(p.what, What::Body(i) if originals.parts.contains(&i)));
 
     let name = if project.name.is_empty() { board.name.as_str() } else { project.name.as_str() };
     let mut d = Data { out, n: 0, shared: HashMap::new(), hashers: Default::default(), bytes: 0, solids: 0, failed: None };
@@ -548,7 +559,6 @@ pub fn write_to(project: &Project, bi: usize, variant: Option<&str>, when: &str,
     let mut solids: Vec<(usize, (u8, u8, u8), bool)> = vec![];
     let mut source: HashMap<usize, Vec<usize>> = HashMap::new();
     let mut board_body = false;
-    let mut generated = 0;
     for p in pieces {
         let name = match p.what {
             // The laminate carries the holes and slots; the mask, copper and silk are
@@ -573,11 +583,8 @@ pub fn write_to(project: &Project, bi: usize, variant: Option<&str>, when: &str,
             }
         }
     }
-    for i in &bodies {
-        if matches!(i.source, Source::Generated { .. }) {
-            generated += 1;
-        }
-    }
+    let generated = bodies.iter().filter(|i| matches!(i.source, Source::Generated { .. })).count();
+    let triangles = bodies.iter().enumerate().filter(|(i, b)| matches!(b.source, Source::Model(_)) && !originals.parts.contains(i)).count();
     if !board_body {
         return Err(refused("the board outline encloses no area, so there is no board body to export"));
     }
@@ -588,7 +595,7 @@ pub fn write_to(project: &Project, bi: usize, variant: Option<&str>, when: &str,
         warnings.push(format!("{} (footprint {}): {} of its 3D models could not be read and are left out; set the folder variable its path names, or attach a STEP file to the part (part.model.set)", i.designator, c.footprint.name, i.unread));
     }
 
-    let styled = colours(&mut d, &solids);
+    warnings.extend(originals.warnings());
 
     // The product and the representation that holds every solid.
     let app = d.add("APPLICATION_CONTEXT('automotive design')");
@@ -611,6 +618,7 @@ pub fn write_to(project: &Project, bi: usize, variant: Option<&str>, when: &str,
     let axis = d.add(&format!("AXIS2_PLACEMENT_3D('',#{origin},#{z},#{x})"));
     let mut items = vec![axis];
     items.extend(solids.iter().filter(|s| s.2).map(|s| s.0));
+    items.extend(originals.write(&mut d, &bodies, axis, &mut solids));
     let mut refs_first: Vec<&usize> = source.keys().collect();
     refs_first.sort();
     for r in refs_first {
@@ -631,6 +639,7 @@ pub fn write_to(project: &Project, bi: usize, variant: Option<&str>, when: &str,
             items.push(d.add(&format!("MAPPED_ITEM('{}',#{map},#{at})", text(&bodies[i].designator))));
         }
     }
+    let styled = colours(&mut d, &solids);
     let rep = d.add(&format!("ADVANCED_BREP_SHAPE_REPRESENTATION('',({}),#{ctx})", refs(&items)));
     d.add(&format!("SHAPE_DEFINITION_REPRESENTATION(#{pds},#{rep})"));
     d.add(&format!("MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',({}),#{ctx})", refs(&styled)));
@@ -641,6 +650,6 @@ pub fn write_to(project: &Project, bi: usize, variant: Option<&str>, when: &str,
     }
     match d.failed {
         Some(e) => Err(Failed::Write(e)),
-        None => Ok(Written { bytes: d.bytes, solids: d.solids }),
+        None => Ok(Written { bytes: d.bytes, solids: d.solids, original: originals.parts.len(), triangles }),
     }
 }
