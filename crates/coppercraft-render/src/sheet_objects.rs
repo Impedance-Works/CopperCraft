@@ -52,8 +52,18 @@ pub(super) fn component(v: &mut View, c: &sch::Component, labels: (sch::LabelPla
     }
 }
 
+/// A line through `pts` in `color`, with filled arrow heads at the ends asked for.
+fn arrow_line(v: &mut View, pts: &[Point], width: Coord, size: u8, (start, end): (bool, bool), color: u32) {
+    let w = v.len(width).max(v.px(1.0));
+    v.polyline(pts, w, color, 255, false);
+    let ink = v.tint.color.unwrap_or(color);
+    for head in look::line_arrows(pts, width, size, start, end) {
+        v.fill_plain(&[&head], ink, 255);
+    }
+}
+
 fn shape(v: &mut View, s: &sch::Shape, f: &dyn Fn(Point) -> Point) {
-    let w = |v: &View, width: Coord| v.len(width.max(THIN)).max(v.px(1.0));
+    let w = |v: &View, width: Coord| v.len(width).max(v.px(1.0));
     match s {
         sch::Shape::Line { a, b, width } => {
             let w = w(v, *width);
@@ -63,6 +73,10 @@ fn shape(v: &mut View, s: &sch::Shape, f: &dyn Fn(Point) -> Point) {
             let pts: Vec<Point> = points.iter().map(|q| f(*q)).collect();
             let w = w(v, *width);
             v.polyline(&pts, w, SYMBOL_LINE, 255, false);
+        }
+        sch::Shape::ArrowLine { points, width, start_arrow, end_arrow, head_size } => {
+            let pts: Vec<Point> = points.iter().map(|q| f(*q)).collect();
+            arrow_line(v, &pts, *width, *head_size, (*start_arrow, *end_arrow), SYMBOL_LINE);
         }
         sch::Shape::Bezier { points, width } => {
             let pts: Vec<Point> = sch::bezier(points).into_iter().map(f).collect();
@@ -107,7 +121,7 @@ fn shape(v: &mut View, s: &sch::Shape, f: &dyn Fn(Point) -> Point) {
 /// A drawing shape on a sheet: outlines in blue, closed shapes filled pale when `filled`, or in
 /// the item's fill colour when its style sets one (a symbol's shapes use the body colours instead).
 pub(super) fn sheet_shape(v: &mut View, s: &sch::Shape, scopes: &[&[coppercraft_model::Param]]) {
-    let w = |v: &View, width: Coord| v.len(width.max(THIN)).max(v.px(1.0));
+    let w = |v: &View, width: Coord| v.len(width).max(v.px(1.0));
     let (ring, width, filled): (Vec<Point>, Coord, bool) = match s {
         sch::Shape::Rect { a, b, width, filled } => (vec![*a, pt(b.x, a.y), *b, pt(a.x, b.y)], *width, *filled),
         sch::Shape::RoundRect { a, b, radius, width, filled } => (sch::round_rect(*a, *b, *radius), *width, *filled),
@@ -115,6 +129,7 @@ pub(super) fn sheet_shape(v: &mut View, s: &sch::Shape, scopes: &[&[coppercraft_
         sch::Shape::Ellipse { centre, radius, width, filled } => (ellipse(*centre, *radius), *width, *filled),
         sch::Shape::Line { a, b, width } => return v.polyline(&[*a, *b], w(v, *width), DRAWING, 255, false),
         sch::Shape::Polyline { points, width } => return v.polyline(points, w(v, *width), DRAWING, 255, false),
+        sch::Shape::ArrowLine { points, width, start_arrow, end_arrow, head_size } => return arrow_line(v, points, *width, *head_size, (*start_arrow, *end_arrow), DRAWING),
         sch::Shape::Bezier { points, width } => return v.polyline(&sch::bezier(points), w(v, *width), DRAWING, 255, false),
         sch::Shape::Arc { arc, width } => return v.polyline(&arc.flatten(25_400), w(v, *width), DRAWING, 255, false),
         sch::Shape::Text(t) => return v.text_in(&t.font, &coppercraft_model::params::special(&t.text, scopes), t.at, look::text_height(t.size), t.angle, sch::justify_anchor(t.justify), v.len(THIN).max(v.px(1.0)), DESIGNATOR),

@@ -132,6 +132,7 @@ fn clean_symbol(s: &Symbol) -> Symbol {
         match s {
             S::Line { a, b, width } => S::Line { a: *a, b: *b, width: *width },
             S::Polyline { points, width } => S::Polyline { points: points.clone(), width: *width },
+            S::ArrowLine { points, width, start_arrow, end_arrow, head_size } => S::ArrowLine { points: points.clone(), width: *width, start_arrow: *start_arrow, end_arrow: *end_arrow, head_size: *head_size },
             S::Polygon { points, width, filled } => S::Polygon { points: points.clone(), width: *width, filled: *filled },
             S::Rect { a, b, width, filled } => S::Rect { a: *a, b: *b, width: *width, filled: *filled },
             S::RoundRect { a, b, radius, width, filled } => S::RoundRect { a: *a, b: *b, radius: *radius, width: *width, filled: *filled },
@@ -180,8 +181,8 @@ fn clean_kind(k: &pcb::Kind) -> Option<pcb::Kind> {
         }
         K::Fill { layer, a, b, angle } => K::Fill { layer: *layer, a: *a, b: *b, angle: *angle },
         K::Region { layer, polygon, kind } => K::Region { layer: *layer, polygon: polygon.clone(), kind: *kind },
-        K::Text(pcb::Text { layer, at, text, height, width, stroke, angle, mirror, font, text_box }) => {
-            K::Text(pcb::Text { layer: *layer, at: *at, text: text.clone(), height: *height, width: *width, stroke: *stroke, angle: *angle, mirror: *mirror, font: clean_font(font), text_box: *text_box })
+        K::Text(pcb::Text { layer, at, text, height, width, stroke, angle, mirror, font, text_box, on_baseline }) => {
+            K::Text(pcb::Text { layer: *layer, at: *at, text: text.clone(), height: *height, width: *width, stroke: *stroke, angle: *angle, mirror: *mirror, font: clean_font(font), text_box: *text_box, on_baseline: *on_baseline })
         }
         // They belong to a board: a pour has a net and a fill, a dimension a text of its own.
         K::Pour(_) | K::Dimension(_) => return None,

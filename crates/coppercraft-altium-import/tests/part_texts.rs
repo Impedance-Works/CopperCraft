@@ -24,7 +24,7 @@ fn part(designator: &str, shown: bool) -> Component {
     c.footprint.items.push(Item { id: Id(100), origin: None, net: None, kind: mark });
     c.footprint.bodies.push(Body { height: 1_000_000, ..Body::for_model(square, None) });
     if shown {
-        let text = Text { layer: Layer::TopOverlay, at: pt(0, 0), text: ".Designator".into(), height: 1_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+        let text = Text { layer: Layer::TopOverlay, at: pt(0, 0), text: ".Designator".into(), height: 1_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None, on_baseline: false };
         c.footprint.items.push(Item { id: Id(101), origin: None, net: None, kind: Kind::Text(text) });
     }
     c

@@ -127,6 +127,13 @@ impl<'a> File<'a> {
         self.at.get(id as usize).filter(|s| **s != 0).map(|s| *s as usize)
     }
 
+    /// An entity's right side as the file writes it, without its `;`.
+    pub fn raw(&self, id: u32) -> Option<&'a str> {
+        let start = self.start(id)?;
+        let past = end(self.text.as_bytes(), start)?;
+        self.text.get(start..past - 1)
+    }
+
     /// The type name of a plain entity, without reading its arguments; empty for a complex one.
     pub fn name(&self, id: u32) -> &'a str {
         self.start(id).map_or("", |s| word(self.text, s).0)

@@ -487,6 +487,30 @@ pub fn outlines_sized(text: &str, family: &str, bold: bool, italic: bool, height
     crate::shape::polygons(o.overlay(OverlayRule::Subject, FillRule::NonZero))
 }
 
+/// Where the ink of `text` starts on its baseline, in the frame of [`outlines_sized`]: the left
+/// edge of its first letter (the right edge when mirrored), at the height of the baseline.
+pub fn ink_start(text: &str, family: &str, bold: bool, italic: bool, height: Coord, width: Coord, mirror: bool) -> Point {
+    let f = face(family, bold, italic);
+    let m = metrics(&f);
+    let cell = (m.ascender - m.descender).max(1.0);
+    let shear = if f.synth_italic { ITALIC_DEG.to_radians().tan() } else { 0.0 };
+    let mut pen = 0.0;
+    let mut left = None;
+    for c in text.chars() {
+        if c == '\n' || c == '\r' {
+            continue;
+        }
+        let g = glyph(&f, c);
+        if let Some(lo) = g.contours.iter().flatten().map(|&(x, y)| pen + x + (y - m.descender) * shear).reduce(f64::min) {
+            left = Some(lo);
+            break;
+        }
+        pen += g.advance;
+    }
+    let x = (left.unwrap_or(0.0) * width as f64 / cell).round() as Coord;
+    pt(if mirror { -x } else { x }, (-m.descender * height as f64 / cell).round() as Coord)
+}
+
 /// The pen advance of `text` (its width before any slant), in nanometres.
 pub fn advance(text: &str, family: &str, bold: bool, height: Coord) -> Coord {
     advance_styled(text, family, bold, false, height)

@@ -308,7 +308,7 @@ mod tests {
     fn what_covers_many_tracks_at_once_is_what_covers_each() {
         let mut items: Vec<pcb::Item> = (0..2 * super::MANY as u64).map(|n| track(n + 1, pt(0, n as Coord * MM / 2), pt(20 * MM, n as Coord * MM / 2))).collect();
         items.extend((0..40).map(|n| via(1_000 + n, pt(n as Coord * MM / 2, n as Coord * MM * 3 / 2), MM * 6 / 10)));
-        let note = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(3 * MM, 2 * MM), text: "A NOTE".into(), height: 9 * MM, width: None, stroke: MM / 5, angle: 20.0, mirror: false, font: Default::default(), text_box: None };
+        let note = pcb::Text { on_baseline: false, layer: pcb::Layer::TopOverlay, at: pt(3 * MM, 2 * MM), text: "A NOTE".into(), height: 9 * MM, width: None, stroke: MM / 5, angle: 20.0, mirror: false, font: Default::default(), text_box: None };
         items.push(item(2_000, pcb::Kind::Text(note)));
         let b = pcb::Board { items: items.into_iter().map(Into::into).collect(), ..Default::default() };
         let (one, all) = (BoardCache::build(1, &b), BoardCache::build(1, &b));

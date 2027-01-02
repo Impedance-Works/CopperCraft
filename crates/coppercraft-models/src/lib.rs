@@ -13,9 +13,12 @@ pub mod background;
 pub mod disk;
 mod quick;
 
+pub use quick::original::{Copied, Original, OriginalSolid};
+
 use cad_mesh::Mesh;
 use coppercraft_3d::{ModelRef, Models, paint};
 use coppercraft_model::{Id, Project};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
@@ -202,6 +205,14 @@ fn read(s: &Source, display: bool) -> Option<Mesh> {
     match s {
         Source::Bytes(b) => disk::mesh(b, display, |b| mesh_step(b, display)),
         Source::File(p) => disk::mesh(&std::fs::read(p).ok()?, display, |b| mesh_step(b, display)),
+    }
+}
+
+/// A model's STEP file, as the project holds it or as it is on disk.
+pub fn step_bytes<'p>(project: &'p Project, r: &ModelRef) -> Option<Cow<'p, [u8]>> {
+    match r {
+        ModelRef::Embedded(id) => project.models.iter().find(|m| m.id == *id).filter(|m| !m.step.is_empty()).map(|m| Cow::Borrowed(m.step.as_slice())),
+        ModelRef::Path(p) => std::fs::read(step_file(expand(p)?)).ok().map(Cow::Owned),
     }
 }
 

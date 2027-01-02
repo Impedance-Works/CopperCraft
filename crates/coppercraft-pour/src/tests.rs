@@ -309,7 +309,7 @@ fn the_box_round_outline_text_on_copper_covers_what_is_drawn() {
         b.components.clear();
         let font = TextFont::TrueType { family: "JetBrains Mono".into(), bold: false, italic: false };
         let id = next_id(&b);
-        b.items.push(Item { id, origin: None, net: None, kind: Kind::Text(Text { layer: Layer::Copper(0), at: pt(0, 0), text: text.into(), height, width: None, stroke: 0, angle: 0.0, mirror: false, font, text_box: None }) }.into());
+        b.items.push(Item { id, origin: None, net: None, kind: Kind::Text(Text { layer: Layer::Copper(0), at: pt(0, 0), text: text.into(), height, width: None, stroke: 0, angle: 0.0, mirror: false, font, text_box: None, on_baseline: false }) }.into());
         let cu = crate::flat::flatten(&b, 100);
         let (lo, hi) = cu.iter().map(|c| c.geo.bounds()).reduce(|a, c| (pt(a.0.x.min(c.0.x), a.0.y.min(c.0.y)), pt(a.1.x.max(c.1.x), a.1.y.max(c.1.y)))).unwrap();
         let drawn = coppercraft_shapes::ttf::outlines(text, "JetBrains Mono", false, false, height, false);
@@ -327,7 +327,7 @@ fn the_box_round_stroke_text_on_copper_covers_its_tails() {
     b.items.clear();
     b.components.clear();
     let (id, height, stroke) = (next_id(&b), 2_000_000, 200_000);
-    b.items.push(Item { id, origin: None, net: None, kind: Kind::Text(Text { layer: Layer::Copper(0), at: pt(0, 0), text: "Hygj".into(), height, width: None, stroke, angle: 0.0, mirror: false, font: TextFont::Stroke, text_box: None }) }.into());
+    b.items.push(Item { id, origin: None, net: None, kind: Kind::Text(Text { layer: Layer::Copper(0), at: pt(0, 0), text: "Hygj".into(), height, width: None, stroke, angle: 0.0, mirror: false, font: TextFont::Stroke, text_box: None, on_baseline: false }) }.into());
     let low = crate::flat::flatten(&b, 100).iter().map(|c| c.geo.bounds().0.y).min().unwrap();
     let drawn = coppercraft_model::stroke_font::strokes("Hygj", height, false).iter().map(|(a, b)| a.y.min(b.y)).min().unwrap() - stroke / 2;
     assert!(drawn < -height / 4 && low <= drawn, "{low} {drawn}");
@@ -340,7 +340,7 @@ fn a_pour_clears_the_stroke_text_a_new_altium_file_writes() {
     let mut b = plain();
     let id = add_pour(&mut b, Layer::Copper(0), Some(NetId(0)), pt(0, 0), pt(mm(10.0), mm(10.0)));
     pour_mut(&mut b, id).remove_islands = false;
-    let text = Text { layer: Layer::Copper(0), at: pt(mm(1.0), mm(4.0)), text: "1111".into(), height: mm(1.0), width: None, stroke: mm(0.15), angle: 0.0, mirror: false, font: TextFont::Stroke, text_box: None };
+    let text = Text { layer: Layer::Copper(0), at: pt(mm(1.0), mm(4.0)), text: "1111".into(), height: mm(1.0), width: None, stroke: mm(0.15), angle: 0.0, mirror: false, font: TextFont::Stroke, text_box: None, on_baseline: false };
     let tid = next_id(&b);
     b.items.push(Item { id: tid, origin: None, net: None, kind: Kind::Text(text.clone()) }.into());
     repour_all(&mut b).unwrap();

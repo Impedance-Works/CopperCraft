@@ -118,6 +118,17 @@ fn on_board(i: &pcb::Item, of: Option<&pcb::Component>) -> Option<Mark> {
     Some((kind_name(&i.kind), String::new(), at))
 }
 
+/// An unboxed TrueType text made here, at the place its record gets: where its ink starts on the
+/// baseline. One an older CopperCraft imported is there already, though it does not say so.
+fn written_text(i: &pcb::Item, imported: u32) -> Option<pcb::Item> {
+    let pcb::Kind::Text(t) = &i.kind else { return None };
+    if i.origin.is_some() && imported < crate::pcb::BASELINE_REV {
+        return None;
+    }
+    let at = coppercraft_shapes::font::altium_anchor(t);
+    (at != t.at).then(|| pcb::Item { kind: pcb::Kind::Text(pcb::Text { at, ..t.clone() }), ..i.clone() })
+}
+
 /// Whether an object has a record of its own. A cutout made from a track or an arc shares that
 /// one's, and the opening over a pad or a track is a number in a list.
 fn own_record(i: &pcb::Item) -> bool {
@@ -152,7 +163,7 @@ pub(super) fn board(board: &Board, now: &Board, was: &Board, file: &str, known: 
     // What cuts an internal plane of a new file is made for it and is no object of the design.
     let cuts = |i: &pcb::Item| known.negative && on_plane(&i.kind).is_some();
     let wants: Vec<Want> = all(board).filter(|(i, c)| !left.contains(&i.id) && own_record(i) && !cuts(i) && whole(*c)).filter_map(|(i, c)| {
-        let now = if known.keepouts.contains(&i.id) { on_board(&pcb::Item { kind: keepout::read(i.kind.clone(), true, board.imported >= crate::pcb::KEEPOUT_ARC_REV), ..i.clone() }, c) } else { on_board(i, c) }?;
+        let now = if let Some(t) = written_text(i, board.imported) { on_board(&t, c) } else if known.keepouts.contains(&i.id) { on_board(&pcb::Item { kind: keepout::read(i.kind.clone(), true, board.imported >= crate::pcb::KEEPOUT_ARC_REV), ..i.clone() }, c) } else { on_board(i, c) }?;
         Some(Want { was: before(&i.origin), say: say(i, c, now.2), now })
     }).collect();
     // A cutout drawn as a region is one of the board's own when it is read.

@@ -175,6 +175,7 @@ mod tests {
             unique_id: String::new(), locked: false, part: String::new(),
         };
         let text = |s: &str| pcb::Text {
+            on_baseline: false,
             layer: pcb::Layer::TopOverlay, at: crate::geom::pt(0, 0), text: s.into(), height: 1, width: None,
             stroke: 0, angle: 0.0, mirror: false, font: TextFont::default(), text_box: None,
         };

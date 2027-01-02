@@ -53,7 +53,8 @@ fn the_values_are_made_and_the_names_are_kept() {
     let values = ["DD2090 4CAM FFC  R7M1E7", "DD2090 4CAM FFC", "R7M1E7"];
     assert_eq!(words(&panel::shown(&s.project, 0).unwrap()), values);
     let (got, warned) = silk(&mut s, &dir.join("g"));
-    assert_eq!((got, warned), silk(&mut board(&values.map(|v| (v, false))), &dir.join("v")), "the Gerber is that of the words themselves");
+    let shown = [(values[0], true), (values[1], false), (values[2], false)];
+    assert_eq!((got, warned), silk(&mut board(&shown), &dir.join("v")), "the Gerber is that of the words themselves");
 
     // The value changes, and undo brings back the names, not the words.
     s.run("pcb.set_text", json!({"board": 0, "id": s.project.boards[0].items[2].id.0, "text": "REV A"})).unwrap();

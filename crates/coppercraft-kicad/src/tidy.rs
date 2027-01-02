@@ -422,7 +422,7 @@ mod tests {
     fn in_part_items(imported: bool, kinds: Vec<Kind>) -> String {
         let frame = Frame::placed(Placement { at: Point::ZERO, rotation: 0.0, mirror: false });
         let items: Vec<_> = kinds.into_iter().map(item).collect();
-        footprint_items(&map(imported), &frame, coppercraft_model::Id(0), None, &items, "s", &|_| Default::default()).0.iter().map(|n| n.to_text()).collect()
+        footprint_items(&map(imported), &frame, None, None, &items, "s", &|_| Default::default()).0.iter().map(|n| n.to_text()).collect()
     }
 
     fn pad(paste: Option<i64>) -> Pad {
