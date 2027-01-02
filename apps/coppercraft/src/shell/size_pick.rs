@@ -218,8 +218,10 @@ impl Shell {
                 via_stop(d, h)
             }
         };
-        if let Some(Err(e)) = self.live.as_mut().map(|l| l.set_size(&stop)) {
-            self.messages.push(e);
+        match self.live.as_mut().map(|l| l.set_size(&stop)) {
+            Some(Err(e)) => self.messages.push(e),
+            Some(Ok(by)) => self.note_blocker(by),
+            None => {}
         }
     }
 

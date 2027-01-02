@@ -56,3 +56,16 @@ fn a_pour_keeps_its_dead_copper_setting() {
         assert_eq!(d.polygons()[0].get_bool("REMOVEDEAD"), Some(dead), "{name}: a new file changed REMOVEDEAD");
     }
 }
+
+/// Turning island removal on for an imported pour of no net does not turn on dead copper removal:
+/// the file had it off, and the pour keeps all its copper here either way.
+#[test]
+fn turning_island_removal_on_for_a_no_net_pour_keeps_dead_copper_off() {
+    let (mut p, src, _dir) = board("no-net-islands-on", None, false);
+    pour(&mut p).remove_islands = true;
+    pour(&mut p).name = "GND2".into();
+    let (files, r) = render(&p, &src).unwrap();
+    let d = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
+    assert_eq!(d.polygons()[0].get_bool("REMOVEDEAD"), Some(false), "dead copper stays off");
+    assert_eq!(r.changed.get("Polygons6"), Some(&1), "{r:?}");
+}

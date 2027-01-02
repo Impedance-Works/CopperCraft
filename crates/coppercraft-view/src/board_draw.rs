@@ -381,6 +381,47 @@ impl Sink {
     }
 }
 
+/// Draw a board text the way the board itself draws it: the Gerber's own strokes or outlines, so
+/// mirrored, turned and upside-down text looks the same in a preview and on the board.
+pub fn board_text(p: &egui::Painter, xf: &Xf, t: &pcb::Text, color: Color32) {
+    let mut sink = Sink::new(p);
+    text_prim(&mut sink, xf, t, None, color);
+    sink.flush(p);
+}
+
+fn text_prim(p: &mut Sink, xf: &Xf, t: &pcb::Text, tess: Option<&Tess>, c: Color32) {
+    if xf.len(t.height) < 2.0 {
+        return;
+    }
+    // TrueType text fills the outlines the Gerber plots as regions.
+    if !t.font.is_stroke() {
+        p.mesh(xf, c, tess, || Tess::polygons(&coppercraft_gerber::font::board_outline(t)));
+        return;
+    }
+    // The stroke font the Gerber plots, so bottom text shows mirrored and every text sits
+    // where the fab will print it. Round ends, as the plotter's round aperture draws them: butt
+    // ends leave notches and corner spikes where the strokes of a curve meet.
+    let stroke = Stroke::new(xf.len(t.stroke).max(1.0), c);
+    let mut last = None;
+    let mut draw = |a, b| {
+        let (a, b) = (xf.p(a), xf.p(b));
+        p.line_segment([a, b], stroke);
+        for q in [a, b].into_iter().filter(|q| last != Some(*q)) {
+            p.circle_filled(q, stroke.width / 2.0, c);
+        }
+        last = Some(b);
+    };
+    if let Some(tess) = tess {
+        for pair in tess.pts.chunks_exact(2) {
+            draw(pair[0], pair[1]);
+        }
+    } else {
+        for (a, b) in coppercraft_gerber::font::board_text(t) {
+            draw(a, b);
+        }
+    }
+}
+
 pub(super) fn prim(p: &mut Sink, xf: &Xf, k: &pcb::Kind, tess: Option<&Tess>, c: Color32, fade: f32) {
     let (c, metal) = (c.gamma_multiply(fade), p.metal.gamma_multiply(fade));
     match k {
@@ -437,36 +478,7 @@ pub(super) fn prim(p: &mut Sink, xf: &Xf, k: &pcb::Kind, tess: Option<&Tess>, c:
                 }));
             }
         }
-        // TrueType text fills the outlines the Gerber plots as regions.
-        pcb::Kind::Text(t) if !t.font.is_stroke() && xf.len(t.height) >= 2.0 => {
-            p.mesh(xf, c, tess, || Tess::polygons(&coppercraft_gerber::font::board_outline(t)));
-        }
-        // The stroke font the Gerber plots, so bottom text shows mirrored and every text sits
-        // where the fab will print it.
-        pcb::Kind::Text(t) if xf.len(t.height) >= 2.0 => {
-            // Round ends, as the plotter's round aperture draws them: butt ends leave notches and
-            // corner spikes where the strokes of a curve meet.
-            let stroke = Stroke::new(xf.len(t.stroke).max(1.0), c);
-            let mut last = None;
-            let mut draw = |a, b| {
-                let (a, b) = (xf.p(a), xf.p(b));
-                p.line_segment([a, b], stroke);
-                for q in [a, b].into_iter().filter(|q| last != Some(*q)) {
-                    p.circle_filled(q, stroke.width / 2.0, c);
-                }
-                last = Some(b);
-            };
-            if let Some(tess) = tess {
-                for pair in tess.pts.chunks_exact(2) {
-                    draw(pair[0], pair[1]);
-                }
-            } else {
-                for (a, b) in coppercraft_gerber::font::board_text(t) {
-                    draw(a, b);
-                }
-            }
-        }
-        pcb::Kind::Text(_) => {}
+        pcb::Kind::Text(t) => text_prim(p, xf, t, tess, c),
         pcb::Kind::Pour(pour) => {
             // The poured copper, with its clearance cutouts, a little darker than tracks so the
             // tracks and pads on top still read. Darkening the RGB keeps the layer's opacity.

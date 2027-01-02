@@ -118,6 +118,7 @@ mod backanno;
 pub mod eco;
 mod back_annotate;
 pub(crate) mod board;
+pub use board::board_text_at;
 mod channels;
 mod bom_checks;
 mod check;
@@ -161,6 +162,7 @@ mod replace_keep;
 mod component_mgmt;
 mod sch_audit;
 mod sch_design;
+mod sch_style;
 mod sch_more;
 mod netparams;
 mod edit2;
@@ -300,6 +302,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(component_mgmt::all());
     v.extend(sch_audit::all());
     v.extend(sch_design::all());
+    v.extend(sch_style::all());
     v.extend(netparams::all());
     v.extend(edit2::all());
     v.extend(kicad::all());
@@ -431,7 +434,7 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         Ok(out)
     });
 
-cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: the .ccprj and its .ccsch/.ccpcb documents beside it, to `path` (a .ccprj, or a folder for <name>.ccprj) or where it was opened from. An Untitled project takes its name from the file (or folder) it is first saved to. Each project needs a folder of its own: a `path` to a new place in a folder that holds another project is refused. A `path` to an existing file that this project was not opened from is refused unless `overwrite` is true, and so is a save over files that another program, session or git changed since the project was opened: the refusal says what `overwrite` does to each. A sheet or board added on disk since then stays in the project (`kept` in the result; open the project again to see it), one changed there and here is `replaced`, and one removed here is `taken_out`; a new one here whose name is taken is renamed (`warnings`). The first save of a new project outside any git repository makes one there (see vcs.commit). A project of one sheet or one board can be saved as that document alone (a .ccsch or .ccpcb `path`); `warnings` says what such a file has no place for, as the link to the Altium file it came from. A project imported from Altium gets a compressed copy of each Altium file in altium-originals beside the .ccprj, which export.altium uses when the originals are gone: whoever gets the project gets those files too. `warnings` names a file it could not copy. Files of sheets and boards removed with `delete_file` go to the system's Trash now; `warnings` names any that could not, which stay where they are. An autosave that project.open told of is kept until project.recover brings it back or discards it; the result then has `recovery`. `warnings` also names a part id the project's own library has come to share with a linked library (the project's copy wins) since that was last said.", edits: false, effect: Files,
+cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: the .ccprj and its .ccsch/.ccpcb documents beside it, to `path` (a .ccprj, or a folder for <name>.ccprj) or where it was opened from. An Untitled project takes its name from the file (or folder) it is first saved to. Each project needs a folder of its own: a `path` to a new place in a folder that holds another project is refused. A `path` to an existing file that this project was not opened from is refused unless `overwrite` is true, and so is a save over files that another program, session or git changed since the project was opened: the refusal says what `overwrite` does to each. A sheet or board added on disk since then stays in the project (`kept` in the result; open the project again to see it), one changed there and here is `replaced`, and one removed here is `taken_out`; a new one here whose name is taken is renamed (`warnings`). The first save of a new project outside any git repository makes one there (see vcs.commit), and a save sets up the merge driver of a git repository that was there before for CopperCraft files when it is missing or the program it names has gone; `note` says so. A project of one sheet or one board can be saved as that document alone (a .ccsch or .ccpcb `path`); `warnings` says what such a file has no place for, as the link to the Altium file it came from. A project imported from Altium gets a compressed copy of each Altium file in altium-originals beside the .ccprj, which export.altium uses when the originals are gone: whoever gets the project gets those files too. `warnings` names a file it could not copy. Files of sheets and boards removed with `delete_file` go to the system's Trash now; `warnings` names any that could not, which stay where they are. An autosave that project.open told of is kept until project.recover brings it back or discards it; the result then has `recovery`. `warnings` also names a part id the project's own library has come to share with a linked library (the project's copy wins) since that was last said.", edits: false, effect: Files,
     example: json!({"path": "/path/to/design.ccprj"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -462,11 +465,10 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
             s.wrote_project_lib(lib);
         }
         s.see_disk();
-        let repo = if first {
+        let (repo, driver) = if first {
             vcs::ensure_repo(&path)?
         } else {
-            vcs::keep_driver(&path);
-            None
+            (None, vcs::keep_driver(&path))
         };
         s.dirty = false;
         let waiting = crate::autosave::saved(s, old.as_deref());
@@ -475,6 +477,9 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
         let mut out = json!({"path": path, "new_repository": repo, "warnings": warnings});
         save_as::tell(&mut out, fate);
         save_as::tell_copies(&mut out, first_copies, &path);
+        if driver {
+            save_as::add_note(&mut out, vcs::DRIVER_NOTE);
+        }
         kicad_keep::after_save(s, old.as_deref(), &mut out);
         if let Some(waiting) = waiting {
             out["recovery"] = json!(waiting);
@@ -999,17 +1004,19 @@ cmd!(SCH_WIRE, "sch.place.wire", "Wire", "Place a wire through `points`. Optiona
         Ok(out)
     });
 
-cmd!(SCH_NET_LABEL, "sch.place.net_label", "Net Label", "Place a net label: `text` names the net of the wire or pin end at `at`. `angle` (0, 90, 180 or 270, counter-clockwise) points the label away from that end: 0 reads to the right, 180 suits a pin on a part's left side and still reads left to right, ending at `at`. `font` is \"stroke\" (the schematic default) or a bundled family (Inter, JetBrains Mono, Liberation Sans), with `bold` and `italic`. `justify` says which point of the text sits on `at`: \"bottom_left\" (the default), \"bottom_centre\", \"middle_left\", \"top_right\" and so on. An overbar (active low) is written `~{FAULT}`, `~FAULT` for the whole name, or Altium's `F\\A\\U\\L\\T\\` or `/F/A/U/L/T`. The bar is drawn over the text; the net keeps the name as typed, so spell it the same way everywhere.", edits: true,
+cmd!(SCH_NET_LABEL, "sch.place.net_label", "Net Label", "Place a net label: `text` names the net of the wire or pin end at `at`. `angle` (0, 90, 180 or 270, counter-clockwise) points the label away from that end: 0 reads to the right. On the wiring end of a pin whose body is to the right, a label with no `angle` or `justify` is placed at angle 0 and justified \"bottom_right\", so its text runs away from the part; any angle or justification given is used as it is. `font` is \"stroke\" (the schematic default) or a bundled family (Inter, JetBrains Mono, Liberation Sans), with `bold` and `italic`. `justify` says which point of the text sits on `at`: \"bottom_left\" (the default), \"bottom_centre\", \"middle_left\", \"top_right\" and so on. An overbar (active low) is written `~{FAULT}`, `~FAULT` for the whole name, or Altium's `F\\A\\U\\L\\T\\` or `/F/A/U/L/T`. The bar is drawn over the text; the net keeps the name as typed, so spell it the same way everywhere.", edits: true,
     example: json!({"sheet": 0, "at": ["1200mil", "1000mil"], "text": "SDA", "angle": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { sheet: usize, at: P, text: String, #[serde(default)] angle: f64, font: Option<String>, bold: Option<bool>, italic: Option<bool>, #[serde(default)] justify: sch::Justify }
+        struct A { sheet: usize, at: P, text: String, angle: Option<f64>, font: Option<String>, bold: Option<bool>, italic: Option<bool>, justify: Option<sch::Justify> }
         let a: A = params("sch.place.net_label", v)?;
         if a.text.trim().is_empty() {
             return Err(Error::Refused("a net label needs `text`: the name of the net".into()));
         }
         let font = board::font_arg(&Default::default(), a.font.as_deref(), a.bold, a.italic)?;
-        push_sch(s, a.sheet, sch::Kind::NetLabel(sch::Label { at: a.at.pt(), text: a.text, angle: a.angle, size: 0, justify: a.justify, font }))
+        let at = a.at.pt();
+        let (angle, justify) = crate::sch_snap::net_label_place(s.project.sheets.get(a.sheet).map(|x| &**x), at, a.angle, a.justify);
+        push_sch(s, a.sheet, sch::Kind::NetLabel(sch::Label { at, text: a.text, angle, size: 0, justify, font }))
     });
 
 cmd!(SCH_POWER, "sch.place.power_port", "Power Port", "Place a power port on net `net`. An overbar (active low) is written `~{FAULT}`, `~FAULT` for the whole name, or Altium's `F\\A\\U\\L\\T\\` or `/F/A/U/L/T`.", edits: true,

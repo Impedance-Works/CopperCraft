@@ -93,7 +93,7 @@ pub(super) fn crowded_among(b: &Board, only: &[Id]) -> Vec<Id> {
         return vec![];
     }
     let space = Space::around(b, &labels.iter().map(|l| l.hull.bbox).collect::<Vec<_>>());
-    labels.iter().filter(|l| !space.under(l.side, &l.hull, l.part).is_empty()).map(|l| b.components[l.part].id).collect()
+    labels.iter().filter(|l| !space.under_text(l.side, &l.text, Place::of(&b.components[l.part]), &l.hull, l.part).is_empty()).map(|l| b.components[l.part].id).collect()
 }
 
 /// Move the designators of the parts `only` that lie on another part or on pads to a clear spot
@@ -378,7 +378,7 @@ pub fn crowded(b: &Board) -> Vec<Value> {
     let labels = labels(b, false);
     let space = Space::of(b, &labels.iter().map(|l| (l.part, b.components[l.part].footprint.items[l.item].id)).collect());
     let said = |l: &Label| {
-        let on: Vec<String> = space.under(l.side, &l.hull, l.part).into_iter().map(|(part, pads)| match b.components.get(part) {
+        let on: Vec<String> = space.under_text(l.side, &l.text, Place::of(&b.components[l.part]), &l.hull, l.part).into_iter().map(|(part, pads)| match b.components.get(part) {
             _ if part == l.part => "its own pads".to_string(),
             Some(c) if pads => format!("{}'s pads", c.designator),
             Some(c) => c.designator.clone(),

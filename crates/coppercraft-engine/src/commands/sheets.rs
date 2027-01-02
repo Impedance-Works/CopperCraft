@@ -155,18 +155,23 @@ cmd!(SCH_SHEET_SET, "sch.sheet.set", "Sheet Options", "Set a sheet's name, paper
 
 // ---- ports and sheet symbols
 
-cmd!(SCH_PORT, "sch.place.port", "Port", "Place a port named `name`. `io` is unspecified, input, output or bidirectional. A horizontal port connects at its left end `at` and its right end (`width` further); a vertical one at `at` and `width` above it. `width` defaults to fit the name (at least 400mil, in 100mil steps). Ports join the sheet entry of the same name on the sheet above, and with scope Global they join by name everywhere. An overbar (active low) is written `~{FAULT}`, `~FAULT` for the whole name, or Altium's `F\\A\\U\\L\\T\\` or `/F/A/U/L/T`.", edits: true,
+cmd!(SCH_PORT, "sch.place.port", "Port", "Place a port named `name`. `io` is unspecified, input, output or bidirectional. `hold` says which end sits on `at`: \"left\" (the usual end) or \"right\" (the far end: the right end of a horizontal port, the top of a vertical one). Left out, the right end is held at a wire end or a visible pin's wiring end whose wire or pin body runs to the right of `at` (with no wire to the left), so the port lies off it; otherwise the left end is held. A horizontal port runs `width` from its left end to its right; a vertical one `width` from its bottom end to its top. `width` defaults to fit the name (at least 400mil, in 100mil steps). Ports join the sheet entry of the same name on the sheet above, and with scope Global they join by name everywhere. An overbar (active low) is written `~{FAULT}`, `~FAULT` for the whole name, or Altium's `F\\A\\U\\L\\T\\` or `/F/A/U/L/T`.", edits: true,
     example: json!({"sheet": 1, "at": ["500mil", "1000mil"], "name": "SIG", "io": "bidirectional"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { sheet: usize, at: P, name: String, #[serde(default)] io: sch::PortIo, width: Option<Len>, height: Option<Len>, #[serde(default)] vertical: bool }
+        struct A { sheet: usize, at: P, name: String, #[serde(default)] io: sch::PortIo, width: Option<Len>, height: Option<Len>, #[serde(default)] vertical: bool, hold: Option<String> }
         let a: A = params("sch.place.port", v)?;
         if a.name.trim().is_empty() {
             return Err(Error::Refused("a port needs a name".into()));
         }
         let (width, height) = (a.width.map_or_else(|| sch::Port::fit_width(&a.name), |l| l.0), a.height.map_or(mil(100.0), |l| l.0));
         if width <= 0 || height <= 0 { return Err(Error::Refused("the port's `width` and `height` must be more than 0".into())); }
-        push_sch(s, a.sheet, sch::Kind::Port(sch::Port { at: a.at.pt(), name: a.name, io: a.io, width, height, vertical: a.vertical, ..Default::default() }))
+        let hold = match a.hold.as_deref() {
+            Some(s) => Some(crate::sch_snap::PortHold::parse(s).ok_or_else(|| Error::Refused(format!("`hold` is \"left\" or \"right\", not \"{s}\"")))?),
+            None => None,
+        };
+        let at = crate::sch_snap::port_place(s.project.sheets.get(a.sheet).map(|x| &**x), a.at.pt(), width, a.vertical, hold);
+        push_sch(s, a.sheet, sch::Kind::Port(sch::Port { at, name: a.name, io: a.io, width, height, vertical: a.vertical, ..Default::default() }))
     });
 
 /// The sheet index for a `child_sheet` given as an index or a name.
@@ -656,7 +661,7 @@ fn val<T: serde::de::DeserializeOwned>(name: &str, v: &Value) -> Result<T> {
     serde_json::from_value(v.clone()).map_err(|e| Error::Refused(format!("`{name}`: {e}")))
 }
 
-cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property of the item `id` on `sheet`. Net label: text, angle, at, justify (bottom_left, middle_centre, top_right...), colour, font, bold, italic. Power port: net, style, angle, show_net, at, colour, font, font_size, bold, italic. Port: name, io, width, height, vertical, style, align, at, border_colour, fill_colour, text_colour, font, font_size, bold, italic (a colour is #RRGGBB, or null for the usual one). Sheet symbol: name, file, width, height, at. Text: text, size, angle, at, justify, font, bold, italic. Text frame: text, size, border, fill, note, author, align (left, centre, right), word_wrap, border_color and fill_color (#RRGGBB), x1, y1, x2, y2 (its corners), border_width, clip, font, bold, italic, underline; `collapsed` folds a note away to a small marker. Harness connector: type, side, width, height, at, rename_entry ([from, to]). Signal harness: name, at. Junction: at. No-ERC marker: violation (a kind of sch.erc or a list of them, \"\" for every one), at. Component: designator, footprint, description, type (Standard, Mechanical, Graphical, Net Tie, Net Tie (in BOM), Standard (No BOM), Jumper), locked, at, rotation, mirror, or any parameter name (Value, MPN, Manufacturer...). Any item: x, y move it so its Location lands there. Several items at once: `ids` instead of `id`, or `items` of form {in: \"sheet\", sheet, id} across sheets; several properties at once: `props` ({name: value}) instead of `name` and `value`. Either way it is one undo step, and nothing changes when any item refuses.", edits: true,
+cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property of the item `id` on `sheet`. Net label: text, angle, at, justify (bottom_left, middle_centre, top_right...), colour, font, bold, italic. Power port: net, style, angle, show_net, at, colour, font, font_size, bold, italic. Port: name, io, width, height, vertical, style, align, at, border_colour, fill_colour, text_colour, font, font_size, bold, italic (a colour is #RRGGBB, or null for the usual one). Sheet symbol: name, file, width, height, at. Text: text, size, angle, at, justify, font, bold, italic. Text frame: text, size, border, fill, note, author, align (left, centre, right), word_wrap, border_color and fill_color (#RRGGBB), x1, y1, x2, y2 (its corners), border_width, clip, font, bold, italic, underline; `collapsed` folds a note away to a small marker. Harness connector: type, side, width, height, at, rename_entry ([from, to]; a name the harness type does not list still works and returns a `note` naming its unused signals). Signal harness: name, at. Junction: at. No-ERC marker: violation (a kind of sch.erc or a list of them, \"\" for every one), at. Component: designator, footprint, description, type (Standard, Mechanical, Graphical, Net Tie, Net Tie (in BOM), Standard (No BOM), Jumper), locked, at, rotation, mirror, or any parameter name (Value, MPN, Manufacturer...). Any item: x, y move it so its Location lands there. Several items at once: `ids` instead of `id`, or `items` of form {in: \"sheet\", sheet, id} across sheets; several properties at once: `props` ({name: value}) instead of `name` and `value`. Either way it is one undo step, and nothing changes when any item refuses.", edits: true,
     example: json!({"sheet": 0, "id": 12, "name": "text", "value": "SDA"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -690,37 +695,57 @@ cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property 
         }
         // Choose a font before changing its style, especially on items that used stroke text.
         props.sort_by_key(|(n, _)| !n.eq_ignore_ascii_case("font"));
+        let mut notes: Vec<String> = vec![];
         for &target in &items {
             let crate::Sel::Sheet { sheet, id } = target else {
                 return Err(Error::Refused("sch.set_property takes schematic items; use pcb.items.set for board items".into()));
             };
             for (name, value) in &props {
-                let item = sheet_mut(s, sheet)?.items.iter_mut().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id} on sheet {sheet}")))?;
-                // `x` and `y` move any item so its Location (the point it turns about) lands there.
                 let axis = name.to_ascii_lowercase();
-                if let sch::Kind::Component(c) = &item.kind
-                    && c.attrs.locked
-                    && matches!(axis.as_str(), "x" | "y" | "at" | "angle" | "rotation" | "mirror" | "mirrored")
+                let mut renamed_to: Option<String> = None;
                 {
-                    return Err(super::drag::locked_error(&c.designator));
+                    let item = sheet_mut(s, sheet)?.items.iter_mut().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id} on sheet {sheet}")))?;
+                    // `x` and `y` move any item so its Location (the point it turns about) lands there.
+                    if let sch::Kind::Component(c) = &item.kind
+                        && c.attrs.locked
+                        && matches!(axis.as_str(), "x" | "y" | "at" | "angle" | "rotation" | "mirror" | "mirrored")
+                    {
+                        return Err(super::drag::locked_error(&c.designator));
+                    }
+                    if axis == "x" || axis == "y" {
+                        let to = val::<Len>(&axis, value)?.0;
+                        let now = super::sch_anchor(item);
+                        let d = if axis == "x" { pt(to - now.x, 0) } else { pt(0, to - now.y) };
+                        super::transform(s, target, &|p| p + d, 0.0)?;
+                    } else if let ("width" | "height", sch::Kind::SheetSymbol(_) | sch::Kind::HarnessConnector(_)) = (axis.as_str(), &item.kind) {
+                        let len = Some(val::<Len>(&axis, value)?.0);
+                        super::resize::to_size(s, (sheet, id), Default::default(), if axis == "width" { (len, None) } else { (None, len) })?;
+                    } else if axis == "designator" && matches!(&item.kind, sch::Kind::Component(_)) {
+                        let name = value.as_str().map_or_else(|| value.to_string(), str::to_string);
+                        super::rename_sch_component(s, sheet, id, &name)?;
+                    } else {
+                        if axis == "rename_entry" && matches!(&item.kind, sch::Kind::HarnessConnector(_)) {
+                            renamed_to = value.as_array().and_then(|a| a.get(1)).and_then(Value::as_str).map(str::to_string);
+                        }
+                        set_one(item, name, value)?;
+                    }
                 }
-                if axis == "x" || axis == "y" {
-                    let to = val::<Len>(&axis, value)?.0;
-                    let now = super::sch_anchor(item);
-                    let d = if axis == "x" { pt(to - now.x, 0) } else { pt(0, to - now.y) };
-                    super::transform(s, target, &|p| p + d, 0.0)?;
-                } else if let ("width" | "height", sch::Kind::SheetSymbol(_) | sch::Kind::HarnessConnector(_)) = (axis.as_str(), &item.kind) {
-                    let len = Some(val::<Len>(&axis, value)?.0);
-                    super::resize::to_size(s, (sheet, id), Default::default(), if axis == "width" { (len, None) } else { (None, len) })?;
-                } else if axis == "designator" && matches!(&item.kind, sch::Kind::Component(_)) {
-                    let name = value.as_str().map_or_else(|| value.to_string(), str::to_string);
-                    super::rename_sch_component(s, sheet, id, &name)?;
-                } else {
-                    set_one(item, name, value)?;
+                if let Some(to) = renamed_to {
+                    let c = s.project.sheets.get(sheet).and_then(|sh| sh.items.iter().find(|i| i.id == Id(id))).and_then(|i| match &i.kind {
+                        sch::Kind::HarnessConnector(c) => Some(c),
+                        _ => None,
+                    });
+                    if let Some(c) = c && let Some(note) = super::harness::entry_note(&s.project, c, &to) && !notes.contains(&note) {
+                        notes.push(note);
+                    }
                 }
             }
         }
-        Ok(json!({"items": items.len()}))
+        let mut out = json!({"items": items.len()});
+        if !notes.is_empty() {
+            out["note"] = json!(notes.join("; "));
+        }
+        Ok(out)
     });
 
 /// Set property `name` of one sheet item (see `sch.set_property`).

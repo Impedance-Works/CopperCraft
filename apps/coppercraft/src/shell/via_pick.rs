@@ -3,7 +3,9 @@
 //! Enter or a click places, Esc drops this via and keeps the tool.
 
 use super::Shell;
+use crate::view;
 use coppercraft_model::geom::{Coord, Point};
+use coppercraft_model::{copper, pcb};
 use egui::Color32;
 use serde_json::{Value, json};
 
@@ -41,6 +43,17 @@ pub(super) fn list_popup(ctx: &egui::Context, id: &str, at: egui::Pos2, min_widt
     });
 }
 
+/// Whether vias `a` and `b` share a copper layer of `board`.
+fn share_layers(board: &pcb::Board, a: &pcb::Via, b: &pcb::Via) -> bool {
+    let layers = copper::layers(board);
+    let span = |v: &pcb::Via| match (copper::position(&layers, v.from), copper::position(&layers, v.to)) {
+        (Some(p), Some(q)) => (p.min(q), p.max(q)),
+        _ => (0, layers.len() - 1),
+    };
+    let ((a0, a1), (b0, b1)) = (span(a), span(b));
+    a0 <= b1 && b0 <= a1
+}
+
 impl Shell {
     /// The preferred via of the RoutingVias rule for `net` (the whole board's with none, 0.6/0.3 mm
     /// without one), read the same way interactive routing and the pair tool do.
@@ -62,14 +75,12 @@ impl Shell {
         self.hover_net.clone().filter(|n| n != "No Net")
     }
 
-    /// The net the Via tool sees under `at`: the pointer's net, else the one net the point is on.
+    /// The net the Via tool uses at `at`: the one net copper right there, else the pointer's net.
     pub(super) fn via_net_at(&self, board: usize, at: Point) -> Option<String> {
-        if let Some(n) = self.via_hover_net() {
-            return Some(n);
-        }
         let b = self.session.project.boards.get(board)?;
         match &coppercraft_engine::commands::via_net::touching_nets(b, at, 0)[..] {
             [one] => b.net_name(*one).map(str::to_string),
+            [] => self.via_hover_net(),
             _ => None,
         }
     }
@@ -139,6 +150,15 @@ impl Shell {
         let net = self.via_net_at(board, at);
         let d = self.via_size(board, net.as_deref()).0;
         let Some(b) = self.session.project.boards.get(board) else { return };
+        let bottom = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);
+        let new = pcb::Via { at, diameter: 0, hole: 0, from: pcb::Layer::Copper(0), to: bottom, mask: Default::default() };
+        let same = |k: &pcb::Kind| matches!(k, pcb::Kind::Via(v) if v.at == at && share_layers(b, v, &new));
+        let clash = b.items.iter().any(|i| same(&i.kind))
+            || b.components.iter().any(|c| c.footprint.items.iter().any(|i| same(&view::placed_kind(c, &i.kind, b.flip(), false))));
+        if clash {
+            self.messages.push("There is already a via there, so no via was placed; click somewhere else to place another.".into());
+            return;
+        }
         let nets: Vec<String> = coppercraft_engine::commands::via_net::touching_nets(b, at, d).into_iter().filter_map(|n| b.net_name(n).map(str::to_string)).collect();
         match &nets[..] {
             [] | [_] => self.via_put(board, at, nets.first().map_or("", |n| n.as_str()).to_string()),
@@ -199,7 +219,7 @@ impl Shell {
     pub(super) fn via_pick_popup(&mut self, ctx: &egui::Context, p: &egui::Painter, xf: &crate::view::Xf) {
         let (Some(v), Some((rows, sel))) = (self.align.via.as_ref(), self.via_pick_rows()) else { return };
         let c = xf.p(v.at);
-        let net = self.via_hover_net();
+        let net = self.via_net_at(v.board, v.at);
         let d = self.via_size(v.board, net.as_deref()).0;
         p.circle_stroke(c, xf.len(d / 2).max(3.0), egui::Stroke::new(1.5, crate::view::on_board(Color32::WHITE)));
         let mut chosen = None;
@@ -228,7 +248,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::super::Shell;
-    use coppercraft_model::{geom::Point, pcb};
+    use coppercraft_model::{geom::{Point, pt}, pcb};
     use serde_json::json;
 
     fn vias(s: &Shell) -> Vec<Option<String>> {
@@ -246,6 +266,25 @@ mod tests {
         let mut s = Shell::new(&egui::Context::default(), None);
         s.active = s.docs.iter().position(|d| d.kind == super::super::DocKind::Pcb).expect("the new project has a board");
         s
+    }
+
+    fn use_snap(grids: bool, objects: bool) {
+        let p = super::super::board_props::Snap { grids, axes: false, objects, distance: 203_200, axis_range: 508_000, kinds: super::super::board_props::ALL_KINDS };
+        super::super::board_props::SNAP_ONLY.set(Some(p));
+    }
+
+    fn vias_at(s: &Shell) -> Vec<(Point, Option<String>)> {
+        let b = &s.session.project.boards[0];
+        b.items.iter().filter_map(|i| if let pcb::Kind::Via(v) = &i.kind {
+            Some((v.at, i.net.and_then(|n| b.net_name(n)).map(str::to_string)))
+        } else {
+            None
+        }).collect()
+    }
+
+    fn click_via(s: &mut Shell, raw: Point) {
+        s.tool = super::super::tools::Tool::Via;
+        s.tool_click(raw, super::super::tools::Click::Left, 1_000);
     }
 
     #[test]
@@ -280,6 +319,40 @@ mod tests {
         assert!(s.via_pick_rows().is_none());
         assert_eq!(new(&s)[2], Some("VX1".to_string()));
         assert!(!s.via_pick_key("Down"));
+    }
+
+    #[test]
+    fn a_track_only_near_a_pour_does_not_open_the_chooser() {
+        let mut s = board_shell();
+        let (x, y) = (5_000_000, -50_000_000);
+        let at = Point { x, y };
+        let track_y = y + 500_000;
+        s.session.run("pcb.outline.rect", json!({"board": 0, "a": ["-60mm", "-60mm"], "b": ["60mm", "60mm"]})).unwrap();
+        s.session.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[0, track_y], ["10mm", track_y]], "width": "0.25mm", "net": "VX2"})).unwrap();
+        s.session.run("pcb.pour.add", json!({"board": 0, "layer": 0, "net": "GND", "points": [[0, y - 5_000_000], ["10mm", y - 5_000_000], ["10mm", y + 5_000_000], [0, y + 5_000_000]], "settings": {"remove_islands": false}})).unwrap();
+        s.session.run("pcb.class.set", json!({"board": 0, "name": "Power", "nets": ["VX2"]})).unwrap();
+        s.session.run("rules.set", json!({"board": 0, "name": "PowerVia", "kind": "RoutingVias", "scope1": "InNetClass('Power')", "values": {"MINWIDTH": "0.9mm", "WIDTH": "1.0mm", "MINHOLEWIDTH": "0.5mm", "HOLEWIDTH": "0.5mm"}})).unwrap();
+        // The pointer hovers the track's net within the pick distance, but the via lands on the pour.
+        s.hover_net = Some("VX2".into());
+        s.via_place(0, at);
+        assert!(s.via_pick_rows().is_none(), "one net is under the via's pad, so it places at once");
+        assert_eq!(vias_at(&s).last(), Some(&(at, Some("GND".into()))));
+    }
+
+    #[test]
+    fn a_via_just_off_a_track_takes_its_net_classes_size_and_net() {
+        let mut s = board_shell();
+        let y = -20_000_000;
+        s.session.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["0mm", y], ["10mm", y]], "width": "0.25mm", "net": "SIG"})).unwrap();
+        s.session.run("rules.set", json!({"board": 0, "name": "RoutingVias", "values": {"WIDTH": "0.4mm", "MINWIDTH": "0.4mm", "HOLEWIDTH": "0.2mm", "MINHOLEWIDTH": "0.2mm"}})).unwrap();
+        s.session.run("pcb.class.set", json!({"board": 0, "name": "Power", "nets": ["SIG"]})).unwrap();
+        s.session.run("rules.set", json!({"board": 0, "name": "PowerVia", "kind": "RoutingVias", "scope1": "InNetClass('Power')", "values": {"MINWIDTH": "0.8mm", "WIDTH": "0.8mm", "MINHOLEWIDTH": "0.4mm", "HOLEWIDTH": "0.4mm"}})).unwrap();
+        // The pointer is on the track, whose pad the net class makes bigger, though the click is off its copper.
+        s.hover_net = Some("SIG".into());
+        let at = Point { x: 5_000_000, y: y + 350_000 };
+        s.via_place(0, at);
+        assert_eq!(vias_at(&s).last(), Some(&(at, Some("SIG".into()))), "the via takes the net the pointer is on");
+        assert_eq!(last_via(&s, 0), (800_000, 400_000), "and the net class's via size");
     }
 
     #[test]
@@ -347,5 +420,120 @@ mod tests {
         s.opts.via_diameter = "0.6 mmm".into();
         s.via_place(0, Point { x: 8_000_000, y: -20_000_000 });
         assert_eq!(vias(&s).len(), before);
+    }
+
+    #[test]
+    fn via_tool_snaps_a_large_pad_only_within_the_snapping_distance() {
+        let mut s = board_shell();
+        use_snap(true, true);
+        let centre = pt(10_000_000, 10_000_000);
+        s.session.run("pcb.place.pad", json!({"board": 0, "at": [centre.x, centre.y], "size": ["2.7mm", "2.7mm"], "shape": "round", "net": "GND"})).unwrap();
+        // Off centre, inside the pad but past the snapping distance: the grid point, with the pad's net.
+        let raw = centre + pt(638_000, 0);
+        let grid = super::super::board_props::step();
+        let want = coppercraft_engine::sch_snap::snap(raw, grid);
+        assert_ne!(want, centre);
+        s.tool = super::super::tools::Tool::Via;
+        let shown = s.tool_point(raw, 1_000);
+        assert_eq!(shown, want, "the preview shows the grid point");
+        s.tool_click(raw, super::super::tools::Click::Left, 1_000);
+        let placed = vias_at(&s);
+        assert_eq!(placed.last().unwrap(), &(shown, Some("GND".into())), "the click lands where the preview showed");
+        // Near the centre: the pad's centre.
+        let near = centre + pt(120_000, 0);
+        s.tool = super::super::tools::Tool::Via;
+        let shown = s.tool_point(near, 1_000);
+        assert_eq!(shown, centre);
+        s.tool_click(near, super::super::tools::Click::Left, 1_000);
+        let placed = vias_at(&s);
+        assert_eq!(placed.last().unwrap(), &(centre, Some("GND".into())));
+    }
+
+    #[test]
+    fn via_tool_still_snaps_a_small_pad_to_its_centre() {
+        let mut s = board_shell();
+        use_snap(true, true);
+        let centre = pt(20_000_000, 10_000_000);
+        s.session.run("pcb.place.pad", json!({"board": 0, "at": [centre.x, centre.y], "size": ["0.3mm", "0.3mm"], "shape": "round", "net": "SIG"})).unwrap();
+        let raw = centre + pt(120_000, 0);
+        s.tool = super::super::tools::Tool::Via;
+        assert_eq!(s.tool_point(raw, 1_000), centre);
+        s.tool_click(raw, super::super::tools::Click::Left, 1_000);
+        assert_eq!(vias_at(&s).last().unwrap(), &(centre, Some("SIG".into())));
+    }
+
+    #[test]
+    fn via_tool_uses_the_grid_under_a_large_pad_with_grid_snap_on_and_off() {
+        let mut s = board_shell();
+        let centre = pt(10_000_000, 10_000_000);
+        s.session.run("pcb.place.pad", json!({"board": 0, "at": [centre.x, centre.y], "size": ["2.7mm", "2.7mm"], "shape": "round", "net": "GND"})).unwrap();
+        // Snap To Grids on: the grid point under the pointer.
+        use_snap(true, true);
+        let raw = centre + pt(638_000, 0);
+        let want = coppercraft_engine::sch_snap::snap(raw, super::super::board_props::step());
+        s.tool = super::super::tools::Tool::Via;
+        assert_eq!(s.tool_point(raw, 1_000), want);
+        s.tool_click(raw, super::super::tools::Click::Left, 1_000);
+        assert_eq!(vias_at(&s).last().unwrap(), &(want, Some("GND".into())));
+        // Snap To Grids off: the pointer itself.
+        use_snap(false, true);
+        let raw = centre + pt(-638_000, 200_000);
+        s.tool = super::super::tools::Tool::Via;
+        assert_eq!(s.tool_point(raw, 1_000), raw);
+        s.tool_click(raw, super::super::tools::Click::Left, 1_000);
+        assert_eq!(vias_at(&s).last().unwrap(), &(raw, Some("GND".into())));
+    }
+
+    #[test]
+    fn via_tool_with_snap_to_objects_off_lands_on_the_grid_and_keeps_the_pad_net() {
+        let mut s = board_shell();
+        use_snap(true, false);
+        let centre = pt(10_000_000, 10_000_000);
+        s.session.run("pcb.place.pad", json!({"board": 0, "at": [centre.x, centre.y], "size": ["2.7mm", "2.7mm"], "shape": "round", "net": "GND"})).unwrap();
+        let raw = centre + pt(58_000, 0);
+        let want = coppercraft_engine::sch_snap::snap(raw, super::super::board_props::step());
+        assert_ne!(want, centre);
+        s.tool = super::super::tools::Tool::Via;
+        assert_eq!(s.tool_point(raw, 1_000), want);
+        s.tool_click(raw, super::super::tools::Click::Left, 1_000);
+        assert_eq!(vias_at(&s).last().unwrap(), &(want, Some("GND".into())));
+    }
+
+    #[test]
+    fn two_clicks_at_one_place_place_one_via_and_say_so() {
+        let mut s = board_shell();
+        use_snap(true, true);
+        let at = pt(5_000_000, -20_000_000);
+        click_via(&mut s, at);
+        assert_eq!(vias_at(&s).len(), 1);
+        click_via(&mut s, at);
+        assert_eq!(vias_at(&s).len(), 1, "the second click places nothing");
+        assert!(s.messages.last().is_some_and(|m| m.contains("already a via")), "{:?}", s.messages.last());
+    }
+
+    #[test]
+    fn a_through_via_over_a_blind_via_refuses_when_their_layers_meet() {
+        let mut s = board_shell();
+        s.session.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
+        let at = pt(10_000_000, 10_000_000);
+        s.session.run("pcb.place.via", json!({"board": 0, "at": [at.x, at.y], "diameter": "0.6mm", "hole": "0.3mm", "net": "GND"})).unwrap();
+        {
+            let b = &mut *s.session.project.boards[0];
+            let item = b.items.iter_mut().find(|i| matches!(i.kind, pcb::Kind::Via(_))).expect("the via");
+            let pcb::Kind::Via(v) = &mut item.kind else { unreachable!() };
+            (v.from, v.to) = (pcb::Layer::Copper(0), pcb::Layer::Copper(1));
+        }
+        {
+            let b = &*s.session.project.boards[0];
+            let blind = pcb::Via { at, diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1), mask: Default::default() };
+            let buried = pcb::Via { from: pcb::Layer::Copper(2), to: pcb::Layer::Copper(3), ..blind.clone() };
+            let through = pcb::Via { from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(3), ..blind.clone() };
+            assert!(super::share_layers(b, &through, &blind), "a through via covers a blind via's layers");
+            assert!(!super::share_layers(b, &blind, &buried), "vias on separate layers do not meet");
+        }
+        use_snap(true, true);
+        click_via(&mut s, at);
+        assert_eq!(vias_at(&s).len(), 1);
+        assert!(s.messages.last().is_some_and(|m| m.contains("already a via")), "{:?}", s.messages.last());
     }
 }

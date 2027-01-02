@@ -353,6 +353,7 @@ fn an_export_from_the_copy_is_asked_for() {
     assert!(w.contains("changed in Altium since is not in the result (Board.PcbDoc)"), "{r}");
     assert!(bytes(&out) == was);
 
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut over = vec![b.altium().to_path_buf(), b.root.join("cc/../altium"), b.altium().join(".")];
     #[cfg(unix)]
     {

@@ -5,7 +5,7 @@
 
 use crate::contact::{harness_entry_point, harness_entry_side, harness_exit_point};
 use crate::geom::{Coord, Point, pt};
-use crate::sch::{EM, Font, HarnessConnector, Item, Kind, LabelPlace, Side, text_ems};
+use crate::sch::{EM, Font, HarnessConnector, Item, Kind, LabelPlace, Side, parse_overbar, text_ems};
 use crate::sch_look::{TEXT_GAP, TEXT_H, UNIT};
 
 /// The brace's stroke.
@@ -72,7 +72,7 @@ pub fn connector(c: &HarnessConnector, font: &Font) -> ConnectorLook {
     let upright = matches!(c.side, Side::Top | Side::Bottom);
     let extent = if upright { c.size.y } else { c.size.x };
     let full = font.height();
-    let longest = c.entries.iter().map(|e| text_ems(&e.name)).fold(0.0, f64::max);
+    let longest = c.entries.iter().map(|e| text_ems(&parse_overbar(&e.name).0)).fold(0.0, f64::max);
     // The estimate is Arial's: a margin for wider faces.
     let wide = (longest * EM * full as f64 * 1.1) as Coord;
     // Room left for the brace beside the longest name; in a narrow connector the names shrink.
@@ -105,7 +105,7 @@ pub fn connector(c: &HarnessConnector, font: &Font) -> ConnectorLook {
     let hi = offsets.max().map_or(out, |v| v + off(edge - v)).max(out + 2 * k) - out;
     // Both arms run on towards the names, and stop just before the longer of the outer two.
     let (first, last) = (c.entries.iter().min_by_key(|e| e.offset), c.entries.iter().max_by_key(|e| e.offset));
-    let outer = first.into_iter().chain(last).map(|e| text_ems(&e.name)).fold(0.0, f64::max);
+    let outer = first.into_iter().chain(last).map(|e| text_ems(&parse_overbar(&e.name).0)).fold(0.0, f64::max);
     let arm = (extent - name_in - (outer * EM * size as f64 * 1.1) as Coord - ARM_GAP).max(depth);
     let p = |s: Coord, d: Coord| exit + step(along, s) + step(into, d);
     let mut brace = vec![p(lo, arm), p(lo, depth)];
