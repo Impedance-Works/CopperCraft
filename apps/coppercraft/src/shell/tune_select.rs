@@ -106,6 +106,9 @@ impl Shell {
         let picked = self.tune.picked.take();
         let kept = picked.filter(|p| (p.edit.board, p.edit.id) == (board, id) && p.was == was);
         let mut edit = kept.map_or_else(|| Edit::new(board, id, was.clone()), |p| p.edit);
+        if edit.settings.target_from != was.target_from || edit.settings.target != was.target {
+            edit.target_changed = true;
+        }
         let help = "Drag the handles on the board, or change it here. Size Auto fits the target; editing amplitude or space selects Manual.";
         if let Some(action) = self.tune_edit_props(ui, "Length Tuning Pattern", help, &mut edit) {
             self.tune_pattern_action(action, board, id);
@@ -147,7 +150,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::super::tune_grips::tests::shell;
-    use super::super::tune_suggest::tests::{click_properties, properties_frame};
+    use super::super::tune_suggest::tests::{click_properties, click_properties_last, properties_frame};
     use coppercraft_model::Id;
     use coppercraft_model::tuning::{TuningCorners, TuningSize, TuningStyle};
 
@@ -162,7 +165,7 @@ mod tests {
         properties_frame(&ctx, &mut s, vec![]);
         assert_eq!(s.session.project.boards[0].tuning(Id(id)).unwrap().settings.corners, TuningCorners::Square, "{:?}", s.messages.last());
         assert_eq!(s.session.undo.len(), 1);
-        click_properties(&ctx, &mut s, "Manual");
+        click_properties_last(&ctx, &mut s, "Manual");
         properties_frame(&ctx, &mut s, vec![]);
         assert_eq!(s.session.project.boards[0].tuning(Id(id)).unwrap().settings.size, TuningSize::Manual, "it stays selected: {:?}", s.messages.last());
         assert_eq!(s.session.undo.len(), 2);
