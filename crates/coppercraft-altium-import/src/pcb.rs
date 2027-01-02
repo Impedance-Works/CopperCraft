@@ -523,8 +523,11 @@ pub(crate) fn damaged(file: &str, d: &PcbDoc) -> Option<crate::Error> {
 /// 12: see [`SPLIT_REV`], [`HIGH_REV`] and [`TENT_REV`]; 13: see [`PADS_REV`]; 14: see [`ISLANDS_REV`];
 /// 15: see [`OWN_REV`]; 16: see [`crate::TUNING_REV`]; 17: see [`DIMENSION_REV`];
 /// 18: see [`KEEPOUT_ARC_REV`]; 19 to 21 and 24 are changes not merged here yet; 22: see [`PART_PARAMS_REV`];
-/// 23: see [`SHAPE_POUR_REV`]; 25: see [`CHANNEL_REV`]; 26: see [`TEARDROP_REV`].
-pub(crate) const BOARD_REV: u32 = TEARDROP_REV;
+/// 23: see [`SHAPE_POUR_REV`]; 25: see [`CHANNEL_REV`]; 26: see [`TEARDROP_REV`];
+/// 27 and 28 are other branches; 29: see [`PLANE_VOID_REV`].
+pub(crate) const BOARD_REV: u32 = PLANE_VOID_REV;
+/// The [`BOARD_REV`] from which text and the copper of parts drawn on an internal plane are voids.
+pub use coppercraft_model::pcb::PLANE_VOID_REV;
 /// The [`BOARD_REV`] from which copper that Altium marks as a teardrop is one here, not plain copper.
 pub const TEARDROP_REV: u32 = CHANNEL_REV + 1;
 /// The [`BOARD_REV`] from which a part whose record holds its sheet's name has its channel's
@@ -1335,9 +1338,9 @@ pub(crate) fn capsule(a: Point, b: Point, w: Coord) -> Polygon {
 
 /// Internal planes as positive copper: a pour over the board on the plane's net, kept back
 /// from the edge by the plane's pullback, with PlaneClearance and PlaneConnect as its settings,
-/// for [`fill_planes`] to fill. Altium images a plane in negative: lines, fills and regions drawn on it are
-/// voids, so they become cutouts. Text and footprint objects on a plane are not converted and are
-/// warned about, as is a region on another net: it may be part of a split.
+/// for [`fill_planes`] to fill. Altium images a plane in negative: lines, fills, regions, texts and
+/// the copper of footprints drawn on it are voids, so they become cutouts. A region on another net
+/// is warned about: it may be part of a split.
 /// Altium stores each area of a split plane as a polygon on its layer, pulled back and with the
 /// split line taken out of it. Those areas are the plane, each on its own net, so they are to fill
 /// and the plane gets no pour of its own ([`split_whole`]).
@@ -1358,7 +1361,7 @@ fn planes(d: &PcbDoc, cx: &Ctx, b: &mut Board, project: &mut Project, rev: u32, 
         if netid.is_none() && !whole {
             warnings.push(format!("{}: plane {} has no net, so it fills as unconnected copper (set the pour's net, then pcb.pour.repour)", cx.file, l.name));
         }
-        warn_plane(d, b, cx.file, k, layer, &l.name, netid, whole, warnings);
+        warn_plane(d, b, cx.file, k, &l.name, netid, whole, warnings);
         // The pullback is kept per plane as PLANE<i>PULLBACK, with PLANE<i>PULLBACK.LAYER naming the plane.
         let named = (1..=32).find(|i| key(format!("PLANE{i}PULLBACK.LAYER")).is_some_and(|v| v.eq_ignore_ascii_case(&format!("PLANE{k}"))));
         let pullback = named.and_then(|i| len(key(format!("PLANE{i}PULLBACK")))).or_else(|| len(key(format!("LAYER{}PULLBACKDISTANCE", l.id))));
@@ -1370,7 +1373,7 @@ fn planes(d: &PcbDoc, cx: &Ctx, b: &mut Board, project: &mut Project, rev: u32, 
                 made.push(it.id);
             }
         }
-        plane_voids(b, project, layer);
+        plane_voids_as(b, project, layer, rev >= PLANE_VOID_REV);
         if !whole {
             made.push(add_plane(b, project, cx.file, layer, &l.name, netid, settings));
         }
@@ -1396,18 +1399,7 @@ fn split_whole(b: &Board, areas: &[usize], net: Option<NetId>) -> bool {
 
 /// What of internal plane `k` the import cannot bring across as Altium images it.
 #[allow(clippy::too_many_arguments)]
-fn warn_plane(d: &PcbDoc, b: &Board, file: &str, k: u8, layer: Layer, name: &str, netid: Option<NetId>, whole: bool, warnings: &mut Vec<String>) {
-    let text = |it: &Item| matches!(&it.kind, Kind::Text(t) if t.layer == layer);
-    let drawn = |it: &Item| match &it.kind {
-        Kind::Track { layer: l, .. } | Kind::Arc { layer: l, .. } | Kind::Fill { layer: l, .. } => *l == layer,
-        Kind::Region { layer: l, kind: RegionKind::Copper | RegionKind::Teardrop, .. } => *l == layer,
-        _ => text(it),
-    };
-    let texts = b.items.iter().filter(|it| text(it)).count();
-    let parts = b.components.iter().flat_map(|c| &c.footprint.items).filter(|it| drawn(it)).count();
-    if texts + parts > 0 {
-        warnings.push(format!("{file}: plane {name} has {texts} text(s) and {parts} object(s) of component footprints on it, which are drawn here as copper although Altium reads a plane as negative (they are voids there): check that layer's Gerber before ordering, and move them off the plane"));
-    }
+fn warn_plane(d: &PcbDoc, b: &Board, file: &str, k: u8, name: &str, netid: Option<NetId>, whole: bool, warnings: &mut Vec<String>) {
     let net = |n: NetId| b.nets.get(n.0 as usize).map_or("?", |n| n.name.as_str());
     let on = netid.map_or_else(|| "no net".to_string(), |n| format!("net {}", net(n)));
     // No file with these was seen, so a region that could be a piece of a split is warned about.
@@ -1423,35 +1415,93 @@ fn warn_plane(d: &PcbDoc, b: &Board, file: &str, k: u8, layer: Layer, name: &str
     }
 }
 
-/// The split lines (strokes), fills and regions on plane `layer` become cutouts.
+/// A fill drawn on a plane, as the rectangle it covers.
+fn fill_void(a: Point, b: Point, angle: f64) -> Polygon {
+    let (c, (s, co)) = (((a.x + b.x) as f64 / 2.0, (a.y + b.y) as f64 / 2.0), angle.to_radians().sin_cos());
+    let (hw, hh) = ((b.x - a.x).abs() as f64 / 2.0, (b.y - a.y).abs() as f64 / 2.0);
+    let outline = [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)].map(|(x, y)| pt((c.0 + x * co - y * s).round() as Coord, (c.1 + x * s + y * co).round() as Coord));
+    Polygon { outline: outline.to_vec(), holes: vec![] }
+}
+
+/// The gap text `t` makes in a plane, in the coordinates `t` has. None for text that covers
+/// nothing, as one with no stroke width does: it stays a text.
+fn text_voids(t: &Text) -> Option<Vec<Polygon>> {
+    let polys: Vec<Polygon> = if t.font.is_stroke() {
+        if t.stroke <= 0 {
+            return None;
+        }
+        coppercraft_shapes::font::board_text(t).into_iter().map(|(a, b)| capsule(a, b, t.stroke)).collect()
+    } else {
+        coppercraft_shapes::font::board_outline(t)
+    };
+    (!polys.is_empty()).then_some(polys)
+}
+
+/// The void that `kind`, drawn on plane `layer`, makes in Altium: a gap of its own shape, strokes
+/// with their width. None for anything else.
+fn void_polygons(kind: &Kind, layer: Layer, texts: bool) -> Option<Vec<Polygon>> {
+    match kind {
+        Kind::Track { layer: x, a, b, width } if *x == layer => Some(vec![capsule(*a, *b, *width)]),
+        Kind::Arc { layer: x, arc, width } if *x == layer => Some(arc.flatten(1_000).windows(2).map(|w| capsule(w[0], w[1], *width)).collect()),
+        Kind::Fill { layer: x, a, b, angle } if *x == layer => Some(vec![fill_void(*a, *b, *angle)]),
+        Kind::Region { layer: x, polygon, kind: RegionKind::Copper | RegionKind::Teardrop } if *x == layer => Some(vec![polygon.clone()]),
+        Kind::Text(t) if texts && t.layer == layer => text_voids(t),
+        _ => None,
+    }
+}
+
+/// The split lines (strokes), fills, regions, texts and footprint copper on plane `layer` become
+/// cutouts.
 pub(crate) fn plane_voids(b: &mut Board, project: &mut Project, layer: Layer) {
+    plane_voids_as(b, project, layer, true);
+}
+
+/// [`plane_voids`], with the texts and the copper of parts too when `texts`.
+fn plane_voids_as(b: &mut Board, project: &mut Project, layer: Layer, texts: bool) {
     let mut cuts = vec![];
-    b.items.retain(|it| match &it.kind {
-        Kind::Track { layer: x, a, b: e, width } if *x == layer => {
-            cuts.push((it.origin.clone(), capsule(*a, *e, *width)));
+    b.items.retain(|it| match void_polygons(&it.kind, layer, texts) {
+        Some(polys) => {
+            cuts.extend(polys.into_iter().map(|p| (it.origin.clone(), p)));
             false
         }
-        Kind::Arc { layer: x, arc, width } if *x == layer => {
-            let pts = arc.flatten(1_000);
-            cuts.extend(pts.windows(2).map(|w| (it.origin.clone(), capsule(w[0], w[1], *width))));
-            false
-        }
-        // Altium images a plane in negative: a fill or region drawn on it is a void, whatever its net.
-        Kind::Fill { layer: x, a, b: e, angle } if *x == layer => {
-            let (c, (s, co)) = (((a.x + e.x) as f64 / 2.0, (a.y + e.y) as f64 / 2.0), angle.to_radians().sin_cos());
-            let (hw, hh) = ((e.x - a.x).abs() as f64 / 2.0, (e.y - a.y).abs() as f64 / 2.0);
-            let outline = [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)].map(|(x, y)| pt((c.0 + x * co - y * s).round() as Coord, (c.1 + x * s + y * co).round() as Coord));
-            cuts.push((it.origin.clone(), Polygon { outline: outline.to_vec(), holes: vec![] }));
-            false
-        }
-        Kind::Region { layer: x, polygon, kind: RegionKind::Copper | RegionKind::Teardrop } if *x == layer => {
-            cuts.push((it.origin.clone(), polygon.clone()));
-            false
-        }
-        _ => true,
+        None => true,
     });
     for (o, polygon) in cuts {
         b.items.push(Item { id: id(project), origin: o, net: None, kind: Kind::Region { layer, polygon, kind: RegionKind::Cutout } }.into());
+    }
+    if !texts {
+        return;
+    }
+    for c in &mut b.components {
+        let pl = c.placement.xf();
+        let placed: Vec<Option<Vec<Polygon>>> = {
+            let place = coppercraft_shapes::Place::of(c);
+            c.footprint.items.iter().map(|it| match &it.kind {
+                Kind::Text(t) if t.layer == layer => text_voids(&place.text(t)).map(|polys| {
+                    polys
+                        .into_iter()
+                        .map(|poly| Polygon {
+                            outline: poly.outline.into_iter().map(|q| pl.unapply(q)).collect(),
+                            holes: poly.holes.into_iter().map(|h| h.into_iter().map(|q| pl.unapply(q)).collect()).collect(),
+                        })
+                        .collect()
+                }),
+                _ => None,
+            }).collect()
+        };
+        let items = std::mem::take(&mut c.footprint.items);
+        let mut kept = Vec::with_capacity(items.len());
+        for (it, polys) in items.into_iter().zip(placed) {
+            let Some(polys) = polys.or_else(|| void_polygons(&it.kind, layer, true)) else {
+                kept.push(it);
+                continue;
+            };
+            for (k, polygon) in polys.into_iter().enumerate() {
+                let new = if k == 0 { it.id } else { id(project) };
+                kept.push(Item { id: new, origin: it.origin.clone(), net: None, kind: Kind::Region { layer, polygon, kind: RegionKind::Cutout } });
+            }
+        }
+        c.footprint.items = kept;
     }
 }
 
