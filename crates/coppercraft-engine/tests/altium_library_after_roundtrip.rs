@@ -59,13 +59,13 @@ fn an_altium_round_trip_fills_the_project_library_from_the_placed_parts() {
     }
 
     // A fresh board gets every part from the library and reports nothing missing.
+    let designators: BTreeSet<String> = back.project.sch_components().map(|(_, c)| c.designator.clone()).collect();
     back.project.boards[0].components.clear();
     let up = run(&mut back, "pcb.update_from_schematic", json!({"board": 0}));
     assert_eq!(up["no_footprint"], json!([]), "{up}");
     assert!(up.get("needs_footprint").is_none(), "{up}");
     assert!(!up["warnings"].to_string().contains("not in the library"), "{up}");
-    let added: BTreeSet<&str> = up["added"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-    let want: BTreeSet<&str> = placed.iter().map(String::as_str).collect();
-    assert_eq!(added, want, "{up}");
+    let added: BTreeSet<String> = up["added"].as_array().unwrap().iter().filter_map(Value::as_str).map(String::from).collect();
+    assert_eq!(added, designators, "{up}");
     let _ = std::fs::remove_dir_all(&root);
 }
