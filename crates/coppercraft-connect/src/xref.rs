@@ -25,7 +25,10 @@ pub fn label(project: &Project, i: usize, name: &str) -> Option<String> {
         for it in &sh.items {
             let at = match &it.kind {
                 Kind::Port(p) if k != i && same(&p.name, name) => p.at,
-                Kind::SheetSymbol(ss) if crate::child_sheet(project, ss) == Some(i) && ss.entries.iter().any(|e| same(crate::channels::port_name(&e.name), name)) => ss.at,
+                Kind::SheetSymbol(ss) if crate::child_sheet(project, ss) == Some(i) => {
+                    let Some(e) = ss.entries.iter().find(|e| same(crate::channels::port_name(&e.name), name)) else { continue };
+                    crate::entry_point(ss, e)
+                }
                 _ => continue,
             };
             let r = match coppercraft_model::frame::zone_at(project, k, at) {
@@ -62,4 +65,44 @@ pub fn port_xrefs(project: &Project, i: usize) -> Vec<PortXref> {
             Some(PortXref { port: it.id, text, at, justify })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use coppercraft_model::geom::mm;
+    use coppercraft_model::sch::{Item, Port, Sheet, SheetEntry, SheetSymbol, Side};
+
+    fn sheet(name: &str) -> Sheet {
+        Sheet { name: name.into(), file: format!("{name}.SchDoc"), size: pt(279_400_000, 215_900_000), ..Default::default() }
+    }
+
+    fn add(s: &mut Sheet, kind: Kind) -> Id {
+        let id = Id(s.items.len() as u64 + 1);
+        s.items.push(Item { id, origin: None, style: Default::default(), kind }.into());
+        id
+    }
+
+    #[test]
+    fn a_sheet_symbol_reference_uses_the_entry_zone() {
+        let mut top = sheet("Top");
+        let ss = SheetSymbol {
+            at: pt(mm(20.0), mm(180.0)),
+            size: pt(mm(200.0), mm(100.0)),
+            name: "Child".into(),
+            file: "Child.SchDoc".into(),
+            entries: vec![SheetEntry { name: "SIG".into(), side: Side::Right, offset: mm(20.0), ..Default::default() }],
+            ..Default::default()
+        };
+        let entry = crate::entry_point(&ss, &ss.entries[0]);
+        add(&mut top, Kind::SheetSymbol(ss));
+        let mut child = sheet("Child");
+        add(&mut child, Kind::Port(Port { name: "SIG".into(), ..Default::default() }));
+        let mut p = Project::new("t");
+        p.sheets = vec![top.into(), child.into()];
+        let symbol_zone = coppercraft_model::frame::zone_at(&p, 0, pt(mm(20.0), mm(180.0)));
+        let entry_zone = coppercraft_model::frame::zone_at(&p, 0, entry);
+        assert!(symbol_zone.is_some() && entry_zone.is_some() && symbol_zone != entry_zone, "{symbol_zone:?} {entry_zone:?}");
+        assert_eq!(label(&p, 1, "SIG"), Some(format!("[Top {}]", entry_zone.unwrap())));
+    }
 }
