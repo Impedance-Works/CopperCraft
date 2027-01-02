@@ -131,16 +131,22 @@ fn a_text_keeps_its_box() {
     assert_eq!(board_read_otherwise(12, &project(vec![], vec![text(3, Layer::TopOverlay, "Plain")])), None);
 }
 
-/// Text that Altium sets on several lines in its box is drawn wrapped here, which the import says once
-/// for the board, warning what may differ; not for text that is on one line there too.
+/// Text in a box is warned about once for the board only when its justification or outline font
+/// was not measured against Altium; measured ones draw as Altium does.
 #[test]
 fn text_that_wraps_in_altium_is_said() {
-    let boxed = |id, layer, words: &str, share: f64| {
+    let boxed = |id, layer, words: &str, share: f64, justify| {
         let mut it = text(id, layer, words);
         let Kind::Text(t) = &mut it.kind else { unreachable!() };
         t.font = coppercraft_model::pcb::TextFont::StrokeAltium;
         let width = coppercraft_model::stroke_font::width_spaced(words, t.height, true) as f64 * share;
-        t.text_box = Some(TextBox { width: width as i64, height: 5_000_000, justify: 3 });
+        t.text_box = Some(TextBox { width: width as i64, height: 5_000_000, justify });
+        it
+    };
+    let outline = |id, layer, words: &str, share: f64| {
+        let mut it = boxed(id, layer, words, share, 3);
+        let Kind::Text(t) = &mut it.kind else { unreachable!() };
+        t.font = coppercraft_model::pcb::TextFont::TrueType { family: "Inter".into(), bold: false, italic: false };
         it
     };
     let said = |name: &str, items: Vec<Item>| {
@@ -149,35 +155,35 @@ fn text_that_wraps_in_altium_is_said() {
         std::fs::write(dir.path().join("B.PcbDoc"), &files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
         std::fs::write(dir.path().join("P.PrjPcb"), "[Design]\r\nVersion=1.0\r\n\r\n[Document1]\r\nDocumentPath=B.PcbDoc\r\n\r\n[Parameter1]\r\nName=t\r\nValue=A long board name\r\n").unwrap();
         let warnings = import(&dir.path().join("P.PrjPcb")).unwrap().warnings;
-        warnings.into_iter().filter(|w| w.contains("drawn wrapped here")).collect::<Vec<_>>()
+        warnings.into_iter().filter(|w| w.contains(" in a box ")).collect::<Vec<_>>()
     };
     let top = Layer::TopOverlay;
-    let fine = vec![boxed(1, top, "Fits its box", 1.2), boxed(2, top, "Only just wider", 0.95), boxed(3, top, "ONEWORD", 0.4), text(4, top, "No box at all"), boxed(5, top, ".t", 20.0)];
+    let fine = vec![boxed(1, top, "Fits its box", 1.2, 3), boxed(2, top, "Only just wider", 0.95, 3), boxed(3, top, "ONEWORD", 0.4, 3), text(4, top, "No box at all"), boxed(5, top, ".t", 20.0, 3)];
     assert_eq!(said("fine", fine), [""; 0]);
-    let mut wrong = vec![boxed(1, Layer::Mechanical(1), "SHUTTER SYNC", 0.6), boxed(2, top, "Two\r\nlines", 2.0), boxed(3, top, ".t", 1.5)];
+    let mut wrong = vec![boxed(1, Layer::Mechanical(1), "SHUTTER SYNC", 0.6, 1), outline(2, top, "Two\r\nlines", 2.0), boxed(3, top, ".t", 1.5, 1)];
     let w = said("wrong", wrong.clone());
     assert_eq!(w.len(), 1);
-    assert!(w[0].starts_with("B.PcbDoc: 3 texts that Altium sets on several lines in a box are drawn wrapped here") && w[0].contains("board: \"A long board name\" on Top Silkscreen, \"Two lines\" on Top Silkscreen, \"SHUTTER SYNC\" on Mechanical 1. Check them"), "{}", w[0]);
-    wrong.extend((4..9).map(|k| boxed(k, Layer::BottomOverlay, &format!("Again {}", k / 2), 0.5)));
+    assert!(w[0].starts_with("B.PcbDoc: 3 texts in a box have a justification or an outline font not measured against Altium") && w[0].contains("board: \"A long board name\" on Top Silkscreen, \"Two lines\" on Top Silkscreen, \"SHUTTER SYNC\" on Mechanical 1. Check them"), "{}", w[0]);
+    wrong.extend((4..9).map(|k| boxed(k, Layer::BottomOverlay, &format!("Again {}", k / 2), 0.5, 1)));
     let w = said("many", wrong);
     assert!(w[0].contains("8 texts") && w[0].contains("\"Again 2\" on Bottom Silkscreen (2 times)") && w[0].contains("on Top Silkscreen and 1 more. Check them before making Gerbers"), "{}", w[0]);
 }
 
-/// A wrapped box says once that the line spacing is a guess and the box's height and line-up are ignored.
+/// A box with an unmeasured justification says once what may differ from Altium.
 #[test]
 fn wrapped_text_says_what_may_differ_from_altium() {
     let mut it = text(1, Layer::TopOverlay, "Two\r\nlines");
     let Kind::Text(t) = &mut it.kind else { unreachable!() };
     t.font = coppercraft_model::pcb::TextFont::StrokeAltium;
-    t.text_box = Some(TextBox { width: 20_000_000, height: 5_000_000, justify: 3 });
+    t.text_box = Some(TextBox { width: 20_000_000, height: 5_000_000, justify: 1 });
     let (files, _) = render_new(&project(vec![], vec![it])).unwrap();
     let dir = tempfile::Builder::new().prefix("wrapped-says").tempdir().unwrap();
     std::fs::write(dir.path().join("B.PcbDoc"), &files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
     std::fs::write(dir.path().join("P.PrjPcb"), "[Design]\r\nVersion=1.0\r\n\r\n[Document1]\r\nDocumentPath=B.PcbDoc\r\n\r\n[Parameter1]\r\nName=t\r\nValue=A long board name\r\n").unwrap();
     let warnings = import(&dir.path().join("P.PrjPcb")).unwrap().warnings;
-    let w: Vec<_> = warnings.into_iter().filter(|w| w.contains("drawn wrapped here")).collect();
+    let w: Vec<_> = warnings.into_iter().filter(|w| w.contains(" in a box ")).collect();
     assert_eq!(w.len(), 1);
-    assert!(w[0].contains("1 text that Altium sets on several lines in a box is drawn wrapped here") && w[0].contains("the gap between lines is a guess and the box's height and how its lines line up are ignored, so the lines and where they sit may differ from Altium") && w[0].contains("\"Two lines\" on Top Silkscreen. Check it before making Gerbers"), "{}", w[0]);
+    assert!(w[0].contains("1 text in a box has a justification or an outline font not measured against Altium") && w[0].contains("so the lines or where they sit may differ from Altium") && w[0].contains("\"Two lines\" on Top Silkscreen. Check it before making Gerbers"), "{}", w[0]);
 }
 
 /// On public boards boxed texts draw as their box wraps them, and come back with the same boxes.

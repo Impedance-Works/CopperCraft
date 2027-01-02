@@ -4,12 +4,16 @@
 use coppercraft_geom::{Coord, Point, pt};
 pub use coppercraft_model::stroke_font::{strokes, strokes_sized, strokes_spaced};
 
-/// The lines of `t` and the point in its own frame each starts from, before its angle: when it
-/// has a box whose width its words run past, the lines Altium wraps them to, a guessed line apart
-/// up from `at`; otherwise the text as it is. Altium measures a box a little narrower, so words
-/// up to a tenth wider still fit on one line (measured on Altium's Gerbers of a public board:
-/// every text 2% wider than its box stayed on one line, and the next, 40% wider and more,
-/// wrapped; commit bbd99cdcd).
+/// The lines of `t` and the point in its own frame each starts from, before its angle. With a box
+/// whose width its words run past, the lines are Altium's wrapped ones, placed in the box as
+/// measured on its Gerbers of public boards: justify 2 starts each line a stroke right of the
+/// left edge and centres the lines up and down, 3 starts them a stroke right and up from the
+/// bottom left, and 5 centres each line left to right and the lines up and down. A line's
+/// descenders (a third of a height) keep the next line below clear of them. Altium measures a box
+/// a little narrower, so words up to a tenth wider still fit on one line (every text 2% wider
+/// than its box stayed on one line, and the next, 40% wider and more, wrapped; commit bbd99cdcd).
+/// Other justify values and outline fonts have not been measured; they stay stacked up from `at`
+/// and the import says so.
 pub fn text_lines(t: &coppercraft_model::pcb::Text) -> Vec<(String, Point)> {
     use coppercraft_model::pcb::TextFont;
     let Some(b) = t.text_box.filter(|b| b.width > 0) else { return vec![(t.text.clone(), Point::ZERO)] };
@@ -17,19 +21,48 @@ pub fn text_lines(t: &coppercraft_model::pcb::Text) -> Vec<(String, Point)> {
         TextFont::TrueType { family, bold, italic } => crate::ttf::advance_sized(s, family, *bold, *italic, t.wide()),
         font => coppercraft_model::stroke_font::width_spaced(s, t.wide(), font.altium_spacing()),
     };
-    let lines = coppercraft_model::sch::wrap_by(t.text.trim(), b.width * 11 / 10, measure);
-    if lines.len() <= 1 {
-        return vec![(t.text.clone(), Point::ZERO)];
+    let mut lines = coppercraft_model::sch::wrap_by(t.text.trim(), b.width * 11 / 10, measure);
+    if lines.len() == 1 {
+        lines[0] = t.text.clone();
     }
     let step = line_step(t);
     let n = lines.len();
-    lines.into_iter().enumerate().map(|(i, line)| (line, pt(0, (n - 1 - i) as Coord * step))).collect()
+    let depths: Vec<Coord> = lines
+        .iter()
+        .map(|s| if t.font.is_stroke() && coppercraft_model::stroke_font::depth(s.trim(), t.height) > 0 { t.height / 3 } else { 0 })
+        .collect();
+    let total = (n as Coord - 1) * step + t.height + depths.iter().sum::<Coord>();
+    let gap = (b.height - total) / 2;
+    let measured = matches!(b.justify, 2 | 3 | 5);
+    let mut ys = vec![0; n];
+    let mut y = match b.justify {
+        2 | 5 => gap + depths[n - 1],
+        3 => t.stroke + depths[n - 1],
+        _ => 0,
+    };
+    ys[n - 1] = y;
+    for (slot, d) in ys[..n - 1].iter_mut().zip(&depths[..n - 1]).rev() {
+        y += step + if measured { *d } else { 0 };
+        *slot = y;
+    }
+    lines
+        .into_iter()
+        .enumerate()
+        .map(|(i, line)| {
+            let x = match b.justify {
+                2 | 3 => t.stroke,
+                5 => (b.width - measure(line.trim())) / 2,
+                _ => 0,
+            };
+            (line, pt(if t.mirror { -x } else { x }, ys[i]))
+        })
+        .collect()
 }
 
-/// The distance between two lines of `t` in a box: chosen here as 1.5 times its height, not measured
-/// against Altium's spacing.
+/// The baseline distance between two lines of `t` in a box: 1.2 heights plus 2.4 strokes, measured
+/// on Altium's Gerbers of public boards at every stroke width they have.
 fn line_step(t: &coppercraft_model::pcb::Text) -> Coord {
-    t.height.max(1) * 3 / 2
+    (t.height * 12 + t.stroke * 24) / 10
 }
 
 /// A footprint's text as it lands on the board under `pl`: a part on the bottom side mirrors its
@@ -129,7 +162,9 @@ mod tests {
         let r_plain: Rect = plain.iter().flat_map(|(a, b)| [*a, *b]).collect();
         let wide = coppercraft_model::stroke_font::width_spaced(word, height, true) * 11 / 10;
         let same = Text { text_box: Some(TextBox { width: wide, height: 5_000_000, justify: 3 }), ..t.clone() };
-        assert_eq!(board_text(&same), plain, "a box whose words fit on one line draws as before");
+        let shift = pt(t.stroke, t.stroke);
+        let shifted: Vec<_> = plain.iter().map(|(a, b)| (*a + shift, *b + shift)).collect();
+        assert_eq!(board_text(&same), shifted, "a box whose words fit on one line draws at its place in the box");
         let width = coppercraft_model::stroke_font::width_spaced(word, height, true) / 2;
         let boxed = Text { text_box: Some(TextBox { width, height: 5_000_000, justify: 3 }), ..t.clone() };
         let lines = text_lines(&boxed);
@@ -174,7 +209,7 @@ mod tests {
             text_box: Some(TextBox { width: box_width, height: 100_000_000, justify: 3 }),
         };
         let fits = text_lines(&boxed(140_000_000));
-        assert_eq!(fits, vec![(words.to_string(), Point::ZERO)]);
+        assert_eq!(fits, vec![(words.to_string(), pt(150_000, 150_000))]);
         assert_eq!(text_lines(&boxed(139_999_999)).len(), 2);
     }
 
@@ -250,5 +285,98 @@ mod tests {
             let (w, g) = (bx(&want), bx(&got));
             assert!(near(w.min, g.min) && near(w.max, g.max), "rot {rot} angle {a}: {w:?} vs {g:?}");
         }
+    }
+
+    #[test]
+    fn boxed_text_uses_measured_altium_line_gap_and_placements() {
+        use coppercraft_geom::Rect;
+        use coppercraft_model::pcb::{Layer, Text, TextBox, TextFont};
+        let boxed = |text: &str, height, stroke, width, tall, justify| Text {
+            layer: Layer::TopOverlay,
+            at: pt(0, 0),
+            text: text.into(),
+            height,
+            width: None,
+            stroke,
+            angle: 0.0,
+            mirror: false,
+            font: TextFont::StrokeAltium,
+            text_box: Some(TextBox { width, height: tall, justify }),
+        };
+        let texts = text_lines;
+        let near = |got: Point, want: f64, h: Coord, what: &str| assert!((got.y as f64 / h as f64 - want).abs() < 0.01, "{what}: {:?} not {want} heights", got);
+
+        let boot = boxed("FX3 BOOT", 700_000, 180_000, 2_965_841, 2_419_502, 2);
+        let l = texts(&boot);
+        assert_eq!(l.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), vec!["FX3", "BOOT"]);
+        near(l[0].1, 2.14, boot.height, "FX3");
+        near(l[1].1, 0.32, boot.height, "BOOT");
+        assert_eq!((l[0].1.x, l[1].1.x), (180_000, 180_000));
+
+        let jtag = boxed("FX3 JTAG", 800_001, 200_000, 3_400_001, 2_639_431, 5);
+        let l = texts(&jtag);
+        assert_eq!(l.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), vec!["FX3", "JTAG"]);
+        near(l[0].1, 2.05, jtag.height, "JTAG top");
+        near(l[1].1, 0.25, jtag.height, "JTAG bottom");
+        assert!((l[0].1.x as f64 / jtag.height as f64 - 0.79).abs() < 0.01 && (l[1].1.x as f64 / jtag.height as f64 - 0.29).abs() < 0.01, "{l:?}");
+
+        let rst = boxed("FX3 RST", 1_000_001, 200_000, 4_774_999, 3_079_290, 5);
+        let l = texts(&rst);
+        near(l[0].1, 1.88, rst.height, "RST top");
+        near(l[1].1, 0.20, rst.height, "RST bottom");
+        assert_eq!(l[0].1.x, l[1].1.x);
+
+        let fan = boxed("12V FAN", 1_150_000, 250_000, 3_900_000, 3_959_144, 5);
+        let l = texts(&fan);
+        near(l[0].1, 2.08, fan.height, "12V");
+        near(l[1].1, 0.36, fan.height, "FAN");
+        assert!((l[0].1.x as f64 / fan.height as f64 - 0.45).abs() < 0.01 && (l[1].1.x as f64 / fan.height as f64 - 0.36).abs() < 0.01, "{l:?}");
+
+        let pci = boxed("PCI connector\r\nedge chamfer", 1_500_000, 300_000, 19_000_000, 5_168_753, 5);
+        let l = texts(&pci);
+        assert_eq!(l.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), vec!["PCI connector", "edge chamfer"]);
+        near(l[0].1, 2.23, pci.height, "PCI");
+        near(l[1].1, 0.55, pci.height, "chamfer");
+
+        let notes = boxed("FAN \r\nscrews and standoffs. See notes below", 800_001, 200_000, 8_500_016, 7_400_000, 3);
+        let l = texts(&notes);
+        assert_eq!(l.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), vec!["FAN", "screws and", "standoffs.", "See notes", "below"]);
+        for (line, want) in l.iter().zip([7.45, 5.65, 3.85, 2.05, 0.25]) {
+            assert!((line.1.y as f64 / notes.height as f64 - want).abs() < 0.01, "{line:?} not {want} heights");
+            assert_eq!(line.1.x, 200_000);
+        }
+        assert!(l.iter().all(|x| !x.0.contains('\r')), "{l:?}");
+
+        let drill = boxed("0.2mm drill\r\n0.31mm ring", 1_200_000, 200_000, 15_489_151, 4_977_150, 2);
+        let l = texts(&drill);
+        assert_eq!(l.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), vec!["0.2mm drill", "0.31mm ring"]);
+        near(l[0].1, 2.54, drill.height, "drill top");
+        near(l[1].1, 0.94, drill.height, "drill bottom");
+        assert_eq!(drill.text, "0.2mm drill\r\n0.31mm ring");
+
+        let vendor = boxed("Vendor Logo, RoHS \r\nand PCB number (bottom)", 700_001, 150_000, 15_678_422, 2_652_761, 5);
+        let l = texts(&vendor);
+        assert_eq!(l.len(), 2);
+        near(l[0].1, 2.42, vendor.height, "Vendor");
+        near(l[1].1, 0.37, vendor.height, "bottom");
+
+        let one = boxed("6.8mil", 1_000_001, 150_000, 5_298_382, 1_999_480, 2);
+        let l = texts(&one);
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].1.x, 150_000);
+        near(l[0].1, 0.50, one.height, "6.8mil");
+
+        let gnd = boxed("GND", 800_001, 200_000, 2_532_644, 1_199_741, 5);
+        let l = texts(&gnd);
+        assert_eq!(l.len(), 1);
+        assert!((l[0].1.x as f64 / gnd.height as f64 - 0.25).abs() < 0.01, "{l:?}");
+        near(l[0].1, 0.25, gnd.height, "GND");
+
+        let bottom = Text { layer: Layer::BottomOverlay, at: pt(10_000_000, 5_000_000), text: "3".into(), height: 900_001, width: None, stroke: 200_000, angle: 0.0, mirror: true, font: TextFont::StrokeAltium, text_box: Some(TextBox { width: 999_805, height: 1_299_708, justify: 2 }) };
+        let l = texts(&bottom);
+        assert_eq!(l[0].1.x, -200_000, "a mirrored line starts a stroke right of the box's left edge");
+        near(l[0].1, 0.22, bottom.height, "mirrored");
+        let r: Rect = board_text(&bottom).iter().flat_map(|(a, b)| [*a, *b]).collect();
+        assert!((r.max.x - (bottom.at.x - bottom.stroke)).abs() <= bottom.height / 20, "{r:?}");
     }
 }
