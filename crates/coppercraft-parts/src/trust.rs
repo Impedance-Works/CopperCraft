@@ -14,11 +14,6 @@ const DATASHEETS: &[(&str, &str)] = &[
     ("AMS1117-3.3", "http://www.advanced-monolithic.com/pdf/ds1117.pdf"),
     ("LM358DR", "https://www.ti.com/lit/ds/symlink/lm358.pdf"),
     ("SS34", "https://www.vishay.com/docs/88751/ss32.pdf"),
-    ("JST-SH-2", "https://www.jst-mfg.com/product/pdf/eng/eSH.pdf"),
-    ("JST-SH-3", "https://www.jst-mfg.com/product/pdf/eng/eSH.pdf"),
-    ("JST-SH-4", "https://www.jst-mfg.com/product/pdf/eng/eSH.pdf"),
-    ("JST-SH-5", "https://www.jst-mfg.com/product/pdf/eng/eSH.pdf"),
-    ("JST-SH-6", "https://www.jst-mfg.com/product/pdf/eng/eSH.pdf"),
     ("RP2040", "https://datasheets.raspberrypi.com/rp2040/rp2040-datasheet.pdf"),
     ("ATMEGA328P-AU", "https://ww1.microchip.com/downloads/en/DeviceDoc/ATmega48A-PA-88A-PA-168A-PA-328-P-DS-DS40002061A.pdf"),
     ("STM32F103C8T6", "https://www.st.com/resource/en/datasheet/stm32f103c8.pdf"),
@@ -96,6 +91,8 @@ pub fn model_for(name: &str) -> Option<String> {
 pub fn annotate(mut p: Part) -> Part {
     if let Some((_, url)) = DATASHEETS.iter().find(|(id, _)| *id == p.id) {
         p.datasheet = (*url).into();
+    } else if p.id.starts_with("JST-SH-") {
+        p.datasheet = "https://www.jst-mfg.com/product/pdf/eng/eSH.pdf".into();
     }
     if let Some(m) = model_for(&p.footprint.name) {
         p.model3d = format!("{MODEL_DIR}/{}.3dshapes/{}.step", m.split_once('/').map_or("", |x| x.0), m.split_once('/').map_or("", |x| x.1));

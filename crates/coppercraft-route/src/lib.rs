@@ -57,11 +57,11 @@ pub use live_pair::{InteractivePair, PairNumbers, PairProposal, PairStart, Steer
 pub use pair_find::Hop;
 pub use pairck::pair_geometry;
 pub use search::dedup;
-pub use push::{Dragged, ends, new_clash, push_aside};
+pub use push::{Dragged, ends, new_clash, push_aside, push_aside_with};
 pub use room::{ARC_TOLERANCE, Room, extent};
 pub use pair::{Pair, PairEnd, PairOptions, PairRoute, PairRules, Skew, pair_end, pair_rules, pair_width_limits, pairs, route_pair, skew};
 pub use skew_sites::{SkewSite, skew_sites};
-pub use stitch::{Anchor, Teardrop, TeardropOptions, Teardrops, ViaSpec, preferred_via, preferred_via_for, shield, stitch, stitching_vias, teardrops, teardrops_gone, teardrops_in_scope};
+pub use stitch::{Anchor, Teardrop, TeardropOptions, Teardrops, ViaSpec, preferred_via, preferred_via_for, shield, stitch, stitching_vias, teardrops, teardrops_gone, teardrops_in_scope, teardrops_of};
 pub use tune::pattern;
 pub use tune::group_limits::{GroupLimits, InterBlock, PairLimits, group_limits};
 pub use tune::intra::{IntraSuggestion, suggest_intra};
@@ -131,6 +131,15 @@ impl Corner {
     pub fn arcs(self) -> bool {
         matches!(self, Corner::Arc45 | Corner::Arc90)
     }
+}
+
+/// The room a pair's two halves keep on a layer while one of them is dragged: the rule's gap,
+/// capped at the gap they had before the drag when that was less.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PairGap {
+    pub layer: Layer,
+    pub nets: [NetId; 2],
+    pub gap: Coord,
 }
 
 /// Where a route starts.
@@ -342,6 +351,8 @@ pub struct InteractiveRoute {
     vias_at: HashMap<Point, Vec<usize>>,
     /// Which way pushed copper goes (a drag's direction), when it is known.
     push_dir: Option<Point>,
+    /// Pair rooms a push keeps, for the nets whose partner is being dragged.
+    pair_gaps: Vec<PairGap>,
 }
 
 /// A board with what routing looks things up in. Making it reads the whole board, which takes a
@@ -451,7 +462,7 @@ impl InteractiveRoute {
             })
         };
         let lead = free_end(&board, ix.world.layers[layer], at).filter(|_| !from_pad && !vias_at.contains_key(&at) && !on_pad());
-        Ok(InteractiveRoute { board, ix, opts, net, width, via, layer, infos, via_info, anchor: at, fixed: vec![], vias: vec![], pair_holes: vec![], moved: Pushed::default(), head, flip: false, lead, points: HashSet::new(), ends, vias_at, push_dir: None })
+        Ok(InteractiveRoute { board, ix, opts, net, width, via, layer, infos, via_info, anchor: at, fixed: vec![], vias: vec![], pair_holes: vec![], moved: Pushed::default(), head, flip: false, lead, points: HashSet::new(), ends, vias_at, push_dir: None, pair_gaps: vec![] })
     }
 
     /// The board as it was made ready, for another start.
@@ -714,6 +725,13 @@ impl InteractiveRoute {
                 format!("moved copper on {}", layer.unwrap_or_else(|| "every layer".into()))
             }
         }
+    }
+
+    /// A field that also keeps the room of the pair halves in `self.pair_gaps`.
+    pub(crate) fn field<'a>(&'a self, layer: usize, width: Coord, info: &'a Info, net: Option<NetId>, skip: &'a dyn Fn(&Ob) -> bool, walls: &'a [Wall]) -> Field<'a> {
+        let mut f = Field::new(&self.ix, layer, width, info, net, skip, walls);
+        f.pairs = &self.pair_gaps;
+        f
     }
 
     /// Walls for copper already pushed aside.

@@ -290,7 +290,7 @@ cmd!(WHERE_USED, "library.where_used", "Where Used", "List where a library part 
             for it in &sh.items {
                 let sch::Kind::Component(c) = &it.kind else { continue };
                 let hit = match &part {
-                    Some(p) => c.lib_ref.eq_ignore_ascii_case(&p.id),
+                    Some(p) => s.library.refers_to(&c.lib_ref, &p.id),
                     None => c.footprints.iter().any(|f| f.eq_ignore_ascii_case(&fp_name)),
                 };
                 if !hit { continue }
@@ -565,8 +565,8 @@ mod tests {
     fn moving_pins_in_a_redrawn_symbol_is_not_a_pin_swap() {
         let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "S"})).unwrap();
-        s.run("sch.place.part", json!({"sheet": 0, "part": "USB-C-16P", "at": ["600mil", "2100mil"], "designator": "J1"})).unwrap();
-        let lib = s.library.parts.iter_mut().rev().find(|p| p.id == "USB-C-16P").unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "USB-C-RECEPTACLE-16P", "at": ["600mil", "2100mil"], "designator": "J1"})).unwrap();
+        let lib = s.library.parts.iter_mut().rev().find(|p| p.id == "USB-C-RECEPTACLE-16P").unwrap();
         let min = lib.symbol.pins.iter().filter(|p| p.angle == 180.0).map(|p| p.at.y).min().unwrap();
         let moved = lib.symbol.pins.iter_mut().find(|p| p.angle == 180.0).unwrap();
         moved.at.y = min - 123_456;

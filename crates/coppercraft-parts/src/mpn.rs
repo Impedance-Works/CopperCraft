@@ -39,7 +39,7 @@ pub fn mpn_for(part_id: &str, value: &str) -> Option<(&'static str, String)> {
         "SOT23-NPN" => ("onsemi", "MMBT3904LT1G".into()),
         "SOT23-NMOS" => ("onsemi", "2N7002LT1G".into()),
         "SW-TACT-6MM" => ("Omron", "B3F-1000".into()),
-        "USB-C-16P" => ("HRO", "TYPE-C-31-M-12".into()),
+        "USB-C-RECEPTACLE-16P" | "USB-C-16P" => ("HRO", "TYPE-C-31-M-12".into()),
         // Abracon ABM8, 3.2 x 2.5 mm, 18 pF load, 20 ppm.
         "XTAL-3225" if (parse_value(v.trim_end_matches(['z', 'Z']), 'h')? - 24e6).abs() < 1.0 => ("Abracon", "ABM8-24.000MHZ-B2-T".into()),
         id => {
@@ -49,7 +49,7 @@ pub fn mpn_for(part_id: &str, value: &str) -> Option<(&'static str, String)> {
                 let row = match rows { "1" => "S", "2" => "D", _ => return None };
                 return Some(("Samtec", format!("TSW-1{:02}-07-G-{row}", cols.parse::<u32>().ok()?)));
             }
-            let pins: u32 = id.strip_prefix("JST-PH-")?.parse().ok()?;
+            let pins: u32 = id.strip_prefix("JST-PH-")?.trim_end_matches("-SIDE").parse().ok()?;
             ("JST", format!("S{pins}B-PH-K-S"))
         }
     })

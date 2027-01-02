@@ -5,7 +5,7 @@ use super::board_mut;
 use super::netedit::{At, copper};
 use super::selmore::pieces;
 use crate::{Command, Error, Result, Sel, Session, params};
-use coppercraft_model::pcb;
+use coppercraft_model::{Id, pcb};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -73,7 +73,8 @@ fn re_route_item(s: &mut Session, v: Value, cmd: &str) -> Result<Value> {
         return Err(Error::Refused(format!("the copper run touches {} part pads ({}): re-route works on a run between two pads", pads.len(), if pads.is_empty() { "none".to_string() } else { labels.join(", ") })));
     };
     let (from, to) = (from.clone(), to.clone());
-    b.items.retain(|i| !run.contains(&i.id.0));
+    let drops = coppercraft_route::teardrops_gone(b, &run.iter().map(|id| Id(*id)).collect());
+    b.items.retain(|i| !run.contains(&i.id.0) && !drops.contains(&i.id));
     s.selection.retain(|x| !matches!(x, Sel::Board { id, .. } if run.contains(id)));
     let mut p = json!({"board": a.board, "from": from, "to": to, "layer": l, "width": width});
     if !a.through.is_empty() {
