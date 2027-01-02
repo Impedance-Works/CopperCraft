@@ -155,24 +155,13 @@ fn harness_fields(project: Option<&Project>, x: &sch::HarnessConnector, one: boo
     out
 }
 
-/// [`fields`] with the project's harness types and signals to offer.
+/// The rows for one item, in Altium's order, with the project's harness types and signals to offer.
+/// `one` when it is the only one selected.
 pub(in crate::shell) fn fields_in(project: &Project, item: &sch::Item, mm: bool, one: bool) -> Vec<Field> {
-    let mut rows = fields(item, mm, one);
-    if let sch::Kind::HarnessConnector(x) = &item.kind {
-        let at = rows.iter().position(|r| r.prop == "type").unwrap_or(0);
-        rows.retain(|r| r.prop != "type" && !r.prop.starts_with("entry:"));
-        let mut harness = harness_fields(Some(project), x, one).into_iter();
-        if let Some(t) = harness.next() {
-            rows.insert(at, t);
-        }
-        let after = rows.iter().position(|r| r.prop == "Entries").map_or(rows.len(), |i| i + 1);
-        rows.splice(after..after, harness);
-    }
-    rows
+    rows_of(Some(project), item, mm, one)
 }
 
-/// The rows for one item, in Altium's order. `one` when it is the only one selected.
-pub(in crate::shell) fn fields(item: &sch::Item, mm: bool, one: bool) -> Vec<Field> {
+fn rows_of(project: Option<&Project>, item: &sch::Item, mm: bool, one: bool) -> Vec<Field> {
     let len = |v: i64| len_text(v, mm);
     let mut out = vec![];
     let mut f = |section: &'static str, label: &str, prop: &str, ed: Ed, now: String| out.push(Field { section, label: label.into(), prop: prop.into(), ed, now, choices: vec![] });
@@ -180,6 +169,7 @@ pub(in crate::shell) fn fields(item: &sch::Item, mm: bool, one: bool) -> Vec<Fie
     let at = coppercraft_engine::commands::sch_anchor(item);
     let located = !matches!(item.kind, sch::Kind::Wire { .. } | sch::Kind::Bus { .. } | sch::Kind::Blanket(_));
     let mut turn: Option<(String, &str)> = None;
+    let mut harness = vec![];
     match &item.kind {
         sch::Kind::Component(c) => {
             let eyed = |name| if one { Ed::Eyed(shown(c, name).is_some()) } else { Ed::Text };
@@ -243,15 +233,11 @@ pub(in crate::shell) fn fields(item: &sch::Item, mm: bool, one: bool) -> Vec<Fie
             f(g, "Sheet Entries", "", Ed::Info, x.entries.len().to_string());
         }
         sch::Kind::HarnessConnector(x) => {
-            let mut rows = harness_fields(None, x, one).into_iter();
-            if let Some(t) = rows.next() {
-                out.push(t);
-            }
             f(g, "Side", "side", Ed::Pick(SIDES), lit(json!(x.side)));
             f(g, "Width", "width", Ed::Len, len(x.size.x));
             f(g, "Height", "height", Ed::Len, len(x.size.y));
             f(g, "Entries", "", Ed::Info, x.entries.len().to_string());
-            out.extend(rows);
+            harness = harness_fields(project, x, one);
         }
         sch::Kind::Text(t) => {
             f(g, "Text", "text", Ed::Text, t.text.clone());
@@ -339,6 +325,13 @@ pub(in crate::shell) fn fields(item: &sch::Item, mm: bool, one: bool) -> Vec<Fie
         f("Location", "Mirrored", "mirror", Ed::Check, c.placement.mirror.to_string());
         f("Location", "Locked", "locked", Ed::Check, c.attrs.locked.to_string());
     }
+    // The type comes first, the entries after the other General rows.
+    if !harness.is_empty() {
+        let entries = harness.split_off(1);
+        let general = out.iter().take_while(|f| f.section == g).count();
+        out.splice(general..general, entries);
+        out.splice(0..0, harness);
+    }
     if let Some(font) = font_of(&item.kind) {
         let row = Field { section: g, label: "Font".into(), prop: "font".into(), ed: Ed::Font("Default"), now: json!(font).to_string(), choices: vec![] };
         out.insert(out.iter().take_while(|f| f.section == g).count(), row);
@@ -355,6 +348,10 @@ mod tests {
 
     fn label(id: u64, x: f64, text: &str) -> sch::Item {
         sch::Item { id: Id(id), origin: None, style: Default::default(), kind: sch::Kind::NetLabel(sch::Label { at: pt(mil(x), mil(100.0)), text: text.into(), angle: 0.0, size: 0, justify: Default::default(), font: TextFont::Stroke }) }
+    }
+
+    fn fields(item: &sch::Item, mm: bool, one: bool) -> Vec<Field> {
+        rows_of(None, item, mm, one)
     }
 
     fn shared(items: &[&sch::Item], mm: bool) -> Vec<Field> {
@@ -455,6 +452,18 @@ mod tests {
         };
         let rows = fields(&item, false, true);
         assert_eq!(rows.iter().find(|r| r.prop == "ClassName").unwrap().label, "Net Class");
+    }
+
+    #[test]
+    fn a_harness_lists_its_type_first_and_its_entries_before_the_location() {
+        let entries = vec![sch::HarnessEntry { name: "SDA".into(), offset: 0 }];
+        let x = sch::HarnessConnector { at: pt(0, 0), size: pt(mil(600.0), mil(400.0)), type_name: "I2C".into(), side: sch::Side::Right, entries, exit: None };
+        let item = sch::Item { id: Id(1), origin: None, style: Default::default(), kind: sch::Kind::HarnessConnector(x) };
+        let rows = fields(&item, false, true);
+        let at = |l: &str| rows.iter().position(|r| r.label == l).unwrap_or_else(|| panic!("no {l} row"));
+        assert_eq!((at("Harness Type"), at("Entry 1")), (0, at("Entries") + 1));
+        assert!(at("Entry 1") < at("X"));
+        assert!(fields(&item, false, false).iter().all(|r| !r.prop.starts_with("entry:")));
     }
 
     fn properties_frame(ctx: &egui::Context, s: &mut crate::shell::Shell, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
