@@ -2,6 +2,7 @@
 
 use egui_wgpu::wgpu::{self, util::DeviceExt as _};
 use egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor};
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -19,15 +20,16 @@ pub(super) struct Upload {
 
 struct State {
     whole: Option<Vec<u8>>,
-    /// What changed since: where, and the bytes there.
-    changed: Vec<(u64, Vec<u8>)>,
+    /// What changed since: where, and the newest bytes there. A primitive always writes the same
+    /// place, so a long drag of something that is not drawn does not pile up.
+    changed: BTreeMap<u64, Vec<u8>>,
     /// Which [`Pipelines`] it was made beside, and the buffer.
     made: Option<(u64, wgpu::Buffer)>,
 }
 
 impl Upload {
     pub(super) fn new(bytes: &[u8], usage: wgpu::BufferUsages, lost: &Arc<AtomicBool>) -> Arc<Self> {
-        let state = State { whole: Some(bytes.to_vec()), changed: vec![], made: None };
+        let state = State { whole: Some(bytes.to_vec()), changed: BTreeMap::new(), made: None };
         Arc::new(Self { usage, size: bytes.len(), state: Mutex::new(state), lost: lost.clone() })
     }
 
@@ -36,7 +38,7 @@ impl Upload {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         match &mut state.whole {
             Some(whole) => whole[at..at + bytes.len()].copy_from_slice(bytes),
-            None => state.changed.push((at as u64, bytes.to_vec())),
+            None => drop(state.changed.insert(at as u64, bytes.to_vec())),
         }
     }
 
@@ -75,7 +77,7 @@ impl Upload {
     /// How many bytes the next frame sends.
     pub(super) fn waiting(&self) -> usize {
         let state = self.state.lock().unwrap();
-        state.whole.as_ref().map_or(0, Vec::len) + state.changed.iter().map(|c| c.1.len()).sum::<usize>()
+        state.whole.as_ref().map_or(0, Vec::len) + state.changed.values().map(Vec::len).sum::<usize>()
     }
 }
 

@@ -177,6 +177,15 @@ fn a_drag_sends_only_what_moved() {
 }
 
 #[test]
+fn a_long_drag_of_something_not_drawn_does_not_pile_up() {
+    let upload = Upload::new(&[0; 64], wgpu::BufferUsages::VERTEX, &Arc::default());
+    upload.as_if_sent();
+    (0..1000).for_each(|n: u32| upload.change(16, &n.to_le_bytes()));
+    upload.change(32, &[1; 8]);
+    assert_eq!(upload.waiting(), 12, "one entry for each place");
+}
+
+#[test]
 fn a_still_view_makes_nothing_and_a_highlight_only_colours() {
     let s = example();
     let b = &s.project.boards[0];
