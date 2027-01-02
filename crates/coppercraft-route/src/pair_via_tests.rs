@@ -40,6 +40,30 @@ fn new_vias_and_tracks_keep_clear_of_the_pair_and_its_ground_vias_on_the_layers_
     }
 }
 
+/// A ground via sits as far from the pair as the clearance between GND and the pair asks.
+#[test]
+fn ground_vias_move_out_for_a_wider_ground_clearance() {
+    let mut b = board();
+    let mut gap = Rule::new(RuleKind::Clearance, "GND clearance", 0);
+    gap.set_scope1("InNet('GND')");
+    gap.set_scope2("InNet('D_P') or InNet('D_N')");
+    gap.set("GAP", "0.5mm");
+    gap.set("GENERICCLEARANCE", "0.5mm");
+    b.rules.push(gap);
+    let mut r = steer(&b, SteerOptions { ground_vias: true, ..Default::default() });
+    r.move_to(p(20.0, 10.0));
+    let vias = r.switch_to(Layer::Copper(1)).expect("vias with ground vias beside them");
+    let c = r.commit();
+    let ground = c.ground.as_ref().expect("ground vias");
+    assert_eq!(ground.vias.len(), 2);
+    let pair = [vias[0].at, vias[1].at];
+    for g in &ground.vias {
+        let near = pair.iter().map(|p| g.at.distance(*p)).fold(f64::MAX, f64::min);
+        assert!(near >= mm(1.1) as f64 - 1.0, "ground via {:.3} mm from the pair at {:?}", near / 1e6, g.at);
+    }
+    assert_eq!(breaks(&applied(&b, &c)), Vec::<String>::new());
+}
+
 /// Vias dropped at the cursor close to the last corner: the tracks up to that corner count as well.
 #[test]
 fn vias_near_the_last_corner_keep_clear_of_the_tracks_before_it() {
