@@ -72,7 +72,7 @@ fn place(s: &mut Session, id_name: &str, kind: TableKind, v: Value) -> crate::Re
     Ok(json!({"id": id.0, "at": [at.x, at.y], "rows": rows}))
 }
 
-cmd!(PCB_PLACE_DRILL_TABLE, "pcb.place.drill_table", "Drill Table", "Put a drill table on the fab drawing: one row per hole size (plated or not, round or slot) with how many there are, and the total. It reads the board's holes whenever it is drawn or plotted, so it stays right as vias and parts change. On Mechanical 1 (the fab drawing layer) unless `layer` says otherwise; `at` is its top left corner (default: right of the board). Returns its `id` and the `rows` it shows now.", edits: true,
+cmd!(PCB_PLACE_DRILL_TABLE, "pcb.place.drill_table", "Drill Table", "Put a drill table on the fab drawing: one row per hole size (plated or not, round or slot; a blind or buried via shows the layers it joins with its plating) with how many there are, and the total. It reads the board's holes whenever it is drawn or plotted, so it stays right as vias and parts change. On Mechanical 1 (the fab drawing layer) unless `layer` says otherwise; `at` is its top left corner (default: right of the board). Returns its `id` and the `rows` it shows now.", edits: true,
     example: json!({"board": 0, "at": ["40mm", "30mm"]}),
     run: |s, v| place(s, "pcb.place.drill_table", TableKind::Drill, v));
 

@@ -60,7 +60,7 @@ pub fn placed_kind(c: &pcb::Component, k: &pcb::Kind, flip: Flip, special: bool)
     let mut out = coppercraft_render::placed_kind(c, k, flip);
     if let (pcb::Kind::Text(t), pcb::Kind::Text(own)) = (&mut out, k) {
         if special {
-            t.text = part_text::special(c, &own.text);
+            t.text = part_text::special_boxed(c, &own.text, own.text_box.is_some());
         } else {
             t.text.clone_from(&own.text);
         }
