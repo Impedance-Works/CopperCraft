@@ -76,11 +76,7 @@ pub(super) fn by_hand(board: &Board, ix: &Index, h: Hand, need: f64, (opts, form
         Some((q, qn)) => vec![(h.s, h.net, -h.e / 2.0, Some(q.at)), (q, qn, h.e / 2.0, Some(h.s.at))],
         None => vec![(h.s, h.net, 0.0, None)],
     };
-    let sides: &[f64] = match al.side {
-        Some(x) if x < 0 => &[-1.0],
-        Some(_) => &[1.0],
-        None => &[1.0, -1.0],
-    };
+    let sides = al.sides();
     let ways = form.ways();
     let asked = ways.first().map_or(opts.corners, |b| b.corners);
     // Reaching the target, with its space, what it adds, and the fold.
@@ -135,10 +131,15 @@ fn too_little(smallest: f64, need: f64) -> String {
     format!("a trombone here adds at least {} (three runs a space apart) and only {} is needed: use an accordion or a sawtooth for so little, or lower the space", mm(smallest), mm(need))
 }
 
+/// Each fold: the stretch it is on, its path and its runs.
+type Folds = Vec<(usize, Path, usize)>;
+
+/// The length there is room for, and a reason where it is not room that is short.
+type Lack = (f64, Option<String>);
+
 /// Folds on a net's straight stretches (`parts`, longest first) that together add `need`, one to
-/// a track: the stretch, its path and its runs. The error is what there is room for, and a reason
-/// where it is not room that is short.
-pub(super) fn whole_net(board: &Board, ix: &Index, net: NetId, parts: &[Seg], (opts, form): (&TuneOptions, &PatternOptions), bend: Bend, need: f64) -> Result<(Vec<(usize, Path, usize)>, Coord), (f64, Option<String>)> {
+/// a track.
+pub(super) fn whole_net(board: &Board, ix: &Index, net: NetId, parts: &[Seg], (opts, form): (&TuneOptions, &PatternOptions), bend: Bend, need: f64) -> Result<(Folds, Coord), Lack> {
     let w = parts.first().map_or(0, |s| s.width);
     let rule = parts.first().map_or(0, |s| gap(board, ix, net, s.layer));
     spaced(opts.spacing, rule).map_err(|why| (0.0, Some(why)))?;
@@ -153,7 +154,7 @@ pub(super) fn whole_net(board: &Board, ix: &Index, net: NetId, parts: &[Seg], (o
     Err(nearest)
 }
 
-fn at_space(board: &Board, ix: &Index, net: NetId, parts: &[Seg], (opts, form): (&TuneOptions, &PatternOptions), bend: Bend, need: f64) -> Result<Vec<(usize, Path, usize)>, (f64, Option<String>)> {
+fn at_space(board: &Board, ix: &Index, net: NetId, parts: &[Seg], (opts, form): (&TuneOptions, &PatternOptions), bend: Bend, need: f64) -> Result<Folds, Lack> {
     let pattern = |s: &Seg, both| Pattern { both, ..Pattern::new(opts, s.width as f64, 0.0) };
     let mut smallest = f64::MAX;
     let mut one = |part: usize, ask: f64, planned: &[Planned]| {
@@ -360,8 +361,8 @@ fn bent(plans: &[Plan], p: &Pattern, bend: Bend, side: f64, grow: bool, need: f6
     let mut drawn: Vec<Option<Drawn>> = plans.iter().map(|_| None).collect();
     let inset = p.inset(bend, f.top);
     let (start, end) = (f.x0 - inset, f.x0 + f.run + inset);
-    for j in from..=to {
-        let i = legs[j].plan;
+    for (j, leg) in legs.iter().enumerate().take(to + 1).skip(from) {
+        let i = leg.plan;
         let plan = &plans[i];
         // How far the fold reaches along this stretch's own frame.
         let reach = |s: f64, leg: usize| {

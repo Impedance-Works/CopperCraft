@@ -156,6 +156,17 @@ pub struct Along {
     pub side: Option<i8>,
 }
 
+impl Along {
+    /// The sides to try, as signs across the track.
+    fn sides(&self) -> &'static [f64] {
+        match self.side {
+            Some(x) if x < 0 => &[-1.0],
+            Some(_) => &[1.0],
+            None => &[1.0, -1.0],
+        }
+    }
+}
+
 /// A tuned net, ready for [`Tuned::apply`].
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Tuned {
@@ -376,11 +387,7 @@ fn along(board: &Board, ix: &Index, (s, net): (&Seg, NetId), partner: Option<(&S
         lanes.iter().map(|(t, _, off, _)| Some((t.id, pattern.path(b, &Place { frame: &frame, x0, side, middle: e / 2.0, off: *off, ends: (t.a, t.b) })?))).collect()
     };
     let ok = |v: &[(Id, Path)]| lanes.iter().zip(v).all(|((t, n, _, skip), (_, p))| clear(board, ix, t, *n, *skip, p));
-    let sides: &[f64] = match al.side {
-        Some(x) if x < 0 => &[-1.0],
-        Some(_) => &[1.0],
-        None => &[1.0, -1.0],
-    };
+    let sides = al.sides();
     // Whether more track would not help: the bumps already go as far as they can.
     let whole = [lo + margin, hi - margin].iter().any(|x| (t1 - x).abs() < 1.0);
     // The best so far, and whether it reaches the target.
