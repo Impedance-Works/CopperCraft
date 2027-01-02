@@ -109,6 +109,16 @@ fn a_blind_via_in_a_bottom_part_starts_at_the_bottom() {
 }
 
 #[test]
+fn a_drill_table_with_many_sizes_groups_quickly() {
+    let drills: Vec<Drill> = (0..50_000i64).map(|i| Drill { at: Point::ZERO, dia: i + 1, slot: None, slot_len: 0, plated: true, span: None, protection: None }).collect();
+    let start = std::time::Instant::now();
+    let rows = crate::table::drill_rows(&drills);
+    let took = start.elapsed();
+    assert_eq!(rows.len(), drills.len() + 2);
+    assert!(took < std::time::Duration::from_secs(5), "grouping {} sizes took {took:?}", drills.len());
+}
+
+#[test]
 fn boxed_footprint_text_fills_special_strings_among_words() {
     let c = bottom_part(vec![]);
     let text = |text_box| Text { layer: Layer::TopOverlay, at: Point::ZERO, text: "REV .Designator".into(), height: 1_000_000, width: None, stroke: 100_000, angle: 0.0, mirror: false, font: Default::default(), text_box };

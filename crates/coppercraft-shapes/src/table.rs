@@ -15,10 +15,17 @@ fn drill_key(d: &Drill) -> DrillKey {
 /// The hole sizes of `drills`, in drill table order, each with its holes.
 fn drill_groups(drills: &[Drill]) -> Vec<(DrillKey, Vec<&Drill>)> {
     // Plated first, then by size; slots after round holes of a size.
-    let mut keys: Vec<DrillKey> = drills.iter().map(drill_key).collect();
-    keys.sort_by_key(|&(plated, span, dia, len)| (!plated, span, dia, len));
-    keys.dedup();
-    keys.into_iter().map(|k| (k, drills.iter().filter(|d| drill_key(d) == k).collect())).collect()
+    let mut keyed: Vec<(DrillKey, &Drill)> = drills.iter().map(|d| (drill_key(d), d)).collect();
+    keyed.sort_by_key(|(k, _)| (!k.0, k.1, k.2, k.3));
+    let mut groups: Vec<(DrillKey, Vec<&Drill>)> = vec![];
+    for (key, drill) in keyed {
+        if groups.last().is_some_and(|(last, _)| *last == key) {
+            groups.last_mut().unwrap().1.push(drill);
+        } else {
+            groups.push((key, vec![drill]));
+        }
+    }
+    groups
 }
 
 /// Each hole size's holes, in the order of [`drill_rows`].
