@@ -8,7 +8,7 @@ use coppercraft_altium_import::writeback::{Report, render};
 use coppercraft_altium_import::{TUNING_REV, import};
 use coppercraft_model::geom::pt;
 use coppercraft_model::pcb::{Board, Item, Kind, Layer, Net, NetId};
-use coppercraft_model::tuning::{TargetFrom, TuningCorners, TuningStyle};
+use coppercraft_model::tuning::{TargetFrom, TuningCorners, TuningSize, TuningStyle};
 use coppercraft_model::{Id, Project};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
@@ -1315,4 +1315,100 @@ fn public_oak_tuning() {
         assert_eq!(oak_patterns(&e2.project.boards[0], &d), counts, "{lanes}-lane: reimported edited patterns after bump-height change");
     }
     eprintln!("public OAK-D tuning: {} single and {} pair patterns; untouched write/read copper unchanged; tolerance edits on one each kept copper and all {} patterns; single and pair patterns lowered their bump heights, kept their records, clearances and both lanes, and reimported as editable patterns", counts.0, counts.1, counts.0 + counts.1);
+}
+
+/// The tracks and arcs of `net`, and its length.
+fn routed(b: &Board, net: &str) -> (Vec<Kind>, i64) {
+    let n = NetId(b.nets.iter().position(|n| n.name == net).unwrap_or_else(|| panic!("no net {net}")) as u32);
+    let kinds = b.items.iter().filter(|i| i.net == Some(n) && matches!(i.kind, Kind::Track { .. } | Kind::Arc { .. })).map(|i| i.kind.clone()).collect();
+    (kinds, coppercraft_drc::net_length(b, n))
+}
+
+/// A new trombone, on one net and on a pair, reaches a new Altium file as the same copper.
+#[test]
+fn new_trombones_reach_a_new_altium_file_as_the_same_copper() {
+    let mut e = coppercraft_engine::session();
+    e.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    let mut line = |net: &str, y: f64| {
+        for x in [0.0, 30.0] {
+            e.run("pcb.place.pad", json!({"name": format!("{net}{x}"), "at": [format!("{x}mm"), format!("{y}mm")], "size": ["0.25mm", "0.25mm"], "shape": "round", "net": net})).unwrap();
+        }
+        e.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["0mm", format!("{y}mm")], ["30mm", format!("{y}mm")]], "width": "0.2mm", "net": net})).unwrap();
+        e.project.boards[0].items.last().unwrap().id.0
+    };
+    let (one, two) = (line("SIG", 0.0), line("D_P", 10.0));
+    line("D_N", 10.4);
+    for ask in [json!({"item": one, "target": "45mm", "style": "trombone"}), json!({"item": two, "pair": "D", "target": "45mm", "style": "trombone"})] {
+        e.run("pcb.route.tune_length", ask.clone()).unwrap_or_else(|why| panic!("{ask}: {why}"));
+    }
+    let b = e.project.boards[0].clone();
+    assert_eq!(b.tunings.iter().map(|t| (t.settings.style, t.lanes.len())).collect::<Vec<_>>(), [(TuningStyle::Trombone, 1), (TuningStyle::Trombone, 2)]);
+    let dir = scratch("new-trombone");
+    coppercraft_altium_import::writeback::export_new(&e.project, dir.path()).unwrap();
+    let (back, said) = read(&Files(dir.path().join("B.PcbDoc"), dir));
+    assert!(said.is_empty(), "{said:?}");
+    for net in ["SIG", "D_P", "D_N"] {
+        let ((want, was), (got, is)) = (routed(&b, net), routed(&back.boards[0], net));
+        assert!(want.iter().any(|k| matches!(k, Kind::Arc { .. })) && (was - 45_000_000).abs() < 100_000, "{net}: {was}");
+        assert_eq!(got.len(), want.len(), "{net}");
+        let mut left = got;
+        for k in want {
+            let at = left.iter().position(|g| same_shape(&k, g)).unwrap_or_else(|| panic!("{net}: {k:?} is not in the file"));
+            left.swap_remove(at);
+        }
+        assert!((was - is).abs() < 1000, "{net}: {was} and {is}");
+    }
+}
+
+/// The run of [`board`]'s SIG made 1000 mil long, with its record a trombone's.
+fn long_trombone(name: &str) -> Files {
+    board(name, |d| {
+        let end = d.tracks_mut().iter_mut().find(|t| t.union_index() == SIG && t.x2() == 60 * MIL).unwrap();
+        end.set_x2(1000 * MIL);
+        let at = d.smart_unions().iter().position(|r| r.get("UNIONINDEX").as_deref() == Some("7")).unwrap();
+        let mut rec = d.smart_unions()[at].clone();
+        for (key, value) in [("MODE", "1"), ("LINE0.X2", "1000mil"), ("ACCLIST2X2", "1000mil")] {
+            rec.set(key, value);
+        }
+        d.smart_unions_mut()[at] = rec;
+    })
+}
+
+/// An imported trombone given a new size is written over its file as edited: with its record where
+/// that holds the settings, and as plain tracks with a warning where it does not (size Auto).
+#[test]
+fn an_imported_trombone_given_a_new_size_is_written_back_as_edited() {
+    for auto in [false, true] {
+        let f = long_trombone(if auto { "trombone-auto" } else { "trombone-manual" });
+        let (p, said) = read(&f);
+        assert!(said.is_empty(), "{said:?}");
+        let mut e = coppercraft_engine::session();
+        e.project = p;
+        let t = &e.project.boards[0].tunings[0];
+        assert_eq!((t.settings.style, t.settings.size), (TuningStyle::Trombone, TuningSize::Manual));
+        let id = t.id.0;
+        let mut ask = json!({"id": id, "amplitude": "40mil", "space": "10mil", "target": "2000mil"});
+        let r = e.run("pcb.tuning.set", ask.clone()).unwrap_or_else(|why| panic!("{why}"));
+        assert_eq!(r["redrawn"], json!(true), "{r}");
+        if auto {
+            ask = json!({"id": id, "size": "auto"});
+            e.run("pcb.tuning.set", ask).unwrap_or_else(|why| panic!("{why}"));
+        }
+        let now = e.project.boards[0].clone();
+        assert!((routed(&now, "SIG").1 - 2000 * 25_400).abs() < 100_000, "{}", routed(&now, "SIG").1);
+        let (d, report) = write(&e.project, &f);
+        let warned = report.warnings.iter().filter(|w| w.contains("length tuning") && w.contains("SIG")).count();
+        assert_eq!((warned, report.deleted.get("SmartUnions").copied()), if auto { (1, Some(1)) } else { (0, None) }, "{:?}", report.warnings);
+        std::fs::write(&f.0, d.to_bytes().unwrap()).unwrap();
+        let (again, said) = read(&f);
+        assert!(said.is_empty(), "{said:?}");
+        let b = &again.boards[0];
+        let ((want, was), (got, is)) = (routed(&now, "SIG"), routed(b, "SIG"));
+        assert_eq!(got.len(), want.len());
+        assert!(want.iter().all(|k| got.iter().any(|g| same_shape(k, g))) && (was - is).abs() < 1000, "{was} and {is}");
+        assert_eq!(b.tunings.len(), if auto { 1 } else { 2 });
+        if !auto {
+            assert_eq!(b.tunings[0].settings, now.tunings[0].settings);
+        }
+    }
 }
