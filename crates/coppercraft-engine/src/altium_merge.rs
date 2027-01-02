@@ -744,7 +744,7 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     if let Some(why) = altium_names::made_twice(&ours, &theirs, &names, &wrote, &sheet_pairs(&ours, &theirs), &board_pairs(&ours, &theirs)) {
         return Err(why);
     }
-    let exports: Vec<Export> = exports.iter().map(|e| e.renamed(&names)).collect();
+    let exports: Vec<Export> = exports.iter().map(|e| e.renamed(&names).without(&aside)).collect();
     // As read now: a board imported before these were kept has none, which is no change made here.
     for (i, j) in board_pairs(&ours, &base) {
         if ours.boards[i].not_held != base.boards[j].not_held {
@@ -784,7 +784,7 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     next = exports.iter().map(Export::next).fold(next, u64::max);
     let mut ids = same_ids(&ours, &base, true);
     renumber(&mut base, &mut ids, &mut next);
-    let Start { mut ids, asks, drawn, unsure } = start_from(&exports, from_export, &ours, &mut base, &theirs, |base| same_ids(base, &theirs, false), &mut next, &aside);
+    let Start { mut ids, asks, drawn, unsure } = start_from(&exports, from_export, &ours, &mut base, &theirs, |base| same_ids(base, &theirs, false), &mut next);
     give_heights(&mut ours, &base);
     give_boxes(&mut ours, &base);
     give_islands(&mut ours, &base, &islands);

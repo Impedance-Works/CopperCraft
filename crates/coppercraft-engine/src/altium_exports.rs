@@ -98,6 +98,9 @@ pub struct Export {
     /// It has only what [`Self::shared_with`] left.
     #[serde(skip)]
     partly: bool,
+    /// Documents here that are beside another one in Altium's files: not what is there of this export.
+    #[serde(skip)]
+    aside: Vec<Id>,
 }
 
 /// What a comparison with Altium's files starts from. See [`start_from`].
@@ -632,6 +635,17 @@ impl Export {
         out
     }
 
+    /// This without the documents in `aside`.
+    pub(crate) fn without(self, aside: &[Id]) -> Export {
+        Export { aside: aside.to_vec(), ..self }
+    }
+
+    fn others(&self, mut p: Project) -> Project {
+        p.sheets.retain(|s| !self.aside.contains(&s.id));
+        p.boards.retain(|b| !self.aside.contains(&b.id));
+        p
+    }
+
     /// All it wrote, as a design with our ids. None when an older CopperCraft remembered it.
     fn whole(&self, ours: &Project, next: &mut u64) -> Option<Project> {
         let mut p = altium_whole::read(&self.dir, &self.files, next)?;
@@ -639,7 +653,7 @@ impl Export {
         items_of_parts(&mut p, ours, next);
         coppercraft_connect::variants::load(&mut p);
         p.boards.iter_mut().for_each(|b| one_net_a_name(b));
-        Some(p)
+        Some(self.others(p))
     }
 
     /// What was new, as a design with the ids of `ours`. Its other ids are new ones from `next`.
@@ -654,7 +668,7 @@ impl Export {
         *next = self.ours.iter().map(|i| i.saturating_add(1)).fold(*next, u64::max);
         renumber(&mut p, &mut self.ours.iter().map(|i| (*i, *i)).collect(), next);
         items_of_parts(&mut p, ours, next);
-        Some(p)
+        Some(self.others(p))
     }
 }
 
@@ -762,15 +776,9 @@ fn alike(ours: &Project, sent: &Project, theirs: &Project, ids: &HashMap<u64, u6
 /// object of `theirs` its id in `base`. `from` says whether `theirs` comes from the last export,
 /// for when that cannot be told. The `asks` are the objects for which it must be told, each with
 /// the id of what it may be in `theirs`, as [`alike`] has it. `drawn` are the parts that export drew, as they were here.
-/// Documents with an id in `aside` are not taken as written by the export.
-pub fn start_from(all: &[Export], from: Option<bool>, ours: &Project, base: &mut Project, theirs: &Project, same: impl Fn(&Project) -> HashMap<u64, u64>, next: &mut u64, aside: &[Id]) -> Start {
+pub fn start_from(all: &[Export], from: Option<bool>, ours: &Project, base: &mut Project, theirs: &Project, same: impl Fn(&Project) -> HashMap<u64, u64>, next: &mut u64) -> Start {
     let mut ids = same(base);
-    let others = |mut p: Project| {
-        p.sheets.retain(|s| !aside.contains(&s.id));
-        p.boards.retain(|b| !aside.contains(&b.id));
-        p
-    };
-    let Some(read) = all.iter().map(|e| e.project(ours, next).map(others)).collect::<Option<Vec<Project>>>().filter(|r| !r.is_empty()) else { return Start { ids, asks: vec![], drawn: Drawn::new(), unsure: vec![] } };
+    let Some(read) = all.iter().map(|e| e.project(ours, next)).collect::<Option<Vec<Project>>>().filter(|r| !r.is_empty()) else { return Start { ids, asks: vec![], drawn: Drawn::new(), unsure: vec![] } };
     let last = all.len() - 1;
     // What of an export is just where it was put.
     let found = |e: &Project, base: &Project, ids: &HashMap<u64, u64>| {
@@ -792,7 +800,7 @@ pub fn start_from(all: &[Export], from: Option<bool>, ours: &Project, base: &mut
     let (mut given, mut likely) = (None, HashSet::new());
     let range = if from.is_some() { last } else { all.len() };
     for k in if from == Some(true) { last..all.len() } else { 0..range }.rev() {
-        let whole = all[k].whole(ours, next).map(others);
+        let whole = all[k].whole(ours, next);
         let seen = whole.as_ref().map(|w| altium_whole::seen_in(base, w, theirs)).unwrap_or_default();
         if k == last {
             likely = seen.keys().copied().collect();
