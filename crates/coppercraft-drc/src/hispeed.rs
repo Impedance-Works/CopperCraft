@@ -1331,7 +1331,11 @@ mod tests {
         assert!(!check(&b).iter().any(|violation| violation.kind == Kind::Width), "{:?}", check(&b));
         let world = crate::world::World::new(&b);
         let info = world.info(&b, ObjectKind::Track, Some(NetId(0)), Some(0), None);
-        assert_eq!(world.width_on(&info, 0), Some((pw + 5).div_euclid(10) * 10));
+        let solved = Some((pw + 5).div_euclid(10) * 10);
+        assert_eq!(world.width_on(&info, 0), solved);
+        assert_eq!(world.preferred_width(&info), solved);
+        assert_eq!(world.width_range(&info), (solved, solved));
+        assert_eq!(crate::world::track_width_range(&b, Some(NetId(0)), Layer::Copper(0)), (solved, solved));
     }
 
     #[test]
