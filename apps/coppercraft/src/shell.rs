@@ -116,6 +116,7 @@ mod pointer;
 mod tune_target;
 mod tune_tool;
 mod tune_suggest;
+mod tune_suggest_hand;
 mod tune_suggest_report;
 mod checks;
 mod smart_pdf;

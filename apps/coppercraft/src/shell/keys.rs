@@ -352,14 +352,13 @@ impl Shell {
     /// the synthetic command-only modifier so egui does not treat it as widget focus navigation.
     /// Native key events always accompany `command` with the physical Ctrl or Cmd flag.
     pub(super) fn pcb_tab_events(&self, ctx: &egui::Context, events: &mut [egui::Event]) -> bool {
-        if self.tune_suggest_takes_tab() {
-            return false;
-        }
+        let preview = self.tune_suggest_takes_tab();
+        let taken = preview || self.pick_list_live();
         let tab = |event: &egui::Event| matches!(event, egui::Event::Key { key: egui::Key::Tab, modifiers, .. } if !modifiers.any());
         if !events.iter().any(tab) || self.home.active || self.annotation.is_some()
             || ctx.egui_wants_keyboard_input() || self.prefs_capturing() || !self.keys.typed.is_empty()
-            || !(self.pick_list_live() || self.pcb_tab_seed().is_some() || self.tab_is_the_drawings() || self.can_pause() || self.opts.paused)
-            || !self.pick_list_live() && !matches!(ChordState::default().press_in(&self.keys.map, Stroke::new("Tab"), self.context(), false),
+            || !(taken || self.pcb_tab_seed().is_some() || self.tab_is_the_drawings() || self.can_pause() || self.opts.paused)
+            || !taken && !matches!(ChordState::default().press_in(&self.keys.map, Stroke::new("Tab"), self.context(), false),
                 Outcome::Command(command) if command == "edit.properties")
         {
             return false;

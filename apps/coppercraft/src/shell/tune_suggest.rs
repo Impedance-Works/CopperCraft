@@ -5,13 +5,15 @@
 
 use super::Shell;
 use super::jobs::{Job, Worker};
+use super::tune_suggest_hand::{self as hand, Target};
 use super::prop_rows;
 use super::tools::Tool;
 pub(super) use super::tune_suggest_report::{ReportMode, at_text, mm};
 pub(crate) use super::tune_suggest_report::{SuggestionKind, TuneSuggestion};
 use crate::view::{self, on_board};
+use coppercraft_engine::Sel;
 use coppercraft_model::Id;
-use coppercraft_model::geom::{Coord, Point};
+use coppercraft_model::geom::{Coord, Point, mil, pt};
 use coppercraft_model::pcb::{Board, NetId};
 use egui::{Align2, Color32, FontId, Stroke, vec2};
 use serde_json::{Value, json};
@@ -28,6 +30,13 @@ const STILL: Duration = Duration::from_millis(300);
 
 /// What `pcb.tuning.suggest` said.
 type Answer = Result<Value, String>;
+
+/// What a search brings back: the board's targets, the one it was for, and the report on it.
+struct Found {
+    targets: Vec<Target>,
+    at: Option<String>,
+    got: Answer,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Key {
@@ -77,9 +86,20 @@ pub(super) struct State {
     still_since: Option<Instant>,
     select_first: bool,
     /// The search for `key`, on its own thread and a copy of the board: nothing waits for it.
-    looking: Option<Job<Answer>>,
+    looking: Option<Job<Found>>,
     /// A search that was told to stop and has not yet. The next waits for it, so they never pile up.
-    stopping: Option<Job<Answer>>,
+    stopping: Option<Job<Found>>,
+    /// What can be asked about on the board of `key`, and what each one asked about said. An edit drops both.
+    targets: Vec<Target>,
+    kept: Vec<(String, Answer)>,
+    /// The one on show, or being looked at.
+    at: Option<String>,
+    /// The one to look at next; none takes the one in hand.
+    asked: Option<String>,
+    /// The nets selected or under the pointer when they were last followed.
+    followed: Vec<NetId>,
+    /// The selected ones among them: a new selection moves on even from a pick.
+    picked: Vec<NetId>,
     suggestions: Vec<TuneSuggestion>,
     viable: Vec<usize>,
     selected: Option<usize>,
@@ -155,8 +175,19 @@ impl Shell {
         self.tune_suggest_sync();
         if let Some(got) = self.tune_suggest.looking.as_mut().and_then(Job::poll_done) {
             self.tune_suggest.looking = None;
-            self.tune_suggest_answer(got.and_then(|answer| answer));
+            match got {
+                Ok(found) => {
+                    if let Some(at) = &found.at {
+                        self.tune_suggest.kept.push((at.clone(), found.got.clone()));
+                    }
+                    self.tune_suggest.targets = found.targets;
+                    self.tune_suggest.at = found.at;
+                    self.tune_suggest_answer(found.got);
+                }
+                Err(e) => self.tune_suggest_answer(Err(e)),
+            }
         }
+        self.tune_suggest_follow();
         self.tune_suggest_start();
     }
 
@@ -178,15 +209,35 @@ impl Shell {
         if self.job_running() || self.tune_suggest.stopping.is_some() {
             return;
         }
-        let params = json!({"board": key.board, "mode": key.mode.name()});
+        let (picked, in_hand) = self.tune_suggest_in_hand();
+        let centre = self.docs.get(self.active).map_or_else(Point::default, |d| pt(mil(f64::from(d.centre.x)), mil(f64::from(d.centre.y))));
+        let asked = self.tune_suggest.asked.take();
+        self.tune_suggest.at = asked.clone();
+        self.tune_suggest.followed.clone_from(&in_hand);
+        self.tune_suggest.picked = picked;
+        // Worked out once for a state of the board: an edit drops them with the answers.
+        let known = self.tune_suggest.targets.clone();
         let mut copy = self.session.clone();
-        let work = move |worker: &Worker<Answer>| worker.watch(|| copy.run("pcb.tuning.suggest", params).map_err(|e| e.to_string()));
+        let work = move |worker: &Worker<Found>| {
+            worker.watch(|| {
+                let targets = if known.is_empty() { copy.project.boards.get(key.board).map(|b| hand::targets(b, key.mode, centre)).unwrap_or_default() } else { known };
+                let at = asked.or_else(|| hand::held(&targets, &in_hand).or_else(|| targets.first()).map(|t| t.name.clone()));
+                let mut params = json!({"board": key.board, "mode": key.mode.name()});
+                if let Some(at) = &at {
+                    params[if key.mode == ReportMode::Intra { "pair" } else { "rule" }] = json!(at);
+                }
+                // No matched-length rule: the report would work the limits out again only to say nothing.
+                let got = if at.is_none() && key.mode == ReportMode::Inter { Ok(json!({"suggestions": []})) } else { copy.run("pcb.tuning.suggest", params).map_err(|e| e.to_string()) };
+                Found { targets, at, got }
+            })
+        };
         self.tune_suggest.wanted = false;
         self.tune_suggest.looking = Some(Job::start("Suggest Tuning", &ctx, work));
     }
 
     fn tune_suggest_answer(&mut self, got: Answer) {
         let select_first = self.tune_suggest.select_first;
+        self.tune_suggest_blank();
         match got {
             Ok(v) => {
                 let list = v.get("suggestions").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -203,6 +254,69 @@ impl Shell {
                 self.tune_suggest.dismissed = !select_first;
             }
         }
+    }
+
+    /// Drop the report on show, not what is kept.
+    fn tune_suggest_blank(&mut self) {
+        let s = &mut self.tune_suggest;
+        (s.suggestions, s.viable, s.selected, s.error) = Default::default();
+        *s.preview.borrow_mut() = None;
+    }
+
+    /// The nets of what is selected on the board, and those with the net under the pointer after them.
+    fn tune_suggest_in_hand(&self) -> (Vec<NetId>, Vec<NetId>) {
+        let Some(board) = self.tune_suggest.key.map(|k| k.board) else { return Default::default() };
+        let Some(b) = self.session.project.boards.get(board) else { return Default::default() };
+        let mut nets = Vec::new();
+        // A few picked things name a pair; a box over half the board does not.
+        let picked: Vec<Id> = self.session.selection.iter().take(9).filter_map(|s| if let Sel::Board { board: k, id } = *s { (k == board).then_some(Id(id)) } else { None }).collect();
+        if !picked.is_empty() && picked.len() < 9 {
+            nets.extend(b.items.iter().filter(|i| picked.contains(&i.id)).filter_map(|i| i.net));
+        }
+        let selected = nets.clone();
+        nets.extend(self.hover_net.as_deref().and_then(|n| b.net(n)));
+        (selected, nets)
+    }
+
+    /// Show another target when what is in hand moves to one. A suggestion that is picked, or one
+    /// Tab is still looking for, stays under the pointer's moves: a new selection, Esc or Tab leaves it.
+    fn tune_suggest_follow(&mut self) {
+        if self.tune_suggest.targets.is_empty() {
+            return;
+        }
+        let (picked, in_hand) = self.tune_suggest_in_hand();
+        if in_hand.is_empty() || in_hand == self.tune_suggest.followed {
+            return;
+        }
+        let s = &mut self.tune_suggest;
+        let held = s.selected.is_some() || (s.select_first && !s.dismissed);
+        let new_pick = !picked.is_empty() && picked != s.picked;
+        s.followed.clone_from(&in_hand);
+        s.picked.clone_from(&picked);
+        if held && !new_pick {
+            return;
+        }
+        let to = hand::held(&s.targets, if held { &picked } else { &in_hand }).map(|t| t.name.clone());
+        if let Some(to) = to.filter(|to| Some(to) != s.at.as_ref()) {
+            self.tune_suggest_go(to, false);
+        }
+    }
+
+    /// Show `to`: what is kept about it, else look, at once when the user asked for it with Tab.
+    fn tune_suggest_go(&mut self, to: String, asked: bool) {
+        self.tune_suggest.select_first = asked;
+        let old = self.tune_suggest.looking.take().inspect(Job::cancel);
+        self.tune_suggest.stopping = old.or_else(|| self.tune_suggest.stopping.take());
+        self.tune_suggest.at = Some(to.clone());
+        if let Some(got) = self.tune_suggest.kept.iter().find(|k| k.0 == to).map(|k| k.1.clone()) {
+            (self.tune_suggest.wanted, self.tune_suggest.asked) = (false, None);
+            self.tune_suggest_answer(got);
+            return;
+        }
+        self.tune_suggest_blank();
+        self.tune_suggest.asked = Some(to);
+        self.tune_suggest.wanted = true;
+        self.tune_suggest.still_since = (!asked).then(Instant::now);
     }
 
     /// Tests look at the answer straight away, as they do for a task that holds the window.
@@ -248,7 +362,8 @@ impl Shell {
         if !self.tune_suggest_takes_tab() || ctx.egui_wants_keyboard_input() {
             return false;
         }
-        if !ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
+        // `pcb_tab_events` marks a Tab that is the board's, so it moves no keyboard focus.
+        if !ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab) || i.consume_key(egui::Modifiers::COMMAND, egui::Key::Tab)) {
             return false;
         }
         self.tune_suggest_cycle();
@@ -448,6 +563,16 @@ impl Shell {
             return;
         }
         let len = self.tune_suggest.viable.len();
+        // Past the last run of this pair or group, Tab takes the next one.
+        if self.tune_suggest.selected.is_none_or(|i| i + 1 >= len) && (len == 0 || self.tune_suggest.selected.is_some()) {
+            if let Some(next) = hand::after(&self.tune_suggest.targets, self.tune_suggest.at.as_deref()).map(|t| t.name.clone()) {
+                self.tune_suggest.dismissed = false;
+                self.tune_suggest_go(next, true);
+                self.tune_suggest_frame();
+                self.tune_suggest_wait();
+                return;
+            }
+        }
         if len == 0 {
             self.tune_suggest.selected = None;
             self.tune_suggest.dismissed = false;
@@ -478,9 +603,11 @@ impl Shell {
         if !self.tune_suggest_takes_tab() || self.tune_suggest.dismissed {
             return false;
         }
-        if self.tune_suggest.selected.is_none() && self.tune_suggest.suggestions.is_empty() && self.tune_suggest.error.is_none() {
+        let asked = self.tune_suggest.select_first && (self.tune_suggest.wanted || self.tune_suggest.looking.is_some());
+        if !asked && self.tune_suggest.selected.is_none() && self.tune_suggest.suggestions.is_empty() && self.tune_suggest.error.is_none() {
             return false;
         }
+        self.tune_suggest.select_first = false;
         self.tune_suggest.dismissed = true;
         self.tune_suggest.selected = None;
         *self.tune_suggest.preview.borrow_mut() = None;
@@ -523,6 +650,12 @@ impl Shell {
         let viable = suggestions.iter().filter(|s| s.viable()).count();
         let current_pair = self.tune_suggest_current_pair();
         let current_group = self.tune_suggest_current_group();
+        let more = hand::after(&self.tune_suggest.targets, self.tune_suggest.at.as_deref()).is_some();
+        let next = match (more, self.tune_suggest.key.map(|k| k.mode)) {
+            (false, _) => "",
+            (true, Some(ReportMode::Inter)) => " Tab: next group.",
+            (true, _) => " Tab: next pair.",
+        };
         let mut toggled = None;
         let mut fix_all = false;
         prop_rows::section(ui, |ui| {
@@ -533,7 +666,7 @@ impl Shell {
                 return;
             }
             if let Some(e) = &error {
-                prop_rows::note(ui, &format!("Suggestions: {e}"));
+                prop_rows::note(ui, &format!("Suggestions: {e}{next}"));
                 return;
             }
             if let Some(line) = &looking {
@@ -1388,6 +1521,90 @@ pub(super) mod tests {
         }
         frames(&mut s, &ctx, "the last search", |s| s.tune_suggest.wanted || s.tune_suggest.looking.is_some() || s.tune_suggest.stopping.is_some());
         assert_eq!(s.tune_suggest.viable.len(), 2);
+    }
+
+    #[test]
+    fn only_the_pair_in_hand_is_looked_at_tab_takes_the_next_and_answers_are_kept() {
+        let ctx = egui::Context::default();
+        let mut s = intra_shell(&ctx);
+        s.tune_tool("pcb.route.interactive_skew_tuning");
+        s.tune_suggest_opt_in(true);
+        let targets: Vec<String> = s.tune_suggest.targets.iter().map(|t| t.name.clone()).collect();
+        assert!(!targets.is_empty(), "the board has a pair {:?} {:?} {:?}", s.tune_suggest.error, s.tune_suggest.wanted, s.tune_suggest.looking.is_some());
+        let at = s.tune_suggest.at.clone().expect("a pair is looked at");
+        assert!(s.tune_suggest.suggestions.iter().all(|g| g.pair.as_deref() == Some(at.as_str())), "{:?}", s.tune_suggest.suggestions);
+        let full = s.session.clone().run("pcb.tuning.suggest", json!({"board": 0, "mode": "intra"})).unwrap();
+        let mine: Vec<TuneSuggestion> = full["suggestions"].as_array().unwrap().iter().filter_map(TuneSuggestion::parse).filter(|g| g.pair.as_deref() == Some(at.as_str())).collect();
+        assert_eq!(s.tune_suggest.suggestions, mine, "one pair reads as it does in the full report");
+        assert_eq!(s.tune_suggest.kept.len(), 1);
+    }
+
+    #[test]
+    fn tab_and_the_pointer_move_between_pairs_and_an_edit_forgets_them() {
+        let ctx = egui::Context::default();
+        let mut s = inter_pair_shell(&ctx);
+        s.session.project.boards[0].rules.retain(|r| r.kind() != RuleKind::MatchedLengths);
+        for (pair, id) in [("A", 10), ("B", 11)] {
+            let rule = matched(pair, id, &format!("InDifferentialPair('{pair}')"), "0.05mm", true);
+            s.session.project.boards[0].rules.push(rule);
+        }
+        for item in &mut s.session.project.boards[0].items {
+            if item.net == Some(NetId(3))
+                && let coppercraft_model::pcb::Kind::Track { b, .. } = &mut item.kind
+            {
+                b.x -= 150_000;
+            }
+        }
+        s.tune_tool("pcb.route.interactive_skew_tuning");
+        s.tune_suggest_opt_in(true);
+        let first = s.tune_suggest.at.clone().expect("a pair over its limit");
+        let other = if first == "A" { "B" } else { "A" };
+        while s.tune_suggest.at.as_deref() == Some(first.as_str()) {
+            s.tune_suggest_cycle();
+        }
+        assert_eq!(s.tune_suggest.at.as_deref(), Some(other), "Tab takes the next pair over its limit");
+        assert_eq!(s.tune_suggest.kept.len(), 2);
+        // A picked suggestion does not go with the pointer.
+        let picked = s.selected_tuning_suggestion();
+        assert!(picked.is_some(), "Tab picked a suggestion");
+        s.hover_net = Some(format!("{first}_N"));
+        s.tune_suggest_frame();
+        assert_eq!(s.tune_suggest.at.as_deref(), Some(other), "the pointer took the picked pair away");
+        assert_eq!(s.selected_tuning_suggestion(), picked);
+        press(&ctx, &mut s, UiKey::Escape);
+        s.hover_net = None;
+        s.tune_suggest_frame();
+        s.hover_net = Some(format!("{first}_P"));
+        s.tune_suggest_frame();
+        assert_eq!(s.tune_suggest.at.as_deref(), Some(first.as_str()), "back to the pair under the pointer");
+        assert!(!s.tune_suggest.wanted && s.tune_suggest.looking.is_none(), "kept, so not looked for again");
+        assert!(!s.tune_suggest.suggestions.is_empty());
+        s.session.run("pcb.outline.rect", json!({"board": 0, "a": ["-10mm", "-10mm"], "b": ["60mm", "30mm"]})).unwrap();
+        s.tune_suggest_frame();
+        assert!(s.tune_suggest.kept.is_empty() && s.tune_suggest.suggestions.is_empty());
+    }
+
+    /// Tab is the preview's each time: it must not also move the keyboard into a field of
+    /// Properties, where the next Tab would pause the tool.
+    #[test]
+    fn tab_pressed_again_and_again_stays_with_the_preview() {
+        let ctx = egui::Context::default();
+        let mut s = intra_shell(&ctx);
+        s.tune_tool("pcb.route.interactive_skew_tuning");
+        s.tune_suggest_opt_in(true);
+        for n in 1..=4 {
+            properties_frame(&ctx, &mut s, vec![]);
+            let ev = |pressed| Event::Key { key: UiKey::Tab, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+            let mut events = vec![ev(true), ev(false)];
+            s.pcb_tab_events(&ctx, &mut events);
+            super::super::popout::fake::pass(&ctx, events, |ui| {
+                s.handle_keys(ui.ctx());
+                s.properties(ui);
+            });
+            assert!(!s.opts.paused, "Tab {n} paused the tool");
+            assert_eq!(ctx.memory(|m| m.focused()), None, "Tab {n} moved the keyboard to a field");
+            assert!(s.selected_tuning_suggestion().is_some(), "Tab {n} picked nothing");
+        }
     }
 
     #[test]
