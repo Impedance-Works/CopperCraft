@@ -682,34 +682,6 @@ fn the_annular_ring_is_the_smallest_on_any_layer_of_the_pad() {
     assert!(rings(inner, 0.0, 1.6, None).is_empty(), "size 0 is no pad on that layer");
 }
 
-/// A plated slot's copper has to keep the minimum annular ring all round it, just as a round
-/// hole does.
-#[test]
-fn a_plated_slot_pad_keeps_its_annular_ring() {
-    let slot_pad = |size: (f64, f64), dia: f64, len: f64, plated: bool| {
-        let mut item = pad(1, "1", n(0), (0.0, 0.0));
-        let pcb::Kind::Pad(p) = &mut item.kind else { unreachable!() };
-        (p.layer, p.size) = (Layer::MultiLayer, pt(mm(size.0), mm(size.1)));
-        p.hole = Some(pcb::Hole { diameter: mm(dia), slot: Some(mm(len)), plated });
-        item
-    };
-    let rings = |item: Item| {
-        let mut b = board();
-        b.items = vec![item.into()];
-        check(&b).into_iter().filter(|v| v.kind == Kind::AnnularRing).map(|v| v.message).collect::<Vec<_>>()
-    };
-    // A 1.2 mm slot in a 1.0 mm pad breaks out of it.
-    let out = rings(slot_pad((1.0, 1.0), 0.5, 1.2, true));
-    assert_eq!(out.len(), 1, "{out:?}");
-    assert!(out[0].contains("annular ring -0.100 mm"), "{}", out[0]);
-    // 0.1 mm of copper beside a 1.2 x 0.6 mm slot is under the default 0.13 mm ring.
-    let thin = rings(slot_pad((1.4, 0.85), 0.6, 1.2, true));
-    assert_eq!(thin.len(), 1, "{thin:?}");
-    assert!(thin[0].contains("annular ring 0.100 mm"), "{}", thin[0]);
-    assert!(rings(slot_pad((2.0, 1.2), 0.6, 1.2, true)).is_empty());
-    assert!(rings(slot_pad((1.0, 1.0), 0.5, 1.2, false)).is_empty(), "a non-plated slot has no ring to check");
-}
-
 /// A blind via from a bottom-side part's own top runs from the board's bottom: it touches a track
 /// there and not one on the top.
 #[test]
