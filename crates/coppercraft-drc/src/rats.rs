@@ -57,7 +57,7 @@ pub fn fab_warnings(board: &Board) -> Vec<String> {
 
 fn open_warning(cx: &Ctx) -> Option<String> {
     let board = cx.board;
-    let mut nets: Vec<NetId> = lines_with(cx, None, false).into_iter().map(|r| r.net).collect();
+    let mut nets: Vec<NetId> = draw(&open_with(cx, None, false), 0).into_iter().map(|r| r.net).collect();
     nets.dedup();
     let named: Vec<&str> = nets.iter().take(5).map(|n| board.net_name(*n).unwrap_or("?")).collect();
     let more = if nets.len() > 5 { format!(" and {} more", nets.len() - 5) } else { String::new() };
@@ -213,10 +213,10 @@ fn join(net: NetId, islands: &[Island], out: &mut Vec<Rat>) {
 /// [`ratsnest`] or, with `before`, [`ratsnest_in_drag`].
 pub(crate) fn open_of(board: &Board, before: Option<&Board>, pads_only: bool) -> Open {
     let cx = Ctx::flatten(board, &[]);
-    lines_with(&cx, before, pads_only)
+    open_with(&cx, before, pads_only)
 }
 
-fn lines_with(cx: &Ctx, before: Option<&Board>, pads_only: bool) -> Vec<Rat> {
+fn open_with(cx: &Ctx, before: Option<&Board>, pads_only: bool) -> Open {
     let objs = &cx.objs;
     let mut uf = cx.copper_islands();
     for (i, k) in before.map(|b| refilled(cx, b)).unwrap_or_default() {
