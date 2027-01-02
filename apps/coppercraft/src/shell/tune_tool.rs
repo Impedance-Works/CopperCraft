@@ -475,6 +475,12 @@ fn length_rows(ui: &mut egui::Ui, name: &str, now: Coord, partner: Option<(&str,
     }
 }
 
+/// `text` with a capital first letter, as the panel says it.
+fn sentence(text: &str) -> String {
+    let mut all = text.chars();
+    all.next().map_or_else(String::new, |c| c.to_uppercase().chain(all).collect())
+}
+
 /// How far a net is from its length to reach.
 fn difference_row(ui: &mut egui::Ui, diff: Coord, ok: bool, units_mm: bool) {
     rows::say(ui, "Difference", "How far the net is from its length to reach", &format!("{}{}", if diff >= 0 { "+" } else { "" }, length(diff, units_mm)), if ok { OK } else { SHORT });
@@ -760,7 +766,7 @@ impl Shell {
         self.engine_job("pcb.tuning.set", params, move |shell, r| {
             let Some(v) = r else {
                 // The panel says why; what only a script could change is left to Messages.
-                let why = shell.messages.last().map(|w| w.split(" (set ").next().unwrap_or(w).to_string());
+                let why = shell.messages.last().map(|w| sentence(w.split(" (set ").next().unwrap_or(w)));
                 let stays = shell.session.project.boards.get(board).and_then(|b| b.tuning(Id(id))).map(|t| t.settings.clone());
                 shell.tune.refused = why.zip(stays).map(|(why, stays)| super::tune_select::Refused { board, id, stays, why });
                 return;
@@ -1223,7 +1229,7 @@ impl Shell {
                     rows::note(ui, note);
                 }
                 if let Some(err) = v.error.as_ref().or(refused.as_ref()) {
-                    rows::note(ui, err);
+                    ui.add(egui::Label::new(egui::RichText::new(err).color(SHORT).small()).wrap());
                 }
             });
             rows::section(ui, |ui| {

@@ -38,12 +38,6 @@ fn straight_outside(s: &Session, id: u64) {
     }
 }
 
-/// One of the pattern's tracks, as a click on the board picks it.
-fn one(s: &Session, id: u64) -> Sel {
-    let member = board(s).tuning(Id(id)).unwrap().lanes[0].members[1];
-    Sel::Board { board: 0, id: member.0 }
-}
-
 fn check(s: &mut Session, id: u64, from: i64, long: i64, length: i64) {
     let (a, b, now) = run(s, id);
     assert!((a - from).abs() < 10 && (b - a - long).abs() < 10, "run from {a} to {b}, wanted {from} and {long} long");
@@ -77,7 +71,7 @@ fn moving_only_a_patterns_tracks_slides_it() {
         let (mut s, id) = placed();
         let (a, b, length) = run(&s, id);
         let was = board(&s).clone();
-        let items = [one(&s, id)];
+        let items: Vec<Sel> = was.tuning(Id(id)).unwrap().members().map(|m| Sel::Board { board: 0, id: m.0 }).collect();
         s.run(cmd, json!({"items": items, "dx": 0, "dy": "3mm"})).unwrap();
         assert_eq!(board(&s).items, was.items, "{cmd}: sideways moves nothing");
         s.run(cmd, json!({"items": items, "dx": "1mm", "dy": "3mm"})).unwrap();
@@ -135,6 +129,33 @@ fn a_pattern_over_a_bend_slides_along_both_legs() {
 }
 
 #[test]
+fn a_slide_keeps_the_length_of_a_pattern_that_fills_its_run() {
+    let mut s = session();
+    pad(&mut s, "a", "A", 0.0, 0.0);
+    pad(&mut s, "b", "A", 30.0, 0.0);
+    line(&mut s, "A", (0.0, 0.0), (30.0, 0.0));
+    let r = s.run("pcb.route.tune_length", json!({"net": "A", "target": "34mm", "from": ["5mm", 0], "to": ["13mm", 0]})).unwrap();
+    let id = r["tuned"][0]["patterns"][0].as_u64().unwrap();
+    // Another net either side of part of the run: clear of the straight track, in the way of bumps.
+    line(&mut s, "B", (5.0, 0.5), (7.5, 0.5));
+    line(&mut s, "B", (5.0, -0.5), (7.5, -0.5));
+    s.run("pcb.tuning.set", json!({"id": id, "amplitude": "0.5mm", "space": "0.3mm", "clip": false})).unwrap();
+    let length = |s: &Session| coppercraft_drc::net_length(board(s), board(s).net("A").unwrap());
+    let shape = |s: &Session| {
+        let t = board(s).tuning(Id(id)).unwrap();
+        (t.settings.amplitude, t.settings.space, t.settings.clip, board(s).lane_items(&t.lanes[0]).count())
+    };
+    let (was, had) = (length(&s), shape(&s));
+    s.run("pcb.tuning.set", json!({"id": id, "slide": "12mm"})).unwrap();
+    assert_eq!(shape(&s), had, "amplitude, space and bumps");
+    let now = length(&s);
+    assert!((now - was).abs() < 2_000, "sliding changed the net length from {was} to {now}");
+    // The other net's stubs end in the air, which is all that may be wrong.
+    let bad: Vec<_> = faults(&mut s).into_iter().filter(|v| v["kind"] != "net_antenna").collect();
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
+#[test]
 fn tracks_moved_with_anything_else_move_exactly_as_asked() {
     let (mut s, id) = placed();
     let other = line(&mut s, "B", (0.0, 10.0), (5.0, 10.0));
@@ -153,4 +174,29 @@ fn tracks_moved_with_anything_else_move_exactly_as_asked() {
             _ => assert_eq!(old, new),
         }
     }
+}
+
+#[test]
+fn a_pair_slid_to_where_only_one_half_has_room_keeps_both_lengths() {
+    let mut s = session();
+    let mut first = 0;
+    for (net, y) in [("D+", 0.0), ("D-", -0.4)] {
+        pad(&mut s, "a", net, 0.0, y);
+        pad(&mut s, "b", net, 40.0, y);
+        let id = line(&mut s, net, (0.0, y), (40.0, y));
+        first = if first == 0 { id } else { first };
+    }
+    let r = s.run("pcb.route.tune_length", json!({"item": first, "pair": "D", "target": "44mm", "amplitude": "1mm", "spacing": "0.3mm", "from": ["4mm", 0], "to": ["16mm", 0]})).unwrap();
+    let id = r["tuned"][0]["patterns"][0].as_u64().unwrap();
+    // In the way of the outer half's bumps and clear of the inner half's, above and below.
+    for y in [1.05, -1.45] {
+        line(&mut s, "B", (24.0, y), (36.0, y));
+    }
+    let lengths = |s: &Session| ["D+", "D-"].map(|n| coppercraft_drc::net_length(board(s), board(s).net(n).unwrap()));
+    let was = lengths(&s);
+    let moved = s.run("pcb.tuning.set", json!({"id": id, "slide": "20mm"}));
+    let now = lengths(&s);
+    assert!((0..2).all(|i| (now[i] - was[i]).abs() < 2_000), "{was:?} became {now:?}: {moved:?}");
+    let bad: Vec<_> = faults(&mut s).into_iter().filter(|v| v["kind"] != "net_antenna").collect();
+    assert!(bad.is_empty(), "{bad:?}");
 }

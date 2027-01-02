@@ -59,6 +59,31 @@ fn a_style_with_no_room_keeps_the_old_bumps_and_says_how_much_is_missing() {
     line(&mut s, "B", (0.5, y), (59.5, y));
     let copper = board(&s).items.clone();
     let e = s.run("pcb.tuning.set", json!({"id": id, "style": "trombone"})).unwrap_err().to_string();
-    assert!(e.contains("trombone") && e.contains("stays as it was") && e.contains("mm"), "{e}");
+    assert!(e.contains("No room for a trombone that reaches 64 mm. The longest that fits is ") && e.ends_with(" mm short. Nothing was changed."), "{e}");
+    assert_eq!(board(&s).items, copper);
+}
+
+/// Square corners leave the inner lane of a coupled sawtooth shorter than the outer one.
+#[test]
+fn a_pair_is_never_left_further_apart_in_length_than_its_rule_allows() {
+    let mut s = session();
+    let mut first = 0;
+    for (net, y) in [("D+", 0.0), ("D-", -0.4)] {
+        pad(&mut s, "a", net, 0.0, y);
+        pad(&mut s, "b", net, 30.0, y);
+        let id = line(&mut s, net, (0.0, y), (30.0, y));
+        first = if first == 0 { id } else { first };
+    }
+    s.run("rules.set", json!({"board": 0, "kind": "MatchedLengths", "name": "intra", "scope1": "InDifferentialPair('D')", "scope2": "All", "values": {"TOLERANCE": "0.02mm"}})).unwrap();
+    let tune = |corners: &str| json!({"item": first, "pair": "D", "target": "34mm", "style": "sawtooth", "corners": corners});
+    let copper = board(&s).items.clone();
+    let e = s.run("pcb.route.tune_length", tune("square")).unwrap_err().to_string();
+    assert!(e.contains("D+") && e.contains("D-") && e.contains("over the pair's 0.02 mm tolerance"), "{e}");
+    assert_eq!(board(&s).items, copper, "nothing is laid");
+    let r = s.run("pcb.route.tune_length", tune("rounded")).unwrap();
+    let id = r["tuned"][0]["patterns"][0].as_u64().unwrap();
+    let copper = board(&s).items.clone();
+    let e = s.run("pcb.tuning.set", json!({"id": id, "corners": "square"})).unwrap_err().to_string();
+    assert!(e.contains("over the pair's 0.02 mm tolerance") && !e.contains("No room"), "{e}");
     assert_eq!(board(&s).items, copper);
 }

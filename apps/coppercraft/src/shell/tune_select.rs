@@ -220,7 +220,7 @@ mod tests {
         click_properties(&ctx, &mut s, "Trombone");
         let seen = properties_frame(&ctx, &mut s, vec![]);
         assert_eq!(settings(&s).style, TuningStyle::Sawtooth);
-        assert!(seen.iter().any(|t| t.0.contains("stays as it was")), "the panel says why nothing changed: {seen:?}");
+        assert!(seen.iter().any(|t| t.0.starts_with("No room for a trombone that reaches ") && t.0.ends_with(" mm short. Nothing was changed.")), "the panel says why nothing changed: {seen:?}");
     }
 
     #[test]

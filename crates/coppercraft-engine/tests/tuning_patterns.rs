@@ -273,13 +273,8 @@ fn a_track_moved_cut_or_deleted_by_hand_breaks_the_pattern_up() {
     let one = json!([{"in": "board", "board": 0, "id": leg}]);
     let others = |b: &Board| -> Vec<_> { b.items.iter().filter(|i| i.id.0 != leg).cloned().collect() };
 
-    // Alone it cannot be pulled off its track.
-    s.run("edit.move", json!({"items": one, "dx": 0, "dy": "0.1mm"})).unwrap();
-    assert_eq!(board(&s), &was);
-    // Moved with something that is not its own, it is.
-    let pad = was.items.iter().find(|i| matches!(i.kind, Kind::Pad { .. })).unwrap().id.0;
-    let two = json!([{"in": "board", "board": 0, "id": leg}, {"in": "board", "board": 0, "id": pad}]);
-    let r = s.run("edit.move", json!({"items": two, "dx": 0, "dy": "0.1mm"})).unwrap();
+    let r = s.run("edit.move", json!({"items": one, "dx": 0, "dy": "0.1mm"})).unwrap();
+    assert_eq!(others(board(&s)), others(&was), "the rest of the copper stays");
     broke(&mut s, &was, &r);
 
     let r = s.run("edit.delete", json!({"items": one})).unwrap();
