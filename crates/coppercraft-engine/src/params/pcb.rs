@@ -132,7 +132,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         "pcb.component_link.set" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),
             p("component", Kind::Text, true, "Designator of the board component."),
-            p("schematic", Kind::Text, false, "Designator of the schematic component; leave it out to remove the link."),
+            p("schematic", Kind::Text, false, "Designator of the schematic component; leave it out to remove the link. Several board parts may link to one schematic part."),
         ] }),
         "pcb.update_from_schematic" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),

@@ -124,9 +124,33 @@ fn shown_comment(all: &[Param], sch: Option<&sch::Component>) -> Option<String> 
 /// The board's value never stands beside the schematic's. With no Value after that, its Comment is the
 /// value. An alternate always has a value by then, so it never takes the original's Comment.
 pub fn built_params(designator: &str, own: &[Param], sch: Option<&sch::Component>, variant: Option<&Variant>) -> Vec<Param> {
-    let mut all = sch.map_or_else(|| own.to_vec(), |k| k.params.clone());
+    built_params_with(designator, own, sch, variant, false)
+}
+
+/// [`built_params`] for a board part that stands for a schematic part with others: the board's own
+/// parameters win, and the schematic part's DNP stays with the part it marks, not this one.
+fn stand_in_params(designator: &str, own: &[Param], sch: &sch::Component, variant: Option<&Variant>) -> Vec<Param> {
+    built_params_with(designator, own, Some(sch), variant, true)
+}
+
+fn built_params_with(designator: &str, own: &[Param], sch: Option<&sch::Component>, variant: Option<&Variant>, own_wins: bool) -> Vec<Param> {
+    let mut all = match sch {
+        None => own.to_vec(),
+        Some(k) if own_wins => k.params.iter().filter(|p| !DNP.iter().any(|n| n.eq_ignore_ascii_case(&p.name))).cloned().collect(),
+        Some(k) => k.params.clone(),
+    };
     fill_order(&mut all);
-    if sch.is_some() {
+    if own_wins && sch.is_some() {
+        let mut mine = own.to_vec();
+        fill_order(&mut mine);
+        for p in &mine {
+            match all.iter_mut().find(|q| q.name.eq_ignore_ascii_case(&p.name)) {
+                Some(q) => q.value.clone_from(&p.value),
+                None => all.push(p.clone()),
+            }
+        }
+        fill_order(&mut all);
+    } else if sch.is_some() {
         let is_value = |n: &str| ["Value", "Comment"].iter().any(|v| v.eq_ignore_ascii_case(n));
         let valued = ["Value", "Comment"].iter().any(|n| param(&all, n).is_some_and(|v| !v.trim().is_empty()));
         let before = all.len();
@@ -211,6 +235,8 @@ pub struct Parts<'a> {
     by_name: HashMap<&'a str, &'a sch::Component>,
     /// Parts that share a designator, which only their key tells apart.
     by_key: HashMap<String, &'a sch::Component>,
+    /// Schematic parts that several board parts share one unique id for.
+    shared_uid: HashMap<&'a str, &'a sch::Component>,
     index: &'a Index,
     /// The names of those a board part says it is by key.
     taken: HashSet<&'a str>,
@@ -233,19 +259,34 @@ impl<'a> Parts<'a> {
                 }
             }
         }
+        let mut uid_count: HashMap<&str, usize> = HashMap::new();
+        for c in board.iter().flat_map(|b| &b.components).filter(|c| !c.unique_id.is_empty()) {
+            *uid_count.entry(c.unique_id.as_str()).or_default() += 1;
+        }
+        let shared_uid = if uid_count.values().any(|n| *n > 1) {
+            let mut found = HashMap::new();
+            for (_, k) in design.project.sch_components() {
+                if !k.unique_id.is_empty() && uid_count.get(k.unique_id.as_str()).copied().unwrap_or(0) > 1 {
+                    found.entry(k.unique_id.as_str()).or_insert(k);
+                }
+            }
+            found
+        } else {
+            HashMap::new()
+        };
         let taken = board.iter().flat_map(|b| &b.components).filter_map(|c| index.name_of(&c.part)).collect();
         let on_board = || board.iter().flat_map(|b| &b.components).map(|c| c.designator.as_str());
         let mut copied: HashSet<&str> = on_board().filter_map(panel::base_designator).collect();
         // `R1_2` is on a panel as a copy of R1; beside R1 itself it is a part of that name.
         let names: HashSet<&str> = if copied.is_empty() { HashSet::new() } else { on_board().collect() };
         copied.retain(|d| panel::base_designator(d).is_some_and(|base| !names.contains(base)));
-        Parts { by_name, by_key, index, taken, copied }
+        Parts { by_name, by_key, shared_uid, index, taken, copied }
     }
 
     /// The schematic part of board part `c`: the one it says it is, whatever that is called now,
     /// else the one of its name. A panel copy (`R1_3`) takes the one of the board it came from.
     pub fn of(&self, c: &pcb::Component) -> Option<&'a sch::Component> {
-        if let Some(k) = self.by_key.get(&c.part).or_else(|| self.index.name_of(&c.part).and_then(|d| self.by_name.get(d))) {
+        if let Some(k) = self.by_key.get(&c.part).or_else(|| self.index.name_of(&c.part).and_then(|d| self.by_name.get(d))).or_else(|| self.shared_uid.get(c.unique_id.as_str())) {
             return Some(k);
         }
         // One that was a part now gone is not another that took its name.
@@ -364,31 +405,52 @@ impl Rows {
     fn of_board(&mut self, project: &Project, board: &Board, parts: &Parts, def: Option<&StoredVariant>) {
         let left_off = self.variant.as_ref().map(|v| v.not_fitted.clone()).unwrap_or_default();
         let off: HashSet<&str> = left_off.iter().map(String::as_str).collect();
+        let sheet_variant = def.map(|d| parts.index.view(project, d, None));
         let (mut differs, mut gone, mut never, mut only) = (Found::default(), Found::default(), Found::default(), Found::default());
         // The schematic parts that are placed, on this board or another.
         let mut placed: HashSet<&str> = project.boards.iter().flat_map(|b| &b.components).flat_map(|c| [Some(c.designator.as_str()), panel::base_designator(&c.designator)]).flatten().collect();
+        // Board parts that share a schematic part: several connectors for a module that is one part
+        // on the sheet. Panel copies share one too, and keep to their own rules.
+        let shapes: Vec<Option<&sch::Component>> = board.components.iter().map(|c| parts.of(c)).collect();
+        let mut groups: HashMap<usize, (usize, bool, bool, &sch::Component)> = HashMap::new();
+        for (c, shape) in board.components.iter().zip(&shapes) {
+            if let Some(k) = *shape {
+                let e = groups.entry(std::ptr::from_ref(k).addr()).or_insert((0, false, false, k));
+                e.0 += 1;
+                e.1 |= panel::base_designator(&c.designator).is_some();
+                e.2 |= c.designator == k.designator;
+            }
+        }
         let mut order: Vec<usize> = (0..board.components.len()).collect();
         order.sort_by_cached_key(|i| designator_key(&board.components[*i].designator));
         for index in order {
             let c = &board.components[index];
             let d = c.designator.as_str();
-            let sch = parts.of(c);
+            let sch = shapes[index];
+            let group = sch.map(|k| groups[&std::ptr::from_ref(k).addr()]);
+            let stand_in = group.is_some_and(|(n, copy, _, _)| n > 1 && !copy);
+            let extra = stand_in && sch.is_some_and(|k| c.designator != k.designator);
+            let parent_off = extra && sch.is_some_and(|k| sheet_variant.as_ref().is_some_and(|v| v.not_fitted.contains(&k.designator)));
             match sch {
                 Some(k) => {
                     let name = if panel::base_designator(d) == Some(k.designator.as_str()) { d } else { k.designator.as_str() };
-                    if name != d {
+                    if name != d || extra {
                         placed.insert(&k.designator);
-                        differs.add(d, format!("{d} is called {} in the schematic", k.designator));
+                        if !extra {
+                            differs.add(d, format!("{d} is called {} in the schematic", k.designator));
+                        }
                     }
-                    if parts.index.is_another(c) {
+                    if !extra && parts.index.is_another(c) {
                         differs.add(d, format!("{d} on the board is not the {d} in the schematic, but another part that had its name (their Altium unique ids differ)"));
                     }
-                    for (field, a, b) in behind(&c.params, k) {
-                        let show = |v: &str| if v.is_empty() { "empty".to_string() } else { format!("`{v}`") };
-                        differs.add(d, format!("{d} {field} is {} on the board but {} in the schematic", show(&a), show(&b)));
-                    }
-                    for (n, v) in only_on_board(&c.params, k) {
-                        only.add(d, format!("{d}: {n} {v}"));
+                    if !extra {
+                        for (field, a, b) in behind(&c.params, k) {
+                            let show = |v: &str| if v.is_empty() { "empty".to_string() } else { format!("`{v}`") };
+                            differs.add(d, format!("{d} {field} is {} on the board but {} in the schematic", show(&a), show(&b)));
+                        }
+                        for (n, v) in only_on_board(&c.params, k) {
+                            only.add(d, format!("{d}: {n} {v}"));
+                        }
                     }
                 }
                 None if parts.by_name.is_empty() => {}
@@ -398,18 +460,32 @@ impl Rows {
                 None => gone.add(d, d.to_string()),
             }
             self.push(d, &|var| {
-                let params = built_params(d, &c.params, sch, var);
+                let params = match (extra, sch) {
+                    (true, Some(k)) => stand_in_params(d, &c.params, k, var),
+                    _ => built_params(d, &c.params, sch, var),
+                };
+                let left_off = off.contains(d) && !parent_off;
+                let fallback = sch.map_or("", |k| &k.description);
+                let own = if extra { param(&c.params, "Description").filter(|v| !v.trim().is_empty()).unwrap_or(fallback) } else { fallback };
                 Line {
                     designator: d.to_string(),
-                    fitted: !off.contains(d) && !is_dnp(&params),
+                    fitted: !left_off && !is_dnp(&params),
                     params,
                     footprint: c.footprint.name.clone(),
-                    description: { let own = sch.map_or("", |k| &k.description); var.map_or(own, |v| v.description(d, own)).to_string() },
-                    in_bom: sch.map(|k| k.attrs.kind).or(c.kind()).is_none_or(sch::PartType::in_bom),
+                    description: var.map_or(own, |v| v.description(d, own)).to_string(),
+                    in_bom: if extra { c.kind().or(sch.map(|k| k.attrs.kind)).is_none_or(sch::PartType::in_bom) } else { sch.map(|k| k.attrs.kind).or(c.kind()).is_none_or(sch::PartType::in_bom) },
                     index: Some(index),
                     base: None,
                 }
             });
+        }
+        let mut parents: Vec<&sch::Component> = groups.values().filter(|(n, copy, has_parent, _)| *n > 1 && !*copy && !*has_parent).map(|(_, _, _, k)| *k).collect();
+        if !parents.is_empty() {
+            parents.sort_by_cached_key(|k| designator_key(&k.designator));
+            let sheet_off: HashSet<&str> = sheet_variant.as_ref().map(|v| v.not_fitted.iter().map(String::as_str).collect()).unwrap_or_default();
+            for k in parents {
+                self.lines.push(Self::line_in(sheet_variant.as_ref(), &k.designator, &|var| Self::sheet_line(k, var, &sheet_off)));
+            }
         }
         self.off_board_lines(project, parts, def, &placed);
         const UPDATE: &str = "run Update PCB (pcb.update_from_schematic)";
