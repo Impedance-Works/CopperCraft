@@ -126,7 +126,7 @@ fn sheet_geo(item: &sch::Item, value: Option<&str>) -> Geo {
         sch::Kind::NetLabel(l) => Geo::Boxed(l.rect()),
         sch::Kind::PowerPort(p) => Geo::Boxed(Rect::new(p.at, Point::polar(p.at, 5_080_000, p.angle)).inflate(2_540_000)),
         sch::Kind::Junction { at: q } | sch::Kind::NoErc { at: q, .. } => at(*q, 1_270_000),
-        sch::Kind::Port(p) => Geo::Boxed(Rect::new(p.at - pt(0, p.height / 2), p.at + pt(p.width, p.height / 2))),
+        sch::Kind::Port(p) => Geo::Boxed(sch::port_box(p)),
         sch::Kind::SheetSymbol(s) => Geo::Boxed(Rect::new(s.at, s.at + pt(s.size.x, -s.size.y))),
         sch::Kind::Text(t) => Geo::Boxed(sch::label_rect_font(&t.font, &t.place())),
         sch::Kind::Shape(sh) => path.unwrap_or_else(|| Geo::Boxed(sh.bbox())),

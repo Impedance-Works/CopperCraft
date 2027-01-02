@@ -122,10 +122,10 @@ pub fn special(c: &pcb::Component, text: &str) -> String {
 /// comment (the value), `None` any other text of the footprint.
 pub fn board_text(c: &pcb::Component, t: &pcb::Text) -> Option<bool> {
     let is = |name| crate::param(&c.params, name).is_some_and(|v| !v.is_empty() && v == t.text);
-    if t.text == c.designator || t.text == ".Designator" {
+    if t.text == c.designator || t.text.eq_ignore_ascii_case(".Designator") {
         Some(false)
     } else {
-        (t.text == ".Comment" || is("Value") || is("Comment")).then_some(true)
+        (t.text.eq_ignore_ascii_case(".Comment") || is("Value") || is("Comment")).then_some(true)
     }
 }
 
@@ -172,6 +172,24 @@ mod tests {
     use super::*;
 
     /// Each line is what Altium lists for the public boards, or text it leaves alone.
+    #[test]
+    fn special_strings_of_any_case_name_the_parts_own_texts() {
+        let c = pcb::Component {
+            id: crate::Id(1), origin: None, designator: "R1".into(), placement: Default::default(),
+            footprint: pcb::Footprint { name: String::new(), description: String::new(), items: vec![], bodies: vec![] },
+            params: vec![crate::Param { name: "Value".into(), value: "10k".into() }],
+            unique_id: String::new(), locked: false, part: String::new(),
+        };
+        let text = |s: &str| pcb::Text {
+            layer: pcb::Layer::TopOverlay, at: crate::geom::pt(0, 0), text: s.into(), height: 1, width: None,
+            stroke: 0, angle: 0.0, mirror: false, font: TextFont::default(), text_box: None,
+        };
+        assert_eq!(board_text(&c, &text(".designator")), Some(false));
+        assert_eq!(silk_text(&c, &text(".DESIGNATOR")), Some(false));
+        assert_eq!(board_text(&c, &text(".comment")), Some(true));
+        assert_eq!(silk_text(&c, &text(".COMMENT")), Some(true));
+    }
+
     #[test]
     fn names_fill_in_as_altium_shows_them() {
         let params = [("project_title", "DD2090 4CAM FFC"), ("rev", "R7M1E7")].map(|(n, v)| crate::Param { name: n.into(), value: v.into() });

@@ -373,6 +373,22 @@ fn save_as_points_open_parts_at_the_copied_library() {
     }
 }
 
+#[test]
+fn saving_under_another_name_replaces_the_project_library_pin() {
+    let (a, b) = (temp("own-pin-a"), temp("own-pin-b"));
+    let mut s = led();
+    s.run("project.save", json!({"path": a.join("old.ccprj")})).unwrap();
+    let own = |s: &Session| s.project.libraries.iter().filter(|l| l.name == "project" && l.url.is_empty()).map(|l| l.path.clone()).collect::<Vec<_>>();
+    assert_eq!(own(&s), ["old.cclib"]);
+    s.run("project.save", json!({"path": b.join("new.ccprj")})).unwrap();
+    assert_eq!(own(&s), ["new.cclib"]);
+    let mut again = coppercraft_engine::session();
+    again.run("project.open", json!({"path": b.join("new.ccprj")})).unwrap();
+    assert_eq!(own(&again), ["new.cclib"]);
+    let _ = std::fs::remove_dir_all(&a);
+    let _ = std::fs::remove_dir_all(&b);
+}
+
 /// #900: undo and redo after Save As keep the library of the project that is open now.
 #[test]
 fn undo_after_save_as_keeps_the_new_projects_library() {
