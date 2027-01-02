@@ -64,7 +64,7 @@ pub fn nets_in(project: &Project, netlist: &super::Netlist, sheet: usize, id: Id
     let Some(sh) = project.sheets.get(sheet) else { return Default::default() };
     let Some(Kind::Blanket(bl)) = sh.items.iter().find(|i| i.id == id).map(|i| &i.kind) else { return Default::default() };
     let covers = |p: Point| bl.contains(p) && !on_edge(bl, p);
-    let compiled = project.sheets.len() == netlist.drawn.len();
+    let compiled = netlist.drawn.is_empty() || project.sheets.len() == netlist.drawn.len();
     let sheets: Vec<usize> = if compiled { vec![sheet] } else { (0..netlist.drawn.len()).filter(|&i| netlist.drawn[i] == sheet).collect() };
     let pins: HashSet<(&str, &str)> = sh.items.iter().filter_map(|i| if let Kind::Component(c) = &i.kind { Some(c) } else { None })
         .flat_map(|c| c.symbol.pins.iter().filter(|p| (p.part == 0 || p.part == c.part) && covers(c.placement.apply(p.hot()))).map(|p| (c.designator.as_str(), p.number.as_str())))
@@ -245,7 +245,7 @@ fn add_params(params: &[Param], classes: &mut BTreeSet<String>, pairs_wanted: &m
 
 fn set_nets(project: &Project, netlist: &super::Netlist, sheet: usize, item: &Item, at: Point) -> BTreeSet<String> {
     let mut nets = BTreeSet::new();
-    let compiled = project.sheets.len() == netlist.drawn.len();
+    let compiled = netlist.drawn.is_empty() || project.sheets.len() == netlist.drawn.len();
     let sheets: Vec<usize> = if compiled { vec![sheet] } else { (0..netlist.drawn.len()).filter(|&i| netlist.drawn[i] == sheet).collect() };
     for si in sheets {
         if let Some(n) = netlist.directives.get(&(si, item.id)) {
