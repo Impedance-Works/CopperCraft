@@ -82,6 +82,16 @@ fn bad_query_is_refused_with_its_position() {
     assert!(e.contains("kind"), "{e}");
 }
 
+#[test]
+fn a_length_outside_64_bit_nanometres_is_refused() {
+    let mut s = session();
+    for values in [json!({"GAP": "999999999999999mm"}), json!({"GAP": 1e30})] {
+        let e = s.run("rules.set", json!({"name": "Huge", "kind": "Clearance", "values": values})).unwrap_err().to_string();
+        assert!(e.contains("GAP"), "{values}: {e}");
+        assert!(s.project.boards[0].rules.iter().all(|r| r.name() != "Huge"), "a refused command changes nothing");
+    }
+}
+
 /// Whichever name a parallel segment rule's layer setting is given by, one is stored, so a later change counts.
 #[test]
 fn the_layer_setting_of_a_parallel_rule_is_stored_once() {

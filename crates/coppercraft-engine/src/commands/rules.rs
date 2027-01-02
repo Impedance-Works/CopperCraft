@@ -4,7 +4,7 @@ use super::board_mut;
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::layer_name::stored_in;
 use coppercraft_model::pcb::{Rule, RuleKind};
-use coppercraft_model::rules::{Query, RuleSet, RuleValues, RulFile, format_length, parse_length, values::Field as _};
+use coppercraft_model::rules::{Query, RuleSet, RuleValues, RulFile, checked_nm, format_length, parse_length, values::Field as _};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -185,9 +185,10 @@ fn value_text(kind: &RuleKind, key: &str, v: &Value) -> Result<String> {
         Value::Bool(_) if length => return Err(Error::Refused(format!("{key}: give a length like \"0.25mm\" or \"10mil\", not {v}"))),
         Value::Bool(b) => if *b { "TRUE" } else { "FALSE" }.into(),
         Value::Number(n) if length => {
-            let nm = n.as_f64().unwrap_or(0.0).round() as i64;
-            if n.as_f64() != Some(0.0) && nm.unsigned_abs() < SMALLEST_NM.unsigned_abs() {
-                let um = n.as_f64().unwrap_or(0.0) / 1000.0;
+            let v = n.as_f64().unwrap_or(0.0);
+            let nm = checked_nm(v).ok_or_else(|| Error::Refused(format!("{key}: {n} is too large for a length in nanometres: use a smaller number, or a string with a unit")))?;
+            if v != 0.0 && nm.unsigned_abs() < SMALLEST_NM.unsigned_abs() {
+                let um = v / 1000.0;
                 return Err(Error::Refused(format!("{key}: a bare number is nanometres, and {n} nm is too small to be meant: write a string with the unit, \"{n}mm\" or \"{n}mil\", or \"{um}um\" if you do mean {n} nm")));
             }
             format_length(nm)
