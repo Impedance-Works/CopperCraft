@@ -4,7 +4,7 @@
 //! terminals, test points and fiducials. All lengths here are millimetres.
 
 mod drawn;
-pub(crate) use drawn::{Drawn, d2pak, diode_axial, minimelf, sot23 as sot23_drawn, sot323, to92, to220};
+pub(crate) use drawn::{Drawn, d2pak, diode_axial, minimelf, sot23 as sot23_drawn, sot23_5_6, sot323, to92, to220};
 
 use super::generate::{Items, dual_row, pin1_marker};
 use super::{mm, mms, smd, tht};

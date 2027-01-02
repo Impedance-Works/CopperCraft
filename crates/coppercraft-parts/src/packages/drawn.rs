@@ -35,6 +35,27 @@ pub(crate) fn sot23() -> Drawn {
     }
 }
 
+/// SOT-23 with 5 or 6 pins; with 5 the middle of the right side is empty.
+pub(crate) fn sot23_5_6(pins: usize) -> Drawn {
+    let source = match pins {
+        5 => "TI DBV0005A, drawing 4214839/K (SOT-23-5), land pattern example",
+        6 => "TI DBV0006A, drawing 4214840/G (SOT-23-6), land pattern example",
+        _ => panic!("SOT-23 with {pins} pins is not one of these"),
+    };
+    let (x, pitch, body) = (1.3, 0.95, (1.6, 2.9));
+    let left = [(-x, pitch), (-x, 0.0), (-x, -pitch)];
+    let right = [(x, -pitch), (x, 0.0), (x, pitch)];
+    let mut it = Items::default();
+    for (i, at) in left.into_iter().chain(right.into_iter().filter(|p| pins == 6 || p.1 != 0.0)).enumerate() {
+        it.add(rect_pad(&(i + 1).to_string(), at, (1.1, 0.6)));
+    }
+    let (half, y) = (body.0 / 2.0, body.1 / 2.0 + 0.1);
+    it.line((-half, y), (half, y));
+    it.line((-half, -y), (half, -y));
+    pin1_marker(&mut it, (-half, -body.1 / 2.0, half, body.1 / 2.0));
+    Drawn { footprint: it.finish(&format!("SOT-23-{pins}_1.1x0.6mm"), &format!("SOT-23, {pins} pins, 0.95 mm pitch")), source }
+}
+
 pub(crate) fn sot323() -> Drawn {
     Drawn {
         footprint: three_lead("SOT-323_SC-70-3", "SOT-323 (SC-70), 3 pins, 0.65 mm pitch", 0.95, 1.3, (0.9, 0.7), (1.25, 2.0)),
@@ -128,4 +149,26 @@ pub(crate) fn diode_axial(package: &str) -> Drawn {
     it.rect(x, y, pitch - x, -y);
     it.line((x + 0.8, y), (x + 0.8, -y));
     Drawn { footprint: it.finish(&format!("D_{package}_P{pitch:.2}mm"), &format!("{package} axial diode, {pitch:.2} mm pitch, pad 1 cathode")), source }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use coppercraft_model::pcb::Kind;
+
+    /// TI's land pattern examples: pads 1.1 x 0.6, rows 2.6 apart, 0.95 pitch.
+    #[test]
+    fn sot23_with_5_and_6_pins_has_tis_pads() {
+        for (pins, want) in [(5, vec![("1", -1.3, 0.95), ("2", -1.3, 0.0), ("3", -1.3, -0.95), ("4", 1.3, -0.95), ("5", 1.3, 0.95)]), (6, vec![("1", -1.3, 0.95), ("2", -1.3, 0.0), ("3", -1.3, -0.95), ("4", 1.3, -0.95), ("5", 1.3, 0.0), ("6", 1.3, 0.95)])] {
+            let d = sot23_5_6(pins);
+            let got: Vec<_> = d.footprint.items.iter().filter_map(|i| if let Kind::Pad(p) = &i.kind { Some((p.name.clone(), p.at, p.size)) } else { None }).collect();
+            assert_eq!(got, want.iter().map(|(n, x, y)| (n.to_string(), mms(*x, *y), mms(1.1, 0.6))).collect::<Vec<_>>());
+        }
+        let lib = crate::Library::default();
+        for id in ["LDO-SOT23-5-OUT-GND-IN-NC-EN", "LDO-SOT23-5-GND-IN-OUT-NC-EN"] {
+            let p = lib.get(id).unwrap();
+            assert_eq!(p.footprint, sot23_5_6(5).footprint, "{id}");
+            assert!(p.checked_against.starts_with("TI DBV0005A"), "{id}");
+        }
+    }
 }

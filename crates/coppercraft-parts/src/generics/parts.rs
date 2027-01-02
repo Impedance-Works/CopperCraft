@@ -1,7 +1,7 @@
 //! Choices of a generic part that differ only in size or in which pin is which. Every pinout
 //! here was read from the datasheet that `generics.txt` names beside it.
 
-use crate::generate::{capacitor_symbol, ic, ic_symbol, label, nmos_symbol, npn_symbol, part, pin_header, resistor_symbol, sot23};
+use crate::generate::{capacitor_symbol, ic, ic_symbol, label, nmos_symbol, npn_symbol, part, pin_header, resistor_symbol};
 use crate::devices::{pmos_symbol, pnp_symbol};
 use crate::generate::Side::{self, Bottom, Left, Right};
 use crate::{Part, packages as pk, stdlib};
@@ -148,7 +148,7 @@ fn regulators(v: &mut Vec<Part>) {
     }
     for pins in [["OUT", "GND", "IN", "NC", "EN"], ["GND", "IN", "OUT", "NC", "EN"]] {
         let (said, symbol) = regulator_symbol(&pins);
-        v.push(ic(&format!("LDO-SOT23-5-{}", pins.join("-")), "U", &format!("Regulator with enable, SOT-23-5: {said}"), symbol, sot23(5)));
+        v.push(drawn(&format!("LDO-SOT23-5-{}", pins.join("-")), "U", &format!("Regulator with enable, SOT-23-5: {said}"), symbol, pk::sot23_5_6(5)));
     }
 }
 
