@@ -3,6 +3,7 @@
 
 mod palette;
 mod par;
+mod cover;
 mod pick;
 #[cfg(any(test, feature = "test-helpers"))]
 mod scene;
@@ -12,6 +13,7 @@ mod words;
 mod sheet_draw;
 mod layers;
 mod board_draw;
+pub mod gpu;
 mod reuse;
 mod find;
 
@@ -588,6 +590,16 @@ impl BoardCache {
     pub fn used_layers(&self) -> Vec<pcb::Layer> {
         self.layers.iter().map(|l| l.0).collect()
     }
+
+    /// How many bytes it has on the graphics card.
+    pub fn on_graphics_card(&self) -> usize {
+        self.kept.as_ref().and_then(|k| k.as_ref().ok()).map_or(0, |k| k.size())
+    }
+
+    /// Let go of what it has on the graphics card; it is put there again when it is next drawn.
+    pub fn leave_graphics_card(&mut self) {
+        self.kept = None;
+    }
 }
 
 /// Which copper of a through-hole pad shows while a layer is worked on: the bottom's from the bottom,
@@ -865,6 +877,8 @@ pub struct BoardCache {
     shown: Vec<bool>,
     /// Where names on tracks and pads can go, by primitive.
     free: std::cell::RefCell<std::collections::HashMap<usize, track_names::Covers>>,
+    /// The board on the graphics card, once it was drawn there, or why it is not.
+    kept: Option<Result<Box<gpu::Kept>, gpu::Plain>>,
 }
 
 impl BoardCache {
@@ -988,13 +1002,17 @@ fn entry(i: usize, k: &pcb::Kind, t: Option<&Tess>) -> Option<(Entry, Coord)> {
 }
 
 impl BoardCache {
+    /// The primitives whose bounds meet `view` (board space), in no order.
+    fn within(&self, view: coppercraft_model::geom::Rect) -> impl Iterator<Item = usize> + '_ {
+        self.tree.locate_in_envelope_intersecting(&rstar::AABB::from_corners([view.min.x, view.min.y], [view.max.x, view.max.y])).map(|e| e.data)
+    }
+
     /// The primitives whose bounds meet `view` (board space), in board order; also marks them
     /// in `shown` for the per-layer passes.
     fn cull(&mut self, view: coppercraft_model::geom::Rect) -> Vec<usize> {
-        let env = rstar::AABB::from_corners([view.min.x, view.min.y], [view.max.x, view.max.y]);
         self.shown.clear();
         self.shown.resize(self.prims.len(), false);
-        let mut out: Vec<usize> = self.tree.locate_in_envelope_intersecting(&env).map(|e| e.data).collect();
+        let mut out: Vec<usize> = self.within(view).collect();
         out.sort_unstable();
         for &i in &out {
             self.shown[i] = true;

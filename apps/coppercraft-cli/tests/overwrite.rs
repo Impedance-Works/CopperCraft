@@ -85,6 +85,8 @@ fn convert_keeps_the_altium_files_as_they_were_read() {
     let folder = dir.join("converted");
     let (ok, text) = cli(&["convert", &source.to_string_lossy(), &folder.to_string_lossy()]);
     assert!(ok, "{text}");
+    let lib = folder.join("Mine.cclib");
+    assert!(lib.is_file() && std::fs::read_to_string(&lib).unwrap().contains("RES-0603"), "convert wrote no project library at {}", lib.display());
 
     let mut other = coppercraft_engine::session();
     run(&mut other, "project.import_altium", json!({"path": &source}));

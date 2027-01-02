@@ -179,6 +179,8 @@ sides for `"accordion"` and `"sawtooth"` when there is room, while `"trombone"` 
 when that net changes; only a target from the rules is read again. With `clip` false the bumps fill the run and `message` says how far
 from the target that is; giving a target ends them there again. A new pattern has `size` `"auto"` unless you give `amplitude` or `spacing` when creating it: with `"auto"`, leave `amplitude` and `space` out and they are worked out to reach the target (starting from amplitudes of 4x the width, 10x for a trombone, and spaces of 3x the width),
 again at each `pcb.tuning.set`. Giving `amplitude` or `space` to `pcb.tuning.set` makes the pattern `"manual"`: both values stay (the one given and the other as it was) and later target changes keep them, changing only the number of bumps. `"size": "auto"` works them out again and must not be given with `amplitude` or `space` (leave them out); `"size": "manual"` without either keeps the current size. To change the height alone, add `"keep_run": true`: the ends and the side of the bumps stay, and the length is what fits there. With an `item`, new bumps get the ordinary size and may be `short`: `pcb.tuning.match_target` then fits them.
+Another `"style"` without `amplitude` or `space` works out sizes that suit it, keeping the side and the net length (using free straight track beside the run if needed); with no room it is refused and the old bumps stay. `"slide": "2mm"` moves the whole run along its track (negative: back), keeping length, side and shape; moving all of a pattern's tracks and nothing else with `edit.move` or `pcb.drag` slides it the same way (a single track of it still moves or drags as any track). A pattern with `clip` false keeps its length when slid. Bumps that would leave a pair's two nets further apart in length than its MatchedLengths tolerance are refused (rounded corners lay both the same).
+
 Rerouting the rest of the net never changes a pattern: `difference` in the list shows how far off it is, and
 `pcb.tuning.match_target {"id": 40}` fits it again. A target from the rules is read again first; the length of a net given in `match_to` is not (give it again with `pcb.tuning.set`). A pattern of `size` `"auto"` gets the size that reaches the target; a `"manual"` one keeps its amplitude and space, and gets more or fewer bumps. A change with no room is refused and changes nothing, and so is one that leaves the net short because it
 has a shorter way round beside the bumps. `pcb.tuning.delete {"id": 40}` puts the straight track
@@ -192,7 +194,7 @@ changed here, a pattern goes back into the Altium file as a pattern when it can 
 ## Nets on tracks and vias
 
 A track or via on the wrong net (or on none) moves with `pcb.set_net {"items": [{"in": "board", "board": 0, "id": 12}], "net": "GND"}`
-(`"net": null` for no net); footprint pads take their nets from the schematic instead.
+(`"net": null` for no net); footprint pads take their nets from the schematic instead. A teardrop goes along when all that it joins is in `items`; when only its track, via or pad is, it is removed.
 `pcb.place.via` without `net` takes the net of the copper it lands on; `diameter` and `hole` default to the preferred size of that net's RoutingVias rule (the board's rule, or 0.6 mm and 0.3 mm without one), and both must be above zero with the hole smaller than the diameter. Where it touches two or more nets it
 refuses ("the via at (5.00mm, 0.20mm) touches VIN and GND; pass \"net\" ..."), so give `"net": "GND"`, or
 `"net": ""` for a via on no net.

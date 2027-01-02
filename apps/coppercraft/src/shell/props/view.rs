@@ -72,6 +72,8 @@ pub(super) struct Key {
     selection: Vec<Sel>,
     /// The layer bar, whose names the rows use: a board still being opened has not filled it yet.
     layers: Vec<(coppercraft_model::pcb::Layer, &'static str)>,
+    /// The package picked while a pinout is still to choose.
+    pending: Option<String>,
 }
 
 #[derive(Default)]
@@ -92,6 +94,8 @@ pub struct View {
     pub points: Vec<(&'static str, Point)>,
     pub lists: Lists,
     pub note: Option<(&'static str, String)>,
+    /// Notes under more rows, such as what a generic part waits for.
+    pub notes: Vec<(&'static str, String)>,
     /// A few words below everything.
     pub foot: String,
     /// The help behind the closed Editing corners fold.
@@ -141,11 +145,15 @@ impl Shell {
         let (edits, project, mm, active) = (self.session.edits, self.session.project_replacement(), self.units_mm, self.active);
         let layers: Vec<_> = self.layers.iter().map(|l| (l.id, l.name)).collect();
         let old = self.pn.props.take();
-        let same = |k: &Key| k.edits == edits && k.project == project && k.mm == mm && k.active == active && k.selection == self.session.selection && k.layers == layers;
+        if old.as_ref().and_then(|v| v.key.as_ref()).is_some_and(|k| k.selection != self.session.selection) {
+            self.pn.generic_pick = None;
+        }
+        let pending = self.pn.generic_pick.clone();
+        let same = |k: &Key| k.edits == edits && k.project == project && k.mm == mm && k.active == active && k.selection == self.session.selection && k.layers == layers && k.pending == pending;
         if old.as_ref().is_some_and(|v| v.key.as_ref().is_some_and(same)) {
             return old;
         }
-        let key = Key { edits, project, mm, active, selection: self.session.selection.clone(), layers };
+        let key = Key { edits, project, mm, active, selection: self.session.selection.clone(), layers, pending };
         let mut v = match *key.selection.first()? {
             Sel::Sheet { .. } => self.sheet_view(&key.selection)?,
             s => self.board_view(s.board()?, &key.selection)?,
@@ -225,7 +233,7 @@ impl Shell {
         }
         let mut out = vec![];
         let cells: &mut Cells = &mut self.pn.cells;
-        let look = |group: usize| Look { group, id: &v.id, lists: &v.lists, mm: self.units_mm, note: v.note.as_ref() };
+        let look = |group: usize| Look { group, id: &v.id, lists: &v.lists, mm: self.units_mm, note: v.note.as_ref(), notes: &v.notes };
         if v.groups.len() == 1 || v.only.is_some() {
             let n = v.only.unwrap_or(0);
             out.extend(look(0).sections(ui, cells, v.groups[n].rows.iter()).into_iter().map(|s| (Some(n), s)));
@@ -389,6 +397,33 @@ impl Shell {
         value
     }
 
+    /// Give one entry of a harness connector the chosen signal.
+    fn pick_entry(&mut self, one: Option<Sel>, items: &[Sel], index: &str, value: &Value) {
+        let (Some(Sel::Sheet { sheet, id }), Ok(index), Some(from)) = (one, index.parse::<usize>(), value.as_str()) else { return };
+        let Some((old, holder)) = self.session.project.sheets.get(sheet).and_then(|sh| sh.items.iter().find(|i| i.id.0 == id)).and_then(|i| match &i.kind {
+            // The other entry that has the chosen signal now: the two trade places.
+            sch::Kind::HarnessConnector(c) => c.entries.get(index).map(|e| {
+                let holder = c.entries.iter().enumerate().find(|(i, o)| *i != index && coppercraft_connect::spelling::same(&o.name, from));
+                (e.name.clone(), holder.map(|(_, o)| o.name.clone()))
+            }),
+            _ => None,
+        }) else { return };
+        if from == old { return; }
+        let props = holder.map_or_else(|| json!({"rename_entry": [&old, from]}), |h| json!({"swap_entries": [&old, h]}));
+        self.engine("sch.set_property", json!({"items": items, "props": props}));
+    }
+
+    /// Set the width or height of a compile mask. False when that is not what this row changes.
+    fn mask_size(&mut self, items: &[Sel], prop: &str, value: &Value) -> bool {
+        let (true, [Sel::Sheet { sheet, id }]) = (matches!(prop, "width" | "height"), items) else { return false };
+        let Some(item) = self.session.project.sheets.get(*sheet).and_then(|s| s.items.iter().find(|i| i.id.0 == *id)) else { return false };
+        let sch::Kind::CompileMask { a, b } = &item.kind else { return false };
+        let (w, h) = ((b.x - a.x).abs(), (b.y - a.y).abs());
+        let size = if prop == "width" { json!([value, h]) } else { json!([w, value]) };
+        self.engine("sch.resize", json!({"sheet": *sheet, "id": *id, "size": size}));
+        true
+    }
+
     /// Run the command for one change, on `group` or on all of them.
     fn apply(&mut self, v: &View, group: Option<usize>, set: &Set) {
         let g = &v.groups[group.unwrap_or(0)];
@@ -425,19 +460,17 @@ impl Shell {
         // Text of the sheet's own, such as "100mil", is read by its command.
         let value = if matches!(g.run, Run::Sheet) && set.ed == Ed::Len { set.value.as_str().map(|t| json!(super::with_unit(t, self.units_mm))) } else { self.typed(set) };
         let Some(value) = value else { return };
-        if matches!(g.run, Run::Sheet)
-            && matches!(set.prop.as_str(), "width" | "height")
-            && let [Sel::Sheet { sheet, id }] = &g.items[..]
-            && let Some(item) = self.session.project.sheets.get(*sheet).and_then(|s| s.items.iter().find(|i| i.id.0 == *id))
-            && let sch::Kind::CompileMask { a, b } = &item.kind
-        {
-            let (w, h) = ((b.x - a.x).abs(), (b.y - a.y).abs());
-            let size = if set.prop == "width" { json!([&value, h]) } else { json!([w, &value]) };
-            self.engine("sch.resize", json!({"sheet": *sheet, "id": *id, "size": size}));
+        if matches!(g.run, Run::Sheet) && self.mask_size(&g.items, &set.prop, &value) {
             return;
         }
         let items = v.items(group);
         let prop = set.prop.as_str();
+        if matches!(g.run, Run::Sheet) && super::super::panels::generic_props::picked(self, &items, set) {
+            return;
+        }
+        if matches!(g.run, Run::Sheet) && let Some(index) = prop.strip_prefix("entry:") {
+            return self.pick_entry(one, &items, index, &value);
+        }
         let mut p = match (set.ed, value) {
             (Ed::Font(_), font) => font,
             (_, value) => match board::half(&v.points, prop, &value).filter(|_| matches!(g.run, Run::Items)) {
@@ -450,7 +483,10 @@ impl Shell {
         let command = match &g.run {
             Run::Nothing | Run::Array => return,
             Run::Sheet => {
-                self.engine("sch.set_property", json!({"items": items, "props": p}));
+                let result = self.engine("sch.set_property", json!({"items": items, "props": p}));
+                if result.is_some() && prop == "type" && let Some(name) = set.value.as_str() {
+                    self.remember_harness_type(name);
+                }
                 return;
             }
             Run::Items | Run::Pours(_) if copper || set.value.is_null() => {

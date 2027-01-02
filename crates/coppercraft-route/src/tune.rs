@@ -10,6 +10,7 @@ mod lay;
 mod old;
 pub mod pattern;
 mod redraw;
+mod slide;
 mod runs;
 mod search;
 mod shape;
@@ -483,16 +484,15 @@ pub fn tune_length(board: &Board, net: NetId, opts: &TuneOptions) -> Result<Tune
 
 /// [`tune_length`], drawing the bumps with `form`: both sides in turn, and mitered corners.
 pub fn tune_length_with(board: &Board, net: NetId, opts: &TuneOptions, form: &PatternOptions) -> Result<Tuned, String> {
-    attempt(board, &Index::new(board), net, opts, form, "give a larger amplitude or smaller spacing, or ").map_err(|e| e.why)
+    attempt(board, &Index::new(board), (net, net_length(board, net)), opts, form, "give a larger amplitude or smaller spacing, or ").map_err(|e| e.why)
 }
 
 /// [`tune_length_with`]; `size` is the advice about the size of the bumps when they do not fit.
-fn attempt(board: &Board, ix: &Index, net: NetId, opts: &TuneOptions, form: &PatternOptions, size: &str) -> Result<Tuned, Short> {
+fn attempt(board: &Board, ix: &Index, (net, before): (NetId, Coord), opts: &TuneOptions, form: &PatternOptions, size: &str) -> Result<Tuned, Short> {
     form.check().map_err(|why| Short { why, have: None })?;
     let name = board.net_name(net).unwrap_or("?").to_string();
     let mm = |c: Coord| format!("{:.3}mm", c as f64 / 1e6);
     pattern::not_owned(board, opts)?;
-    let before = net_length(board, net);
     let mut out = Tuned { net, before, after: before, target: opts.target, bumps: 0, replace: vec![] };
     if before == 0 {
         return Err(format!("{name} has no tracks to tune (route it first)").into());
@@ -746,12 +746,17 @@ pub fn tune_pair(board: &Board, pos: NetId, neg: NetId, opts: &TuneOptions) -> R
 
 /// [`tune_pair`], drawing the bumps with `form`: both sides in turn, and mitered corners.
 pub fn tune_pair_with(board: &Board, pos: NetId, neg: NetId, opts: &TuneOptions, form: &PatternOptions) -> Result<Vec<Tuned>, String> {
+    pair_on(board, &Index::new(board), [(pos, net_length(board, pos)), (neg, net_length(board, neg))], opts, form)
+}
+
+/// [`tune_pair_with`] over an index of `board` and the two nets' lengths, which a caller that tries
+/// many runs works out once.
+fn pair_on(board: &Board, ix: &Index, [(pos, pos_length), (neg, neg_length)]: [(NetId, Coord); 2], opts: &TuneOptions, form: &PatternOptions) -> Result<Vec<Tuned>, String> {
     form.check()?;
     let mm = |c: Coord| format!("{:.3}mm", c as f64 / 1e6);
     let al = opts.along.ok_or("pair tuning works on one track: give the `item`")?;
     pattern::not_owned(board, opts)?;
-    let ix = Index::new(board);
-    let (sp, sn) = (segs(board, &ix, pos), segs(board, &ix, neg));
+    let (sp, sn) = (segs(board, ix, pos), segs(board, ix, neg));
     let (s, net, others, other) = match (sp.iter().find(|s| s.id == al.track), sn.iter().find(|s| s.id == al.track)) {
         (Some(s), _) => (s, pos, &sn, neg),
         (_, Some(s)) => (s, neg, &sp, pos),
@@ -778,7 +783,7 @@ pub fn tune_pair_with(board: &Board, pos: NetId, neg: NetId, opts: &TuneOptions,
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map(|x| x.1)
         .ok_or_else(|| format!("no track of {oname} runs beside track {} (pair tuning needs the pair routed side by side: route it with pcb.route.diff_pair)", al.track.0))?;
-    let (lb, ob) = (net_length(board, net), net_length(board, other));
+    let (lb, ob) = if net == pos { (pos_length, neg_length) } else { (neg_length, pos_length) };
     let longest = lb.max(ob);
     let need = (opts.target - longest) as f64;
     if need < 1.0 {
@@ -789,7 +794,7 @@ pub fn tune_pair_with(board: &Board, pos: NetId, neg: NetId, opts: &TuneOptions,
             mm(opts.target)
         ));
     }
-    let (k, paths) = along(board, &ix, (s, net), Some((q, other)), need, (opts, form), al)?;
+    let (k, paths) = along(board, ix, (s, net), Some((q, other)), need, (opts, form), al)?;
     let mut out = vec![];
     for ((n, seg, before), (_, p)) in [(net, s, lb), (other, q, ob)].into_iter().zip(paths) {
         let mut t = Tuned { net: n, before, after: before, target: opts.target, bumps: 0, replace: vec![] };

@@ -13,7 +13,7 @@ use crate::altium_heads::heads;
 use crate::altium_twins;
 use crate::commands::add_existing::{each_id, each_reference};
 use coppercraft_pour::{adopt, inner_first, pour_ids};
-use coppercraft_altium_import::{DIMENSION_REV, ISLANDS_REV, PART_PARAMS_REV, SHAPE_POUR_REV, SPECIAL_REV, TUNING_REV, board_read_otherwise, board_specials, sheet_read_otherwise, sheet_specials};
+use coppercraft_altium_import::{DIMENSION_REV, ISLANDS_REV, PART_PARAMS_REV, SHAPE_POUR_REV, SPECIAL_REV, TEARDROP_REV, TUNING_REV, board_read_otherwise, board_specials, sheet_read_otherwise, sheet_specials};
 use coppercraft_connect::channels::LINK;
 use coppercraft_connect::erc_options::is_stock;
 use coppercraft_model::altium_link::base_name;
@@ -313,7 +313,7 @@ pub(crate) fn renumber(p: &mut Project, ids: &mut HashMap<u64, u64>, next: &mut 
 pub(crate) fn number(p: &mut Project, mut to: impl FnMut(u64) -> Id) {
     each_id(p, &mut |i| *i = to(i.0));
     each_reference(p, &mut to);
-    for r in p.variants.iter_mut().flat_map(|v| v.not_fitted.iter_mut().chain(v.overrides.iter_mut().map(|(r, _)| r))) {
+    for r in p.variants.iter_mut().flat_map(|v| v.not_fitted.iter_mut().chain(&mut v.not_in_bom).chain(&mut v.not_in_pos_files).chain(&mut v.not_on_board).chain(v.overrides.iter_mut().map(|(r, _)| r))) {
         match r {
             PartRef::Part { part, .. } => *part = map_key(part, &mut to),
             PartRef::BoardPart { board_part, .. } => *board_part = to(board_part.0),
@@ -562,6 +562,26 @@ fn give_dimensions(ours: &mut Project, base: &Project, older: &[Id]) {
     }
 }
 
+/// [`give_islands`] for the teardrops, which were read as plain copper. In a part only those that are
+/// still the record they came from: a footprint put in its place since can have the same ids.
+fn give_teardrops(ours: &mut Project, base: &Project, older: &[Id]) {
+    let of = |i: &pcb::Item, is: pcb::RegionKind| matches!(&i.kind, pcb::Kind::Region { kind, .. } if *kind == is);
+    let mark = |i: &mut pcb::Item| if let pcb::Kind::Region { kind, .. } = &mut i.kind { *kind = pcb::RegionKind::Teardrop };
+    for b in ours.boards.iter_mut().filter(|b| older.contains(&b.id)) {
+        let Some(from) = base.boards.iter().find(|x| x.id == b.id) else { continue };
+        let read: HashSet<Id> = from.items.iter().filter(|i| of(i, pcb::RegionKind::Teardrop)).map(|i| i.id).collect();
+        b.items.iter_mut().filter(|i| read.contains(&i.id) && of(i, pcb::RegionKind::Copper)).for_each(|i| mark(i));
+        for src in &from.components {
+            let drops: Vec<_> = src.footprint.items.iter().filter(|i| i.origin.is_some() && of(i, pcb::RegionKind::Teardrop)).collect();
+            if drops.is_empty() {
+                continue;
+            }
+            let Some(c) = b.components.iter_mut().find(|c| c.id == src.id) else { continue };
+            c.footprint.items.iter_mut().filter(|i| of(i, pcb::RegionKind::Copper) && drops.iter().any(|d| d.id == i.id && d.origin == i.origin)).for_each(mark);
+        }
+    }
+}
+
 /// [`give_islands`] for the copper of shape based and hatched pours, and the regions kept only in
 /// ShapeBasedRegions6.
 fn give_shape_pour(ours: &mut Project, base: &Project, older: &[Id]) {
@@ -710,8 +730,9 @@ pub(crate) fn object_words(p: &Project, id: Id) -> String {
 
 /// Give the three designs one set of ids, ours, and theirs' records. `base` and `theirs` are
 /// imports made now; the error says why they cannot be compared with `ours`. For `exports` and
-/// `from_export` see [`start_from`].
-pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: &[Export], from_export: Option<bool>) -> Result<Sides, String> {
+/// `from_export` see [`start_from`]. With `mine`, a document that cannot be told from one made
+/// here is kept beside it as another.
+pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: &[Export], from_export: Option<bool>, mine: bool) -> Result<Sides, String> {
     let sheets: Vec<_> = sheet_pairs(ours, &base).into_iter().map(|(i, j)| (i, ours.sheets[i].imported, base.sheets[j].imported)).collect();
     let boards: Vec<_> = board_pairs(ours, &base).into_iter().map(|(i, j)| (i, ours.boards[i].imported, base.boards[j].imported)).collect();
     let otherwise = sheets.iter().find_map(|s| sheet_read_otherwise(s.1, &base)).or_else(|| boards.iter().find_map(|b| board_read_otherwise(b.1, &base)));
@@ -731,19 +752,19 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     }
     let older = |rev| boards.iter().filter(|b| b.1 != 0 && b.1 < rev).map(|b| ours.boards[b.0].id).collect::<Vec<Id>>();
     let (islands, tuned, undimensioned) = (older(ISLANDS_REV), older(TUNING_REV), older(DIMENSION_REV));
-    let (part_params, shape_pour) = (older(PART_PARAMS_REV), older(SHAPE_POUR_REV));
+    let (part_params, shape_pour, plain) = (older(PART_PARAMS_REV), older(SHAPE_POUR_REV), older(TEARDROP_REV));
     // Before the names: only a document made here has no import of its own.
     sheets.into_iter().for_each(|(i, _, now)| ours.sheets[i].imported = now);
     boards.into_iter().for_each(|(i, _, now)| ours.boards[i].imported = now);
     let wrote = altium_names::Wrote::new(exports);
-    altium_names::as_exported(&mut ours, &theirs, Some(&wrote))?;
+    let aside = altium_names::as_exported(&mut ours, &theirs, Some(&wrote), mine)?;
     let (names, moved) = altium_names::between(&base, &theirs)?;
     altium_names::rename(&mut ours, &names);
     altium_names::rename(&mut base, &names);
     if let Some(why) = altium_names::made_twice(&ours, &theirs, &names, &wrote, &sheet_pairs(&ours, &theirs), &board_pairs(&ours, &theirs)) {
         return Err(why);
     }
-    let exports: Vec<Export> = exports.iter().map(|e| e.renamed(&names)).collect();
+    let exports: Vec<Export> = exports.iter().map(|e| e.renamed(&names).without(&aside)).collect();
     // As read now: a board imported before these were kept has none, which is no change made here.
     for (i, j) in board_pairs(&ours, &base) {
         if ours.boards[i].not_held != base.boards[j].not_held {
@@ -792,6 +813,7 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     give_dimensions(&mut ours, &base, &undimensioned);
     give_part_params(&mut ours, &base, &part_params);
     give_shape_pour(&mut ours, &base, &shape_pour);
+    give_teardrops(&mut ours, &base, &plain);
     unread_classes(&mut ours, &base);
     altium_twins::find(&ours, &base, &theirs, &mut ids);
     let asks: Vec<Ask> = asks.into_iter().map(|(here, there)| Ask {
@@ -1226,6 +1248,30 @@ mod tests {
         let theirs = project(2, &[(110, 0), (111, 1_000_000)], vec![tuning(220, 2, &[110, 111])]);
         let ids = same_ids(&base, &theirs, true);
         assert_eq!((ids.get(&220), ids.get(&110), ids.get(&111)), (None, Some(&10), Some(&11)));
+    }
+
+    #[test]
+    fn variant_flags_take_part_in_the_variant_comparison() {
+        use coppercraft_model::variant::StoredVariant;
+        let base = vec![StoredVariant { name: "Lite".into(), ..Default::default() }];
+        for flag in 0..3 {
+            let mut ours = base.clone();
+            let r = vec![PartRef::Legacy("R1".into())];
+            match flag {
+                0 => ours[0].not_in_bom = r,
+                1 => ours[0].not_in_pos_files = r,
+                _ => ours[0].not_on_board = r,
+            }
+            let mut clashes = vec![];
+            let picked = named(&base, &ours, &base, "variant", |v| v.name.clone(), &mut clashes);
+            assert!(clashes.is_empty(), "{clashes:?}");
+            assert_eq!(picked, ours, "one side's flag is kept");
+            let mut theirs = base.clone();
+            theirs[0].not_fitted = vec![PartRef::Legacy("R2".into())];
+            let mut clashes = vec![];
+            let _ = named(&base, &ours, &theirs, "variant", |v| v.name.clone(), &mut clashes);
+            assert_eq!(clashes, vec!["variant Lite".to_string()], "different flags on both sides clash");
+        }
     }
 
     /// What two sets of changes give is looked at once more, and does not stand when it lost one.

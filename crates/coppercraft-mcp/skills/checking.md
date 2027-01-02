@@ -61,7 +61,7 @@
  (`rules.set {"name": "U1Mask", "kind": "SolderMaskExpansion", "scope1": "InComponent('U1')", "values": {"EXPANSION": "0.02mm"}}`),
  else the default (mask 0.05 mm, paste 0), which `export.kicad` writes too, and a new Altium board gets as the rule SolderMaskDefault.
  `export.gerbers` also clears silk off exposed copper the way a fab would and says in `warnings` how much was over pads and how much over vias;
- `reports.silkscreen_cut {"board": 0}` lists each place with what drew it. `pcb.drc` can pass such a board: its rule may be off or measure to the copper. Look at `screenshot {"doc": "board:0"}` and
+ `reports.silkscreen_cut {"board": 0}` lists each place with what drew it. An imported KiCad board follows its saved plot setting for cutting silk at mask openings: only `subtractmaskfromsilk yes` cuts, while `no` or absent keeps the silk and lists none; CopperCraft and Altium boards cut. `export.kicad` writes that setting to match the board, and saving back changes it only when the board's silk cutting changed, leaving the other plot settings as they were. `pcb.drc` can pass such a board: its rule may be off or measure to the copper. Look at `screenshot {"doc": "board:0"}` and
  `screenshot {"doc": "sheet:0"}`. `screenshot {"doc": "board:0", "view3d": "iso"}` draws the board in 3D (mask, finish,
  silk and a body per component sized by package; `"top"`, `"front"`, `"30,45"` for yaw and pitch in degrees, and
  `"flip iso"` for the underside): check that parts are on the side you meant and nothing tall sits where it should not.
@@ -69,6 +69,7 @@
 
 ## design.check
 
+ To fill in missing MPNs first, `sch.component.fill_mpns {"preview": true}` shows what its value and package decide, with the `ratings` of each MPN (check the voltage of a capacitor that states none), and `sch.component.fill_mpns {}` fills them in one undo step; `library.mpns` lists numbers that fit a part and `sch.component.set_mpn` sets one by designator.
  Fix and re-run until clean. Before ordering run `design.check {"board": 0}`:
  `"variant": "Lite"` checks another variant than the active one. `ready: true` means outline, ERC, DRC, routing, annotation, one designator per part, schematic sync, placement, keepouts and current pours (no export refused for a stale one) all pass; a missing MPN warns (`mpn`, non-blocking) and the BOM still writes;
  each failing check carries a `fix`, its `count`, and its first 50 problems; when there are more, `more` says how many, and `"limit": 0` lists them all. Each also has `title` (what is wrong, naming the parts) and `advice` (what to do, in plain words). Schematic sync covers the value (or the Comment standing in for it), order numbers and DNP: after `sch.set_param` on a
@@ -89,6 +90,8 @@
  BOM, pick and place, netlists and STEP go ahead.
  `examples/usb_led_board.json` is a complete USB-C, LDO, LED and button board
  built this way (pours, holes, text, design.check, outjob.run).
+
+For drawing style (not an electrical check, and not part of ERC or design.check), run `sch.style.check {sheet?}` after drawing: it lists findings with `fix` and `counts` for supply and ground direction, active-low names, portrait sheets, interface signals that need a harness, supply names, off-grid pins and wires, sheets outside the hierarchy and backwards ports.
 
 ## Electrical rule waivers
 

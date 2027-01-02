@@ -428,11 +428,11 @@ pub fn title(kind: &str) -> &str {
 
 /// The checks of a bill, by problem kind. The first six are always listed, the others when they fail.
 pub const CHECKS: [(&str, &str); 9] = [
-    ("value_part_number", "Value does not match the part number"),
+    ("value_part_number", "Value does not match the MPN"),
     ("board_differs", "Board does not match the schematic"),
     ("no_supplier_number", "No supplier part number"),
-    ("no_part_number", "No part number"),
-    ("several_part_numbers", "One line, two part numbers"),
+    ("no_part_number", "No MPN"),
+    ("several_part_numbers", "One line, two MPNs"),
     ("not_on_board", "Part is not on the board"),
     ("alternate_footprint", "Alternate has another footprint"),
     ("not_in_schematic", "Part is not in the schematic"),

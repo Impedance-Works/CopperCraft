@@ -803,6 +803,8 @@ pub struct FpNames<'a> {
     pub fields: &'a HashMap<String, Vec<(String, String)>>,
     pub models: &'a Written,
     pub rings: &'a Rings,
+    /// The project's named variants, by designator.
+    pub variants: &'a [(String, coppercraft_model::Variant)],
 }
 
 pub fn board_file(b: &Board, bi: usize, fpn: &FpNames, names: &HashMap<String, String>) -> Node {
@@ -846,7 +848,8 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames, names: &HashMap<String, S
         .child(
             node("setup")
                 .child(node("pad_to_mask_clearance").num(mm(wide.0)))
-                .child(node("pad_to_paste_clearance").num(mm(wide.1))),
+                .child(node("pad_to_paste_clearance").num(mm(wide.1)))
+                .child(node("pcbplotparams").child(node("subtractmaskfromsilk").atom(if b.silk_over_mask { "no" } else { "yes" }))),
         );
     for (ci, c) in b.components.iter().enumerate() {
         let path = fpn.paths.get(&c.unique_id).or_else(|| fpn.refs.get(&c.designator)).map(String::as_str);
@@ -856,7 +859,8 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames, names: &HashMap<String, S
             let fab = if c.placement.mirror { "B.Fab" } else { "F.Fab" };
             crate::fields::on_footprint(&mut footprint, symbol, |i, name, value| field(name, value, fab, true, &format!("{seed}/field/{i}"), c.placement.mirror));
         }
-        n = n.child(footprint);
+        let vars = crate::vars::board(fpn.variants, &c.designator, false);
+        n = n.child(footprint.children(vars));
     }
     let holes: Vec<_> = b.cutouts.iter().enumerate()
         .filter(|(_, cut)| !crate::slots::splice(&mut perimeter, &shape, cut))

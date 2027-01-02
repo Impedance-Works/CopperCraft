@@ -7,7 +7,6 @@ use super::nets::Nets;
 use super::notes::Notes;
 use super::own::Own;
 use super::pad::{Margins, margins};
-use super::schematic::CANNOT;
 use super::text::resolved;
 use super::unused::{Ends, Unused};
 use super::zone::Pours;
@@ -110,6 +109,14 @@ const LEFT_OUT: [(&str, &str); 2] = [
     ("gr_bbox", "a drawn frame is left out"),
 ];
 
+/// What a KiCad footprint's variant changes besides its fields.
+#[derive(Clone, Copy, Default)]
+struct BoardVar {
+    dnp: Option<bool>,
+    not_in_bom: Option<bool>,
+    not_in_pos_files: Option<bool>,
+}
+
 /// Everything on the board but its shape and rules. Returns its parts with what they cut, the
 /// board's own edges, and the parts not fitted.
 struct Read {
@@ -117,8 +124,8 @@ struct Read {
     part_edges: Vec<(usize, Cuts)>,
     edges: Vec<Edge>,
     not_fitted: Vec<String>,
-    /// By designator: each variant name of its footprint and the dnp it gives.
-    variants: BTreeMap<String, BTreeMap<String, Option<bool>>>,
+    /// By designator: each variant name of its footprint and what it changes.
+    variants: BTreeMap<String, BTreeMap<String, BoardVar>>,
     /// The fields that variants change: the variant, the designator and the field.
     fields: Vec<(String, String, Param)>,
     ends: Ends,
@@ -159,10 +166,23 @@ impl Cx<'_> {
                     let variants: Vec<&Node> = n.find_all("variant").collect();
                     for v in &variants {
                         let Some(name) = child_text(v, "name").filter(|n| !n.is_empty()) else { continue };
-                        let dnp = child_text(v, "dnp").map(|d| d == "yes");
-                        let given = out.variants.entry(designator.clone()).or_default().entry(name.into()).or_insert(None);
-                        if dnp.is_some() {
-                            *given = dnp;
+                        let given = out.variants.entry(designator.clone()).or_default().entry(name.into()).or_default();
+                        if let Some(dnp) = child_text(v, "dnp") {
+                            given.dnp = Some(dnp == "yes");
+                        }
+                        let no_bom = child_text(v, "in_bom").map(|d| d == "no").or_else(|| child_text(v, "exclude_from_bom").map(|d| d == "yes"));
+                        if no_bom.is_some() {
+                            given.not_in_bom = no_bom;
+                        }
+                        let no_pos = child_text(v, "in_pos_files").map(|d| d == "no").or_else(|| child_text(v, "exclude_from_pos_files").map(|d| d == "yes"));
+                        if no_pos.is_some() {
+                            given.not_in_pos_files = no_pos;
+                        }
+                        // The footprint's own flag, which the variant takes the place of.
+                        let attr = n.find("attr");
+                        let has = |word: &str| attr.is_some_and(|a| (0..).map_while(|i| a.arg(i)).any(|w| w == word));
+                        if has("exclude_from_bom") && no_bom == Some(false) || has("exclude_from_pos_files") && no_pos == Some(false) {
+                            self.notes.note(super::schematic::PUT_BACK, &designator);
                         }
                         for f in v.find_all("field") {
                             let (field, value) = (child_text(f, "name").unwrap_or(""), child_text(f, "value").unwrap_or(""));
@@ -174,16 +194,6 @@ impl Cx<'_> {
                                 let value = resolved(value, get, &mut self.notes, &designator);
                                 out.fields.push((name.into(), designator.clone(), Param { name: field.into(), value }));
                             }
-                        }
-                    }
-                    for (word, text) in CANNOT {
-                        let flags: &[&str] = match word {
-                            "in_bom" => &["in_bom", "exclude_from_bom"],
-                            "in_pos_files" => &["in_pos_files", "exclude_from_pos_files"],
-                            _ => continue,
-                        };
-                        if variants.iter().any(|v| flags.iter().any(|f| v.find(f).is_some())) {
-                            self.notes.note(text, &designator);
                         }
                     }
                     if !p.edges.is_empty() {
@@ -346,7 +356,7 @@ pub(super) fn import(root: &Node, src: &Source, out: &mut Imported) -> Result<()
         id, name: src.name.into(), file: format!("{}.ccpcb", src.name), stack, layer_pairs: layers::PAIRS.to_vec(),
         outline: shape.outline, cutouts: shape.cutouts, nets: std::mem::take(&mut cx.nets.list), classes, pad_classes, rules,
         components: read.parts.into_iter().map(Into::into).collect(), items: items.into_iter().map(Into::into).collect(),
-        fab: stack::fab(root), stripped, keepout_kinds: std::mem::take(&mut cx.keepouts), ..Default::default()
+        fab: stack::fab(root), stripped, keepout_kinds: std::mem::take(&mut cx.keepouts), silk_over_mask: !routing::cuts_silk(root), ..Default::default()
     };
     board.unions = cx.unions(root, &made(&board));
     board.tunings = cx.tunings(root, &board);
@@ -379,16 +389,16 @@ pub(super) fn import(root: &Node, src: &Source, out: &mut Imported) -> Result<()
     let all: BTreeSet<String> = off.iter().cloned().chain(read.variants.keys().cloned()).filter(|d| !d.is_empty()).collect();
     let mut named = vec![];
     for name in names {
-        let gone: BTreeSet<String> = all.iter().filter(|d| {
-            let given = read.variants.get(*d).and_then(|m| m.get(&name)).copied().flatten();
-            given.unwrap_or_else(|| off.contains(*d))
-        }).cloned().collect();
+        let given = |d: &str| read.variants.get(d).and_then(|m| m.get(&name));
+        let gone: BTreeSet<String> = all.iter().filter(|d| given(d).and_then(|v| v.dnp).unwrap_or_else(|| off.contains(*d))).cloned().collect();
+        let flagged = |f: fn(&BoardVar) -> Option<bool>| -> Vec<PartRef> { all.iter().filter(|d| given(d).and_then(f) == Some(true)).cloned().map(PartRef::Legacy).collect() };
         let overrides = read.fields.iter().filter(|f| f.0 == name).map(|(_, d, p)| (PartRef::Legacy(d.clone()), p.clone())).collect();
-        named.push(StoredVariant { name, not_fitted: gone.into_iter().map(PartRef::Legacy).collect(), overrides, active: false });
+        let (not_in_bom, not_in_pos_files) = (flagged(|v| v.not_in_bom), flagged(|v| v.not_in_pos_files));
+        named.push(StoredVariant { name, not_fitted: gone.into_iter().map(PartRef::Legacy).collect(), not_in_bom, not_in_pos_files, overrides, active: false, ..Default::default() });
     }
     if !off.is_empty() {
         out.info.push(format!("{} parts marked Do not populate are not fitted in the variant {VARIANT}", off.len()));
-        out.project.variants.push(StoredVariant { name: VARIANT.into(), not_fitted: off.into_iter().map(PartRef::Legacy).collect(), overrides: vec![], active: true });
+        out.project.variants.push(StoredVariant { name: VARIANT.into(), not_fitted: off.into_iter().map(PartRef::Legacy).collect(), overrides: vec![], active: true, ..Default::default() });
     }
     out.project.variants.extend(named);
     Ok(())

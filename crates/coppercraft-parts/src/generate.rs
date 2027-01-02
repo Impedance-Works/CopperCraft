@@ -334,13 +334,14 @@ pub(crate) fn pin1_marker(it: &mut Items, body: (f64, f64, f64, f64)) {
 }
 
 /// SOT-23-3, -5 or -6 (0.95 mm pitch). Pin 1 top left, counting down the left side then up the right.
-/// The pads come from the IPC-7351 generator (`ipc::generate("sot23")`), so this and the
-/// `part.footprint.generate` route give the same land pattern for the same package; only the
-/// name stays the short `SOT-23-N`.
+/// The pads are the ones onsemi (3 pins) and TI (5 and 6) print for the package.
+/// `ipc::generate("sot23")` works pads out from a datasheet's lead sizes instead.
 pub fn sot23(pins: usize) -> Footprint {
-    let (mut fp, _) = crate::ipc::generate("sot23", &serde_json::json!({ "pins": pins })).unwrap_or_else(|e| panic!("sot23 pins must be 3, 5 or 6: {e}"));
-    fp.name = format!("SOT-23-{pins}");
-    fp
+    Footprint { name: format!("SOT-23-{pins}"), ..sot23_drawing(pins).footprint }
+}
+
+fn sot23_drawing(pins: usize) -> crate::packages::Drawn {
+    if pins == 3 { crate::packages::sot23_drawn() } else { crate::packages::sot23_5_6(pins) }
 }
 
 /// Two rows of pads, pin 1 top left, counting down the left and up the right.
@@ -362,17 +363,19 @@ pub(crate) fn dual_row(name: &str, description: &str, n: usize, pitch: f64, x: f
     it.finish(name, description)
 }
 
-/// SOIC with 1.27 mm pitch and a 3.9 mm wide body, 8 to 16 pins.
+/// SOIC with 1.27 mm pitch and a 3.9 mm wide body, 8 to 16 pins, on the pads Microchip prints.
 pub fn soic(pins: usize, pitch: f64) -> Footprint {
     assert!((pitch - 1.27).abs() < 1e-9, "soic is 1.27 mm pitch");
     let h = pins as f64 / 2.0 * pitch - 0.2;
-    dual_row(&format!("SOIC-{pins}_3.9mm_P1.27mm"), &format!("SOIC, {pins} pins, 1.27 mm pitch, 3.9 mm body"), pins, pitch, 2.475, (1.95, 0.6), (3.9, h))
+    dual_row(&format!("SOIC-{pins}_3.9mm_P1.27mm"), &format!("SOIC, {pins} pins, 1.27 mm pitch, 3.9 mm body"), pins, pitch, 2.7, (if pins == 8 { 1.55 } else { 1.5 }, 0.6), (3.9, h))
 }
 
-/// TSSOP with 0.65 mm pitch and a 4.4 mm wide body.
+/// TSSOP with 0.65 mm pitch and a 4.4 mm wide body. Up to 20 pins the pads are the ones Microchip
+/// prints; no drawing has been read for the longer ones.
 pub fn tssop(pins: usize) -> Footprint {
     let h = pins as f64 / 2.0 * 0.65;
-    dual_row(&format!("TSSOP-{pins}_4.4mm_P0.65mm"), &format!("TSSOP, {pins} pins, 0.65 mm pitch, 4.4 mm body"), pins, 0.65, 2.8625, (1.475, 0.4), (4.4, h))
+    let (x, pad) = if pins <= 20 { (2.95, (1.45, 0.45)) } else { (2.8625, (1.475, 0.4)) };
+    dual_row(&format!("TSSOP-{pins}_4.4mm_P0.65mm"), &format!("TSSOP, {pins} pins, 0.65 mm pitch, 4.4 mm body"), pins, 0.65, x, pad, (4.4, h))
 }
 
 /// A generic IC symbol numbered like a two-row package: 1..n/2 down the left, the rest up the right.
@@ -406,18 +409,9 @@ pub fn pin_header(rows: usize, cols: usize) -> Part {
     let (x0, x1) = (-1.33, (rows as f64 - 1.0) * pitch + 1.33);
     let (top, bottom) = (1.33, -((cols - 1) as f64) * pitch - 1.33);
     it.rect(x0, top, x1, bottom);
-    let symbol = if rows == 1 {
-        let pins = (0..cols).map(|i| pin(&(i + 1).to_string(), &(i + 1).to_string(), mils(0.0, -100.0 * i as f64), 180.0, mil(100.0))).collect();
-        let body = Shape::Rect { a: mils(0.0, 50.0), b: mils(100.0, -100.0 * (cols as f64 - 1.0) - 50.0), width: LINE, filled: false };
-        Symbol { pins, shapes: vec![body], ..Default::default() }
-    } else {
-        let names: Vec<String> = (1..=cols * 2).map(|i| i.to_string()).collect();
-        let list: Vec<_> = names.iter().enumerate().map(|(i, s)| (s.as_str(), s.as_str(), if i % 2 == 0 { Side::Left } else { Side::Right })).collect();
-        ic_symbol(&list)
-    };
     let id = format!("HDR-{rows}x{cols:02}-2.54");
     let desc = format!("Pin header, {rows}x{cols}, 2.54 mm");
-    part(&id, "J", &desc, "", symbol, it.finish(&format!("PinHeader_{rows}x{cols:02}_P2.54mm"), ""))
+    part(&id, "J", &desc, "", crate::connectors::pin_header(rows, cols), it.finish(&format!("PinHeader_{rows}x{cols:02}_P2.54mm"), ""))
 }
 
 /// JST PH series S-B-PH-K, 2.0 mm pitch through hole, side entry.
@@ -438,14 +432,12 @@ pub fn jst_ph(pins: usize) -> Part {
     }
     let w = 2.0 * (pins as f64 - 1.0);
     it.rect(-1.95, 1.35, w + 1.95, -6.25);
-    let names: Vec<String> = (1..=pins).map(|i| i.to_string()).collect();
-    let list: Vec<_> = names.iter().map(|s| (s.as_str(), s.as_str(), Side::Left)).collect();
     part(
-        &format!("JST-PH-{pins}"),
+        &format!("JST-PH-{pins}-SIDE"),
         "J",
         &format!("JST PH, {pins} pins, 2.0 mm pitch, THT side entry, S{pins}B-PH-K"),
         "",
-        ic_symbol(&list),
+        crate::connectors::wire_header(pins, false),
         it.finish(&format!("JST_PH_S{pins}B-PH-K_1x{pins:02}_P2.00mm_Horizontal"), ""),
     )
 }
@@ -493,26 +485,15 @@ pub fn usb_c_16p() -> Part {
         The rear slots have no dimension of their own in the layout: they are where it draws them, on the line of the contacts' front edge, and the side view's leg spacing agrees. \
         The origin (middle of the shell) and the pad name S1 are ours; unverified".into();
     let pins = [
-        ("VBUS", "A4B9", Side::Left),
-        ("VBUS", "B4A9", Side::Left),
-        ("CC1", "A5", Side::Left),
-        ("CC2", "B5", Side::Left),
-        ("SBU1", "A8", Side::Left),
-        ("SBU2", "B8", Side::Left),
-        ("D+", "A6", Side::Right),
-        ("D+", "B6", Side::Right),
-        ("D-", "A7", Side::Right),
-        ("D-", "B7", Side::Right),
-        ("GND", "A1B12", Side::Bottom),
-        ("GND", "B1A12", Side::Bottom),
-        ("SHIELD", "S1", Side::Bottom),
+        ("VBUS", "A4B9"), ("VBUS", "B4A9"), ("CC1", "A5"), ("CC2", "B5"), ("D+", "A6"), ("D+", "B6"), ("D-", "A7"), ("D-", "B7"),
+        ("SBU1", "A8"), ("SBU2", "B8"), ("GND", "A1B12"), ("GND", "B1A12"), ("SHIELD", "S1"),
     ];
     let mut p = part(
-        "USB-C-16P",
+        "USB-C-RECEPTACLE-16P",
         "J",
         "USB Type-C receptacle, USB 2.0, 16 pin (12 contacts + 4 shield slots), HRO TYPE-C-31-M-12",
         "",
-        ic_symbol(&pins),
+        crate::connectors::usb_c(&pins),
         footprint,
     );
     p.mpn = "TYPE-C-31-M-12".into();
@@ -576,6 +557,7 @@ pub fn all() -> Vec<Part> {
     v.push(crate::multi::dual_opamp());
     v.extend(crate::devices::all());
     v.extend(crate::marks::all());
+    v.extend(crate::generics::parts());
     v
 }
 

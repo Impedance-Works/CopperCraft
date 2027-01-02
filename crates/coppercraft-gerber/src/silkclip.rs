@@ -36,8 +36,12 @@ pub struct Cut {
     pub part: Option<usize>,
 }
 
-/// Every silkscreen stroke the legend files clip, top side first.
+/// Every silkscreen stroke the legend files clip, top side first. None when the board keeps silk
+/// over mask openings.
 pub fn silk_cuts(board: &Board, opts: &Options) -> Vec<Cut> {
+    if board.silk_over_mask {
+        return vec![];
+    }
     let c = collect::collect(board, opts);
     let mut out = vec![];
     for side in [0, 1] {

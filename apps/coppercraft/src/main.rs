@@ -33,6 +33,12 @@ fn window() -> eframe::Result {
     let inbox = ();
     let result = eframe::run_native("CopperCraft", splash::native_options(splash), Box::new(move |cc| {
         shell::fps_paint::FpsPaint::install(cc);
+        // The switch is for comparing the two, and for a graphics driver that draws boards wrong.
+        coppercraft_view::gpu::start(&cc.egui_ctx, cc.wgpu_render_state.as_ref(), std::env::var_os("COPPERCRAFT_PLAIN_BOARDS").is_some());
+        // Dev hook: COPPERCRAFT_SCALE=0.5 shows on a 2x screen what a 1x screen shows.
+        if let Some(scale) = std::env::var("COPPERCRAFT_SCALE").ok().and_then(|s| s.parse().ok()) {
+            cc.egui_ctx.set_zoom_factor(scale);
+        }
         Ok(Box::new(splash::Boot::new(&cc.egui_ctx, open, splash, inbox)))
     }));
     #[cfg(target_os = "macos")]

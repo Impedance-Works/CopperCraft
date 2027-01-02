@@ -4,7 +4,7 @@
 use coppercraft_commands_reports::{bom, navigator, netreports, schquery};
 use crate::{no_params, Command, Error, Result, Sel, Session, params};
 use coppercraft_model::geom::{BoardPlacement, Coord, Point, pt};
-use coppercraft_model::{Id, pcb, sch};
+use coppercraft_model::{Id, part_text, pcb, sch};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -156,12 +156,15 @@ mod drag_track;
 mod drag_via;
 mod guides;
 mod drawing;
+pub mod review;
 mod blanket;
 pub(crate) mod replace;
 mod replace_keep;
+mod set_package;
 mod component_mgmt;
 mod sch_audit;
 mod sch_design;
+mod sch_style;
 mod sch_more;
 mod netparams;
 mod edit2;
@@ -178,6 +181,8 @@ mod carry;
 pub mod libs;
 pub mod supplier;
 pub mod library;
+mod generics;
+mod mpns;
 mod net;
 mod objects;
 mod variant_update;
@@ -216,7 +221,7 @@ pub use panelize::{fiducial_lengths, panel_lengths, panel_name};
 mod pdf;
 mod sch_route;
 mod rules;
-mod harness;
+pub mod harness;
 mod sheets;
 pub use sheets::file_name as sheet_file_name;
 mod top_sheet;
@@ -295,17 +300,22 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(drag::all());
     v.extend(resize::all());
     v.extend(drawing::all());
+    v.extend(review::all());
     v.extend(sch_more::all());
     v.extend(blanket::all());
     v.extend(replace::all());
+    v.extend(set_package::all());
     v.extend(component_mgmt::all());
     v.extend(sch_audit::all());
     v.extend(sch_design::all());
+    v.extend(sch_style::all());
     v.extend(netparams::all());
     v.extend(edit2::all());
     v.extend(kicad::all());
     v.extend(save_kicad::all());
     v.extend(library::all());
+    v.extend(generics::all());
+    v.extend(mpns::all());
     v.extend(libs::all());
     v.extend(contribute::all());
     v.extend(supplier::all());
@@ -471,7 +481,7 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
         s.dirty = false;
         let waiting = crate::autosave::saved(s, old.as_deref());
         s.refresh_stamp();
-        let warnings: Vec<String> = save_as::not_saved(s, &path).into_iter().chain(kept).chain(s.tell_clashes(true)).collect();
+        let warnings: Vec<String> = save_as::not_saved(s, &path).into_iter().chain(kept).chain(s.tell_clashes(true)).chain(review::saved(s, old.as_deref(), &path)).collect();
         let mut out = json!({"path": path, "new_repository": repo, "warnings": warnings});
         save_as::tell(&mut out, fate);
         save_as::tell_copies(&mut out, first_copies, &path);
@@ -706,6 +716,9 @@ cmd!(EDIT_MOVE, "edit.move", "Move", "Move `items` (or the selection) by dx, dy.
         let d = pt(a.dx.0, a.dy.0);
         let items = targets(s, a.t)?;
         drag::refuse_locked(s, &items)?;
+        if let Some(out) = tuning::slide_moved(s, &items, d)? {
+            return Ok(out);
+        }
         let (before, mut out) = (s.project.clone(), json!({}));
         for sel in bare::with_openings(s, items.clone()) {
             transform(s, sel, &|p| p + d, 0.0)?;
@@ -935,9 +948,12 @@ fn reflect(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, swap_x: bool) 
             Some(sch::Kind::Component(c)) => {
                 // A placement mirrors in local coordinates before it rotates. A document-axis
                 // reflection reverses that rotation and, for a Y flip, adds a half turn.
+                let old = (c.placement.rotation, c.placement.mirror);
                 let half_turn = if swap_x { 0.0 } else { 180.0 };
                 c.placement.rotation = (half_turn - c.placement.rotation).rem_euclid(360.0);
                 c.placement.mirror = !c.placement.mirror;
+                let new = (c.placement.rotation, c.placement.mirror);
+                reflect_texts(c, old, new, swap_x);
             }
             Some(sch::Kind::Shape(sch::Shape::Arc { arc, .. })) => flip_arc(arc),
             Some(sch::Kind::NetLabel(l)) => l.angle = flip(l.angle),
@@ -961,6 +977,61 @@ fn reflect(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, swap_x: bool) 
         Sel::Part { .. } => {}
     }
     Ok(())
+}
+
+/// Keep the texts of `c` where their mirror image goes when `c` is reflected: the symbol frame
+/// mirrors their positions with the part, and their angles and justification are turned so the
+/// same readable sheet text follows. A text set by its bottom stands a descent above its anchor
+/// but one set by its middle or top has its capitals there, so the anchor also moves when the
+/// mirror turns it, putting the box itself on the mirror image.
+fn reflect_texts(c: &mut sch::Component, old: (f64, bool), new: (f64, bool), swap_x: bool) {
+    let shown_angle = |a: f64| {
+        let d = if old.1 { 180.0 - a } else { a };
+        (d + old.0).rem_euclid(360.0)
+    };
+    let symbol_angle = |d: f64| if new.1 { (180.0 + new.0 - d).rem_euclid(360.0) } else { (d - new.0).rem_euclid(360.0) };
+    let justify = |j: sch::Justify, d: f64| {
+        let (x, y) = sch::justify_anchor(j);
+        let upright = (d.rem_euclid(180.0) - 90.0).abs() < 45.0;
+        comp_params::justify_of(if swap_x != upright { (1.0 - x, y) } else { (x, 1.0 - y) })
+    };
+    let placement = c.placement;
+    let shift = |j: sch::Justify, j2: sch::Justify, d: f64, size: i64| -> Point {
+        let (angle, anchor) = sch::upright(d, sch::justify_anchor(j));
+        let (_, anchor2) = sch::upright(d, sch::justify_anchor(j2));
+        let flipped = (d.rem_euclid(360.0) - 180.0).abs() < 1.0;
+        let offset = |a: (f64, f64)| if flipped { Point::ZERO } else { sch::text_baseline(Point::ZERO, a, size, angle) };
+        let (v, v2) = (offset(anchor), offset(anchor2));
+        let (x, y) = if swap_x { (-v.x, v.y) } else { (v.x, -v.y) };
+        pt(x - v2.x, y - v2.y)
+    };
+    let moved = |at: Point, delta: Point| if delta == Point::ZERO { at } else { placement.unapply(placement.apply(at) + delta) };
+    let text_h = coppercraft_model::sch_look::TEXT_H;
+    let (d_drawn, k_drawn) = sch::component_labels(c);
+    if let Some(shown) = &mut c.shown {
+        for t in shown {
+            let j = t.justify;
+            let d = shown_angle(t.angle);
+            let j2 = justify(j, d);
+            let size = if t.size > 0 { t.size } else { text_h };
+            t.at = moved(t.at, shift(j, j2, d, size));
+            t.angle = symbol_angle(d);
+            t.justify = j2;
+        }
+    }
+    for (name, fallback) in [(part_text::DESIGNATOR_TEXT, d_drawn.size), (part_text::COMMENT_TEXT, k_drawn.map_or(text_h, |l| l.size))] {
+        let mut style = part_text::get(c, name);
+        if let Some(at) = style.at {
+            let j = style.justify;
+            let d = shown_angle(style.angle);
+            let j2 = justify(j, d);
+            let size = if style.size > 0 { style.size } else { fallback };
+            style.at = Some(moved(at, shift(j, j2, d, size)));
+            style.angle = symbol_angle(d);
+            style.justify = j2;
+            part_text::set(c, name, &style);
+        }
+    }
 }
 
 // ---- schematic

@@ -188,6 +188,11 @@ impl Shell {
 
     /// What is under a raw point in the active document, in the order clicks take it.
     pub(in crate::shell) fn picks_at(&self, raw: Point, tol: Coord) -> Vec<Sel> {
+        self.picks_where(raw, tol, |_| true)
+    }
+
+    /// [`Shell::picks_at`], of the board objects `keep` lets through.
+    fn picks_where(&self, raw: Point, tol: Coord, keep: impl Fn(&view::Under) -> bool) -> Vec<Sel> {
         if self.plan_on() {
             return vec![];
         }
@@ -196,7 +201,7 @@ impl Shell {
             (_, Some(board)) => {
                 // A click takes a whole tuning pattern, so its tracks and arcs are one thing to pick.
                 let mut patterns = vec![];
-                self.board_under(raw, tol, super::super::board_props::filter()).into_iter().map(|u| match u.item {
+                self.board_under(raw, tol, super::super::board_props::filter()).into_iter().filter(|u| keep(u)).map(|u| match u.item {
                     Some(item) => Sel::Part { board, id: u.id, item },
                     None => Sel::Board { board, id: u.id },
                 }).filter(|s| {
@@ -210,10 +215,16 @@ impl Shell {
         }
     }
 
-    /// What a press at `raw` takes hold of: what is selected there, otherwise the first thing.
-    /// Inside a pour or region, away from its edge, is open canvas for a box (as for a click on empty space).
+    /// What a press at `raw` takes hold of: what is selected there, otherwise the first thing seen.
+    /// Inside a pour or region, away from its edge, is open canvas for a box (as for a click on
+    /// empty space). Over one so are a near miss and the gaps of a text; a part's courtyard, and the
+    /// body of a part on the far side, are open canvas anywhere.
     pub(in crate::shell) fn press_hit(&self, raw: Point, tol: Coord) -> Option<Sel> {
-        self.selected_under(raw, tol).or_else(|| self.pick_at(raw, tol).filter(|h| !self.in_area(*h, raw, tol)))
+        self.selected_under(raw, tol).or_else(|| {
+            let over = self.picks_where(raw, tol, |u| !u.miss).into_iter().any(|s| self.in_area(s, raw, tol));
+            let first = self.picks_where(raw, tol, |u| !(u.bare || over && (u.miss || u.gap))).into_iter().next();
+            first.filter(|h| !self.in_area(*h, raw, tol))
+        })
     }
 
     fn selected_under(&self, raw: Point, tol: Coord) -> Option<Sel> {
@@ -246,7 +257,7 @@ impl Shell {
         let Sel::Board { board, id } = sel else { return None };
         match &self.board_item(board, id)?.kind {
             pcb::Kind::Pour(p) => Some(p.layer),
-            pcb::Kind::Region { layer, kind: pcb::RegionKind::Copper, .. } => Some(*layer),
+            pcb::Kind::Region { layer, kind: pcb::RegionKind::Copper | pcb::RegionKind::Teardrop, .. } => Some(*layer),
             _ => None,
         }
     }
@@ -331,7 +342,8 @@ impl Shell {
             None if self.kind() == DocKind::Schematic && !self.ssnap.keep => ("edit.move", json!({"dx": d.x, "dy": d.y, "inline": true})),
             None if self.kind() == DocKind::Schematic => ("sch.drag", json!({"dx": d.x, "dy": d.y, "inline": true})),
             // Push Obstacles (Shift+R) also pushes other nets' copper aside while dragging.
-            None => ("pcb.drag", json!({"dx": d.x, "dy": d.y, "mode": super::super::live_route::MODES[self.opts.route_mode as usize].1})),
+            // Alt: this one alone, without the other half of its pair.
+            None => ("pcb.drag", json!({"dx": d.x, "dy": d.y, "mode": super::super::live_route::MODES[self.opts.route_mode as usize].1, "pair": !self.opts.alt})),
         }
     }
 
@@ -527,6 +539,30 @@ mod drag_tests {
         assert_eq!(dropped.changes, held.changes);
         assert_eq!(dropped.lines(true), held.lines(true));
         assert!(s.opts.drag_feedback.is_none(), "the live readout is cleared on drop");
+    }
+
+    #[test]
+    fn a_via_of_a_pair_drags_both_and_alt_drags_one() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|doc| doc.kind == DocKind::Pcb).unwrap();
+        let board = s.board_index().unwrap();
+        s.session.run("pcb.outline.rect", json!({"board": board, "a": ["-20mm", "-20mm"], "b": ["20mm", "20mm"]})).unwrap();
+        let at = [pt(0, 381_000), pt(0, -381_000)];
+        let ids: Vec<u64> = [("USB_P", at[0]), ("USB_N", at[1])].iter().map(|(net, p)| {
+            s.session.run("pcb.place.via", json!({"board": board, "at": [p.x, p.y], "diameter": "0.5mm", "hole": "0.25mm", "net": net})).unwrap()["id"].as_u64().unwrap()
+        }).collect();
+        let places = |b: &pcb::Board| ids.iter().filter_map(|id| b.items.iter().find_map(|i| match &i.kind { pcb::Kind::Via(v) if i.id.0 == *id => Some(v.at), _ => None })).collect::<Vec<_>>();
+        let d = pt(2_000_000, 0);
+        s.opts.ctrl = true;
+        s.drag_begin(at[0], 100_000);
+        s.drag_preview(at[0] + d);
+        assert_eq!(places(&s.drag_view.as_ref().unwrap().1.boards[board]), [at[0] + d, at[1] + d]);
+        // Alt pressed with the pointer still: the preview follows at once.
+        s.opts.alt = true;
+        s.drag_preview(at[0] + d);
+        assert_eq!(places(&s.drag_view.as_ref().unwrap().1.boards[board]), [at[0] + d, at[1]]);
+        s.drag_end(at[0] + d);
+        assert_eq!(places(&s.session.project.boards[board]), [at[0] + d, at[1]]);
     }
 
     #[test]
