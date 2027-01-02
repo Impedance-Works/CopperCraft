@@ -114,6 +114,8 @@ struct Tile<'a> {
     drills: Layer<'a>,
     /// Copper, mask openings and silk of the top and the bottom.
     sides: [[Layer<'a>; 3]; 2],
+    /// Whether silk is cut away from mask openings.
+    cut_silk: bool,
 }
 
 impl<'a> Tile<'a> {
@@ -123,7 +125,8 @@ impl<'a> Tile<'a> {
         let half = |l: Layer<'a>| l.halves(across_x, at);
         let ([o0, o1], [d0, d1]) = (half(self.outline), half(self.drills));
         let [[[c0, c1], [m0, m1], [s0, s1]], [[e0, e1], [n0, n1], [t0, t1]]] = self.sides.map(|s| s.map(half));
-        (Tile { at: a, outline: o0, drills: d0, sides: [[c0, m0, s0], [e0, n0, t0]] }, Tile { at: b, outline: o1, drills: d1, sides: [[c1, m1, s1], [e1, n1, t1]] })
+        let cut_silk = self.cut_silk;
+        (Tile { at: a, outline: o0, drills: d0, sides: [[c0, m0, s0], [e0, n0, t0]], cut_silk }, Tile { at: b, outline: o1, drills: d1, sides: [[c1, m1, s1], [e1, n1, t1]], cut_silk })
     }
 
     fn build(self, thickness: f64, out: &mut Vec<Meshes>) {
@@ -153,7 +156,8 @@ impl<'a> Tile<'a> {
                 let [part] = cut(of(layer), rings(area), [Intersect]);
                 part
             };
-            let (covered, silk, bare) = (within(copper, &masked), within(legend, &masked), within(copper, &open));
+            let silk_area = if self.cut_silk { &masked } else { &laminate };
+            let (covered, silk, bare) = (within(copper, &masked), within(legend, silk_area), within(copper, &open));
             [masked, covered, silk, bare]
         });
         (laminate, sides)
@@ -189,7 +193,7 @@ pub(super) fn meshes(b: &coppercraft_model::pcb::Board, raw: &Raw, thickness: f6
     let mut tiles = vec![];
     // Larger than the board, so no edge of the board is taken for one of a tile.
     let at = Rect { min: Point { x: at.min.x - 1_000, y: at.min.y - 1_000 }, max: Point { x: at.max.x + 1_000, y: at.max.y + 1_000 } };
-    Tile { at, outline, drills: Layer::of(raw.holes.iter().map(|h| &h.0)), sides: [side(0), side(1)] }.build(thickness, &mut tiles);
+    Tile { at, outline, drills: Layer::of(raw.holes.iter().map(|h| &h.0)), sides: [side(0), side(1)], cut_silk: !b.silk_over_mask }.build(thickness, &mut tiles);
     joined(tiles)
 }
 
@@ -263,7 +267,7 @@ mod tests {
         let layer = |s: &'static str| Layer::of(match s { "copper" => &copper, "openings" => &openings, "silk" => &silk, "drills" => &drills, _ => &board }.iter().flatten());
         let at = Rect { min: Point { x: -100, y: -100 }, max: Point { x: 100, y: 100 } };
         let sides = [(); 2].map(|_| ["copper", "openings", "silk"].map(layer));
-        let mut tiles = vec![Tile { at, outline: layer("board"), drills: layer("drills"), sides }];
+        let mut tiles = vec![Tile { at, outline: layer("board"), drills: layer("drills"), sides, cut_silk: true }];
         for (across_x, line) in [(true, 3), (false, 40), (true, 55), (false, -29), (true, -45), (false, 9)] {
             tiles = tiles.into_iter().flat_map(|t| {
                 let (lo, hi) = if across_x { (t.at.min.x, t.at.max.x) } else { (t.at.min.y, t.at.max.y) };

@@ -710,6 +710,9 @@ cmd!(EDIT_MOVE, "edit.move", "Move", "Move `items` (or the selection) by dx, dy.
         let d = pt(a.dx.0, a.dy.0);
         let items = targets(s, a.t)?;
         drag::refuse_locked(s, &items)?;
+        if let Some(out) = tuning::slide_moved(s, &items, d)? {
+            return Ok(out);
+        }
         let (before, mut out) = (s.project.clone(), json!({}));
         for sel in bare::with_openings(s, items.clone()) {
             transform(s, sel, &|p| p + d, 0.0)?;

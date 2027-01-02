@@ -2,6 +2,7 @@
 
 use super::super::DocKind;
 use super::*;
+use coppercraft_model::geom::mm;
 use coppercraft_model::tuning::TuningSize;
 
 const MM: Coord = 1_000_000;
@@ -242,13 +243,17 @@ fn pair_shell_selected() -> (Shell, u64) {
     (s, id)
 }
 
+fn ends(l: &coppercraft_model::tuning::Lane) -> (Point, Point) {
+    (l.base.first().unwrap().a, l.base.last().unwrap().b)
+}
+
 /// The two ends of the run, and whether copper stands to its left and to its right.
 fn shape_of(s: &Shell, id: u64) -> ((Point, Point), (bool, bool)) {
     let b: &pcb::Board = &s.session.project.boards[0];
     let t = b.tuning(Id(id)).unwrap();
     let mut sides = (false, false);
     for lane in &t.lanes {
-        let (a, e) = lane_ends(lane).unwrap();
+        let (a, e) = ends(lane);
         for i in b.lane_items(lane) {
             let points = match &i.kind {
                 pcb::Kind::Track { a, b, .. } => vec![*a, *b],
@@ -262,7 +267,7 @@ fn shape_of(s: &Shell, id: u64) -> ((Point, Point), (bool, bool)) {
             }
         }
     }
-    (lane_ends(&t.lanes[0]).unwrap(), sides)
+    (ends(&t.lanes[0]), sides)
 }
 
 fn height_drag_keeps_the_run(mut s: Shell, id: u64, style: &str, side: &str) {
@@ -411,4 +416,40 @@ fn a_pair_names_the_net_whose_length_it_shows() {
     let text = s.edit_text(id);
     let lines: Vec<_> = text.lines().collect();
     assert!(lines[0].starts_with("D- ") && lines[1].starts_with("D+ "), "{text}");
+}
+
+/// 20 mm of track with bumps on part of it, nothing selected.
+fn midway() -> (Shell, u64) {
+    let (mut s, id) = shell("24mm", Some("1mm"));
+    s.session.run("pcb.tuning.delete", json!({"board": 0, "id": id})).unwrap();
+    let id = s.session.run("pcb.route.tune_length", json!({"board": 0, "net": "A", "target": "22mm", "amplitude": "1mm", "spacing": "0.4mm"})).unwrap()["tuned"][0]["patterns"][0].as_u64().unwrap();
+    s.rebuild_docs();
+    s.session.run("edit.select", json!({"items": []})).unwrap();
+    s.session.undo.clear();
+    (s, id)
+}
+
+/// A point on the tallest leg of pattern `id`, and where its run starts.
+fn on_a_bump(s: &Shell, id: u64) -> (Point, Coord) {
+    let b = &s.session.project.boards[0];
+    let t = b.tuning(Id(id)).unwrap();
+    let top = b.lane_items(&t.lanes[0]).filter_map(|i| if let pcb::Kind::Track { a, b, .. } = i.kind { Some(pt((a.x + b.x) / 2, (a.y + b.y) / 2)) } else { None }).max_by_key(|p| p.y.abs()).unwrap();
+    (top, t.lanes[0].base[0].a.x)
+}
+
+#[test]
+fn a_drag_on_the_bumps_slides_them_along_their_track() {
+    let (mut s, id) = midway();
+    let (grab, from) = on_a_bump(&s, id);
+    let was = s.session.project.boards[0].items.clone();
+    // Sideways: nothing moves.
+    drag(&mut s, grab, grab + pt(0, mm(3.0)));
+    assert_eq!(s.session.project.boards[0].items, was);
+    assert!(s.session.undo.is_empty());
+    drag(&mut s, grab, grab + pt(mm(2.0), mm(3.0)));
+    let b = &s.session.project.boards[0];
+    assert!((b.tuning(Id(id)).expect("still a pattern").lanes[0].base[0].a.x - from - mm(2.0)).abs() < 10);
+    assert!(b.items.iter().all(|i| !matches!(i.kind, pcb::Kind::Track { a, b, .. } if a.x != b.x && a.y != b.y)), "a track turned");
+    s.session.run("edit.undo", json!({})).unwrap();
+    assert_eq!(s.session.project.boards[0].items, was, "one step");
 }
