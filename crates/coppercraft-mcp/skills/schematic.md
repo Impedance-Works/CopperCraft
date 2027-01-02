@@ -11,4 +11,4 @@
 - **Name supplies by voltage** with a plus: `+5V0`, `+3V3`, `+1V1`. Keep function names (`VBUS`, `VIN`, `VBAT`, `GND`). A supply goes through a port or sheet entry whose I/O Type is `unspecified`, or joins by a power port of the same name.
 - **Do not run a wire through another pin's end**: it shorts to it. Route `sch.connect` to a stub point or use power ports, and check the netlist.
 - **Keep everything inside the drawing area** and clear of the title block.
-- **Check it.** Run `sch.erc` after a change, read each `fix`, and look at a `screenshot` of the sheet.
+- **Check it.** Run `sch.erc` after a change, read each `fix`, and look at a `screenshot` of the sheet. After drawing, `sch.style.check {sheet?}` says whether the sheet is drawn well (supplies up, grounds down, active-low bars, landscape sheets, harnesses for grouped interface signals, supply names and the 100 mil grid) without adding ERC warnings.

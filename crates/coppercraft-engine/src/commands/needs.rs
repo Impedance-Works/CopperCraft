@@ -99,7 +99,7 @@ impl<'a> Lands<'a> {
         let mut names = c.footprints.iter().map(|f| f.trim()).filter(|f| !f.is_empty()).peekable();
         match self.s.library.get(&c.lib_ref) {
             Some(own) if own.symbol_only() => None,
-            Some(own) => (names.peek().is_none() || names.any(|n| n.eq_ignore_ascii_case(&own.footprint.name) || !self.named(n).is_empty())).then_some(own),
+            Some(own) => (names.peek().is_none() || names.any(|n| own.has_footprint(n) || !self.named(n).is_empty())).then_some(own),
             None if self.imported => {
                 let found = names.find_map(|n| match for_import(self.s, self.named(n)) {
                     (false, _) if !self.came_with(n).is_empty() => Some(vec![]),

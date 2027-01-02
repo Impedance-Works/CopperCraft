@@ -194,7 +194,7 @@ changed here, a pattern goes back into the Altium file as a pattern when it can 
 ## Nets on tracks and vias
 
 A track or via on the wrong net (or on none) moves with `pcb.set_net {"items": [{"in": "board", "board": 0, "id": 12}], "net": "GND"}`
-(`"net": null` for no net); footprint pads take their nets from the schematic instead.
+(`"net": null` for no net); footprint pads take their nets from the schematic instead. A teardrop goes along when all that it joins is in `items`; when only its track, via or pad is, it is removed.
 `pcb.place.via` without `net` takes the net of the copper it lands on; `diameter` and `hole` default to the preferred size of that net's RoutingVias rule (the board's rule, or 0.6 mm and 0.3 mm without one), and both must be above zero with the hole smaller than the diameter. Where it touches two or more nets it
 refuses ("the via at (5.00mm, 0.20mm) touches VIN and GND; pass \"net\" ..."), so give `"net": "GND"`, or
 `"net": ""` for a via on no net.

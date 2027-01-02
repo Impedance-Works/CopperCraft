@@ -42,6 +42,8 @@ use the net's RoutingVias rule. `pcb.via_shield` fences a net with vias, `pcb.vi
 Tools > Via Stitching/Shielding and Tools > Teardrops.
 Teardrop options: `"objects": ["vias", "tht", "smd"]`, `"nets": [...]`, `"scope": "selected"` (selected vias, parts and
 tracks), `"length"`/`"width"` as fractions of the pad width (1 = 100%); running it again replaces the teardrops in scope.
+A teardrop goes by itself when its track, via, pad or part is deleted, unrouted or put on another net, if no other track uses it (when all that it joins goes on the other net, it goes along). Teardrops from Altium count too, also in a
+project imported earlier; copper a person drew there stays. Moving a track does not move its teardrops: run `pcb.teardrops` again after it.
 `pcb.via_shield {"board": 0, "net": "GND", "nets": ["CLK"], "pitch": "1.5mm"}` puts a row each side of the tracks
 (`"distance"` sets the offset; `diameter`/`hole` set the via size). Every via and teardrop is checked before it is kept and pours are repoured (in the app they wait for you, see `stale_pours`), so DRC
 stays clean; a via goes only inside the net's pour, so pour the net first.
