@@ -106,4 +106,5 @@ Then save and make fab files:
 - Rules for each kind of document: `schematic`, `board`, `symbol`, `footprint`, `library`.
 - By task: `connect`, `import`, `wiring`, `board-setup`, `placement`, `variants`, `routing`, `copper`, `checking`.
 - Output: `gerbers`, `stackup`, `export-sets`, `documents`, `exchange`.
+- Asked to work through review comments: `review`.
 - The rest: `project`, `editing`, `sheets`, `hierarchy`, `drawing`, `sch-tools`, `new-parts`, `library-files`.

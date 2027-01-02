@@ -72,8 +72,8 @@ pub fn jst_sh(pins: usize) -> Option<Part> {
 }
 
 /// LM75AD (NXP, SO8): I2C temperature sensor. Pin table from the LM75A datasheet rev. 04 (10 July 2007),
-/// table 3. NXP gives the SOT96-1 package outline but no land pattern, so the pads are the standard
-/// SOIC-8 ones (IPC-7351B, as in KiCad); the outline's lead pitch and tip span fit them.
+/// table 3. NXP gives the SOT96-1 package outline but no land pattern, so the pads are the
+/// SOIC-8 ones Microchip prints; the outline's lead pitch and tip span fit them.
 pub fn lm75ad() -> Part {
     use super::generate::{Side, typed_symbol};
     use coppercraft_model::sch::PinType::{Input, Io, OpenCollector, Power};
@@ -95,7 +95,7 @@ pub fn lm75ad() -> Part {
     p.footprint_source = Some(serde_json::json!({
         "kind": "datasheet_package_outline", "document": p.datasheet, "revision": "Rev. 04, fig 13 SOT96-1 (SO8), page 17",
         "dims": "e 1.27, HE 5.8 to 6.2, E 3.8 to 4.0, Lp 0.4 to 1.0, bp 0.36 to 0.49",
-        "note": "no land pattern in the datasheet; pads follow IPC-7351B SOIC-8 (KiCad Package_SO SOIC-8_3.9x4.9mm_P1.27mm)",
+        "note": "no land pattern in the datasheet; pads are the ones Microchip prints for SOIC-8 (drawing C04-2057A)",
     }));
     p
 }

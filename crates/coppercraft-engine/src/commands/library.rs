@@ -658,7 +658,7 @@ cmd!(LIB_UPDATE_FROM, "library.update_from", "Update From Library", "Bring the p
         let mut copy = vec![];
         for (raw, o) in other.into_iter().filter(|(_, o)| a.only.is_empty() || a.only.iter().any(|n| n.eq_ignore_ascii_case(&o.id))) {
             match mine.iter().find(|m| m.id == o.id) {
-                Some(m) if *m == o || *m == raw && o.models().any(|f| std::path::Path::new(f).is_absolute() && !std::path::Path::new(f).is_file()) => same.push(o.id.clone()),
+                Some(m) if m.same_but_note(&o) || *m == raw && o.models().any(|f| std::path::Path::new(f).is_absolute() && !std::path::Path::new(f).is_file()) => same.push(o.id.clone()),
                 Some(m) => {
                     changed.push(json!({"id": o.id, "differs": part_diff(m, &o)}));
                     copy.push(o);
