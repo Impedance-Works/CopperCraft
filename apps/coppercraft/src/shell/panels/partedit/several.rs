@@ -13,7 +13,7 @@ type Picked = (u32, usize, sch::Pin);
 
 /// The rows one pin has that several can share.
 pub(super) fn pin_fields(p: &sch::Pin) -> Vec<Field> {
-    let f = |label: &str, prop: &str, ed: Ed, now: String| Field { section: "Pins", label: label.into(), prop: prop.into(), ed, now };
+    let f = |label: &str, prop: &str, ed: Ed, now: String| Field { section: "Pins", label: label.into(), prop: prop.into(), ed, now, choices: vec![] };
     vec![
         f("Name", "name", Ed::Text, p.name.clone()),
         f("Length (mil)", "length", Ed::Len, mil_num(p.length)),
