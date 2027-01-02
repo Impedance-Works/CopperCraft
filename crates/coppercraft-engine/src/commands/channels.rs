@@ -106,7 +106,7 @@ pub(super) fn distinct(design: &channels::Design) -> Result<(), Error> {
             let on = |i: usize, c: &sch::Component| format!("{} on sheet {}", if c.lib_ref.is_empty() { "one" } else { &c.lib_ref }, design.project.sheets.get(i).map_or("?", |s| s.name.as_str()));
             let d = &c.designator;
             let unit = if c.part_count > 1 { format!(" unit {}", c.part) } else { String::new() };
-            return Err(Error::Refused(format!("two parts are called {d}{unit}: {} and {}. The board can have only one {d}: run sch.tools.annotation.reset_duplicate_schematic_designators {{}}, which leaves the name to the first and makes the other unnumbered, then sch.tools.annotate {{}}; or name one yourself with sch.set_param {{\"sheet\": {}, \"id\": {}, \"name\": \"Designator\", \"value\": ...}}", on(si, other), on(inst.sheet, c), inst.sheet, item.id.0)));
+            return Err(Error::Refused(format!("two parts are called {d}{unit}: {} and {}. The board can have only one {d}: run sch.tools.annotation.reset_duplicate_schematic_designators {{}}, which leaves the name on one part and makes the other unnumbered, then sch.tools.annotate {{}}; or name one yourself with sch.set_param {{\"sheet\": {}, \"id\": {}, \"name\": \"Designator\", \"value\": ...}}", on(si, other), on(inst.sheet, c), inst.sheet, item.id.0)));
         }
     }
     Ok(())
