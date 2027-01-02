@@ -472,6 +472,7 @@ fn length_rows(ui: &mut egui::Ui, name: &str, now: Coord, partner: Option<(&str,
     rows::say(ui, "Length", "The whole net", &own, ink);
     if let Some((other, l)) = partner {
         rows::say(ui, "Partner", "", &format!("{other} {}", length(l, units_mm)), ink);
+        rows::say(ui, "Skew", "How far apart the pair's two nets are in length", &length((now - l).abs(), units_mm), ink);
     }
 }
 
@@ -1516,6 +1517,19 @@ mod tests {
         let input = egui::RawInput { events: vec![event(true), event(false)], ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| s.handle_keys(ui.ctx()));
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn a_pair_pattern_says_its_skew_as_a_number() {
+        let ctx = egui::Context::default();
+        let (mut s, id) = shell_with_pair_pattern();
+        let member = s.session.project.boards[0].tuning(Id(id)).unwrap().lanes[0].members[1];
+        s.session.run("edit.select", serde_json::json!({"items": [coppercraft_engine::Sel::Board { board: 0, id: member.0 }]})).unwrap();
+        let seen = super::super::tune_suggest::tests::properties_frame(&ctx, &mut s, vec![]);
+        let b = &s.session.project.boards[0];
+        let apart = coppercraft_drc::net_length(b, NetId(0)).abs_diff(coppercraft_drc::net_length(b, NetId(1))) as Coord;
+        let at = seen.iter().position(|t| t.0 == "Skew").unwrap_or_else(|| panic!("a Skew row: {seen:?}"));
+        assert_eq!(seen[at + 1].0, length(apart, s.units_mm), "{seen:?}");
     }
 
     fn shell_with_bent_pattern() -> (Shell, u64) {
