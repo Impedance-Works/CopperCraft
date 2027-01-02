@@ -80,6 +80,44 @@ fn spokes_at_least(inside: &[bool], step: f64, width: Coord) -> usize {
     good
 }
 
+/// The width of each run of fill around the closed ring, measured where it meets the ring.
+/// Empty when the ring is all fill (a direct join) or all air (no join).
+fn spoke_widths(ring: &[Point], inside: &[bool], fill: &[Polygon]) -> Vec<Coord> {
+    let n = inside.len();
+    if n == 0 || !inside.iter().any(|&b| b) || inside.iter().all(|&b| b) {
+        return vec![];
+    }
+    let in_fill = |p: Point| fill.iter().any(|f| f.contains(p));
+    let on = |a: Point, b: Point, t: f64| pt((a.x as f64 + (b.x as f64 - a.x as f64) * t).round() as Coord,
+                                         (a.y as f64 + (b.y as f64 - a.y as f64) * t).round() as Coord);
+    // The boundary between an outside and an inside sample, where the fill starts or ends.
+    let edge = |out: Point, within: Point| {
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..20 {
+            let mid = (lo + hi) / 2.0;
+            if in_fill(on(out, within, mid)) { hi = mid } else { lo = mid }
+        }
+        on(out, within, hi)
+    };
+    let start = (0..n).find(|&i| !inside[i]).unwrap_or(0);
+    let mut widths = vec![];
+    let mut k = 1;
+    while k <= n {
+        if !inside[(start + k) % n] {
+            k += 1;
+            continue;
+        }
+        let first = k;
+        while k <= n && inside[(start + k) % n] {
+            k += 1;
+        }
+        let entry = edge(ring[(start + first - 1) % n], ring[(start + first) % n]);
+        let exit = edge(ring[(start + k) % n], ring[(start + k - 1) % n]);
+        widths.push(entry.distance(exit).round() as Coord);
+    }
+    widths
+}
+
 /// Whether `geo` has copper outside the pad: a track wholly on the pad is no entry.
 fn leaves_pad(geo: &Geo, pad: &Geo) -> bool {
     let out = |p: Point| !pad.reaches(p);
@@ -153,8 +191,9 @@ impl Ctx<'_> {
     /// which a pad, via or poured copper can be reached without the pad, with the width it has at
     /// the pad. The pour counts only past the relief's air gap, which ends `gap` from the pad: its
     /// spokes run to the middle of the pad, so every track on the pad touches them there.
-    fn connecting_widths(&self, pad: &Obj, pos: usize, gap: Coord, margin: Coord) -> HashMap<usize, Coord> {
+    fn connecting_widths(&self, pad: &Obj, gap: Coord, margin: Coord) -> HashMap<usize, Coord> {
         let Some(net) = pad.net else { return HashMap::new() };
+        let pads: Vec<&Obj> = self.objs.iter().filter(|o| o.owner == pad.owner && o.net == Some(net)).collect();
         let of_net: Vec<&Obj> = self.objs.iter().filter(|o| o.net == Some(net) && o.owner != pad.owner).collect();
         let kind = |o: &Obj| self.infos[o.info].kind;
         let touching = |o: &Obj| {
@@ -162,18 +201,24 @@ impl Ctx<'_> {
             of_net.iter().copied().filter(|q| q.layer == o.layer && near.intersects(&q.geo.bbox) && geom::touches(&o.geo, &q.geo, TOUCH)).collect::<Vec<_>>()
         };
         // What is left of a blocked spoke is no pour.
-        let around = pad.geo.bbox.inflate(margin);
         let joins = |at: &Obj, q: &Obj| {
-            kind(q) != ObjectKind::Polygon || q.layer != pos
+            let Some(on_pad) = pads.iter().copied().find(|p| p.layer == at.layer) else { return kind(q) != ObjectKind::Polygon };
+            let around = on_pad.geo.bbox.inflate(margin);
+            kind(q) != ObjectKind::Polygon || q.layer != at.layer
                 || !(around.contains(q.geo.bbox.min) && around.contains(q.geo.bbox.max))
-                    && beyond(&at.geo, &pad.geo, (gap as f64 - at.geo.r).max(0.0)).is_none_or(|g| !g.segs.is_empty() && geom::touches(&g, &q.geo, TOUCH))
+                    && beyond(&at.geo, &on_pad.geo, (gap as f64 - at.geo.r).max(0.0)).is_none_or(|g| !g.segs.is_empty() && geom::touches(&g, &q.geo, TOUCH))
         };
         let mut widths: HashMap<usize, Coord> = HashMap::new();
         for o in &of_net {
             let width = entry_width(o, kind(o));
             let counts = matches!(kind(o), ObjectKind::Track | ObjectKind::Arc | ObjectKind::Fill | ObjectKind::Region | ObjectKind::Via);
-            if o.layer != pos || !counts || widths.contains_key(&o.owner) || !o.geo.bbox.inflate(TOUCH as Coord).intersects(&pad.geo.bbox)
-                || !geom::touches(&o.geo, &pad.geo, TOUCH) || kind(o) != ObjectKind::Via && !leaves_pad(&o.geo, &pad.geo) {
+            if !counts || widths.contains_key(&o.owner) {
+                continue;
+            }
+            // A way may leave the pad on any layer the pad has copper on.
+            let near = o.geo.bbox.inflate(TOUCH as Coord);
+            if !pads.iter().any(|p| p.layer == o.layer && near.intersects(&p.geo.bbox) && geom::touches(&o.geo, &p.geo, TOUCH)
+                && (kind(o) == ObjectKind::Via || leaves_pad(&o.geo, &p.geo))) {
                 continue;
             }
             // A via goes on from any layer. The way ends at the first thing that is no track.
@@ -195,8 +240,8 @@ impl Ctx<'_> {
     }
 
     /// How many entries the pad has, each counted as `spoke_width` wide.
-    fn connecting_entries(&self, pad: &Obj, pos: usize, spoke_width: Coord, gap: Coord) -> usize {
-        self.connecting_widths(pad, pos, gap, gap + spoke_width).into_values().map(|w| (w / spoke_width.max(1)) as usize).sum()
+    fn connecting_entries(&self, pad: &Obj, spoke_width: Coord, gap: Coord) -> usize {
+        self.connecting_widths(pad, gap, gap + spoke_width).into_values().map(|w| (w / spoke_width.max(1)) as usize).sum()
     }
 
     /// A warning when `pad` joins the pour `pour` only through thermal `spokes` `conductor_width`
@@ -212,7 +257,7 @@ impl Ctx<'_> {
         if spokes.saturating_add(ROUNDING) >= min {
             return;
         }
-        let others = self.connecting_widths(pad, pad.layer, gap, gap + conductor_width).into_values().sum::<Coord>();
+        let others = self.connecting_widths(pad, gap, gap + conductor_width).into_values().sum::<Coord>();
         if spokes.saturating_add(others).saturating_add(ROUNDING) >= min {
             return;
         }
@@ -311,7 +356,8 @@ impl Ctx<'_> {
                 }
                 let inside: Vec<bool> = ring.iter().map(|q| p.fill.iter().any(|f| f.contains(*q))).collect();
                 let good = spokes_at_least(&inside, step, conductor_width);
-                self.thin_spoke(o, item, (good as Coord).saturating_mul(conductor_width), conductor_width, start + air_gap, &mut found);
+                let spokes_width: Coord = spoke_widths(&ring, &inside, &p.fill).into_iter().sum();
+                self.thin_spoke(o, item, spokes_width, conductor_width, start + air_gap, &mut found);
                 if good >= asked || plane && 2 * good >= asked || least.is_some() && inside.iter().all(|&b| b) {
                     continue;
                 }
@@ -322,7 +368,7 @@ impl Ctx<'_> {
                 if least.is_some() && (good == 0 || good + self.objs.iter().filter(routed).count() >= asked) {
                     continue;
                 }
-                let total = good + if least.is_none() { self.connecting_entries(o, pos, conductor_width, start + air_gap) } else { 0 };
+                let total = good + if least.is_none() { self.connecting_entries(o, conductor_width, start + air_gap) } else { 0 };
                 if total >= asked || plane && 2 * total >= asked {
                     continue;
                 }
@@ -776,5 +822,37 @@ mod tests {
         b.items.push(track(0.5).into());
         coppercraft_pour::repour_all(&mut b).unwrap();
         assert_eq!(thin(&b).len(), 1, "{:?}", thin(&b));
+    }
+
+    #[test]
+    fn a_path_on_another_layer_from_a_through_pad_silences_thin_spokes() {
+        let mut b = board();
+        b.nets[0].name = "GND".into();
+        let pcb::Kind::Pad(p) = &mut b.items[1].kind else { unreachable!() };
+        p.layer = Layer::MultiLayer;
+        let mut r = Rule::new(RuleKind::Width, "Power width", 1);
+        r.set("MINLIMIT", "2mm");
+        b.rules.push(r);
+        b.items.push(Item { id: Id(3), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Track { layer: Layer::Copper(1), a: pt(mm(10.0), mm(10.0)), b: pt(mm(10.0), mm(15.0)), width: mm(2.0) } }.into());
+        b.items.push(Item { id: Id(4), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Via(Via { at: pt(mm(10.0), mm(15.0)), diameter: mm(1.0), hole: mm(0.5), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }) }.into());
+        coppercraft_pour::repour_all(&mut b).unwrap();
+        assert!(thin(&b).is_empty(), "{:?}", thin(&b));
+    }
+
+    #[test]
+    fn spokes_trimmed_below_the_width_rule_are_reported_at_their_real_width() {
+        let mut b = board();
+        let mut r = Rule::new(RuleKind::PolygonConnect, "Thin spokes", 1);
+        r.set("RELIEFCONDUCTORWIDTH", "0.2mm");
+        b.rules.push(r);
+        let mut w = Rule::new(RuleKind::Width, "Power width", 1);
+        w.set("MINLIMIT", "0.9mm");
+        b.rules.push(w);
+        coppercraft_pour::repour_all(&mut b).unwrap();
+        // The fill now has 0.20 mm spokes; a wider nominal width must not hide them.
+        b.rules[0].set("RELIEFCONDUCTORWIDTH", "0.4mm");
+        let v = thin(&b);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].message.contains("thermal spokes") && v[0].message.contains("under 0.900 mm"), "{}", v[0].message);
     }
 }
