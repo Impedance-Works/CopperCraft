@@ -172,11 +172,10 @@ pub fn board_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
         pcb::PADS_REV => removed_pads(fresh).or_else(|| boxed_text(fresh)),
         // A comparison gives the pours, tracks and teardrops of an older import what was not read,
         // and it the tuning patterns, dimensions, part parameters, shape based copper and text on
-        // its baseline. 19 to 21, 24 and 28 are other branches. [`Imported::read_otherwise`] says the
+        // its baseline. 19 to 21, 24, 27 and 28 are not used. [`Imported::read_otherwise`] says the
         // rest of CHANNEL_REV, as only an import can tell.
-        pcb::ISLANDS_REV | pcb::OWN_REV | TUNING_REV => None,
-        pcb::DIMENSION_REV..=pcb::BASELINE_REV => None,
-        28 => None,
+        pcb::ISLANDS_REV | pcb::OWN_REV | TUNING_REV | 27 | 28 => None,
+        pcb::DIMENSION_REV..=pcb::TEARDROP_REV | pcb::BASELINE_REV => None,
         pcb::PLANE_VOID_REV => plane_art_voids(fresh),
         _ => Some(OTHERWISE.into()),
     })
