@@ -330,7 +330,9 @@ fn an_older_import_puts_its_true_type_text_on_the_baseline() {
     s.run("pcb.place.text", json!({"board": 0, "at": ["10mm", "20mm"], "text": "NOTE", "layer": "top_silk", "height": "1.5mm", "font": "Liberation Sans"})).unwrap();
     b.to_altium(&mut s, true);
     let mut s = b.open();
-    let text = |s: &mut Session| s.project.boards[0].items.iter_mut().find_map(|i| if let Kind::Text(t) = &mut i.kind { Some(t) } else { None }).unwrap();
+    fn text(s: &mut Session) -> &mut coppercraft_model::pcb::Text {
+        s.project.boards[0].items.iter_mut().find_map(|i| if let Kind::Text(t) = &mut i.kind { Some(t) } else { None }).unwrap()
+    }
     let t = text(&mut s);
     assert!(t.on_baseline);
     t.on_baseline = false;
