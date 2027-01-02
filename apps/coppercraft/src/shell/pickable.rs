@@ -24,6 +24,13 @@ pub(super) fn undrawn(layers: &[super::Layer], active: usize, s: &Show) -> Vec<L
     layers.iter().filter(|x| matches!(x.id, Layer::Copper(_)) && (!x.visible || (alone && other(x)))).map(|x| x.id).collect()
 }
 
+/// [`undrawn`] for a board that is not open yet, which hides `hidden` and has `active` current.
+pub(super) fn undrawn_at_open(board: &coppercraft_model::pcb::Board, hidden: &[Layer], active: Option<Layer>, s: &Show) -> Vec<Layer> {
+    let alone = s.single && s.single_style == SingleStyle::Hide;
+    let copper = (0..=u8::MAX).map(Layer::Copper).take(board.stack.copper_count());
+    copper.filter(|l| hidden.contains(l) || (alone && active != Some(*l))).collect()
+}
+
 impl Shell {
     /// [`pickable`] on the active board.
     pub(super) fn can_pick(&self, l: Layer) -> bool {

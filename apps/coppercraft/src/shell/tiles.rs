@@ -250,7 +250,12 @@ impl Shell {
                 };
                 let (shown, show) = (self.pn.board_view(board), &self.pn.show);
                 let key = board_key(self.flats.mark(self.session.edits), bi, board, None, show);
-                let Some(rebuilt) = open.ready(cache, show.rats.then_some(&mut *rats), p.ctx(), key, board, &shown) else {
+                let off: Vec<_> = match layers.is_empty() {
+                    true => self.layer_views.hidden(board),
+                    false => layers.iter().filter(|l| !l.visible).map(|l| l.id).collect(),
+                };
+                let off = super::pickable::undrawn_at_open(board, &off, layers.get(*layer).map(|l| l.id), show);
+                let Some(rebuilt) = open.ready(cache, show.rats.then_some(&mut *rats), p.ctx(), key, board, &shown, &off) else {
                     return board_open::notice(ui, rect, &board.name);
                 };
                 let first = layers.is_empty();
@@ -265,7 +270,7 @@ impl Shell {
                 view::board_cached(&p, &xf, cache, &shown, &looks, layers[*layer].id, self.pn.lit(bi, self.net_hl.filter(|h| h.0 == bi).map(|h| h.1)));
                 super::blocked_pours::draw(&p, &xf, &self.blocked.of(&project.boards[bi], p.ctx()), layers);
                 if show.rats {
-                    rats.hide(super::pickable::undrawn(layers, *layer, show));
+                    rats.hide(&super::pickable::undrawn(layers, *layer, show));
                     viewcmds::draw_rats(&p, &xf, board, checks::rats(rats, board, None));
                 }
                 if let Some((_, marks)) = self.drc.as_ref().filter(|d| d.0 == bi) {

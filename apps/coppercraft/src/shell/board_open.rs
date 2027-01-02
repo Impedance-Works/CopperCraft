@@ -74,10 +74,11 @@ impl BoardOpen {
 
     /// Make `cache` the one for `key`: `Some(rebuilt)` once it is, `None` while a heavy board is
     /// still being opened (draw [`notice`] instead of the board). `shown` is `board` as the canvas
-    /// draws it, and `rats` the ratsnest to fill in with it when the ratsnest is shown.
-    pub(super) fn ready(&mut self, cache: &mut BoardCache, rats: Option<&mut Rats>, ctx: &egui::Context, key: u64, board: &pcb::Board, shown: &pcb::Board) -> Option<bool> {
+    /// draws it, and `rats` the ratsnest to fill in with it when the ratsnest is shown, its lines
+    /// ending on no copper of the `hidden` layers.
+    pub(super) fn ready(&mut self, cache: &mut BoardCache, rats: Option<&mut Rats>, ctx: &egui::Context, key: u64, board: &pcb::Board, shown: &pcb::Board, hidden: &[pcb::Layer]) -> Option<bool> {
         self.asked = frame(ctx);
-        let ready = self.prepare(cache, rats, ctx, key, board, shown);
+        let ready = self.prepare(cache, rats, ctx, key, board, shown, hidden);
         if ready.is_some() {
             self.job = None;
             self.drawn = Some((board.id.0, frame(ctx)));
@@ -85,7 +86,7 @@ impl BoardOpen {
         ready
     }
 
-    fn prepare(&mut self, cache: &mut BoardCache, rats: Option<&mut Rats>, ctx: &egui::Context, key: u64, board: &pcb::Board, shown: &pcb::Board) -> Option<bool> {
+    fn prepare(&mut self, cache: &mut BoardCache, rats: Option<&mut Rats>, ctx: &egui::Context, key: u64, board: &pcb::Board, shown: &pcb::Board, hidden: &[pcb::Layer]) -> Option<bool> {
         if cache.fits(key, shown) {
             return Some(false);
         }
@@ -107,11 +108,11 @@ impl BoardOpen {
         if on_screen || weight(shown) < self.heavy {
             return Some(cache.update(key, shown));
         }
-        let (drawn, whole) = (shown.clone(), rats.is_some().then(|| board.clone()));
+        let (drawn, whole, hidden) = (shown.clone(), rats.is_some().then(|| board.clone()), hidden.to_vec());
         let work = move |_: &super::jobs::Worker<Built>| {
             // The ratsnest is one long sum on one core: work it out beside the cache.
             let (built, lines) = std::thread::scope(|scope| {
-                let lines = scope.spawn(|| whole.as_ref().map(Rats::of));
+                let lines = scope.spawn(|| whole.as_ref().map(|b| Rats::of_hiding(b, &hidden)));
                 (BoardCache::build(key, &drawn), lines.join().ok().flatten())
             });
             (built, lines)
@@ -154,7 +155,7 @@ mod tests {
     fn wait(open: &mut BoardOpen, cache: &mut BoardCache, rats: &mut Rats, ctx: &egui::Context, key: u64, b: &pcb::Board) -> bool {
         let start = std::time::Instant::now();
         loop {
-            if let Some(rebuilt) = open.ready(cache, Some(rats), ctx, key, b, b) {
+            if let Some(rebuilt) = open.ready(cache, Some(rats), ctx, key, b, b, &[]) {
                 return rebuilt;
             }
             assert!(start.elapsed().as_secs() < 30, "the board never opened");
@@ -168,30 +169,55 @@ mod tests {
         let (mut cache, mut rats): (BoardCache, Rats) = Default::default();
         // A light board is ready in the same frame.
         let mut open = BoardOpen::default();
-        assert_eq!(open.ready(&mut cache, Some(&mut rats), &ctx, 1, &b, &b), Some(true));
+        assert_eq!(open.ready(&mut cache, Some(&mut rats), &ctx, 1, &b, &b, &[]), Some(true));
         assert!(!open.busy(&ctx) && rats.lines().is_none(), "the canvas works a light board's ratsnest out itself");
         // Made heavy, it is not ready at once, and the window keeps running until it is.
         let (mut cache, mut open) = (BoardCache::default(), BoardOpen { heavy: 0, ..Default::default() });
-        assert_eq!(open.ready(&mut cache, Some(&mut rats), &ctx, 1, &b, &b), None);
+        assert_eq!(open.ready(&mut cache, Some(&mut rats), &ctx, 1, &b, &b, &[]), None);
         assert!(open.busy(&ctx));
         assert!(wait(&mut open, &mut cache, &mut rats, &ctx, 1, &b) && !open.busy(&ctx));
         assert_eq!(rats.lines_of(&b), Some(&coppercraft_drc::ratsnest(&b)[..]));
         // An edit to the board on screen is drawn in its own frame.
         let mut edited = b.clone();
         edited.items.pop();
-        assert_eq!(open.ready(&mut cache, None, &ctx, 2, &edited, &edited), Some(true));
+        assert_eq!(open.ready(&mut cache, None, &ctx, 2, &edited, &edited, &[]), Some(true));
         // A result for a key that is no longer wanted is dropped and the board opened again.
         let (mut cache, mut open) = (BoardCache::default(), BoardOpen { heavy: 0, ..Default::default() });
-        assert_eq!(open.ready(&mut cache, None, &ctx, 3, &b, &b), None);
-        assert_eq!(open.ready(&mut cache, None, &ctx, 4, &b, &b), None);
+        assert_eq!(open.ready(&mut cache, None, &ctx, 3, &b, &b, &[]), None);
+        assert_eq!(open.ready(&mut cache, None, &ctx, 4, &b, &b, &[]), None);
         assert_eq!(open.job.as_ref().map(|j| j.0), Some(4));
+    }
+
+    #[test]
+    fn a_board_opens_with_its_lines_made_for_the_layers_it_hides() {
+        let mut s = coppercraft_engine::session();
+        for (command, params) in [
+            ("project.new", serde_json::json!({"name": "T"})),
+            ("pcb.board.add", serde_json::json!({"name": "B"})),
+            ("pcb.place.pad", serde_json::json!({"at": [0, 0], "net": "A"})),
+            ("pcb.place.pad", serde_json::json!({"at": ["20mm", 0], "net": "A"})),
+            ("pcb.place.line", serde_json::json!({"points": [[0, 0], ["2mm", 0]], "layer": 0, "net": "A"})),
+            ("pcb.place.via", serde_json::json!({"at": ["2mm", 0], "net": "A"})),
+            ("pcb.place.line", serde_json::json!({"points": [["2mm", 0], ["12mm", "3mm"]], "layer": 1, "net": "A"})),
+        ] {
+            s.run(command, params).unwrap_or_else(|e| panic!("{command}: {e}"));
+        }
+        let (b, ctx, hidden) = (pcb::Board::clone(&s.project.boards[0]), egui::Context::default(), [pcb::Layer::Copper(1)]);
+        let (mut cache, mut rats, mut open): (BoardCache, Rats, _) = (Default::default(), Default::default(), BoardOpen { heavy: 0, ..Default::default() });
+        let start = std::time::Instant::now();
+        while open.ready(&mut cache, Some(&mut rats), &ctx, 1, &b, &b, &hidden).is_none() {
+            assert!(start.elapsed().as_secs() < 30, "the board never opened");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(rats.lines_of(&b), Rats::of_hiding(&b, &hidden).lines_of(&b));
+        assert_ne!(rats.lines_of(&b), Rats::of(&b).lines_of(&b));
     }
 
     #[test]
     fn a_board_left_while_it_opens_is_not_waited_for() {
         let (b, ctx) = (board(), egui::Context::default());
         let (mut cache, mut rats, mut open): (BoardCache, Rats, _) = (Default::default(), Default::default(), BoardOpen { heavy: 0, ..Default::default() });
-        assert_eq!(open.ready(&mut cache, Some(&mut rats), &ctx, 1, &b, &b), None);
+        assert_eq!(open.ready(&mut cache, Some(&mut rats), &ctx, 1, &b, &b, &[]), None);
         // Some frames in 3D: the 2D canvas is not drawn, so nothing takes the result.
         for _ in 0..3 {
             ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
@@ -209,14 +235,14 @@ mod tests {
         for _ in 0..3 {
             ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
         }
-        assert_eq!(open.ready(&mut cache, Some(&mut rats), &ctx, 2, &b, &b), Some(false), "the same board is not prepared again");
+        assert_eq!(open.ready(&mut cache, Some(&mut rats), &ctx, 2, &b, &b, &[]), Some(false), "the same board is not prepared again");
         for _ in 0..3 {
             ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
         }
         // Update PCB from the sheet: the board is another one when it comes back.
         let mut edited = b.clone();
         edited.items.pop();
-        assert_eq!(open.ready(&mut cache, Some(&mut rats), &ctx, 3, &edited, &edited), None, "opened in the background");
+        assert_eq!(open.ready(&mut cache, Some(&mut rats), &ctx, 3, &edited, &edited, &[]), None, "opened in the background");
         assert!(wait(&mut open, &mut cache, &mut rats, &ctx, 3, &edited));
     }
 }

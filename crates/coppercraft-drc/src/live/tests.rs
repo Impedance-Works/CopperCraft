@@ -394,7 +394,7 @@ fn a_line_ends_on_copper_that_is_shown() {
     let mut live = LiveRats::default();
     let nearest = pt(mm(12.0), mm(3.0));
     assert_eq!(ends(&mut live, &b), [nearest, far]);
-    live.hide(vec![Layer::Copper(1)]);
+    live.hide(&[Layer::Copper(1)]);
     assert_eq!(ends(&mut live, &b), [pt(mm(2.0), 0), far], "the via, not the track that is not drawn");
     // Moving something works out only its net again, with the same layers hidden.
     let mut moved = b.clone();
@@ -403,9 +403,24 @@ fn a_line_ends_on_copper_that_is_shown() {
     p.at = pt(mm(21.0), 0);
     moved.items[1] = pad.into();
     assert_eq!(ends(&mut live, &moved), [pt(mm(2.0), 0), pt(mm(21.0), 0)]);
-    live.hide(vec![]);
+    live.hide(&[]);
     assert_eq!(ends(&mut live, &b), [nearest, far]);
     // An island with nothing shown keeps its nearest copper.
-    live.hide(vec![Layer::Copper(1)]);
+    live.hide(&[Layer::Copper(1)]);
     assert_eq!(ends(&mut live, &under(true)), [nearest, far]);
+}
+
+#[test]
+fn showing_and_hiding_layers_joins_no_copper_again() {
+    let (b, far, bottom) = (under(false), pt(mm(20.0), 0), Layer::Copper(1));
+    // Opened with a layer hidden, as in the background, then drawn by the first frame.
+    let mut live = LiveRats::of_hiding(&b, &[bottom]);
+    assert_eq!(live.joined_all, 1);
+    live.hide(&[bottom]);
+    assert_eq!(ends(&mut live, &b), [pt(mm(2.0), 0), far]);
+    live.hide(&[]);
+    assert_eq!(ends(&mut live, &b), [pt(mm(12.0), mm(3.0)), far]);
+    live.hide(&[bottom]);
+    assert_eq!(ends(&mut live, &b), [pt(mm(2.0), 0), far]);
+    assert_eq!((live.joined_all, live.built), (1, 0));
 }
