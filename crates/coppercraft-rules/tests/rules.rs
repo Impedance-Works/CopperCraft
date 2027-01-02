@@ -116,6 +116,30 @@ fn query_parse_and_eval() {
     assert_eq!(lenient.warnings.len(), 1);
 }
 
+#[test]
+fn built_in_net_and_component_classes_match_the_same_way_in_properties() {
+    let gnd = track("GND");
+    let part = Obj { comp: Some("U1"), ..Default::default() };
+    let loose = Obj::default();
+    for (q, on, off) in [
+        ("NetClass = 'All Nets'", true, false),
+        ("NetClass Like 'all*'", true, false),
+        ("NetClass >= 'All Nets'", true, false),
+        ("NetClass <> 'All Nets'", false, true),
+        ("InNetClass('All Nets')", true, false),
+    ] {
+        assert_eq!((m(q, &gnd), m(q, &loose)), (on, off), "{q}");
+    }
+    for (q, on, off) in [
+        ("ComponentClass = 'All Components'", true, false),
+        ("ComponentClass Like 'all*'", true, false),
+        ("ComponentClass <> 'All Components'", false, true),
+        ("InComponentClass('All Components')", true, false),
+    ] {
+        assert_eq!((m(q, &part), m(q, &loose)), (on, off), "{q}");
+    }
+}
+
 fn clearance(name: &str, prio: i64, s1: &str, s2: &str, gap: i64) -> Rule {
     let mut r = Rule::new(RuleKind::Clearance, name, prio);
     r.set_scope1(s1);
