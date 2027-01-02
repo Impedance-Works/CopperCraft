@@ -113,6 +113,9 @@ fn braces(name: &str) -> Option<(&str, Vec<&str>)> {
             return None;
         }
     }
+    if depth != 0 {
+        return None;
+    }
     out.push(&inner[from..]);
     out.retain(|m| !m.is_empty());
     Some((&inner[..open], out))

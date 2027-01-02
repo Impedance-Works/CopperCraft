@@ -220,6 +220,13 @@ fn a_bus_range_can_count_below_zero() {
 }
 
 #[test]
+fn a_bus_group_with_unbalanced_braces_is_a_plain_net_name() {
+    let mut top = Page::new("top");
+    top.net(&["R1", "R2"], &[Local("USB{{DP DM}")]);
+    assert_eq!(nets([top]).net_of("R1", "1"), Some("/USB{{DP DM}"));
+}
+
+#[test]
 fn names_that_count_everywhere_join_sheets_and_labels_do_not() {
     let (mut top, mut low) = (Page::new("top"), Page::new("low"));
     let end = top.net(&[], &[]);
