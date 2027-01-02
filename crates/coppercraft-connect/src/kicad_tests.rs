@@ -276,6 +276,7 @@ fn a_net_without_a_name_is_called_by_a_pin() {
     assert_eq!(after(part("U1", vec![pin("1", "1", here)])), "Net-(U1-Pad1)");
     assert_eq!(after(part("U1", vec![pin("1", "IO", here), pin("2", "IO", there)])), "Net-(U1-IO-Pad1)");
     assert_eq!(after(Component { part: 2, part_count: 3, ..part("U1", vec![pin("1", "OUT", here)]) }), "Net-(U1B-OUT)");
+    assert_eq!(after(Component { part: 2, part_count: 3, ..part("U1", vec![pin("1", "1", here)]) }), "Net-(U1B-Pad1)");
     // A pin set to another of its functions keeps the library's name in the net's.
     assert_eq!(after(part("U1", vec![Pin { own_name: Some("PA0".into()), ..pin("1", "TX", here) }])), "Net-(U1-PA0)");
     let mut top = Page::new("top");

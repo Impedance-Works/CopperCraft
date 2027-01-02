@@ -283,7 +283,7 @@ impl<'a> Compiler<'a> {
             let name = library_name(pin);
             let bare = name.is_empty() || name == pin.number;
             let said = name.replace(' ', "_");
-            let whole = if bare { format!("{r}-Pad{}", pin.number) } else { format!("{r}{unit}-{said}-Pad{}", pin.number) };
+            let whole = if bare { format!("{r}{unit}-Pad{}", pin.number) } else { format!("{r}{unit}-{said}-Pad{}", pin.number) };
             let called = if bare || same[name] > 1 { whole.clone() } else { format!("{r}{unit}-{said}") };
             self.pins.push(AtPin { node: n, pin: PinRef { designator: r.clone(), pin: pin.number.clone() }, called, whole, drawing, on_board });
             if let Some(net) = pin.power_net() {
