@@ -343,4 +343,17 @@ mod tests {
         let e = s.run("sch.place.harness_connector", json!({"sheet": 0, "at": [0, 0], "type": "NOPE"})).unwrap_err().to_string();
         assert!(e.contains("sch.harness.type"), "{e}");
     }
+
+    #[test]
+    fn an_entry_cannot_take_another_entrys_name_in_other_capitals() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        s.run("sch.harness.type", json!({"name": "SPI"})).unwrap();
+        let id = s.run("sch.place.harness_connector", json!({"sheet": 0, "at": ["1000mil", "2000mil"], "type": "SPI"})).unwrap()["id"].as_u64().unwrap();
+        let e = s.run("sch.set_property", json!({"sheet": 0, "id": id, "name": "rename_entry", "value": ["MOSI", "sck"]})).unwrap_err().to_string();
+        assert!(e.contains("already has an entry SCK"), "{e}");
+        // An entry can still change its own capitals.
+        s.run("sch.set_property", json!({"sheet": 0, "id": id, "name": "rename_entry", "value": ["SCK", "sck"]})).unwrap();
+        s.run("sch.set_property", json!({"sheet": 0, "id": id, "name": "rename_entry", "value": ["sck", "SCK"]})).unwrap();
+    }
 }

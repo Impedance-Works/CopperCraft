@@ -3,6 +3,7 @@
 
 use super::{Len, P, push_sch, sheet_mut};
 use crate::{Command, Error, Result, Session, params};
+use coppercraft_connect::spelling::same;
 use coppercraft_model::geom::{Point, mil, pt};
 use coppercraft_model::{Id, Param, sch};
 use serde::Deserialize;
@@ -661,7 +662,7 @@ fn val<T: serde::de::DeserializeOwned>(name: &str, v: &Value) -> Result<T> {
     serde_json::from_value(v.clone()).map_err(|e| Error::Refused(format!("`{name}`: {e}")))
 }
 
-cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property of the item `id` on `sheet`. Net label: text, angle, at, justify (bottom_left, middle_centre, top_right...), colour, font, bold, italic. Power port: net, style, angle, show_net, at, colour, font, font_size, bold, italic. Port: name, io, width, height, vertical, style, align, at, border_colour, fill_colour, text_colour, font, font_size, bold, italic (a colour is #RRGGBB, or null for the usual one). Sheet symbol: name, file, width, height, at. Text: text, size, angle, at, justify, font, bold, italic. Text frame: text, size, border, fill, note, author, align (left, centre, right), word_wrap, border_color and fill_color (#RRGGBB), x1, y1, x2, y2 (its corners), border_width, clip, font, bold, italic, underline; `collapsed` folds a note away to a small marker. Harness connector: type (a built-in type the project lacks is added to the project, and the entries become the new type's signals, keeping entries whose names the type has), side, width, height, at, rename_entry ([from, to]; a name the harness type does not list still works and returns a `note` naming its unused signals). Signal harness: name, at. Junction: at. No-ERC marker: violation (a kind of sch.erc or a list of them, \"\" for every one), at. Component: designator, footprint, description, type (Standard, Mechanical, Graphical, Net Tie, Net Tie (in BOM), Standard (No BOM), Jumper), locked, at, rotation, mirror, or any parameter name (Value, MPN, Manufacturer...). Any item: x, y move it so its Location lands there. Several items at once: `ids` instead of `id`, or `items` of form {in: \"sheet\", sheet, id} across sheets; several properties at once: `props` ({name: value}) instead of `name` and `value`. Either way it is one undo step, and nothing changes when any item refuses.", edits: true,
+cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property of the item `id` on `sheet`. Net label: text, angle, at, justify (bottom_left, middle_centre, top_right...), colour, font, bold, italic. Power port: net, style, angle, show_net, at, colour, font, font_size, bold, italic. Port: name, io, width, height, vertical, style, align, at, border_colour, fill_colour, text_colour, font, font_size, bold, italic (a colour is #RRGGBB, or null for the usual one). Sheet symbol: name, file, width, height, at. Text: text, size, angle, at, justify, font, bold, italic. Text frame: text, size, border, fill, note, author, align (left, centre, right), word_wrap, border_color and fill_color (#RRGGBB), x1, y1, x2, y2 (its corners), border_width, clip, font, bold, italic, underline; `collapsed` folds a note away to a small marker. Harness connector: type (a built-in type the project lacks is added to the project, and the entries become the new type's signals, keeping entries whose names the type has), side, width, height, at, rename_entry ([from, to]; a name another entry has in any capitals is refused; a name the harness type does not list still works and returns a `note` naming its unused signals). Signal harness: name, at. Junction: at. No-ERC marker: violation (a kind of sch.erc or a list of them, \"\" for every one), at. Component: designator, footprint, description, type (Standard, Mechanical, Graphical, Net Tie, Net Tie (in BOM), Standard (No BOM), Jumper), locked, at, rotation, mirror, or any parameter name (Value, MPN, Manufacturer...). Any item: x, y move it so its Location lands there. Several items at once: `ids` instead of `id`, or `items` of form {in: \"sheet\", sheet, id} across sheets; several properties at once: `props` ({name: value}) instead of `name` and `value`. Either way it is one undo step, and nothing changes when any item refuses.", edits: true,
     example: json!({"sheet": 0, "id": 12, "name": "text", "value": "SDA"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -808,8 +809,8 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                 "at" => c.at = at_of(val_)?,
                 "rename_entry" => {
                     let (from, to): (String, String) = val("rename_entry", val_)?;
-                    if c.entries.iter().any(|e| e.name == to) {
-                        return Err(Error::Refused(format!("the connector already has an entry {to}")));
+                    if let Some(e) = c.entries.iter().find(|e| e.name != from && same(&e.name, &to)) {
+                        return Err(Error::Refused(format!("the connector already has an entry {}", e.name)));
                     }
                     c.entries.iter_mut().find(|e| e.name == from).ok_or_else(|| Error::Refused(format!("the connector has no entry {from}")))?.name = to;
                 }
