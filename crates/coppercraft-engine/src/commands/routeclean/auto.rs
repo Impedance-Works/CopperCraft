@@ -92,8 +92,9 @@ pub(in crate::commands) fn replaced(s: &mut Session, board: usize, new: &[Id]) -
         }
     }
     b.items.extend(more);
-    b.items.retain(|i| !gone.contains(&i.id));
-    s.selection.retain(|x| !matches!(x, Sel::Board { board: k, id } if *k == board && gone.contains(&Id(*id))));
+    let drops = coppercraft_route::teardrops_gone(b, &gone.iter().copied().collect());
+    b.items.retain(|i| !gone.contains(&i.id) && !drops.contains(&i.id));
+    s.selection.retain(|x| !matches!(x, Sel::Board { board: k, id } if *k == board && (gone.contains(&Id(*id)) || drops.contains(&Id(*id)))));
     Ok(Replaced { ids: gone.iter().chain(cuts.keys()).map(|i| i.0).collect(), kept: false })
 }
 

@@ -31,6 +31,7 @@ mod tests;
 use crate::project::{Age, BOARD, Fingerprints, Format, Given, SCHEMATIC, VARIANT, files as project_files, import_with, read_if_there};
 use crate::sexpr::Doc;
 use crate::util::read_text;
+pub(crate) use sheet::nodes;
 use compare::Report;
 use coppercraft_model::pcb::{Board, Component};
 use coppercraft_model::{KicadRemoved, Origin, Project};

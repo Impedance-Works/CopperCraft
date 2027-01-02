@@ -67,7 +67,7 @@ pub(super) fn effects(size: Coord, font: &TextFont, color: Option<u32>, justify:
     if justify.is_empty() { out } else { out.child(words.fold(node("justify"), Node::atom)) }
 }
 
-fn stroke(width: Coord, dash: Dash, color: Option<u32>) -> Node {
+pub(crate) fn stroke(width: Coord, dash: Dash, color: Option<u32>) -> Node {
     let kind = match dash {
         Dash::Solid => "default",
         Dash::Dashed => "dash",
@@ -78,7 +78,7 @@ fn stroke(width: Coord, dash: Dash, color: Option<u32>) -> Node {
 }
 
 /// How a drawn shape is filled: `solid` in the colour of its line.
-fn fill(shape: &Shape, s: &Style) -> Node {
+pub(crate) fn fill(shape: &Shape, s: &Style) -> Node {
     let filled = match shape {
         Shape::Polygon { filled, .. } | Shape::Rect { filled, .. } | Shape::RoundRect { filled, .. } | Shape::Ellipse { filled, .. } => Some(*filled),
         _ => None,

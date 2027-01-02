@@ -2,6 +2,7 @@
 //! the Bill of Materials / pick-and-place reports.
 
 use super::board::{LayerArg, layer};
+use super::net::{net_named, take_teardrops};
 use super::{Len, P, Targets, board_mut, targets};
 use crate::{Command, Error, Sel, Session, params};
 use coppercraft_model::{Id, param, pcb, sch};
@@ -55,6 +56,9 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
         let mut hit = |k: &str| given.iter_mut().filter(|g| g.0 == k).for_each(|g| g.2 = true);
         let mut changed = 0;
         let mut warnings = vec![];
+        if let Some(net) = &a.net {
+            take_teardrops(s, &items, net.as_deref())?;
+        }
         // Where each item is, so a large selection does not search the board once an item.
         let mut at: std::collections::HashMap<usize, std::collections::HashMap<Id, usize>> = Default::default();
         for sel in items {
@@ -67,10 +71,7 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
             let last = b.stack.copper_count().max(2) as u8 - 1;
             let l = a.layer.as_ref().map(|l| layer(b, l)).transpose()?;
             let (from, to) = (a.from.as_ref().map(|l| layer(b, l)).transpose()?, a.to.as_ref().map(|l| layer(b, l)).transpose()?);
-            let net = a.net.clone().map(|n| n.map(|name| b.net(&name).unwrap_or_else(|| {
-                b.nets.push(pcb::Net { name });
-                pcb::NetId(b.nets.len() as u32 - 1)
-            })));
+            let net = a.net.as_ref().map(|n| n.as_deref().map(|name| net_named(b, name)));
             let at = at.entry(board).or_insert_with(|| b.items.iter().enumerate().map(|(k, i)| (i.id, k)).collect());
             let Some(item) = at.get(&Id(id)).map(|k| &mut b.items[*k]) else {
                 let what = if b.components.iter().any(|c| c.id == Id(id)) { "is a component (use pcb.component.set)" } else { "is not on the board" };
