@@ -15,7 +15,13 @@ pub(crate) fn clipped_file(silk: &[Prim], mask: &[Prim], attrs: &[String]) -> St
     for p in silk {
         g.add(p, &Attr::default());
     }
-    if silk.iter().any(|s| mask.iter().any(|m| touches(s, m))) {
+    let mut open: Vec<(Rect, &Prim)> = mask.iter().map(|m| (bbox(m), m)).collect();
+    open.sort_by_key(|o| o.0.min.x);
+    let widest = open.iter().map(|o| o.0.width()).max().unwrap_or(0);
+    if silk.iter().any(|s| {
+        let b = bbox(s);
+        nearby(&open, widest, b).iter().any(|o| touches(s, o.1))
+    }) {
         for m in mask {
             g.add_clear(m);
         }
@@ -46,16 +52,15 @@ pub fn silk_cuts(board: &Board, opts: &Options) -> Vec<Cut> {
     let mut out = vec![];
     for side in [0, 1] {
         // Sorted from left to right, so a stroke is held against the few openings near it.
-        let mut open: Vec<(Rect, &Prim, Opener)> = c.mask[side].iter().zip(&c.mask_by[side]).map(|(m, by)| (bbox(m), m, by.kind)).collect();
+        let mut open: Vec<(Rect, (&Prim, Opener))> = c.mask[side].iter().zip(&c.mask_by[side]).map(|(m, by)| (bbox(m), (m, by.kind))).collect();
         open.sort_by_key(|o| o.0.min.x);
         let widest = open.iter().map(|o| o.0.width()).max().unwrap_or(0);
         for (s, by) in c.silk[side].iter().zip(&c.silk_by[side]) {
             let b = bbox(s);
-            let from = open.partition_point(|o| o.0.min.x < b.min.x - widest);
-            let hit: Vec<_> = open[from..].iter().take_while(|o| o.0.min.x <= b.max.x).filter(|o| touches(s, o.1)).collect();
-            let Some((r, ..)) = hit.first() else { continue };
+            let hit: Vec<_> = nearby(&open, widest, b).iter().filter(|o| touches(s, o.1.0)).collect();
+            let Some((r, _)) = hit.first() else { continue };
             let at = Rect::new(pt(b.min.x.max(r.min.x), b.min.y.max(r.min.y)), pt(b.max.x.min(r.max.x), b.max.y.min(r.max.y))).centre();
-            let over: BTreeSet<Opener> = hit.iter().map(|h| h.2).collect();
+            let over: BTreeSet<Opener> = hit.iter().map(|h| h.1.1).collect();
             out.push(Cut { side, at, over: over.into_iter().collect(), item: by.item, part: by.part });
         }
     }
@@ -78,6 +83,13 @@ pub fn silk_warnings(board: &Board, opts: &Options) -> Vec<String> {
             if hits.len() > 5 { " and more" } else { "" }
         ))
     }).collect()
+}
+
+/// The openings whose left edge is close enough to `b` to meet it, from an x-sorted list.
+fn nearby<T>(open: &[(Rect, T)], widest: Coord, b: Rect) -> &[(Rect, T)] {
+    let from = open.partition_point(|o| o.0.min.x < b.min.x - widest);
+    let to = open[from..].partition_point(|o| o.0.min.x <= b.max.x);
+    &open[from..from + to]
 }
 
 fn flash_rect(at: Point, ap: &Ap) -> Rect {
@@ -136,4 +148,3 @@ fn seg_hits_rect(a: Point, b: Point, r: Rect) -> bool {
     }
     t0 < t1
 }
-
