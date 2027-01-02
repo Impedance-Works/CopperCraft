@@ -469,7 +469,7 @@ pub fn outlines_sized(text: &str, family: &str, bold: bool, italic: bool, height
                 .iter()
                 .map(|&(x, y)| {
                     let y = y - m.descender;
-                    let x = (x + x0 + y * shear) * sx;
+                    let x = (x + x0) * sx + y * shear * sy;
                     IntPoint::new((if mirror { -x } else { x }).round() as i64, (y * sy).round() as i64)
                 })
                 .collect();
