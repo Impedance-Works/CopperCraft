@@ -62,6 +62,10 @@ fn mm(p: Point) -> String {
     format!("({:.2}, {:.2}) mm", p.x as f64 / 1e6, p.y as f64 / 1e6)
 }
 
+fn touches(p: Point, points: &[Point]) -> bool {
+    points.windows(2).any(|w| on(p, w[0], w[1])) || points.len() == 1 && points[0].distance(p) < 1.0
+}
+
 /// The harness and the signal of it that a net label names: `SPI0.SCK` is SCK of the one harness
 /// called SPI0 on the label's sheet. None when no harness there has the name, or several do.
 fn signal_named<'a>(text: &'a str, called: &HashMap<String, Vec<usize>>, u: &mut Uf) -> Option<(usize, &'a str)> {
@@ -126,7 +130,7 @@ pub(crate) fn analyse_scoped<'a>(project: &'a Project, local_labels: bool, globa
                 _ => {}
             }
         }
-        let touch = |p: Point, l: &(usize, usize, &[Point])| l.2.windows(2).any(|w| on(p, w[0], w[1])) || l.2.len() == 1 && l.2[0].distance(p) < 1.0;
+        let touch = |p: Point, l: &(usize, usize, &[Point])| touches(p, l.2);
         for &(csi, ii, n) in conns.iter().filter(|c| c.0 == si) {
             let Kind::HarnessConnector(c) = &project.sheets[csi].items[ii].kind else { continue };
             let ex = exit_point(c);
@@ -318,7 +322,7 @@ fn group_issues(project: &Project, groups: &HashMap<usize, Vec<(usize, usize)>>,
         if members.len() < 2 && labels.is_empty() {
             let (id, at) = at_of(first);
             let c = conn(first);
-            let touching = project.sheets[first.0].items.iter().any(|i| matches!(&i.kind, Kind::SignalHarness { points, .. } if points.windows(2).any(|w| on(exit_point(c), w[0], w[1]))));
+            let touching = project.sheets[first.0].items.iter().any(|i| matches!(&i.kind, Kind::SignalHarness { points, .. } if touches(exit_point(c), points)));
             let msg = if touching { format!("harness connector {} on {} is not joined to another connector; draw the harness to one", c.type_name, project.sheets[first.0].name) } else { format!("harness connector {} on {} has no signal harness at {}; draw one from the {:?} edge", c.type_name, project.sheets[first.0].name, mm(exit_point(c)), c.side) };
             out.push(Issue { kind: IssueKind::Dangling, sheet: first.0, id, at, message: msg });
             continue;
@@ -624,6 +628,20 @@ mod tests {
         p.sheets[0].items.retain(|i| !matches!(i.kind, Kind::SignalHarness { .. }));
         let h = analyse(&p, false);
         assert_eq!(h.issues.iter().filter(|i| i.kind == IssueKind::Dangling).count(), 2, "{:?}", h.issues);
+    }
+
+    #[test]
+    fn a_connector_with_a_one_point_harness_is_not_missing_one() {
+        let mut s = named("Main");
+        connector(&mut s, "SPI", (1000.0, 2000.0), Side::Right, &["SCK"]);
+        harness(&mut s, &[(2000.0, 1500.0)], "");
+        let mut p = Project::new("t");
+        p.harness_types.push(sch::HarnessType { name: "SPI".into(), signals: vec!["SCK".into()] });
+        p.sheets.push(s.into());
+        let h = analyse(&p, false);
+        let dangling: Vec<_> = h.issues.iter().filter(|i| i.kind == IssueKind::Dangling).collect();
+        assert_eq!(dangling.len(), 1, "{:?}", h.issues);
+        assert!(dangling[0].message.contains("not joined to another connector") && !dangling[0].message.contains("has no signal harness"), "{:?}", h.issues);
     }
 
     /// A resistor whose pin 2 is on a short wire with net label `net`.
