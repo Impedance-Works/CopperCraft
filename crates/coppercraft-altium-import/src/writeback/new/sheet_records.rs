@@ -369,7 +369,7 @@ impl W {
         let place = |w: &mut W, r: R, name: &str| -> R {
             let chosen = chosen_face(name);
             if let Some(t) = shown(name).filter(|_| !by_hand(name)) {
-                let font = t.font.as_ref().or(chosen.as_ref());
+                let font = chosen.as_ref().or(t.font.as_ref());
                 let (font, way) = (w.text_font(t.size, font), quarter(f.angle(t.angle)));
                 let font = w.turned(font, turn(way));
                 return r.at(f.p(t.at)).int("ORIENTATION", way).int("JUSTIFICATION", justification(t.justify)).s("FONTID", font).flag("SHOWNAME", t.show_name);
