@@ -205,11 +205,11 @@ pub fn array_box(project: &Project, a: &EmbeddedBoard) -> Rect {
 pub fn transform_array(a: &mut EmbeddedBoard, f: &dyn Fn(Point) -> Point, turn: f64) -> Result<(), String> {
     let turn = turn.rem_euclid(360.0);
     let quarters = (turn / 90.0).round();
+    if a.rows * a.cols > 1 && turn != 0.0 && (turn - quarters * 90.0).abs() > 1e-9 {
+        return Err(format!("the array of {} ({} x {}) turns by 90, 180 or 270 degrees only: use one of those, or place one copy (rows 1, cols 1) to turn it by {turn} degrees", a.child, a.rows, a.cols));
+    }
     a.at = f(a.at);
     if a.rows * a.cols > 1 && turn != 0.0 {
-        if (turn - quarters * 90.0).abs() > 1e-9 {
-            return Err(format!("the array of {} ({} x {}) turns by 90, 180 or 270 degrees only: use one of those, or place one copy (rows 1, cols 1) to turn it by {turn} degrees", a.child, a.rows, a.cols));
-        }
         for _ in 0..quarters as u32 % 4 {
             (a.rows, a.cols, a.spacing) = (a.cols, a.rows, pt(-a.spacing.y, a.spacing.x));
         }
@@ -632,6 +632,15 @@ mod tests {
         panel.tables.push(crate::pcb::FabTable { id: Id(53), kind: crate::pcb::TableKind::Drill, layer: crate::pcb::Layer::Copper(0), at: Point::ZERO, height: 1_000_000 });
         p.boards[1] = panel.into();
         assert!(cleared(&p, 53), "a shelved item, union, tuning or table id is reused");
+    }
+
+    #[test]
+    fn a_refused_turn_leaves_the_array_as_it_was() {
+        let mut a = EmbeddedBoard { id: Id(10), child: "child".into(), at: pt(mm(5.0), mm(5.0)), rows: 2, cols: 1, spacing: pt(mm(12.0), mm(7.0)), rotation: 10.0, mirror: false };
+        let was = a.clone();
+        let e = transform_array(&mut a, &|p| pt(p.x + mm(1.0), p.y + mm(2.0)), 30.0).unwrap_err();
+        assert!(e.contains("90, 180 or 270"), "{e}");
+        assert_eq!(a, was);
     }
 
     #[test]
