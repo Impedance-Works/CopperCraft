@@ -5,7 +5,7 @@
 use coppercraft_altium::pcb::{PcbDoc, Primitive, nm_to_units};
 use coppercraft_altium_import::{board_read_otherwise, import, writeback::render_new};
 use coppercraft_model::geom::{BoardPlacement, Point, pt};
-use coppercraft_model::pcb::{Board, Component, Footprint, Item, Kind, Layer, Text, TextBox};
+use coppercraft_model::pcb::{Board, Component, Footprint, Item, Kind, Layer, Text, TextBox, TextFont};
 use coppercraft_model::{Id, Origin, Param, Project};
 use std::collections::BTreeMap;
 
@@ -161,6 +161,26 @@ fn text_that_wraps_in_altium_is_said() {
     wrong.extend((4..9).map(|k| boxed(k, Layer::BottomOverlay, &format!("Again {}", k / 2), 0.5)));
     let w = said("many", wrong);
     assert!(w[0].contains("8 texts") && w[0].contains("\"Again 2\" on Bottom Silkscreen (2 times)") && w[0].contains("on Top Silkscreen and 1 more. Check"), "{}", w[0]);
+}
+
+/// A TrueType text made here is written where Altium keeps it, and comes back on its baseline.
+#[test]
+fn a_true_type_text_made_here_comes_back_where_it_was() {
+    let at = pt(1_000_000, 0);
+    let font = TextFont::TrueType { family: "Liberation Sans".into(), bold: false, italic: false };
+    let text = Text { layer: Layer::TopOverlay, at, text: "NOTE".into(), height: 1_500_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font, text_box: None, on_baseline: false };
+    let p = project(vec![], vec![Item { id: Id(1), origin: None, net: None, kind: Kind::Text(text.clone()) }]);
+    let (doc, back) = there_and_back("ttf-baseline", &p);
+    let want = coppercraft_shapes::font::ink_baseline(&text);
+    let rec = &doc.texts()[0];
+    let got = pt(i64::from(rec.x()) * 254 / 100, i64::from(rec.y()) * 254 / 100);
+    assert!((got.x - want.x).abs() <= 3 && (got.y - want.y).abs() <= 3, "written at {got:?}, not {want:?}");
+    let came = back.boards[0].items.iter().find_map(|i| match &i.kind { Kind::Text(t) => Some(t.clone()), _ => None }).expect("the text came back");
+    assert!(came.on_baseline, "{came:?}");
+    let points = |t: &Text| -> Vec<Point> { coppercraft_shapes::font::board_outline(t).into_iter().flat_map(|p| p.outline).collect() };
+    let (a, b) = (points(&text), points(&came));
+    assert_eq!(a.len(), b.len());
+    assert!(a.iter().zip(&b).all(|(p, q)| (p.x - q.x).abs() <= 3 && (p.y - q.y).abs() <= 3), "the outlines moved");
 }
 
 /// Boards from the corpus have the same texts in a new file.

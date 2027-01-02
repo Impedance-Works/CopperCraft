@@ -32,12 +32,53 @@ pub fn board_text(t: &coppercraft_model::pcb::Text) -> Vec<(Point, Point)> {
     segs.into_iter().map(|(a, b)| (at(a), at(b))).collect()
 }
 
+/// Whether a text would read upside down from the side it faces, and is turned half round.
+fn upside_down(t: &coppercraft_model::pcb::Text) -> bool {
+    let dir = pt(if t.mirror { -1_000_000 } else { 1_000_000 }, 0).rotated(t.angle);
+    let x = if t.mirror { -dir.x } else { dir.x };
+    let a = (dir.y as f64).atan2(x as f64).to_degrees().rem_euclid(360.0).round();
+    a > 90.0 && a <= 270.0
+}
+
+/// The offset from a TrueType text's cell corner to where its ink starts on its baseline, before
+/// rotation: its first letter's ink edge, turned half round when the text is.
+fn baseline_offset(t: &coppercraft_model::pcb::Text) -> Option<Point> {
+    let coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } = &t.font else {
+        return None;
+    };
+    let ink = crate::ttf::ink_start(&t.text, family, *bold, *italic, t.height, t.wide(), t.mirror);
+    Some(if upside_down(t) {
+        crate::ttf::bounds_sized(&t.text, family, *bold, *italic, t.height, t.wide(), t.mirror).map_or(ink, |r| r.min + r.max - ink)
+    } else {
+        ink
+    })
+}
+
 /// The lower left corner of a TrueType text's font cell (the lower right when mirrored), where
 /// its outlines are set from: its `at`, unless that is where its ink starts on the baseline.
 pub fn cell_corner(t: &coppercraft_model::pcb::Text) -> Point {
-    match &t.font {
-        coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } if t.on_baseline => t.at - crate::ttf::ink_start(&t.text, family, *bold, *italic, t.height, t.wide(), t.mirror).rotated(t.angle),
+    match baseline_offset(t) {
+        Some(offset) if t.on_baseline => t.at - offset.rotated(t.angle),
         _ => t.at,
+    }
+}
+
+/// Where the ink of a TrueType text starts on its baseline in board coordinates, whether `at` is
+/// its cell corner or already on its baseline. Other text returns `at`.
+pub fn ink_baseline(t: &coppercraft_model::pcb::Text) -> Point {
+    match baseline_offset(t) {
+        Some(offset) if !t.on_baseline => t.at + offset.rotated(t.angle),
+        _ => t.at,
+    }
+}
+
+/// Where an unboxed TrueType text's ink starts on its baseline, which is what Altium stores as a
+/// text's position: `at` when it is on its baseline or the text is boxed or stroke.
+pub fn altium_anchor(t: &coppercraft_model::pcb::Text) -> Point {
+    if t.text_box.is_none() {
+        ink_baseline(t)
+    } else {
+        t.at
     }
 }
 
@@ -60,10 +101,7 @@ pub fn board_outline(t: &coppercraft_model::pcb::Text) -> Vec<coppercraft_geom::
 /// When the text would read upside down from the side it faces: twice its middle (local
 /// coordinates of `pts`), to turn it 180 degrees about.
 fn upright(t: &coppercraft_model::pcb::Text, pts: impl Iterator<Item = Point>) -> Option<Point> {
-    let dir = pt(if t.mirror { -1_000_000 } else { 1_000_000 }, 0).rotated(t.angle);
-    let x = if t.mirror { -dir.x } else { dir.x };
-    let a = (dir.y as f64).atan2(x as f64).to_degrees().rem_euclid(360.0).round();
-    (a > 90.0 && a <= 270.0).then(|| {
+    upside_down(t).then(|| {
         let r: coppercraft_geom::Rect = pts.collect();
         r.min + r.max
     })

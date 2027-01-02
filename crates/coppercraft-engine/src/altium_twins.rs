@@ -120,17 +120,39 @@ pub fn find(ours: &Project, base: &Project, theirs: &Project, ids: &mut HashMap<
 /// The same but for what a trip through Altium's files changes: lengths move by a nanometre or two,
 /// also a coordinate at 0 when its part is turned, where any other small number is a count or a
 /// flag; and text in the plain stroke font comes back in it with Altium's spacing.
+fn cell_text(v: &Value) -> Option<Value> {
+    let map = v.as_object()?;
+    let tagged = map.get("type").is_some_and(|t| t == "text");
+    let plain = map.contains_key("text") && map.contains_key("at") && map.contains_key("height") && map.contains_key("stroke");
+    if !tagged && !plain {
+        return None;
+    }
+    let mut fields = map.clone();
+    fields.remove("type");
+    let mut text: pcb::Text = serde_json::from_value(Value::Object(fields)).ok()?;
+    text.at = coppercraft_shapes::font::cell_corner(&text);
+    text.on_baseline = false;
+    serde_json::to_value(&text).ok()
+}
+
 pub(crate) fn near(a: &Value, b: &Value) -> bool {
     match (a, b) {
-        (Value::Object(x), Value::Object(y)) => x.keys().chain(y.keys()).all(|k| {
-            let (v, w) = (x.get(k).unwrap_or(&Value::Null), y.get(k).unwrap_or(&Value::Null));
-            let same = match k.as_str() {
-                "id" | "net" | "model" => v == w,
-                "x" | "y" => near(v, w) || v.as_i64().zip(w.as_i64()).is_some_and(|(v, w)| v.abs_diff(w) <= 3),
-                _ => near(v, w),
+        (Value::Object(x), Value::Object(y)) => {
+            let (ca, cb) = (cell_text(a), cell_text(b));
+            let (x, y) = match (&ca, &cb) {
+                (Some(Value::Object(cx)), Some(Value::Object(cy))) => (cx, cy),
+                _ => (x, y),
             };
-            same || k == "font" && [v, w].iter().all(|f| f.is_null() || f["kind"] == "stroke_altium")
-        }),
+            x.keys().chain(y.keys()).all(|k| {
+                let (v, w) = (x.get(k).unwrap_or(&Value::Null), y.get(k).unwrap_or(&Value::Null));
+                let same = match k.as_str() {
+                    "id" | "net" | "model" => v == w,
+                    "x" | "y" => near(v, w) || v.as_i64().zip(w.as_i64()).is_some_and(|(v, w)| v.abs_diff(w) <= 3),
+                    _ => near(v, w),
+                };
+                same || k == "font" && [v, w].iter().all(|f| f.is_null() || f["kind"] == "stroke_altium")
+            })
+        }
         (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(v, w)| near(v, w)),
         (Value::Number(v), Value::Number(w)) => match (v.as_i64(), w.as_i64()) {
             (Some(v), Some(w)) => v == w || v.abs().min(w.abs()) > 1000 && v.abs_diff(w) <= 3,
@@ -794,4 +816,20 @@ fn settled(base: &Project, ours: &Project, theirs: &Project, lock: bool) -> (Pro
         *t = new.into();
     }
     (base, theirs, differ)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use coppercraft_model::geom::{mm, pt};
+    use coppercraft_model::pcb::{Item, Layer, Text, TextFont};
+
+    #[test]
+    fn a_text_on_its_baseline_is_the_same_as_one_on_the_cell_corner() {
+        let font = TextFont::TrueType { family: "Liberation Sans".into(), bold: false, italic: false };
+        let a = Text { layer: Layer::TopOverlay, at: pt(mm(1.0), 0), text: "NOTE".into(), height: mm(1.5), width: None, stroke: mm(0.15), angle: 0.0, mirror: false, font, text_box: None, on_baseline: false };
+        let b = Text { at: coppercraft_shapes::font::altium_anchor(&a), on_baseline: true, ..a.clone() };
+        let item = |text: Text| Item { id: coppercraft_model::Id(1), origin: None, net: None, kind: pcb::Kind::Text(text) };
+        assert!(near(&json(&item(a)), &json(&item(b))));
+    }
 }
