@@ -158,8 +158,14 @@ pub fn footprint_box(c: &pcb::Component) -> Rect {
     r
 }
 
-/// The corners of a board text's box. Outline fonts are taken as one text height a character.
+/// The corners of a board text's box. Outline fonts use their ink.
 fn text_corners(t: &pcb::Text) -> [Point; 4] {
+    if !t.font.is_stroke() {
+        let r: Rect = coppercraft_shapes::font::board_outline(t).iter().flat_map(|p| p.outline.iter().copied()).collect();
+        if !r.is_empty() {
+            return [r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)];
+        }
+    }
     let wide = if t.font.is_stroke() { coppercraft_model::stroke_font::width_spaced(&t.text, t.wide(), t.font.altium_spacing()) as f64 } else { t.wide() as f64 * t.text.chars().count() as f64 };
     let len = wide * if t.mirror { -1.0 } else { 1.0 };
     let (s, c) = t.angle.to_radians().sin_cos();
@@ -378,6 +384,17 @@ mod tests {
         let strokes = coppercraft_shapes::font::board_text(&text);
         assert!(!strokes.is_empty());
         assert!(strokes.into_iter().flat_map(|(a, b)| [a, b]).all(|p| extent.contains(p)), "{extent:?} must hold the free text");
+    }
+
+    #[test]
+    fn board_extent_holds_a_baseline_true_type_text() {
+        let font = pcb::TextFont::TrueType { family: "Liberation Sans".into(), bold: false, italic: false };
+        let text = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "g".into(), height: 10_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font, text_box: None, on_baseline: true };
+        let item = pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind: pcb::Kind::Text(text.clone()) };
+        let board = pcb::Board { items: vec![item].into_iter().map(Into::into).collect(), ..Default::default() };
+        let extent = board_extent(&board);
+        let ink: Rect = coppercraft_shapes::font::board_outline(&text).iter().flat_map(|p| p.outline.iter().copied()).collect();
+        assert!(extent.min.x <= ink.min.x && extent.max.x >= ink.max.x && extent.min.y <= ink.min.y && extent.max.y >= ink.max.y, "{extent:?} must hold {ink:?}");
     }
 
     #[test]
