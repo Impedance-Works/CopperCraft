@@ -221,6 +221,18 @@ fn scopes_see_text_words_as_the_object_name() {
     assert!(!says("Name = 'REV B'"));
 }
 
+#[test]
+fn scopes_see_the_names_of_non_copper_layers() {
+    let b = Board::default();
+    let nets = Nets::of(&b);
+    let copper = Copper(FOUR.to_vec());
+    for (layer, q) in [(Layer::KeepOut, "OnLayer('Keep-Out Layer')"), (Layer::TopSolder, "OnLayer('Top Solder')"), (Layer::Mechanical(1), "OnLayer('Mechanical 1')")] {
+        let it = item(1, Kind::Track { layer, a: Point::ZERO, b: pt(1_000_000, 0), width: 100_000 });
+        let m = coppercraft_model::rules::Query::parse(q).unwrap().matches(&Info::item(&b, &nets, &copper, &it, None));
+        assert!(m, "{q}");
+    }
+}
+
 /// Each piece `each_piece` gives on the layers `want` picks, as its object, layer, role, width (of
 /// a line, or a pad's in x) and whether it is bare.
 fn pieces(b: &Board, want: impl Fn(usize) -> bool) -> Vec<(Option<usize>, usize, usize, Role, i64, bool)> {
