@@ -1583,6 +1583,29 @@ pub(super) mod tests {
         assert!(s.tune_suggest.kept.is_empty() && s.tune_suggest.suggestions.is_empty());
     }
 
+    /// Tab is the preview's each time: it must not also move the keyboard into a field of
+    /// Properties, where the next Tab would pause the tool.
+    #[test]
+    fn tab_pressed_again_and_again_stays_with_the_preview() {
+        let ctx = egui::Context::default();
+        let mut s = intra_shell(&ctx);
+        s.tune_tool("pcb.route.interactive_skew_tuning");
+        s.tune_suggest_opt_in(true);
+        for n in 1..=4 {
+            properties_frame(&ctx, &mut s, vec![]);
+            let ev = |pressed| Event::Key { key: UiKey::Tab, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+            let mut events = vec![ev(true), ev(false)];
+            s.pcb_tab_events(&ctx, &mut events);
+            super::super::popout::fake::pass(&ctx, events, |ui| {
+                s.handle_keys(ui.ctx());
+                s.properties(ui);
+            });
+            assert!(!s.opts.paused, "Tab {n} paused the tool");
+            assert_eq!(ctx.memory(|m| m.focused()), None, "Tab {n} moved the keyboard to a field");
+            assert!(s.selected_tuning_suggestion().is_some(), "Tab {n} picked nothing");
+        }
+    }
+
     #[test]
     fn an_edit_drops_the_running_search_and_the_next_waits_for_a_still_board() {
         let ctx = egui::Context::default();
