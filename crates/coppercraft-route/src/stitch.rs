@@ -127,29 +127,22 @@ impl Spot {
     }
 }
 
-fn copper_count(board: &Board) -> usize {
-    board.stack.copper_count().max(2)
-}
-
 /// A footprint layer as seen on the board, as copper positions (top is 0).
-fn positions(l: Layer, mirror: bool, n: usize) -> Vec<usize> {
+fn positions(l: Layer, mirror: bool, copper: &[Layer]) -> Vec<usize> {
+    let n = copper.len();
     match l {
         Layer::MultiLayer => (0..n).collect(),
-        Layer::Copper(i) | Layer::Plane(i) => {
-            let i = (i as usize).min(n - 1);
-            vec![if mirror { n - 1 - i } else { i }]
-        }
+        Layer::Copper(_) | Layer::Plane(_) => position(copper, l).map(|p| if mirror { n - 1 - p } else { p }).into_iter().collect(),
         _ => vec![],
     }
 }
 
 /// The pads and vias of `board`. `copper` is its copper layers, top to bottom.
 fn spots(board: &Board, copper: &[Layer], on: impl Fn(NetId) -> bool) -> Vec<Spot> {
-    let n = copper_count(board);
     let mut out = vec![];
     let mut pad = |p: &pcb::Pad, net: Option<NetId>, pl: Option<coppercraft_geom::Placement>, owner: Id| {
         let Some(net) = p.net.or(net).filter(|n| on(*n)) else { return };
-        let layers = positions(p.layer, pl.is_some_and(|x| x.mirror), n);
+        let layers = positions(p.layer, pl.is_some_and(|x| x.mirror), copper);
         if layers.is_empty() {
             return;
         }
@@ -595,6 +588,17 @@ mod tests {
         let mut own = board.clone();
         own.items[1].net = Some(NetId(0));
         assert!(stitching_vias(&own, Some(NetId(0))).is_empty());
+    }
+
+    #[test]
+    fn pad_layers_map_to_stack_positions_and_mirror() {
+        let copper = [Layer::Copper(0), Layer::Plane(0), Layer::Plane(1), Layer::Copper(1)];
+        assert_eq!(positions(Layer::Copper(1), false, &copper), vec![3]);
+        assert_eq!(positions(Layer::Plane(0), false, &copper), vec![1]);
+        assert_eq!(positions(Layer::Copper(1), true, &copper), vec![0]);
+        assert_eq!(positions(Layer::Plane(1), true, &copper), vec![1]);
+        assert_eq!(positions(Layer::MultiLayer, false, &copper), vec![0, 1, 2, 3]);
+        assert!(positions(Layer::KeepOut, false, &copper).is_empty());
     }
 
     #[test]
