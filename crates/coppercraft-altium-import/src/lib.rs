@@ -85,8 +85,9 @@ pub struct Imported {
     pub warnings: Vec<String>,
     /// Things worth knowing about the import that need no action.
     pub info: Vec<String>,
-    /// Boards an older import read otherwise in a way the project does not show: the file, and why.
-    misplaced: Vec<(String, String)>,
+    /// Boards an older import read otherwise in a way the project does not show: the file, the
+    /// revision from which it is read as here, and why.
+    misplaced: Vec<(String, u32, String)>,
     /// The graphics of each sheet's template: the file, and which of its objects they are.
     templates: Vec<(String, BTreeSet<u32>)>,
     /// Sheets no object of which an export can delete.
@@ -99,8 +100,8 @@ impl Imported {
     /// Why this import, made now, cannot be compared with `ours`, an older one of the same files,
     /// as far as only the files tell. [`board_read_otherwise`] has the rest.
     pub fn read_otherwise(&self, ours: &Project) -> Option<String> {
-        let older = |file: &str| ours.boards.iter().any(|b| b.imported < pcb::PADS_REV && base_name(&b.file).eq_ignore_ascii_case(base_name(file)));
-        self.misplaced.iter().find(|(file, _)| older(file)).map(|(_, why)| why.clone())
+        let older = |file: &str, rev: u32| ours.boards.iter().any(|b| b.imported < rev && base_name(&b.file).eq_ignore_ascii_case(base_name(file)));
+        self.misplaced.iter().find(|(file, rev, _)| older(file, *rev)).map(|(.., why)| why.clone())
     }
 
     /// Whether an export over these files leaves the object at `o` there, with a warning, when it is
@@ -171,7 +172,8 @@ pub fn board_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
         pcb::PADS_REV => removed_pads(fresh).or_else(|| boxed_text(fresh)),
         // A comparison gives the pours, tracks and teardrops of an older import what was not read,
         // and it the tuning patterns, dimensions, part parameters and shape based copper. 19 to 21
-        // are other branches.
+        // and 24 are other branches. [`Imported::read_otherwise`] says the rest of CHANNEL_REV, as
+        // only an import can tell.
         pcb::ISLANDS_REV | pcb::OWN_REV | TUNING_REV => None,
         pcb::DIMENSION_REV..=pcb::TEARDROP_REV => None,
         _ => Some(OTHERWISE.into()),
@@ -359,7 +361,7 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
                 out.info.push(format!("{name}: {n} internal plane{what}{} filled from the plane rules (Altium stores no fill for planes)", if n == 1 { " was" } else { "s were" }));
             }
             out.alone.push((name.clone(), writeback::without_copy(&doc, &b)));
-            out.misplaced.extend(pcb::misplaced(&doc, &b).map(|why| (name.clone(), why)));
+            out.misplaced.extend(pcb::misplaced(&doc, &b).map(|why| (name.clone(), pcb::PADS_REV, why)));
             out.project.boards.push(b.into());
             spent[3] += m.elapsed();
         }
@@ -380,7 +382,13 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
     let part_of_it = coppercraft_connect::top::only(std::borrow::Cow::Borrowed(&sheets));
     let unsure: Vec<String> = out.project.boards.iter_mut().flat_map(|b| params_from_schematic(&part_of_it.sheets, b)).collect();
     // Each board part says which schematic part it is, as Update PCB would have it.
-    out.project.boards.iter_mut().for_each(|b| coppercraft_connect::channels::key_board_by_path(&sheets, &symbols, &design, b));
+    for b in &mut out.project.boards {
+        coppercraft_connect::channels::key_board_by_path(&sheets, &symbols, &design, b);
+        if coppercraft_connect::channels::name_board(&design, b) {
+            let why = format!("this design was imported by an older CopperCraft, which gave parts of repeated sheets on {} the name they have on the sheet, not their channel's; import it again", b.name);
+            out.misplaced.push((b.file.clone(), pcb::CHANNEL_REV, why));
+        }
+    }
     out.warnings.extend(other_channel_names(&design, &out.project.boards));
     // The words of a text come from the whole project.
     out.warnings.extend((0..out.project.boards.len()).filter_map(|i| wrapped::warning(&out.project, i)));
