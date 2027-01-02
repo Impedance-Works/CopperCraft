@@ -23,7 +23,7 @@ pub fn text_lines(t: &coppercraft_model::pcb::Text) -> Vec<(String, Point)> {
     };
     let mut lines = coppercraft_model::sch::wrap_by(t.text.trim(), b.width * 11 / 10, measure);
     if lines.len() == 1 {
-        lines[0] = t.text.clone();
+        lines[0] = t.text.trim_matches(['\r', '\n']).to_string();
     }
     let step = line_step(t);
     let n = lines.len();
@@ -365,6 +365,9 @@ mod tests {
         assert_eq!(l.len(), 1);
         assert_eq!(l[0].1.x, 150_000);
         near(l[0].1, 0.50, one.height, "6.8mil");
+
+        let typed = boxed("6.8mil\r\n", 1_000_001, 150_000, 5_298_382, 1_999_480, 2);
+        assert_eq!(texts(&typed), l, "a line break at the end is not drawn");
 
         let gnd = boxed("GND", 800_001, 200_000, 2_532_644, 1_199_741, 5);
         let l = texts(&gnd);
