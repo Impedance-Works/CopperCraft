@@ -200,8 +200,14 @@ mod tests {
     #[test]
     fn what_git_started_is_stopped_with_it() {
         let mark = std::env::temp_dir().join(format!("coppercraft-git-late-{}", std::process::id()));
-        let alias = format!("alias.wait=!sh -c 'for i in $(seq 200); do echo $i >> \"{}\"; sleep 0.05; done & wait'", mark.display());
-        assert!(too_long(&git_within(None, &["-c", &alias, "wait"], &[], Duration::from_secs(2)).unwrap_err()));
+        let alias = format!("alias.wait=!sh -c 'for i in $(seq 2000); do echo $i >> \"{}\"; sleep 0.05; done & wait'", mark.display());
+        // A busy computer can take longer than the first limit to start it at all.
+        for limit in [2, 8, 32] {
+            assert!(too_long(&git_within(None, &["-c", &alias, "wait"], &[], Duration::from_secs(limit)).unwrap_err()));
+            if mark.exists() {
+                break;
+            }
+        }
         let written = || std::fs::metadata(&mark).unwrap().len();
         let before = written();
         std::thread::sleep(Duration::from_millis(500));

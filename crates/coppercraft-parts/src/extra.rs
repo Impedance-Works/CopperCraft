@@ -2,7 +2,7 @@
 //! Dimensions come from the manufacturers' drawings as far as the footprint generators know them,
 //! and were compared with KiCad's stock footprints; none of these parts is marked verified.
 
-use super::generate::{Items, Side, ic_symbol, label, line, part, pin1_marker};
+use super::generate::{Items, label, line, part, pin1_marker};
 use super::{LINE, Part, mms, smd, two_pin_symbol};
 use coppercraft_model::Param;
 use coppercraft_model::sch::{Shape, Symbol};
@@ -57,15 +57,12 @@ pub fn jst_sh(pins: usize) -> Option<Part> {
         it.add(smd("M1", mms(s * (half + 1.3), -1.875), mms(1.2, 1.8)));
     }
     it.line((-(half + 2.1), -3.2), (half + 2.1, -3.2));
-    let names: Vec<String> = (1..=pins).map(|i| i.to_string()).collect();
-    let mut list: Vec<(&str, &str, Side)> = names.iter().map(|s| (s.as_str(), s.as_str(), Side::Left)).collect();
-    list.push(("MP", "M1", Side::Bottom));
     let mut p = part(
-        &format!("JST-SH-{pins}"),
+        &format!("JST-SH-{pins}-SIDE"),
         "J",
         &format!("JST SH, {pins} pins, 1.0 mm pitch, SMD side entry, SM{pins:02}B-SRSS-TB (M1 are the mounting tabs)"),
         "",
-        ic_symbol(&list),
+        crate::connectors::wire_header(pins, true),
         it.finish(&format!("JST_SH_SM{pins:02}B-SRSS-TB_1x{pins:02}-1MP_P1.00mm_Horizontal"), ""),
     );
     p.mpn = format!("SM{pins:02}B-SRSS-TB");
@@ -107,5 +104,6 @@ pub fn all() -> Vec<Part> {
     let mut v = vec![lm358(), hc49_smd(), lm75ad()];
     v.extend((2..=6).filter_map(jst_sh));
     v.extend(super::more::all());
+    v.extend(super::sockets::all());
     v
 }

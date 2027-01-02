@@ -281,7 +281,7 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, lib_ref
     let dims = dimensions::take(&mut nb, &doc, file, report);
     // Compared before a plane becomes a signal layer, which its pours were not poured on.
     let known = Known { stale: coppercraft_pour::stale(b).into_iter().collect(), negative: true, ..Known::forget(&mut nb) };
-    write_board(&nb, &known, &[], None, &mut doc, file, report);
+    write_board(&nb, &known, Default::default(), None, &mut doc, file, report);
     dimensions::add(dims, &mut doc, report);
     planes.finish(&mut doc, &known, file, report);
     if let Some(r) = doc.board_records_mut().first_mut() {
