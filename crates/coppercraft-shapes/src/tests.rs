@@ -109,6 +109,15 @@ fn a_blind_via_in_a_bottom_part_starts_at_the_bottom() {
 }
 
 #[test]
+fn boxed_footprint_text_fills_special_strings_among_words() {
+    let c = bottom_part(vec![]);
+    let text = |text_box| Text { layer: Layer::TopOverlay, at: Point::ZERO, text: "REV .Designator".into(), height: 1_000_000, width: None, stroke: 100_000, angle: 0.0, mirror: false, font: Default::default(), text_box };
+    let place = Place::of(&c);
+    assert_eq!(place.words(&text(Some(TextBox { width: 10_000_000, height: 2_000_000, justify: 1 }))).text, "REV U1");
+    assert_eq!(place.words(&text(None)).text, "REV .Designator");
+}
+
+#[test]
 fn a_blind_via_row_still_says_plated_with_its_layers() {
     let b = board(FOUR[2], vec![item(1, via(FOUR[0], FOUR[1]))]);
     let rows = crate::table::drill_rows(&drills(&b));

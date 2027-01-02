@@ -47,10 +47,10 @@ impl<'a> Place<'a> {
         Polygon { outline: self.ring(&g.outline), holes: g.holes.iter().map(|h| self.ring(h)).collect() }
     }
 
-    /// The text with a part's special strings as their values ([`coppercraft_model::part_text::special`]),
-    /// still in its own coordinates.
+    /// The text with a part's special strings as their values
+    /// ([`coppercraft_model::part_text::special_boxed`]), still in its own coordinates.
     pub fn words(&self, t: &Text) -> Text {
-        Text { text: self.1.map_or_else(|| t.text.clone(), |c| coppercraft_model::part_text::special(c, &t.text)), ..t.clone() }
+        Text { text: self.1.map_or_else(|| t.text.clone(), |c| coppercraft_model::part_text::special_boxed(c, &t.text, t.text_box.is_some())), ..t.clone() }
     }
 
     /// The words of the text as they land, still on its own layer (see [`crate::font::placed_text`]).
