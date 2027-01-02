@@ -44,22 +44,27 @@ impl Cover {
         let order = paint_order(layers, look.active.unwrap_or(Layer::MultiLayer));
         let flip = b.flip();
         let mut solid = vec![];
-        let mut take = |k: &Kind| {
+        let mut take = |k: &Kind, id: Option<u64>| {
             let copper = matches!(layer_of(k), Layer::Copper(_) | Layer::Plane(_)) || matches!(k, Kind::Pad(_) | Kind::Via(_));
-            if copper && (look.drawn)(k) && paints(k, q) && opaque(k, look) {
+            // The cheap looks first.
+            let painted = || match (k, id) {
+                (Kind::Pour(p), Some(id)) => look.cache.poured_at(id, p, q),
+                _ => paints(k, q),
+            };
+            if copper && (look.drawn)(k) && opaque(k, look) && painted() {
                 solid.push(k.clone());
             }
         };
         let near = |n: usize| look.cache.near(n, q, 0);
-        b.items.iter().enumerate().filter(|(n, _)| near(*n)).for_each(|(_, i)| take(&pads.see(&i.kind)));
-        for c in &b.components {
+        b.items.iter().enumerate().filter(|(n, _)| near(*n)).for_each(|(_, i)| take(&pads.see(&i.kind), Some(i.id.0)));
+        for c in b.components.iter().filter(|c| look.cache.part_by(c, q, 0)) {
             let own = c.placement.xf().unapply(q);
             // A cheap look in the footprint's own frame, with room for its rounding.
             let close = |i: &&pcb::Item| match &i.kind {
                 Kind::Fill { .. } | Kind::Region { .. } | Kind::Pour(_) => true,
                 k => pick::on_copper(k, own, 10),
             };
-            c.footprint.items.iter().filter(close).for_each(|i| take(&pads.see(&seen_kind(c, &i.kind, flip, false))));
+            c.footprint.items.iter().filter(close).for_each(|i| take(&pads.see(&seen_kind(c, &i.kind, flip, false)), None));
         }
         Self { order, solid }
     }

@@ -26,6 +26,9 @@ pub struct BoardPickCache {
     /// The id of each board item, in the same order: [`BoardPickCache::item`] reads this short list
     /// and not every object of the board.
     ids: Vec<u64>,
+    /// The boxes of each board pour's fill and of its holes: a plane has thousands of holes, and a
+    /// click looks closely only at the ones it is by.
+    pours: HashMap<u64, Vec<(Rect, Vec<Rect>)>>,
 }
 
 struct Part {
@@ -34,6 +37,8 @@ struct Part {
     body: Outline,
     /// Its placed texts (designator, comment and others) by footprint item id.
     texts: Vec<(u64, Outline)>,
+    /// The box outside which none of its primitives is hit, as [`reach`] tells for each.
+    reach: Rect,
 }
 
 #[derive(Debug, PartialEq)]
@@ -61,7 +66,19 @@ impl Part {
         let deep = c.footprint.items.iter().filter(|i| matches!(&i.kind, Kind::Pad(p) if p.bottom.is_some() || p.mid.is_some()));
         let deep = deep.flat_map(|i| [PadSide::Mid, PadSide::Bottom].map(|s| s.see(&i.kind).into_owned())).filter_map(|k| shape::item_rings(&placed_kind(c, &k, flip, false), 0)).flatten();
         let rings: Vec<_> = shape::component_rings(c, 0).into_iter().chain(deep).collect();
-        Part { of: c.clone(), body: Outline::new(shape::hull(&rings)), texts: texts.collect() }
+        let reach = c.footprint.items.iter().fold(Rect::EMPTY, |r, i| {
+            let k = placed_kind(c, &i.kind, flip, false);
+            // A turned pad counts as its whole box to [`on_copper`], which reaches past its outline.
+            let turned = if let Kind::Pad(p) = &k {
+                let sizes = [Some(p.size), p.mid.map(|m| m.1), p.bottom.map(|b| b.1)];
+                let half = sizes.into_iter().flatten().map(|s| (s.x as f64).hypot(s.y as f64) as Coord / 2 + 1).max().unwrap_or(0);
+                Rect::new(p.at, p.at).inflate(half)
+            } else {
+                Rect::EMPTY
+            };
+            r.union(reach(&k)).union(turned)
+        });
+        Part { of: c.clone(), body: Outline::new(shape::hull(&rings)), texts: texts.collect(), reach }
     }
 }
 
@@ -79,6 +96,8 @@ impl BoardPickCache {
         self.text = b.items.iter().filter_map(|i| if let Kind::Text(t) = &i.kind { Some((i.id.0, Outline::new(text_ring(t)))) } else { None }).collect();
         self.boxes = b.items.iter().map(|i| self.text.get(&i.id.0).map_or_else(|| reach(&i.kind), |t| t.bounds)).collect();
         self.ids = b.items.iter().map(|i| i.id.0).collect();
+        let bounds = |ring: &Vec<Point>| ring.iter().copied().collect::<Rect>();
+        self.pours = b.items.iter().filter_map(|i| if let Kind::Pour(p) = &i.kind { Some((i.id.0, p.fill.iter().map(|f| (bounds(&f.outline), f.holes.iter().map(bounds).collect())).collect())) } else { None }).collect();
         // Outlining a part takes long, so only the parts that changed are outlined again.
         let made = (b.flip(), key.2);
         let mut old = std::mem::take(&mut self.parts);
@@ -89,6 +108,18 @@ impl BoardPickCache {
             let kept = old.remove(&c.id.0).filter(|p| Shared::same(&p.of, c));
             (c.id.0, kept.unwrap_or_else(|| Part::new(c, made.0, made.1)))
         }).collect();
+    }
+
+    /// Whether a primitive of part `c` can be within `tol` of `q`.
+    pub(super) fn part_by(&self, c: &Component, q: Point, tol: Coord) -> bool {
+        // Twice `tol`: a pad's box inflated by it reaches that far at its corners.
+        self.parts.get(&c.id.0).is_none_or(|p| !p.reach.is_empty() && p.reach.inflate(2 * tol + 10).contains(q))
+    }
+
+    /// Whether the fill of board pour `id` covers `q`.
+    pub(super) fn poured_at(&self, id: u64, p: &coppercraft_model::pcb::Pour, q: Point) -> bool {
+        let Some(boxes) = self.pours.get(&id) else { return false };
+        p.fill.iter().zip(boxes).any(|(f, (all, holes))| all.contains(q) && shape::contains(&f.outline, q) && !f.holes.iter().zip(holes).any(|(h, r)| r.contains(q) && shape::contains(h, q)))
     }
 
     /// Board item `id` of `b`, the board this was last updated from.
@@ -216,7 +247,7 @@ impl BoardPickCache {
             _ => None,
         };
         let flip = b.flip();
-        let placed = b.components.iter().rev().flat_map(move |c| {
+        let placed = b.components.iter().rev().filter(move |c| self.part_by(c, q, tol)).flat_map(move |c| {
             let own = c.placement.xf().unapply(q);
             // A little more than `tol` for the rounding of `own`.
             c.footprint.items.iter().rev().filter(move |i| on_copper(&i.kind, own, tol + 10)).filter_map(move |i| {
