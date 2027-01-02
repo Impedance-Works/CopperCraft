@@ -334,7 +334,11 @@ impl Side<'_> {
             } else {
                 tries.step = stepped(&paths);
                 // Side by side they have to keep further apart than elsewhere.
-                let more = lane.least - lane.ix.world.clearance(lane.infos[0], lane.infos[1]);
+                let more = (lane.least - lane.ix.world.clearance(lane.infos[0], lane.infos[1])).max(0);
+                // Too near what is laid already: the same way again would be too.
+                if more == 0 {
+                    return Err(false);
+                }
                 let wide = find(more)?;
                 far = (0..2).any(|i| length(&wide[i]) > length(&paths[i]) + 2.0 * more as f64);
                 wide

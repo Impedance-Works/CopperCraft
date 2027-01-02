@@ -199,3 +199,41 @@ fn a_pair_nearer_than_its_rule_already_is_pushed_if_it_comes_no_nearer() {
     assert_eq!(breaks(&done).len(), breaks(&b).len(), "{:?}", breaks(&done));
     assert!(gaps(&done).iter().all(|m| ["0.175", "0.176"].iter().any(|g| m.contains(g))), "{:?}", gaps(&done));
 }
+
+#[test]
+fn a_pair_pushed_again_and_again_comes_no_nearer_each_time() {
+    let mut bad = vec![];
+    let gap = |b: &Board| {
+        let [pos, neg] = [0, 1].map(|n| pair_gap::of_items(b.items.iter().map(|i| &**i), NetId(n), Layer::Copper(0)));
+        pair_gap::smallest(&pos, &neg).unwrap()
+    };
+    // Less than what the rule check lets pass, and more.
+    let steps = [0.0009, 0.0503];
+    for (mode, slant, step) in [Mode::HugPush, Mode::Shove].into_iter().flat_map(|m| [false, true].into_iter().flat_map(move |s| steps.map(|by| (m, s, by)))) {
+        let what = format!("{mode:?}, slanted {slant}, {step} mm each");
+        // `along` the pair and `up` from it, level or at 45 degrees.
+        let at = |along: f64, up: f64| if slant { p(6.0 + (along - up) * 0.5f64.sqrt(), 3.0 + (along + up) * 0.5f64.sqrt()) } else { p(4.0 + along, 10.0 + up) };
+        let mut b = bare();
+        for (n, up) in [(0, 0.43), (1, 0.0)] {
+            add(&mut b, n, Kind::Track { layer: Layer::Copper(0), a: at(0.0, up), b: at(18.0, up), width: mm(0.254) });
+        }
+        round(&mut b, 4, at(5.0, -3.0));
+        let (first, mut now, mut pushes) = (gap(&b), 0.0, 0);
+        for k in 0..24_u32 {
+            let mut r = InteractiveRoute::start(&b, Start::Point(at(5.0, -3.0)), None, Options { mode, ..Default::default() }).unwrap();
+            for along in [8.0, 13.0] {
+                r.move_to(at(along, -0.40 + step * f64::from(k)));
+                r.fix();
+            }
+            let c = r.commit();
+            pushes += usize::from(!c.moved.is_empty());
+            c.apply(&mut b, &mut (90_000 + 1_000 * u64::from(k)..).map(Id));
+            // What pushed it is taken up again.
+            b.items.retain(|i| i.net != Some(NetId(4)) || matches!(i.kind, Kind::Pad(_)));
+            now = gap(&b);
+        }
+        println!("{what}: pushed {pushes} times, {first:.1} to {now:.1}");
+        bad.extend((first - now > 1_000.0 || pushes < 20).then(|| format!("{what}: pushed {pushes} times, {first:.1} to {now:.1}")));
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
