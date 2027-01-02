@@ -15,7 +15,7 @@ pub(super) fn with_openings(s: &Session, mut items: Vec<Sel>) -> Vec<Sel> {
     for (board, mut listed) in on {
         let Some(b) = s.project.boards.get(board) else { continue };
         let copper: Vec<_> = b.items.iter().filter(|i| listed.contains(&i.id.0)).collect();
-        for o in copper.into_iter().flat_map(|c| bare::openings(b, c)) {
+        for o in bare::openings_of(b, &copper) {
             if listed.insert(o.id.0) {
                 items.push(Sel::Board { board, id: o.id.0 });
             }

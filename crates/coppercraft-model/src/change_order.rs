@@ -78,7 +78,7 @@ impl ChangeOrder {
 /// The id and date of an order made now, after those in `orders`.
 pub fn now(orders: &[ChangeOrder]) -> (u64, String) {
     let now = jiff::Timestamp::now();
-    let id = (now.as_microsecond().max(0) as u64).max(orders.last().map_or(0, |o| o.id + 1));
+    let id = (now.as_microsecond().max(0) as u64).max(orders.last().map_or(0, |o| o.id.saturating_add(1)));
     (id, now.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%Y-%m-%dT%H:%M:%S%:z").to_string())
 }
 
@@ -239,5 +239,6 @@ mod tests {
         let (id, date) = now(&after);
         assert!(id > 20 && date.len() == 25, "{date}");
         assert_eq!(now(&[order(u64::MAX / 4, "")]).0, u64::MAX / 4 + 1);
+        assert_eq!(now(&[order(u64::MAX, "")]).0, u64::MAX);
     }
 }

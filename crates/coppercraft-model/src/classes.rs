@@ -31,10 +31,11 @@ impl Board {
                 continue;
             }
             let mut kept: Vec<String> = vec![];
+            let mut seen: HashSet<String> = HashSet::new();
             for m in class.pads.drain(..) {
                 let mut mapped: Vec<String> = renamed.iter().filter(|(old, _)| old.eq_ignore_ascii_case(&m)).map(|(_, new)| new.clone()).collect();
                 if mapped.is_empty() {
-                    if !kept.iter().any(|k| k.eq_ignore_ascii_case(&m)) {
+                    if seen.insert(m.to_ascii_lowercase()) {
                         kept.push(m);
                     }
                     continue;
@@ -45,7 +46,7 @@ impl Board {
                     mapped.insert(0, m);
                 }
                 for n in mapped {
-                    if !kept.iter().any(|k| k.eq_ignore_ascii_case(&n)) {
+                    if seen.insert(n.to_ascii_lowercase()) {
                         kept.push(n);
                     }
                 }
@@ -169,7 +170,7 @@ fn renames(before: Vec<(Id, String)>, now: Vec<(Id, String)>) -> HashMap<String,
     for (id, name) in before {
         let key = name.to_lowercase();
         let to = now.get(&id).cloned();
-        if !stayed.contains(&key) && (to.is_some() || !used.contains(&key)) {
+        if !stayed.contains(&key) && (to.is_some() || !used.contains(&key)) && (to.is_some() || !out.contains_key(&key)) {
             out.insert(key, to);
         }
     }
@@ -183,9 +184,11 @@ fn follow(members: &mut Vec<String>, to: impl Fn(&str) -> Option<Option<String>>
         return;
     }
     let mut kept: Vec<String> = vec![];
+    let mut seen: HashSet<String> = HashSet::new();
     for m in members.drain(..) {
-        let m = to(&m).unwrap_or(Some(m));
-        kept.extend(m.filter(|m| !kept.contains(m)));
+        if let Some(m) = to(&m).unwrap_or(Some(m)) && seen.insert(m.clone()) {
+            kept.push(m);
+        }
     }
     *members = kept;
 }

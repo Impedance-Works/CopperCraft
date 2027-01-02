@@ -133,7 +133,7 @@ impl Tuning {
     /// Whether its copper, by id in `items`, still runs from the start of what it replaced to the
     /// end of it, each lane on one net and layer.
     pub fn fits(&self, items: &HashMap<Id, &Item>) -> bool {
-        self.lanes.iter().all(|l| {
+        !self.lanes.is_empty() && self.lanes.iter().all(|l| {
             let (Some(first), Some(last)) = (l.base.first(), l.base.last()) else { return false };
             let (mut at, mut on) = (first.a, None);
             let whole = l.members.iter().all(|m| {
@@ -144,7 +144,7 @@ impl Tuning {
                 at = far;
                 joins && *on.get_or_insert((i.net, *layer)) == (i.net, *layer)
             });
-            whole && at.distance(last.b) <= JOIN
+            whole && on.is_some() && at.distance(last.b) <= JOIN
         })
     }
 
