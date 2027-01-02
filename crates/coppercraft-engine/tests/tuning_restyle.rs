@@ -53,12 +53,12 @@ fn another_style_gets_its_own_sizes_and_keeps_the_side_and_the_length() {
 #[test]
 fn a_style_with_no_room_keeps_the_old_bumps_and_says_how_much_is_missing() {
     let (mut s, id) = placed();
-    // Copper just beyond the sawtooth the whole way along, and close on the other side of the
-    // track but for a short gap: a trombone has room for short runs only.
+    // Copper just beyond the sawtooth, but for a short window with a little more height: a
+    // trombone of three short runs fits there, and no longer one anywhere.
     let up = if sides(&s, id).0 { 1.0 } else { -1.0 };
-    line(&mut s, "B", (0.5, up), (59.5, up));
-    line(&mut s, "C", (0.5, -0.55 * up), (16.0, -0.55 * up));
-    line(&mut s, "C", (18.4, -0.55 * up), (59.5, -0.55 * up));
+    line(&mut s, "B", (0.5, 0.9 * up), (28.0, 0.9 * up));
+    line(&mut s, "B", (28.0, 1.25 * up), (30.0, 1.25 * up));
+    line(&mut s, "B", (30.0, 0.9 * up), (59.5, 0.9 * up));
     let copper = board(&s).items.clone();
     let b = board(&s);
     s.selection = b.tuning(Id(id)).unwrap().lanes[0].members.iter().map(|m| Sel::Board { board: 0, id: m.0 }).collect();
@@ -121,4 +121,26 @@ fn a_trombone_put_by_hand_grows_as_high_as_its_target_needs() {
         assert!(got["difference"].as_i64().unwrap().abs() < 1_000, "pair {pair}: {got}");
         assert!(faults(&mut s).is_empty(), "{:?}", faults(&mut s));
     }
+}
+
+#[test]
+fn a_new_height_keeps_the_corner_radius_of_an_accordion() {
+    let mut s = session();
+    pad(&mut s, "a", "A", 0.0, 0.0);
+    pad(&mut s, "b", "A", 60.0, 0.0);
+    line(&mut s, "A", (0.0, 0.0), (60.0, 0.0));
+    let r = s.run("pcb.route.tune_length", json!({"net": "A", "target": "80mm", "from": ["5mm", 0], "to": ["30mm", 0], "clip": false, "amplitude": "1mm", "space": "0.6mm", "corners": "mitered_arcs", "miter": 50})).unwrap();
+    let id = r["tuned"][0]["patterns"][0].as_u64().unwrap();
+    let radii = |s: &Session| {
+        let mut all: Vec<i64> = board(s).items.iter().filter_map(|i| if let Kind::Arc { arc, .. } = i.kind { Some(arc.radius) } else { None }).collect();
+        all.sort_unstable();
+        (all[all.len() / 2], length(s))
+    };
+    let was = radii(&s);
+    s.run("pcb.tuning.set", json!({"id": id, "amplitude": "1.4mm", "keep_run": true})).unwrap();
+    let now = radii(&s);
+    assert_eq!(now.0, was.0, "the usual corner radius");
+    assert!(now.1 > was.1, "higher bumps are longer");
+    joined(board(&s), id);
+    assert!(faults(&mut s).is_empty(), "{:?}", faults(&mut s));
 }
