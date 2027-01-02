@@ -145,7 +145,7 @@ fn harness_fields(project: Option<&Project>, x: &sch::HarnessConnector, one: boo
         let signals = types_with(project).into_iter().find(|(n, _)| n.eq_ignore_ascii_case(&x.type_name)).map_or_else(Vec::new, |(_, s)| s);
         let same = coppercraft_connect::spelling::same;
         for (i, e) in x.entries.iter().enumerate() {
-            let mut choices: Vec<String> = signals.iter().filter(|s| !x.entries.iter().any(|o| same(&o.name, s))).cloned().collect();
+            let mut choices: Vec<String> = signals.iter().filter(|s| same(&e.name, s) || !x.entries.iter().any(|o| same(&o.name, s))).cloned().collect();
             if !choices.iter().any(|c| same(c, &e.name)) {
                 choices.push(e.name.clone());
             }
@@ -518,8 +518,8 @@ mod tests {
         let rows = fields_in(&s.project, item, false, true);
         let entry = |i: usize| rows.iter().find(|r| r.prop == format!("entry:{i}")).unwrap();
         assert_eq!((entry(0).ed, entry(0).now.as_str()), (Ed::Combo, "SCK"));
-        assert_eq!(entry(0).choices, ["MISO", "~{CS}", "SCK"]);
-        assert_eq!(entry(1).choices, ["MISO", "~{CS}", "MOSI"]);
+        assert_eq!(entry(0).choices, ["SCK", "MISO", "~{CS}"]);
+        assert_eq!(entry(1).choices, ["MOSI", "MISO", "~{CS}"]);
         let types = rows.iter().find(|r| r.prop == "type").unwrap();
         assert_eq!(types.ed, Ed::Combo);
         assert_eq!(types.choices.first().map(String::as_str), Some("SPI"), "the project's type comes first");

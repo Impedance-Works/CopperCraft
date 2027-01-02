@@ -213,6 +213,11 @@ pub(crate) fn set_connector_type(project: &mut coppercraft_model::Project, sheet
     let sh = project.sheets.get_mut(sheet).ok_or_else(|| Error::Refused(format!("no sheet {sheet}")))?;
     let item = sh.items.iter_mut().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id} on sheet {sheet}")))?;
     let sch::Kind::HarnessConnector(c) = &mut item.kind else { return Err(Error::Refused(format!("item {id} is not a harness connector"))) };
+    if same(&c.type_name, &type_name) {
+        // The same type again: the entries a person left out stay out.
+        c.type_name = type_name;
+        return Ok(());
+    }
     let old_exit = coppercraft_connect::harness::exit_point(c);
     let old = std::mem::take(&mut c.entries);
     let mut entries: Vec<Option<sch::HarnessEntry>> = vec![None; signals.len()];
@@ -248,11 +253,38 @@ pub(crate) fn set_connector_type(project: &mut coppercraft_model::Project, sheet
         // Growing moves the exit; a harness that ended on it follows.
         for i in &mut sh.items {
             if let sch::Kind::SignalHarness { points, .. } = &mut i.kind {
-                points.iter_mut().filter(|p| p.distance(old_exit) < 1.0).for_each(|p| *p = new_exit);
+                follow_exit(points, old_exit, new_exit, along_y);
             }
         }
     }
     Ok(())
+}
+
+/// Take the end of a harness line from `from` to `to`, a connector's moved exit. A line that left
+/// straight (`level` when the exit looks sideways) gets a step half way along, so no piece slants.
+fn follow_exit(points: &mut Vec<coppercraft_model::geom::Point>, from: coppercraft_model::geom::Point, to: coppercraft_model::geom::Point, level: bool) {
+    if points.len() < 2 {
+        return;
+    }
+    for first in [true, false] {
+        if !first {
+            points.reverse();
+        }
+        if points[0] == from {
+            points[0] = to;
+            let next = points[1];
+            if level && next.y == from.y && next.x != from.x {
+                let x = from.x + (next.x - from.x) / 2;
+                points.splice(1..1, [pt(x, to.y), pt(x, from.y)]);
+            } else if !level && next.x == from.x && next.y != from.y {
+                let y = from.y + (next.y - from.y) / 2;
+                points.splice(1..1, [pt(to.x, y), pt(from.x, y)]);
+            }
+        }
+        if !first {
+            points.reverse();
+        }
+    }
 }
 
 /// What to say when an entry `added` is not a signal of its connector's harness type: the
