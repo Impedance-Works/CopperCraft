@@ -6,7 +6,9 @@ pub mod bodies;
 pub mod board;
 pub mod clearance;
 pub mod geo;
+mod kinds;
 pub mod paint;
+mod shapes;
 pub mod simplify;
 pub mod studio;
 

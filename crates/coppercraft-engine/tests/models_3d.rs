@@ -315,3 +315,26 @@ fn a_further_model_is_attached_sized_and_moved_with_the_origin() {
     assert!(miss(&at, &KICAD[0]) < 0.01 && miss(&at, &KICAD[6]) < 0.01, "{} and {} mm", miss(&at, &KICAD[0]), miss(&at, &KICAD[6]));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The check names the parts with no 3D model for information: it is no check of its own, so it
+/// neither fails nor warns.
+#[test]
+fn design_check_lists_the_parts_with_no_model() {
+    let mut s = coppercraft_engine::session();
+    s.run_script(&json!([
+        {"command": "project.new", "params": {"name": "Models"}},
+        {"command": "pcb.board.add", "params": {"name": "Models"}},
+        {"command": "pcb.place.footprint", "params": {"part": "RES-0603", "at": ["5mm", "5mm"], "designator": "R1"}},
+        {"command": "pcb.place.footprint", "params": {"part": "CAP-0603", "at": ["9mm", "5mm"], "designator": "C1"}}
+    ])).unwrap();
+    for c in &mut s.project.boards[0].components {
+        c.footprint.bodies.clear();
+        c.footprint.name = "Mine".into();
+        if c.designator == "C1" {
+            c.footprint.bodies.push(coppercraft_model::pcb::Body { file: "c.step".into(), ..coppercraft_model::pcb::Body::for_model(vec![], None) });
+        }
+    }
+    let r = s.run("design.check", json!({"board": 0})).unwrap();
+    assert_eq!(r["no_3d_model"], json!(["R1"]));
+    assert!(r["checks"].as_array().unwrap().iter().all(|c| !c["name"].as_str().unwrap().contains("3d")), "{}", r["checks"]);
+}

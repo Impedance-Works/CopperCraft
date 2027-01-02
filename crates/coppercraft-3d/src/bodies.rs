@@ -10,6 +10,8 @@ use coppercraft_model::pcb::{self, Component, Kind};
 use solidcraft_viewport::Rgb;
 
 use crate::geo::{self, Builder, mm};
+use crate::kinds;
+use crate::shapes::{self, NEUTRAL};
 
 /// Where a component's 3D model comes from.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -72,13 +74,13 @@ pub struct Body3d {
 const OUTLINES: &str = "body outline";
 
 pub(crate) const PLASTIC: Rgb = Rgb(38, 38, 42);
-const CERAMIC: Rgb = Rgb(196, 168, 122);
-const RESISTOR: Rgb = Rgb(30, 30, 32);
-const METAL: Rgb = Rgb(200, 202, 206);
-const TIN: Rgb = Rgb(214, 214, 218);
-const GOLD: Rgb = Rgb(222, 184, 92);
-const LED: Rgb = Rgb(236, 240, 228);
-const BUTTON: Rgb = Rgb(70, 70, 76);
+pub(crate) const CERAMIC: Rgb = Rgb(196, 168, 122);
+pub(crate) const RESISTOR: Rgb = Rgb(30, 30, 32);
+pub(crate) const METAL: Rgb = Rgb(200, 202, 206);
+pub(crate) const TIN: Rgb = Rgb(214, 214, 218);
+pub(crate) const GOLD: Rgb = Rgb(222, 184, 92);
+pub(crate) const LED: Rgb = Rgb(236, 240, 228);
+pub(crate) const BUTTON: Rgb = Rgb(70, 70, 76);
 
 /// The models a component shows, each with the body that places it: every one its footprint's
 /// bodies hold, else a KiCad stock model for a KiCad-named chip footprint.
@@ -96,6 +98,9 @@ pub fn models_of(c: &Component) -> Vec<(ModelRef, Option<&pcb::Body>)> {
 /// name, else 1 mm for surface mount and 5 mm through hole.
 pub fn default_height(c: &Component) -> f64 {
     if let Some(h) = coppercraft_model::param(&c.params, "Height").and_then(length_mm) {
+        return h;
+    }
+    if let Some(h) = kinds::height(c) {
         return h;
     }
     let n = c.footprint.name.to_ascii_uppercase();
@@ -188,7 +193,7 @@ impl Frame {
 }
 
 /// Footprint-local pads (the footprint's own frame, nm).
-fn pads(c: &Component) -> Vec<&pcb::Pad> {
+pub(crate) fn pads(c: &Component) -> Vec<&pcb::Pad> {
     c.footprint.items.iter().filter_map(|i| match &i.kind {
         Kind::Pad(p) => Some(p),
         _ => None,
@@ -216,7 +221,7 @@ pub fn courtyard(fp: &pcb::Footprint) -> Rect {
     r
 }
 
-fn rect_mm(r: Rect, shrink: f64) -> (f64, f64, f64, f64) {
+pub(crate) fn rect_mm(r: Rect, shrink: f64) -> (f64, f64, f64, f64) {
     let (x0, y0, x1, y1) = (mm(r.min.x) + shrink, mm(r.min.y) + shrink, mm(r.max.x) - shrink, mm(r.max.y) - shrink);
     if x1 - x0 < 0.1 || y1 - y0 < 0.1 {
         let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
@@ -226,7 +231,7 @@ fn rect_mm(r: Rect, shrink: f64) -> (f64, f64, f64, f64) {
 }
 
 /// Pieces in the footprint frame, then mapped to the board.
-struct Local {
+pub(crate) struct Local {
     pieces: Vec<(Rgb, Builder)>,
 }
 
@@ -246,17 +251,17 @@ impl Local {
         self.pieces.push((col, Builder::default()));
         &mut self.pieces.last_mut().expect("just pushed").1
     }
-    fn cuboid(&mut self, col: Rgb, x0: f64, y0: f64, z0: f64, x1: f64, y1: f64, z1: f64) {
+    pub(crate) fn cuboid(&mut self, col: Rgb, x0: f64, y0: f64, z0: f64, x1: f64, y1: f64, z1: f64) {
         self.piece(col).cuboid(Vec3::new(x0.min(x1), y0.min(y1), z0), Vec3::new(x0.max(x1), y0.max(y1), z1));
     }
     /// An upright cylinder at `c` (mm).
-    fn cylinder(&mut self, col: Rgb, c: (f64, f64), r: f64, z0: f64, z1: f64) {
+    pub(crate) fn cylinder(&mut self, col: Rgb, c: (f64, f64), r: f64, z0: f64, z1: f64) {
         let ring = geo::circle((c.0 * 1e6, c.1 * 1e6), r * 1e6);
         self.piece(col).prism(&vec![vec![ring]], z0, z1);
     }
     /// A convex profile in (across, z), counter-clockwise, swept along X (`along_x`) or Y from
     /// `a0` to `a1`, closed at both ends.
-    fn sweep(&mut self, col: Rgb, profile: &[(f64, f64)], a0: f64, a1: f64, along_x: bool) {
+    pub(crate) fn sweep(&mut self, col: Rgb, profile: &[(f64, f64)], a0: f64, a1: f64, along_x: bool) {
         let (a0, a1) = (a0.min(a1), a0.max(a1));
         let p = |u: f64, a: f64, z: f64| if along_x { Vec3::new(a, u, z) } else { Vec3::new(u, a, z) };
         let b = self.piece(col);
@@ -313,38 +318,10 @@ fn generate(c: &Component, h: f64, through: f64) -> (Local, &'static str) {
         power_tab(&mut l, &smd, h);
         return (l, "pads");
     }
-    // A two-terminal chip: a body between the pads with metal end caps.
-    if ps.len() == 2 && smd.len() == 2 && ps[0].name != ps[1].name {
-        let (a, b) = (ps[0].at, ps[1].at);
-        let (dx, dy) = (mm(b.x - a.x), mm(b.y - a.y));
-        let span = dx.hypot(dy);
-        if span > 0.05 {
-            let along_x = dx.abs() >= dy.abs();
-            let pw = if along_x { mm(ps[0].size.y.min(ps[0].size.x.max(ps[0].size.y))) } else { mm(ps[0].size.x) };
-            let pw = if along_x { pw.min(mm(pad_box(ps[0]).height())) } else { pw.min(mm(pad_box(ps[0]).width())) };
-            let (len, wid) = (span * 1.03, pw * 0.85);
-            let (cx, cy) = (mm(a.x + b.x) / 2.0, mm(a.y + b.y) / 2.0);
-            let cap = (len * 0.2).min(0.5);
-            let (hl, hw) = (len / 2.0, wid / 2.0);
-            let led = name.starts_with("LED");
-            let body = if led { LED } else if name.starts_with("R_") { RESISTOR } else { CERAMIC };
-            let mut boxes = |col: Rgb, u0: f64, u1: f64, z1: f64| {
-                if along_x {
-                    l.cuboid(col, cx + u0, cy - hw, 0.0, cx + u1, cy + hw, z1);
-                } else {
-                    l.cuboid(col, cx - hw, cy + u0, 0.0, cx + hw, cy + u1, z1);
-                }
-            };
-            boxes(TIN, -hl, -hl + cap, h);
-            boxes(body, -hl + cap, hl - cap, if led { h * 0.6 } else { h * 0.98 });
-            boxes(TIN, hl - cap, hl, h);
-            if led {
-                // A clear dome over a body: a lens block above the middle.
-                boxes(Rgb(250, 250, 236), -hl + cap, hl - cap, h);
-            }
-            return (l, "pads");
-        }
+    if let Some(from) = shapes::draw(&mut l, c, &ps, h, through) {
+        return (l, from);
     }
+    let chip = kinds::kind(c) == kinds::Kind::Chip;
     let court = courtyard(&c.footprint);
     let pad_ext: Rect = ps.iter().flat_map(|p| [pad_box(p).min, pad_box(p).max]).collect();
     let th: Vec<&&pcb::Pad> = ps.iter().filter(|p| p.hole.is_some()).collect();
@@ -363,14 +340,14 @@ fn generate(c: &Component, h: f64, through: f64) -> (Local, &'static str) {
     let (ext, from, shrink) = if !court.is_empty() { (court, "courtyard", 0.25) } else { (pad_ext, "pads", 0.0) };
     if ext.is_empty() {
         let (x, y) = (0.0, 0.0);
-        l.cuboid(PLASTIC, x - 0.5, y - 0.5, 0.0, x + 0.5, y + 0.5, h);
+        l.cuboid(NEUTRAL, x - 0.5, y - 0.5, 0.0, x + 0.5, y + 0.5, h);
         return (l, "origin");
     }
     let (mut x0, mut y0, mut x1, mut y1) = rect_mm(ext, shrink);
     let no_leads = has("QFN") || has("DFN") || has("SON") || has("LGA") || has("BGA");
     // Packages with gull-wing leads or pads under the edge: the moulded body sits inside the
     // rows of pads, and each lead is drawn from the body's side down to its pad.
-    let leaded = smd.len() >= 3 && th.is_empty() && !has("USB") && !has("SW");
+    let leaded = smd.len() >= 3 && th.is_empty() && (chip || matches!(kinds::kind(c), kinds::Kind::Diode | kinds::Kind::Led));
     if leaded {
         let pe = pad_ext;
         let (w, hgt) = (mm(pe.width()), mm(pe.height()));
@@ -440,7 +417,6 @@ fn generate(c: &Component, h: f64, through: f64) -> (Local, &'static str) {
         return (l, from);
     }
     let usb_c = has("USB_C") || has("USB-C") || has("TYPE-C") || has("TYPE_C");
-    let sw = has("SW_PUSH") || has("TACT") || has("SW-TACT");
     if usb_c {
         // A USB-C receptacle: a rounded metal shell lying on the board, its mouth facing away
         // from the row of signal pads.
@@ -479,20 +455,8 @@ fn generate(c: &Component, h: f64, through: f64) -> (Local, &'static str) {
             // Below a raised shell: the plastic block the contacts come down through.
             l.cuboid(PLASTIC, x0 + wall, y0 + wall, 0.0, x1 - wall, y1 - wall, zb);
         }
-    } else if sw {
-        // A tact switch: a square base, its metal top plate and a round plunger.
-        let tc = if th.is_empty() { ((x0 + x1) / 2.0, (y0 + y1) / 2.0) } else {
-            let s = th.iter().fold((0.0, 0.0), |a, p| (a.0 + mm(p.at.x), a.1 + mm(p.at.y)));
-            (s.0 / th.len() as f64, s.1 / th.len() as f64)
-        };
-        let side = if has("6MM") || has("6X6") { 6.0 } else { (x1 - x0).min(y1 - y0) };
-        let (bx0, by0, bx1, by1) = (tc.0 - side / 2.0, tc.1 - side / 2.0, tc.0 + side / 2.0, tc.1 + side / 2.0);
-        let base = h * 0.6;
-        l.cuboid(PLASTIC, bx0, by0, 0.0, bx1, by1, base);
-        l.cuboid(METAL, bx0 + 0.1, by0 + 0.1, base, bx1 - 0.1, by1 - 0.1, base + 0.15);
-        l.cylinder(BUTTON, tc, side * 0.29, base + 0.15, h);
     } else {
-        l.cuboid(PLASTIC, x0, y0, 0.0, x1, y1, h);
+        l.cuboid(if chip { PLASTIC } else { NEUTRAL }, x0, y0, 0.0, x1, y1, h);
     }
     for p in &th {
         lead(&mut l, p, through);
@@ -503,7 +467,7 @@ fn generate(c: &Component, h: f64, through: f64) -> (Local, &'static str) {
 /// A through-hole pad's lead: round in a round hole and a flat oval in a slot, 70 % across the
 /// hole, from 1.2 mm past the far face to 0.2 mm above the near one. A non-plated hole holds no
 /// lead, so its hole is seen through.
-fn lead(l: &mut Local, p: &pcb::Pad, through: f64) {
+pub(crate) fn lead(l: &mut Local, p: &pcb::Pad, through: f64) {
     let Some(h) = &p.hole else { return };
     if !h.plated {
         return;
@@ -756,13 +720,24 @@ fn default_colour(c: &Component) -> Rgb {
     if c.footprint.name.to_ascii_uppercase().starts_with("R_") { RESISTOR } else { PLASTIC }
 }
 
-/// Whether a part with no model and no body of its own has nothing to see: one with no pads and no
-/// height given, such as a logo, or a KiCad part that names no model, such as a test point.
-fn flat(c: &Component) -> bool {
+/// Whether nothing stands on the board: a part with no pads, or only a pattern of copper, and no
+/// height given, such as a logo or a fiducial.
+fn printed(c: &Component) -> bool {
     let pads = c.footprint.items.iter().any(|i| matches!(i.kind, pcb::Kind::Pad(_)));
     let tall = ["Height", pcb::COMPONENT_HEIGHT].iter().any(|k| coppercraft_model::param(&c.params, k).and_then(length_mm).is_some_and(|h| h > 0.0));
-    let printed = !pads && !tall;
-    c.footprint.bodies.is_empty() && (printed || c.origin.as_ref().is_some_and(|o| o.is_kicad())) && models_of(c).is_empty()
+    !tall && (!pads || kinds::only_copper(c))
+}
+
+/// Whether a part with no model and no body of its own has nothing to see: one that is only
+/// printed, or a KiCad part that names no model, such as a test point.
+fn flat(c: &Component) -> bool {
+    c.footprint.bodies.is_empty() && (printed(c) || c.origin.as_ref().is_some_and(|o| o.is_kicad())) && models_of(c).is_empty()
+}
+
+/// Whether the part stands on the board with neither a 3D model nor a body drawn in its
+/// footprint: the 3D view makes its body up, or shows none for a part from KiCad.
+pub fn no_model(c: &Component) -> bool {
+    !printed(c) && models_of(c).is_empty() && !c.footprint.bodies.iter().any(|b| b.outline.len() > 2)
 }
 
 /// The body made from the footprint, for a part with no model (or one that is not read yet).
@@ -840,7 +815,7 @@ fn model_colour(b: Option<&pcb::Body>) -> Option<Rgb> {
 }
 
 /// The package body size a footprint name gives, as `6x6mm` or `3x3MM` between underscores.
-fn named_size(name: &str) -> Option<(f64, f64)> {
+pub(crate) fn named_size(name: &str) -> Option<(f64, f64)> {
     name.split('_').find_map(|t| {
         let (w, d) = t.strip_suffix("mm").or_else(|| t.strip_suffix("MM"))?.split_once(['x', 'X'])?;
         let (w, d) = (w.parse::<f64>().ok()?, d.parse::<f64>().ok()?);

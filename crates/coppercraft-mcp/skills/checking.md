@@ -87,6 +87,9 @@
  Make those files in Altium from the original project. `"export_anyway": true` writes them as they are, so pass it only when a person has
  agreed to those pads being wrong. A script that exported such a board before now fails until it does one or the other. Drawings, the
  BOM, pick and place, netlists and STEP go ahead.
+ `no_3d_model` lists the parts that have no 3D model. It is for information, not a problem: the board can be ordered as it is.
+ Their shape in the 3D view and in STEP files is made up from the footprint's name and outline (a plain grey block when the
+ name does not say what the part is), so give a part its model before a case is designed round it.
  `examples/usb_led_board.json` is a complete USB-C, LDO, LED and button board
  built this way (pours, holes, text, design.check, outjob.run).
 
