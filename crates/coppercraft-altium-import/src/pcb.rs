@@ -522,9 +522,12 @@ pub(crate) fn damaged(file: &str, d: &PcbDoc) -> Option<crate::Error> {
 /// 9 reads solder mask openings ([`MASK_REV`]); 10: see [`NAMES_REV`]; 11: see [`PART_NAMES_REV`];
 /// 12: see [`SPLIT_REV`], [`HIGH_REV`] and [`TENT_REV`]; 13: see [`PADS_REV`]; 14: see [`ISLANDS_REV`];
 /// 15: see [`OWN_REV`]; 16: see [`crate::TUNING_REV`]; 17: see [`DIMENSION_REV`];
-/// 18: see [`KEEPOUT_ARC_REV`]; 19 to 21 are changes not merged here yet; 22: see [`PART_PARAMS_REV`];
-/// 23: see [`SHAPE_POUR_REV`].
-pub(crate) const BOARD_REV: u32 = SHAPE_POUR_REV;
+/// 18: see [`KEEPOUT_ARC_REV`]; 19 to 21 and 24 are changes not merged here yet; 22: see [`PART_PARAMS_REV`];
+/// 23: see [`SHAPE_POUR_REV`]; 25: see [`CHANNEL_REV`].
+pub(crate) const BOARD_REV: u32 = CHANNEL_REV;
+/// The [`BOARD_REV`] from which a part whose record holds its sheet's name has its channel's
+/// ([`coppercraft_connect::channels::name_board`]).
+pub(crate) const CHANNEL_REV: u32 = 25;
 /// The [`BOARD_REV`] from which copper of pours stored only as shape based regions, and of
 /// hatched polygons, is read.
 pub const SHAPE_POUR_REV: u32 = 23;
