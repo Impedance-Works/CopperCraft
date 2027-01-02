@@ -150,7 +150,7 @@ fn same_size_slots_at_any_angle_are_one_drill_row() {
         hole: Some(Hole { diameter: 1_000_000, slot: Some(5_000_000), plated: true }),
         net: None,
     });
-    let b = Board { items: vec![item(1, slot(0.0)), item(2, slot(45.0))], ..Default::default() };
+    let b = Board { items: vec![item(1, slot(0.0)).into(), item(2, slot(45.0)).into()], ..Default::default() };
     let d = drills(&b);
     let rows = crate::table::drill_rows(&d);
     let cells: Vec<&str> = rows[1].iter().map(String::as_str).collect();
