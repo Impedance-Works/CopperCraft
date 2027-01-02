@@ -13,7 +13,7 @@ use coppercraft_model::rules::{Clearances, ObjectKind};
 use std::collections::HashSet;
 
 mod owners;
-pub use owners::{teardrops_gone, teardrops_in_scope};
+pub use owners::{teardrops_gone, teardrops_in_scope, teardrops_of};
 
 const CELL: Coord = 1_000_000;
 
@@ -190,7 +190,6 @@ struct Placed {
 /// Checks new copper against the board as DRC sees it, skipping pours (they are repoured).
 pub(crate) struct Fit {
     w: World,
-    pours: HashSet<Id>,
     placed: Vec<Placed>,
     /// The board copper by layer, leaving out pours: indexes into `w.objs`.
     copper: Vec<RectGrid>,
@@ -219,7 +218,7 @@ impl Fit {
         let keepouts = RectGrid::from_entries(CELL, w.keepouts.iter().enumerate().map(|(i, k)| (i, k.shape.bbox)).collect());
         let edges = RectGrid::from_entries(CELL, w.edges.iter().enumerate().map(|(i, &(a, b))| (i, Rect::new(a, b))).collect());
         let reach = Clearances::of(&w.rules).reach();
-        Fit { w, pours, placed: vec![], copper, placed_grid: (0..n).map(|_| RectGrid::new(CELL)).collect(), keepouts, edges, reach }
+        Fit { w, placed: vec![], copper, placed_grid: (0..n).map(|_| RectGrid::new(CELL)).collect(), keepouts, edges, reach }
     }
 
     /// Whether `shape` of `net` on `layers` clears everything; same-net copper is skipped when

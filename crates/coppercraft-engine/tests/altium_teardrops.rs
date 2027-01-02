@@ -307,3 +307,30 @@ fn deleting_one_takes_its_records_out_of_the_altium_file() {
         assert_eq!(records(&out), left);
     }
 }
+
+/// A teardrop never stays behind on the old net: it goes along with all that it joins, and is
+/// removed when only its track, or only its via, goes on another net. One chosen itself is kept.
+#[test]
+fn it_follows_to_another_net_or_goes() {
+    for (command, to) in [("pcb.set_net", json!("VCC")), ("pcb.items.set", json!("VCC")), ("pcb.set_net", Value::Null)] {
+        for (moved, stays) in [(vec![0], false), (vec![1], false), (vec![0, 1], true), (vec![0, 2], true)] {
+            let mut s = bench();
+            let [via, track, drop] = at_via(&mut s);
+            let ids: Vec<_> = moved.iter().map(|k| [track, via, drop][*k]).collect();
+            let items: Vec<_> = ids.iter().map(|id| json!({"in": "board", "board": 0, "id": id})).collect();
+            // On the net it is on already, nothing changes.
+            s.run(command, json!({"items": items, "net": "A"})).unwrap();
+            assert!(has(&s, drop), "{command} {moved:?}: the same net");
+            let was = s.project.clone();
+            s.run(command, json!({"items": items, "net": to})).unwrap();
+            let b = &s.project.boards[0];
+            assert_eq!(has(&s, drop), stays, "{command} {moved:?}");
+            if stays {
+                assert_eq!(b.items.iter().find(|i| i.id == drop).unwrap().net, to.as_str().and_then(|n| b.net(n)), "{command} {moved:?}");
+            }
+            assert!(has(&s, via) && has(&s, track));
+            s.undo();
+            assert_eq!(s.project.boards, was.boards, "{command} {moved:?}");
+        }
+    }
+}

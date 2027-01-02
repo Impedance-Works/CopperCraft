@@ -321,6 +321,11 @@ pub fn teardrops_in_scope(board: &Board, objects: &[Anchor], nets: Option<&[NetI
 /// The teardrops in `board` that go with `gone`: those whose every track, or every pad, via or
 /// track at the wide end, is in it. One that a surviving track still uses stays.
 pub fn teardrops_gone(board: &Board, gone: &HashSet<Id>) -> Vec<Id> {
+    teardrops_of(board, gone).into_iter().map(|(id, _)| id).collect()
+}
+
+/// [`teardrops_gone`], each with whether all that it joins is in `gone`, tracks and wide end both.
+pub fn teardrops_of(board: &Board, gone: &HashSet<Id>) -> Vec<(Id, bool)> {
     let copper = layers(board);
     let gone = in_order(gone.iter().copied());
     // Where copper goes, by net: no other region can lose its track or pad.
@@ -355,5 +360,8 @@ pub fn teardrops_gone(board: &Board, gone: &HashSet<Id>) -> Vec<Id> {
     }
     let nets = in_order(drops.iter().map(|d| d.net));
     let owners = owners(board, &copper, &spots(board, &copper, |net| has(&nets, net)), &drops);
-    drops.iter().zip(owners).filter(|(_, o)| o.known() && (o.tracks.iter().all(|t| has(&gone, *t)) || o.ends.iter().all(|e| has(&gone, e.0)))).map(|(d, _)| d.id).collect()
+    drops.iter().zip(owners).filter(|(_, o)| o.known()).filter_map(|(d, o)| {
+        let (tracks, ends) = (o.tracks.iter().all(|t| has(&gone, *t)), o.ends.iter().all(|e| has(&gone, e.0)));
+        (tracks || ends).then_some((d.id, tracks && ends))
+    }).collect()
 }
