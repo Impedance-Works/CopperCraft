@@ -346,7 +346,7 @@ struct BomLine {
 /// The net and whether it is a via, at each pad's and via's centre, so drills take their object's net.
 fn drill_nets(board: &Board) -> BTreeMap<(Coord, Coord), (Option<String>, bool)> {
     let mut out = BTreeMap::new();
-    let mut add = |out: &mut BTreeMap<(Coord, Coord), (Option<String>, bool)>, at: Point, id: Option<coppercraft_model::pcb::NetId>, via: bool| {
+    let add = |out: &mut BTreeMap<(Coord, Coord), (Option<String>, bool)>, at: Point, id: Option<coppercraft_model::pcb::NetId>, via: bool| {
         let net = id.and_then(|n| board.net_name(n)).map(str::to_string);
         out.entry((at.x, at.y)).or_insert((net, via));
     };
