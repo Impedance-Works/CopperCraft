@@ -633,7 +633,7 @@ fn mark_old_baseline(b: &mut Board) {
             t.on_baseline = true;
         }
     };
-    b.items.iter_mut().for_each(mark);
+    b.items.iter_mut().for_each(|i| mark(i));
     for c in &mut b.components {
         c.footprint.items.iter_mut().for_each(mark);
     }
@@ -663,10 +663,7 @@ fn write_board(board: &Board, known: &copper::Known, as_read: AsRead, original: 
     let baseline = (board.imported < crate::pcb::BASELINE_REV).then(|| {
         let mut b = (*board).clone();
         mark_old_baseline(&mut b);
-        for r in &mut reference.boards {
-            let r: &mut Board = r;
-            mark_old_baseline(r);
-        }
+        mark_old_baseline(&mut reference);
         b
     });
     let board = baseline.as_ref().unwrap_or(board);
