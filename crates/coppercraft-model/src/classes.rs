@@ -169,7 +169,7 @@ fn renames(before: Vec<(Id, String)>, now: Vec<(Id, String)>) -> HashMap<String,
     for (id, name) in before {
         let key = name.to_lowercase();
         let to = now.get(&id).cloned();
-        if !stayed.contains(&key) && (to.is_some() || !used.contains(&key)) {
+        if !stayed.contains(&key) && (to.is_some() || !used.contains(&key)) && (to.is_some() || !out.contains_key(&key)) {
             out.insert(key, to);
         }
     }

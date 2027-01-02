@@ -970,6 +970,21 @@ fn component_classes_follow_renamed_and_deleted_parts() {
     assert_eq!(after.component_classes_of("r1"), ["B"]);
 }
 
+#[test]
+fn a_class_member_follows_a_shared_designator_renamed_while_its_copy_is_deleted() {
+    let before = pcb::Board {
+        components: vec![part(1, "R1"), part(2, "R1")],
+        component_classes: vec![pcb::ComponentClass { name: "A".into(), components: vec!["R1".into()] }],
+        ..Default::default()
+    };
+    for kept in [1u64, 2] {
+        let mut after = before.clone();
+        after.components = vec![part(kept, "R2")];
+        after.follow_components(&before);
+        assert_eq!(after.component_classes[0].components, ["R2"], "part {kept} kept");
+    }
+}
+
 /// Pad and polygon classes are a line each, and only when a board has some.
 #[test]
 fn pad_and_polygon_classes_are_one_stable_line_each() {
