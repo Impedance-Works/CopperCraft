@@ -26,7 +26,8 @@ pub fn text_lines(t: &coppercraft_model::pcb::Text) -> Vec<(String, Point)> {
     lines.into_iter().enumerate().map(|(i, line)| (line, pt(0, (n - 1 - i) as Coord * step))).collect()
 }
 
-/// The distance between two lines of `t` in a box: a guess, as Altium's spacing has not been measured.
+/// The distance between two lines of `t` in a box: chosen here as 1.5 times its height, not measured
+/// against Altium's spacing.
 fn line_step(t: &coppercraft_model::pcb::Text) -> Coord {
     t.height.max(1) * 3 / 2
 }

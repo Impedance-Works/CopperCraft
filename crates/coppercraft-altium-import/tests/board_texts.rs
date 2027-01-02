@@ -180,6 +180,54 @@ fn wrapped_text_says_what_may_differ_from_altium() {
     assert!(w[0].contains("1 text that Altium sets on several lines in a box is drawn wrapped here") && w[0].contains("the gap between lines is a guess and the box's height and how its lines line up are ignored, so the lines and where they sit may differ from Altium") && w[0].contains("\"Two lines\" on Top Silkscreen. Check it before making Gerbers"), "{}", w[0]);
 }
 
+/// On public boards boxed texts draw as their box wraps them, and come back with the same boxes.
+#[test]
+fn corpus_boxed_texts_wrap_and_keep_their_boxes() {
+    let files = coppercraft_altium::corpus_files(&["PcbDoc"]);
+    if files.is_empty() {
+        coppercraft_skips::skip("corpus_boxed_texts_wrap_and_keep_their_boxes", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    let boxes = |b: &Board| {
+        let mut out = BTreeMap::new();
+        let parts = b.components.iter().flat_map(|c| c.footprint.items.iter().map(|i| (c.designator.as_str(), i)));
+        for (of, it) in parts.chain(b.items.iter().map(|i| ("", &**i))) {
+            if let Kind::Text(t) = &it.kind && let Some(bx) = t.text_box {
+                *out.entry((of.to_string(), format!("{:?}", t.layer), t.text.clone(), bx.width, bx.height, bx.justify)).or_default() += 1;
+            }
+        }
+        out
+    };
+    let mut wrapped = 0;
+    for (n, src) in files.into_iter().enumerate() {
+        let p = import(&src).unwrap().project;
+        let board = &p.boards[0];
+        let parts = board.components.iter().flat_map(|c| c.footprint.items.iter());
+        for it in parts.chain(board.items.iter().map(|i| &**i)) {
+            let Kind::Text(t) = &it.kind else { continue };
+            let Some(b) = t.text_box else { continue };
+            let lines = coppercraft_shapes::font::text_lines(t);
+            if lines.len() <= 1 {
+                assert_eq!(lines[0].0, t.text, "board {n}: a one-line box changed its text");
+                continue;
+            }
+            wrapped += 1;
+            let measure = |s: &str| match &t.font {
+                coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => coppercraft_shapes::ttf::advance_sized(s, family, *bold, *italic, t.wide()),
+                font => coppercraft_model::stroke_font::width_spaced(s, t.wide(), font.altium_spacing()),
+            };
+            for (line, _) in &lines {
+                assert!(measure(line) <= b.width * 11 / 10 || !line.contains(' '), "board {n}: a line of {:?} is wider than its box", t.text);
+            }
+            let joined = lines.iter().map(|l| l.0.as_str()).collect::<Vec<_>>().join(" ");
+            assert_eq!(joined, t.text.split_whitespace().collect::<Vec<_>>().join(" "), "board {n}: wrapping changed the words of {:?}", t.text);
+        }
+        let (_, back) = there_and_back(&format!("corpus-boxed{n}"), &p);
+        assert!(boxes(board) == boxes(&back.boards[0]), "board {n}: texts or boxes changed after an export");
+    }
+    println!("  wrapped boxed texts on corpus boards: {wrapped}");
+}
+
 /// Boards from the corpus have the same texts in a new file.
 #[test]
 fn corpus_texts_come_back() {
