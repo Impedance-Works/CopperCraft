@@ -1147,10 +1147,10 @@ impl Shell {
                         style = s;
                     }
                 });
-                // A trombone is centred on its track; the others keep to one side unless told not to.
-                let folds = |s| s == coppercraft_route::Style::Trombone;
-                if folds(style) != folds(t.style) {
-                    t.single_side = !folds(style);
+                // Only a sawtooth keeps to one side unless told not to.
+                let one_side = |s| s == coppercraft_route::Style::Sawtooth;
+                if one_side(style) != one_side(t.style) {
+                    t.single_side = one_side(style);
                 }
                 t.style = style;
                 let mut corners = t.corners;
@@ -1730,7 +1730,7 @@ mod tests {
     #[test]
     fn tuning_shortcuts_step_corners_miter_and_single_side() {
         let mut t = Tune::new(Mode::Single);
-        assert_eq!((t.corners, t.miter, t.single_side), (TuningCorners::Rounded, 50.0, true));
+        assert_eq!((t.corners, t.miter, t.single_side), (TuningCorners::Rounded, 50.0, false));
         assert_eq!(t.step("Space", nm(0.2)).as_deref(), Some("Corners Mitered arcs"));
         assert_eq!(t.corners, TuningCorners::MiteredArcs);
         assert_eq!(t.step("Space", nm(0.2)).as_deref(), Some("Corners 45 degrees"));
@@ -1738,10 +1738,10 @@ mod tests {
         assert_eq!(t.step("C", nm(0.2)).as_deref(), Some("Corners Square"));
         assert_eq!(t.corners, TuningCorners::Square);
         assert_eq!(t.step("Space", nm(0.2)).as_deref(), Some("Corners Rounded"));
-        assert_eq!(t.step("S", nm(0.2)).as_deref(), Some("Single Side Off"));
-        assert!(!t.single_side);
-        assert_eq!(t.step("s", nm(0.2)).as_deref(), Some("Single Side On"));
+        assert_eq!(t.step("S", nm(0.2)).as_deref(), Some("Single Side On"));
         assert!(t.single_side);
+        assert_eq!(t.step("s", nm(0.2)).as_deref(), Some("Single Side Off"));
+        assert!(!t.single_side);
         assert_eq!(t.step("1", nm(0.2)).as_deref(), Some("Miter 40%"));
         assert_eq!(t.miter, 40.0);
         assert_eq!(t.corners, TuningCorners::MiteredArcs);
@@ -1762,7 +1762,7 @@ mod tests {
         assert!(s.press_text("Space").is_none());
         assert_eq!(tool_tune(&s).corners, TuningCorners::MiteredArcs);
         assert!(s.press_text("S").is_none());
-        assert!(!tool_tune(&s).single_side);
+        assert!(tool_tune(&s).single_side);
     }
 
     #[test]

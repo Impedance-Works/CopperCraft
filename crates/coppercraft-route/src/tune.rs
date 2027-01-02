@@ -62,15 +62,15 @@ pub struct PatternOptions {
 
 impl Default for PatternOptions {
     fn default() -> Self {
-        PatternOptions { single_side: true, corners: TuningCorners::Rounded, miter: TuningCorners::MOST }
+        PatternOptions { single_side: false, corners: TuningCorners::Rounded, miter: TuningCorners::MOST }
     }
 }
 
 impl PatternOptions {
-    /// The options `TuneOptions` alone asked for before these were given separately. A
-    /// trombone is centred on its track.
+    /// The options `TuneOptions` alone asks for. A sawtooth keeps to one side; an accordion's
+    /// bumps and a trombone's runs are centred on the track.
     pub fn from_options(opts: &TuneOptions) -> PatternOptions {
-        PatternOptions { single_side: opts.style != Style::Trombone, corners: opts.corners.into(), miter: TuningCorners::MOST }
+        PatternOptions { single_side: opts.style == Style::Sawtooth, corners: opts.corners.into(), miter: TuningCorners::MOST }
     }
 
     /// Bumps to both sides: in turn, or a trombone centred on its track.

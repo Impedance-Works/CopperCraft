@@ -317,7 +317,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("style", Kind::Text, false, "Meander style: \"accordion\", \"trombone\" or \"sawtooth\"; default \"accordion\"."),
             p("corners", Kind::Text, false, "Meander corner style: \"rounded\", \"mitered_arcs\", \"mitered_lines\" or \"square\"; default \"rounded\"."),
             p("miter", Kind::Any, false, "Corner size in percent from 0 (square) to 50 (the most); default 50."),
-            p("single_side", Kind::Yes, false, "Bumps on one side of the track only; default true, except for a trombone, which folds to both."),
+            p("single_side", Kind::Yes, false, "Bumps on one side of the track only; default false (both sides, centred on the track), true for a sawtooth."),
             p("item", Kind::Whole, false, "Track id to put bumps on; default all tracks of the net."),
             p("from", Kind::Point, false, "Point on the track to start from; default its start."),
             p("to", Kind::Point, false, "Point on the track to tune to; default its end."),
