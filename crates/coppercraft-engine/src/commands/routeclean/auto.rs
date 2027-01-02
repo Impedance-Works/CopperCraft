@@ -715,9 +715,9 @@ mod tests {
     fn a_new_route_replaces_all_of_a_length_tuned_one() {
         let mut tried = 0;
         for (style, corners) in ["accordion", "sawtooth", "trombone"].iter().flat_map(|s| ["rounded", "45", "square"].map(|c| (s, c))) {
-            // One U has less room to add length than many bumps.
-            let step = if *style == "trombone" { 150_000 } else { 450_000 };
-            for (width, target) in ["0.1mm", "0.2mm", "0.3mm"].iter().flat_map(|w| (0..7).map(move |k| (w, 30_700_000 + k * step))) {
+            // A trombone has at least three runs, so it starts higher.
+            let (from, step) = (if *style == "trombone" { 33_700_000 } else { 30_700_000 }, 450_000);
+            for (width, target) in ["0.1mm", "0.2mm", "0.3mm"].iter().flat_map(|w| (0..7).map(move |k| (w, from + k * step))) {
                 let case = format!("{style} {corners} {width} {target}");
                 let mut s = crate::session();
                 s.run("pcb.board.add", json!({"name": "B"})).unwrap();

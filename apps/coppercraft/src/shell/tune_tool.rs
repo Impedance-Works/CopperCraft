@@ -8,7 +8,7 @@
 //! target and difference, green within the tolerance. Keys 1/2 lower/raise the miter, 3/4 the
 //! gap, Space cycles the corner style, comma/full stop the amplitude and S toggles Single Side.
 //! Clicking a placed pattern picks it up: the same keys change its miter and space, comma/full
-//! stop its amplitude, Space its corners (S toggles Single Side, not on a Trombone), Properties chooses
+//! stop its amplitude, Space its corners (S toggles Single Side), Properties chooses
 //! Auto or Manual size and its target length, and its preview shows the live length; click or Enter
 //! keeps it as one `pcb.tuning.set` undo step while Esc drops the change. Properties also offers
 //! Delete Pattern and Convert to Tracks.
@@ -59,7 +59,7 @@ pub struct Tune {
     pub start: Option<Start>,
     /// Typed target length; empty takes it from the rules.
     pub target: String,
-    /// How far a bump stands out; empty is four track widths (ten for a trombone).
+    /// How far a bump stands out; empty is four track widths (a trombone has no limit).
     pub amplitude: String,
     /// Space between a bump's legs; empty is three track widths.
     pub gap: String,
@@ -378,7 +378,7 @@ fn step_edit(e: &mut Edit, key: &str, width: Coord) -> Option<String> {
             e.settings.corners = PATTERN_CORNERS[(i + 1) % PATTERN_CORNERS.len()];
             format!("Corners {}", tuning_corners_title(e.settings.corners))
         }
-        "S" if e.settings.style != TuningStyle::Trombone => {
+        "S" => {
             e.settings.single_side = !e.settings.single_side;
             format!("Single Side {}", if e.settings.single_side { "On" } else { "Off" })
         }
@@ -1090,7 +1090,7 @@ impl Shell {
         let mut t = (**t).clone();
         if t.edit.is_some() {
             let title = t.name();
-            let action = t.edit.as_mut().and_then(|e| self.tune_edit_props(ui, title, "Keys: 1/2 miter, 3/4 space, comma and full stop amplitude, Space corners, S Single Side (not on a Trombone). Size Auto fits the target; editing amplitude or space selects Manual. Click the board or press Enter to keep the changes; Esc cancels.", e));
+            let action = t.edit.as_mut().and_then(|e| self.tune_edit_props(ui, title, "Keys: 1/2 miter, 3/4 space, comma and full stop amplitude, Space corners, S Single Side. Size Auto fits the target; editing amplitude or space selects Manual. Click the board or press Enter to keep the changes; Esc cancels.", e));
             let target = t.edit.as_ref().map(|e| (e.board, e.id));
             self.tool = Tool::Tune(Box::new(t));
             if let (Some(action), Some((board, id))) = (action, target) {
@@ -1140,13 +1140,18 @@ impl Shell {
                 rows::row(ui, "Style", "How the bumps are shaped", |ui| {
                     let choices = coppercraft_route::Style::ALL.map(|s| (s, title(s), match s {
                         coppercraft_route::Style::Accordion => "Bumps side by side",
-                        coppercraft_route::Style::Trombone => "One wide U, as high as needed",
+                        coppercraft_route::Style::Trombone => "The track folded back and forth along its line",
                         coppercraft_route::Style::Sawtooth => "Teeth",
                     }));
                     if let Some(s) = rows::segmented(ui, ui.available_width(), style, &choices) {
                         style = s;
                     }
                 });
+                // A trombone is centred on its track; the others keep to one side unless told not to.
+                let folds = |s| s == coppercraft_route::Style::Trombone;
+                if folds(style) != folds(t.style) {
+                    t.single_side = !folds(style);
+                }
                 t.style = style;
                 let mut corners = t.corners;
                 rows::row(ui, "Corners", "How the bumps turn at their corners. Space cycles the corner style", |ui| {
@@ -1164,7 +1169,7 @@ impl Shell {
                 rows::row(ui, "Miter", "How much of each cut corner is taken off, in percent. Keys 1 and 2 change it", |ui| {
                     rows::number(ui, egui::DragValue::new(&mut t.miter).range(0.0..=TuningCorners::MOST).speed(1.0).suffix("%"));
                 });
-                let amp_hint = if t.style == coppercraft_route::Style::Trombone { "10 x width" } else { "4 x width" };
+                let amp_hint = if t.style == coppercraft_route::Style::Trombone { "as needed" } else { "4 x width" };
                 tool_rows::length(ui, "Amplitude", "How far a bump stands out. Comma and full stop change it", &mut t.amplitude, amp_hint, mm);
                 tool_rows::length(ui, "Gap", "Space between a bump's legs. Keys 3 and 4 change it", &mut t.gap, "3 x width", mm);
                 if let Some(on) = rows::toggle(ui, "Single Side", "Keep every bump on one side of the track. Off alternates them where there is room. S toggles it", t.single_side) {
@@ -1241,7 +1246,7 @@ impl Shell {
                 rows::row(ui, "Style", "How the bumps are shaped", |ui| {
                     let choices = [
                         (TuningStyle::Accordion, "Accordion", "Bumps side by side"),
-                        (TuningStyle::Trombone, "Trombone", "One wide U, as high as needed"),
+                        (TuningStyle::Trombone, "Trombone", "The track folded back and forth along its line"),
                         (TuningStyle::Sawtooth, "Sawtooth", "Teeth"),
                     ];
                     if let Some(s) = rows::segmented(ui, ui.available_width(), style, &choices) {
@@ -1299,7 +1304,7 @@ impl Shell {
                     }
                     e.set_size(size);
                 }
-                let amp_hint = if e.settings.style == TuningStyle::Trombone { "10 x width" } else { "4 x width" };
+                let amp_hint = if e.settings.style == TuningStyle::Trombone { "as needed" } else { "4 x width" };
                 let amp_now = if e.settings.size == TuningSize::Auto { v.amplitude } else { e.settings.amplitude };
                 let mut amp = format!("{}mm", mm(amp_now));
                 if tool_rows::length(ui, "Amplitude", "How far a bump stands out. Comma and full stop change it; editing it selects Manual", &mut amp, amp_hint, units_mm)
@@ -1314,9 +1319,7 @@ impl Shell {
                 {
                     e.set_space(x);
                 }
-                // A trombone is one U, on one side whatever this says.
-                if e.settings.style != TuningStyle::Trombone
-                    && let Some(on) = rows::toggle(ui, "Single Side", "Keep every bump on one side of the run. Off puts them on both sides where there is room. S toggles it", e.settings.single_side)
+                if let Some(on) = rows::toggle(ui, "Single Side", "Keep every bump on one side of the run. Off puts them on both sides where there is room. S toggles it", e.settings.single_side)
                 {
                     e.settings.single_side = on;
                 }
@@ -1338,7 +1341,7 @@ impl Shell {
     }
 
     /// Keys while a tuning tool runs: amplitude, gap, corners, miter and Single Side, and on a
-    /// picked pattern the same (Single Side not on a Trombone). False for other keys or tools.
+    /// picked pattern the same. False for other keys or tools.
     pub(super) fn tune_key(&mut self, key: &str) -> bool {
         let key = key.to_ascii_uppercase();
         if matches!(&self.tool, Tool::Tune(t) if t.edit.is_some()) && matches!(key.as_str(), "ENTER" | "RETURN") {

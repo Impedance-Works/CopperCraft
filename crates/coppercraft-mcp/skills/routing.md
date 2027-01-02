@@ -101,7 +101,7 @@ Without `to_points` but with `to`, `pcb.route.diff_pair` routes part to part by 
 To fix a mismatch, `pcb.route.tune_length {"pair": "D"}` adds accordion bumps to the
 shorter net until it matches the longer one; when a group MatchedLengths rule covers several pairs (every USB
 port to the same length), both nets go up to that group's longest net (or `{"net": "D+", "target": "22mm"}`, or `"match_to": "CLK"`);
-`amplitude` (bump height, default 4x the width, or 10x for a trombone) and `spacing` (gap between bumps, default 3x the width) are
+`amplitude` (bump height, default 4x the width; a trombone has no limit) and `spacing` (gap between bumps, default 3x the width) are
 optional. It only adds length, keeps every bump inside clearance (and away from branches, pads, vias and the net's other copper) and refuses when there is not enough straight
 track to fit the length; then run design.check again to see `matched: true`. A `net` with no target is brought
 up to the longest net under its MatchedLengths rule (a net class works too), else to its pair partner; `target_from: "rules"` with a `target` leaves a net already on it alone. When a MatchedLengths rule could not be checked (its scope cannot be evaluated, or a delay rule lacks a Dk), `unchecked_lengths` in the result of the tuning commands names it with the reason and what to do next; a scope CopperCraft cannot evaluate does not say which nets it holds, so the note says the rule could not be checked rather than guessing whether the net in hand is in it. To place
@@ -113,8 +113,8 @@ bend — and the bumps go across the run as one editable pattern (`bends` in the
 The run goes from `from` to `to`, so `side` is left or right of that direction. The run must stay on the
 net's one layer and width and meet only at clean joints: an ambiguous point or branch, a layer change, or a
 pad or via at a joint is refused, with nothing changed. This one-pattern run works with one `net` (not `pair`, which with `item` tunes only that track and its partner beside it), and `item` must be a track of the run.
-`"style"` picks the pattern: `"accordion"` (bumps side by side, the default), `"trombone"` (one wide U, as high as needed) or
-`"sawtooth"` (teeth). `"corners"` is `"rounded"` (the default: arcs, smaller where there is little room, then 45 degree lines), `"45"` or `"mitered_lines"` (45 degree lines), `"mitered_arcs"` or `"square"`; `miter` (0 to 50 percent of the distance between legs, default 50) sizes mitered corners, and `single_side` (default true) false alternates accordion and sawtooth bumps when there is room (a trombone stays one wide U). New patterns store both options, and a `miter` outside 0 to 50 is refused. To lengthen both nets of a pair together (an interface that must reach a longer
+`"style"` picks the pattern: `"accordion"` (bumps side by side, the default), `"trombone"` (the track folded back and forth along its line) or
+`"sawtooth"` (teeth). `"corners"` is `"rounded"` (the default: arcs, smaller where there is little room, then 45 degree lines), `"45"` or `"mitered_lines"` (45 degree lines), `"mitered_arcs"` or `"square"`; `miter` (0 to 50 percent of the distance between legs, default 50) sizes mitered corners, and `single_side` (default true) false alternates accordion and sawtooth bumps when there is room. A trombone folds the track back on itself along the route, long runs `spacing` apart joined by U-turns: an odd number of runs (3, 5, 7...), as many as the target needs, centred on the track (`single_side` defaults to false on a new trombone; true folds to one side, as does having room on one side only), round the bends of the run too, and `amplitude` is how far the outer runs may stand out. It adds at least twice its shortest run, so a smaller amount is refused: use an accordion or sawtooth for that. A pair folds together at its gap. New patterns store both options, and a `miter` outside 0 to 50 is refused. To lengthen both nets of a pair together (an interface that must reach a longer
 MatchedLengths target), give a track and the pair: `{"item": 42, "pair": "D", "target": "30mm"}` puts the bumps on
 track 42 and the partner track running beside it, keeping the gap, and leaves their skew as it was; it refuses
 when no partner track runs beside track 42 or the target is not longer than both nets. To even the pair
@@ -165,7 +165,7 @@ names `rule` (also `group`), `kind`, `pair`, `net`, `before`, `after`, `target` 
 changes nothing. Cancelling a running suggestion report, apply or Fix All stops it at the next report and leaves the board as it was.
 To change a pattern already placed, use `pcb.tuning.set` (the app's tuning tool does this when you click a
 placed pattern: keys 1/2 change its miter and 3/4 its space, comma and full stop its amplitude, Space its
-corners and S toggles Single Side on a Sawtooth; click or Enter keeps the change as one undo step, Esc cancels it).
+corners and S toggles Single Side; click or Enter keeps the change as one undo step, Esc cancels it).
 `pcb.route.tune_length` creates patterns; `pcb.tuning.set {"id": 40, "amplitude": "0.8mm", "space": "0.3mm", "corners": "45"}`
 edits one in place by its `id` or any track it owns. It keeps the pattern's run, bends and target unless you
 change them; without `from`/`to` it redraws the same run, and with them it moves or resizes it along its
@@ -173,11 +173,11 @@ straight track, round the bends it already goes round; what they leave out becom
 `"sawtooth"`), `corners` (`"rounded"`, `"mitered_arcs"`, `"45"` or `"mitered_lines"` for 45 degree lines, `"square"`), `miter` (0 to
 50 percent of the distance between legs, the cut of mitered corners), `target`, `match_to` or
 `target_from: "rules"`, `tolerance`, `single_side` (true puts bumps on one side only; false alternates their
-sides for `"accordion"` and `"sawtooth"` when there is room, while `"trombone"` stays one wide U), `side`
+sides for `"accordion"` and `"sawtooth"` when there is room, and folds a `"trombone"` to both sides; another `style` keeps the setting), `side`
 (`"left"` or `"right"`), `clip`, `from`/`to`, `amplitude_step` and `space_step`.
 `match_to` takes the other net's length once: give it again
 when that net changes; only a target from the rules is read again. With `clip` false the bumps fill the run and `message` says how far
-from the target that is; giving a target ends them there again. A new pattern has `size` `"auto"` unless you give `amplitude` or `spacing` when creating it: with `"auto"`, leave `amplitude` and `space` out and they are worked out to reach the target (starting from amplitudes of 4x the width, 10x for a trombone, and spaces of 3x the width),
+from the target that is; giving a target ends them there again. A new pattern has `size` `"auto"` unless you give `amplitude` or `spacing` when creating it: with `"auto"`, leave `amplitude` and `space` out and they are worked out to reach the target (starting from amplitudes of 4x the width and spaces of 3x the width; a trombone takes as many runs as it needs, with a closer space only if that is what reaches the target),
 again at each `pcb.tuning.set`. Giving `amplitude` or `space` to `pcb.tuning.set` makes the pattern `"manual"`: both values stay (the one given and the other as it was) and later target changes keep them, changing only the number of bumps. `"size": "auto"` works them out again and must not be given with `amplitude` or `space` (leave them out); `"size": "manual"` without either keeps the current size. To change the height alone, add `"keep_run": true`: the ends and the side of the bumps stay, and the length is what fits there. With an `item`, new bumps get the ordinary size and may be `short`: `pcb.tuning.match_target` then fits them.
 Another `"style"` without `amplitude` or `space` works out sizes that suit it, keeping the side and the net length (using free straight track beside the run if needed); with no room it is refused and the old bumps stay. `"slide": "2mm"` moves the whole run along its track (negative: back), keeping length, side and shape; moving all of a pattern's tracks and nothing else with `edit.move` or `pcb.drag` slides it the same way (a single track of it still moves or drags as any track). A pattern with `clip` false keeps its length when slid. Bumps that would leave a pair's two nets further apart in length than its MatchedLengths tolerance are refused (rounded corners lay both the same).
 
