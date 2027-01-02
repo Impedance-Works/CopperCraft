@@ -67,7 +67,7 @@ struct A {
     preview: bool,
 }
 
-cmd!(EXPORT_STEP, "export.step", "STEP 3D Model", "Write the assembled board `board` as one STEP file (AP214, millimetres, Z up with the board's bottom face at z = 0): the laminate with its holes and slots, and a coloured solid for every fitted component's body (`variant` decides which parts are fitted: default the active variant, \"\" for the base design), named by designator. Bodies match the 3D view: they are built from each footprint's body outline, courtyard or pads, and a part's own 3D model is not exported yet (the warnings count them). Mechanical CAD tools read it to check fit in an enclosure. `path` is a .step or .stp file or a folder, relative to the project's folder; default `Project Outputs/<project>-3D.step`. `dir` is the file's folder and `list` gives the one file written with its size and whether it replaces the old one; `preview: true` writes nothing and makes no folder.", edits: false, effect: Files,
+cmd!(EXPORT_STEP, "export.step", "STEP 3D Model", "Write the assembled board `board` as one STEP file (AP214, millimetres, Z up with the board's bottom face at z = 0): the laminate with its holes and slots, and a coloured solid for every fitted component's body (`variant` decides which parts are fitted: default the active variant, \"\" for the base design), named by designator. Bodies match the 3D view. A part with a STEP 3D model keeps that file's own geometry and colours, each model written once (`models.original` counts these parts); where a model can't be copied it is written as triangles, which makes a bigger file, and a warning says why (`models.triangles`). A part with no model gets a body built from its footprint's body outline, courtyard or pads. Mechanical CAD tools read it to check fit in an enclosure. `path` is a .step or .stp file or a folder, relative to the project's folder; default `Project Outputs/<project>-3D.step`. `dir` is the file's folder and `list` gives the one file written with its size and whether it replaces the old one; `preview: true` writes nothing and makes no folder.", edits: false, effect: Files,
     example: json!({"board": 0, "path": "Project Outputs"}),
     run: |s, v| {
         let a: A = params("export.step", v)?;
@@ -94,7 +94,7 @@ cmd!(EXPORT_STEP, "export.step", "STEP 3D Model", "Write the assembled board `bo
         }
         let (step, replaces) = made?;
         let list = vec![json!({"name": name.to_string_lossy().into_owned(), "bytes": step.bytes, "replaces": replaces})];
-        let mut out = json!({"path": path, "bytes": step.bytes, "solids": step.solids, "variant": variant, "warnings": warnings, "dir": dir, "list": list});
+        let mut out = json!({"path": path, "bytes": step.bytes, "solids": step.solids, "models": {"original": step.original, "triangles": step.triangles}, "variant": variant, "warnings": warnings, "dir": dir, "list": list});
         if a.preview {
             out["preview"] = json!(true);
         }
