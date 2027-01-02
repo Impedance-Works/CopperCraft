@@ -74,6 +74,29 @@ fn a_renamed_sheet_keeps_an_old_file_changed_on_disk() {
 }
 
 #[test]
+fn a_renamed_sheet_keeps_a_changed_file_after_recovery() {
+    let dir = temp("rename-recovered");
+    let (mut s, file) = saved(&dir);
+    run(&mut s, "sch.place.text", json!({"sheet": 1, "at": [0, 0], "text": "Unsaved"}));
+    coppercraft_engine::autosave::write(&s).unwrap();
+    coppercraft_engine::autosave::let_go(&s);
+    let mut back = open(&file);
+    run(&mut back, "project.recover", json!({}));
+    let old = dir.join("Power.ccsch");
+    let mut changed = std::fs::read(&old).unwrap();
+    changed.extend_from_slice(b"\n");
+    std::fs::write(&old, &changed).unwrap();
+    run(&mut back, "sch.sheet.set", json!({"sheet": 0, "name": "Supply"}));
+    let e = back.run("project.save", json!({})).unwrap_err().to_string();
+    assert!(e.contains("Power.ccsch changed on disk"), "{e}");
+    let r = run(&mut back, "project.save", json!({"overwrite": true}));
+    assert_eq!(r["warnings"], json!([]));
+    assert_eq!(std::fs::read(&old).unwrap(), changed, "the changed old file is not deleted");
+    assert_eq!(sheets_in(&dir), ["Main.ccsch", "Power.ccsch", "Supply.ccsch"]);
+    assert_eq!(open(&file).project.sheets[0].name, "Supply");
+}
+
+#[test]
 fn a_rename_interrupted_before_the_old_file_goes_opens_with_one_sheet() {
     let dir = temp("rename-crash");
     let (mut s, file) = saved(&dir);

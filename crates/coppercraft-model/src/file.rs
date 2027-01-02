@@ -1267,7 +1267,8 @@ fn write_project(project: &Project, path: &Path, over: &Over, library: Library) 
 }
 
 /// Remove the old file of a renamed sheet, once the new one is written and listed: leave it when
-/// another project shares it, it changed since it was read, or it is outside the project's folder.
+/// another project shares it, it changed since it was read (or that cannot be told), or it is
+/// outside the project's folder.
 fn retire(project: &Project, header: &Path, dir: &Path, moves: &[SheetMove], written: &BTreeSet<PathBuf>, warnings: &mut Vec<String>) {
     for m in moves {
         let (id, from) = (m.id, &m.old);
@@ -1276,7 +1277,7 @@ fn retire(project: &Project, header: &Path, dir: &Path, moves: &[SheetMove], wri
             continue;
         }
         let old = dir.join(rel);
-        if old.canonicalize().is_ok_and(|p| written.contains(&p)) || other_project(header, &old).is_some() || project.left.changed_since(dir, id, from) == Some(true) {
+        if old.canonicalize().is_ok_and(|p| written.contains(&p)) || other_project(header, &old).is_some() || project.left.changed_since(dir, id, from) != Some(false) {
             continue;
         }
         if let Err(e) = std::fs::remove_file(&old) && e.kind() != std::io::ErrorKind::NotFound {
