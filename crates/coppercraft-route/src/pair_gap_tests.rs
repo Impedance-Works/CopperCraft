@@ -201,6 +201,22 @@ fn a_pair_nearer_than_its_rule_already_is_pushed_if_it_comes_no_nearer() {
 }
 
 #[test]
+fn a_wide_pair_track_pushed_too_near_is_seen() {
+    let mut b = bare();
+    for r in b.rules.iter_mut().filter(|r| matches!(r.kind(), RuleKind::DiffPairsRouting)) {
+        ["MINLIMIT", "MAXLIMIT", "MOSTFREQGAP"].into_iter().for_each(|k| r.set(k, "0.1mm"));
+    }
+    let moved = add(&mut b, 1, Kind::Track { layer: Layer::Copper(0), a: p(3.0, 10.5), b: p(37.0, 10.5), width: mm(0.3) });
+    add(&mut b, 0, Kind::Track { layer: Layer::Copper(0), a: p(3.0, 10.0), b: p(37.0, 10.0), width: mm(0.3) });
+    round(&mut b, 2, p(5.0, 8.0));
+    let r = InteractiveRoute::start(&b, Start::Point(p(5.0, 8.0)), None, Options { mode: Mode::Shove, ..Default::default() }).expect("start");
+    let mut done = crate::Pushed::default();
+    let id = b.items[moved].id;
+    done.add(vec![moved], crate::Moved::Line { ids: vec![id], layer: Layer::Copper(0), width: mm(0.3), path: vec![p(3.0, 10.395), p(37.0, 10.395)] });
+    assert_eq!(r.squeezed(&done, 0), Some(moved));
+}
+
+#[test]
 fn a_pair_pushed_again_and_again_comes_no_nearer_each_time() {
     let mut bad = vec![];
     let gap = |b: &Board| {

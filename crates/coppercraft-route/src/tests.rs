@@ -210,6 +210,26 @@ fn switch_layer_places_a_via_and_continues_on_bottom() {
 }
 
 #[test]
+fn a_layer_change_on_a_vias_copper_reuses_it() {
+    let mut b = board();
+    if let Kind::Pad(pd) = &mut b.items[1].kind {
+        pd.layer = Layer::MultiLayer;
+        pd.hole = Some(pcb::Hole { diameter: mm(0.5), slot: None, plated: true });
+    }
+    via(&mut b, 0, p(12.0, 10.0));
+    let mut r = route(&b, Mode::Walkaround);
+    let prop = r.move_to(p(12.2, 10.0));
+    assert!(prop.reached, "{prop:?}");
+    let v = r.switch_layer().expect("the existing via leads to the bottom");
+    assert_eq!(v.at, p(12.2, 10.0));
+    assert_eq!(r.layer(), Layer::Copper(1));
+    assert!(r.move_to(p(25.0, 10.0)).reached);
+    let (b, c) = commit(&b, r);
+    assert!(c.vias.is_empty(), "no second via on the first: {:?}", c.vias);
+    assert_clean(&b);
+}
+
+#[test]
 fn each_layer_keeps_the_width_its_rule_gives() {
     use coppercraft_model::rules::values::{LayerWidths, RuleValues, Width, WidthLimits};
     use coppercraft_model::rules::{Length, Rule, RuleKind};
