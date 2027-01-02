@@ -187,10 +187,10 @@ fn under(board: &Board, pair: &Pair, p: Point) -> bool {
     let probe = Shape::capsule(p, p, 0);
     let on = |shape: Shape| distance(&probe, &shape).0 <= 0.0;
     let mine = |n: Option<NetId>| n == Some(pair.pos) || n == Some(pair.neg);
-    let disc = |at: Point, across: Coord| on(Shape::capsule(at, at, across / 2));
+    let disc = |at: Point, across: Coord| on(Shape::capsule(at, at, across));
     board.components.iter().any(|c| c.footprint.items.iter().any(|it| matches!(&it.kind, pcb::Kind::Pad(q) if mine(q.net.or(it.net)) && disc(c.placement.apply(q.at), q.size.x.min(q.size.y)))))
         || board.items.iter().filter(|it| mine(it.net)).any(|it| match &it.kind {
-            pcb::Kind::Track { a, b, width, .. } => on(Shape::capsule(*a, *b, width / 2)),
+            pcb::Kind::Track { a, b, width, .. } => on(Shape::capsule(*a, *b, width)),
             pcb::Kind::Via(v) => disc(v.at, v.diameter),
             pcb::Kind::Pad(q) => disc(q.at, q.size.x.min(q.size.y)),
             _ => false,

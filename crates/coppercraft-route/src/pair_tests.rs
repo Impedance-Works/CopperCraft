@@ -642,6 +642,41 @@ fn a_click_between_or_just_beside_the_first_pads_starts_the_pair() {
 }
 
 #[test]
+fn a_click_on_the_outer_copper_of_a_via_belongs_to_its_pair() {
+    let mut b = board();
+    b.items.clear();
+    b.nets.extend(["E_P", "E_N"].map(|n| Net { name: n.into() }));
+    let via_at = |b: &mut Board, net: u32, at: Point, d: Coord| {
+        add(b, net, Kind::Via(coppercraft_model::pcb::Via { at, diameter: d, hole: d / 2, from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }));
+    };
+    via_at(&mut b, 0, p(10.0, 10.0), mm(0.6));
+    via_at(&mut b, 1, p(10.0, 9.5), mm(0.6));
+    via_at(&mut b, 4, p(10.4, 10.0), mm(0.2));
+    via_at(&mut b, 5, p(10.4, 9.5), mm(0.2));
+    let all = crate::pairs(&b);
+    let layers = coppercraft_drc::world::copper_layers(&b);
+    let (pair, _) = crate::pair_ends::near_pair(&b, &layers, &all, p(10.25, 10.0), None, mm(0.1) as f64, &|_| true).expect("a pair");
+    assert_eq!(pair.pos, NetId(0), "the click is on the outer copper of the first pair");
+}
+
+#[test]
+fn a_click_on_the_outer_copper_of_a_track_belongs_to_its_pair() {
+    let mut b = board();
+    b.items.clear();
+    b.nets.extend(["E_P", "E_N"].map(|n| Net { name: n.into() }));
+    for (net, y) in [(0, 10.0), (1, 9.1)] {
+        add(&mut b, net, Kind::Track { layer: Layer::Copper(0), a: p(10.0, y), b: p(12.0, y), width: mm(0.6) });
+    }
+    for (net, y) in [(4, 10.2), (5, 9.3)] {
+        add(&mut b, net, Kind::Via(coppercraft_model::pcb::Via { at: p(10.4, y), diameter: mm(0.2), hole: mm(0.1), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }));
+    }
+    let all = crate::pairs(&b);
+    let layers = coppercraft_drc::world::copper_layers(&b);
+    let (pair, _) = crate::pair_ends::near_pair(&b, &layers, &all, p(10.25, 10.2), None, mm(0.1) as f64, &|_| true).expect("a pair");
+    assert_eq!(pair.pos, NetId(0), "the click is on the outer half of the first pair's track");
+}
+
+#[test]
 fn a_click_between_the_last_pads_lands_both_tracks_as_the_preview_showed() {
     let b = board();
     let mut r = steer(&b, SteerOptions::default());
