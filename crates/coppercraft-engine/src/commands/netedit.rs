@@ -17,7 +17,7 @@ pub fn all() -> Vec<&'static Command> {
 }
 
 /// The net of an item, a pad's own net first.
-fn net_of(i: &pcb::Item) -> Option<NetId> {
+pub(super) fn net_of(i: &pcb::Item) -> Option<NetId> {
     match &i.kind {
         pcb::Kind::Pad(p) => p.net.or(i.net),
         _ => i.net,
@@ -162,7 +162,7 @@ pub(super) fn left_out(b: &pcb::Board, was: &PadNets, did: &Followed, same: &BTr
     }
     let mut on_net: BTreeMap<NetId, String> = BTreeMap::new();
     for c in &b.components {
-        for (pad, n) in pads(&c.designator) { on_net.entry(*n).or_insert_with(|| format!("{}.{pad}", c.designator)); }
+        for (pad, n) in pads(&c.designator) { on_net.entry(*n).or_insert_with(|| coppercraft_drc::names::pad_name(&c.designator, pad)); }
     }
     let mut out = vec![];
     // The ones of `on` that do not reach all of `nets`, and those nets.

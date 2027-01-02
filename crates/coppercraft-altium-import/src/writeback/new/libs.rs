@@ -24,13 +24,17 @@ impl W {
     pub(super) fn unit(&mut self, me: usize, symbol: &Symbol, unit: u32, multi: bool, f: &Frame, seed: &str) {
         for (k, p) in symbol.pins.iter().enumerate() {
             let electrical = [PinType::Input, PinType::Io, PinType::Output, PinType::OpenCollector, PinType::Passive, PinType::HiZ, PinType::OpenEmitter, PinType::Power].iter().position(|&t| t == if p.electrical == PinType::PowerOutput { PinType::Power } else { p.electrical }).unwrap_or(4); // Altium has no Power Output
-            let conglom = quarter(f.angle(p.angle)) | if p.hidden { 4 } else { 0 } | if p.hide_name { 0 } else { 8 } | if p.hide_number { 0 } else { 16 };
+            let hidden = p.hidden && (self.library || self.imported || !p.joins_only_elsewhere());
+            let conglom = quarter(f.angle(p.angle)) | if hidden { 4 } else { 0 } | if p.hide_name { 0 } else { 8 } | if p.hide_number { 0 } else { 16 };
             let part = if p.part == 0 && !multi { unit } else { p.part };
             let (at, length) = self.ends.pin(f.p(p.at), f.p(p.hot()), super::super::ends::way(conglom));
             let mut r = R::new(T::Pin).owner(Some((me, part))).s("FORMALTYPE", 1).int("ELECTRICAL", electrical as i64).s("PINCONGLOMERATE", conglom).steps("PINLENGTH", length).steps("LOCATION.X", at.0).steps("LOCATION.Y", at.1).text("NAME", &p.name).text("DESIGNATOR", &p.number);
-            for (size, conglom, id) in [(p.number_size, "PINDESIGNATOR_POSITIONCONGLOMERATE", "DESIGNATOR_CUSTOMFONTID"), (p.name_size, "PINNAME_POSITIONCONGLOMERATE", "NAME_CUSTOMFONTID")] {
-                if size > 0 {
-                    let font = self.font(size);
+            for (size, face, conglom, id) in [
+                (p.number_size, p.number_font.as_ref(), "PINDESIGNATOR_POSITIONCONGLOMERATE", "DESIGNATOR_CUSTOMFONTID"),
+                (p.name_size, p.name_font.as_ref(), "PINNAME_POSITIONCONGLOMERATE", "NAME_CUSTOMFONTID"),
+            ] {
+                if size > 0 || face.is_some() {
+                    let font = self.pin_font(size, face);
                     r = r.int(conglom, 16).int(id, font);
                 }
             }
@@ -165,29 +169,23 @@ fn binary_pin(r: &Record) -> Option<Record> {
 /// `places` is where the units of a part go in the frame of its symbol, by part and unit: a unit
 /// that is not in it stays as it is drawn.
 pub(super) fn schlib(parts: &[Part], places: &super::fit::Places, file: &str, report: &mut Report) -> coppercraft_altium::Result<Vec<u8>> {
-    let mut w = W { recs: vec![], fonts: vec![Face::plain(10)], ids: BTreeSet::new(), skipped: BTreeMap::new(), links: Default::default(), pictures: vec![], named: BTreeMap::new(), ends: Default::default(), library: true };
+    let mut w = W { recs: vec![], fonts: vec![Face::plain(10)], ids: BTreeSet::new(), skipped: BTreeMap::new(), links: Default::default(), pictures: vec![], named: BTreeMap::new(), ends: Default::default(), library: true, imported: false };
     let room = LabelRoom::new(&Default::default());
     let mut c = Compound::default();
     let mut taken: BTreeSet<String> = ["FILEHEADER", "SECTIONKEYS", "STORAGE"].map(String::from).into();
-    let (mut keys, mut off_grid, mut weight, mut sized, mut power_out, mut nets) = (vec![], 0, 0, 0, 0, 0);
+    let (mut keys, mut off_grid, mut weight, mut sized, mut power_out) = (vec![], 0, 0, 0, 0);
     let mut head: Vec<(String, Vec<u8>)> = vec![];
     for (i, p) in parts.iter().enumerate() {
         // A stand-in header record at 0 so the component is object 0, as in a SchLib stream.
         w.recs = vec![R(vec![]).done()];
         let units = p.unit_count();
-        // A library's pins have not been seen with a Connect To net, so none is written.
-        let symbol = |u: u32| {
-            let mut s = p.unit(u);
-            s.pins.iter_mut().for_each(|pin| pin.hidden_net = None);
-            s
-        };
         let place = |u: u32| places.get(&(p.id.clone(), u)).copied().unwrap_or_default();
         let comp = Component {
             designator: format!("{}?", if p.prefix.is_empty() { "U" } else { &p.prefix }),
             part: 1,
             part_count: units,
             placement: place(1),
-            symbol: symbol(1),
+            symbol: p.unit(1),
             lib_ref: p.id.clone(),
             description: p.description.clone(),
             params: symbol_params(p),
@@ -198,12 +196,11 @@ pub(super) fn schlib(parts: &[Part], places: &super::fit::Places, file: &str, re
         };
         w.component(Id::default(), &comp, &room, &format!("{file}/{}", p.id));
         for u in 2..=units {
-            w.unit(0, &symbol(u), u, true, &Frame(place(u)), "");
+            w.unit(0, &p.unit(u), u, true, &Frame(place(u)), "");
         }
         for pin in (1..=units).flat_map(|u| p.unit(u).pins) {
-            sized += usize::from(pin.number_size > 0 || pin.name_size > 0);
+            sized += usize::from(pin.number_size > 0 || pin.name_size > 0 || pin.number_font.is_some() || pin.name_font.is_some());
             power_out += usize::from(pin.electrical == PinType::PowerOutput);
-            nets += usize::from(pin.hidden && pin.hidden_net.is_some_and(|n| n != pin.name));
         }
         let mut recs: Vec<Record> = w.recs.drain(1..).collect();
         // The symbol itself is at the origin of the library, whatever its first unit is moved by.
@@ -238,8 +235,7 @@ pub(super) fn schlib(parts: &[Part], places: &super::fit::Places, file: &str, re
     }
     for (n, what) in [
         (off_grid, "pins off the 10 mil grid were written as text records, which Altium may not read in a library"),
-        (sized, "pins lose the text size set for their name or number (a library pin record has no place for it)"),
-        (nets, "hidden pins lose the net they connect to and join the net of their own name instead: set Connect To in Altium"),
+        (sized, "pins lose the text size or font set for their name or number (a library pin record has no place for it)"),
         (power_out, "power output pins are written as power pins (Altium has no power output type)"),
     ] {
         if n > 0 {
@@ -412,7 +408,8 @@ fn pcblib(parts: &[Part], models: &Models, file: &str, report: &mut Report) -> R
         cut(doc.pads(), own, |_| true, &mut data, &mut count);
         cut(doc.vias(), own, |_| true, &mut data, &mut count);
         cut(doc.tracks(), own, |_| true, &mut data, &mut count);
-        cut(doc.texts(), own, |t| !label(t), &mut data, &mut count);
+        let special = |t: &coppercraft_altium::pcb::Text| doc.text_string(t).starts_with('.');
+        cut(doc.texts(), own, |t| !label(t) || special(t), &mut data, &mut count);
         cut(doc.fills(), own, |_| true, &mut data, &mut count);
         cut(doc.regions(), own, |_| true, &mut data, &mut count);
         cut(doc.bodies(), own, |_| true, &mut data, &mut count);
@@ -420,7 +417,7 @@ fn pcblib(parts: &[Part], models: &Models, file: &str, report: &mut Report) -> R
         let wide: Vec<(String, String)> = doc
             .texts()
             .iter()
-            .filter(|t| t.component() == own && !label(t))
+            .filter(|t| t.component() == own && (!label(t) || special(t)))
             .filter_map(|t| t.wide_index().map(|n| (format!("ENCODEDTEXT{n}"), doc.text_string(t).encode_utf16().map(|u| u.to_string()).collect::<Vec<_>>().join(","))))
             .collect();
         let height = f.bodies.iter().map(|b| b.standoff + b.height).max().unwrap_or(0);

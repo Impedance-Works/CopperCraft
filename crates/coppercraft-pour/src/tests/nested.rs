@@ -230,3 +230,175 @@ fn a_pour_inside_a_self_crossing_outline_fills_before_it() {
     settled(&b);
     assert!(mm2(&b, inner) > 0.5 && mm2(&b, outer) > 50.0, "inner {} outer {}", mm2(&b, inner), mm2(&b, outer));
 }
+
+/// A second pour of one net joins the finished fill of an earlier pour of that net only when that
+/// pour is poured before it in the pour order.
+#[test]
+fn overlapping_pours_of_one_net_join_by_order() {
+    for earlier_first in [true, false] {
+        let mut b = plain();
+        let first = add_pour(&mut b, TOP, Some(NetId(1)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+        track(&mut b, TOP, Some(NetId(1)), pt(mm(1.0), mm(1.0)), pt(mm(2.0), mm(1.0)), mm(0.2));
+        let second = add_pour(&mut b, TOP, Some(NetId(1)), pt(mm(5.0), 0), pt(mm(15.0), mm(10.0)));
+        edit(&mut b, first, |p| p.order = u32::from(!earlier_first));
+        edit(&mut b, second, |p| p.order = u32::from(earlier_first));
+        repour_all(&mut b).unwrap();
+        assert!(mm2(&b, first) > 90.0, "earlier first {earlier_first}: {}", mm2(&b, first));
+        assert_eq!(mm2(&b, second) > 90.0, earlier_first, "earlier first {earlier_first}: {}", mm2(&b, second));
+    }
+}
+
+/// Fills that touch along an edge are joined.
+#[test]
+fn a_pour_touching_an_earlier_one_of_its_net_is_joined() {
+    let mut b = plain();
+    let left = add_pour(&mut b, TOP, Some(NetId(1)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+    track(&mut b, TOP, Some(NetId(1)), pt(mm(1.0), mm(1.0)), pt(mm(2.0), mm(1.0)), mm(0.2));
+    let right = add_pour(&mut b, TOP, Some(NetId(1)), pt(mm(10.0), 0), pt(mm(20.0), mm(10.0)));
+    edit(&mut b, right, |p| p.order = 1);
+    repour_all(&mut b).unwrap();
+    assert!(mm2(&b, left) > 90.0);
+    assert!(mm2(&b, right) > 90.0, "touching the earlier fill joins it: {}", mm2(&b, right));
+}
+
+/// Fills that only would touch if another net's clearance were not there are not joined.
+#[test]
+fn a_pour_does_not_join_across_another_nets_clearance() {
+    let mut b = plain();
+    let left = add_pour(&mut b, TOP, Some(NetId(1)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+    track(&mut b, TOP, Some(NetId(1)), pt(mm(1.0), mm(1.0)), pt(mm(2.0), mm(1.0)), mm(0.2));
+    let right = add_pour(&mut b, TOP, Some(NetId(1)), pt(mm(10.0), 0), pt(mm(20.0), mm(10.0)));
+    edit(&mut b, right, |p| p.order = 1);
+    track(&mut b, TOP, Some(NetId(0)), pt(mm(10.0), mm(-1.0)), pt(mm(10.0), mm(11.0)), mm(0.2));
+    repour_all(&mut b).unwrap();
+    assert!(mm2(&b, left) > 80.0, "{}", mm2(&b, left));
+    assert!(stored(&b, right).is_empty(), "the fills only meet if the clearance were not there");
+}
+
+/// Pours of one net that touch nothing are separate islands.
+#[test]
+fn touching_nothing_leaves_a_pour_empty() {
+    let mut b = plain();
+    let left = add_pour(&mut b, TOP, Some(NetId(1)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+    track(&mut b, TOP, Some(NetId(1)), pt(mm(1.0), mm(1.0)), pt(mm(2.0), mm(1.0)), mm(0.2));
+    let right = add_pour(&mut b, TOP, Some(NetId(1)), pt(mm(11.0), 0), pt(mm(20.0), mm(10.0)));
+    edit(&mut b, right, |p| p.order = 1);
+    repour_all(&mut b).unwrap();
+    assert!(mm2(&b, left) > 90.0);
+    assert!(stored(&b, right).is_empty(), "a gap leaves the second pour floating");
+}
+
+/// An earlier pour that is empty joins nothing.
+#[test]
+fn a_pour_does_not_join_an_earlier_one_that_is_empty() {
+    let mut b = plain();
+    let first = add_pour(&mut b, TOP, Some(NetId(1)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+    let second = add_pour(&mut b, TOP, Some(NetId(1)), pt(mm(5.0), 0), pt(mm(15.0), mm(10.0)));
+    edit(&mut b, second, |p| p.order = 1);
+    repour_all(&mut b).unwrap();
+    assert!(stored(&b, first).is_empty());
+    assert!(stored(&b, second).is_empty(), "an empty earlier pour joins nothing");
+}
+
+/// A change to an earlier pour's fill puts a later pour that joins it out of date.
+#[test]
+fn a_change_to_an_earlier_pour_puts_the_later_one_out_of_date() {
+    let mut b = plain();
+    let a = add_pour(&mut b, TOP, Some(NetId(1)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+    track(&mut b, TOP, Some(NetId(1)), pt(mm(1.0), mm(1.0)), pt(mm(2.0), mm(1.0)), mm(0.2));
+    let later = add_pour(&mut b, TOP, Some(NetId(1)), pt(mm(5.0), 0), pt(mm(15.0), mm(10.0)));
+    edit(&mut b, later, |p| p.order = 1);
+    repour_all(&mut b).unwrap();
+    assert!(mm2(&b, later) > 90.0);
+    edit(&mut b, a, |p| p.outline = vec![pt(0, 0), pt(mm(4.0), 0), pt(mm(4.0), mm(10.0)), pt(0, mm(10.0))]);
+    let s = Settings::from_board(&b);
+    repour(&mut b, a, &s).unwrap();
+    assert!(stale(&b).contains(&later), "a changed earlier fill makes the later pour out of date");
+    repour(&mut b, later, &s).unwrap();
+    assert!(stored(&b, later).is_empty(), "the later pour no longer reaches it");
+    assert!(stale(&b).is_empty());
+}
+
+/// Pours of one net join along a chain, each to the pour just before it.
+#[test]
+fn three_pours_of_one_net_join_in_a_chain() {
+    let mut b = plain();
+    let a = add_pour(&mut b, TOP, Some(NetId(1)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+    track(&mut b, TOP, Some(NetId(1)), pt(mm(1.0), mm(1.0)), pt(mm(2.0), mm(1.0)), mm(0.2));
+    let m = add_pour(&mut b, TOP, Some(NetId(1)), pt(mm(5.0), 0), pt(mm(15.0), mm(10.0)));
+    edit(&mut b, m, |p| p.order = 1);
+    let z = add_pour(&mut b, TOP, Some(NetId(1)), pt(mm(10.0), 0), pt(mm(20.0), mm(10.0)));
+    edit(&mut b, z, |p| p.order = 2);
+    repour_all(&mut b).unwrap();
+    assert!(mm2(&b, a) > 90.0 && mm2(&b, m) > 90.0 && mm2(&b, z) > 90.0, "{} {} {}", mm2(&b, a), mm2(&b, m), mm2(&b, z));
+}
+
+/// Pours of another net do not join one another.
+#[test]
+fn pours_of_another_net_do_not_join() {
+    let mut b = plain();
+    let a = add_pour(&mut b, TOP, Some(NetId(1)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+    track(&mut b, TOP, Some(NetId(1)), pt(mm(1.0), mm(1.0)), pt(mm(2.0), mm(1.0)), mm(0.2));
+    let empty = add_pour(&mut b, TOP, Some(NetId(0)), pt(mm(5.0), 0), pt(mm(15.0), mm(10.0)));
+    edit(&mut b, empty, |p| p.order = 1);
+    repour_all(&mut b).unwrap();
+    assert!(mm2(&b, a) > 90.0);
+    assert!(stored(&b, empty).is_empty(), "another net's pour does not join it");
+    let mut b = plain();
+    let a = add_pour(&mut b, TOP, Some(NetId(1)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+    track(&mut b, TOP, Some(NetId(1)), pt(mm(1.0), mm(1.0)), pt(mm(2.0), mm(1.0)), mm(0.2));
+    let other = add_pour(&mut b, TOP, Some(NetId(0)), pt(mm(5.0), 0), pt(mm(15.0), mm(10.0)));
+    edit(&mut b, other, |p| p.order = 1);
+    track(&mut b, TOP, Some(NetId(0)), pt(mm(11.0), mm(5.0)), pt(mm(12.0), mm(5.0)), mm(0.2));
+    repour_all(&mut b).unwrap();
+    assert!(!inside(stored(&b, other), pt(mm(9.0), mm(5.0))), "another net keeps clear of the first pour");
+    assert!(inside(stored(&b, other), pt(mm(12.0), mm(5.0))));
+}
+
+/// Pours of one net on different layers do not join.
+#[test]
+fn pours_of_one_net_on_another_layer_do_not_join() {
+    let mut b = plain();
+    let top = add_pour(&mut b, TOP, Some(NetId(1)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+    track(&mut b, TOP, Some(NetId(1)), pt(mm(1.0), mm(1.0)), pt(mm(2.0), mm(1.0)), mm(0.2));
+    let bottom = add_pour(&mut b, Layer::Copper(1), Some(NetId(1)), pt(mm(5.0), 0), pt(mm(15.0), mm(10.0)));
+    edit(&mut b, bottom, |p| p.order = 1);
+    repour_all(&mut b).unwrap();
+    assert!(mm2(&b, top) > 90.0);
+    assert!(stored(&b, bottom).is_empty(), "copper on another layer does not join it");
+}
+
+/// A new pour beside one of its net is placed after it so its fill joins, overlapping or just
+/// touching, instead of ending empty.
+#[test]
+fn a_new_pour_beside_one_of_its_net_is_placed_after_it() {
+    for start in [5.0, 10.0] {
+        let mut b = plain();
+        let left = add_pour(&mut b, TOP, Some(NetId(1)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+        track(&mut b, TOP, Some(NetId(1)), pt(mm(1.0), mm(1.0)), pt(mm(2.0), mm(1.0)), mm(0.2));
+        let s = Settings::from_board(&b);
+        repour(&mut b, left, &s).unwrap();
+        let right = add_pour(&mut b, TOP, Some(NetId(1)), pt(mm(start), 0), pt(mm(start + 10.0), mm(10.0)));
+        place(&mut b, right);
+        repour_all(&mut b).unwrap();
+        assert_eq!(pour_ids(&b), [left, right], "start {start}");
+        assert!(mm2(&b, left) > 90.0 && mm2(&b, right) > 90.0, "start {start}: left {} right {}", mm2(&b, left), mm2(&b, right));
+        settled(&b);
+    }
+}
+
+/// The middle of a self-crossing star winds twice, so a pour there is inside though an even-odd
+/// test would put it outside: it fills before the star whatever the numbers say.
+#[test]
+fn a_pour_in_the_middle_of_a_seven_pointed_star_fills_before_it() {
+    let mut b = plain();
+    let outer = add(&mut b, TOP, 0, [0.0, 0.0, 1.0, 1.0], 0);
+    edit(&mut b, outer, |p| p.outline = (0..7).map(|k| Point::polar(Point::ZERO, mm(10.0), 90.0 + k as f64 * 720.0 / 7.0)).collect());
+    let inner = add(&mut b, TOP, 1, [-0.5, -0.5, 0.5, 0.5], 1);
+    assert_eq!((pour_ids(&b), enclosed(&b)), (vec![inner, outer], [(inner, vec![outer])].into()));
+    let stuck = blocked(&b);
+    assert!(stuck.is_empty(), "{stuck:?}");
+    repour_all(&mut b).unwrap();
+    settled(&b);
+    assert!(mm2(&b, inner) > 0.5 && mm2(&b, outer) > 50.0, "inner {} outer {}", mm2(&b, inner), mm2(&b, outer));
+}

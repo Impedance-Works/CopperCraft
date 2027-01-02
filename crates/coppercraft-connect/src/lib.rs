@@ -42,6 +42,7 @@ pub use coppercraft_model::contact::{entry_point, port_ends};
 mod nets;
 mod scope;
 mod build;
+mod port_scope;
 mod bus_names;
 pub use nets::*;
 pub use scope::*;

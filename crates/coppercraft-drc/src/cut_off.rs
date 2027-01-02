@@ -22,7 +22,7 @@ impl Hole<'_> {
     fn name(&self) -> String {
         let at = format!("at {:.3}, {:.3} mm", self.at.x as f64 / 1e6, self.at.y as f64 / 1e6);
         match (self.part, self.pad) {
-            (Some(c), Some(p)) => format!("{}.{p} {at}", c.designator),
+            (Some(c), Some(p)) => format!("{} {at}", crate::names::pad_name(&c.designator, p)),
             (Some(c), None) => format!("a via of {} {at}", c.designator),
             (None, Some(p)) if !p.is_empty() => format!("pad {p} {at}"),
             (None, Some(_)) => format!("a pad {at}"),

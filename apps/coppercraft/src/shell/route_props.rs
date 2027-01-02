@@ -1,10 +1,12 @@
 //! Properties for Interactive Routing: width, via, layer, conflict mode, corner style and whether a
 //! new route replaces the old one.
 
+use super::panels::with_unit;
 use super::prop_rows as rows;
 use super::tools::Tool;
-use super::{Shell, prefs};
+use super::{Shell, prefs, tool_rows};
 use crate::view;
+use coppercraft_engine::line_up::Hold;
 use coppercraft_keymap::Context;
 use coppercraft_model::geom::Coord;
 use coppercraft_model::pcb;
@@ -27,6 +29,7 @@ enum Icon {
 
 const MODE_TILES: [(&str, Icon); 5] = [("Around", Icon::Walk), ("Push", Icon::Push), ("Hug", Icon::Hug), ("Stop", Icon::Stop), ("Ignore", Icon::Ignore)];
 const CORNER_TILES: [(&str, Icon); 5] = [("45°", Icon::D45), ("45° arc", Icon::Arc45), ("90°", Icon::D90), ("90° arc", Icon::Arc90), ("Any", Icon::Any)];
+const HOLD_TILES: [(&str, Icon); 3] = [("45°", Icon::D45), ("90°", Icon::D90), ("Any", Icon::Any)];
 
 fn with_key(tip: &str, chord: Option<&str>) -> String {
     match chord {
@@ -189,11 +192,12 @@ impl Shell {
         let width_key = self.keys.shortcut("pcb.route.choose_width", Context::Pcb);
         let mm = self.units_mm;
         let sizes = self.size_rows(false);
+        let shown = tool_rows::shown_length(&self.opts.width, mm);
         let mut typed = None;
         let mut picked = None;
         rows::row(ui, "Width", &with_key("Track width", width_key.as_deref()), |ui| {
             let width = if sizes.is_some() { (ui.available_width() - 42.0).max(60.0) } else { ui.available_width() };
-            if let Some(text) = rows::field(ui, "route_width", width, rows::Shown { value: &self.opts.width, hint: "", unit: "" }) {
+            if let Some(text) = rows::field(ui, "route_width", width, rows::Shown { value: &shown, hint: "", unit: "" }) {
                 typed = Some(text);
             }
             if let Some((now, list)) = &sizes {
@@ -206,7 +210,7 @@ impl Shell {
             }
         });
         if let Some(text) = typed {
-            self.opts.width = text;
+            self.opts.width = with_unit(&text, mm);
             self.route_width_typed();
         }
         if let Some(size) = picked {
@@ -266,6 +270,19 @@ impl Shell {
         });
         if let Some(n) = layer_picked {
             self.route_layer_picked(n);
+        }
+    }
+
+    /// The corner style drawn outlines keep (pours, board shape and area tools): 45, 90 or any.
+    pub(super) fn hold_props(&mut self, ui: &mut Ui) {
+        let key = self.keys.shortcut("edit.cycle_corner_mode", Context::Pcb);
+        let holds = [Hold::Eighths, Hold::Quarters, Hold::Any];
+        let at = holds.iter().position(|h| *h == self.corner_hold()).unwrap_or(0);
+        let tips: Vec<String> = holds.iter().map(|h| with_key(h.name(), key.as_deref())).collect();
+        let copper = self.layers.get(self.active_layer).map_or(view::palette().selected(), |l| l.color);
+        caption(ui, "Corners", key.as_deref());
+        if let Some(i) = tile_row(ui, &HOLD_TILES, at, &tips, copper) {
+            self.set_corner_hold(holds[i]);
         }
     }
 
@@ -362,6 +379,54 @@ mod tests {
         s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
         s.dispatch("pcb.route.interactive");
         s
+    }
+
+    fn pass(ctx: &egui::Context, s: &mut Shell, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
+        super::super::popout::fake::pass(ctx, events, |ui| {
+            s.tool_properties(ui);
+        })
+        .0
+    }
+
+    fn row_value(shown: &[(String, egui::Rect)], label: &str) -> (String, egui::Rect) {
+        let (_, l) = shown.iter().find(|(t, _)| t == label).unwrap_or_else(|| panic!("no {label}: {shown:?}"));
+        shown
+            .iter()
+            .filter(|(_, r)| r.center().y >= l.top() - 2.0 && r.center().y <= l.bottom() + 2.0 && r.center().x > l.right())
+            .min_by(|a, b| a.1.center().x.total_cmp(&b.1.center().x))
+            .map(|(t, r)| (t.clone(), *r))
+            .unwrap_or_else(|| panic!("no value beside {label}: {shown:?}"))
+    }
+
+    fn type_in(ctx: &egui::Context, s: &mut Shell, at: egui::Pos2, text: &str) {
+        for events in super::super::popout::fake::click(at) {
+            pass(ctx, s, events);
+        }
+        let all = egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND };
+        pass(ctx, s, vec![all, egui::Event::Text(text.into())]);
+        let key = |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        pass(ctx, s, vec![key(true)]);
+        pass(ctx, s, vec![key(false)]);
+        pass(ctx, s, vec![]);
+    }
+
+    #[test]
+    fn the_width_shows_in_the_boards_unit_and_takes_a_typed_unit() {
+        for mm in [false, true] {
+            let ctx = egui::Context::default();
+            let mut s = routing();
+            s.units_mm = mm;
+            let shown = pass(&ctx, &mut s, vec![]);
+            let (value, at) = row_value(&shown, "Width");
+            assert_eq!(value, super::super::panels::len_text(250_000, mm), "the box shows the board's unit");
+            let other = if mm { "10mil" } else { "0.3mm" };
+            type_in(&ctx, &mut s, at.center(), other);
+            let want = if mm { 254_000 } else { 300_000 };
+            assert_eq!(super::super::tools::len(&s.opts.width), Some(want), "the typed length is taken");
+            let shown = pass(&ctx, &mut s, vec![]);
+            let (value, _) = row_value(&shown, "Width");
+            assert_eq!(value, super::super::panels::len_text(want, mm), "and then shown in the board's unit");
+        }
     }
 
     #[test]

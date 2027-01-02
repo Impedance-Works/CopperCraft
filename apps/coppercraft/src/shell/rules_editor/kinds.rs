@@ -130,7 +130,7 @@ pub fn fields(k: &RuleKind) -> Vec<F> {
             Len("HOLEWIDTH", "Via Hole Preferred"),
             Len("MAXHOLEWIDTH", "Via Hole Maximum"),
         ],
-        K::DiffPairsRouting => vec![Len("MINLIMIT", "Min Gap"), Len("MOSTFREQGAP", "Preferred Gap"), Len("MAXLIMIT", "Max Gap"), Len("MAXUNCOUPLEDLENGTH", "Max Uncoupled Length")],
+        K::DiffPairsRouting => vec![Len("MAXUNCOUPLEDLENGTH", "Max Uncoupled Length")],
         K::HoleSize => vec![Len("MINLIMIT", "Minimum"), Len("MAXLIMIT", "Maximum")],
         K::MinimumAnnularRing => vec![Len("MINIMUMRING", "Minimum Annular Ring (x - y)")],
         K::BoardOutlineClearance => vec![Len("GAP", "Minimum Clearance")],
@@ -171,7 +171,7 @@ pub fn apart_prefixes(r: &Rule) -> Vec<&'static str> {
 }
 
 /// The values shown by their Altium key: all of them for a kind with no form, and a differential
-/// pair's widths, which are per layer.
+/// pair's extra values, as its widths and gaps have their own table.
 pub fn raw(r: &Rule) -> Vec<(String, String)> {
     let kind = r.kind();
     let form = fields(&kind);
@@ -182,15 +182,19 @@ pub fn raw(r: &Rule) -> Vec<(String, String)> {
     // The common values are listed nowhere: the rows show them where a kind has none of its own.
     let mut prefixes = apart_prefixes(r);
     prefixes.push("");
+    let pair = kind == RuleKind::DiffPairsRouting;
     let shown = |k: &str| {
-        prefixes.iter().any(|p| {
-            form.iter().any(|f| {
-                let key = match *f {
-                    F::Len(key, _) | F::Choice(key, ..) | F::Bool(key, _) | F::Time(key, _) => key,
-                };
-                k.strip_prefix(*p) == Some(key)
+        let key = k.to_ascii_uppercase();
+        let table = pair && (["_MINWIDTH", "_PREFWIDTH", "_MAXWIDTH"].iter().any(|s| key.ends_with(s)) || ["MINLIMIT", "MOSTFREQGAP", "MAXLIMIT"].iter().any(|g| key == *g));
+        table
+            || prefixes.iter().any(|p| {
+                form.iter().any(|f| {
+                    let key = match *f {
+                        F::Len(key, _) | F::Choice(key, ..) | F::Bool(key, _) | F::Time(key, _) => key,
+                    };
+                    k.strip_prefix(*p) == Some(key)
+                })
             })
-        })
     };
     r.props().iter().filter(|(k, _)| !COMMON_KEYS.contains(&k.as_str()) && !shown(k) && k != coppercraft_model::impedance::BASIS).cloned().collect()
 }

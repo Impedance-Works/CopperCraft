@@ -2,6 +2,7 @@
 //! the Bill of Materials / pick-and-place reports.
 
 use super::board::{LayerArg, layer};
+use super::net::{net_named, take_teardrops};
 use super::{Len, P, Targets, board_mut, targets};
 use crate::{Command, Error, Sel, Session, params};
 use coppercraft_model::{Id, param, pcb, sch};
@@ -55,6 +56,9 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
         let mut hit = |k: &str| given.iter_mut().filter(|g| g.0 == k).for_each(|g| g.2 = true);
         let mut changed = 0;
         let mut warnings = vec![];
+        if let Some(net) = &a.net {
+            take_teardrops(s, &items, net.as_deref())?;
+        }
         // Where each item is, so a large selection does not search the board once an item.
         let mut at: std::collections::HashMap<usize, std::collections::HashMap<Id, usize>> = Default::default();
         for sel in items {
@@ -67,10 +71,7 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
             let last = b.stack.copper_count().max(2) as u8 - 1;
             let l = a.layer.as_ref().map(|l| layer(b, l)).transpose()?;
             let (from, to) = (a.from.as_ref().map(|l| layer(b, l)).transpose()?, a.to.as_ref().map(|l| layer(b, l)).transpose()?);
-            let net = a.net.clone().map(|n| n.map(|name| b.net(&name).unwrap_or_else(|| {
-                b.nets.push(pcb::Net { name });
-                pcb::NetId(b.nets.len() as u32 - 1)
-            })));
+            let net = a.net.as_ref().map(|n| n.as_deref().map(|name| net_named(b, name)));
             let at = at.entry(board).or_insert_with(|| b.items.iter().enumerate().map(|(k, i)| (i.id, k)).collect());
             let Some(item) = at.get(&Id(id)).map(|k| &mut b.items[*k]) else {
                 let what = if b.components.iter().any(|c| c.id == Id(id)) { "is a component (use pcb.component.set)" } else { "is not on the board" };
@@ -508,7 +509,7 @@ fn bill_lines(lines: &[coppercraft_outjob::BillLine], problems: &[coppercraft_ou
     }).collect()
 }
 
-cmd!(REPORTS_BOM, "reports.bill_of_materials", "Bill of Materials", "The bill of materials of board `board` as a table: `columns` and `rows` (grouped by `group_by`, default Comment, Footprint and MPN, unless `group` is false), for `variant` (default the active variant; \"\" for the base design) with its `not_fitted` parts (left off by the variant or a DNP parameter) listed apart, with `warnings` such as parts that have no MPN, `problems` and `available` (every column name you can ask for: the standard ones, then each parameter name the parts carry). `columns` picks and orders the columns; `sort` orders the rows (column names, each optionally followed by asc or desc, such as Quantity desc; default by designator); `include_not_fitted` also lists the parts left off, marked in a Fitted column; the default set is Designator, Comment, Description, Footprint, Quantity, Manufacturer, MPN, Supplier, Supplier PN. A part whose DNP parameter is yes, or that the variant does not fit, is left out. What each part is comes from the schematic, even when the board is behind it. `problems` lists what does not agree, each with its `kind`, `severity`, `parts`, `details` and `fix`: a part deleted from the schematic (not_in_schematic), a value that is not the part number's (value_part_number) or an alternate with another footprint (alternate_footprint) is an error, counted in `errors`, and stops an export until it is fixed or asked for with `export_anyway: true`; a board that is behind (board_differs) or has a field of its own (only_on_board), a part with no part number (no_part_number) or no supplier's (no_supplier_number) and a line of several part numbers (several_part_numbers) are warnings. `lines` says of each row its `number` in the whole bill (the lines left off counted too), its `parts`, whether it is `fitted`, its `status` (ok, warning, error or not_fitted), the kinds of `problems` it has and the columns the variant `changed`. `export_anyway: false` refuses here too when there are errors. outjob.run, reports.export_xlsx, reports.export_csv and export.pdf.bom write the same table to a file (xlsx, csv, pdf, tsv or html).", edits: false, effect: Reads,
+cmd!(REPORTS_BOM, "reports.bill_of_materials", "Bill of Materials", "The bill of materials of board `board` as a table: `columns` and `rows` (grouped by `group_by`, default Comment, Footprint and MPN, unless `group` is false), for `variant` (default the active variant; \"\" for the base design) with its `not_fitted` parts (left off by the variant or a DNP parameter) listed apart, with `warnings` such as parts that have no MPN, `problems` and `available` (every column name you can ask for: the standard ones, then each parameter name the parts carry). `columns` picks and orders the columns; `sort` orders the rows (column names, each optionally followed by asc or desc, such as Quantity desc; default by designator); `include_not_fitted` also lists the parts left off, marked in a Fitted column; the default set is Designator, Comment, Description, Footprint, Quantity, Manufacturer, MPN, Supplier, Supplier PN. A part whose DNP parameter is yes, or that the variant does not fit, is left out. What each part is comes from the schematic, even when the board is behind it. A Mechanical part that is not on the board is still a line, from its schematic parameters. `problems` lists what does not agree, each with its `kind`, `severity`, `parts`, `details` and `fix`: a part deleted from the schematic (not_in_schematic), a value that is not the part number's (value_part_number) or an alternate with another footprint (alternate_footprint) is an error, counted in `errors`, and stops an export until it is fixed or asked for with `export_anyway: true`; a board that is behind (board_differs) or has a field of its own (only_on_board), a part with no part number (no_part_number) or no supplier's (no_supplier_number) and a line of several part numbers (several_part_numbers) are warnings. `lines` says of each row its `number` in the whole bill (the lines left off counted too), its `parts`, whether it is `fitted`, its `status` (ok, warning, error or not_fitted), the kinds of `problems` it has and the columns the variant `changed`. `export_anyway: false` refuses here too when there are errors. outjob.run, reports.export_xlsx, reports.export_csv and export.pdf.bom write the same table to a file (xlsx, csv, pdf, tsv or html).", edits: false, effect: Reads,
     example: json!({"board": 0, "group": true, "group_by": ["Comment", "Footprint", "MPN"], "columns": ["Designator", "Comment", "Description", "Footprint", "Quantity", "Manufacturer", "MPN", "Supplier", "Supplier PN"]}),
     run: |s, v| {
         #[derive(Deserialize)]

@@ -3,7 +3,7 @@
 use super::*;
 
 /// `pins` is the sheet's system font, which pin names and numbers are drawn in.
-pub(super) fn component(v: &mut View, c: &sch::Component, labels: (sch::LabelPlace, Option<sch::LabelPlace>), pins: &sch::Font) {
+pub(super) fn component(v: &mut View, c: &sch::Component, labels: (sch::LabelPlace, Option<sch::LabelPlace>), pins: &sch::Font, scopes: &[&[coppercraft_model::Param]]) {
     let f = |q: Point| c.placement.apply(q);
     let thin = v.len(THIN).max(v.px(1.0));
     for (i, s) in c.symbol.shapes.iter().enumerate() {
@@ -11,22 +11,30 @@ pub(super) fn component(v: &mut View, c: &sch::Component, labels: (sch::LabelPla
         match s {
             // The designator and comment are placed by `sch::component_labels`, clear of the pins.
             sch::Shape::Text(t) if t.text.contains(".Designator") => {}
-            sch::Shape::Text(t) => v.text_in(&t.font, &t.text, f(t.at), look::text_height(t.size), t.angle + c.placement.rotation, sch::justify_anchor(t.justify), thin, DESIGNATOR),
+            sch::Shape::Text(t) => {
+                let mut all = vec![&c.params[..]];
+                all.extend_from_slice(scopes);
+                let text = coppercraft_model::params::special(&t.text, &all);
+                v.text_in(&t.font, &text, f(t.at), look::text_height(t.size), t.angle + c.placement.rotation, sch::justify_anchor(t.justify), thin, DESIGNATOR);
+            }
             _ => shape(v, s, &f),
         }
     }
     v.tint = sch::Style::default();
+    if c.symbol.pins.is_empty() && c.symbol.shapes.is_empty() {
+        shape(v, &sch::empty_symbol_shape(), &f);
+    }
     for pin in c.symbol.pins.iter().filter(|p| !p.hidden && (p.part == 0 || p.part == c.part)) {
         let (a, b) = (f(pin.at), f(pin.hot()));
         v.polyline(&[a, b], thin, PIN, 255, false);
         let number_h = pin.number_height(pins);
         let n = look::pin_number(a, b, pin.number.chars().count(), number_h);
         if !pin.hide_number {
-            v.text_in(&pins.face, &pin.number, n.at, number_h, n.angle, n.anchor, thin * 0.8, PIN);
+            v.text_in(pin.number_face(pins), &pin.number, n.at, number_h, n.angle, n.anchor, thin * 0.8, PIN);
         }
         if let Some(l) = sch::pin_label(&c.symbol, pin, &c.placement) {
             let h = pin.name_height(pins);
-            v.name_in(&pins.face, sch::LabelPlace { text: pin.name.clone(), at: l.at, anchor: l.anchor, size: h, angle: l.angle, flipped: false }, thin * 0.8, PIN);
+            v.name_in(pin.name_face(pins), sch::LabelPlace { text: pin.name.clone(), at: l.at, anchor: l.anchor, size: h, angle: l.angle, flipped: false }, thin * 0.8, PIN);
         }
     }
     let (d, val) = labels;
@@ -38,8 +46,9 @@ pub(super) fn component(v: &mut View, c: &sch::Component, labels: (sch::LabelPla
         label(v, &face(coppercraft_model::part_text::COMMENT_TEXT), &val, thin, PARAMETER);
     }
     // Visible parameters, each its own text as in Altium.
-    for (_, l) in coppercraft_model::params::component_params(c) {
-        label(v, &pins.face, &l, thin, PARAMETER);
+    for (name, l) in coppercraft_model::params::component_params(c) {
+        let face = coppercraft_model::params::shown_font(c, &name, &pins.face);
+        label(v, &face, &l, thin, PARAMETER);
     }
 }
 
@@ -97,7 +106,7 @@ fn shape(v: &mut View, s: &sch::Shape, f: &dyn Fn(Point) -> Point) {
 
 /// A drawing shape on a sheet: outlines in blue, closed shapes filled pale when `filled`, or in
 /// the item's fill colour when its style sets one (a symbol's shapes use the body colours instead).
-pub(super) fn sheet_shape(v: &mut View, s: &sch::Shape, params: &[coppercraft_model::Param]) {
+pub(super) fn sheet_shape(v: &mut View, s: &sch::Shape, scopes: &[&[coppercraft_model::Param]]) {
     let w = |v: &View, width: Coord| v.len(width.max(THIN)).max(v.px(1.0));
     let (ring, width, filled): (Vec<Point>, Coord, bool) = match s {
         sch::Shape::Rect { a, b, width, filled } => (vec![*a, pt(b.x, a.y), *b, pt(a.x, b.y)], *width, *filled),
@@ -108,7 +117,7 @@ pub(super) fn sheet_shape(v: &mut View, s: &sch::Shape, params: &[coppercraft_mo
         sch::Shape::Polyline { points, width } => return v.polyline(points, w(v, *width), DRAWING, 255, false),
         sch::Shape::Bezier { points, width } => return v.polyline(&sch::bezier(points), w(v, *width), DRAWING, 255, false),
         sch::Shape::Arc { arc, width } => return v.polyline(&arc.flatten(25_400), w(v, *width), DRAWING, 255, false),
-        sch::Shape::Text(t) => return v.text_in(&t.font, &coppercraft_model::params::special(&t.text, &[params]), t.at, look::text_height(t.size), t.angle, sch::justify_anchor(t.justify), v.len(THIN).max(v.px(1.0)), DESIGNATOR),
+        sch::Shape::Text(t) => return v.text_in(&t.font, &coppercraft_model::params::special(&t.text, scopes), t.at, look::text_height(t.size), t.angle, sch::justify_anchor(t.justify), v.len(THIN).max(v.px(1.0)), DESIGNATOR),
     };
     if filled || v.tint.fill.is_some() {
         v.fill(&[&ring], DRAWING_FILL, 255);
