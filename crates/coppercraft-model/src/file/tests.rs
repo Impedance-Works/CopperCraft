@@ -985,6 +985,22 @@ fn a_class_member_follows_a_shared_designator_renamed_while_its_copy_is_deleted(
     }
 }
 
+#[test]
+fn a_large_class_keeps_its_order_and_one_of_each_name_when_parts_change() {
+    let names: Vec<String> = (0..2_000).map(|i| format!("R{i}")).collect();
+    let before = pcb::Board {
+        components: names.iter().enumerate().map(|(i, n)| part(i as u64 + 1, n)).collect(),
+        component_classes: vec![pcb::ComponentClass { name: "A".into(), components: names.iter().cloned().chain(names.first().cloned()).collect() }],
+        ..Default::default()
+    };
+    let mut after = before.clone();
+    after.components[1] = part(2, "R1X");
+    after.follow_components(&before);
+    let mut want = names;
+    want[1] = "R1X".into();
+    assert_eq!(after.component_classes[0].components, want);
+}
+
 /// Pad and polygon classes are a line each, and only when a board has some.
 #[test]
 fn pad_and_polygon_classes_are_one_stable_line_each() {
