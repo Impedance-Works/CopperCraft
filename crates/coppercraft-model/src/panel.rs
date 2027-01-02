@@ -181,6 +181,9 @@ pub fn ring(edges: &[Edge]) -> Vec<Point> {
         }
     }
     pts.dedup();
+    while pts.len() > 1 && pts.first() == pts.last() {
+        pts.pop();
+    }
     pts
 }
 
@@ -629,6 +632,15 @@ mod tests {
         panel.tables.push(crate::pcb::FabTable { id: Id(53), kind: crate::pcb::TableKind::Drill, layer: crate::pcb::Layer::Copper(0), at: Point::ZERO, height: 1_000_000 });
         p.boards[1] = panel.into();
         assert!(cleared(&p, 53), "a shelved item, union, tuning or table id is reused");
+    }
+
+    #[test]
+    fn a_ring_lists_each_corner_once() {
+        let r = [pt(0, 0), pt(mm(10.0), 0), pt(mm(10.0), mm(5.0)), pt(0, mm(5.0))];
+        let outline: Vec<Edge> = (0..4).map(|i| Edge::Line { a: r[i], b: r[(i + 1) % 4] }).collect();
+        assert_eq!(ring(&outline), r.to_vec());
+        let circle = ring(&[Edge::Arc { arc: Arc { centre: Point::ZERO, radius: mm(5.0), start: 0.0, sweep: 360.0 } }]);
+        assert!(circle.len() > 2 && circle.first() != circle.last(), "{} points", circle.len());
     }
 
     #[test]
