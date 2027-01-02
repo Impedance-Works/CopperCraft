@@ -257,7 +257,7 @@ impl Shell {
         let Sel::Board { board, id } = sel else { return None };
         match &self.board_item(board, id)?.kind {
             pcb::Kind::Pour(p) => Some(p.layer),
-            pcb::Kind::Region { layer, kind: pcb::RegionKind::Copper, .. } => Some(*layer),
+            pcb::Kind::Region { layer, kind: pcb::RegionKind::Copper | pcb::RegionKind::Teardrop, .. } => Some(*layer),
             _ => None,
         }
     }
