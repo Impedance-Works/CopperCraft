@@ -1243,6 +1243,7 @@ dependencies = [
 name = "coppercraft-view"
 version = "0.3.0"
 dependencies = [
+ "bytemuck",
  "coppercraft-3d",
  "coppercraft-connect",
  "coppercraft-engine",
@@ -1253,9 +1254,12 @@ dependencies = [
  "coppercraft-shapes",
  "earcutr",
  "egui",
+ "egui-wgpu",
  "image",
+ "pollster 1.0.3",
  "rstar",
  "serde_json",
+ "wgpu",
 ]
 
 [[package]]

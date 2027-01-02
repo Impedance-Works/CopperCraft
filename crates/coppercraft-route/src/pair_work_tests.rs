@@ -167,3 +167,18 @@ fn recorded_moves_give_the_copper_they_gave() {
         assert_eq!(got, want, "{mode:?}");
     }
 }
+
+/// A board made ready can be used for the next start after one that was refused, and the pair is the
+/// one of a board read from nothing.
+#[test]
+fn a_refused_start_leaves_the_board_ready() {
+    let b = thicket();
+    let mut ready = Some(crate::Ready::new(&b));
+    let opts = SteerOptions::default;
+    let start = |ready: &mut Option<crate::Ready>, at, layer, opts| InteractivePair::start_on(ready, &PairStart::At(at), layer, opts);
+    assert!(start(&mut ready, p(39.0, 19.0), None, opts()).is_err());
+    assert!(start(&mut ready, p(3.0, 10.4), None, SteerOptions { gap: Some(1), ..opts() }).is_err());
+    let mut kept = start(&mut ready, p(3.0, 10.4), None, opts()).expect("starts");
+    assert!(ready.is_none());
+    assert_eq!(sweep(&mut kept), sweep(&mut steer(&b, opts())));
+}

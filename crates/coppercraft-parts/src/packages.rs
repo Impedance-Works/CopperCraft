@@ -4,7 +4,7 @@
 //! terminals, test points and fiducials. All lengths here are millimetres.
 
 mod drawn;
-pub(crate) use drawn::{Drawn, source, sot23 as sot23_drawn, sot23_5_6, sot23_pads};
+pub(crate) use drawn::{Drawn, d2pak, diode_axial, minimelf, sot23 as sot23_drawn, sot23_5_6, sot23_pads, sot323, source, to92, to220};
 
 use super::generate::{Items, dual_row, pin1_marker};
 use super::{mm, mms, smd, tht};
@@ -152,7 +152,7 @@ pub fn qfp_pads(pins: usize, pitch: f64, body: f64, centre: f64, pad: (f64, f64)
 
 // ---- two-pad SMD diodes and the like
 
-fn two_pad(name: &str, description: &str, x: f64, size: (f64, f64), body: (f64, f64)) -> Footprint {
+fn two_pads(x: f64, size: (f64, f64), body: (f64, f64)) -> Items {
     let mut it = Items::default();
     it.add(rect_pad("1", (-x, 0.0), size));
     it.add(rect_pad("2", (x, 0.0), size));
@@ -160,35 +160,60 @@ fn two_pad(name: &str, description: &str, x: f64, size: (f64, f64), body: (f64, 
     let (top, bottom) = (body.1.max(size.1) / 2.0 + 0.15, -(body.1.max(size.1) / 2.0 + 0.15));
     it.line((-inner.max(0.3), top), (inner.max(0.3), top));
     it.line((-inner.max(0.3), bottom), (inner.max(0.3), bottom));
+    it
+}
+
+fn two_pad(name: &str, description: &str, x: f64, size: (f64, f64), body: (f64, f64)) -> Footprint {
+    let mut it = two_pads(x, size, body);
     // Pin 1 is the cathode: a bar beside it.
     let bx = -(x + size.0 / 2.0 + 0.3);
     it.line((bx, size.1 / 2.0), (bx, -size.1 / 2.0));
     it.finish(name, description)
 }
 
+/// The diode packages whose pads a part without a cathode can use too: no bar beside pad 1.
+pub(crate) fn unmarked(package: &str) -> Footprint {
+    let (x, size, body) = match package {
+        "SOD-123" => SOD123,
+        "SOD-323" => SOD323,
+        "SMA" => SMA,
+        "SMB" => SMB,
+        "SMC" => SMC,
+        _ => panic!("no unmarked {package}"),
+    };
+    two_pads(x, size, body).finish(&format!("D_{package}_TwoWay"), &format!("{package}, either way round"))
+}
+
+type TwoPads = (f64, (f64, f64), (f64, f64));
+const SOD123: TwoPads = (1.65, (0.9, 1.2), (2.7, 1.6));
+const SOD323: TwoPads = (1.115, (0.63, 0.83), (1.7, 1.25));
+const SMA: TwoPads = (2.0, (2.0, 2.0), (4.3, 2.6));
+const SMB: TwoPads = (2.21, (2.159, 2.743), (4.4, 3.6));
+const SMC: TwoPads = (3.25, (2.25, 3.79), (6.9, 5.9));
+
 /// SOD-123 diode. Pad 1 is the cathode.
 pub fn sod123() -> Footprint {
-    two_pad("D_SOD-123", "SOD-123 diode, pad 1 cathode", 1.65, (0.9, 1.2), (2.7, 1.6))
+    two_pad("D_SOD-123", "SOD-123 diode, pad 1 cathode", SOD123.0, SOD123.1, SOD123.2)
 }
 
 /// SOD-323 diode. Pad 1 is the cathode.
 pub fn sod323() -> Footprint {
-    two_pad("D_SOD-323", "SOD-323 diode, pad 1 cathode", 1.115, (0.63, 0.83), (1.7, 1.25))
+    two_pad("D_SOD-323", "SOD-323 diode, pad 1 cathode", SOD323.0, SOD323.1, SOD323.2)
 }
 
 /// SMA (DO-214AC) diode. Pad 1 is the cathode.
 pub fn sma() -> Footprint {
-    two_pad("D_SMA", "SMA (DO-214AC) diode, pad 1 cathode", 2.0, (2.0, 2.0), (4.3, 2.6))
+    two_pad("D_SMA", "SMA (DO-214AC) diode, pad 1 cathode", SMA.0, SMA.1, SMA.2)
 }
 
 /// SMB (DO-214AA) diode. Pad 1 is the cathode.
 pub fn smb() -> Footprint {
-    two_pad("D_SMB", "SMB (DO-214AA) diode, pad 1 cathode", 2.21, (2.159, 2.743), (4.4, 3.6))
+    two_pad("D_SMB", "SMB (DO-214AA) diode, pad 1 cathode", SMB.0, SMB.1, SMB.2)
 }
 
 /// SMC (DO-214AB) diode. Pad 1 is the cathode.
 pub fn smc() -> Footprint {
-    two_pad("D_SMC", "SMC (DO-214AB) diode, pad 1 cathode", 3.25, (2.25, 3.79), (6.9, 5.9))
+    two_pad("D_SMC", "SMC (DO-214AB) diode, pad 1 cathode", SMC.0, SMC.1, SMC.2)
 }
 
 /// 3.4 x 3.0 mm PLCC-2 (3528) LED. Pad 1 is the cathode (left), pad 2 the anode.

@@ -97,6 +97,9 @@ Measured with `perf.py drag`, release builds, 5 runs each on a busy M1 Max, medi
 | CPU per frame (ms) | 49.6 -> 31.4 | 148 -> 108 |
 | instructions per frame (M) | 390 -> 270 | 1,048 -> 818 |
 
+These frame times are older than the `upload`, `encode` and `gpu` stages and leave that time out, so
+don't set them beside newer ones.
+
 Guard: `a_drag_puts_only_what_moved_into_the_cache` and `what_is_kept_for_picking_is_what_one_built_from_nothing_has`.
 
 ## Report
@@ -126,4 +129,12 @@ Guard: <the test>; limit that can be lowered: <name, from, to>
   still be scrolling when the picture is taken, so `perf.py` reports a difference one build also has with
   itself. Look at the pictures (`--keep`) before believing it.
 - **A drag that grabs nothing times nothing.** The app says `nothing to drag`; give `--at`.
+- **Boards are drawn from buffers kept on the graphics card** (`crates/coppercraft-view/src/gpu.rs`), so what
+  a board costs to show is in the `gpu` stage, not in `drawing` or `triangles`. Start the app with
+  `COPPERCRAFT_PLAIN_BOARDS=1` to have egui draw them as it does where there is no graphics card: for
+  comparing the two, or when a driver draws boards wrong. Both must give the same picture;
+  `BOARD_PICTURES=<a folder> cargo test -p coppercraft-view gpu` saves pairs to look at, and
+  `cargo test -p coppercraft-view every_graphics_driver -- --ignored` tries each driver of the computer.
+  A timing run prints which of the two drew the boards, and why if it was egui; so does the frame timer's
+  tooltip. `COPPERCRAFT_SCALE=0.5` shows on a 2x screen what a 1x screen shows.
 - **Stripped builds** give a profile with no names, and `perf.py` runs on a Mac only: build there.

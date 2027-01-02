@@ -42,6 +42,7 @@ impl Shell {
         if let [Sel::Sheet { sheet, id }] = *sel {
             self.one_on_sheet(&mut v, sheet, id);
         }
+        super::super::panels::generic_props::finish_sheet(self, &mut v, sel);
         Some(v)
     }
 
@@ -52,7 +53,8 @@ impl Shell {
         v.under = format!("On sheet {}", on.name);
         if let sch::Kind::Component(c) = &item.kind {
             let unit = if c.part_count > 1 { format!(", part {} of {}", c.part, c.part_count) } else { String::new() };
-            (v.title, v.under) = (c.designator.clone(), format!("{}, on sheet {}{unit}", c.design_item_id(), on.name));
+            let generic = coppercraft_parts::generics::of_part(&c.lib_ref).map(|(g, _)| g.name.as_str());
+            (v.title, v.under) = (c.designator.clone(), format!("{}, on sheet {}{unit}", generic.unwrap_or(c.design_item_id()), on.name));
             v.trust(coppercraft_model::param(&c.params, "Verified"));
             v.extra = Extra::Part { sheet, item };
         } else if self.covered(sheet).is_some() {
@@ -73,7 +75,7 @@ impl Shell {
         let fields = [row("Name", "name", Ed::Text, entry.name.clone()), row("I/O Type", "io", Ed::Pick(ENTRY_IO), json!(entry.io).to_string())];
         rows::header(ui, "Sheet Entry", &entry.name, None);
         let id = format!("sheet_entry:{sheet}:{symbol}:{index}");
-        let sets = Look { group: 0, id: &id, lists: &Lists::default(), mm: self.units_mm, note: None }.sections(ui, &mut self.pn.cells, fields.iter());
+        let sets = Look { group: 0, id: &id, lists: &Lists::default(), mm: self.units_mm, note: None, notes: &[] }.sections(ui, &mut self.pn.cells, fields.iter());
         for s in sets {
             let name = (s.prop == "name").then(|| s.value.as_str().unwrap_or_default().to_string());
             let io = if s.prop == "io" { serde_json::from_value(s.value).ok() } else { None };
