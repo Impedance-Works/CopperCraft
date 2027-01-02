@@ -95,7 +95,7 @@ fn missing(s: &Session, parts: &Project, sheets: &BTreeSet<&str>, have: &HashSet
         let (_, c) = parts.sch_components().find(|(_, c)| c.designator == *d)?;
         // Updating the board would not add one with no footprint: it has to be given one first.
         c.attrs.kind.on_board().then(|| json!(match lands.of(c) {
-            None => format!("{d} has no footprint, so it is not on the board: {}", needs::fix(s, d)),
+            None => format!("{}, so it is not on the board: {}", choosefp::lacking(c, d), needs::fix(s, d)),
             Some(_) => format!("{d} is in the schematic but not on the board"),
         }))
     }).collect()

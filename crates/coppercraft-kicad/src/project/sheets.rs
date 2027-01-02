@@ -39,9 +39,10 @@ pub(super) struct Use {
     pub not_fitted: bool,
     pub no_bom: bool,
     pub no_board: bool,
-    /// For each sheet symbol above: whether it is marked Do not populate, and the variants in
-    /// the instance it has for this use of the sheet below it.
-    pub levels: Vec<(bool, Vec<Node>)>,
+    /// For each sheet symbol above: whether it is marked Do not populate, whether it is left
+    /// out of the bill of materials, the position files or the board, and the variants in the
+    /// instance it has for this use of the sheet below it.
+    pub levels: Vec<(bool, [bool; 3], Vec<Node>)>,
 }
 
 #[derive(Default)]
@@ -175,7 +176,8 @@ impl Tree {
             let mut levels = here.levels.clone();
             let base_dnp = said("dnp", "yes");
             let path = format!("{}/{id}", here.path);
-            levels.push((base_dnp, variants_at(s, &here.path)));
+            let out = ["in_bom", "in_pos_files", "on_board"].map(|word| said(word, "no"));
+            levels.push((base_dnp, out, variants_at(s, &here.path)));
             below.push(Use { file, path, above, names, not_fitted: here.not_fitted || base_dnp, no_bom: here.no_bom || said("in_bom", "no"), no_board: here.no_board || said("on_board", "no"), levels });
         }
         self.uses.push(here);

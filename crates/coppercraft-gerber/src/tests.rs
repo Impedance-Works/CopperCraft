@@ -164,6 +164,34 @@ fn file_list_and_headers() {
     assert_eq!(dk(&job2), Some(4.3), "{job}");
 }
 
+/// The job file gives every layer its full X2 function, so a mill knows top, inner, bottom, mask and paste apart.
+#[test]
+fn the_job_file_names_each_layers_full_function() {
+    let mut b = board();
+    b.stack.layers = (0..4)
+        .map(|i| StackLayer { layer: Some(Layer::Copper(i)), name: format!("L{}", i + 1), kind: StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None })
+        .collect();
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    let job: serde_json::Value = serde_json::from_str(&f["demo-job.gbrjob"]).unwrap();
+    let function = |path: &str| job["FilesAttributes"].as_array().unwrap().iter().find(|x| x["Path"] == path).unwrap()["FileFunction"].as_str().unwrap().to_string();
+    for (path, want) in [
+        ("demo-F_Cu.gbr", "Copper,L1,Top"),
+        ("demo-In1_Cu.gbr", "Copper,L2,Inr"),
+        ("demo-In2_Cu.gbr", "Copper,L3,Inr"),
+        ("demo-B_Cu.gbr", "Copper,L4,Bot"),
+        ("demo-F_Mask.gbr", "Soldermask,Top"),
+        ("demo-B_Mask.gbr", "Soldermask,Bot"),
+        ("demo-F_Paste.gbr", "Paste,Top"),
+        ("demo-B_Paste.gbr", "Paste,Bot"),
+        ("demo-F_Silkscreen.gbr", "Legend,Top"),
+        ("demo-B_Silkscreen.gbr", "Legend,Bot"),
+        ("demo-Edge_Cuts.gbr", "Profile,NP"),
+        ("demo-PTH.drl", "Plated,1,4,PTH,Drill"),
+    ] {
+        assert_eq!(function(path), want, "{path}");
+    }
+}
+
 #[test]
 fn structure_is_valid_in_every_layer() {
     for (name, text) in files().iter().filter(|(n, _)| n.ends_with(".gbr")) {
@@ -537,6 +565,24 @@ fn silk_over_a_pad_is_cleared_and_warned_about() {
     b.components[0].footprint.items[1] = silk(2.0);
     let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
     assert!(!f["demo-F_Silkscreen.gbr"].contains("%LPC*%") && silk_warnings(&b, &Options::default()).is_empty());
+}
+
+/// A board that keeps silk over mask openings plots it there, warns of no clip and lists no cuts.
+#[test]
+fn silk_over_mask_is_not_cut_when_the_board_says_so() {
+    let mut b = board();
+    let silk = |y: f64| item(Kind::Track { layer: Layer::TopOverlay, a: pt(mm(-2.0), mm(y)), b: pt(mm(2.0), mm(y)), width: mm(0.15) });
+    let p = Placement { at: pt(mm(10.0), mm(10.0)), rotation: 0.0, mirror: false };
+    b.components = vec![comp("R9", p, vec![pad("1", pt(0, 0), Layer::Copper(0), PadShape::Rect, pt(mm(1.0), mm(1.0)), None), silk(0.0)])].into_iter().map(Into::into).collect::<Vec<_>>();
+    b.silk_over_mask = true;
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    assert!(!f["demo-F_Silkscreen.gbr"].contains("%LPC*%"));
+    assert!(silk_cuts(&b, &Options::default()).is_empty());
+    assert!(silk_warnings(&b, &Options::default()).is_empty());
+    b.silk_over_mask = false;
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    assert!(f["demo-F_Silkscreen.gbr"].contains("%LPC*%"));
+    assert!(!silk_cuts(&b, &Options::default()).is_empty());
 }
 
 /// Vias are not called pads, a stroke over both counts for each, and every stroke is listed where

@@ -124,8 +124,7 @@ pub fn plot(board: &Board, opts: &Options) -> Vec<Plot> {
         c.shift(pt(-o.x, -o.y));
     }
     let n = c.copper.len();
-    // The job file names a layer's kind only: "Copper" of "Copper,L1,Top".
-    let gerber = |suffix: &str, text: String, function: &str, polarity: &'static str| Plot { name: format!("{stem}-{suffix}.gbr"), text, function: function.split(',').next().unwrap_or("").into(), polarity: Some(polarity) };
+    let gerber = |suffix: &str, text: String, function: &str, polarity: &'static str| Plot { name: format!("{stem}-{suffix}.gbr"), text, function: function.into(), polarity: Some(polarity) };
     let copper = || c.copper.par_iter().enumerate().map(|(i, prims)| {
         let (suffix, side) = match i {
             0 => ("F_Cu".to_string(), "Top"),
@@ -147,9 +146,11 @@ pub fn plot(board: &Board, opts: &Options) -> Vec<Plot> {
         for s in 0..2 {
             push(&mut files, &format!("{}_Mask", sides[s]), &c.mask[s], format!("Soldermask,{}", words[s]), "Negative");
             push(&mut files, &format!("{}_Paste", sides[s]), &c.paste[s], format!("Paste,{}", words[s]), "Positive");
-            // Silk is clipped off the mask openings, as a fab would do (silk_warnings says where).
+            // Silk is clipped off the mask openings, as a fab would do (silk_warnings says where),
+            // unless the board says to keep it there.
             let function = format!("Legend,{}", words[s]);
-            let text = silkclip::clipped_file(&c.silk[s], &c.mask[s], &[format!("FileFunction,{function}"), "FilePolarity,Positive".into()]);
+            let mask = if board.silk_over_mask { &[][..] } else { &c.mask[s][..] };
+            let text = silkclip::clipped_file(&c.silk[s], mask, &[format!("FileFunction,{function}"), "FilePolarity,Positive".into()]);
             files.push(gerber(&format!("{}_Silkscreen", sides[s]), text, &function, "Positive"));
         }
         push(&mut files, "Edge_Cuts", &c.edge, "Profile,NP".into(), "Positive");

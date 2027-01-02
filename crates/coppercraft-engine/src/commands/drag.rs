@@ -281,6 +281,9 @@ cmd!(PCB_DRAG, "pcb.drag", "Drag", "Move `items` (or the selection) by dx, dy ke
         let d = pt(a.dx.0, a.dy.0);
         let mut items = super::bare::with_openings(s, targets(s, a.t)?);
         items.sort_by_key(|i| pick_key(*i));
+        if let Some(out) = super::tuning::slide_moved(s, &items, d)? {
+            return Ok(out);
+        }
         let boards: std::collections::BTreeSet<usize> = items.iter().filter_map(|i| if let Sel::Board { board, .. } = i { Some(*board) } else { None }).collect();
         let before: Vec<_> = if a.mode == Some(coppercraft_route::Mode::Shove) { boards.iter().filter_map(|&b| Some((b, s.project.boards.get(b)?.clone()))).collect() } else { vec![] };
         let had: Vec<_> = boards.iter().filter_map(|&bi| Some((bi, dots(s.project.boards.get(bi)?)))).collect();

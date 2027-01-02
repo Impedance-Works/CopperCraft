@@ -21,7 +21,7 @@ fn built() -> usize {
 }
 
 /// What Properties says at `width`, and where.
-fn drawn(s: &mut Shell, width: f32) -> Vec<(String, egui::Rect)> {
+pub(super) fn drawn(s: &mut Shell, width: f32) -> Vec<(String, egui::Rect)> {
     fn texts(s: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
         match s {
             egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.visual_bounding_rect())),
@@ -54,15 +54,15 @@ pub(in crate::shell) fn frame_texts(r: &mut Rig, events: Vec<egui::Event>) -> Ve
     super::super::popout::fake::text(&out.shapes)
 }
 
-fn has(shown: &[(String, egui::Rect)], text: &str) -> bool {
+pub(super) fn has(shown: &[(String, egui::Rect)], text: &str) -> bool {
     shown.iter().any(|t| t.0 == text)
 }
 
-fn words(s: &mut Shell) -> Vec<(String, egui::Rect)> {
+pub(super) fn words(s: &mut Shell) -> Vec<(String, egui::Rect)> {
     drawn(s, 360.0)
 }
 
-fn shell(kind: DocKind) -> Shell {
+pub(super) fn shell(kind: DocKind) -> Shell {
     let mut s = Shell::new(&egui::Context::default(), None);
     s.home.active = false;
     s.active = s.docs.iter().position(|d| d.kind == kind).unwrap();

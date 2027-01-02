@@ -647,6 +647,24 @@ fn netlist_formats_list_every_part_and_net() {
     assert_eq!(by_ext, ["NET", "asc", "net", "tel", "txt"]);
 }
 
+/// A compile mask keeps a part off the board; it is left out of the netlist too, in every format
+/// that lists parts.
+#[test]
+fn a_compile_masked_part_is_left_out_of_netlist_files() {
+    let mut s = coppercraft_engine::session();
+    s.run("sch.sheet.add", serde_json::json!({"name": "Top"})).unwrap();
+    s.run("sch.place.part", serde_json::json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+    s.run("sch.place.part", serde_json::json!({"sheet": 0, "part": "RES-0603", "at": ["4000mil", "1000mil"], "designator": "R2"})).unwrap();
+    let mask = s.run("sch.place.directives.compile_mask", serde_json::json!({"sheet": 0, "a": ["3600mil", "500mil"], "b": ["4400mil", "1500mil"]})).unwrap();
+    assert_eq!(mask["parts"], serde_json::json!(["R2"]), "{mask}");
+    for f in [NetlistFormat::Protel2, NetlistFormat::Pads, NetlistFormat::Telesis, NetlistFormat::KiCad] {
+        let mut w = vec![];
+        let text = outputs::netlist(&s.project, &NetlistSettings { format: f, ..Default::default() }, &mut w);
+        assert!(text.contains("R1"), "{f:?} lacks R1: {text}");
+        assert!(!text.contains("R2"), "{f:?} lists the masked R2: {text}");
+    }
+}
+
 /// PADS and Telesis end the designator at the dot, so R1.1.2 would be read as pin "1.2" of R1.
 #[test]
 fn pads_and_telesis_netlists_write_channel_parts_without_a_dot() {
@@ -1257,4 +1275,34 @@ fn ipc2581_draws_an_arc_too_short_to_have_two_ends_as_a_dot() {
     };
     let none = ipc(&led_project()).0.matches("<Arc ").count();
     assert_eq!((arcs(0.000_002), arcs(90.0).0), ((none, true), none + 1));
+}
+
+/// A plated slot turned off the axes is copper drawn as a stroke, but its hole is still on the
+/// slot's net.
+#[test]
+fn ipc2581_keeps_a_net_on_a_turned_slot() {
+    let mut s = coppercraft_engine::session();
+    s.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
+    s.run("pcb.place.slot", serde_json::json!({"board": 0, "at": ["12mm", "3mm"], "length": "4mm", "width": "1mm", "angle": 30, "plated": true, "net": "GND"})).unwrap();
+    let x = crate::ipc2581::write(&s.project, 0, None, "2026-12-23T00:00:00", &mut vec![]).unwrap();
+    let rout = x.split("<LayerFeature layerRef=\"Rout\">").nth(1).expect("no Rout layer").split("</LayerFeature>").next().unwrap();
+    let slot = rout.split("<Set net=\"GND\">").nth(1).expect("the slot is not on GND").split("</Set>").next().unwrap();
+    assert!(slot.contains("<SlotCavity ") && slot.contains("platingStatus=\"PLATED\"") && slot.contains("<Location x=\"12.0\" y=\"3.0\"/><Xform rotation=\"30\"/><Oval width=\"4.0\" height=\"1.0\"/>"), "{rout}");
+}
+
+/// A slot inside a footprint lands at the part's placed and turned position, and keeps its net.
+#[test]
+fn ipc2581_keeps_a_net_on_a_turned_slot_in_a_footprint() {
+    use coppercraft_geom::pt;
+    use coppercraft_model::pcb::{Hole, Item, Kind, Layer, Pad, PadShape};
+    let mut s = coppercraft_engine::session();
+    s.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
+    let id = s.project.new_id();
+    let b = &mut *s.project.boards[0];
+    let gnd = b.net("GND").unwrap();
+    b.components[0].footprint.items.push(Item { id, origin: None, net: Some(gnd), kind: Kind::Pad(Pad { name: "SL2".into(), at: pt(5_000_000, -3_000_000), angle: 37.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(5_000_000, 2_000_000), bottom: None, mid: None, expansion: Default::default(), hole: Some(Hole { diameter: 1_000_000, slot: Some(4_000_000), plated: true }), net: None }) });
+    let x = crate::ipc2581::write(&s.project, 0, None, "2026-12-23T00:00:00", &mut vec![]).unwrap();
+    let rout = x.split("<LayerFeature layerRef=\"Rout\">").nth(1).expect("no Rout layer").split("</LayerFeature>").next().unwrap();
+    let slot = rout.split("<Set net=\"GND\">").nth(1).expect("the footprint's slot is not on GND").split("</Set>").next().unwrap();
+    assert!(slot.contains("<SlotCavity "), "{rout}");
 }

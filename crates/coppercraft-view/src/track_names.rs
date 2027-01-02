@@ -30,20 +30,30 @@ fn drawing(l: pcb::Layer) -> bool {
     !matches!(l, Copper(_) | Plane(_) | MultiLayer | TopSolder | BottomSolder | TopPaste | BottomPaste)
 }
 
-fn rings(k: &pcb::Kind) -> Vec<Vec<Point>> {
-    if let pcb::Kind::Text(t) = k {
-        let r = super::text_box(t);
-        return vec![vec![r.min, Point { x: r.max.x, y: r.min.y }, r.max, Point { x: r.min.x, y: r.max.y }]];
-    }
-    shape::item_rings(k, 0).unwrap_or_default()
+/// What can lie over a name: a [`BoardCache`]'s primitives, to read on any thread.
+#[derive(Clone, Copy)]
+struct Above<'a> {
+    prims: &'a [super::Prim],
+    tess: &'a [Option<super::Tess>],
+    tree: &'a rstar::RTree<super::Entry>,
 }
 
-impl BoardCache {
-    fn near(&self, i: usize, r: Rect) -> impl Iterator<Item = &super::Prim> {
-        self.tree.locate_in_envelope_intersecting(&rstar::AABB::from_corners([r.min.x, r.min.y], [r.max.x, r.max.y])).filter(move |e| e.data != i).map(|e| &self.prims[e.data])
+impl<'a> Above<'a> {
+    fn near(self, i: usize, r: Rect) -> impl Iterator<Item = usize> + 'a {
+        self.tree.locate_in_envelope_intersecting(&rstar::AABB::from_corners([r.min.x, r.min.y], [r.max.x, r.max.y])).map(|e| e.data).filter(move |n| *n != i)
     }
 
-    fn track_covers(&self, i: usize) -> Covers {
+    fn rings(self, i: usize) -> Vec<Vec<Point>> {
+        let k = &self.prims[i].1;
+        if let pcb::Kind::Text(t) = k {
+            // The strokes the cache holds are the ones `text_box` would lay out again.
+            let r = if t.font.is_stroke() && self.tess[i].is_some() { super::bounds(k, self.tess[i].as_ref()) } else { super::text_box(t) };
+            return vec![vec![r.min, Point { x: r.max.x, y: r.min.y }, r.max, Point { x: r.min.x, y: r.max.y }]];
+        }
+        shape::item_rings(k, 0).unwrap_or_default()
+    }
+
+    fn track_covers(self, i: usize) -> Covers {
         let (layer, pcb::Kind::Track { a, b, width, .. }, _) = &self.prims[i] else { return Covers::Track(vec![]) };
         let half = height(*width) / 2.0;
         let on = |(l, k, _): &super::Prim| match k {
@@ -52,15 +62,35 @@ impl BoardCache {
             pcb::Kind::Pad(_) | pcb::Kind::Pour(_) => None,
             _ => Some(*l).filter(|l| drawing(*l)),
         };
-        let found = self.near(i, Rect::new(*a, *b).inflate(half as Coord + 1)).filter_map(|x| Some((on(x)?, rings(&x.1))));
+        let found = self.near(i, Rect::new(*a, *b).inflate(half as Coord + 1)).filter_map(|n| Some((on(&self.prims[n])?, self.rings(n))));
         Covers::Track(found.flat_map(|(l, rings)| rings.into_iter().filter_map(move |ring| Some((l, covered(&ring, *a, *b, half)?)))).collect())
+    }
+}
+
+/// From this many tracks on it is worth starting threads for what covers them.
+const MANY: usize = 64;
+
+impl BoardCache {
+    fn above(&self) -> Above<'_> {
+        Above { prims: &self.prims, tess: &self.tess, tree: &self.tree }
+    }
+
+    /// Find what covers each of `tracks` not looked at before, on all cores when they are many: the
+    /// first frame in which the names of a whole board are big enough to read has thousands.
+    pub(super) fn cover_tracks(&self, tracks: impl Iterator<Item = usize>) {
+        let mut known = self.free.borrow_mut();
+        let new: Vec<usize> = tracks.filter(|i| !known.contains_key(i)).collect();
+        if new.len() >= MANY {
+            let above = self.above();
+            known.extend(new.iter().copied().zip(super::par::each(&new, |i| above.track_covers(*i))));
+        }
     }
 
     /// The parts of track `i` that nothing on the layers in `over` covers, and those that no pad or via covers.
     pub(super) fn free_spans(&self, i: usize, over: &[pcb::Layer]) -> [Vec<Span>; 2] {
         let (layer, pcb::Kind::Track { a, b, .. }, _) = &self.prims[i] else { return Default::default() };
         let mut known = self.free.borrow_mut();
-        let Covers::Track(covers) = known.entry(i).or_insert_with(|| self.track_covers(i)) else { return Default::default() };
+        let Covers::Track(covers) = known.entry(i).or_insert_with(|| self.above().track_covers(i)) else { return Default::default() };
         let seen = |drawings: bool| covers.iter().filter(|(l, _)| l == layer || over.contains(l) && (drawings || !drawing(*l))).map(|c| c.1).collect();
         [true, false].map(|drawings| free(seen(drawings), a.distance(*b)))
     }
@@ -81,7 +111,8 @@ impl BoardCache {
     }
 
     fn find_pad_spot(&self, i: usize, at: Point, angle: f64, room: Span, text: Span) -> Option<Point> {
-        let vias: Vec<_> = self.near(i, super::bounds(&self.prims[i].1, None)).filter(|x| drill(&x.1).is_some()).flat_map(|x| rings(&x.1)).collect();
+        let above = self.above();
+        let vias: Vec<_> = above.near(i, super::bounds(&self.prims[i].1, None)).filter(|&n| drill(&self.prims[n].1).is_some()).flat_map(|n| above.rings(n)).collect();
         if vias.is_empty() {
             return Some(at);
         }
@@ -271,6 +302,27 @@ mod tests {
         let moved = at(vec![long, via(2, pt(0, 0), MM)]);
         assert!(moved.len() == 2 && moved.iter().any(|q| q[0].abs() > 1.2), "beside the via, which has its own: {moved:?}");
         assert_eq!(at(vec![pad(1, pt(0, 0), pt(MM, MM)), via(2, pt(0, 0), MM * 6 / 10)]).len(), 1, "no room: only the via's");
+    }
+
+    #[test]
+    fn what_covers_many_tracks_at_once_is_what_covers_each() {
+        let mut items: Vec<pcb::Item> = (0..2 * super::MANY as u64).map(|n| track(n + 1, pt(0, n as Coord * MM / 2), pt(20 * MM, n as Coord * MM / 2))).collect();
+        items.extend((0..40).map(|n| via(1_000 + n, pt(n as Coord * MM / 2, n as Coord * MM * 3 / 2), MM * 6 / 10)));
+        let note = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(3 * MM, 2 * MM), text: "A NOTE".into(), height: 9 * MM, width: None, stroke: MM / 5, angle: 20.0, mirror: false, font: Default::default(), text_box: None };
+        items.push(item(2_000, pcb::Kind::Text(note)));
+        let b = pcb::Board { items: items.into_iter().map(Into::into).collect(), ..Default::default() };
+        let (one, all) = (BoardCache::build(1, &b), BoardCache::build(1, &b));
+        let tracks = || (0..one.prims.len()).filter(|&i| matches!(one.prims[i].1, pcb::Kind::Track { .. }));
+        all.cover_tracks(tracks());
+        assert_eq!(all.free.borrow().len(), tracks().count());
+        let over = [pcb::Layer::TopOverlay, pcb::Layer::MultiLayer];
+        let mut short = 0;
+        for i in tracks() {
+            let free = one.free_spans(i, &over);
+            assert_eq!(all.free_spans(i, &over), free, "track {i}");
+            short += usize::from(free[0] != free[1]);
+        }
+        assert!(short > 10, "the text covers only {short}");
     }
 
     #[test]

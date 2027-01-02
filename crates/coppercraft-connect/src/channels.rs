@@ -235,7 +235,7 @@ pub fn linked_item(unique_id: &str) -> Option<Id> {
     unique_id.strip_prefix(LINK)?.rsplit('/').next()?.parse().ok().map(Id)
 }
 
-/// The project with every channel's parts, for bills of materials and netlists. When no sheet is
+/// The project with every channel's parts, for bills of materials and the board. When no sheet is
 /// repeated it is the project itself, masked parts included, less the sheets [`top`] leaves out.
 pub fn parts(project: &Project) -> Design<'_> {
     let d = expand(project);

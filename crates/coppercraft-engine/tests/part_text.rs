@@ -1,6 +1,7 @@
 //! A part's designator and comment text placed, turned, sized and given a font on their own.
 
 use coppercraft_engine::Session;
+use coppercraft_model::geom::{Rect, pt};
 use coppercraft_model::sch::{self, LabelPlace};
 use serde_json::{Value, json};
 
@@ -55,8 +56,12 @@ fn a_part_text_keeps_its_place_and_follows_the_part() {
     let turned = labels(&s).1;
     assert_eq!((turned.at.x, turned.at.y), (900 * MIL, 1200 * MIL));
     s.undo().unwrap();
+    let before = labels(&s).1;
     run(&mut s, "edit.mirror", json!({"items": part, "axis": "x", "about": ["1000mil", "1000mil"]}));
-    assert_eq!(labels(&s).1.at.x, 800 * MIL);
+    let (was, now) = (sch::label_rect(&before), sch::label_rect(&labels(&s).1));
+    let axis = 1000 * MIL;
+    let want = Rect::new(pt(2 * axis - was.max.x, was.min.y), pt(2 * axis - was.min.x, was.max.y));
+    assert_eq!(now, want, "the text follows the part to its mirror image");
     s.undo().unwrap();
 
     run(&mut s, "sch.label.set", json!({"designator": "R1", "which": "comment", "autoposition": true}));

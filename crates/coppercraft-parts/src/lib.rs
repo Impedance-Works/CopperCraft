@@ -15,6 +15,7 @@ pub mod connectors;
 mod former;
 pub use former::is_builtin;
 pub mod generate;
+pub mod generics;
 pub mod marks;
 pub mod ipc;
 pub mod pintable;
@@ -450,9 +451,9 @@ impl Default for Library {
 const RETIRED: [(&str, &str); 1] = [("TYPE-C-31-M-12", "USB-C-16P")];
 
 /// The parts that only their id finds, as no list or search shows them: the connectors with their
-/// earlier symbol.
+/// earlier symbol, and the symbols of parts whose pinout is not chosen yet ([`generics::later`]).
 pub fn unlisted() -> impl Iterator<Item = &'static Part> {
-    connectors::plain().iter()
+    connectors::plain().iter().chain(generics::later())
 }
 
 /// The id a starter part is listed under today, when `id` is one it had before.

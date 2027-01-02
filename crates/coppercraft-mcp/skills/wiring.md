@@ -14,7 +14,7 @@ a wire over both pins, and one that was cut in but has its pins on one net anoth
 Left without a word: a wire under a No ERC mark between the pins, anything under a compile mask, headers and connectors (their
 pins point the same way) and parts with more pins.
 `edit.move`, `sch.drag`, `edit.paste`, `edit.paste_special`, `edit.paste_array` and `edit.duplicate` take `inline` too.
-Leave designators out; `sch.tools.annotate {}` numbers them (R1, R2, ...); it takes `order` (up_then_across, down_then_across, across_then_up, across_then_down), `start_index`, `suffix`, `sheets`, `only` (unannotated, all, or reset: back to `R?` without numbering) and `preview: true` to list the changes first. A part with parameter `DesignatorLocked` = true keeps its designator (`sch.set_param {"designator": "R1", "name": "DesignatorLocked", "value": "true"}`, or Lock designator in Properties). `sch.tools.annotation.reset_schematic_designators {}` takes every number back to `R?` and `sch.tools.annotation.reset_duplicate_schematic_designators {}` does so only for the later copies of a shared designator, so annotate can renumber. `sch.tools.annotation.force_annotate_all_schematics {}` is annotate with `only: all`: every unlocked part renumbered from 1. `inspect.pins {"designator": "R1"}` gives
+Leave designators out; `sch.tools.annotate {}` numbers them (R1, R2, ...); it takes `order` (up_then_across, down_then_across, across_then_up, across_then_down), `start_index`, `suffix`, `sheets`, `only` (unannotated, all, or reset: back to `R?` without numbering) and `preview: true` to list the changes first. A part with parameter `DesignatorLocked` = true keeps its designator (`sch.set_param {"designator": "R1", "name": "DesignatorLocked", "value": "true"}`, or Lock designator in Properties). `sch.tools.annotation.reset_schematic_designators {}` takes every unlocked number back to `R?` and `sch.tools.annotation.reset_duplicate_schematic_designators {}` does so only for the unlocked parts that share a designator, keeping it on the locked part if one shares it (otherwise the first, top to bottom, left to right), so annotate can renumber. `sch.tools.annotation.force_annotate_all_schematics {}` is annotate with `only: all`: every unlocked part renumbered from 1. `inspect.pins {"designator": "R1"}` gives
 each pin's position.
 
 ## Power ports and wires
@@ -48,7 +48,8 @@ with one pin are not reported. (Altium says nothing of an open supply pin, so an
 
 Starter parts get an orderable MPN and Manufacturer from their value when placed (resistors `"5.1k"`,
 capacitors `"1u"`, LEDs `"Red"`, LDOs `"3.3V"`); for anything else give `mpn` (and `manufacturer`) to
-`sch.place.part`, or set it later by designator: `sch.set_param {"designator": "C1", "name": "MPN", "value": "CL10C180JB8NNNC"}`.
+`sch.place.part`, or set it later: `sch.component.fill_mpns {}` fills the ones its value and package decide,
+`library.mpns {"designator": "C1"}` lists numbers that fit, and `sch.component.set_mpn {"designators": ["C1"], "mpn": "CL10C180JB8NNNC"}` sets one (or `sch.set_param {"designator": "C1", "name": "MPN", "value": "..."}`).
 USB-C receptacle (`USB-C-RECEPTACLE-16P`, all pins on its left): pins go by contact number, not signal name (`inspect.pins` lists both):
 VBUS `A4B9` and `B4A9`, GND `A1B12` and `B1A12`, CC1 `A5`, CC2 `B5`, D+ `A6` and `B6`, D- `A7` and `B7`,
 SBU1 `A8`, SBU2 `B8`, shell `S1`. Connect every one of the repeated pins (`sch.connect {"from": "J1.B4A9", "to": "J1.A4B9"}`).
