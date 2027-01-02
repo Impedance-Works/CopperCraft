@@ -757,6 +757,35 @@ mod tests {
     }
 
     #[test]
+    fn inserting_a_pour_moves_shelved_pours_down_and_they_restore_in_place() {
+        let order = |s: &Session| coppercraft_pour::pour_ids(&s.project.boards[0]).into_iter().map(|i| i.0).collect::<Vec<u64>>();
+        let add = |s: &mut Session, net: &str, order: u32, x: u32| {
+            let pts = json!([[format!("{x}mm"), "5mm"], [format!("{}mm", x + 5), "5mm"], [format!("{}mm", x + 5), "15mm"], [format!("{x}mm"), "15mm"]]);
+            s.run("pcb.pour.add", json!({"board": 0, "net": net, "layer": 0, "points": pts, "order": order, "settings": {"remove_islands": false}})).unwrap()["id"].as_u64().unwrap()
+        };
+        // A0, shelved S1, B2: a new pour at 1 goes before S and pushes both S and B down.
+        let mut s = board();
+        let a = add(&mut s, "GND", 0, 0);
+        let shelf = add(&mut s, "VCC", 1, 10);
+        s.run("pcb.tools.polygon_pours.shelve_selected", json!({"board": 0, "ids": [shelf]})).unwrap();
+        let b = add(&mut s, "SIG", 2, 20);
+        let n = add(&mut s, "3V3", 1, 30);
+        assert_eq!(order(&s), [a, n, b]);
+        s.run("pcb.tools.polygon_pours.restore_selected", json!({"board": 0, "ids": [shelf]})).unwrap();
+        assert_eq!(order(&s), [a, n, shelf, b]);
+        // A0, B1, shelved S2: a new pour at 0 pushes A and B down, and S with them.
+        let mut s = board();
+        let a = add(&mut s, "GND", 0, 0);
+        let shelf = add(&mut s, "VCC", 2, 10);
+        s.run("pcb.tools.polygon_pours.shelve_selected", json!({"board": 0, "ids": [shelf]})).unwrap();
+        let b = add(&mut s, "SIG", 1, 20);
+        let n = add(&mut s, "3V3", 0, 30);
+        assert_eq!(order(&s), [n, a, b]);
+        s.run("pcb.tools.polygon_pours.restore_selected", json!({"board": 0, "ids": [shelf]})).unwrap();
+        assert_eq!(order(&s), [n, a, b, shelf]);
+    }
+
+    #[test]
     fn commands_read_a_turned_fill_as_turned() {
         use crate::Sel;
         use coppercraft_model::geom::{Rect, mm};

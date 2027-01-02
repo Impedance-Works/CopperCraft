@@ -435,21 +435,24 @@ pub fn place_at(board: &mut Board, id: Id, n: u32) {
 fn insert(board: &mut Board, id: Id, n: u32, below: &[Id]) {
     let was = numbers(board);
     let old = |i: Id| was.get(&i).copied().unwrap_or(0);
+    // Those in the way: the pours after the new one on the board, and any shelved pours whose
+    // numbers the new one or one it pushes reaches.
+    let mut in_way: Vec<(u32, Result<Id, usize>)> = below.iter().map(|i| (old(*i), Ok(*i))).collect();
+    in_way.extend(board.shelved.iter().enumerate().filter_map(|(i, it)| match &it.kind {
+        Kind::Pour(p) if p.order >= n => Some((p.order, Err(i))),
+        _ => None,
+    }));
+    in_way.sort_by_key(|x| x.0);
     let mut new = vec![(id, n)];
     let mut last = n;
-    for i in below {
-        if old(*i) > last {
+    for (order, at) in in_way {
+        if order > last {
             break;
         }
         last = last.saturating_add(1);
-        new.push((*i, last));
-    }
-    // A shelved pour comes back where it was among the others.
-    if last > n {
-        for it in &mut board.shelved {
-            if matches!(&it.kind, Kind::Pour(p) if (n..last).contains(&p.order)) && let Kind::Pour(p) = &mut it.kind {
-                p.order += 1;
-            }
+        match at {
+            Ok(i) => new.push((i, last)),
+            Err(i) => if let Kind::Pour(p) = &mut board.shelved[i].kind { p.order = last; },
         }
     }
     set_orders(board, &new);
