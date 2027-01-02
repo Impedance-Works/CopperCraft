@@ -3,6 +3,7 @@
 
 use crate::harness::{entry_point, exit_point, touches};
 use crate::netlist;
+use coppercraft_model::contact::CONTACT_REACH;
 use coppercraft_model::harness_look::Flow;
 use coppercraft_model::sch::{Component, Item, Kind, Pin, PinType, PortIo, Sheet, Symbol};
 use coppercraft_model::{Id, Project, Shared};
@@ -156,9 +157,11 @@ fn marker(connector: Id, n: usize, at: coppercraft_model::geom::Point) -> Shared
     Item { id: connector, origin: None, style: Default::default(), kind: Kind::Component(part) }.into()
 }
 
-/// The colour of the signal harness on `p`.
+/// The colour of the signal harness on `p`, or else of one drawn a little off it.
 fn colour_at(sheet: &Sheet, p: coppercraft_model::geom::Point) -> Option<u32> {
-    sheet.items.iter().find(|i| matches!(&i.kind, Kind::SignalHarness { points, .. } if touches(p, points)))?.style.color
+    let lines = || sheet.items.iter().filter_map(|i| if let Kind::SignalHarness { points, .. } = &i.kind { Some((i, points.as_slice())) } else { None });
+    let near = |line: &[coppercraft_model::geom::Point]| line.windows(2).any(|s| coppercraft_model::geom::distance_to_segment(p, s[0], s[1]) <= CONTACT_REACH);
+    lines().find(|l| touches(p, l.1)).or_else(|| lines().find(|l| near(l.1)))?.0.style.color
 }
 
 #[cfg(test)]
