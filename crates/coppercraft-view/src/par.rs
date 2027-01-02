@@ -6,7 +6,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// started, so a few very large items (the planes of a board) do not queue behind one another.
 /// Short lists are done here, where starting threads would cost more than the work.
 pub fn map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(items.len() / 256);
+    spread(items, items.len() / 256, f)
+}
+
+/// [`map`] for a few items that are each much work.
+pub fn each<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    spread(items, items.len(), f)
+}
+
+fn spread<T: Sync, R: Send>(items: &[T], most: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(most);
     if workers < 2 {
         return items.iter().map(f).collect();
     }

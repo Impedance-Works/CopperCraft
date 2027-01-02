@@ -266,6 +266,9 @@ pub struct Copied {
     pub parts: HashMap<String, String>,
     /// Each embedded board once: its name and [`Board::imported`].
     pub boards: Vec<(String, u32)>,
+    /// Embedded boards from before [`crate::pcb::PLANE_VOID_REV`] that still draw text or part
+    /// graphics on an internal plane as copper.
+    pub old_plane_art: Vec<String>,
 }
 
 /// Copy `n` of `child` in the panel's classes and pairs: a class of the board holds the copies of
@@ -394,6 +397,9 @@ pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
         let from = (child.name.clone(), child.imported);
         if !out.copied.boards.contains(&from) {
             out.copied.boards.push(from);
+        }
+        if (1..crate::pcb::PLANE_VOID_REV).contains(&child.imported) && child.plane_art_as_copper() && !out.copied.old_plane_art.contains(&child.name) {
+            out.copied.old_plane_art.push(child.name.clone());
         }
         let child = &crate::expansion::applied(child);
         for xf in copies(a) {

@@ -281,7 +281,7 @@ mod tests {
     /// and the dot keeps off the pads' mask clearance and the other silk, inside the courtyard.
     #[test]
     fn pin1_is_a_round_dot() {
-        const MARKED: [&str; 15] = ["FFC_GCT", "SOIC", "TSSOP", "MSOP", "SSOP", "SOT", "TO-252", "QFN", "DFN", "WSON", "QFP", "LED_PLCC4", "Crystal_SMD", "SW_Push", "BGA"];
+        const MARKED: [&str; 16] = ["FFC_GCT", "SOIC", "TSSOP", "MSOP", "SSOP", "SOT", "TO-252", "TO-263", "QFN", "DFN", "WSON", "QFP", "LED_PLCC4", "Crystal_SMD", "SW_Push", "BGA"];
         let all = crate::starter();
         let mut marked = 0;
         for p in all {

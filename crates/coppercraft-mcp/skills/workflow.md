@@ -17,11 +17,14 @@ words, and no arguments lists the guides.
 ## Steps
 
 1. **Spec.** Write down the parts, nets and board size first. `library.search {"query": "0603 res"}` lists the parts
-   you can place; a part that is missing is made first (`new-parts`).
+   you can place; a part that is missing is made first (`new-parts`). `library.generics` lists generic parts by kind
+   with their packages and pinouts.
 2. **Project and sheet.** `project.new {"name": ...}`, then `sch.sheet.add {"name": "Main"}`. For more than one block, plan a sheet each (`schematic`). Starting from KiCad or
    Altium files: `import`.
-3. **Parts.** `sch.place.part {"sheet": 0, "part": "RES-0603", "at": ["1700mil", "1200mil"], "value": "1k"}`, then
-   `sch.tools.annotate {}` numbers them. `inspect.pins {"designator": "R1"}` gives pin positions.
+3. **Parts.** `sch.place.part {"sheet": 0, "part": "RES-0603", "at": ["1700mil", "1200mil"], "value": "1k"}`, or a
+   generic by name (`"part": "Resistor", "package": "0603"`; give the pinout from the datasheet of the part you will
+   buy when a package has more than one, or `"pinout": "later"` to draw the sheet now and settle it before the board).
+   Then `sch.tools.annotate {}` numbers them. `inspect.pins {"designator": "R1"}` gives pin positions.
 4. **Power ports.** `sch.place.power_port {"sheet": 0, "at": [...], "net": "GND", "style": "power_ground", "angle": 270}`.
 5. **Connect.** `sch.connect {"from": "R1.2", "to": "D1.2"}`, `sch.place.wire`, `sch.place.net_label`; put a
    `sch.place.manual_junction` where a wire tees into another, and `sch.place.no_erc {"pin": ...}` on a pin left open on
@@ -35,7 +38,7 @@ words, and no arguments lists the guides.
 9. **Route.** `pcb.route {"from": "J1.1", "to": "R1.1", "width": "0.4mm"}`, one connection at a time; `through` takes
    points to pass and `"via"`. There is no autorouter. Differential pairs, fanout and length tuning: `routing`; ground
    pours and stitching: `copper`.
-10. **Check.** `pcb.drc {"board": 0}` must return `errors: 0`, then `design.check {"board": 0}` must say `ready: true`;
+10. **Check.** `pcb.drc {"board": 0}` must return `errors: 0`, then `design.check {"board": 0}` must say `ready: true` (fill missing MPNs first with `sch.component.fill_mpns {}`, or set one with `sch.component.set_mpn`);
     each failing check carries a `fix` (`checking`). `screenshot {"doc": "board:0"}` shows the board.
 11. **Save and output.** `project.save`, then the three steps at the end of the example make a zip of Gerbers, drill,
     BOM and pick and place for JLCPCB (`gerbers`, `export-sets`, `documents`).

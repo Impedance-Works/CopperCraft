@@ -362,6 +362,35 @@ pub struct InteractiveRoute {
     mates: pair_gap::Mates,
 }
 
+/// A board with what routing looks things up in. Making it reads the whole board, which takes a
+/// while on a big one; it holds until the board changes.
+pub struct Ready {
+    board: Board,
+    ix: Index,
+    ends: HashMap<(Layer, Point), Vec<usize>>,
+    vias_at: HashMap<Point, Vec<usize>>,
+}
+
+impl Ready {
+    pub fn new(board: &Board) -> Ready {
+        let mut ends: HashMap<(Layer, Point), Vec<usize>> = HashMap::new();
+        let mut vias_at: HashMap<Point, Vec<usize>> = HashMap::new();
+        for (i, it) in board.items.iter().enumerate() {
+            match &it.kind {
+                pcb::Kind::Track { layer, a, b, .. } => {
+                    ends.entry((*layer, *a)).or_default().push(i);
+                    if a != b {
+                        ends.entry((*layer, *b)).or_default().push(i);
+                    }
+                }
+                pcb::Kind::Via(v) => vias_at.entry(v.at).or_default().push(i),
+                _ => {}
+            }
+        }
+        Ready { board: board.clone(), ix: Index::new(board), ends, vias_at }
+    }
+}
+
 /// Refuse an internal plane, which cannot be routed on.
 pub fn signal(board: &Board, l: Layer) -> Result<(), String> {
     coppercraft_model::copper::plane(board, l).map_or(Ok(()), |name| Err(format!("{name} is an internal plane, which cannot be routed on: pick a signal layer, or make {name} one in the layer stack")))
@@ -370,7 +399,11 @@ pub fn signal(board: &Board, l: Layer) -> Result<(), String> {
 impl InteractiveRoute {
     /// Start routing from a pad, item or point. `layer` defaults to the pad's or the top layer.
     pub fn start(board: &Board, from: Start, layer: Option<Layer>, opts: Options) -> Result<InteractiveRoute, String> {
-        let ix = Index::new(board);
+        InteractiveRoute::start_on(Ready::new(board), from, layer, opts)
+    }
+
+    fn start_on(ready: Ready, from: Start, layer: Option<Layer>, opts: Options) -> Result<InteractiveRoute, String> {
+        let Ready { board, ix, ends, vias_at } = ready;
         let is_item = matches!(from, Start::Item(_));
         let is_point = matches!(from, Start::Point(_));
         let from_pad = matches!(from, Start::Pad(_));
@@ -411,7 +444,7 @@ impl InteractiveRoute {
         let layer = ix.world.layer_pos(want).ok_or_else(|| format!("{want:?} is not a copper layer of this board"))?;
         // A track that is on a plane already can still be moved.
         if !is_item {
-            signal(board, want)?;
+            signal(&board, want)?;
         }
         if let (Some(l), Some(own)) = (own_layer.and_then(|l| ix.world.layer_pos(l)), &own_layer)
             && l != layer
@@ -421,26 +454,12 @@ impl InteractiveRoute {
         }
         let net = opts.net.or(net);
         let n = ix.world.layers.len();
-        let infos: Vec<Info> = (0..n).map(|l| ix.world.info(board, ObjectKind::Track, net, Some(l), None)).collect();
-        let probe = ix.world.info(board, ObjectKind::Via, net, None, None);
+        let infos: Vec<Info> = (0..n).map(|l| ix.world.info(&board, ObjectKind::Track, net, Some(l), None)).collect();
+        let probe = ix.world.info(&board, ObjectKind::Via, net, None, None);
         let via = opts.via.or_else(|| ix.world.preferred_via(&probe)).unwrap_or((mm(0.6), mm(0.3)));
-        let via_info = ix.world.info(board, ObjectKind::Via, net, None, Some(via.1));
+        let via_info = ix.world.info(&board, ObjectKind::Via, net, None, Some(via.1));
         let width = opts.width.or_else(|| ix.world.width_on(&infos[layer], layer)).unwrap_or(mm(0.25));
         let head = Head { end: at, reached: true, ..Default::default() };
-        let mut ends: HashMap<(Layer, Point), Vec<usize>> = HashMap::new();
-        let mut vias_at: HashMap<Point, Vec<usize>> = HashMap::new();
-        for (i, it) in board.items.iter().enumerate() {
-            match &it.kind {
-                pcb::Kind::Track { layer, a, b, .. } => {
-                    ends.entry((*layer, *a)).or_default().push(i);
-                    if a != b {
-                        ends.entry((*layer, *b)).or_default().push(i);
-                    }
-                }
-                pcb::Kind::Via(v) => vias_at.entry(v.at).or_default().push(i),
-                _ => {}
-            }
-        }
         // On a pad, part's or free, or on a via, there is no one way to carry on.
         let on_pad = || {
             let free = |id: &Id| board.items.iter().any(|i| i.id == *id && matches!(i.kind, pcb::Kind::Pad(_)));
@@ -449,8 +468,14 @@ impl InteractiveRoute {
                 pad && coppercraft_drc::world::distance(&Shape::capsule(at, at, 0), &o.shape).0 <= 0.0
             })
         };
-        let lead = free_end(board, ix.world.layers[layer], at).filter(|_| !from_pad && !vias_at.contains_key(&at) && !on_pad());
-        Ok(InteractiveRoute { locked: board.locked_ids(), board: board.clone(), ix, opts, net, width, via, layer, infos, via_info, anchor: at, fixed: vec![], vias: vec![], pair_holes: vec![], moved: Pushed::default(), head, flip: false, lead, points: HashSet::new(), ends, vias_at, push_dir: None, pair_gaps: vec![], mates: Default::default() })
+        let lead = free_end(&board, ix.world.layers[layer], at).filter(|_| !from_pad && !vias_at.contains_key(&at) && !on_pad());
+        Ok(InteractiveRoute { locked: board.locked_ids(), board, ix, opts, net, width, via, layer, infos, via_info, anchor: at, fixed: vec![], vias: vec![], pair_holes: vec![], moved: Pushed::default(), head, flip: false, lead, points: HashSet::new(), ends, vias_at, push_dir: None, pair_gaps: vec![], mates: Default::default() })
+    }
+
+    /// The board as it was made ready, for another start.
+    fn into_ready(self) -> Ready {
+        self.ix.forget();
+        Ready { board: self.board, ix: self.ix, ends: self.ends, vias_at: self.vias_at }
     }
 
     pub fn net(&self) -> Option<NetId> {

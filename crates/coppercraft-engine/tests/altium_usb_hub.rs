@@ -31,17 +31,15 @@ fn usb_hub_goes_to_altium_and_back() {
     let prj = files.iter().find(|f| f.ends_with(".PrjPcb")).unwrap();
     let mut back = coppercraft_engine::session();
     let imported = back.run("project.import_altium", json!({"path": dir.join(prj)})).unwrap();
-    // Its own part is not in the library after the import: the result says so, and the command it
-    // names brings the part in under the id the schematic uses.
-    let said = imported["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).find(|w| w.contains("library.import.altium")).expect("no library warning").to_string();
-    assert!(said.contains("USB2514B"), "{said}");
-    assert!(back.library.get("USB2514B").is_none());
+    // The import fills the project library from the placed parts, under the ids the schematic uses.
+    assert!(back.library.get("USB2514B").is_some(), "{imported}");
+    assert!(!imported["warnings"].to_string().contains("not in the library"), "{imported}");
     // Every board part says which schematic part it is.
     let keys = coppercraft_connect::channels::part_keys(&coppercraft_connect::channels::parts(&back.project));
     assert!(back.project.boards[0].components.iter().all(|c| keys.get(&c.designator) == Some(&c.part)));
     back.run("project.save", json!({"path": root.join("back/back.ccprj")})).unwrap();
-    back.run("library.import.altium", json!({"files": dir.join(prj)})).unwrap();
-    assert!(back.library.get("USB2514B").is_some());
+    let saved = coppercraft_parts::cclib::load(&root.join("back/back.cclib")).unwrap();
+    assert!(saved.iter().any(|p| p.id == "USB2514B"));
     let (a, b) = (&s.project.boards[0].clone(), &back.project.boards[0].clone());
 
     // Diff pairs and the class the blanket made.

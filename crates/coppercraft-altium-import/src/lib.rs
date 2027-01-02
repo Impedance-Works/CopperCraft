@@ -28,7 +28,7 @@ mod tuning;
 mod variants;
 mod wrapped;
 
-pub use pcb::{DIMENSION_REV, ISLANDS_REV, KEEPOUT_ARC_REV, LOCK_REV, OWN_REV, PART_PARAMS_REV, SHAPE_POUR_REV, TEARDROP_REV, board, board_specials};
+pub use pcb::{DIMENSION_REV, ISLANDS_REV, KEEPOUT_ARC_REV, LOCK_REV, OWN_REV, PART_PARAMS_REV, PLANE_VOID_REV, SHAPE_POUR_REV, TEARDROP_REV, board, board_specials};
 pub use tuning::TUNING_REV;
 pub use sch::{SPECIAL_REV, sheet, sheet_specials};
 
@@ -172,12 +172,26 @@ pub fn board_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
         pcb::PADS_REV => removed_pads(fresh).or_else(|| boxed_text(fresh)),
         // A comparison gives the pours, tracks and teardrops of an older import what was not read,
         // and it the tuning patterns, dimensions, part parameters and shape based copper. 19 to 21,
-        // 24 and 27 are other branches. A comparison gives locks too. [`Imported::read_otherwise`] says the rest of CHANNEL_REV, as
-        // only an import can tell.
+        // 24, 27 and 28 are other branches. A comparison gives locks too. [`Imported::read_otherwise`]
+        // says the rest of CHANNEL_REV, as only an import can tell.
         pcb::ISLANDS_REV | pcb::OWN_REV | TUNING_REV => None,
-        pcb::DIMENSION_REV..=pcb::LOCK_REV => None,
+        pcb::DIMENSION_REV..=pcb::TEARDROP_REV => None,
+        27 | 28 => None,
+        pcb::PLANE_VOID_REV => plane_art_voids(fresh),
+        pcb::LOCK_REV => None,
         _ => Some(OTHERWISE.into()),
     })
+}
+
+/// Text and the graphics of parts on an internal plane were copper before `PLANE_VOID_REV`.
+fn plane_art_voids(fresh: &Project) -> Option<String> {
+    use coppercraft_model::pcb::{Kind, Layer, RegionKind};
+    let cut = |i: &coppercraft_model::pcb::Item| matches!(&i.kind, Kind::Region { layer: Layer::Plane(_), kind: RegionKind::Cutout, .. }) && i.origin.is_some();
+    let b = fresh.boards.iter().find(|b| {
+        b.items.iter().any(|i| cut(i) && i.origin.as_ref().is_some_and(|o| o.stream == "Texts6"))
+            || b.components.iter().any(|c| c.footprint.items.iter().any(cut))
+    })?;
+    Some(format!("this design was imported by an older CopperCraft, which drew text and the graphics of parts on the internal planes of {} as copper, not as the gaps they make in Altium; import it again", b.name))
 }
 
 /// Vias covered only by a solder mask rule were left open before `TENT_REV`.

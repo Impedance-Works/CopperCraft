@@ -164,6 +164,34 @@ fn file_list_and_headers() {
     assert_eq!(dk(&job2), Some(4.3), "{job}");
 }
 
+/// The job file gives every layer its full X2 function, so a mill knows top, inner, bottom, mask and paste apart.
+#[test]
+fn the_job_file_names_each_layers_full_function() {
+    let mut b = board();
+    b.stack.layers = (0..4)
+        .map(|i| StackLayer { layer: Some(Layer::Copper(i)), name: format!("L{}", i + 1), kind: StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None })
+        .collect();
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    let job: serde_json::Value = serde_json::from_str(&f["demo-job.gbrjob"]).unwrap();
+    let function = |path: &str| job["FilesAttributes"].as_array().unwrap().iter().find(|x| x["Path"] == path).unwrap()["FileFunction"].as_str().unwrap().to_string();
+    for (path, want) in [
+        ("demo-F_Cu.gbr", "Copper,L1,Top"),
+        ("demo-In1_Cu.gbr", "Copper,L2,Inr"),
+        ("demo-In2_Cu.gbr", "Copper,L3,Inr"),
+        ("demo-B_Cu.gbr", "Copper,L4,Bot"),
+        ("demo-F_Mask.gbr", "Soldermask,Top"),
+        ("demo-B_Mask.gbr", "Soldermask,Bot"),
+        ("demo-F_Paste.gbr", "Paste,Top"),
+        ("demo-B_Paste.gbr", "Paste,Bot"),
+        ("demo-F_Silkscreen.gbr", "Legend,Top"),
+        ("demo-B_Silkscreen.gbr", "Legend,Bot"),
+        ("demo-Edge_Cuts.gbr", "Profile,NP"),
+        ("demo-PTH.drl", "Plated,1,4,PTH,Drill"),
+    ] {
+        assert_eq!(function(path), want, "{path}");
+    }
+}
+
 #[test]
 fn structure_is_valid_in_every_layer() {
     for (name, text) in files().iter().filter(|(n, _)| n.ends_with(".gbr")) {
@@ -850,6 +878,46 @@ fn copper_drawn_on_an_altium_plane_is_warned_about() {
     // They are indeed plotted as copper.
     let f = render(&b, &Options::default());
     assert!(f.iter().any(|(n, t)| n.contains("In1") && !parse(t).ev.is_empty()));
+}
+
+/// An import from before plane graphics were gaps says so when it has them as copper.
+#[test]
+fn an_older_import_with_text_or_part_graphics_on_an_internal_plane_says_so() {
+    let sl = |layer, kind, name: &str| StackLayer { layer: Some(layer), name: name.into(), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
+    let mut b = board();
+    b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal, "Top"), sl(Layer::Plane(0), StackKind::Plane, "GND"), sl(Layer::Copper(2), StackKind::Signal, "Bottom")] };
+    let text = |layer| Text { layer, at: pt(mm(4.0), mm(5.0)), text: "REV A".into(), height: mm(1.0), width: None, stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+    let on_plane = |b: &Board| import_warnings(b).iter().any(|w| w.contains("internal plane") && w.contains("import it again"));
+    b.imported = PLANE_VOID_REV - 1;
+    assert!(!on_plane(&b), "no plane graphics yet");
+    b.items.push(item(Kind::Text(text(Layer::TopOverlay))).into());
+    assert!(!on_plane(&b), "text off a plane is no plane art");
+    b.items.push(item(Kind::Text(text(Layer::Plane(0)))).into());
+    assert!(on_plane(&b), "free text on a plane");
+    b.items.pop();
+    let track = || item(Kind::Track { layer: Layer::Plane(0), a: pt(0, 0), b: pt(mm(2.0), 0), width: mm(0.2) });
+    b.components.push(comp("U1", Placement { at: pt(mm(10.0), mm(10.0)), rotation: 0.0, mirror: false }, vec![track()]).into());
+    assert!(on_plane(&b), "a part's graphic on a plane");
+    b.components.pop();
+    b.imported = PLANE_VOID_REV;
+    b.items.push(item(Kind::Text(text(Layer::Plane(0)))).into());
+    assert!(!on_plane(&b), "a current import asks for no new import");
+}
+
+/// A panel names an embedded board whose plane art an older import left as copper.
+#[test]
+fn a_panel_names_a_board_with_old_plane_art() {
+    use coppercraft_model::panel::flatten;
+    let mut child = board();
+    child.imported = PLANE_VOID_REV - 1;
+    let text = Text { layer: Layer::Plane(0), at: pt(mm(4.0), mm(5.0)), text: "REV A".into(), height: mm(1.0), width: None, stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+    child.items.push(item(Kind::Text(text)).into());
+    let mut p = coppercraft_model::Project::new("P");
+    p.boards.push(Board { stack: child.stack.clone(), ..child }.into());
+    let array = EmbeddedBoard { id: Id(900), child: "demo".into(), at: pt(0, 0), rows: 1, cols: 1, spacing: pt(mm(60.0), mm(40.0)), rotation: 0.0, mirror: false };
+    p.boards.push(Board { name: "Panel".into(), stack: board().stack, arrays: vec![array], ..Default::default() }.into());
+    let w = import_warnings(&flatten(&p, 1).unwrap());
+    assert!(w.len() == 1 && w[0].starts_with("board `demo` was imported from Altium by an older CopperCraft") && w[0].contains("internal plane") && w[0].contains("import it again"), "{w:?}");
 }
 
 #[test]

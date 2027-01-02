@@ -1159,6 +1159,25 @@ pub const MASK_REV: u32 = 9;
 /// them, and pads their copper where it is there.
 pub const PADS_REV: u32 = 13;
 
+/// The [`Board::imported`] revision from which text and the copper of parts drawn on an internal
+/// plane are read as the gaps they make in Altium, not as copper.
+pub const PLANE_VOID_REV: u32 = 29;
+
+impl Board {
+    /// Whether text or the copper a part draws is on an internal plane, as an import before
+    /// [`PLANE_VOID_REV`] left them.
+    pub fn plane_art_as_copper(&self) -> bool {
+        let drawn = |k: &Kind| match k {
+            Kind::Track { layer, .. } | Kind::Arc { layer, .. } | Kind::Fill { layer, .. } => matches!(layer, Layer::Plane(_)),
+            Kind::Region { layer, kind: RegionKind::Copper | RegionKind::Teardrop, .. } => matches!(layer, Layer::Plane(_)),
+            Kind::Text(t) => matches!(t.layer, Layer::Plane(_)),
+            _ => false,
+        };
+        self.items.iter().any(|i| matches!(&i.kind, Kind::Text(_)) && drawn(&i.kind))
+            || self.components.iter().any(|c| c.footprint.items.iter().any(|i| drawn(&i.kind)))
+    }
+}
+
 /// A table on a fab drawing layer that fills itself from the board.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FabTable {

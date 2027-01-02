@@ -2,6 +2,10 @@
 //! regulators depend on the value, so the number is picked when the part is placed. Only common,
 //! stocked numbers are listed; anything else returns `None` and the BOM flags the missing MPN.
 
+mod suggest;
+
+pub use suggest::{Suggestion, decided, package_name, ratings_of, same_ratings, suggest};
+
 /// The manufacturer and part number for a starter part with this value, if one is known.
 pub fn mpn_for(part_id: &str, value: &str) -> Option<(&'static str, String)> {
     let v = value.trim();
@@ -26,7 +30,7 @@ pub fn mpn_for(part_id: &str, value: &str) -> Option<(&'static str, String)> {
             };
             ("Diodes Inc", format!("AP2112K-{code}TRG1"))
         }
-        "LDO-SOT23-3" => {
+        "LDO-SOT23-3" | "LDO-SOT23-3-GND-OUT-IN" => {
             let code = match volts(v)? {
                 x if (x - 1.8).abs() < 0.01 => "18",
                 x if (x - 2.5).abs() < 0.01 => "25",
@@ -36,8 +40,8 @@ pub fn mpn_for(part_id: &str, value: &str) -> Option<(&'static str, String)> {
             };
             ("Microchip", format!("MCP1700T-{code}02E/TT"))
         }
-        "SOT23-NPN" => ("onsemi", "MMBT3904LT1G".into()),
-        "SOT23-NMOS" => ("onsemi", "2N7002LT1G".into()),
+        "SOT23-NPN" | "SOT23-NPN-BEC" => ("onsemi", "MMBT3904LT1G".into()),
+        "SOT23-NMOS" | "SOT23-NMOS-GSD" => ("onsemi", "2N7002LT1G".into()),
         "SW-TACT-6MM" => ("Omron", "B3F-1000".into()),
         "USB-C-RECEPTACLE-16P" | "USB-C-16P" => ("HRO", "TYPE-C-31-M-12".into()),
         // Abracon ABM8, 3.2 x 2.5 mm, 18 pF load, 20 ppm.
@@ -45,7 +49,8 @@ pub fn mpn_for(part_id: &str, value: &str) -> Option<(&'static str, String)> {
         id => {
             if let Some(rest) = id.strip_prefix("HDR-") {
                 // HDR-1x04-2.54 -> TSW-104-07-G-S, HDR-2x05-2.54 -> TSW-105-07-G-D.
-                let (rows, cols) = rest.split_once('-')?.0.split_once('x')?;
+                // That series is straight and 2.54 mm: no number for another pitch or a right angle.
+                let (rows, cols) = rest.strip_suffix("-2.54")?.split_once('x')?;
                 let row = match rows { "1" => "S", "2" => "D", _ => return None };
                 return Some(("Samtec", format!("TSW-1{:02}-07-G-{row}", cols.parse::<u32>().ok()?)));
             }
@@ -124,6 +129,16 @@ pub fn same_value(a: &str, b: &str) -> Option<bool> {
     Some((a - b).abs() <= 1e-6 * a.abs().max(b.abs()))
 }
 
+/// Whether 1 % resistors come in this value: it is one of E24 or E96.
+fn made_at_1_percent(ohms: f64) -> bool {
+    let mut x = ohms;
+    while x < 99.9999 { x *= 10.0 }
+    while x > 999.999 { x /= 10.0 }
+    let three = x.round();
+    let e96 = (0..96).any(|i| (100.0 * 10f64.powf(f64::from(i) / 96.0)).round() == three);
+    (x - three).abs() < 1e-3 && (e96 || crate::stdlib::E24.iter().any(|&b| (b * 10) as f64 == three))
+}
+
 /// Yageo RC series, 1 %: RC0603FR-0710KL, RC0603FR-074K7L, RC0603FR-07100RL. Zero ohm is 5 %.
 fn resistor(size: &str, v: &str) -> Option<String> {
     if !["0402", "0603", "0805", "1206"].contains(&size) {
@@ -139,13 +154,12 @@ fn resistor(size: &str, v: &str) -> Option<String> {
         x if x <= 10e6 => (x / 1e6, 'M'),
         _ => return None,
     };
-    // Three significant figures at most, written with the multiplier letter as the decimal point.
-    let text = format!("{:.2}", n);
-    let text = text.trim_end_matches('0').trim_end_matches('.');
-    let digits: String = text.chars().filter(|c| c.is_ascii_digit()).collect();
-    if digits.trim_start_matches('0').len() > 3 || n < 1.0 {
+    if n < 1.0 || !made_at_1_percent(ohms) {
         return None;
     }
+    // Written with the multiplier letter as the decimal point.
+    let text = format!("{n:.2}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
     let code = match text.split_once('.') {
         Some((a, b)) => format!("{a}{letter}{b}"),
         None => format!("{text}{letter}"),
@@ -175,8 +189,22 @@ const CAPACITORS: [(&str, u64, &str); 17] = [
 ];
 
 fn capacitor(size: &str, v: &str) -> Option<&'static str> {
-    let pf = (parse_value(v, 'f')? * 1e12).round() as u64;
-    CAPACITORS.iter().find(|(s, p, _)| *s == size && *p == pf).map(|(.., m)| *m)
+    let pf = parse_value(v, 'f')? * 1e12;
+    CAPACITORS.iter().find(|(s, p, _)| *s == size && pf.is_finite() && (pf - *p as f64).abs() <= 1e-6 * pf.abs().max(*p as f64)).map(|(.., m)| *m)
+}
+
+/// The colours the chip LEDs come in, their order code suffix and the one size that has them.
+const LED_COLOURS: [(&str, &str, &str); 5] = [
+    ("red", "KRKT", ""),
+    ("green", "KGKT", ""),
+    ("yellow", "KSKT", "0603"),
+    ("orange", "KFKT", "0603"),
+    ("blue", "TBKT", "0603"),
+];
+
+/// Whether `text` is a colour the chip LEDs come in, ignoring case.
+pub fn is_led_colour(text: &str) -> bool {
+    LED_COLOURS.iter().any(|(colour, _, _)| colour.eq_ignore_ascii_case(text))
 }
 
 /// Lite-On LTST chip LEDs by colour.
@@ -187,14 +215,10 @@ fn led(size: &str, v: &str) -> Option<String> {
         "1206" => "C150",
         _ => return None,
     };
-    let colour = match v.to_ascii_lowercase().as_str() {
-        "red" => "KRKT",
-        "green" => "KGKT",
-        "yellow" if size == "0603" => "KSKT",
-        "orange" if size == "0603" => "KFKT",
-        "blue" if size == "0603" => "TBKT",
-        _ => return None,
-    };
+    let (_, colour, only) = LED_COLOURS.iter().find(|(name, _, _)| name.eq_ignore_ascii_case(v))?;
+    if !only.is_empty() && *only != size {
+        return None;
+    }
     Some(format!("LTST-{series}{colour}"))
 }
 
@@ -231,6 +255,24 @@ mod tests {
         assert_eq!(m("JST-PH-2", "").as_deref(), Some("S2B-PH-K-S"));
         assert_eq!(m("SW-TACT-6MM", "").as_deref(), Some("B3F-1000"));
         assert_eq!(m("XTAL-3225", "16M"), None);
+    }
+
+    #[test]
+    fn no_number_is_made_up_for_a_part_it_does_not_fit() {
+        let number = |id: &str, v: &str| mpn_for(id, v).map(|x| x.1);
+        // Only straight 2.54 mm headers are TSW-1xx-07; finer pitches and right angle ones are not.
+        for id in ["HDR-1x04-1.27", "HDR-2x05-1.27", "HDR-1x04-RA-2.54"] {
+            assert_eq!(number(id, ""), None, "{id}");
+        }
+        // Nobody makes a 1 % resistor of a value outside E24 and E96, and none is rounded to one.
+        for v in ["1.234k", "10.001k", "12.3k", "99k", "0.5R"] {
+            assert_eq!(number("RES-0603", v), None, "{v}");
+        }
+        for (v, want) in [("10.7k", "RC0603FR-0710K7L"), ("49.9R", "RC0603FR-0749R9L"), ("9.1k", "RC0603FR-079K1L"), ("976k", "RC0603FR-07976KL"), ("10M", "RC0603FR-0710ML")] {
+            assert_eq!(number("RES-0603", v).as_deref(), Some(want), "{v}");
+        }
+        // A capacitor value is matched as it is, not rounded to the nearest stocked one.
+        assert_eq!(number("CAP-0603", "17.6p"), None);
     }
 
     #[test]
