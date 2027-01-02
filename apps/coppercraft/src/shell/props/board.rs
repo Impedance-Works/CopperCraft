@@ -249,6 +249,7 @@ fn kind_rows(k: &Kind, net: Option<NetId>, one: bool, editable: bool, last: u8, 
             }
             f.add(G, "Layer", "layer", Ed::From(Of::Print), V::Layer(t.layer));
             f.len("Text Height", "height", t.height);
+            f.len("Text Width", "width", t.wide());
             f.len("Stroke Width", "stroke", t.stroke);
             f.add(G, "Font", "font", Ed::Font("Stroke"), V::Word(json!(t.font).to_string()));
             f.at("Location", ["Location X", "Location Y"], ["x", "y"], t.at);
@@ -363,12 +364,13 @@ impl Shell {
         };
         // What a footprint draws is not the text's own to change either.
         let now = if now == MIXED && (read_only || r.ed == Ed::Info) { "Mixed".into() } else { now };
-        Field { section: r.section, label: r.label.into(), prop: r.prop.into(), ed: if read_only { Ed::Info } else { r.ed }, now }
+        Field { section: r.section, label: r.label.into(), prop: r.prop.into(), ed: if read_only { Ed::Info } else { r.ed }, now, choices: vec![] }
     }
 
     /// The view of a selection on a board.
-    pub(super) fn board_view(&self, board: usize, sel: &[Sel]) -> Option<View> {
-        let b = self.session.project.boards.get(board)?;
+    pub(super) fn board_view(&mut self, board: usize, sel: &[Sel]) -> Option<View> {
+        let board_ref = self.session.project.boards.get(board)?.clone();
+        let b = &*board_ref;
         let last = b.stack.copper_count().max(2) as u8 - 1;
         let places = Places::new(b, sel);
         let one = sel.len() == 1;
@@ -446,7 +448,7 @@ impl Shell {
     }
 
     /// The title, notes and folds of one object on a board.
-    fn one_on_board(&self, v: &mut View, b: &pcb::Board, s: Sel, places: &Places) {
+    fn one_on_board(&mut self, v: &mut View, b: &pcb::Board, s: Sel, places: &Places) {
         let len = |c: Coord| len_text(c, self.units_mm);
         let spaced = |c: Coord| super::spaced(c, self.units_mm);
         v.under = format!("On {}", b.name);
@@ -485,7 +487,8 @@ impl Shell {
                     }
                     Kind::Pour(p) => {
                         under.push(format!("{} Layer", self.layer_name(p.layer).trim_end_matches(" Layer")));
-                        order_row(v, b, i.id);
+                        let ids = self.pour_order(board);
+                        order_row(v, ids.as_slice(), i.id);
                     }
                     Kind::Text(_) => under = vec![format!("On {}", b.name)],
                     Kind::Dimension(d) => {
@@ -535,18 +538,17 @@ fn corners_row(v: &mut View, k: &Kind) {
     let Some((ring, _)) = corners_of(k) else { return };
     let rows = &mut v.groups[0].rows;
     let at = rows.iter().position(|r| r.label == "Layer").map_or(rows.len(), |n| n + 1);
-    rows.insert(at, Field { section: "General", label: "Corners".into(), prop: String::new(), ed: Ed::Info, now: ring.len().to_string() });
+    rows.insert(at, Field { section: "General", label: "Corners".into(), prop: String::new(), ed: Ed::Info, now: ring.len().to_string(), choices: vec![] });
     v.corner_help = "Round grip: slide the edge. Its neighbours keep their angle.\nSquare grip: move one corner.\nShift with a round grip, or Ctrl-click an edge: add a corner. Delete while holding a square one: remove it.\nCtrl: off the grid. Esc: put it back.".into();
 }
 
 /// The pour's place among all of the board's, as Polygon Pour Manager numbers them.
-fn order_row(v: &mut View, b: &pcb::Board, id: Id) {
-    let ids = coppercraft_pour::pour_ids(b);
+fn order_row(v: &mut View, ids: &[Id], id: Id) {
     let place = |n: usize| format!("{} of {}", n + 1, ids.len());
     let Some(now) = ids.iter().position(|i| *i == id).map(place) else { return };
     let rows = &mut v.groups[0].rows;
     let at = rows.iter().position(|r| r.prop == "name").map_or(rows.len(), |n| n + 1);
-    rows.insert(at, Field { section: "General", label: "Pour order".into(), prop: "order".into(), ed: Ed::From(Of::Order), now });
+    rows.insert(at, Field { section: "General", label: "Pour order".into(), prop: "order".into(), ed: Ed::From(Of::Order), now, choices: vec![] });
     v.lists.order = (0..ids.len()).map(|n| (place(n), json!(n))).collect();
 }
 

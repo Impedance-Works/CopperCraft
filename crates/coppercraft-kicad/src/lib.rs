@@ -30,7 +30,10 @@ mod ties;
 mod slots;
 mod tidy;
 mod util;
+pub use util::{read_text, read_text_within};
 pub mod wks;
+
+mod vars;
 
 use coppercraft_model::Project;
 use coppercraft_model::pcb::{Component, Kind, Pad};
@@ -369,7 +372,8 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
         let lib_name = |c: &coppercraft_model::pcb::Component| {
             fp_by_key.get(&fp_key(c, &|p| pcb::no_pad(b, &rings[bi], c.id, p.at, Some(&p.name)))).cloned().unwrap_or_else(|| sanitize(&c.footprint.name))
         };
-        let fpn = pcb::FpNames { nick: &fp_nick, lib_name: &lib_name, paths: &paths, refs: &refs, fields: &fields, models: &models, rings: &rings[bi] };
+        let variants = vars::named(project, Some(bi));
+        let fpn = pcb::FpNames { nick: &fp_nick, lib_name: &lib_name, paths: &paths, refs: &refs, fields: &fields, models: &models, rings: &rings[bi], variants: &variants };
         let p = dir.join(file);
         write(&p, &pcb::board_file(&netdiff::name_lone(b, &lone), bi, &fpn, &kicad_names).to_text())?;
         files.boards.push(p);
@@ -431,6 +435,13 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     if files.worksheet.is_some() {
         json["schematic"] = serde_json::json!({"page_layout_descr_file": wks_name});
         json["text_variables"] = serde_json::Value::Object(vars);
+    }
+    let variant_names: Vec<&str> = project.variants.iter().map(|v| v.name.as_str()).filter(|n| *n != crate::project::VARIANT).collect();
+    if !variant_names.is_empty() {
+        let sch = json.as_object_mut().expect("project_json is an object").entry("schematic").or_insert_with(|| serde_json::json!({}));
+        if let Some(o) = sch.as_object_mut() {
+            o.insert("variants".into(), serde_json::json!(variant_names.iter().map(|n| serde_json::json!({"name": n})).collect::<Vec<_>>()));
+        }
     }
     write(&files.project, &(serde_json::to_string_pretty(&json)? + "\n"))?;
     Ok(files)

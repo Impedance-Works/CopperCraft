@@ -46,7 +46,11 @@ pub(super) fn bounds(k: &pcb::Kind, t: Option<&Tess>) -> coppercraft_model::geom
         pcb::Kind::Track { a, b, width, .. } => Rect::new(*a, *b).inflate(width / 2 + 1),
         pcb::Kind::Arc { width, .. } => of(t.map_or(&[][..], |t| &t.pts)).inflate(width / 2 + 1),
         pcb::Kind::Via(v) => at(v.at, v.diameter / 2 + 1),
-        pcb::Kind::Pad(p) => at(p.at, (p.size.x as f64).hypot(p.size.y as f64) as Coord / 2 + 1),
+        pcb::Kind::Pad(p) => {
+            let reach = |size: Point| (size.x as f64).hypot(size.y as f64);
+            let r = [Some(p.size), p.bottom.map(|b| b.1), p.mid.map(|m| m.1)].into_iter().flatten().map(reach).fold(0.0, f64::max);
+            at(p.at, r as Coord / 2 + 1)
+        }
         pcb::Kind::Fill { a, b, angle, .. } => of(&shape::fill_ring(*a, *b, *angle)),
         pcb::Kind::Region { polygon, .. } => of(&polygon.outline),
         pcb::Kind::Text(text) => t.map_or_else(|| text_box(text), |tess| {
@@ -159,8 +163,8 @@ pub fn board_cached<'a>(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &
             drill(kind).is_some() && visible(*layer) && opacity(kind) > 0.0 && !coarse.is_some_and(|d| d.leaves_out(xf, kind, cache.across[i]))
         });
         for i in drilled() {
-            if let Some((at, diameter)) = drill(&cache.prims[i].1) {
-                sink.circle_filled(xf.p(at), xf.len(diameter / 2), palette.hole());
+            if let Some((at, diameter, slot)) = drill(&cache.prims[i].1) {
+                sink.hole(xf, at, diameter, slot, palette.hole());
             }
         }
         sink.flush(p);
@@ -168,10 +172,14 @@ pub fn board_cached<'a>(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &
     }
 }
 
-pub(super) fn drill(kind: &pcb::Kind) -> Option<(Point, Coord)> {
+pub(super) fn drill(kind: &pcb::Kind) -> Option<(Point, Coord, Option<(Point, Point)>)> {
     match kind {
-        pcb::Kind::Via(v) => Some((v.at, v.hole)),
-        pcb::Kind::Pad(pad) => pad.hole.as_ref().map(|h| (pad.at, h.diameter)),
+        pcb::Kind::Via(v) => Some((v.at, v.hole, None)),
+        pcb::Kind::Pad(pad) => {
+            let h = pad.hole.as_ref()?;
+            let slot = (coppercraft_shapes::slot_length(h) > h.diameter).then(|| coppercraft_shapes::hole_ends(pad.at, pad.angle, h));
+            Some((pad.at, h.diameter, slot))
+        }
         _ => None,
     }
 }
@@ -315,6 +323,19 @@ impl Sink {
         self.add(Shape::circle_filled(centre, radius, fill));
     }
 
+    /// A drilled hole: round, or a slot along its end points.
+    pub(super) fn hole(&mut self, xf: &Xf, at: Point, dia: Coord, slot: Option<(Point, Point)>, fill: Color32) {
+        if let Some((a, b)) = slot {
+            let (a, b) = (xf.p(a), xf.p(b));
+            let w = xf.len(dia);
+            self.line_segment([a, b], Stroke::new(w, fill));
+            self.circle_filled(a, w / 2.0, fill);
+            self.circle_filled(b, w / 2.0, fill);
+        } else {
+            self.circle_filled(xf.p(at), xf.len(dia / 2), fill);
+        }
+    }
+
     fn rect_filled(&mut self, rect: egui::Rect, radius: f32, fill: Color32) {
         self.add(egui::epaint::RectShape::filled(rect, radius, fill));
     }
@@ -360,6 +381,47 @@ impl Sink {
     }
 }
 
+/// Draw a board text the way the board itself draws it: the Gerber's own strokes or outlines, so
+/// mirrored, turned and upside-down text looks the same in a preview and on the board.
+pub fn board_text(p: &egui::Painter, xf: &Xf, t: &pcb::Text, color: Color32) {
+    let mut sink = Sink::new(p);
+    text_prim(&mut sink, xf, t, None, color);
+    sink.flush(p);
+}
+
+fn text_prim(p: &mut Sink, xf: &Xf, t: &pcb::Text, tess: Option<&Tess>, c: Color32) {
+    if xf.len(t.height) < 2.0 {
+        return;
+    }
+    // TrueType text fills the outlines the Gerber plots as regions.
+    if !t.font.is_stroke() {
+        p.mesh(xf, c, tess, || Tess::polygons(&coppercraft_gerber::font::board_outline(t)));
+        return;
+    }
+    // The stroke font the Gerber plots, so bottom text shows mirrored and every text sits
+    // where the fab will print it. Round ends, as the plotter's round aperture draws them: butt
+    // ends leave notches and corner spikes where the strokes of a curve meet.
+    let stroke = Stroke::new(xf.len(t.stroke).max(1.0), c);
+    let mut last = None;
+    let mut draw = |a, b| {
+        let (a, b) = (xf.p(a), xf.p(b));
+        p.line_segment([a, b], stroke);
+        for q in [a, b].into_iter().filter(|q| last != Some(*q)) {
+            p.circle_filled(q, stroke.width / 2.0, c);
+        }
+        last = Some(b);
+    };
+    if let Some(tess) = tess {
+        for pair in tess.pts.chunks_exact(2) {
+            draw(pair[0], pair[1]);
+        }
+    } else {
+        for (a, b) in coppercraft_gerber::font::board_text(t) {
+            draw(a, b);
+        }
+    }
+}
+
 pub(super) fn prim(p: &mut Sink, xf: &Xf, k: &pcb::Kind, tess: Option<&Tess>, c: Color32, fade: f32) {
     let (c, metal) = (c.gamma_multiply(fade), p.metal.gamma_multiply(fade));
     match k {
@@ -379,40 +441,7 @@ pub(super) fn prim(p: &mut Sink, xf: &Xf, k: &pcb::Kind, tess: Option<&Tess>, c:
         pcb::Kind::Via(v) => {
             p.circle_filled(xf.p(v.at), xf.len(v.diameter / 2), metal);
         }
-        pcb::Kind::Pad(pad) => {
-            let col = if pad.layer == pcb::Layer::MultiLayer { metal } else { c };
-            let (hw, hh) = (xf.len(pad.size.x) / 2.0, xf.len(pad.size.y) / 2.0);
-            let centre = xf.p(pad.at);
-            match pad.shape {
-                pcb::PadShape::Round if pad.size.x == pad.size.y => {
-                    p.circle_filled(centre, hw, col);
-                }
-                pcb::PadShape::Round => {
-                    // An oblong: a stroke with round caps.
-                    let (along, r) = if hw > hh { (hw - hh, hh) } else { (hh - hw, hw) };
-                    let d = if hw > hh { vec2(along, 0.0) } else { vec2(0.0, along) };
-                    let d = egui::emath::Rot2::from_angle(-(pad.angle as f32).to_radians()) * d;
-                    p.line_segment([centre - d, centre + d], Stroke::new(r * 2.0, col));
-                    p.circle_filled(centre - d, r, col);
-                    p.circle_filled(centre + d, r, col);
-                }
-                shape => {
-                    let rot = egui::emath::Rot2::from_angle(-(pad.angle as f32).to_radians());
-                    let radius = match shape {
-                        pcb::PadShape::RoundRect(pct) => hw.min(hh) * pct as f32 / 100.0,
-                        _ => 0.0,
-                    };
-                    if (pad.angle.rem_euclid(90.0)).abs() < 1e-6 {
-                        let swap = (pad.angle.rem_euclid(180.0) - 90.0).abs() < 1e-6;
-                        let (w, h) = if swap { (hh, hw) } else { (hw, hh) };
-                        p.rect_filled(egui::Rect::from_center_size(centre, vec2(w * 2.0, h * 2.0)), radius, col);
-                    } else {
-                        let pts = [vec2(-hw, -hh), vec2(hw, -hh), vec2(hw, hh), vec2(-hw, hh)].map(|v| centre + rot * v);
-                        p.add(Shape::convex_polygon(pts.to_vec(), col, Stroke::NONE));
-                    }
-                }
-            }
-        }
+        pcb::Kind::Pad(pad) => draw_pad(p, xf, pad, c, metal),
         pcb::Kind::Fill { a, b, angle, .. } => {
             let ring = shape::fill_ring(*a, *b, *angle);
             // Square to the sheet it stays a rectangle, which egui draws crisper.
@@ -449,36 +478,7 @@ pub(super) fn prim(p: &mut Sink, xf: &Xf, k: &pcb::Kind, tess: Option<&Tess>, c:
                 }));
             }
         }
-        // TrueType text fills the outlines the Gerber plots as regions.
-        pcb::Kind::Text(t) if !t.font.is_stroke() && xf.len(t.height) >= 2.0 => {
-            p.mesh(xf, c, tess, || Tess::polygons(&coppercraft_gerber::font::board_outline(t)));
-        }
-        // The stroke font the Gerber plots, so bottom text shows mirrored and every text sits
-        // where the fab will print it.
-        pcb::Kind::Text(t) if xf.len(t.height) >= 2.0 => {
-            // Round ends, as the plotter's round aperture draws them: butt ends leave notches and
-            // corner spikes where the strokes of a curve meet.
-            let stroke = Stroke::new(xf.len(t.stroke).max(1.0), c);
-            let mut last = None;
-            let mut draw = |a, b| {
-                let (a, b) = (xf.p(a), xf.p(b));
-                p.line_segment([a, b], stroke);
-                for q in [a, b].into_iter().filter(|q| last != Some(*q)) {
-                    p.circle_filled(q, stroke.width / 2.0, c);
-                }
-                last = Some(b);
-            };
-            if let Some(tess) = tess {
-                for pair in tess.pts.chunks_exact(2) {
-                    draw(pair[0], pair[1]);
-                }
-            } else {
-                for (a, b) in coppercraft_gerber::font::board_text(t) {
-                    draw(a, b);
-                }
-            }
-        }
-        pcb::Kind::Text(_) => {}
+        pcb::Kind::Text(t) => text_prim(p, xf, t, tess, c),
         pcb::Kind::Pour(pour) => {
             // The poured copper, with its clearance cutouts, a little darker than tracks so the
             // tracks and pads on top still read. Darkening the RGB keeps the layer's opacity.
@@ -494,5 +494,115 @@ pub(super) fn prim(p: &mut Sink, xf: &Xf, k: &pcb::Kind, tess: Option<&Tess>, c:
         }
         // Faded already: draw its lines, arrows and text at full strength of that colour.
         pcb::Kind::Dimension(d) => d.shapes().iter().for_each(|s| prim(p, xf, s, None, c, 1.0)),
+    }
+}
+
+fn draw_pad(p: &mut Sink, xf: &Xf, pad: &pcb::Pad, c: Color32, metal: Color32) {
+    let col = if pad.layer == pcb::Layer::MultiLayer { metal } else { c };
+    let (hw, hh) = (xf.len(pad.size.x) / 2.0, xf.len(pad.size.y) / 2.0);
+    let centre = xf.p(pad.at);
+    match pad.shape {
+        pcb::PadShape::Round if pad.size.x == pad.size.y => {
+            p.circle_filled(centre, hw, col);
+        }
+        pcb::PadShape::Round => {
+            // An oblong: a stroke with round caps.
+            let (along, r) = if hw > hh { (hw - hh, hh) } else { (hh - hw, hw) };
+            let d = if hw > hh { vec2(along, 0.0) } else { vec2(0.0, along) };
+            let d = egui::emath::Rot2::from_angle(-(pad.angle as f32).to_radians()) * d;
+            p.line_segment([centre - d, centre + d], Stroke::new(r * 2.0, col));
+            p.circle_filled(centre - d, r, col);
+            p.circle_filled(centre + d, r, col);
+        }
+        shape @ (pcb::PadShape::Rect | pcb::PadShape::RoundRect(_)) if (pad.angle.rem_euclid(90.0)).abs() < 1e-6 => {
+            let radius = match shape {
+                pcb::PadShape::RoundRect(pct) => hw.min(hh) * pct as f32 / 100.0,
+                _ => 0.0,
+            };
+            let swap = (pad.angle.rem_euclid(180.0) - 90.0).abs() < 1e-6;
+            let (w, h) = if swap { (hh, hw) } else { (hw, hh) };
+            p.rect_filled(egui::Rect::from_center_size(centre, vec2(w * 2.0, h * 2.0)), radius, col);
+        }
+        shape => {
+            let pts = coppercraft_render::pad_outline(pad.at, pad.angle, shape, pad.size);
+            p.add(Shape::convex_polygon(pts.into_iter().map(|q| xf.p(q)).collect(), col, Stroke::NONE));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pad_scene(shape: pcb::PadShape, angle: f64) -> Vec<Shape> {
+        let mm = 1_000_000;
+        let pad = pcb::Kind::Pad(pcb::Pad {
+            name: "1".into(), at: pt(0, 0), angle, layer: pcb::Layer::Copper(0), shape, size: pt(4 * mm, 2 * mm),
+            bottom: None, mid: None, expansion: Default::default(), hole: None, net: None,
+        });
+        let xf = Xf { screen: Pos2::new(200.0, 200.0), centre: Pos2::ZERO, zoom: 1.0 };
+        scene(|p| {
+            let mut sink = Sink::new(p);
+            prim(&mut sink, &xf, &pad, None, Color32::WHITE, 1.0);
+            sink.flush(p);
+        })
+    }
+
+    #[test]
+    fn a_pad_is_culled_by_the_size_of_its_largest_side() {
+        let mm = 1_000_000;
+        let pad = |bottom, mid| pcb::Kind::Pad(pcb::Pad {
+            name: "1".into(), at: pt(0, 0), angle: 45.0, layer: pcb::Layer::MultiLayer,
+            shape: pcb::PadShape::Rect, size: pt(mm, mm),
+            bottom, mid, expansion: Default::default(), hole: None, net: None,
+        });
+        for kind in [pad(Some((pcb::PadShape::Rect, pt(4 * mm, 4 * mm))), None), pad(None, Some((pcb::PadShape::Rect, pt(4 * mm, 4 * mm))))] {
+            let b = pcb::Board { items: vec![pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind }].into_iter().map(Into::into).collect(), ..Default::default() };
+            let mut cache = BoardCache::default();
+            cache.update(1, &b);
+            let view = coppercraft_model::geom::Rect::new(pt(1_800_000, 0), pt(1_900_000, 100_000));
+            assert_eq!(cache.cull(view), vec![0], "the larger side is in view");
+        }
+    }
+
+    #[test]
+    fn octagonal_pads_are_drawn_as_octagons() {
+        for angle in [0.0, 45.0] {
+            let drawn = pad_scene(pcb::PadShape::Octagon, angle);
+            let [Shape::Path(path)] = &drawn[..] else { panic!("{angle}: {drawn:?}") };
+            assert_eq!(path.points.len(), 8, "{angle}: an octagon has eight corners");
+        }
+    }
+
+    #[test]
+    fn a_slotted_hole_is_drawn_as_a_long_hole() {
+        let mm = 1_000_000;
+        let pad = pcb::Kind::Pad(pcb::Pad {
+            name: "1".into(), at: pt(0, 0), angle: 0.0, layer: pcb::Layer::MultiLayer, shape: pcb::PadShape::Round,
+            size: pt(3 * mm, mm), bottom: None, mid: None, expansion: Default::default(),
+            hole: Some(pcb::Hole { diameter: mm / 2, slot: Some(2 * mm), plated: true }), net: None,
+        });
+        let b = pcb::Board { items: vec![pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind: pad }].into_iter().map(Into::into).collect(), ..Default::default() };
+        let xf = Xf { screen: Pos2::new(400.0, 400.0), centre: Pos2::ZERO, zoom: 1.0 };
+        let looks = [LayerLook::new(pcb::Layer::MultiLayer, rgb(0xC0C0C0), true)];
+        let shapes = scene(|p| board(p, &xf, &b, &looks, pcb::Layer::Copper(0), None));
+        let hole = palette().hole();
+        let lines: Vec<_> = shapes.iter().filter_map(|s| match s {
+            Shape::LineSegment { points, stroke } if stroke.color == hole => Some((points[0], points[1], stroke.width)),
+            _ => None,
+        }).collect();
+        assert_eq!(lines.len(), 1, "the slot has one long line, not just a circle");
+        let (a, e, w) = lines[0];
+        assert_eq!(a.y, e.y, "the slot runs along its pad's X axis");
+        assert!((a.distance(e) - xf.len(2 * mm - mm / 2)).abs() < 0.01);
+        assert!((w - xf.len(mm / 2)).abs() < 0.01);
+        assert_eq!(shapes.iter().filter(|s| matches!(s, Shape::Circle(c) if c.fill == hole)).count(), 2, "round ends");
+    }
+
+    #[test]
+    fn rotated_round_rect_pads_keep_their_rounded_corners() {
+        let drawn = pad_scene(pcb::PadShape::RoundRect(25), 45.0);
+        let [Shape::Path(path)] = &drawn[..] else { panic!("{drawn:?}") };
+        assert!(path.points.len() > 4, "a rotated rounded rectangle is more than its four corners: {}", path.points.len());
     }
 }

@@ -48,6 +48,8 @@ pub(super) struct Placed {
     /// By use of its sheet.
     pub units: Vec<Unit>,
     pub not_fitted: bool,
+    /// Left out of the bill of materials, the position files or the board.
+    pub out: [bool; 3],
     /// Only drawn: it is no part of the product.
     pub drawing: bool,
 }
@@ -589,10 +591,13 @@ fn name_channels(tree: &Tree, placed: &[Vec<Placed>], ids: &HashMap<(usize, Stri
     }
 }
 
-/// A KiCad variant: which parts it fits or leaves out, and the fields it changes.
+/// A KiCad variant: which parts it fits or leaves out, its three flags, and the fields it changes.
 #[derive(Default)]
 struct Changes {
     off: BTreeMap<String, bool>,
+    not_in_bom: BTreeMap<String, bool>,
+    not_in_pos_files: BTreeMap<String, bool>,
+    not_on_board: BTreeMap<String, bool>,
     values: BTreeMap<(String, String), Param>,
 }
 
@@ -602,12 +607,12 @@ fn resolve_vars(fields: &Vars, vars: &Vars, text: &str, notes: &mut Notes, who: 
 }
 
 /// What a variant changes that our overrides cannot hold.
-pub(super) const CANNOT: [(&str, &str); 4] = [
-    ("in_bom", "a variant changes whether a part is in the bill of materials, which it cannot here"),
-    ("on_board", "a variant changes whether a part is on the board, which it cannot here"),
-    ("in_pos_files", "a variant changes whether a part is in the position files, which it cannot here"),
+pub(super) const CANNOT: [(&str, &str); 1] = [
     ("exclude_from_sim", "a variant changes whether a part is excluded from simulation, which it cannot here"),
 ];
+
+/// What is told of a variant that fits back what the design leaves out.
+pub(super) const PUT_BACK: &str = "a variant puts a part back in the bill of materials, the position files or the board, which it cannot here";
 
 /// Note `text` of `who` once, so a part of several units or a designator used twice is not counted twice.
 fn told(notes: &mut Notes, seen: &mut BTreeSet<(String, String)>, text: &str, who: &str) {
@@ -618,7 +623,7 @@ fn told(notes: &mut Notes, seen: &mut BTreeSet<(String, String)>, text: &str, wh
 
 /// Whether a sheet symbol above `u` leaves this use out in `name`.
 fn sheet_off(u: &Use, name: &str) -> bool {
-    u.levels.iter().any(|(base, nodes)| {
+    u.levels.iter().any(|(base, _, nodes)| {
         let mut off = *base;
         for v in nodes.iter().filter(|v| child_text(v, "name") == Some(name)) {
             if let Some(dnp) = child_text(v, "dnp") {
@@ -626,6 +631,23 @@ fn sheet_off(u: &Use, name: &str) -> bool {
             }
         }
         off
+    })
+}
+
+/// For the BOM, the position files and the board, in `name`: whether the variant itself leaves
+/// `unit` of `p` out, and whether it puts back what the design leaves out, which our lists
+/// cannot hold. As KiCad has it, a variant takes the place of the setting at its own level, and
+/// the part is left out if any level leaves it out. What a variant of a sheet symbol says about
+/// the board counts for nothing in KiCad.
+fn variant_flags(p: &Placed, unit: &Unit, u: &Use, name: &str) -> [(bool, bool); 3] {
+    let own = (p.out, unit.variants.as_slice());
+    [(0, "in_bom"), (1, "in_pos_files"), (2, "on_board")].map(|(i, word)| {
+        let levels = || u.levels.iter().map(|(_, out, nodes)| (*out, if i == 2 { &[][..] } else { nodes.as_slice() })).chain([own]);
+        let said = |nodes: &[Node]| nodes.iter().filter(|v| child_text(v, "name") == Some(name)).filter_map(|v| child_text(v, word)).next_back().map(|x| x == "no");
+        let left = levels().any(|(_, nodes)| said(nodes) == Some(true));
+        let before = levels().any(|(out, _)| out[i]);
+        let after = levels().any(|(out, nodes)| said(nodes).unwrap_or(out[i]));
+        (left, before && !after)
     })
 }
 
@@ -657,7 +679,7 @@ fn variant_names(tree: &Tree, placed: &[Vec<Placed>], settings: &Value) -> BTree
         }
     }
     for u in &tree.uses {
-        for (_, nodes) in &u.levels {
+        for (_, _, nodes) in &u.levels {
             names.extend(nodes.iter().filter_map(|v| child_text(v, "name").filter(|n| !n.is_empty()).map(String::from)));
         }
     }
@@ -668,7 +690,7 @@ fn variant_names(tree: &Tree, placed: &[Vec<Placed>], settings: &Value) -> BTree
 fn sheet_changes(tree: &Tree, notes: &mut Notes, seen: &mut BTreeSet<(String, String)>) {
     for u in &tree.uses {
         let who = u.names.last().map_or("", String::as_str);
-        for (_, nodes) in &u.levels {
+        for (_, _, nodes) in &u.levels {
             for v in nodes {
                 if child_text(v, "name").is_none_or(|n| n.is_empty()) {
                     continue;
@@ -685,6 +707,18 @@ fn sheet_changes(tree: &Tree, notes: &mut Notes, seen: &mut BTreeSet<(String, St
                     }
                 }
             }
+        }
+    }
+}
+
+/// Puts `designator` on the lists of the variant `ch` that `variant_flags` leaves it out of.
+fn list_flags(ch: &mut Changes, flags: [(bool, bool); 3], designator: &str, notes: &mut Notes, seen: &mut BTreeSet<(String, String)>) {
+    for (list, (left, back)) in [&mut ch.not_in_bom, &mut ch.not_in_pos_files, &mut ch.not_on_board].into_iter().zip(flags) {
+        if left {
+            list.insert(designator.to_string(), true);
+        }
+        if back {
+            told(notes, seen, PUT_BACK, designator);
         }
     }
 }
@@ -716,9 +750,15 @@ fn variants(tree: &Tree, placed: &[Vec<Placed>], texts: &[Texts], settings: &Val
                     let entry = fit.entry(unit.designator.clone()).or_insert(false);
                     *entry |= unit_off(p, unit, u, name);
                 }
+                if !designator.is_empty() {
+                    for (name, ch) in changes.iter_mut() {
+                        list_flags(ch, variant_flags(p, unit, u, name), designator, &mut notes, &mut seen);
+                    }
+                }
                 for v in &unit.variants {
                     let Some(name) = child_text(v, "name").filter(|n| !n.is_empty()) else { continue };
-                    let Some(Changes { values, .. }) = changes.get_mut(name) else { continue };
+                    let Some(ch) = changes.get_mut(name) else { continue };
+                    let Changes { values, .. } = ch;
                     // The part as it is in this use of its sheet and in this variant.
                     let mut own = fields.get(&(file, p.id)).cloned().unwrap_or_default();
                     own.insert("REFERENCE".into(), unit.designator.clone());
@@ -776,12 +816,14 @@ fn variants(tree: &Tree, placed: &[Vec<Placed>], texts: &[Texts], settings: &Val
             }
             None => {
                 out.info.push(format!("{} parts marked Do not populate are not fitted in the variant {VARIANT}", off.len()));
-                out.project.variants.push(StoredVariant { name: VARIANT.into(), not_fitted: refs(&off), overrides: vec![], active: true });
+                out.project.variants.push(StoredVariant { name: VARIANT.into(), not_fitted: refs(&off), overrides: vec![], active: true, ..Default::default() });
             }
         }
     }
-    for (name, Changes { off: fit, values }) in changes {
+    for (name, Changes { off: fit, not_in_bom, not_in_pos_files, not_on_board, values }) in changes {
         let mut gone: BTreeSet<String> = fit.into_iter().filter(|(d, off)| *off && !d.is_empty()).map(|(d, _)| d).collect();
+        let flagged = |m: BTreeMap<String, bool>| -> Vec<PartRef> { m.into_iter().filter(|(_, excluded)| *excluded).map(|(d, _)| PartRef::Legacy(d)).collect() };
+        let (bom, pos, board) = (flagged(not_in_bom), flagged(not_in_pos_files), flagged(not_on_board));
         let overrides: Vec<(PartRef, Param)> = values.into_iter().map(|((d, _), p)| (PartRef::Legacy(d), p)).collect();
         match out.project.variants.iter_mut().find(|v| v.name == name) {
             Some(v) => {
@@ -790,11 +832,15 @@ fn variants(tree: &Tree, placed: &[Vec<Placed>], texts: &[Texts], settings: &Val
                 let more: Vec<PartRef> = refs(&gone).into_iter().filter(|r| !v.not_fitted.contains(r)).collect();
                 v.not_fitted.extend(more);
                 v.overrides.extend(overrides);
+                for (list, extra) in [(&mut v.not_in_bom, bom), (&mut v.not_in_pos_files, pos), (&mut v.not_on_board, board)] {
+                    let more: Vec<PartRef> = extra.into_iter().filter(|r| !list.contains(r)).collect();
+                    list.extend(more);
+                }
             }
             None => {
                 gone.extend(board_only.iter().cloned());
                 let active = name == VARIANT;
-                out.project.variants.push(StoredVariant { name, not_fitted: refs(&gone), overrides, active });
+                out.project.variants.push(StoredVariant { name, not_fitted: refs(&gone), not_in_bom: bom, not_in_pos_files: pos, not_on_board: board, overrides, active });
             }
         }
     }

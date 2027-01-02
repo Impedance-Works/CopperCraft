@@ -9,6 +9,7 @@ use coppercraft_model::geom::{Point, distance_to_segment};
 use coppercraft_model::{Id, Param, Project, sch};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 pub fn all() -> Vec<&'static Command> {
     vec![&SET_NET_PARAMETER]
@@ -22,6 +23,9 @@ pub struct NetValue {
     pub source: String,
     /// Why it cannot be changed from the net (it is shared with other nets).
     pub fixed: Option<String>,
+    /// The sheet of the directive, bus directive or blanket it comes from, and its item id.
+    pub sheet: usize,
+    pub item: u64,
 }
 
 /// The net of a wire, net label, port or power port, with its class and parameters.
@@ -55,7 +59,7 @@ fn directives_on(netlist: &Netlist, net: &str) -> Vec<(usize, Id)> {
 }
 
 /// Every net that one of `directives` is on: a sheet used more than once has one for each use.
-fn nets_with(netlist: &Netlist, directives: &[(usize, Id)]) -> std::collections::BTreeSet<String> {
+fn nets_with(netlist: &Netlist, directives: &[(usize, Id)]) -> BTreeSet<String> {
     netlist.directives.iter().filter(|((si, id), _)| netlist.drawn.get(*si).is_some_and(|sheet| directives.contains(&(*sheet, *id)))).map(|(_, net)| net.to_string()).collect()
 }
 
@@ -76,13 +80,13 @@ fn values_of(project: &Project, netlist: &Netlist, net: &str) -> Vec<NetValue> {
         let shared = blanket::on_blanket_edge(project, si, p.at);
         let label = if p.name.trim().is_empty() { "Directive".to_string() } else { format!("Directive `{}`", p.name) };
         for q in &p.params {
-            out.push(NetValue { name: q.name.clone(), value: q.value.clone(), source: format!("{label} on {}", sheet_name(si)), fixed: shared.then(|| ON_EDGE.to_string()) });
+            out.push(NetValue { name: q.name.clone(), value: q.value.clone(), source: format!("{label} on {}", sheet_name(si)), fixed: shared.then(|| ON_EDGE.to_string()), sheet: si, item: id.0 });
         }
     }
     for (&(si, id), nets) in netlist.bus_directives.iter().filter(|(_, nets)| nets.iter().any(|n| n == net)) {
         let Some((si, p)) = netlist.drawn.get(si).and_then(|&si| Some((si, set_of(project, si, id)?))) else { continue };
         let why = format!("its directive is on a bus, so it applies to {} net{}; select the directive to change it", nets.len(), if nets.len() == 1 { "" } else { "s" });
-        out.extend(p.params.iter().map(|q| NetValue { name: q.name.clone(), value: q.value.clone(), source: format!("Bus directive on {}", sheet_name(si)), fixed: Some(why.clone()) }));
+        out.extend(p.params.iter().map(|q| NetValue { name: q.name.clone(), value: q.value.clone(), source: format!("Bus directive on {}", sheet_name(si)), fixed: Some(why.clone()), sheet: si, item: id.0 }));
     }
     for (si, sheet) in project.sheets.iter().enumerate() {
         for item in &sheet.items {
@@ -102,7 +106,7 @@ fn values_of(project: &Project, netlist: &Netlist, net: &str) -> Vec<NetValue> {
             }
             let source = format!("Blanket{} on {}", if bl.name.trim().is_empty() { String::new() } else { format!(" `{}`", bl.name) }, sheet_name(si));
             let why = format!("a blanket gives it to {} net{}; select the blanket to change it", nets.len(), if nets.len() == 1 { "" } else { "s" });
-            out.extend(all.into_iter().map(|q| NetValue { name: q.name, value: q.value, source: source.clone(), fixed: Some(why.clone()) }));
+            out.extend(all.into_iter().map(|q| NetValue { name: q.name, value: q.value, source: source.clone(), fixed: Some(why.clone()), sheet: si, item: item.id.0 }));
         }
     }
     out
@@ -114,7 +118,7 @@ fn places(project: &Project, netlist: &Netlist, net: &str, from: Option<(usize, 
         match k {
             sch::Kind::Wire { points, .. } => points.windows(2).flat_map(|w| {
                 let at = |f: f64| Point { x: w[0].x + ((w[1].x - w[0].x) as f64 * f) as i64, y: w[0].y + ((w[1].y - w[0].y) as f64 * f) as i64 };
-                [at(0.5), at(0.25), at(0.75), w[0], w[1]]
+                [at(0.5), at(0.25), at(0.75), w[0], w[1], at(0.375), at(0.625), at(0.125), at(0.875)]
             }).collect(),
             sch::Kind::NetLabel(l) => vec![l.at],
             sch::Kind::PowerPort(p) => vec![p.at],
@@ -146,7 +150,8 @@ fn places(project: &Project, netlist: &Netlist, net: &str, from: Option<(usize, 
 /// Place a new directive on `net`, only where it touches that net and changes no connection.
 fn place(s: &mut Session, before: &Netlist, net: &str, from: Option<(usize, Id)>, param: Param) -> Result<(usize, Id)> {
     for (si, at) in places(&s.project, before, net, from) {
-        if blanket::on_blanket_edge(&s.project, si, at) {
+        let taken = s.project.sheets[si].items.iter().any(|i| matches!(&i.kind, sch::Kind::ParameterSet(p) if p.at == at));
+        if taken || blanket::on_blanket_edge(&s.project, si, at) {
             continue;
         }
         let name = if param.name.eq_ignore_ascii_case("ClassName") { "Net Class".to_string() } else { String::new() };
@@ -160,7 +165,7 @@ fn place(s: &mut Session, before: &Netlist, net: &str, from: Option<(usize, Id)>
         }
         s.project.sheets[si].items.retain(|i| i.id != id);
     }
-    Err(Error::Refused(format!("nowhere on net `{net}` can take a directive without touching another net: draw a short wire on it (sch.place.wire) and try again")))
+    Err(Error::Refused(format!("nowhere on net `{net}` can take another directive without touching another net or directive: draw a short wire on it (sch.place.wire) and try again")))
 }
 
 /// The type `t` names, when `value` can be one.
@@ -187,11 +192,67 @@ fn edit(s: &mut Session, sheet: usize, id: Id, f: impl FnOnce(&mut sch::Paramete
     }
 }
 
-cmd!(SET_NET_PARAMETER, "sch.tools.set_net_parameter", "Set Net Parameter", "Set one parameter of a net, or its net class (`name` \"ClassName\" or \"Net Class\"). Name the net by `net`, or by `sheet` and `item`: the id of a wire, net label, port or power port on it. An existing Parameter Set directive on the net is changed; otherwise one is placed on that object. `type` is String, Boolean, Integer or Float (left as it is when not given). An empty `value` removes the parameter, and the directive with it when nothing is left. Values that come from a blanket are shared with other nets and are not touched. `nets` lists every net that has the change: on a sheet used more than once, the one of each channel.", edits: true,
+/// What to do to one directive: `old` picks between parameters of the same name on it.
+struct Change<'a> {
+    name: &'a str,
+    old: Option<&'a str>,
+    value: &'a str,
+    kind: Option<sch::ParamType>,
+}
+
+/// Change, add or remove a parameter of the directive `id` and of no other. Returns the nets it is on.
+fn change_one(s: &mut Session, nl: &Netlist, sheet: usize, id: Id, c: &Change) -> Result<BTreeSet<String>> {
+    let Some(set) = set_of(&s.project, sheet, id) else {
+        return Err(Error::Refused(format!("item {} on sheet {sheet} is not a Parameter Set directive (sch.tools.set_net_parameter gives the `sheet` and `item` of the one it changes)", id.0)));
+    };
+    let nets = nets_with(nl, &[(sheet, id)]);
+    if blanket::on_blanket_edge(&s.project, sheet, set.at) {
+        return Err(Error::Refused(format!("directive {} cannot be changed from a net: {ON_EDGE} (sch.set_property)", id.0)));
+    }
+    if nets.is_empty() {
+        return Err(Error::Refused(format!("directive {} on sheet {sheet} is not on a wire of one net (on a bus it applies to every net of it), so select it to change it (sch.set_property)", id.0)));
+    }
+    let named: Vec<&Param> = set.params.iter().filter(|p| p.name.eq_ignore_ascii_case(c.name)).collect();
+    let values = || named.iter().map(|p| format!("`{}`", p.value)).collect::<Vec<_>>().join(" and ");
+    let at = match c.old {
+        Some(old) => Some(named.iter().position(|p| p.value.trim() == old.trim()).ok_or_else(|| Error::Refused(if named.is_empty() { format!("directive {} has no `{}`", id.0, c.name) } else { format!("directive {} has no `{}` of `{old}`: it has {}", id.0, c.name, values()) }))?),
+        None if named.len() > 1 => return Err(Error::Refused(format!("directive {} has more than one `{}`: say which with `old_value`, {}", id.0, c.name, values()))),
+        None if named.is_empty() && c.value.is_empty() => return Err(Error::Refused(format!("directive {} has no `{}`, so there is nothing to remove", id.0, c.name))),
+        None => (!named.is_empty()).then_some(0),
+    };
+    edit(s, sheet, id, |ps| {
+        let at = at.and_then(|n| ps.params.iter().enumerate().filter(|(_, p)| p.name.eq_ignore_ascii_case(c.name)).nth(n)).map(|(i, _)| i);
+        match at {
+            Some(i) if c.value.is_empty() => drop(ps.params.remove(i)),
+            Some(i) => c.value.clone_into(&mut ps.params[i].value),
+            None => ps.params.push(Param { name: c.name.into(), value: c.value.into() }),
+        }
+        if let Some(kind) = c.kind {
+            ps.set_type(c.name, kind);
+        }
+    });
+    Ok(nets)
+}
+
+/// The directive a call names: an existing one, or one to place beside those there.
+enum Directive {
+    New,
+    At(Id),
+}
+
+fn directive(v: Option<&Value>) -> Result<Option<Directive>> {
+    match v {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) if v.as_str().is_some_and(|t| t.trim().eq_ignore_ascii_case("new")) => Ok(Some(Directive::New)),
+        Some(v) => v.as_u64().map(|id| Some(Directive::At(Id(id)))).ok_or_else(|| Error::Refused(format!("`directive` is the id of a Parameter Set directive, or \"new\" to place another one, not {v}"))),
+    }
+}
+
+cmd!(SET_NET_PARAMETER, "sch.tools.set_net_parameter", "Set Net Parameter", "Set one parameter of a net, or its net class (`name` \"ClassName\" or \"Net Class\"). Name the net by `net`, or by `sheet` and `item`: the id of a wire, net label, port or power port on it. An existing Parameter Set directive on the net is changed; otherwise one is placed on that object. `type` is String, Boolean, Integer or Float (left as it is when not given). An empty `value` removes the parameter, and the directive with it when nothing is left. Values that come from a blanket are shared with other nets and are not touched. `nets` lists every net that has the change: on a sheet used more than once, the one of each channel. `sheet` and `item` give the directive that holds the value, or held the one removed, so it can be selected. A net can be in several classes: `directive` \"new\" puts it in one more, with a directive of its own, and `directive` with the id of one (on `sheet`; leave out `item`) changes or removes the value on that one only. `old_value` says which, when a directive has the parameter more than once.", edits: true,
     example: json!({"net": "VBUS", "name": "ClassName", "value": "Power"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { net: Option<String>, sheet: Option<usize>, item: Option<u64>, name: String, #[serde(default)] value: serde_json::Value, #[serde(default, rename = "type")] kind: Option<Value> }
+        struct A { net: Option<String>, sheet: Option<usize>, item: Option<u64>, name: String, #[serde(default)] value: serde_json::Value, #[serde(default, rename = "type")] kind: Option<Value>, directive: Option<Value>, old_value: Option<String> }
         let a: A = params("sch.tools.set_net_parameter", v)?;
         let value = match &a.value { serde_json::Value::Null => String::new(), v => v.as_str().map_or_else(|| v.to_string(), |t| t.trim().to_string()) };
         let mut name = a.name.trim().to_string();
@@ -203,6 +264,23 @@ cmd!(SET_NET_PARAMETER, "sch.tools.set_net_parameter", "Set Net Parameter", "Set
         }
         let kind = a.kind.as_ref().map(|t| param_type(&name, t, &value)).transpose()?;
         let nl = coppercraft_connect::netlist(&s.project);
+        let which = directive(a.directive.as_ref())?;
+        if a.old_value.is_some() && !matches!(which, Some(Directive::At(_))) {
+            return Err(Error::Refused("`old_value` picks one value of a directive: give that directive's id as `directive` too".into()));
+        }
+        if let Some(Directive::At(id)) = which {
+            if a.item.is_some() {
+                return Err(Error::Refused("give `item` (an object on the net) or `directive` (the directive to change), not both".into()));
+            }
+            let sheet = a.sheet.unwrap_or(0);
+            let nets = change_one(s, &nl, sheet, id, &Change { name: &name, old: a.old_value.as_deref(), value: &value, kind })?;
+            let net = match a.net {
+                Some(net) if !nets.contains(&net) => return Err(Error::Refused(format!("directive {} on sheet {sheet} is on {}, not on `{net}`", id.0, nets.into_iter().collect::<Vec<_>>().join(", ")))),
+                Some(net) => Some(net),
+                None => nets.first().cloned(),
+            };
+            return Ok(json!({"net": net, "nets": nets, "name": name, "value": value, "sheet": sheet, "item": id.0}));
+        }
         let (net, from) = match (a.item, &a.net) {
             (Some(item), _) => {
                 let sheet = a.sheet.unwrap_or(0);
@@ -216,16 +294,30 @@ cmd!(SET_NET_PARAMETER, "sch.tools.set_net_parameter", "Set Net Parameter", "Set
         let own: Vec<(usize, Id)> = directives_on(&nl, &net).into_iter().filter(|&(si, id)| set_of(&s.project, si, id).is_some_and(|p| !blanket::on_blanket_edge(&s.project, si, p.at))).collect();
         let is = |p: &Param| p.name.eq_ignore_ascii_case(&name);
         let holding: Vec<(usize, Id)> = own.iter().copied().filter(|&(si, id)| set_of(&s.project, si, id).is_some_and(|p| p.params.iter().any(is))).collect();
+        let another = which.is_some();
+        if another {
+            if value.is_empty() {
+                return Err(Error::Refused("a new directive needs a `value`".into()));
+            }
+            let values: Vec<&str> = holding.iter().filter_map(|&(si, id)| set_of(&s.project, si, id)).flat_map(|p| &p.params).filter(|p| is(p)).map(|p| p.value.trim()).collect();
+            if name == "ClassName" && values.contains(&value.as_str()) {
+                return Err(Error::Refused(format!("net `{net}` is already in net class `{value}`")));
+            }
+            if name != "ClassName" && !values.is_empty() {
+                return Err(Error::Refused(format!("net `{net}` already has `{name}`, and only net classes can be given more than once: leave out `directive` to change it")));
+            }
+        }
         let mut nets = nets_with(&nl, &holding);
-        if value.is_empty() {
-            if holding.is_empty() {
+        let (src_sheet, src_item) = if value.is_empty() {
+            let Some(&(sheet, item)) = holding.first() else {
                 let why = values_of(&s.project, &nl, &net).into_iter().find(|v| v.name.eq_ignore_ascii_case(&name)).and_then(|v| Some(format!("`{}` of net `{net}` comes from {}: {}", v.name, v.source, v.fixed?)));
                 return Err(Error::Refused(why.unwrap_or_else(|| format!("net `{net}` has no directive setting `{name}`, so there is nothing to remove"))));
-            }
+            };
             for &(si, id) in &holding {
                 edit(s, si, id, |ps| ps.params.retain(|p| !is(p)));
             }
-        } else if let Some((&(si, id), rest)) = holding.split_first() {
+            (sheet, item.0)
+        } else if let Some((&(si, id), rest)) = holding.split_first().filter(|_| !another) {
             edit(s, si, id, |ps| {
                 let mut done = false;
                 ps.params.retain_mut(|p| {
@@ -242,9 +334,11 @@ cmd!(SET_NET_PARAMETER, "sch.tools.set_net_parameter", "Set Net Parameter", "Set
             for &(si, id) in rest {
                 edit(s, si, id, |ps| ps.params.retain(|p| !is(p)));
             }
+            (si, id.0)
         } else {
-            // One flag per net where it can be: join a directive already on this sheet.
-            let here = own.iter().copied().find(|&(si, id)| from.is_none_or(|f| f.0 == si) && set_of(&s.project, si, id).is_some_and(|p| !p.is_diff_pair()));
+            // One flag per net where it can be: join a directive already on this sheet that shows
+            // its parameters.
+            let here = own.iter().copied().filter(|_| !another).find(|&(si, id)| from.is_none_or(|f| f.0 == si) && set_of(&s.project, si, id).is_some_and(|p| !p.only_mark()));
             let param = Param { name: name.clone(), value: value.clone() };
             let (si, id) = match here {
                 Some((si, id)) => {
@@ -259,8 +353,9 @@ cmd!(SET_NET_PARAMETER, "sch.tools.set_net_parameter", "Set Net Parameter", "Set
                 }
             };
             edit(s, si, id, |ps| ps.set_type(&name, kind.unwrap_or_default()));
-        }
-        Ok(json!({"net": net, "nets": nets, "name": name, "value": value}))
+            (si, id.0)
+        };
+        Ok(json!({"net": net, "nets": nets, "name": name, "value": value, "sheet": src_sheet, "item": src_item}))
     });
 
 #[cfg(test)]
@@ -315,12 +410,44 @@ mod tests {
     }
 
     #[test]
+    fn the_result_and_net_info_name_the_directive() {
+        let (mut s, wire, label) = session();
+        let r = s.run("sch.tools.set_net_parameter", json!({"sheet": 0, "item": label, "name": "Net Class", "value": "Fast"})).unwrap();
+        let set = s.project.sheets[0].items.iter().find_map(|i| match &i.kind {
+            sch::Kind::ParameterSet(p) if p.params.iter().any(|q| q.name == "ClassName") => Some(i.id.0),
+            _ => None,
+        }).unwrap();
+        assert_eq!((r["sheet"].as_u64(), r["item"].as_u64()), (Some(0), Some(set)));
+        let info = net_info(&s.project, &coppercraft_connect::netlist(&s.project), 0, Id(wire)).unwrap();
+        assert!(info.values.iter().any(|v| v.name == "ClassName" && v.value == "Fast" && v.sheet == 0 && v.item == set), "{info:?}");
+        let r = s.run("sch.tools.set_net_parameter", json!({"net": "SIG", "name": "ClassName", "value": "Slower"})).unwrap();
+        assert_eq!((r["sheet"].as_u64(), r["item"].as_u64()), (Some(0), Some(set)), "editing keeps the same directive");
+    }
+
+    #[test]
+    fn the_nets_own_class_is_removed_with_its_value() {
+        let (mut s, wire, label) = session();
+        let first = s.run("sch.tools.set_net_parameter", json!({"sheet": 0, "item": label, "name": "ClassName", "value": "Fast"})).unwrap();
+        let set = first["item"].as_u64().unwrap();
+        s.run("sch.tools.set_net_parameter", json!({"sheet": 0, "item": label, "name": "Voltage", "value": "5"})).unwrap();
+        let r = s.run("sch.tools.set_net_parameter", json!({"sheet": 0, "item": wire, "name": "ClassName", "value": ""})).unwrap();
+        assert_eq!((r["sheet"].as_u64(), r["item"].as_u64()), (Some(0), Some(set)));
+        assert_eq!(sets(&s), vec![vec![("Voltage".to_string(), "5".to_string())]]);
+        s.run("sch.tools.set_net_parameter", json!({"sheet": 0, "item": wire, "name": "Voltage", "value": ""})).unwrap();
+        assert!(sets(&s).is_empty());
+        s.run("edit.undo", json!({})).unwrap();
+        assert_eq!(sets(&s), vec![vec![("Voltage".to_string(), "5".to_string())]]);
+        s.run("edit.undo", json!({})).unwrap();
+        assert_eq!(sets(&s), vec![vec![("ClassName".to_string(), "Fast".to_string()), ("Voltage".to_string(), "5".to_string())]]);
+    }
+
+    #[test]
     fn a_blanket_value_is_shown_but_not_removed() {
         let (mut s, wire, _) = session();
-        s.run("sch.place.directives.blanket", json!({"sheet": 0, "a": ["1000mil", "900mil"], "b": ["2300mil", "1100mil"], "class": "Group"})).unwrap();
+        let blanket = s.run("sch.place.directives.blanket", json!({"sheet": 0, "a": ["1000mil", "900mil"], "b": ["2300mil", "1100mil"], "class": "Group"})).unwrap()["id"].as_u64().unwrap();
         let nl = coppercraft_connect::netlist(&s.project);
         let info = net_info(&s.project, &nl, 0, Id(wire)).unwrap();
-        assert!(info.values.iter().any(|v| v.value == "Group" && v.fixed.is_some()), "{info:?}");
+        assert!(info.values.iter().any(|v| v.value == "Group" && v.fixed.is_some() && v.sheet == 0 && v.item == blanket), "{info:?}");
         let before = s.project.clone();
         let e = s.run("sch.tools.set_net_parameter", json!({"sheet": 0, "item": wire, "name": "ClassName", "value": ""})).unwrap_err();
         assert!(e.to_string().contains("blanket"), "{e}");

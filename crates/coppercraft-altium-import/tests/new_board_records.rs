@@ -67,12 +67,25 @@ fn a_body_with_no_model_is_on_the_middle_of_its_outline() {
 #[test]
 fn a_text_has_the_fixed_values_altium_writes() {
     let mut b = board();
-    b.items.push(item(1, Kind::Text(Text { layer: Layer::TopOverlay, at: pt(0, 0), text: "A".into(), height: MIL * 50, stroke: MIL * 5, angle: 0.0, mirror: false, font: Default::default(), text_box: None })).into());
+    b.items.push(item(1, Kind::Text(Text { layer: Layer::TopOverlay, at: pt(0, 0), text: "A".into(), height: MIL * 50, width: None, stroke: MIL * 5, angle: 0.0, mirror: false, font: Default::default(), text_box: None })).into());
     let (doc, _) = written(b, vec![]);
     let m = doc.texts()[0].prim().sub(0).to_vec();
     let long = |at: usize| i32::from_le_bytes(m[at..at + 4].try_into().unwrap());
     assert_eq!([137, 141, 145, 149].map(long), [10_500_000, 2_100_000, 200_000, 200_000]);
     assert_eq!(m[158..160], [1, 1]);
+}
+
+/// A board text's bundled font goes out under the name Altium knows it by, as on a sheet.
+#[test]
+fn board_text_fonts_are_written_under_altium_names() {
+    use coppercraft_model::pcb::TextFont;
+    let tt = |family: &str, bold| TextFont::TrueType { family: family.into(), bold, italic: false };
+    let text = |font| Kind::Text(Text { layer: Layer::TopOverlay, at: Point::ZERO, text: "A".into(), height: MIL * 40, width: None, stroke: MIL * 6, angle: 0.0, mirror: false, font, text_box: None });
+    let mut b = board();
+    b.items.extend([tt("Liberation Sans", true), tt("JetBrains Mono", false), TextFont::Stroke].into_iter().zip(1..).map(|(font, id)| item(id, text(font)).into()));
+    let (doc, _) = written(b, vec![]);
+    let fonts: Vec<_> = doc.texts().iter().map(|t| t.true_type()).collect();
+    assert_eq!(fonts.iter().map(|f| f.as_ref().map(|(n, b, i)| (n.as_str(), *b, *i))).collect::<Vec<_>>(), [Some(("Arial", true, false)), Some(("Courier New", false, false)), None]);
 }
 
 /// Altium opens a net with its objects free and a polygon with them locked to it.
@@ -142,4 +155,16 @@ fn other_dimensions_are_drawn_as_lines_and_text() {
     let said: Vec<&String> = report.warnings.iter().filter(|w| w.contains("dimension")).collect();
     assert_eq!(said.len(), 1, "{:?}", report.warnings);
     assert!(said[0].contains("4 dimensions"), "{said:?}");
+}
+
+#[test]
+fn a_text_width_that_altium_cannot_hold_is_warned_about() {
+    let text = |width| Text { layer: Layer::TopOverlay, at: Point::ZERO, text: "W".into(), height: 40 * MIL, width, stroke: 6 * MIL, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+    let warned = |width| {
+        let mut b = board();
+        b.items = vec![item(1, Kind::Text(text(width))).into()];
+        written(b, vec![]).1.warnings.iter().any(|w| w.contains("holds no width"))
+    };
+    assert!(warned(Some(80 * MIL)));
+    assert!(!warned(None));
 }

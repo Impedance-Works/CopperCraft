@@ -9,22 +9,14 @@ use coppercraft_model::pcb::{Kind, Layer};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
-static TEST_NEXT: AtomicUsize = AtomicUsize::new(0);
-
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+#[allow(dead_code)]
+struct Dir(PathBuf, tempfile::TempDir);
 
 /// The small project in a new folder, imported.
 fn bench(tag: &str) -> (Dir, PathBuf, Project, Fingerprints) {
-    let dir = Dir(std::env::temp_dir().join(format!("cc-kicad-over-test-{tag}-{}-{}", std::process::id(), TEST_NEXT.fetch_add(1, Ordering::Relaxed))));
-    let _ = std::fs::remove_dir_all(&dir.0);
+    let t = tempfile::Builder::new().prefix(tag).tempdir().unwrap();
+    let dir = Dir(t.path().to_path_buf(), t);
     let from = small::project(&dir.0);
     let imported = import_project(&from).unwrap();
     (dir, from, imported.project, imported.read)
@@ -333,6 +325,45 @@ fn a_refusal_after_the_backup_keeps_it_named_beside_the_older_one() {
     assert!(e.contains(&backup.display().to_string()), "the refusal names the backup it left: {e}");
     assert_eq!(std::fs::read(backup.join("small.kicad_pcb")).unwrap().as_slice(), before["small.kicad_pcb"].as_slice(), "the new backup holds the bytes from before the change");
     assert_eq!(std::fs::read(older.join("small.kicad_pcb")).unwrap(), sentinel, "the older backup is not overwritten");
+    assert!(!last_temp().exists(), "the temporary folder is gone");
+}
+
+#[test]
+fn open_file_locks_stop_a_save_until_even_if_open() {
+    let (dir, from, mut project, read) = bench("lock");
+    move_text(&mut project);
+    let root = from.parent().unwrap().to_path_buf();
+    let board = root.join("small.kicad_pcb");
+    let set = root.join("small.ccset");
+    let board_lock = root.join("~small.kicad_pcb.lck");
+    let set_lock = root.join("~small.ccset.lck");
+    let store = dir.0.join("store");
+    let also = [("small.ccset".to_string(), Some(sidecar_setting("mine", 1)))];
+    let kept = KicadRemoved::new();
+    let save = |even_if_open: bool| {
+        let options = Options { sidecar: None, even_if_open, kept: &kept };
+        save_over_with_options(&project, &from, &read, &store, &also, &options)
+    };
+
+    std::fs::write(&board_lock, "").unwrap();
+    let before = all(&root);
+    let e = save(false).unwrap_err();
+    assert!(e.contains("nothing was written") && e.contains("KiCad has small.kicad_pcb open") && e.contains("its lock file ~small.kicad_pcb.lck is beside it") && e.contains("close it in KiCad") && e.contains("even_if_open: true"), "{e}");
+    assert_eq!(all(&root), before, "a locked save changed files");
+    assert!(!store.exists(), "a locked save made a backup");
+
+    std::fs::write(&set_lock, "").unwrap();
+    let before = all(&root);
+    let e = save(false).unwrap_err();
+    assert!(e.contains("KiCad has small.ccset, small.kicad_pcb open") && e.contains("their lock files ~small.ccset.lck, ~small.kicad_pcb.lck are beside them") && e.contains("close them in KiCad") && e.contains("write them anyway"), "{e}");
+    assert_eq!(all(&root), before, "a locked save changed files");
+
+    let r = save(true).unwrap();
+    assert!(r.files.contains(&board) && r.files.contains(&set), "{:?}", r.files);
+    assert!(board.exists() && set.exists(), "the requested files were not written");
+    let written = std::fs::read_to_string(&board).unwrap();
+    assert!(written.contains("(at 104 118 0)"), "the moved text was not written: {written}");
+    assert_eq!(std::fs::read(&set).unwrap(), sidecar_setting("mine", 1), "the .ccset does not hold the setting that was written");
     assert!(!last_temp().exists(), "the temporary folder is gone");
 }
 

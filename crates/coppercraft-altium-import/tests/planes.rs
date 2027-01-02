@@ -15,10 +15,9 @@ fn nm(mil: i32) -> i64 {
 
 /// Top, Internal Plane 1 on GND, Bottom. On the plane: a fill and a copper region, each
 /// reaching over a GND via and a VCC via, and `extra` to add to the file.
-fn synthetic(name: &str, extra: impl FnOnce(&mut PcbDoc)) -> (PathBuf, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("coppercraft-planes-{}", std::process::id())).join(name);
-    std::fs::remove_dir_all(&dir).ok();
-    std::fs::create_dir_all(dir.join("in")).unwrap();
+fn synthetic(name: &str, extra: impl FnOnce(&mut PcbDoc)) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::Builder::new().prefix(name).tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("in")).unwrap();
     let mut doc = PcbDoc::from_compound(Compound::default());
     let mut board: Vec<(String, String)> = [("LAYER1NEXT", "39"), ("LAYER39NEXT", "32"), ("LAYER32NEXT", "0"), ("PLANE1NETNAME", "GND")].map(|(k, v)| (k.into(), v.into())).to_vec();
     let corners = [(0, 0), (3000, 0), (3000, 3000), (0, 3000), (0, 0)];
@@ -51,7 +50,7 @@ fn synthetic(name: &str, extra: impl FnOnce(&mut PcbDoc)) -> (PathBuf, PathBuf) 
     let outline: Vec<OutlineVertex> = [(900, 1950), (1500, 1950), (1500, 2050), (900, 2050)].iter().map(|&(x, y)| OutlineVertex { x: x * 10_000, y: y * 10_000, arc: None }).collect();
     doc.regions_mut().push(build::region(39, &PropRecord::from_pairs(&[("V7_LAYER", "PLANE1")]), &outline, false));
     extra(&mut doc);
-    let src = dir.join("in/Board.PcbDoc");
+    let src = dir.path().join("in/Board.PcbDoc");
     doc.to_compound().write(&src).unwrap();
     (dir, src)
 }
@@ -95,9 +94,9 @@ fn a_fill_and_a_region_on_a_plane_are_voids_and_stay_as_they_were_in_altium() {
     assert!(!plane_copper(b, pt(nm(1200), nm(1000))), "the fill would short GND to VCC");
     assert!(!plane_copper(b, pt(nm(1200), nm(2000))), "the region would short GND to VCC");
 
-    let r = export(&p, &src, &dir.join("same")).unwrap();
+    let r = export(&p, &src, &dir.path().join("same")).unwrap();
     assert!(r.warnings.is_empty(), "{:?}", r.warnings);
-    assert!(records(&dir.join("same/Board.PcbDoc")) == records(&src));
+    assert!(records(&dir.path().join("same/Board.PcbDoc")) == records(&src));
 }
 
 #[test]
@@ -107,7 +106,7 @@ fn moving_or_deleting_a_void_from_a_fill_is_named_and_leaves_the_record() {
     for delete in [false, true] {
         let mut p = p.clone();
         edit_void(&mut p, "Fills6", delete, |polygon, _| polygon.outline.iter_mut().for_each(|q| q.x += nm(100)));
-        let out = dir.join(delete.to_string());
+        let out = dir.path().join(delete.to_string());
         let r = export(&p, &src, &out).unwrap();
         assert!(r.warnings.iter().any(|w| w.contains("Fills6")), "delete={delete}: {:?}", r.warnings);
         assert!(records(&out.join("Board.PcbDoc")) == records(&src));
@@ -132,7 +131,7 @@ fn a_void_from_a_region_is_moved_deleted_and_put_on_a_copper_layer() {
     let written = |name: &str, delete: bool, f: &dyn Fn(&mut Polygon, &mut Layer)| {
         let mut p = p.clone();
         edit_void(&mut p, "Regions6", delete, f);
-        let out = dir.join(name);
+        let out = dir.path().join(name);
         let r = export(&p, &src, &out).unwrap();
         assert!(r.warnings.is_empty(), "{name}: {:?}", r.warnings);
         let to = out.join("Board.PcbDoc");
@@ -222,7 +221,7 @@ fn text_and_footprint_graphics_on_a_plane_are_voids_and_stay_as_they_were_in_alt
             assert!(!plane_copper(b, polygon.bbox().centre()), "text cuts the plane");
         }
     }
-    let out = dir.join("same");
+    let out = dir.path().join("same");
     let r = export(&imp.project, &src, &out).unwrap();
     assert!(r.warnings.is_empty(), "{:?}", r.warnings);
     assert!(all_records(&out.join("Board.PcbDoc")) == all_records(&src));
@@ -258,7 +257,7 @@ fn moving_or_deleting_a_void_from_a_text_or_a_part_is_named_and_leaves_the_recor
                     }
                 }
             }
-            let out = dir.join(format!("{stream}-{delete}"));
+            let out = dir.path().join(format!("{stream}-{delete}"));
             let r = export(&p, &src, &out).unwrap();
             assert!(r.warnings.iter().any(|w| w.contains(stream)), "{stream} delete={delete}: {:?}", r.warnings);
             assert!(all_records(&out.join("Board.PcbDoc")) == all_records(&src));
@@ -267,8 +266,8 @@ fn moving_or_deleting_a_void_from_a_text_or_a_part_is_named_and_leaves_the_recor
 }
 
 #[test]
-fn text_on_a_plane_is_a_void_and_a_split_plane_is_warned_about() {
-    let (_, src) = synthetic("warned", |doc| {
+fn text_on_a_plane_and_a_split_plane_are_warned_about() {
+    let (_dir, src) = synthetic("warned", |doc| {
         let mut t = build::text("X", 0, None);
         t.set_layer(AL::Plane(1));
         t.set_x(2200 * 10_000);
@@ -285,7 +284,7 @@ fn text_on_a_plane_is_a_void_and_a_split_plane_is_warned_about() {
     let b = &imp.project.boards[0];
     let voids: Vec<_> = b.items.iter().filter(|i| i.origin.as_ref().is_some_and(|o| o.stream == "Texts6") && matches!(i.kind, Kind::Region { kind: RegionKind::Cutout, .. })).collect();
     assert!(!voids.is_empty() && !b.items.iter().any(|i| matches!(i.kind, Kind::Text(_))), "text on the plane is a void");
-    let (_, plain) = synthetic("plain", |_| {});
+    let (_dir, plain) = synthetic("plain", |_| {});
     let w = coppercraft_altium_import::import(&plain).unwrap().warnings;
     assert!(!w.iter().any(|w| w.contains("split") || w.contains("negative")), "{w:?}");
 }
@@ -293,7 +292,7 @@ fn text_on_a_plane_is_a_void_and_a_split_plane_is_warned_about() {
 /// A region on another net may be a piece of a split plane: a void all the same, and said so.
 #[test]
 fn a_region_on_another_net_is_warned_about_as_a_split_plane() {
-    let (_, src) = synthetic("other-net", |doc| {
+    let (_dir, src) = synthetic("other-net", |doc| {
         for (net, y) in [(1, 2300), (0, 2600)] {
             let outline: Vec<OutlineVertex> = [(500, y), (900, y), (900, y + 100), (500, y + 100)].iter().map(|&(x, y)| OutlineVertex { x: x * 10_000, y: y * 10_000, arc: None }).collect();
             let mut r = build::region(39, &PropRecord::from_pairs(&[("V7_LAYER", "PLANE1")]), &outline, false);
@@ -405,7 +404,7 @@ fn each_area_of_a_split_plane_is_filled_on_its_own_net() {
             v.at.x += nm(100);
         }
         for (project, out) in [(&imp.project, "same"), (&moved, "moved")] {
-            let r = export(project, &src, &dir.join(out)).unwrap();
+            let r = export(project, &src, &dir.path().join(out)).unwrap();
             assert!(r.warnings.is_empty(), "{out}: {:?}", r.warnings);
         }
     }
@@ -414,7 +413,7 @@ fn each_area_of_a_split_plane_is_filled_on_its_own_net() {
 /// An area inside another: Altium stores the outer one without a hole, and draws the line between.
 #[test]
 fn an_island_in_a_split_plane_takes_its_place_from_the_area_around_it() {
-    let (_, src) = synthetic("island", |doc| {
+    let (_dir, src) = synthetic("island", |doc| {
         doc.board_records_mut()[0].set("PLANE1NETNAME", "(Multiple Nets)");
         doc.polygons_mut().push(split("0", &rect(20, 20, 2980, 2980)));
         doc.polygons_mut().push(split("1", &rect(410, 410, 790, 790)));
@@ -434,12 +433,12 @@ fn an_island_in_a_split_plane_takes_its_place_from_the_area_around_it() {
 /// other nets keeps its pour around them, and says that this was not seen in a real file.
 #[test]
 fn a_plane_with_a_net_is_poured_once() {
-    let (_, src) = synthetic("whole", |doc| doc.polygons_mut().push(split("0", &rect(20, 20, 2980, 2980))));
+    let (_dir, src) = synthetic("whole", |doc| doc.polygons_mut().push(split("0", &rect(20, 20, 2980, 2980))));
     let imp = coppercraft_altium_import::import(&src).unwrap();
     let b = &imp.project.boards[0];
     assert_eq!((plane_pours(b), nets_at(b, 300, 300)), (1, vec!["GND"]));
     assert!(!imp.warnings.iter().any(|w| w.contains("split")), "{:?}", imp.warnings);
-    let (_, src) = synthetic("around", |doc| doc.polygons_mut().push(split("1", &rect(410, 410, 790, 790))));
+    let (_dir, src) = synthetic("around", |doc| doc.polygons_mut().push(split("1", &rect(410, 410, 790, 790))));
     let imp = coppercraft_altium_import::import(&src).unwrap();
     let b = &imp.project.boards[0];
     assert_eq!((plane_pours(b), nets_at(b, 600, 600), nets_at(b, 200, 200)), (2, vec!["VCC"], vec!["GND"]));
@@ -454,15 +453,15 @@ fn a_plane_made_a_signal_layer_is_refused_over_the_original() {
     let (dir, src) = synthetic("made-signal", |_| {});
     let mut p = coppercraft_altium_import::import(&src).unwrap().project;
     set_plane(&mut p.boards[0], 1, false);
-    let e = export(&p, &src, &dir.join("signal")).unwrap_err().to_string();
+    let e = export(&p, &src, &dir.path().join("signal")).unwrap_err().to_string();
     assert!(e.contains("Internal Plane 1") && e.contains("Board.PcbDoc") && e.contains("export.altium with \"new_files\": true"), "{e}");
-    assert!(!dir.join("signal/Board.PcbDoc").exists(), "nothing is written");
+    assert!(!dir.path().join("signal/Board.PcbDoc").exists(), "nothing is written");
     // The way out the message gives.
-    let new = coppercraft_altium_import::writeback::export_new(&p, &dir.join("new")).unwrap();
+    let new = coppercraft_altium_import::writeback::export_new(&p, &dir.path().join("new")).unwrap();
     let board = new.files.iter().find(|f| f.ends_with(".PcbDoc")).unwrap();
-    let back = coppercraft_altium_import::import(&dir.join("new").join(board)).unwrap().project;
+    let back = coppercraft_altium_import::import(&dir.path().join("new").join(board)).unwrap().project;
     assert!(back.boards[0].stack.copper_count() == p.boards[0].stack.copper_count() && !back.boards[0].stack.layers.iter().any(|l| l.kind == coppercraft_model::pcb::StackKind::Plane));
     set_plane(&mut p.boards[0], 1, true);
-    export(&p, &src, &dir.join("plane")).unwrap();
-    assert!(records(&dir.join("plane/Board.PcbDoc")) == records(&src));
+    export(&p, &src, &dir.path().join("plane")).unwrap();
+    assert!(records(&dir.path().join("plane/Board.PcbDoc")) == records(&src));
 }

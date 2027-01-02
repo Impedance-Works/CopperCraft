@@ -81,6 +81,40 @@ pub fn length_groups(board: &Board) -> Vec<LengthGroup> {
     out
 }
 
+/// MatchedLengths rules DRC could not check: a scope CopperCraft cannot evaluate (which nets it
+/// covers is then unknown), or a rule in delay units whose stack does not say how fast signals
+/// travel (its nets are known). Reason and what to do next for each.
+pub fn unchecked_lengths(board: &Board) -> Vec<UncheckedRule> {
+    let mut out: Vec<UncheckedRule> = scopes::unchecked_rules(board).into_iter().filter(|u| u.kind == RuleKind::MatchedLengths).collect();
+    let rules = effective_rules(board);
+    let timed: Vec<&str> = rules
+        .iter()
+        .filter(|r| {
+            let m = matched(r);
+            r.kind() == RuleKind::MatchedLengths && r.enabled() && !silent(r) && m.use_delay == Some(true) && m.delay_tolerance.is_some()
+        })
+        .map(Rule::name)
+        .collect();
+    if !timed.is_empty() {
+        for g in length_groups(board).into_iter().filter(|g| g.by_delay && timed.contains(&g.rule.as_str())) {
+            let Some(e) = g.nets.iter().find_map(|n| n.target.as_ref().err().cloned()) else { continue };
+            let reason = format!("the tolerance is a time, and how fast signals travel on this board is not known, so these nets are not checked: {e}");
+            match out.iter_mut().find(|u| u.kind == RuleKind::MatchedLengths && u.rule == g.rule && u.reason == reason) {
+                Some(u) => {
+                    let nets = u.nets.get_or_insert_default();
+                    for n in &g.nets {
+                        if !nets.contains(&n.net) {
+                            nets.push(n.net);
+                        }
+                    }
+                }
+                None => out.push(UncheckedRule { kind: RuleKind::MatchedLengths, rule: g.rule.clone(), reason, fix: String::new(), nets: Some(g.nets.iter().map(|n| n.net).collect()) }),
+            }
+        }
+    }
+    out
+}
+
 /// Whether a MatchedLengths rule checks each differential pair's two nets against each other.
 pub fn within_pair(rule: &Rule) -> bool {
     matched(rule).within_pair == Some(true)
@@ -133,6 +167,25 @@ impl ObjectInfo for InPair<'_> {
     }
 }
 
+/// Where two straight tracks (from, to and length) run side by side: how far apart their middles are,
+/// and from where to where along the first. None when they are not parallel or not beside each other.
+/// The gap a pair's rule asks for is measured there and nowhere else.
+pub fn side_by_side((a, b, len): (Point, Point, f64), (c, d, other): (Point, Point, f64)) -> Option<(f64, f64, f64)> {
+    if len <= 0.0 || other <= 0.0 {
+        return None;
+    }
+    let (ux, uy) = ((b.x - a.x) as f64 / len, (b.y - a.y) as f64 / len);
+    let (vx, vy) = ((d.x - c.x) as f64 / other, (d.y - c.y) as f64 / other);
+    if (ux * vy - uy * vx).abs() > 0.02 {
+        return None;
+    }
+    let (dx, dy) = ((c.x - a.x) as f64, (c.y - a.y) as f64);
+    let p0 = ux * dx + uy * dy;
+    let p1 = ux * (d.x - a.x) as f64 + uy * (d.y - a.y) as f64;
+    let (lo, hi) = (p0.min(p1).max(0.0), p0.max(p1).min(len));
+    (hi > lo).then(|| ((ux * dy - uy * dx).abs(), lo, hi))
+}
+
 /// One track or arc of a net.
 struct Run {
     id: Id,
@@ -155,35 +208,33 @@ impl Run {
         }
     }
 
-    /// How much of this run lies beside `others` at an edge-to-edge gap of at most `max_gap`, and
-    /// the smallest such gap with where it is.
-    fn coupled(&self, others: &[Run], max_gap: f64) -> (f64, Option<(f64, Point, Id)>) {
+    fn ends(&self) -> (Point, Point) {
+        match &self.arc {
+            Some(a) => (a.start_point(), a.end_point()),
+            None => (self.a, self.b),
+        }
+    }
+
+    /// The stretches of this run beside `others` at an edge-to-edge gap of at most `max_gap`,
+    /// along the run from its start, and the smallest such gap with where it is.
+    fn coupled_spans(&self, others: &[Run], max_gap: f64) -> (Vec<(f64, f64)>, Option<(f64, Point, Id)>) {
         let mut spans: Vec<(f64, f64)> = vec![];
         let mut least: Option<(f64, Point, Id)> = None;
         for t in others.iter().filter(|t| t.layer == self.layer) {
             let half = (self.width + t.width) as f64 / 2.0;
             match (&self.arc, &t.arc) {
                 (None, None) if self.len > 0.0 && t.len > 0.0 => {
-                    let (ux, uy) = ((self.b.x - self.a.x) as f64 / self.len, (self.b.y - self.a.y) as f64 / self.len);
-                    let (vx, vy) = ((t.b.x - t.a.x) as f64 / t.len, (t.b.y - t.a.y) as f64 / t.len);
-                    if (ux * vy - uy * vx).abs() > 0.02 {
-                        continue;
-                    }
-                    let (dx, dy) = ((t.a.x - self.a.x) as f64, (t.a.y - self.a.y) as f64);
-                    let gap = (ux * dy - uy * dx).abs() - half;
+                    let Some((off, lo, hi)) = side_by_side((self.a, self.b, self.len), (t.a, t.b, t.len)) else { continue };
+                    let gap = off - half;
                     if gap > max_gap + SLACK {
                         continue;
                     }
-                    let p0 = ux * dx + uy * dy;
-                    let p1 = ux * (t.b.x - self.a.x) as f64 + uy * (t.b.y - self.a.y) as f64;
-                    let (lo, hi) = (p0.min(p1).max(0.0), p0.max(p1).min(self.len));
-                    if hi > lo {
-                        spans.push((lo, hi));
-                        let m = (lo + hi) / 2.0;
-                        let at = pt(self.a.x + (ux * m).round() as Coord, self.a.y + (uy * m).round() as Coord);
-                        if least.is_none_or(|(g, _, _)| gap < g) {
-                            least = Some((gap, at, t.id));
-                        }
+                    spans.push((lo, hi));
+                    let m = (lo + hi) / 2.0;
+                    let along = |a: Coord, b: Coord| a + ((b - a) as f64 / self.len * m).round() as Coord;
+                    let at = pt(along(self.a.x, self.b.x), along(self.a.y, self.b.y));
+                    if least.is_none_or(|(g, _, _)| gap < g) {
+                        least = Some((gap, at, t.id));
                     }
                 }
                 (Some(s), Some(o)) => {
@@ -201,7 +252,12 @@ impl Run {
                         let (lo, hi) = (s0.max(o0 + k), s1.min(o1 + k));
                         if hi > lo {
                             let r = s.radius as f64;
-                            spans.push(((lo - s0).to_radians() * r, (hi - s0).to_radians() * r));
+                            let (lo, hi) = if s.sweep >= 0.0 {
+                                ((lo - s.start).to_radians() * r, (hi - s.start).to_radians() * r)
+                            } else {
+                                ((s.start - hi).to_radians() * r, (s.start - lo).to_radians() * r)
+                            };
+                            spans.push((lo, hi));
                             if least.is_none_or(|(g, _, _)| gap < g) {
                                 least = Some((gap, self.mid(), t.id));
                             }
@@ -212,24 +268,201 @@ impl Run {
             }
         }
         spans.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let (mut total, mut end) = (0.0, f64::MIN);
+        let mut merged: Vec<(f64, f64)> = vec![];
         for (lo, hi) in spans {
+            if let Some(last) = merged.last_mut() && lo <= last.1 {
+                last.1 = last.1.max(hi);
+            } else if hi > lo {
+                merged.push((lo, hi));
+            }
+        }
+        (merged, least)
+    }
+}
+
+/// A pad at one end of a pair: where it is, how far its copper reaches and what that copper is.
+#[derive(Debug, Clone)]
+pub struct PairPad {
+    pub at: Point,
+    pub reach: f64,
+    /// The pad's copper on each layer it is on; no layer is every layer.
+    copper: Vec<(Option<Layer>, Geo)>,
+}
+
+impl PairPad {
+    fn on(&self, layer: Layer) -> Option<&Geo> {
+        self.copper.iter().find(|(l, _)| l.is_none_or(|l| l == layer)).map(|(_, geo)| geo)
+    }
+}
+
+/// Ends this close are drawn to meet a lead-in, as lengths count them.
+const LEAD_MEET: f64 = 5_000.0;
+/// The most a lead-in leaves out: a pad whose partner is further off (a test point on one side)
+/// is not the end of a fan-in.
+const LEAD_MOST: f64 = 5_000_000.0;
+
+fn pair_pad(p: &Pad, at: Point, copper: Vec<(Option<Layer>, Geo)>) -> PairPad {
+    PairPad { at, reach: p.size.x.max(p.size.y) as f64 / 2.0, copper }
+}
+
+/// A pad that is not part of a footprint: its shape on its own layer, or on all of them.
+fn free_pad(p: &Pad) -> PairPad {
+    let through = p.layer == Layer::MultiLayer || p.hole.as_ref().is_some_and(|h| h.plated);
+    let geo = pad_geo(p.at, p.angle, p.shape, p.size);
+    pair_pad(p, p.at, geo.map(|g| ((!through).then_some(p.layer), g)).into_iter().collect())
+}
+
+fn item_pads(items: &[coppercraft_model::Shared<Item>]) -> Vec<PairPad> {
+    items.iter().filter_map(|i| match &i.kind {
+        pcb::Kind::Pad(p) => Some(free_pad(p)),
+        _ => None,
+    }).collect()
+}
+
+/// Every pad of `net`, free or part of a footprint, where it lands.
+pub fn net_pads(board: &Board, net: NetId) -> Vec<PairPad> {
+    let (copper, removed) = (Copper::of(board), Removed::of(board));
+    // The pad's copper on each layer: its shape there, or the plated hole where it has none.
+    let lands = |item: &Item, p: &Pad, part: Option<Id>, place: Place| {
+        let (at, angle, gone) = (place.p(p.at), place.angle(p.angle), removed.pad(item.id, part, &p.name));
+        let shapes = copper.pad(p, place).filter_map(|on| {
+            let geo = if copper.has_pad(p, &on, gone) {
+                pad_geo(at, angle, on.shape, on.size)
+            } else {
+                p.hole.as_ref().filter(|h| h.plated).map(|h| hole_geo(at, angle, h))
+            };
+            geo.map(|g| (Some(copper.0[on.at]), g))
+        });
+        pair_pad(p, at, shapes.collect())
+    };
+    let mut out: Vec<PairPad> = board.items.iter().filter_map(|i| match &i.kind {
+        pcb::Kind::Pad(p) if p.net.or(i.net) == Some(net) => Some(lands(i, p, None, Place::FREE)),
+        _ => None,
+    }).collect();
+    for c in &board.components {
+        let place = Place::of(c);
+        for i in &c.footprint.items {
+            if let pcb::Kind::Pad(p) = &i.kind && p.net.or(i.net) == Some(net) {
+                out.push(lands(i, p, Some(c.id), place));
+            }
+        }
+    }
+    out
+}
+
+/// How much of each of a pair's two tracks (positive, negative) runs further from the other than
+/// `max_gap` gives for the layer, nm: what the uncoupled length limit counts. The unavoidable
+/// fan-in from a pad to where the two sides first run together is left out. Layers without a gap
+/// are left out.
+pub fn pair_apart(pos: &[coppercraft_model::Shared<Item>], neg: &[coppercraft_model::Shared<Item>], max_gap: &dyn Fn(Layer) -> Option<Coord>) -> [Coord; 2] {
+    let (pp, pn) = (item_pads(pos), item_pads(neg));
+    pair_apart_with_pads(pos, neg, &pp, &pn, max_gap)
+}
+
+/// [`pair_apart`] with the pads of each side supplied, including pads of parts.
+pub fn pair_apart_with_pads(pos: &[coppercraft_model::Shared<Item>], neg: &[coppercraft_model::Shared<Item>], pos_pads: &[PairPad], neg_pads: &[PairPad], max_gap: &dyn Fn(Layer) -> Option<Coord>) -> [Coord; 2] {
+    let (p, n) = (item_runs(pos.iter().map(|i| &**i)), item_runs(neg.iter().map(|i| &**i)));
+    [(&p, &n, pos_pads, neg_pads), (&n, &p, neg_pads, pos_pads)].map(|(mine, other, mine_pads, other_pads)| {
+        apart_runs(mine, other, mine_pads, other_pads, max_gap).into_iter().sum::<f64>().round() as Coord
+    })
+}
+
+/// The uncoupled length of each run after leaving out the lead-in from pads. A run's lead-in is
+/// the uncoupled part from a pad to the first point the two sides run coupled, counted at most
+/// as far as the pad separation needs.
+fn apart_runs(mine: &[Run], other: &[Run], mine_pads: &[PairPad], other_pads: &[PairPad], max_gap: &dyn Fn(Layer) -> Option<Coord>) -> Vec<f64> {
+    let spans: Vec<Option<Vec<(f64, f64)>>> = mine.iter().map(|r| max_gap(r.layer).map(|g| r.coupled_spans(other, g as f64).0)).collect();
+    let lead = lead_in(mine, &spans, mine_pads, other_pads, &|layer| max_gap(layer).map(|g| g as f64));
+    mine.iter().enumerate().map(|(i, r)| match &spans[i] {
+        None => 0.0,
+        Some(sp) => (r.len - sp.iter().map(|(lo, hi)| hi - lo).sum::<f64>()).max(0.0) - lead[i],
+    }).collect()
+}
+
+/// The lead-in length of each run from pads of the pair, capped by the pad separation.
+fn lead_in(runs: &[Run], spans: &[Option<Vec<(f64, f64)>>], pads: &[PairPad], other_pads: &[PairPad], max_gap: &dyn Fn(Layer) -> Option<f64>) -> Vec<f64> {
+    let ends: Vec<(Point, Point)> = runs.iter().map(Run::ends).collect();
+    let mut intervals: Vec<Vec<(f64, f64)>> = vec![vec![]; runs.len()];
+    for pad in pads {
+        let Some(sep) = other_pads.iter().map(|o| pad.at.distance(o.at)).filter(|d| *d > 0.0).min_by(|a, b| a.total_cmp(b)) else { continue };
+        for (i, r) in runs.iter().enumerate() {
+            if spans[i].is_none() || pad.on(r.layer).is_none() {
+                continue;
+            }
+            let pitch = r.width as f64 + max_gap(r.layer).unwrap_or(0.0);
+            let bound = if sep > pitch { sep.min(LEAD_MOST) } else { 0.0 };
+            let mut starts = vec![];
+            if ends[i].0.distance(pad.at) <= pad.reach + SLACK {
+                starts.push(true);
+            }
+            if ends[i].1.distance(pad.at) <= pad.reach + SLACK {
+                starts.push(false);
+            }
+            for forward in starts {
+                walk_lead(runs, spans, &ends, pads, i, forward, bound, &mut intervals);
+            }
+        }
+    }
+    intervals.into_iter().enumerate().map(|(i, mut iv)| {
+        iv.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (mut total, mut end) = (0.0, f64::MIN);
+        for (lo, hi) in iv {
             let lo = lo.max(end);
             if hi > lo {
                 total += hi - lo;
                 end = hi;
             }
         }
-        (total.min(self.len), least)
-    }
+        total.min(runs[i].len)
+    }).collect()
 }
 
-/// How much of each of a pair's two tracks (positive, negative) runs further from the other than
-/// `max_gap` gives for the layer, nm: what the uncoupled length limit counts. Layers without a gap
-/// are left out.
-pub fn pair_apart(pos: &[coppercraft_model::Shared<Item>], neg: &[coppercraft_model::Shared<Item>], max_gap: &dyn Fn(Layer) -> Option<Coord>) -> [Coord; 2] {
-    let (p, n) = (item_runs(pos.iter().map(|i| &**i)), item_runs(neg.iter().map(|i| &**i)));
-    [(&p, &n), (&n, &p)].map(|(mine, other)| mine.iter().filter_map(|r| max_gap(r.layer).map(|g| r.len - r.coupled(other, g as f64).0)).sum::<f64>().round() as Coord)
+/// Follow the uncoupled copper from a pad, on one layer, until the sides run coupled. Only a path
+/// that gets there is a lead-in; its first `bound` is left out. The path goes on where two track
+/// ends meet, or both lie on one of the net's `pads`, and what it crosses there counts towards
+/// `bound`.
+fn walk_lead(runs: &[Run], spans: &[Option<Vec<(f64, f64)>>], ends: &[(Point, Point)], pads: &[PairPad], start: usize, forward: bool, bound: f64, intervals: &mut [Vec<(f64, f64)>]) {
+    let mut seen = HashSet::from([(start, forward)]);
+    // Each run reached: which way it is walked, how far from the pad it starts, and the one before.
+    let mut reached = vec![(start, forward, 0.0, None::<usize>)];
+    let mut next = 0;
+    while let Some(&(i, forward, used, _)) = reached.get(next) {
+        let at = next;
+        next += 1;
+        let r = &runs[i];
+        let Some(sp) = spans[i].as_deref() else { continue };
+        if !sp.is_empty() {
+            let mut back = Some(at);
+            while let Some(k) = back {
+                let (j, forward, used, before) = reached[k];
+                let (r, sp) = (&runs[j], spans[j].as_deref().unwrap_or_default());
+                let prefix = if forward {
+                    sp.first().map_or(r.len, |s| s.0.min(r.len))
+                } else {
+                    sp.last().map_or(r.len, |s| (r.len - s.1).max(0.0))
+                };
+                let take = prefix.min(bound - used);
+                if take > 0.0 {
+                    intervals[j].push(if forward { (0.0, take) } else { (r.len - take, r.len) });
+                }
+                back = before;
+            }
+            continue;
+        }
+        let exit = if forward { ends[i].1 } else { ends[i].0 };
+        for (j, o) in runs.iter().enumerate() {
+            if j == i || o.layer != r.layer {
+                continue;
+            }
+            for (end, way) in [(ends[j].0, true), (ends[j].1, false)] {
+                let across = end.distance(exit);
+                let joined = across <= LEAD_MEET || pads.iter().any(|p| p.on(r.layer).is_some_and(|g| g.reaches(exit) && g.reaches(end)));
+                if joined && seen.insert((j, way)) {
+                    reached.push((j, way, used + r.len + across, Some(at)));
+                }
+            }
+        }
+    }
 }
 
 fn runs(items: &length::NetItems, net: NetId) -> Vec<Run> {
@@ -374,18 +607,26 @@ impl<'a> Ctx<'a> {
         }
         let gaps = &d.gaps;
         let rule_max = gaps.max_gap.or(gaps.preferred_gap).or(gaps.min_gap).map_or(0.0, |l| l.0 as f64);
+        let gaps_of = |layer: Layer| -> Option<(f64, Option<f64>)> {
+            let &clearance = layers.get(&layer)?;
+            let profile_gap = profile(layer).and_then(|solution| solution.gap);
+            let preferred = profile_gap.or(gaps.preferred_gap.or(gaps.min_gap).map(|length| length.0)).unwrap_or(0);
+            let max_gap = profile_gap.map_or(rule_max, |gap| gaps.max_gap.map_or(gap, |max| max.0.max(gap)) as f64)
+                .max(preferred as f64).max(clearance as f64);
+            let min_gap = profile_gap.or(gaps.min_gap.map(|min| min.0)).map(|min| min as f64);
+            Some((max_gap, min_gap))
+        };
+        let max_gap_on = |layer: Layer| gaps_of(layer).map(|(max, _)| max);
+        let pads = [net_pads(board, p.pos), net_pads(board, p.neg)];
         let mut shortfall: Option<(f64, Violation)> = None;
-        for (mine, other, net) in [(pos, neg, p.pos), (neg, pos, p.neg)] {
-            let mut apart: Option<(f64, &Run, f64)> = None;
-            let mut total = 0.0;
+        for (side, (mine, other, net)) in [(pos, neg, p.pos), (neg, pos, p.neg)].into_iter().enumerate() {
+            let mut spans: Vec<Option<Vec<(f64, f64)>>> = Vec::with_capacity(mine.len());
             for r in mine {
-                let Some(&clearance) = layers.get(&r.layer) else { continue };
-                let profile_gap = profile(r.layer).and_then(|solution| solution.gap);
-                let preferred = profile_gap.or(gaps.preferred_gap.or(gaps.min_gap).map(|length| length.0)).unwrap_or(0);
-                let max_gap = profile_gap.map_or(rule_max, |gap| gaps.max_gap.map_or(gap, |max| max.0.max(gap)) as f64)
-                    .max(preferred as f64).max(clearance as f64);
-                let min_gap = profile_gap.or(gaps.min_gap.map(|min| min.0)).map(|min| min as f64);
-                let (coupled, least) = r.coupled(other, max_gap);
+                let Some((max_gap, min_gap)) = gaps_of(r.layer) else {
+                    spans.push(None);
+                    continue;
+                };
+                let (sp, least) = r.coupled_spans(other, max_gap);
                 if let (Some(min), Some((gap, at, other_id))) = (min_gap, least)
                     && min - gap > SLACK
                     && shortfall.as_ref().is_none_or(|(worst, _)| min - gap > *worst)
@@ -394,9 +635,19 @@ impl<'a> Ctx<'a> {
                     let items = vec![ItemRef::Item(r.id), ItemRef::Item(other_id)];
                     shortfall = Some((min - gap, Violation { kind: Kind::DiffPair, message, at, items }));
                 }
-                total += r.len - coupled;
-                if apart.is_none_or(|(length, _, _)| r.len - coupled > length) {
-                    apart = Some((r.len - coupled, r, max_gap));
+                spans.push(Some(sp));
+            }
+            let lead = lead_in(mine, &spans, &pads[side], &pads[1 - side], &max_gap_on);
+            let mut apart: Option<(f64, &Run, f64)> = None;
+            let mut total = 0.0;
+            for (i, r) in mine.iter().enumerate() {
+                let Some(sp) = &spans[i] else { continue };
+                let max_gap = max_gap_on(r.layer).unwrap_or(0.0);
+                let coupled: f64 = sp.iter().map(|(lo, hi)| hi - lo).sum::<f64>().min(r.len);
+                let uncoupled = (r.len - coupled - lead[i]).max(0.0);
+                total += uncoupled;
+                if apart.is_none_or(|(length, _, _)| uncoupled > length) {
+                    apart = Some((uncoupled, r, max_gap));
                 }
             }
             if let (Some(limit), Some((_, r, max_gap))) = (gaps.max_uncoupled_length.map(|l| l.0 as f64), apart)
@@ -583,6 +834,185 @@ mod tests {
         let v: Vec<_> = check(&b).into_iter().filter(|v| v.kind == Kind::DiffPair).collect();
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(v[0].message.contains("USB_P runs"), "{}", v[0].message);
+    }
+
+    fn uncoupled_rule(limit: f64) -> Rule {
+        let mut r = Rule::new(RuleKind::DiffPairsRouting, "DiffPairsRouting", 1);
+        let w = LayerWidths { min: Some(Length(mm(0.2))), preferred: Some(Length(mm(0.2))), max: Some(Length(mm(0.2))) };
+        let gaps = DiffPairGaps { min_gap: Some(Length(mm(0.15))), max_gap: Some(Length(mm(0.2))), preferred_gap: Some(Length(mm(0.15))), max_uncoupled_length: Some(Length(mm(limit))) };
+        r.set_values(&RuleValues::DiffPairsRouting(DiffPairsRouting { gaps, layers: vec![("TOPLAYER".into(), w)] }));
+        r
+    }
+
+    #[test]
+    fn pad_fan_in_to_widely_spaced_pads_is_not_uncoupled_length() {
+        let mut b = board(uncoupled_rule(0.1));
+        pad_at(&mut b, 0, (5.0, 9.0));
+        pad_at(&mut b, 1, (5.0, 11.0));
+        track(&mut b, 0, pt(mm(5.0), mm(9.0)), pt(mm(6.0), mm(10.0)), mm(0.2));
+        track(&mut b, 1, pt(mm(5.0), mm(11.0)), pt(mm(6.0), mm(10.35)), mm(0.2));
+        track(&mut b, 0, pt(mm(6.0), mm(10.0)), pt(mm(15.0), mm(10.0)), mm(0.2));
+        track(&mut b, 1, pt(mm(6.0), mm(10.35)), pt(mm(15.0), mm(10.35)), mm(0.2));
+        assert!(kinds(&b).is_empty(), "{:?}", check(&b));
+        let side = |net: u32| b.items.iter().filter(|i| i.net == Some(NetId(net))).cloned().collect::<Vec<_>>();
+        assert_eq!(pair_apart(&side(0), &side(1), &|_| Some(mm(0.2))), [0, 0]);
+    }
+
+    #[test]
+    fn a_long_run_from_a_pad_is_still_uncoupled() {
+        let mut b = board(uncoupled_rule(0.1));
+        pad_at(&mut b, 0, (5.0, 9.0));
+        pad_at(&mut b, 1, (5.0, 11.0));
+        track(&mut b, 0, pt(mm(5.0), mm(9.0)), pt(mm(5.0), mm(3.0)), mm(0.2));
+        track(&mut b, 0, pt(mm(5.0), mm(3.0)), pt(mm(6.0), mm(10.0)), mm(0.2));
+        track(&mut b, 1, pt(mm(5.0), mm(11.0)), pt(mm(6.0), mm(10.35)), mm(0.2));
+        track(&mut b, 0, pt(mm(6.0), mm(10.0)), pt(mm(15.0), mm(10.0)), mm(0.2));
+        track(&mut b, 1, pt(mm(6.0), mm(10.35)), pt(mm(15.0), mm(10.35)), mm(0.2));
+        let v: Vec<_> = check(&b).into_iter().filter(|v| v.kind == Kind::DiffPair).collect();
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].message.contains("USB_P runs") && v[0].message.contains("may be uncoupled"), "{}", v[0].message);
+    }
+
+    #[test]
+    fn a_partner_pad_far_off_does_not_excuse_a_long_lead() {
+        let mut b = board(uncoupled_rule(0.1));
+        pad_at(&mut b, 0, (5.0, 9.0));
+        pad_at(&mut b, 1, (5.0, 40.0));
+        track(&mut b, 0, pt(mm(5.0), mm(9.0)), pt(mm(25.0), mm(10.0)), mm(0.2));
+        track(&mut b, 1, pt(mm(5.0), mm(40.0)), pt(mm(25.0), mm(10.35)), mm(0.2));
+        track(&mut b, 0, pt(mm(25.0), mm(10.0)), pt(mm(35.0), mm(10.0)), mm(0.2));
+        track(&mut b, 1, pt(mm(25.0), mm(10.35)), pt(mm(35.0), mm(10.35)), mm(0.2));
+        let v = check(&b);
+        assert!(v.iter().any(|v| v.message.contains("USB_P runs")), "{v:?}");
+    }
+
+    /// What the two sides have apart from each other, on a board whose sides never couple in part.
+    fn apart_of(b: &Board) -> [Coord; 2] {
+        let side = |net: u32| b.items.iter().filter(|i| i.net == Some(NetId(net))).cloned().collect::<Vec<_>>();
+        pair_apart(&side(0), &side(1), &|_| Some(mm(0.2)))
+    }
+
+    /// The fan-in of `pad_fan_in_to_widely_spaced_pads_is_not_uncoupled_length`, on copper layer `layer`.
+    fn fan_in(b: &mut Board, layer: u8) {
+        pad_at(b, 0, (5.0, 9.0));
+        pad_at(b, 1, (5.0, 11.0));
+        trace(b, 0, layer, (5.0, 9.0), (6.0, 10.0), 0.2);
+        trace(b, 1, layer, (5.0, 11.0), (6.0, 10.35), 0.2);
+        trace(b, 0, layer, (6.0, 10.0), (15.0, 10.0), 0.2);
+        trace(b, 1, layer, (6.0, 10.35), (15.0, 10.35), 0.2);
+    }
+
+    #[test]
+    fn sides_that_never_come_together_have_no_lead_in() {
+        let mut b = board(uncoupled_rule(0.1));
+        pad_at(&mut b, 0, (5.0, 9.0));
+        pad_at(&mut b, 1, (5.0, 14.0));
+        trace(&mut b, 0, 0, (5.0, 9.0), (15.0, 9.0), 0.2);
+        trace(&mut b, 1, 0, (5.0, 14.0), (15.0, 14.0), 0.2);
+        assert_eq!(apart_of(&b), [mm(10.0), mm(10.0)]);
+        assert!(check(&b).iter().any(|v| v.message.contains("USB_P runs")), "{:?}", check(&b));
+    }
+
+    #[test]
+    fn only_the_end_that_reaches_the_coupled_stretch_has_a_lead_in() {
+        let mut b = board(uncoupled_rule(0.1));
+        fan_in(&mut b, 0);
+        // Stubs from two more pads, which stop before they meet anything.
+        pad_at(&mut b, 0, (30.0, 9.0));
+        pad_at(&mut b, 1, (30.0, 14.0));
+        trace(&mut b, 0, 0, (30.0, 9.0), (25.0, 9.0), 0.2);
+        trace(&mut b, 1, 0, (30.0, 14.0), (25.0, 14.0), 0.2);
+        assert_eq!(apart_of(&b), [mm(5.0), mm(5.0)]);
+    }
+
+    #[test]
+    fn a_lead_that_changes_layer_before_it_couples_is_counted() {
+        let mut b = board(uncoupled_rule(0.1));
+        pad_at(&mut b, 0, (5.0, 9.0));
+        pad_at(&mut b, 1, (5.0, 11.0));
+        trace(&mut b, 0, 0, (5.0, 9.0), (6.0, 9.0), 0.2);
+        trace(&mut b, 1, 0, (5.0, 11.0), (6.0, 11.0), 0.2);
+        via_at(&mut b, 0, (6.0, 9.0));
+        via_at(&mut b, 1, (6.0, 11.0));
+        trace(&mut b, 0, 1, (6.0, 9.0), (7.0, 10.0), 0.2);
+        trace(&mut b, 1, 1, (6.0, 11.0), (7.0, 10.35), 0.2);
+        trace(&mut b, 0, 1, (7.0, 10.0), (15.0, 10.0), 0.2);
+        trace(&mut b, 1, 1, (7.0, 10.35), (15.0, 10.35), 0.2);
+        // On purpose: a lead-in is followed on the pad's own layer only, so what runs from the pad
+        // to the via, and on from there, is uncoupled length.
+        assert!(apart_of(&b).iter().all(|apart| *apart > mm(2.0)), "{:?}", apart_of(&b));
+    }
+
+    #[test]
+    fn a_pad_starts_a_lead_in_only_on_a_layer_it_has_copper_on() {
+        let mut b = board(uncoupled_rule(0.1));
+        fan_in(&mut b, 1);
+        assert!(apart_of(&b).iter().all(|apart| *apart > mm(1.0)), "{:?}", apart_of(&b));
+        assert!(check(&b).iter().any(|v| v.message.contains("USB_P runs")), "{:?}", check(&b));
+        // Through-hole pads are on both.
+        for i in &mut b.items {
+            if let pcb::Kind::Pad(p) = &mut i.kind {
+                p.layer = Layer::MultiLayer;
+                p.hole = Some(pcb::Hole { diameter: mm(0.5), slot: None, plated: true });
+            }
+        }
+        assert_eq!(apart_of(&b), [0, 0]);
+    }
+
+    /// A pad of `net` centred on (6.2, 10), for tracks to end on.
+    fn mid_pad(b: &mut Board, net: u32, layer: u8, shape: PadShape, size: (f64, f64)) {
+        add_item(b, net, pcb::Kind::Pad(Pad { name: "TP".into(), at: pt(mm(6.2), mm(10.0)), angle: 0.0, layer: Layer::Copper(layer), shape, size: pt(mm(size.0), mm(size.1)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) }));
+    }
+
+    /// The fan-in with USB_P's lead broken at (6, 10) and taken up again at (6.4, 10).
+    fn broken_fan_in(b: &mut Board, coupled_from: f64) {
+        pad_at(b, 0, (5.0, 9.0));
+        pad_at(b, 1, (5.0, 11.0));
+        trace(b, 0, 0, (5.0, 9.0), (6.0, 10.0), 0.2);
+        trace(b, 0, 0, (6.4, 10.0), (15.0, 10.0), 0.2);
+        trace(b, 1, 0, (5.0, 11.0), (coupled_from, 10.35), 0.2);
+        trace(b, 1, 0, (coupled_from, 10.35), (15.0, 10.35), 0.2);
+    }
+
+    #[test]
+    fn a_lead_in_goes_on_through_a_pad_that_both_track_ends_are_on() {
+        let mut b = board(uncoupled_rule(0.1));
+        broken_fan_in(&mut b, 6.4);
+        mid_pad(&mut b, 0, 0, PadShape::Round, (1.0, 1.0));
+        assert_eq!(apart_of(&b), [0, 0]);
+        assert!(kinds(&b).is_empty(), "{:?}", check(&b));
+    }
+
+    #[test]
+    fn what_a_lead_in_crosses_in_a_pad_counts_towards_its_bound() {
+        let mut b = board(uncoupled_rule(0.1));
+        pad_at(&mut b, 0, (5.0, 9.0));
+        pad_at(&mut b, 1, (5.0, 11.0));
+        // Both ends are in the corners of a square pad, too far from its middle to start there.
+        add_item(&mut b, 0, pcb::Kind::Pad(Pad { name: "TP".into(), at: pt(mm(6.0), mm(10.0)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(0)) }));
+        trace(&mut b, 0, 0, (5.0, 9.0), (5.55, 9.55), 0.2);
+        trace(&mut b, 0, 0, (6.45, 9.55), (8.0, 10.0), 0.2);
+        trace(&mut b, 0, 0, (8.0, 10.0), (15.0, 10.0), 0.2);
+        trace(&mut b, 1, 0, (5.0, 11.0), (8.0, 10.35), 0.2);
+        trace(&mut b, 1, 0, (8.0, 10.35), (15.0, 10.35), 0.2);
+        // Of the 2 mm to the partner pad, 0.778 go to the pad and 0.9 across it, which leaves
+        // 0.322 of the 1.614 mm before the sides couple.
+        let apart = apart_of(&b)[0];
+        assert!((apart - mm(1.292)).abs() < mm(0.002), "{apart}");
+    }
+
+    #[test]
+    fn track_ends_that_share_no_pad_of_their_net_and_layer_are_not_joined() {
+        let never = |what: &str, add: &dyn Fn(&mut Board)| {
+            let mut b = board(uncoupled_rule(0.1));
+            broken_fan_in(&mut b, 6.4);
+            add(&mut b);
+            assert!(apart_of(&b)[0] > mm(1.0), "{what}: {:?}", apart_of(&b));
+        };
+        never("no pad", &|_| {});
+        never("the other net's pad", &|b| mid_pad(b, 1, 0, PadShape::Round, (1.0, 1.0)));
+        never("a pad on the other side", &|b| mid_pad(b, 0, 1, PadShape::Round, (1.0, 1.0)));
+        never("a narrow pad both ends are near but not on", &|b| mid_pad(b, 0, 0, PadShape::Rect, (0.3, 1.0)));
     }
 
     fn widths(min: f64, max: f64) -> LayerWidths {
@@ -954,6 +1384,31 @@ mod tests {
             e.x = mm(5.0) + goal;
             let ps = net_delays(&b, [NetId(0), NetId(1)]).unwrap();
             assert!((ps[0].ps - ps[1].ps).abs() < 0.001 && kinds(&b).is_empty(), "{ps:?}");
+        }
+    }
+
+    #[test]
+    fn equal_tracks_with_a_via_arrive_later_under_a_delay_rule() {
+        let row = |n, t| pcb::StackLayer { layer: Some(Layer::Copper(n)), name: format!("L{n}"), kind: StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
+        let core = pcb::StackLayer { layer: None, name: "Core".into(), kind: StackKind::Dielectric, thickness: mm(1.5), material: String::new(), dielectric_constant: Some(4.2), ply: None, altium: None };
+        let pad_on = |b: &mut Board, net: u32, at: (f64, f64), layer: Layer| {
+            add_item(b, net, pcb::Kind::Pad(Pad { name: net.to_string(), at: pt(mm(at.0), mm(at.1)), angle: 0.0, layer, shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) }));
+        };
+        let via = pcb::Kind::Via(Via { at: pt(mm(15.0), mm(12.0)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() });
+        for within in [false, true] {
+            let mut b = board(delay_rule("1", within));
+            b.stack = LayerStack { layers: vec![row(0, 35_000), core.clone(), row(1, 35_000)] };
+            pad_on(&mut b, 0, (5.0, 10.0), Layer::Copper(0));
+            pad_on(&mut b, 0, (25.0, 10.0), Layer::Copper(0));
+            track(&mut b, 0, pt(mm(5.0), mm(10.0)), pt(mm(25.0), mm(10.0)), mm(0.127));
+            pad_on(&mut b, 1, (5.0, 12.0), Layer::Copper(0));
+            pad_on(&mut b, 1, (25.0, 12.0), Layer::Copper(1));
+            track(&mut b, 1, pt(mm(5.0), mm(12.0)), pt(mm(15.0), mm(12.0)), mm(0.127));
+            add_item(&mut b, 1, via.clone());
+            add_item(&mut b, 1, pcb::Kind::Track { layer: Layer::Copper(1), a: pt(mm(15.0), mm(12.0)), b: pt(mm(25.0), mm(12.0)), width: mm(0.127) });
+            let v: Vec<_> = check(&b).into_iter().filter(|v| v.kind == Kind::MatchedLength).collect();
+            assert_eq!(v.len(), 1, "{v:?}");
+            assert!(v[0].message.contains("1ps:") && v[0].message.contains("ps less than USB_N"), "{}", v[0].message);
         }
     }
 

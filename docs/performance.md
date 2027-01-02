@@ -16,6 +16,7 @@ python3 scripts/bench/perf.py drag --old before/coppercraft --new target/release
 | Action | What is timed |
 |---|---|
 | `drag`, `click`, `pan` | Frames in the app. `--doc N --at x,y` for a sheet, `--steps` to set up (a view mode, a tool) |
+| `zoom`, `hover`, `route`, `pair` | Frames too: the wheel from the whole board to `--at` and back (give `--frames 121`), and the pointer moving with nothing, a track or a pair in hand. `--at x,y` is a pad to start from, `--zoom` how close to look first |
 | `open` | From starting the app to the board drawn |
 | `steps` | Any `COPPERCRAFT_CLICKS` steps, one by one: `--steps "cmd:pcb.place.via;2000,1500"` |
 | `via`, `repour`, `drc` | The command, on the command line |
@@ -44,8 +45,8 @@ The build before is a release build of the commit you branched from: copy it asi
    5. Only then make the work itself faster.
 5. **A kept result must equal one made from nothing.** Test it after every kind of edit, with undo and
    redo, a drag, Esc and a delete. Compare everything that is drawn or picked from, not just the count.
-6. **Compare the two builds** with `perf.py --old --new`, on the action and on whatever else runs the
-   code you changed. Then run `release_check.py`.
+6. **Compare the two builds** with `scripts/bench/perf.py` (`--old` and `--new`), on the action and
+   on whatever else runs the code you changed. Then run `scripts/bench/release_check.py`.
 7. **Prove the output is the same.** `perf.py` does it in the same run: pictures for frame actions;
    violations, Gerbers and the saved project for commands. `--keep` leaves them to look at. A faster wrong
    answer is not a fix.

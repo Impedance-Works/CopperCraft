@@ -226,7 +226,7 @@ fn voids(b: &mut Board, layer: Layer, edge: &[Point], pullback: Coord) {
         }
         // An arc was read as short lines.
         let stream = it.origin.as_ref().map_or("", |o| if o.stream == "Arcs6" { "Tracks6" } else { o.stream.as_str() });
-        let shape = keepout::drawn(stream, layer, polygon);
+        let shape = keepout::drawn(stream, layer, polygon, true);
         if let (Some(edge), Some(Kind::Track { a, b, width, .. })) = (edge, &shape)
             && (width - 2 * pullback).abs() <= NEAR
             && [*a, *b].iter().all(|&p| near_ring(edge, p) <= NEAR as f64)

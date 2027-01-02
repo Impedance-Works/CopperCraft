@@ -1,9 +1,13 @@
 //! The ratsnest: per net, the shortest set of lines that joins the copper islands holding its
-//! pads (a minimum spanning tree between islands, pad centre to pad centre).
+//! pads (a minimum spanning tree between islands, each line between the nearest copper of the
+//! two: see [`ends`]).
 
 use super::*;
+use ends::{End, Island, closest};
 
-/// One unrouted connection: a line from a pad on one copper island to a pad on another.
+mod ends;
+
+/// One unrouted connection: a line from the copper of one island to that of another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Rat {
     pub net: NetId,
@@ -13,24 +17,92 @@ pub struct Rat {
 
 /// The connections still to route on a board, shortest first within each net.
 pub fn ratsnest(board: &Board) -> Vec<Rat> {
-    lines(board, None)
+    draw(&open_of(board, None, false), 0)
+}
+
+/// [`ratsnest`] with each line from a pad to a pad, for a tool that works on the pads.
+pub fn pad_ratsnest(board: &Board) -> Vec<Rat> {
+    draw(&open_of(board, None, true), 0)
 }
 
 /// [`ratsnest`] while a drag is under way that started at `before`. The fills on `board` are still
 /// the ones of before the drag, with the old gaps in them, so what has moved inside a pour of its
 /// own net counts as joined to the nearest piece of it, as it will be once the pour is filled again.
 pub fn ratsnest_in_drag(board: &Board, before: &Board) -> Vec<Rat> {
-    lines(board, Some(before))
+    draw(&open_of(board, Some(before), false), 0)
 }
 
 /// What to tell the user before `board` goes to a fab with connections still to route: how many
 /// nets are open, and a few of them.
 pub fn open_nets(board: &Board) -> Option<String> {
-    let mut nets: Vec<NetId> = ratsnest(board).into_iter().map(|r| r.net).collect();
+    let cx = Ctx::flatten(board, &[]);
+    open_warning(&cx)
+}
+
+/// What to tell the user before `board` goes to a fab with copper of different nets touching:
+/// how many places, and a few of them with their nets.
+pub fn shorts(board: &Board) -> Option<String> {
+    let rules = short_rules(board);
+    let cx = Ctx::flatten(board, &rules);
+    short_warning(&cx)
+}
+
+/// What the fab outputs warn of for `board`: its short circuits first, then its open nets, found
+/// with one sweep and one [`Ctx`] for both.
+pub fn fab_warnings(board: &Board) -> Vec<String> {
+    let rules = short_rules(board);
+    let cx = Ctx::flatten(board, &rules);
+    short_warning(&cx).into_iter().chain(open_warning(&cx)).collect()
+}
+
+fn open_warning(cx: &Ctx) -> Option<String> {
+    let board = cx.board;
+    let mut nets: Vec<NetId> = draw(&open_with(cx, None, false), 0).into_iter().map(|r| r.net).collect();
     nets.dedup();
     let named: Vec<&str> = nets.iter().take(5).map(|n| board.net_name(*n).unwrap_or("?")).collect();
     let more = if nets.len() > 5 { format!(" and {} more", nets.len() - 5) } else { String::new() };
     (!nets.is_empty()).then(|| format!("{} net(s) are not fully connected: {}{more}. A board made from these files has those connections open: route them (pcb.drc lists each place), then make the files again", nets.len(), named.join(", ")))
+}
+
+fn short_warning(cx: &Ctx) -> Option<String> {
+    let board = cx.board;
+    let mut found = cx.faults(TOUCH as Coord, false);
+    found.retain(|v| v.kind == Kind::Short);
+    if found.is_empty() {
+        return None;
+    }
+    names::rewrite(board, &mut found);
+    let waivers = board.options.as_ref().map(|o| o.waivers.as_slice()).unwrap_or_default();
+    let mut used = vec![false; waivers.len()];
+    let mut active = vec![];
+    for v in &found {
+        let mut items: Vec<String> = v.items.iter().map(ToString::to_string).collect();
+        items.sort();
+        match waivers.iter().enumerate().find(|(i, w)| !used[*i] && w.accepts("short", &items, &v.message)) {
+            Some((i, _)) => used[i] = true,
+            None => active.push(v),
+        }
+    }
+    if active.is_empty() {
+        return None;
+    }
+    let wanted: std::collections::HashSet<ItemRef> = active.iter().flat_map(|v| v.items.iter().cloned()).collect();
+    let mut nets: HashMap<ItemRef, &str> = HashMap::new();
+    for o in &cx.objs {
+        if wanted.contains(&o.key) {
+            let name = o.net.and_then(|n| board.net_name(n)).unwrap_or("?");
+            nets.entry(o.key.clone()).or_insert(name);
+        }
+    }
+    let places: Vec<String> = active.iter().map(|v| {
+        let (a, b) = (&v.items[0], &v.items[1]);
+        format!("{} and {} at {a} / {b}", nets.get(a).copied().unwrap_or("?"), nets.get(b).copied().unwrap_or("?"))
+    }).collect();
+    let n = places.len();
+    let more = if n > 5 { format!(" and {} more", n - 5) } else { String::new() };
+    let shown: Vec<&str> = places.iter().take(5).map(String::as_str).collect();
+    let what = if n == 1 { "short circuit" } else { "short circuits" };
+    Some(format!("{n} {what}: {}{more}. A board made from these files has those nets joined: run the board check, fix them, then make the files again", shown.join(", ")))
 }
 
 /// The piece of a pour each moved object will join: pairs of objects.
@@ -114,31 +186,16 @@ pub(crate) fn joined(board: &Board) -> Vec<Option<Joined>> {
     out
 }
 
-/// The closest pair of points between two islands, as its squared distance and the two points.
-fn closest(a: &[Point], b: &[Point]) -> Option<(i128, Point, Point)> {
-    let mut best: Option<(i128, Point, Point)> = None;
-    for &pa in a {
-        for &pb in b {
-            let (dx, dy) = ((pa.x - pb.x) as i128, (pa.y - pb.y) as i128);
-            let d = dx * dx + dy * dy;
-            if best.is_none_or(|(bd, ..)| d < bd) {
-                best = Some((d, pa, pb));
-            }
-        }
-    }
-    best
-}
-
 /// Joins the islands of one net into a spanning tree of rats, shortest first.
-pub(crate) fn join(net: NetId, islands: &[(usize, Vec<Point>)], out: &mut Vec<Rat>) {
-    // Prim's algorithm over islands; the cost of joining two is their closest pad pair. Each
+fn join(net: NetId, islands: &[Island], out: &mut Vec<Rat>) {
+    // Prim's algorithm over islands; the cost of joining two is their closest pair of ends. Each
     // island left keeps its nearest joined one. Of equal distances the first island counts.
     let mut left: Vec<usize> = (1..islands.len()).collect();
-    let mut nearest: Vec<Option<(i128, usize, Point, Point)>> = vec![None; islands.len()];
+    let mut nearest: Vec<Option<(ends::Length, usize, Point, Point)>> = vec![None; islands.len()];
     let mut from = 0;
     while !left.is_empty() {
         for &to in &left {
-            if let Some((d, a, b)) = closest(&islands[from].1, &islands[to].1)
+            if let Some((d, a, b)) = closest(&islands[from], &islands[to], nearest[to].map(|n| n.0))
                 && nearest[to].is_none_or(|(nd, n, ..)| (d, from) < (nd, n))
             {
                 nearest[to] = Some((d, from, a, b));
@@ -152,37 +209,95 @@ pub(crate) fn join(net: NetId, islands: &[(usize, Vec<Point>)], out: &mut Vec<Ra
     }
 }
 
-fn lines(board: &Board, before: Option<&Board>) -> Vec<Rat> {
+/// The joined copper of the nets of `board` that still have connections to route, as for
+/// [`ratsnest`] or, with `before`, [`ratsnest_in_drag`].
+pub(crate) fn open_of(board: &Board, before: Option<&Board>, pads_only: bool) -> Open {
     let cx = Ctx::flatten(board, &[]);
+    open_with(&cx, before, pads_only)
+}
+
+fn open_with(cx: &Ctx, before: Option<&Board>, pads_only: bool) -> Open {
     let objs = &cx.objs;
     let mut uf = cx.copper_islands();
-    for (i, k) in before.map(|b| refilled(&cx, b)).unwrap_or_default() {
+    for (i, k) in before.map(|b| refilled(cx, b)).unwrap_or_default() {
         uf.union(i, k);
     }
     let mut uf = cx.touching(uf);
-    spanning(cx.pad_islands(&mut uf).into_iter().filter_map(|(root, i)| Some((root, objs[i].net?, objs[i].geo.bbox.centre()))))
+    let pads: Vec<(usize, NetId)> = cx.pad_islands(&mut uf).into_iter().filter_map(|(root, i)| Some((root, objs[i].net?))).collect();
+    let copper = objs.iter().enumerate().filter(|(_, o)| o.net.is_some() && (o.is_pad || !pads_only));
+    spanning(&pads, copper.map(|(i, o)| (uf.find(i), o.net, o.owner, cx.infos[o.info].kind, o.is_pad, bit(cx.copper.0[o.layer]), &o.geo)))
 }
 
-/// The lines that join the islands of each net, from each pad's island, net and centre.
-pub(crate) fn spanning(pads: impl Iterator<Item = (usize, NetId, Point)>) -> Vec<Rat> {
-    // Per net, the pad centres of each island; and where in the net's list an island is.
-    let mut nets: HashMap<NetId, Vec<(usize, Vec<Point>)>> = HashMap::new();
-    let mut places: HashMap<(NetId, usize), usize> = HashMap::new();
-    for (root, net, at) in pads {
-        let list = nets.entry(net).or_default();
-        match places.get(&(net, root)) {
-            Some(&k) => list[k].1.push(at),
-            None => {
-                places.insert((net, root), list.len());
-                list.push((root, vec![at]));
-            }
-        }
+/// One piece of copper for [`spanning`]: its island, net, object, kind, whether it is a pad,
+/// the [`bit`] of its layer, and its shape.
+pub(crate) type Piece<'a> = (usize, Option<NetId>, usize, ObjectKind, bool, u64, &'a Geo);
+
+/// Each net that has islands to join: where a line may end on each of them, with the layers that
+/// place is on. Which layers are shown changes the lines and nothing here.
+pub(crate) type Open = std::collections::BTreeMap<NetId, Vec<Vec<(End, u64)>>>;
+
+/// The bit of a copper layer in a set of layers.
+pub(crate) fn bit(layer: Layer) -> u64 {
+    match layer {
+        Layer::Copper(n) => 1 << (n % 64),
+        _ => 0,
     }
-    let mut nets: Vec<_> = nets.into_iter().collect();
-    nets.sort_by_key(|(n, _)| *n);
+}
+
+/// The lines that join the islands of each net of `open`, each ending on copper that is not only
+/// on `hidden` layers where its island has some.
+pub(crate) fn draw<'a>(open: impl IntoIterator<Item = (&'a NetId, &'a Vec<Vec<(End, u64)>>)>, hidden: u64) -> Vec<Rat> {
     let mut out = vec![];
-    for (net, islands) in nets {
+    for (&net, islands) in open {
+        let islands: Vec<Island> = islands
+            .iter()
+            .map(|ends| {
+                // A line into empty space says nothing: end on what can be seen, where something can.
+                let any = ends.iter().any(|e| e.1 & !hidden != 0);
+                Island::new(ends.iter().filter(|e| !any || e.1 & !hidden != 0).map(|e| e.0).collect())
+            })
+            .collect();
         join(net, &islands, &mut out);
     }
     out
 }
+
+/// The ends found on one island: the object each is of, and the layers it is on.
+type Found = Vec<(usize, End, u64)>;
+
+/// The islands of each net that has more than one. `pads` has each pad's island and net, in the
+/// order of the pads; `copper` the pieces in the order of their objects.
+pub(crate) fn spanning<'a>(pads: &[(usize, NetId)], copper: impl Iterator<Item = Piece<'a>>) -> Open {
+    // Per net, its islands in the order their pads come, each with its ends.
+    let mut places: HashMap<(NetId, usize), usize> = HashMap::new();
+    let mut islands: Vec<(NetId, Found)> = vec![];
+    for &(root, net) in pads {
+        places.entry((net, root)).or_insert_with(|| {
+            islands.push((net, vec![]));
+            islands.len() - 1
+        });
+    }
+    // A net all on one island has no lines, so its copper is not looked through.
+    let mut seen = std::collections::HashSet::new();
+    let open: std::collections::HashSet<NetId> = islands.iter().filter(|(n, _)| !seen.insert(*n)).map(|(n, _)| *n).collect();
+    places.retain(|(n, _), _| open.contains(n));
+    for (root, net, owner, kind, pad, on, geo) in copper {
+        if let Some(&k) = net.and_then(|n| places.get(&(n, root))) {
+            for end in End::of(kind, pad, geo) {
+                // A via or a through pad is there once on each layer.
+                match islands[k].1.last_mut() {
+                    Some(last) if (last.0, last.1) == (owner, end) => last.2 |= on,
+                    _ => islands[k].1.push((owner, end, on)),
+                }
+            }
+        }
+    }
+    let mut nets = Open::new();
+    for (net, ends) in islands.into_iter().filter(|(n, _)| open.contains(n)) {
+        nets.entry(net).or_default().push(ends.into_iter().map(|(_, end, on)| (end, on)).collect());
+    }
+    nets
+}
+
+#[cfg(test)]
+mod tests;

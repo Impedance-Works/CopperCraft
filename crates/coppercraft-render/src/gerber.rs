@@ -18,14 +18,6 @@ pub struct Px {
 }
 
 impl Px {
-    /// `extent` fitted and centred in a `w` by `h` picture with `margin` pixels all round.
-    pub fn fit(extent: Rect, w: u32, h: u32, margin: f32, mirror: bool) -> Px {
-        let (ew, eh) = (extent.width().max(1) as f64, extent.height().max(1) as f64);
-        let m = f64::from(margin);
-        let scale = ((f64::from(w) - 2.0 * m) / ew).min((f64::from(h) - 2.0 * m) / eh).max(1e-12);
-        Px::centred(extent.centre(), scale, w, h, mirror)
-    }
-
     /// `centre` in the middle of a `w` by `h` picture at `scale` pixels per nanometre.
     pub fn centred(centre: Point, scale: f64, w: u32, h: u32, mirror: bool) -> Px {
         let sx = if mirror { -scale } else { scale };
@@ -73,19 +65,8 @@ pub fn alpha(l: &Layer) -> u8 {
 }
 
 fn path(pts: &[Point], px: &Px, close: bool) -> Option<tiny_skia::Path> {
-    let mut pb = PathBuilder::new();
-    for (i, p) in pts.iter().enumerate() {
-        let (x, y) = px.xy(*p);
-        if i == 0 { pb.move_to(x, y) } else { pb.line_to(x, y) }
-    }
-    if pts.len() == 1 {
-        let (x, y) = px.xy(pts[0]);
-        pb.line_to(x + 0.01, y);
-    }
-    if close {
-        pb.close();
-    }
-    pb.finish()
+    let mapped: Vec<_> = pts.iter().map(|p| px.xy(*p)).collect();
+    super::canvas::sk_path(&[mapped.as_slice()], close)
 }
 
 /// One layer alone, opaque, on a clear `w` by `h` picture. `min_w` is the least diameter in

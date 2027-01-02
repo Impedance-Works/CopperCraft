@@ -5,7 +5,7 @@
 use crate::tidy::pad_rect;
 use coppercraft_model::geom::{Coord, Placement, Point, Rect, pt};
 use coppercraft_model::pcb::{self, Footprint, Layer, Text};
-use coppercraft_model::stroke_font::strokes_spaced;
+use coppercraft_model::stroke_font::strokes_sized;
 
 /// Clear space between the courtyard and the designator's ink.
 const GAP: Coord = 250_000;
@@ -27,7 +27,7 @@ pub fn part_box(fp: &Footprint, pl: &Placement) -> Rect {
 
 /// The box a footprint text covers once placed, along the middle of its strokes, as the Gerber plots it.
 pub fn text_box(pl: &Placement, t: &Text, shown: &str) -> Rect {
-    let r: Rect = strokes_spaced(shown, t.height, t.mirror, t.font.altium_spacing()).into_iter().flat_map(|(a, b)| [a, b]).map(|p| pl.apply(t.at + p.rotated(t.angle))).collect();
+    let r: Rect = strokes_sized(shown, t.height, t.wide(), t.mirror, t.font.altium_spacing()).into_iter().flat_map(|(a, b)| [a, b]).map(|p| pl.apply(t.at + p.rotated(t.angle))).collect();
     if r.is_empty() { Rect::new(pl.apply(t.at), pl.apply(t.at)) } else { r }
 }
 

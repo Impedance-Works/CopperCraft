@@ -33,6 +33,11 @@ fn sides(n: &Node, name: &str) -> (Option<bool>, Option<bool>) {
     if v.len() < 2 { (None, None) } else { (Some(has("front")), Some(has("back"))) }
 }
 
+/// Whether the plot settings cut silkscreen at solder mask openings; absent means they do not.
+pub(super) fn cuts_silk(root: &Node) -> bool {
+    root.find("setup").and_then(|s| s.find("pcbplotparams")).and_then(|p| child_text(p, "subtractmaskfromsilk")).is_some_and(|v| matches!(v, "yes" | "true"))
+}
+
 /// The sides on which the board's vias are covered with mask.
 pub(super) fn tented(root: &Node) -> Sides {
     let Some(setup) = root.find("setup") else { return Sides { top: true, bottom: true } };

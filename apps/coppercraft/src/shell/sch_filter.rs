@@ -15,8 +15,18 @@ pub const ALL: u16 = sel_filter::all(OBJECTS.len());
 const ENTRIES: usize = 4;
 static FILTER: AtomicU16 = AtomicU16::new(ALL);
 
+#[cfg(test)]
+thread_local! {
+    /// One test's own filter: [`FILTER`] is shared with the tests that run beside it.
+    pub(super) static ONLY: std::cell::Cell<Option<u16>> = const { std::cell::Cell::new(None) };
+}
+
 /// The Selection Filter: bit `i` on means objects of `OBJECTS[i]` can be picked.
 pub fn filter() -> u16 {
+    #[cfg(test)]
+    if let Some(f) = ONLY.get() {
+        return f;
+    }
     FILTER.load(Relaxed)
 }
 
@@ -48,8 +58,8 @@ pub fn object_of(k: &sch::Kind) -> usize {
 }
 
 /// The item at `q` that the filter `f` lets through.
-pub fn pick(s: &sch::Sheet, q: Point, tol: Coord, f: u16) -> Option<u64> {
-    view::pick_sheet_where(s, q, tol, &|i| f == ALL || on(f, object_of(&i.kind)))
+pub fn pick(s: &sch::Sheet, q: Point, tol: Coord, f: u16, cache: &view::SheetCache) -> Option<u64> {
+    view::pick_sheet_where_cached(s, q, tol, &|i| f == ALL || on(f, object_of(&i.kind)), cache)
 }
 
 /// Keep the ids of `ids` that the filter `f` lets through.
@@ -87,10 +97,10 @@ mod tests {
         let sheet = sch::Sheet { items: vec![wire.into(), junction.into()], ..Default::default() };
         let q = pt(5_000_000, 0);
         // Everything on: the junction wins on top of the wire.
-        assert_eq!(pick(&sheet, q, 100_000, ALL), Some(2));
+        assert_eq!(pick(&sheet, q, 100_000, ALL, &Default::default()), Some(2));
         let only = |name: &str| 1u16 << OBJECTS.iter().position(|o| *o == name).unwrap();
-        assert_eq!(pick(&sheet, q, 100_000, only("Wires")), Some(1));
-        assert_eq!(pick(&sheet, q, 100_000, only("Components")), None);
+        assert_eq!(pick(&sheet, q, 100_000, only("Wires"), &Default::default()), Some(1));
+        assert_eq!(pick(&sheet, q, 100_000, only("Components"), &Default::default()), None);
         let mut ids = vec![1, 2];
         retain(&sheet, &mut ids, only("Other"));
         assert_eq!(ids, vec![2]);

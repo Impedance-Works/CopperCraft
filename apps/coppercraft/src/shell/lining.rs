@@ -10,7 +10,7 @@ use super::{DocKind, Shell, prefs, viewcmds};
 use crate::view::{self, Nearby};
 use coppercraft_engine::line_up::{Corner, Guide, Hold, Rule};
 use coppercraft_engine::{Sel, commands, sch_snap};
-use coppercraft_model::geom::{Coord, Point, Rect};
+use coppercraft_model::geom::{Coord, Point, Rect, pt};
 use coppercraft_model::{Id, copper, pcb, sch};
 use egui::{Align2, Color32, FontId, Shape, Stroke, vec2};
 
@@ -53,6 +53,16 @@ impl Shell {
     /// The angle hold's name while a tool that has one is in hand.
     pub(super) fn hold_name(&self) -> Option<&'static str> {
         self.corner_in_hand().map(|c| c.hold.name())
+    }
+
+    /// The corner angle hold a drawn outline keeps, for its panel.
+    pub(super) fn corner_hold(&self) -> Hold {
+        self.lining.hold
+    }
+
+    /// Set the corner angle hold from the panel.
+    pub(super) fn set_corner_hold(&mut self, hold: Hold) {
+        self.lining.hold = hold;
     }
 
     /// Shift+Space with such a tool: the next angle hold. False for any other command or tool.
@@ -98,7 +108,7 @@ impl Shell {
         }
         // A drawn corner takes the middle of a pad only when it is right there: pours are drawn over pads.
         let hit = if !grid_tool {
-            o.object(b, raw, tol, &seen)
+            if self.tool == Tool::Via { o.object_via(b, raw, tol, &seen) } else { o.object(b, raw, tol, &seen) }
         } else if corner.is_some() {
             o.object(b, raw, 0, &seen).filter(|(at, _)| at.distance(raw) <= self.lining.reach as f64)
         } else {
@@ -110,6 +120,9 @@ impl Shell {
         // Ctrl frees a track from the grid, but it still lands on copper.
         if (self.opts.ctrl || self.dev.ctrl) && matches!(self.tool, Tool::Route { .. }) {
             return (raw, None, vec![]);
+        }
+        if let Some((at, guide)) = self.straight_on(raw, grid) {
+            return (at, None, vec![guide]);
         }
         let reach = if o.axes { self.lining.reach.min(o.axis_range) } else { 0 };
         let rule = |near| Rule { near, reach, grid, on_grid: false, pitch: false };
@@ -155,6 +168,51 @@ impl Shell {
         cache.land_on(b, raw, 0, net, &on).or_else(|| cache.land_on(b, raw, reach, net, &on)).or_else(track).map(|at| (at, net))
     }
 
+    /// A magnet along the line of the last piece of the track being routed (Snap To Axes, off
+    /// with Ctrl): near it the end sits exactly on it, ahead, and the grid counts along it only.
+    fn straight_on(&self, raw: Point, grid: Coord) -> Option<(Point, Guide)> {
+        if !super::board_props::snap().axes {
+            return None;
+        }
+        // The track or pair in hand: where it goes on from, which way, and where its head is now.
+        let (from, way, corner, end) = match &self.tool {
+            Tool::Route { .. } => self.live.as_ref().and_then(|l| Some((l.route().anchor(), l.route().heading()?, l.route().corner(), l.end())))?,
+            Tool::Pair => self.live_pair.as_ref().and_then(|l| Some((l.pair().anchor(), l.pair().heading()?, l.pair().options().corner, l.prop.end)))?,
+            _ => return None,
+        };
+        // A way within half a degree of 45 degree steps is that step; others need any angle.
+        let angle = (way.y as f64).atan2(way.x as f64).to_degrees();
+        let step = (angle / 45.0).round();
+        let exact = (angle - step * 45.0).abs() < 0.5;
+        let legal = match corner {
+            coppercraft_route::Corner::Any => true,
+            coppercraft_route::Corner::D90 | coppercraft_route::Corner::Arc90 => exact && step.rem_euclid(2.0) == 0.0,
+            _ => exact,
+        };
+        let angle = if exact { step * 45.0 } else { angle }.to_radians();
+        let (ux, uy) = (angle.cos(), angle.sin());
+        let along = |p: Point| (p.x - from.x) as f64 * ux + (p.y - from.y) as f64 * uy;
+        let away = |p: Point| ((p.x - from.x) as f64 * uy - (p.y - from.y) as f64 * ux).abs();
+        // It lets go a little further out than it catches, so the end does not flicker.
+        let on_now = along(end) > 0.0 && away(end) < 2.0;
+        let reach = if on_now { self.lining.reach } else { self.lining.reach * 3 / 4 };
+        if !legal || away(raw) > reach as f64 || along(raw) <= 0.0 {
+            return None;
+        }
+        let t = along(raw);
+        let near = sch_snap::snap(from + pt((ux * t).round() as Coord, (uy * t).round() as Coord), grid);
+        let at = match (exact, step.rem_euclid(4.0) as u8) {
+            (true, 0) => pt(near.x, from.y),
+            (true, 2) => pt(from.x, near.y),
+            (true, _) => pt(near.x, from.y + (near.x - from.x) * if ux * uy > 0.0 { 1 } else { -1 }),
+            (false, _) => {
+                let t = (t / grid as f64).round() * grid as f64;
+                from + pt((ux * t).round() as Coord, (uy * t).round() as Coord)
+            }
+        };
+        (along(at) > 0.0).then_some((at, Guide { a: from, b: at, gap: None }))
+    }
+
     /// The copper a click of the routing tool would start or end on, for its marker.
     pub(super) fn route_target(&self, raw: Point, tol: Coord) -> Option<Point> {
         if !matches!(self.tool, Tool::Route { .. }) || self.opts.paused {
@@ -167,6 +225,20 @@ impl Shell {
             (at, copper)
         };
         copper.map(|_| at)
+    }
+
+    /// Whether the copper at `at` can be joined from `layer`. True where there is none to ask.
+    pub(super) fn copper_reaches(&self, at: Point, layer: pcb::Layer) -> bool {
+        let Some((index, b)) = self.board_index().and_then(|i| Some((i, self.session.project.boards.get(i)?))) else { return true };
+        let layers = copper::layers(b);
+        let (place, mut any) = (|l| copper::position(&layers, l), false);
+        let joins = self.pick_cache(index, b).under(b, at, 0).filter(|c| c.0 == pcb::Layer::MultiLayer || place(c.0).is_some()).any(|(l, _, _, ends)| {
+            any = true;
+            let Some([from, to]) = ends else { return l == pcb::Layer::MultiLayer || l == layer };
+            let (from, to) = (place(from), place(to));
+            from.min(to) <= place(layer) && place(layer) <= from.max(to)
+        });
+        joins || !any
     }
 
     /// Where a click at `raw` starts a route: [`super::tools::route_start`], with the current layer

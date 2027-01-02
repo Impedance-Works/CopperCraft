@@ -43,7 +43,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         "sch.component.not_on_board" => Some(const { &[
             p("designators", Kind::Any, true, "List of designators of parts not on the board."),
             p("clear", Kind::Yes, false, "Put the parts back on the board; default false."),
-            p("type", Kind::Text, false, "Component type to set, such as Graphical or Mechanical."),
+            p("type", Kind::Text, false, "Component type to set: Graphical (no BOM, not on the board) or Mechanical (in the BOM, not on the board)."),
         ] }),
         "sch.update_from_pcb" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),
@@ -70,6 +70,9 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         "sch.sheet.remove" => Some(const { &[
             p("sheet", Kind::Any, true, "Sheet index or name."),
             p("delete_file", Kind::Any, false, "Delete the sheet's file too, true, or a full path for a file outside the project; default false."),
+        ] }),
+        "sch.style.check" => Some(const { &[
+            p("sheet", Kind::Whole, false, "Sheet index to check; default every sheet."),
         ] }),
         "sch.erc" => Some(const { &[
             p("show_not_reported", Kind::Yes, false, "Also list what the checks would report; default false."),
@@ -236,11 +239,11 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         ] }),
         "rules.set" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),
-            p("name", Kind::Text, true, "Rule name."),
+            p("name", Kind::Text, true, "Rule name; not empty."),
             p("kind", Kind::Text, false, "Rule kind, such as Clearance; needed for a new rule."),
             p("scope1", Kind::Text, false, "Scope query for the first object."),
             p("scope2", Kind::Text, false, "Scope query for the second object."),
-            p("priority", Kind::Whole, false, "Priority, where 1 wins."),
+            p("priority", Kind::Whole, false, "Priority, 1 or more where 1 wins."),
             p("enabled", Kind::Yes, false, "Turn the rule on or off."),
             p("comment", Kind::Text, false, "Note about the rule."),
             p("values", Kind::Any, false, "Object of Altium keys to values; needed for a new rule."),
@@ -256,7 +259,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         ] }),
         "rules.replace" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),
-            p("rules", Kind::Any, true, "List of rules, each a list of Altium KEY=VALUE strings."),
+            p("rules", Kind::Any, true, "List of rules, each a list of Altium KEY=VALUE strings with a NAME and RULEKIND."),
         ] }),
         "rules.import" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),
@@ -318,6 +321,20 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("name", Kind::Text, false, "New entry name."),
             p("io", Kind::Choice(&["unspecified", "output", "input", "bidirectional", "off_sheet"]), false, "New direction."),
         ] }),
+        "sch.sheet_entry.move" => Some(const { &[
+            p("sheet", Kind::Whole, true, "Sheet index."),
+            p("id", Kind::Whole, true, "Object id of the sheet symbol."),
+            p("entry", Kind::Text, true, "Name of the entry to move."),
+            p("index", Kind::Whole, false, "Zero-based index of the entry, for when two share the name; default the first with that name."),
+            p("side", Kind::Choice(&["left", "right", "top", "bottom"]), true, "Side of the symbol the entry moves to."),
+            p("offset", Kind::Length, true, "Distance from the symbol's top along a side, or from its left edge on top or bottom."),
+        ] }),
+        "sch.sheet_entry.remove" => Some(const { &[
+            p("sheet", Kind::Whole, true, "Sheet index."),
+            p("id", Kind::Whole, true, "Object id of the sheet symbol."),
+            p("entry", Kind::Text, true, "Name of the entry to remove."),
+            p("index", Kind::Whole, false, "Zero-based index of the entry, for when two share the name; default the first with that name."),
+        ] }),
         "sch.design.synchronize_sheet_entries_and_ports" => Some(const { &[
             p("sheet", Kind::Whole, false, "Sheet index to limit to."),
             p("id", Kind::Whole, false, "Object id of the sheet symbol to limit to."),
@@ -330,7 +347,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("ids", Kind::Any, false, "List of object ids on one sheet."),
             p("items", Kind::Any, false, "List of {in: \"sheet\", sheet, id} items across sheets."),
             p("name", Kind::Text, false, "Property name to set."),
-            p("value", Kind::Any, false, "New property value, or null for the usual colour or wire width."),
+            p("value", Kind::Any, false, "New property value, or null for the usual colour or wire width; a harness connector type adds a missing built-in type and takes the new type's signals as entries."),
             p("props", Kind::Any, false, "Object of property names to values."),
         ] }),
         "sch.set_net_scope" => Some(const { &[
@@ -406,9 +423,10 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("sheet", Kind::Whole, false, "Sheet index; default 0."),
         ] }),
         "sch.harness.type" => Some(const { &[
-            p("name", Kind::Text, true, "Harness type name, such as SPI."),
-            p("signals", Kind::Any, true, "List of signal names."),
+            p("name", Kind::Text, true, "Harness type name, such as SPI or HDMI."),
+            p("signals", Kind::Any, false, "List of signal names, such as [\"SCK\", \"MOSI\"]; leave out for a built-in type's signals, matched without regard to case."),
         ] }),
+        "sch.harness.types" => Some(&[]),
         _ => None,
     }
 }

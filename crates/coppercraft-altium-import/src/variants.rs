@@ -17,6 +17,10 @@ use std::collections::{BTreeMap, BTreeSet};
 struct Part {
     designator: String,
     off: bool,
+    /// Flags the .PrjPcb cannot say.
+    not_in_bom: bool,
+    not_in_pos_files: bool,
+    not_on_board: bool,
     /// Name and value, the alternate part's (`LibReference`) not among them.
     params: Vec<(String, String)>,
     alternate: String,
@@ -83,12 +87,13 @@ pub fn build(project: &Project, of: &[StoredVariant], path: impl Fn(&str, &str) 
             let mut out = Built { name: v.name.clone(), parts: BTreeMap::new() };
             let mut add = |seen: &Variant, t: Target, id: String| {
                 let name = t.name;
-                let mut p = Part { designator: name.into(), off: seen.not_fitted.iter().any(|d| d == name), ..Default::default() };
+                let has = |list: &[String]| list.iter().any(|d| d == name);
+                let mut p = Part { designator: name.into(), off: has(&seen.not_fitted), not_in_bom: has(&seen.not_in_bom), not_in_pos_files: has(&seen.not_in_pos_files), not_on_board: has(&seen.not_on_board), ..Default::default() };
                 for (_, q) in seen.overrides.iter().filter(|(d, _)| d == name) {
                     if q.name == "LibReference" { p.alternate.clone_from(&q.value) } else { p.params.push((q.name.clone(), q.value.clone())) }
                 }
                 p.params.sort();
-                if p.off || !p.params.is_empty() || !p.alternate.is_empty() {
+                if p.off || p.not_in_bom || p.not_in_pos_files || p.not_on_board || !p.params.is_empty() || !p.alternate.is_empty() {
                     // Two parts of a repeated sheet can share a path: the second goes by its name.
                     let id = if out.parts.get(&id).is_some_and(|q| q.designator != p.designator) { t.name.to_string() } else { id };
                     out.parts.entry(id).or_insert(p);
@@ -314,18 +319,43 @@ impl Section {
     }
 }
 
-/// `file` with its variants `was` turned into `now`, and what could not be written. Variants are
-/// matched by name, and one that is left over on both sides and does the same was renamed.
-pub fn patch(file: &[u8], was: &[Built], now: &[Built]) -> (Vec<u8>, Vec<String>) {
-    if was == now {
-        return (file.to_vec(), vec![]);
-    }
+/// What a part's flags are called in a warning.
+fn flag_words(p: &Part) -> Vec<&'static str> {
+    let mut out = vec![];
+    if p.not_in_bom { out.push("not in the BOM"); }
+    if p.not_in_pos_files { out.push("not in the position files"); }
+    if p.not_on_board { out.push("not on board"); }
+    out
+}
+
+/// For each variant of `now`, the one of `was` it came from: the one with its name, or one left
+/// over on both sides that does the same and so was renamed.
+fn renamed_from(was: &[Built], now: &[Built]) -> Vec<Option<usize>> {
     let mut from: Vec<Option<usize>> = now.iter().map(|n| was.iter().position(|w| w.name == n.name)).collect();
     for (k, n) in now.iter().enumerate() {
         if from[k].is_none() {
             from[k] = (0..was.len()).find(|w| !from.contains(&Some(*w)) && !n.parts.is_empty() && was[*w].parts == n.parts);
         }
     }
+    // Variants that change nothing all look the same, so one was renamed only if no other could be meant.
+    let gone: Vec<usize> = (0..was.len()).filter(|w| !from.contains(&Some(*w)) && was[*w].parts.is_empty()).collect();
+    let new: Vec<usize> = (0..now.len()).filter(|k| from[*k].is_none() && now[*k].parts.is_empty()).collect();
+    if let ([w], [k]) = (&gone[..], &new[..]) {
+        from[*k] = Some(*w);
+    }
+    from
+}
+
+/// `file` with its variants `was` turned into `now`, and what could not be written.
+pub fn patch(file: &[u8], was: &[Built], now: &[Built]) -> (Vec<u8>, Vec<String>) {
+    let flags: Vec<String> = now.iter().flat_map(|n| n.parts.values().filter_map(|p| {
+        let words = flag_words(p);
+        if words.is_empty() { None } else { Some(format!("{} in variant {} ({})", p.designator, n.name, words.join(", "))) }
+    })).collect();
+    if was == now {
+        return (file.to_vec(), flags);
+    }
+    let from = renamed_from(was, now);
     let mut left = vec![];
     // An older file is not UTF-8: each byte stands for itself there and back.
     let utf8 = std::str::from_utf8(file);
@@ -424,10 +454,40 @@ pub fn patch(file: &[u8], was: &[Built], now: &[Built]) -> (Vec<u8>, Vec<String>
         Ok(_) => out.into_bytes(),
         Err(_) => out.chars().flat_map(|c| u8::try_from(c).map_or_else(|_| c.to_string().into_bytes(), |b| vec![b])).collect(),
     };
+    left.extend(flags);
     (bytes, left)
 }
 
 /// What to say of the variants that were written: what a line cannot hold.
 pub fn warning(file: &str, left: &[String]) -> Option<String> {
     (!left.is_empty()).then(|| format!("{file}: {} not written, as the .PrjPcb has no line that can hold it: set it in Altium under Project > Variants if you need it", left.join(", ")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_renamed_empty_variant_keeps_its_section_and_output_names() {
+        let file = b"[Design]\r\nVersion=1.0\r\n\r\n[ProjectVariant1]\r\nUniqueID=ABC\r\nDescription=Full\r\nAllowFabrication=0\r\nParameterCount=0\r\nVariationCount=0\r\nParamVariationCount=0\r\n\r\n[OutputGroup1]\r\nOutputVariantName1=Full\r\n";
+        let was = [Built { name: "Full".into(), parts: BTreeMap::new() }];
+        let now = [Built { name: "Production".into(), parts: BTreeMap::new() }];
+        let (out, left) = patch(file, &was, &now);
+        assert!(left.is_empty(), "{left:?}");
+        let text = String::from_utf8(out).expect("UTF-8");
+        assert!(text.contains("UniqueID=ABC"), "{text}");
+        assert!(text.contains("Description=Production"), "{text}");
+        assert!(text.contains("OutputVariantName1=Production"), "{text}");
+        assert!(!text.contains("OutputVariantName1=Full"), "{text}");
+    }
+
+    #[test]
+    fn empty_variants_that_could_be_mixed_up_are_not_taken_as_renamed() {
+        let file = b"[Design]\r\nVersion=1.0\r\n\r\n[ProjectVariant1]\r\nUniqueID=ABC\r\nDescription=One\r\n\r\n[ProjectVariant2]\r\nUniqueID=DEF\r\nDescription=Two\r\n\r\n";
+        let empty = |name: &str| Built { name: name.into(), parts: BTreeMap::new() };
+        let (out, _) = patch(file, &[empty("One"), empty("Two")], &[empty("Three")]);
+        let text = String::from_utf8(out).expect("UTF-8");
+        assert!(text.contains("Description=Three"), "{text}");
+        assert!(!text.contains("UniqueID=ABC") && !text.contains("UniqueID=DEF"), "{text}");
+    }
 }

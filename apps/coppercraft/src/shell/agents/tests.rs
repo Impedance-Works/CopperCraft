@@ -171,7 +171,7 @@ fn a_send_to_a_shared_library_is_asked_about_with_every_text_it_sends() {
         send(&mut s, &ctx, &ask("library.contribute", &digest));
         until(&mut s, &ctx, "question", |s| !s.agents.held.is_empty());
         let detail = s.agents.held[0].detail.clone();
-        for what in ["Library: team", "team.git", "Branch: main", "From: Test Sender <sender@example.com>", "Message: Add AMP", "Part name: AMP", "Maker's part number: AMP-9", "https://example.com/ds.pdf", "Name of a pad: 1   2"] {
+        for what in ["Library: team", "team.git", "Branch: main", "From: Test Sender <sender@example.com>", "Message: Add AMP", "Part name: AMP", "MPN: AMP-9", "https://example.com/ds.pdf", "Name of a pad: 1   2"] {
             assert!(detail.contains(what), "no {what} in {detail}");
         }
         assert_eq!(bench.log(), before);
@@ -445,7 +445,7 @@ fn each_editor_gives_its_own_rules_and_they_follow_the_window() {
         assert_eq!(next(s), (json!(topic), "Hello".into(), line));
     };
     design(&mut s, DocKind::Schematic);
-    check(&mut s, "schematic", "Schematic: ", "signal flow left to right");
+    check(&mut s, "schematic", "Schematic: ", "Every sheet flows left to right");
     design(&mut s, DocKind::Pcb);
     check(&mut s, "board", "PCB: ", "`pcb.drc`");
     s.lib_show("U-NEW", DocKind::Schematic);
@@ -481,4 +481,42 @@ fn a_running_agent_hears_of_another_editor_with_the_next_message() {
     // The same conversation, not a new one.
     let you = s.agents.chat.as_ref().unwrap().client.conversation.items.iter().filter(|i| matches!(i, Item::You { .. })).count();
     assert_eq!(you, 2);
+}
+
+#[test]
+fn the_panel_stays_in_front_when_others_come_forward_by_themselves() {
+    let ctx = egui::Context::default();
+    let mut s = Shell::new(&ctx, None);
+    s.active = s.docs.iter().position(|d| d.kind == super::super::DocKind::Pcb).unwrap();
+    let draw = |s: &mut Shell| {
+        for _ in 0..2 {
+            s.auto_panels();
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0)));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| s.docks(ui, |_, _, _, _| {}));
+            out.textures_delta.clear();
+        }
+        s.dock_tab[1].clone().unwrap_or_default()
+    };
+    draw(&mut s);
+    s.dispatch(PANEL);
+    assert_eq!(draw(&mut s), PANEL);
+    // A selection, a tool and a failed check each bring a panel of the same tabs forward.
+    s.session.selection = vec![Sel::Board { board: 0, id: 7 }];
+    assert_eq!(draw(&mut s), PANEL, "after a selection");
+    s.session.selection.clear();
+    draw(&mut s);
+    s.tool = super::super::tools::Tool::Via;
+    assert_eq!(draw(&mut s), PANEL, "with a tool");
+    s.tool = super::super::tools::Tool::Select;
+    assert_eq!(draw(&mut s), PANEL, "after the tool");
+    s.messages.note(super::super::msgs::Sev::Error, super::super::msgs::Kind::Erc, "Unconnected", "test".into());
+    assert_eq!(draw(&mut s), PANEL, "after an error");
+    // So does a command the agent runs.
+    s.agents_run(ControlRequest::new("command.run", json!({"id": "edit.properties", "params": {}})).0);
+    assert_eq!(draw(&mut s), PANEL, "after the agent's command");
+    // What the person asks for comes forward, and from then on Properties is the tab they picked.
+    s.dispatch("edit.properties");
+    assert_eq!(draw(&mut s), "view.panel.properties");
+    s.messages.note(super::super::msgs::Sev::Error, super::super::msgs::Kind::Erc, "Unconnected", "again".into());
+    assert_eq!(draw(&mut s), "view.panel.messages", "Agents is not in front");
 }

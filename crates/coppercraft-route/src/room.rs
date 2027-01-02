@@ -28,12 +28,14 @@ fn bounds(lines: &Lines) -> Option<Rect> {
 
 /// Whether `kind` can be in the way of copper on the layers `on`. Pours are poured again round what moves.
 fn matters(kind: &pcb::Kind, on: impl Fn(pcb::Layer) -> bool) -> bool {
+    // What is drawn on the KeepOut layer is a keepout on every copper layer, not copper of its own.
+    let drawn = |layer: pcb::Layer| on(layer) || layer == pcb::Layer::KeepOut;
     match kind {
-        pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } | pcb::Kind::Fill { layer, .. } => on(*layer),
+        pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } | pcb::Kind::Fill { layer, .. } => drawn(*layer),
         pcb::Kind::Text(t) => on(t.layer),
         pcb::Kind::Dimension(d) => on(d.layer),
-        pcb::Kind::Region { kind: pcb::RegionKind::Copper | pcb::RegionKind::Teardrop, layer, .. } => on(*layer),
-        pcb::Kind::Pour(_) => false,
+        pcb::Kind::Region { kind: pcb::RegionKind::Copper | pcb::RegionKind::Teardrop, layer, .. } => drawn(*layer),
+        pcb::Kind::Pour(p) => p.layer == pcb::Layer::KeepOut,
         _ => true,
     }
 }
@@ -87,11 +89,20 @@ pub(crate) fn around(board: &Board, on: &dyn Fn(pcb::Layer) -> bool, parts: &dyn
 impl Room {
     /// The room round `lines` on `layer` of `board`.
     pub fn new(board: &Board, layer: pcb::Layer, lines: &Lines) -> Option<Room> {
+        Room::on(board, &|l| l == layer || l == pcb::Layer::MultiLayer, lines)
+    }
+
+    /// The room round `lines` on every copper layer of `board`, as a via needs.
+    pub fn through(board: &Board, lines: &Lines) -> Option<Room> {
+        Room::on(board, &pcb::Layer::is_copper, lines)
+    }
+
+    fn on(board: &Board, on: &dyn Fn(pcb::Layer) -> bool, lines: &Lines) -> Option<Room> {
         let reach = coppercraft_model::rules::Clearances::of(&coppercraft_drc::effective_rules(board)).reach();
         // A little more than the lines, as the next place asked for is near.
         let area = bounds(lines)?.inflate(1_000_000);
         let look = area.inflate(reach + 1_000);
-        let few = around(board, &|l| l == layer || l == pcb::Layer::MultiLayer, &pcb::Layer::is_copper, &|r| r.intersects(&look));
+        let few = around(board, on, &pcb::Layer::is_copper, &|r| r.intersects(&look));
         Some(Room { ix: Index::new(&few), board: few, area })
     }
 
@@ -108,7 +119,9 @@ impl Room {
     /// The track or arc of the other half of a pair, on `net`, that the lines `now` would come closer
     /// to than `gap`, the rules' gap, or than the lines `was` were to that half when that is less.
     /// `rounding` is what the corners may take of it.
-    pub fn narrowed(&self, like: Id, (was, now): (&Lines, &Lines), gone: &HashSet<Id>, (net, gap): (NetId, Coord), rounding: f64) -> Option<ItemRef> {
+    ///
+    /// Lines that were already within `keep` of that half may come no closer than they were.
+    pub fn narrowed(&self, like: Id, (was, now): (&Lines, &Lines), gone: &HashSet<Id>, (net, gap): (NetId, Coord), (keep, rounding): (f64, f64)) -> Option<ItemRef> {
         let layer = self.item(like)?.layer?;
         let was: Vec<Shape> = was.iter().map(|((a, b), w)| Shape::capsule(*a, *b, *w)).collect();
         let before = |o: &Ob| was.iter().map(|w| distance(w, &o.shape).0).fold(f64::INFINITY, f64::min);
@@ -117,9 +130,10 @@ impl Room {
         now.iter().find_map(|&((a, b), width)| {
             let new = Shape::capsule(a, b, width);
             let stays = |o: &&Ob| wiring(o) && !o.src.is_some_and(|s| gone.contains(&self.board.items[s].id));
-            self.ix.near(layer, new.bbox.inflate(gap)).map(|o| &self.ix.obs[o]).filter(stays).find(|o| {
+            self.ix.near(layer, new.bbox.inflate(gap.max(keep.ceil() as Coord))).map(|o| &self.ix.obs[o]).filter(stays).find(|o| {
                 let d = distance(&new, &o.shape).0;
-                d + rounding < gap as f64 && d + 2.0 < before(o) && d + rounding < *had
+                let floor = if *had <= keep { *had } else { gap as f64 };
+                d + rounding < floor && d + 2.0 < before(o) && d + rounding < *had
             })?.key.clone()
         })
     }
@@ -132,7 +146,22 @@ impl Room {
     /// not, or not as close; `Some(None)` is the board edge. The items `gone` have moved too. What
     /// can be pushed aside is no matter with `push`, unless it is of one of the nets given there.
     pub fn blocker(&self, like: Id, was: &Lines, now: &Lines, gone: &HashSet<Id>, push: Option<&[NetId]>) -> Option<Option<ItemRef>> {
-        let ob = self.item(like)?;
+        self.hits(self.item(like)?, was, now, gone, push)
+    }
+
+    /// What the round via `id`, moved to `to`, would be too close to on any of its layers and was
+    /// not, or not as close, as [`Room::blocker`] tells it.
+    pub fn via_blocker(&self, id: Id, to: Point, gone: &HashSet<Id>, push: Option<&[NetId]>) -> Option<Option<ItemRef>> {
+        let via = |o: &&Ob| matches!(&o.key, Some(ItemRef::Item(i)) if *i == id);
+        self.ix.obs.iter().filter(via).find_map(|ob| {
+            let (min, max) = (ob.shape.bbox.min, ob.shape.bbox.max);
+            let at = Point { x: i64::midpoint(min.x, max.x), y: i64::midpoint(min.y, max.y) };
+            self.hits(ob, &[((at, at), max.x - min.x)], &[((to, to), max.x - min.x)], gone, push)
+        })
+    }
+
+    /// [`Room::blocker`] for copper on the layer of `ob`, ruled as it is.
+    fn hits(&self, ob: &Ob, was: &Lines, now: &Lines, gone: &HashSet<Id>, push: Option<&[NetId]>) -> Option<Option<ItemRef>> {
         let info = &self.ix.world.infos[ob.info?];
         // Pushing keeps the full clearance; the check lets a rounding of it go.
         let slack = if push.is_some() { 0.0 } else { SLACK };

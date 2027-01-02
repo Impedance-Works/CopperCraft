@@ -1,6 +1,6 @@
 //! File and Edit menu commands about the project as a whole: Open (a .ccprj or a project folder),
 //! Save As (the project with its libraries and job files, `project.save_as`), Recent Projects,
-//! Close (asking about unsaved changes first, see `recovery`), and the Undo History window (`edit.history`, `edit.undo`).
+//! Close (asking about unsaved changes first, see `recovery`), and the Undo History window (`edit.undo_history`; its steps go back and forward with `edit.undo` and `edit.redo`).
 
 use super::dialog::{Part, Popup, Size, button};
 use super::recovery::{After, Confirm};
@@ -154,6 +154,7 @@ impl Shell {
                             }
                             then(shell, saved);
                         })),
+                        other: None,
                     });
                 } else {
                     shell.not_saved();
@@ -212,7 +213,7 @@ impl Shell {
                     // The parts go in the project's own library, beside its file.
                     let line = "Save the project first (File > Save Project As), then File > Import > Altium Library".to_string();
                     self.messages.push(line.clone());
-                    self.notice = line;
+                    self.notice_action(line);
                 } else if let Some(files) = crate::shell::dialog::FileDialog::new().set_title("Altium libraries or designs to take parts from").add_filter("Altium library or design", &["SchLib", "PcbLib", "IntLib", "SchDoc", "PcbDoc", "PrjPcb"]).pick_files() {
                     self.import_altium(&files);
                 }
@@ -294,9 +295,11 @@ impl Shell {
         };
         let mut close = false;
         let mut go: Option<(&str, usize)> = None;
+        let undo_key = self.keys.shortcut_or("edit.undo", self.context(), "Ctrl+Z");
+        let redo_key = self.keys.shortcut_or("edit.redo", self.context(), "Ctrl+Y");
         let shown = Popup { id: "undo_history", title: "Undo History", subtitle: "", size: Size::Medium }.show(ctx, |ui, part| match part {
             Part::Body => {
-                ui.weak("Click a step to go back to just after it. Ctrl+Z undoes one, Ctrl+Y redoes one.");
+                ui.weak(format!("Click a step to go back to just after it. {undo_key} undoes one, {redo_key} redoes one."));
                 ui.separator();
                 egui::ScrollArea::vertical().max_height(ui.available_height()).auto_shrink([false, false]).show(ui, |ui| {
                     if ui.selectable_label(undo.is_empty(), "Opened").on_hover_text("Undo everything").clicked() && !undo.is_empty() {

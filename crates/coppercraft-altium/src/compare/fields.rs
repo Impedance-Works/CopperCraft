@@ -142,7 +142,7 @@ pub(super) const PAD: &[Field] = &[
     (121, Length, "bottom solder mask expansion"),
 ];
 
-/// The pad's part 5: sizes and shapes by layer, and the slot.
+/// The pad's part 5: sizes, shapes and removed pad flags by layer, and the slot.
 pub(super) const PAD_LAYERS: &[Field] = &[
     (0, Lengths(29), "inner sizes x"),
     (116, Lengths(29), "inner sizes y"),
@@ -150,8 +150,9 @@ pub(super) const PAD_LAYERS: &[Field] = &[
     (262, Byte, "hole shape"),
     (263, Length, "slot length"),
     (267, Real, "slot rotation"),
-    (533, Bytes(32), "shapes by layer"),
-    (565, Bytes(32), "corner radii by layer"),
+    (532, Bytes(32), "shapes by layer"),
+    (564, Bytes(32), "corner radii by layer"),
+    (596, Bytes(32), "removed pad flags by layer"),
 ];
 
 pub(super) const TEXT: &[Field] = &[
@@ -220,5 +221,24 @@ pub(super) fn read(rec: &mut Rec, part: &str, b: &[u8], tables: &[&[Field]]) {
 fn gap(rec: &mut Rec, part: &str, b: &[u8], from: usize, to: usize) {
     if from < to {
         rec.put(format!("{part}@{from}"), Value::Bytes(from, b[from..to].to_vec()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pad_size_and_shape_block_is_read_at_its_own_offsets() {
+        let mut b = vec![0u8; 651];
+        b[532] = 9;
+        b[564] = 25;
+        b[596] = 1;
+        let mut rec = Rec::default();
+        read(&mut rec, "part 5", &b, &[PAD_LAYERS]);
+        let field = |name: &str| rec.attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
+        assert_eq!(field("shapes by layer"), Some(Value::Text(format!("{:?}", &b[532..564]))));
+        assert_eq!(field("corner radii by layer"), Some(Value::Text(format!("{:?}", &b[564..596]))));
+        assert_eq!(field("removed pad flags by layer"), Some(Value::Text(format!("{:?}", &b[596..628]))));
     }
 }

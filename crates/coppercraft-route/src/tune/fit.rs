@@ -3,6 +3,7 @@
 
 use super::{PatternOptions, Style, TuneOptions, Tuned, attempt};
 use crate::index::Index;
+use coppercraft_drc::net_length;
 use coppercraft_geom::Coord;
 use coppercraft_model::pcb::{Board, Kind, NetId};
 use coppercraft_model::rules::ObjectKind;
@@ -46,8 +47,13 @@ pub fn tune_fitted(board: &Board, net: NetId, opts: &TuneOptions) -> Result<(Tun
 
 /// [`tune_fitted`], drawing the bumps with `form`: both sides in turn, and mitered corners.
 pub fn tune_fitted_with(board: &Board, net: NetId, opts: &TuneOptions, form: &PatternOptions) -> Result<(Tuned, TuneOptions), String> {
-    let ix = Index::new(board);
-    let mut nearest = match attempt(board, &ix, net, opts, form, "") {
+    fitted_on(board, &Index::new(board), (net, net_length(board, net)), opts, form)
+}
+
+/// [`tune_fitted_with`] over an index of `board` and the net's length, which a caller that tries
+/// many runs works out once.
+pub(super) fn fitted_on(board: &Board, ix: &Index, (net, length): (NetId, Coord), opts: &TuneOptions, form: &PatternOptions) -> Result<(Tuned, TuneOptions), String> {
+    let mut nearest = match attempt(board, ix, (net, length), opts, form, "") {
         Ok(t) => return Ok((t, opts.clone())),
         Err(e) => e,
     };
@@ -57,10 +63,10 @@ pub fn tune_fitted_with(board: &Board, net: NetId, opts: &TuneOptions, form: &Pa
     }
     let tracks = || board.items.iter().filter(|i| i.net == Some(net)).filter_map(|i| if let Kind::Track { width, layer, .. } = i.kind { Some((width, layer)) } else { None });
     let width = tracks().map(|t| t.0).max().unwrap_or(0);
-    let gap = tracks().filter_map(|t| ix.world.layer_pos(t.1)).collect::<BTreeSet<_>>().into_iter().map(|l| gap(board, &ix, net, l)).max().unwrap_or(0);
+    let gap = tracks().filter_map(|t| ix.world.layer_pos(t.1)).collect::<BTreeSet<_>>().into_iter().map(|l| gap(board, ix, net, l)).max().unwrap_or(0);
     for (amplitude, space) in sizes(opts.style, width, gap) {
         let opts = TuneOptions { amplitude: Some(amplitude), spacing: Some(space), ..opts.clone() };
-        match attempt(board, &ix, net, &opts, form, "") {
+        match attempt(board, ix, (net, length), &opts, form, "") {
             Ok(t) => return Ok((t, opts)),
             Err(e) if e.have > nearest.have => nearest = e,
             Err(_) => {}

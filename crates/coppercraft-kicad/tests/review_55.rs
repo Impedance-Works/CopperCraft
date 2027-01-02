@@ -65,7 +65,6 @@ fn plot_differences(cli: &std::path::Path, p: &Project, tag: &str) -> String {
         }
     }
     assert!(compared >= 4, "{tag}: only {compared} layers compared");
-    std::fs::remove_dir_all(&dir).ok();
     out
 }
 
@@ -75,7 +74,6 @@ fn drc(cli: &std::path::Path, p: &Project, tag: &str) -> Vec<String> {
     let report = dir.join("drc.json");
     let o = run(cli, &["pcb", "drc", "--format", "json", "--severity-all", "-o", report.to_str().unwrap(), files.boards[0].to_str().unwrap()]);
     let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&report).unwrap_or_else(|_| panic!("{}", out_text(&o)))).unwrap();
-    std::fs::remove_dir_all(&dir).ok();
     let mut v: Vec<String> = ["violations", "unconnected_items"].iter().flat_map(|l| json[l].as_array().unwrap()).map(|v| v["type"].as_str().unwrap().to_string()).filter(|t| !t.starts_with("lib_") && !t.starts_with("silk")).collect();
     v.sort();
     v
@@ -116,7 +114,6 @@ fn nets_of_pads(p: &Project, tag: &str) -> (usize, usize) {
     let dir = temp_dir(tag);
     let files = coppercraft_kicad::write_project(p, &dir, "demo").unwrap();
     let text = std::fs::read_to_string(&files.boards[0]).unwrap();
-    std::fs::remove_dir_all(&dir).ok();
     (text.matches("smd custom").count(), text.matches("(fp_poly").count())
 }
 
@@ -163,7 +160,6 @@ fn review_merged_copper_survives_a_round_trip() {
         let text = std::fs::read_to_string(&files.boards[0]).unwrap();
         counts.push(text.matches("(pad \"1\"").count());
         p = coppercraft_kicad::project::import_project(&files.boards[0]).unwrap().project;
-        std::fs::remove_dir_all(&dir).ok();
     }
     assert!(counts.windows(2).all(|w| w[0] == w[1]), "pads after each export: {counts:?}");
 }
@@ -243,6 +239,4 @@ fn review_an_unedited_save_of_merged_copper_keeps_its_bytes() {
     assert!(s.changed.is_empty() && s.unwritten.is_empty(), "changed {:?}, unwritten {:?}", s.changed, s.unwritten);
     let name = files.boards[0].file_name().unwrap();
     assert!(std::fs::read(&files.boards[0]).unwrap() == std::fs::read(to.join(name)).unwrap());
-    std::fs::remove_dir_all(&from).ok();
-    std::fs::remove_dir_all(&to).ok();
 }

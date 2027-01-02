@@ -2,10 +2,10 @@
 //! with DRC exactly (the interactive router).
 
 use super::*;
-use crate::keepout::{Kept, keeps_out, net_of};
+use crate::keepout::{Kept, keeps_out, kept_out, net_of};
 pub use crate::drills::Drill;
 pub use crate::SLACK;
-pub use crate::geom::{Geo as Shape, distance, distance_within};
+pub use crate::geom::{Geo as Shape, distance, distance_within, nearer};
 use coppercraft_model::copper::rule_layers;
 use coppercraft_rules::values::{DiffPairsRouting, LayerWidths};
 pub use shapes::Info;
@@ -21,6 +21,11 @@ pub struct Copper {
     /// Index into [`World::infos`]; shared by the copies of one primitive on several layers.
     pub info: usize,
     pub shape: Shape,
+}
+
+/// [`World::layers`] of a board alone, for what asks nothing else of it.
+pub fn copper_layers(board: &Board) -> Vec<Layer> {
+    shapes::Copper::of(board).0
 }
 
 /// Every copper primitive of a board, flattened to world coordinates.
@@ -65,9 +70,18 @@ pub struct KeepOut {
     pub layers: Vec<usize>,
     pub shape: Shape,
     pub key: ItemRef,
-    /// The net of a line, whose own copper it lets in; none for a region.
+    /// The net of a keepout, whose own copper it lets in.
     pub net: Option<NetId>,
     pub keep: Keep,
+    /// The kinds of object it keeps out; none for all of them.
+    pub only: Option<Vec<pcb::KeptOut>>,
+}
+
+impl KeepOut {
+    /// Whether this keepout takes the kind of object `info` is for.
+    pub fn keeps_out(&self, info: &Info) -> bool {
+        pcb::keeps_out(self.only.as_deref(), kept_out(info))
+    }
 }
 
 /// How far copper keeps from a [`KeepOut`].
@@ -83,7 +97,7 @@ pub enum Keep {
 }
 
 /// The keepouts and board cutouts of `cx`'s board. What the Clearance rules see of a line is added to
-/// `cx.infos`. A line for some kinds of object only is left out: nothing here knows of kinds.
+/// `cx.infos`.
 fn keepouts(cx: &mut Ctx) -> Vec<KeepOut> {
     let board = cx.board;
     let all: Vec<usize> = (0..cx.copper.count()).collect();
@@ -91,22 +105,25 @@ fn keepouts(cx: &mut Ctx) -> Vec<KeepOut> {
     let mut add = |item: &Item, comp: Option<&Component>| {
         let place = comp.map_or(Place::FREE, Place::of);
         let key = || comp.map_or(ItemRef::Item(item.id), |c| ItemRef::Part { designator: c.designator.clone(), id: item.id });
-        let (layers, ring, keep) = match keeps_out(item, place, &cx.copper) {
-            Some((on, Kept::Area(ring))) => (on, ring, Keep::Out),
-            Some((_, Kept::Line(_))) if board.keepout_kinds.iter().any(|k| k.id == item.id) => return,
+        let only = board.kept_out(comp.map(|c| c.id), item.id).map(|kinds| kinds.to_vec());
+        let (layers, rings, keep, net) = match keeps_out(item, place, &cx.copper) {
+            Some((on, Kept::Area(area))) => {
+                let rings = std::iter::once(area.outline).chain(area.holes).collect::<Vec<_>>();
+                (on, rings, Keep::Out, net_of(item))
+            }
             Some((on, Kept::Line(geos))) => {
                 cx.infos.push(cx.info(item, comp));
                 let keep = Keep::Line(cx.infos.len() - 1);
-                out.extend(geos.into_iter().map(|shape| KeepOut { layers: on.clone(), shape, key: key(), net: net_of(item), keep }));
+                out.extend(geos.into_iter().map(|shape| KeepOut { layers: on.clone(), shape, key: key(), net: net_of(item), keep, only: only.clone() }));
                 return;
             }
             None => {
                 let pcb::Kind::Region { polygon, kind: RegionKind::BoardCutout, .. } = &item.kind else { return };
-                (all.clone(), polygon.outline.iter().map(|p| place.p(*p)).collect(), Keep::Cutout)
+                (all.clone(), vec![polygon.outline.iter().map(|p| place.p(*p)).collect()], Keep::Cutout, None)
             }
         };
-        if !layers.is_empty() && ring.len() >= 3 {
-            out.push(KeepOut { layers, shape: Shape::polygon(vec![ring]), key: key(), net: None, keep });
+        if !layers.is_empty() && rings.first().is_some_and(|r| r.len() >= 3) {
+            out.push(KeepOut { layers, shape: Shape::polygon(rings), key: key(), net, keep, only });
         }
     };
     for item in &board.items {
@@ -206,7 +223,7 @@ impl World {
 
     /// The first of `others` that DRC would call too close to the hole `new`, on any net.
     pub fn hole_clash<'a>(&self, new: &Drill, others: impl IntoIterator<Item = &'a Drill>) -> Option<HoleClash> {
-        let near = new.geo.bbox.inflate(crate::drills::reach(&self.rules));
+        let near = new.geo.bbox.inflate(mfg::widest(&self.rules, &RuleKind::HoleToHoleClearance, "GAP"));
         others.into_iter().filter(|o| near.intersects(&o.geo.bbox)).find_map(|o| {
             let c = crate::drills::too_close(&self.rules, new, o)?;
             Some(HoleClash { key: o.key.clone(), net: o.net, distance: c.distance, gap: c.gap })

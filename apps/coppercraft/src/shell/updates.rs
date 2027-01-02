@@ -43,23 +43,16 @@ pub enum Kind {
 #[derive(Clone, Debug)]
 pub struct View {
     pub kind: Kind,
+    /// This copy's version, saying when it is a beta.
     pub version: String,
+    pub beta: bool,
+    /// "Built 31 December 2026, 9:05 pm".
+    pub built: Option<String>,
     pub state: State,
     /// When a check last succeeded, if that is known.
     pub checked: Option<SystemTime>,
     /// Linux: the Update button can install what is offered.
     pub installs: bool,
-}
-
-impl View {
-    /// This copy's version, saying when it is a beta.
-    pub fn label(&self) -> String {
-        if self.beta() { format!("Beta {}", self.version) } else { self.version.clone() }
-    }
-
-    pub fn beta(&self) -> bool {
-        self.version.split('.').count() == 4
-    }
 }
 
 impl Shell {
@@ -70,7 +63,9 @@ impl Shell {
             if let Ok(names) = std::env::var("COPPERCRAFT_UPDATES") {
                 self.updates.show(&names);
             } else if !quiet() && Channel::built().is_some() {
-                self.updates.cards.updated = version_file().and_then(|f| updated(&f, &crate::version_label()));
+                // Told by the build, since two betas can have one version.
+                let changed = version_file().is_some_and(|f| updated(&f, crate::version::identity()));
+                self.updates.cards.updated = changed.then(|| crate::version::label().into());
                 self.platform_start(ctx);
             }
         }
@@ -111,7 +106,8 @@ impl Shell {
         let installs = self.updates.platform.installs;
         #[cfg(any(target_os = "macos", windows))]
         let installs = false;
-        View { kind, version: crate::version_label(), state, checked, installs }
+        let beta = Channel::built() == Some(Channel::Staging);
+        View { kind, version: crate::version::label().into(), beta, built: crate::version::built_line(), state, checked, installs }
     }
 }
 
@@ -138,19 +134,19 @@ pub(super) fn version_file() -> Option<PathBuf> {
     eframe::storage_dir("Coppercraft").map(|d| d.join("version.txt"))
 }
 
-/// This version, if another one ran before it; from now on `file` names this one. Nothing on a first
-/// start, or when the note cannot be kept: it would be said at every start.
-fn updated(file: &Path, version: &str) -> Option<String> {
+/// Whether another build than `build` ran before it; from now on `file` names this one. Not on a
+/// first start, or when the note cannot be kept: it would be said at every start.
+fn updated(file: &Path, build: &str) -> bool {
     let before = match std::fs::read_to_string(file) {
         Ok(text) => Some(text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(_) => return None,
+        Err(_) => return false,
     };
-    if before.as_deref().map(str::trim) == Some(version) {
-        return None;
+    if before.as_deref().map(str::trim) == Some(build) {
+        return false;
     }
-    std::fs::create_dir_all(file.parent()?).and_then(|()| std::fs::write(file, version)).ok()?;
-    before.map(|_| version.to_string())
+    let kept = file.parent().is_some_and(|dir| std::fs::create_dir_all(dir).and_then(|()| std::fs::write(file, build)).is_ok());
+    kept && before.is_some()
 }
 
 /// How much of a download is here: "31 of 74 MB", or "31 MB so far" when nobody says of how many.
@@ -175,7 +171,7 @@ fn fetching(p: super::jobs::Progress) -> State {
 pub(super) fn forced(names: &str) -> Option<View> {
     let mut names = names.split(',');
     let (who, state, channel, beta) = (names.next()?, names.next()?, Channel::from_id(names.next()?)?, names.next()? == "beta");
-    let newer = if channel == Channel::Staging { "2026.12.24.3412" } else { "0.1.3" };
+    let newer = if channel == Channel::Staging { "0.3.0+2026.12.30.624945" } else { "0.1.3" };
     let (state, days) = match state {
         "unchecked" => (State::Unchecked, None),
         "checking" => (State::Checking, Some(0)),
@@ -198,5 +194,6 @@ pub(super) fn forced(names: &str) -> Option<View> {
         _ => return None,
     };
     let checked = days.filter(|_| !who.starts_with("system")).map(|d| SystemTime::now() - Duration::from_secs(d * 86400));
-    Some(View { kind, version: if beta { "2026.12.24.3410" } else { "0.1.2" }.into(), state, checked, installs: who == "system" })
+    let (version, built) = if beta { ("0.3.0 beta", "Built 30 December 2026, 6:12 pm") } else { ("0.1.2", "Built 2 December 2026, 10:30 am") };
+    Some(View { kind, version: version.into(), beta, built: Some(built.into()), state, checked, installs: who == "system" })
 }

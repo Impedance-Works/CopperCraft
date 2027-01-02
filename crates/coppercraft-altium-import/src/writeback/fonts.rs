@@ -14,7 +14,7 @@ const CELL: [&str; 4] = ["SIZE", "ROTATION", "UNDERLINE", "STRIKEOUT"];
 /// is like entry `like` in the rest. An entry whose name maps to the same family keeps its name
 /// (an Arial text made bold stays Arial). With no matching entry the table gains one. The
 /// schematic default is Altium's Times New Roman.
-fn entry(doc: &mut SchDoc, like: i64, height: Option<i64>, face: &TextFont) -> Result<i64, &'static str> {
+pub(super) fn entry(doc: &mut SchDoc, like: i64, height: Option<i64>, face: &TextFont) -> Result<i64, &'static str> {
     let sheet = doc.objects().first().filter(|r| r.kind() == Some(T::Sheet) && r.is_text()).ok_or(NO_TABLE)?;
     let count = sheet.count("FONTIDCOUNT");
     let like = like.clamp(1, count.max(1));
@@ -53,10 +53,17 @@ pub(super) fn add(doc: &mut SchDoc, count: i64, fields: impl IntoIterator<Item =
 /// Point object `i` (a net label, label or text frame) at the table's entry for `face`, at the
 /// size and rotation its own entry has.
 pub(super) fn set_face(doc: &mut SchDoc, i: usize, face: &TextFont) -> Result<(), &'static str> {
-    let was = doc.objects()[i].get_i64("FONTID");
-    let id = entry(doc, was.unwrap_or(1), None, face)?;
+    set_key(doc, i, "FONTID", face, None)
+}
+
+/// Point object `i`'s font field `key` at the table's entry for `face`, like its own entry (or
+/// `height` when given).
+pub(super) fn set_key(doc: &mut SchDoc, i: usize, key: &str, face: &TextFont, height: Option<i64>) -> Result<(), &'static str> {
+    let was = doc.objects()[i].get_i64(key);
+    let like = was.filter(|&n| n > 0).unwrap_or_else(|| doc.objects()[0].get_i64("SYSTEMFONT").unwrap_or(1));
+    let id = entry(doc, like, height, face)?;
     if was != Some(id) {
-        doc.objects_mut()[i].set("FONTID", id.to_string());
+        doc.objects_mut()[i].set(key, id.to_string());
     }
     Ok(())
 }

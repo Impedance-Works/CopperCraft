@@ -2,7 +2,7 @@
 //! paste onto one layer), and the circular form of Paste Array.
 
 use super::board::{LayerArg, layer, move_text};
-use super::edit2::{Clip, insert, onto_stack, pasted, rename};
+use super::edit2::{Clip, insert, onto_stack, pasted, rename, shift};
 use super::{P, transform};
 use crate::{Command, Error, Result, Sel, Session, params};
 use coppercraft_model::geom::Point;
@@ -12,12 +12,6 @@ use serde_json::{Value, json};
 
 pub fn all() -> Vec<&'static Command> {
     vec![&PASTE_SPECIAL]
-}
-
-fn clip_of(v: Value) -> Result<Clip> {
-    // `edit.copy`'s whole reply is accepted as well as its `clipboard` field.
-    let raw = v.get("clipboard").cloned().unwrap_or(v);
-    params("edit.paste_special", raw)
 }
 
 /// The layer an object on one layer sits on, to move it with "paste on layer".
@@ -32,14 +26,14 @@ fn on_layer(k: &mut pcb::Kind) -> Option<&mut pcb::Layer> {
     }
 }
 
-cmd!(PASTE_SPECIAL, "edit.paste_special", "Paste Special", "Paste a clipboard from edit.copy so its reference point (`at` of the clipboard, the middle unless the copy chose one) lands on `at`, with options. `keep_nets` (default true) false pastes board copper on no net. `keep_designators` (default false) true keeps R7 instead of giving R? (you then have duplicates to fix). `layer` moves every pasted board object that sits on one layer (tracks, arcs, fills, regions, text, pours) onto that layer, e.g. a top track pasted onto bottom. Otherwise the same as edit.paste, `inline` included.", edits: true,
+cmd!(PASTE_SPECIAL, "edit.paste_special", "Paste Special", "Paste a clipboard from edit.copy so its reference point (`at` of the clipboard, the middle unless the copy chose one) lands on `at`, with options. `keep_nets` (default true) false pastes board copper on no net. `keep_designators` (default false) true keeps R7 instead of giving R? (you then have duplicates to fix). `layer` moves every pasted board object that sits on one layer (tracks, arcs, fills, regions, text, pours) onto that layer, e.g. a top track pasted onto bottom. Otherwise the same as edit.paste, `inline` included, and a copied pour takes a new free name where its own is taken.", edits: true,
     example: json!({"clipboard": {"kind": "board", "at": [0, 0], "board_items": []}, "at": ["10mm", "10mm"], "board": 0, "keep_nets": false, "layer": "bottom"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { clipboard: Value, at: P, sheet: Option<usize>, board: Option<usize>, #[serde(default = "yes")] keep_nets: bool, #[serde(default)] keep_designators: bool, layer: Option<LayerArg>, #[serde(default)] inline: bool }
         fn yes() -> bool { true }
         let a: A = params("edit.paste_special", v)?;
-        let mut clip = clip_of(a.clipboard)?;
+        let mut clip = super::paste::clip_of(a.clipboard, "edit.paste_special")?;
         let board = clip.kind == "board";
         let target = if board { a.board } else { a.sheet }.unwrap_or(0);
         if a.layer.is_some() && !board {
@@ -50,23 +44,6 @@ cmd!(PASTE_SPECIAL, "edit.paste_special", "Paste Special", "Paste a clipboard fr
             let b = s.project.boards.get(target).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {target}")))?;
             onto_stack(&mut clip, b, a.layer.is_some())?;
         }
-        if let Some(l) = &a.layer {
-            let b = s.project.boards.get(target).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {target}")))?;
-            let l = layer(b, l)?;
-            let last = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);
-            let was_last = from.map_or(last, pcb::Layer::Copper);
-            for i in &mut clip.board_items {
-                let copper = i.net.is_some() || matches!(i.kind, pcb::Kind::Pour(_));
-                if copper && !l.is_copper() {
-                    return Err(Error::Refused(format!("the clipboard has copper on a net and {} is not copper: paste onto a copper layer, or set keep_nets false", l.word())));
-                }
-                if let pcb::Kind::Text(t) = &mut i.kind {
-                    move_text(t, l, was_last, last, true);
-                } else if let Some(at) = on_layer(&mut i.kind) {
-                    *at = l;
-                }
-            }
-        }
         if !a.keep_nets {
             for i in clip.board_items.iter_mut().chain(clip.components.iter_mut().flat_map(|c| &mut c.footprint.items)) {
                 i.each_net(|net| *net = None);
@@ -75,8 +52,27 @@ cmd!(PASTE_SPECIAL, "edit.paste_special", "Paste Special", "Paste a clipboard fr
                 }
             }
         }
+        if let Some(l) = &a.layer {
+            let b = s.project.boards.get(target).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {target}")))?;
+            let l = layer(b, l)?;
+            let last = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);
+            let was_last = from.map_or(last, pcb::Layer::Copper);
+            for i in &mut clip.board_items {
+                let pour = matches!(i.kind, pcb::Kind::Pour(_));
+                if (i.net.is_some() || pour) && !l.is_copper() {
+                    let what = if pour { "a pour" } else { "copper on a net" };
+                    let fix = if pour { "paste onto a copper layer" } else { "paste onto a copper layer, or set keep_nets false" };
+                    return Err(Error::Refused(format!("the clipboard has {what} and {} is not copper: {fix}", l.word())));
+                }
+                if let pcb::Kind::Text(t) = &mut i.kind {
+                    move_text(t, l, was_last, last, true);
+                } else if let Some(at) = on_layer(&mut i.kind) {
+                    *at = l;
+                }
+            }
+        }
         let names = designators(&clip);
-        let delta = a.at.pt() - clip.at;
+        let delta = shift(a.at.pt(), clip.at)?;
         let before = s.project.clone();
         let (new, warning) = insert(s, clip, delta, target)?;
         if a.keep_designators {

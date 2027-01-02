@@ -220,3 +220,34 @@ fn a_width_asked_for_by_the_caller_is_not_reported_as_thin() {
     let r = steer(&mut thin_slit(), json!({"pair": "D"}), json!(["width:0.15mm", "auto", "U1"])).unwrap();
     assert_eq!(r["thin"], json!([]), "{r}");
 }
+
+/// Two vias one above the other but not quite in line: the command starts there as the mouse does,
+/// with no corner sharper than a right angle and every piece past the vias on its 45s.
+#[test]
+fn a_start_at_vias_not_quite_in_line_has_clean_corners() {
+    for to in [["18mm", "13mm"], ["18mm", "9mm"], ["12mm", "14mm"], ["15mm", "16mm"]] {
+        let mut s = session();
+        via_at(&mut s, [15.0, 12.0], "D+");
+        via_at(&mut s, [15.1, 10.72], "D-");
+        let r = steer(&mut s, json!({"from": ["15mm", "12mm"]}), json!([to])).unwrap();
+        assert_eq!(r["reached"], json!(true), "{to:?}: {r}");
+        assert!(wrong(&s).is_empty(), "{to:?}: {:?}", wrong(&s));
+        let b = &s.project.boards[0];
+        for net in ["D+", "D-"] {
+            let ways: Vec<_> = b.items.iter().filter(|i| i.net.is_some_and(|n| b.nets[n.0 as usize].name == net)).filter_map(|i| match &i.kind { Kind::Track { a, b, .. } => Some((*a, *b)), _ => None }).collect();
+            assert!(!ways.is_empty(), "{net}");
+            for (i, &(a, z)) in ways.iter().enumerate() {
+                let v = z - a;
+                let (long, least) = (v.x.abs().max(v.y.abs()), v.x.abs().min(v.y.abs()));
+                assert!(least.min(long - least) < 2_000 || long < mm(0.5), "{to:?} {net} off its 45s: {a:?} {z:?}");
+                for &(c, e) in &ways[i + 1..] {
+                    for (at, from, to) in [(a, z, c), (a, z, e), (z, a, c), (z, a, e)] {
+                        // `to` is the end that meets this piece; the two are seen from there.
+                        let (one, other) = (from - at, (if to == c { e } else { c }) - at);
+                        assert!(to != at || one.dot(other) as f64 <= 0.02 * one.length() * other.length(), "{net} sharp at {at:?}");
+                    }
+                }
+            }
+        }
+    }
+}

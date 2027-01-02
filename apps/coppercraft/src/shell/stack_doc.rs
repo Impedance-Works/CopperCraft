@@ -51,17 +51,18 @@ impl Shell {
         }
     }
 
+    /// Properties while a Layer Stack Manager is in front: nothing is selected on its page.
+    pub(super) fn st_props(&self, ui: &mut Ui) {
+        ui.label("Nothing selected");
+        ui.add(egui::Label::new(egui::RichText::new("Switch to the board's tab to see and edit what is selected on it.").weak()).wrap());
+    }
+
     /// Close the stack tab at `i`; the board and its stack stay.
     pub(super) fn st_close(&mut self, i: usize) {
         if let Some(k) = self.docs.get(i).and_then(|d| d.page.stack()).filter(|&k| k < self.pn.stacks.len()) {
             self.pn.stacks.remove(k);
             self.rebuild_docs();
         }
-    }
-
-    #[cfg(test)]
-    pub(super) fn dt_close_for_test(&mut self, i: usize) {
-        self.st_close(i);
     }
 
     /// The editor of a stack tab. False when the active tab is not one.

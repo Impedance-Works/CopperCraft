@@ -1,6 +1,6 @@
 //! PrjPcb: an INI file listing the documents, variants and project parameters.
 
-use crate::variants::number;
+use crate::variants::{field, number};
 use coppercraft_connect::channel_names::{DEFAULT_FORMAT, FORMAT_PARAM};
 use coppercraft_connect::{NAMING_PARAMS, NetScope, SCOPE_PARAM, naming_option, net_scope};
 use coppercraft_model::{Param, PartRef, Project, StoredVariant};
@@ -45,6 +45,11 @@ impl Prj {
         self.sections.iter().filter(|(n, _)| n.eq_ignore_ascii_case("Design")).find_map(|(_, kv)| get(kv, key))
     }
 
+    /// The value of `key` in the `[Annotate]` section.
+    fn annotate(&self, key: &str) -> Option<&str> {
+        self.sections.iter().filter(|(n, _)| n.eq_ignore_ascii_case("Annotate")).find_map(|(_, kv)| get(kv, key))
+    }
+
     /// Set Flat where Altium's Automatic means that and ours does not, once `p` has its sheets.
     pub fn settle_scope(&self, p: &mut Project) {
         if net_scope(p) == NetScope::Automatic && self.scope_mode().is_none_or(|m| scope_of(m).is_some()) && coppercraft_connect::ports_alone(p) {
@@ -84,13 +89,12 @@ impl Prj {
         for kv in self.sections("ProjectVariant") {
             let (mut above, mut counted) = (None, false);
             for (k, val) in kv {
-                let field = |name| crate::variants::field(val, name);
                 if number(k, "Variation").is_some() {
-                    above = field("Designator");
+                    above = field(val, "Designator");
                 } else if k == "ParamVariationCount" {
                     counted = true;
                 } else if let Some(n) = number(k, "ParamVariation")
-                    && let Some(d) = get(kv, &format!("ParamDesignator{n}")).or(field("Designator"))
+                    && let Some(d) = get(kv, &format!("ParamDesignator{n}")).or(field(val, "Designator"))
                     && (counted || above != Some(d))
                 {
                     let part = format!("{d} in {}", get(kv, "Description").unwrap_or_default());
@@ -109,15 +113,18 @@ impl Prj {
     /// The Altium unique id each variant's Variation lines give a designator, which finds the
     /// part whatever it is called now.
     pub fn unique_ids(&self) -> BTreeMap<String, String> {
-        let mut out = BTreeMap::new();
+        self.named().into_iter().collect()
+    }
+
+    /// Those of every line.
+    pub fn named(&self) -> Vec<(String, String)> {
+        let mut out = vec![];
         for (k, val) in self.sections("ProjectVariant").flatten() {
             if !k.starts_with("Variation") {
                 continue;
             }
-            let fields: Vec<(&str, &str)> = val.split('|').filter_map(|f| f.split_once('=')).collect();
-            let f = |name: &str| fields.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| *v);
-            if let (Some(d), Some(u)) = (f("Designator"), f("UniqueId").filter(|u| !u.is_empty())) {
-                out.insert(d.to_string(), u.to_string());
+            if let (Some(d), Some(u)) = (field(val, "Designator"), field(val, "UniqueId").filter(|u| !u.is_empty())) {
+                out.push((d.to_string(), u.to_string()));
             }
         }
         out
@@ -148,7 +155,9 @@ impl Prj {
             p.params.retain(|q| !q.name.eq_ignore_ascii_case(name));
             p.params.insert(0, Param { name: name.into(), value: "1".into() });
         }
-        if let Some(format) = self.design(FORMAT_PARAM).map(str::trim).filter(|f| !f.is_empty() && *f != DEFAULT_FORMAT) {
+        // [Annotate] counts only where [Design] says nothing: a stated default is a format too.
+        let stated = [self.design(FORMAT_PARAM), self.annotate("PhysicalNamingFormat")].into_iter().flatten().map(str::trim).find(|f| !f.is_empty());
+        if let Some(format) = stated.filter(|f| *f != DEFAULT_FORMAT) {
             p.params.retain(|q| !q.name.eq_ignore_ascii_case(FORMAT_PARAM));
             p.params.insert(0, Param { name: FORMAT_PARAM.into(), value: format.into() });
         }
@@ -156,13 +165,11 @@ impl Prj {
             let mut v = StoredVariant { name: get(kv, "Description").unwrap_or_default().to_string(), ..Default::default() };
             for (k, val) in kv {
                 if k.strip_prefix("Variation").is_some_and(|r| r.bytes().all(|c| c.is_ascii_digit()) && !r.is_empty()) {
-                    let fields: Vec<(&str, &str)> = val.split('|').filter_map(|f| f.split_once('=')).collect();
-                    let f = |name: &str| fields.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| *v);
                     // Kind 1 is Not Fitted; Kind 2 fits an alternate part, named in AlternatePart.
-                    match (f("Kind"), f("Designator")) {
+                    match (field(val, "Kind"), field(val, "Designator")) {
                         (Some("1"), Some(d)) => v.not_fitted.push(PartRef::Legacy(d.to_string())),
                         (Some("2"), Some(d)) => {
-                            if let Some(alt) = f("AlternatePart").map(str::trim).filter(|a| !a.is_empty()) {
+                            if let Some(alt) = field(val, "AlternatePart").map(str::trim).filter(|a| !a.is_empty()) {
                                 v.overrides.push((PartRef::Legacy(d.to_string()), Param { name: "LibReference".into(), value: alt.to_string() }));
                             }
                         }
@@ -176,13 +183,11 @@ impl Prj {
             let mut above = None;
             for (k, val) in kv {
                 if number(k, "Variation").is_some() {
-                    above = crate::variants::field(val, "Designator");
+                    above = field(val, "Designator");
                 }
                 let Some(n) = number(k, "ParamVariation") else { continue };
-                let fields: Vec<(&str, &str)> = val.split('|').filter_map(|f| f.split_once('=')).collect();
-                let f = |name: &str| fields.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| *v);
-                let d = get(kv, &format!("ParamDesignator{n}")).or(f("Designator")).or(above);
-                if let (Some(d), Some(name), Some(value)) = (d, f("ParameterName"), f("VariantValue")) {
+                let d = get(kv, &format!("ParamDesignator{n}")).or(field(val, "Designator")).or(above);
+                if let (Some(d), Some(name), Some(value)) = (d, field(val, "ParameterName"), field(val, "VariantValue")) {
                     v.overrides.push((PartRef::Legacy(d.to_string()), Param { name: name.into(), value: value.into() }));
                 }
             }
@@ -357,6 +362,22 @@ mod tests {
         assert_eq!(with_naming(usual, &read(usual)), usual);
         assert_eq!(with_naming(usual, &read(alpha)), alpha);
         assert_eq!(with_naming(alpha, &read(usual)), usual);
+    }
+
+    #[test]
+    fn an_annotate_naming_format_is_read_when_the_design_has_none() {
+        let read = |f: &[u8]| {
+            let mut p = Project::new("P");
+            Prj::parse(&String::from_utf8_lossy(f)).apply(&mut p);
+            coppercraft_model::param(&p.params, FORMAT_PARAM).map(str::to_string)
+        };
+        assert_eq!(read(b"[Annotate]\r\nPhysicalNamingFormat=$Component$ChannelAlpha\r\n").as_deref(), Some("$Component$ChannelAlpha"));
+        let usual = b"[Annotate]\r\nPhysicalNamingFormat=$Component_$RoomName\r\n";
+        assert_eq!(read(usual), None);
+        let usual_design = b"[Design]\r\nChannelDesignatorFormatString=$Component_$RoomName\r\n[Annotate]\r\nPhysicalNamingFormat=$Component$ChannelAlpha\r\n";
+        assert_eq!(read(usual_design), None);
+        let other_design = b"[Design]\r\nChannelDesignatorFormatString=$Component$ChannelAlpha\r\n[Annotate]\r\nPhysicalNamingFormat=$Component_$RoomName\r\n";
+        assert_eq!(read(other_design).as_deref(), Some("$Component$ChannelAlpha"));
     }
 
     #[test]

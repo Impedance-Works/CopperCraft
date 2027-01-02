@@ -38,11 +38,11 @@ fn matrix_name(io: PortIo, what: &str) -> String {
     format!("{io} {what}")
 }
 
-/// How often each port name is used on all the sheets, when ports join by name; else nothing.
+/// How often each port name is used in the compiled sheets, when ports join by name; else nothing.
 pub(super) fn names(c: &Ctx) -> BTreeMap<String, usize> {
     let mut out = BTreeMap::new();
-    if coppercraft_connect::net_scope(c.p) == NetScope::Flat || !coppercraft_connect::hierarchical(c.p) {
-        for sheet in &c.drawing.sheets {
+    if matches!(coppercraft_connect::effective_scope(c.p), NetScope::Flat | NetScope::Global) {
+        for sheet in &c.p.sheets {
             for item in &sheet.items {
                 if let sch::Kind::Port(x) = &item.kind {
                     *out.entry(fold(&x.name)).or_default() += 1;
@@ -155,6 +155,7 @@ struct End<'a> {
     /// "input port A", "output sheet entry TX of sheet symbol MCU".
     what: String,
     slot: usize,
+    entry: bool,
     group: Option<usize>,
     net: Option<&'a str>,
 }
@@ -163,10 +164,10 @@ fn ends<'a>(c: &'a Ctx, v: &View<'a>) -> Vec<End<'a>> {
     let mut out = vec![];
     for item in &v.sheet.items {
         match &item.kind {
-            sch::Kind::Port(x) => out.push(End { item: item.id.0, at: x.at, what: format!("{} port {}", word(x.io), x.name), slot: port_slot(x.io), group: c.netlist.port_groups.get(&(v.si, item.id)).copied(), net: c.netlist.items.get(&(v.si, item.id)).map(String::as_str) }),
+            sch::Kind::Port(x) => out.push(End { item: item.id.0, at: x.at, what: format!("{} port {}", word(x.io), x.name), slot: port_slot(x.io), entry: false, group: c.netlist.port_groups.get(&(v.si, item.id)).copied(), net: c.netlist.items.get(&(v.si, item.id)).map(String::as_str) }),
             sch::Kind::SheetSymbol(ss) => out.extend(ss.entries.iter().enumerate().map(|(k, e)| {
                 let on = c.netlist.entries.get(&(v.si, item.id, k));
-                End { item: item.id.0, at: entry_point(ss, e), what: format!("{} sheet entry {} of sheet symbol {}", word(e.io), e.name, ss.name), slot: port_slot(e.io) + 4, group: on.map(|x| x.0), net: on.and_then(|x| x.1.as_deref()) }
+                End { item: item.id.0, at: entry_point(ss, e), what: format!("{} sheet entry {} of sheet symbol {}", word(e.io), e.name, ss.name), slot: port_slot(e.io) + 4, entry: true, group: on.map(|x| x.0), net: on.and_then(|x| x.1.as_deref()) }
             })),
             _ => {}
         }
@@ -197,10 +198,47 @@ fn problems(c: &Ctx, v: &View, out: &mut Vec<ErcViolation>) {
             let more = if met.len() > 1 { format!(" and {} more", met.len() - 1) } else { String::new() };
             let message = format!("{} on {} at {} shares a net with {}{more}", x.what, v.sheet.name, loc(x.at), met[0].0);
             let kind = if other == x.slot { "similar_objects" } else { "connection_problem" };
-            let supply = if other == slot(PinType::Power) { "make it unspecified (a port that carries a supply has no direction), or bring the supply to the sheet with a power port; " } else { "" };
+            let supply = if other == slot(PinType::Power) { let through = if x.entry { "sheet entry" } else { "port" }; format!("a supply goes through a {through} whose I/O Type is Unspecified, or joins by a power port of the same name; ") } else { String::new() };
             let fix = format!("{supply}if a type is wrong, change it: a port's with sch.set_property {{\"name\": \"io\"}}, a sheet entry's with sch.sheet_entry.set, a pin's in its library part; if the two are meant to meet, stop reporting the pair with sch.erc.set_matrix {{\"a\": \"{}\", \"b\": \"{}\", \"level\": \"No Report\"}}, or mark this one with sch.place.no_erc {{\"sheet\": {}, \"at\": [{}, {}], \"violation\": \"{kind}\"}}", SLOT_NAMES[x.slot], SLOT_NAMES[other], v.si, x.at.x, x.at.y);
             let items = std::iter::once(SchRef { sheet: v.si, id: x.item, pin: None }).chain(met.into_iter().map(|m| m.1)).collect();
             push(c, out, kind, [x.slot, other], x.at, items, [message, fix]);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Session;
+    use serde_json::json;
+
+    fn child_used(times: usize, port: &str) -> Session {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Sub"})).unwrap();
+        for name in ["A", "B"].into_iter().take(times) {
+            s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["1000mil", "3000mil"], "name": name, "child_sheet": "Sub"})).unwrap();
+        }
+        s.run("sch.place.port", json!({"sheet": 1, "at": ["1000mil", "1000mil"], "name": port, "io": "input"})).unwrap();
+        s
+    }
+
+    fn unmatched(s: &mut Session) -> Vec<String> {
+        s.run("sch.erc", json!({})).unwrap()["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == "port_no_match").map(|v| v["message"].as_str().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn a_port_on_a_repeated_sheet_is_not_alone() {
+        let mut s = child_used(2, "IN");
+        s.run("sch.set_net_scope", json!({"scope": "Flat"})).unwrap();
+        assert!(unmatched(&mut s).is_empty(), "both uses of the sheet join their IN ports by name");
+        s.run("sch.set_net_scope", json!({"scope": "Automatic"})).unwrap();
+        assert!(unmatched(&mut s).is_empty(), "Automatic with no entries is Flat");
+    }
+
+    #[test]
+    fn a_unique_port_is_unmatched_in_automatic_flat_scope() {
+        let mut s = child_used(1, "ONLY");
+        let found = unmatched(&mut s);
+        assert!(found.len() == 1 && found[0].contains("ONLY"), "{found:?}");
     }
 }

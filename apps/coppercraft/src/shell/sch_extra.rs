@@ -64,8 +64,7 @@ impl Shell {
                     self.open_rules_editor(board);
                 }
             },
-            c if NETLISTS.iter().any(|n| n.0 == c) => {
-                let Some(&(_, format, ext, document)) = NETLISTS.iter().find(|n| n.0 == c) else { return false };
+            c if let Some(&(_, format, ext, document)) = NETLISTS.iter().find(|n| n.0 == c) => {
                 let name = self.session.project.name.clone();
                 let mut p = json!({"format": format});
                 if document && let Some(i) = self.sheet_index() { p["sheet"] = json!(i) }

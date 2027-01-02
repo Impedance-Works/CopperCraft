@@ -2,6 +2,7 @@
 //! keeps its bumps off the net's own copper.
 
 use coppercraft_engine::Session;
+use coppercraft_model::geom::mm;
 use serde_json::{Value, json};
 
 fn pad(s: &mut Session, name: &str, x: f64, y: f64) {
@@ -34,6 +35,11 @@ fn tune(s: &mut Session, params: Value) -> Result<Value, String> {
     s.run("pcb.route.tune_length", params).map_err(|e| e.to_string())
 }
 
+fn length(s: &Session) -> i64 {
+    let net = s.project.boards[0].net("A").unwrap();
+    coppercraft_drc::net_length(&s.project.boards[0], net)
+}
+
 #[test]
 fn a_branch_in_the_middle_stays_connected() {
     let (mut s, _) = board();
@@ -41,6 +47,7 @@ fn a_branch_in_the_middle_stays_connected() {
     pad(&mut s, "c", 9.2, -5.0);
     assert_eq!(faults(&mut s), Vec::<Value>::new());
     let r = tune(&mut s, json!({"net": "A", "target": "28mm"})).unwrap();
+    assert!((length(&s) - mm(28.0)).abs() <= 100, "{r}");
     assert_eq!(faults(&mut s), Vec::<Value>::new(), "{r}");
 }
 
@@ -50,7 +57,11 @@ fn a_via_under_the_bumps_along_a_track_stays_connected() {
         let (mut s, id) = board();
         s.run("pcb.place.via", json!({"board": 0, "at": ["10mm", "0mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "A"})).unwrap();
         let t = |from: &str, to: &str| json!({"item": id, "target": "30mm", "from": [from, "0mm"], "to": [to, "0mm"], "side": side});
+        let before = length(&s);
         let r = tune(&mut s, t("3mm", "17mm")).unwrap();
+        let after = r["tuned"][0]["after"].as_i64().unwrap();
+        assert!(after > before, "{side}: tuning added nothing: {r}");
+        assert!((length(&s) - after).abs() <= 100, "{side}: {} is not the {after} it says", length(&s));
         let pcb = &s.project.boards[0];
         let on_via = pcb.items.iter().any(|i| match i.kind {
             coppercraft_model::pcb::Kind::Track { a, b, .. } => a.y == 0 && b.y == 0 && a.x.min(b.x) <= 10_000_000 && a.x.max(b.x) >= 10_000_000,
@@ -140,7 +151,11 @@ fn bumps_keep_off_the_nets_own_copper() {
     line(&mut s, (2.0, 0.5), (18.0, 0.5));
     let e = tune(&mut s, json!({"item": id, "target": "48mm", "side": "left"})).unwrap_err();
     assert!(e.contains("no room"), "{e}");
+    let before = length(&s);
     let r = tune(&mut s, json!({"item": id, "target": "38mm"})).unwrap();
+    let after = r["tuned"][0]["after"].as_i64().unwrap();
+    assert!(after > before, "tuning added nothing: {r}");
+    assert!((length(&s) - after).abs() <= 100, "{} is not the {after} it says", length(&s));
     let above = |i: &coppercraft_model::pcb::Item| match i.kind {
         coppercraft_model::pcb::Kind::Track { a, b, .. } => a.y > 500_000 || b.y > 500_000,
         coppercraft_model::pcb::Kind::Arc { arc, .. } => arc.flatten(500).iter().any(|p| p.y > 0),

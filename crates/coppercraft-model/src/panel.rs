@@ -6,7 +6,7 @@
 
 use crate::classes::pad_part;
 use crate::pairs::scoped_pairs;
-use crate::pcb::{Board, ComponentClass, DiffPair, Edge, EmbeddedBoard, Item, KeepOutKinds, Kind, NetClass, NetId, PadClass, PairClass, PolygonClass, Stripped};
+use crate::pcb::{Board, ComponentClass, DiffPair, Edge, EmbeddedBoard, Item, KeepOutKinds, KeepOutOwner, Kind, NetClass, NetId, PadClass, PairClass, PolygonClass, Stripped};
 use crate::frame::Fields;
 use crate::{Id, Origin, PartRef, Project};
 use coppercraft_geom::{Arc, Placement, Point, Polygon, Rect, pt};
@@ -428,8 +428,8 @@ pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
                 c.placement.at = xf.apply(c.placement.at);
                 c.placement.rotation = (c.placement.rotation + xf.rotation).rem_euclid(360.0);
                 for it in &mut c.footprint.items {
-                    // A via with removed pads inside a part, or a keepout for some kinds: its record follows it to the copy.
-                    if child.stripped.iter().any(|s| s.id == it.id && s.pad.is_none()) || child.keepout_kinds.iter().any(|k| k.id == it.id) {
+                    // A via with removed pads inside a part: its record follows it to the copy.
+                    if child.stripped.iter().any(|s| s.id == it.id && s.pad.is_none()) {
                         let new = id();
                         ids.insert(it.id, new);
                         it.id = new;
@@ -446,7 +446,13 @@ pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
                 out.items.push(Item { id: new, origin: it.origin.clone(), net: it.net.map(net), kind }.into());
             }
             // Inner pads removed on the board stay removed on its copies.
-            out.keepout_kinds.extend(child.keepout_kinds.iter().filter_map(|k| Some(KeepOutKinds { id: *ids.get(&k.id)?, ..k.clone() })));
+            out.keepout_kinds.extend(child.keepout_kinds.iter().filter_map(|k| {
+                let (id, owner) = match k.owner {
+                    KeepOutOwner::Component(c) => (k.id, KeepOutOwner::Component(*ids.get(&c)?)),
+                    owner => (*ids.get(&k.id)?, owner),
+                };
+                Some(KeepOutKinds { id, owner, kinds: k.kinds.clone() })
+            }));
             out.stripped.extend(child.stripped.iter().filter_map(|s| Some(Stripped { id: *ids.get(&s.id)?, ..s.clone() })));
         }
     }
@@ -465,7 +471,7 @@ pub fn shown(project: &Project, bi: usize) -> Result<std::borrow::Cow<'_, Board>
 }
 
 fn max_id(project: &Project) -> u64 {
-    let b = project.boards.iter().flat_map(|b| b.components.iter().map(|c| c.id.0).chain(b.items.iter().map(|i| i.id.0)).chain([b.id.0]));
+    let b = project.boards.iter().flat_map(|b| b.components.iter().flat_map(|c| std::iter::once(c.id.0).chain(c.footprint.items.iter().map(|i| i.id.0))).chain(b.items.iter().map(|i| i.id.0)).chain([b.id.0]));
     b.max().unwrap_or(0)
 }
 
@@ -484,7 +490,9 @@ pub fn flatten_project(project: &Project, bi: usize) -> Result<Project, String> 
             let Some(d) = project.boards.iter().flat_map(|b| &b.components).find(|c| c.id == *board_part).map(|c| &c.designator) else { return vec![] };
             flat.components.iter().filter(|c| base_designator(&c.designator) == Some(d)).map(|c| PartRef::BoardPart { board_part: c.id, was: was.clone() }).collect()
         };
-        v.not_fitted = v.not_fitted.iter().flat_map(|r| std::iter::once(r.clone()).chain(copies(r))).collect();
+        for list in [&mut v.not_fitted, &mut v.not_in_bom, &mut v.not_in_pos_files, &mut v.not_on_board] {
+            *list = list.iter().flat_map(|r| std::iter::once(r.clone()).chain(copies(r))).collect();
+        }
         v.overrides = v.overrides.iter().flat_map(|(r, q)| std::iter::once((r.clone(), q.clone())).chain(copies(r).into_iter().map(|c| (c, q.clone())))).collect();
     }
     p.boards[bi] = flat.into();
@@ -526,6 +534,7 @@ mod tests {
         let Kind::Pad(pad) = &last.footprint.items[0].kind else { panic!() };
         assert_eq!(pad.net, Some(NetId(6)));
         let mut ids: Vec<u64> = f.components.iter().map(|c| c.id.0).collect();
+        ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), 6);
         assert_eq!(base_designator("R1_6"), Some("R1"));

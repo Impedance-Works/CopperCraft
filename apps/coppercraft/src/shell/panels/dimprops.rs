@@ -47,7 +47,7 @@ const DECIMALS: &[(&str, &str)] = &[("0", "0"), ("1", "1"), ("2", "2"), ("3", "3
 pub(in crate::shell) fn fields(d: &Dimension, layer: &dyn Fn(pcb::Layer) -> String, mm: bool) -> Vec<Field> {
     let len = |c: Coord| len_text(c, mm);
     let mut out = vec![];
-    let mut f = |section: &'static str, label: &str, prop: &str, ed: Ed, now: String| out.push(Field { section, label: label.into(), prop: prop.into(), ed, now });
+    let mut f = |section: &'static str, label: &str, prop: &str, ed: Ed, now: String| out.push(Field { section, label: label.into(), prop: prop.into(), ed, now, choices: vec![] });
     let g = "General";
     let label = d.label();
     f(g, "Value", "", Ed::Info, if label.is_empty() { "-".into() } else { label });

@@ -2,6 +2,7 @@
 //! the Bill of Materials / pick-and-place reports.
 
 use super::board::{LayerArg, layer};
+use super::net::{net_named, take_teardrops};
 use super::{Len, P, Targets, board_mut, targets};
 use crate::{Command, Error, Sel, Session, params};
 use coppercraft_model::{Id, param, pcb, sch};
@@ -12,7 +13,7 @@ pub fn all() -> Vec<&'static Command> {
     vec![&PCB_ITEMS_SET, &EDIT_FIND_SIMILAR, &REPORTS_BOM, &REPORTS_PICK_PLACE]
 }
 
-cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board objects (`items`, or the selection), as the Properties panel does. Tracks: `start`, `end`, `width`, `layer`. Arcs: `centre`, `radius`, `start_angle`, `end_angle` (degrees counter-clockwise), `width`, `layer`. Vias: `at`, `diameter`, `hole`, `from` and `to` (copper layers). Free pads: `at`, `angle`, `name`, `size` [x, y], `shape` (round, rect, octagon, roundrect), `layer` (pads without a hole), `hole` and `plated` (pads with one); `size` and `shape` set the top of a pad whose bottom is different, and `warnings` says so. Any of them: `net` (a name, or null for no net). Vias and free pads also take `mask` (covered, open_top, open_bottom or open) and `mask_expansion` (a length, or null for the board rules). Vias also take `protection`, how the fab closes them up: an IPC-4761 type such as VII (filled and capped), or null for none. Only the fields you give change; each one must apply to at least one item. Component pads come from the footprint: use pcb.component.set to change it.", edits: true,
+cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board objects (`items`, or the selection), as the Properties panel does. Tracks: `start`, `end`, `width`, `layer`. Arcs: `centre`, `radius`, `start_angle`, `end_angle` (degrees counter-clockwise), `width`, `layer`. Vias: `at`, `diameter`, `hole`, `from` and `to` (copper layers). Free pads: `at`, `angle`, `name`, `size` [x, y], `shape` (round, rect, octagon, roundrect), `layer` (pads without a hole), `hole` and `plated` (pads with one); `size` and `shape` set the top of a pad whose bottom is different, and `warnings` says so. Any copper kind: `net` (a name, or null for no net; text and dimensions have none). Vias and free pads also take `mask` (covered, open_top, open_bottom or open) and `mask_expansion` (a length, or null for the board rules). Vias also take `protection`, how the fab closes them up: an IPC-4761 type such as VII (filled and capped), or null for none. Only the fields you give change; each one must apply to at least one item. Component pads come from the footprint: use pcb.component.set to change it.", edits: true,
     example: json!({"items": [{"in": "board", "board": 0, "id": 40}], "width": "0.4mm", "layer": "bottom"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -55,6 +56,9 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
         let mut hit = |k: &str| given.iter_mut().filter(|g| g.0 == k).for_each(|g| g.2 = true);
         let mut changed = 0;
         let mut warnings = vec![];
+        if let Some(net) = &a.net {
+            take_teardrops(s, &items, net.as_deref())?;
+        }
         // Where each item is, so a large selection does not search the board once an item.
         let mut at: std::collections::HashMap<usize, std::collections::HashMap<Id, usize>> = Default::default();
         for sel in items {
@@ -67,10 +71,7 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
             let last = b.stack.copper_count().max(2) as u8 - 1;
             let l = a.layer.as_ref().map(|l| layer(b, l)).transpose()?;
             let (from, to) = (a.from.as_ref().map(|l| layer(b, l)).transpose()?, a.to.as_ref().map(|l| layer(b, l)).transpose()?);
-            let net = a.net.clone().map(|n| n.map(|name| b.net(&name).unwrap_or_else(|| {
-                b.nets.push(pcb::Net { name });
-                pcb::NetId(b.nets.len() as u32 - 1)
-            })));
+            let net = a.net.as_ref().map(|n| n.as_deref().map(|name| net_named(b, name)));
             let at = at.entry(board).or_insert_with(|| b.items.iter().enumerate().map(|(k, i)| (i.id, k)).collect());
             let Some(item) = at.get(&Id(id)).map(|k| &mut b.items[*k]) else {
                 let what = if b.components.iter().any(|c| c.id == Id(id)) { "is a component (use pcb.component.set)" } else { "is not on the board" };
@@ -193,6 +194,12 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
                         p.net = n;
                     }
                 }
+                pcb::Kind::Text(_) if net.is_some() => {
+                    return Err(Error::Refused(format!("item {id} is text, which has no net: remove it from the items, or set a property other than net")));
+                }
+                pcb::Kind::Dimension(_) if net.is_some() => {
+                    return Err(Error::Refused(format!("item {id} is a dimension, which has no net: remove it from the items, or set a property other than net")));
+                }
                 _ => {}
             }
             if let Some(n) = net {
@@ -307,7 +314,7 @@ fn objects(s: &Session, item: Sel, sheets: Option<Vec<usize>>) -> Vec<(Sel, Map<
         Sel::Board { board, .. } | Sel::Part { board, .. } => {
             let Some(b) = s.project.boards.get(board) else { return out };
             let last = b.stack.copper_count().max(2) as u8 - 1;
-            let net = |n: Option<pcb::NetId>| n.and_then(|n| b.net_name(n)).unwrap_or("No Net").to_string();
+            let flip = b.flip();
             for c in &b.components {
                 let mut m = Map::new();
                 m.insert("kind".into(), json!("Component"));
@@ -315,62 +322,14 @@ fn objects(s: &Session, item: Sel, sheets: Option<Vec<usize>>) -> Vec<(Sel, Map<
                 m.insert("comment".into(), json!(param(&c.params, "Comment").or_else(|| param(&c.params, "Value")).unwrap_or("")));
                 m.insert("side".into(), json!(if c.bottom() { "Bottom" } else { "Top" }));
                 out.push((Sel::Board { board, id: c.id.0 }, m));
+                let pl = c.placement.xf();
+                for i in &c.footprint.items {
+                    let k = super::convert::placed(&i.kind, &pl, flip, &c.designator);
+                    out.push((Sel::Part { board, id: c.id.0, item: i.id.0 }, item_props(i.net, &k, last, b)));
+                }
             }
             for i in &b.items {
-                let mut m = Map::new();
-                let mut put = |k: &str, v: Value| {
-                    m.insert(k.into(), v);
-                };
-                let kind = match &i.kind {
-                    pcb::Kind::Track { layer, width, .. } => {
-                        put("layer", json!(layer_text(*layer, last)));
-                        put("width", json!(width));
-                        "Track"
-                    }
-                    pcb::Kind::Arc { layer, width, .. } => {
-                        put("layer", json!(layer_text(*layer, last)));
-                        put("width", json!(width));
-                        "Arc"
-                    }
-                    pcb::Kind::Via(v) => {
-                        put("diameter", json!(v.diameter));
-                        put("hole", json!(v.hole));
-                        "Via"
-                    }
-                    pcb::Kind::Pad(p) => {
-                        put("layer", json!(layer_text(p.layer, last)));
-                        put("size", json!([p.size.x, p.size.y]));
-                        put("hole", json!(p.hole.as_ref().map(|h| h.diameter)));
-                        "Pad"
-                    }
-                    pcb::Kind::Fill { layer, .. } | pcb::Kind::Region { layer, .. } => {
-                        put("layer", json!(layer_text(*layer, last)));
-                        if matches!(i.kind, pcb::Kind::Fill { .. }) { "Fill" } else { "Region" }
-                    }
-                    pcb::Kind::Text(t) => {
-                        put("text", json!(t.text));
-                        "Text"
-                    }
-                    pcb::Kind::Pour(p) => {
-                        put("layer", json!(layer_text(p.layer, last)));
-                        "Polygon"
-                    }
-                    pcb::Kind::Dimension(d) => {
-                        put("layer", json!(layer_text(d.layer, last)));
-                        put("text", json!(d.label()));
-                        "Dimension"
-                    }
-                };
-                put("kind", json!(kind));
-                if !matches!(i.kind, pcb::Kind::Text(_)) {
-                    let n = match &i.kind {
-                        pcb::Kind::Pad(p) => p.net.or(i.net),
-                        pcb::Kind::Pour(p) => p.net.or(i.net),
-                        _ => i.net,
-                    };
-                    put("net", json!(net(n)));
-                }
-                out.push((Sel::Board { board, id: i.id.0 }, m));
+                out.push((Sel::Board { board, id: i.id.0 }, item_props(i.net, &i.kind, last, b)));
             }
         }
         Sel::Sheet { sheet: at, .. } => {
@@ -436,6 +395,65 @@ fn objects(s: &Session, item: Sel, sheets: Option<Vec<usize>>) -> Vec<(Sel, Map<
     out
 }
 
+/// The properties Find Similar compares for one board item, `kind` as it lies on the board.
+fn item_props(net: Option<pcb::NetId>, kind: &pcb::Kind, last: u8, b: &pcb::Board) -> Map<String, Value> {
+    let mut m = Map::new();
+    let mut put = |k: &str, v: Value| {
+        m.insert(k.into(), v);
+    };
+    let kind_name = match kind {
+        pcb::Kind::Track { layer, width, .. } => {
+            put("layer", json!(layer_text(*layer, last)));
+            put("width", json!(width));
+            "Track"
+        }
+        pcb::Kind::Arc { layer, width, .. } => {
+            put("layer", json!(layer_text(*layer, last)));
+            put("width", json!(width));
+            "Arc"
+        }
+        pcb::Kind::Via(v) => {
+            put("diameter", json!(v.diameter));
+            put("hole", json!(v.hole));
+            "Via"
+        }
+        pcb::Kind::Pad(p) => {
+            put("layer", json!(layer_text(p.layer, last)));
+            put("size", json!([p.size.x, p.size.y]));
+            put("hole", json!(p.hole.as_ref().map(|h| h.diameter)));
+            "Pad"
+        }
+        pcb::Kind::Fill { layer, .. } | pcb::Kind::Region { layer, .. } => {
+            put("layer", json!(layer_text(*layer, last)));
+            if matches!(kind, pcb::Kind::Fill { .. }) { "Fill" } else { "Region" }
+        }
+        pcb::Kind::Text(t) => {
+            put("text", json!(t.text));
+            "Text"
+        }
+        pcb::Kind::Pour(p) => {
+            put("layer", json!(layer_text(p.layer, last)));
+            "Polygon"
+        }
+        pcb::Kind::Dimension(d) => {
+            put("layer", json!(layer_text(d.layer, last)));
+            put("text", json!(d.label()));
+            "Dimension"
+        }
+    };
+    put("kind", json!(kind_name));
+    if !matches!(kind, pcb::Kind::Text(_)) {
+        let n = match kind {
+            pcb::Kind::Pad(p) => p.net.or(net),
+            pcb::Kind::Pour(p) => p.net.or(net),
+            _ => net,
+        };
+        let name = n.and_then(|n| b.net_name(n)).unwrap_or("No Net");
+        put("net", json!(name));
+    }
+    m
+}
+
 /// A layer as the app names it.
 fn layer_text(l: pcb::Layer, last: u8) -> String {
     match l {
@@ -491,7 +509,7 @@ fn bill_lines(lines: &[coppercraft_outjob::BillLine], problems: &[coppercraft_ou
     }).collect()
 }
 
-cmd!(REPORTS_BOM, "reports.bill_of_materials", "Bill of Materials", "The bill of materials of board `board` as a table: `columns` and `rows` (grouped by `group_by`, default Comment, Footprint and MPN, unless `group` is false), for `variant` (default the active variant; \"\" for the base design) with its `not_fitted` parts (left off by the variant or a DNP parameter) listed apart, with `warnings` such as parts that have no MPN, `problems` and `available` (every column name you can ask for: the standard ones, then each parameter name the parts carry). `columns` picks and orders the columns; `sort` orders the rows (column names, each optionally followed by asc or desc, such as Quantity desc; default by designator); `include_not_fitted` also lists the parts left off, marked in a Fitted column; the default set is Designator, Comment, Description, Footprint, Quantity, Manufacturer, MPN, Supplier, Supplier PN. A part whose DNP parameter is yes, or that the variant does not fit, is left out. What each part is comes from the schematic, even when the board is behind it. `problems` lists what does not agree, each with its `kind`, `severity`, `parts`, `details` and `fix`: a part deleted from the schematic (not_in_schematic), a value that is not the part number's (value_part_number) or an alternate with another footprint (alternate_footprint) is an error, counted in `errors`, and stops an export until it is fixed or asked for with `export_anyway: true`; a board that is behind (board_differs) or has a field of its own (only_on_board), a part with no part number (no_part_number) or no supplier's (no_supplier_number) and a line of several part numbers (several_part_numbers) are warnings. `lines` says of each row its `number` in the whole bill (the lines left off counted too), its `parts`, whether it is `fitted`, its `status` (ok, warning, error or not_fitted), the kinds of `problems` it has and the columns the variant `changed`. `export_anyway: false` refuses here too when there are errors. outjob.run, reports.export_xlsx, reports.export_csv and export.pdf.bom write the same table to a file (xlsx, csv, pdf, tsv or html).", edits: false, effect: Reads,
+cmd!(REPORTS_BOM, "reports.bill_of_materials", "Bill of Materials", "The bill of materials of board `board` as a table: `columns` and `rows` (grouped by `group_by`, default Comment, Footprint and MPN, unless `group` is false), for `variant` (default the active variant; \"\" for the base design) with its `not_fitted` parts (left off by the variant or a DNP parameter) listed apart, with `warnings` such as parts that have no MPN, `problems` and `available` (every column name you can ask for: the standard ones, then each parameter name the parts carry). `columns` picks and orders the columns; `sort` orders the rows (column names, each optionally followed by asc or desc, such as Quantity desc; default by designator); `include_not_fitted` also lists the parts left off, marked in a Fitted column; the default set is Designator, Comment, Description, Footprint, Quantity, Manufacturer, MPN, Supplier, Supplier PN. A part whose DNP parameter is yes, or that the variant does not fit, is left out, and so is one the variant marks not in the bill of materials (`project.variant.set_flags`). What each part is comes from the schematic, even when the board is behind it. A Mechanical part that is not on the board is still a line, from its schematic parameters. `problems` lists what does not agree, each with its `kind`, `severity`, `parts`, `details` and `fix`: a part deleted from the schematic (not_in_schematic), a value that is not the part number's (value_part_number) or an alternate with another footprint (alternate_footprint) is an error, counted in `errors`, and stops an export until it is fixed or asked for with `export_anyway: true`; a board that is behind (board_differs) or has a field of its own (only_on_board), a part with no part number (no_part_number) or no supplier's (no_supplier_number) and a line of several part numbers (several_part_numbers) are warnings. `lines` says of each row its `number` in the whole bill (the lines left off counted too), its `parts`, whether it is `fitted`, its `status` (ok, warning, error or not_fitted), the kinds of `problems` it has and the columns the variant `changed`. `export_anyway: false` refuses here too when there are errors. outjob.run, reports.export_xlsx, reports.export_csv and export.pdf.bom write the same table to a file (xlsx, csv, pdf, tsv or html).", edits: false, effect: Reads,
     example: json!({"board": 0, "group": true, "group_by": ["Comment", "Footprint", "MPN"], "columns": ["Designator", "Comment", "Description", "Footprint", "Quantity", "Manufacturer", "MPN", "Supplier", "Supplier PN"]}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -522,7 +540,7 @@ cmd!(REPORTS_BOM, "reports.bill_of_materials", "Bill of Materials", "The bill of
         Ok(json!({"columns": columns, "rows": rows, "lines": lines, "warnings": warnings, "problems": problems, "errors": errors, "variant": variant, "not_fitted": bill.not_fitted(), "available": available}))
     });
 
-cmd!(REPORTS_PICK_PLACE, "reports.pick_place", "Pick and Place", "The pick-and-place (centroid) table of board `board`: each fitted component's designator, value, package, centre X and Y in `units` (mm or mil; the middle of the part's pad centres, as Altium writes it), rotation and side, as `columns` and `rows`, for `variant` (default the active variant; \"\" for the base design), with the same `problems`, `errors` and `export_anyway` as reports.bill_of_materials. Positions are from the board's user origin, as the Gerbers are; `absolute: true` measures from the board's absolute zero.", edits: false, effect: Reads,
+cmd!(REPORTS_PICK_PLACE, "reports.pick_place", "Pick and Place", "The pick-and-place (centroid) table of board `board`: each fitted component's designator, value, package, centre X and Y in `units` (mm or mil; the middle of the part's pad centres, as Altium writes it), rotation and side, as `columns` and `rows`, for `variant` (default the active variant; \"\" for the base design), leaving out parts the variant does not fit or marks not in the position files (`project.variant.set_flags`), with the same `problems`, `errors` and `export_anyway` as reports.bill_of_materials. Positions are from the board's user origin, as the Gerbers are; `absolute: true` measures from the board's absolute zero.", edits: false, effect: Reads,
     example: json!({"board": 0, "units": "mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -574,6 +592,52 @@ mod tests {
         assert!(e.contains("vias"), "{e}");
         let r = s.run("edit.find_similar", json!({"item": first, "same": ["kind"], "select": false})).unwrap();
         assert_eq!(r["count"], 3, "all three tracks");
+    }
+
+    #[test]
+    fn text_has_no_net_in_items_set() {
+        let mut s = board();
+        let t = s.run("pcb.place.text", json!({"board": 0, "at": [0, 0], "text": "HI"})).unwrap();
+        let item = json!([sel(&t["id"])]);
+        let before = serde_json::to_string(&s.project.boards[0]).unwrap();
+        for command in ["pcb.items.set", "pcb.set_net"] {
+            let e = s.run(command, json!({"items": item, "net": "GND"})).unwrap_err().to_string();
+            assert!(e.contains("text") && e.contains("no net"), "{command}: {e}");
+            assert_eq!(serde_json::to_string(&s.project.boards[0]).unwrap(), before, "{command} changes nothing");
+        }
+        s.run("pcb.items.set", json!({"items": item, "net": null})).unwrap_err();
+        assert!(s.project.boards[0].items.iter().all(|i| i.net.is_none()));
+    }
+
+    #[test]
+    fn find_similar_matches_a_pad_or_text_inside_a_part() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        let r = s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s.run("sch.set_param", json!({"sheet": 0, "id": r["id"], "name": "Value", "value": "10k"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "PCB1"})).unwrap();
+        s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+        let (cid, pad, text) = {
+            let b = &s.project.boards[0];
+            let c = b.components.iter().find(|c| c.designator == "R1").unwrap();
+            let pad = c.footprint.items.iter().find(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Pad(_))).unwrap().id.0;
+            let text = c.footprint.items.iter().find(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Text(_))).map(|i| i.id.0);
+            (c.id.0, pad, text)
+        };
+        let item = json!({"in": "part", "board": 0, "id": cid, "item": pad});
+        let f = s.run("edit.find_similar", json!({"item": item, "same": ["kind"], "select": false})).unwrap();
+        assert!(f["count"].as_u64().unwrap() >= 1, "{f}");
+        assert_eq!(f["props"]["kind"], "Pad", "{f}");
+        s.run("edit.select", json!({"items": [item]})).unwrap();
+        let f = s.run("edit.find_similar", json!({"same": ["kind"], "select": false})).unwrap();
+        assert!(f["count"].as_u64().unwrap() >= 1, "{f}");
+        assert_eq!(f["props"]["kind"], "Pad", "{f}");
+        if let Some(text) = text {
+            let item = json!({"in": "part", "board": 0, "id": cid, "item": text});
+            let f = s.run("edit.find_similar", json!({"item": item, "same": ["kind"], "select": false})).unwrap();
+            assert!(f["count"].as_u64().unwrap() >= 1, "{f}");
+            assert_eq!(f["props"]["kind"], "Text", "{f}");
+        }
     }
 
     #[test]

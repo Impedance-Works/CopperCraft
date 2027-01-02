@@ -28,8 +28,7 @@ fn assert_original_link(s: &coppercraft_engine::Session, from: &std::path::Path)
 
 #[test]
 fn a_new_export_carries_impedance_profiles_to_a_reimport() {
-    let root = std::env::temp_dir().join(format!("coppercraft-kicad-sidecar-export-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = temp_dir("sidecar-export");
     let out = root.join("kicad");
     let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
@@ -50,13 +49,11 @@ fn a_new_export_carries_impedance_profiles_to_a_reimport() {
     let mut back = coppercraft_engine::session();
     let imported = back.run("project.import_kicad", json!({"path": out.join("Demo.kicad_pro")})).unwrap();
     assert_eq!(back.project.boards[0].impedance, wanted, "reimport lost the impedance profiles: {imported}");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn re_export_merges_profiles_and_keeps_unknown_entries_and_unmatched_ids() {
-    let root = std::env::temp_dir().join(format!("coppercraft-kicad-sidecar-repeat-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = temp_dir("sidecar-repeat");
     let out = root.join("kicad");
     let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
@@ -92,13 +89,11 @@ fn re_export_merges_profiles_and_keeps_unknown_entries_and_unmatched_ids() {
     let imported = back.run("project.import_kicad", json!({"path": out.join("Demo.kicad_pro")})).unwrap();
     assert_eq!(back.project.boards[0].impedance, wanted, "reimport lost the updated profiles: {imported}");
     assert!(imported["warnings"].to_string().contains("matches nothing"), "the unmatched ids were not reported: {imported}");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn re_export_removes_the_sidecar_when_profiles_are_emptied_and_nothing_else_is_in_it() {
-    let root = std::env::temp_dir().join(format!("coppercraft-kicad-sidecar-clear-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = temp_dir("sidecar-clear");
     let out = root.join("kicad");
     let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
@@ -125,13 +120,11 @@ fn re_export_removes_the_sidecar_when_profiles_are_emptied_and_nothing_else_is_i
     let mut back = coppercraft_engine::session();
     let imported = back.run("project.import_kicad", json!({"path": out.join("Demo.kicad_pro")})).unwrap();
     assert!(back.project.boards[0].impedance.is_empty(), "cleared profiles came back on reimport: {imported}");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn preview_keeps_a_sidecar_with_unknown_entries_and_names_the_one_it_would_remove() {
-    let root = std::env::temp_dir().join(format!("coppercraft-kicad-sidecar-preview-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = temp_dir("sidecar-preview");
     let out = root.join("kicad");
     let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
@@ -159,13 +152,11 @@ fn preview_keeps_a_sidecar_with_unknown_entries_and_names_the_one_it_would_remov
     assert!(set.is_file(), "the preview removed the sidecar");
     assert!(!gone_preview["list"].as_array().unwrap().iter().any(|f| f["name"] == "Demo.ccset"), "the preview manifest lists a sidecar that would be taken away: {gone_preview}");
     assert_eq!(std::fs::read_to_string(&notes).unwrap(), "keep me", "the preview touched an unrelated file");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn re_export_keeps_unknown_entries_when_profiles_are_emptied() {
-    let root = std::env::temp_dir().join(format!("coppercraft-kicad-sidecar-clear-unknown-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = temp_dir("sidecar-clear-unknown");
     let out = root.join("kicad");
     let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
@@ -189,13 +180,11 @@ fn re_export_keeps_unknown_entries_when_profiles_are_emptied() {
     let imported = back.run("project.import_kicad", json!({"path": out.join("Demo.kicad_pro")})).unwrap();
     assert!(back.project.boards[0].impedance.is_empty(), "cleared profiles came back on reimport: {imported}");
     assert!(imported["warnings"].to_string().contains("matches nothing"), "the unmatched id was not reported: {imported}");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn re_export_keeps_design_block_table_and_unknown_sidecar_bytes_through_preview() {
-    let root = std::env::temp_dir().join(format!("coppercraft-kicad-sidecar-table-preview-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = temp_dir("sidecar-table-preview");
     let out = root.join("kicad");
     let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
@@ -232,13 +221,11 @@ fn re_export_keeps_design_block_table_and_unknown_sidecar_bytes_through_preview(
     let mut back = coppercraft_engine::session();
     let imported = back.run("project.import_kicad", json!({"path": out.join("Demo.kicad_pro")})).unwrap();
     assert!(imported["warnings"].to_string().contains("matches nothing"), "the unknown sidecar entry was not read back: {imported}");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn export_warns_about_an_unsaved_rule_and_keeps_the_invalid_and_unknown_settings() {
-    let root = std::env::temp_dir().join(format!("coppercraft-kicad-sidecar-unsaved-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = temp_dir("sidecar-unsaved");
     let out = root.join("kicad");
     std::fs::create_dir_all(&out).unwrap();
     let set = out.join("Demo.ccset");
@@ -275,13 +262,11 @@ fn export_warns_about_an_unsaved_rule_and_keeps_the_invalid_and_unknown_settings
     assert_eq!(kept.get("gone-uuid", "Demo.kicad_pcb", "mystery"), Some(&json!({"keep": true})));
     let sidecar = made["list"].as_array().unwrap().iter().find(|f| f["name"] == "Demo.ccset").unwrap_or_else(|| panic!("the kept sidecar is missing from the export manifest: {made}"));
     assert_eq!(sidecar["replaces"], json!(true), "{made}");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn a_setting_named_not_saved_is_not_reported_as_a_failure() {
-    let root = std::env::temp_dir().join(format!("coppercraft-kicad-sidecar-not-saved-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = temp_dir("sidecar-not-saved");
     let out = root.join("kicad");
     let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
@@ -294,13 +279,11 @@ fn a_setting_named_not_saved_is_not_reported_as_a_failure() {
     let sidecar = Extra::read(&out.join("Demo.ccset")).unwrap();
     assert!(sidecar.get("board", "Demo.kicad_pcb", "impedance").is_some(), "the profile was not saved in the sidecar");
     assert!(sidecar.get("board", "Demo.kicad_pcb", "rules").is_some(), "the rule was not saved in the sidecar");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn sidecar_warnings_name_each_board_once_and_match_between_preview_and_write() {
-    let root = std::env::temp_dir().join(format!("coppercraft-kicad-sidecar-boards-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = temp_dir("sidecar-boards");
     let out = root.join("kicad");
     std::fs::create_dir_all(&out).unwrap();
     let old = json!([{"at": 0, "rule": ["bad"], "future": {"keep": true}}]);
@@ -326,13 +309,11 @@ fn sidecar_warnings_name_each_board_once_and_match_between_preview_and_write() {
     assert!(said.iter().any(|w| w.contains("Demo_Second.kicad_pcb") && w.contains("TallB")), "{said:?}");
     let made = s.run("export.kicad", json!({"dir": &out, "name": "Demo"})).unwrap();
     assert_eq!(unsaved(&made), said, "preview and write warnings differ: {made}");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn offline_export_does_not_read_the_source_and_keeps_an_unused_rule_dormant() {
-    let root = std::env::temp_dir().join(format!("coppercraft-kicad-sidecar-offline-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = temp_dir("sidecar-offline");
     let out = root.join("kicad");
     std::fs::create_dir_all(&out).unwrap();
     let mut s = coppercraft_engine::session();
@@ -365,13 +346,11 @@ fn offline_export_does_not_read_the_source_and_keeps_an_unused_rule_dormant() {
     let imported = back.run("project.import_kicad", json!({"path": out.join("Demo.kicad_pro")})).unwrap();
     assert!(imported["warnings"].to_string().contains("dormant"), "{imported}");
     assert!(back.project.boards[0].rules.iter().all(|r| r.name() != "Tall"), "the dormant sidecar rule became active: {imported}");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn export_keeps_an_unsupported_sidecar_verbatim_and_warns() {
-    let root = std::env::temp_dir().join(format!("coppercraft-kicad-sidecar-unsupported-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = temp_dir("sidecar-unsupported");
     let out = root.join("kicad");
     std::fs::create_dir_all(&out).unwrap();
     let set = out.join("Demo.ccset");
@@ -387,14 +366,12 @@ fn export_keeps_an_unsupported_sidecar_verbatim_and_warns() {
     assert!(out.join("Demo.kicad_pro").is_file(), "the export stopped at the unsupported sidecar: {r}");
     let sidecar = r["list"].as_array().unwrap().iter().find(|f| f["name"] == "Demo.ccset").unwrap_or_else(|| panic!("the kept sidecar is missing from the manifest: {r}"));
     assert_eq!(sidecar["replaces"], json!(true), "{r}");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[cfg(unix)]
 #[test]
 fn export_refuses_a_linked_sidecar_before_writing_anything() {
-    let root = std::env::temp_dir().join(format!("coppercraft-kicad-sidecar-linked-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = temp_dir("sidecar-linked");
     let out = root.join("kicad");
     std::fs::create_dir_all(&out).unwrap();
     let there = root.join("elsewhere.ccset");
@@ -411,13 +388,11 @@ fn export_refuses_a_linked_sidecar_before_writing_anything() {
     assert_eq!(std::fs::canonicalize(out.join("Demo.ccset")).unwrap(), std::fs::canonicalize(&there).unwrap(), "the linked sidecar no longer points at its target");
     let names: Vec<String> = std::fs::read_dir(&out).unwrap().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect();
     assert_eq!(names, vec!["Demo.ccset".to_string()], "the export wrote files before refusing the sidecar: {names:?}");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn write_project_refuses_a_linked_sidecar_and_keeps_an_unsupported_one_verbatim() {
-    let root = std::env::temp_dir().join(format!("coppercraft-kicad-sidecar-direct-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = temp_dir("sidecar-direct");
     let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
 
@@ -446,13 +421,11 @@ fn write_project_refuses_a_linked_sidecar_and_keeps_an_unsupported_one_verbatim(
         let names: Vec<String> = std::fs::read_dir(&linked_dir).unwrap().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect();
         assert_eq!(names, vec!["Demo.ccset".to_string()], "write_project wrote files before refusing the sidecar: {names:?}");
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn export_keeps_malformed_header_only_and_formatted_sidecars_verbatim() {
-    let root = std::env::temp_dir().join(format!("coppercraft-kicad-sidecar-verbatim-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = temp_dir("sidecar-verbatim");
     let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
     s.run("pcb.impedance.profile", json!({"board": 0, "name": "50R", "target": 50})).unwrap();
@@ -493,13 +466,11 @@ fn export_keeps_malformed_header_only_and_formatted_sidecars_verbatim() {
     let r = plain.run("export.kicad", json!({"dir": &formatted_dir, "name": "Demo"})).unwrap();
     assert_eq!(std::fs::read_to_string(formatted_dir.join("Demo.ccset")).unwrap(), formatted, "an unchanged formatted sidecar changed: {r}");
     assert!(r["warnings"].as_array().unwrap().is_empty(), "{r}");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn export_keeps_an_invalid_utf8_sidecar_byte_for_byte() {
-    let root = std::env::temp_dir().join(format!("coppercraft-kicad-sidecar-invalid-utf8-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = temp_dir("sidecar-invalid-utf8");
     let out = root.join("kicad");
     std::fs::create_dir_all(&out).unwrap();
     let set = out.join("Demo.ccset");
@@ -512,7 +483,6 @@ fn export_keeps_an_invalid_utf8_sidecar_byte_for_byte() {
     let warnings = r["warnings"].to_string();
     assert!(warnings.contains("Demo.ccset") && warnings.contains("not text") && warnings.contains("kept verbatim") && warnings.contains("cannot be merged"), "{r}");
     assert_eq!(std::fs::read(&set).unwrap(), bad, "the invalid UTF-8 sidecar changed");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -599,5 +569,4 @@ fn native_kicad_refill_keeps_settings_and_edits() {
     }).unwrap_or_else(|| panic!("the reopened board has no free text"));
     assert_eq!(moved, (x + 1_000_000, wording), "reopen lost the third edit");
     assert_eq!(ground_fill(&board), fill_after, "reopen gave a board without KiCad's refill");
-    let _ = std::fs::remove_dir_all(&root);
 }

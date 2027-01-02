@@ -115,6 +115,26 @@ fn rival(board: &Board, i: usize, o: usize) -> bool {
     i != o && (net(i).is_none() || net(i) != net(o))
 }
 
+/// Whether `q` is in what the ring `ring` fills by non-zero winding, or within `tol` of its edge.
+/// Unlike the even-odd test, a self-crossing outline fills where it winds round twice.
+fn near_fill(ring: &[Point], q: Point, tol: Coord) -> bool {
+    let n = ring.len();
+    let mut wind = 0i32;
+    for i in 0..n {
+        let (a, b) = (ring[i], ring[(i + 1) % n]);
+        if coppercraft_geom::distance_to_segment(q, a, b) <= tol as f64 {
+            return true;
+        }
+        let side = (b.x - a.x) as i128 * (q.y - a.y) as i128 - (b.y - a.y) as i128 * (q.x - a.x) as i128;
+        if a.y <= q.y && b.y > q.y && side > 0 {
+            wind += 1;
+        } else if a.y > q.y && b.y <= q.y && side < 0 {
+            wind -= 1;
+        }
+    }
+    wind != 0
+}
+
 /// The pours of `all` of other nets that each one lies wholly inside, on its layer, by their drawn
 /// outlines: a repour never changes it. A pour of its own net takes nothing from it, and filled
 /// before that one it could have no copper to join. Two of no net do block each other. Of two with one outline neither is inside the other. Internal planes
@@ -123,14 +143,19 @@ fn around(board: &Board, all: &[usize]) -> BTreeMap<usize, Vec<usize>> {
     let shape = |o: &[Point]| geo::union(&geo::polygon(&[o.to_vec()]));
     let mut out: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for pours in drawn(board, all).values() {
-        for (i, inner, small) in pours {
-            for (o, outer, _) in pours.iter().filter(|(o, _, b)| rival(board, *i, *o) && b.has(small.lo) && b.has(small.hi)) {
-                // A corner outside says no at once, before any cutting.
-                if !inner.iter().all(|q| coppercraft_model::outline::near(outer, *q, 20_000)) {
+        let shapes: Vec<std::cell::OnceCell<Shapes>> = pours.iter().map(|_| std::cell::OnceCell::new()).collect();
+        for (ii, (i, inner, small)) in pours.iter().enumerate() {
+            for (oo, (o, outer, bounds)) in pours.iter().enumerate() {
+                if !rival(board, *i, *o) || !bounds.has(small.lo) || !bounds.has(small.hi) {
                     continue;
                 }
-                let (a, b) = (shape(inner), shape(outer));
-                if !nothing(&a) && nothing(&op(&a, &b, OverlayRule::Difference)) && !nothing(&op(&b, &a, OverlayRule::Difference)) {
+                // A corner outside says no at once, before any cutting.
+                if !inner.iter().all(|q| near_fill(outer, *q, 20_000)) {
+                    continue;
+                }
+                let a = shapes[ii].get_or_init(|| shape(inner));
+                let b = shapes[oo].get_or_init(|| shape(outer));
+                if !nothing(a) && nothing(&op(a, b, OverlayRule::Difference)) && !nothing(&op(b, a, OverlayRule::Difference)) {
                     out.entry(*i).or_default().push(*o);
                 }
             }
@@ -173,7 +198,7 @@ pub fn blocked(board: &Board) -> Vec<Blocked> {
         // One poured and still empty takes no copper from anyone.
         let above: Vec<&Area> = all[..i].iter().filter(|b| b.layer == a.layer && b.bounds.meets(&a.bounds) && !(b.pour.poured != 0 && b.pour.fill.is_empty() && current(b))).collect();
         // A corner none of them reaches says no at once, before any cutting.
-        if !a.pour.outline.iter().all(|q| above.iter().any(|b| coppercraft_model::outline::near(&b.pour.outline, *q, 20_000))) {
+        if !a.pour.outline.iter().all(|q| above.iter().any(|b| near_fill(&b.pour.outline, *q, 20_000))) {
             return None;
         }
         let by = covering(a, &above)?;
@@ -361,7 +386,8 @@ pub fn touched(board: &mut Board, id: Id, was: &[Point]) {
 }
 
 /// Put the new pour `id` in the order: above every other pour, or, when it encloses pours of
-/// other nets, just below those, so it never keeps them from filling.
+/// other nets, just below those, so it never keeps them from filling. One that only meets pours of its own net
+/// goes just below the filled one it joins.
 pub fn place(board: &mut Board, id: Id) {
     let all = areas(board, numbered(board));
     let Some(new) = all.iter().find(|a| a.id == id) else { return };
@@ -373,6 +399,13 @@ pub fn place(board: &mut Board, id: Id) {
         if new.holds(q) {
             after = Some(q.id);
         }
+    }
+    // Beside a filled pour of its net it fills after that one, which is then copper of its net to
+    // join. Not where a pour of another net is in the way: their order decides who gives way.
+    let clear = || !all.iter().any(|q| q.layer == new.layer && !q.joins(new) && q.id != id && q.bounds.meets(&new.bounds));
+    if after.is_none() && new.net.is_some() && clear() {
+        let drawn = [Polygon::new(new.pour.outline.clone())];
+        after = all.iter().rev().find(|q| q.id != id && q.layer == new.layer && q.joins(new) && q.bounds.meets(&new.bounds) && joined::fills_join(&drawn, &q.pour.fill)).map(|q| q.id);
     }
     let ids: Vec<Id> = numbered(board).into_iter().map(|i| board.items[i].id).filter(|i| *i != id).collect();
     let was = numbers(board);

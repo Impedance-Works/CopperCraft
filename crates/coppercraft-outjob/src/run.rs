@@ -33,17 +33,37 @@ impl Report {
     }
 }
 
-/// The date as `DD/MM/YY` and the time as `HH:MM` (UTC), the way Altium's file headers write them.
+/// The date as `DD/MM/YY` and the time as `HH:MM` of Unix time `secs` at UTC offset `offset`
+/// seconds, the way Altium's file headers write them.
+pub(crate) fn parts_at(secs: u64, offset: i64) -> (String, String) {
+    let local = secs as i64 + offset;
+    let d = coppercraft_model::date::date_of(local);
+    let day = local.rem_euclid(86400);
+    (format!("{}/{}/{}", &d[8..10], &d[5..7], &d[2..4]), format!("{:02}:{:02}", day / 3600, day % 3600 / 60))
+}
+
+/// The date as `DD/MM/YY` and the time as `HH:MM` on the user's clock, as Altium's file headers
+/// write them.
 pub(crate) fn now_parts() -> (String, String) {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let d = today();
-    (format!("{}/{}/{}", &d[8..10], &d[5..7], &d[2..4]), format!("{:02}:{:02}", secs % 86400 / 3600, secs % 3600 / 60))
+    parts_at(secs, coppercraft_model::date::local_offset(secs as i64))
+}
+
+/// The revision every output header and drawing shows: the project's `Revision` parameter
+/// (the engine sets it from version control), or "-" when there is none.
+pub(crate) fn revision(project: &Project) -> String {
+    coppercraft_model::param(&project.params, "Revision").filter(|r| !r.is_empty()).unwrap_or("-").to_string()
 }
 
 pub use coppercraft_model::date::{date_from_epoch_days, today};
 
 fn clean(s: &str) -> String {
     s.chars().map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect()
+}
+
+/// Fill a name template's `{project}`, `{board}`, `{variant}` and `{date}` with the names, cleaned for a file name.
+pub fn expand(template: &str, project: &str, board: &str, variant: &str, date: &str) -> String {
+    template.replace("{project}", &clean(project)).replace("{board}", &clean(board)).replace("{variant}", &clean(variant)).replace("{date}", date)
 }
 
 struct Ctx<'a> {
@@ -62,13 +82,13 @@ struct Ctx<'a> {
 
 impl Ctx<'_> {
     fn expand(&self, t: &str) -> String {
-        t.replace("{project}", &clean(self.project)).replace("{board}", &clean(self.board)).replace("{variant}", &clean(self.variant)).replace("{date}", &self.date)
+        crate::expand(t, self.project, self.board, self.variant, &self.date)
     }
 }
 
 /// What tells one board's (or panel's) output folders from another's: its name, when the project has
 /// more than one, and its number too if another board has that name.
-fn board_suffix(project: &Project, index: usize) -> Option<String> {
+pub fn board_suffix(project: &Project, index: usize) -> Option<String> {
     if project.boards.len() < 2 {
         return None;
     }
@@ -83,9 +103,8 @@ fn safe_rel(s: &str) -> PathBuf {
 }
 
 fn file_name(template: &str, default: &str, ctx: &Ctx) -> String {
-    let t = if template.is_empty() { default } else { template };
-    let f = ctx.expand(t);
-    safe_rel(&f).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| default.to_string())
+    let f = ctx.expand(if template.is_empty() { default } else { template });
+    safe_rel(&f).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| ctx.expand(default))
 }
 
 fn options(s: &GerberSettings) -> Options {
@@ -96,9 +115,9 @@ fn options(s: &GerberSettings) -> Options {
 type DrawnBoard = (usize, GerberSettings, Rc<Vec<Plot>>);
 
 /// The Gerber and drill files of a run, each board drawn once for all outputs with the same
-/// settings, and the open nets of each board, looked for once.
+/// settings, and the fab warnings of each board, looked for once.
 #[derive(Default)]
-struct Drawn(RefCell<Vec<DrawnBoard>>, RefCell<std::collections::BTreeMap<usize, Option<String>>>);
+struct Drawn(RefCell<Vec<DrawnBoard>>, RefCell<std::collections::BTreeMap<usize, Vec<String>>>);
 
 impl Drawn {
     fn of(&self, board: &Board, bi: usize, s: &GerberSettings) -> Rc<Vec<Plot>> {
@@ -188,8 +207,9 @@ impl Drop for Spool {
     }
 }
 
-/// Says which nets of a board are still open, if any: found by the caller, as `Made` is.
-pub type OpenNets<'a> = dyn Fn(&Board) -> Option<String> + 'a;
+/// The warnings a board's fab files carry: its short circuits and open nets, found by the caller,
+/// as `Made` is.
+pub type OpenNets<'a> = dyn Fn(&Board) -> Vec<String> + 'a;
 
 fn generate(out: &Output, project: &Project, board_index: Option<usize>, variant: Option<&str>, ctx: &Ctx, warnings: &mut Vec<String>, made: &Made) -> Result<Vec<(String, Content)>> {
     let bi = board_index.unwrap_or(0);
@@ -229,9 +249,7 @@ fn generate(out: &Output, project: &Project, board_index: Option<usize>, variant
             let mut files: Vec<String> = ctx.drawn.written(board, bi, &ctx.beside, &own).into_iter().map(|p| p.name).collect();
             let jobs: Vec<&str> = ctx.beside.iter().filter_map(|(_, k)| if let Kind::GerberJob(g) = k { Some(g.stem.as_str()) } else { None }).collect();
             files.extend(if ctx.beside.is_empty() { vec![s.stem.as_str()] } else { jobs }.into_iter().map(|stem| coppercraft_gerber::job(board, stem, &[]).0));
-            let all = ctx.drawn.of(board, bi, &own);
-            let drills: Vec<&Plot> = all.iter().filter(|p| p.name.ends_with(".drl")).collect();
-            vec![(file_name(&s.file, "readme.txt", ctx), crate::fabnotes::readme(board, &drills, &files).into_bytes())]
+            vec![(file_name(&s.file, "readme.txt", ctx), crate::fabnotes::readme(board, &files).into_bytes())]
         }
         Kind::SchematicPdf(_) if project.sheets.is_empty() => {
             warnings.push("no schematic sheets, so no schematic PDF (add sheets with sch.sheet.add, or turn this output off)".into());
@@ -339,17 +357,19 @@ pub fn not_held(job: &OutJob, project: &Project, board_index: usize, only: Optio
     out
 }
 
-/// A container's folder, or zip without its extension, told apart by board where its name does not.
-fn folder_of(c: &Container, ctx: &Ctx, board: Option<String>) -> PathBuf {
-    let mut rel = safe_rel(&ctx.expand(&c.folder));
-    if !c.folder.contains("{board}") && let Some(board) = board {
+/// A container's folder, or zip without its extension, relative to the output root: its template filled in,
+/// kept under the root, and told apart by `suffix`, which stands for `{board}` where the template
+/// names it, so two boards of one name never share a folder.
+pub fn container_folder(folder: &str, project: &str, board: &str, variant: &str, date: &str, suffix: Option<&str>) -> PathBuf {
+    let mut rel = safe_rel(&expand(folder, project, suffix.unwrap_or(board), variant, date));
+    if !folder.contains("{board}") && let Some(suffix) = suffix {
         match rel.file_name() {
             Some(last) => {
                 let mut name = last.to_os_string();
-                name.push(format!("-{board}"));
+                name.push(format!("-{suffix}"));
                 rel.set_file_name(name);
             }
-            None => rel.push(board),
+            None => rel.push(suffix),
         }
     }
     rel
@@ -427,10 +447,10 @@ fn write_container(c: &Container, folder: &Path, generated: Vec<Generated>) -> R
 
 /// Run the job's enabled outputs for one board. `only` limits the run to the container or
 /// output of that name. An enabled output that is not implemented yet fails with
-/// [`Error::Soon`] before anything is written for it. No check reports are made and open nets are
-/// not looked for: commands use [`run_with`].
+/// [`Error::Soon`] before anything is written for it. No check reports are made and fab warnings
+/// are not looked for: commands use [`run_with`].
 pub fn run(job: &OutJob, project: &Project, board_index: usize, out_root: &Path, only: Option<&str>) -> Result<Report> {
-    run_with(job, project, board_index, out_root, only, &|_, _| None, &|_| None)
+    run_with(job, project, board_index, out_root, only, &|_, _| None, &|_| Vec::new())
 }
 
 /// Refuse a variant that is gone, which is never built as the base design.
@@ -439,8 +459,14 @@ pub fn variants_exist(job: &OutJob, project: &Project, only: Option<&str>) -> Re
     job.variant.as_deref().into_iter().chain(named).try_for_each(|v| crate::rows::variant_named(project, Some(v)).map(drop))
 }
 
-/// [`run`], with `made` making the check reports and `open` finding the nets the fab outputs warn of.
+/// [`run`], with `made` making the check reports and `open` finding what the fab outputs warn of.
 pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &Path, only: Option<&str>, made: &Made, open: &OpenNets) -> Result<Report> {
+    if let Some(want) = only {
+        let names: Vec<&str> = job.containers.iter().flat_map(|c| std::iter::once(c.name.as_str()).chain(c.outputs.iter().map(|o| o.name.as_str()))).collect();
+        if !names.iter().any(|n| n.eq_ignore_ascii_case(want)) {
+            return Err(Error::NoOutput(want.into(), if names.is_empty() { "the job has no containers or outputs".into() } else { format!("use one of {}", names.join(", ")) }));
+        }
+    }
     variants_exist(job, project, only)?;
     // A project with no board yet still makes its schematic outputs (BOM, netlist, PDF, ERC) on a
     // blank board.
@@ -482,15 +508,17 @@ pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &
     let active = project.active_variant().map(|v| v.name.as_str());
     let variant = job.builds(None, active);
     let drawn = Drawn::default();
-    let ctx = Ctx { project: &project.name, board: &board.name, variant: variant.unwrap_or(""), date: today(), drawn: &drawn, beside: vec![], open, spool_in: Path::new("") };
+    let suffix = board_suffix(whole, board_index);
+    let ctx = Ctx { project: &project.name, board: suffix.as_deref().unwrap_or(&board.name), variant: variant.unwrap_or(""), date: today(), drawn: &drawn, beside: vec![], open, spool_in: Path::new("") };
     let mut report = Report::default();
+    let mut ready = vec![];
     let (mut number, total) = (0usize.., job.containers.iter().flat_map(|c| c.outputs.iter().filter(move |o| selected(c, o, only))).count());
     for c in &job.containers {
         let chosen: Vec<&Output> = c.outputs.iter().filter(|o| selected(c, o, only)).collect();
         if chosen.is_empty() {
             continue;
         }
-        let folder = out_root.join(folder_of(c, &ctx, board_suffix(whole, board_index)));
+        let folder = out_root.join(container_folder(&c.folder, ctx.project, ctx.board, ctx.variant, &ctx.date, suffix.as_deref()));
         // A zip is written beside the folder it is named after.
         let spool_in = spool_folder(if c.zip { folder.parent().unwrap_or(&folder) } else { &folder });
         let mut generated: Vec<Generated> = vec![];
@@ -519,6 +547,10 @@ pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &
             let files = generate(&on_one_origin(o, &from.boards[bi], &origins(&whole_job), &mut warnings), from, (!boardless).then_some(bi), variant, &ctx, &mut warnings, made)?;
             generated.push((o, files, variant, warnings));
         }
+        ready.push((c, folder, generated));
+    }
+    // Make every output before writing any container, so a refusal late in the job writes nothing.
+    for (c, folder, generated) in ready {
         report.outputs.extend(write_container(c, &folder, generated)?);
     }
     Ok(report)
@@ -531,5 +563,75 @@ mod zip_tests {
         let large = |size| format!("{:?}", super::zip_entry(size)).contains("large_file: true");
         assert!(large(0xFF00_0000) && large(u64::from(u32::MAX) + 1) && large(5_700_655_029));
         assert!(!large(0) && !large(0xFEFF_FFFF));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_header_date_and_time_are_local() {
+        assert_eq!(parts_at(1_798_156_800, 9 * 3600), ("25/12/26".to_string(), "09:00".to_string()));
+        assert_eq!(parts_at(1_798_156_800, -12 * 3600), ("24/12/26".to_string(), "12:00".to_string()));
+        assert_eq!(parts_at(1_798_156_800 + 86_399, 9 * 3600), ("26/12/26".to_string(), "08:59".to_string()));
+    }
+
+    #[test]
+    fn an_empty_file_template_falls_back_to_the_expanded_default_name() {
+        let drawn = Drawn::default();
+        let open = |_: &Board| Vec::<String>::new();
+        let ctx = Ctx { project: "Board", board: "Board", variant: "", date: "2026-12-29".into(), drawn: &drawn, beside: vec![], open: &open, spool_in: Path::new("") };
+        assert_eq!(file_name("{variant}", "{project}-BOM.csv", &ctx), "Board-BOM.csv");
+        assert_eq!(file_name("/", "{project}-BOM.csv", &ctx), "Board-BOM.csv");
+        assert_eq!(file_name("out/custom.csv", "{project}-BOM.csv", &ctx), "custom.csv");
+    }
+
+    #[test]
+    fn a_file_template_that_expands_to_nothing_uses_the_expanded_default() {
+        let drawn = Drawn::default();
+        let open = |_: &Board| Vec::<String>::new();
+        let ctx = Ctx { project: "Board", board: "Board", variant: "", date: "2026-12-29".into(), drawn: &drawn, beside: vec![], open: &open, spool_in: Path::new("") };
+        assert_eq!(file_name("{variant}", "{project}-BOM.csv", &ctx), "Board-BOM.csv");
+        assert_eq!(file_name("/", "{project}-BOM.csv", &ctx), "Board-BOM.csv");
+        assert_eq!(file_name("out/custom.csv", "{project}-BOM.csv", &ctx), "custom.csv");
+    }
+
+    #[test]
+    fn a_folder_template_with_board_tells_boards_of_the_same_name_apart() {
+        let mut p = crate::tests::led_project();
+        p.boards[0].name = "Main".into();
+        let mut second = (*p.boards[0]).clone();
+        second.name = "Main".into();
+        p.boards.push(second.into());
+        let mut job = OutJob::new("t");
+        job.containers.push(Container { name: "Docs".into(), folder: "Fab/{board}".into(), zip: false, outputs: vec![Output::new("N", Kind::Netlist(Default::default()))], extra: Default::default() });
+        let root = crate::tests::scratch("dupboards");
+        let first = run(&job, &p, 0, &root, None).unwrap().outputs[0].path.clone();
+        let other = run(&job, &p, 1, &root, None).unwrap().outputs[0].path.clone();
+        assert_eq!(first, root.join("Fab/Main1"));
+        assert_eq!(other, root.join("Fab/Main2"));
+        // The editor shows a container's folder with the same function.
+        assert_eq!(container_folder("Fab/{board}", "P", "Main", "", "", board_suffix(&p, 1).as_deref()), PathBuf::from("Fab/Main2"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_board_template_keeps_boards_of_the_same_name_apart() {
+        let mut s = coppercraft_engine::session();
+        s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
+        let p = s.project;
+        let mut job = OutJob::new("t");
+        job.containers.push(Container { name: "Docs".into(), folder: "Fab/{board}".into(), zip: false, outputs: vec![Output::new("N", Kind::Netlist(Default::default()))], extra: Default::default() });
+        let root = std::env::temp_dir().join(format!("coppercraft-outjob-dupboards-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let first = run(&job, &p, 0, &root, None).unwrap().outputs[0].path.clone();
+        let other = run(&job, &p, 1, &root, None).unwrap().outputs[0].path.clone();
+        assert_eq!(first, root.join("Fab/Main1"));
+        assert_eq!(other, root.join("Fab/Main2"));
+        assert_eq!(container_folder("Fab/{board}", "P", "Main", "", "", board_suffix(&p, 1).as_deref()), PathBuf::from("Fab/Main2"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

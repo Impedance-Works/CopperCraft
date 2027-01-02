@@ -11,42 +11,13 @@ use i_overlay::i_float::int::point::IntPoint;
 use crate::cross;
 use std::borrow::Cow;
 
-pub type Ip = IntPoint<i64>;
-pub type Contour = Vec<Ip>;
-pub type Shape = Vec<Contour>;
-pub type Shapes = Vec<Shape>;
+pub use coppercraft_shapes::overlay::{Contour, Ip, Shape, Shapes, ip, ipf, ring, signed_area};
 
 /// Extra nanometres added to every radius, to absorb rounding to the integer grid.
 pub const ROUND: f64 = 2.0;
 
-pub fn ip(p: Point) -> Ip {
-    IntPoint::new(p.x, p.y)
-}
-
-pub fn ipf(x: f64, y: f64) -> Ip {
-    IntPoint::new(x.round() as i64, y.round() as i64)
-}
-
 pub fn point(p: Ip) -> Point {
     pt(p.x, p.y)
-}
-
-pub fn signed_area(c: &[Ip]) -> f64 {
-    let mut a = 0.0;
-    for i in 0..c.len() {
-        let (p, q) = (c[i], c[(i + 1) % c.len()]);
-        a += p.x as f64 * q.y as f64 - q.x as f64 * p.y as f64;
-    }
-    a / 2.0
-}
-
-/// A ring as a contour wound counter-clockwise (`ccw`) or clockwise.
-pub fn ring(pts: &[Point], ccw: bool) -> Contour {
-    let mut c: Contour = pts.iter().map(|p| ip(*p)).collect();
-    if (signed_area(&c) > 0.0) != ccw {
-        c.reverse();
-    }
-    c
 }
 
 /// Rings of a polygon with holes: outline counter-clockwise, holes clockwise.
@@ -343,20 +314,12 @@ pub fn overlaps(a: &Shape, b: &Shapes) -> bool {
 /// Morphological opening by a disc of radius `r`: drops necks and slivers narrower than `2r`.
 /// The result never leaves `f`.
 pub fn open(f: &Shapes, r: f64, tol: f64) -> Shapes {
-    open_in(f, r, tol, None)
-}
-
-/// [`open`], of which only the part in the box `within` is wanted.
-pub fn open_in(f: &Shapes, r: f64, tol: f64, within: Option<&Bounds>) -> Shapes {
     if f.is_empty() {
         return vec![];
     }
-    // Winding round what is outside the box less than once drops it.
-    let outside = within.map(|w| w.around(&w.join(&bounds(f.iter().flatten().flatten())).grow(1000))).unwrap_or_default();
-    let mut limit: Vec<Contour> = f.iter().flatten().cloned().collect();
-    limit.extend(outside.into_iter().map(|mut c| { c.reverse(); c }));
+    let limit: Vec<Contour> = f.iter().flatten().cloned().collect();
     if r <= 0.0 {
-        return if within.is_none() { f.clone() } else { combine(&limit, &[], OverlayRule::Subject, FillRule::Positive) };
+        return f.clone();
     }
     let moved = |s: &Shapes, r: f64, out: bool| s.iter().flatten().map(|c| offset(c, r, tol, out)).collect::<Vec<_>>();
     let eroded = combine(&moved(f, r, false), &[], OverlayRule::Subject, FillRule::Positive);
@@ -466,6 +429,16 @@ impl Pieces {
         }
         let near: Vec<Contour> = self.contours.iter().filter(|(r, ..)| r.meets(&b)).map(|(_, c, _)| c.clone()).collect();
         overlaps(sh, &union(&near))
+    }
+
+    /// Whether `sh` and the contours share any area, or only touch along an edge or at a point.
+    pub fn meets(&self, sh: &Shape) -> bool {
+        let b = bounds(sh.iter().flatten());
+        if self.contours.iter().any(|(_, _, m)| m.is_some_and(|m| b.has(m) && inside(sh, m))) {
+            return true;
+        }
+        let near: Vec<Contour> = self.contours.iter().filter(|(r, ..)| r.meets(&b)).map(|(_, c, _)| c.clone()).collect();
+        !near.is_empty() && sh.intersects(&union(&near))
     }
 }
 
