@@ -16,6 +16,7 @@ mod live_pair;
 mod pair;
 mod pair_ends;
 mod pair_find;
+mod pair_gap;
 mod pair_lead;
 mod pair_map;
 mod pair_path;
@@ -35,6 +36,8 @@ mod tune;
 mod tests;
 #[cfg(test)]
 mod gate_tests;
+#[cfg(test)]
+mod pair_gap_tests;
 #[cfg(test)]
 mod pair_grid_tests;
 #[cfg(test)]
@@ -353,6 +356,8 @@ pub struct InteractiveRoute {
     push_dir: Option<Point>,
     /// Pair rooms a push keeps, for the nets whose partner is being dragged.
     pair_gaps: Vec<PairGap>,
+    /// The pairs of the nets pushed so far.
+    mates: pair_gap::Mates,
 }
 
 /// A board with what routing looks things up in. Making it reads the whole board, which takes a
@@ -462,7 +467,7 @@ impl InteractiveRoute {
             })
         };
         let lead = free_end(&board, ix.world.layers[layer], at).filter(|_| !from_pad && !vias_at.contains_key(&at) && !on_pad());
-        Ok(InteractiveRoute { board, ix, opts, net, width, via, layer, infos, via_info, anchor: at, fixed: vec![], vias: vec![], pair_holes: vec![], moved: Pushed::default(), head, flip: false, lead, points: HashSet::new(), ends, vias_at, push_dir: None, pair_gaps: vec![] })
+        Ok(InteractiveRoute { board, ix, opts, net, width, via, layer, infos, via_info, anchor: at, fixed: vec![], vias: vec![], pair_holes: vec![], moved: Pushed::default(), head, flip: false, lead, points: HashSet::new(), ends, vias_at, push_dir: None, pair_gaps: vec![], mates: Default::default() })
     }
 
     /// The board as it was made ready, for another start.

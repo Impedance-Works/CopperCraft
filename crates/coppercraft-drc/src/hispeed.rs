@@ -167,6 +167,25 @@ impl ObjectInfo for InPair<'_> {
     }
 }
 
+/// Where two straight tracks (from, to and length) run side by side: how far apart their middles are,
+/// and from where to where along the first. None when they are not parallel or not beside each other.
+/// The gap a pair's rule asks for is measured there and nowhere else.
+pub fn side_by_side((a, b, len): (Point, Point, f64), (c, d, other): (Point, Point, f64)) -> Option<(f64, f64, f64)> {
+    if len <= 0.0 || other <= 0.0 {
+        return None;
+    }
+    let (ux, uy) = ((b.x - a.x) as f64 / len, (b.y - a.y) as f64 / len);
+    let (vx, vy) = ((d.x - c.x) as f64 / other, (d.y - c.y) as f64 / other);
+    if (ux * vy - uy * vx).abs() > 0.02 {
+        return None;
+    }
+    let (dx, dy) = ((c.x - a.x) as f64, (c.y - a.y) as f64);
+    let p0 = ux * dx + uy * dy;
+    let p1 = ux * (d.x - a.x) as f64 + uy * (d.y - a.y) as f64;
+    let (lo, hi) = (p0.min(p1).max(0.0), p0.max(p1).min(len));
+    (hi > lo).then(|| ((ux * dy - uy * dx).abs(), lo, hi))
+}
+
 /// One track or arc of a net.
 struct Run {
     id: Id,
@@ -205,26 +224,17 @@ impl Run {
             let half = (self.width + t.width) as f64 / 2.0;
             match (&self.arc, &t.arc) {
                 (None, None) if self.len > 0.0 && t.len > 0.0 => {
-                    let (ux, uy) = ((self.b.x - self.a.x) as f64 / self.len, (self.b.y - self.a.y) as f64 / self.len);
-                    let (vx, vy) = ((t.b.x - t.a.x) as f64 / t.len, (t.b.y - t.a.y) as f64 / t.len);
-                    if (ux * vy - uy * vx).abs() > 0.02 {
-                        continue;
-                    }
-                    let (dx, dy) = ((t.a.x - self.a.x) as f64, (t.a.y - self.a.y) as f64);
-                    let gap = (ux * dy - uy * dx).abs() - half;
+                    let Some((off, lo, hi)) = side_by_side((self.a, self.b, self.len), (t.a, t.b, t.len)) else { continue };
+                    let gap = off - half;
                     if gap > max_gap + SLACK {
                         continue;
                     }
-                    let p0 = ux * dx + uy * dy;
-                    let p1 = ux * (t.b.x - self.a.x) as f64 + uy * (t.b.y - self.a.y) as f64;
-                    let (lo, hi) = (p0.min(p1).max(0.0), p0.max(p1).min(self.len));
-                    if hi > lo {
-                        spans.push((lo, hi));
-                        let m = (lo + hi) / 2.0;
-                        let at = pt(self.a.x + (ux * m).round() as Coord, self.a.y + (uy * m).round() as Coord);
-                        if least.is_none_or(|(g, _, _)| gap < g) {
-                            least = Some((gap, at, t.id));
-                        }
+                    spans.push((lo, hi));
+                    let m = (lo + hi) / 2.0;
+                    let along = |a: Coord, b: Coord| a + ((b - a) as f64 / self.len * m).round() as Coord;
+                    let at = pt(along(self.a.x, self.b.x), along(self.a.y, self.b.y));
+                    if least.is_none_or(|(g, _, _)| gap < g) {
+                        least = Some((gap, at, t.id));
                     }
                 }
                 (Some(s), Some(o)) => {

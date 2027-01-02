@@ -5,6 +5,7 @@
 //! click is a corner, a layer change drops a pair of vias, and every click can be taken back.
 
 use crate::pair::{coupled_gap, limits, max_uncoupled, profile_of, rules_with};
+use crate::pair_gap::{Line, asked, of_items, of_pieces};
 use crate::pair_lead::{Lead, Toward};
 use coppercraft_drc::world::copper_layers;
 use crate::pair_ends::{Miss, OwnEnd, ends_at, layer_title, mid, laid, near_ends, near_pair, net_at, own_ends, pad_net};
@@ -205,6 +206,8 @@ pub(crate) struct Asks {
     rules: PairRules,
     /// The least gap between the two tracks, as DRC wants it.
     pub least: Coord,
+    /// The gap DRC holds the two tracks to where they run side by side; 0 for none.
+    pub apart: Coord,
     coupled: Coord,
     uncoupled: Option<Coord>,
 }
@@ -228,6 +231,8 @@ pub struct InteractivePair {
     lead: Option<Point>,
     /// Items of the pair's nets, which are never pushed.
     pub(crate) own_items: HashSet<usize>,
+    /// The tracks each of the two nets has on the layer now: the board's, and the runs before this one.
+    pub(crate) laid: [Vec<Line>; 2],
     /// A board with only one net's copper and pads for each net, for the numbers.
     before: [Board; 2],
     pub(crate) st: State,
@@ -366,7 +371,7 @@ impl InteractivePair {
         let own_items = r.board.items.iter().enumerate().filter(|(_, it)| mine(it)).map(|(i, _)| i).collect();
         let before = [pair.pos, pair.neg].map(|net| only_net(&r.board, net));
         let mid = mid(ends);
-        let mut p = InteractivePair { r, pair, opts, neg_infos, asks: vec![OnceCell::new(); n], via_infos, via, own, carried: None, lead: None, own_items, before, st: State { end: mid, ..Default::default() }, undo: vec![], head: Head::default(), cursor: None, cache: RefCell::default(), placed: RefCell::default(), work: Cell::default(), grace: Cell::default(), aside: Cell::default(), press: 0, stop: None };
+        let mut p = InteractivePair { r, pair, opts, neg_infos, asks: vec![OnceCell::new(); n], via_infos, via, own, carried: None, lead: None, own_items, laid: Default::default(), before, st: State { end: mid, ..Default::default() }, undo: vec![], head: Head::default(), cursor: None, cache: RefCell::default(), placed: RefCell::default(), work: Cell::default(), grace: Cell::default(), aside: Cell::default(), press: 0, stop: None };
         p.carried = laid(&p.r.board, &p.pair, ends).map(|(w, g)| (layer, w, g));
         p.lead = lead(&p.r.board, &p.own, p.r.ix.world.layers[layer], ends);
         p.open(layer, ends);
@@ -399,7 +404,19 @@ impl InteractivePair {
         self.cache.borrow_mut().clear();
         self.aside.set(crate::pair_steer::ASIDE);
         self.placed.borrow_mut().clear();
+        self.laid = self.laid_now();
         self.head = self.rest();
+    }
+
+    fn laid_now(&self) -> [Vec<Line>; 2] {
+        let layer = self.st.run.layer;
+        let mut out = [self.pair.pos, self.pair.neg].map(|net| of_items(self.own_items.iter().map(|&i| &*self.r.board.items[i]), net, self.r.ix.world.layers[layer]));
+        for run in self.st.runs.iter().filter(|r| r.layer == layer) {
+            for (o, side) in out.iter_mut().zip(self.pieces(run).unwrap_or_default()) {
+                o.extend(of_pieces(&side, run.width));
+            }
+        }
+        out
     }
 
     pub(crate) fn sizes(&self, layer: usize) -> (Coord, Coord) {
@@ -413,7 +430,7 @@ impl InteractivePair {
     pub(crate) fn asks(&self, l: usize) -> &Asks {
         self.asks[l].get_or_init(|| {
             let (w, b, pair) = (&self.r.ix.world, &self.r.board, &self.pair);
-            Asks { rules: rules_with(w, b, pair, l), least: limits(w, b, pair, l).1.0, coupled: coupled_gap(w, b, pair, l), uncoupled: max_uncoupled(w, b, pair, l) }
+            Asks { rules: rules_with(w, b, pair, l), least: limits(w, b, pair, l).1.0, apart: asked(w, b, pair.pos, l), coupled: coupled_gap(w, b, pair, l), uncoupled: max_uncoupled(w, b, pair, l) }
         })
     }
 
