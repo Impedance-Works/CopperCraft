@@ -163,12 +163,14 @@ pub fn labels(b: &pcb::Board, by: &[Id]) -> String {
 /// pour's first corner.
 pub(super) fn blocked_violations(b: &pcb::Board) -> Vec<Value> {
     coppercraft_pour::blocked(b).into_iter().filter_map(|x| {
-        let pcb::Kind::Pour(p) = &b.items.iter().find(|i| i.id == x.id)?.kind else { return None };
+        let it = b.items.iter().find(|i| i.id == x.id)?;
+        let pcb::Kind::Pour(p) = &it.kind else { return None };
         let items: Vec<Id> = std::iter::once(x.id).chain(x.by.iter().copied()).collect();
+        let extra = coppercraft_pour::same_name_extra(b, it, p);
         Some(json!({
             "kind": "pour_blocked",
             "severity": "warning",
-            "message": format!("pour {} will never pour: {} above it in the pour order covers all of it (pcb.pour.unblock moves it up)", p.name, labels(b, &x.by)),
+            "message": format!("pour {}{extra} will never pour: {} above it in the pour order covers all of it (pcb.pour.unblock moves it up)", p.name, labels(b, &x.by)),
             "at": p.outline.first().copied().unwrap_or_default(),
             "items": items.iter().map(|i| json!({"item": i.0})).collect::<Vec<_>>(),
             "objects": items.iter().map(|i| coppercraft_drc::names::describe(b, &coppercraft_drc::ItemRef::Item(*i))).collect::<Vec<_>>(),

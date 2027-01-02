@@ -38,12 +38,33 @@ fn stack_fields(pad: &Pad) -> Vec<(&'static str, &'static str, String, &'static 
     v.push(("Mask opening (mm)", "mask", expansion(pad.expansion.mask), EXPANSION));
     v.push(("Paste exp. (mm)", "paste", expansion(pad.expansion.paste), EXPANSION));
     if let Some(h) = &pad.hole {
-        v.push(("Slot (mm)", "slot", h.slot.map_or("0".to_string(), mm_num), "The length of a slotted hole; 0 is a round hole"));
+        v.push(("Slot (mm)", "slot", h.slot.map_or("0".to_string(), mm_num), "The length of a slotted hole along the pad's own X axis; 0 is a round hole"));
     }
     v
 }
 
 const SHAPES: &[(&str, &str)] = &[("Round", "\"round\""), ("Rectangular", "\"rect\""), ("Octagonal", "\"octagon\""), ("Rounded Rectangle", "\"roundrect\"")];
+
+/// The pad shape with command name `key`.
+pub(super) fn shape_of(key: &str) -> Option<PadShape> {
+    Some(match key {
+        "round" => PadShape::Round,
+        "rect" => PadShape::Rect,
+        "octagon" => PadShape::Octagon,
+        "roundrect" => PadShape::RoundRect(25),
+        _ => return None,
+    })
+}
+
+/// The command name part.pad commands use for `shape`.
+pub(super) fn shape_key(shape: PadShape) -> &'static str {
+    match shape {
+        PadShape::Round => "round",
+        PadShape::Rect => "rect",
+        PadShape::Octagon => "octagon",
+        PadShape::RoundRect(_) => "roundrect",
+    }
+}
 
 /// The rows this pad has in the Properties of several: all but its name, which is its own.
 pub(super) fn shared_fields(pad: &Pad) -> Vec<Field> {
@@ -183,16 +204,18 @@ mod tests {
         // Typing one half keeps the other to the nanometre, and a unit may be typed.
         assert!(set(&mut s, "w", "80mil"));
         assert_eq!(now(&s).size, pt(2_032_000, 1_623_457));
-        for (key, v) in [("corner", "40"), ("mask", "0.05"), ("paste", "-0.1"), ("slot", "1.5"), ("mid_w", "1.4"), ("mid_h", "1.35"), ("bottom_h", "1.8")] {
+        for (key, v) in [("corner", "40"), ("mask", "0.05"), ("paste", "-0.1"), ("slot", "1.5"), ("mid_w", "1.6"), ("mid_h", "1.35"), ("bottom_h", "1.8")] {
             assert!(set(&mut s, key, v), "{key}");
         }
         let p = now(&s);
         assert_eq!(p.shape, PadShape::RoundRect(40));
         assert_eq!((p.expansion.mask, p.expansion.paste), (Some(50_000), Some(-100_000)));
         assert_eq!(p.hole.as_ref().unwrap().slot, Some(1_500_000));
-        assert_eq!((p.mid.unwrap().1, p.bottom.unwrap().1), (pt(1_400_000, 1_350_000), pt(2_032_000, 1_800_000)));
+        assert_eq!((p.mid.unwrap().1, p.bottom.unwrap().1), (pt(1_600_000, 1_350_000), pt(2_032_000, 1_800_000)));
         // The fields then show what was set.
-        let shown = stack_fields(&p).into_iter().map(|f| (f.1, f.2)).collect::<Vec<_>>();
+        let fields = stack_fields(&p);
+        assert!(fields.iter().find(|f| f.1 == "slot").unwrap().3.contains("X axis"));
+        let shown = fields.into_iter().map(|f| (f.1, f.2)).collect::<Vec<_>>();
         assert_eq!(shown, [("corner", "40"), ("mask", "0.05"), ("paste", "-0.1"), ("slot", "1.5")].map(|(k, v)| (k, v.to_string())));
         assert!(set(&mut s, "mask", ""));
         assert_eq!(now(&s).expansion.mask, None);

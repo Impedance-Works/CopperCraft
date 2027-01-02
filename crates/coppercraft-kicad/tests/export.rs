@@ -99,6 +99,7 @@ fn board() -> Board {
         Edge::Line { a: pt(0, mm(20.0)), b: pt(0, 0) },
     ];
     Board {
+        mechanical_names: Default::default(),
         schematic_constraints: Default::default(),
         copied: Default::default(),
         component_classes: vec![],

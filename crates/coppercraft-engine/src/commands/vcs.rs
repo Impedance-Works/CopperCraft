@@ -54,23 +54,28 @@ fn edited_in(s: &Session, root: &Path) -> Vec<String> {
     s.unsaved_parts().iter().filter(|p| super::part_fp::save_path(s, &p.id).is_none_or(|f| real(&f).starts_with(&root))).map(|p| p.id.clone()).collect()
 }
 
+/// Said in the result of a save that wrote git's merge driver command.
+pub(super) const DRIVER_NOTE: &str = "Set up the git merge driver for CopperCraft files";
+
 /// A later save, perhaps in a clone or by a project older than the merge driver: set the driver up
 /// in the repository's own git folder, so no file changes. Best effort: the save itself went
-/// through, and vcs.commit and vcs.pull do this again and report what is wrong.
-pub(super) fn keep_driver(file: &Path) {
-    let _ = coppercraft_vcs::open(file).and_then(|r| r.install_driver_here());
+/// through, and vcs.commit and vcs.pull do this again and report what is wrong. Returns whether
+/// the driver command was written.
+pub(super) fn keep_driver(file: &Path) -> bool {
+    coppercraft_vcs::open(file).and_then(|r| r.install_driver_here()).unwrap_or(false)
 }
 
 /// After the first save of a new project: make a repository in its folder unless it is
-/// already inside one, which is set up to merge its files. Returns the folder when one was made.
-pub(super) fn ensure_repo(file: &Path) -> Result<Option<PathBuf>> {
+/// already inside one, which is set up to merge its files. Returns the folder when one was made,
+/// and whether the merge driver command was written in a repository that was there before.
+pub(super) fn ensure_repo(file: &Path) -> Result<(Option<PathBuf>, bool)> {
     let dir = file.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     if let Ok(r) = coppercraft_vcs::open(dir) {
-        r.install_merge_driver().map_err(|e| Error::Refused(format!("saved, but could not set up merging in the git repository {}: {e}", r.root().display())))?;
-        return Ok(None);
+        let wrote = r.install_merge_driver().map_err(|e| Error::Refused(format!("saved, but could not set up merging in the git repository {}: {e}", r.root().display())))?;
+        return Ok((None, wrote));
     }
     coppercraft_vcs::init(dir).map_err(|e| Error::Refused(format!("saved, but could not make a git repository in {}: {e}", dir.display())))?;
-    Ok(Some(dir.to_path_buf()))
+    Ok((Some(dir.to_path_buf()), false))
 }
 
 cmd!(VCS_INIT, "vcs.init", "Start Version Control", "Make the project's folder (or `path`) a git repository so every saved revision can be kept, compared and restored. Adds a .gitignore that skips Project Outputs/. Doing it twice is harmless.", edits: false, effect: Files,

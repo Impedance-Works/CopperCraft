@@ -333,6 +333,33 @@ fn the_box_round_stroke_text_on_copper_covers_its_tails() {
     assert!(drawn < -height / 4 && low <= drawn, "{low} {drawn}");
 }
 
+/// The stroke font Altium writes is wider than CopperCraft's own: the pour keeps the gap it asks
+/// from the text the new Altium file shows, and leaves copper far from it.
+#[test]
+fn a_pour_clears_the_stroke_text_a_new_altium_file_writes() {
+    let mut b = plain();
+    let id = add_pour(&mut b, Layer::Copper(0), Some(NetId(0)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+    pour_mut(&mut b, id).remove_islands = false;
+    let text = Text { layer: Layer::Copper(0), at: pt(mm(1.0), mm(4.0)), text: "1111".into(), height: mm(1.0), width: None, stroke: mm(0.15), angle: 0.0, mirror: false, font: TextFont::Stroke, text_box: None };
+    let tid = next_id(&b);
+    b.items.push(Item { id: tid, origin: None, net: None, kind: Kind::Text(text.clone()) }.into());
+    repour_all(&mut b).unwrap();
+    let fill = stored(&b, id);
+    let s = Settings::default();
+    let written = Text { font: TextFont::StrokeAltium, width: None, ..text };
+    let mut gap = f64::INFINITY;
+    for (a, c) in coppercraft_shapes::font::board_text(&written) {
+        for p in [a, c, pt((a.x + c.x) / 2, (a.y + c.y) / 2)] {
+            assert!(!inside(fill, p), "the written text at {p:?} lies in the pour");
+        }
+        for (u, v) in edges(fill) {
+            gap = gap.min(segment_distance(a, c, u, v) - text.stroke as f64 / 2.0);
+        }
+    }
+    assert!(gap >= s.clearance as f64, "the written text is only {gap} nm from the pour, under its clearance {}", s.clearance);
+    assert!(inside(fill, pt(mm(7.0), mm(2.0))), "copper far from the text stays");
+}
+
 /// Two copper layers of tracks, vias and pads, with four overlapping pours on each.
 fn busy() -> (Board, Vec<Id>) {
     let mut b = plain();
@@ -444,7 +471,7 @@ fn every_edit_that_changes_a_fill_refills_it() {
     use coppercraft_model::pcb::{Footprint, NetClass, Pad, PadShape};
     let (mut b, ids) = busy();
     let c = [pt(0, 0), pt(mm(42.0), 0), pt(mm(42.0), mm(38.0)), pt(0, mm(38.0))];
-    let ring = |c: [Point; 4]| (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect::<Vec<_>>();
+    let ring = |c: [Point; 4]| (0..4).map(|i| coppercraft_model::pcb::Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect::<Vec<_>>();
     b.outline = ring(c);
     let square = |x: f64, y: f64| [pt(mm(x), mm(y)), pt(mm(x + 2.0), mm(y)), pt(mm(x + 2.0), mm(y + 2.0)), pt(mm(x), mm(y + 2.0))];
     let through = |net| Kind::Pad(Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.6), mm(1.6)), bottom: None, mid: None, expansion: Default::default(), hole: Some(coppercraft_model::pcb::Hole { diameter: mm(0.8), slot: None, plated: true }), net: Some(net) });

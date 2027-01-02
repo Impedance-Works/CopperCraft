@@ -349,3 +349,19 @@ fn a_new_clearance_empties_the_table_by_object_type_in_its_place() {
         assert_eq!(of("New").get("OBJECTCLEARANCES").as_deref(), Some(""), "{dir}");
     }
 }
+
+/// A mechanical layer's name is read from the current stack keys, not a stale copy.
+#[test]
+fn a_mechanical_layer_name_is_read_from_the_current_stack_keys() {
+    let d = Dir::new("mech-name");
+    let mut keys = both();
+    keys.extend([
+        ("V9_STACK_LAYER8_NAME", "Assembly"),
+        ("V9_STACK_LAYER8_LAYERID", "16908289"),
+        ("LAYER_V8_8NAME", "Stale"),
+        ("LAYER_V8_8LAYERID", "16908289"),
+    ].map(|(k, v)| (k.to_string(), v.to_string())));
+    write(&d.source(), &keys);
+    let imp = import(&d.source()).unwrap();
+    assert_eq!(imp.project.boards[0].mechanical_names.get(&1).map(String::as_str), Some("Assembly"));
+}

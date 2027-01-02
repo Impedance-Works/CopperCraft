@@ -23,6 +23,8 @@ pub(super) static KINDS: AtomicU16 = AtomicU16::new(ALL_KINDS);
 thread_local! {
     /// One test's own filter: [`FILTER`] is shared with the tests that run beside it.
     pub(super) static ONLY: std::cell::Cell<Option<u16>> = const { std::cell::Cell::new(None) };
+    /// One test's own Snap settings, for the same reason.
+    pub(super) static SNAP_ONLY: std::cell::Cell<Option<Snap>> = const { std::cell::Cell::new(None) };
 }
 
 /// The Selection Filter: bit `i` on means objects of `OBJECTS[i]` can be picked.
@@ -80,6 +82,10 @@ static DISTANCE: AtomicI64 = AtomicI64::new(203_200);
 static AXIS_RANGE: AtomicI64 = AtomicI64::new(508_000);
 
 pub fn snap() -> Snap {
+    #[cfg(test)]
+    if let Some(s) = SNAP_ONLY.get() {
+        return s;
+    }
     Snap { grids: GRIDS.load(Relaxed), axes: AXES.load(Relaxed), objects: OBJECTS_ON.load(Relaxed), distance: DISTANCE.load(Relaxed), axis_range: AXIS_RANGE.load(Relaxed), kinds: KINDS.load(Relaxed) }
 }
 
@@ -97,8 +103,9 @@ pub fn step() -> Coord {
 }
 
 impl Snap {
-    /// The pad, via or track end `raw` snaps onto: within its half size, the pick tolerance or the
-    /// snap distance, nearest first, on the layers `seen` lets through. None with Snap To Objects off.
+    /// The pad, via or track end `raw` snaps onto: one under the pointer first, else within the
+    /// pick tolerance or snap distance, nearest first, on the layers `seen` lets through. None with
+    /// Snap To Objects off.
     pub fn object(&self, b: &pcb::Board, raw: Point, tol: Coord, seen: &dyn Fn(pcb::Layer) -> bool) -> Option<(Point, Option<pcb::NetId>)> {
         self.object_but(b, raw, tol, &[], seen)
     }
@@ -106,19 +113,35 @@ impl Snap {
     /// As [`Snap::object`], never onto the items and parts `moving` being dragged, nor onto the
     /// ends of tracks plugged into them, which come along.
     pub fn object_but(&self, b: &pcb::Board, raw: Point, tol: Coord, moving: &[Id], seen: &dyn Fn(pcb::Layer) -> bool) -> Option<(Point, Option<pcb::NetId>)> {
+        self.object_where(b, raw, tol, Some(moving), seen)
+    }
+
+    /// The pad, via or track end `raw` snaps onto for the Via tool: a pad's centre pulls only
+    /// within the snapping distance (`tol` or [`Snap::distance`]), not across the whole pad.
+    pub fn object_via(&self, b: &pcb::Board, raw: Point, tol: Coord, seen: &dyn Fn(pcb::Layer) -> bool) -> Option<(Point, Option<pcb::NetId>)> {
+        self.object_where(b, raw, tol, None, seen)
+    }
+
+    fn object_where(&self, b: &pcb::Board, raw: Point, tol: Coord, moving: Option<&[Id]>, seen: &dyn Fn(pcb::Layer) -> bool) -> Option<(Point, Option<pcb::NetId>)> {
         if !self.objects {
             return None;
         }
         // Pads, vias and track ends, less the kinds turned off.
         let kind = |i: usize| on(self.kinds, i);
-        let moving: std::collections::HashSet<Id> = moving.iter().copied().collect();
+        let pads_by_half = moving.is_some();
+        let moving: std::collections::HashSet<Id> = moving.unwrap_or(&[]).iter().copied().collect();
         let still = |id: Id| !moving.contains(&id);
         let reach = tol.max(self.distance);
         // Asked on every frame of a drag: how far off a thing is comes first, as it leaves out most.
         let near = |c: Point, half: Coord| raw.distance(c) <= half.max(reach) as f64;
         let held = std::cell::LazyCell::new(|| if moving.is_empty() { vec![] } else { view::anchors(b, &|id| !still(id), &|_| true) });
         let loose = |p: Point, net| !held.iter().any(|(c, half, n)| *n == net && c.distance(p) <= *half as f64);
-        let mut all = if kind(0) { view::pads_near(b, &still, seen, Some((raw, reach))) } else { vec![] };
+        let mut all = if kind(0) {
+            let half = |h: Coord| if pads_by_half { h } else { 0 };
+            view::pads_near(b, &still, seen, Some((raw, reach))).into_iter().map(|(c, h, n)| (c, half(h), n)).collect()
+        } else {
+            vec![]
+        };
         for i in &b.items {
             let there = || still(i.id) && seen(view::layer_of(&i.kind));
             match &i.kind {
@@ -127,7 +150,7 @@ impl Snap {
                 _ => {}
             }
         }
-        all.into_iter().filter(|(c, half, _)| near(*c, *half)).min_by_key(|(c, _, _)| raw.distance(*c) as i64).map(|(c, _, n)| (c, n))
+        all.into_iter().filter(|(c, half, _)| near(*c, *half)).min_by_key(|(c, half, _)| (raw.distance(*c) > *half as f64, raw.distance(*c) as i64)).map(|(c, _, n)| (c, n))
     }
 
     /// Where a point on no object goes: the grid point (Snap To Grids).

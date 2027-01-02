@@ -9,6 +9,7 @@ use crate::sch::{junctions_needed, touches};
 use crate::save::board::{Key, key};
 use crate::save::merge::identified;
 use crate::sexpr::{Doc, Edits, Node, Ref, node};
+use crate::symbols::pins_apart;
 use coppercraft_model::contact::port_ends;
 use coppercraft_model::sch::{Item, Kind, Port, Sheet, component_labels_in};
 use std::collections::{HashMap, HashSet};
@@ -241,7 +242,8 @@ impl<'a> Writer<'_, 'a> {
                 let off = match off { [a, Some(b)] => [a.unwrap_or(!b), b], [_, None] => [false; 2] };
                 if a != b || off[0] != off[1] {
                     let footprint = if a.footprints == b.footprints { String::new() } else { self.s.library.footprint(b) };
-                    let library = (a.symbol != b.symbol || a.lib_ref != b.lib_ref || a.part_count != b.part_count).then(|| self.s.library.symbol(b, &mut self.there, &mut self.symbols));
+                    let imported = self.sheet(k).is_imported();
+                    let library = (a.symbol != b.symbol || a.lib_ref != b.lib_ref || a.part_count != b.part_count).then(|| self.s.library.symbol(&pins_apart(b, imported), &mut self.there, &mut self.symbols));
                     let x = Around { page: self.pg, footprint, off, library, project: self.s.name };
                     let log = &mut self.s.log;
                     part::edit(e, n, a, b, &x, &mut |n| log.anonymous(n));
@@ -339,7 +341,8 @@ impl<'a> Writer<'_, 'a> {
             Kind::Component(c) => {
                 let named = self.s.named(true, self.file, key);
                 let off = self.s.left_out(true, &named).unwrap_or(false);
-                let library = Some(self.s.library.symbol(c, &mut self.there, &mut self.symbols));
+                let apart = pins_apart(c, self.sheet(k).is_imported());
+                let library = Some(self.s.library.symbol(&apart, &mut self.there, &mut self.symbols));
                 let x = Around { page: pg, footprint: self.s.library.footprint(c), off: [false, off], library, project: self.s.name };
                 let labels = component_labels_in(self.sheet(k), c);
                 let (variants, off_now) = (&self.s.variants, &self.s.off[1]);

@@ -2,7 +2,7 @@
 //! picking: a track is a capsule, an arc a band, a pad its rotated outline, a part the outlines of
 //! its own pads, silk, regions and body. Rings are closed polygons in board nanometres.
 
-use crate::pcb::{Component, Kind, PadShape};
+use crate::pcb::{Component, Edge, Footprint, Kind, Layer, PadShape};
 use coppercraft_geom::{Arc, Coord, Placement, Point, Rect, convex_hull, pt};
 
 pub type Ring = Vec<Point>;
@@ -93,13 +93,28 @@ pub fn item_rings(k: &Kind, min_r: Coord) -> Option<Vec<Ring>> {
     kind_rings(k, min_r, &|p| p)
 }
 
+/// The box of pad `p` on a layer where it has `shape` and `size`, turned as the pad is.
+fn pad_box(p: &crate::pcb::Pad, shape: PadShape, size: Point) -> Rect {
+    let (w, h) = (size.x.max(1), size.y.max(1));
+    match shape {
+        PadShape::Round if w == h => Rect::new(p.at, p.at).inflate(w / 2),
+        PadShape::Round => {
+            let d = (w - h).abs() / 2;
+            let dir = if w > h { pt(d, 0) } else { pt(0, d) }.rotated(p.angle);
+            Rect::new(p.at - dir, p.at + dir).inflate(w.min(h) / 2)
+        }
+        _ => oriented_box(p.at, w, h, p.angle).into_iter().collect(),
+    }
+}
+
 /// The box one board object fills, with `text` giving the box of a text object.
 pub fn kind_box(k: &Kind, text: &dyn Fn(&crate::pcb::Text) -> Rect) -> Rect {
     match k {
         Kind::Track { a, b, width, .. } => Rect::new(*a, *b).inflate(width / 2),
         Kind::Arc { arc, width, .. } => arc.bbox().inflate(width / 2),
         Kind::Via(v) => Rect::new(v.at, v.at).inflate(v.diameter / 2),
-        Kind::Pad(p) => Rect::new(p.at, p.at).inflate(p.size.x.max(p.size.y) / 2),
+        // Every size of a pad stack counts, not the top one alone.
+        Kind::Pad(p) => p.bottom.iter().chain(&p.mid).fold(pad_box(p, p.shape, p.size), |r, (shape, size)| r.union(pad_box(p, *shape, *size))),
         Kind::Fill { a, b, angle, .. } => fill_ring(*a, *b, *angle).into_iter().collect(),
         Kind::Region { polygon, .. } => polygon.bbox(),
         Kind::Pour(p) => p.outline.iter().copied().collect(),
@@ -163,9 +178,131 @@ pub fn component_near(c: &Component, q: Point, tol: Coord) -> bool {
     near(&hull(&rings), q, tol)
 }
 
+fn edge_points(e: &Edge, tol: Coord) -> Vec<Point> {
+    match e {
+        Edge::Line { a, b } => vec![*a, *b],
+        Edge::Arc { arc } => arc.flatten(tol),
+    }
+}
+
+/// Chains of edges, joining ends that meet within a micron, and whether any edge was left over.
+fn chains(edges: &[Edge], tol: Coord) -> (Vec<(Vec<Point>, bool)>, bool) {
+    let near = |a: Point, b: Point| (a.x - b.x).abs() <= 1000 && (a.y - b.y).abs() <= 1000;
+    let mut rest: Vec<Vec<Point>> = edges.iter().map(|e| edge_points(e, tol)).filter(|p| p.len() >= 2).collect();
+    let mut stray = rest.len() < edges.len();
+    let mut out = vec![];
+    while !rest.is_empty() {
+        let mut chain = rest.remove(0);
+        loop {
+            let end = *chain.last().unwrap_or(&Point::ZERO);
+            if chain.len() > 2 && near(end, chain[0]) {
+                break;
+            }
+            let Some(i) = rest.iter().position(|p| near(p[0], end) || near(*p.last().unwrap_or(&p[0]), end)) else { break };
+            let mut next = rest.remove(i);
+            if !near(next[0], end) {
+                next.reverse();
+            }
+            chain.extend(next.into_iter().skip(1));
+        }
+        let closed = chain.len() > 2 && near(*chain.last().unwrap_or(&Point::ZERO), chain[0]);
+        if chain.len() >= 3 {
+            out.push((chain, closed));
+        } else {
+            stray = true;
+        }
+    }
+    (out, stray)
+}
+
+/// Edges into closed loops, joining ends that meet within a micron.
+pub fn loops(edges: &[Edge], tol: Coord) -> Vec<Vec<Point>> {
+    chains(edges, tol).0.into_iter().map(|(chain, _)| chain).collect()
+}
+
+/// Whether two closed rings are the same outline, whatever their start point and direction.
+fn same_ring(a: &[Point], b: &[Point]) -> bool {
+    let n = a.len();
+    if n != b.len() {
+        return false;
+    }
+    let near = |p: Point, q: Point| (p.x - q.x).abs() <= 1000 && (p.y - q.y).abs() <= 1000;
+    let same = |rev: bool| (0..n).any(|s| (0..n).all(|i| near(a[i], b[if rev { (s + n - i) % n } else { (s + i) % n }])));
+    same(false) || same(true)
+}
+
+/// The closed rings of a footprint's courtyard on layers `on`, in the footprint's own frame:
+/// every closed run of courtyard lines and arcs, and each region's outline and holes. A ring
+/// inside another is a hole in it by even-odd nesting, and an outline drawn twice counts once.
+/// None when any line is left over open or no ring closes, so an open or broken courtyard falls
+/// back to a box.
+pub fn courtyard_rings(fp: &Footprint, on: &dyn Fn(Layer) -> bool, tol: Coord) -> Option<Vec<Vec<Point>>> {
+    let (mut edges, mut rings) = (vec![], vec![]);
+    for i in &fp.items {
+        match &i.kind {
+            Kind::Track { layer, a, b, .. } if on(*layer) => edges.push(Edge::Line { a: *a, b: *b }),
+            Kind::Arc { layer, arc, .. } if on(*layer) => edges.push(Edge::Arc { arc: *arc }),
+            Kind::Region { layer, polygon, .. } if on(*layer) => {
+                rings.extend(std::iter::once(&polygon.outline).chain(&polygon.holes).filter(|r| r.len() >= 3).cloned());
+            }
+            _ => {}
+        }
+    }
+    let (found, stray) = chains(&edges, tol);
+    if stray {
+        return None;
+    }
+    let near = |a: Point, b: Point| (a.x - b.x).abs() <= 1000 && (a.y - b.y).abs() <= 1000;
+    for (mut ring, closed) in found {
+        if !closed {
+            return None;
+        }
+        while ring.len() > 1 && near(ring[0], ring[ring.len() - 1]) {
+            ring.pop();
+        }
+        if ring.len() < 3 {
+            return None;
+        }
+        rings.push(ring);
+    }
+    let mut unique: Vec<Vec<Point>> = vec![];
+    for ring in rings {
+        if !unique.iter().any(|u| same_ring(u, &ring)) {
+            unique.push(ring);
+        }
+    }
+    (!unique.is_empty()).then_some(unique)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pads_box_is_its_own_outline_turned() {
+        let pad = |angle| Kind::Pad(crate::pcb::Pad {
+            name: "1".into(),
+            at: pt(1_000_000, 2_000_000),
+            angle,
+            layer: crate::pcb::Layer::Copper(0),
+            shape: PadShape::Rect,
+            size: pt(4_000_000, 1_000_000),
+            bottom: None,
+            mid: None,
+            expansion: Default::default(),
+            hole: None,
+            net: None,
+        });
+        let no_text = |_: &crate::pcb::Text| Rect::EMPTY;
+        let flat = kind_box(&pad(0.0), &no_text);
+        assert_eq!(flat, Rect::new(pt(-1_000_000, 1_500_000), pt(3_000_000, 2_500_000)));
+        let turned = kind_box(&pad(45.0), &no_text);
+        assert!((turned.width() - 3_535_534).abs() <= 2 && (turned.height() - 3_535_534).abs() <= 2, "{turned:?}");
+        // A bigger bottom side is inside the box too.
+        let Kind::Pad(mut p) = pad(0.0) else { unreachable!() };
+        p.bottom = Some((PadShape::Rect, pt(6_000_000, 1_000_000)));
+        assert_eq!(kind_box(&Kind::Pad(p), &no_text).width(), 6_000_000);
+    }
 
     #[test]
     fn an_arc_band_is_round_at_both_ends() {

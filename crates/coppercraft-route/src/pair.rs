@@ -437,9 +437,9 @@ fn meet(a: Point, b: Point, c: Point, d: Point) -> Option<Point> {
     Some(pt(a.x + (r.x as f64 * t).round() as Coord, a.y + (r.y as f64 * t).round() as Coord))
 }
 
-fn describe(ix: &Index, k: Key) -> String {
+fn describe(board: &Board, ix: &Index, k: Key) -> String {
     match k {
-        Key::Ob(i) => ix.obs[i].key.as_ref().map_or_else(|| "the board edge".to_string(), |k| k.to_string()),
+        Key::Ob(i) => ix.obs[i].key.as_ref().map_or_else(|| "the board edge".to_string(), |k| coppercraft_drc::names::describe(board, k)),
         Key::Wall(_) => "the other track of the pair".into(),
     }
 }
@@ -512,15 +512,16 @@ pub fn route_pair(board: &Board, pair: &Pair, a: &PairEnd, b: &PairEnd, opts: &P
         let from = *centre.last().unwrap_or(&ea.e);
         let found = search::walkaround(&fat, from, t, Corner::D45);
         if !found.reached {
-            let mut names: Vec<String> = found.blockers.iter().map(|k| describe(&ix, *k)).collect();
+            let mut names: Vec<String> = found.blockers.iter().map(|k| describe(board, &ix, *k)).collect();
             names.dedup();
             names.truncate(4);
             return Err(format!(
-                "no room for the {} pair ({}mm wide) from {} to {} on {layer:?}: blocked by {} (move them, give through points, or try another layer)",
+                "no room for the {} pair ({}mm wide) from {} to {} on {}: blocked by {} (move them, give through points, or try another layer)",
                 pair.name,
                 (2 * width + gap) as f64 / 1e6,
                 a.pos.split('.').next().unwrap_or(""),
                 b.pos.split('.').next().unwrap_or(""),
+                layer.title(board.stack.copper_count().max(2)),
                 if names.is_empty() { "copper".into() } else { names.join(", ") }
             ));
         }
@@ -578,7 +579,7 @@ pub fn route_pair(board: &Board, pair: &Pair, a: &PairEnd, b: &PairEnd, opts: &P
                 return Err(format!(
                     "the {} track would come too close to {} near ({:.3}, {:.3}) mm (give the pair more room, a narrower width or gap, or through points)",
                     net(n),
-                    describe(&ix, *k),
+                    describe(board, &ix, *k),
                     w[0].x as f64 / 1e6,
                     w[0].y as f64 / 1e6
                 ));

@@ -143,7 +143,7 @@ impl Rows {
     /// The pick and place table of `board`, the one these rows are of.
     pub fn pnp(&self, board: &Board, s: &PnpSettings, warnings: &mut Vec<String>) -> Table {
         self.say(false, warnings);
-        let left: Vec<String> = self.lines.iter().filter(|l| l.fitted && !board.components[l.index].in_pick_and_place()).map(|l| l.designator.clone()).collect();
+        let left: Vec<String> = self.lines.iter().filter(|l| l.fitted && l.index.is_some_and(|i| !board.components[i].in_pick_and_place())).map(|l| l.designator.clone()).collect();
         if !left.is_empty() {
             let w = format!("Left out of the pick and place file, as set in the part: {}", listed(&left, ", "));
             if !warnings.contains(&w) {
@@ -311,15 +311,28 @@ fn bill_from_lines(mut all: Vec<&Line>, s: &BomSettings, warnings: &mut Vec<Stri
             no_value.join("; ")
         ));
     }
-    let finding = |kind, title: &str, parts: Vec<String>, details, fix: &str| (!parts.is_empty()).then(|| Finding { kind, severity: "warning", title: title.into(), parts, details, fix: fix.into() });
-    let no_supplier = finding("no_supplier_number", NO_SUPPLIER, no_supplier, vec![], "Set Supplier PN, or LCSC, on the schematic part (sch.set_param), or in the variant that changes it (project.variant.set_param)");
+    let finding = |kind, severity: &'static str, title: &str, parts: Vec<String>, details, fix: &str| (!parts.is_empty()).then(|| Finding { kind, severity, title: title.into(), parts, details, fix: fix.into() });
+    let no_supplier = finding("no_supplier_number", "warning", NO_SUPPLIER, no_supplier, vec![], "Set Supplier PN, or LCSC, on the schematic part (sch.set_param), or in the variant that changes it (project.variant.set_param)");
     warnings.extend(no_supplier.iter().map(Finding::text));
     let findings = [
-        finding("no_part_number", "No part number, so the buyer has to choose the part", no_number, vec![], "Set MPN on the schematic part (sch.set_param), or in the variant that changes it (project.variant.set_param)"),
+        finding("no_part_number", crate::missing_mpn_level(), "No part number, so the buyer has to choose the part", no_number, vec![], "Set MPN on the schematic part (sch.set_param), or in the variant that changes it (project.variant.set_param)"),
         no_supplier,
-        finding("several_part_numbers", "One line has two part numbers or more", several, mixed, "Give the parts of the line the same MPN, or add MPN to the columns the lines are grouped by (`group_by`)"),
+        finding("several_part_numbers", "warning", "One line has two part numbers or more", several, mixed, "Give the parts of the line the same MPN, or add MPN to the columns the lines are grouped by (`group_by`)"),
     ].into_iter().flatten().collect();
     Bill { table: (columns.iter().map(|c| split_column(c).0.to_string()).collect(), rows), lines, findings }
+}
+
+/// The header block above Altium's pick and place table.
+pub(crate) fn pnp_header(project: &Project, revision: &str, variant: Option<&str>, date: &str, time: &str, units: Units) -> String {
+    let unit = match units {
+        Units::Mm => "mm",
+        Units::Mil => "mil",
+    };
+    let mut out = String::new();
+    let _ = writeln!(out, "\"CopperCraft Pick and Place Locations\"\n\"{}\"\n\"{}\"\n\"File Design Information:\"\n", project.name, "=".repeat(121));
+    let _ = writeln!(out, "\"Date:       {date}\"\n\"Time:       {time}\"\n\"Revision:   {revision}\"");
+    let _ = writeln!(out, "\"Variant:    {}\"\n\"Units used: {unit}\"\n", variant.filter(|v| !v.is_empty()).unwrap_or("No variations"));
+    out
 }
 
 pub(crate) fn pnp(project: &Project, board: &Board, variant: Option<&str>, s: &PnpSettings, warnings: &mut Vec<String>) -> Result<String> {
@@ -329,14 +342,7 @@ pub(crate) fn pnp(project: &Project, board: &Board, variant: Option<&str>, s: &P
     }
     // Altium's Pick Place file: a header block, then every field in quotes.
     let (date, time) = crate::run::now_parts();
-    let unit = match s.units {
-        Units::Mm => "mm",
-        Units::Mil => "mil",
-    };
-    let mut out = String::new();
-    let _ = writeln!(out, "\"CopperCraft Pick and Place Locations\"\n\"{}\"\n\"{}\"\n\"File Design Information:\"\n", project.name, "=".repeat(121));
-    let _ = writeln!(out, "\"Date:       {date}\"\n\"Time:       {time}\"\n\"Revision:   Not in VersionControl\"");
-    let _ = writeln!(out, "\"Variant:    {}\"\n\"Units used: {unit}\"\n", variant.filter(|v| !v.is_empty()).unwrap_or("No variations"));
+    let mut out = pnp_header(project, &crate::run::revision(project), variant, &date, &time, s.units);
     for r in std::iter::once(columns).chain(rows) {
         out.push_str(&r.iter().map(|f| format!("\"{}\"", f.replace('"', "\"\""))).collect::<Vec<_>>().join(","));
         out.push('\n');
@@ -369,7 +375,8 @@ fn pnp_table_from_lines(all: &Rows, board: &Board, s: &PnpSettings) -> Table {
     let origin = board.options.as_ref().map(|o| o.origin).filter(|_| !s.absolute).unwrap_or_default();
     let mut rows = vec![];
     for l in all.lines.iter().filter(|l| l.fitted && l.in_pos_files) {
-        let c = &board.components[l.index];
+        let Some(index) = l.index else { continue };
+        let c = &board.components[index];
         if !c.in_pick_and_place() {
             continue;
         }
@@ -521,7 +528,7 @@ mod order_number_tests {
     fn part(designator: &str, number: Option<(&str, &str)>) -> Line {
         let mut params = vec![Param { name: "Value".into(), value: "100n".into() }, Param { name: "MPN".into(), value: "X".into() }];
         params.extend(number.map(|(name, value)| Param { name: name.into(), value: value.into() }));
-        Line { designator: designator.into(), params, footprint: "C_0603".into(), description: String::new(), fitted: true, in_bom: true, in_pos_files: true, index: 0, base: None }
+        Line { designator: designator.into(), params, footprint: "C_0603".into(), description: String::new(), fitted: true, in_bom: true, in_pos_files: true, index: Some(0), base: None }
     }
 
     fn designators(a: Option<(&str, &str)>, b: Option<(&str, &str)>) -> Vec<String> {

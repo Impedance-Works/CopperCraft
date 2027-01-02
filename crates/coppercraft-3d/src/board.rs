@@ -154,10 +154,10 @@ fn contours(k: &Kind, bottom_pad: bool, grow: Coord, out: &mut Vec<Contour>) {
 fn hole(at: Point, angle: f64, h: &pcb::Hole) -> Contour {
     let (r, (a, b)) = (h.diameter as f64 / 2.0, coppercraft_shapes::hole_ends(at, angle, h));
     if a == b {
-        return geo::circle((at.x as f64, at.y as f64), r);
+        return geo::hole_circle((at.x as f64, at.y as f64), r);
     }
     let mut out = vec![];
-    geo::capsule(a, b, r, &mut out);
+    geo::hole_capsule(a, b, r, &mut out);
     out.pop().unwrap_or_default()
 }
 
@@ -218,7 +218,7 @@ impl Raw {
                     }
                 }
                 Kind::Via(v) => {
-                    holes.push((geo::circle((v.at.x as f64, v.at.y as f64), v.hole as f64 / 2.0), true));
+                    holes.push((geo::hole_circle((v.at.x as f64, v.at.y as f64), v.hole as f64 / 2.0), true));
                     let ends = match stack.via(v, Place::FREE) {
                         Some((a, b)) => {
                             let mut ends = [false; 2];
