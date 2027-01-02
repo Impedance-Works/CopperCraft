@@ -56,6 +56,18 @@ fn replace_in(text: &str, find: &str, with: &str, o: &Opts) -> Option<String> {
     hit.then_some(out)
 }
 
+/// The parameter a part's value is read from and its text: its Value, else its Comment (as a
+/// part imported from Altium has it), the parameter itself rather than a `=Name` it would follow.
+fn shown_value(c: &sch::Component) -> (&'static str, &str) {
+    if let Some(v) = coppercraft_model::param(&c.params, "Value").filter(|v| !v.trim().is_empty()) {
+        return ("Value", v);
+    }
+    match coppercraft_model::param(&c.params, "Comment").filter(|v| !v.trim().is_empty() && *v != "*") {
+        Some(v) => ("Comment", v),
+        None => ("Value", ""),
+    }
+}
+
 /// One match: where it is and what the text becomes.
 struct Hit {
     sheet: usize,
@@ -84,7 +96,8 @@ fn scan(s: &Session, find: &str, with: &str, o: &Opts) -> Result<Vec<Hit>> {
                         add("designator", &c.designator);
                     }
                     if o.wants("values") {
-                        add("value", coppercraft_model::param(&c.params, "Value").unwrap_or(""));
+                        let (_, value) = shown_value(c);
+                        add("value", value);
                     }
                 }
                 sch::Kind::NetLabel(l) if o.wants("net_labels") => add("net label", &l.text),
@@ -103,7 +116,7 @@ fn list(hits: &[Hit]) -> Vec<Value> {
     hits.iter().map(|h| json!({"sheet": h.sheet, "id": h.id, "field": h.field, "text": h.text, "becomes": h.becomes})).collect()
 }
 
-cmd!(EDIT_FIND_TEXT, "edit.find_text", "Find Text", "Find `text` in designators, values, net labels, power ports, ports and text (including text frames and notes) on every sheet (`in` limits it to some of: designators, values, net_labels, power_ports, ports, text; `case_sensitive`, `whole_word`). The matching objects become the selection.", edits: false, effect: Selects,
+cmd!(EDIT_FIND_TEXT, "edit.find_text", "Find Text", "Find `text` in designators, values (a part's Value, or its Comment when it has no Value), net labels, power ports, ports and text (including text frames and notes) on every sheet (`in` limits it to some of: designators, values, net_labels, power_ports, ports, text; `case_sensitive`, `whole_word`). The matching objects become the selection.", edits: false, effect: Selects,
     example: json!({"text": "VBUS", "in": ["net_labels", "power_ports"]}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -115,7 +128,7 @@ cmd!(EDIT_FIND_TEXT, "edit.find_text", "Find Text", "Find `text` in designators,
         Ok(json!({"count": hits.len(), "matches": list(&hits)}))
     });
 
-cmd!(EDIT_REPLACE_TEXT, "edit.replace_text", "Replace Text", "Replace `find` with `replace` in designators, values, net labels, power ports, ports and text on every sheet (options as edit.find_text). `dry_run: true` only lists what would change. A designator that would clash with another part is refused.", edits: true,
+cmd!(EDIT_REPLACE_TEXT, "edit.replace_text", "Replace Text", "Replace `find` with `replace` in designators, values (a part's Value, or its Comment when it has no Value), net labels, power ports, ports and text on every sheet (options as edit.find_text). `dry_run: true` only lists what would change. A designator that would clash with another part is refused.", edits: true,
     example: json!({"find": "10k", "replace": "4k7", "in": ["values"]}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -149,7 +162,10 @@ cmd!(EDIT_REPLACE_TEXT, "edit.replace_text", "Replace Text", "Replace `find` wit
                 let Some(item) = s.project.sheets[h.sheet].items.iter_mut().find(|i| i.id.0 == h.id) else { continue };
                 match &mut item.kind {
                     sch::Kind::Component(c) if h.field == "designator" => c.designator = h.becomes.clone(),
-                    sch::Kind::Component(c) => super::sheets::set_param(&mut c.params, "Value", h.becomes.clone()),
+                    sch::Kind::Component(c) => {
+                        let (name, _) = shown_value(c);
+                        super::sheets::set_param(&mut c.params, name, h.becomes.clone());
+                    }
                     sch::Kind::NetLabel(l) => l.text = h.becomes.clone(),
                     sch::Kind::PowerPort(p) => p.net = h.becomes.clone(),
                     sch::Kind::Port(p) => p.name = h.becomes.clone(),
@@ -221,5 +237,42 @@ mod tests {
         assert!(e.contains("`in` has `pins`") && e.contains("use any of"), "{e}");
         let e = s.run("edit.replace_text", json!({"find": "x", "replace": "y", "in": ["pins"]})).unwrap_err().to_string();
         assert!(e.contains("`in` has `pins`") && e.contains("use any of"), "{e}");
+    }
+
+    #[test]
+    fn find_and_replace_values_use_the_comment_when_there_is_no_value() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1", "value": "10k"})).unwrap();
+        s.run("sch.component.remove_param", json!({"designator": "R1", "name": "Value"})).unwrap();
+        s.run("sch.component.set_param", json!({"designator": "R1", "name": "Comment", "value": "10k"})).unwrap();
+        let r = s.run("edit.find_text", json!({"text": "10k", "in": ["values"]})).unwrap();
+        assert_eq!(r["count"], 1, "{r}");
+        s.run("edit.replace_text", json!({"find": "10k", "replace": "4k7", "in": ["values"]})).unwrap();
+        let c = s.project.sheets[0].items.iter().find_map(|i| match &i.kind {
+            coppercraft_model::sch::Kind::Component(c) => Some(c),
+            _ => None,
+        }).unwrap();
+        assert_eq!(coppercraft_model::param(&c.params, "Comment"), Some("4k7"));
+        assert_eq!(coppercraft_model::param(&c.params, "Value"), None, "the Comment is changed, with no second Value beside it");
+        assert_eq!(s.run("edit.find_text", json!({"text": "10k", "in": ["values"]})).unwrap()["count"], 0);
+        assert_eq!(s.run("edit.find_text", json!({"text": "4k7", "in": ["values"]})).unwrap()["count"], 1);
+    }
+
+    #[test]
+    fn replacing_a_designator_leaves_a_comment_that_shows_it_alone() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s.run("sch.component.remove_param", json!({"designator": "R1", "name": "Value"})).unwrap();
+        s.run("sch.component.set_param", json!({"designator": "R1", "name": "Comment", "value": "=Designator"})).unwrap();
+        s.run("edit.replace_text", json!({"find": "R1", "replace": "R7"})).unwrap();
+        let c = s.project.sheets[0].items.iter().find_map(|i| match &i.kind {
+            coppercraft_model::sch::Kind::Component(c) => Some(c),
+            _ => None,
+        }).unwrap();
+        assert_eq!(c.designator, "R7");
+        assert_eq!(coppercraft_model::param(&c.params, "Comment"), Some("=Designator"), "the Comment still follows the designator");
+        assert_eq!(coppercraft_model::params::comment(c).as_deref(), Some("R7"));
     }
 }
