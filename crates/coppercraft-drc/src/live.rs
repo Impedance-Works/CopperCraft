@@ -3,7 +3,7 @@
 //! The answer is always the one [`ratsnest`] or [`ratsnest_in_drag`] gives.
 
 use super::*;
-use super::connected::{Piece, join_copies, join_touching};
+use super::connected::{Piece, join_copies, join_touching, whole};
 use super::rats::{Open, bit, draw, nearest_piece, open_of, spanning};
 use coppercraft_model::Shared;
 
@@ -166,7 +166,7 @@ fn copper(b: &Board, nets: &HashSet<NetId>, wanted: impl Fn(Id) -> bool) -> (Vec
 /// Joins the pieces of `copper` that are one object, such as a via on several layers, and those
 /// that touch. Numbers in `uf` start at `from`.
 fn join_up(uf: &mut Uf, copper: &[Patch], from: usize, unplated: &HashSet<usize>) {
-    join_copies(uf, copper.iter().enumerate().filter(|(_, c)| !c.pour() && !unplated.contains(&c.owner)).map(|(i, c)| (c.owner, from + i)));
+    join_copies(uf, copper.iter().enumerate().filter(|(_, c)| whole(c.kind) && !unplated.contains(&c.owner)).map(|(i, c)| (c.owner, from + i)));
     join_touching(uf, copper.iter().enumerate().map(|(i, c)| Piece { at: from + i, layer: c.layer, group: c.net, geo: &c.geo }).collect());
 }
 

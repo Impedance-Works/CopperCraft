@@ -193,7 +193,7 @@ impl World {
         let mut uf = Uf::new(objs.len());
         let pads: Vec<_> = objs.iter().enumerate().filter(|(_, o)| o.is_pad).map(|(i, o)| (o.info, i)).collect();
         // The copies of one via or plated pad on several layers are one.
-        let whole = |o: &Copper| self.infos[o.info].kind != ObjectKind::Polygon && !self.unplated.contains(&o.info);
+        let whole = |o: &Copper| connected::whole(self.infos[o.info].kind) && !self.unplated.contains(&o.info);
         connected::join_copies(&mut uf, objs.iter().enumerate().filter(|(_, o)| whole(o)).map(|(i, o)| (o.info, i)));
         connected::join_touching(&mut uf, objs.iter().enumerate().map(|(at, o)| connected::Piece { at, layer: o.layer, group: net, geo: &o.shape }).collect());
         let roots: HashSet<usize> = pad_islands(&pads, &self.unplated, &mut uf).into_iter().map(|p| p.0).collect();
