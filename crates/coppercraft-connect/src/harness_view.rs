@@ -1,7 +1,7 @@
 //! What the drawing of a sheet's harness connectors needs from the rest of the sheet: the colour of
 //! the harness on each, and which way each signal goes. Only for drawing; nothing is stored.
 
-use crate::harness::{entry_point, exit_point};
+use crate::harness::{entry_point, exit_point, touches};
 use crate::netlist;
 use coppercraft_model::contact::CONTACT_REACH;
 use coppercraft_model::harness_look::Flow;
@@ -157,10 +157,11 @@ fn marker(connector: Id, n: usize, at: coppercraft_model::geom::Point) -> Shared
     Item { id: connector, origin: None, style: Default::default(), kind: Kind::Component(part) }.into()
 }
 
-/// The colour of the signal harness on `p`.
+/// The colour of the signal harness on `p`, or else of one drawn a little off it.
 fn colour_at(sheet: &Sheet, p: coppercraft_model::geom::Point) -> Option<u32> {
-    let on = |line: &[coppercraft_model::geom::Point]| line.windows(2).any(|s| coppercraft_model::geom::distance_to_segment(p, s[0], s[1]) <= CONTACT_REACH);
-    sheet.items.iter().find(|i| matches!(&i.kind, Kind::SignalHarness { points, .. } if on(points)))?.style.color
+    let lines = || sheet.items.iter().filter_map(|i| if let Kind::SignalHarness { points, .. } = &i.kind { Some((i, points.as_slice())) } else { None });
+    let near = |line: &[coppercraft_model::geom::Point]| line.windows(2).any(|s| coppercraft_model::geom::distance_to_segment(p, s[0], s[1]) <= CONTACT_REACH);
+    lines().find(|l| touches(p, l.1)).or_else(|| lines().find(|l| near(l.1)))?.0.style.color
 }
 
 #[cfg(test)]
@@ -257,6 +258,17 @@ mod tests {
         for (k, want) in [Out, In, Both, Unknown, Unknown].into_iter().enumerate() {
             assert_eq!(found.flow(k), want, "entry {k}");
         }
+    }
+
+    #[test]
+    fn a_connector_takes_the_colour_of_the_harness_it_touches() {
+        let mut sheet = Sheet::default();
+        let c = HarnessConnector { at: mil(0, 2000), size: mil(500, 1400), type_name: "T".into(), side: Side::Left, entries: vec![], exit: None };
+        let exit = exit_point(&c);
+        add(&mut sheet, Kind::SignalHarness { points: vec![exit + mil(-1, 0), exit + mil(-200, 0)], name: String::new(), width: None }, Some(0xFF0000));
+        add(&mut sheet, Kind::SignalHarness { points: vec![exit, exit + mil(-200, 0)], name: String::new(), width: None }, Some(0x0000FF));
+        let id = add(&mut sheet, Kind::HarnessConnector(c), None);
+        assert_eq!(connectors(&sheet).remove(&id).unwrap().color, Some(0x0000FF));
     }
 
     #[test]

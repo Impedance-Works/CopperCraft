@@ -1008,6 +1008,37 @@ fn component_classes_follow_renamed_and_deleted_parts() {
     assert_eq!(after.component_classes_of("r1"), ["B"]);
 }
 
+#[test]
+fn a_class_member_follows_a_shared_designator_renamed_while_its_copy_is_deleted() {
+    let before = pcb::Board {
+        components: vec![part(1, "R1"), part(2, "R1")],
+        component_classes: vec![pcb::ComponentClass { name: "A".into(), components: vec!["R1".into()] }],
+        ..Default::default()
+    };
+    for kept in [1u64, 2] {
+        let mut after = before.clone();
+        after.components = vec![part(kept, "R2")];
+        after.follow_components(&before);
+        assert_eq!(after.component_classes[0].components, ["R2"], "part {kept} kept");
+    }
+}
+
+#[test]
+fn a_large_class_keeps_its_order_and_one_of_each_name_when_parts_change() {
+    let names: Vec<String> = (0..2_000).map(|i| format!("R{i}")).collect();
+    let before = pcb::Board {
+        components: names.iter().enumerate().map(|(i, n)| part(i as u64 + 1, n)).collect(),
+        component_classes: vec![pcb::ComponentClass { name: "A".into(), components: names.iter().cloned().chain(names.first().cloned()).collect() }],
+        ..Default::default()
+    };
+    let mut after = before.clone();
+    after.components[1] = part(2, "R1X");
+    after.follow_components(&before);
+    let mut want = names;
+    want[1] = "R1X".into();
+    assert_eq!(after.component_classes[0].components, want);
+}
+
 /// Pad and polygon classes are a line each, and only when a board has some.
 #[test]
 fn pad_and_polygon_classes_are_one_stable_line_each() {
@@ -1529,6 +1560,19 @@ fn a_pattern_that_lost_copper_in_a_merge_opens_as_tracks() {
     let less: String = text.lines().filter(|l| !l.starts_with(r#"{"item":{"id":2,"#)).map(|l| format!("{l}\n")).collect();
     let b = read_board(&less).unwrap();
     assert_eq!((b.items.len(), b.tunings.len()), (2, 0));
+}
+
+#[test]
+fn a_pattern_with_no_members_or_lanes_opens_as_tracks() {
+    use crate::tuning::*;
+    let mut b = tuned_board();
+    b.tunings[0].lanes[0].members.clear();
+    b.tunings[0].lanes[0].base = vec![Straight { a: pt(0, 0), b: pt(0, 0), width: 200_000 }];
+    let back = read_board(&write_board(&b).unwrap()).unwrap();
+    assert_eq!((back.items.len(), back.tunings.len()), (3, 0));
+    b.tunings[0].lanes.clear();
+    let back = read_board(&write_board(&b).unwrap()).unwrap();
+    assert_eq!((back.items.len(), back.tunings.len()), (3, 0));
 }
 
 /// Entries of 0.2 named no owner. One goes to the only keepout with its id; with two, neither has it.

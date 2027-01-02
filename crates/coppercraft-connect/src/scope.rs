@@ -9,7 +9,8 @@ pub const SCOPE_PARAM: &str = "NetIdentifierScope";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 pub enum NetScope {
     /// Hierarchical when a sheet symbol has a sheet entry. With symbols but no entries, Flat when
-    /// there are ports and Global when there are none, as Altium. Global with no sheet symbols.
+    /// there are hierarchical ports and Global when there are none (off-sheet connectors count as
+    /// global labels), as Altium. Global with no sheet symbols.
     #[default]
     Automatic,
     /// Net labels and ports join by name across every sheet; sheet entries still join the
