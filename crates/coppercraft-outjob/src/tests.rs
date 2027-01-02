@@ -273,6 +273,94 @@ fn the_readme_and_fab_drawing_name_the_impedance_profiles_tracks_use() {
 }
 
 #[test]
+fn an_altium_pair_rules_own_sizes_are_in_the_readme() {
+    use coppercraft_geom::{mm, pt};
+    use coppercraft_model::impedance::ImpedanceProfile;
+    use coppercraft_model::pcb::{Board, Item, Kind, Layer};
+    use coppercraft_model::rules::{Rule, RuleKind, format_length};
+    let mut b = Board::new(Default::default(), "T");
+    b.impedance = vec![ImpedanceProfile { name: "90R USB".into(), differential: true, target: 90.0, gap: Some(mm(0.2)), ..Default::default() }];
+    let mut r = Rule::new(RuleKind::DiffPairsRouting, "90R USB", 1);
+    r.set("IMPEDANCEPROFILE", "90R USB");
+    r.set("IMPEDANCEPROFILEDRIVEN", "TRUE");
+    r.set("IMPEDANCEPROFILEID", "{00000000-0000-0000-0000-000000000000}");
+    r.set("IMPEDANCEPROFILEVALUE", "90.000000");
+    r.set("TOPLAYER_PREFWIDTH", format_length(mm(0.5)));
+    r.set("MOSTFREQGAP", format_length(mm(0.1)));
+    b.rules.push(r);
+    b.items = vec![Item { id: Default::default(), origin: None, net: None, kind: Kind::Track { layer: Layer::Copper(0), a: pt(mm(1.0), mm(1.0)), b: pt(mm(5.0), mm(1.0)), width: mm(0.3) } }.into()];
+    let readme = crate::fabnotes::readme(&b, &[]);
+    assert!(readme.contains("width 0.5 mm, gap 0.1 mm"), "{readme}");
+}
+
+#[test]
+fn the_readme_leaves_out_a_lower_priority_impedance_rule() {
+    use coppercraft_geom::{mm, pt};
+    use coppercraft_model::impedance::ImpedanceProfile;
+    use coppercraft_model::pcb::{Board, Item, Kind, Layer};
+    use coppercraft_model::rules::{Rule, RuleKind};
+    let mut b = Board::new(Default::default(), "T");
+    b.impedance = vec![
+        ImpedanceProfile { name: "50R".into(), target: 50.0, ..Default::default() },
+        ImpedanceProfile { name: "90R USB".into(), differential: true, target: 90.0, gap: Some(mm(0.15)), ..Default::default() },
+    ];
+    let mut high = Rule::new(RuleKind::Width, "50R", 1);
+    high.set("IMPEDANCEPROFILE", "50R");
+    let mut low = Rule::new(RuleKind::Width, "90R USB", 2);
+    low.set("IMPEDANCEPROFILE", "90R USB");
+    b.rules.extend([high, low]);
+    b.items = vec![Item { id: Default::default(), origin: None, net: None, kind: Kind::Track { layer: Layer::Copper(0), a: pt(mm(1.0), mm(1.0)), b: pt(mm(5.0), mm(1.0)), width: mm(0.3) } }.into()];
+    let readme = crate::fabnotes::readme(&b, &[]);
+    assert!(readme.contains("50R: 50 ohm single ended on Top Layer"), "{readme}");
+    assert!(!readme.contains("90R USB"), "{readme}");
+}
+
+#[test]
+fn a_bottom_side_track_is_named_on_the_bottom_layer() {
+    use coppercraft_geom::{BoardPlacement, mm, pt};
+    use coppercraft_model::impedance::ImpedanceProfile;
+    use coppercraft_model::pcb::{Board, Component, Footprint, Item, Kind, Layer};
+    use coppercraft_model::rules::{Rule, RuleKind};
+    let mut b = Board::new(Default::default(), "T");
+    b.impedance = vec![ImpedanceProfile { name: "50R".into(), target: 50.0, ..Default::default() }];
+    let mut r = Rule::new(RuleKind::Width, "50R bottom", 1);
+    r.set("IMPEDANCEPROFILE", "50R");
+    r.set_scope1("OnLayer('Bottom Layer')");
+    b.rules.push(r);
+    let track = Item { id: Default::default(), origin: None, net: None, kind: Kind::Track { layer: Layer::Copper(0), a: pt(mm(1.0), mm(1.0)), b: pt(mm(5.0), mm(1.0)), width: mm(0.3) } };
+    b.components = vec![Component {
+        id: coppercraft_model::Id(500),
+        origin: None,
+        designator: "U1".into(),
+        placement: BoardPlacement { at: pt(0, 0), rotation: 0.0, mirror: true },
+        footprint: Footprint { items: vec![track], ..Default::default() },
+        params: vec![],
+        unique_id: String::new(),
+        locked: false,
+        part: String::new(),
+    }.into()];
+    let readme = crate::fabnotes::readme(&b, &[]);
+    assert!(readme.contains("50R: 50 ohm single ended on Bottom Layer"), "{readme}");
+    assert!(!readme.contains("single ended on Top Layer"), "{readme}");
+}
+
+#[test]
+fn the_readme_keeps_a_layer_scoped_rule_off_other_layers_when_nothing_is_routed() {
+    use coppercraft_model::impedance::ImpedanceProfile;
+    use coppercraft_model::pcb::Board;
+    use coppercraft_model::rules::{Rule, RuleKind};
+    let mut b = Board::new(Default::default(), "T");
+    b.impedance = vec![ImpedanceProfile { name: "50R".into(), target: 50.0, ..Default::default() }];
+    let mut r = Rule::new(RuleKind::Width, "50R top", 1);
+    r.set("IMPEDANCEPROFILE", "50R");
+    r.set_scope1("OnLayer('Top Layer')");
+    b.rules.push(r);
+    let readme = crate::fabnotes::readme(&b, &[]);
+    assert!(readme.contains("50R: 50 ohm single ended on Top Layer"), "{readme}");
+    assert!(!readme.contains("on Bottom Layer"), "{readme}");
+}
+
+#[test]
 fn a_sheet_of_a_paper_size_prints_on_it_at_one_to_one() {
     let fit = |w: f32, h: f32| crate::pdfs::paper_fit(w * 72.0 / 25.4, h * 72.0 / 25.4);
     for (w, h, paper) in [
