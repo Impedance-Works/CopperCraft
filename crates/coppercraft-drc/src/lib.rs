@@ -422,6 +422,9 @@ struct Ctx<'a> {
     owners: usize,
     /// Centre and angle of each pad, by owner: where its thermal spokes point.
     pad_frames: HashMap<usize, (Point, f64)>,
+    /// The narrowest side of each pad's own copper, by owner: the pad as drawn, not its
+    /// bounding box once turned.
+    pad_narrow: HashMap<usize, Coord>,
     /// Owners of pads whose hole is not plated: their layers are not joined.
     unplated: HashSet<usize>,
     /// Owners that are pads no bigger than their hole on any layer: they have no copper around it.
@@ -537,7 +540,7 @@ impl<'a> Ctx<'a> {
 
     /// A board with nothing on it yet.
     fn new(board: &'a Board, rules: &'a [Rule]) -> Ctx<'a> {
-        Ctx { board, rules, widths: HashMap::new(), rule_layers: coppercraft_model::copper::rule_layers(board), infos: vec![], nets: Nets::of(board), copper: Copper::of(board), objs: vec![], out: vec![], owners: 0, pad_frames: HashMap::new(), unplated: HashSet::new(), ringless: HashSet::new(), ties: HashMap::new(), removed: Removed::of(board), stranded: vec![] }
+        Ctx { board, rules, widths: HashMap::new(), rule_layers: coppercraft_model::copper::rule_layers(board), infos: vec![], nets: Nets::of(board), copper: Copper::of(board), objs: vec![], out: vec![], owners: 0, pad_frames: HashMap::new(), pad_narrow: HashMap::new(), unplated: HashSet::new(), ringless: HashSet::new(), ties: HashMap::new(), removed: Removed::of(board), stranded: vec![] }
     }
 
     /// Every copper primitive of the board, checking sizes against `rules` on the way.
@@ -781,6 +784,7 @@ impl<'a> Ctx<'a> {
             let ring = h.plated.then(|| narrow.map_or((top, None), |(w, l)| (w, (w != top).then_some(l))));
             self.hole(owner, h.diameter, ring, key, at);
         }
+        self.pad_narrow.insert(owner, narrow.map_or(across, |(w, _)| w));
     }
 
     /// The nets that each piece of net tie copper on no net joins: those of the tie's pads that it

@@ -26,7 +26,7 @@ impl Ctx<'_> {
                 continue;
             }
             let pc = p.geo.bbox;
-            let pad_min = pc.width().min(pc.height()) as f64;
+            let pad_min = self.pad_narrow.get(&p.owner).copied().unwrap_or_else(|| pc.width().min(pc.height())) as f64;
             let pi = &self.infos[p.info];
             for t in tracks.at(p.layer, pc.inflate(1)).into_iter().map(|j| &self.objs[j]) {
                 if t.net != p.net {
@@ -146,6 +146,19 @@ mod tests {
         let v = found(&b, Kind::SmdToCorner);
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(v[0].contains("SMDToCorner (Corner)"), "{}", v[0]);
+    }
+
+    #[test]
+    fn neck_down_measures_a_rotated_pad_by_its_own_short_side() {
+        let mut rule = Rule::new(RuleKind::SmdNeckDown, "Neck", 1);
+        rule.set("PERCENT", "50");
+        let mut b = board(vec![rule]);
+        let pcb::Kind::Pad(p) = &mut b.items[0].kind else { unreachable!() };
+        (p.size, p.angle) = (pt(mm(1.0), mm(0.6)), 45.0);
+        b.items.push(track(2, (5.0, 10.0), (8.0, 10.0), 0.5).into());
+        let v = found(&b, Kind::SmdNeckDown);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].contains("wider than 50% of the pad"), "{}", v[0]);
     }
 
     #[test]
