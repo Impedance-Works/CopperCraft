@@ -145,15 +145,8 @@ impl Fields {
 
     /// Free board text with each `.Name` of a project parameter filled in, as Altium does.
     pub fn fill_dots(&self, text: &str, boxed: bool) -> String {
-        crate::part_text::fill(text, boxed, |n| {
-            let dot = |exact: bool| {
-                self.0.iter().filter_map(move |(k, v)| {
-                    let name = k.strip_prefix('.')?;
-                    (if exact { name.eq_ignore_ascii_case(n) } else { super::key(name) == super::key(n) }).then_some(v.as_str())
-                })
-            };
-            dot(true).next().or_else(|| dot(false).next())
-        })
+        let matches = |k: &str, n: &str, exact: bool| k.strip_prefix('.').is_some_and(|k| if exact { k.eq_ignore_ascii_case(n) } else { super::key(k) == super::key(n) });
+        crate::part_text::fill(text, boxed, |n| self.0.iter().find(|(k, _)| matches(k, n, true)).or_else(|| self.0.iter().find(|(k, _)| matches(k, n, false))).map(|(_, v)| v.as_str()))
     }
 
     /// Every name board text can show, as it is written: [`BOARD_VALUES`], then the project's
