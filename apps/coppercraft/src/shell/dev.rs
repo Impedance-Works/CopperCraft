@@ -231,6 +231,10 @@ impl Shell {
     fn dev_script(&mut self, ctx: &egui::Context) -> bool {
         let mut ran = false;
         if self.dev.frame == 5 {
+            // A picture is taken a few frames after the last step, when a menu would still be fading in.
+            if self.dev.shot.is_some() {
+                ctx.all_styles_mut(|s| s.animation_time = 0.0);
+            }
             ran = !self.dev.keys.is_empty() || !self.dev.clicks.is_empty() || std::env::var_os("COPPERCRAFT_PANELS").is_some();
             for k in std::mem::take(&mut self.dev.keys) {
                 if let Some(raw) = k.strip_prefix("key:") {
@@ -570,6 +574,8 @@ impl Shell {
             let Some(f) = self.dev.fps.as_mut() else { return };
             let canvas = stats(&mut f.canvas);
             eprintln!("fps stages ms {}", super::stages::take(f.frames.len()));
+            let kept = || format!("on the graphics card, in {} MB there", self.board_cache.on_graphics_card() / 1_000_000);
+            eprintln!("fps boards drawn {}", coppercraft_view::gpu::plain(ctx).map_or_else(kept, |p| p.why().into()));
             eprintln!(
                 "fps {} {kind} frames {} frame ms {} canvas ms {canvas}{} op ms {} passes {:.2}",
                 f.mode,
