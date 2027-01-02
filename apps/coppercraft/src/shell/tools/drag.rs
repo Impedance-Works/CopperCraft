@@ -217,11 +217,12 @@ impl Shell {
 
     /// What a press at `raw` takes hold of: what is selected there, otherwise the first thing seen.
     /// Inside a pour or region, away from its edge, is open canvas for a box (as for a click on
-    /// empty space), and over one so are a near miss and a part's courtyard.
+    /// empty space). Over one so are a near miss and the gaps of a text; a part's courtyard, and the
+    /// body of a part on the far side, are open canvas anywhere.
     pub(in crate::shell) fn press_hit(&self, raw: Point, tol: Coord) -> Option<Sel> {
         self.selected_under(raw, tol).or_else(|| {
             let over = self.picks_where(raw, tol, |u| !u.miss).into_iter().any(|s| self.in_area(s, raw, tol));
-            let first = self.picks_where(raw, tol, |u| !u.bare && !(over && u.miss)).into_iter().next();
+            let first = self.picks_where(raw, tol, |u| !(u.bare || over && (u.miss || u.gap))).into_iter().next();
             first.filter(|h| !self.in_area(*h, raw, tol))
         })
     }

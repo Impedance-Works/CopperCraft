@@ -454,6 +454,57 @@ mod tests {
     }
 
     #[test]
+    fn a_part_on_the_far_side_drags_by_a_selection_or_a_pad_and_not_by_its_body() {
+        use pcb::{Layer, Pad, PadShape};
+        let pad = |x: f64| pcb::Kind::Pad(Pad { name: "1".into(), at: mm(x, 0.0), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: mm(1.0, 1.0), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None });
+        let footprint = pcb::Footprint { items: vec![item(1, pad(-2.0)), item(2, pad(2.0))], ..Default::default() };
+        let placement = coppercraft_model::geom::BoardPlacement { at: mm(10.0, 10.0), rotation: 0.0, mirror: true };
+        let part = pcb::Component { part: Default::default(), id: coppercraft_model::Id(900), origin: None, designator: "U1".into(), placement, footprint, params: vec![], unique_id: String::new(), locked: false };
+        let boxed = |active: u8, x: f64, selected: bool| {
+            let mut s = shell(DocKind::Pcb);
+            s.session.project.boards[0].components.push(part.clone().into());
+            s.active_layer = s.layers.iter().position(|l| l.id == Layer::Copper(active)).unwrap();
+            if selected {
+                s.session.selection = vec![Sel::Board { board: 0, id: 900 }];
+            }
+            s.drag_begin(mm(x, 10.0), 100_000);
+            let boxed = s.opts.boxsel.is_some();
+            s.drag_end(mm(x + 2.0, 13.0));
+            boxed
+        };
+        assert!(boxed(0, 10.0, false), "the body of a part on the bottom, seen from the top");
+        assert!(!boxed(1, 10.0, false), "seen from its own side");
+        assert!(!boxed(0, 10.0, true), "selected");
+        assert!(!boxed(0, 8.0, false), "a pad of it in sight");
+    }
+
+    #[test]
+    fn between_the_letters_of_a_text_over_a_pour_a_drag_boxes() {
+        let outline = vec![mm(0.0, 0.0), mm(40.0, 0.0), mm(40.0, 20.0), mm(0.0, 20.0)];
+        let fill = vec![coppercraft_model::geom::Polygon { outline: outline.clone(), holes: vec![] }];
+        let pour = pcb::Kind::Pour(pcb::Pour { name: "GND".into(), layer: pcb::Layer::Copper(0), outline, net: None, order: 0, remove_islands: false, settings: Default::default(), fill: fill.into(), poured: 0 });
+        let text = pcb::Text { layer: pcb::Layer::TopOverlay, at: mm(5.0, 5.0), text: "I I".into(), height: 4_000_000, width: None, stroke: 200_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+        let ink = coppercraft_gerber::font::board_text(&text);
+        let on = ink[0].0;
+        let all: coppercraft_model::geom::Rect = ink.iter().flat_map(|(a, b)| [*a, *b]).collect();
+        let boxed = |q: Point, poured: bool| {
+            let mut s = shell(DocKind::Pcb);
+            let board = &mut s.session.project.boards[0];
+            board.items.push(item(901, pcb::Kind::Text(text.clone())).into());
+            if poured {
+                board.items.push(item(902, pour.clone()).into());
+            }
+            s.drag_begin(q, 100_000);
+            let boxed = s.opts.boxsel.is_some();
+            s.drag_end(q + mm(2.0, 2.0));
+            boxed
+        };
+        assert!(!boxed(on, true), "on a stroke");
+        assert!(boxed(all.centre(), true), "the pour shows between the letters");
+        assert!(!boxed(all.centre(), false), "on an empty board the text is still taken by its box");
+    }
+
+    #[test]
     fn shift_adds_and_ctrl_toggles() {
         let s = |id| Sel::Board { board: 0, id };
         assert_eq!(combine(&[s(1), s(2)], vec![s(3)], How::Replace), vec![s(3)]);

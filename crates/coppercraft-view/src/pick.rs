@@ -5,6 +5,7 @@ use super::cover::Cover;
 use super::{LayerLook, PadSide, SHOW_BODIES, board_side, layer_of, placed_kind, seen_kind, seg_dist, shape, show_special, text_ring};
 use coppercraft_model::geom::{Coord, Point, Rect, ring_area};
 use coppercraft_model::{Id, Shared};
+use coppercraft_gerber::font;
 use coppercraft_model::flip::Flip;
 use coppercraft_model::pcb::{Board, Component, Item, Kind, Layer, NetId};
 use std::collections::HashMap;
@@ -277,9 +278,11 @@ pub struct Under {
     rank: u8,
     /// Within reach, but not under the pointer itself.
     pub miss: bool,
-    /// A whole part taken where nothing of it is drawn: only its courtyard, or a layer that is not
-    /// shown, reaches here. A click takes it, a drag does not.
+    /// A whole part taken where a drag should not move it: on the far side of the board, or where only
+    /// its courtyard or a layer that is not shown reaches. A click takes it.
     pub bare: bool,
+    /// Between the strokes of a text: in its box, with nothing of it painted here.
+    pub gap: bool,
     size: f64,
     /// With all layers shown, how it stands among lines and pads, and how high its layer is painted.
     zone: Zone,
@@ -309,6 +312,15 @@ pub(super) fn on_layer(k: &Kind, l: Layer) -> bool {
         },
         (Kind::Pad(p), Layer::Copper(_)) if p.layer == Layer::MultiLayer => true,
         _ => layer_of(k) == l,
+    }
+}
+
+/// Whether text `t` is painted at `q`: on a stroke, or inside a TrueType letter.
+fn inked(t: &coppercraft_model::pcb::Text, q: Point) -> bool {
+    if t.font.is_stroke() {
+        font::board_text(t).iter().any(|(a, b)| seg_dist(q, *a, *b) <= t.stroke as f64 / 2.0)
+    } else {
+        font::board_outline(t).iter().any(|f| shape::contains(&f.outline, q) && !f.holes.iter().any(|h| shape::contains(h, q)))
     }
 }
 
@@ -416,7 +428,10 @@ impl Scan<'_> {
         let k = &*self.pads.see(k);
         let l = layer_of(k);
         let seen = (self.look.on)(Some(k)) && (self.look.drawn)(k) && (self.look.shown)(l) && hit(k, text, self.q, self.tol) && !self.hidden(l);
-        seen.then(|| Under { id, item, rank: self.rank(k), miss: !hit(k, text, self.q, 0), size: size(k), zone: self.zone(k), height: self.height(l), bare: false })
+        seen.then(|| {
+            let gap = matches!(k, Kind::Text(t) if !inked(t, self.q));
+            Under { id, item, rank: self.rank(k), miss: !hit(k, text, self.q, 0), size: size(k), zone: self.zone(k), height: self.height(l), bare: false, gap }
+        })
     }
 
     /// Whether the point is inside the body of `c` as it is drawn: what its pads, silkscreen and
@@ -444,7 +459,7 @@ impl Scan<'_> {
         }
         let silk = if c.bottom() { Layer::BottomOverlay } else { Layer::TopOverlay };
         let zone = if self.side == Some(c.bottom()) { Zone::Near } else { Zone::Other };
-        let whole = Under { id: c.id.0, item: None, rank: self.near_side(c.bottom()), miss: !body(0), size: ring_area(&part.body.ring).abs(), zone, height: self.height(silk), bare: false };
+        let whole = Under { id: c.id.0, item: None, rank: self.near_side(c.bottom()), miss: !body(0), size: ring_area(&part.body.ring).abs(), zone, height: self.height(silk), bare: false, gap: false };
         let placed: Vec<(u64, Kind)> = c.footprint.items.iter().map(|i| (i.id.0, seen_kind(c, &i.kind, self.flip, show_special()))).collect();
         let text = |id: u64| part.texts.iter().find(|t| t.0 == id).map(|t| &t.1);
         let shows = |(id, k): &(u64, Kind)| (self.look.shown)(layer_of(k)) && (!self.look.single || hit(&self.pads.see(k), text(*id), self.q, self.tol));
@@ -454,7 +469,10 @@ impl Scan<'_> {
             (self.look.drawn)(&k) && (self.look.shown)(layer_of(&k)) && hit(&k, text(*id), self.q, 0) && !self.hidden(layer_of(&k))
         };
         let covered = self.hidden(silk) && !placed.iter().any(piece);
-        let bare = !placed.iter().any(piece) && !self.on_body(c, &placed);
+        // The side looked at is the active layer's, the top for an inner one.
+        let far = c.bottom() != self.side.unwrap_or(false);
+        let inks = |p: &(u64, Kind)| piece(p) && !matches!(&p.1, Kind::Text(t) if !inked(t, self.q));
+        let bare = !placed.iter().any(inks) && (far || !self.on_body(c, &placed));
         let whole = Under { bare, ..whole };
         if on && !covered && (self.look.on)(None) && (placed.iter().any(shows) || (placed.is_empty() && !self.look.single)) {
             out.push(whole);
