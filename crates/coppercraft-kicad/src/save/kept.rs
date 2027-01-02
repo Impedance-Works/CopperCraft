@@ -64,6 +64,18 @@ fn unlike(a: Ref, b: Ref, skip: &[&str]) -> Vec<String> {
     out
 }
 
+/// What of a dimension in a part that was moved differs, but for where it and its text are and which
+/// way it lies.
+fn moved_dimension(a: Ref, b: Ref) -> Vec<String> {
+    let mut out = unlike(a, b, &[&PLACE[..], &["height", "orientation", "gr_text"]].concat());
+    match (a.find("gr_text"), b.find("gr_text")) {
+        (Some(x), Some(y)) => out.extend(unlike(x, y, &PLACE).into_iter().map(|d| format!("text {d}"))),
+        (None, None) => {}
+        _ => out.push("gr text".into()),
+    }
+    out
+}
+
 struct Check<'a, 'r, 'f> {
     log: &'a Log,
     r: &'r mut Report<'f>,
@@ -101,6 +113,7 @@ impl Check<'_, '_, '_> {
                     "group" | "generated" => self.group(*o, *n),
                     "zone" if within.is_empty() => self.say(within, called(*o), &unlike(*o, *n, &["priority"])),
                     _ if moved && o.find("padstack").is_some() => self.say(within, called(*o), &unlike(*o, *n, &[&PLACE[..], &UNREAD[..]].concat())),
+                    "dimension" if moved => self.say(within, called(*o), &moved_dimension(*o, *n)),
                     _ => self.say(within, called(*o), &unlike(*o, *n, if moved { &PLACE } else { &[] })),
                 }
             }
@@ -350,4 +363,25 @@ fn comments(t: &str) -> Vec<String> {
         let at = l.char_indices().find(|(_, c)| { quoted ^= *c == '"'; *c == '#' && !quoted })?.0;
         Some(l[at..].trim_end().to_string())
     }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sexpr::Doc;
+
+    #[test]
+    fn a_moved_dimension_keeps_all_but_its_place() {
+        let text = |height: i32, turn: i32, at: &str, words: &str, arrow: f64| {
+            format!("(dimension (type orthogonal) (layer \"F.SilkS\") (uuid \"d\") (pts (xy 0 0) (xy {height} 0)) (height {height}) (orientation {turn}) (gr_text \"{words}\" (at {at}) (layer \"F.SilkS\") (uuid \"d\")) (style (arrow_length {arrow})))")
+        };
+        let was = text(3, 0, "1 2 0", "5 mm", 1.27);
+        let differs = |now: String| {
+            let (a, b) = (Doc::parse(&was).unwrap(), Doc::parse(&now).unwrap());
+            moved_dimension(a.root(), b.root())
+        };
+        assert!(differs(text(-4, 1, "7 8 90", "5 mm", 1.27)).is_empty());
+        assert!(!differs(text(-4, 1, "7 8 90", "6 mm", 1.27)).is_empty());
+        assert!(!differs(text(-4, 1, "7 8 90", "5 mm", 2.0)).is_empty());
+    }
 }

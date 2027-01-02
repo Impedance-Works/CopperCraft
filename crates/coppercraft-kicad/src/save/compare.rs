@@ -3,6 +3,7 @@
 use super::board::{Key, key, net_of, same_edge};
 use super::item::Log;
 use super::told::{self, Kinds, Unwritten};
+use coppercraft_model::dimension::{DimKind, Dimension};
 use coppercraft_model::geom::{Arc, Point, Polygon};
 use coppercraft_model::pcb::{Board, Body, COMPONENT_KIND, Component, Edge, Item, KeepOutOwner, Kind, Layer, ModelPlacement, PICK_AND_PLACE, Pad, PadShape, Pour, PourConnect, Text};
 use coppercraft_model::{Id, Origin, Param, Project};
@@ -153,6 +154,18 @@ pub(super) fn differences(a: &Kind, b: &Kind) -> Vec<String> {
             }
             out
         }
+        (Kind::Dimension(d), Kind::Dimension(f)) => {
+            // Measured the other way along the same line, with the line on the other hand, is the same.
+            let one_way = |d: &Dimension| {
+                let mut d = d.clone();
+                d.angle = d.angle.rem_euclid(360.0);
+                if d.kind == DimKind::Linear && (179.999..359.999).contains(&d.angle) {
+                    (d.angle, d.offset) = (d.angle - 180.0, -d.offset);
+                }
+                Kind::Dimension(d)
+            };
+            fields(&inner(&one_way(d)), &inner(&one_way(f)), &["net", "type"])
+        }
         _ => fields(&inner(a), &inner(b), &["net", "type"]),
     }
 }
@@ -174,27 +187,51 @@ fn strayed(a: &Kind, b: &Kind, says: [&str; 2]) -> bool {
 /// Whether the texts `a` and `b`, which say `says`, start, end or have their middle in one place.
 pub(super) fn stays(a: &Kind, b: &Kind, says: [&str; 2], slack: f64) -> bool {
     let (Kind::Text(t), Kind::Text(u)) = (a, b) else { return false };
+    // A text that is drawn turned to read has its point where its words put it: turned, it is where
+    // KiCad has it whatever they say.
+    meet(t, u, says, slack) || meet(&half_turned(t, says[0]), &half_turned(u, says[1]), says, slack)
+}
+
+/// Whether `b`, a part's text in the file, is `a` where KiCad draws it once the part's turn puts it
+/// upside down, or no longer does. KiCad then turns it about its point, and a text here turns about
+/// the middle of its marks, so the point of ours moves by what is between the two.
+fn turned_to_read(a: &Item, b: &Item, [was, now]: [&Component; 2], words: Option<(&str, &str)>) -> bool {
+    let (Kind::Text(t), Kind::Text(u)) = (&a.kind, &b.kind) else { return false };
+    let Some(k) = key(&a.origin) else { return false };
+    let Some(old) = was.footprint.items.iter().find_map(|i| if let Kind::Text(o) = &i.kind && key(&i.origin).as_ref() == Some(&k) { Some(o) } else { None }) else { return false };
+    let down = |c: &Component, t: &Text| {
+        let p = c.placement.xf();
+        let angle = (if p.mirror { p.rotation - t.angle } else { p.rotation + t.angle }).rem_euclid(360.0);
+        angle > 90.0 && angle <= 270.0
+    };
+    if down(was, old) == down(now, t) {
+        return false;
+    }
+    let (x, y) = words.unwrap_or((&t.text, &u.text));
+    let near = |t: &Text, u: &Text| meet(t, u, [x, y], slack(t));
+    near(&half_turned(t, x), u) || near(t, &half_turned(u, y))
+}
+
+/// The same text turned half round about the middle of its marks.
+fn half_turned(t: &Text, words: &str) -> Text {
+    let mut t = Text { text: words.into(), ..t.clone() };
+    t.at = t.at + coppercraft_shapes::font::twice_middle(&t).rotated(t.angle);
+    t.angle = (t.angle + 180.0).rem_euclid(360.0);
+    t
+}
+
+/// Whether two texts that say `says` start, end or have their middle in one place, as they are set.
+fn meet(t: &Text, u: &Text, says: [&str; 2], slack: f64) -> bool {
     // Its start, middle and end, half way up.
     let along = |t: &Text, words: &str| {
         let w = coppercraft_model::stroke_font::width_spaced(words, t.wide(), false);
         [0, w / 2, w].map(|x| t.at + Point { x: if t.mirror { -x } else { x }, y: t.height / 2 }.rotated(t.angle))
     };
-    // The same text turned half round about the middle of its marks. A text that is drawn turned to
-    // read has its point where its words put it: turned, it is where KiCad has it whatever they say.
-    let turned = |t: &Text, words: &str| {
-        let mut t = Text { text: words.into(), ..t.clone() };
-        t.at = t.at + coppercraft_shapes::font::twice_middle(&t).rotated(t.angle);
-        t.angle = (t.angle + 180.0).rem_euclid(360.0);
-        t
-    };
-    let near = |t: &Text, u: &Text| {
-        let (p, mut q) = (along(t, says[0]), along(u, says[1]));
-        if ((t.angle - u.angle).rem_euclid(360.0) - 180.0).abs() < 0.001 {
-            q.reverse();
-        }
-        p.iter().zip(q).any(|(p, q)| p.distance(q) <= slack)
-    };
-    near(t, u) || near(&turned(t, says[0]), &turned(u, says[1]))
+    let (p, mut q) = (along(t, says[0]), along(u, says[1]));
+    if ((t.angle - u.angle).rem_euclid(360.0) - 180.0).abs() < 0.001 {
+        q.reverse();
+    }
+    p.iter().zip(q).any(|(p, q)| p.distance(q) <= slack)
 }
 
 /// What the field text `it` of a part says.
@@ -321,8 +358,14 @@ impl Items<'_> {
                 let left = !self.log.changed.contains(&k.0) && was.outline == p.outline;
                 out.retain(|d| !(d == "remove islands" && was.remove_islands == p.remove_islands || d == "outline" && left));
             }
-            if let Some([was, _, file]) = parts && let (Some(x), Some(y)) = (said(was, a), said(file, b)) && strayed(&a.kind, &b.kind, [x, y]) {
-                out.push("place".into());
+            if let Some([was, now, file]) = parts {
+                let words = said(was, a).zip(said(file, b));
+                let readable = || turned_to_read(a, b, [was, now], words);
+                if let Some((x, y)) = words && strayed(&a.kind, &b.kind, [x, y]) && !readable() {
+                    out.push("place".into());
+                } else if words.is_none() && out.iter().any(|d| d == "place") && readable() {
+                    out.retain(|d| d != "place");
+                }
             }
             out
         };
@@ -652,7 +695,12 @@ fn rest(was: &Board, now: &Board, again: &Board, (ids, of_parts): (&HashMap<Id, 
     const DONE: [&str; 17] = ["pad_classes", "rules", "classes", "stack", "stackup", "fab", "id", "file", "outline", "cutouts", "nets", "components", "items", "unions", "stripped", "keepout_kinds", "not_held"];
     let json = |b: &Board| {
         // The objects are compared already, and are the most of it.
-        let bare = Board { items: vec![], components: vec![], ..b.clone() };
+        let mut bare = Board { items: vec![], components: vec![], ..b.clone() };
+        // The target of a tuning can be the length its net has (see `project::tuning`), which
+        // hangs on where the pads are: of one that nobody changed that is no difference.
+        if was.tunings == now.tunings {
+            bare.tunings.iter_mut().for_each(|t| t.settings.target = None);
+        }
         serde_json::to_value(bare).unwrap_or_default()
     };
     let (a, b, c) = (json(was), json(now), json(again));
@@ -691,5 +739,59 @@ fn rest(was: &Board, now: &Board, again: &Board, (ids, of_parts): (&HashMap<Id, 
     };
     if stripped(now, &to) != stripped(again, &|i| Some(*i)) {
         r.say(told::UNUSED, "unused pads", "which pads have their unused shapes removed is not the same in the KiCad file");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::import_project;
+    use crate::save::save_into;
+
+    /// A part's texts that its turn puts upside down are where KiCad has them, and one that is
+    /// moved as well is not.
+    #[test]
+    fn a_text_turned_to_read_is_told_from_a_moved_one() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-kicad-to-read-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let from = dir.join("from");
+        std::fs::create_dir_all(&from).unwrap();
+        let text = |head: &str, y: i32| format!("({head} (at 0 {y} 90) (layer \"F.SilkS\") (uuid \"t{y}\") (effects (font (size 1 1) (thickness 0.15))))");
+        let texts = [text("property \"Reference\" \"R1\"", 2), text("property \"Value\" \"10p gyp\"", 4), text("fp_text user \"K\"", 6)].concat();
+        let board = format!("(kicad_pcb (version 20260206) (generator \"pcbnew\") (general (thickness 1.6)) (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (5 \"F.SilkS\" user) (25 \"Edge.Cuts\" user)) (footprint \"L:P\" (layer \"F.Cu\") (uuid \"f\") (at 10 10) {texts} (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (uuid \"p\"))))");
+        std::fs::write(from.join("b.kicad_pcb"), board).unwrap();
+        std::fs::write(from.join("b.kicad_pro"), "{}").unwrap();
+        let mut i = import_project(&from.join("b.kicad_pro")).unwrap();
+        let was = i.project.boards[0].components[0].clone();
+        i.project.boards[0].components[0].placement.rotation = 30.0;
+        let saved = save_into(&i.project, &from.join("b.kicad_pro"), &i.read, &dir.join("out")).unwrap();
+        assert!(saved.unwritten.is_empty(), "{:?}", saved.unwritten);
+        let (now, file) = (&i.project.boards[0].components[0], import_project(&dir.join("out/b.kicad_pro")).unwrap().project);
+        let file = &file.boards[0].components[0];
+        let mut seen = 0;
+        for a in now.footprint.items.iter().filter(|a| matches!(a.kind, Kind::Text(_))) {
+            let b = file.footprint.items.iter().find(|b| key(&b.origin) == key(&a.origin)).unwrap();
+            let words = said(now, a).zip(said(file, b));
+            assert!(turned_to_read(a, b, [&was, now], words), "{:?} {:?}", a.kind, b.kind);
+            assert!(!turned_to_read(a, b, [now, now], words), "the part was not turned");
+            for d in [Point { x: 1_000_000, y: 0 }, Point { x: 0, y: 1_000_000 }, Point { x: 400_000, y: 400_000 }] {
+                let mut b = Item::clone(b);
+                let Kind::Text(t) = &mut b.kind else { unreachable!() };
+                t.at = t.at + d;
+                assert!(!turned_to_read(a, &b, [&was, now], words), "{d:?} {:?}", a.kind);
+            }
+            seen += 1;
+        }
+        assert_eq!(seen, 3);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_dimension_measured_the_other_way_is_the_same() {
+        let d = |angle: f64, offset: i64| Kind::Dimension(Dimension { angle, offset, ..Dimension::new(DimKind::Linear, Layer::TopOverlay, vec![Point::ZERO, Point { x: 5_000_000, y: 2_000_000 }]) });
+        assert!(differences(&d(90.0, 3_000_000), &d(-90.0, -3_000_000)).is_empty());
+        assert!(differences(&d(0.0, 3_000_000), &d(180.0, -3_000_000)).is_empty());
+        assert_eq!(differences(&d(0.0, 3_000_000), &d(180.0, 3_000_000)), ["offset"]);
+        assert_eq!(differences(&d(0.0, 3_000_000), &d(90.0, 3_000_000)), ["angle"]);
     }
 }
