@@ -21,7 +21,7 @@ use coppercraft_model::sch::{Component, Justify, Kind, LabelRoom, PinType, PortI
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use sheet_records::{Face, Frame, HEADER, R, W, from_top, ink, quarter, sheet_doc};
-pub(super) use sheet_records::{BODY, LINE, footprint_records, justification, param_record};
+pub(super) use sheet_records::{BODY, LINE, footprint_records, justification, param_record, shape_colours};
 
 /// Write `project` as new Altium files into `dir`: `<name>.PrjPcb`, its SchDocs and PcbDocs.
 pub fn export_new(project: &Project, dir: &Path) -> Result<Report, Error> {

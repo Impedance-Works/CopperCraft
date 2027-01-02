@@ -789,10 +789,14 @@ fn text_frame(r: &mut Record, a: &coppercraft_model::sch::TextFrame, b: &copperc
 /// leaves open what an export then writes in so many words: the usual colours, and that a shape
 /// without a fill has none.
 fn same_style(was: &coppercraft_model::sch::Style, it: &Item) -> bool {
-    use super::new::{BODY, LINE};
+    use super::new::{BODY, LINE, shape_colours};
+    let (line, fill) = match &it.kind {
+        Kind::Shape(s) => shape_colours(s, false),
+        _ => (LINE, BODY),
+    };
     let usual = |was: Option<u32>, now: Option<u32>, record: i64| was == now || now.is_none() && was == Some(crate::sch::rgb(record));
     let filled = matches!(&it.kind, Kind::Shape(Shape::Rect { filled: true, .. } | Shape::RoundRect { filled: true, .. } | Shape::Polygon { filled: true, .. } | Shape::Ellipse { filled: true, .. }));
-    was.dash == it.style.dash && (was.hollow == it.style.hollow || !filled) && usual(was.color, it.style.color, LINE) && usual(was.fill, it.style.fill, BODY)
+    was.dash == it.style.dash && (was.hollow == it.style.hollow || !filled) && usual(was.color, it.style.color, line) && usual(was.fill, it.style.fill, fill)
 }
 
 /// Whether two text sizes are one in the file, which has whole points only.
@@ -1541,8 +1545,9 @@ mod tests {
     #[test]
     fn a_look_left_open_is_the_one_an_export_writes() {
         use coppercraft_model::sch::Style;
-        let usual = Some(crate::sch::rgb(super::super::new::LINE));
-        let item = |color| Item { id: coppercraft_model::Id(1), origin: None, kind: Kind::Shape(Shape::Rect { a: pt(0, 0), b: pt(1, 1), filled: false, width: 0 }), style: Style { color, ..Default::default() } };
+        let shape = Shape::Rect { a: pt(0, 0), b: pt(1, 1), filled: false, width: 0 };
+        let usual = Some(crate::sch::rgb(super::super::new::shape_colours(&shape, false).0));
+        let item = |color| Item { id: coppercraft_model::Id(1), origin: None, kind: Kind::Shape(shape.clone()), style: Style { color, ..Default::default() } };
         let was = |color| Style { color, ..Default::default() };
         assert!(same_style(&was(usual), &item(None)) && same_style(&was(None), &item(None)));
         assert!(!same_style(&was(usual), &item(Some(0xFF_0000))) && !same_style(&was(Some(0xFF_0000)), &item(None)));
