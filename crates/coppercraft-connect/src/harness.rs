@@ -62,7 +62,7 @@ fn mm(p: Point) -> String {
     format!("({:.2}, {:.2}) mm", p.x as f64 / 1e6, p.y as f64 / 1e6)
 }
 
-fn touches(p: Point, points: &[Point]) -> bool {
+pub(crate) fn touches(p: Point, points: &[Point]) -> bool {
     points.windows(2).any(|w| on(p, w[0], w[1])) || points.len() == 1 && points[0].distance(p) < 1.0
 }
 
