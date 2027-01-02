@@ -231,6 +231,10 @@ impl Shell {
     fn dev_script(&mut self, ctx: &egui::Context) -> bool {
         let mut ran = false;
         if self.dev.frame == 5 {
+            // A picture is taken a few frames after the last step, when a menu would still be fading in.
+            if self.dev.shot.is_some() {
+                ctx.all_styles_mut(|s| s.animation_time = 0.0);
+            }
             ran = !self.dev.keys.is_empty() || !self.dev.clicks.is_empty() || std::env::var_os("COPPERCRAFT_PANELS").is_some();
             for k in std::mem::take(&mut self.dev.keys) {
                 if let Some(raw) = k.strip_prefix("key:") {

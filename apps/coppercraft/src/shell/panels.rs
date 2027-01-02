@@ -8,14 +8,17 @@ pub(super) mod dimprops;
 pub(super) use board::layer_looks;
 mod found;
 mod fp_wizard;
+pub(super) mod generic_props;
 pub(super) use fp_wizard::{Wizard, draw_land};
 mod impedance;
 mod components;
+mod generics;
 mod libfilter;
 mod libs_window;
 mod library;
 mod navigator;
 mod netprops;
+pub(in crate::shell) mod mpn_row;
 pub(super) use library::{PartDrag, footprint_preview, symbol_preview};
 mod objects;
 mod params;
@@ -141,6 +144,8 @@ pub enum PcbMode {
 pub struct State {
     /// What Properties shows of the selection, kept while nothing changes.
     pub(super) props: Option<Box<super::props::view::View>>,
+    /// The package picked for a generic part while its pinout is chosen.
+    pub(super) generic_pick: Option<String>,
     /// The same for a board with nothing selected.
     pub(super) board_facts: Option<super::board_panel::Facts>,
     pcb_mode: PcbMode,
@@ -217,6 +222,8 @@ pub struct State {
     pub fpm: Option<super::fp_manager::FpManager>,
     /// What the Components panel worked out, and which of its folds are open.
     comps: components::Panel,
+    /// The Generic parts view: what is picked there and the packages and pinouts chosen so far.
+    generic: generics::State,
     lib_filter: coppercraft_parts::Filter,
     /// The parameter names the library's parts have, for the parameter filter (with that size too).
     lib_params: Option<(usize, Vec<String>)>,
@@ -260,6 +267,17 @@ pub struct State {
 type NamesKey = ((Option<std::path::PathBuf>, Vec<(u64, String)>), coppercraft_model::file::DocNames);
 
 impl State {
+    /// A new panels state: the Components panel opens on the generic parts.
+    pub(super) fn new() -> Self {
+        Self { lib_scope: generics::SCOPE.to_string(), lib_closed: generics::default_closed(), ..Self::default() }
+    }
+
+    /// Show `id` in the Components panel: its generic in the Generic parts view, or the part itself.
+    fn pick_part(&mut self, id: &str) {
+        self.lib_pick = Some(id.to_string());
+        self.generic.picked = coppercraft_parts::generics::of_part(id).map(|(g, _)| g.name.clone());
+    }
+
     /// Drop what was worked out from the project as it was.
     pub(super) fn forget(&mut self) {
         (self.nav_cache, self.net_cache, self.pnp_table, self.checked) = (None, None, None, None);
@@ -269,6 +287,7 @@ impl State {
         self.lists.iter_mut().for_each(tables::List::forget);
         self.finds.iter_mut().for_each(|f| f.out = None);
         (self.found, self.sheet_tree) = (None, None);
+        self.generic_pick = None;
         self.find.clear();
         (self.libs, self.fp_ask) = Default::default();
         self.fp_from.clear();
@@ -392,7 +411,7 @@ impl Shell {
                 p if p.starts_with("cmd:") => self.dispatch(&p[4..]),
                 p if p.starts_with("search:") => self.opts.search = p[7..].replace('+', " "),
                 p if p.starts_with("place:") => self.pn_place(p[6..].to_string()),
-                p if p.starts_with("pick:") => self.pn.lib_pick = Some(p[5..].to_string()),
+                p if p.starts_with("pick:") => self.pn.pick_part(&p[5..]),
                 p if p.starts_with("value:") => {
                     // value:RES-0603=4k7, the value that part is placed with.
                     let (part, v) = dev_value(p);
