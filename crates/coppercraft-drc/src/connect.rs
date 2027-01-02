@@ -305,7 +305,7 @@ impl Ctx<'_> {
                     continue;
                 }
                 let net_name = info.net.clone().unwrap_or_default();
-                let pour_name = if p.name.is_empty() { item.id.0.to_string() } else { format!("{:?}", p.name) };
+                let pour_name = if p.name.is_empty() { item.id.0.to_string() } else { format!("{:?}{}", p.name, coppercraft_pour::same_name_extra(board, item, p)) };
                 let rule = rule.map_or("PlaneConnect (Altium's default)".to_string(), |r| label(r, ""));
                 let message = if inside.iter().all(|&b| b) {
                     format!("{rule}: {} on net {net_name} joins pour {pour_name} directly; the rule asks for {spokes} thermal spokes", o.key)
