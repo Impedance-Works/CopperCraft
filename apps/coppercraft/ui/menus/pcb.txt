@@ -478,8 +478,8 @@ Route
   Interactive Multi-Routing                     pcb.route.interactive_multi_routing
   Smaller Arc While Routing                     pcb.route.arc_smaller
   Larger Arc While Routing                      pcb.route.arc_larger
-  Narrower Via Spacing While Routing            pcb.route.via_spacing_narrower
-  Wider Via Spacing While Routing               pcb.route.via_spacing_wider
+  Narrower Pair Spacing at Layer Change         pcb.route.via_spacing_narrower
+  Wider Pair Spacing at Layer Change            pcb.route.via_spacing_wider
   Interactive Differential Pair Routing         pcb.route.diff_pair
   Interactive Length Tuning                     pcb.route.tune_length
   Interactive Diff Pair Length Tuning           pcb.route.interactive_diff_pair_length_tuning
