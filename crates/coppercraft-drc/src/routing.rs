@@ -45,7 +45,7 @@ impl Ctx<'_> {
             let pcb::Kind::Pour(p) = &item.kind else { continue };
             let info = self.info(item, None);
             let Some(rule) = applicable(self.rules, &RuleKind::ModifiedPolygon, &info, None) else { continue };
-            if rule.get("ALLOWMODIFIED").is_some_and(|v| v.eq_ignore_ascii_case("true")) {
+            if rule.get("ALLOWMODIFIED").and_then(coppercraft_rules::rule::parse_bool) == Some(true) {
                 continue;
             }
             let what = if p.fill.is_empty() { "has not been poured" } else { "is out of date: the copper around it changed since it was poured" };
@@ -60,7 +60,7 @@ impl Ctx<'_> {
             let pcb::Kind::Pour(p) = &item.kind else { continue };
             let info = self.info(item, None);
             let Some(rule) = applicable(self.rules, &RuleKind::ModifiedPolygon, &info, None) else { continue };
-            if rule.get("ALLOWSHELVED").is_some_and(|v| v.eq_ignore_ascii_case("true")) {
+            if rule.get("ALLOWSHELVED").and_then(coppercraft_rules::rule::parse_bool) == Some(true) {
                 continue;
             }
             let name = if p.name.is_empty() { item.id.0.to_string() } else { format!("{:?}{}", p.name, coppercraft_pour::same_name_extra(board, item, p)) };
@@ -202,8 +202,10 @@ mod tests {
         // A rule that allows modified pours lets it pass.
         let pcb::Kind::Pour(p) = &mut b.items[0].kind else { unreachable!() };
         p.fill.clear();
-        b.rules[0].set("ALLOWMODIFIED", "TRUE");
-        assert!(kinds(&b).is_empty());
+        for allowed in ["TRUE", "T", "1", " t "] {
+            b.rules[0].set("ALLOWMODIFIED", allowed);
+            assert!(kinds(&b).is_empty(), "{allowed}");
+        }
     }
 
     #[test]
@@ -222,8 +224,10 @@ mod tests {
         let v = check(&b);
         assert_eq!(v.iter().map(|v| v.kind).collect::<Vec<_>>(), vec![Kind::UnpouredPolygon], "{v:?}");
         assert!(v[0].message.contains("shelved"), "{}", v[0].message);
-        b.rules[0].set("ALLOWSHELVED", "TRUE");
-        assert!(kinds(&b).is_empty(), "{:?}", check(&b));
+        for allowed in ["TRUE", "T", "1", " t "] {
+            b.rules[0].set("ALLOWSHELVED", allowed);
+            assert!(kinds(&b).is_empty(), "{allowed}: {:?}", check(&b));
+        }
     }
 
     #[test]
