@@ -2,13 +2,131 @@
 //! and what each file is.
 
 use coppercraft_geom::{Coord, Rect, to_mm};
-use coppercraft_model::pcb::{Board, Edge, Kind, StackKind, ViaProtection};
+use coppercraft_model::impedance;
+use coppercraft_model::pcb::{Board, Edge, Kind, Layer, StackKind, ViaProtection};
 use coppercraft_model::rules::RuleKind;
+use coppercraft_shapes::{Copper, Info, Nets};
+use std::collections::BTreeSet;
 use std::fmt::Write;
 
 fn mm(c: Coord) -> String {
     let s = format!("{:.3}", to_mm(c));
     format!("{} mm", s.trim_end_matches('0').trim_end_matches('.'))
+}
+
+/// One profile on one layer it is used on, as the fab notes print it.
+pub(crate) struct ImpedanceUse {
+    pub profile: String,
+    pub target: f64,
+    pub differential: bool,
+    pub layer: String,
+    pub refs: Vec<String>,
+    pub width: Option<Coord>,
+    pub gap: Option<Coord>,
+}
+
+impl ImpedanceUse {
+    /// The profile, target, kind, layer, width, gap and references, in plain words.
+    pub(crate) fn summary(&self) -> String {
+        let kind = if self.differential { "differential pair" } else { "single ended" };
+        let mut s = format!("{}: {} ohm {kind} on {}", self.profile, self.target, self.layer);
+        if let Some(w) = self.width {
+            let _ = write!(s, ", width {}", mm(w));
+        }
+        if let Some(g) = self.gap {
+            let _ = write!(s, ", gap {}", mm(g));
+        }
+        if !self.refs.is_empty() {
+            let _ = write!(s, ", reference{} {}", if self.refs.len() == 1 { "" } else { "s" }, self.refs.join(" and "));
+        }
+        s
+    }
+}
+
+/// What covers stack row `l` in the notes: the name the stack shows, or the layer's usual name.
+fn layer_name(board: &Board, l: Layer) -> String {
+    board.stack.layers.iter().find(|x| x.layer == Some(l)).map_or_else(|| l.word(), |x| x.shown().to_string())
+}
+
+/// The impedance profiles that copper tracks or arcs on `board` use through enabled Width and
+/// DiffPairsRouting rules, on each layer they use them. A profile no rule uses is left out.
+pub(crate) fn impedance_uses(board: &Board) -> Vec<ImpedanceUse> {
+    if board.impedance.is_empty() {
+        return vec![];
+    }
+    let nets = Nets::of(board);
+    let copper = Copper::of(board);
+    let mut tracks: Vec<(Layer, Info)> = vec![];
+    {
+        let mut add = |item: &coppercraft_model::pcb::Item, comp: Option<&coppercraft_model::pcb::Component>| {
+            let layer = match &item.kind {
+                Kind::Track { layer, .. } | Kind::Arc { layer, .. } => *layer,
+                _ => return,
+            };
+            if matches!(layer, Layer::Copper(_)) {
+                tracks.push((layer, Info::item(board, &nets, &copper, item, comp)));
+            }
+        };
+        for item in &board.items {
+            add(&**item, None);
+        }
+        for c in &board.components {
+            for item in &c.footprint.items {
+                add(item, Some(&**c));
+            }
+        }
+    }
+    let mut out = vec![];
+    for p in &board.impedance {
+        let rules: Vec<_> = board
+            .rules
+            .iter()
+            .filter(|r| r.enabled() && matches!(r.kind(), RuleKind::Width | RuleKind::DiffPairsRouting))
+            .filter(|r| r.get("IMPEDANCEPROFILE").is_some_and(|n| n.eq_ignore_ascii_case(&p.name)))
+            .collect();
+        if rules.is_empty() {
+            continue;
+        }
+        let used: BTreeSet<Layer> = tracks.iter().filter(|t| rules.iter().any(|r| r.applies(&t.1, None))).map(|t| t.0).collect();
+        if !tracks.is_empty() && used.is_empty() {
+            continue;
+        }
+        let mut added = BTreeSet::new();
+        for solved in impedance::solve(&board.stack, p).into_iter().flatten() {
+            if !tracks.is_empty() && !used.contains(&solved.layer) {
+                continue;
+            }
+            added.insert(solved.layer);
+            let refs: Vec<String> = [solved.top_ref, solved.bottom_ref].into_iter().flatten().map(|l| layer_name(board, l)).collect();
+            out.push(ImpedanceUse {
+                profile: p.name.clone(),
+                target: p.target,
+                differential: p.differential,
+                layer: layer_name(board, solved.layer),
+                refs,
+                width: Some(solved.width),
+                gap: solved.gap,
+            });
+        }
+        // A used layer the stack cannot solve yet is still named, without a made-up width.
+        for l in used.difference(&added) {
+            let set = p.layers.iter().find(|x| x.layer == *l);
+            if set.is_some_and(|x| x.off) {
+                continue;
+            }
+            let refs: Vec<String> = set.into_iter().flat_map(|x| [x.top_ref, x.bottom_ref]).flatten().map(|l| layer_name(board, l)).collect();
+            out.push(ImpedanceUse {
+                profile: p.name.clone(),
+                target: p.target,
+                differential: p.differential,
+                layer: layer_name(board, *l),
+                refs,
+                width: None,
+                gap: p.differential.then_some(p.gap).flatten(),
+            });
+        }
+    }
+    out
 }
 
 fn oz(t: Coord) -> String {
@@ -140,6 +258,13 @@ pub(crate) fn readme(board: &Board, files: &[String]) -> String {
         let _ = writeln!(o, "\nVia protection (IPC-4761)");
         for (p, n) in protections {
             let _ = writeln!(o, "Type {}, {}: {n} {}", p.code(), p.words().to_ascii_lowercase(), if n == 1 { "via" } else { "vias" });
+        }
+    }
+    let uses = impedance_uses(board);
+    if !uses.is_empty() {
+        let _ = writeln!(o, "\nCONTROLLED IMPEDANCE");
+        for u in &uses {
+            let _ = writeln!(o, "{}", u.summary());
         }
     }
     let _ = writeln!(o, "\nFILES");

@@ -231,6 +231,48 @@ fn the_readme_lists_via_protection() {
 }
 
 #[test]
+fn the_readme_and_fab_drawing_name_the_impedance_profiles_tracks_use() {
+    use coppercraft_geom::{mm, pt, to_mm};
+    use coppercraft_model::impedance::{self, ImpedanceProfile};
+    use coppercraft_model::pcb::{Board, Edge, Item, Kind, Layer};
+    use coppercraft_model::rules::{Rule, RuleKind};
+    let r = [pt(0, 0), pt(mm(40.0), 0), pt(mm(40.0), mm(25.0)), pt(0, mm(25.0))];
+    let outline = (0..4).map(|i| Edge::Line { a: r[i], b: r[(i + 1) % 4] }).collect();
+    let mut b = Board::new(Default::default(), "T");
+    b.outline = outline;
+    b.impedance = vec![
+        ImpedanceProfile { name: "90R USB".into(), differential: true, target: 90.0, gap: Some(mm(0.15)), ..Default::default() },
+        ImpedanceProfile { name: "50R".into(), target: 50.0, ..Default::default() },
+        ImpedanceProfile { name: "75R spare".into(), target: 75.0, ..Default::default() },
+    ];
+    for name in ["90R USB", "50R"] {
+        let mut rule = Rule::new(RuleKind::Width, name, 1);
+        rule.set("IMPEDANCEPROFILE", name);
+        b.rules.push(rule);
+    }
+    b.items = vec![Item { id: Default::default(), origin: None, net: None, kind: Kind::Track { layer: Layer::Copper(0), a: pt(mm(1.0), mm(1.0)), b: pt(mm(5.0), mm(1.0)), width: mm(0.3) } }.into()];
+    let width = |p: &ImpedanceProfile| {
+        let s = impedance::solve(&b.stack, p).into_iter().flatten().next().unwrap();
+        let w = format!("{:.3}", to_mm(s.width));
+        w.trim_end_matches('0').trim_end_matches('.').to_string()
+    };
+    let (w90, w50) = (width(&b.impedance[0]), width(&b.impedance[1]));
+    let readme = crate::fabnotes::readme(&b, &[]);
+    assert!(readme.contains("CONTROLLED IMPEDANCE\n"), "{readme}");
+    assert!(readme.contains(&format!("90R USB: 90 ohm differential pair on Top Layer, width {w90} mm, gap 0.15 mm, reference Bottom Layer\n")), "{readme}");
+    assert!(readme.contains(&format!("50R: 50 ohm single ended on Top Layer, width {w50} mm, reference Bottom Layer\n")), "{readme}");
+    assert!(!readme.contains("75R spare"), "{readme}");
+    let mut plain = Board::new(Default::default(), "Plain");
+    plain.outline = b.outline.clone();
+    assert!(!crate::fabnotes::readme(&plain, &[]).contains("CONTROLLED IMPEDANCE"));
+    let mut p = coppercraft_model::Project::new("T");
+    p.boards.push(b.into());
+    let fab = coppercraft_render::pdf::text(&crate::pdfs::fab_drawing(&p, 0, "2026-01-01").unwrap());
+    assert!(fab.contains("Controlled impedance 90R USB") && fab.contains("Controlled impedance 50R"), "{fab}");
+    assert!(!fab.contains("75R spare"), "{fab}");
+}
+
+#[test]
 fn a_sheet_of_a_paper_size_prints_on_it_at_one_to_one() {
     let fit = |w: f32, h: f32| crate::pdfs::paper_fit(w * 72.0 / 25.4, h * 72.0 / 25.4);
     for (w, h, paper) in [

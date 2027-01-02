@@ -36,7 +36,7 @@
  On a board from Altium a rule keeps the sizes Altium worked out, on each layer where the stack and the profile are
  still as Altium had them. The command that changes them names the rule in `warnings` and says whether to run `pcb.drc`. Profiles
  save in the .ccpcb; `pcb.impedance.delete` removes one. Thickness and Dk go into the job file (`DielectricConstant`) and the fab drawing's stackup table. The stackup also goes into the
- Gerber job file and a `readme.txt` in the Fab zip with a drill table. The zip uploads as is to JLCPCB or PCBWay
+ Gerber job file and a `readme.txt` in the Fab zip with a drill table; the readme and the fabrication drawing also name each impedance profile that copper tracks use (ohms, single ended or differential pair, layer, references, width and gap), leaving out profiles no enabled rule uses. The zip uploads as is to JLCPCB or PCBWay
  (KiCad-style names, no spaces). The default job's Assembly folder has a generic BOM and a generic pick-and-place file
  (a header block, then "Designator","Comment","Layer","Footprint","Center-X(mm)","Center-Y(mm)","Rotation","Description", every field quoted,
  layers TopLayer/BottomLayer, positions with their unit; any other `columns` list gives plain CSV). For a fab's own column names and file names, add its output
