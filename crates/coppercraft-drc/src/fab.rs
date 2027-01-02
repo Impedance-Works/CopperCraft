@@ -159,31 +159,39 @@ impl Ctx<'_> {
                 yards.into_iter().map(|(side, geo)| (side, geo, Info::part(board, c)))
             })
             .collect();
-        for (i, (side_a, a, ia)) in yards.iter().enumerate() {
-            for (side_b, b, ib) in &yards[i + 1..] {
-                if side_a != side_b {
-                    continue;
-                }
-                let rule = applicable(self.rules, &RuleKind::ComponentClearance, ia, Some(ib));
-                let gap = rule.and_then(|r| r.length("GAP")).map_or(0, |l| l.0);
-                if gap < 0 {
-                    continue;
-                }
-                if !a.bbox.inflate(gap).intersects(&b.bbox) {
-                    continue;
-                }
-                let (d, at) = distance(a, b);
-                // Courtyards have 1 um of slack, so touching ones are fine at a 0 gap.
-                if d + SLACK >= gap as f64 && d > 0.0 {
-                    continue;
-                }
-                let (da, db) = (ia.component.clone().unwrap_or_default(), ib.component.clone().unwrap_or_default());
-                let what = if d <= 0.0 { "courtyards overlap".to_string() } else { format!("courtyards are {:.3} mm apart", to_mm(d.round() as Coord)) };
-                let name = rule.map_or_else(|| format!("ComponentClearance {}", mm_str(gap)), |r| label(r, &mm_str(gap)));
-                let message = format!("{name}: {da} and {db} {what}: move one of them (pcb.component.place)");
-                let items = vec![ItemRef::Part { designator: da, id: Id(0) }, ItemRef::Part { designator: db, id: Id(0) }];
-                self.out.push(Violation { kind: Kind::ComponentClearance, message, at, items });
+        let boxes: Vec<Rect> = yards.iter().map(|(_, geo, _)| geo.bbox).collect();
+        let mut pairs = vec![];
+        mfg::near_pairs(&boxes, mfg::widest(self.rules, &RuleKind::ComponentClearance, "GAP"), |i, j| {
+            #[cfg(test)]
+            YARD_PAIRS.with(|n| n.set(n.get() + 1));
+            pairs.push((i.min(j), i.max(j)));
+        });
+        pairs.sort_unstable();
+        for (i, j) in pairs {
+            let (side_a, a, ia) = &yards[i];
+            let (side_b, b, ib) = &yards[j];
+            if side_a != side_b {
+                continue;
             }
+            let rule = applicable(self.rules, &RuleKind::ComponentClearance, ia, Some(ib));
+            let gap = rule.and_then(|r| r.length("GAP")).map_or(0, |l| l.0);
+            if gap < 0 {
+                continue;
+            }
+            if !a.bbox.inflate(gap).intersects(&b.bbox) {
+                continue;
+            }
+            let (d, at) = distance(a, b);
+            // Courtyards have 1 um of slack, so touching ones are fine at a 0 gap.
+            if d + SLACK >= gap as f64 && d > 0.0 {
+                continue;
+            }
+            let (da, db) = (ia.component.clone().unwrap_or_default(), ib.component.clone().unwrap_or_default());
+            let what = if d <= 0.0 { "courtyards overlap".to_string() } else { format!("courtyards are {:.3} mm apart", to_mm(d.round() as Coord)) };
+            let name = rule.map_or_else(|| format!("ComponentClearance {}", mm_str(gap)), |r| label(r, &mm_str(gap)));
+            let message = format!("{name}: {da} and {db} {what}: move one of them (pcb.component.place)");
+            let items = vec![ItemRef::Part { designator: da, id: Id(0) }, ItemRef::Part { designator: db, id: Id(0) }];
+            self.out.push(Violation { kind: Kind::ComponentClearance, message, at, items });
         }
     }
 }
@@ -382,6 +390,11 @@ pub(crate) fn rounded_rect_hull(x0: Coord, y0: Coord, x1: Coord, y1: Coord, r: C
         }
     }
     out
+}
+
+#[cfg(test)]
+thread_local! {
+    static YARD_PAIRS: std::cell::Cell<usize> = std::cell::Cell::new(0);
 }
 
 #[cfg(test)]
@@ -815,6 +828,20 @@ mod tests {
         assert_eq!(kinds(&b), vec![Kind::ComponentClearance]);
         b.components[1].placement.mirror = true;
         assert!(kinds(&b).is_empty(), "{:?}", check(&b));
+    }
+
+    #[test]
+    fn courtyards_only_compare_nearby_parts() {
+        let mut components: Vec<Component> = (0..64).map(|i| part(&format!("U{}", i + 1), pt(mm(10.0 * i as f64), 0), small())).collect();
+        components.push(part("U65", pt(0, mm(10.0)), small()));
+        components.push(part("U66", pt(mm(0.5), mm(10.0)), small()));
+        let b = Board { components: components.into_iter().map(Into::into).collect(), ..Default::default() };
+        super::YARD_PAIRS.with(|n| n.set(0));
+        let v = check(&b);
+        let overlaps: Vec<_> = v.into_iter().filter(|v| v.kind == Kind::ComponentClearance).collect();
+        assert_eq!(overlaps.len(), 1, "{overlaps:?}");
+        let checked = super::YARD_PAIRS.with(|n| n.get());
+        assert!(checked > 0 && checked < 100, "checked {checked} pairs");
     }
 
     #[test]
