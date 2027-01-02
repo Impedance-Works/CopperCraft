@@ -26,17 +26,20 @@ pub fn drill_sizes(drills: &[Drill]) -> Vec<Vec<&Drill>> {
     drill_groups(drills).into_iter().map(|(_, g)| g).collect()
 }
 
-/// The drill table's rows: a header, one row per hole size (size, round or slot, plated or not,
-/// count), then the total. `drills` are the board's holes, the same ones the drill files list.
+/// The drill table's rows: a header, one row per hole size (size, round or slot, plated or not
+/// with the layers a blind or buried via joins, count), then the total. `drills` are the board's
+/// holes, the same ones the drill files list.
 pub fn drill_rows(drills: &[Drill]) -> Vec<Vec<String>> {
     let mm = |nm: Coord| format!("{:.2}", nm as f64 / 1e6);
     let mut rows = vec![vec!["Size (mm)".into(), "Shape".into(), "Plated".into(), "Count".into()]];
     for ((plated, span, dia, len), group) in drill_groups(drills) {
         let size = if len > 0 { format!("{} x {}", mm(dia), mm(len)) } else { mm(dia) };
-        rows.push(vec![size, if len > 0 { "Slot" } else { "Round" }.into(), match span {
-            Some(s) => crate::span_name(s),
-            None => if plated { "Yes" } else { "No" }.into(),
-        }, group.len().to_string()]);
+        let plated = if plated { "Yes" } else { "No" };
+        let layers = match span {
+            Some(s) => format!("{plated} ({})", crate::span_name(s)),
+            None => plated.into(),
+        };
+        rows.push(vec![size, if len > 0 { "Slot" } else { "Round" }.into(), layers, group.len().to_string()]);
     }
     rows.push(vec!["Total".into(), String::new(), String::new(), drills.len().to_string()]);
     rows

@@ -109,6 +109,14 @@ fn a_blind_via_in_a_bottom_part_starts_at_the_bottom() {
 }
 
 #[test]
+fn a_blind_via_row_still_says_plated_with_its_layers() {
+    let b = board(FOUR[2], vec![item(1, via(FOUR[0], FOUR[1]))]);
+    let rows = crate::table::drill_rows(&drills(&b));
+    let cells: Vec<&str> = rows[1].iter().map(String::as_str).collect();
+    assert_eq!(cells, ["0.30", "Round", "Yes (L1-L2)", "1"]);
+}
+
+#[test]
 fn same_size_slots_at_any_angle_are_one_drill_row() {
     let slot = |angle: f64| Kind::Pad(Pad {
         name: "S".into(),
