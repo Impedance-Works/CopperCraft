@@ -656,6 +656,20 @@ fn seen_names_only_the_files_that_changed() {
 }
 
 #[test]
+fn leaving_a_file_out_ignores_a_different_spelling_of_its_folder() {
+    let mut p = Project::new("P");
+    p.sheets.push(sch::Sheet { id: Id(1), name: "Main".into(), ..Default::default() }.into());
+    let dir = scratch("seen-without");
+    let header = save(&p, &dir).unwrap();
+    let spelled = dir.join(".").join(header.file_name().unwrap());
+    assert!(Seen::now(&header).newer(&spelled).is_empty());
+    let sheet = header.with_file_name("Main.ccsch");
+    let seen = Seen::now(&header).without(&[dir.join(".").join("Main.ccsch")]);
+    std::fs::write(&sheet, "changed").unwrap();
+    assert!(seen.changed().is_empty(), "{:?}", seen.changed());
+}
+
+#[test]
 fn seen_and_own_files_cover_the_logo_and_pictures() {
     let mut p = Project::new("Pictures");
     let sheet = p.new_id();
