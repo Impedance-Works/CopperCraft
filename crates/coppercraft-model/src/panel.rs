@@ -373,7 +373,7 @@ pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
     let mut out = panel.clone();
     out.arrays.clear();
     out.not_held = not_held(project, bi);
-    let mut next = project.next_id.max(1).max(max_id(project) + 1);
+    let mut next = project.next_id.max(1).max(crate::file::max_id(project) + 1);
     let mut id = || {
         next += 1;
         Id(next - 1)
@@ -473,11 +473,6 @@ pub fn shown(project: &Project, bi: usize) -> Result<std::borrow::Cow<'_, Board>
         Some(b) if b.arrays.is_empty() && !shows_values(b) => Ok(std::borrow::Cow::Borrowed(b)),
         _ => flatten(project, bi).map(std::borrow::Cow::Owned),
     }
-}
-
-fn max_id(project: &Project) -> u64 {
-    let b = project.boards.iter().flat_map(|b| b.components.iter().flat_map(|c| std::iter::once(c.id.0).chain(c.footprint.items.iter().map(|i| i.id.0))).chain(b.items.iter().map(|i| i.id.0)).chain([b.id.0]));
-    b.max().unwrap_or(0)
 }
 
 /// The project with board `bi` flattened and its text filled in, so outputs that take a project work on a panel. A copy
@@ -601,5 +596,38 @@ mod tests {
             assert_eq!(texts, [c.designator.as_str(), "R1X"], "{}", c.designator);
         }
         assert_eq!(f.components.iter().map(|c| c.designator.as_str()).collect::<Vec<_>>(), ["R1_1", "R1_2"]);
+    }
+
+    #[test]
+    fn flatten_ids_clear_ids_of_every_object_in_the_project() {
+        let make = || {
+            let mut p = Project::new("P");
+            p.boards.push(child().into());
+            let arr = EmbeddedBoard { id: Id(20), child: "child".into(), at: Point::ZERO, rows: 1, cols: 1, spacing: pt(mm(12.0), 0), rotation: 0.0, mirror: false };
+            p.boards.push(Board { id: Id(9), name: "Panel".into(), file: "Panel.ccpcb".into(), arrays: vec![arr], ..Default::default() }.into());
+            p.next_id = 1;
+            p
+        };
+        let cleared = |p: &Project, high: u64| {
+            let f = flatten(p, 1).unwrap();
+            f.components.iter().map(|c| c.id.0).chain(f.items.iter().map(|i| i.id.0)).all(|id| id > high)
+        };
+        let p = make();
+        assert!(cleared(&p, 20), "an array id beyond the panel is reused");
+        let mut p = make();
+        let sheet = crate::sch::Sheet { id: Id(30), items: vec![crate::sch::Item { id: Id(31), origin: None, style: Default::default(), kind: crate::sch::Kind::Junction { at: Point::ZERO } }.into()], ..Default::default() };
+        p.sheets.push(sheet.into());
+        assert!(cleared(&p, 31), "a sheet item id is reused");
+        let mut p = make();
+        p.models.push(crate::Model::new(Id(40), "M".into(), vec![]));
+        assert!(cleared(&p, 40), "a model id is reused");
+        let mut p = make();
+        let mut panel = (*p.boards[1]).clone();
+        panel.shelved.push(Item { id: Id(50), origin: None, net: None, kind: Kind::Track { layer: crate::pcb::Layer::Copper(0), a: Point::ZERO, b: Point::ZERO, width: 0 } }.into());
+        panel.unions.push(crate::pcb::Union { id: Id(51), members: vec![] });
+        panel.tunings.push(crate::tuning::Tuning { id: Id(52), origin: None, settings: Default::default(), lanes: vec![] });
+        panel.tables.push(crate::pcb::FabTable { id: Id(53), kind: crate::pcb::TableKind::Drill, layer: crate::pcb::Layer::Copper(0), at: Point::ZERO, height: 1_000_000 });
+        p.boards[1] = panel.into();
+        assert!(cleared(&p, 53), "a shelved item, union, tuning or table id is reused");
     }
 }
