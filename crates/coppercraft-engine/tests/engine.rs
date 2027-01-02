@@ -12,6 +12,7 @@ mod add_existing;
 mod altium_free_pads;
 mod altium_from_scratch;
 mod altium_kept_copies;
+mod altium_library_after_roundtrip;
 mod altium_originals;
 mod altium_plane_gaps;
 mod altium_public_library;

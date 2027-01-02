@@ -403,6 +403,25 @@ fn edge_cuts_and_drill() {
 }
 
 #[test]
+fn pads_with_no_width_or_height_draw_no_copper_mask_or_paste() {
+    let mut b = Board { name: "z".into(), ..Default::default() };
+    b.items = vec![
+        pad("0", pt(mm(1.0), mm(1.0)), Layer::Copper(0), PadShape::Rect, pt(0, 0), None),
+        pad("1", pt(mm(2.0), mm(2.0)), Layer::Copper(0), PadShape::RoundRect(25), pt(0, mm(1.0)), None),
+        pad("2", pt(mm(3.0), mm(3.0)), Layer::MultiLayer, PadShape::Round, pt(mm(1.0), 0), None),
+    ].into_iter().map(Into::into).collect();
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    for n in ["z-F_Cu.gbr", "z-B_Cu.gbr", "z-F_Mask.gbr", "z-B_Mask.gbr", "z-F_Paste.gbr", "z-B_Paste.gbr"] {
+        assert!(parse(&f[n]).ev.is_empty(), "{n}: {}", f[n]);
+    }
+    // A non-plated slot that is the whole pad still opens the mask over the slot.
+    let hole = Some(Hole { diameter: mm(1.0), slot: Some(mm(3.0)), plated: false });
+    b.items = vec![pad("SL", pt(mm(4.0), mm(4.0)), Layer::MultiLayer, PadShape::Round, pt(0, 0), hole)].into_iter().map(Into::into).collect();
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    assert!(f["z-F_Mask.gbr"].contains("O,3.100000X1.100000") && parse(&f["z-F_Cu.gbr"]).ev.is_empty(), "{}", f["z-F_Mask.gbr"]);
+}
+
+#[test]
 fn a_non_plated_slot_with_no_ring_has_no_copper() {
     let mut b = board();
     b.components.clear();
@@ -878,6 +897,46 @@ fn copper_drawn_on_an_altium_plane_is_warned_about() {
     // They are indeed plotted as copper.
     let f = render(&b, &Options::default());
     assert!(f.iter().any(|(n, t)| n.contains("In1") && !parse(t).ev.is_empty()));
+}
+
+/// An import from before plane graphics were gaps says so when it has them as copper.
+#[test]
+fn an_older_import_with_text_or_part_graphics_on_an_internal_plane_says_so() {
+    let sl = |layer, kind, name: &str| StackLayer { layer: Some(layer), name: name.into(), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
+    let mut b = board();
+    b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal, "Top"), sl(Layer::Plane(0), StackKind::Plane, "GND"), sl(Layer::Copper(2), StackKind::Signal, "Bottom")] };
+    let text = |layer| Text { layer, at: pt(mm(4.0), mm(5.0)), text: "REV A".into(), height: mm(1.0), width: None, stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+    let on_plane = |b: &Board| import_warnings(b).iter().any(|w| w.contains("internal plane") && w.contains("import it again"));
+    b.imported = PLANE_VOID_REV - 1;
+    assert!(!on_plane(&b), "no plane graphics yet");
+    b.items.push(item(Kind::Text(text(Layer::TopOverlay))).into());
+    assert!(!on_plane(&b), "text off a plane is no plane art");
+    b.items.push(item(Kind::Text(text(Layer::Plane(0)))).into());
+    assert!(on_plane(&b), "free text on a plane");
+    b.items.pop();
+    let track = || item(Kind::Track { layer: Layer::Plane(0), a: pt(0, 0), b: pt(mm(2.0), 0), width: mm(0.2) });
+    b.components.push(comp("U1", Placement { at: pt(mm(10.0), mm(10.0)), rotation: 0.0, mirror: false }, vec![track()]).into());
+    assert!(on_plane(&b), "a part's graphic on a plane");
+    b.components.pop();
+    b.imported = PLANE_VOID_REV;
+    b.items.push(item(Kind::Text(text(Layer::Plane(0)))).into());
+    assert!(!on_plane(&b), "a current import asks for no new import");
+}
+
+/// A panel names an embedded board whose plane art an older import left as copper.
+#[test]
+fn a_panel_names_a_board_with_old_plane_art() {
+    use coppercraft_model::panel::flatten;
+    let mut child = board();
+    child.imported = PLANE_VOID_REV - 1;
+    let text = Text { layer: Layer::Plane(0), at: pt(mm(4.0), mm(5.0)), text: "REV A".into(), height: mm(1.0), width: None, stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+    child.items.push(item(Kind::Text(text)).into());
+    let mut p = coppercraft_model::Project::new("P");
+    p.boards.push(Board { stack: child.stack.clone(), ..child }.into());
+    let array = EmbeddedBoard { id: Id(900), child: "demo".into(), at: pt(0, 0), rows: 1, cols: 1, spacing: pt(mm(60.0), mm(40.0)), rotation: 0.0, mirror: false };
+    p.boards.push(Board { name: "Panel".into(), stack: board().stack, arrays: vec![array], ..Default::default() }.into());
+    let w = import_warnings(&flatten(&p, 1).unwrap());
+    assert!(w.len() == 1 && w[0].starts_with("board `demo` was imported from Altium by an older CopperCraft") && w[0].contains("internal plane") && w[0].contains("import it again"), "{w:?}");
 }
 
 #[test]

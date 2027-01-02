@@ -64,7 +64,9 @@ impl Previous {
     pub(super) fn keeps(&self, dir: &Path) -> Keeps {
         let mut out = Keeps { docs: self.kept.clone(), next_id: self.next_id, ..Default::default() };
         let (mut models, mut unread) = (BTreeSet::new(), false);
-        let mut shown = |text: &str| out.images.extend(self.files.iter().filter(|f| f.starts_with("images/") && Path::new(f).file_stem().and_then(|h| h.to_str()).is_some_and(|h| text.contains(h))).cloned());
+        let listed: BTreeSet<&str> = self.sheets.values().chain(self.boards.values()).chain(self.kept.iter().map(|e| &e.rel)).chain(self.models.iter().map(|m| &m.path)).map(String::as_str).collect();
+        let picture = |f: &String| f.starts_with("images/") && super::has_ext(Path::new(f), "png") && !listed.contains(f.as_str());
+        let mut shown = |text: &str| out.images.extend(self.files.iter().filter(|f| picture(f) && Path::new(f).file_stem().and_then(|h| h.to_str()).is_some_and(|h| text.contains(h))).cloned());
         for e in &self.kept {
             let text = std::fs::read_to_string(dir.join(&e.rel)).unwrap_or_default();
             if e.sheet {
@@ -84,7 +86,7 @@ impl Previous {
             }
         }
         if unread {
-            out.images.extend(self.files.iter().filter(|f| f.starts_with("images/")).cloned());
+            out.images.extend(self.files.iter().filter(|f| picture(f)).cloned());
         }
         out.model_refs = self.models.iter().filter(|m| unread || models.contains(&m.id)).cloned().collect();
         out.models = out.model_refs.iter().map(|m| (m.id, m.path.clone())).collect();
@@ -120,7 +122,7 @@ fn share<'a, T: PartialEq + 'a>(now: impl ExactSizeIterator<Item = &'a T>, mut o
 fn named_after(e: &Entry, name: &str, fallback: &str) -> bool {
     let stem = Path::new(&e.rel).file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
     let Some(rest) = stem.strip_prefix(&super::sanitise(name, fallback).to_lowercase()) else { return false };
-    let again = |n: &str| n.is_empty() || n.strip_prefix('-').is_some_and(|n| n.parse::<u32>().is_ok());
+    let again = |n: &str| n.is_empty() || n.strip_prefix('-').is_some_and(|n| !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit()) && n.parse::<u32>().is_ok_and(|n| n >= 2));
     rest.is_empty() || rest.strip_prefix(&format!("-{}", e.id.0)).is_some_and(again)
 }
 

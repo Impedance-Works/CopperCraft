@@ -145,7 +145,8 @@ impl Fields {
 
     /// Free board text with each `.Name` of a project parameter filled in, as Altium does.
     pub fn fill_dots(&self, text: &str, boxed: bool) -> String {
-        crate::part_text::fill(text, boxed, |n| self.0.iter().find(|(k, _)| k.strip_prefix('.').is_some_and(|k| k.eq_ignore_ascii_case(n))).map(|(_, v)| v.as_str()))
+        let matches = |k: &str, n: &str, exact: bool| k.strip_prefix('.').is_some_and(|k| if exact { k.eq_ignore_ascii_case(n) } else { super::key(k) == super::key(n) });
+        crate::part_text::fill(text, boxed, |n| self.0.iter().find(|(k, _)| matches(k, n, true)).or_else(|| self.0.iter().find(|(k, _)| matches(k, n, false))).map(|(_, v)| v.as_str()))
     }
 
     /// Every name board text can show, as it is written: [`BOARD_VALUES`], then the project's
@@ -207,6 +208,18 @@ mod tests {
     fn values_read_as_a_person_writes_them() {
         assert_eq!([length(124_000_000), length(41_250_000), length(2_005_000), length(0)], ["124 mm", "41.25 mm", "2 mm", "0 mm"].map(String::from));
         assert_eq!([day("2026-12-04"), day("June 2026")], ["4 DEC 2026", "June 2026"].map(String::from));
+    }
+
+    #[test]
+    fn dot_names_use_short_parameter_names_too() {
+        let mut p = Project::new("P");
+        p.boards.push(Board { name: "B".into(), ..Default::default() }.into());
+        p.params.push(crate::Param { name: "Revision".into(), value: "C".into() });
+        p.params.push(crate::Param { name: "Drawn By".into(), value: "Sam".into() });
+        let f = Fields::of_board(&p, 0);
+        assert_eq!(f.fill_dots(".Rev", false), "C");
+        assert_eq!(f.fill_dots(".DrawnBy", false), "Sam");
+        assert_eq!(f.fill_dots(".Revision", false), "C");
     }
 
     #[test]

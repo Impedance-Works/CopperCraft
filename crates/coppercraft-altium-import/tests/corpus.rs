@@ -54,9 +54,9 @@ fn copper_keepouts<T: Primitive>(v: &[T]) -> usize {
     v.iter().filter(|p| p.is_keepout() && p.layer().is_copper()).count()
 }
 
-/// Is this the void that a track, arc or fill drawn on an internal plane became?
+/// Is this the void that a track, arc, fill or text drawn on an internal plane became?
 fn is_void(i: &Item) -> bool {
-    let drawn = i.origin.as_ref().is_some_and(|o| ["Tracks6", "Arcs6", "Fills6"].contains(&o.stream.as_str()));
+    let drawn = i.origin.as_ref().is_some_and(|o| ["Tracks6", "Arcs6", "Fills6", "Texts6"].contains(&o.stream.as_str()));
     drawn && matches!(&i.kind, Kind::Region { layer: Layer::Plane(_), kind: RegionKind::Cutout, .. })
 }
 
@@ -65,8 +65,9 @@ fn is_void(i: &Item) -> bool {
 /// each must have become a cutout.
 fn plane_voids<T: Primitive>(d: &PcbDoc, b: &Board, stream: &str, v: &[T]) -> usize {
     let planes: Vec<_> = d.copper_layers().iter().map(|l| coppercraft_altium::pcb::Layer::from_id(l.id)).filter(|l| matches!(l, coppercraft_altium::pcb::Layer::Plane(_))).collect();
-    let want: Vec<u32> = (0u32..).zip(v).filter(|(_, p)| p.component().is_none() && !p.is_keepout() && planes.contains(&p.layer())).map(|(i, _)| i).collect();
-    let mut got: Vec<u32> = b.items.iter().filter(|i| is_void(i)).filter_map(|i| i.origin.as_ref()).filter(|o| o.stream == stream).map(|o| o.index).collect();
+    let want: Vec<u32> = (0u32..).zip(v).filter(|(_, p)| !p.is_keepout() && planes.contains(&p.layer())).map(|(i, _)| i).collect();
+    let items = b.items.iter().map(|i| &**i).chain(b.components.iter().flat_map(|c| c.footprint.items.iter()));
+    let mut got: Vec<u32> = items.filter(|i| is_void(i)).filter_map(|i| i.origin.as_ref()).filter(|o| o.stream == stream).map(|o| o.index).collect();
     got.sort_unstable();
     got.dedup();
     assert_eq!(got, want, "{stream} on planes");
@@ -138,8 +139,8 @@ fn pcb_counts_match_the_raw_records() {
         let (tracks, arcs, fills) = (copper_keepouts(d.tracks()), copper_keepouts(d.arcs()), copper_keepouts(d.fills()));
         println!("keepouts on copper: tracks {tracks} arcs {arcs} fills {fills}");
         let regions = regions + tracks + arcs + fills;
-        let voids = [plane_voids(&d, &b, "Tracks6", d.tracks()), plane_voids(&d, &b, "Arcs6", d.arcs()), plane_voids(&d, &b, "Fills6", d.fills())];
-        println!("voids on planes: tracks {} arcs {} fills {}", voids[0], voids[1], voids[2]);
+        let voids = [plane_voids(&d, &b, "Tracks6", d.tracks()), plane_voids(&d, &b, "Arcs6", d.arcs()), plane_voids(&d, &b, "Fills6", d.fills()), plane_voids(&d, &b, "Texts6", d.texts())];
+        println!("voids on planes: tracks {} arcs {} fills {} texts {}", voids[0], voids[1], voids[2], voids[3]);
         let (tracks, arcs, fills) = (tracks + voids[0], arcs + voids[1], fills + voids[2]);
         // The copper of a plane is poured here, so its pieces are not the file's: it must have some.
         let planes = b.items.iter().filter_map(|i| match &i.kind { Kind::Pour(p) if matches!(p.layer, Layer::Plane(_)) => Some(p), _ => None });

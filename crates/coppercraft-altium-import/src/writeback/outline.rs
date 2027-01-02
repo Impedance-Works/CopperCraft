@@ -72,10 +72,10 @@ fn shape(edges: &[Edge], doc: &mut PcbDoc, file: &str, report: &mut Report) {
     if was.len() > 1 && was.first().map(|v| (v.x, v.y)) == was.last().map(|v| (v.x, v.y)) {
         now.push(close.clone());
     }
-    if now.len() == was.len() && now.iter().zip(&was).all(|(a, b)| same(a, b)) {
+    let unreadable = doc.board_records().first().map(PropRecord::outline_unreadable).unwrap_or_default();
+    if unreadable.is_empty() && now.len() == was.len() && now.iter().zip(&was).all(|(a, b)| same(a, b)) {
         return;
     }
-    let unreadable = doc.board_records().first().map(PropRecord::outline_unreadable).unwrap_or_default();
     let Some(rec) = doc.board_records_mut().first_mut() else { return };
     put(rec, &now, &was);
     *report.changed.entry("Board6".into()).or_default() += 1;
