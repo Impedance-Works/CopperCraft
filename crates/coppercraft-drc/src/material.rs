@@ -15,7 +15,7 @@ fn segs<'e>(edges: impl IntoIterator<Item = &'e Edge>) -> Vec<Seg> {
     for e in edges {
         match e {
             Edge::Line { a, b } => segs.push((*a, *b)),
-            Edge::Arc { arc } => segs.extend(arc.flatten(2000).windows(2).map(|w| (w[0], w[1]))),
+            Edge::Arc { arc } => segs.extend(arc.flatten(ARC_TOLERANCE).windows(2).map(|w| (w[0], w[1]))),
         }
     }
     segs

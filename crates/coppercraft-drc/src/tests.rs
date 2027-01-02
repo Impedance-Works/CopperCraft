@@ -623,6 +623,18 @@ fn off_the_board_is_judged_against_an_outline_with_arcs_and_rounded_joins() {
 }
 
 #[test]
+fn a_board_edge_arc_at_the_clearance_rule_is_not_flagged_for_its_chords() {
+    let mut b = board();
+    b.outline = vec![Edge::Arc { arc: coppercraft_geom::Arc { centre: pt(0, 0), radius: mm(10.0), start: 0.0, sweep: 360.0 } }];
+    let mut p = pad(1, "1", n(0), (0.0, 0.0));
+    let pcb::Kind::Pad(x) = &mut p.kind else { unreachable!() };
+    (x.size, x.at) = (pt(mm(0.2), mm(0.2)), coppercraft_geom::Point::polar(pt(0, 0), mm(9.6), 1.0));
+    b.items = vec![p.into()];
+    let v: Vec<_> = check(&b).into_iter().filter(|v| v.kind == Kind::EdgeClearance).collect();
+    assert!(v.is_empty(), "{v:?}");
+}
+
+#[test]
 fn doubled_or_overlapping_edges_do_not_confuse_what_is_off_the_board() {
     let off = |b: &Board| -> Vec<Vec<ItemRef>> { check(b).into_iter().filter(|v| v.message.contains("is off the board")).map(|v| v.items).collect() };
     let mut b = board();
