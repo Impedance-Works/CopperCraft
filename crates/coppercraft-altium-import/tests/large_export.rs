@@ -15,7 +15,7 @@ fn forty_thousand_new_objects_are_written_in_time_with_ids_of_their_own() {
     for n in 0..N {
         let at = pt(n * 1_000, 0);
         let track = Kind::Track { layer: Layer::Copper(0), a: at, b: pt(n * 1_000, 1_000_000), width: 200_000 };
-        let text = Kind::Text(Text { layer: Layer::TopOverlay, at, text: format!("T{n}"), height: 1_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None });
+        let text = Kind::Text(Text { layer: Layer::TopOverlay, at, text: format!("T{n}"), height: 1_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None, on_baseline: false });
         for (k, kind) in [track, text].into_iter().enumerate() {
             b.items.push(Item { id: Id((2 * n + k as i64 + 1) as u64), origin: None, net: None, kind }.into());
         }

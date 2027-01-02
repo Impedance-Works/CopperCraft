@@ -13,12 +13,19 @@ thread_local! {
     static SINK: RefCell<Option<Sink>> = const { RefCell::new(None) };
 }
 
+/// Puts back the sink `watch` replaced, also while unwinding from a panic.
+struct Restore(Option<Sink>);
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        SINK.set(self.0.take());
+    }
+}
+
 /// Run `work` with its reports going to `to`.
 pub fn watch<T>(to: Sink, work: impl FnOnce() -> T) -> T {
-    let before = SINK.replace(Some(to));
-    let out = work();
-    SINK.set(before);
-    out
+    let _restore = Restore(SINK.replace(Some(to)));
+    work()
 }
 
 /// Where this thread's reports go.
@@ -34,4 +41,17 @@ pub fn go_on(step: &str, done: usize, total: usize) -> Result<(), String> {
 /// `step` begins, with `done` of `total` pieces behind it. False when the work may stop.
 pub fn report(step: &str, done: usize, total: usize) -> bool {
     sink().is_none_or(|to| to(step, done, total))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn watch_puts_the_sink_back_when_the_work_panics() {
+        let to: Sink = Arc::new(|_, _, _| true);
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| watch(to, || panic!("watch test panic"))));
+        assert!(caught.is_err());
+        assert!(sink().is_none());
+    }
 }

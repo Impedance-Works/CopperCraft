@@ -23,7 +23,7 @@ fn footprint(name: &str, pads: i64, id: u64) -> Footprint {
         f.items.push(item(id + k as u64, Some(0), Kind::Pad(pad)));
     }
     f.items.push(item(id + 50, None, Kind::Track { layer: Layer::TopOverlay, a: pt(0, MM), b: pt(pads * MM, MM), width: 150_000 }));
-    let text = Text { layer: Layer::TopOverlay, at: pt(0, 2 * MM), text: ".Designator".into(), height: MM, width: None, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+    let text = Text { layer: Layer::TopOverlay, at: pt(0, 2 * MM), text: ".Designator".into(), height: MM, width: None, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None, on_baseline: false };
     f.items.push(item(id + 51, None, Kind::Text(text)));
     f.bodies.push(Body { height: pads * MM, ..Body::for_model(vec![pt(0, 0), pt(pads * MM, 0), pt(pads * MM, MM), pt(0, MM)], None) });
     f

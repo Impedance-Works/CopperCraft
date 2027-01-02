@@ -93,10 +93,8 @@ pub static NET_OVERRIDE: std::sync::atomic::AtomicBool = std::sync::atomic::Atom
 /// The colours given to nets by name, as RGB.
 pub static NET_COLOR_MAP: std::sync::Mutex<std::collections::BTreeMap<String, [u8; 3]>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 
-/// Half the width of a No ERC cross.
-const NO_ERC_R: Coord = 762_000;
-/// A junction dot's radius: twice the wire's width across, small as Altium draws them.
-pub use coppercraft_model::sch_look::JUNCTION_R;
+/// Half the width of a No ERC cross, and a junction dot's radius: twice the wire's width across.
+pub use coppercraft_model::sch_look::{JUNCTION_R, NO_ERC_R};
 
 /// Parse `#rrggbb`, `rrggbb` or a basic colour name.
 pub fn parse_colour(s: &str) -> Option<[u8; 3]> {
@@ -279,7 +277,7 @@ pub fn vertex_points(kind: &sch::Kind) -> Option<std::borrow::Cow<'_, [Point]>> 
     match kind {
         sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => Some(points.as_slice().into()),
         sch::Kind::Shape(sch::Shape::Line { a, b, .. }) => Some(vec![*a, *b].into()),
-        sch::Kind::Shape(sch::Shape::Polyline { points, .. } | sch::Shape::Polygon { points, .. } | sch::Shape::Bezier { points, .. }) => Some(points.as_slice().into()),
+        sch::Kind::Shape(sch::Shape::Polyline { points, .. } | sch::Shape::ArrowLine { points, .. } | sch::Shape::Polygon { points, .. } | sch::Shape::Bezier { points, .. }) => Some(points.as_slice().into()),
         sch::Kind::Blanket(blanket) if !plain_rect(&blanket.points) => Some(blanket.points.as_slice().into()),
         _ => None,
     }

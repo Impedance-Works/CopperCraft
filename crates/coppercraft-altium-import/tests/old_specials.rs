@@ -93,7 +93,7 @@ fn one_edited_special_text_of_an_older_import_is_the_only_one_written() {
 fn an_older_board_keeps_its_designator_text_as_a_special_string() {
     let dir = tempfile::Builder::new().prefix("old-board-special").tempdir().unwrap();
     let mut c = Placed { id: Id(1), origin: None, designator: "R1".into(), placement: BoardPlacement { at: Point::ZERO, rotation: 0.0, mirror: false }, footprint: Footprint { name: "R0603".into(), ..Default::default() }, params: vec![], unique_id: String::new(), locked: false, part: String::new() };
-    let text = PcbText { layer: Layer::TopOverlay, at: pt(0, 1_000_000), text: ".Designator".into(), height: 1_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+    let text = PcbText { layer: Layer::TopOverlay, at: pt(0, 1_000_000), text: ".Designator".into(), height: 1_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None, on_baseline: false };
     c.footprint.items.push(PcbItem { id: Id(2), origin: None, net: None, kind: PcbKind::Text(text) });
     let mut p = Project::new("P");
     p.boards.push(Board { name: "B".into(), file: "B.PcbDoc".into(), components: vec![c.into()], ..Default::default() }.into());

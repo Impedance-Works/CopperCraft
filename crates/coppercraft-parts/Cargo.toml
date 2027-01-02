@@ -9,6 +9,7 @@ description = "Coppercraft parts: parts and single-file .cclib libraries (symbol
 [dependencies]
 tempfile = "3"
 coppercraft-model = { path = "../coppercraft-model" }
+coppercraft-shapes = { path = "../coppercraft-shapes" }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"

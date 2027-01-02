@@ -555,7 +555,7 @@ fn silk(a: Point, b: Point) -> pcb::Kind {
 /// The designator text on silk. `.Designator` is replaced with the real one when placed, and
 /// [`label::centre_designator`] puts it above the courtyard.
 fn designator() -> pcb::Kind {
-    pcb::Kind::Text(pcb::Text { layer: Layer::TopOverlay, at: Point::ZERO, text: ".Designator".into(), height: mm(1.0), width: None, stroke: SILK, angle: 0.0, mirror: false, font: Default::default(), text_box: None })
+    pcb::Kind::Text(pcb::Text { layer: Layer::TopOverlay, at: Point::ZERO, text: ".Designator".into(), height: mm(1.0), width: None, stroke: SILK, angle: 0.0, mirror: false, font: Default::default(), text_box: None, on_baseline: false })
 }
 
 fn smd(name: &str, at: Point, size: Point) -> pcb::Kind {

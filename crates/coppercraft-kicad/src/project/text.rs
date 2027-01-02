@@ -218,6 +218,7 @@ impl Cx<'_> {
                 mirror,
                 font: s.font.clone(),
                 text_box: None,
+                on_baseline: false,
             };
             out.push(self.item(uuid, Kind::Text(t), None));
         }

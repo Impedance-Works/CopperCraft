@@ -248,6 +248,7 @@ pub(super) fn title<'a>(e: &mut Edits<'a>, root: Ref<'a>, was: &[coppercraft_mod
     let of = |p: &[coppercraft_model::Param], name: &str| coppercraft_model::param(p, name).unwrap_or("").to_string();
     let mut new = vec![];
     let mut removed = vec![];
+    let mut added = false;
     for (name, head, k) in [("Title", "title", 0), ("Date", "date", 0), ("Revision", "rev", 0), ("Company", "company", 0), ("DocumentNumber", "comment", 1), ("DrawnBy", "comment", 2), ("CheckedBy", "comment", 3), ("Comment4", "comment", 4), ("Comment5", "comment", 5), ("Comment6", "comment", 6), ("Comment7", "comment", 7), ("Comment8", "comment", 8), ("Comment9", "comment", 9)] {
         let v = of(now, name);
         if of(was, name) == v {
@@ -265,11 +266,14 @@ pub(super) fn title<'a>(e: &mut Edits<'a>, root: Ref<'a>, was: &[coppercraft_mod
         let n = if k > 0 { n.int(k).str(&v) } else { n.str(&v) };
         match (t, old) {
             (_, Some(old)) => e.replace(old, &n),
-            (Some(t), None) => e.append(t, &n),
+            (Some(t), None) => {
+                e.append(t, &n);
+                added = true;
+            }
             (None, None) => new.push(n),
         }
     }
-    if let Some(t) = t && !removed.is_empty() && t.lists().all(|c| removed.contains(&c.range().start)) {
+    if let Some(t) = t && !removed.is_empty() && !added && t.lists().all(|c| removed.contains(&c.range().start)) {
         e.remove(t);
     }
     if let (false, Some(before)) = (new.is_empty(), root.find("paper")) {

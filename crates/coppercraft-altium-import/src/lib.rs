@@ -28,7 +28,7 @@ mod tuning;
 mod variants;
 mod wrapped;
 
-pub use pcb::{DIMENSION_REV, ISLANDS_REV, KEEPOUT_ARC_REV, OWN_REV, PART_PARAMS_REV, PLANE_VOID_REV, SHAPE_POUR_REV, TEARDROP_REV, board, board_specials};
+pub use pcb::{BASELINE_REV, DIMENSION_REV, ISLANDS_REV, KEEPOUT_ARC_REV, OWN_REV, PART_PARAMS_REV, PLANE_VOID_REV, SHAPE_POUR_REV, TEARDROP_REV, board, board_specials};
 pub use tuning::TUNING_REV;
 pub use sch::{SPECIAL_REV, sheet, sheet_specials};
 
@@ -171,12 +171,11 @@ pub fn board_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
         pcb::SPLIT_REV => split_plane(fresh).or_else(|| high_mechanical(fresh)).or_else(|| tenting_rule(fresh)),
         pcb::PADS_REV => removed_pads(fresh).or_else(|| boxed_text(fresh)),
         // A comparison gives the pours, tracks and teardrops of an older import what was not read,
-        // and it the tuning patterns, dimensions, part parameters and shape based copper. 19 to 21,
-        // 24, 27 and 28 are other branches. [`Imported::read_otherwise`] says the rest of CHANNEL_REV, as
-        // only an import can tell.
-        pcb::ISLANDS_REV | pcb::OWN_REV | TUNING_REV => None,
-        pcb::DIMENSION_REV..=pcb::TEARDROP_REV => None,
-        27 | 28 => None,
+        // and it the tuning patterns, dimensions, part parameters, shape based copper and text on
+        // its baseline. 19 to 21, 24, 27 and 28 are not used. [`Imported::read_otherwise`] says the
+        // rest of CHANNEL_REV, as only an import can tell.
+        pcb::ISLANDS_REV | pcb::OWN_REV | TUNING_REV | 27 | 28 => None,
+        pcb::DIMENSION_REV..=pcb::TEARDROP_REV | pcb::BASELINE_REV => None,
         pcb::PLANE_VOID_REV => plane_art_voids(fresh),
         _ => Some(OTHERWISE.into()),
     })
@@ -272,6 +271,19 @@ fn ext(p: &Path) -> String {
     p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase()
 }
 
+/// The harness types an Altium `.Harness` file lists, each with its signals.
+fn harness_types(path: &Path) -> Vec<(String, Vec<String>)> {
+    let Ok(text) = std::fs::read_to_string(path) else { return vec![] };
+    text.trim_start_matches('\u{feff}')
+        .lines()
+        .filter_map(|line| {
+            let (name, signals) = line.split_once('=')?;
+            let name = name.trim();
+            (!name.is_empty()).then(|| (name.to_string(), signals.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect()))
+        })
+        .collect()
+}
+
 /// Those of `files`, given from the folder of the `.PrjPcb` at `prj`, that it lists as documents.
 /// All of them when it cannot be read.
 pub fn still_listed(prj: &Path, files: Vec<String>) -> Vec<String> {
@@ -307,6 +319,7 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
     // The file with the symbols of the alternate parts goes with the project file, and those with the
     // signals of the harnesses with their sheets. One outside the project's folder has no copy.
     let mut beside = vec![];
+    let mut harness_files = vec![];
     let docs: Vec<PathBuf> = match ext(path).as_str() {
         "prjpcb" => {
             let text = std::fs::read(path).map_err(|e| Error::Read { path: path.display().to_string(), msg: e.to_string() })?;
@@ -324,7 +337,10 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
                 match ext(&p).as_str() {
                     "schdoc" | "pcbdoc" if p.is_file() => docs.push(p),
                     "schdoc" | "pcbdoc" => out.warnings.push(format!("{} is listed in the project but was not found", file_name(&p))),
-                    "harness" if p.is_file() && !coppercraft_model::altium_link::outside(&d.replace('\\', "/")) => beside.push(p),
+                    "harness" if p.is_file() && !coppercraft_model::altium_link::outside(&d.replace('\\', "/")) => {
+                        harness_files.push(p.clone());
+                        beside.push(p);
+                    }
                     _ => {}
                 }
             }
@@ -377,6 +393,12 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
             out.misplaced.extend(pcb::misplaced(&doc, &b).map(|why| (name.clone(), pcb::PADS_REV, why)));
             out.project.boards.push(b.into());
             spent[3] += m.elapsed();
+        }
+    }
+    for (name, signals) in harness_files.iter().flat_map(|f| harness_types(f)) {
+        match out.project.harness_types.iter_mut().find(|t| t.name == name) {
+            Some(t) => t.signals = signals,
+            None => out.project.harness_types.push(coppercraft_model::sch::HarnessType { name, signals }),
         }
     }
     special.sort_by_cached_key(|d| coppercraft_model::designator_key(d));

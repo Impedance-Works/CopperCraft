@@ -5,7 +5,6 @@
 use crate::tidy::pad_rect;
 use coppercraft_model::geom::{Coord, Placement, Point, Rect, pt};
 use coppercraft_model::pcb::{self, Footprint, Layer, Text};
-use coppercraft_model::stroke_font::strokes_sized;
 
 /// Clear space between the courtyard and the designator's ink.
 const GAP: Coord = 250_000;
@@ -25,9 +24,11 @@ pub fn part_box(fp: &Footprint, pl: &Placement) -> Rect {
     world_rect(pl, if r.is_empty() { Rect::new(Point::ZERO, Point::ZERO) } else { r })
 }
 
-/// The box a footprint text covers once placed, along the middle of its strokes, as the Gerber plots it.
+/// The box a footprint text covers once placed, as the Gerber plots it.
 pub fn text_box(pl: &Placement, t: &Text, shown: &str) -> Rect {
-    let r: Rect = strokes_sized(shown, t.height, t.wide(), t.mirror, t.font.altium_spacing()).into_iter().flat_map(|(a, b)| [a, b]).map(|p| pl.apply(t.at + p.rotated(t.angle))).collect();
+    let local = Text { text: shown.into(), ..t.clone() };
+    let placed = coppercraft_shapes::font::placed_text(&local, pl);
+    let r: Rect = coppercraft_shapes::font::board_text(&placed).into_iter().flat_map(|(a, b)| [a, b]).collect();
     if r.is_empty() { Rect::new(pl.apply(t.at), pl.apply(t.at)) } else { r }
 }
 
@@ -90,5 +91,19 @@ pub fn name_texts(fp: &mut Footprint, designator: &str, pl: &Placement) {
             }
         }
         t.text = t.text.replace(".Designator", designator);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_true_type_text_box_is_where_its_ink_is() {
+        use coppercraft_model::pcb::{Layer, TextFont};
+        let t = Text { layer: Layer::TopOverlay, at: pt(1_000_000, 0), text: "NOTE".into(), height: 1_000_000, width: None, stroke: 100_000, angle: 0.0, mirror: false, font: TextFont::TrueType { family: "Liberation Sans".into(), bold: false, italic: false }, text_box: None, on_baseline: true };
+        let r = text_box(&Placement::default(), &t, "NOTE");
+        let ink: Rect = coppercraft_shapes::font::board_outline(&t).iter().flat_map(|p| p.outline.iter().copied()).collect();
+        assert_eq!(r, ink);
     }
 }

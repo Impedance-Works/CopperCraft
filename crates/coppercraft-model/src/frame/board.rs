@@ -145,7 +145,8 @@ impl Fields {
 
     /// Free board text with each `.Name` of a project parameter filled in, as Altium does.
     pub fn fill_dots(&self, text: &str, boxed: bool) -> String {
-        crate::part_text::fill(text, boxed, |n| self.0.iter().find(|(k, _)| k.strip_prefix('.').is_some_and(|k| k.eq_ignore_ascii_case(n))).map(|(_, v)| v.as_str()))
+        let matches = |k: &str, n: &str, exact: bool| k.strip_prefix('.').is_some_and(|k| if exact { k.eq_ignore_ascii_case(n) } else { super::key(k) == super::key(n) });
+        crate::part_text::fill(text, boxed, |n| self.0.iter().find(|(k, _)| matches(k, n, true)).or_else(|| self.0.iter().find(|(k, _)| matches(k, n, false))).map(|(_, v)| v.as_str()))
     }
 
     /// Every name board text can show, as it is written: [`BOARD_VALUES`], then the project's
@@ -210,6 +211,18 @@ mod tests {
     }
 
     #[test]
+    fn dot_names_use_short_parameter_names_too() {
+        let mut p = Project::new("P");
+        p.boards.push(Board { name: "B".into(), ..Default::default() }.into());
+        p.params.push(crate::Param { name: "Revision".into(), value: "C".into() });
+        p.params.push(crate::Param { name: "Drawn By".into(), value: "Sam".into() });
+        let f = Fields::of_board(&p, 0);
+        assert_eq!(f.fill_dots(".Rev", false), "C");
+        assert_eq!(f.fill_dots(".DrawnBy", false), "Sam");
+        assert_eq!(f.fill_dots(".Revision", false), "C");
+    }
+
+    #[test]
     fn an_unknown_name_stays_and_an_empty_parameter_shows_nothing() {
         let mut p = Project::new("P");
         p.boards.push(Board { name: "B".into(), ..Default::default() }.into());
@@ -226,7 +239,7 @@ mod tests {
     fn a_text_filled_in_alone_is_the_boards() {
         let text = |id: u64, at: Point, along: Option<panel::Along>| Item {
             id: crate::Id(id), net: None, origin: along.map(|a| panel::strip_origin("JLCPCB", true, a)),
-            kind: Kind::Text(Text { layer: Layer::TopOverlay, at, text: "N {Board}".into(), height: 1_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None }),
+            kind: Kind::Text(Text { layer: Layer::TopOverlay, at, text: "N {Board}".into(), height: 1_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None, on_baseline: false }),
         };
         let mut p = Project::new("P");
         let items = vec![text(1, pt(0, 0), None), text(2, pt(50_000_000, 0), Some(panel::Along::Right))];
