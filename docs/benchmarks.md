@@ -135,8 +135,8 @@ drags, undo and redo, wires, select all, Find Similar, select connection and sav
 python3 scripts/bench/sch_bench.py --cli target/release/coppercraft-cli <project.ccprj>...
 ```
 
-For the editor, `COPPERCRAFT_FPS=200 COPPERCRAFT_FPS_MODE=pan|select|drag|tabs COPPERCRAFT_DOC=<sheet>`
-times frames on a sheet, and `COPPERCRAFT_PANELS` opens panels for the run (for example
+For the editor, `COPPERCRAFT_FPS=200 COPPERCRAFT_FPS_MODE=pan|zoom|move|select|drag|tabs COPPERCRAFT_DOC=<sheet>`
+times frames on a sheet (`zoom` turns the wheel, `move` only moves the pointer), and `COPPERCRAFT_PANELS` opens panels for the run (for example
 `view.panel.navigator`). `COPPERCRAFT_TIMING=1` adds the import phases (SchDoc and PcbDoc read and
 map) to a conversion.
 

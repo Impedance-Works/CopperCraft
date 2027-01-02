@@ -27,7 +27,7 @@ fn at(x: i64, row: i64) -> Point {
 }
 
 fn pin(number: &str, name: &str, at: Point) -> Pin {
-    Pin { number: number.into(), name: name.into(), at, length: 0, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None }
+    Pin { number: number.into(), name: name.into(), at, length: 0, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None }
 }
 
 fn part(designator: &str, pins: Vec<Pin>) -> Component {
@@ -227,6 +227,18 @@ fn names_that_count_everywhere_join_sheets_and_labels_do_not() {
     assert_ne!(n.net_of("R3", "1"), n.net_of("R5", "1"));
     assert!(n.warnings.iter().any(|w| w.contains("capitals")), "{:?}", n.warnings);
     assert_eq!((n.net_of("U1", "8"), n.net_of("R6", "1")), (Some("VCC"), Some("VCC")));
+}
+
+/// KiCad keeps Altium's rule for hidden pins, even when their name is only digits.
+#[test]
+fn a_hidden_pin_named_only_digits_joins_its_net_in_kicad() {
+    let mut top = Page::new("top");
+    for (d, x) in [("U1", 3000), ("U2", 4000)] {
+        top.add(Kind::Component(part(d, vec![Pin { hidden: true, electrical: PinType::Power, ..pin("1", "1", at(x, 9)) }])));
+    }
+    let n = nets([top]);
+    assert_eq!(n.net_of("U1", "1"), Some("1"));
+    assert_eq!(n.net_of("U1", "1"), n.net_of("U2", "1"));
 }
 
 /// The name of the net between pin 1 of `u` and another part's pin that has no name.

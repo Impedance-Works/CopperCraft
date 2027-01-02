@@ -100,7 +100,6 @@ cmd!(FOOTPRINT_REPORT, "sch.tools.generate_footprint_report", "Generate Footprin
 
 #[cfg(test)]
 mod tests {
-    use crate::Session;
     use serde_json::json;
 
     #[test]

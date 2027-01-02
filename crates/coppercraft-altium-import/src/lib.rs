@@ -7,7 +7,8 @@ pub(crate) use coppercraft_model::altium_link::{base_name, document};
 use coppercraft_model::pcb::Board;
 use coppercraft_model::sch::{Kind, Sheet};
 use coppercraft_model::{Id, Origin, Param, Project, Shared};
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 mod erc_levels;
@@ -27,9 +28,9 @@ mod tuning;
 mod variants;
 mod wrapped;
 
-pub use pcb::{DIMENSION_REV, ISLANDS_REV, OWN_REV, board};
+pub use pcb::{DIMENSION_REV, ISLANDS_REV, KEEPOUT_ARC_REV, OWN_REV, PART_PARAMS_REV, SHAPE_POUR_REV, board, board_specials};
 pub use tuning::TUNING_REV;
-pub use sch::sheet;
+pub use sch::{SPECIAL_REV, sheet, sheet_specials};
 
 /// `data` made smaller, for [`unpack`].
 pub fn pack(data: &[u8]) -> Vec<u8> {
@@ -86,6 +87,12 @@ pub struct Imported {
     pub info: Vec<String>,
     /// Boards an older import read otherwise in a way the project does not show: the file, and why.
     misplaced: Vec<(String, String)>,
+    /// The graphics of each sheet's template: the file, and which of its objects they are.
+    templates: Vec<(String, BTreeSet<u32>)>,
+    /// Sheets no object of which an export can delete.
+    fixed: Vec<String>,
+    /// The regions of each board that an export cannot delete, as their other copy is not found.
+    alone: Vec<(String, BTreeSet<usize>)>,
 }
 
 impl Imported {
@@ -94,6 +101,25 @@ impl Imported {
     pub fn read_otherwise(&self, ours: &Project) -> Option<String> {
         let older = |file: &str| ours.boards.iter().any(|b| b.imported < pcb::PADS_REV && base_name(&b.file).eq_ignore_ascii_case(base_name(file)));
         self.misplaced.iter().find(|(file, _)| older(file)).map(|(_, why)| why.clone())
+    }
+
+    /// Whether an export over these files leaves the object at `o` there, with a warning, when it is
+    /// deleted here, for what its record is and not for its kind.
+    pub fn stays(&self, o: &Origin) -> bool {
+        o.stream == "FileHeader" && self.fixed.contains(&o.file) || o.stream == "Regions6" && self.alone.iter().any(|(f, r)| *f == o.file && r.contains(&(o.index as usize)))
+    }
+
+    /// `ours`, an older import of the same files, with the sheets' templates where this one has
+    /// them: what is only read otherwise is no change made there.
+    pub fn as_read_now<'a>(&self, ours: &'a Project) -> Cow<'a, Project> {
+        let mut ours = Cow::Borrowed(ours);
+        for k in 0..ours.sheets.len() {
+            let s = &ours.sheets[k];
+            if (1..sch::TEMPLATE_REV).contains(&s.imported) && let Some((_, t)) = self.templates.iter().find(|(f, _)| *f == s.file) {
+                sch::template_under(&mut ours.to_mut().sheets[k], t);
+            }
+        }
+        ours
     }
 }
 
@@ -128,6 +154,10 @@ pub fn sheet_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
         sch::NAMES_REV => shared_name(fresh),
         sch::PAPER_REV => paper(fresh),
         sch::POINTS_REV => unread_points(fresh),
+        // See [`Imported::as_read_now`].
+        sch::TEMPLATE_REV => None,
+        // A comparison gives an older sheet its special strings again; 7 is another branch.
+        7 | sch::SPECIAL_REV => None,
         _ => Some(OTHERWISE.into()),
     })
 }
@@ -140,8 +170,9 @@ pub fn board_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
         pcb::SPLIT_REV => split_plane(fresh).or_else(|| high_mechanical(fresh)).or_else(|| tenting_rule(fresh)),
         pcb::PADS_REV => removed_pads(fresh).or_else(|| boxed_text(fresh)),
         // A comparison gives the pours and tracks of an older import what was not read, and it the
-        // tuning patterns and dimensions.
-        pcb::ISLANDS_REV | pcb::OWN_REV | TUNING_REV | pcb::DIMENSION_REV => None,
+        // tuning patterns, dimensions, part parameters and shape based copper. 19 to 21 are other branches.
+        pcb::ISLANDS_REV | pcb::OWN_REV | TUNING_REV => None,
+        pcb::DIMENSION_REV..=pcb::SHAPE_POUR_REV => None,
         _ => Some(OTHERWISE.into()),
     })
 }
@@ -311,6 +342,8 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
             let s = sheet(&mut out.project, &doc, &name, &mut out.warnings);
             special.extend(sch::special_types(&doc, &s));
             symbols.extend(sch::symbol_ids(&doc, &s));
+            out.fixed.extend(writeback::owned_elsewhere(&doc).then(|| name.clone()));
+            out.templates.push((name.clone(), sch::of_template(doc.objects())));
             out.project.sheets.push(s.into());
             spent[1] += m.elapsed();
         } else {
@@ -324,6 +357,7 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
             for (n, what) in pcb::planes_filled(&b).into_iter().zip(["", " area"]).filter(|(n, _)| *n > 0) {
                 out.info.push(format!("{name}: {n} internal plane{what}{} filled from the plane rules (Altium stores no fill for planes)", if n == 1 { " was" } else { "s were" }));
             }
+            out.alone.push((name.clone(), writeback::without_copy(&doc, &b)));
             out.misplaced.extend(pcb::misplaced(&doc, &b).map(|why| (name.clone(), why)));
             out.project.boards.push(b.into());
             spent[3] += m.elapsed();
@@ -340,7 +374,7 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
     out.warnings.extend(sheets_in_doubt(&out.project));
     out.warnings.extend(top::choose(&mut out.project, path, &symbols));
     file.iter().for_each(|prj| prj.settle_scope(&mut out.project));
-    let sheets = out.project.clone();
+    let mut sheets = out.project.clone();
     let design = coppercraft_connect::channels::parts(&sheets);
     let part_of_it = coppercraft_connect::top::only(std::borrow::Cow::Borrowed(&sheets));
     let unsure: Vec<String> = out.project.boards.iter_mut().flat_map(|b| params_from_schematic(&part_of_it.sheets, b)).collect();
@@ -349,8 +383,12 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
     out.warnings.extend(other_channel_names(&design, &out.project.boards));
     // The words of a text come from the whole project.
     out.warnings.extend((0..out.project.boards.len()).filter_map(|i| wrapped::warning(&out.project, i)));
+    sheets.boards.clone_from(&out.project.boards);
     let design = coppercraft_connect::channels::expand(&sheets);
-    out.project.net_names = coppercraft_connect::board_names::find(&design, &out.project.boards);
+    let report = coppercraft_connect::board_names::report(&design, &out.project.boards);
+    out.project.net_names = report.names;
+    out.warnings.extend(report.warnings);
+    out.info.extend(report.info);
     let unmatched = coppercraft_connect::variants::resolve(&mut out.project, &unique_ids);
     out.warnings.extend(unmatched.into_iter().map(|(v, n)| format!("variant {v} names {n}, which is no part of the design: that entry is kept and applies to nothing")));
     if !unsure.is_empty() {
@@ -378,11 +416,12 @@ fn other_channel_names(design: &coppercraft_connect::channels::Design, boards: &
 }
 
 /// A PcbDoc holds only a part's comment and description: its other parameters are on the
-/// schematic. Each board part gets those it lacks from its schematic part, as Update PCB would
-/// give them: the one its unique id links to (every channel of a repeated sheet links to the same
-/// one), else the one with its designator; the units of a multi-unit part count as one. Where
-/// several schematic parts could be its own, it gets what they agree on, and is returned with the
-/// names of the parameters they do not.
+/// schematic. Each board part gets those from its schematic part, as Update PCB would give them,
+/// replacing the value of a parameter the file has under the same name (such a value may be older
+/// than the sheet's): the one its unique id links to (every channel of a repeated sheet links to
+/// the same one), else the one with its designator; the units of a multi-unit part count as one.
+/// Where several schematic parts could be its own, it gets what they agree on, and is returned with
+/// the names of the parameters they do not.
 pub(crate) fn params_from_schematic(sheets: &[Shared<Sheet>], board: &mut Board) -> Vec<String> {
     let mut by_uid: HashMap<&str, Vec<_>> = HashMap::new();
     let mut by_designator: HashMap<&str, Vec<_>> = HashMap::new();
@@ -423,8 +462,11 @@ pub(crate) fn params_from_schematic(sheets: &[Shared<Sheet>], board: &mut Board)
             c.params.push(Param { name: coppercraft_model::pcb::COMPONENT_KIND.into(), value: kind.label().into() });
         }
         let mut differ = vec![];
+        // These the PcbDoc's own record and texts hold, not PrimitiveParameters: the file's stay.
+        let record = |name: &str| ["Comment", "Description", coppercraft_model::pcb::COMPONENT_KIND, coppercraft_model::pcb::COMPONENT_HEIGHT].iter().any(|n| name.eq_ignore_ascii_case(n));
         for name in names {
-            if coppercraft_model::param(&c.params, name).is_some() {
+            let have = coppercraft_model::param(&c.params, name).is_some();
+            if have && record(name) {
                 continue;
             }
             let each: Vec<Option<&Param>> = found.iter().map(|f| f.params.iter().find(|p| p.name.eq_ignore_ascii_case(name))).collect();
@@ -434,8 +476,11 @@ pub(crate) fn params_from_schematic(sheets: &[Shared<Sheet>], board: &mut Board)
             let Some(first) = first else { continue };
             let agree = said.all(|p| p.value == first.value) && (one_part || each.iter().all(|p| p.is_some_and(|p| p.value == first.value)));
             if agree {
-                c.params.push((*first).clone());
-            } else {
+                match c.params.iter_mut().find(|q| q.name.eq_ignore_ascii_case(name)) {
+                    Some(q) => q.value.clone_from(&first.value),
+                    None => c.params.push((*first).clone()),
+                }
+            } else if !have {
                 differ.push(name);
             }
         }

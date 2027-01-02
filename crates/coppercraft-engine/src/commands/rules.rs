@@ -182,6 +182,7 @@ fn value_text(kind: &RuleKind, key: &str, v: &Value) -> Result<String> {
         return Ok(ps.emit());
     }
     Ok(match v {
+        Value::Bool(_) if length => return Err(Error::Refused(format!("{key}: give a length like \"0.25mm\" or \"10mil\", not {v}"))),
         Value::Bool(b) => if *b { "TRUE" } else { "FALSE" }.into(),
         Value::Number(n) if length => {
             let nm = n.as_f64().unwrap_or(0.0).round() as i64;
@@ -221,7 +222,7 @@ cmd!(RULES_LIST, "rules.list", "Rules", "List a board's design rules: name, kind
         Ok(json!({"rules": rules.into_iter().map(rule_json).collect::<Vec<_>>()}))
     });
 
-cmd!(RULES_SET, "rules.set", "Set Rule", "Create a design rule or change one, by name. `values` are Altium keys such as GAP, MINLIMIT, MAXLIMIT, PREFEREDWIDTH; lengths need units (\"0.3mm\"). A new rule must be given its limit, and a key its kind does not have is refused. Scopes are queries like `InNetClass('Power')`; a new scoped rule gets priority 1 so it wins over the board-wide default.", edits: true,
+cmd!(RULES_SET, "rules.set", "Set Rule", "Create a design rule or change one, by name. A rule needs a name, `priority` is 1 or more (1 wins), and `values` are Altium keys such as GAP, MINLIMIT, MAXLIMIT, PREFEREDWIDTH; lengths need units (\"0.3mm\"). A new rule must be given its limit, and a key its kind does not have is refused. Scopes are queries like `InNetClass('Power')`; a new scoped rule gets priority 1 so it wins over the board-wide default.", edits: true,
     example: json!({"board": 0, "name": "Power", "kind": "Clearance", "scope1": "InNetClass('Power')", "scope2": "All", "values": {"GAP": "0.3mm"}}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -239,6 +240,13 @@ cmd!(RULES_SET, "rules.set", "Set Rule", "Create a design rule or change one, by
             #[serde(default, rename = "warnings")] _warnings: Option<serde::de::IgnoredAny>,
         }
         let mut a: A = params("rules.set", v)?;
+        let name = a.name.trim().to_string();
+        if name.is_empty() {
+            return Err(Error::Refused("a rule needs a name, such as \"Clearance\"".into()));
+        }
+        if let Some(p) = a.priority && p < 1 {
+            return Err(Error::Refused(format!("priority {p} is not 1 or more: 1 wins, and larger numbers win less")));
+        }
         for (field, q) in [("scope1", &mut a.scope1), ("scope2", &mut a.scope2)] {
             if let Some(q) = q {
                 check_query(field, q.as_str())?;
@@ -246,7 +254,7 @@ cmd!(RULES_SET, "rules.set", "Set Rule", "Create a design rule or change one, by
             }
         }
         let b = board_mut(s, a.board)?;
-        let existing = b.rules.iter().position(|r| r.name().eq_ignore_ascii_case(&a.name));
+        let existing = b.rules.iter().position(|r| r.name().eq_ignore_ascii_case(&name));
         let kind = match (&a.kind, existing) {
             (Some(k), _) => {
                 let k = RuleKind::parse(k);
@@ -256,24 +264,24 @@ cmd!(RULES_SET, "rules.set", "Set Rule", "Create a design rule or change one, by
                 k
             }
             (None, Some(i)) => b.rules[i].kind(),
-            (None, None) => return Err(Error::Refused(format!("there is no rule `{}` yet: give its `kind` (for example Clearance) to create it", a.name))),
+            (None, None) => return Err(Error::Refused(format!("there is no rule `{name}` yet: give its `kind` (for example Clearance) to create it"))),
         };
         let created = existing.is_none();
         let i = match existing {
-            Some(i) if b.rules[i].kind() != kind => return Err(Error::Refused(format!("rule `{}` is a {} rule, not {kind}: pick another name or delete it first", a.name, b.rules[i].kind()))),
+            Some(i) if b.rules[i].kind() != kind => return Err(Error::Refused(format!("rule `{name}` is a {} rule, not {kind}: pick another name or delete it first", b.rules[i].kind()))),
             Some(i) => i,
             None => {
                 let scoped = a.scope1.as_deref().is_some_and(|q| !q.trim().eq_ignore_ascii_case("all")) || a.scope2.as_deref().is_some_and(|q| !q.trim().eq_ignore_ascii_case("all"));
                 let priority = match a.priority {
                     Some(p) => p,
                     None if scoped => 1,
-                    None => b.rules.iter().filter(|r| r.kind() == kind).map(Rule::priority).max().unwrap_or(0) + 1,
+                    None => b.rules.iter().filter(|r| r.kind() == kind).map(Rule::priority).max().unwrap_or(0).saturating_add(1),
                 };
                 for r in b.rules.iter_mut().filter(|r| r.kind() == kind && r.priority() >= priority) {
                     let p = r.priority();
-                    r.set_priority(p + 1);
+                    r.set_priority(p.saturating_add(1));
                 }
-                b.rules.push(Rule::new(kind.clone(), &a.name, priority));
+                b.rules.push(Rule::new(kind.clone(), &name, priority));
                 b.rules.len() - 1
             }
         };
@@ -335,7 +343,7 @@ cmd!(RULES_SET, "rules.set", "Set Rule", "Create a design rule or change one, by
             let lost: Vec<String> = r.set_everywhere(&key, &text).into_iter().filter(|(k, _)| !a.values.keys().any(|g| g.eq_ignore_ascii_case(k))).map(|(k, v)| format!("{k} {v}")).collect();
             if !lost.is_empty() {
                 let more = if lost.len() > 3 { format!(" and {} more", lost.len() - 3) } else { String::new() };
-                warnings.push(format!("rule `{}` had other widths of its own for single layers ({}{more}). {key} now applies to every layer: edit.undo brings them back, or give them together with {key} to keep them", a.name, lost[..lost.len().min(3)].join(", ")));
+                warnings.push(format!("rule `{name}` had other widths of its own for single layers ({}{more}). {key} now applies to every layer: edit.undo brings them back, or give them together with {key} to keep them", lost[..lost.len().min(3)].join(", ")));
             }
         }
         // A MatchedLengths rule is held to one of its two tolerances: the one just given.
@@ -388,7 +396,7 @@ cmd!(RULES_RESET, "rules.reset", "Reset Rules", "Replace all of a board's design
         Ok(json!({"preset": a.preset, "rules": b.rules.len()}))
     });
 
-cmd!(RULES_REPLACE, "rules.replace", "Replace Rules", "Replace all of a board's design rules at once (one undo step), as the Rules editor's Apply does. Each rule is its list of Altium `KEY=VALUE` strings, as rules.export writes them in a .ccrules file.", edits: true,
+cmd!(RULES_REPLACE, "rules.replace", "Replace Rules", "Replace all of a board's design rules at once (one undo step), as the Rules editor's Apply does. Each rule is its list of Altium `KEY=VALUE` strings, as rules.export writes them in a .ccrules file; every rule needs a NAME and RULEKIND, and names must differ.", edits: true,
     example: json!({"board": 0, "rules": [["RULEKIND=Clearance", "NAME=Clearance", "ENABLED=TRUE", "PRIORITY=1", "SCOPE1EXPRESSION=All", "SCOPE2EXPRESSION=All", "GAP=0.15mm"]]}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -398,6 +406,9 @@ cmd!(RULES_REPLACE, "rules.replace", "Replace Rules", "Replace all of a board's 
         for r in &mut a.rules {
             if r.name().is_empty() {
                 return Err(Error::Refused(format!("a {} rule has no NAME", r.kind())));
+            }
+            if r.get("RULEKIND").is_none_or(|k| k.trim().is_empty()) {
+                return Err(Error::Refused(format!("rule `{}` has no RULEKIND (such as Clearance, Width or HoleSize)", r.name())));
             }
             if !names.insert(r.name().to_ascii_lowercase()) {
                 return Err(Error::Refused(format!("two rules are named `{}`: rule names must be unique", r.name())));

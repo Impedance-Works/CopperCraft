@@ -47,6 +47,12 @@ impl Shell {
         Some(format!("{tag}{}|{}", grip.id, grip.index))
     }
 
+    /// Whether `sel` is a wire, bus or signal harness on its sheet.
+    pub(super) fn is_line_sel(&self, sel: Sel) -> bool {
+        let Sel::Sheet { sheet, id } = sel else { return false };
+        self.session.project.sheets.get(sheet).is_some_and(|s| s.items.iter().any(|i| i.id.0 == id && matches!(i.kind, sch::Kind::Wire { .. } | sch::Kind::Bus { .. } | sch::Kind::SignalHarness { .. })))
+    }
+
     /// A press at `start` on a segment of the one selected wire, bus or harness (off its grips):
     /// the drag label that holds that segment.
     pub(super) fn segment_at(&self, start: Point, tol: Coord) -> Option<String> {

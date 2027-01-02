@@ -356,4 +356,14 @@ mod tests {
         assert!(u2.iter().collect::<std::collections::HashSet<_>>().len() == 2, "{n:?}");
         assert!(n.iter().filter(|d| d.starts_with('U')).collect::<std::collections::HashSet<_>>().len() == 3, "three op-amps, three numbers: {n:?}");
     }
+    #[test]
+    fn a_huge_start_index_does_not_repeat_a_number() {
+        let mut s = grid();
+        let r = s.run("sch.tools.annotate", json!({"start_index": 4_294_967_295_u32})).unwrap();
+        assert_eq!(r["annotated"], 4);
+        let n = names(&s);
+        assert_eq!(n.iter().collect::<std::collections::HashSet<_>>().len(), 4, "{n:?}");
+        assert_eq!((n[0].as_str(), n[1].as_str()), ("R4294967295", "R4294967296"));
+    }
+
 }

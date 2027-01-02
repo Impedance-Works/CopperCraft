@@ -373,7 +373,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         ] }),
         "edit.find_text" => Some(const { &[
             p("text", Kind::Text, true, "Text to find."),
-            p("in", Kind::Any, false, "List of fields to search: designators, values, net_labels, power_ports, ports or text; default all. A value is the part's Value, or its Comment when it has none."),
+            p("in", Kind::Any, false, "List of fields to search: designators, values, net_labels, power_ports, ports or text (free text, frames and notes); default all. A value is the part's Value, or its Comment when it has none."),
             p("case_sensitive", Kind::Yes, false, "Match case; default false."),
             p("whole_word", Kind::Yes, false, "Match whole words only; default false."),
         ] }),
@@ -381,7 +381,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("find", Kind::Text, true, "Text to find."),
             p("replace", Kind::Text, true, "Text to replace it with."),
             p("dry_run", Kind::Yes, false, "Only list what would change; default false."),
-            p("in", Kind::Any, false, "List of fields to search: designators, values, net_labels, power_ports, ports or text; default all. A value is the part's Value, or its Comment when it has none."),
+            p("in", Kind::Any, false, "List of fields to search: designators, values, net_labels, power_ports, ports or text (free text, frames and notes); default all. A value is the part's Value, or its Comment when it has none."),
             p("case_sensitive", Kind::Yes, false, "Match case; default false."),
             p("whole_word", Kind::Yes, false, "Match whole words only; default false."),
         ] }),

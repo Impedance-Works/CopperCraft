@@ -22,11 +22,12 @@ pub(super) fn code(kind: RegionKind, layer: Layer) -> Option<&'static str> {
 /// each goes from the file and is written new, as the region it is here. `None` when there are none.
 pub(super) fn remade(board: &Board, reference: &Board, file: &str) -> Option<Board> {
     let was = by_origin(reference, file);
+    let band = board.imported >= crate::pcb::KEEPOUT_ARC_REV;
     let changed = |it: &Item| {
         let Some(o) = it.origin.as_ref().filter(|o| o.file == file && ["Tracks6", "Arcs6", "Fills6"].contains(&o.stream.as_str())) else { return false };
         let Some((Item { kind: old @ Kind::Region { .. }, .. }, _)) = was.get(&(o.stream.clone(), o.index)) else { return false };
         let Kind::Region { layer, kind, .. } = &it.kind else { return false };
-        it.kind != *old && still_drawn(&o.stream, &it.kind, old).is_none() && code(*kind, *layer).is_some()
+        it.kind != *old && still_drawn(&o.stream, &it.kind, old, band).is_none() && code(*kind, *layer).is_some()
     };
     let free: Vec<usize> = (0..board.items.len()).filter(|&k| changed(&board.items[k])).collect();
     let own: Vec<(usize, usize)> = board.components.iter().enumerate().flat_map(|(c, x)| x.footprint.items.iter().enumerate().filter(|(_, i)| changed(i)).map(move |(k, _)| (c, k))).collect();
@@ -66,19 +67,19 @@ enum Still {
     Changed(Box<(Kind, Kind)>),
 }
 
-fn still_drawn(stream: &str, now: &Kind, was: &Kind) -> Option<Still> {
+fn still_drawn(stream: &str, now: &Kind, was: &Kind, band: bool) -> Option<Still> {
     let (Kind::Region { layer, polygon, kind: RegionKind::KeepOut }, Kind::Region { layer: l, polygon: p, kind: RegionKind::KeepOut }) = (now, was) else { return None };
     match keepout::shift(polygon, p) {
         Some(by) if layer == l => Some(Still::Moved(by)),
-        _ if layer.is_copper() => Some(Still::Changed(Box::new((keepout::drawn(stream, *l, p)?, keepout::drawn(stream, *layer, polygon)?)))),
+        _ if layer.is_copper() => Some(Still::Changed(Box::new((keepout::drawn(stream, *l, p, band)?, keepout::drawn(stream, *layer, polygon, band)?)))),
         _ => None,
     }
 }
 
 /// Write an edited keepout into the track, arc or fill it was read from, record `i` of `stream`,
 /// of a part placed at `pl`. `false` when that cannot say it.
-pub(super) fn edit_keepout(doc: &mut PcbDoc, cv: &Conv, (stream, i): (&str, usize), now: &Item, was: &Item, pl: Option<Placement>) -> bool {
-    match still_drawn(stream, &now.kind, &was.kind) {
+pub(super) fn edit_keepout(doc: &mut PcbDoc, cv: &Conv, (stream, i): (&str, usize), now: &Item, was: &Item, pl: Option<Placement>, band: bool) -> bool {
+    match still_drawn(stream, &now.kind, &was.kind, band) {
         Some(Still::Moved(by)) => {
             let at = turned(pl, by);
             move_keepout(doc, cv, stream, i, &Move { old: Placement::default(), new: Placement { at, ..Placement::default() } });
@@ -104,7 +105,22 @@ fn turned(pl: Option<Placement>, by: Point) -> Point {
 
 /// Write an edited region into record `i` of Regions6 and its other copy. Says why when it
 /// cannot.
-pub(super) fn edit_region(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, was): (&Item, &Item), pl: Option<Placement>) -> Result<(), &'static str> {
+pub(super) fn edit_region(doc: &mut PcbDoc, cv: &Conv, i: usize, now_was: (&Item, &Item), pl: Option<Placement>) -> Result<(), &'static str> {
+    let other = twin(doc, i);
+    if other.is_none() && !doc.shape_regions().is_empty() {
+        return Err("its other copy in the file was not found");
+    }
+    let mut records = vec![(false, i)];
+    records.extend(other.map(|k| (true, k)));
+    write_region(doc, cv, &records, now_was, pl)
+}
+
+/// Write an edited region kept only in ShapeBasedRegions6, record `i`.
+pub(super) fn edit_shape_region(doc: &mut PcbDoc, cv: &Conv, i: usize, now_was: (&Item, &Item), pl: Option<Placement>) -> Result<(), &'static str> {
+    write_region(doc, cv, &[(true, i)], now_was, pl)
+}
+
+fn write_region(doc: &mut PcbDoc, cv: &Conv, records: &[(bool, usize)], (now, was): (&Item, &Item), pl: Option<Placement>) -> Result<(), &'static str> {
     let (Kind::Region { layer, polygon, kind }, Kind::Region { layer: l, polygon: p, kind: k }) = (&now.kind, &was.kind) else { return Err("it is no longer a region") };
     let same = (layer, kind) == (l, k);
     // On an internal plane, which is negative, a void is drawn as copper.
@@ -117,18 +133,14 @@ pub(super) fn edit_region(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, was): (&I
     if polygon.outline.len() < 3 {
         return Err("it has no area");
     }
-    let other = twin(doc, i);
-    if other.is_none() && !doc.shape_regions().is_empty() {
-        return Err("its other copy in the file was not found");
-    }
     let net = if now.net == was.net { None } else { Some(cv.net(now.net).ok_or("its net is new here and not in the file")?) };
     let ring = |r: &[Point]| r.iter().map(|&q| pl.map_or(q, |pl| pl.apply(q))).map(|q| (ap::nm_to_units(q.x), ap::nm_to_units(q.y))).collect::<Vec<_>>();
     let verts: Vec<ap::OutlineVertex> = ring(&polygon.outline).into_iter().map(|(x, y)| ap::OutlineVertex { x, y, arc: None }).collect();
     let holes: Vec<_> = polygon.holes.iter().map(|h| ring(h)).collect();
     let by = keepout::shift(polygon, p).map(|by| turned(pl, by)).map(|d| (d.x as f64 / 2.54, d.y as f64 / 2.54));
-    for (shape, i) in [(false, Some(i)), (true, other)] {
+    for &(shape, i) in records {
         let rs = if shape { doc.shape_regions_mut() } else { doc.regions_mut() };
-        let Some(r) = i.and_then(|i| rs.get_mut(i)) else { continue };
+        let Some(r) = rs.get_mut(i) else { continue };
         if !same {
             let mut props = r.props();
             props.set("V7_LAYER", &on.1);
@@ -152,6 +164,12 @@ pub(super) fn edit_region(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, was): (&I
         }
     }
     Ok(())
+}
+
+/// The regions of `b`, just read from `doc`, that cannot be deleted there: see [`copies`].
+pub(crate) fn without_copy(doc: &PcbDoc, b: &Board) -> BTreeSet<usize> {
+    let regions: Vec<usize> = b.items.iter().filter_map(|i| i.origin.as_ref().filter(|o| o.stream == "Regions6").map(|o| o.index as usize)).collect();
+    copies(doc, &regions).1
 }
 
 /// The other copies of the regions `gone` from Regions6, and which of those have none though the

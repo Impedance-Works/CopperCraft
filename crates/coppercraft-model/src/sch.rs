@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 mod style;
 mod directives;
+mod font_width;
 mod graphics;
 mod parts;
 mod net_objects;
@@ -29,6 +30,12 @@ impl Sheet {
     pub fn new(id: Id, name: &str, file: String) -> Sheet {
         use crate::frame::{NEW, Orientation, PAPERS, paper_size};
         Sheet { id, name: name.into(), file, size: paper_size(&PAPERS[0], Orientation::Landscape), template: NEW.into(), ..Default::default() }
+    }
+    /// Whether the sheet came from an Altium or KiCad file, told from what a saved project already
+    /// holds: the Altium importer's revision, or an object's origin in either program's file. A
+    /// sheet made in CopperCraft has neither.
+    pub fn is_imported(&self) -> bool {
+        self.imported > 0 || self.items.iter().any(|i| i.origin.as_ref().is_some_and(|o| o.is_altium() || o.is_kicad()))
     }
 }
 
@@ -302,6 +309,53 @@ mod tests {
         assert_eq!(at.y, 1000 - 10 - 100);
     }
 
+    #[test]
+    fn automatic_port_arrows_point_by_the_end_their_wire_meets() {
+        let (w, h) = (1000, 200);
+        let (left, right) = ((pt(-100, 0), pt(0, 0)), (pt(w, 0), pt(w + 100, 0)));
+        let shape = |io, style, wires: &[(Point, Point)]| {
+            let mut items: Vec<Item> = vec![Item {
+                id: Id(1), origin: None, style: Default::default(),
+                kind: Kind::Port(Port { at: pt(0, 0), name: "P".into(), io, width: w, height: h, style, ..Default::default() }),
+            }];
+            items.extend(wires.iter().enumerate().map(|(i, &(a, b))| Item {
+                id: Id(i as u64 + 2), origin: None, style: Default::default(),
+                kind: Kind::Wire { points: vec![a, b], style: Default::default() },
+            }));
+            let sheet = Sheet { items: items.into_iter().map(Into::into).collect(), ..Default::default() };
+            let Kind::Port(p) = &sheet.items[0].kind else { unreachable!() };
+            let wire_end = crate::contact::port_wire_ends(&sheet).get(&Id(1)).copied();
+            let s = p.shape_with(wire_end);
+            ((s.contains(&pt(0, 0)), s.contains(&pt(w, 0))), p.style_code())
+        };
+        // (is the `at` end pointed, is the far end pointed), and the Altium style code, for no
+        // wire, a wire at `at`, a wire at the far end, and wires at both ends. A saved Altium
+        // style still follows the I/O type alone, not the wire, so the file stays as it was.
+        for (io, none, first, far, both) in [
+            (PortIo::Input, ((false, true), 2), ((true, false), 2), ((false, true), 2), ((false, true), 2)),
+            (PortIo::Output, ((true, false), 1), ((false, true), 1), ((true, false), 1), ((true, false), 1)),
+        ] {
+            assert_eq!(shape(io, PortStyle::Auto, &[]), none, "{io:?} with no wire");
+            assert_eq!(shape(io, PortStyle::Auto, &[left]), first, "{io:?} wired at its `at` end");
+            assert_eq!(shape(io, PortStyle::Auto, &[right]), far, "{io:?} wired at its far end");
+            assert_eq!(shape(io, PortStyle::Auto, &[left, right]), both, "{io:?} wired at both ends");
+        }
+        // A style from Altium or KiCad is never Automatic, and its points ignore any wire.
+        for io in [PortIo::Input, PortIo::Output] {
+            for (style, pointed) in [
+                (PortStyle::None, ((false, false), 0)),
+                (PortStyle::Left, ((true, false), 1)),
+                (PortStyle::Right, ((false, true), 2)),
+                (PortStyle::LeftRight, ((true, true), 3)),
+            ] {
+                let cases: [&[(Point, Point)]; 4] = [&[], &[left], &[right], &[left, right]];
+                for wires in cases {
+                    assert_eq!(shape(io, style, wires), pointed, "{io:?} {style:?} with wires {wires:?}");
+                }
+            }
+        }
+    }
+
     fn wires(ws: &[(Point, Point)]) -> Sheet {
         let items = ws.iter().enumerate().map(|(i, (a, b))| Item { id: Id(i as u64 + 1), origin: None, style: Default::default(), kind: Kind::Wire { points: vec![*a, *b], style: Default::default() } }).map(Into::into).collect();
         Sheet { items, ..Default::default() }
@@ -339,7 +393,7 @@ mod tests {
     #[test]
     fn a_side_labelled_parts_designator_and_value_keep_a_gap() {
         let mil = |x: i64, y: i64| pt(x * 25_400, y * 25_400);
-        let pin = |n: &str, at, angle| Pin { number: n.into(), name: n.into(), at, length: 100 * 25_400, angle, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None };
+        let pin = |n: &str, at, angle| Pin { number: n.into(), name: n.into(), at, length: 100 * 25_400, angle, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None };
         let symbol = Symbol { pins: vec![pin("1", mil(-100, 0), 180.0), pin("2", mil(100, 0), 0.0)], shapes: vec![Shape::Rect { a: mil(-100, 40), b: mil(100, -40), width: 254_000, filled: false }], ..Default::default() };
         let mut c = Component { designator: "C10".into(), part: 1, part_count: 1, placement: Default::default(), symbol, lib_ref: "CAP".into(), description: String::new(), params: vec![Param { name: "Comment".into(), value: "100n".into() }], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default() };
         c.placement.rotation = 90.0;
@@ -356,7 +410,7 @@ mod tests {
     #[test]
     fn a_crowded_chips_name_stands_at_a_corner_of_its_body() {
         let mil = |x: i64, y: i64| pt(x * 25_400, y * 25_400);
-        let pin = |n: usize, at, angle| Pin { number: n.to_string(), name: String::new(), at, length: 200 * 25_400, angle, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None };
+        let pin = |n: usize, at, angle| Pin { number: n.to_string(), name: String::new(), at, length: 200 * 25_400, angle, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None };
         let pins = vec![pin(1, mil(0, 500), 90.0), pin(2, mil(100, 500), 90.0), pin(3, mil(0, -500), 270.0), pin(4, mil(600, 0), 0.0), pin(5, mil(-600, 0), 180.0)];
         let ends: Vec<Point> = pins.iter().map(Pin::hot).collect();
         let symbol = Symbol { pins, shapes: vec![Shape::Rect { a: mil(-600, 500), b: mil(600, -500), width: 254_000, filled: false }], ..Default::default() };

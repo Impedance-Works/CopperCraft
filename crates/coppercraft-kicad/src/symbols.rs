@@ -7,7 +7,18 @@ use coppercraft_model::geom::{Arc, Coord, Placement, Point};
 use coppercraft_model::sch::{Component, Justify, PinType, PowerStyle, Shape, Text, component_labels, pin_label};
 use coppercraft_model::sch_look::TEXT_H;
 use coppercraft_model::Param;
+use std::borrow::Cow;
 use std::collections::HashMap;
+
+/// The part `c` with the hidden power pins shown that join no net on a sheet made here, and that
+/// KiCad would join to every other of their name. A part on an `imported` sheet stays as it is.
+pub fn pins_apart(c: &Component, imported: bool) -> Cow<'_, Component> {
+    let apart = |p: &coppercraft_model::sch::Pin| p.electrical == PinType::Power && p.joins_only_elsewhere();
+    if imported || !c.symbol.pins.iter().any(apart) { return Cow::Borrowed(c) }
+    let mut c = c.clone();
+    c.symbol.pins.iter_mut().filter(|p| apart(p)).for_each(|p| p.hidden = false);
+    Cow::Owned(c)
+}
 
 pub type PtFn<'a> = &'a dyn Fn(Point) -> (f64, f64);
 

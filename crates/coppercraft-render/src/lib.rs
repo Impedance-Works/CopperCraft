@@ -315,11 +315,12 @@ mod overbar_tests {
             let at = pt(5_080_000, 5_080_000);
             let kinds = |name: &str| {
                 let entry = sch::SheetEntry { name: name.into(), offset: 5_080_000, font: font.clone(), ..Default::default() };
-                [
+                vec![
                     sch::Kind::NetLabel(sch::Label { at, text: name.into(), angle: 0.0, size: 0, justify: Default::default(), font: face.clone() }),
                     sch::Kind::PowerPort(sch::PowerPort { at, net: name.into(), show_net: true, font: font.clone(), ..Default::default() }),
                     sch::Kind::Port(sch::Port { at, name: name.into(), width: 20_320_000, height: 2_540_000, font: font.clone(), ..Default::default() }),
                     sch::Kind::SheetSymbol(sch::SheetSymbol { at, size: pt(20_320_000, 10_160_000), entries: vec![entry], ..Default::default() }),
+                    sch::Kind::HarnessConnector(sch::HarnessConnector { at, size: pt(20_320_000, 10_160_000), type_name: "T".into(), side: sch::Side::Right, entries: vec![sch::HarnessEntry { name: name.into(), offset: 5_080_000 }], exit: None }),
                 ]
             };
             for (barred, plain) in kinds("/F/A/U/L/T_NOTFAULT").into_iter().zip(kinds("FAULT_NOTFAULT")) {
@@ -417,7 +418,7 @@ mod bare_pin_tests {
         let pin = sch::Pin {
             number: "1".into(), name: String::new(), at: at - pt(2_540_000, 0), length: 2_540_000, angle: 0.0,
             electrical: sch::PinType::Passive, hidden: false, hide_number: true, hide_name: true,
-            part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None,
+            part: 0, number_size: 0, name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None,
         };
         let component = sch::Component {
             designator: String::new(), part: 1, part_count: 1, placement: Default::default(),

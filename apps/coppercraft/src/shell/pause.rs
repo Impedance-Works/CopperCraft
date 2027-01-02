@@ -50,6 +50,8 @@ impl Shell {
         }
         self.resume_tool();
         ctx.memory_mut(|m| m.stop_text_input());
+        // A value still being typed is kept, so the field must not read this Esc as dropping it.
+        ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Escape, .. })));
         true
     }
 
@@ -176,6 +178,26 @@ mod tests {
             r.press(key);
             assert!(!r.s.opts.paused);
             assert_eq!(r.s.live.as_ref().expect("still routing").route().width(), mm(0.5), "{key:?}");
+        }
+    }
+
+    /// Esc drops what is typed in a field, but while paused it carries on and keeps the value.
+    #[test]
+    fn esc_in_a_field_drops_the_value_unless_the_tool_is_paused() {
+        for paused in [true, false] {
+            let mut r = routing();
+            let was = r.s.live.as_ref().unwrap().route().width();
+            if paused {
+                r.press(Key::Tab);
+            }
+            r.edit("");
+            let all = Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND };
+            r.frame(vec![all, Event::Text("0.5mm".into())]);
+            r.press(Key::Escape);
+            assert!(!r.s.opts.paused);
+            let width = r.s.live.as_ref().expect("one Esc does not end the tool").route().width();
+            assert_eq!(width, if paused { mm(0.5) } else { was }, "paused: {paused}");
+            assert!(!r.ctx.egui_wants_keyboard_input());
         }
     }
 

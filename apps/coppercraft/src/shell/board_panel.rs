@@ -138,6 +138,9 @@ impl Shell {
             let mm = self.units_mm;
             if let Some(mm) = rows::row(ui, "Units", "", |ui| rows::segmented(ui, ui.available_width(), mm, &[(true, "mm", "Millimetres"), (false, "mil", "Thousandths of an inch")])) {
                 self.units_mm = mm;
+                if let Err(e) = prefs::set_units(mm) {
+                    self.messages.push(e);
+                }
             }
         });
     }

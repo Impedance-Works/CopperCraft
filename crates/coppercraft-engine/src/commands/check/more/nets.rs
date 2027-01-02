@@ -199,10 +199,11 @@ fn hidden_pins(c: &Ctx, out: &mut Vec<ErcViolation>) {
     let mut hidden: BTreeMap<(&str, &str), Hidden> = BTreeMap::new();
     let mut all: HashSet<(&str, &str)> = HashSet::new();
     for (si, sheet) in c.p.sheets.iter().enumerate() {
+        let imported = sheet.is_imported();
         for item in &sheet.items {
             let sch::Kind::Component(x) = &item.kind else { continue };
             for pin in x.symbol.pins.iter().filter(|pin| pin.part == 0 || pin.part == x.part) {
-                if pin.power_net().is_some() && let Some(net) = c.netlist.net_of(&x.designator, &pin.number) && all.insert((&x.designator, &pin.number)) {
+                if pin.power_net_on(imported).is_some() && let Some(net) = c.netlist.net_of(&x.designator, &pin.number) && all.insert((&x.designator, &pin.number)) {
                     let spot = Spot { sheet: si, id: item.id.0, at: x.placement.at };
                     hidden.entry((&x.designator, net)).or_insert_with(|| (vec![], spot)).0.push(&pin.number);
                 }
