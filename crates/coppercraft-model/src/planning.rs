@@ -57,18 +57,20 @@ pub fn clip(ring: &[Point], a: Point, b: Point) -> Option<(Point, Point, usize)>
     (c.len() >= 2).then(|| (c[0].2, c[c.len() - 1].2, c.len()))
 }
 
-/// `poly` cut in two by the chord through a-b, when a-b crosses its edge exactly twice.
+/// `poly` cut in two by the chord through a-b, when a-b crosses its edge exactly twice. A line
+/// that no longer reaches the edge, as after the outline grew, is taken on to it.
 fn cut(poly: &[Point], a: Point, b: Point) -> Option<[Vec<Point>; 2]> {
-    // Extend past the ends so that the segment through a-b spans the whole polygon, even when the
-    // stored ends are inside it after the outline was redrawn.
     let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
-    let reach = poly
-        .iter()
-        .map(|p| ((p.x - a.x) as f64).hypot((p.y - a.y) as f64).max(((p.x - b.x) as f64).hypot((p.y - b.y) as f64)))
-        .fold(0.0, f64::max);
-    let k = (reach + 1.0) / dx.hypot(dy).max(1.0);
-    let (a, b) = (pt(a.x - (dx * k) as i64, a.y - (dy * k) as i64), pt(b.x + (dx * k) as i64, b.y + (dy * k) as i64));
-    let c = crossings(poly, a, b);
+    let crossed = |past: f64| {
+        let k = past / dx.hypot(dy).max(1.0);
+        crossings(poly, pt(a.x - (dx * k) as i64, a.y - (dy * k) as i64), pt(b.x + (dx * k) as i64, b.y + (dy * k) as i64))
+    };
+    // A little past the ends, which sit on the board edge, so they count as crossings.
+    let mut c = crossed(1_000.0);
+    if c.len() < 2 {
+        let far = |from: Point| poly.iter().map(|p| ((p.x - from.x) as f64).hypot((p.y - from.y) as f64)).fold(0.0, f64::max);
+        c = crossed(far(a).max(far(b)) + 1_000.0);
+    }
     if c.len() != 2 {
         return None;
     }
@@ -163,6 +165,17 @@ mod tests {
         opts.splits.push(SplitLine { id: Id(1), a: pt(mm(10), 0), b: pt(mm(10), mm(20)) });
         b.outline = rect(100, 50).outline;
         assert_eq!(regions(&b).len(), 2);
+    }
+
+    /// Taken on, the line across one leg of an L would cross the other leg too.
+    #[test]
+    fn a_split_line_across_one_leg_cuts_that_leg_only() {
+        let c = [(0, 0), (40, 0), (40, 10), (10, 10), (10, 30), (40, 30), (40, 40), (0, 40)].map(|(x, y)| pt(mm(x), mm(y)));
+        let mut b = Board { outline: (0..8).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 8] }).collect(), ..Default::default() };
+        b.options.get_or_insert_with(BoardOptions::default).splits.push(SplitLine { id: Id(1), a: pt(mm(20), 0), b: pt(mm(20), mm(10)) });
+        let cut = regions(&b);
+        assert_eq!(cut.len(), 2);
+        assert!(cut.iter().any(|r| (ring_area(r).abs() - (mm(20) * mm(10)) as f64).abs() < 1.0));
     }
 
     #[test]
