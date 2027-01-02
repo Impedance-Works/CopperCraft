@@ -242,7 +242,7 @@ fn number_for(units: &[&sch::Component], part: &Part, value: &str) -> std::resul
     mpn::decided(part, value).map(Auto::from)
 }
 
-cmd!(SCH_COMPONENT_FILL_MPNS, "sch.component.fill_mpns", "Fill in MPNs", "Fill in the MPN, manufacturer and LCSC number for every placed schematic part named by `designators` (default every part) that has none, as one undo step. Only parts whose value and package decide the part are filled: resistors, capacitors, LEDs, fixed regulators, crystals, pin headers and the like. A transistor is filled only when its value names the part (2N7002 gives 2N7002LT1G), never from its kind or pinout, and a part whose footprint or pinout was changed is not given the number of the old one, and a Tolerance, Voltage, Dielectric, Power or Load the part states must be that of the MPN. An MPN already there is never changed, and parts marked do not fit (DNP) or not in the BOM are left alone. Returns `filled` as `{designator, value, package, mpn, manufacturer, lcsc?}` and `left` grouped as `{designators, why}`; `preview` true gives the same answer and changes nothing.", edits: true,
+cmd!(SCH_COMPONENT_FILL_MPNS, "sch.component.fill_mpns", "Fill in MPNs", "Fill in the MPN, manufacturer and LCSC number for every placed schematic part named by `designators` (default every part) that has none, as one undo step. Only parts whose value and package decide the part are filled: resistors, capacitors, LEDs, fixed regulators, crystals, pin headers and the like. A transistor is filled only when its value names the part (2N7002 gives 2N7002LT1G), never from its kind or pinout, and a part whose footprint or pinout was changed is not given the number of the old one, and a Tolerance, Voltage, Dielectric, Power or Load the part states must be that of the MPN. An MPN already there is never changed, and parts marked do not fit (DNP) or not in the BOM are left alone. Returns `filled` as `{designator, value, package, mpn, manufacturer, lcsc?, ratings?}` (`ratings` is what the MPN has, such as its voltage: check it where the part states none) and `left` grouped as `{designators, why}`; `preview` true gives the same answer and changes nothing.", edits: true,
     example: json!({"designators": ["R1"], "preview": true}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -305,6 +305,10 @@ cmd!(SCH_COMPONENT_FILL_MPNS, "sch.component.fill_mpns", "Fill in MPNs", "Fill i
             let mut entry = json!({"designator": designator, "value": value.trim(), "package": package, "mpn": auto.mpn.clone(), "manufacturer": auto.manufacturer.clone()});
             if let Some(lcsc) = auto.lcsc.as_deref().filter(|l| !l.is_empty()) {
                 entry["lcsc"] = json!(lcsc);
+            }
+            let ratings = mpn::ratings_of(&auto.mpn);
+            if !ratings.is_empty() {
+                entry["ratings"] = json!(ratings);
             }
             filled.push(entry);
         }

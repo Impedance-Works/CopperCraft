@@ -283,6 +283,16 @@ fn an_unknown_id_says_how_to_find_the_right_one() {
 }
 
 #[test]
+fn fill_mpns_says_what_a_number_is_rated_for() {
+    let mut s = sheet();
+    run(&mut s, "sch.place.part", json!({"sheet": 0, "part": "CAP-0603", "at": ["2000mil", "2000mil"], "designator": "C1", "value": "100n", "find_mpn": false}));
+    let r = run(&mut s, "sch.component.fill_mpns", json!({"preview": true}));
+    let c = &r["filled"][0];
+    assert_eq!(c["mpn"], "GRM188R71H104KA93D", "{r}");
+    assert!(c["ratings"].as_str().is_some_and(|t| t.contains("50V") && t.contains("X7R")), "{r}");
+}
+
+#[test]
 fn fill_mpns_keeps_the_ratings_the_part_states() {
     let mut s = sheet();
     place_resistor(&mut s, "R1", "10k");

@@ -295,9 +295,26 @@ fn a_search_joins_a_unit_and_reads_a_header_by_its_rows_and_columns() {
     assert_eq!(one("100 nF", "Capacitor").value.as_deref(), Some("100nF"));
     let header = one("header 2x5", "Pin header");
     assert!(header.package.is_none() || header.package.as_deref().unwrap().contains("2 x 5"));
-    let names: Vec<&str> = search("mosfet n").iter().map(|g| g.name.as_str()).collect();
-    assert_eq!(names.first(), Some(&"N-channel MOSFET"));
-    assert!(!names.contains(&"P-channel MOSFET"), "{names:?}");
+    assert_eq!(one("inductor 4x4", "Inductor").package.as_deref(), Some("Power, 4 x 4 mm"));
+    assert!(one("axial 7.62 mm", "Resistor").value.is_none(), "a length is not a value");
+}
+
+#[test]
+fn a_single_letter_is_a_word_or_the_start_of_one() {
+    let names = |q: &str| search(q).iter().map(|g| g.name.as_str()).collect::<Vec<_>>();
+    assert_eq!(names("mosfet n"), ["N-channel MOSFET", "Dual N-channel MOSFET"]);
+    assert_eq!(names("mosfet p"), ["P-channel MOSFET"]);
+    assert_eq!(names("usb c"), ["USB-C socket"]);
+    // Every name is listed at each letter as it is typed.
+    for g in all() {
+        for (end, c) in g.name.char_indices() {
+            let typed = &g.name[..end + c.len_utf8()];
+            let got = names(typed);
+            assert!(!got.is_empty(), "nothing at {typed:?}");
+            let first_word = !typed.trim_end().contains(' ');
+            assert!(!first_word || got.contains(&g.name.as_str()), "{} is not listed at {typed:?}: {got:?}", g.name);
+        }
+    }
 }
 
 #[test]

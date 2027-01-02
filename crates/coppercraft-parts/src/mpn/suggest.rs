@@ -183,9 +183,21 @@ fn decided_ratings_fit(part: &Part, value: &str, mpn: &str) -> bool {
     if names(value, mpn) || ratings_fit(part, value, &none) {
         return true;
     }
+    rated_as(mpn).any(|p| ratings_fit(part, value, p))
+}
+
+/// The starter parts that have the ratings of `mpn`: the part itself, or another of its series.
+fn rated_as(mpn: &str) -> impl Iterator<Item = &'static Part> {
     let series = |m: &str| m.split_once('-').filter(|(s, _)| s.starts_with("RC")).map(|(s, _)| s.to_string());
-    let mut known = crate::starter().iter().filter(|p| p.mpn.eq_ignore_ascii_case(mpn) || series(mpn).is_some_and(|s| series(&p.mpn) == Some(s)));
-    known.any(|p| ratings_fit(part, value, p))
+    let own = series(mpn);
+    crate::starter().iter().filter(move |p| p.mpn.eq_ignore_ascii_case(mpn) || (own.is_some() && series(&p.mpn) == own))
+}
+
+/// What `mpn` is rated for, such as `10%, 50V, X7R`, so that a number picked for a part that
+/// states no voltage says which it has. Empty when that is not known.
+pub fn ratings_of(mpn: &str) -> String {
+    let Some(p) = rated_as(mpn).next() else { return String::new() };
+    RATINGS.iter().filter_map(|name| rating(&p.params, name)).collect::<Vec<_>>().join(", ")
 }
 
 /// The package a footprint name states, where that alone settles the pads: the chip size (`0603` of

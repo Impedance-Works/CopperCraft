@@ -72,7 +72,8 @@ fn places(was: Placement, wanted: &[Wanted]) -> Vec<(Coord, Placement)> {
 }
 
 /// Place `new` (item `id` of `sheet`, now `old`) so that every connected pin of `old` keeps its
-/// connection, and give the wires that takes. Else each pin that would lose it, and why.
+/// connection, and give the wires that takes. Else each pin that would lose it, and why. A locked
+/// part stays where it is.
 pub(super) fn fit(sheet: &sch::Sheet, id: u64, old: &sch::Component, new: &mut sch::Component, own: &[u64], map: &PinMap) -> Result<Vec<Vec<Point>>, Vec<Lost>> {
     let (mut wanted, mut lost): (Vec<Wanted>, Vec<Lost>) = (vec![], vec![]);
     for p in shown(old) {
@@ -93,7 +94,8 @@ pub(super) fn fit(sheet: &sch::Sheet, id: u64, old: &sch::Component, new: &mut s
 
     let mut best: Option<(Coord, Placement, Vec<Vec<Point>>)> = None;
     let mut why: Vec<Lost> = vec![];
-    for (k, (least, place)) in places(old.placement, &wanted).into_iter().enumerate() {
+    let tried = if old.attrs.locked { 1 } else { usize::MAX };
+    for (k, (least, place)) in places(old.placement, &wanted).into_iter().take(tried).enumerate() {
         if best.as_ref().is_some_and(|b| b.0 <= least) { continue }
         new.placement = place;
         let (mut stubs, mut fails) = (vec![], vec![]);
@@ -142,7 +144,12 @@ pub(super) fn fit(sheet: &sch::Sheet, id: u64, old: &sch::Component, new: &mut s
             why = fails;
         }
     }
-    let Some((_, place, wires)) = best else { return Err(why) };
+    let Some((_, place, wires)) = best else {
+        if old.attrs.locked {
+            why.iter_mut().for_each(|(_, w)| w.push_str(" where the part is, and it is locked: untick Locked in its Properties, or sch.set_property locked false, to let it move"));
+        }
+        return Err(why);
+    };
     new.placement = place;
     Ok(wires)
 }

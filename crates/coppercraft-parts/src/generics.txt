@@ -50,6 +50,10 @@ Inductor ; ind coil choke
   Power, 8 x 8 mm | IND-8x8
 
 [Diodes]
+# Two-terminal packages, pad 1 the cathode. Outline drawings: SOD-323 onsemi 98ASB17533C (case 477),
+# SOD-123 98ASB42927B (case 425), SMA 98AON04079D (case 403D), SMB 98ASB42669B (case 403A-03),
+# SMC 98AON97675F (case 403AC), MiniMELF Vishay 85557, DO-35 98AON13443G (case 017AG), DO-41
+# 98ASB42045B (case 59-10).
 Diode ; rectifier
   SOD-323 | D-SOD-323
   SOD-123 | D-SOD-123

@@ -20,6 +20,8 @@ pub(super) struct Filled {
     pub(super) package: String,
     pub(super) mpn: String,
     pub(super) manufacturer: String,
+    /// What the MPN is rated for: a part that states no voltage gets one all the same.
+    pub(super) ratings: String,
 }
 
 #[derive(Clone)]
@@ -52,10 +54,11 @@ impl Preview {
             let value = f["value"].as_str().unwrap_or_default().trim().to_string();
             let package = f["package"].as_str().unwrap_or_default().trim().to_string();
             let manufacturer = f["manufacturer"].as_str().unwrap_or_default().trim().to_string();
+            let ratings = f["ratings"].as_str().unwrap_or_default().to_string();
             match filled.iter_mut().find(|r| r.value == value && r.package == package && r.mpn.eq_ignore_ascii_case(mpn)) {
                 // One entry is one part, and parts not numbered yet share the name "R?".
                 Some(r) => r.designators.push(d.to_string()),
-                None => filled.push(Filled { designators: vec![d.to_string()], value, package, mpn: mpn.to_string(), manufacturer }),
+                None => filled.push(Filled { designators: vec![d.to_string()], value, package, mpn: mpn.to_string(), manufacturer, ratings }),
             }
         }
         let left: Vec<Left> = v["left"].as_array().into_iter().flatten().filter_map(|l| {
@@ -84,8 +87,8 @@ fn reason(why: &str) -> String {
 }
 
 fn filled_list(ui: &mut Ui, rows: &[Filled]) {
-    egui::Grid::new("fill_mpns_filled").num_columns(5).striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
-        for head in ["Designators", "Value", "Package", "MPN", "Manufacturer"] {
+    egui::Grid::new("fill_mpns_filled").num_columns(6).striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
+        for head in ["Designators", "Value", "Package", "MPN", "Ratings", "Manufacturer"] {
             ui.strong(head);
         }
         ui.end_row();
@@ -98,6 +101,7 @@ fn filled_list(ui: &mut Ui, rows: &[Filled]) {
             ui.label(&r.value);
             ui.label(&r.package);
             ui.label(&r.mpn);
+            ui.label(&r.ratings);
             ui.label(&r.manufacturer);
             ui.end_row();
         }

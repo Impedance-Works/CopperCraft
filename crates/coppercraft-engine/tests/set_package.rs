@@ -194,6 +194,82 @@ fn an_order_field_taken_out_is_cleared_on_the_board_too() {
     assert!(param(&s.project.boards[0].components[0].params, "MPN").unwrap_or("").is_empty(), "the board kept the old part number");
 }
 
+/// `R1` of `part` on a sheet and a board, with an MPN typed for it that the board has too.
+fn typed_mpn_on_a_board() -> Session {
+    let mut s = coppercraft_engine::session();
+    run(&mut s, "sch.sheet.add", json!({"name": "Main"}));
+    run(&mut s, "sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "2000mil"], "designator": "R1", "value": "10k"}));
+    run(&mut s, "sch.component.set_param", json!({"designator": "R1", "name": "MPN", "value": "TYPED-BY-ME"}));
+    run(&mut s, "pcb.board.add", json!({"name": "B"}));
+    run(&mut s, "pcb.update_from_schematic", json!({}));
+    assert_eq!(param(&s.project.boards[0].components[0].params, "MPN"), Some("TYPED-BY-ME"));
+    s
+}
+
+#[test]
+fn an_mpn_taken_out_is_gone_from_the_board_the_sheet_and_the_bom() {
+    for (id, p) in [("sch.component.set_package", json!({"designators": ["R1"], "package": "0805"})), ("sch.component.set_mpn", json!({"designators": ["R1"], "clear": true}))] {
+        let mut s = typed_mpn_on_a_board();
+        let columns = run(&mut s, "reports.bill_of_materials", json!({"board": 0}))["columns"].clone();
+        run(&mut s, id, p);
+        run(&mut s, "pcb.update_from_schematic", json!({}));
+        assert!(param(&s.project.boards[0].components[0].params, "MPN").unwrap_or("").is_empty(), "{id}: the board kept the old MPN");
+        let bom = run(&mut s, "reports.bill_of_materials", json!({"board": 0}));
+        assert_eq!(bom["columns"], columns, "{id}: no column more or less");
+        assert!(!bom.to_string().contains("TYPED-BY-ME"), "{id}: {bom}");
+        let mut c = part(&s, "R1").clone();
+        let drawn = coppercraft_model::params::component_params(&c).len();
+        c.params.retain(|p| !p.name.eq_ignore_ascii_case("MPN"));
+        assert_eq!(coppercraft_model::params::component_params(&c).len(), drawn, "{id}: an empty field draws nothing");
+    }
+}
+
+/// `part` on a sheet as `d`, a label on each named pin.
+fn labelled(part: &str, d: &str, pins: &[(&str, &str)]) -> Session {
+    let mut s = coppercraft_engine::session();
+    run(&mut s, "sch.sheet.add", json!({"name": "Main"}));
+    run(&mut s, "sch.place.part", json!({"sheet": 0, "part": part, "at": ["2000mil", "2000mil"], "designator": d}));
+    label_pins(&mut s, d, pins);
+    s
+}
+
+/// Lock `d`, run the command and check that the part stays where it is, or that the refusal says
+/// how to unlock it and nothing changed.
+fn stays_when_locked(s: &mut Session, d: &str, id: &str, p: Value) {
+    let item = s.project.sheets[0].items.iter().find(|i| matches!(i.kind, sch::Kind::Component(_))).unwrap().id.0;
+    run(s, "sch.set_property", json!({"sheet": 0, "id": item, "name": "locked", "value": true}));
+    let (at, before) = (part(s, d).placement, nets(s));
+    match s.run(id, p.clone()) {
+        Ok(r) => assert_eq!(r["replaced"][0]["moved"], json!([]), "{id} {p}"),
+        Err(e) => {
+            assert!(e.to_string().contains("untick Locked"), "{id} {p}: {e}");
+            assert_eq!(nets(s), before, "{id} {p} changed nothing");
+        }
+    }
+    assert_eq!(part(s, d).placement, at, "{id} {p} left it where it was");
+}
+
+#[test]
+fn a_locked_part_stays_where_it_is_or_is_refused_with_the_way_out() {
+    let swap = json!({"designators": ["R1"], "part": "RES-0805", "pins": {"1": "2", "2": "1"}});
+    let resistor = || {
+        let mut s = labelled("RES-0603", "R1", &[]);
+        let pins = run(&mut s, "inspect.pins", json!({"designator": "R1"}))["pins"].clone();
+        for (pin, net) in pins.as_array().unwrap().iter().zip(["IN", "OUT"]) {
+            run(&mut s, "sch.place.net_label", json!({"sheet": 0, "at": [pin["at"]["x"].clone(), pin["at"]["y"].clone()], "text": net}));
+        }
+        s
+    };
+    let r = run(&mut resistor(), "sch.component.replace", swap.clone());
+    assert_ne!(r["replaced"][0]["moved"], json!([]), "a free part is turned round: {r}");
+    stays_when_locked(&mut resistor(), "R1", "sch.component.replace", swap);
+    let all = npn_pinouts();
+    for (from, to) in all.iter().flat_map(|a| all.iter().map(move |b| (a, b))).filter(|(a, b)| a != b) {
+        let mut s = labelled(&from.0, "Q1", &[("B", "BASE"), ("C", "COLL"), ("E", "EMIT")]);
+        stays_when_locked(&mut s, "Q1", "sch.component.set_package", json!({"designators": ["Q1"], "pinout": to.1}));
+    }
+}
+
 #[test]
 fn asking_for_the_same_package_says_nothing_would_change() {
     let mut s = coppercraft_engine::session();
