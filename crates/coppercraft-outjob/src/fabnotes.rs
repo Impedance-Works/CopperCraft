@@ -4,9 +4,10 @@
 use coppercraft_geom::{Coord, Rect, to_mm};
 use coppercraft_model::impedance;
 use coppercraft_model::pcb::{Board, Edge, Kind, Layer, StackKind, ViaProtection};
-use coppercraft_model::rules::RuleKind;
+use coppercraft_model::rules::{Length, ObjectKind, Rule, RuleKind, RuleValues};
+use coppercraft_model::copper as board_copper;
 use coppercraft_shapes::{Copper, Info, Nets};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 fn mm(c: Coord) -> String {
@@ -45,7 +46,56 @@ impl ImpedanceUse {
 
 /// What covers stack row `l` in the notes: the name the stack shows, or the layer's usual name.
 fn layer_name(board: &Board, l: Layer) -> String {
-    board.stack.layers.iter().find(|x| x.layer == Some(l)).map_or_else(|| l.word(), |x| x.shown().to_string())
+    board
+        .stack
+        .layers
+        .iter()
+        .find(|x| x.layer == Some(l))
+        .map_or_else(|| board_copper::name(&board_copper::layers(board), l, false).unwrap_or_else(|| l.word()), |x| x.shown().to_string())
+}
+
+/// Layer names in rule keys compare without case, spaces or punctuation.
+fn layer_key(s: &str) -> String {
+    s.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_uppercase()).collect()
+}
+
+fn on_layer<'a, T>(list: &'a [(String, T)], key: Option<&str>) -> Option<&'a T> {
+    let key = key?;
+    list.iter().find(|(l, _)| layer_key(l) == layer_key(key)).map(|(_, v)| v)
+}
+
+/// A rule's own width (and gap, for a pair) on `layer`, for where its sizes are not the profile's.
+fn own_sizes(rule: &Rule, copper: &Copper, rule_layers: &[Option<String>], layer: Layer) -> (Option<Coord>, Option<Coord>) {
+    let key = copper.pos(layer).and_then(|p| rule_layers.get(p)).and_then(|k| k.as_deref());
+    match rule.values() {
+        RuleValues::Width(w) => {
+            let own = on_layer(&w.layers, key).cloned().unwrap_or_default();
+            let pick = |own, all| own.or(all).map(|l: Length| l.0);
+            let width = pick(own.preferred, w.limits.preferred).or_else(|| pick(own.min, w.limits.min)).or_else(|| pick(own.max, w.limits.max));
+            (width, None)
+        }
+        RuleValues::DiffPairsRouting(d) => {
+            let own = on_layer(&d.layers, key).cloned().unwrap_or_default();
+            let width = [own.preferred, own.min, own.max].into_iter().flatten().map(|l| l.0).next();
+            let gap = [d.gaps.preferred_gap, d.gaps.min_gap, d.gaps.max_gap].into_iter().flatten().map(|l| l.0).next();
+            (width, gap)
+        }
+        _ => (None, None),
+    }
+}
+
+/// The rule that decides the profile `p` of `info`: the highest priority enabled profile rule of
+/// each kind whose scope matches, with profiles of the kind they name.
+fn winning_rule<'a>(board: &'a Board, info: &Info, p: &impedance::ImpedanceProfile) -> Option<&'a Rule> {
+    let named = |r: &Rule| r.get("IMPEDANCEPROFILE").is_some_and(|n| !n.trim().is_empty());
+    let of_kind = |kind: RuleKind| -> Option<&'a Rule> {
+        let rules: Vec<&Rule> = board.rules.iter().filter(|r| r.enabled() && r.kind() == kind && named(r)).filter(|r| r.applies(info, None)).collect();
+        let min = rules.iter().map(|r| r.priority()).min()?;
+        rules.into_iter().filter(|r| r.priority() == min).find(|r| r.get("IMPEDANCEPROFILE").is_some_and(|n| n.eq_ignore_ascii_case(&p.name)))
+    };
+    let pair = of_kind(RuleKind::DiffPairsRouting);
+    let width = of_kind(RuleKind::Width);
+    if p.differential { pair.or(width) } else { width.or(pair) }
 }
 
 /// The impedance profiles that copper tracks or arcs on `board` use through enabled Width and
@@ -56,16 +106,20 @@ pub(crate) fn impedance_uses(board: &Board) -> Vec<ImpedanceUse> {
     }
     let nets = Nets::of(board);
     let copper = Copper::of(board);
+    let rule_layers = board_copper::rule_layers(board);
     let mut tracks: Vec<(Layer, Info)> = vec![];
     {
         let mut add = |item: &coppercraft_model::pcb::Item, comp: Option<&coppercraft_model::pcb::Component>| {
-            let layer = match &item.kind {
+            let raw = match &item.kind {
                 Kind::Track { layer, .. } | Kind::Arc { layer, .. } => *layer,
                 _ => return,
             };
-            if matches!(layer, Layer::Copper(_)) {
-                tracks.push((layer, Info::item(board, &nets, &copper, item, comp)));
+            if !matches!(raw, Layer::Copper(_)) {
+                return;
             }
+            let mirror = comp.is_some_and(|c| c.bottom());
+            let Some(layer) = copper.targets(raw, mirror).into_iter().next().map(|p| copper.0[p]) else { return };
+            tracks.push((layer, Info::item(board, &nets, &copper, item, comp)));
         };
         for item in &board.items {
             add(&**item, None);
@@ -78,25 +132,36 @@ pub(crate) fn impedance_uses(board: &Board) -> Vec<ImpedanceUse> {
     }
     let mut out = vec![];
     for p in &board.impedance {
-        let rules: Vec<_> = board
-            .rules
-            .iter()
-            .filter(|r| r.enabled() && matches!(r.kind(), RuleKind::Width | RuleKind::DiffPairsRouting))
-            .filter(|r| r.get("IMPEDANCEPROFILE").is_some_and(|n| n.eq_ignore_ascii_case(&p.name)))
-            .collect();
-        if rules.is_empty() {
-            continue;
+        let mut used: BTreeMap<Layer, &Rule> = BTreeMap::new();
+        if tracks.is_empty() {
+            for l in copper.0.iter().copied() {
+                let info = Info { layer: copper.name(l, false), ..Info::new(ObjectKind::Track) };
+                if let Some(r) = winning_rule(board, &info, p) {
+                    used.entry(l).or_insert(r);
+                }
+            }
+        } else {
+            for (l, info) in &tracks {
+                if let Some(r) = winning_rule(board, info, p) {
+                    used.entry(*l).or_insert(r);
+                }
+            }
         }
-        let used: BTreeSet<Layer> = tracks.iter().filter(|t| rules.iter().any(|r| r.applies(&t.1, None))).map(|t| t.0).collect();
-        if !tracks.is_empty() && used.is_empty() {
+        if used.is_empty() {
             continue;
         }
         let mut added = BTreeSet::new();
         for solved in impedance::solve(&board.stack, p).into_iter().flatten() {
-            if !tracks.is_empty() && !used.contains(&solved.layer) {
-                continue;
-            }
+            let Some(&rule) = used.get(&solved.layer) else { continue };
             added.insert(solved.layer);
+            let asked = impedance::asked(rule, &board.stack, &board.impedance).into_iter().find(|s| s.layer == solved.layer);
+            let (width, gap) = match asked {
+                Some(s) => (s.width, s.gap),
+                None => {
+                    let (own_w, own_g) = own_sizes(rule, &copper, &rule_layers, solved.layer);
+                    (own_w.unwrap_or(solved.width), own_g.or(solved.gap))
+                }
+            };
             let refs: Vec<String> = [solved.top_ref, solved.bottom_ref].into_iter().flatten().map(|l| layer_name(board, l)).collect();
             out.push(ImpedanceUse {
                 profile: p.name.clone(),
@@ -104,25 +169,29 @@ pub(crate) fn impedance_uses(board: &Board) -> Vec<ImpedanceUse> {
                 differential: p.differential,
                 layer: layer_name(board, solved.layer),
                 refs,
-                width: Some(solved.width),
-                gap: solved.gap,
+                width: Some(width),
+                gap,
             });
         }
         // A used layer the stack cannot solve yet is still named, without a made-up width.
-        for l in used.difference(&added) {
-            let set = p.layers.iter().find(|x| x.layer == *l);
+        for (&l, &rule) in &used {
+            if added.contains(&l) {
+                continue;
+            }
+            let set = p.layers.iter().find(|x| x.layer == l);
             if set.is_some_and(|x| x.off) {
                 continue;
             }
+            let (own_w, own_g) = own_sizes(rule, &copper, &rule_layers, l);
             let refs: Vec<String> = set.into_iter().flat_map(|x| [x.top_ref, x.bottom_ref]).flatten().map(|l| layer_name(board, l)).collect();
             out.push(ImpedanceUse {
                 profile: p.name.clone(),
                 target: p.target,
                 differential: p.differential,
-                layer: layer_name(board, *l),
+                layer: layer_name(board, l),
                 refs,
-                width: None,
-                gap: p.differential.then_some(p.gap).flatten(),
+                width: own_w,
+                gap: own_g.or(p.differential.then_some(p.gap).flatten()),
             });
         }
     }
