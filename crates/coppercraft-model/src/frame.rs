@@ -500,13 +500,13 @@ pub fn item_box(item: &crate::sch::Item) -> Rect {
         }
         Kind::Wire { points, .. } | Kind::Bus { points, .. } | Kind::SignalHarness { points, .. } => points.iter().copied().collect(),
         Kind::HarnessConnector(c) => Rect::new(c.at, c.at + pt(c.size.x, -c.size.y)),
-        Kind::NetLabel(l) => Rect::new(l.at, l.at + pt(1_524_000 * l.text.len().max(1) as Coord, 2_540_000)),
+        Kind::NetLabel(l) => l.rect(),
         Kind::PowerPort(p) => Rect::new(p.at, Point::polar(p.at, 5_080_000, p.angle)).inflate(1_270_000),
         Kind::Junction { at: q } | Kind::NoErc { at: q, .. } => at(*q, 1_270_000),
         Kind::BusEntry { a, b } => Rect::new(*a, *b),
-        Kind::Port(p) => Rect::new(p.at - pt(0, p.height / 2), p.at + pt(p.width, p.height / 2)),
+        Kind::Port(p) => crate::sch::port_box(p),
         Kind::SheetSymbol(s) => Rect::new(s.at, s.at + pt(s.size.x, -s.size.y)),
-        Kind::Text(t) => at(t.at, 1_270_000),
+        Kind::Text(t) => crate::sch::label_rect_font(&t.font, &t.place()),
         Kind::Shape(_) => Rect::EMPTY,
         Kind::TextFrame(f) => Rect::new(f.a, f.b),
         Kind::ParameterSet(p) => at(p.at, 2_540_000),
@@ -566,7 +566,17 @@ fn zones(sheet: &Sheet, t: &Template, outer: Rect, inner: Rect) -> (Rect, usize,
 /// Zone letters down the side: A at the top, skipping I and O.
 pub fn zone_letter(i: usize) -> String {
     const L: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ";
-    if i < L.len() { (L[i] as char).to_string() } else { format!("{}{}", L[i / L.len() - 1] as char, L[i % L.len()] as char) }
+    let mut n = i;
+    let mut out = Vec::new();
+    loop {
+        out.push(L[n % L.len()]);
+        if n < L.len() {
+            break;
+        }
+        n = n / L.len() - 1;
+    }
+    out.reverse();
+    out.into_iter().map(char::from).collect()
 }
 
 /// The zone of `p` on sheet `index` as its frame marks it, column number then row letter (`2B`);
@@ -869,6 +879,15 @@ mod tests {
     }
 
     #[test]
+    fn zone_letters_continue_past_600_zones() {
+        assert_eq!([24, 599, 600].map(zone_letter), ["AA".to_string(), "ZZ".into(), "AAA".into()]);
+        let project = Project::default();
+        let t = template(&project, DEFAULT).unwrap();
+        let sheet = Sheet { size: pt(280_000_000, 200_000_000), frame: crate::sch::SheetFrame { y_zones: 601, ..Default::default() }, ..Default::default() };
+        assert!(draw_with(&sheet, &t, &Fields::default()).iter().any(|p| matches!(p, Prim::Text { text, .. } if text == "AAA")));
+    }
+
+    #[test]
     fn component_box_covers_every_shape_of_its_symbol() {
         use crate::sch::{Component, Item, Kind, Shape, Symbol, Text};
         let make = |shapes: Vec<Shape>| -> Item {
@@ -894,6 +913,20 @@ mod tests {
         let want = crate::sch::label_rect(&text.place());
         let r = item_box(&make(vec![Shape::Text(text)]));
         assert!(r.contains(want.min) && r.contains(want.max), "{r:?} misses {want:?}");
+    }
+
+    #[test]
+    fn item_box_uses_a_ports_shape_and_text_size_and_angle() {
+        use crate::sch::{Item, Kind, Label, Port, Text};
+        let make = |kind: Kind| Item { id: Id(1), origin: None, style: Default::default(), kind };
+        let port = Port { at: pt(mm(290.0), mm(10.0)), name: "P".into(), width: mm(20.0), height: mm(2.0), vertical: true, ..Default::default() };
+        let b = item_box(&make(Kind::Port(port.clone())));
+        assert_eq!(b, crate::sch::port_box(&port));
+        assert!(b.max.x <= mm(291.0), "{b:?}");
+        let label = Label { at: pt(mm(10.0), mm(10.0)), text: "SIG".into(), angle: 90.0, size: mm(2.0), font: Default::default(), justify: Default::default() };
+        assert_eq!(item_box(&make(Kind::NetLabel(label.clone()))), label.rect());
+        let text = Text { at: pt(mm(10.0), mm(10.0)), text: "WIDE TEXT".into(), size: mm(3.0), angle: 90.0, justify: Default::default(), font: Default::default() };
+        assert_eq!(item_box(&make(Kind::Text(text.clone()))), crate::sch::label_rect_font(&text.font, &text.place()));
     }
 
     #[test]
