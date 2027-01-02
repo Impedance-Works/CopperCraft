@@ -287,8 +287,8 @@ impl<T: Copy + PartialEq> Contacts<T> {
     /// thing and the point of it that touches.
     pub fn touching(&self, me: T, p: Point, end: bool) -> Vec<(T, Point)> {
         let mut out: Vec<(T, Point)> = self.wires.through(p).filter(|t| *t != me).map(|t| (t, p)).collect();
-        out.extend(self.points.within(p, ROUNDING).filter(|t| t.0 != me));
         let placed = !out.is_empty() || end && self.firm.at(p).next().is_some() || self.held.hit(p);
+        out.extend(self.points.within(p, ROUNDING).filter(|t| t.0 != me));
         if !placed {
             let wire = self.wires.nearest(p, Some(me));
             let point = self.points.within(p, CONTACT_REACH).filter(|t| t.0 != me).map(|(t, q)| (q.distance(p), t, q)).filter(|n| n.0 > ROUNDING).min_by(|a, b| a.0.total_cmp(&b.0).then((a.2.x, a.2.y).cmp(&(b.2.x, b.2.y))));
