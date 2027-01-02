@@ -69,14 +69,22 @@ pub(super) const THIN: Coord = look::LINE_W;
 /// The area a sheet's objects cover.
 pub fn sheet_extent(sheet: &sch::Sheet) -> Rect {
     let mut r = Rect::EMPTY;
+    let words = |text: &str, at: Point, size: Coord, angle: f64, justify: sch::Justify| {
+        let (angle, anchor) = sch::upright(angle, sch::justify_anchor(justify));
+        sch::label_rect(&sch::LabelPlace { text: text.into(), at, anchor, size: look::text_height(size), angle, flipped: false })
+    };
     for item in &sheet.items {
         match &item.kind {
             sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => points.iter().for_each(|q| r.add(*q)),
             sch::Kind::Component(c) => {
-                r.add(c.placement.at);
-                c.symbol.pins.iter().for_each(|p| r.add(c.placement.apply(p.hot())));
+                r = r.union(sch::component_extent(c));
                 if let Some(b) = sch::empty_symbol_box(c) {
                     r = r.union(b);
+                }
+                for s in &c.symbol.shapes {
+                    if let sch::Shape::Text(t) = s && !t.text.is_empty() && !t.text.contains(".Designator") {
+                        r = r.union(words(&t.text, c.placement.apply(t.at), t.size, t.angle + c.placement.rotation, t.justify));
+                    }
                 }
             }
             sch::Kind::NetLabel(l) => r.add(l.at),
@@ -99,7 +107,13 @@ pub fn sheet_extent(sheet: &sch::Sheet) -> Rect {
                 r.add(*a);
                 r.add(*b);
             }
-            sch::Kind::Shape(s) => r = r.union(s.bbox()),
+            sch::Kind::Shape(s) => {
+                r = r.union(s.bbox());
+                if let sch::Shape::Text(t) = s && !t.text.is_empty() {
+                    let shown = coppercraft_model::params::special(&t.text, &[&sheet.params]);
+                    r = r.union(words(&shown, t.at, t.size, t.angle, t.justify));
+                }
+            }
             sch::Kind::TextFrame(f) => {
                 let (lo, hi) = f.shown_box();
                 r = r.union(Rect::new(lo, hi));
@@ -392,4 +406,76 @@ pub(super) fn label(v: &mut View, font: &coppercraft_model::pcb::TextFont, l: &s
     v.as_is = l.flipped;
     v.text_in(font, &l.text, l.at, l.size, angle, anchor, width, rgb);
     v.as_is = false;
+}
+
+#[cfg(test)]
+mod extent_tests {
+    use super::*;
+    use coppercraft_model::Id;
+    use coppercraft_model::geom::pt;
+
+    fn sheet_of(kind: sch::Kind) -> sch::Sheet {
+        sch::Sheet { items: vec![sch::Item { id: Id(1), origin: None, style: Default::default(), kind }.into()], ..Default::default() }
+    }
+
+    fn pin(hidden: bool, at: Point, length: i64, angle: f64) -> sch::Pin {
+        sch::Pin {
+            number: "1".into(), name: String::new(), at, length, angle, electrical: sch::PinType::Passive, hidden,
+            hide_number: true, hide_name: true, part: 0, number_size: 0, name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None,
+        }
+    }
+
+    fn component(placement: coppercraft_model::geom::Placement, pins: Vec<sch::Pin>, shapes: Vec<sch::Shape>) -> sch::Kind {
+        sch::Kind::Component(sch::Component {
+            designator: "U1".into(), part: 1, part_count: 1, placement, symbol: sch::Symbol { pins, shapes, ..Default::default() },
+            lib_ref: "U".into(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default(),
+        })
+    }
+
+    fn text(at: Point, text: &str, size: i64) -> sch::Shape {
+        sch::Shape::Text(sch::Text { at, text: text.into(), size, angle: 0.0, justify: sch::Justify::BottomLeft, font: Default::default() })
+    }
+
+    /// The far corner of a single-line text set by its bottom left, from the font's own metrics.
+    fn text_corner(at: Point, text: &str, size: i64) -> Point {
+        let h = look::text_height(size);
+        let descent = (h as f64 * sch::EM * sch::DESCENT).round() as i64;
+        pt(at.x + (sch::text_ems(text) * sch::EM * h as f64) as i64, at.y + descent + (sch::CAP * sch::EM * h as f64) as i64)
+    }
+
+    #[test]
+    fn sheet_extent_holds_parts_and_leaves_out_hidden_pins() {
+        let body = sch::Shape::Rect { a: pt(-20_000_000, -10_000_000), b: pt(20_000_000, 10_000_000), width: 254_000, filled: false };
+        let shape = vec![body];
+        for placement in [coppercraft_model::geom::Placement::default(), coppercraft_model::geom::Placement { at: pt(100_000_000, 50_000_000), rotation: 90.0, mirror: true }] {
+            let pins = vec![pin(false, pt(20_000_000, 0), 5_000_000, 0.0), pin(true, pt(1_000_000_000, 0), 0, 0.0)];
+            let e = sheet_extent(&sheet_of(component(placement, pins, shape.clone())));
+            let f = |q: coppercraft_model::geom::Point| placement.apply(q);
+            for q in [pt(-20_000_000, -10_000_000), pt(20_000_000, 10_000_000), pt(20_000_000, -10_000_000), pt(-20_000_000, 10_000_000), pt(25_000_000, 0)] {
+                assert!(e.contains(f(q)), "{e:?} misses the symbol at {:?}", f(q));
+            }
+            assert!(!e.contains(f(pt(1_000_000_000, 0))), "{e:?} includes a hidden pin");
+        }
+    }
+
+    #[test]
+    fn sheet_extent_measures_free_notes_as_drawn() {
+        let at = pt(0, 0);
+        let e = sheet_extent(&sheet_of(sch::Kind::Shape(text(at, "A long note on the sheet", 1_800_000))));
+        assert_eq!((e.min, e.max), (at, text_corner(at, "A long note on the sheet", 1_800_000)));
+        let mut sheet = sheet_of(sch::Kind::Shape(text(at, "=Title", 1_800_000)));
+        sheet.params.push(coppercraft_model::Param { name: "Title".into(), value: "Power supply".into() });
+        let e = sheet_extent(&sheet);
+        assert_eq!((e.min, e.max), (at, text_corner(at, "Power supply", 1_800_000)));
+    }
+
+    #[test]
+    fn sheet_extent_measures_symbol_text_and_skips_the_designator_placeholder() {
+        let at = pt(30_000_000, 20_000_000);
+        let c = component(Default::default(), vec![], vec![text(at, "OUT", 1_800_000), text(pt(500_000_000, 0), ".Designator", 1_800_000)]);
+        let e = sheet_extent(&sheet_of(c));
+        let corner = text_corner(at, "OUT", 1_800_000);
+        assert!(e.contains(at) && e.contains(corner) && e.contains(pt(corner.x, at.y)) && e.contains(pt(at.x, corner.y)), "{e:?} misses the symbol text at {corner:?}");
+        assert!(!e.contains(pt(500_000_000, 0)), "{e:?} includes the designator placeholder");
+    }
 }
