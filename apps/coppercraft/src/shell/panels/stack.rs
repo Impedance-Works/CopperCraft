@@ -5,9 +5,10 @@
 
 use crate::shell::prop_rows::{self, Shown};
 use super::stack_draw::{self as draw, oz};
-use super::{len_number, len_text, swatch};
+use super::{len_number, len_text, swatch, with_unit};
 use crate::shell::Shell;
 use crate::view;
+use coppercraft_engine::commands::stackup::{FINISHES, MASKS, SILKS};
 use coppercraft_model::geom::Coord;
 use coppercraft_model::pcb::{self, StackKind};
 use egui::{Align, Color32, Layout, Rect, Sense, Stroke, Ui, Vec2, vec2};
@@ -21,6 +22,8 @@ const GAP: f32 = 16.0;
 /// The widest the page is drawn, and when the board settings go on a second line.
 const MAX_WIDTH: f32 = 1130.0;
 const WIDE: f32 = 960.0;
+/// From this width the finish and the two colours fit on one line.
+const FAB_ROW: f32 = 720.0;
 /// A card's inner margin and edge.
 const CARD: egui::Margin = egui::Margin { left: 18, right: 18, top: 14, bottom: 14 };
 const EDGE: f32 = 1.0;
@@ -38,12 +41,7 @@ struct Link {
     assumed: draw::Assumed,
 }
 
-/// A bare number typed into a length cell is in the current units, and one for copper in oz.
-fn typed_len(t: String, mm: bool) -> String {
-    let t = t.trim();
-    if t.parse::<f64>().is_ok() { format!("{t}{}", if mm { "mm" } else { "mil" }) } else { t.to_string() }
-}
-
+/// A bare number typed into a copper weight cell is in ounces.
 fn typed_oz(t: &str) -> String {
     let t = t.trim();
     if t.parse::<f64>().is_ok() { format!("{t}oz") } else { t.to_string() }
@@ -71,11 +69,14 @@ fn card<R>(ui: &mut Ui, width: f32, height: Option<f32>, add: impl FnOnce(&mut U
         .corner_radius(8)
         .inner_margin(CARD)
         .show(ui, |ui| {
-            ui.set_width(inner);
-            if let Some(h) = height {
-                ui.set_min_height((h - f32::from(CARD.top) - f32::from(CARD.bottom) - 2.0 * EDGE).max(0.0));
-            }
-            add(ui)
+            ui.vertical(|ui| {
+                ui.set_width(inner);
+                if let Some(h) = height {
+                    ui.set_min_height((h - f32::from(CARD.top) - f32::from(CARD.bottom) - 2.0 * EDGE).max(0.0));
+                }
+                add(ui)
+            })
+            .inner
         })
 }
 
@@ -113,7 +114,7 @@ fn finished_field(ui: &mut Ui, rtl: bool, b: &pcb::Board, bi: usize, mm: bool, o
     let shown = len_number(b.thickness(), mm);
     let unit = if mm { "mm" } else { "mil" };
     if let Some(t) = length_field(ui, rtl, "Finished", ("stack", bi, "total"), 96.0, &shown, unit) {
-        ops.push(("pcb.stackup", json!({"board": bi, "thickness": typed_len(t, mm)})));
+        ops.push(("pcb.stackup", json!({"board": bi, "thickness": with_unit(&t, mm)})));
     }
 }
 
@@ -150,8 +151,51 @@ fn stack_fields(ui: &mut Ui, b: &pcb::Board, bi: usize, mm: bool, ops: &mut Ops,
     }
 }
 
-/// The board-wide settings card: copper count, stackup picker, finished thickness and weights.
-/// True when the stackup picker is asked for.
+/// A fab setting: its saved value in a drop-down of the usual choices, or "Nothing set", with
+/// room to type another value.
+fn fab_field(ui: &mut Ui, bi: usize, key: &'static str, label: &str, now: Option<&str>, choices: &[&str], ops: &mut Ops) {
+    let saved = now.unwrap_or("");
+    ui.label(prop_rows::dim(label, prop_rows::text_size(ui)));
+    let hint = if now.is_some() { "" } else { "Nothing set" };
+    let Some(v) = prop_rows::combo(ui, ("stack-fab", bi, key), 136.0, Shown { value: saved, hint, unit: "" }, choices) else { return };
+    let v = v.trim();
+    if !v.is_empty() && !v.eq_ignore_ascii_case(saved) {
+        ops.push(("pcb.stackup", json!({"board": bi, key: v})));
+    }
+}
+
+/// The surface finish, solder mask and silkscreen colours the fab notes name.
+fn fab_fields(ui: &mut Ui, b: &pcb::Board, bi: usize, width: f32, ops: &mut Ops) {
+    let fab = b.fab.as_ref();
+    fn set(s: Option<&str>) -> Option<&str> {
+        s.filter(|v| !v.trim().is_empty())
+    }
+    let finishes: Vec<&str> = FINISHES.iter().map(|f| f.0).collect();
+    let fields = [
+        ("finish", "Surface finish", set(fab.map(|f| f.finish.as_str())), finishes.as_slice()),
+        ("mask", "Solder mask", set(fab.map(|f| f.mask.as_str())), MASKS),
+        ("silk", "Silkscreen", set(fab.map(|f| f.silk.as_str())), SILKS),
+    ];
+    if width >= FAB_ROW {
+        ui.horizontal(|ui| {
+            for (key, label, now, choices) in fields {
+                fab_field(ui, bi, key, label, now, choices, ops);
+                ui.add_space(8.0);
+            }
+        });
+    } else {
+        // In two columns, so the boxes line up.
+        egui::Grid::new(("stack-fab-rows", bi)).num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+            for (key, label, now, choices) in fields {
+                fab_field(ui, bi, key, label, now, choices, ops);
+                ui.end_row();
+            }
+        });
+    }
+}
+
+/// The board-wide settings card: copper count, stackup picker, finished thickness and weights,
+/// surface finish and colours. True when the stackup picker is asked for.
 fn stack_bar(ui: &mut Ui, b: &pcb::Board, bi: usize, mm: bool, width: f32, ops: &mut Ops) -> bool {
     let mut choose = false;
     ui.spacing_mut().interact_size.y = prop_rows::CONTROL;
@@ -165,6 +209,8 @@ fn stack_bar(ui: &mut Ui, b: &pcb::Board, bi: usize, mm: bool, width: f32, ops: 
         ui.add_space(8.0);
         ui.horizontal(|ui| stack_fields(ui, b, bi, mm, ops, false));
     }
+    ui.add_space(8.0);
+    fab_fields(ui, b, bi, width, ops);
     choose
 }
 
@@ -194,7 +240,11 @@ fn stack_note(ui: &mut Ui, b: &pcb::Board, assumed: bool) {
     ui.add_space(8.0);
     ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
         crate::shell::dialog::mark(ui, crate::shell::dialog::Mark::Warning, 16.0);
-        ui.add(egui::Label::new(job).wrap());
+        let room = ui.available_width();
+        ui.scope(|ui| {
+            ui.set_max_width(room);
+            ui.add(egui::Label::new(job).wrap());
+        });
     });
 }
 
@@ -237,7 +287,7 @@ fn stack_row(ui: &mut Ui, b: &pcb::Board, bi: usize, i: usize, num: &str, color:
     let shown = if copper { oz_number(l.thickness) } else { len_number(l.thickness, mm) };
     let unit = if copper { "oz" } else if mm { "mm" } else { "mil" };
     if let Some(text) = prop_rows::field(ui, ("stack", bi, i, "thickness"), 84.0, Shown { value: &shown, hint: "", unit }) {
-        ops.push(set("thickness", (if copper { typed_oz(&text) } else { typed_len(text, mm) }).into()));
+        ops.push(set("thickness", (if copper { typed_oz(&text) } else { with_unit(&text, mm) }).into()));
     }
     if l.kind == StackKind::Dielectric {
         let shown = l.dielectric_constant.map(|d| format!("{d:.2}")).unwrap_or_default();
@@ -329,15 +379,9 @@ impl Shell {
         let mm = self.units_mm;
         let subtitle = self.session.project.boards.get(bi).map(|b| format!("{}, {} copper layers, {} {} finished", b.name, b.stack.copper_count(), len_number(b.thickness(), mm), if mm { "mm" } else { "mil" }));
         let width = view.x.min(MAX_WIDTH);
-        let height: Option<f32> = ui.data(|d| d.get_temp::<Rect>(block_id())).map(|r| r.height());
-        if height.is_none() {
-            ui.ctx().request_discard("layer stack height");
-        }
-        let top = height.map_or(16.0, |h| ((view.y - h) / 2.0).max(16.0));
         let left = ((view.x - width) / 2.0).max(0.0);
         let rect = ui.scope(|ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-            ui.add_space(top);
             ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
                 ui.add_space(left);
                 ui.vertical(|ui| {
@@ -430,8 +474,9 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::block_id;
+    use crate::shell::popout::fake;
     use crate::shell::Shell;
-    use egui::{Pos2, Rect, vec2};
+    use egui::{Event, Key, Modifiers, Pos2, Rect, vec2};
     use serde_json::json;
 
     fn ready(ctx: &egui::Context) -> Shell {
@@ -441,11 +486,47 @@ mod tests {
         s
     }
 
-    fn frame(ctx: &egui::Context, s: &mut Shell, w: f32, h: f32) -> egui::FullOutput {
-        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w, h))), ..Default::default() };
+    fn click(ctx: &egui::Context, s: &mut Shell, w: f32, h: f32, at: Pos2) {
+        for events in fake::click(at) {
+            let _ = frame_with(ctx, s, w, h, events);
+        }
+    }
+
+    fn press(ctx: &egui::Context, s: &mut Shell, w: f32, h: f32, key: Key, modifiers: Modifiers) {
+        let _ = frame_with(ctx, s, w, h, vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]);
+        let _ = frame_with(ctx, s, w, h, vec![]);
+    }
+
+    fn fab_value(s: &Shell, key: &str) -> String {
+        let f = s.session.project.boards[0].fab.as_ref().unwrap();
+        match key {
+            "finish" => f.finish.clone(),
+            "mask" => f.mask.clone(),
+            _ => f.silk.clone(),
+        }
+    }
+
+    fn frame_with(ctx: &egui::Context, s: &mut Shell, w: f32, h: f32, events: Vec<egui::Event>) -> egui::FullOutput {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w, h))), events, ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| s.pn_stack(ui, 0, vec2(w, h)));
         out.textures_delta.clear();
         out
+    }
+
+    fn frame(ctx: &egui::Context, s: &mut Shell, w: f32, h: f32) -> egui::FullOutput {
+        frame_with(ctx, s, w, h, vec![])
+    }
+
+    fn shown(ctx: &egui::Context, s: &mut Shell, w: f32, h: f32) -> Vec<(String, Rect)> {
+        let mut out = vec![];
+        for _ in 0..3 {
+            out = crate::shell::popout::fake::text(&frame(ctx, s, w, h).shapes);
+        }
+        out
+    }
+
+    fn find(shown: &[(String, Rect)], text: &str) -> Rect {
+        shown.iter().find(|(t, _)| t == text).unwrap_or_else(|| panic!("no {text}: {:?}", shown.iter().map(|t| &t.0).collect::<Vec<_>>())).1
     }
 
     fn texts(s: &egui::Shape, out: &mut Vec<String>) {
@@ -457,7 +538,7 @@ mod tests {
     }
 
     #[test]
-    fn the_stack_block_is_centred_on_the_page() {
+    fn the_stack_block_is_centred_across_and_starts_at_the_top() {
         let ctx = egui::Context::default();
         let mut s = ready(&ctx);
         let (w, h) = (1600.0, 1000.0);
@@ -468,9 +549,34 @@ mod tests {
         assert!(block.width() > 0.0 && block.height() > 0.0, "no block: {block:?}");
         assert!(block.width() <= 1130.0 + 0.01, "the block is wider than 1130: {block:?}");
         let (left, right) = (block.left(), w - block.right());
-        let (top, bottom) = (block.top(), h - block.bottom());
         assert!((left - right).abs() <= 2.0, "left {left} and right {right} space differ");
-        assert!((top - bottom).abs() <= 2.0, "top {top} and bottom {bottom} space differ");
+        assert!(block.top().abs() <= 1.0, "the block does not start at the top: {block:?}");
+    }
+
+    #[test]
+    fn the_switch_buttons_stay_put_when_layers_are_added_or_pages_switch() {
+        for (w, h) in [(1600.0, 1000.0), (1600.0, 600.0)] {
+            let ctx = egui::Context::default();
+            let mut s = ready(&ctx);
+            let before = find(&shown(&ctx, &mut s, w, h), "Stackup");
+            s.session.run("pcb.stackup", json!({"board": 0, "layers": 8})).unwrap();
+            let added = find(&shown(&ctx, &mut s, w, h), "Stackup");
+            assert!((before.min - added.min).length() <= 0.01, "adding four layers moved the switch at {h}: {before:?} {added:?}");
+            let impedance = find(&shown(&ctx, &mut s, w, h), "Impedance").center();
+            for events in crate::shell::popout::fake::click(impedance) {
+                let _ = frame_with(&ctx, &mut s, w, h, events);
+            }
+            let switched = shown(&ctx, &mut s, w, h);
+            assert!(switched.iter().any(|(t, _)| t == "Profiles"), "the Impedance page is not shown: {:?}", switched.iter().map(|t| &t.0).collect::<Vec<_>>());
+            let moved = find(&switched, "Stackup");
+            assert!((before.min - moved.min).length() <= 0.01, "switching pages moved the switch at {h}: {before:?} {moved:?}");
+            let stackup = find(&switched, "Stackup").center();
+            for events in crate::shell::popout::fake::click(stackup) {
+                let _ = frame_with(&ctx, &mut s, w, h, events);
+            }
+            let back = find(&shown(&ctx, &mut s, w, h), "Stackup");
+            assert!((before.min - back.min).length() <= 0.01, "switching back moved the switch at {h}: {before:?} {back:?}");
+        }
     }
 
     #[test]
@@ -487,5 +593,74 @@ mod tests {
         let block: Rect = ctx.data(|d| d.get_temp(block_id())).unwrap_or(Rect::from_min_max(Pos2::ZERO, Pos2::ZERO));
         assert!(block.left() >= -0.01 && block.right() <= w + 0.01, "the block does not fit {w}: {block:?}");
         assert!(painted.iter().all(|t| !t.starts_with("Not to scale")), "the drawing is still shown");
+    }
+
+    #[test]
+    fn the_warning_stays_inside_a_narrow_page() {
+        let ctx = egui::Context::default();
+        let mut s = ready(&ctx);
+        s.session.project.boards[0].stackup = Some(coppercraft_model::pcb::ChosenStackup { id: "portable-4l-1.6".into(), name: "Everyday 4-layer".into(), ..Default::default() });
+        let (w, h) = (500.0, 900.0);
+        let shown = shown(&ctx, &mut s, w, h);
+        let (text, rect) = shown.iter().find(|(t, _)| t.starts_with("Any-fab stackup")).unwrap_or_else(|| panic!("the warning is missing: {:?}", shown.iter().map(|t| &t.0).collect::<Vec<_>>()));
+        assert!(rect.left() >= 0.0 && rect.right() <= w, "the warning runs past the page: {rect:?} {text:?}");
+    }
+
+    #[test]
+    fn fab_fields_show_what_is_set_or_that_nothing_is() {
+        let ctx = egui::Context::default();
+        let mut s = ready(&ctx);
+        let (w, h) = (1600.0, 1000.0);
+        let words = shown(&ctx, &mut s, w, h);
+        for label in ["Surface finish", "Solder mask", "Silkscreen"] {
+            find(&words, label);
+        }
+        assert_eq!(words.iter().filter(|(t, _)| t == "Nothing set").count(), 3, "each field says nothing is set");
+        s.session.run("pcb.stackup", json!({"board": 0, "finish": "ENIG", "mask": "blue", "silk": "yellow"})).unwrap();
+        let words = shown(&ctx, &mut s, w, h);
+        for value in ["ENIG", "Blue", "Yellow"] {
+            find(&words, value);
+        }
+        assert!(words.iter().all(|(t, _)| t != "Nothing set"), "the saved values replace the empty text");
+    }
+
+    #[test]
+    fn a_fab_dropdown_sets_the_value_through_the_command_in_one_undo_step() {
+        let ctx = egui::Context::default();
+        let mut s = ready(&ctx);
+        s.session.run("pcb.stackup", json!({"board": 0, "finish": "ENIG", "mask": "Green", "silk": "White"})).unwrap();
+        let (w, h) = (1600.0, 1000.0);
+        let at = find(&shown(&ctx, &mut s, w, h), "ENIG").center();
+        click(&ctx, &mut s, w, h, at);
+        let words = shown(&ctx, &mut s, w, h);
+        find(&words, "OSP");
+        let before = s.session.undo.len();
+        click(&ctx, &mut s, w, h, find(&words, "OSP").center());
+        assert_eq!(fab_value(&s, "finish"), "OSP");
+        assert_eq!(s.session.undo.len(), before + 1, "one edit is one undo step");
+        s.session.run("edit.undo", json!({})).unwrap();
+        assert_eq!(fab_value(&s, "finish"), "ENIG");
+        find(&shown(&ctx, &mut s, w, h), "ENIG");
+    }
+
+    #[test]
+    fn a_typed_fab_value_is_kept_and_undo_puts_it_back() {
+        let ctx = egui::Context::default();
+        let mut s = ready(&ctx);
+        let (w, h) = (1600.0, 1000.0);
+        for (key, old, typed, want) in [("finish", "ENIG", "lead free HASL", "HASL lead-free"), ("mask", "Green", "matte black", "Matte black"), ("silk", "White", "yellow", "Yellow")] {
+            let mut p = json!({"board": 0});
+            p[key] = json!(old);
+            s.session.run("pcb.stackup", p).unwrap();
+            let at = find(&shown(&ctx, &mut s, w, h), old).center();
+            click(&ctx, &mut s, w, h, at);
+            press(&ctx, &mut s, w, h, Key::A, Modifiers::COMMAND);
+            let _ = frame_with(&ctx, &mut s, w, h, vec![Event::Text(typed.into())]);
+            press(&ctx, &mut s, w, h, Key::Enter, Modifiers::NONE);
+            assert_eq!(fab_value(&s, key), want, "{key}: typed `{typed}` is kept");
+            find(&shown(&ctx, &mut s, w, h), want);
+            s.session.run("edit.undo", json!({})).unwrap();
+            assert_eq!(fab_value(&s, key), old, "{key}: undo puts `{old}` back");
+        }
     }
 }

@@ -151,7 +151,7 @@ cmd!(FAN_CONNECTION, "pcb.route.fanout.fan_out_connection", "Fan Out Connection"
     run: |s, v| {
         let a: A = params("pcb.route.fanout.fan_out_connection", v)?;
         let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
-        let rats = coppercraft_drc::ratsnest(b);
+        let rats = coppercraft_drc::pad_ratsnest(b);
         let rat = match (&a.pad, &a.at) {
             (Some(pad), _) => {
                 let (d, num) = pad.rsplit_once('.').ok_or_else(|| Error::Refused(format!("`{pad}` is not a pad: write it as designator.pad, such as U1.3")))?;
@@ -200,7 +200,10 @@ mod tests {
             }
         }
         let r = s.run("pcb.route.fanout.fan_out_component", json!({"component": "R1"})).unwrap();
-        assert_eq!(r["fanned"].as_array().unwrap().len() + r["skipped"].as_array().unwrap().len(), 2, "{r}");
+        assert_eq!(r["skipped"], json!([]), "{r}");
+        let fanned = r["fanned"].as_array().unwrap();
+        assert_eq!(fanned.len(), 2, "{r}");
+        assert!(fanned.contains(&json!("R1.1")) && fanned.contains(&json!("R1.2")), "{r}");
         assert!(s.run("pcb.route.fanout.fan_out_component", json!({})).is_err());
         assert!(s.run("pcb.route.fanout.fan_out_pad", json!({"pad": "R1"})).unwrap_err().to_string().contains("designator.pad"));
         assert!(s.run("pcb.route.fanout.fan_out_selected_components", json!({})).unwrap_err().to_string().contains("select the parts"));

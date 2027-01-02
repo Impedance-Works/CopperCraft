@@ -1,6 +1,5 @@
-//! The Bill of Materials panel with its pick-and-place
-//! tab; and the Find Similar Objects window (Shift+F). Every edit runs pcb.items.set,
-//! sch.set_param or edit.find_similar.
+//! The BOM menu command and the Find Similar Objects and Pick and Place windows. Their edits run
+//! pcb.items.set or sch.set_property.
 
 use crate::shell::dialog::{Part, Popup, Size, button, main_button, take_enter};
 use super::len_text;
@@ -446,8 +445,4 @@ fn show_value(key: &str, v: &Value, mm: bool) -> String {
         (_, Value::String(s)) => s.clone(),
         _ => v.to_string(),
     }
-}
-
-#[cfg(test)]
-mod tests {
 }

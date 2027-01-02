@@ -4,6 +4,7 @@
 
 use super::{ANY, Act, Chosen, LAYERS, Picker, cat, in_the_way};
 use crate::shell::dialog::{Mark, Part, Popup, Size, button, either_or, filter_field, main_button, mark};
+use crate::shell::text::sentence;
 use crate::shell::panels::{len_text, stack, stack_draw as draw};
 use coppercraft_engine::commands::stackup_apply::{Change, Plan};
 use coppercraft_engine::stackups::{Row, Stackup, Status};
@@ -396,13 +397,6 @@ fn missing(s: &Stackup) -> (String, Option<f64>) {
     let last = names.pop().unwrap_or("");
     let text = if names.is_empty() { last.to_string() } else { format!("{} and {last}", names.join(", ")) };
     (text, plies.first().filter(|_| plies.len() == 1).map(|x| x.1))
-}
-
-/// A note from the data, which starts small and has no full stop.
-fn sentence(note: &str) -> String {
-    let mut c = note.chars();
-    let first = c.next().map_or(String::new(), |f| f.to_uppercase().to_string());
-    format!("{first}{}{}", c.as_str(), if note.ends_with('.') { "" } else { "." })
 }
 
 /// A fab's stackup: where it was read, and what the page leaves out.

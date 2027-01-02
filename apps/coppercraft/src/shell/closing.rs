@@ -52,7 +52,7 @@ impl Shell {
         self.update_document_changes();
         (0..self.docs.len()).filter(|&i| {
             let doc = &self.docs[i];
-            keys.contains(&doc.key) && self.dt_is_dirty(doc) && (doc.page.design().is_none() && !self.st_is(i) || self.closing_design(i, keys).is_some())
+            keys.contains(&doc.key) && self.dt_is_dirty(doc) && (doc.sheet().is_none() && doc.board().is_none() && !self.st_is(i) || self.closing_design(i, keys).is_some())
         }).collect()
     }
 
@@ -130,11 +130,12 @@ impl Shell {
         // A part with a tab that stays open keeps the side which that one shows.
         let (mut symbols, mut footprints) = (vec![], vec![]);
         for i in self.closing_changed(&keys) {
-            if let DocKey::Part(kind, id) = &self.docs[i].key
-                && self.docs.iter().any(|d| matches!(&d.key, DocKey::Part(_, other) if other == id) && !keys.contains(&d.key))
+            if let DocKey::Part(kind, key) = &self.docs[i].key
+                && let Some(id) = self.part_id_of(*key)
+                && self.docs.iter().any(|d| matches!(&d.key, DocKey::Part(_, other) if other == key) && !keys.contains(&d.key))
                 && self.session.saved_part(id).is_some()
             {
-                if *kind == DocKind::Schematic { symbols.push(id.clone()) } else { footprints.push(id.clone()) }
+                if *kind == DocKind::Schematic { symbols.push(id.to_string()) } else { footprints.push(id.to_string()) }
             }
         }
         if !(ids.is_empty() && symbols.is_empty() && footprints.is_empty()) {

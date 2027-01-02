@@ -35,12 +35,7 @@ impl Shell {
     pub(in crate::shell) fn oj_canvas(&mut self, ui: &mut Ui) -> bool {
         let Some(path) = self.oj_active() else { return false };
         let t = solidcraft_theme::Tokens::get();
-        let full = ui.available_rect_before_wrap();
-        ui.painter().rect_filled(full, 0.0, t.file_background);
-        // The editor sits in the part of the document area no panel covers.
-        let area = crate::shell::docking::uncovered().map(|f| f.intersect(full)).filter(|r| r.width() > 300.0 && r.height() > 200.0).unwrap_or(full).shrink(t.space_16);
-        ui.allocate_rect(full, Sense::hover());
-        let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(area));
+        let ui = &mut crate::shell::stack_doc::page(ui);
         let job = match self.oj.job(&path) {
             Ok(j) => j,
             Err(e) => {
@@ -59,12 +54,13 @@ impl Shell {
             self.oj.board
         };
         let board_name = boards.get(board).cloned().unwrap_or_default();
+        let board_suffix = coppercraft_outjob::board_suffix(&self.session.project, board);
         let project = self.session.project.name.clone();
         let proj_dir = project_dir(self.session.path.as_deref());
         let outputs_rel = crate::shell::prefs::get().output_dir;
         let jlc = job.name.to_ascii_lowercase().contains("jlc") || job.containers.iter().flat_map(|c| &c.outputs).any(|o| matches!(&o.kind, Kind::PickAndPlace(p) if p.jlcpcb));
         let ready = if boards.is_empty() { vec![] } else { self.oj_readiness(ui.ctx(), board, jlc, job.builds(None, active.as_deref()).filter(|v| variants.iter().any(|n| n == v)).unwrap_or("")) };
-        let done = self.oj.done.clone();
+        let done = self.oj.done_for(&path).cloned();
         let desc = job.extra.get("description").and_then(Value::as_str).unwrap_or("").to_string();
         let row_h = t.control_height.max(24.0);
         let sel = self.oj.selected.clone().filter(|(p, _)| *p == path).map(|(_, id)| id);
@@ -194,7 +190,7 @@ impl Shell {
                         let (line, _) = ui.allocate_exact_size(vec2(table_w, 1.0), Sense::hover());
                         ui.painter().rect_filled(line, 0.0, t.file_border);
                         for (ci, c) in job.containers.iter().enumerate() {
-                            for o in c.outputs.iter().filter(|o| category(&o.kind) == cat) {
+                            for o in c.outputs.iter().filter(|o| o.kind.category() == cat) {
                                 let id = format!("{}/{}", c.name, o.name);
                                 let colour = container_colour(ci);
                                 let (row, rresp) = ui.allocate_exact_size(vec2(table_w, row_h), Sense::click());
@@ -343,7 +339,7 @@ impl Shell {
                     for (ci, c) in job.containers.iter().enumerate() {
                         let colour = container_colour(ci);
                         let on = c.outputs.iter().filter(|o| o.enabled).count();
-                        let dest = destination(c, &outputs_rel, &project, &board_name, job.builds(None, active.as_deref()).unwrap_or(""));
+                        let dest = destination(c, &outputs_rel, &project, &board_name, job.builds(None, active.as_deref()).unwrap_or(""), board_suffix.as_deref());
                         let picked = focus.as_deref() == Some(c.name.as_str());
                         let card = egui::Frame::NONE.fill(t.file_surface).stroke(egui::Stroke::new(1.0, t.file_border)).corner_radius(t.radius_md).inner_margin(t.space_12).show(ui, |ui| {
                             ui.set_width(cards_w - 2.0 * t.space_12 - 4.0);
@@ -467,7 +463,7 @@ impl Shell {
                                 ui.label(RichText::new(facts.join("  \u{b7}  ")).size(t.font_small).color(t.text_dim));
                                 ui.horizontal(|ui| {
                                     if ui.button("Open").on_hover_text("Open with the app your computer uses for this file").clicked() {
-                                        open_path(p);
+                                        let _ = crate::shell::dialog::launch(p);
                                     }
                                     if ui.button(if cfg!(target_os = "macos") { "Reveal in Finder" } else { "Show in Folder" }).clicked() {
                                         reveal(p);
@@ -480,10 +476,11 @@ impl Shell {
                             });
                         }
                         for wmsg in &done.warnings {
+                            let short = crate::shell::msgs::short_warning(wmsg).is_some();
                             ui.horizontal_top(|ui| {
                                 let (ir, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                                warn_icon(ui, ir);
-                                ui.add(egui::Label::new(RichText::new(wmsg).size(t.font_small).color(t.text)).wrap());
+                                if short { mark(ui, ir, false); } else { warn_icon(ui, ir); }
+                                ui.add(egui::Label::new(RichText::new(wmsg).size(t.font_small).color(if short { t.error } else { t.text })).wrap());
                             });
                         }
                     }
@@ -533,7 +530,7 @@ impl Shell {
                 if let Some((_, o)) = found {
                     let settings = serde_json::to_value(&o.kind).ok().map(|v| v["settings"].clone()).unwrap_or(Value::Null);
                     let title = format!("{}: {}", o.name, kind_title(&o.kind));
-                    self.oj.config = Some(Config { job: path.clone(), output, title, fields: fields(&settings), large: false });
+                    self.oj.config = Some(Config { job: path.clone(), output, title, fields: fields(o.kind.id(), &settings), large: false });
                 }
             }
             Some(Act::Go(go)) => {

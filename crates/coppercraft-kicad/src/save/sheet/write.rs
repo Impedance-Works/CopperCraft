@@ -9,6 +9,7 @@ use crate::sch::{junctions_needed, touches};
 use crate::save::board::{Key, key};
 use crate::save::merge::identified;
 use crate::sexpr::{Doc, Edits, Node, Ref, node};
+use crate::symbols::pins_apart;
 use coppercraft_model::contact::port_ends;
 use coppercraft_model::sch::{Item, Kind, Port, Sheet, component_labels_in};
 use std::collections::{HashMap, HashSet};
@@ -195,11 +196,11 @@ impl<'a> Writer<'_, 'a> {
                 (_, None) => e.remove(n),
                 (Kind::Port(a), Some(i)) if let Kind::Port(b) = &i.kind => {
                     if !same_look(was, i) { self.port(e, n, a, (i, b), k) }
-                    object::label_class(e, n, &p[1..]);
+                    object::label_class(e, n, &p[1..], pg);
                 }
                 (_, Some(i)) => {
                     if !same_look(was, i) { object::one(e, n, was, i, pg, &mut |n| log.anonymous(n)); }
-                    object::label_class(e, n, &p[1..]);
+                    object::label_class(e, n, &p[1..], pg);
                 }
             },
         }
@@ -241,12 +242,24 @@ impl<'a> Writer<'_, 'a> {
                 let off = match off { [a, Some(b)] => [a.unwrap_or(!b), b], [_, None] => [false; 2] };
                 if a != b || off[0] != off[1] {
                     let footprint = if a.footprints == b.footprints { String::new() } else { self.s.library.footprint(b) };
-                    let library = (a.symbol != b.symbol || a.lib_ref != b.lib_ref || a.part_count != b.part_count).then(|| self.s.library.symbol(b, &mut self.there, &mut self.symbols));
+                    let imported = self.sheet(k).is_imported();
+                    let library = (a.symbol != b.symbol || a.lib_ref != b.lib_ref || a.part_count != b.part_count).then(|| self.s.library.symbol(&pins_apart(b, imported), &mut self.there, &mut self.symbols));
                     let x = Around { page: self.pg, footprint, off, library, project: self.s.name };
                     let log = &mut self.s.log;
                     part::edit(e, n, a, b, &x, &mut |n| log.anonymous(n));
                 }
-                part::name(e, n, self.s.name, &named[0], &named[1]);
+                let (variants, off) = ([&self.s.was_variants, &self.s.variants], &self.s.off);
+                let names: Vec<String> = variants[1].iter().map(|(n, _)| n.clone()).collect();
+                let vars = |d: &str| crate::vars::symbol(variants[1], d, off[1].contains(d));
+                // What the design as read says of the use at `path`.
+                let was_vars = |path: &str| named[0].iter().find(|x| x.0 == path).map_or_else(Vec::new, |x| crate::vars::symbol(variants[0], &x.1, off[0].contains(&x.1)));
+                let has_vars = named[1].iter().any(|x| !vars(&x.1).is_empty())
+                    || n.find("instances").is_some_and(|i| i.find_all("project").any(|p| p.word(0) == self.s.name && p.find_all("path").any(|path| path.find("variant").is_some())));
+                if has_vars {
+                    part::with_variants(e, n, self.s.name, &named[1], &names, [&was_vars, &vars]);
+                } else {
+                    part::name(e, n, self.s.name, &named[0], &named[1]);
+                }
             }
             (Kind::PowerPort(a), Kind::PowerPort(b)) => {
                 if a != b { part::edit_power(e, n, a, b, self.pg) }
@@ -328,11 +341,14 @@ impl<'a> Writer<'_, 'a> {
             Kind::Component(c) => {
                 let named = self.s.named(true, self.file, key);
                 let off = self.s.left_out(true, &named).unwrap_or(false);
-                let library = Some(self.s.library.symbol(c, &mut self.there, &mut self.symbols));
+                let apart = pins_apart(c, self.sheet(k).is_imported());
+                let library = Some(self.s.library.symbol(&apart, &mut self.there, &mut self.symbols));
                 let x = Around { page: pg, footprint: self.s.library.footprint(c), off: [false, off], library, project: self.s.name };
                 let labels = component_labels_in(self.sheet(k), c);
+                let (variants, off_now) = (&self.s.variants, &self.s.off[1]);
+                let vars = |d: &str| crate::vars::symbol(variants, d, off_now.contains(d));
                 let log = &mut self.s.log;
-                self.add.push(part::new(c, &x, id, &named, labels, &mut |n| log.anonymous(n)));
+                self.add.push(part::new(c, &x, id, &named, &vars, labels, &mut |n| log.anonymous(n)));
             }
             Kind::PowerPort(p) => {
                 let paths: Vec<String> = self.s.paths(true, self.file).iter().map(|u| u.path.clone()).collect();

@@ -2,8 +2,8 @@
 //! both), and the parts placed in SchDoc, PcbDoc and PrjPcb designs harvested the same way.
 //!
 //! Footprints are brought into one canonical form (item ids from 1, no nets, no origins, the
-//! designator and comment strings as `.Designator` and `.Comment`), so a footprint used by fifty
-//! parts or placed fifty times serialises the same each time and a `.cclib` keeps it once.
+//! designator text as `.Designator` and placed comment strings removed), so a footprint used by
+//! fifty parts or placed fifty times serialises the same each time and a `.cclib` keeps it once.
 
 use crate::sch::{component, fonts};
 use crate::{Error, file_name, pcb::board, prj};
@@ -22,9 +22,7 @@ pub struct Harvest {
     /// (symbol, reason) for symbols that did not become parts.
     pub skipped: Vec<(String, String)>,
     pub warnings: Vec<String>,
-    /// Distinct footprints read (by name and geometry), before pairing.
-    pub footprints: usize,
-    /// Footprint names read; more footprints than names means some placed copies differ.
+    /// Footprint names read.
     pub footprint_names: usize,
     /// The STEP models of the parts' footprints (name, bytes). A body that holds one has its index
     /// here as its `file`, for the importer to put the file's own path in.
@@ -152,7 +150,7 @@ pub fn canonical(f: Footprint, designator: &str, comment: Option<&str>, dropped:
     f.items.sort_by_cached_key(key);
     // One designator above the pads (or the origin), 1 mm high on the top silk.
     let top = f.items.iter().filter_map(|it| if let Kind::Pad(p) = &it.kind { Some(p.at.y + p.size.x.max(p.size.y) / 2) } else { None }).max().unwrap_or(0);
-    f.items.push(coppercraft_model::pcb::Item { id: Id(0), origin: None, net: None, kind: Kind::Text(coppercraft_model::pcb::Text { layer: coppercraft_model::pcb::Layer::TopOverlay, at: coppercraft_model::geom::pt(0, top + 1_000_000), text: ".Designator".into(), height: 1_000_000, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None }) });
+    f.items.push(coppercraft_model::pcb::Item { id: Id(0), origin: None, net: None, kind: Kind::Text(coppercraft_model::pcb::Text { layer: coppercraft_model::pcb::Layer::TopOverlay, at: coppercraft_model::geom::pt(0, top + 1_000_000), text: ".Designator".into(), height: 1_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None }) });
     for (k, it) in f.items.iter_mut().enumerate() {
         it.id = Id(k as u64 + 1);
     }
@@ -439,7 +437,7 @@ pub fn harvest(paths: &[PathBuf], only: &[String]) -> Result<Harvest, Error> {
     for p in paths {
         f.read(p)?;
     }
-    let mut out = Harvest { footprints: f.fps.values().map(Vec::len).sum(), footprint_names: f.fps.len(), warnings: std::mem::take(&mut f.warnings), models: std::mem::take(&mut f.models), ..Default::default() };
+    let mut out = Harvest { footprint_names: f.fps.len(), warnings: std::mem::take(&mut f.warnings), models: std::mem::take(&mut f.models), ..Default::default() };
     // Parts by id; a symbol already taken with the same footprint is the same part placed again.
     let mut by_id: BTreeMap<String, Part> = BTreeMap::new();
     for s in f.syms {

@@ -97,9 +97,9 @@ fn anchor_justification((x, y): (f64, f64)) -> i64 {
     k(y) * 3 + k(x)
 }
 
-pub(super) const BODY: i64 = 11_599_871;
+pub(in crate::writeback) const BODY: i64 = 11_599_871;
 
-pub(super) const LINE: i64 = 128;
+pub(in crate::writeback) const LINE: i64 = 128;
 
 const BLUE: i64 = 8_388_608;
 
@@ -177,18 +177,31 @@ pub(super) struct W {
     pub(super) ends: Ends,
     /// A library, whose pins have no ids.
     pub(super) library: bool,
+    /// Whether the sheet came from Altium or KiCad, whose rule for hidden pins it keeps.
+    pub(super) imported: bool,
 }
 
 impl W {
-    /// Font id (from 1) for text `size` nanometres high in the schematic default (Times New
-    /// Roman): Altium sizes are points of 10 mil.
-    pub(super) fn font(&mut self, size: i64) -> i64 {
-        self.font_in(size, &coppercraft_model::pcb::TextFont::Stroke, false)
-    }
     /// The font id for a port's, sheet symbol's or the sheet's own font: the first, which is the
     /// system font, for one that has none.
     fn own_font(&mut self, font: &coppercraft_model::sch::Font) -> i64 {
         if font.is_default() { 1 } else { self.font_in(font.height(), &font.face, false) }
+    }
+    /// The font id for text `size` in `font`, else in the sheet's system face, which is how a text
+    /// that names none is drawn.
+    pub(super) fn text_font(&mut self, size: i64, font: Option<&coppercraft_model::pcb::TextFont>) -> i64 {
+        match font {
+            Some(f) => self.font_in(size, f, false),
+            None => {
+                let points = ((size as f64 / 254_000.0).round() as i64).max(1);
+                self.face(Face { points, underline: false, rotation: 0, ..self.fonts[0].clone() })
+            }
+        }
+    }
+    /// The font id for a pin's number or name.
+    pub(super) fn pin_font(&mut self, size: i64, font: Option<&coppercraft_model::pcb::TextFont>) -> i64 {
+        let size = if size > 0 { size } else { self.fonts[0].points * 254_000 };
+        self.text_font(size, font)
     }
     /// [`W::font`] in `font`: a bundled family under the name Altium knows it by.
     fn font_in(&mut self, size: i64, font: &coppercraft_model::pcb::TextFont, underline: bool) -> i64 {
@@ -226,7 +239,7 @@ impl W {
     fn param_set(&mut self, color: Option<u32>, (at, angle): (Point, f64), name: &str, params: &[Param], hidden: &[String], seed: &str) {
         let me = self.recs.len() - 1;
         let unique = self.unique("", seed);
-        self.push(R::new(T::WarningSign).s("OWNERPARTID", -1).int("COLOR", ink(color, RED)).at(at).int("ORIENTATION", quarter(angle)).text("NAME", name).s("UNIQUEID", unique).done());
+        self.push(R::new(T::WarningSign).s("OWNERPARTID", -1).s("COLOR", ink(color, RED)).at(at).int("ORIENTATION", quarter(angle)).text("NAME", name).s("UNIQUEID", unique).done());
         for (k, p) in params.iter().enumerate() {
             let id = self.unique("", &format!("{seed}/{k}"));
             let below = Point { x: at.x, y: at.y - 2_540_000 * (k as i64 + 1) };
@@ -236,7 +249,7 @@ impl W {
     fn net_label(&mut self, l: &coppercraft_model::sch::Label, color: Option<u32>) -> R {
         let font = self.font_in(l.height(), &l.font, false);
         let font = self.turned(font, [0, 90, 0, 270][quarter(l.angle) as usize]);
-        R::new(T::NetLabel).int("COLOR", ink(color, LINE)).s("FONTID", font).at(l.at).int("ORIENTATION", quarter(l.angle)).int("JUSTIFICATION", justification(l.justify)).text("TEXT", &l.text)
+        R::new(T::NetLabel).s("COLOR", ink(color, LINE)).s("FONTID", font).at(l.at).int("ORIENTATION", quarter(l.angle)).int("JUSTIFICATION", justification(l.justify)).text("TEXT", &l.text)
     }
     pub(super) fn unique(&mut self, native: &str, seed: &str) -> String {
         let want = if native.is_empty() { letters(seed, 0) } else { altium_id(native) };
@@ -252,7 +265,7 @@ impl W {
         // the colour of a part's body.
         let solid = |r: R, filled: bool, body: bool| match (style.fill, filled) {
             _ if style.hollow => r.s("AREACOLOR", BODY),
-            (Some(_), _) => r.flag("ISSOLID", true).int("AREACOLOR", ink(style.fill, BODY)),
+            (Some(_), _) => r.flag("ISSOLID", true).s("AREACOLOR", ink(style.fill, BODY)),
             (None, true) => r.flag("ISSOLID", true).int("AREACOLOR", color),
             (None, false) => r.flag("ISSOLID", body).s("AREACOLOR", BODY),
         };
@@ -330,8 +343,9 @@ impl W {
         // with no list, Coppercraft's automatic places (designator above, comment below). The
         // comment drawn there is the Comment parameter, else the Value.
         let (auto_d, auto_k) = room.labels(c);
-        let drawn = if coppercraft_model::param(&c.params, "Comment").is_some() { "Comment" } else { "Value" };
-        let shown = |name: &str| c.shown.as_ref().and_then(|l| l.iter().find(|t| t.name.eq_ignore_ascii_case(name)));
+        let drawn = if coppercraft_model::param(&c.params, "Comment").is_some_and(|v| !v.is_empty()) { "Comment" } else { "Value" };
+        let list = super::super::shown::texts(c);
+        let shown = |name: &str| list.as_ref().and_then(|l| l.iter().find(|t| t.name.eq_ignore_ascii_case(name)));
         // Text placed or sized by hand is written as it draws, not as it was imported.
         let by_hand = |name: &str| {
             use coppercraft_model::part_text::{self, COMMENT_TEXT, DESIGNATOR_TEXT};
@@ -343,9 +357,21 @@ impl W {
             let t = part_text::get(c, key);
             t.at.is_some() || t.auto || t.size > 0
         };
+        let chosen_face = |name: &str| -> Option<coppercraft_model::pcb::TextFont> {
+            use coppercraft_model::part_text::{self, COMMENT_TEXT, DESIGNATOR_TEXT};
+            let key = match () {
+                _ if name.eq_ignore_ascii_case("Designator") => DESIGNATOR_TEXT,
+                _ if name.eq_ignore_ascii_case(drawn) || name.eq_ignore_ascii_case("Comment") => COMMENT_TEXT,
+                _ => return None,
+            };
+            let font = part_text::get(c, key).font;
+            (!font.is_default()).then_some(font)
+        };
         let place = |w: &mut W, r: R, name: &str| -> R {
+            let chosen = chosen_face(name);
             if let Some(t) = shown(name).filter(|_| !by_hand(name)) {
-                let (font, way) = (w.font(t.size), quarter(f.angle(t.angle)));
+                let font = t.font.as_ref().or(chosen.as_ref());
+                let (font, way) = (w.text_font(t.size, font), quarter(f.angle(t.angle)));
                 let font = w.turned(font, turn(way));
                 return r.at(f.p(t.at)).int("ORIENTATION", way).int("JUSTIFICATION", justification(t.justify)).s("FONTID", font).flag("SHOWNAME", t.show_name);
             }
@@ -357,41 +383,67 @@ impl W {
             };
             match auto {
                 Some(l) => {
-                    let (font, way) = (w.font(l.size), quarter(l.angle));
+                    let (font, way) = (w.text_font(l.size, chosen.as_ref()), quarter(l.angle));
                     let font = w.turned(font, turn(way));
                     r.at(l.at).int("ORIENTATION", way).int("JUSTIFICATION", anchor_justification(l.anchor)).s("FONTID", font)
                 }
                 None => r.at(pl.at).s("FONTID", 1).flag("ISHIDDEN", true),
             }
         };
-        for key in [coppercraft_model::part_text::DESIGNATOR_TEXT, coppercraft_model::part_text::COMMENT_TEXT] {
-            if !coppercraft_model::part_text::get(c, key).font.is_default() {
-                *self.skipped.entry("fonts chosen for part texts").or_default() += 1;
-            }
-        }
         let d = R::new(T::Designator).s("OWNERINDEX", me).s("OWNERPARTID", -1).s("NAME", "Designator").s("COLOR", BLUE).s("READONLYSTATE", 1).s("INDEXINSHEET", -1).s("UNIQUEID", self.unique("", &format!("{seed}/designator"))).text("TEXT", &c.designator);
         let d = place(self, d, "Designator").done();
         self.push(d);
         // Names starting with `_` are our own notes on the part.
+        let needs_comment = super::super::needs_comment(c);
         for (k, p) in c.params.iter().filter(|p| !p.name.starts_with('_')).enumerate() {
-            let r = R::new(T::Parameter).s("OWNERINDEX", me).s("OWNERPARTID", -1).s("COLOR", BLUE).text("NAME", &p.name).value(&p.value).s("UNIQUEID", self.unique("", &format!("{seed}/param/{k}")));
+            let text = if needs_comment && p.name.eq_ignore_ascii_case("Comment") && p.value.is_empty() { "=Value" } else { p.value.as_str() };
+            let r = R::new(T::Parameter).s("OWNERINDEX", me).s("OWNERPARTID", -1).s("COLOR", BLUE).text("NAME", &p.name).value(text).s("UNIQUEID", self.unique("", &format!("{seed}/param/{k}")));
             let r = if p.name.eq_ignore_ascii_case("Comment") { r.s("INDEXINSHEET", -1) } else { r };
             let r = place(self, r, &p.name).done();
+            self.push(r);
+        }
+        if needs_comment && coppercraft_model::param(&c.params, "Comment").is_none() {
+            let r = R::new(T::Parameter).s("OWNERINDEX", me).s("OWNERPARTID", -1).s("COLOR", BLUE).text("NAME", "Comment").text("TEXT", "=Value").at(pl.at).flag("ISHIDDEN", true).s("UNIQUEID", self.unique("", &format!("{seed}/param/comment"))).s("INDEXINSHEET", -1).done();
             self.push(r);
         }
         if !c.footprints.is_empty() {
             let list = self.push(R::new(T::ImplementationList).s("OWNERINDEX", me).done()) - 1;
             for (k, fp) in c.footprints.iter().enumerate() {
-                let r = R::new(T::Implementation).s("OWNERINDEX", list).text("MODELNAME", fp).s("MODELTYPE", "PCBLIB").s("DATAFILECOUNT", 1).text("MODELDATAFILEENTITY0", fp).s("MODELDATAFILEKIND0", "PCBLib").flag("ISCURRENT", k == 0);
-                let r = r.s("INDEXINSHEET", -1).s("UNIQUEID", self.unique("", &format!("{seed}/footprint/{k}")));
+                let r = footprint_link(list, fp, k == 0).s("UNIQUEID", self.unique("", &format!("{seed}/footprint/{k}")));
                 let link = self.push(r.done()) - 1;
-                // Its pin map, empty as pin 1 is pad 1, and its parameters.
-                for t in [T::MapDefinerList, T::ImplParams] {
-                    self.push(R::new(t).s("OWNERINDEX", link).done());
+                for r in link_records(link) {
+                    self.push(r);
                 }
             }
         }
     }
+}
+
+/// The link of part model list `list` to footprint `fp`.
+fn footprint_link(list: usize, fp: &str, current: bool) -> R {
+    R::new(T::Implementation).s("OWNERINDEX", list).text("MODELNAME", fp).s("MODELTYPE", "PCBLIB").s("DATAFILECOUNT", 1).text("MODELDATAFILEENTITY0", fp).s("MODELDATAFILEKIND0", "PCBLib").flag("ISCURRENT", current).s("INDEXINSHEET", -1)
+}
+
+/// What stands under footprint link `link`: its pin map, empty as pin 1 is pad 1, and its parameters.
+fn link_records(link: usize) -> [Record; 2] {
+    [T::MapDefinerList, T::ImplParams].map(|t| R::new(t).s("OWNERINDEX", link).done())
+}
+
+/// A model list for a part in a file that has none, its link to footprint `fp` and what is under that.
+pub(in crate::writeback) fn footprint_records(fp: &str) -> [Record; 4] {
+    let [map, params] = link_records(1);
+    [R::new(T::ImplementationList).s("OWNERINDEX", 0).done(), footprint_link(0, fp, true).done(), map, params]
+}
+
+/// A hidden parameter for the part with record `part`, without a name yet.
+pub(in crate::writeback) fn param_record(part: &Record) -> Record {
+    let mut r = R::new(T::Parameter).s("OWNERINDEX", 0).s("OWNERPARTID", -1).s("COLOR", BLUE).flag("ISHIDDEN", true).done();
+    for k in ["LOCATION.X", "LOCATION.X_FRAC", "LOCATION.Y", "LOCATION.Y_FRAC"] {
+        if let Some(v) = part.get(k) {
+            r.set(k, v.to_vec());
+        }
+    }
+    r
 }
 
 /// An object's own colour as Altium numbers it, else `usual`.
@@ -406,13 +458,15 @@ fn io_type(io: PortIo) -> i64 {
 }
 
 pub(super) fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, renamed: &BTreeMap<String, String>, links: &mut Links, report: &mut Report) -> coppercraft_altium::Result<Vec<u8>> {
-    let mut w = W { recs: vec![], fonts: vec![], ids: std::mem::take(&mut links.ids), skipped: BTreeMap::new(), links: std::mem::take(links), pictures: vec![], named: BTreeMap::new(), ends: Ends::new(sheet), library: false };
+    let mut w = W { recs: vec![], fonts: vec![], ids: std::mem::take(&mut links.ids), skipped: BTreeMap::new(), links: std::mem::take(links), pictures: vec![], named: BTreeMap::new(), ends: Ends::new(sheet), library: false, imported: sheet.is_imported() };
     w.ids.extend(links::native_ids(sheet));
     // Font 1 is the system font, which pins and everything without a font of its own use.
     w.font_in(sheet.system_font.height(), &sheet.system_font.face, false);
     // The header record, then the sheet record (object 0), filled in once the fonts are known.
     w.push(R(vec![]).done());
     w.push(R::new(T::Sheet).done());
+    // Parts keep their ids, so nothing drawn before them gets one of those.
+    w.ids.extend(sheet.items.iter().filter_map(|i| if let Kind::Component(c) = &i.kind { Some(&c.unique_id) } else { None }).filter(|id| !id.is_empty()).map(|id| altium_id(id)));
     let room = LabelRoom::new(sheet);
     for (n, it) in sheet.items.iter().enumerate() {
         let seed = format!("{file}/{n}");
@@ -446,14 +500,14 @@ pub(super) fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file:
                 let (width, color) = crate::sch::line_fields(style, crate::sch::BUS_WIDTH);
                 R::new(T::Bus).s("LINEWIDTH", width).s("COLOR", color).points(points)
             }
-            Kind::BusEntry { a, b } => R::new(T::BusEntry).s("LINEWIDTH", 1).int("COLOR", ink(it.style.color, BLUE)).at(*a).corner(*b),
-            Kind::Junction { at } => R::new(T::Junction).int("COLOR", ink(it.style.color, LINE)).at(*at),
-            Kind::NoErc { at, violation: None } => R::new(T::NoErc).int("COLOR", ink(it.style.color, RED)).s("SYMBOL", "Thin Cross").flag("ISACTIVE", true).flag("SUPPRESSALL", true).at(*at),
+            Kind::BusEntry { a, b } => R::new(T::BusEntry).s("LINEWIDTH", 1).s("COLOR", ink(it.style.color, BLUE)).at(*a).corner(*b),
+            Kind::Junction { at } => R::new(T::Junction).s("COLOR", ink(it.style.color, LINE)).at(*at),
+            Kind::NoErc { at, violation: None } => R::new(T::NoErc).s("COLOR", ink(it.style.color, RED)).s("SYMBOL", "Thin Cross").flag("ISACTIVE", true).flag("SUPPRESSALL", true).at(*at),
             Kind::NetLabel(l) => w.net_label(l, it.style.color),
             Kind::PowerPort(p) => {
                 let style = PowerStyle::ALL.iter().position(|&s| s == p.style).unwrap_or(2);
                 let font = w.own_font(&p.font);
-                R::new(T::PowerPort).s("FONTID", font).int("COLOR", ink(it.style.color, LINE)).int("STYLE", style as i64).at(p.at).int("ORIENTATION", quarter(p.angle)).s("SHOWNETNAME", if p.show_net { "T" } else { "F" }).text("TEXT", &p.net)
+                R::new(T::PowerPort).s("FONTID", font).s("COLOR", ink(it.style.color, LINE)).int("STYLE", style as i64).at(p.at).int("ORIENTATION", quarter(p.angle)).s("SHOWNETNAME", if p.show_net { "T" } else { "F" }).text("TEXT", &p.net)
             }
             Kind::Port(p) => {
                 let font = w.own_font(&p.font);
@@ -464,9 +518,9 @@ pub(super) fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file:
                 .int("ALIGNMENT", p.align.code())
                 .steps("WIDTH", w.ends.width(p))
                 .c("HEIGHT", p.height)
-                .int("AREACOLOR", ink(it.style.fill, super::super::PORT_FILL))
-                .int("COLOR", ink(it.style.color, LINE))
-                .int("TEXTCOLOR", ink(p.text_color, LINE))
+                .s("AREACOLOR", ink(it.style.fill, super::super::PORT_FILL))
+                .s("COLOR", ink(it.style.color, LINE))
+                .s("TEXTCOLOR", ink(p.text_color, LINE))
                 .at(p.at)
                 .text("NAME", &p.name);
                 harness::typed(r, w.links.carried.get(&(n, 0)))
@@ -477,7 +531,7 @@ pub(super) fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file:
                 w.links.items.insert(it.id, (unique.clone(), String::new()));
                 let places: Vec<(Side, i64)> = s.entries.iter().map(|e| (e.side, e.offset)).collect();
                 let (size, down) = w.ends.edges(s.at, s.size, &places);
-                w.push(R::new(T::SheetSymbol).s("OWNERPARTID", -1).at(s.at).steps("XSIZE", size.0).steps("YSIZE", size.1).int("COLOR", ink(it.style.color, LINE)).int("AREACOLOR", ink(it.style.fill, SYMBOL_FILL)).flag("ISSOLID", true).s("SYMBOLTYPE", "Normal").s("UNIQUEID", unique).done());
+                w.push(R::new(T::SheetSymbol).s("OWNERPARTID", -1).at(s.at).steps("XSIZE", size.0).steps("YSIZE", size.1).s("COLOR", ink(it.style.color, LINE)).s("AREACOLOR", ink(it.style.fill, SYMBOL_FILL)).flag("ISSOLID", true).s("SYMBOLTYPE", "Normal").s("UNIQUEID", unique).done());
                 let (font, file_font) = (w.own_font(&s.name_font), w.own_font(&s.file_font));
                 let below = Point { x: s.at.x, y: s.at.y - s.size.y - 1_270_000 };
                 w.push(R::new(T::SheetName).s("OWNERINDEX", me).s("OWNERPARTID", -1).s("COLOR", BLUE).s("FONTID", font).at(Point { x: s.at.x, y: s.at.y + 500_000 }).text("TEXT", &s.name).done());
@@ -491,13 +545,16 @@ pub(super) fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file:
                 continue;
             }
             Kind::CompileMask { a, b } => {
-                w.push(mask_record(*a, *b));
+                w.push(mask_record(*a, *b, &it.style));
                 continue;
             }
             // A blanket is a dashed polygon; its parameters ride on a Parameter Set directive
             // touching its first corner, as Altium attaches them.
             Kind::Blanket(b) => {
-                w.push(R::new(T::Blanket).s("OWNERPARTID", -1).s("LINEWIDTH", 1).s("LINESTYLE", 1).s("COLOR", LINE).s("AREACOLOR", BODY).flag("ISSOLID", true).flag("TRANSPARENT", true).points(&b.points).done());
+                // One drawn here has no looks of its own, and gets the ones Altium gives a new blanket.
+                let own = it.style != Style::default();
+                let r = R::new(T::Blanket).s("OWNERPARTID", -1).s("LINEWIDTH", 1).int("LINESTYLE", if own { it.style.dash.to_altium() } else { 1 }).s("COLOR", ink(it.style.color, LINE)).s("AREACOLOR", ink(it.style.fill, BODY)).flag("ISSOLID", !own || it.style.fill.is_some()).flag("TRANSPARENT", true);
+                w.push(r.points(&b.points).done());
                 if b.tag.is_some() || !b.name.is_empty() || !b.params.is_empty() {
                     let (at, angle) = b.tag.unwrap_or((b.points.first().copied().unwrap_or_default(), 0.0));
                     w.param_set(it.style.color, (at, angle), &b.name, &b.params, &b.hidden, &seed);
@@ -522,7 +579,7 @@ pub(super) fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file:
             }
             // Written to a stream of their own below; a name becomes a net label on the harness.
             Kind::HarnessConnector(_) => continue,
-            Kind::SignalHarness { points, name } => {
+            Kind::SignalHarness { points, name, .. } => {
                 let Some(l) = harness::label(points, name) else { continue };
                 w.net_label(&l, None)
             }
@@ -557,7 +614,7 @@ pub(super) fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file:
         .flag("BORDERON", settings::border(sheet))
         .flag("TITLEBLOCKON", settings::title_block(&sheet.template))
         .s("SHEETNUMBERSPACESIZE", 4)
-        .int("AREACOLOR", ink(sheet.frame.sheet_color, crate::sch::PAPER_COLOR))
+        .s("AREACOLOR", ink(sheet.frame.sheet_color, crate::sch::PAPER_COLOR))
         .s("SNAPGRIDON", "T")
         .s("SNAPGRIDSIZE", 10)
         .s("VISIBLEGRIDON", "T")

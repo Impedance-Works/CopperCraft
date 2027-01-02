@@ -1,6 +1,7 @@
 use super::*;
 use crate::shell::focus::tests::Rig;
 use crate::shell::presets::{Preset, builtin};
+use crate::shell::tools::Tool;
 use crate::shell::{DocKind, outline};
 use egui::Key;
 
@@ -41,6 +42,7 @@ fn typing_s_after_other_letters_searches_and_enter_runs_the_row() {
     rig.press(Key::Backspace);
     rig.press(Key::Enter);
     assert!(rig.s.tool_search.is_none());
+    assert!(matches!(rig.s.tool, Tool::Via), "Enter ran the Via tool");
     assert_eq!(prefs::get().recent_tools[0], "pcb.place.via");
     // The next time it is listed first, without typing.
     rig.press(Key::S);
@@ -76,6 +78,7 @@ fn not_built_is_never_listed() {
     let mut rig = Rig::new(DocKind::Pcb);
     rig.press(Key::S);
     let s = rig.s.tool_search.as_ref().unwrap();
+    assert!(s.tools.iter().any(|e| e.command == "pcb.place.via"), "the built Via tool is listed");
     assert!(s.tools.iter().all(|e| soon::is_built_in(&e.command, Context::Pcb)));
     let mut commands: Vec<_> = s.tools.iter().map(|e| &e.command).collect();
     commands.sort();

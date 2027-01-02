@@ -71,7 +71,6 @@ fn an_exported_net_tie_is_no_short() {
     } else {
         coppercraft_skips::skip("an_exported_net_tie_is_no_short", "kicad-cli");
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// A part with the same footprint that is no net tie has one of its own in the library, without the mark.
@@ -87,5 +86,4 @@ fn the_library_has_the_mark_for_net_ties_only() {
     let on_board: Vec<_> = doc.root().find_all("footprint").map(|f| (f.word(0).into_owned(), f.find("net_tie_pad_groups").is_some())).collect();
     assert_eq!(on_board.iter().map(|f| f.1).collect::<Vec<_>>(), [false, true, true]);
     assert!(on_board[0].0 != on_board[1].0 && on_board[1].0 == on_board[2].0, "{on_board:?}");
-    std::fs::remove_dir_all(dir).unwrap();
 }

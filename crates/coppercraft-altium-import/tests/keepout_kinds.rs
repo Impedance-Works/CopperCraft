@@ -5,16 +5,14 @@ use coppercraft_altium::ole::Compound;
 use coppercraft_altium::pcb::{OutlineVertex, PcbDoc, Primitive, PropRecord, Record, Track, build};
 use coppercraft_altium_import::import;
 use coppercraft_altium_import::writeback::render_new;
+use coppercraft_model::pcb::{Item, KeepOutKinds, KeepOutOwner, KeptOut, Kind};
 use coppercraft_model::Project;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const MIL: i32 = 10_000;
 
-fn folder(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("coppercraft-keepout-kinds-{}", std::process::id())).join(name);
-    std::fs::remove_dir_all(&dir).ok();
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn folder(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(name).tempdir().unwrap()
 }
 
 fn read(dir: &Path, doc: &PcbDoc) -> Project {
@@ -27,7 +25,7 @@ fn read(dir: &Path, doc: &PcbDoc) -> Project {
 fn there_and_back(name: &str, p: &Project) -> (PcbDoc, Project) {
     let (files, _) = render_new(p).unwrap();
     let doc = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
-    let back = read(&folder(name), &doc);
+    let back = read(folder(name).path(), &doc);
     (doc, back)
 }
 
@@ -97,7 +95,7 @@ fn a_keepout_keeps_out_the_same_kinds_of_object() {
     let doc = keepouts();
     let was = kept_out(&doc);
     assert_eq!((was.len(), was.iter().map(|k| k.1).collect::<std::collections::BTreeSet<_>>().len()), (16, 16), "each its own kinds");
-    let p = read(&folder("keepouts"), &doc);
+    let p = read(folder("keepouts").path(), &doc);
     let (now, back) = there_and_back("keepouts-back", &p);
     assert_eq!(kept_out(&now), was);
     assert_eq!(kept_out(&there_and_back("keepouts-twice", &back).0), was);
@@ -119,4 +117,20 @@ fn corpus_keepouts_come_back() {
         println!("  board {n}: keepouts for some kinds of object {} and {}", was.len(), now.len());
         assert!(was == now, "the keepouts of board {n} differ");
     }
+}
+
+/// A footprint keeps its library's item ids, so a part's keepout can have the id of a free one.
+#[test]
+fn a_part_and_a_board_keepout_with_one_id_keep_their_own_kinds() {
+    let mut p = read(folder("shared-id").path(), &keepouts());
+    let b = &mut p.boards[0];
+    // Keepouts drawn as regions in the file; tracks, arcs and fills import as areas too.
+    let region = |i: &Item| matches!(i.kind, Kind::Region { .. }) && i.origin.as_ref().is_some_and(|o| o.stream == "Regions6");
+    let free = b.items.iter().find(|i| region(i)).unwrap().id;
+    let part = &mut b.components[0].footprint.items;
+    part.iter_mut().find(|i| region(i)).unwrap().id = free;
+    b.keepout_kinds = vec![KeepOutKinds { id: free, kinds: vec![KeptOut::Via], owner: KeepOutOwner::Board }];
+    let regions = |d: &PcbDoc| kept_out(d).into_iter().filter(|k| k.0 == "region").map(|k| k.1).collect::<Vec<_>>();
+    // The free one keeps out vias only; the part's, and the other two, everything.
+    assert_eq!(regions(&there_and_back("shared-id-back", &p).0), [1, 31, 31, 31]);
 }

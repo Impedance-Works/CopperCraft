@@ -293,7 +293,7 @@ pub fn tune_run(board: &mut Board, net: NetId, opts: &TuneOptions, form: &Patter
             new_ids.push(id);
             id
         };
-        redraw(board, id, &Redraw { settings, run: Some((al.from, al.to)), side: al.side, reach: false }, &mut next)
+        redraw(board, id, &Redraw { settings, run: Some((al.from, al.to)), side: al.side, reach: false, hold: false, length: None }, &mut next)
     };
     let drawn = match drawn {
         Ok(r) => r,

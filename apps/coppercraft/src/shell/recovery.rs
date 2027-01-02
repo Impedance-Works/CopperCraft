@@ -44,6 +44,8 @@ pub(super) struct Confirm {
     pub run: (&'static str, Value),
     /// Offer to open this project again as it is on disk instead.
     pub reload: Option<PathBuf>,
+    /// Another way on, beside the main one: its button, and the params for the same command.
+    pub other: Option<(&'static str, Value)>,
     /// Told whether the command went ahead, when the caller needs its answer.
     pub then: Option<Box<dyn FnOnce(&mut Shell, bool) + 'static>>,
 }
@@ -160,6 +162,7 @@ impl Shell {
                 yes: "Save Over",
                 run: ("project.save", json!({"path": path, "overwrite": true})),
                 reload: Some(path.to_path_buf()),
+                other: None,
                 then: None,
             });
         }
@@ -171,26 +174,62 @@ impl Shell {
             yes: "Save Over",
             run: ("project.save", json!({"path": path, "overwrite": true})),
             reload: Some(path.to_path_buf()),
+            other: None,
             then: None,
         });
     }
 
     /// An export refused as the Altium originals are not what was imported (`error`) can still
-    /// write new files: offer that.
-    pub(super) fn ask_new_altium_files(&mut self, error: &str, mut params: serde_json::Value) {
-        if !error.contains("\"new_files\": true") {
+    /// start from the project's copies, or write new files: offer those.
+    pub(super) fn ask_new_altium_files(&mut self, error: &str, mut params: Value) {
+        use coppercraft_engine::altium_kept::{NEW_FILES, NOT_THERE, UNUSABLE};
+        if !error.contains(NEW_FILES) {
             return;
         }
+        let mut tried = false;
         if let Some(p) = params.as_object_mut() {
             p.remove("source");
-            p.insert("new_files".into(), json!(true));
+            tried = p.remove("from_copy").is_some();
+        }
+        let with = |what: &str| {
+            let mut p = params.clone();
+            p[what] = json!(true);
+            p
+        };
+        let other = (!tried && coppercraft_engine::altium_kept::has_copies(&self.session)).then(|| ("Use The Copies", with("from_copy")));
+        let copies = if other.is_some() { "Use The Copies writes your edits into the project's copies of the files as they were imported, without what was changed in Altium since.\n\n" } else { "" };
+        if error.contains(NOT_THERE) {
+            return self.confirm(Confirm {
+                title: "The Altium Files Were Not Found",
+                text: "Nothing was exported. The Altium files this design was imported from were not found, and there is no copy of them.\n\nTo say where they are, close this, right-click the project in the Projects panel and choose Changes In Altium, then Find Originals.\n\nWrite New Files makes new Altium files from this design alone, without what only the originals held.".into(),
+                yes: "Write New Files",
+                run: ("export.altium", with("new_files")),
+                reload: None,
+                other: None,
+                then: None,
+            });
+        }
+        // Damaged or missing copies: nothing has changed, and they are not offered again.
+        if let Some(why) = error.split_once(UNUSABLE).map(|(_, why)| why.split(". Get the folder").next().unwrap_or(why)) {
+            // What the reading of a file said is for Messages, which has the whole error.
+            let why = why.split_once(" (io: ").map_or_else(|| why.to_string(), |(a, b)| format!("{a}{}", b.split_once(')').map_or("", |x| x.1)));
+            return self.confirm(Confirm {
+                title: "The Altium Copies Cannot Be Used",
+                text: format!("Nothing was exported. The project's copies of the original Altium files cannot be used{why}.\n\nGet the folder altium-originals of the project back from git or a backup, then export again.\n\nWrite New Files makes new Altium files from this design alone, without what only the originals held."),
+                yes: "Write New Files",
+                run: ("export.altium", with("new_files")),
+                reload: None,
+                other: None,
+                then: None,
+            });
         }
         self.confirm(Confirm {
             title: "The Altium Files Have Changed",
-            text: "Nothing was exported. The Altium files are not the ones this design was imported from, so your edits cannot be matched to them.\n\nTo take in what changed first, close this, right-click the project in the Projects panel and choose Changes In Altium.\n\nWrite New Files makes new Altium files from this design alone, without what only the originals held. The originals are left as they are.".into(),
+            text: format!("Nothing was exported. The Altium files are not the ones this design was imported from, so your edits cannot be matched to them.\n\nTo take in what changed first, close this, right-click the project in the Projects panel and choose Changes In Altium.\n\n{copies}Write New Files makes new Altium files from this design alone, without what only the originals held. The originals are left as they are."),
             yes: "Write New Files",
-            run: ("export.altium", params),
+            run: ("export.altium", with("new_files")),
             reload: None,
+            other,
             then: None,
         });
     }
@@ -205,7 +244,7 @@ impl Shell {
     pub(super) fn confirm_window(&mut self, ctx: &egui::Context) {
         use super::dialog::{Part, Popup, Size, button, main_button};
         let Some(c) = &self.rec.confirm else { return };
-        let (mut go, mut reload, mut cancel) = (false, false, false);
+        let (mut go, mut reload, mut other, mut cancel) = (false, false, false, false);
         let ok_only = c.run.0.is_empty();
         let shown = Popup { id: "confirm", title: c.title, subtitle: "", size: Size::Small }.show_modal(ctx, |ui, part| match part {
             Part::Body => {
@@ -214,14 +253,18 @@ impl Shell {
             Part::Buttons => {
                 go |= main_button(ui, c.yes, true).clicked();
                 reload |= c.reload.is_some() && button(ui, "Reload").clicked();
+                other |= c.other.as_ref().is_some_and(|(text, _)| button(ui, text).clicked());
                 cancel |= !ok_only && button(ui, "Cancel").clicked();
             }
             Part::Status => {}
         });
-        if !(go || reload || cancel || shown.close) {
+        if !(go || reload || other || cancel || shown.close) {
             return;
         }
         let Some(mut c) = self.rec.confirm.take() else { return };
+        if let Some((_, params)) = c.other.take().filter(|_| other) {
+            (c.run.1, go) = (params, true);
+        }
         let save_first = c.run.0 == super::outjob_doc::SAVE_FIRST;
         if go && save_first {
             self.oj_save_then();
@@ -574,7 +617,10 @@ fn ago(t: u64) -> String {
         s if s < 90 => "a minute ago".into(),
         s if s < 90 * 60 => format!("{} minutes ago", s / 60),
         s if s < 36 * 3600 => format!("{} hours ago", s / 3600),
-        s => format!("{} days ago", s / 86400),
+        s => match s / 86400 {
+            1 => "1 day ago".into(),
+            d => format!("{d} days ago"),
+        },
     }
 }
 
@@ -630,6 +676,46 @@ mod tests {
         assert_eq!(s.asking(), Some("The Altium Files Have Changed"));
         let run = s.rec.confirm.as_ref().map(|c| c.run.clone());
         assert_eq!(run, Some(("export.altium", serde_json::json!({"dir": "out", "new_files": true}))));
+    }
+
+    /// With the originals gone and the project's copy of them damaged, the refused export still
+    /// ends with a way out on screen. The save that first made the copies said so.
+    #[test]
+    fn an_export_from_a_damaged_copy_offers_new_files() {
+        let dir = std::env::temp_dir().join(format!("cc-damaged-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.session.run_script(&serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap()).unwrap();
+        s.engine_now("export.altium", serde_json::json!({"dir": dir.join("altium"), "new_files": true})).unwrap();
+        let prj = std::fs::read_dir(dir.join("altium")).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "PrjPcb")).unwrap();
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.session.altium_originals = Some(dir.join("store"));
+        s.engine_now("project.import_altium", serde_json::json!({"path": prj})).unwrap();
+        s.engine_now("project.save", serde_json::json!({"path": dir.join("cc/L.ccprj")})).unwrap();
+        assert!(s.notice.starts_with("Copies of the original Altium files are now kept in altium-originals ("), "{}", s.notice);
+        std::fs::remove_dir_all(dir.join("altium")).unwrap();
+        for f in std::fs::read_dir(dir.join("cc/altium-originals")).unwrap().flatten() {
+            std::fs::write(f.path(), b"damaged").unwrap();
+        }
+        s.session.altium_originals = Some(dir.join("elsewhere"));
+        s.engine_now("export.altium", serde_json::json!({"dir": dir.join("out"), "from_copy": true}));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(s.asking(), Some("The Altium Copies Cannot Be Used"));
+        let asked = s.rec.confirm.as_ref().map(|c| (c.run.clone(), c.other.is_some()));
+        assert_eq!(asked, Some((("export.altium", serde_json::json!({"dir": dir.join("out"), "new_files": true})), false)));
+        let text = &s.rec.confirm.as_ref().unwrap().text;
+        assert!(text.contains("is damaged") && !text.contains("(io:"), "{text}");
+        assert!(s.messages.items.iter().any(|m| m.text.contains("(io:")), "Messages has all of it");
+    }
+
+    /// With the originals gone and no copy of them, the refused export says how to find them.
+    #[test]
+    fn an_export_without_originals_or_copies_offers_new_files() {
+        use coppercraft_engine::altium_kept::{NEW_FILES, NOT_THERE};
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.ask_new_altium_files(&format!("nothing was written: gone. {NOT_THERE} with project.find_altium, or pass {NEW_FILES}"), serde_json::json!({"dir": "out"}));
+        assert_eq!(s.asking(), Some("The Altium Files Were Not Found"));
+        assert_eq!(s.rec.confirm.as_ref().map(|c| c.run.clone()), Some(("export.altium", serde_json::json!({"dir": "out", "new_files": true}))));
     }
 
     /// Write New Files says in Messages what the import could not hold, which the new files have wrong too.
@@ -1070,7 +1156,9 @@ mod tests {
         assert!(s.job_running());
         finish(&ctx, &mut s, false);
         assert!(s.session.dirty && !s.rec.may_close);
-        assert_eq!(s.notice, "Save failed: see Messages");
+        // The reason itself, where it fits on the line (the words are the system's own on Windows).
+        let why = s.notice.strip_prefix("Save failed: ").expect("it says the save failed");
+        assert!(why == "see Messages" || s.messages.last().is_some_and(|m| m.to_string().contains(why)), "{why}");
         assert_eq!(s.rec.problem, s.messages.last().cloned(), "the question says why");
         assert!(s.rec.problem.is_some() && s.rec.closing.is_some());
         assert!(s.session.project.sheets.iter().any(|x| x.name == "First"));
@@ -1178,8 +1266,8 @@ mod tests {
         shell.session.dirty = false;
         assert!(shell.needs_save(&super::After::Window));
 
-        assert!(!shell.save_all_now(), "a part with no pins cannot be saved");
-        assert!(shell.messages.last().unwrap().contains("part.pin.add"), "{:?}", shell.messages.last());
+        assert!(!shell.save_all_now(), "a part with nothing in it cannot be saved");
+        assert!(shell.messages.last().unwrap().contains("NEW-1 has nothing in it yet: draw a symbol, add pins or choose a footprint first"), "{:?}", shell.messages.last());
         assert!(shell.needs_save(&super::After::Window));
 
         shell.session.run("part.pin.add", json!({"part": "NEW-1", "at": [0, 0], "name": "A"})).unwrap();
@@ -1267,5 +1355,15 @@ mod tests {
                 assert!(commands.contains(&ViewportCommand::Close));
             }
         }
+    }
+
+    #[test]
+    fn ago_uses_singular_for_one_day_and_plural_for_many() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        assert_eq!(super::ago(now - 40 * 3600), "1 day ago");
+        assert_eq!(super::ago(now - 72 * 3600), "3 days ago");
     }
 }

@@ -18,8 +18,6 @@ const TOP: u32 = 100;
 fn told(c: &Case) -> Vec<Group> {
     let to = temp_dir("told");
     let s = save_into(&c.p, &c.from, &c.read, &to.join("out")).unwrap();
-    std::fs::remove_dir_all(to).unwrap();
-    std::fs::remove_dir_all(&c.dir).unwrap();
     grouped(&s.unwritten)
 }
 

@@ -31,10 +31,20 @@ pub fn take_log() -> Vec<String> {
     LOG.with(|l| std::mem::take(&mut *l.borrow_mut()))
 }
 
-/// A new empty folder for one automated answer.
+/// A new empty folder for one automated answer. A headless run keeps it: the file saved there is
+/// what the run was for. A test's folders go when its thread ends.
 fn scratch() -> PathBuf {
     static N: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!("coppercraft-auto-{}", std::process::id())).join(N.fetch_add(1, Ordering::Relaxed).to_string());
+    #[cfg(not(test))]
+    let parent = std::env::temp_dir().join(format!("coppercraft-auto-{}", std::process::id()));
+    #[cfg(test)]
+    let parent = {
+        thread_local! {
+            static DIR: tempfile::TempDir = tempfile::Builder::new().prefix("coppercraft-auto-").tempdir().unwrap();
+        }
+        DIR.with(|d| d.path().to_path_buf())
+    };
+    let dir = parent.join(N.fetch_add(1, Ordering::Relaxed).to_string());
     let _ = std::fs::create_dir_all(&dir);
     dir
 }
@@ -115,7 +125,12 @@ impl FileDialog {
     }
 
     pub fn pick_folders(self) -> Option<Vec<PathBuf>> {
-        self.pick_folder().map(|d| vec![d])
+        if automated() {
+            let dir = scratch();
+            note(format!("folders: {} -> {}", self.what(), dir.display()));
+            return Some(vec![dir]);
+        }
+        self.inner.pick_folders()
     }
 
     pub fn save_file(self) -> Option<PathBuf> {

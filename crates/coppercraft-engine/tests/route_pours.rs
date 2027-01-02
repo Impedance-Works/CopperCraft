@@ -212,11 +212,12 @@ fn a_pour_next_to_an_out_of_date_one_does_not_count() {
 #[test]
 fn a_pour_the_refill_puts_out_of_date_is_named() {
     let mut s = session();
-    let add = |s: &mut Session, x: [&str; 2]| {
+    // The one the route cuts fills first.
+    let add = |s: &mut Session, x: [&str; 2], order: u32| {
         let points = [[x[0], "12mm"], [x[1], "12mm"], [x[1], "16mm"], [x[0], "16mm"]];
-        s.run("pcb.pour.add", json!({"net": "B", "layer": "top", "points": points, "settings": {"remove_islands": false}})).unwrap()["id"].clone()
+        s.run("pcb.pour.add", json!({"net": "B", "layer": "top", "order": order, "points": points, "settings": {"remove_islands": false}})).unwrap()["id"].clone()
     };
-    let ids = [add(&mut s, ["18mm", "24mm"]), add(&mut s, ["8mm", "20mm"])];
+    let ids = [add(&mut s, ["18mm", "24mm"], 1), add(&mut s, ["8mm", "20mm"], 0)];
     s.run("pcb.pour.repour", json!({"board": 0})).unwrap();
     s.refill_pours = true;
     let r = s.run("pcb.route", json!({"from": "R1.1", "to": "R2.1", "through": [["10mm", "14mm"], ["10mm", "8mm"]]})).unwrap();

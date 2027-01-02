@@ -294,7 +294,7 @@ pub(super) fn hold(ui: &Ui, response: &Response) -> (bool, bool) {
 }
 
 /// The one name of a command that the sheet and the board each have an id for.
-fn same(command: &str) -> &str {
+pub(super) fn same(command: &str) -> &str {
     match command {
         "sch.move.move" => "edit.move.move",
         "sch.move.drag" => "edit.move.drag",
@@ -340,14 +340,12 @@ impl Shell {
                 .collect();
             let saved_id = id.with(("primary_tool", &group.label));
             let saved = ui.data(|d| d.get_temp::<String>(saved_id));
-            // The tool in use, else the one last used of this group, else its first.
+            // The tool in use, which lights the group however it was started.
             let on = |started: bool| entries.iter().position(|e| e.on && (!started || same(e.command) == self.bar.started));
             let used = on(true).or_else(|| on(false));
-            let shown = used.or_else(|| entries.iter().position(|e| saved.as_deref() == Some(e.command))).unwrap_or(0);
+            // The button itself shows only what its own list picked, else its first tool.
+            let shown = entries.iter().position(|e| saved.as_deref() == Some(e.command)).unwrap_or(0);
             let Some(e) = entries.get(shown) else { continue };
-            if used.is_some() && saved.as_deref() != Some(e.command) {
-                ui.data_mut(|d| d.insert_temp(saved_id, e.command.to_string()));
-            }
             let list = (entries.len() > 1).then_some(group.label.as_str());
             cells.push(Cell { list, on: used.is_some(), able: e.why.is_none(), built: e.built, ..Cell::new(Face::Icon(e.node.attr("icon").unwrap_or("box")), &e.node.label, e.tip()) });
             groups.push((saved_id, shown, entries));
@@ -489,6 +487,103 @@ mod tests {
         r.click(at.center());
         r.frame(vec![]);
         std::mem::take(r.s.bar.asked.as_mut().unwrap())
+    }
+
+    fn ones(command: &str) -> Vec<String> {
+        vec![command.to_string()]
+    }
+
+    /// A button or corner on the active bar, whose label may also be text in a panel.
+    fn on_bar(r: &Rig, label: &str) -> Rect {
+        r.said.iter().find(|(said, at)| said == label && (at.height() - CELL.y).abs() < 1.0 && at.width() <= CELL.x + 1.0).unwrap_or_else(|| panic!("{label} is not on the bar")).1
+    }
+
+    /// What a click on the bar button or corner with `label` asks for.
+    fn asked_bar(r: &mut Rig, label: &str) -> Vec<String> {
+        let at = on_bar(r, label);
+        asked(r, at)
+    }
+
+    #[test]
+    fn a_menu_tool_leaves_the_wire_button_while_the_list_changes_it_and_escape_keeps_it() {
+        use crate::shell::tools::Tool;
+        let mut r = Rig::new(DocKind::Schematic);
+        r.ctx.enable_accesskit();
+        r.frame(vec![]);
+        r.s.bar.asked = Some(vec![]);
+        assert_eq!(asked_bar(&mut r, "Wire"), ones("sch.place.wire"));
+        r.s.dispatch("sch.place.manual_junction");
+        assert_eq!(r.s.tool, Tool::Junction);
+        r.frame(vec![]);
+        assert_eq!(asked_bar(&mut r, "Wire"), ones("sch.place.wire"), "a menu tool leaves the button on Wire");
+        r.press(egui::Key::Escape);
+        assert_eq!(r.s.tool, Tool::Select);
+        r.frame(vec![]);
+        assert_eq!(asked_bar(&mut r, "Wire"), ones("sch.place.wire"), "after Escape the button still starts Wire");
+        let corner = on_bar(&r, "Wire tools");
+        assert!(asked(&mut r, corner).is_empty());
+        let row = find(&r, "Bus", corner.bottom());
+        assert_eq!(asked(&mut r, row), ones("sch.place.bus"));
+        r.frame(vec![]);
+        assert_eq!(asked_bar(&mut r, "Bus"), ones("sch.place.bus"), "a tool from the list changes the button");
+        r.s.dispatch("sch.place.manual_junction");
+        r.frame(vec![]);
+        assert_eq!(asked_bar(&mut r, "Bus"), ones("sch.place.bus"), "a menu tool leaves the picked button alone");
+        r.press(egui::Key::Escape);
+        r.frame(vec![]);
+        assert_eq!(asked_bar(&mut r, "Bus"), ones("sch.place.bus"), "after Escape the picked button stays");
+    }
+
+    #[test]
+    fn every_group_button_keeps_its_tool_when_a_menu_starts_another_and_changes_only_from_its_list() {
+        use serde_json::json;
+        for kind in [DocKind::Schematic, DocKind::Pcb] {
+            let mut r = Rig::new(kind);
+            r.ctx.enable_accesskit();
+            let selection: Vec<Sel> = if kind == DocKind::Pcb {
+                for x in [20, 50] {
+                    r.s.session.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[format!("{x}mm"), "20mm".to_string()], [format!("{}mm", x + 10), "20mm".to_string()]], "width": "0.25mm"})).unwrap();
+                }
+                r.s.session.project.boards[0].items.iter().rev().take(2).map(|i| Sel::Board { board: 0, id: i.id.0 }).collect()
+            } else {
+                r.s.session.project.sheets[0].items.iter().filter(|i| matches!(i.kind, coppercraft_model::sch::Kind::Component(_))).take(2).map(|i| Sel::Sheet { sheet: 0, id: i.id.0 }).collect()
+            };
+            let groups: Vec<outline::Node> = r.s.bar().1.iter().filter(|g| !g.separator && g.children.iter().filter(|n| !n.separator).count() > 1).cloned().collect();
+            r.s.bar.asked = Some(vec![]);
+            for group in &groups {
+                let nodes: Vec<&outline::Node> = group.children.iter().filter(|n| !n.separator).collect();
+                let first = nodes[0];
+                let first_cmd = first.command.clone().unwrap_or_default();
+                let alt = nodes.iter().skip(1).find(|n| n.command.as_deref().is_some_and(soon::is_built)).or(nodes.get(1));
+                r.s.session.selection = selection.clone();
+                r.frame(vec![]);
+                assert_eq!(asked_bar(&mut r, &first.label), ones(&first_cmd), "{} starts at {}", group.label, first.label);
+                let Some(alt) = alt else { continue };
+                let alt_cmd = alt.command.clone().unwrap_or_default();
+                r.s.dispatch(&alt_cmd);
+                r.s.session.selection = selection.clone();
+                r.frame(vec![]);
+                assert_eq!(asked_bar(&mut r, &first.label), ones(&first_cmd), "{} after menu {alt_cmd}", group.label);
+                r.press(egui::Key::Escape);
+                r.s.session.selection = selection.clone();
+                r.frame(vec![]);
+                assert_eq!(asked_bar(&mut r, &first.label), ones(&first_cmd), "{} after Esc from {alt_cmd}", group.label);
+                if !soon::is_built(&alt_cmd) {
+                    continue;
+                }
+                let corner = on_bar(&r, &format!("{} tools", group.label));
+                assert!(asked(&mut r, corner).is_empty(), "{} corner", group.label);
+                let row = find(&r, &alt.label, corner.bottom());
+                assert_eq!(asked(&mut r, row), ones(&alt_cmd), "{} picks {}", group.label, alt.label);
+                r.s.session.selection = selection.clone();
+                r.frame(vec![]);
+                assert_eq!(asked_bar(&mut r, &alt.label), ones(&alt_cmd), "{} shows {}", group.label, alt.label);
+                r.press(egui::Key::Escape);
+                r.s.session.selection = selection.clone();
+                r.frame(vec![]);
+                assert_eq!(asked_bar(&mut r, &alt.label), ones(&alt_cmd), "{} after Esc keeps {}", group.label, alt.label);
+            }
+        }
     }
 
     #[test]

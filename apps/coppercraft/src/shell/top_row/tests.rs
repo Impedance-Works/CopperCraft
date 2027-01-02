@@ -73,6 +73,7 @@ struct Rig {
     /// Where the rest of the window starts.
     below: f32,
     text: Vec<(String, Rect)>,
+    paths: Vec<Rect>,
 }
 
 impl Rig {
@@ -87,7 +88,7 @@ impl Rig {
         shell.rebuild_docs();
         shell.home.active = false;
         shell.active = shell.docs.iter().position(|d| d.kind == DocKind::Schematic).unwrap();
-        let mut rig = Self { ctx, shell, asked: vec![], sent: vec![], below: 0.0, text: vec![] };
+        let mut rig = Self { ctx, shell, asked: vec![], sent: vec![], below: 0.0, text: vec![], paths: vec![] };
         (0..3).for_each(|_| rig.pass(vec![]));
         rig
     }
@@ -99,6 +100,16 @@ impl Rig {
             panel(ui, "doc_tabs", |ui| asked.extend(shell.top_row_contents(ui)));
             *below = ui.available_rect_before_wrap().top();
         });
+        self.paths = out.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Path(p) if !p.points.is_empty() => {
+                let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+                for q in &p.points {
+                    (x0, y0, x1, y1) = (x0.min(q.x), y0.min(q.y), x1.max(q.x), y1.max(q.y));
+                }
+                Some(Rect::from_min_max(pos2(x0, y0), pos2(x1, y1)))
+            }
+            _ => None,
+        }).collect();
         out.textures_delta.clear();
         self.text = fake::text(&out.shapes);
         assert!(!out.platform_output.commands.iter().any(|c| matches!(c, OutputCommand::CopyText(_))));
@@ -213,4 +224,51 @@ fn the_front_tab_is_scrolled_into_view_when_the_tabs_do_not_fit() {
     assert!(at.tabs.contains_rect(shown.1), "{:?} not in {:?}", shown.1, at.tabs);
     // The buttons on the right are still reached.
     assert_eq!(rig.click(at.preferences.unwrap().center()), ["app.preferences"]);
+}
+
+#[test]
+fn no_arrows_with_two_tabs() {
+    let mut rig = Rig::new();
+    rig.pass(vec![]);
+    let at = rig.at();
+    assert!(rig.paths.iter().all(|r| !at.tabs.intersects(*r)), "two tabs fit without scroll arrows");
+    assert_eq!(hidden_sides(at.tabs.width(), at.tabs.width(), 0.0), (false, false));
+}
+
+#[test]
+fn the_arrows_scroll_the_tabs_one_at_a_time() {
+    let mut rig = Rig::new();
+    for n in 0..20 {
+        rig.shell.engine_now("sch.sheet.add", json!({"name": format!("Sheet number {n}")})).unwrap();
+    }
+    rig.shell.rebuild_docs();
+    rig.shell.active = 0;
+    (0..20).for_each(|_| rig.pass(vec![]));
+    let at = rig.at();
+    assert!(rig.paths.iter().any(|r| at.tabs.intersects(*r)), "an arrow for the tabs hidden to the right");
+    let first = rig.shell.docs[0].name.clone();
+    let before = rig.text.iter().find(|t| t.0 == first).expect("the first tab").1;
+    let right = pos2(at.tabs.right() - ARROW / 2.0 - 2.0, at.tabs.center().y);
+    rig.click(right);
+    for _ in 0..10 {
+        rig.pass(vec![]);
+    }
+    let after = rig.text.iter().find(|t| t.0 == first).expect("the first tab").1;
+    assert!(after.left() < before.left(), "the arrow brought the next tab into view: {:?} -> {:?}", before, after);
+}
+
+#[test]
+fn the_active_tab_lies_in_view_with_twenty_tabs() {
+    let mut rig = Rig::new();
+    for n in 0..20 {
+        rig.shell.engine_now("sch.sheet.add", json!({"name": format!("Many {n}")})).unwrap();
+    }
+    rig.shell.rebuild_docs();
+    let last = rig.shell.docs.len() - 1;
+    rig.shell.active = last;
+    (0..10).for_each(|_| rig.pass(vec![]));
+    let at = rig.at();
+    let name = rig.shell.docs[last].name.clone();
+    let shown = rig.text.iter().find(|t| t.0 == name).expect("its tab");
+    assert!(at.tabs.contains_rect(shown.1), "{:?} not in {:?}", shown.1, at.tabs);
 }

@@ -3,6 +3,7 @@
 
 use super::shape::Frame;
 pub use super::redraw::{Redraw, Redrawn, redraw};
+pub use super::slide::{along, along_track, host_lines, point_along, run_ends, side_of, slid};
 use super::{Corners, Path, PatternOptions, Piece, Seg, Style, TuneOptions, Tuned, off_line, straight};
 use crate::index::Index;
 use coppercraft_drc::world::{Shape, distance};

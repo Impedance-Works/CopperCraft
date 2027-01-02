@@ -165,7 +165,13 @@ fn waivable() -> Vec<(&'static str, Fixture)> {
         ("floating_directive", |s| set(s, (2000 * MIL, 4000 * MIL), json!({"Width": "10mil"}))),
         ("net_parameter_no_name", |s| {
             let p = pin_wire(s);
-            set(s, (p.0 - 1000 * MIL, p.1), json!({"": "5"}));
+            // The command refuses an empty name; a file can still hold one.
+            set(s, (p.0 - 1000 * MIL, p.1), json!({"Width": "5"}));
+            for item in &mut s.project.sheets[0].items {
+                if let sch::Kind::ParameterSet(x) = &mut item.kind {
+                    x.params[0].name = String::new();
+                }
+            }
         }),
         ("net_parameter_no_value", |s| {
             let p = pin_wire(s);
@@ -711,6 +717,54 @@ fn a_wire_over_the_pins_of_a_bigger_part_is_named() {
         s.run("sch.wire.vertex", json!({"sheet": 0, "id": wire, "index": i, "split": true, "to": [end.0, end.1]})).unwrap();
     }
     assert!(violations(&mut s, "wire_over_pin").is_empty(), "the wire has a corner on every pin");
+}
+
+/// A junction or power port on a crossed pin shows the connection is meant, so only pins without
+/// one warn. A junction a grid step away is not on the pin and does not settle it.
+#[test]
+fn a_junction_or_power_port_on_a_crossed_pin_settles_the_warning() {
+    let mut s = top();
+    header(&mut s, 0);
+    assert_eq!(violations(&mut s, "wire_over_pin").len(), 1, "a wire over a pin alone still warns");
+
+    let mut s = top();
+    let ends = header(&mut s, 0);
+    for &(x, y) in &ends[..3] {
+        s.run("sch.place.manual_junction", json!({"sheet": 0, "at": [x, y]})).unwrap();
+    }
+    assert!(violations(&mut s, "wire_over_pin").is_empty(), "{:?}", kinds(&mut s));
+    let nets = coppercraft_connect::netlist(&s.project);
+    for n in ["1", "2", "3"] {
+        assert_eq!(nets.net_of("J1", n), Some("VBUS"), "J1.{n} is on the wire's net through its junction");
+    }
+
+    let mut s = top();
+    let ends = header(&mut s, 0);
+    for &(x, y) in &ends[..3] {
+        s.run("sch.place.power_port", json!({"sheet": 0, "at": [x, y], "net": "VBUS"})).unwrap();
+    }
+    assert!(violations(&mut s, "wire_over_pin").is_empty(), "{:?}", kinds(&mut s));
+    let nets = coppercraft_connect::netlist(&s.project);
+    for n in ["1", "2", "3"] {
+        assert_eq!(nets.net_of("J1", n), Some("VBUS"), "J1.{n} is on the wire's net through its power port");
+    }
+
+    let mut s = top();
+    let ends = header(&mut s, 0);
+    for &(x, y) in &ends[..3] {
+        s.run("sch.place.manual_junction", json!({"sheet": 0, "at": [x + 100 * MIL, y]})).unwrap();
+    }
+    let v = violations(&mut s, "wire_over_pin");
+    assert_eq!(v.len(), 1, "a junction one grid step away is not on the pin: {:?}", kinds(&mut s));
+    assert!(v[0]["message"].as_str().unwrap().contains("J1.1, J1.2, J1.3"), "{}", v[0]);
+
+    let mut s = top();
+    let ends = header(&mut s, 0);
+    s.run("sch.place.manual_junction", json!({"sheet": 0, "at": [ends[0].0, ends[0].1]})).unwrap();
+    let v = violations(&mut s, "wire_over_pin");
+    assert_eq!(v.len(), 1, "{:?}", kinds(&mut s));
+    let message = v[0]["message"].as_str().unwrap();
+    assert!(message.contains("J1.2, J1.3") && !message.contains("J1.1"), "{message}");
 }
 
 /// A No ERC marker on one crossed pin waives that pin only: the others are still reported (#825).

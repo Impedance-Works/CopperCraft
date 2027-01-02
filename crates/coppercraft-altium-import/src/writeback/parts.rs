@@ -1,8 +1,9 @@
-//! Parts deleted here, or given another footprint, in the Altium file they came from.
+//! Parts deleted here, given another footprint, or with parameters changed, in the Altium file they came from.
 
-use super::{copper::Known, part_texts::shows, set_bool};
-use coppercraft_altium::pcb::{Data, PcbDoc, Primitive};
-use coppercraft_model::pcb::{Board, Component, Item, Kind};
+use super::{Report, copper::Known, part_texts::shows, set_bool};
+use coppercraft_altium::pcb::{Data, PcbDoc, Primitive, PropRecord, Records};
+use coppercraft_model::Param;
+use coppercraft_model::pcb::{Board, Component, Item, Kind, COMPONENT_HEIGHT, COMPONENT_KIND};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Every stream of things a component can own.
@@ -125,3 +126,149 @@ pub(super) fn renumber(doc: &mut PcbDoc, gone: &BTreeSet<usize>) {
         }, {});
     }
 }
+
+/// The parameters of `c` that belong in PrimitiveParameters: its own, except those its record and
+/// texts hold and CopperCraft's internal ones.
+pub(super) fn stored_params(c: &Component) -> Vec<&Param> {
+    let base = ["Comment", "Description", COMPONENT_KIND, COMPONENT_HEIGHT];
+    c.params.iter().filter(|p| !p.name.is_empty() && !p.name.starts_with('_') && !base.iter().any(|n| p.name.eq_ignore_ascii_case(n))).collect()
+}
+
+/// The record of one parameter in PrimitiveParameters.
+fn stored_record(p: &Param) -> PropRecord {
+    PropRecord::from_pairs(&[("NAME", p.name.as_str()), ("VALUE", p.value.as_str()), ("ISIMPORTED", "TRUE")])
+}
+
+/// A list of parameters for part `k`, which has unique id `uid`.
+fn list_records(k: usize, uid: &str, ps: &[&Param]) -> Vec<PropRecord> {
+    let id = format!("Component#{k}");
+    let count = ps.len().to_string();
+    let mut out = vec![PropRecord::from_pairs(&[("PRIMITIVEID", uid), ("ID", id.as_str()), ("VARIANTGUID", ""), ("COUNT", count.as_str())])];
+    out.extend(ps.iter().map(|p| stored_record(p)));
+    out
+}
+
+/// How many records of PrimitiveParameters a write changed, added and deleted.
+#[derive(Default)]
+struct Counts {
+    changed: usize,
+    added: usize,
+    deleted: usize,
+}
+
+/// Bring one list of PrimitiveParameters to `desired`: `prune` removes parameters the part no
+/// longer has, else entries it does not know stay. `None` drops the list, now empty.
+fn sync_list(head: &PropRecord, old: &[PropRecord], desired: &[&Param], prune: bool, counts: &mut Counts) -> Option<(PropRecord, Vec<PropRecord>)> {
+    let mut used = vec![false; desired.len()];
+    let mut kept = Vec::with_capacity(old.len());
+    for r in old {
+        let name = r.get("NAME").unwrap_or_default();
+        match desired.iter().enumerate().position(|(j, p)| !used[j] && p.name.eq_ignore_ascii_case(&name)) {
+            Some(j) => {
+                used[j] = true;
+                let p = desired[j];
+                let mut now = r.clone();
+                let mut changed = false;
+                if now.get("NAME").as_deref() != Some(p.name.as_str()) {
+                    now.set("NAME", &p.name);
+                    changed = true;
+                }
+                if now.get("VALUE").as_deref() != Some(p.value.as_str()) {
+                    now.set("VALUE", &p.value);
+                    changed = true;
+                }
+                if changed {
+                    counts.changed += 1;
+                }
+                kept.push(now);
+            }
+            None if prune => counts.deleted += 1,
+            None => kept.push(r.clone()),
+        }
+    }
+    for (j, p) in desired.iter().enumerate() {
+        if !used[j] {
+            kept.push(stored_record(p));
+            counts.added += 1;
+        }
+    }
+    if kept.is_empty() && prune {
+        counts.deleted += 1;
+        return None;
+    }
+    let mut head = head.clone();
+    let count = kept.len().to_string();
+    if head.get("COUNT").as_deref() != Some(count.as_str()) {
+        head.set("COUNT", &count);
+        counts.changed += 1;
+    }
+    Some((head, kept))
+}
+
+/// Bring the lists of PrimitiveParameters of `parts` (index in the file, component, and whether
+/// parameters the part no longer has are removed) to match their parameters. Other lists, and
+/// other bytes of the stream, stay as they were. Writes nothing when nothing changed.
+pub(super) fn sync_parameters(doc: &mut PcbDoc, parts: &[(usize, &Component, bool)], report: &mut Report) {
+    if parts.is_empty() {
+        return;
+    }
+    let want: BTreeMap<usize, (Vec<&Param>, bool)> = parts.iter().map(|&(k, c, prune)| (k, (stored_params(c), prune))).collect();
+    let comps: Vec<PropRecord> = doc.components().to_vec();
+    let ids: Vec<Option<String>> = comps.iter().map(|c| c.get("UNIQUEID").or_else(|| c.get("SOURCEUNIQUEID"))).collect();
+    let existing = match doc.streams.get("PrimitiveParameters") {
+        Some(Data::Props(r)) => Some(r.items.clone()),
+        _ => None,
+    };
+    let (mut counts, mut seen) = (Counts::default(), BTreeSet::new());
+    let mut out = Vec::new();
+    if let Some(old) = existing {
+        let mut at = 0;
+        while at < old.len() {
+            let head = &old[at];
+            let n = head.get_i64("COUNT").unwrap_or(0).max(0) as usize;
+            let end = (at + 1 + n).min(old.len());
+            let k = crate::pcb::primitive_part(head, &comps);
+            if let Some(k) = k.filter(|k| want.contains_key(k) && seen.insert(*k)) {
+                let (desired, prune) = &want[&k];
+                if let Some((h, ps)) = sync_list(head, &old[at + 1..end], desired, *prune, &mut counts) {
+                    out.push(h);
+                    out.extend(ps);
+                }
+            } else {
+                out.extend(old[at..end].iter().cloned());
+            }
+            at = end.max(at + 1);
+        }
+    }
+    for (&k, (desired, _)) in &want {
+        if seen.contains(&k) || desired.is_empty() {
+            continue;
+        }
+        let Some(uid) = ids.get(k).and_then(|u| u.as_deref()) else { continue };
+        let recs = list_records(k, uid, desired);
+        counts.added += recs.len();
+        out.extend(recs);
+    }
+    if counts.changed + counts.added + counts.deleted == 0 {
+        return;
+    }
+    match doc.streams.get_mut("PrimitiveParameters") {
+        Some(Data::Props(r)) => {
+            if r.items == out {
+                return;
+            }
+            r.items = out;
+        }
+        _ => doc.put_stream("PrimitiveParameters", Data::Props(Records { items: out, ..Default::default() })),
+    }
+    if counts.changed > 0 {
+        *report.changed.entry("PrimitiveParameters".into()).or_default() += counts.changed;
+    }
+    if counts.added > 0 {
+        *report.added.entry("PrimitiveParameters".into()).or_default() += counts.added;
+    }
+    if counts.deleted > 0 {
+        *report.deleted.entry("PrimitiveParameters".into()).or_default() += counts.deleted;
+    }
+}
+

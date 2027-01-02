@@ -26,7 +26,7 @@ fn home(s: &Session, id: &str) -> Result<Option<(String, PathBuf)>> {
     let file = s.part_files.get(&id).cloned().or_else(|| s.pinned.get(&id).map(|(_, f)| f.clone())).or_else(|| s.project_parts.contains(&id).then(|| s.project_lib_path()).flatten());
     match file {
         // The project's own record of a built-in part it uses is that built-in part.
-        Some(f) if read(&f)?.parts.iter().any(|p| p.id == id && (s.pinned.contains_key(&id) || !coppercraft_parts::starter().contains(p))) => Ok(Some((id, f))),
+        Some(f) if read(&f)?.parts.iter().any(|p| p.id == id && (s.pinned.contains_key(&id) || !coppercraft_parts::is_builtin(p))) => Ok(Some((id, f))),
         _ if open.is_some() => Ok(None),
         _ if s.project_parts.contains(&id) => Err(Error::Refused("save the project first (project.save {\"path\": \"design.ccprj\"}); its parts are kept in <project>.cclib beside it".into())),
         _ => Err(Error::Refused(format!("{id} is built in and cannot change; part.copy makes a copy that can"))),
@@ -43,9 +43,7 @@ fn forget(s: &mut Session, id: &str) {
 }
 
 fn check_free(s: &Session, id: &str) -> Result<()> {
-    if id.is_empty() || id.contains(['/', '\\', '"']) || is_footprint(id) {
-        return Err(Error::Refused("give the part a name without slashes or quotes (or a `footprint:` in front), such as \"MY-SENSOR\"".into()));
-    }
+    super::part::check_id(id)?;
     if s.library.get(id).is_some() || s.editing.iter().any(|p| p.id.eq_ignore_ascii_case(id)) {
         return Err(Error::Refused(format!("a part `{id}` already exists; choose another name")));
     }
@@ -54,13 +52,10 @@ fn check_free(s: &Session, id: &str) -> Result<()> {
 
 /// The designators placed from part `id`, or given its footprint, each once.
 fn placed(s: &Session, id: &str) -> Vec<String> {
-    let mut v: Vec<String> = s.project.sch_components().filter(|(_, c)| c.lib_ref.eq_ignore_ascii_case(id) || choosefp::chosen_id(c).is_some_and(|f| f.eq_ignore_ascii_case(id))).map(|(_, c)| c.designator.clone()).collect();
-    v.sort();
-    v.dedup();
-    v
+    super::libupdate::placed_symbols(s, id)
 }
 
-cmd!(PART_RENAME, "part.rename", "Rename Component", "Rename a part to `to`, in its library and in the editor if it is open. The components placed from it on the schematic follow (`placed`), so they stay linked. Edits not saved yet stay unsaved. The library file is written at once, so undo does not rename it back: rename it again. Built-in parts cannot be renamed; copy one with part.copy.", edits: true,
+cmd!(PART_RENAME, "part.rename", "Rename Component", "Rename a part to `to` (its own name is allowed), in its library and in the editor if it is open. The components placed from it on the schematic follow (`placed`), so they stay linked. Edits not saved yet stay unsaved. The library file is written at once, so undo does not rename it back: rename it again. Built-in parts cannot be renamed; copy one with part.copy.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "to": "RES-0603-HAND"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -73,7 +68,7 @@ cmd!(PART_RENAME, "part.rename", "Rename Component", "Rename a part to `to`, in 
             None => part::open_part(s, a.part.trim())?.id.clone(),
         };
         // Only the case may change on the same name.
-        if to == old || !to.eq_ignore_ascii_case(&old) { check_free(s, &to)? }
+        if to.eq_ignore_ascii_case(&old) { super::part::check_id(&to)? } else { check_free(s, &to)? }
         if let Some((_, path)) = &kept {
             super::libs::pinned_write_destination(s, path)?;
             let mut c = read(path)?;
@@ -124,13 +119,17 @@ cmd!(PART_COPY, "part.copy", "Copy Component", "Open a copy of a part under a ne
             .ok_or_else(|| Error::Refused(format!("no part `{id}` in the library (try library.search)")))?;
         let to = match a.to.as_deref().map(str::trim) {
             Some(to) => { check_free(s, to)?; to.to_string() }
-            None => (1..).map(|n| format!("{}_{n}", from.id)).find(|n| check_free(s, n).is_ok() || n.contains(['/', '\\', '"'])).unwrap_or_default().replace(['/', '\\', '"'], "-"),
+            None => {
+                let base = from.id.replace(['/', '\\', '"'], "-");
+                (1..).map(|n| format!("{base}_{n}")).find(|n| check_free(s, n).is_ok()).unwrap_or_default()
+            }
         };
         if let Some(file) = s.part_files.get(&from.id).cloned().or_else(|| s.pinned.get(&from.id).map(|(_, f)| f.clone())) {
             s.record_part_file(&to, &file);
         }
         let mpn = from.mpn.clone();
-        let copy = Part { id: to, mpn: String::new(), verified: None, checked_against: String::new(), ..from.clone() };
+        let mut copy = Part { id: to, mpn: String::new(), verified: None, checked_against: String::new(), ..from.clone() };
+        copy.rekey();
         let mut out = part::summary(&copy);
         out["copy_of"] = json!(from.id);
         if !mpn.is_empty() {
@@ -177,3 +176,19 @@ cmd!(PART_DELETE, "part.delete", "Remove Component", "Remove a part from its lib
         s.copied_from.remove(&id);
         Ok(json!({"removed": id, "path": kept.map(|k| k.1)}))
     });
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_copy_of_a_part_with_a_slashed_id_gets_a_free_name() {
+        let mut s = crate::session();
+        s.library.parts.push(Part { id: "CAP/ELEC".into(), ..Default::default() });
+        s.run("part.new", json!({"id": "CAP-ELEC_1"})).unwrap();
+        let out = s.run("part.copy", json!({"part": "CAP/ELEC"})).unwrap();
+        assert_eq!(out["part"], "CAP-ELEC_2");
+        assert_eq!(s.editing.iter().filter(|p| p.id == "CAP-ELEC_1").count(), 1);
+        assert_eq!(s.editing.iter().filter(|p| p.id == "CAP-ELEC_2").count(), 1);
+    }
+}

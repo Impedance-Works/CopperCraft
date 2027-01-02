@@ -26,7 +26,7 @@ mod rules_panel;
 mod schprops;
 pub(super) use params::eye;
 pub(super) use project::trust_badge;
-pub(super) use schprops::{fields as sch_fields, justify_pick, waived};
+pub(super) use schprops::{fields_in as sch_fields_in, harness_types, justify_pick, value_text, waived};
 pub(in crate::shell) mod stack;
 pub(in crate::shell) mod stack_draw;
 mod partedit;
@@ -50,10 +50,35 @@ use crate::view;
 use coppercraft_engine::Sel;
 use coppercraft_model::geom::{Coord, Rect as GRect};
 use coppercraft_model::pcb;
-use egui::{Color32, Sense, Ui, pos2, vec2};
+use egui::{Color32, Modifiers, Sense, Ui, pos2, vec2};
 use serde_json::json;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
+
+/// What was worked out last, or why it could not be, with the key it was worked out for.
+type Kept<K, T> = Option<(K, Result<T, String>)>;
+
+/// A table of parts and the notes that go with it.
+type BillAndNotes = (Rc<super::bom_table::Bill>, Vec<String>);
+
+/// A click on row `i` of `n` rows, keyed by `key`: Cmd/Ctrl adds or takes it out, Shift takes the
+/// run from the row picked last without Shift (or Cmd/Ctrl), and a plain click picks it alone.
+pub(in crate::shell) fn pick_rows<K: Ord + Clone>(sel: &mut BTreeSet<K>, anchor: &mut Option<K>, n: usize, key: impl Fn(usize) -> K, i: usize, held: Modifiers) {
+    let k = key(i);
+    let at = |k: &K| (0..n).find(|&j| key(j) == k.clone());
+    if held.shift && let Some(a) = anchor.as_ref().and_then(|a| at(a)) {
+        let (lo, hi) = (a.min(i), a.max(i));
+        *sel = (lo..=hi).map(&key).collect();
+    } else if held.command || held.ctrl {
+        if !sel.remove(&k) {
+            sel.insert(k.clone());
+        }
+        *anchor = Some(k);
+    } else {
+        *sel = [k.clone()].into();
+        *anchor = Some(k);
+    }
+}
 
 /// What Layers and Display shows: object kinds (by [`view::OBJECT_KINDS`]), the ratsnest, and
 /// how layers other than the current one are drawn.
@@ -127,8 +152,8 @@ pub struct State {
     nav_interactive: bool,
     nav: navigator::Panel,
     /// Compiled once per edit: the Navigator's rows for (edit count, view), and Interactive Navigation's net for (edit count, sheet, item).
-    nav_cache: Option<((u64, usize), Result<Rc<navigator::Nav>, String>)>,
-    net_cache: Option<((u64, usize, u64), Result<Rc<navigator::Net>, String>)>,
+    nav_cache: Kept<(u64, usize), Rc<navigator::Nav>>,
+    net_cache: Kept<(u64, usize, u64), Rc<navigator::Net>>,
     /// What picking in the PCB panel or applying a filter does, on a board and on a sheet.
     picks: query::Choices,
     /// What the PCB panel or the PCB Filter lit up on a board, besides the highlighted net.
@@ -168,7 +193,7 @@ pub struct State {
     /// The Pick and Place window is open.
     pnp_open: bool,
     /// Its table, keyed by the edit count, the project and the request that made it.
-    pnp_table: Option<((u64, u64, String), Result<(std::rc::Rc<super::bom_table::Bill>, Vec<String>), String>)>,
+    pnp_table: Kept<(u64, u64, String), BillAndNotes>,
     pnp_drawn: super::bom_table::Table,
     /// Dev hook commands to run after the clicks.
     later: Vec<String>,
@@ -237,10 +262,10 @@ type NamesKey = ((Option<std::path::PathBuf>, Vec<(u64, String)>), coppercraft_m
 impl State {
     /// Drop what was worked out from the project as it was.
     pub(super) fn forget(&mut self) {
-        (self.nav_cache, self.net_cache, self.pnp_table, self.checked, self.lit) = (None, None, None, None, None);
+        (self.nav_cache, self.net_cache, self.pnp_table, self.checked) = (None, None, None, None);
         self.rules = Default::default();
         self.nav.forget();
-        self.pcb = Default::default();
+        self.pcb.forget();
         self.lists.iter_mut().for_each(tables::List::forget);
         self.finds.iter_mut().for_each(|f| f.out = None);
         (self.found, self.sheet_tree) = (None, None);
@@ -249,6 +274,11 @@ impl State {
         self.fp_from.clear();
         self.fp_save = None;
         self.fp_asked.clear();
+    }
+
+    /// Drop what is picked to stand out on a board: another project is open.
+    pub(super) fn forget_view(&mut self) {
+        (self.lit, self.pcb) = Default::default();
     }
 
     /// Drop the Projects panel's folds and marks: another project is open.
@@ -294,6 +324,12 @@ impl State {
         }
         std::borrow::Cow::Owned(b)
     }
+}
+
+/// The part and value of a `value:` dev hook: `value:RES-0603=4k7`.
+fn dev_value(p: &str) -> (&str, &str) {
+    let rest = p.strip_prefix("value:").unwrap_or(p);
+    rest.split_once('=').unwrap_or((rest, ""))
 }
 
 /// One line saying what a panel that is not built yet will do.
@@ -349,7 +385,7 @@ impl Shell {
                 p if p.starts_with("bp:") => self.bp_dev(&p[3..]),
                 p if p.starts_with("sf:") => self.sf_dev(&p[3..]),
                 "drc" => {
-                    if let Some(b) = self.pn_board() {
+                    if let Some(b) = self.board_index() {
                         self.run_drc_then(b, false, |_, _| {});
                     }
                 }
@@ -359,7 +395,7 @@ impl Shell {
                 p if p.starts_with("pick:") => self.pn.lib_pick = Some(p[5..].to_string()),
                 p if p.starts_with("value:") => {
                     // value:RES-0603=4k7, the value that part is placed with.
-                    let (part, v) = p[6..].split_once('=').unwrap_or((p, ""));
+                    let (part, v) = dev_value(p);
                     self.pn.place_value = (part.to_string(), v.to_string());
                 }
                 p if p.starts_with("after:") => self.pn.later.push(p[6..].to_string()),
@@ -392,18 +428,9 @@ impl Shell {
 
     // ---- helpers shared by the panels
 
-    fn pn_board(&self) -> Option<usize> {
-        self.board_index()
-    }
-
-    fn pn_sheet(&self) -> Option<usize> {
-        self.sheet_index()
-    }
-
     /// A typed length: a bare number is in the current units.
     pub(super) fn pn_parse(&self, s: &str) -> Option<Coord> {
-        let s = s.trim();
-        let s = if s.parse::<f64>().is_ok() { format!("{s}{}", if self.units_mm { "mm" } else { "mil" }) } else { s.to_string() };
+        let s = with_unit(s, self.units_mm);
         serde_json::from_value::<coppercraft_engine::commands::Len>(json!(s)).ok().map(|l| l.0)
     }
 
@@ -424,7 +451,7 @@ impl Shell {
 }
 
 /// An editable table cell. Returns the new text when the user commits a change (Enter or
-/// clicking away); while not being edited it always shows the model's value.
+/// clicking away, not Esc); while not being edited it always shows the model's value.
 fn cell(ui: &mut Ui, cells: &mut HashMap<String, String>, key: String, now: &str, width: f32) -> Option<String> {
     let size = vec2(width, ui.spacing().interact_size.y);
     cell_as(ui, cells, key, now, |buf| egui::TextEdit::singleline(buf).min_size(size).desired_width(width))
@@ -438,7 +465,7 @@ fn cell_as(ui: &mut Ui, cells: &mut HashMap<String, String>, key: String, now: &
         r = r.on_hover_text(now);
     }
     if r.lost_focus() {
-        let out = (buf.as_str() != now).then(|| buf.clone());
+        let out = (!super::prop_rows::dropped(ui) && buf.as_str() != now).then(|| buf.clone());
         cells.remove(&key);
         return out;
     }
@@ -491,6 +518,12 @@ pub(in crate::shell) fn grid_param(nm: Coord, mm: bool) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_value_hook_without_an_equals_sign_still_names_the_part() {
+        assert_eq!(super::dev_value("value:RES-0603"), ("RES-0603", ""));
+        assert_eq!(super::dev_value("value:RES-0603=4k7"), ("RES-0603", "4k7"));
+    }
+
+    #[test]
     fn a_grid_is_never_rounded() {
         assert_eq!(super::grid_param(150_000, true), "0.15mm");
         assert_eq!(super::grid_param(635_000, false), "25mil");
@@ -506,5 +539,33 @@ mod tests {
         assert_eq!(super::len_number(2_540_000, true), "2.54");
         assert_eq!(super::with_unit("2.5", true), "2.5mm");
         assert_eq!(super::with_unit(" 100mil", true), "100mil");
+    }
+
+    /// A table cell (parameters, pins, net classes): Enter keeps what was typed, Esc drops it.
+    #[test]
+    fn esc_drops_what_was_typed_in_a_cell() {
+        use egui::{Event, Key, Modifiers};
+        for (key, kept) in [(Key::Enter, Some("10k4".to_string())), (Key::Escape, None)] {
+            let (ctx, mut cells) = (egui::Context::default(), std::collections::HashMap::new());
+            let mut frame = |events: Vec<Event>, focus: bool| {
+                let mut out = None;
+                let input = egui::RawInput { events, focused: true, ..Default::default() };
+                ctx.run_ui(input, |ui| {
+                    let id = egui::Id::new("test-cell");
+                    out = super::cell_as(ui, &mut cells, "k".into(), "10k", |buf| egui::TextEdit::singleline(buf).id(id));
+                    if focus {
+                        ui.memory_mut(|m| m.request_focus(id));
+                    }
+                })
+                .textures_delta
+                .clear();
+                out
+            };
+            frame(vec![], true);
+            frame(vec![], false);
+            frame(vec![Event::Key { key: Key::End, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }, Event::Text("4".into())], false);
+            let press = Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+            assert_eq!(frame(vec![press], false), kept, "{}", key.name());
+        }
     }
 }

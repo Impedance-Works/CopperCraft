@@ -20,6 +20,7 @@ impl Shell {
         let units = part.unit_count();
         let pins: Vec<_> = (1..=units).flat_map(|u| unit_symbol(part, u).pins.iter().enumerate().map(move |(index, pin)| (u, index, pin))).collect();
         let count = pins.len();
+        let undo = self.keys.shortcut_or("edit.undo", self.context(), "Ctrl+Z");
         let shown = Popup { id: "pin_editor", title: "Component Pin Editor", subtitle: "", size: Size::Large }.show(ctx, |ui, area| match area {
             Part::Body => {
                 let ticked = &mut self.pn.pe.ticked.1;
@@ -45,7 +46,7 @@ impl Shell {
                                     set = Some((*u, *index, n.clone(), json!({key: v})));
                                 }
                             }
-                            let now = coppercraft_parts::pin_type_name(pin.electrical);
+                            let now = coppercraft_parts::pintable::type_word(pin.electrical);
                             egui::ComboBox::from_id_salt(("pe_pins_type", u, index)).width(90.0).selected_text(now).show_ui(ui, |ui| {
                                 for t in PIN_TYPES {
                                     if ui.selectable_label(now == t, t).clicked() {
@@ -92,7 +93,7 @@ impl Shell {
                     0 | 1 => String::new(),
                     n => format!(" {n} ticked: a type, Show, length or direction set on one goes to all {n}."),
                 };
-                ui.label(format!("{count} pins. Each change applies at once and undoes with Ctrl+Z.{several}"));
+                ui.label(format!("{count} pins. Each change applies at once and undoes with {undo}.{several}"));
             }
         });
         self.pn.pe.pin_editor = !shown.close && !close;
@@ -176,5 +177,39 @@ mod tests {
             s.dispatch("edit.undo");
         }
         assert_eq!(types(&s), before, "the two ticked pins changed in one step");
+    }
+
+    fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn the_pin_editor_shows_every_pin_type_by_its_own_name() {
+        let ctx = egui::Context::default();
+        let mut s = Shell::new(&ctx, None);
+        s.dispatch("app.new.library.schematic_library");
+        s.dispatch("part.pin_editor.add");
+        let pin = s.pe_active().unwrap().0.symbol.pins[0].number.clone();
+        s.dispatch("part.pin_editor");
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), ..Default::default() };
+        for kind in ["open_collector", "open_emitter", "hiz"] {
+            s.pe_run("part.pin.set", json!({"pin": pin, "type": kind})).unwrap();
+            let part = s.pe_active().unwrap().0;
+            let mut words = vec![];
+            for _ in 0..2 {
+                words.clear();
+                let mut out = ctx.run_ui(input.clone(), |ui| s.pe_pin_editor(ui.ctx(), &part));
+                out.textures_delta.clear();
+                for shape in &out.shapes {
+                    texts(&shape.shape, &mut words);
+                }
+            }
+            assert!(words.iter().any(|w| w == kind), "{kind}: {:?}", words);
+            assert!(!words.iter().any(|w| w == "passive"), "{kind}: {:?}", words);
+        }
     }
 }

@@ -18,8 +18,9 @@ mod joint;
 mod loose;
 mod pair;
 mod run;
+mod via_lead;
 pub(super) use joint::Whole;
-pub(super) use loose::drag_loose;
+pub(super) use loose::{drag_loose, drag_vias};
 pub(super) use pair::{Pairs, bumpy, crests, partner};
 use run::{Cut, Run};
 
@@ -411,7 +412,7 @@ enum Stop {
 
 /// What tells of `it` being in the way (None: the board edge).
 fn in_the_way(b: &pcb::Board, it: Option<&coppercraft_route::ItemRef>) -> String {
-    let what = it.map_or_else(|| "the board edge or a keepout".into(), |r| super::pcb_route::name_of(b, r));
+    let what = it.map_or_else(|| "the board edge or a keepout".into(), |r| super::pcb_route::message_name_of(b, r));
     format!("{what} is in the way, and any farther would be too close to it: move it first, or drag the other way")
 }
 
@@ -456,7 +457,7 @@ fn blocker(b: &pcb::Board, s: &[Slide], plans: &[Plan], room: &mut Option<copper
         let (room, like) = (room.as_ref()?, b.items[s.i].id);
         let narrowed = |half| {
             let (was, now) = copper(false);
-            room.narrowed(like, (&was, &now), &gone, half, rounding)
+            room.narrowed(like, (&was, &now), &gone, half, (0.0, rounding))
         };
         let half = half(own, b.items[s.i].net).and_then(narrowed).map(Some);
         half.or_else(|| room.blocker(like, &was, &now, &gone, (check == Check::Fixed).then_some(&nets[..]))).map(Stop::Item)
@@ -575,7 +576,7 @@ pub(super) fn drag_tracks(s: &mut Session, board: usize, what: Dragging, lands: 
                     None => (*a, *b) = (to[0], to[1]),
                 }
                 // A track that has shrunk to nothing joins nothing.
-                if whole.is_some() && a == b {
+                if a == b {
                     gone.push(items[j].id);
                 }
             }

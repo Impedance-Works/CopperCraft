@@ -2,9 +2,9 @@
 //! arcs and circles, slots, text frames, rooms, converting selected primitives into regions,
 //! board cutouts and polygons, and shelving polygon pours.
 
-use super::board::{LayerArg, layer, net_id};
+use super::board::{LayerArg, layer, net_id, text_width};
 use super::convert::picked;
-use super::{Len, P, board_mut};
+use super::{Len, P, board_mut, board_ref};
 use crate::{Command, Error, Result, Sel, Session, params};
 use coppercraft_model::geom::{Arc, Coord, Point, Polygon, Rect, mm, pt};
 use coppercraft_model::{Id, pcb, rooms};
@@ -18,14 +18,16 @@ pub fn all() -> Vec<&'static Command> {
     ]
 }
 
-fn board_ref(s: &Session, i: usize) -> Result<&pcb::Board> {
-    s.project.boards.get(i).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {i} (the project has {})", s.project.boards.len())))
+/// The first default room name not yet used by a rule on the board.
+fn default_room_name(b: &pcb::Board) -> String {
+    (1u32..).map(|n| format!("Room{n}")).find(|n| b.rules.iter().all(|r| r.name() != n.as_str())).unwrap_or_default()
+
 }
 
 // ---- arcs
 
 /// Put an arc of track (or drawing) on a board; the checks of pcb.place.arc.
-fn put_arc(s: &mut Session, board: usize, layer_arg: Option<LayerArg>, arc: Arc, width: Option<Len>, net: Option<String>) -> Result<Value> {
+pub(super) fn put_arc(s: &mut Session, board: usize, layer_arg: Option<LayerArg>, arc: Arc, width: Option<Len>, net: Option<String>) -> Result<Value> {
     if arc.radius <= 0 {
         return Err(Error::Refused("an arc needs a radius above zero".into()));
     }
@@ -42,6 +44,8 @@ fn put_arc(s: &mut Session, board: usize, layer_arg: Option<LayerArg>, arc: Arc,
     if l == pcb::Layer::MultiLayer || l == pcb::Layer::KeepOut {
         return Err(Error::Refused("an arc goes on one layer: top, bottom, a copper number, top_silk, mechanical1 and so on".into()));
     }
+    coppercraft_route::signal(b, l).map_err(Error::Refused)?;
+    if net.is_some() && !l.is_copper() { return Err(Error::Refused("only copper carries a net: leave `net` out, or put the arc on a copper layer".into())); }
     let net = if l.is_copper() { net_id(b, net) } else { None };
     b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Arc { layer: l, arc, width } }.into());
     let (p, q) = (arc.start_point(), arc.end_point());
@@ -112,9 +116,11 @@ cmd!(FULL_CIRCLE, "pcb.place.arc.full_circle", "Full Circle", "Place a full circ
 
 /// A keepout region around an arc `width` wide, or a ring for a full circle.
 fn keepout_ring(arc: Arc, width: Coord) -> Polygon {
-    let (ro, ri) = (arc.radius + width / 2, (arc.radius - width / 2).max(1));
-    let outer = Arc { radius: ro, ..arc }.flatten(10_000);
-    let inner = Arc { radius: ri, ..arc }.flatten(10_000);
+    const ERR: Coord = 1_000;
+    const GROW: Coord = ERR + 2;
+    let (ro, ri) = (arc.radius + width / 2 + GROW, (arc.radius - width / 2 - GROW).max(1));
+    let outer = Arc { radius: ro, ..arc }.flatten(ERR);
+    let inner = Arc { radius: ri, ..arc }.flatten(ERR);
     if arc.is_circle() {
         let mut o = outer;
         let mut i = inner;
@@ -186,21 +192,12 @@ cmd!(PLACE_SLOT, "pcb.place.slot", "Slot", "Place a routed slot: an elongated ho
             name: "SL".into(), at: a.at.pt(), angle: a.angle.rem_euclid(360.0), layer: pcb::Layer::MultiLayer, shape: pcb::PadShape::Round, size: pt(len + ring, w + ring),
             bottom: None, mid: None, expansion: Default::default(), hole: Some(pcb::Hole { diameter: w, slot: Some(len), plated: a.plated }), net: None,
         });
-        let out = super::board::push(s, a.board, a.net, kind)?;
-        let b = board_mut(s, a.board)?;
-        if let Some(it) = b.items.last_mut().map(|it| &mut **it) && let pcb::Kind::Pad(p) = &mut it.kind {
-            p.net = it.net;
-        }
-        Ok(out)
+        super::board::push(s, a.board, a.net, kind)
     });
 
 // ---- text frame
 
-fn text_width(text: &str, height: Coord) -> Coord {
-    coppercraft_gerber::font::strokes(text, height, false).iter().flat_map(|(p, q)| [p.x, q.x]).max().unwrap_or(0)
-}
-
-cmd!(TEXT_FRAME, "pcb.place.text_frame", "Text Frame", "Place `text` inside the rectangle from `a` to `b`, wrapped at the words so each line fits (one text item per line, top to bottom) and, unless `frame` is false, with a border drawn around it (not on copper). `layer` is any that takes text, top_silk by default. Refused if the text does not fit: make the frame bigger or the text smaller.", edits: true,
+cmd!(TEXT_FRAME, "pcb.place.text_frame", "Text Frame", "Place `text` inside the rectangle from `a` to `b`, wrapped at the words so each line fits (one text item per line, top to bottom) and, unless `frame` is false, with a border drawn around it (not on copper). `layer` is any that takes text, top_silk by default; `margin` must be 0 or more. Refused if the text does not fit: make the frame bigger or the text smaller.", edits: true,
     example: json!({"board": 0, "a": ["2mm", "2mm"], "b": ["32mm", "10mm"], "text": "Rev A. Do not power without the heatsink fitted.", "layer": "top_silk", "height": "1mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -215,6 +212,7 @@ cmd!(TEXT_FRAME, "pcb.place.text_frame", "Text Frame", "Place `text` inside the 
         if height < mm(0.5) {
             return Err(Error::Refused("text under 0.5 mm high will not print legibly (most fabs want 0.8 mm or more)".into()));
         }
+        if margin < 0 { return Err(Error::Refused("the frame `margin` cannot be negative: give 0 or more, e.g. \"0.5mm\"".into())); }
         super::strip_text::check(&s.project, &coppercraft_model::frame::Fields::of_board(&s.project, a.board), &a.text)?;
         let b = board_ref(s, a.board)?;
         let l = layer(b, a.layer.as_ref().unwrap_or(&LayerArg::S("top_silk".into())))?;
@@ -225,11 +223,11 @@ cmd!(TEXT_FRAME, "pcb.place.text_frame", "Text Frame", "Place `text` inside the 
         for para in a.text.lines() {
             let mut cur = String::new();
             for word in para.split_whitespace() {
-                if text_width(word, height) > inner {
+                if text_width(word, &Default::default(), height, height) > inner {
                     return Err(Error::Refused(format!("the word `{word}` is wider than the frame: widen the frame or use a smaller `height`")));
                 }
                 let cand = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
-                if cur.is_empty() || text_width(&cand, height) <= inner {
+                if cur.is_empty() || text_width(&cand, &Default::default(), height, height) <= inner {
                     cur = cand;
                 } else {
                     lines.push(std::mem::replace(&mut cur, word.to_string()));
@@ -248,9 +246,9 @@ cmd!(TEXT_FRAME, "pcb.place.text_frame", "Text Frame", "Place `text` inside the 
         let mut ids = vec![];
         for (k, line) in lines.iter().enumerate() {
             let y = r.max.y - margin - height - k as Coord * pitch;
-            let at = if mirror { pt(r.min.x + margin + text_width(line, height), y) } else { pt(r.min.x + margin, y) };
+            let at = if mirror { pt(r.min.x + margin + text_width(line, &Default::default(), height, height), y) } else { pt(r.min.x + margin, y) };
             let id = s.project.new_id();
-            board_mut(s, a.board)?.items.push(pcb::Item { id, origin: None, net: None, kind: pcb::Kind::Text(pcb::Text { layer: l, at, text: line.clone(), height, stroke, angle: 0.0, mirror, font: Default::default(), text_box: None }) }.into());
+            board_mut(s, a.board)?.items.push(pcb::Item { id, origin: None, net: None, kind: pcb::Kind::Text(pcb::Text { layer: l, at, text: line.clone(), height, width: None, stroke, angle: 0.0, mirror, font: Default::default(), text_box: None }) }.into());
             ids.push(id.0);
         }
         if a.frame.unwrap_or(true) && !l.is_copper() {
@@ -266,26 +264,28 @@ cmd!(TEXT_FRAME, "pcb.place.text_frame", "Text Frame", "Place `text` inside the 
 
 // ---- room
 
-cmd!(PLACE_ROOM, "pcb.place.room", "Room", "Place a placement room: a named area on the top or bottom side, a rectangle from `a` to `b` or a polygon through `points`. `parts` lists the designators the room holds: pcb.drc then reports a `room` violation for each one that is not wholly inside it on that side. The room is stored as a RoomDefinition design rule of that name (see it with rules.list; change its parts later with rules.set `scope1`), and its corners are kept in the rule's 0.0001 mil steps, rounded outward. Without `parts` the room holds the component class of the same name, as in Altium (pcb.component_class.set makes and fills it); until that class exists the room is only drawn and pcb.drc warns that it checks nothing. The room name defaults to Room1, Room2 and so on.", edits: true,
+cmd!(PLACE_ROOM, "pcb.place.room", "Room", "Place a placement room: a named area on the top or bottom side, a rectangle from `a` to `b` or a polygon through `points`. `parts` lists the designators the room holds: pcb.drc then reports a `room` violation for each one that is not wholly inside it on that side. The room is stored as a RoomDefinition design rule of that name (see it with rules.list; change its parts later with rules.set `scope1`), and its corners are kept in the rule's 0.0001 mil steps, rounded outward. Without `parts` the room holds the component class of the same name, as in Altium (pcb.component_class.set makes and fills it); until that class exists the room is only drawn and pcb.drc warns that it checks nothing. The room name cannot be blank and defaults to Room1, Room2 and so on.", edits: true,
     example: json!({"board": 0, "name": "Power", "a": ["2mm", "2mm"], "b": ["20mm", "15mm"], "side": "top", "parts": []}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, name: Option<String>, a: Option<P>, b: Option<P>, #[serde(default)] points: Vec<P>, side: Option<String>, #[serde(default)] parts: Vec<String> }
         let a: A = params("pcb.place.room", v)?;
-        let ring: Vec<Point> = match (a.a, a.b) {
+        let ring = match (a.a, a.b) {
             (Some(p), Some(q)) => Polygon::rect(Rect::new(p.pt(), q.pt())).outline,
             _ => a.points.iter().map(|p| p.pt()).collect(),
         };
-        if ring.len() < 3 || coppercraft_model::geom::ring_area(&ring).abs() < 1.0 {
-            return Err(Error::Refused("a room needs an area: give corners `a` and `b`, or three or more `points`".into()));
-        }
+        let ring = super::areas::clean_ring(ring, "room", "give corners `a` and `b`, or three or more `points`")?;
         let bottom = match a.side.as_deref().map(str::to_ascii_lowercase).as_deref() {
             None | Some("top") => false,
             Some("bottom") => true,
             Some(x) => return Err(Error::Refused(format!("side `{x}` is not top or bottom"))),
         };
         let b = board_mut(s, a.board)?;
-        let name = a.name.unwrap_or_else(|| format!("Room{}", rooms::rooms(b).len() + 1));
+        let name = match a.name {
+            Some(n) if n.trim().is_empty() => return Err(Error::Refused("a room needs a name, such as \"Power\" (or leave `name` out for Room1)".into())),
+            Some(n) => n.trim().to_string(),
+            None => default_room_name(b),
+        };
         // The designators as the board spells them, so the scope reads like the board.
         let mut parts = vec![];
         for d in &a.parts {
@@ -403,14 +403,14 @@ cmd!(CONVERT_CUTOUT, "pcb.tools.convert.create_board_cutout_from_selected_primit
         Ok(json!({"id": id.0}))
     }));
 
-cmd!(CONVERT_POLYGON, "pcb.tools.convert.create_polygon_from_selected_primitives", "Create Polygon From Selected Primitives", "Make a polygon pour from the selected tracks and arcs that form a closed loop on a copper layer (or from one selected fill or region), on the net they share, and fill it. It goes on top of the pour order, as pcb.pour.add does. The originals stay.", edits: true,
+cmd!(CONVERT_POLYGON, "pcb.tools.convert.create_polygon_from_selected_primitives", "Create Polygon From Selected Primitives", "Make a polygon pour from the selected tracks and arcs that form a closed loop on a copper layer (or from one selected fill or region), on the net they share, and fill it. It goes on top of the pour order, as pcb.pour.add does, and is named the next `Polygon N` above those in use. The originals stay.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| convert(s, "pcb.tools.convert.create_polygon_from_selected_primitives", v, |b, id, ring, l, net| {
         if !l.is_copper() {
             return Err(Error::Refused("a polygon pour goes on a copper layer: select objects on top, bottom or an inner copper layer".into()));
         }
-        let count = b.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pour(_))).count() + b.shelved.len();
-        let pour = pcb::Pour { name: format!("Polygon {}", count + 1), layer: l, outline: ring, net, order: 0, remove_islands: true, settings: Default::default(), fill: Default::default(), poured: 0 };
+        let name = super::pour::new_name(b);
+        let pour = pcb::Pour { name, layer: l, outline: ring, net, order: 0, remove_islands: true, settings: Default::default(), fill: Default::default(), poured: 0 };
         b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Pour(pour) }.into());
         coppercraft_pour::place(b, id);
         let set = coppercraft_pour::Settings::from_board(b);
@@ -420,10 +420,6 @@ cmd!(CONVERT_POLYGON, "pcb.tools.convert.create_polygon_from_selected_primitives
 
 // ---- polygon pours
 
-fn pour_item_ids(b: &pcb::Board) -> Vec<Id> {
-    coppercraft_pour::pour_ids(b)
-}
-
 cmd!(REPOUR_MODIFIED, "pcb.tools.polygon_pours.repour_modified", "Repour Modified", "Repour only the polygon pours whose fill no longer matches the copper around them (pcb.drc lists them as stale), leaving the others as they are.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
@@ -431,7 +427,7 @@ cmd!(REPOUR_MODIFIED, "pcb.tools.polygon_pours.repour_modified", "Repour Modifie
         struct A { #[serde(default)] board: usize }
         let a: A = params("pcb.tools.polygon_pours.repour_modified", v)?;
         let b = board_mut(s, a.board)?;
-        let (ids, set) = (pour_item_ids(b), coppercraft_pour::Settings::from_board(b));
+        let (ids, set) = (coppercraft_pour::pour_ids(b), coppercraft_pour::Settings::from_board(b));
         // A refilled pour is new copper for the pours after it, so each is judged when its turn comes.
         let done = coppercraft_pour::repour_changed(b, &ids, &set).map_err(|e| Error::Refused(e.to_string()))?;
         Ok(json!({"repoured": done.iter().map(|i| i.0).collect::<Vec<_>>()}))
@@ -487,7 +483,7 @@ cmd!(SHELVE_ALL, "pcb.tools.polygon_pours.shelve_all_polygons", "Shelve All Poly
         struct A { #[serde(default)] board: usize }
         let a: A = params("pcb.tools.polygon_pours.shelve_all_polygons", v)?;
         let b = board_mut(s, a.board)?;
-        let all: Vec<u64> = pour_item_ids(b).iter().map(|i| i.0).collect();
+        let all: Vec<u64> = coppercraft_pour::pour_ids(b).iter().map(|i| i.0).collect();
         let done = shelve(b, &all);
         s.selection.retain(|x| !matches!(x, Sel::Board { board, id } if *board == a.board && done.contains(id)));
         Ok(json!({"shelved": done}))
@@ -669,6 +665,15 @@ mod tests {
         assert!(s.run("pcb.place.room", json!({"name": "Power", "a": [0, 0], "b": ["1mm", "1mm"]})).is_err());
         s.undo();
         assert_eq!(rooms::rooms(&s.project.boards[0]).len(), 1);
+    }
+
+    #[test]
+    fn a_default_room_name_skips_names_already_taken() {
+        let mut s = board();
+        assert_eq!(s.run("pcb.place.room", json!({"name": "Room2", "a": ["2mm", "2mm"], "b": ["20mm", "15mm"]})).unwrap()["name"], "Room2");
+        assert_eq!(s.run("pcb.place.room", json!({"a": ["2mm", "2mm"], "b": ["20mm", "15mm"]})).unwrap()["name"], "Room1");
+        assert_eq!(s.run("pcb.place.room", json!({"a": ["2mm", "2mm"], "b": ["20mm", "15mm"]})).unwrap()["name"], "Room3");
+        assert_eq!(rooms::rooms(&s.project.boards[0]).len(), 3);
     }
 
     /// Four tracks making a 10 x 5 mm rectangle on `layer` (0 = top copper, or a silk layer).

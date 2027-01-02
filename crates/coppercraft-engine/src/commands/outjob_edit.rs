@@ -26,7 +26,7 @@ fn history<R>(f: impl FnOnce(&mut (Vec<Step>, Vec<Step>)) -> R) -> R {
 }
 
 /// The job file `job` names: relative paths are taken from the project folder.
-fn job_path(s: &crate::Session, job: &Path) -> PathBuf {
+pub(super) fn job_path(s: &crate::Session, job: &Path) -> PathBuf {
     match s.path.as_deref() {
         Some(p) if job.is_relative() => project_dir(p).join(job),
         _ => job.to_path_buf(),
@@ -34,16 +34,13 @@ fn job_path(s: &crate::Session, job: &Path) -> PathBuf {
 }
 
 /// Read and parse a job file.
-fn read(path: &Path) -> Result<OutJob, Error> {
+pub(super) fn read(path: &Path) -> Result<OutJob, Error> {
     let text = std::fs::read_to_string(path).map_err(|e| Error::Refused(format!("could not read {}: {e} (add one with project.add_template)", path.display())))?;
     OutJob::parse(&text).map_err(|e| Error::Refused(format!("{}: {e}", path.display())))
 }
 
-/// Read the job at `job` (relative to the project folder) and find `output` in it: "Container/Output"
-/// or a name only one container has. Returns the file, the job and the output's place.
-fn open(s: &crate::Session, job: &Path, output: &str) -> Result<(PathBuf, OutJob, usize, usize), Error> {
-    let path = job_path(s, job);
-    let job = read(&path)?;
+/// Find `output` in `job`: "Container/Output" or a name only one container has.
+pub(super) fn find_output(path: &Path, job: &OutJob, output: &str) -> Result<(usize, usize), Error> {
     let want = output.trim();
     let (c_want, o_want) = want.split_once('/').map_or((None, want), |(c, o)| (Some(c.trim()), o.trim()));
     let found: Vec<(usize, usize)> = job.containers.iter().enumerate().flat_map(|(ci, c)| c.outputs.iter().enumerate().map(move |(oi, o)| (ci, oi, c, o)))
@@ -51,10 +48,19 @@ fn open(s: &crate::Session, job: &Path, output: &str) -> Result<(PathBuf, OutJob
         .map(|(ci, oi, _, _)| (ci, oi)).collect();
     let names = || job.containers.iter().flat_map(|c| c.outputs.iter().map(move |o| format!("{}/{}", c.name, o.name))).collect::<Vec<_>>().join(", ");
     match found[..] {
-        [(ci, oi)] => Ok((path, job, ci, oi)),
+        [(ci, oi)] => Ok((ci, oi)),
         [] => Err(Error::Refused(format!("{} has no output {want}: use one of {}", path.display(), names()))),
         _ => Err(Error::Refused(format!("more than one container has {want}: name it as Container/Output, one of {}", names()))),
     }
+}
+
+/// Read the job at `job` (relative to the project folder) and find `output` in it: "Container/Output"
+/// or a name only one container has. Returns the file, the job and the output's place.
+fn open(s: &crate::Session, job: &Path, output: &str) -> Result<(PathBuf, OutJob, usize, usize), Error> {
+    let path = job_path(s, job);
+    let job = read(&path)?;
+    let (ci, oi) = find_output(&path, &job, output)?;
+    Ok((path, job, ci, oi))
 }
 
 /// Write the job and record the edit for `outjob.undo`.
@@ -91,7 +97,6 @@ cmd!(OUTJOB_SETUP, "outjob.setup", "Output Setup", "Find the settings of the Ger
         if id != "gerber" && id != "nc_drill" {
             return Err(Error::Refused(format!("outjob.setup handles gerber and nc_drill, not {}", a.kind)));
         }
-        let kind = Kind::from_id(&id).ok_or_else(|| Error::Refused(format!("no output kind {id}")))?;
         let path = match a.job {
             Some(j) => job_path(s, &j),
             None => {
@@ -109,12 +114,12 @@ cmd!(OUTJOB_SETUP, "outjob.setup", "Output Setup", "Find the settings of the Ger
             (OUTJOB_ADD.run)(s, json!({"job": path, "kind": id}))?;
         }
         let job = read(&path)?;
-        let (ci, oi) = job.containers.iter().enumerate().flat_map(|(ci, c)| c.outputs.iter().enumerate().map(move |(oi, o)| (ci, oi, o))).find(|(_, _, o)| o.kind.id() == kind.id()).map(|(ci, oi, _)| (ci, oi)).ok_or_else(|| Error::Refused(format!("{} has no {id} output", path.display())))?;
+        let (ci, oi) = job.containers.iter().enumerate().flat_map(|(ci, c)| c.outputs.iter().enumerate().map(move |(oi, o)| (ci, oi, o))).find(|(_, _, o)| o.kind.id() == id).map(|(ci, oi, _)| (ci, oi)).ok_or_else(|| Error::Refused(format!("{} has no {id} output", path.display())))?;
         let settings = serde_json::to_value(&job.containers[ci].outputs[oi].kind).ok().map(|v| v["settings"].clone()).unwrap_or(Value::Null);
         Ok(json!({"job": path, "output": full_name(&job, ci, oi), "kind": id, "settings": settings}))
     });
 
-cmd!(OUTJOB_ADD, "outjob.output.add", "Add Output", "Add an output to an Export Set file, as Add New ... Output in the Export Set editor. `kind` is one of gerber, nc_drill, gerber_job, fab_notes, fab_drawing_pdf, ipc2581, pick_and_place, assembly_pdf, schematic_pdf, step, bom, netlist, drc_report, erc_report, design_check; it starts with default settings (change them with outjob.output.set). It goes at the end of `container`, else of the container that already holds outputs of its group (Fabrication, Assembly, Documentation, Report, Validation, Export), else of a new container named after the group. `name` defaults to the kind's usual name, numbered if taken. `job` is the .ccoutjob (relative to the project folder). outjob.undo takes it back out.", edits: false, effect: Files,
+cmd!(OUTJOB_ADD, "outjob.output.add", "Add Output", "Add an output to an Export Set file, as Add New ... Output in the Export Set editor. `kind` is one of gerber, nc_drill, gerber_job, fab_notes, fab_drawing_pdf, ipc2581, pick_and_place, assembly_pdf, schematic_pdf, step, bom, netlist, drc_report, erc_report, design_check; it starts with default settings (change them with outjob.output.set). It goes at the end of `container`, else of the container that already holds outputs of its group (Fabrication, Assembly, Documentation, Report, Validation, Export), else of a container named after the group, or a new one. `name` defaults to the kind's usual name, numbered if taken. `job` is the .ccoutjob (relative to the project folder). outjob.undo takes it back out.", edits: false, effect: Files,
     example: json!({"job": "JLCPCB.ccoutjob", "kind": "drc_report"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -129,15 +134,16 @@ cmd!(OUTJOB_ADD, "outjob.output.add", "Add Output", "Add an output to an Export 
         }
         let group = kind.category();
         let ci = match &a.container {
-            Some(want) => job.containers.iter().position(|c| c.name.eq_ignore_ascii_case(want.trim())).ok_or_else(|| {
-                Error::Refused(format!("{} has no container {want}: use one of {}", path.display(), job.containers.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ")))
-            })?,
+            Some(want) => find_container(&path, &job, want)?,
             None => match job.containers.iter().position(|c| c.outputs.iter().any(|o| o.kind.category() == group)) {
                 Some(ci) => ci,
-                None => {
-                    job.containers.push(coppercraft_outjob::Container { name: group.into(), folder: format!("{group}/{{project}}-{{date}}"), zip: false, outputs: vec![], extra: Default::default() });
-                    job.containers.len() - 1
-                }
+                None => match job.containers.iter().position(|c| c.name.eq_ignore_ascii_case(group)) {
+                    Some(ci) => ci,
+                    None => {
+                        job.containers.push(coppercraft_outjob::Container { name: group.into(), folder: format!("{group}/{{project}}-{{date}}"), zip: false, outputs: vec![], extra: Default::default() });
+                        job.containers.len() - 1
+                    }
+                },
             },
         };
         let base = a.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).unwrap_or(kind.default_name()).to_string();
@@ -196,7 +202,8 @@ cmd!(OUTJOB_MOVE, "outjob.output.move", "Move Output", "Move an output up or dow
         let a: A = params("outjob.output.move", v)?;
         let (path, mut job, ci, oi) = open(s, &a.job, &a.output)?;
         let list = &mut job.containers[ci].outputs;
-        let to = (oi as i64 + a.by).clamp(0, list.len() as i64 - 1) as usize;
+        let len = list.len();
+        let to = (oi as i64).saturating_add(a.by).clamp(0, len as i64 - 1) as usize;
         let o = list.remove(oi);
         list.insert(to, o);
         let full = full_name(&job, ci, to);
@@ -204,7 +211,10 @@ cmd!(OUTJOB_MOVE, "outjob.output.move", "Move Output", "Move an output up or dow
         let message = match to.cmp(&oi) {
             std::cmp::Ordering::Less => format!("Moved {} up", job.containers[ci].outputs[to].name),
             std::cmp::Ordering::Greater => format!("Moved {} down", job.containers[ci].outputs[to].name),
-            std::cmp::Ordering::Equal => format!("{} is already at the {} of {}", job.containers[ci].outputs[to].name, if to == 0 { "top" } else { "bottom" }, job.containers[ci].name),
+            std::cmp::Ordering::Equal => {
+                let at = if to == 0 { "at the top" } else if to + 1 == len { "at the bottom" } else { "in the middle" };
+                format!("{} is already {at} of {}", job.containers[ci].outputs[to].name, job.containers[ci].name)
+            }
         };
         Ok(json!({"job": path, "output": full, "index": to, "message": message}))
     });
@@ -235,16 +245,29 @@ cmd!(OUTJOB_SET, "outjob.output.set", "Set Output Settings", "Change an output's
         let Some(now) = whole.get_mut("settings").and_then(Value::as_object_mut) else {
             return Err(Error::Refused(format!("{} has no settings to change: it always writes the whole design", o.name)));
         };
-        let known: Vec<String> = now.keys().cloned().collect();
+        let known = o.kind.setting_names();
         for (k, val) in &a.settings {
             now.insert(k.clone(), val.clone());
         }
-        let kind: Kind = serde_json::from_value(whole).map_err(|e| Error::Refused(format!("{}: {e} (the settings are {})", o.name, known.join(", "))))?;
-        // Settings are read with defaults, so a misspelt name would be dropped without a word: a
-        // name must come back out, unless it was set to the empty value a file leaves out.
+        let kind: Kind = serde_json::from_value(whole.clone()).map_err(|e| {
+            let asked = a.settings.keys().cloned().collect::<Vec<_>>().join(", ");
+            Error::Refused(format!("{}: {e} (setting {asked}; the settings are {})", o.name, known.join(", ")))
+        })?;
+        // Settings are read with defaults, so a misspelt name would be dropped without a word.
+        // A key the parsed output does not show is either a setting left at its default (a value
+        // that is not of its type fails to parse) or a name the output has not got.
         let back = serde_json::to_value(&kind).map_err(|e| Error::Refused(e.to_string()))?;
-        let empty = |x: &Value| x.is_null() || *x == json!([]) || *x == json!(false);
-        if let Some(k) = a.settings.iter().find(|(k, x)| back["settings"].get(k.as_str()).is_none() && !empty(x)).map(|(k, _)| k) {
+        let unknown = a.settings.keys().map(String::as_str).find(|k| {
+            if back.get("settings").and_then(|s| s.get(*k)).is_some() {
+                return false;
+            }
+            let mut probe = whole.clone();
+            if let Some(s) = probe.get_mut("settings").and_then(Value::as_object_mut) {
+                s.insert((*k).to_string(), json!([[[{}]]]));
+            }
+            serde_json::from_value::<Kind>(probe).is_ok()
+        });
+        if let Some(k) = unknown {
             return Err(Error::Refused(format!("{} has no setting {k}: use one of {}", o.name, known.join(", "))));
         }
         if let Kind::Gerber(g) = &kind {
@@ -402,7 +425,7 @@ fn step(s: &crate::Session, job: &Path, undo: bool) -> Result<Value, Error> {
     let found = history(|(u, r)| {
         let from = if undo { &mut *u } else { &mut *r };
         let i = from.iter().rposition(|x| x.0 == path)?;
-        Some(from.remove(i))
+        Some(from[i].clone())
     });
     let word = if undo { "undo" } else { "redo" };
     let Some((p, before, after, what)) = found else {
@@ -417,7 +440,13 @@ fn step(s: &crate::Session, job: &Path, undo: bool) -> Result<Value, Error> {
     let mut out = json!({"job": p});
     out[word] = json!(what);
     out["message"] = json!(format!("{} \"{what}\"", if undo { "Undid" } else { "Redid" }));
-    history(|(u, r)| if undo { r.push((p, before, after, what)) } else { u.push((p, before, after, what)) });
+    history(|(u, r)| {
+        let (from, to) = if undo { (&mut *u, &mut *r) } else { (&mut *r, &mut *u) };
+        if let Some(i) = from.iter().rposition(|x| x.0 == p && x.1 == before && x.2 == after) {
+            from.remove(i);
+        }
+        to.push((p, before, after, what));
+    });
     Ok(out)
 }
 
@@ -584,7 +613,7 @@ mod tests {
         assert_eq!(again["output"], r["output"]);
         assert_eq!(again["settings"]["mask_expansion_mm"], json!(0.1));
         assert!(s.run("outjob.setup", json!({"kind": "step"})).is_err());
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -675,6 +704,47 @@ mod tests {
     }
 
     #[test]
+    fn moving_by_zero_says_where_the_output_already_is() {
+        let (dir, mut s) = project("move-zero");
+        for (output, want) in [
+            ("Validation/Design Rules Check", "Design Rules Check is already at the top of Validation"),
+            ("Validation/Electrical Rules Check", "Electrical Rules Check is already in the middle of Validation"),
+            ("Validation/Design Check", "Design Check is already at the bottom of Validation"),
+        ] {
+            let r = s.run("outjob.output.move", json!({"job": "JLCPCB.ccoutjob", "output": output, "by": 0})).unwrap();
+            assert_eq!(r["message"], want, "{r}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn an_undo_or_redo_refused_for_an_outside_change_keeps_its_history() {
+        let (dir, mut s) = project("undo-outside");
+        let file = dir.join("JLCPCB.ccoutjob");
+        let before = std::fs::read_to_string(&file).unwrap();
+        let output = "Validation/Electrical Rules Check";
+        let r = s.run("outjob.output.enable", json!({"job": "JLCPCB.ccoutjob", "output": output, "enabled": false})).unwrap();
+        assert_eq!(r["enabled"], false, "{r}");
+        let after = std::fs::read_to_string(&file).unwrap();
+        assert_ne!(before, after);
+        std::fs::write(&file, format!("{after}\n")).unwrap();
+        let e = s.run("outjob.undo", json!({"job": "JLCPCB.ccoutjob"})).unwrap_err().to_string();
+        assert!(e.contains("changed outside CopperCraft"), "{e}");
+        std::fs::write(&file, &after).unwrap();
+        let r = s.run("outjob.undo", json!({"job": "JLCPCB.ccoutjob"})).unwrap();
+        assert_eq!(r["undo"], format!("Disable {output}"), "{r}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        std::fs::write(&file, format!("{before}\n")).unwrap();
+        let e = s.run("outjob.redo", json!({"job": "JLCPCB.ccoutjob"})).unwrap_err().to_string();
+        assert!(e.contains("changed outside CopperCraft"), "{e}");
+        std::fs::write(&file, &before).unwrap();
+        let r = s.run("outjob.redo", json!({"job": "JLCPCB.ccoutjob"})).unwrap();
+        assert_eq!(r["redo"], format!("Disable {output}"), "{r}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), after);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn containers_are_added_linked_changed_and_deleted() {
         let (dir, mut s) = project("links");
         let start = std::fs::read_to_string(dir.join("JLCPCB.ccoutjob")).unwrap();
@@ -749,5 +819,130 @@ mod tests {
         let error = s.run("outjob.run", json!({"job": "JLCPCB.ccoutjob", "board": 1})).unwrap_err();
         assert!(error.to_string().contains("no board 1"), "{error}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn settings_at_their_defaults_are_known_and_unknown_ones_are_refused_whatever_their_value() {
+        let (dir, mut s) = project("settings");
+        let outputs = || -> Vec<(String, coppercraft_outjob::Kind)> {
+            let j = job(&dir);
+            j.containers.iter().flat_map(|c| c.outputs.iter().map(move |o| (format!("{}/{}", c.name, o.name), o.kind.clone()))).collect()
+        };
+        let bom = outputs().into_iter().find(|(_, k)| matches!(k, coppercraft_outjob::Kind::Bom(_))).unwrap().0;
+        s.run("outjob.output.set", json!({"job": "JLCPCB.ccoutjob", "output": bom, "settings": {"group_by": ["Comment", "Footprint", "MPN"]}})).unwrap();
+        let now = job(&dir);
+        let b = now.containers.iter().flat_map(|c| &c.outputs).find_map(|o| match &o.kind { coppercraft_outjob::Kind::Bom(b) => Some(b), _ => None }).unwrap();
+        assert_eq!(b.group_by, ["Comment", "Footprint", "MPN"]);
+        let added = s.run("outjob.output.add", json!({"job": "JLCPCB.ccoutjob", "kind": "netlist"})).unwrap();
+        let net = added["output"].as_str().unwrap().to_string();
+        s.run("outjob.output.set", json!({"job": "JLCPCB.ccoutjob", "output": net, "settings": {"format": "text"}})).unwrap();
+        for bad in [json!(false), json!([]), json!(null), json!(1)] {
+            let e = s.run("outjob.output.set", json!({"job": "JLCPCB.ccoutjob", "output": bom, "settings": {"nope": bad}})).unwrap_err().to_string();
+            assert!(e.contains("no setting nope"), "{bad}: {e}");
+        }
+        let gerber = outputs().into_iter().find(|(_, k)| matches!(k, coppercraft_outjob::Kind::Gerber(_))).unwrap().0;
+        let e = s.run("outjob.output.set", json!({"job": "JLCPCB.ccoutjob", "output": gerber, "settings": {"nope": 1}})).unwrap_err().to_string();
+        assert!(e.contains("no setting nope") && e.contains("exclude") && e.contains("absolute"), "{e}");
+        s.run("outjob.output.set", json!({"job": "JLCPCB.ccoutjob", "output": gerber, "settings": {"exclude": [], "absolute": false}})).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_output_move_by_a_huge_number_stays_in_its_container() {
+        let (dir, mut s) = project("movehuge");
+        let j = job(&dir);
+        let c = j.containers.iter().find(|c| c.outputs.len() > 1).unwrap();
+        let (cname, oname, last) = (c.name.clone(), c.outputs[1].name.clone(), c.outputs.len() - 1);
+        let output = format!("{cname}/{oname}");
+        let r = s.run("outjob.output.move", json!({"job": "JLCPCB.ccoutjob", "output": output, "by": i64::MAX})).unwrap();
+        assert_eq!(r["index"], last);
+        assert_eq!(job(&dir).containers.iter().find(|c| c.name == cname).unwrap().outputs[last].name, oname);
+        let r = s.run("outjob.output.move", json!({"job": "JLCPCB.ccoutjob", "output": output, "by": i64::MIN})).unwrap();
+        assert_eq!(r["index"], 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn moving_an_output_by_zero_in_the_middle_does_not_say_it_is_at_an_end() {
+        let (dir, mut s) = project("movezero");
+        let mut j = coppercraft_outjob::OutJob::new("z");
+        let outputs = ["A", "B", "C"].map(|n| coppercraft_outjob::Output::new(n, coppercraft_outjob::Kind::Netlist(Default::default()))).to_vec();
+        j.containers.push(coppercraft_outjob::Container { name: "C".into(), folder: "c".into(), zip: false, outputs, extra: Default::default() });
+        std::fs::write(dir.join("z.ccoutjob"), j.to_text()).unwrap();
+        let r = s.run("outjob.output.move", json!({"job": "z.ccoutjob", "output": "C/B", "by": 0})).unwrap();
+        assert_eq!(r["index"], 1);
+        assert_eq!(r["message"], "B is already in the middle of C");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_undo_refused_for_an_outside_change_keeps_its_history() {
+        let (dir, mut s) = project("undo-refused");
+        let file = dir.join("JLCPCB.ccoutjob");
+        let before = std::fs::read_to_string(&file).unwrap();
+        let output = "Validation/Electrical Rules Check";
+        let r = s.run("outjob.output.enable", json!({"job": "JLCPCB.ccoutjob", "output": output, "enabled": false})).unwrap();
+        assert_eq!(r["enabled"], false, "{r}");
+        let after = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, format!("{after}\n")).unwrap();
+        let e = s.run("outjob.undo", json!({"job": "JLCPCB.ccoutjob"})).unwrap_err().to_string();
+        assert!(e.contains("changed outside CopperCraft"), "{e}");
+        std::fs::write(&file, &after).unwrap();
+        let r = s.run("outjob.undo", json!({"job": "JLCPCB.ccoutjob"})).unwrap();
+        assert_eq!(r["undo"], format!("Disable {output}"), "{r}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        std::fs::write(&file, format!("{before}\n")).unwrap();
+        let e = s.run("outjob.redo", json!({"job": "JLCPCB.ccoutjob"})).unwrap_err().to_string();
+        assert!(e.contains("changed outside CopperCraft"), "{e}");
+        std::fs::write(&file, &before).unwrap();
+        let r = s.run("outjob.redo", json!({"job": "JLCPCB.ccoutjob"})).unwrap();
+        assert_eq!(r["redo"], format!("Disable {output}"), "{r}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), after);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adding_to_a_group_uses_a_container_with_that_name() {
+        let (dir, mut s) = project("samename");
+        let mut j = coppercraft_outjob::OutJob::new("e");
+        j.containers.push(coppercraft_outjob::Container { name: "Validation".into(), folder: "Validation/{project}-{date}".into(), zip: false, outputs: vec![], extra: Default::default() });
+        std::fs::write(dir.join("empty.ccoutjob"), j.to_text()).unwrap();
+        let r = s.run("outjob.output.add", json!({"job": "empty.ccoutjob", "kind": "design_check"})).unwrap();
+        assert_eq!(r["output"], "Validation/Design Check");
+        let now = coppercraft_outjob::OutJob::parse(&std::fs::read_to_string(dir.join("empty.ccoutjob")).unwrap()).unwrap();
+        assert_eq!(now.containers.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_job_that_refuses_halfway_writes_no_output() {
+        let (dir, mut s) = project("atomic");
+        let mut j = coppercraft_outjob::OutJob::new("a");
+        j.containers.push(coppercraft_outjob::Container { name: "Fab".into(), folder: "fab".into(), zip: false, outputs: vec![coppercraft_outjob::Output::new("G", coppercraft_outjob::Kind::Gerber(Default::default()))], extra: Default::default() });
+        j.containers.push(coppercraft_outjob::Container { name: "Model".into(), folder: "model".into(), zip: false, outputs: vec![coppercraft_outjob::Output::new("S", coppercraft_outjob::Kind::Step)], extra: Default::default() });
+        std::fs::write(dir.join("atomic.ccoutjob"), j.to_text()).unwrap();
+        let out = dir.join("out");
+        let e = s.run("outjob.run", json!({"job": "atomic.ccoutjob", "dir": out})).unwrap_err().to_string();
+        assert!(e.contains("no outline"), "{e}");
+        assert!(!out.exists(), "an output before the refusal was written");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_missing_export_set_names_the_path_and_the_fix() {
+        let (dir, mut s) = project("missingjob");
+        let e = s.run("outjob.run", json!({"job": "Nope.ccoutjob", "dir": dir.join("out")})).unwrap_err().to_string();
+        assert!(e.contains("could not read") && e.contains("Nope.ccoutjob") && e.contains("project.add_template"), "{e}");
+        assert!(!dir.join("out").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn running_a_job_with_an_unknown_only_refuses_and_names_the_choices() {
+        let (dir, mut s) = project("onlyname");
+        let e = s.run("outjob.run", json!({"job": "JLCPCB.ccoutjob", "only": "Nope"})).unwrap_err().to_string();
+        assert!(e.contains("Nope") && e.contains("Gerber"), "{e}");
+        assert!(!dir.join("Project Outputs").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
