@@ -45,7 +45,7 @@ impl InteractivePair {
                 }
                 // The same arc on the centreline, and the corner it rounds.
                 let Some(c) = round.iter().find_map(|q| match q {
-                    Piece::Arc(c) if c.centre == a.centre => Some(Point::polar(c.centre, c.radius, c.start + c.sweep / 2.0)),
+                    Piece::Arc(c) if c.centre == a.centre && c.start == a.start && c.sweep == a.sweep => Some(Point::polar(c.centre, c.radius, c.start + c.sweep / 2.0)),
                     _ => None,
                 }) else {
                     continue;

@@ -2,7 +2,7 @@
 //! Hand-made files only.
 
 use coppercraft_altium::ole::Compound;
-use coppercraft_altium::pcb::{OutlineVertex, PcbDoc, Primitive, PropRecord, Record, Region, build};
+use coppercraft_altium::pcb::{OutlineArc, OutlineVertex, PcbDoc, Primitive, PropRecord, Record, Region, build};
 use coppercraft_altium_import::writeback::{Report, export};
 use coppercraft_model::geom::pt;
 use coppercraft_model::pcb::{Kind, Pour};
@@ -192,6 +192,34 @@ fn copper_beside_a_hatch_line_or_shape_region_past_the_outline_is_named() {
         p.boards[0].items.push(coppercraft_model::pcb::Item { id, origin: None, net: None, kind }.into());
         named(&p, &src);
     }
+}
+
+/// A shape based region whose arcs make its edge: the arcs, not only the points where they meet,
+/// reach past the polygon's outline.
+#[test]
+fn copper_beside_the_arc_of_a_shape_region_past_the_outline_is_named() {
+    let (src, _, _dir) = synthetic("past-arc", "FALSE");
+    let mut doc = PcbDoc::read(&src).unwrap();
+    doc.regions_mut().clear();
+    // A 100 mil round fill at x = 1000 mil: its arc reaches x = 1100 mil, past the outline at 1000.
+    let arc = |start, end| Some(OutlineArc { cx: 1000 * 10_000, cy: 500 * 10_000, radius: 100 * 10_000, start_angle: start, end_angle: end });
+    let outline = vec![
+        OutlineVertex { x: 1100 * 10_000, y: 500 * 10_000, arc: arc(0.0, 180.0) },
+        OutlineVertex { x: 900 * 10_000, y: 500 * 10_000, arc: arc(180.0, 360.0) },
+    ];
+    let mut raw = build::region(1, &PropRecord::from_pairs(&[("V7_LAYER", "TOP")]), &outline, true).raw().to_vec();
+    raw[10..12].copy_from_slice(&0u16.to_le_bytes());
+    doc.shape_regions_mut().push(Region::from_raw(raw));
+    doc.to_compound().write(&src).unwrap();
+    let mut p = coppercraft_altium_import::import(&src).unwrap().project;
+    let (r, ..) = write_back(&p, &src);
+    assert!(!r.warnings.iter().any(|w| w.contains("still what Altium poured")), "{:?}", r.warnings);
+
+    let id = p.new_id();
+    let x = 1_110 * 25_400;
+    let kind = Kind::Track { layer: coppercraft_model::pcb::Layer::Copper(0), a: pt(x, 5_080_000), b: pt(x, 20_320_000), width: 254_000 };
+    p.boards[0].items.push(coppercraft_model::pcb::Item { id, origin: None, net: None, kind }.into());
+    named(&p, &src);
 }
 
 /// A top layer track record of no net: its ends and width, for polygon `polygon` or none (0xFFFF).

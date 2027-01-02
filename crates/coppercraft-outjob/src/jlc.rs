@@ -52,7 +52,7 @@ pub fn rotation_offset(name: &str) -> f64 {
         270
     } else if has("VSSOP-8_") {
         180
-    } else if ["LQFP-", "TQFP-", "SOP-", "SOIC-", "SSOP-", "TSSOP-", "HTSSOP-", "DFN-", "TSOP-6", "VSON-8_", "UDFN-10", "USON-10", "QFP-", "MSOP-", "SON-"].iter().any(|p| has(p)) || qfn || generated_qfn || rp2040 {
+    } else if ["LQFP-", "TQFP-", "SOP-", "SOIC-", "SSOP-", "TSSOP-", "HTSSOP-", "DFN-", "WDFN-", "XDFN-", "TSOP-6", "VSON-8_", "UDFN-10", "USON-10", "SON-", "WSON-", "XSON-", "QFP-", "MSOP-"].iter().any(|p| has(p)) || qfn || generated_qfn || rp2040 {
         270
     } else if has("SO-14") {
         270
@@ -86,13 +86,16 @@ pub fn centroid(c: &Component) -> Point {
         }
         let turned = (p.angle.rem_euclid(180.0) - 90.0).abs() < 1.0;
         let (w, h) = if turned { (p.size.y, p.size.x) } else { (p.size.x, p.size.y) };
-        lo = pt(lo.x.min(p.at.x - w / 2), lo.y.min(p.at.y - h / 2));
-        hi = pt(hi.x.max(p.at.x + w / 2), hi.y.max(p.at.y + h / 2));
+        for q in [pt(-w / 2, -h / 2), pt(w / 2, -h / 2), pt(w / 2, h / 2), pt(-w / 2, h / 2)] {
+            let at = c.placement.apply(p.at + q);
+            lo = pt(lo.x.min(at.x), lo.y.min(at.y));
+            hi = pt(hi.x.max(at.x), hi.y.max(at.y));
+        }
     }
     if lo.x > hi.x {
         return c.placement.at;
     }
-    c.placement.apply(pt((lo.x + hi.x) / 2, (lo.y + hi.y) / 2))
+    pt(lo.x / 2 + hi.x / 2, lo.y / 2 + hi.y / 2)
 }
 
 #[cfg(test)]
@@ -106,9 +109,10 @@ mod tests {
             ("SOIC-8_3.9mm_P1.27mm", 270.0), ("TSSOP-16_4.4mm_P0.65mm", 270.0), ("LQFP-48_7x7mm_P0.5mm", 270.0), ("TQFP-32_7x7mm_P0.8mm", 270.0),
             ("QFN-20-1EP_4x4mm_P0.5mm", 270.0), ("QFN-56-1EP_7x7mm_P0.4mm_EP3.2x3.2mm", 270.0), ("RP2040-QFN-56", 270.0), ("QFN-56-1EP_8x8mm_P0.5mm_EP4.5x5.2mm", 0.0), ("USB_C_Receptacle_HRO_TYPE-C-31-M-12", 180.0),
             ("JST_PH_S2B-PH-K_1x02_P2.00mm_Horizontal", 180.0), ("R_0603_1608Metric", 0.0), ("D_SOD-123", 0.0), ("CP_Elec_8x10", 180.0), ("CP_Elec_8x10.5", 180.0), ("CP_Elec_5x5.4", 0.0),
-            // coppercraft-parts' IPC generator names.
+            // coppercraft-parts' IPC generator names, and the built-in WSON-8 (TPS62160DSG).
             ("QFN-36-1EP_EP3.7x3.7mm_6x6mm_P0.5mm", 270.0), ("QFN-16-1EP_EP1.7x1.7mm_3x3mm_P0.5mm", 270.0), ("QFP-32_7x7mm_P0.8mm", 270.0),
             ("MSOP-8_3x3mm_P0.65mm", 270.0), ("SON-8_3x3mm_P0.65mm", 270.0), ("DFN-8-1EP_EP0.9x1.6mm_2x2mm_P0.5mm", 270.0), ("SOIC-8_3.9x4.9mm_P1.27mm", 270.0),
+            ("WSON-8-1EP_2x2mm_P0.5mm_EP0.9x1.6mm", 270.0), ("XDFN-4_1x1mm_P0.65mm", 270.0),
             ("TSSOP-14_4.4x5mm_P0.65mm", 270.0), ("SOT-23-3_P0.95mm", 270.0), ("SOT-223-3_TabPin4", 180.0), ("Chip_0603_1608Metric", 0.0), ("BGA-64_8x8_7x7mm_P0.8mm", 0.0),
         ] {
             assert_eq!(rotation_offset(name), deg, "{name}");
@@ -122,6 +126,27 @@ mod tests {
             footprint: coppercraft_model::pcb::Footprint { name: footprint.into(), ..Default::default() },
             params: vec![], unique_id: String::new(), locked: false,
         }
+    }
+
+    /// The pad box is measured square to the board, as the part sits on it, not turned with the
+    /// footprint: a 30 degree turn moves the middle of an asymmetric footprint's pads.
+    #[test]
+    fn centroid_is_the_middle_of_the_pads_box_on_the_board() {
+        use coppercraft_geom::{BoardPlacement, Placement};
+        use coppercraft_model::{Id, pcb};
+        let pad = |x, y, w| pcb::Item { id: Id(9), origin: None, net: None, kind: pcb::Kind::Pad(pcb::Pad {
+            name: "1".into(), at: pt(x, y), angle: 0.0, layer: pcb::Layer::Copper(0), shape: pcb::PadShape::Rect,
+            size: pt(w, 1_000_000), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None,
+        }) };
+        let c = Component {
+            part: Default::default(), id: Id(1), origin: None, designator: "J1".into(),
+            placement: BoardPlacement::from_xf(Placement { at: pt(10_000_000, 20_000_000), rotation: 30.0, mirror: false }),
+            footprint: pcb::Footprint { items: vec![pad(0, 0, 1_000_000), pad(4_000_000, 0, 5_000_000), pad(4_000_000, 2_000_000, 1_000_000)], ..Default::default() },
+            params: vec![], unique_id: String::new(), locked: false,
+        };
+        // Middle of the box square to the board around the three pads' copper, worked out by hand.
+        let at = centroid(&c);
+        assert!((at.x - 12_598_076).abs() <= 2 && (at.y - 21_866_025).abs() <= 2, "{at:?}");
     }
 
     #[test]
