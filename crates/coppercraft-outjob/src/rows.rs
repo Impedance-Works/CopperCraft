@@ -33,8 +33,10 @@ pub struct Line {
     pub description: String,
     /// False for a part the variant or a DNP parameter leaves off.
     pub fitted: bool,
-    /// False for a part whose Type keeps it out of the BOM, such as Standard (No BOM).
+    /// False for a part whose Type or the variant keeps it out of the BOM, such as Standard (No BOM).
     pub in_bom: bool,
+    /// False for a part the variant keeps out of the position files.
+    pub in_pos_files: bool,
     /// This part's place in `board.components`; None for a part only on the schematic (a Mechanical
     /// part that is not on the board). Designators can repeat.
     pub index: Option<usize>,
@@ -282,7 +284,7 @@ impl Rows {
         let design = channels::parts(project);
         let index = Index::new(&design);
         let mut warnings = vec![];
-        if let (Some(def), Some(board)) = (def.filter(|d| !d.not_fitted.is_empty() || !d.overrides.is_empty()), board) {
+        if let (Some(def), Some(board)) = (def.filter(|d| !d.not_fitted.is_empty() || !d.not_in_bom.is_empty() || !d.not_in_pos_files.is_empty() || !d.not_on_board.is_empty() || !d.overrides.is_empty()), board) {
             let unkeyed = unkeyed(&index, std::slice::from_ref(def), board);
             if !unkeyed.is_empty() {
                 warnings.push(format!("variant {} applies to none of {}: the board does not say which schematic part it is, so run Update PCB", def.name, unkeyed.join(", ")));
@@ -325,7 +327,8 @@ impl Rows {
             params,
             footprint: k.footprints.first().cloned().unwrap_or_default(),
             description: var.map_or(k.description.as_str(), |v| v.description(&k.designator, &k.description)).to_string(),
-            in_bom: k.attrs.kind.in_bom(),
+            in_bom: k.attrs.kind.in_bom() && var.is_none_or(|v| !v.not_in_bom.iter().any(|x| x == &k.designator)),
+            in_pos_files: var.is_none_or(|v| !v.not_in_pos_files.iter().any(|x| x == &k.designator)),
             index: None,
             base: None,
         }
@@ -405,7 +408,8 @@ impl Rows {
                     params,
                     footprint: c.footprint.name.clone(),
                     description: { let own = sch.map_or("", |k| &k.description); var.map_or(own, |v| v.description(d, own)).to_string() },
-                    in_bom: sch.map(|k| k.attrs.kind).or(c.kind()).is_none_or(sch::PartType::in_bom),
+                    in_bom: sch.map(|k| k.attrs.kind).or(c.kind()).is_none_or(sch::PartType::in_bom) && var.is_none_or(|v| !v.not_in_bom.iter().any(|x| x.as_str() == d)),
+                    in_pos_files: var.is_none_or(|v| !v.not_in_pos_files.iter().any(|x| x.as_str() == d)),
                     index: Some(index),
                     base: None,
                 }

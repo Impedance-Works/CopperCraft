@@ -178,6 +178,15 @@ impl Index {
         }
     }
 
+    /// The targets whose designator is in `list`, in designator order.
+    fn flagged(&self, targets: &[Target], list: &[PartRef]) -> Vec<String> {
+        let entries = Entries::new(list.iter());
+        let mut out: Vec<String> = targets.iter().filter(|t| !entries.about(self, **t).is_empty()).map(|t| t.name.to_string()).collect();
+        out.sort_by_cached_key(|d| designator_key(d));
+        out.dedup();
+        out
+    }
+
     /// The parts of `board`, or of the sheets (and those only on a board) with none.
     fn targets<'a>(&'a self, project: &'a Project, board: Option<&'a pcb::Board>) -> Vec<Target<'a>> {
         fn on(c: &pcb::Component) -> Target<'_> {
@@ -204,7 +213,8 @@ impl Index {
         ordered.sort_by_key(|(r, _)| depth(r));
         let (off, set) = (Entries::new(def.not_fitted.iter()), Entries::new(ordered.iter().map(|(r, _)| r)));
         let mut by_name: BTreeMap<&str, Vec<&Param>> = BTreeMap::new();
-        for t in self.targets(project, board) {
+        let targets = self.targets(project, board);
+        for t in targets.iter().copied() {
             if !off.about(self, t).is_empty() {
                 not_fitted.push(t.name.to_string());
             }
@@ -222,13 +232,13 @@ impl Index {
         not_fitted.sort_by_cached_key(|d| designator_key(d));
         not_fitted.dedup();
         overrides.sort_by_cached_key(|(d, _)| designator_key(d));
-        Variant { name: def.name.clone(), not_fitted, overrides, active: def.active }
+        Variant { name: def.name.clone(), not_fitted, not_in_bom: self.flagged(&targets, &def.not_in_bom), not_in_pos_files: self.flagged(&targets, &def.not_in_pos_files), not_on_board: self.flagged(&targets, &def.not_on_board), overrides, active: def.active }
     }
 
     /// The entries of `def` that are about no part of the sheets, nor (for a part only on a
     /// board) of any board.
     pub fn dormant<'a>(&self, project: &Project, def: &'a StoredVariant) -> Vec<&'a PartRef> {
-        let mut out: Vec<&PartRef> = def.not_fitted.iter().chain(def.overrides.iter().map(|(r, _)| r)).filter(|r| match r {
+        let mut out: Vec<&PartRef> = def.not_fitted.iter().chain(&def.not_in_bom).chain(&def.not_in_pos_files).chain(&def.not_on_board).chain(def.overrides.iter().map(|(r, _)| r)).filter(|r| match r {
             PartRef::Part { part, .. } => !self.units.values().flatten().any(|k| covers(part, k)),
             PartRef::BoardPart { board_part, .. } => !project.boards.iter().any(|b| b.components.iter().any(|c| c.id == *board_part)),
             PartRef::Legacy(_) | PartRef::Name { .. } => true,
@@ -258,7 +268,7 @@ pub fn view(project: &Project, name: Option<&str>, board: Option<&pcb::Board>) -
 /// when the schematic has a part of their name that can be theirs and none of `variants` names them as a part only
 /// on a board.
 pub fn unkeyed<'a>(index: &Index, variants: &[StoredVariant], board: &'a pcb::Board) -> Vec<&'a str> {
-    let named = |id: Id| variants.iter().flat_map(|v| v.not_fitted.iter().chain(v.overrides.iter().map(|(r, _)| r))).any(|r| matches!(r, PartRef::BoardPart { board_part, .. } if *board_part == id));
+    let named = |id: Id| variants.iter().flat_map(|v| v.not_fitted.iter().chain(&v.not_in_bom).chain(&v.not_in_pos_files).chain(&v.not_on_board).chain(v.overrides.iter().map(|(r, _)| r))).any(|r| matches!(r, PartRef::BoardPart { board_part, .. } if *board_part == id));
     board.components.iter().filter(|c| c.part.is_empty() && (index.key(&c.designator).is_some() || !index.channels(&c.designator).is_empty()) && !index.is_another(c) && !named(c.id)).map(|c| c.designator.as_str()).collect()
 }
 
@@ -268,7 +278,7 @@ pub fn unkeyed<'a>(index: &Index, variants: &[StoredVariant], board: &'a pcb::Bo
 /// channel, or what a board calls that. What none is stays a name. Returns (variant, name) for those.
 pub fn resolve(project: &mut Project, uids: &BTreeMap<String, String>) -> Vec<(String, String)> {
     let legacy = |r: &PartRef| matches!(r, PartRef::Legacy(_));
-    if !project.variants.iter().any(|v| v.not_fitted.iter().chain(v.overrides.iter().map(|(r, _)| r)).any(legacy)) {
+    if !project.variants.iter().any(|v| v.not_fitted.iter().chain(&v.not_in_bom).chain(&v.not_in_pos_files).chain(&v.not_on_board).chain(v.overrides.iter().map(|(r, _)| r)).any(legacy)) {
         return vec![];
     }
     let on_sheets: BTreeSet<String>;
@@ -310,7 +320,7 @@ pub fn resolve(project: &mut Project, uids: &BTreeMap<String, String>) -> Vec<(S
             }
             on_board(&|c| c.designator == name)
         };
-        project.variants.iter().flat_map(|v| v.not_fitted.iter().chain(v.overrides.iter().map(|(r, _)| r))).filter(|r| legacy(r)).map(|r| (r.was().to_string(), of(r.was()))).collect()
+        project.variants.iter().flat_map(|v| v.not_fitted.iter().chain(&v.not_in_bom).chain(&v.not_in_pos_files).chain(&v.not_on_board).chain(v.overrides.iter().map(|(r, _)| r))).filter(|r| legacy(r)).map(|r| (r.was().to_string(), of(r.was()))).collect()
     };
     let mut unmatched = vec![];
     for v in &mut project.variants {
@@ -328,6 +338,9 @@ pub fn resolve(project: &mut Project, uids: &BTreeMap<String, String>) -> Vec<(S
             }
         };
         v.not_fitted = v.not_fitted.iter().flat_map(|r| new(r, &v.name)).collect();
+        v.not_in_bom = v.not_in_bom.iter().flat_map(|r| new(r, &v.name)).collect();
+        v.not_in_pos_files = v.not_in_pos_files.iter().flat_map(|r| new(r, &v.name)).collect();
+        v.not_on_board = v.not_on_board.iter().flat_map(|r| new(r, &v.name)).collect();
         // A part renamed and not yet updated on the board can be written under both names: what was
         // set on the name the sheets have now is the newer.
         let mut overrides: Vec<&(PartRef, Param)> = v.overrides.iter().collect();

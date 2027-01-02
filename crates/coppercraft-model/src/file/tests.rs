@@ -161,6 +161,29 @@ fn project_font_round_trips() {
 }
 
 #[test]
+fn variant_flags_raise_the_project_format_and_round_trip() {
+    let dir = scratch("variant-flags");
+    let mut p = Project { net_names: vec![], ..sample() };
+    let header = save(&p, &dir.join("Demo.ccprj")).unwrap();
+    assert!(std::fs::read_to_string(&header).unwrap().starts_with(r#"{"format":"ccprj 1","#));
+    p.variants.push(crate::StoredVariant {
+        name: "Lite".into(),
+        not_in_bom: vec![crate::PartRef::Legacy("R1".into())],
+        not_in_pos_files: vec![crate::PartRef::Legacy("R2".into())],
+        not_on_board: vec![crate::PartRef::Legacy("R3".into())],
+        ..Default::default()
+    });
+    let text = save(&p, &header).unwrap();
+    let saved = std::fs::read_to_string(&text).unwrap();
+    assert!(saved.starts_with(r#"{"format":"ccprj 4","#), "{saved}");
+    assert_eq!(open(&text).unwrap().variants, p.variants);
+    p.kicad = Some(crate::KicadLink::default());
+    p.font = pcb::TextFont::TrueType { family: "Roboto".into(), bold: true, italic: false };
+    let text = save(&p, &header).unwrap();
+    assert!(std::fs::read_to_string(&text).unwrap().starts_with(r#"{"format":"ccprj 4","#));
+}
+
+#[test]
 fn a_project_from_kicad_is_not_opened_by_a_version_that_would_drop_its_files() {
     let header = |p: &Project| render(p, &Previous::default(), &[], &scratch("fromkicad"), false).unwrap().header;
     let mut p = Project { net_names: vec![], ..sample() };
@@ -506,6 +529,23 @@ fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
         let text = sheet_text(&s).unwrap();
         assert_eq!((tag(&text), sheet_text(&parse_sheet(&text, "s").unwrap()).unwrap()), ("ccsch 3".into(), text), "part {k}");
     }
+}
+
+/// A board that keeps silkscreen over solder mask openings says so, and needs the newest number;
+/// one that cuts it, as all did before, saves byte for byte as before.
+#[test]
+fn silk_over_mask_is_saved_only_when_kept_and_needs_ccpcb_6() {
+    let mut b = pcb::Board { id: Id(1), name: "B".into(), file: "B.ccpcb".into(), ..Default::default() };
+    let plain = board_text(&b).unwrap();
+    assert_eq!(tag(&plain), "ccpcb 1");
+    assert!(!plain.contains("silk_over_mask"), "{plain}");
+    b.silk_over_mask = true;
+    let text = board_text(&b).unwrap();
+    assert_eq!(tag(&text), "ccpcb 6");
+    assert!(text.contains(r#""silk_over_mask":true"#), "{text}");
+    let back = parse_board(&text, "b").unwrap();
+    assert!(back.silk_over_mask);
+    assert_eq!(board_text(&back).unwrap(), text);
 }
 
 #[test]

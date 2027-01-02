@@ -32,6 +32,9 @@ pub(super) struct Stages {
     /// The newest last. One that could not be read is not tried again.
     kept: Vec<(Of, Option<Stage>)>,
     reading: Option<(Of, Receiver<ColorImage>)>,
+    /// The last one started: it still asks for a frame after the picture is here.
+    #[cfg(test)]
+    pub thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Stages {
@@ -55,13 +58,15 @@ impl Stages {
             let (tx, rx) = channel();
             let (wanted, dir, ctx) = (of.clone(), dir.map(Path::to_path_buf), ctx.clone());
             let most = ctx.input(|i| i.max_texture_side);
-            std::thread::spawn(move || {
+            let _thread = std::thread::spawn(move || {
                 if let Some(read) = read(&wanted, dir.as_deref(), most) {
                     let _ = tx.send(read);
                 }
                 drop(tx);
                 ctx.request_repaint();
             });
+            #[cfg(test)]
+            self.thread.replace(_thread);
             self.reading = Some((of.clone(), rx));
         }
     }

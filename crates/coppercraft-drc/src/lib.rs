@@ -43,7 +43,7 @@ pub use coppercraft_model::pairs::{Pair, diff_pairs};
 pub use hispeed::{GroupNet, LengthGroup, PairPad, length_groups, net_pads, pair_apart, pair_apart_with_pads, side_by_side, unchecked_lengths, within_pair};
 pub use mfg::text_box;
 pub use near::check_near;
-pub use length::{Delay, net_delays, net_delays_each, net_length};
+pub use length::{Delay, net_delays, net_delays_each, net_length, net_lengths};
 pub use routing::acute_angles;
 pub use scopes::UncheckedRule;
 pub use cut_off::{CutOff, cut_off};

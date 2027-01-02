@@ -440,12 +440,18 @@ pub fn field(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, width: f32
 
 /// A [`field`] with a menu of `choices` at its right: type in it, or pick one. A choice picked is
 /// returned at once, and typed text once it changes on Enter or when the box is left; Esc drops what
-/// was typed. The menu opens from a click on the box.
+/// was typed. The menu opens from a click on the box, or at once when `open` is true.
 pub fn combo(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, width: f32, shown: Shown, choices: &[&str]) -> Option<String> {
+    combo_open(ui, id, width, shown, choices, false)
+}
+
+/// [`combo`] that opens its menu on this frame when `open` is true.
+pub fn combo_open(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, width: f32, shown: Shown, choices: &[&str], open: bool) -> Option<String> {
     let id = window_id(ui, Id::unique(("prop-combo", id)));
     let out = edit_box(ui, &id, width, shown, 26.0, |ui, r| {
         let mut pick = None;
-        egui::Popup::menu(r).show(|ui| {
+        let popup = if open { egui::Popup::menu(r).open_memory(Some(egui::SetOpenCommand::Bool(true))) } else { egui::Popup::menu(r) };
+        popup.show(|ui| {
             ui.set_min_width(width);
             egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                 for choice in choices {
@@ -510,6 +516,16 @@ pub fn dropdown(ui: &mut Ui, width: f32, now: &str, menu: impl FnOnce(&mut Ui)) 
     dropdown_in(ui, vec2(width, CONTROL), now, menu);
 }
 
+/// A [`dropdown`] whose words have a colour of their own, such as a warning's.
+pub fn dropdown_ink(ui: &mut Ui, width: f32, now: &str, ink: Color32, menu: impl FnOnce(&mut Ui)) {
+    let size = vec2(width, CONTROL);
+    let r = opener_in_ink(ui, size, now, ink);
+    egui::Popup::menu(&r).show(|ui| {
+        ui.set_min_width(width);
+        egui::ScrollArea::vertical().max_height(360.0).show(ui, menu);
+    });
+}
+
 /// A [`dropdown`] of a set size.
 pub fn dropdown_in(ui: &mut Ui, size: egui::Vec2, now: &str, menu: impl FnOnce(&mut Ui)) {
     let r = opener_in(ui, size, now);
@@ -527,12 +543,16 @@ pub fn opener(ui: &mut Ui, width: f32, now: &str) -> Response {
 }
 
 fn opener_in(ui: &mut Ui, size: egui::Vec2, now: &str) -> Response {
+    opener_in_ink(ui, size, now, Tokens::get().text)
+}
+
+fn opener_in_ink(ui: &mut Ui, size: egui::Vec2, now: &str, ink: Color32) -> Response {
     let t = Tokens::get();
     let (rect, r) = ui.allocate_exact_size(size, Sense::click());
     r.widget_info(|| WidgetInfo::labeled(WidgetType::ComboBox, true, now));
     let edge = if r.hovered() || r.has_focus() { t.accent } else { t.control_border };
     ui.painter().rect(rect, 6.0, t.control_fill, Stroke::new(1.0, edge), StrokeKind::Inside);
-    write(ui, rect, rect.left() + 11.0, now, font_of(ui, size.y), t.text, size.x - 36.0);
+    write(ui, rect, rect.left() + 11.0, now, font_of(ui, size.y), ink, size.x - 36.0);
     chevron(ui, pos2(rect.right() - 16.0, rect.center().y), true, t.text);
     r.on_hover_cursor(CursorIcon::PointingHand)
 }

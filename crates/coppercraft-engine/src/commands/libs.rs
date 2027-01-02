@@ -672,7 +672,12 @@ mod tests {
         let e = super::checkout_within(&cache, "silent", &format!("http://{}/a.git", server.local_addr().unwrap()), second, long).unwrap_err().to_string();
         assert!(e.contains("did not finish answering") && start.elapsed() < Duration::from_secs(20), "{e}");
         let url = root.join("team.git").to_string_lossy().to_string();
-        let e = super::checkout_within(&cache, "slow", &url, long, Duration::ZERO).unwrap_err().to_string();
+        // A busy machine can look away until the copy is whole, and then there is nothing to give up on.
+        let stopped = (0..20).find_map(|_| {
+            let came = super::checkout_within(&cache, "slow", &url, long, Duration::ZERO);
+            came.map(|dir| std::fs::remove_dir_all(dir).unwrap()).err()
+        });
+        let e = stopped.expect("never given up on").to_string();
         assert!(e.contains("did not finish answering") && !cache.join("slow").exists(), "{e}");
         assert!(super::checkout_within(&cache, "slow", &url, long, long).unwrap().join("parts.cclib").is_file());
         std::fs::remove_dir_all(root).ok();

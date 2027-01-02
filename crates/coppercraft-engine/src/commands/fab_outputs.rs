@@ -192,7 +192,7 @@ cmd!(TEST_POINT_REPORT, "reports.test_point_report", "Test Point Report", "Write
         Ok(out)
     });
 
-cmd!(SILKSCREEN_CUT, "reports.silkscreen_cut", "Silkscreen Cut Away", "Lists every silkscreen stroke of board `board` that crosses a solder mask opening, where the Gerber files leave the ink out because it cannot print on bare copper. Each has `at` (nm, where it crosses), `side`, `over` (what opened the mask there: `pad`, `via`, or `drawn` for a shape on the mask layer), and what drew it: the `part` it belongs to and the object's `id`. `top` and `bottom` count the strokes, and how many cross each kind (one over a pad and a via counts for both). At most `limit` are listed (default 500, 0 for all); the counts are always complete.", edits: false, effect: Reads,
+cmd!(SILKSCREEN_CUT, "reports.silkscreen_cut", "Silkscreen Cut Away", "Lists every silkscreen stroke of board `board` that crosses a solder mask opening, where the Gerber files leave the ink out because it cannot print on bare copper. A board whose silkscreen is not cut at mask openings, as an imported KiCad board's plot settings can say, lists none. Each entry has `at` (nm, where it crosses), `side`, `over` (what opened the mask there: `pad`, `via`, or `drawn` for a shape on the mask layer), and what drew it: the `part` it belongs to and the object's `id`. `top` and `bottom` count the strokes, and how many cross each kind (one over a pad and a via counts for both). At most `limit` are listed (default 500, 0 for all); the counts are always complete.", edits: false, effect: Reads,
     example: json!({"board": 0, "limit": 500}),
     run: |s, v| {
         #[derive(Deserialize)]

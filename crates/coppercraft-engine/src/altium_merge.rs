@@ -313,7 +313,7 @@ pub(crate) fn renumber(p: &mut Project, ids: &mut HashMap<u64, u64>, next: &mut 
 pub(crate) fn number(p: &mut Project, mut to: impl FnMut(u64) -> Id) {
     each_id(p, &mut |i| *i = to(i.0));
     each_reference(p, &mut to);
-    for r in p.variants.iter_mut().flat_map(|v| v.not_fitted.iter_mut().chain(v.overrides.iter_mut().map(|(r, _)| r))) {
+    for r in p.variants.iter_mut().flat_map(|v| v.not_fitted.iter_mut().chain(&mut v.not_in_bom).chain(&mut v.not_in_pos_files).chain(&mut v.not_on_board).chain(v.overrides.iter_mut().map(|(r, _)| r))) {
         match r {
             PartRef::Part { part, .. } => *part = map_key(part, &mut to),
             PartRef::BoardPart { board_part, .. } => *board_part = to(board_part.0),
@@ -1248,6 +1248,30 @@ mod tests {
         let theirs = project(2, &[(110, 0), (111, 1_000_000)], vec![tuning(220, 2, &[110, 111])]);
         let ids = same_ids(&base, &theirs, true);
         assert_eq!((ids.get(&220), ids.get(&110), ids.get(&111)), (None, Some(&10), Some(&11)));
+    }
+
+    #[test]
+    fn variant_flags_take_part_in_the_variant_comparison() {
+        use coppercraft_model::variant::StoredVariant;
+        let base = vec![StoredVariant { name: "Lite".into(), ..Default::default() }];
+        for flag in 0..3 {
+            let mut ours = base.clone();
+            let r = vec![PartRef::Legacy("R1".into())];
+            match flag {
+                0 => ours[0].not_in_bom = r,
+                1 => ours[0].not_in_pos_files = r,
+                _ => ours[0].not_on_board = r,
+            }
+            let mut clashes = vec![];
+            let picked = named(&base, &ours, &base, "variant", |v| v.name.clone(), &mut clashes);
+            assert!(clashes.is_empty(), "{clashes:?}");
+            assert_eq!(picked, ours, "one side's flag is kept");
+            let mut theirs = base.clone();
+            theirs[0].not_fitted = vec![PartRef::Legacy("R2".into())];
+            let mut clashes = vec![];
+            let _ = named(&base, &ours, &theirs, "variant", |v| v.name.clone(), &mut clashes);
+            assert_eq!(clashes, vec!["variant Lite".to_string()], "different flags on both sides clash");
+        }
     }
 
     /// What two sets of changes give is looked at once more, and does not stand when it lost one.

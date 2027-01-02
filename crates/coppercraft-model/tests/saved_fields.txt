@@ -19,6 +19,7 @@ BoardHeader.layer_pairs:Vec<(u8,u8)> skip_serializing_if=Vec::is_empty
 BoardHeader.name:String
 BoardHeader.not_held:Vec<String> skip_serializing_if=Vec::is_empty
 BoardHeader.schematic_constraints:pcb::SchematicConstraints skip_serializing_if=pcb::SchematicConstraints::is_empty
+BoardHeader.silk_over_mask:bool skip_serializing_if=std::ops::Not::not
 BoardHeader.stackup:Option<pcb::ChosenStackup> skip_serializing_if=Option::is_none
 BoardLine rename_all=snake_case
 BoardLine::Array
@@ -650,6 +651,9 @@ Stacked.z:Option<i64> skip_serializing_if=Option::is_none
 StoredVariant.active:bool skip_serializing_if=std::ops::Not::not
 StoredVariant.name:String
 StoredVariant.not_fitted:Vec<PartRef>
+StoredVariant.not_in_bom:Vec<PartRef> skip_serializing_if=Vec::is_empty
+StoredVariant.not_in_pos_files:Vec<PartRef> skip_serializing_if=Vec::is_empty
+StoredVariant.not_on_board:Vec<PartRef> skip_serializing_if=Vec::is_empty
 StoredVariant.overrides:Vec<(PartRef,Param)>
 Straight.a:Point
 Straight.b:Point

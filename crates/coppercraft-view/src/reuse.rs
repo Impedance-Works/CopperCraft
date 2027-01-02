@@ -3,7 +3,7 @@
 //! two boards until an edit writes to it, so one that was not touched is known at once.
 //! Where the two boards have the same objects, only what changed is put into the cache.
 
-use super::{BoardCache, Prim, Tess, board_draw, budget, cut, entry, layer_of, paint_group};
+use super::{BoardCache, Prim, Tess, board_draw, budget, cut, entry, gpu, layer_of, paint_group};
 use coppercraft_model::{Id, Shared, pcb};
 use std::collections::HashMap;
 
@@ -94,6 +94,9 @@ impl BoardCache {
             if let Some((now, _)) = now {
                 self.tree.insert(now);
             }
+            if let Some(Ok(kept)) = &mut self.kept && !kept.change(i, &self.prims[i], &prim, self.tess[i].as_ref()) {
+                self.kept = None;
+            }
             self.prims[i] = prim;
         }
         self.free.get_mut().clear();
@@ -105,7 +108,14 @@ impl BoardCache {
                 from.clone_from(b);
             }
         }
+        let edges = std::mem::take(&mut self.edges);
         self.shape_up(b);
+        self.kept = match self.kept.take() {
+            Some(Ok(mut kept)) => kept.reshape(self, b, edges != self.edges).then_some(Ok(kept)),
+            // It may have come back.
+            Some(Err(gpu::Plain::Far)) => None,
+            other => other,
+        };
         true
     }
 

@@ -7,6 +7,10 @@ pub mod net_len;
 mod speed;
 #[cfg(test)]
 pub mod tests;
+#[cfg(test)]
+mod generic_tests;
+#[cfg(test)]
+mod mpn_tests;
 mod sheet;
 pub mod view;
 
@@ -35,6 +39,8 @@ pub enum Ed {
     Check,
     /// A fixed list: (label, value as a JSON literal).
     Pick(&'static [(&'static str, &'static str)]),
+    /// An editable drop-down of the field's `choices`; typing another name is allowed.
+    Combo,
     /// Either/or: (value as a JSON literal, label, hover text).
     Seg(&'static [(&'static str, &'static str, &'static str)]),
     /// A net of the board, or none.
@@ -52,6 +58,8 @@ pub enum Ed {
     Info,
     /// A color as #RRGGBB beside a swatch of its default `Color32`.
     Color(Color32),
+    /// The placed part's MPN, with its suggestions.
+    Mpn,
 }
 
 /// Which of [`Lists`].
@@ -64,6 +72,10 @@ pub enum Of {
     Order,
     /// What a No ERC marker waives.
     Waived,
+    /// The packages of a generic part.
+    Package,
+    /// The pinouts of its current package.
+    Pinout,
 }
 
 /// What the lists of the panel offer: the name and the value a command takes.
@@ -77,6 +89,12 @@ pub struct Lists {
     /// The places in the pour order.
     pub order: Vec<(String, Value)>,
     pub waived: Vec<(String, Value)>,
+    pub packages: Vec<(String, Value)>,
+    pub pinouts: Vec<(String, Value)>,
+    /// The datasheet each pinout was read from, in step with `pinouts`.
+    pub pinout_tips: Vec<String>,
+    /// The MPNs that fit the selected part, or None when suggestions do not apply.
+    pub mpns: Option<Vec<Value>>,
 }
 
 /// One row: its section, label, the property it sets, editor and current value (text for Text, Len
@@ -88,6 +106,7 @@ pub struct Field {
     pub prop: String,
     pub ed: Ed,
     pub now: String,
+    pub choices: Vec<String>,
 }
 
 /// One change made in the panel. An eye or an opener has no value.
@@ -158,6 +177,11 @@ pub fn field_row(ui: &mut Ui, id: &str, f: &Field, tip: &str) -> Option<Value> {
     let typed = |ui: &mut Ui| text(ui, &format!("{id}.{}", f.prop), ui.available_width(), &f.now, unit);
     match f.ed {
         Ed::Check => rows::toggle(ui, label, tip, (f.now != MIXED).then_some(f.now == "true")).map(|on| json!(on)),
+        Ed::Combo => rows::row(ui, label, tip, |ui| {
+            let (value, hint) = if f.now == MIXED { ("", "Mixed") } else { (f.now.as_str(), "") };
+            let choices: Vec<&str> = f.choices.iter().map(String::as_str).collect();
+            rows::combo(ui, format!("{id}.{}", f.prop), ui.available_width(), Shown { value, hint, unit: "" }, &choices).map(|t| json!(t))
+        }),
         Ed::Pick(choices) => rows::row(ui, label, tip, |ui| pick(ui, choices, &f.now)),
         Ed::Seg(choices) => rows::row(ui, label, tip, |ui| rows::segmented(ui, ui.available_width(), f.now.as_str(), choices)).and_then(|v| serde_json::from_str(v).ok()),
         Ed::Color(default) => rows::row(ui, label, tip, |ui| {
@@ -251,6 +275,8 @@ pub struct Look<'a> {
     pub mm: bool,
     /// A few words under the row of a property.
     pub note: Option<&'a (&'static str, String)>,
+    /// More notes under rows, such as what a generic part waits for.
+    pub notes: &'a [(&'static str, String)],
 }
 
 /// "Start X" and "Start Y" as "Start": two fields that share a row.
@@ -292,6 +318,9 @@ impl Look<'_> {
             if let Some((_, note)) = self.note.filter(|note| note.0 == f.prop) {
                 rows::note(ui, note);
             }
+            for (_, note) in self.notes.iter().filter(|note| note.0 == f.prop) {
+                rows::note(ui, note);
+            }
         }
     }
 
@@ -311,7 +340,7 @@ impl Look<'_> {
         let mut set = |ed, value: Value| out.push(Set { prop: f.prop.clone(), ed, value });
         let boxed = |ui: &mut Ui, less: f32, now: &str, unit| text(ui, &format!("{}.{}", self.id, f.prop), ui.available_width() - less, now, unit);
         match f.ed {
-            Ed::Check | Ed::Pick(_) | Ed::Seg(_) | Ed::Color(_) => {
+            Ed::Check | Ed::Combo | Ed::Pick(_) | Ed::Seg(_) | Ed::Color(_) => {
                 if let Some(v) = field_row(ui, self.id, &Field { label: label.into(), ..f.clone() }, tip) {
                     set(f.ed, v);
                 }
@@ -359,9 +388,15 @@ impl Look<'_> {
                     Of::Boards => &self.lists.boards,
                     Of::Order => &self.lists.order,
                     Of::Waived => &self.lists.waived,
+                    Of::Package => &self.lists.packages,
+                    Of::Pinout => &self.lists.pinouts,
                 };
                 let shown = if mixed { "Mixed" } else { &f.now };
-                if let Some(v) = rows::row(ui, label, tip, |ui| choose(ui, ui.available_width(), shown, list.iter().map(|(n, v)| (n.as_str(), *n == f.now, v)))) {
+                if matches!(of, Of::Package | Of::Pinout) {
+                    if let Some(v) = super::panels::generic_props::choice_row(ui, label, tip, shown, of, self.lists) {
+                        set(f.ed, v);
+                    }
+                } else if let Some(v) = rows::row(ui, label, tip, |ui| choose(ui, ui.available_width(), shown, list.iter().map(|(n, v)| (n.as_str(), *n == f.now, v)))) {
                     set(f.ed, v.clone());
                 }
             }
@@ -378,6 +413,11 @@ impl Look<'_> {
             Ed::Trust => {
                 let (name, colour, tip) = trust_badge(Some(&f.now));
                 rows::say(ui, label, "", name, colour).on_hover_text(tip);
+            }
+            Ed::Mpn => {
+                if let Some(v) = super::panels::mpn_row::row(ui, self.id, label, tip, f, self.lists) {
+                    set(f.ed, v);
+                }
             }
             Ed::Info => {
                 rows::say(ui, label, tip, &f.now, Tokens::get().text);
@@ -421,6 +461,7 @@ fn hint(prop: &str) -> &'static str {
         "plated" => "Copper goes through the hole",
         "mask" => "Where solder mask leaves a via or pad bare",
         "mask_expansion" => "How far the solder mask opening reaches past the pad; negative shrinks it, empty follows the board rules",
+        "mpn" => "The manufacturer part number: the order number to buy this part by",
         _ => "",
     }
 }

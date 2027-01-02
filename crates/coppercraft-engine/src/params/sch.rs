@@ -189,6 +189,28 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("connections", Kind::Choice(&["keep", "leave"]), false, "How to keep connections: keep or leave; default keep."),
             p("pins", Kind::Any, false, "Object of old pin number to new pin number; default none."),
         ] }),
+        "sch.component.set_package" => Some(const { &[
+            p("designators", Kind::Any, false, "Designator or list of designators to change."),
+            p("sheet", Kind::Whole, false, "Sheet index of the parts."),
+            p("ids", Kind::Any, false, "List of object ids to change; default none."),
+            p("package", Kind::Text, false, "Package name, as library.generics lists it; default the current package."),
+            p("pinout", Kind::Text, false, "Pinout, as library.generics lists it; default the current pinout when the package keeps it."),
+            p("generic", Kind::Text, false, "Generic part name, such as \"Resistor\"; default the one each part belongs to."),
+        ] }),
+        "sch.component.set_mpn" => Some(const { &[
+            p("designators", Kind::Any, false, "Designator or list of designators of the parts to change."),
+            p("sheet", Kind::Whole, false, "Sheet index of the parts."),
+            p("ids", Kind::Any, false, "List of object ids to change; default none."),
+            p("items", Kind::Any, false, "List of {sheet, id} of the parts to change, on any sheets; default none."),
+            p("mpn", Kind::Text, false, "Manufacturer part number to set; needed unless `clear` is true."),
+            p("manufacturer", Kind::Text, false, "Manufacturer name to set; default unchanged, or cleared when the MPN changes."),
+            p("lcsc", Kind::Text, false, "LCSC number to set; default unchanged, or cleared when the MPN changes."),
+            p("clear", Kind::Yes, false, "Take the MPN and the order fields that go with it away; default false."),
+        ] }),
+        "sch.component.fill_mpns" => Some(const { &[
+            p("designators", Kind::Any, false, "Designator or list of designators to fill; default every part."),
+            p("preview", Kind::Yes, false, "Only return what would be filled and left; default false."),
+        ] }),
         "sch.design.generate_netlist" => Some(const { &[
             p("format", Kind::Choice(&["json", "protel", "kicad"]), false, "Netlist format; default json."),
             p("sheet", Kind::Whole, false, "Sheet index to limit the netlist to."),
@@ -347,7 +369,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("ids", Kind::Any, false, "List of object ids on one sheet."),
             p("items", Kind::Any, false, "List of {in: \"sheet\", sheet, id} items across sheets."),
             p("name", Kind::Text, false, "Property name to set."),
-            p("value", Kind::Any, false, "New property value, or null for the usual colour or wire width."),
+            p("value", Kind::Any, false, "New property value, or null for the usual colour or wire width; a harness connector type adds a missing built-in type and takes the new type's signals as entries."),
             p("props", Kind::Any, false, "Object of property names to values."),
         ] }),
         "sch.set_net_scope" => Some(const { &[

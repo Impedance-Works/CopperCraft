@@ -320,7 +320,7 @@ impl Sx<'_> {
             attrs: PartAttrs { kind, locked: said("locked", "yes"), ..Default::default() },
         };
         let id = self.push(n, Kind::Component(component), Style::default());
-        self.placed.push(Placed { id, units, not_fitted: said("dnp", "yes"), drawing });
+        self.placed.push(Placed { id, units, not_fitted: said("dnp", "yes"), out: ["in_bom", "in_pos_files", "on_board"].map(|word| said(word, "no")), drawing });
         self.field_vars.clear();
     }
 
