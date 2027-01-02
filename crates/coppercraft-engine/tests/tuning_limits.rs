@@ -181,7 +181,11 @@ fn a_merge_that_parts_a_pattern_from_its_copper_leaves_tracks() {
         b
     };
     let ours = edit("pcb.items.set", json!({"items": items, "layer": "bottom"}));
-    let theirs = edit("edit.move", json!({"items": items, "dx": 0, "dy": "2mm"}));
+    // With a pad of its net, as its tracks alone only slide along their track.
+    let mut moved = items.clone();
+    let pad = base.items.iter().find(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Pad { .. })).unwrap().id.0;
+    moved.push(Sel::Board { board: 0, id: pad });
+    let theirs = edit("edit.move", json!({"items": moved, "dx": 0, "dy": "2mm"}));
     let target = edit("pcb.tuning.set", json!({"id": id, "target": "30mm"}));
     let text = |b: &Board| write_board(b).unwrap();
     for (a, b) in [(&ours, &theirs), (&ours, &target), (&target, &theirs)] {
