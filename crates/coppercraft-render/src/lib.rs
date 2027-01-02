@@ -341,6 +341,22 @@ mod overbar_tests {
         }
     }
 
+    /// Pin names and designators with Altium's overbar markup draw their bars, not backslashes.
+    #[test]
+    fn part_names_draw_overbars_without_markup() {
+        const MIL: i64 = 25_400;
+        let part = |name: &str| {
+            let pin = sch::Pin { number: "1".into(), name: name.into(), at: pt(-50 * MIL, 0), length: 100 * MIL, angle: 180.0, electrical: sch::PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None };
+            let symbol = sch::Symbol { pins: vec![pin], shapes: vec![sch::Shape::Rect { a: pt(-50 * MIL, -50 * MIL), b: pt(50 * MIL, 50 * MIL), width: 254_000, filled: false }], ..Default::default() };
+            let c = sch::Component { designator: name.into(), part: 1, part_count: 1, placement: coppercraft_model::geom::Placement { at: pt(500 * MIL, 500 * MIL), rotation: 0.0, mirror: false }, symbol, lib_ref: String::new(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default() };
+            sch::Kind::Component(c)
+        };
+        let (barred, plain) = (drawn(part("R\\E\\S\\E\\T\\")), drawn(part("RESET")));
+        assert_eq!(barred.words, plain.words);
+        assert!(barred.words.iter().all(|w| !w.0.contains('\\')));
+        assert!(barred.lines.len() > plain.lines.len(), "the overbars are drawn");
+    }
+
     /// A part's `.Designator` text draws as its name, and a board opens without the layers it hides (#849).
     #[test]
     fn a_board_draws_special_strings_as_values_and_hides_its_hidden_layers() {
@@ -374,6 +390,102 @@ mod overbar_tests {
         let plain = picture(false, None);
         assert!(plain.pixels().iter().any(|p| p.blue() > 200 && p.red() == 0));
         assert!(picture(true, None) == plain && picture(false, Some(0xFFFF00)) == plain);
+    }
+}
+
+#[cfg(test)]
+mod mark_tests {
+    use super::*;
+
+    /// Records strokes and fills in canvas units.
+    #[derive(Default)]
+    struct Record {
+        strokes: Vec<(usize, f32, u32)>,
+        fills: Vec<(usize, u32, Vec<Xy>)>,
+    }
+    impl Canvas for Record {
+        fn stroke(&mut self, paths: &[&[Xy]], _: bool, width: f32, rgb: u32, _: u8) {
+            for p in paths {
+                self.strokes.push((p.len(), width, rgb));
+            }
+        }
+        fn fill(&mut self, rings: &[&[Xy]], rgb: u32, _: u8) {
+            for r in rings {
+                self.fills.push((r.len(), rgb, r.to_vec()));
+            }
+        }
+        fn disc(&mut self, _: Xy, _: f32, _: u32, _: u8) {}
+        fn ring(&mut self, _: Xy, _: f32, _: f32, _: u32) {}
+        fn hairline(&self) -> f32 {
+            0.75
+        }
+    }
+
+    /// `kind` drawn at one canvas unit to the mil, Y up.
+    fn drawn(kind: sch::Kind) -> Record {
+        const MIL: i64 = 25_400;
+        let mut record = Record::default();
+        let sheet = sch::Sheet { items: vec![sch::Item { id: coppercraft_model::Id(1), origin: None, style: Default::default(), kind }.into()], ..Default::default() };
+        draw_sheet(&mut View::fit(&mut record, Rect::new(pt(0, 0), pt(1000 * MIL, 1000 * MIL)), (0.0, 0.0, 1000.0, 1000.0), false, false), &sheet);
+        record
+    }
+
+    /// The smallest Altium line width (1 mil) draws thinner than Small (10 mil), not clamped to it.
+    #[test]
+    fn the_smallest_line_width_is_a_thin_line() {
+        const MIL: i64 = 25_400;
+        let widest = |r: &Record| r.strokes.iter().map(|s| s.1).fold(0.0_f32, f32::max);
+        let makers: [fn(i64) -> sch::Kind; 2] = [
+            |width| sch::Kind::Shape(sch::Shape::Rect { a: pt(100 * MIL, 100 * MIL), b: pt(500 * MIL, 400 * MIL), width, filled: false }),
+            |width| sch::Kind::Shape(sch::Shape::Line { a: pt(100 * MIL, 100 * MIL), b: pt(500 * MIL, 400 * MIL), width }),
+        ];
+        for make in makers {
+            let (thin, small) = (widest(&drawn(make(25_400))), widest(&drawn(make(254_000))));
+            assert!(thin > 0.0 && thin < small / 5.0, "smallest {thin} vs small {small}");
+        }
+        let part = |width| {
+            let symbol = sch::Symbol { shapes: vec![sch::Shape::Rect { a: pt(100 * MIL, 100 * MIL), b: pt(500 * MIL, 400 * MIL), width, filled: false }], ..Default::default() };
+            let c = sch::Component { designator: String::new(), part: 1, part_count: 1, placement: Default::default(), symbol, lib_ref: String::new(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: Some(vec![]), attrs: Default::default() };
+            sch::Kind::Component(c)
+        };
+        let (thin, small) = (widest(&drawn(part(25_400))), widest(&drawn(part(254_000))));
+        assert!(thin > 0.0 && thin < small / 5.0, "part border {thin} vs {small}");
+    }
+
+    /// A No ERC cross is as thin as a wire, and its box for one rule is too.
+    #[test]
+    fn a_no_erc_cross_is_as_thin_as_a_wire() {
+        const MIL: i64 = 25_400;
+        let wire = drawn(sch::Kind::Wire { points: vec![pt(100 * MIL, 100 * MIL), pt(500 * MIL, 100 * MIL)], style: Default::default() });
+        let width = wire.strokes[0].1;
+        for violation in [None, Some("pin_conflict".into())] {
+            let cross = drawn(sch::Kind::NoErc { at: pt(500 * MIL, 500 * MIL), violation });
+            assert!(cross.strokes.len() >= 2 && cross.strokes.iter().all(|s| (s.1 - width).abs() < 0.01), "{:?} vs {width}", cross.strokes);
+        }
+    }
+
+    /// A line from Altium with an arrow end draws its shaft and a filled triangular head at that end.
+    #[test]
+    fn an_arrow_ended_line_draws_its_head() {
+        const MIL: i64 = 25_400;
+        let arrow = |start_arrow, end_arrow| drawn(sch::Kind::Shape(sch::Shape::ArrowLine { points: vec![pt(100 * MIL, 500 * MIL), pt(300 * MIL, 500 * MIL)], width: 254_000, start_arrow, end_arrow, head_size: 0 }));
+        let plain = arrow(false, false);
+        assert!(plain.fills.is_empty());
+        assert!(plain.strokes.iter().any(|s| s.0 == 2));
+        let head = arrow(true, false);
+        assert_eq!(head.fills.len(), 1);
+        let (points, _, ring) = &head.fills[0];
+        assert_eq!(*points, 3);
+        // The tip is 15 mil past the end of this 10 mil line and the base 40 mil along it.
+        assert!(ring.iter().all(|p| p.0 >= 85.0 - 0.1 && p.0 <= 140.0 + 0.1), "{ring:?}");
+        let both = arrow(true, true);
+        assert_eq!(both.fills.len(), 2);
+        assert!(both.fills.iter().any(|(_, _, r)| r.iter().all(|p| p.0 >= 259.9) && r.iter().any(|p| p.0 > 314.9)));
+        // The same line inside a part's symbol also draws its head.
+        let symbol = sch::Symbol { shapes: vec![sch::Shape::ArrowLine { points: vec![pt(-50 * MIL, 0), pt(50 * MIL, 0)], width: 254_000, start_arrow: false, end_arrow: true, head_size: 0 }], ..Default::default() };
+        let c = sch::Component { designator: "D1".into(), part: 1, part_count: 1, placement: coppercraft_model::geom::Placement { at: pt(500 * MIL, 500 * MIL), rotation: 0.0, mirror: false }, symbol, lib_ref: String::new(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default() };
+        let part = drawn(sch::Kind::Component(c));
+        assert!(part.fills.iter().any(|(n, _, _)| *n == 3));
     }
 }
 

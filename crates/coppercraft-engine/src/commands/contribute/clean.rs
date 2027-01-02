@@ -132,6 +132,7 @@ fn clean_symbol(s: &Symbol) -> Symbol {
         match s {
             S::Line { a, b, width } => S::Line { a: *a, b: *b, width: *width },
             S::Polyline { points, width } => S::Polyline { points: points.clone(), width: *width },
+            S::ArrowLine { points, width, start_arrow, end_arrow, head_size } => S::ArrowLine { points: points.clone(), width: *width, start_arrow: *start_arrow, end_arrow: *end_arrow, head_size: *head_size },
             S::Polygon { points, width, filled } => S::Polygon { points: points.clone(), width: *width, filled: *filled },
             S::Rect { a, b, width, filled } => S::Rect { a: *a, b: *b, width: *width, filled: *filled },
             S::RoundRect { a, b, radius, width, filled } => S::RoundRect { a: *a, b: *b, radius: *radius, width: *width, filled: *filled },

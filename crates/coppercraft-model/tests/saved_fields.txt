@@ -551,6 +551,12 @@ Shape tag=shape
 Shape::Arc
 Shape::Arc.arc:Arc
 Shape::Arc.width:i64
+Shape::ArrowLine
+Shape::ArrowLine.end_arrow:bool
+Shape::ArrowLine.head_size:u8 skip_serializing_if=no_head_size
+Shape::ArrowLine.points:Vec<Point>
+Shape::ArrowLine.start_arrow:bool
+Shape::ArrowLine.width:i64
 Shape::Bezier
 Shape::Bezier.points:Vec<Point>
 Shape::Bezier.width:i64

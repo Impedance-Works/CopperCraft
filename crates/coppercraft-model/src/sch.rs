@@ -210,7 +210,7 @@ impl Kind {
             Kind::Text(_) => "Text",
             Kind::Shape(sh) => match sh {
                 Shape::Line { .. } => "Line",
-                Shape::Polyline { .. } => "Polyline",
+                Shape::Polyline { .. } | Shape::ArrowLine { .. } => "Polyline",
                 Shape::Polygon { .. } => "Polygon",
                 Shape::Rect { .. } => "Rectangle",
                 Shape::RoundRect { .. } => "Round Rectangle",
@@ -236,7 +236,7 @@ impl Kind {
             Kind::Wire { points, .. } | Kind::Bus { points, .. } | Kind::SignalHarness { points, .. } => Some(points.clone()),
             Kind::BusEntry { a, b } => Some(vec![*a, *b]),
             Kind::Shape(Shape::Line { a, b, .. }) => Some(vec![*a, *b]),
-            Kind::Shape(Shape::Polyline { points, .. }) => Some(points.clone()),
+            Kind::Shape(Shape::Polyline { points, .. } | Shape::ArrowLine { points, .. }) => Some(points.clone()),
             _ => None,
         }
     }

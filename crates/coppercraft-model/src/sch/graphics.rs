@@ -156,7 +156,7 @@ impl Shape {
     pub fn bbox(&self) -> coppercraft_geom::Rect {
         match self {
             Shape::Line { a, b, .. } | Shape::Rect { a, b, .. } | Shape::RoundRect { a, b, .. } => coppercraft_geom::Rect::new(*a, *b),
-            Shape::Polyline { points, .. } | Shape::Polygon { points, .. } | Shape::Bezier { points, .. } => points.iter().copied().collect(),
+            Shape::Polyline { points, .. } | Shape::ArrowLine { points, .. } | Shape::Polygon { points, .. } | Shape::Bezier { points, .. } => points.iter().copied().collect(),
             Shape::Arc { arc, .. } => arc.bbox(),
             Shape::Ellipse { centre, radius, .. } => coppercraft_geom::Rect::new(*centre - *radius, *centre + *radius),
             Shape::Text(t) => coppercraft_geom::Rect::new(t.at, t.at),
@@ -174,7 +174,7 @@ impl Shape {
                 (*a, *b) = (f(*a), f(*b));
                 swap(radius);
             }
-            Shape::Polyline { points, .. } | Shape::Polygon { points, .. } | Shape::Bezier { points, .. } => points.iter_mut().for_each(|p| *p = f(*p)),
+            Shape::Polyline { points, .. } | Shape::ArrowLine { points, .. } | Shape::Polygon { points, .. } | Shape::Bezier { points, .. } => points.iter_mut().for_each(|p| *p = f(*p)),
             Shape::Arc { arc, .. } => {
                 arc.centre = f(arc.centre);
                 arc.start = (arc.start + turn).rem_euclid(360.0);
@@ -285,11 +285,18 @@ impl Text {
     }
 }
 
+fn no_head_size(size: &u8) -> bool {
+    *size == 0
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "shape", rename_all = "snake_case")]
 pub enum Shape {
     Line { a: Point, b: Point, width: i64 },
     Polyline { points: Vec<Point>, width: i64 },
+    /// A line or polyline whose ends Altium draws as filled arrow heads. `head_size` is Altium's
+    /// line shape size: each step makes the heads larger.
+    ArrowLine { points: Vec<Point>, width: i64, start_arrow: bool, end_arrow: bool, #[serde(default, skip_serializing_if = "no_head_size")] head_size: u8 },
     Polygon { points: Vec<Point>, width: i64, filled: bool },
     Rect { a: Point, b: Point, width: i64, filled: bool },
     RoundRect { a: Point, b: Point, radius: Point, width: i64, filled: bool },

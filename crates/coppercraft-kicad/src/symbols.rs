@@ -133,6 +133,13 @@ fn drawn_nodes(shape: &Shape, pt: PtFn, seed: Option<&str>, stroke: &dyn Fn(Coor
     match shape {
         Shape::Line { a, b, width } => vec![poly(vec![pt(*a), pt(*b)], *width, false)],
         Shape::Polyline { points, width } => vec![poly(points.iter().map(|&p| pt(p)).collect(), *width, false)],
+        Shape::ArrowLine { points, width, start_arrow, end_arrow, head_size } => {
+            let mut out = vec![poly(points.iter().map(|&p| pt(p)).collect(), *width, false)];
+            for head in coppercraft_model::sch_look::line_arrows(points, *width, *head_size, *start_arrow, *end_arrow) {
+                out.push(poly(head.iter().copied().chain(std::iter::once(head[0])).map(|p| pt(p)).collect(), *width, true));
+            }
+            out
+        }
         Shape::Polygon { points, width, filled } => {
             let mut v: Vec<_> = points.iter().map(|&p| pt(p)).collect();
             if let Some(&f) = v.first() {
