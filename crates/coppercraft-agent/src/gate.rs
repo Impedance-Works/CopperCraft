@@ -63,7 +63,7 @@ const READS: &[&str] = &[
     "pcb.component_links", "pcb.drc", "pcb.impedance", "pcb.impedance.suggest", "pcb.jump.component", "pcb.pour.list", "pcb.select.*", "pcb.select_connected", "pcb.stackup.presets", "pcb.stackup.preview", "pcb.table.list",
     "pcb.tools.net_length_report", "pcb.tools.select_net_by_layer", "pcb.tuning.list", "pcb.tuning.suggest", "project.altium_changes", "project.change_orders", "project.navigator", "project.summary", "project.variant.list", "reports.bill_of_materials", "reports.board_information",
     "reports.component_cross_reference", "reports.measure_distance", "reports.measure_selected_objects", "reports.net_connectivity", "reports.net_status_list", "reports.pick_place", "reports.report_duplicate_net_names",
-    "reports.report_project_hierarchy", "reports.report_project_statistics", "reports.report_single_pin_nets", "reports.routing_status", "reports.silkscreen_cut", "rules.list", "sch.design.sheet_sync.preview", "sch.erc",
+    "reports.report_project_hierarchy", "reports.report_project_statistics", "reports.report_single_pin_nets", "reports.routing_status", "reports.silkscreen_cut", "review.list", "rules.list", "sch.design.sheet_sync.preview", "sch.erc",
     "sch.blanket.nets", "sch.erc.options", "sch.harness.types", "sch.navigator.net", "sch.parameters.table", "sch.select.query", "sch.sheet.frame", "sch.sheet.template.list", "sch.style.check", "sch.tools.component_management", "sch.tools.component_rule_check", "sch.tools.find_component",
     "sch.tools.footprint_manager", "sch.tools.footprint_manager.candidates", "sch.tools.generate_footprint_report", "vcs.diff", "vcs.log", "vcs.releases", "vcs.status",
 ];
@@ -89,7 +89,7 @@ fn listed(list: &[&str], id: &str) -> bool {
 
 /// Whether [`reach`] names this command itself rather than falling back to asking.
 pub fn is_sorted(id: &str, edits: bool) -> bool {
-    edits || id == "library.verify" || listed(OUTSIDE, id) != listed(READS, id)
+    edits || id == "library.verify" || id.starts_with("review.") || listed(OUTSIDE, id) != listed(READS, id)
 }
 
 /// Whether a value names the `Verified` mark, as a key or as a parameter's name.
@@ -115,7 +115,8 @@ pub fn reach(id: &str, edits: bool, params: &Value) -> Reach {
         Reach::Never
     } else if outside || (edits && names_a_file(params)) {
         Reach::Outside
-    } else if edits {
+    } else if edits || (id.starts_with("review.") && !listed(READS, id)) {
+        // A review comment only adds lines beside the project: like an edit, it follows the setting.
         Reach::Design
     } else if listed(READS, id) {
         Reach::Read

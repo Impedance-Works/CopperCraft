@@ -521,6 +521,13 @@ pub fn net_length(board: &Board, net: NetId) -> Coord {
     length_of(board, net).round() as Coord
 }
 
+/// [`net_length`] of each of `nets`, going over the board once for all of them.
+pub fn net_lengths(board: &Board, nets: impl IntoIterator<Item = NetId>) -> Vec<Coord> {
+    let copper = Copper::of(board);
+    let items = NetItems::of(board);
+    nets.into_iter().map(|net| length_of_with(board, net, &copper, &items).round() as Coord).collect()
+}
+
 pub(crate) fn length_of(board: &Board, net: NetId) -> f64 {
     length_of_with(board, net, &Copper::of(board), &NetItems::of(board))
 }

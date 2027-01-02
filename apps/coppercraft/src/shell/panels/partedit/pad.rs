@@ -68,7 +68,7 @@ pub(super) fn shape_key(shape: PadShape) -> &'static str {
 
 /// The rows this pad has in the Properties of several: all but its name, which is its own.
 pub(super) fn shared_fields(pad: &Pad) -> Vec<Field> {
-    let f = |label: &str, prop: &str, ed: Ed, now: String| Field { section: "Pads", label: label.into(), prop: prop.into(), ed, now };
+    let f = |label: &str, prop: &str, ed: Ed, now: String| Field { section: "Pads", label: label.into(), prop: prop.into(), ed, now, choices: vec![] };
     let shape = match pad.shape {
         PadShape::Round => "round",
         PadShape::Rect => "rect",
