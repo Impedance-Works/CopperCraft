@@ -158,7 +158,7 @@ pub(super) fn placed(k: &pcb::Kind, pl: &Placement, flip: Flip, designator: &str
     k
 }
 
-cmd!(EXPLODE, "pcb.tools.convert.explode_component_to_free_primitives", "Explode Component to Free Primitives", "Break the selected components (or `designators`) into free pads, tracks, arcs, regions and texts where they sit, keeping each pad's net. The component itself is removed, so it no longer takes part in the BOM, pick and place or Update PCB; its 3D body is dropped.", edits: true,
+cmd!(EXPLODE, "pcb.tools.convert.explode_component_to_free_primitives", "Explode Component to Free Primitives", "Break the selected components (or `designators`) into free pads, tracks, arcs, regions, pours and texts where they sit, keeping each pad's net. A pour takes the next free `Polygon N` where its name is already in use on the board. The component itself is removed, so it no longer takes part in the BOM, pick and place or Update PCB; its 3D body is dropped.", edits: true,
     example: json!({"board": 0, "designators": ["R1"]}),
     run: |s, v| {
         let a: A = params("pcb.tools.convert.explode_component_to_free_primitives", v)?;
@@ -227,7 +227,14 @@ cmd!(EXPLODE, "pcb.tools.convert.explode_component_to_free_primitives", "Explode
             b.stripped.retain(|x| x.id != comp && moved.iter().all(|(old, _)| x.id != *old));
             b.stripped.extend(bare);
             out.insert(d, json!(items.iter().map(|i| i.id.0).collect::<Vec<_>>()));
-            board_mut(s, a.board)?.items.extend(items.into_iter().map(Into::into));
+            let b = board_mut(s, a.board)?;
+            for mut i in items {
+                if let pcb::Kind::Pour(p) = &mut i.kind {
+                    let wanted = p.name.clone();
+                    p.name = super::pour::free_name(b, &wanted);
+                }
+                b.items.push(i.into());
+            }
         }
         let b = board_mut(s, a.board)?;
         let gone: Vec<Id> = comps.iter().map(|&k| b.components[k].id).collect();

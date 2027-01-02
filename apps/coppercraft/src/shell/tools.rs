@@ -118,9 +118,9 @@ pub struct Opts {
     pub power_net: String,
     pub label: String,
     increment_label: bool,
-    /// Font and justification for the next net labels.
+    /// Font and justification for the next net labels; None uses the default or the pin rule.
     label_font: coppercraft_model::pcb::TextFont,
-    label_justify: sch::Justify,
+    pub(super) label_justify: Option<sch::Justify>,
     /// Width and colour for the next wires, from the Tab-pause Properties (Small and the theme colour by default).
     wire_width: String,
     wire_color: String,
@@ -308,6 +308,14 @@ impl Shell {
 
     pub(super) fn board_index(&self) -> Option<usize> {
         self.docs.get(self.active)?.board()
+    }
+
+    /// The board a project command acts on: the board in front, or the board of the report in front.
+    pub(super) fn command_board(&self) -> Option<usize> {
+        self.board_index().or_else(|| {
+            let doc = self.docs.get(self.active)?;
+            self.dr_is(self.active).then(|| self.check_reports.get(doc.page.report()?).filter(|r| !r.erc).map(|r| r.board)).flatten()
+        })
     }
 
     /// Commands the tools own. Returns false for anything else (and for a tool in the wrong editor).
@@ -597,20 +605,22 @@ impl Shell {
                 }
             }
             Tool::Route { .. } => {
-                let start = if self.live.is_none() { self.route_from(raw, tol) } else { None };
+                let starting = self.live.is_none();
+                let start = if starting { self.route_from(raw, tol) } else { None };
                 let (snapped, copper, on) = start.unwrap_or_else(|| {
                     let (at, copper) = self.board_snap(raw, tol);
                     (at, copper, None)
                 });
                 // Started on copper of another layer: route there, as Altium does.
                 self.route_layer_current(on);
-                if copper.is_none() && self.live.is_none() && self.layers[self.active_layer].id.is_copper() {
-                    self.messages.push("No copper here: starting a free track on no net (start on a pad, via or track to route a net)".into());
-                }
+                let no_copper_note = starting && self.layers[self.active_layer].id.is_copper();
                 // A click beside the pad the route starts on snaps back onto it, which would end
                 // the route before it began: take that as a click where the cursor is.
                 let copper = copper.filter(|_| self.live.as_ref().is_none_or(|l| !l.stops.is_empty() || snapped != l.from));
                 self.live_click(if copper.is_some() { snapped } else { at }, copper);
+                if no_copper_note && self.live.as_ref().is_some_and(|l| l.r.net().is_none()) {
+                    self.messages.push("No copper here: starting a free track on no net (start on a pad, via or track to route a net)".into());
+                }
             }
             // On a board the part's footprint goes on alone (designator R? and so on).
             Tool::PlacePart { part, rotation } if self.board_index().is_some() => {
@@ -633,7 +643,8 @@ impl Shell {
             }
             Tool::Label { text } => {
                 let mut p = super::font_pick::params(&self.opts.label_font, "");
-                p.extend([("sheet", json!(sheet)), ("at", json!([at.x, at.y])), ("text", json!(text)), ("angle", json!(self.sch_label_angle())), ("justify", json!(self.opts.label_justify))].map(|(k, v)| (k.to_string(), v)));
+                let (angle, justify) = self.sch_label_place(at);
+                p.extend([("sheet", json!(sheet)), ("at", json!([at.x, at.y])), ("text", json!(text)), ("angle", json!(angle)), ("justify", json!(justify))].map(|(k, v)| (k.to_string(), v)));
                 let p = serde_json::Value::Object(p);
                 if self.engine("sch.place.net_label", p).is_some() && self.opts.increment_label && text.ends_with(|c: char| c.is_ascii_digit()) {
                     let next = super::sch_tools::next_name_by(&text, super::prefs::auto_increment().0);

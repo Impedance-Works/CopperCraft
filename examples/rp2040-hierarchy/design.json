@@ -358,7 +358,7 @@
   {"command": "pcb.place.via", "params": {"board": 0, "at": ["19.6mm", "9.2mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "VBUS"}},
   {"command": "pcb.place.line", "params": {"board": 0, "layer": 0, "net": "VBUS", "width": "0.2mm", "points": [["24.4mm", "6.86mm"], ["24.4mm", "9.2mm"]]}},
   {"command": "pcb.place.via", "params": {"board": 0, "at": ["24.4mm", "9.2mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "VBUS"}},
-  {"command": "pcb.place.line", "params": {"board": 0, "layer": 0, "net": "VBUS", "width": "0.2mm", "points": [["22.5mm", "13.64mm"], ["22.5mm", "14.4mm"], ["23.4mm", "14.85mm"]]}},
+  {"command": "pcb.place.line", "params": {"board": 0, "layer": 0, "net": "VBUS", "width": "0.2mm", "points": [["22.5mm", "13.64mm"], ["22.5mm", "14.35mm"], ["23.4mm", "14.85mm"]]}},
   {"command": "pcb.place.via", "params": {"board": 0, "at": ["23.4mm", "14.85mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "VBUS"}},
   {"command": "pcb.place.line", "params": {"board": 0, "layer": 0, "net": "VBUS", "width": "0.2mm", "points": [["45.0mm", "8.912mm"], ["47.3mm", "8.95mm"], ["48.862mm", "8.95mm"]]}},
   {"command": "pcb.place.line", "params": {"board": 0, "layer": 0, "net": "VBUS", "width": "0.2mm", "points": [["47.3mm", "8.95mm"], ["47.3mm", "7.05mm"], ["48.862mm", "7.05mm"]]}},

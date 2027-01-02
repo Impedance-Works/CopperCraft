@@ -628,7 +628,7 @@ impl Session {
         let had = (own.to_path_buf(), p.id.to_ascii_lowercase());
         let Some(name) = self.pinned.iter().find(|(id, _)| id.eq_ignore_ascii_case(&p.id)).map(|(_, (name, _))| name.clone()) else {
             self.seen_parts.insert(had);
-            if !builtin.contains(&p) {
+            if !builtin.contains(&p) && !coppercraft_parts::unlisted().any(|q| *q == p) {
                 self.add_project_part(p);
             }
             return;

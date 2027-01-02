@@ -1,7 +1,7 @@
 //! Show or hide one parameter's text on many schematic parts in one step, as editing the
 //! Parameter Manager or the Properties panel would do part by part.
 
-use super::comp_params::set_visible;
+use super::comp_params::{owned, set_visible};
 use crate::{Command, Error, Sel, params};
 use coppercraft_model::sch;
 use serde::Deserialize;
@@ -45,6 +45,9 @@ cmd!(SCH_PARAMS_SHOW, "sch.parameters.show", "Show Or Hide Part Text", "Show or 
             if a.sheet.is_some_and(|x| x != si) {
                 continue;
             }
+            sheet.items.iter_mut().for_each(|i| {
+                owned(i);
+            });
             let room = sch::LabelRoom::new(sheet);
             for it in &mut sheet.items {
                 let id = it.id.0;

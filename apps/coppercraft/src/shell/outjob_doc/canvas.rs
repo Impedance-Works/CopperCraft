@@ -476,10 +476,11 @@ impl Shell {
                             });
                         }
                         for wmsg in &done.warnings {
+                            let short = crate::shell::msgs::short_warning(wmsg).is_some();
                             ui.horizontal_top(|ui| {
                                 let (ir, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                                warn_icon(ui, ir);
-                                ui.add(egui::Label::new(RichText::new(wmsg).size(t.font_small).color(t.text)).wrap());
+                                if short { mark(ui, ir, false); } else { warn_icon(ui, ir); }
+                                ui.add(egui::Label::new(RichText::new(wmsg).size(t.font_small).color(if short { t.error } else { t.text })).wrap());
                             });
                         }
                     }

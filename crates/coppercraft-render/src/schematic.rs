@@ -75,6 +75,9 @@ pub fn sheet_extent(sheet: &sch::Sheet) -> Rect {
             sch::Kind::Component(c) => {
                 r.add(c.placement.at);
                 c.symbol.pins.iter().for_each(|p| r.add(c.placement.apply(p.hot())));
+                if let Some(b) = sch::empty_symbol_box(c) {
+                    r = r.union(b);
+                }
             }
             sch::Kind::NetLabel(l) => r.add(l.at),
             sch::Kind::PowerPort(p) => {
@@ -195,6 +198,7 @@ pub fn draw_sheet_with_params(v: &mut View, sheet: &sch::Sheet, diff_pairs: &std
     let thin = v.len(THIN).max(v.px(1.0));
     let room = sch::LabelRoom::new(sheet);
     let bare_pin_lines = coppercraft_model::contact::bare_pin_lines(sheet);
+    let port_wires = coppercraft_model::contact::port_wire_ends(sheet);
     for item in &sheet.items {
         if in_first_pass(&item.kind) {
             v.canvas.layer(Some(pdf_layer(&item.kind)));
@@ -264,10 +268,11 @@ pub fn draw_sheet_with_params(v: &mut View, sheet: &sch::Sheet, diff_pairs: &std
             }
             sch::Kind::PowerPort(pp) => power_port(v, pp, thin),
             sch::Kind::Port(p) => {
-                let r = p.shape();
+                let wire_end = port_wires.get(&item.id).copied();
+                let r = p.shape_with(wire_end);
                 v.fill(&[&r], PORT_FILL, 255);
                 v.polyline(&r, thin, PORT_LINE, 255, true);
-                let (at, angle, anchor) = p.text_place(look::TEXT_GAP);
+                let (at, angle, anchor) = p.text_place_with(wire_end, look::TEXT_GAP);
                 // The item's colour is the outline's.
                 v.tint.color = None;
                 v.name_in(&p.font.face, sch::LabelPlace { text: p.name.clone(), at, anchor: (anchor, 0.5), size: p.font.height(), angle, flipped: false }, thin, p.text_color.unwrap_or(PORT_TEXT));

@@ -199,6 +199,41 @@ impl Shell {
         self.session.editing.iter().find(|p| p.key() == key).map(|p| p.id.as_str())
     }
 
+    /// Where a part open in the editor comes from, for its tab's tooltip.
+    pub(super) fn doc_origin(&self, i: usize) -> Option<String> {
+        let doc = self.docs.get(i)?;
+        let p = self.session.editing.get(doc.page.part()?)?;
+        let s = &self.session;
+        let say = |from: String| {
+            Some(match self.pn.fp_from.get(&p.id) {
+                Some(part) => format!("{from}, opened from {part}"),
+                None => from,
+            })
+        };
+        if s.copied_from.contains_key(&p.id) {
+            return say("Built-in".into());
+        }
+        if let Some((lib, _)) = s.pinned.get(&p.id) {
+            return say(lib.clone());
+        }
+        if s.project_parts.iter().any(|id| id.eq_ignore_ascii_case(&p.id)) {
+            return say("Project".into());
+        }
+        if let Some(file) = s.part_files.get(&p.id) {
+            let same = |a: &std::path::Path, b: &std::path::Path| a.canonicalize().unwrap_or_else(|_| a.to_path_buf()) == b.canonicalize().unwrap_or_else(|_| b.to_path_buf());
+            if let Some((lib, _)) = s.pinned.values().find(|(_, f)| same(f, file)) {
+                return say(lib.clone());
+            }
+            if s.project_lib_path().is_some_and(|own| same(&own, file)) {
+                return say("Project".into());
+            }
+            if let Some(stem) = file.file_stem() {
+                return say(stem.to_string_lossy().into_owned());
+            }
+        }
+        say("Project".into())
+    }
+
     /// The document type of the tab at `i` (a key of [`TYPES`]).
     fn dt_type(&self, i: usize) -> &'static str {
         let d = &self.docs[i];
@@ -266,8 +301,8 @@ impl Shell {
         }
     }
 
-    /// Draw the tabs `here`, with `shown` the one in front, and say what a click asked for.
-    pub(super) fn doc_tabs_row(&self, ui: &mut Ui, here: &[usize], shown: Option<usize>, fill: Color32, style: Style, act: &mut Option<Act>) {
+    /// Draw the tabs `here`, with `shown` the one in front, and say what a click asked for. Returns the rectangles of the tabs drawn.
+    pub(super) fn doc_tabs_row(&self, ui: &mut Ui, here: &[usize], shown: Option<usize>, fill: Color32, style: Style, act: &mut Option<Act>) -> Vec<egui::Rect> {
         let on = |i: usize| Some(i) == shown;
         let types: Vec<&str> = (0..self.docs.len()).map(|i| self.dt_type(i)).collect();
         ui.spacing_mut().item_spacing.x = if style == Style::Row { 4.0 } else { 0.0 };
@@ -278,13 +313,19 @@ impl Shell {
         }).collect();
         let width: f32 = here.iter().map(|&i| &labels[i]).map(|name| 64.0 + ui.painter().layout_no_wrap(name.clone(), font.clone(), Color32::WHITE).size().x).sum();
         let count = types.len();
+        let mut tab_rects = Vec::new();
         {
-            let draw_tab = |ui: &mut Ui, i: usize, sep: bool, act: &mut Option<Act>| {
+            let mut draw_tab = |ui: &mut Ui, i: usize, sep: bool, act: &mut Option<Act>| {
                 let look = match style {
                     Style::Strip => Look::Strip { sep },
                     Style::Row => Look::Row { dirty: self.document_changed(self.docs[i].kind, self.docs[i].page) },
                 };
                 let (resp, shown, closed) = tab(ui, types[i], &labels[i], on(i), fill, true, look);
+                let resp = match resp.hovered().then(|| self.doc_origin(i)).flatten() {
+                    Some(from) => resp.on_hover_text(format!("{}\nFrom {from}", self.docs[i].name)),
+                    None => resp,
+                };
+                tab_rects.push(resp.rect);
                 if style == Style::Row && on(i) {
                     // Brought into view when it comes to the front, not while the row is scrolled.
                     let key = egui::Id::unique(("top-row-shown", ui.ctx().viewport_id()));
@@ -361,6 +402,7 @@ impl Shell {
             }
         }
         ui.spacing_mut().item_spacing.x = 8.0;
+        tab_rects
     }
 
     /// Do what a click on a tab asked for; `window` is the window whose tabs these are, None for main.
@@ -386,7 +428,7 @@ impl Shell {
                 // The tabs are the documents that have no window of their own.
                 let main = self.main_doc().filter(|_| !self.home.active);
                 let here: Vec<usize> = (0..self.docs.len()).filter(|&i| !self.is_out(i)).collect();
-                self.doc_tabs_row(ui, &here, main, fill, Style::Strip, &mut act);
+                let _ = self.doc_tabs_row(ui, &here, main, fill, Style::Strip, &mut act);
             }
             if !self.home.active {
                 self.variant_combo(ui);
@@ -437,6 +479,7 @@ impl Shell {
         self.activate_doc(i);
         self.home.active = false;
         self.tool = tools::Tool::Select;
+        self.pe_keep_tool();
     }
 
     pub(super) fn dt_close_requested(&mut self, what: CloseTabs, i: usize) {
@@ -666,6 +709,24 @@ mod tests {
 
     fn doc_of_part(s: &Shell, id: &str, kind: DocKind) -> usize {
         s.docs.iter().position(|d| d.kind == kind && part_of(s, d) == Some(id)).unwrap_or_else(|| panic!("no {kind:?} tab for {id}"))
+    }
+
+    #[test]
+    fn a_part_tool_the_new_tab_does_not_have_goes_back_to_select() {
+        use crate::shell::panels::PeTool;
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.dispatch("app.new.library.schematic_library");
+        assert_eq!(s.pn.pe.tool, PeTool::Pin, "a new component starts with the Pin tool");
+        let sym = s.docs.iter().position(|d| d.kind == DocKind::Schematic && d.page.part().is_some()).unwrap();
+        let foot = s.docs.iter().position(|d| d.kind == DocKind::Pcb && d.page.part().is_some()).unwrap();
+        s.show_doc(foot);
+        assert_eq!(s.pn.pe.tool, PeTool::Select, "the footprint tab has no Pin tool");
+        s.dispatch("part.tool.pad");
+        assert_eq!(s.pn.pe.tool, PeTool::Pad);
+        s.show_doc(foot);
+        assert_eq!(s.pn.pe.tool, PeTool::Pad, "the footprint tab has the pad tool");
+        s.show_doc(sym);
+        assert_eq!(s.pn.pe.tool, PeTool::Select, "the symbol tab has no pad tool");
     }
 
     #[test]

@@ -207,3 +207,31 @@ fn the_value_shows_what_our_sheet_shows() {
     let all = is(&[("Value", "1k")], true, "Comment", "Comment: 1k");
     assert!(all.contains(&("Value".into(), "1k".into())), "{all:?}");
 }
+
+/// The look of a symbol's shapes comes back from KiCad's files: colours of lines and insides, dashes,
+/// and rounded corners.
+#[test]
+fn a_symbol_keeps_its_colours_and_rounded_corners() {
+    use coppercraft_model::sch::{Dash, Shape, Style};
+    let (a, b) = (pt(mm(-5.08), mm(5.08)), pt(mm(5.08), mm(-5.08)));
+    let ring = vec![a, pt(b.x, a.y), b, pt(0, mm(-7.62))];
+    let looks = [
+        (Shape::RoundRect { a, b, radius: pt(mm(2.54), mm(2.54)), width: mm(0.254), filled: false }, Style { color: Some(0x80_0000), fill: Some(0xFF_FFB0), ..Default::default() }),
+        (Shape::Polygon { points: ring, width: mm(0.254), filled: false }, Style { color: Some(0x00_6400), fill: Some(0xE0_FFE0), ..Default::default() }),
+        (Shape::Polyline { points: vec![a, b], width: mm(0.1) }, Style { color: Some(0x12_3456), dash: Dash::Dashed, ..Default::default() }),
+        (Shape::Rect { a, b, width: mm(0.1), filled: false }, Style { hollow: true, ..Default::default() }),
+        (Shape::Rect { a, b, width: mm(0.1), filled: false }, Style::default()),
+    ];
+    let mut c = resistor("R1", "10k", pt(mm(100.0), mm(100.0)), "u1");
+    (c.symbol.shapes, c.symbol.styles) = looks.iter().cloned().unzip();
+    let of = |p: &Project| p.sheets.iter().flat_map(|s| &s.items).find_map(|i| if let Kind::Component(c) = &i.kind { Some(c.symbol.clone()) } else { None }).unwrap();
+    let p = one_sheet(vec![item(2, Kind::Component(c))]);
+    let (dir, _) = write(&p, "symbol-look");
+    let library = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).find(|p| p.extension().is_some_and(|x| x == "kicad_sym")).unwrap();
+    let library = sexpr::parse(&std::fs::read_to_string(library).unwrap()).unwrap();
+    assert_eq!(library.find("version").and_then(|v| v.arg(0)), Some("20250829"), "the version that has rounded rectangles");
+    let back = of(&coppercraft_kicad::project::import_project(&dir.join("demo.kicad_pro")).unwrap().project);
+    for (i, (shape, style)) in looks.iter().enumerate() {
+        assert_eq!((&back.shapes[i], back.style(i)), (shape, *style), "shape {i}");
+    }
+}

@@ -122,7 +122,7 @@ impl Shell {
         self.tool = Tool::Pair;
         let Some(board) = self.board_index() else { return };
         let Some(on) = self.route_start_layer(board) else { return };
-        self.notice.clear();
+        self.clear_notice();
         let opts = self.pair_options();
         let b = &self.session.project.boards[board];
         let at = PairStart::At(from);

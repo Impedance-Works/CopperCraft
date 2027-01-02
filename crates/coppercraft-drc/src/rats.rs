@@ -35,11 +35,74 @@ pub fn ratsnest_in_drag(board: &Board, before: &Board) -> Vec<Rat> {
 /// What to tell the user before `board` goes to a fab with connections still to route: how many
 /// nets are open, and a few of them.
 pub fn open_nets(board: &Board) -> Option<String> {
-    let mut nets: Vec<NetId> = ratsnest(board).into_iter().map(|r| r.net).collect();
+    let cx = Ctx::flatten(board, &[]);
+    open_warning(&cx)
+}
+
+/// What to tell the user before `board` goes to a fab with copper of different nets touching:
+/// how many places, and a few of them with their nets.
+pub fn shorts(board: &Board) -> Option<String> {
+    let rules = short_rules(board);
+    let cx = Ctx::flatten(board, &rules);
+    short_warning(&cx)
+}
+
+/// What the fab outputs warn of for `board`: its short circuits first, then its open nets, found
+/// with one sweep and one [`Ctx`] for both.
+pub fn fab_warnings(board: &Board) -> Vec<String> {
+    let rules = short_rules(board);
+    let cx = Ctx::flatten(board, &rules);
+    short_warning(&cx).into_iter().chain(open_warning(&cx)).collect()
+}
+
+fn open_warning(cx: &Ctx) -> Option<String> {
+    let board = cx.board;
+    let mut nets: Vec<NetId> = lines_with(cx, None, false).into_iter().map(|r| r.net).collect();
     nets.dedup();
     let named: Vec<&str> = nets.iter().take(5).map(|n| board.net_name(*n).unwrap_or("?")).collect();
     let more = if nets.len() > 5 { format!(" and {} more", nets.len() - 5) } else { String::new() };
     (!nets.is_empty()).then(|| format!("{} net(s) are not fully connected: {}{more}. A board made from these files has those connections open: route them (pcb.drc lists each place), then make the files again", nets.len(), named.join(", ")))
+}
+
+fn short_warning(cx: &Ctx) -> Option<String> {
+    let board = cx.board;
+    let mut found = cx.faults(TOUCH as Coord, false);
+    found.retain(|v| v.kind == Kind::Short);
+    if found.is_empty() {
+        return None;
+    }
+    names::rewrite(board, &mut found);
+    let waivers = board.options.as_ref().map(|o| o.waivers.as_slice()).unwrap_or_default();
+    let mut used = vec![false; waivers.len()];
+    let mut active = vec![];
+    for v in &found {
+        let mut items: Vec<String> = v.items.iter().map(ToString::to_string).collect();
+        items.sort();
+        match waivers.iter().enumerate().find(|(i, w)| !used[*i] && w.accepts("short", &items, &v.message)) {
+            Some((i, _)) => used[i] = true,
+            None => active.push(v),
+        }
+    }
+    if active.is_empty() {
+        return None;
+    }
+    let wanted: std::collections::HashSet<ItemRef> = active.iter().flat_map(|v| v.items.iter().cloned()).collect();
+    let mut nets: HashMap<ItemRef, &str> = HashMap::new();
+    for o in &cx.objs {
+        if wanted.contains(&o.key) {
+            let name = o.net.and_then(|n| board.net_name(n)).unwrap_or("?");
+            nets.entry(o.key.clone()).or_insert(name);
+        }
+    }
+    let places: Vec<String> = active.iter().map(|v| {
+        let (a, b) = (&v.items[0], &v.items[1]);
+        format!("{} and {} at {a} / {b}", nets.get(a).copied().unwrap_or("?"), nets.get(b).copied().unwrap_or("?"))
+    }).collect();
+    let n = places.len();
+    let more = if n > 5 { format!(" and {} more", n - 5) } else { String::new() };
+    let shown: Vec<&str> = places.iter().take(5).map(String::as_str).collect();
+    let what = if n == 1 { "short circuit" } else { "short circuits" };
+    Some(format!("{n} {what}: {}{more}. A board made from these files has those nets joined: run the board check, fix them, then make the files again", shown.join(", ")))
 }
 
 /// The piece of a pour each moved object will join: pairs of objects.
@@ -150,9 +213,13 @@ fn join(net: NetId, islands: &[Island], out: &mut Vec<Rat>) {
 /// [`ratsnest`] or, with `before`, [`ratsnest_in_drag`].
 pub(crate) fn open_of(board: &Board, before: Option<&Board>, pads_only: bool) -> Open {
     let cx = Ctx::flatten(board, &[]);
+    lines_with(&cx, before, pads_only)
+}
+
+fn lines_with(cx: &Ctx, before: Option<&Board>, pads_only: bool) -> Vec<Rat> {
     let objs = &cx.objs;
     let mut uf = cx.copper_islands();
-    for (i, k) in before.map(|b| refilled(&cx, b)).unwrap_or_default() {
+    for (i, k) in before.map(|b| refilled(cx, b)).unwrap_or_default() {
         uf.union(i, k);
     }
     let mut uf = cx.touching(uf);

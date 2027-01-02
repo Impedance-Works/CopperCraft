@@ -71,10 +71,14 @@ fn length(s: &str, mm: bool) -> Value {
     }
 }
 
-/// "2.54mm" is one length; "2.54mm, 1mm" and "2.54mm 1mm" are two, across and up.
-fn pair(s: &str) -> (&str, Option<&str>) {
+/// "2.54mm" is one length; "2.54mm, 1mm" and "2.54mm 1mm" are two, across and up. "1,27" stays
+/// one text, which is then refused: it is 1.27 to many people, not 1 across and 27 up.
+pub(super) fn pair(s: &str) -> (&str, Option<&str>) {
     let s = s.trim();
     if let Some((x, y)) = s.split_once(',') {
+        if x.ends_with(|c: char| c.is_ascii_digit()) && !x.contains('.') && y.starts_with(|c: char| c.is_ascii_digit()) {
+            return (s, None);
+        }
         return (x.trim(), Some(y.trim()));
     }
     match s.split_once(char::is_whitespace) {
@@ -477,6 +481,9 @@ mod tests {
         assert_eq!(pair(" 2.54 mm "), ("2.54 mm", None));
         assert_eq!(pair("2.54mm, -1mm"), ("2.54mm", Some("-1mm")));
         assert_eq!(pair("2.54mm 1mm"), ("2.54mm", Some("1mm")));
+        assert_eq!((pair("1, 27"), pair("2.54,1.27")), (("1", Some("27")), ("2.54", Some("1.27"))));
+        // A decimal comma is not two lengths.
+        assert_eq!((pair("1,27"), pair("1,27mm")), (("1,27", None), ("1,27mm", None)));
         assert_eq!((split_name("TP7"), split_name(" TP "), split_name("3")), (("TP", Some(7)), ("TP", None), ("", Some(3))));
     }
 
