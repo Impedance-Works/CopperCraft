@@ -253,7 +253,7 @@ mod tests {
         super::merge(&mut rules, super::parse_rules(t).1);
         let sliver = rules.iter().find(|r| r.kind() == coppercraft_model::rules::RuleKind::MinimumSolderMaskSliver).unwrap();
         assert_eq!(sliver.length("MINSOLDERMASKWIDTH").map(|l| l.0), Some(mm(0.1)));
-        let part = coppercraft_parts::builtin().into_iter().find(|p| p.id == "USB-C-16P").unwrap();
+        let part = coppercraft_parts::builtin().into_iter().find(|p| p.id == "USB-C-RECEPTACLE-16P").unwrap();
         let c = [pt(0, 0), pt(mm(30.0), 0), pt(mm(30.0), mm(30.0)), pt(0, mm(30.0))];
         let comp = Component { part: Default::default(), id: coppercraft_model::Id(1), origin: None, designator: "J1".into(), placement: BoardPlacement { at: pt(mm(15.0), mm(15.0)), rotation: 0.0, mirror: false }, footprint: part.footprint, params: vec![], unique_id: String::new(), locked: false };
         let b = Board { outline: (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect(), components: vec![comp.into()], rules, ..Default::default() };

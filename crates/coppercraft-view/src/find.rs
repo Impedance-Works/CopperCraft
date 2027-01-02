@@ -119,14 +119,8 @@ fn selected_outline(p: &egui::Painter, xf: &Xf, rings: Option<Vec<Vec<Point>>>, 
     if let Some(rings) = rings {
         for r in rings {
             let pts: Vec<Pos2> = r.iter().map(|q| xf.p(*q)).collect();
-            let n = pts.len();
-            let turns = (0..n).map(|i| {
-                let (a, b) = (pts[(i + 1) % n] - pts[i], pts[(i + 2) % n] - pts[(i + 1) % n]);
-                a.x * b.y - a.y * b.x
-            });
-            let (left, right) = turns.fold((false, false), |(l, r), c| (l || c < -1e-3, r || c > 1e-3));
-            if !(left && right) {
-                p.add(egui::Shape::convex_polygon(pts.clone(), fill, Stroke::NONE));
+            if let Some(ring) = convex_ring(&pts) {
+                p.add(egui::Shape::convex_polygon(ring, fill, Stroke::NONE));
             }
             p.add(closed_line(pts, line));
         }
@@ -134,6 +128,38 @@ fn selected_outline(p: &egui::Painter, xf: &Xf, rings: Option<Vec<Vec<Point>>>, 
         let r = r.inflate((3.0 / xf.zoom * NM_PER_MIL) as Coord);
         p.rect_stroke(egui::Rect::from_two_pos(xf.p(r.min), xf.p(r.max)), 2.0, line, egui::StrokeKind::Outside);
     }
+}
+
+/// The corners of `pts` without repeats when they are a simple convex ring: every turn goes the
+/// same way and the turns add up to one round. Only then does a fan fill stay inside the outline.
+/// Points that land on one spot (a small rounded shape zoomed out) count once.
+fn convex_ring(pts: &[Pos2]) -> Option<Vec<Pos2>> {
+    let mut ring: Vec<Pos2> = Vec::with_capacity(pts.len());
+    for &q in pts {
+        if ring.last().is_none_or(|l| l.distance(q) > 0.01) {
+            ring.push(q);
+        }
+    }
+    while ring.len() > 1 && ring[0].distance(ring[ring.len() - 1]) <= 0.01 {
+        ring.pop();
+    }
+    let n = ring.len();
+    if n < 3 {
+        return None;
+    }
+    let (mut left, mut right) = (0.0f64, 0.0f64);
+    for i in 0..n {
+        let (a, b) = (ring[(i + 1) % n] - ring[i], ring[(i + 2) % n] - ring[(i + 1) % n]);
+        let (ax, ay, bx, by) = (f64::from(a.x), f64::from(a.y), f64::from(b.x), f64::from(b.y));
+        let turn = (ax * by - ay * bx).atan2(ax * bx + ay * by);
+        // Straight back along the edge it came by.
+        if turn.abs() > std::f64::consts::PI - 1e-3 {
+            return None;
+        }
+        if turn > 0.0 { left += turn } else { right -= turn }
+    }
+    // Screen positions are rounded, so a straight run may bend a hair the other way.
+    (left.min(right) < 0.1 && ((left - right).abs() - std::f64::consts::TAU).abs() < 0.1).then_some(ring)
 }
 
 /// The rings a selected primitive `k`, as placed on the board, is outlined with: its own shape, in
@@ -329,7 +355,7 @@ pub fn sch_label_at(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<String> 
             Some(format!("C:{name}"))
         } else {
             // A shown parameter: `P:<item id>|<parameter>`.
-            coppercraft_model::params::component_params(c).into_iter().find(|(_, l)| hit(system, l)).map(|(n, _)| format!("P:{}|{n}", i.id.0))
+            coppercraft_model::params::component_params(c).into_iter().find(|(n, l)| hit(&coppercraft_model::params::shown_font(c, n, system), l)).map(|(n, _)| format!("P:{}|{}", i.id.0, n))
         }
     })
 }
@@ -378,3 +404,86 @@ pub fn kind_box(k: &pcb::Kind) -> coppercraft_model::geom::Rect {
 }
 
 pub use coppercraft_model::outline::contains as inside;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inside_ring(ring: &[Pos2], q: Pos2) -> bool {
+        let n = ring.len();
+        let mut odd = false;
+        for i in 0..n {
+            let (a, b) = (ring[i], ring[(i + 1) % n]);
+            if (a.y > q.y) != (b.y > q.y) && f64::from(q.x) < f64::from(a.x) + f64::from(q.y - a.y) * f64::from(b.x - a.x) / f64::from(b.y - a.y) {
+                odd = !odd;
+            }
+        }
+        odd
+    }
+
+    /// How far `q` lies outside `ring`, or zero when it is inside it.
+    fn outside(ring: &[Pos2], q: Pos2) -> f32 {
+        if !q.x.is_finite() || !q.y.is_finite() {
+            return f32::INFINITY;
+        }
+        if inside_ring(ring, q) {
+            return 0.0;
+        }
+        let mut best = f32::INFINITY;
+        for i in 0..ring.len() {
+            let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+            let (dx, dy) = (b.x - a.x, b.y - a.y);
+            let len2 = dx * dx + dy * dy;
+            let t = if len2 == 0.0 { 0.0 } else { (((q.x - a.x) * dx + (q.y - a.y) * dy) / len2).clamp(0.0, 1.0) };
+            best = best.min(q.distance(egui::pos2(a.x + dx * t, a.y + dy * t)));
+        }
+        best
+    }
+
+    #[test]
+    fn a_selected_outline_stays_near_itself() {
+        let xf = Xf { screen: Pos2::new(500.0, 500.0), centre: Pos2::ZERO, zoom: 0.5 };
+        let mm = |x: f64, y: f64| pt((x * 1e6) as Coord, (y * 1e6) as Coord);
+        let ring = |v: &[(f64, f64)]| v.iter().map(|&(x, y)| mm(x, y)).collect::<Vec<Point>>();
+        let star: Vec<Point> = (0..5).map(|i| Point::polar(Point::ZERO, 9_000_000, 90.0 + i as f64 * 144.0)).collect();
+        let cases = [
+            ("normal", ring(&[(-8.0, -8.0), (8.0, -8.0), (8.0, 8.0), (-8.0, 8.0)])),
+            ("crossing", star),
+            ("repeated", ring(&[(-6.0, -6.0), (6.0, -6.0), (6.0, 6.0), (6.0, 6.0), (-6.0, 6.0)])),
+            ("doubling back", ring(&[(-7.0, -7.0), (1.0, -7.0), (1.0, 1.0), (1.0, -7.0), (7.0, -7.0), (7.0, 7.0), (-7.0, 7.0)])),
+        ];
+        let (stroke, fill) = (Stroke::new(1.5, Color32::WHITE), Color32::from_rgba_unmultiplied(0, 180, 255, 40));
+        // A rounded shape a few pixels wide, whose corner points fall together, keeps its fill.
+        let small: Vec<Pos2> = [(6.0, 6.0), (0.0, 6.0), (0.0, 0.0), (6.0, 0.0)].iter().enumerate().flat_map(|(k, &(x, y))| (0..=32).map(move |i| {
+            let a = (k as f32 * 90.0 + i as f32 * 90.0 / 32.0).to_radians();
+            egui::pos2(500.0 + x + 0.05 * a.cos(), 500.0 + y + 0.05 * a.sin())
+        })).collect();
+        assert!(convex_ring(&small).is_some_and(|r| r.len() >= 4 && r.len() < small.len()));
+        let tol = 5.0 * palette().outline(stroke.width);
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 1000.0));
+        for (name, ring) in cases {
+            let expected: Vec<Pos2> = ring.iter().map(|q| xf.p(*q)).collect();
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                selected_outline(ui.painter(), &xf, Some(vec![ring.clone()]), None, stroke, fill);
+            });
+            out.textures_delta.clear();
+            if name == "normal" {
+                assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Path(p) if p.fill == fill)), "a normal outline keeps its fill");
+            }
+            let mut worst = 0.0f32;
+            for prim in ctx.tessellate(out.shapes, 1.0) {
+                let egui::epaint::Primitive::Mesh(m) = prim.primitive else { continue };
+                for t in m.indices.chunks_exact(3) {
+                    let [a, b, c] = [0, 1, 2].map(|k| m.vertices[t[k] as usize].pos);
+                    let mid = |p: Pos2, q: Pos2| egui::pos2((p.x + q.x) * 0.5, (p.y + q.y) * 0.5);
+                    let centre = egui::pos2((a.x + b.x + c.x) / 3.0, (a.y + b.y + c.y) / 3.0);
+                    for q in [a, b, c, mid(a, b), mid(b, c), mid(c, a), centre] {
+                        worst = worst.max(outside(&expected, q));
+                    }
+                }
+            }
+            assert!(worst <= tol, "{name}: draws {worst} px from its outline (limit {tol})");
+        }
+    }
+}

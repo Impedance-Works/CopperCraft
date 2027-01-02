@@ -99,7 +99,7 @@ impl<'a> Lands<'a> {
         let mut names = c.footprints.iter().map(|f| f.trim()).filter(|f| !f.is_empty()).peekable();
         match self.s.library.get(&c.lib_ref) {
             Some(own) if own.symbol_only() => None,
-            Some(own) => (names.peek().is_none() || names.any(|n| n.eq_ignore_ascii_case(&own.footprint.name) || !self.named(n).is_empty())).then_some(own),
+            Some(own) => (names.peek().is_none() || names.any(|n| own.has_footprint(n) || !self.named(n).is_empty())).then_some(own),
             None if self.imported => {
                 let found = names.find_map(|n| match for_import(self.s, self.named(n)) {
                     (false, _) if !self.came_with(n).is_empty() => Some(vec![]),
@@ -277,7 +277,7 @@ pub(super) fn mark(d: &str) -> String {
     format!("sch.component.not_on_board {{\"designators\": [\"{d}\"]}}")
 }
 
-cmd!(NOT_ON_BOARD, "sch.component.not_on_board", "Not on Board", "Say that schematic parts do not belong on the board, such as a logo or a note drawn as a part, so they need no footprint and fabrication files do not wait for them. Sets the component Type of every unit to Graphical, which also leaves the part out of the BOM; `type`: \"Mechanical\" is for one that is bought, such as a heatsink: the BOM lists what is on the board, and names such a part in its warnings. Update PCB does not add such parts, and does not take away one that is on the board already. `clear`: true puts the parts back on the board, as Type Standard or the `type` given. Returns `changed`, with the Type each part had (`was`).", edits: true,
+cmd!(NOT_ON_BOARD, "sch.component.not_on_board", "Not on Board", "Say that schematic parts do not belong on the board, such as a logo or a note drawn as a part, so they need no footprint and fabrication files do not wait for them. Sets the component Type of every unit to Graphical, which also leaves the part out of the BOM; `type`: \"Mechanical\" is for one that is bought, such as a heatsink: it is not on the board but is still a line in the BOM, from its schematic parameters. Update PCB does not add such parts, and does not take away one that is on the board already. `clear`: true puts the parts back on the board, as Type Standard or the `type` given. Returns `changed`, with the Type each part had (`was`).", edits: true,
     example: json!({"designators": ["R1"]}),
     run: |s, v| {
         #[derive(Deserialize)]

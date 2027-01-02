@@ -18,7 +18,9 @@ To change layer, use `pcb.route.interactive {"from": "J1.1", "to_points": [["12m
 it goes to each point or pad in turn, and `"via"` drops a via and carries on on the next signal layer down (`"via:top"` for a
 given layer). No route goes on an internal plane: give its net a pour there and drop vias to it. `mode` is walkaround, shove, hug_push, stop or ignore; `corner` is "45", "arc45", "90", "arc90" or "any"
 (`arc_radius` sizes the arcs, default four track widths); a `"flip"` stop swaps the two legs of each later
-corner so the bend sits at the other end (as Space does while routing); `"width:0.3mm"` sets the track width
+corner so the bend sits at the other end (as Space does while routing). With `"straight_on": true`, as the app
+routes by hand, each leg after the first carries straight on from the one before where it can (through a via
+too), else turns as little as it can, and a flip is for the next corner only; `"width:0.3mm"` sets the track width
 from there on (to neck down into a fine pad) and `"via_size:0.6mm/0.3mm"` the diameter and hole of later vias;
 `"partial": true` keeps the route up to where it got stuck (see `reached` and `blocked`). Every committed route
 leaves no clearance violations, and corners that are not needed are removed (your `through` and `to_points`
@@ -74,7 +76,9 @@ Steer both tracks of a pair corner by corner with
 `pcb.route.diff_pair {"from": "J1", "to_points": [["12mm", "8mm"], "via:bottom", ["20mm", "8mm"], "via:top", "U1"]}`:
 a point is a corner of the line half way between the two, `"via"` drops two vias together (`"via:bottom"` names the
 layer) and the width and gap of the new layer hold from there, a pad or part finishes it, `"flip"` puts the bend at
-the other end and `"back"` takes the last corner or layer change back. The vias go where the pair is on its way to
+the other end and `"back"` takes the last corner or layer change back. With `straight_on` true, as the app routes
+by hand, each leg after the first carries straight on from the one before where it can, and a flip is for the next
+corner only; without it the legs are planned alike and a flip holds until the next. The vias go where the pair is on its way to
 the point before them. Settings hold from the stop they stand at: `"width:0.2mm"`, `"gap:0.15mm"` (`"width:rule"`
 goes back), `"via_size:0.45mm/0.2mm"`, `"via_spacing:0.6mm"`, `"gather:1mm"` (how far from the pads the two come together),
 `"arc_radius:1mm"`, `"mode:hug_push"` (also walkaround, shove, stop, and ignore, which goes straight over other copper and names it in `blocked`),
@@ -100,7 +104,7 @@ port to the same length), both nets go up to that group's longest net (or `{"net
 `amplitude` (bump height, default 4x the width, or 10x for a trombone) and `spacing` (gap between bumps, default 3x the width) are
 optional. It only adds length, keeps every bump inside clearance (and away from branches, pads, vias and the net's other copper) and refuses when there is not enough straight
 track to fit the length; then run design.check again to see `matched: true`. A `net` with no target is brought
-up to the longest net under its MatchedLengths rule (a net class works too), else to its pair partner; `target_from: "rules"` with a `target` leaves a net already on it alone. To place
+up to the longest net under its MatchedLengths rule (a net class works too), else to its pair partner; `target_from: "rules"` with a `target` leaves a net already on it alone. When a MatchedLengths rule could not be checked (its scope cannot be evaluated, or a delay rule lacks a Dk), `unchecked_lengths` in the result of the tuning commands names it with the reason and what to do next; a scope CopperCraft cannot evaluate does not say which nets it holds, so the note says the rule could not be checked rather than guessing whether the net in hand is in it. To place
 the bumps yourself, give a track: `{"item": 42, "from": [x, y], "to": [x, y], "side": "left"}` puts them on track
 42 only, starting at `from` and growing towards `to` (both default to the track's ends); then the result's
 `short` says how much is still missing, so tune the next track (it refuses only when no bump fits there).
@@ -188,7 +192,7 @@ changed here, a pattern goes back into the Altium file as a pattern when it can 
 ## Nets on tracks and vias
 
 A track or via on the wrong net (or on none) moves with `pcb.set_net {"items": [{"in": "board", "board": 0, "id": 12}], "net": "GND"}`
-(`"net": null` for no net); footprint pads take their nets from the schematic instead.
-`pcb.place.via` without `net` takes the net of the copper it lands on; where it touches two or more nets it
+(`"net": null` for no net); footprint pads take their nets from the schematic instead. A teardrop goes along when all that it joins is in `items`; when only its track, via or pad is, it is removed.
+`pcb.place.via` without `net` takes the net of the copper it lands on; `diameter` and `hole` default to the preferred size of that net's RoutingVias rule (the board's rule, or 0.6 mm and 0.3 mm without one), and both must be above zero with the hole smaller than the diameter. Where it touches two or more nets it
 refuses ("the via at (5.00mm, 0.20mm) touches VIN and GND; pass \"net\" ..."), so give `"net": "GND"`, or
 `"net": ""` for a via on no net.

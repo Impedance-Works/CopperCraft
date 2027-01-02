@@ -23,6 +23,11 @@ pub struct Copper {
     pub shape: Shape,
 }
 
+/// [`World::layers`] of a board alone, for what asks nothing else of it.
+pub fn copper_layers(board: &Board) -> Vec<Layer> {
+    shapes::Copper::of(board).0
+}
+
 /// Every copper primitive of a board, flattened to world coordinates.
 #[derive(Debug, Clone)]
 pub struct World {

@@ -276,3 +276,44 @@ fn a_thing_that_looks_another_way_changes_alone() {
         check(&format!("wire with a corner on {file}"), &e, file, 0, 1);
     }
 }
+
+/// A label and a directive, each in two net classes: each edit changes its own line.
+#[test]
+fn every_net_class_of_a_label_and_of_a_directive_is_saved() {
+    let dir = temp_dir("sch-classes");
+    let from = project(&dir.join("old"));
+    let sheet = dir.join("old/p.kicad_sch");
+    let class = |name: &str, at: &str| format!("(property \"Netclass\" \"{name}\" (at {at} 0) {})", page::FONT);
+    let both = |at: &str| format!("{} {}", class("Fast", at), class("Hot", at));
+    let more = format!(
+        "(label \"TWICE\" (at 10.16 152.4 0) {font} (uuid \"{}\") {})\n(directive_label \"\" (length 2.54) (shape round) (at 50.8 152.4 0) {font} (uuid \"{}\") {})\n)\n",
+        page::uuid(), both("10.16 152.4"), page::uuid(), both("50.8 152.4"), font = page::FONT,
+    );
+    let text = std::fs::read_to_string(&sheet).unwrap();
+    std::fs::write(&sheet, format!("{}{more}", text.trim_end().strip_suffix(')').unwrap())).unwrap();
+    for which in [0, 1] {
+        for (what, new) in [
+            ("one renamed", &["Fast", "Warm"][..]), ("the first gone", &["Hot"]), ("one more", &["Fast", "Hot", "Warm"]),
+            ("other order and name", &["Hot", "Warm"]), ("the same", &["Fast", "Hot"]),
+        ] {
+            println!("{which}: {what}");
+            let set = |k: &Kind| if let Kind::ParameterSet(s) = k { Some(s.params.iter().map(|q| q.value.clone()).collect::<Vec<_>>()) } else { None };
+            let e = edited(&from, &dir.join("new"), |p| {
+                let on = p.sheets[0].items.iter_mut().filter_map(|i| if let Kind::ParameterSet(s) = &mut i.kind { Some(s) } else { None }).nth(which).unwrap();
+                assert_eq!(on.params.len(), 2);
+                let name = on.params[0].name.clone();
+                on.params = new.iter().map(|v| coppercraft_model::Param { name: name.clone(), value: (*v).into() }).collect();
+            }).unwrap();
+            if new == ["Fast", "Hot"] {
+                assert!(e.saved.changed.is_empty());
+                continue;
+            }
+            check(what, &e, FILES[0], 1, 1);
+            let back = import_project(&e.pro).unwrap().project;
+            let got: Vec<_> = back.sheets[0].items.iter().filter_map(|i| set(&i.kind)).collect();
+            let mut want = [vec!["Fast", "Hot"], vec!["Fast", "Hot"]];
+            want[which] = new.to_vec();
+            assert_eq!(got, want);
+        }
+    }
+}

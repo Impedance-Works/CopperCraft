@@ -96,3 +96,20 @@ fn keepouts_and_cutouts_of_the_net_do_not_join_a_pour() {
     track(&mut b, TOP, Some(NetId(0)), pt(mm(4.0), mm(5.0)), pt(mm(5.0), mm(5.0)), mm(0.2));
     assert!(unjoined(&b).is_empty(), "copper of the net inside the outline still joins it");
 }
+
+#[test]
+fn a_pour_joins_another_of_its_net_only_when_that_one_is_poured_first_and_meets() {
+    let mut b = plain();
+    let left = add_pour(&mut b, TOP, Some(NetId(0)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+    edit(&mut b, left, |p| p.fill = vec![square(0.0, 0.0, 10.0, 10.0)].into());
+    let right = add_pour(&mut b, TOP, Some(NetId(0)), pt(mm(10.0), 0), pt(mm(20.0), mm(10.0)));
+    edit(&mut b, right, |p| p.order = 1);
+    assert!(!unjoined(&b).contains(&right), "the later pour touches the earlier fill");
+    edit(&mut b, left, |p| p.order = 1);
+    edit(&mut b, right, |p| p.order = 0);
+    assert!(unjoined(&b).contains(&right), "the earlier pour is poured after it");
+    edit(&mut b, left, |p| p.order = 0);
+    edit(&mut b, right, |p| p.order = 1);
+    edit(&mut b, left, |p| p.fill = vec![square(0.0, 0.0, 8.0, 10.0)].into());
+    assert!(unjoined(&b).contains(&right), "a gap does not join it");
+}

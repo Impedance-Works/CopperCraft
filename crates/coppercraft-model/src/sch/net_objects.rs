@@ -102,7 +102,7 @@ impl Label {
     /// The box the label's text covers, down to its connection point.
     pub fn rect(&self) -> coppercraft_geom::Rect {
         let (angle, anchor) = self.readable();
-        let mut r = text_rect(&parse_overbar(&self.text).0, self.baseline(), anchor, self.height(), angle);
+        let mut r = text_rect_font(&self.font, &parse_overbar(&self.text).0, self.baseline(), anchor, self.height(), angle);
         r.add(self.at);
         r
     }
@@ -245,7 +245,7 @@ pub struct Port {
     /// The font of its text.
     #[serde(default, skip_serializing_if = "Font::is_default")]
     pub font: Font,
-    /// Which ends are pointed. Automatic follows the I/O type.
+    /// Which ends are pointed. Automatic follows the I/O type and the wire at its end.
     #[serde(default, skip_serializing_if = "PortStyle::is_auto")]
     pub style: PortStyle,
     /// Where the name sits inside the box.
@@ -261,7 +261,9 @@ pub struct Port {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PortStyle {
-    /// Input points right, output points left, bidirectional both, an off sheet connector right, unspecified none.
+    /// Input points at the wire it is on and output away from it; with no wire or one on both
+    /// ends input and an off sheet connector point right, and output points left. Bidirectional
+    /// points both ways and unspecified neither.
     #[default]
     Auto,
     None,
@@ -324,16 +326,31 @@ impl Port {
         l as i64 | (r as i64) << 1 | if self.vertical { 4 } else { 0 }
     }
 
-    /// The style with Automatic resolved from the I/O type: (point at the left end, point at the right end).
+    /// The style with Automatic resolved from the I/O type, without a wire to go by: (point at
+    /// the left end, point at the right end).
     pub fn points(&self) -> (bool, bool) {
+        self.points_with(None)
+    }
+
+    /// The ends that are pointed, Automatic resolved from the I/O type and `wire_end`: `Some(true)`
+    /// when a wire meets only the `at` end, `Some(false)` when only the far end, and `None` when
+    /// no wire or one on both ends. An automatic input points at its wire and an output away from it.
+    pub fn points_with(&self, wire_end: Option<bool>) -> (bool, bool) {
         match self.style {
             PortStyle::None => (false, false),
             PortStyle::Left => (true, false),
             PortStyle::Right => (false, true),
             PortStyle::LeftRight => (true, true),
             PortStyle::Auto => match self.io {
-                PortIo::Input | PortIo::OffSheet => (false, true),
-                PortIo::Output => (true, false),
+                PortIo::Input => match wire_end {
+                    Some(true) => (true, false),
+                    _ => (false, true),
+                },
+                PortIo::Output => match wire_end {
+                    Some(true) => (false, true),
+                    _ => (true, false),
+                },
+                PortIo::OffSheet => (false, true),
                 PortIo::Bidirectional => (true, true),
                 PortIo::Unspecified => (false, false),
             },
@@ -343,9 +360,14 @@ impl Port {
     /// The outline in sheet coordinates: a box with the pointed ends the style asks for, and
     /// turned up for a vertical port.
     pub fn shape(&self) -> Vec<Point> {
+        self.shape_with(None)
+    }
+
+    /// [`Self::shape`] with `wire_end` as [`Self::points_with`] takes it.
+    pub fn shape_with(&self, wire_end: Option<bool>) -> Vec<Point> {
         let (w, h) = (self.width, self.height / 2);
         let d = h.min(w / 2);
-        let (l, r) = self.points();
+        let (l, r) = self.points_with(wire_end);
         let mut v: Vec<(i64, i64)> = vec![];
         if l { v.extend([(0, 0), (d, h)]) } else { v.extend([(0, h)]) }
         if r { v.extend([(w - d, h), (w, 0), (w - d, -h)]) } else { v.extend([(w, h), (w, -h)]) }
@@ -355,8 +377,13 @@ impl Port {
 
     /// Where the name is drawn: its anchor point, the angle and the horizontal anchor (0 left, 1 right).
     pub fn text_place(&self, gap: i64) -> (Point, f64, f64) {
+        self.text_place_with(None, gap)
+    }
+
+    /// [`Self::text_place`] with `wire_end` as [`Self::points_with`] takes it.
+    pub fn text_place_with(&self, wire_end: Option<bool>, gap: i64) -> (Point, f64, f64) {
         let d = (self.height / 2).min(self.width / 2);
-        let (l, r) = self.points();
+        let (l, r) = self.points_with(wire_end);
         let (x, anchor) = match self.align {
             PortAlign::Left => (gap + if l { d } else { 0 }, 0.0),
             PortAlign::Center => (self.width / 2, 0.5),
