@@ -68,12 +68,11 @@ impl Ctx<'_> {
 
 /// Why a rule's scope uses something DRC cannot evaluate, with the fix, if it does.
 fn unsupported_rule(rule: &Rule, board: &Board, classed: coppercraft_shapes::Classed) -> Option<UncheckedRule> {
-    // Mask and paste expansions ask pads that do not know their differential pair.
-    let pairs = !matches!(rule.kind(), RuleKind::SolderMaskExpansion | RuleKind::PasteMaskExpansion);
+    let expansion = matches!(rule.kind(), RuleKind::SolderMaskExpansion | RuleKind::PasteMaskExpansion);
     let (a, b) = rule.queries();
     let mut odd = vec![];
     for q in [a, b] {
-        q.expr.each(&mut |e| odd.extend(unsupported(e, classed, pairs)));
+        q.expr.each(&mut |e| odd.extend(unsupported(e, classed, expansion)));
     }
     odd.sort();
     odd.dedup();
@@ -140,15 +139,10 @@ pub(crate) fn used(r: &Rule) -> bool {
     r.enabled() && !silent(r) && (checks(&r.kind()) || matches!(r.kind(), RuleKind::SolderMaskExpansion | RuleKind::PasteMaskExpansion))
 }
 
-/// What `e` itself asks that DRC cannot answer. `pairs`: the rule is checked on objects that know
-/// their differential pair.
-fn unsupported(e: &Expr, classed: coppercraft_shapes::Classed, pairs: bool) -> Option<String> {
-    let of_pair = match e {
-        Expr::Call(f, _) => matches!(f, Func::InDifferentialPair | Func::InAnyDifferentialPair | Func::InDifferentialPairClass),
-        Expr::Cmp(property, ..) => property.eq_ignore_ascii_case("DifferentialPair"),
-        _ => false,
-    };
-    if Info::answers(e, classed) && (pairs || !of_pair) {
+/// What `e` itself asks that DRC cannot answer. `expansion`: the rule is a mask or paste expansion,
+/// which also knows the rooms of its objects.
+fn unsupported(e: &Expr, classed: coppercraft_shapes::Classed, expansion: bool) -> Option<String> {
+    if Info::answers(e, classed) || (expansion && matches!(e, Expr::Call(Func::InRoom, _))) {
         return None;
     }
     match e {
@@ -220,6 +214,8 @@ mod tests {
         let mut mask = Rule::new(RuleKind::SolderMaskExpansion, "Mask", 1);
         mask.set_scope1("IsBGA or InDifferentialPair('USB')");
         assert_eq!(warnings(vec![mask.clone()]).len(), 1);
+        mask.set_scope1("InDifferentialPair('USB') or InDifferentialPairClass('All Differential Pairs') or InRoom('Radio')");
+        assert!(warnings(vec![mask.clone()]).is_empty());
         // So does a component class the board does not have.
         mask.set_scope1("InComponentClass('Fine')");
         let w = warnings(vec![mask]);

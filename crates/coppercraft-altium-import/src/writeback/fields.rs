@@ -70,7 +70,7 @@ pub(super) fn fields(cv: &Conv, it: &Item, pl: Option<Placement>) -> Result<Vec<
             ]
         }
         Kind::Text(t) => {
-            let q = at(pl, t.at);
+            let q = at(pl, coppercraft_shapes::font::altium_anchor(t));
             let mirror = t.mirror ^ pl.is_some_and(|pl| pl.mirror);
             vec![u(q.x), u(q.y), pl.map_or(t.angle, |pl| norm(if pl.mirror { pl.rotation - t.angle } else { pl.rotation + t.angle })), net, lay(t.layer)?, u(t.height), u(t.stroke), f64::from(u8::from(mirror))]
         }

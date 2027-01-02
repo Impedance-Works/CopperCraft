@@ -286,7 +286,7 @@ fn no_erc_items(p: &egui::Painter, xf: &Xf, cache: &SheetCache, sheet: &sch::She
         }
         let item = cache.built.get(&idx).unwrap_or(item);
         if let sch::Kind::NoErc { at, violation } = &item.kind {
-            no_erc(p, xf.p(*at), xf.len(NO_ERC_R), violation.is_some(), 1.5);
+            no_erc(p, xf.p(*at), xf.len(NO_ERC_R), violation.is_some(), xf.len(look::LINE_W).max(1.0));
         }
     }
 }
@@ -324,7 +324,7 @@ pub(super) fn sheet_items(
                 let colour = if highlight_ids.is_none() { cache.junction_colours.get(at).copied() } else { None };
                 p.circle_filled(xf.p(*at), xf.len(look::JUNCTION_R).max(2.5), colour.unwrap_or_else(|| rgb(WIRE)));
             }
-            sch::Kind::NoErc { at, violation } => no_erc(p, xf.p(*at), xf.len(NO_ERC_R), violation.is_some(), 1.5),
+            sch::Kind::NoErc { at, violation } => no_erc(p, xf.p(*at), xf.len(NO_ERC_R), violation.is_some(), xf.len(look::LINE_W).max(1.0)),
             sch::Kind::NetLabel(l) => net_label_in(p, xf, l, rgb(item.style.color.unwrap_or(NET_LABEL)), cache.bare_pin_lines.get(&item.id).copied()),
             sch::Kind::PowerPort(pp) => power_port_in(p, xf, pp, rgb(item.style.color.unwrap_or(POWER))),
             sch::Kind::Port(port) => self::port_with(p, xf, port, &item.style, cache.port_wires.get(&item.id).copied()),
@@ -480,6 +480,12 @@ fn sheet_shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape, scopes: &[&[coppercra
     match s {
         sch::Shape::Line { a, b, width } => open(&[*a, *b], *width),
         sch::Shape::Polyline { points, width } => open(points, *width),
+        sch::Shape::ArrowLine { points, width, start_arrow, end_arrow, head_size } => {
+            open(points, *width);
+            for head in look::line_arrows(points, *width, *head_size, *start_arrow, *end_arrow) {
+                fill_ring(p, xf, &head, rgb(DRAWING));
+            }
+        }
         sch::Shape::Bezier { points, width } => open(&sch::bezier(points), *width),
         sch::Shape::Arc { arc, width } => open(&arc.flatten(25_400), *width),
         sch::Shape::Polygon { points, width, filled } => ring(points.clone(), *width, *filled),
@@ -666,6 +672,13 @@ pub(super) fn shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape, style: sch::Styl
         sch::Shape::Bezier { points, width } => {
             sheet_line(p, sch::bezier(points).into_iter().map(|q| xf.p(f(q))), false, line(*width));
         }
+        sch::Shape::ArrowLine { points, width, start_arrow, end_arrow, head_size } => {
+            let pts: Vec<Point> = points.iter().map(|q| f(*q)).collect();
+            sheet_line(p, pts.iter().map(|q| xf.p(*q)), false, line(*width));
+            for head in look::line_arrows(&pts, *width, *head_size, *start_arrow, *end_arrow) {
+                fill_ring(p, xf, &head, rgb(SYMBOL_LINE));
+            }
+        }
         sch::Shape::Polygon { points, width, filled } => {
             let ring: Vec<Point> = points.iter().map(|q| f(*q)).collect();
             if !style.hollow {
@@ -738,15 +751,15 @@ fn component_with(p: &egui::Painter, xf: &Xf, c: &sch::Component, labels: (sch::
     let (d, v) = labels;
     use coppercraft_model::part_text::{self, COMMENT_TEXT, DESIGNATOR_TEXT};
     let face = |name| part_text::drawn_font(c, name, &pins.face);
-    text_in(p, xf, &face(DESIGNATOR_TEXT), d.at, &d.text, d.size, align(d.anchor), d.angle, rgb(DESIGNATOR));
+    name_in(p, xf, &face(DESIGNATOR_TEXT), d, rgb(DESIGNATOR));
     if let Some(v) = v {
-        text_in(p, xf, &face(COMMENT_TEXT), v.at, &v.text, v.size, align(v.anchor), v.angle, rgb(PARAMETER));
+        name_in(p, xf, &face(COMMENT_TEXT), v, rgb(PARAMETER));
     }
     // Visible parameters, each its own text as in Altium.
     let params = if SHOW_PARAMETERS.load(std::sync::atomic::Ordering::Relaxed) { coppercraft_model::params::component_params(c) } else { vec![] };
     for (name, l) in params {
         let face = coppercraft_model::params::shown_font(c, &name, &pins.face);
-        text_in(p, xf, &face, l.at, &l.text, l.size, align(l.anchor), l.angle, rgb(PARAMETER));
+        name_in(p, xf, &face, l, rgb(PARAMETER));
     }
     if SHOW_HIDDEN_FIELDS.load(std::sync::atomic::Ordering::Relaxed) {
         // The parameters the part does not already draw, in grey under it.

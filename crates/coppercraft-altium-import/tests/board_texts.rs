@@ -5,14 +5,14 @@
 use coppercraft_altium::pcb::{PcbDoc, Primitive, nm_to_units};
 use coppercraft_altium_import::{board_read_otherwise, import, writeback::render_new};
 use coppercraft_model::geom::{BoardPlacement, Point, pt};
-use coppercraft_model::pcb::{Board, Component, Footprint, Item, Kind, Layer, Text, TextBox};
+use coppercraft_model::pcb::{Board, Component, Footprint, Item, Kind, Layer, Text, TextBox, TextFont};
 use coppercraft_model::{Id, Origin, Param, Project};
 use std::collections::BTreeMap;
 
 const ASSEMBLY: Layer = Layer::Mechanical(13);
 
 fn text(id: u64, layer: Layer, text: &str) -> Item {
-    let text = Text { layer, at: pt(id as i64 * 1_000_000, 0), text: text.into(), height: 1_016_000, width: None, stroke: 127_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+    let text = Text { layer, at: pt(id as i64 * 1_000_000, 0), text: text.into(), height: 1_016_000, width: None, stroke: 127_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None, on_baseline: false };
     Item { id: Id(id), origin: None, net: None, kind: Kind::Text(text) }
 }
 
@@ -131,16 +131,22 @@ fn a_text_keeps_its_box() {
     assert_eq!(board_read_otherwise(12, &project(vec![], vec![text(3, Layer::TopOverlay, "Plain")])), None);
 }
 
-/// Text that Altium sets on several lines in its box is drawn here on one, which the import says once
-/// for the board; not for text that is on one line there too.
+/// Text in a box is warned about once for the board only when its justification or outline font
+/// was not measured against Altium; measured ones draw as Altium does.
 #[test]
 fn text_that_wraps_in_altium_is_said() {
-    let boxed = |id, layer, words: &str, share: f64| {
+    let boxed = |id, layer, words: &str, share: f64, justify| {
         let mut it = text(id, layer, words);
         let Kind::Text(t) = &mut it.kind else { unreachable!() };
         t.font = coppercraft_model::pcb::TextFont::StrokeAltium;
         let width = coppercraft_model::stroke_font::width_spaced(words, t.height, true) as f64 * share;
-        t.text_box = Some(TextBox { width: width as i64, height: 5_000_000, justify: 3 });
+        t.text_box = Some(TextBox { width: width as i64, height: 5_000_000, justify });
+        it
+    };
+    let outline = |id, layer, words: &str, share: f64| {
+        let mut it = boxed(id, layer, words, share, 3);
+        let Kind::Text(t) = &mut it.kind else { unreachable!() };
+        t.font = coppercraft_model::pcb::TextFont::TrueType { family: "Inter".into(), bold: false, italic: false };
         it
     };
     let said = |name: &str, items: Vec<Item>| {
@@ -149,18 +155,103 @@ fn text_that_wraps_in_altium_is_said() {
         std::fs::write(dir.path().join("B.PcbDoc"), &files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
         std::fs::write(dir.path().join("P.PrjPcb"), "[Design]\r\nVersion=1.0\r\n\r\n[Document1]\r\nDocumentPath=B.PcbDoc\r\n\r\n[Parameter1]\r\nName=t\r\nValue=A long board name\r\n").unwrap();
         let warnings = import(&dir.path().join("P.PrjPcb")).unwrap().warnings;
-        warnings.into_iter().filter(|w| w.contains("several lines")).collect::<Vec<_>>()
+        warnings.into_iter().filter(|w| w.contains(" in a box ")).collect::<Vec<_>>()
     };
     let top = Layer::TopOverlay;
-    let fine = vec![boxed(1, top, "Fits its box", 1.2), boxed(2, top, "Only just wider", 0.95), boxed(3, top, "ONEWORD", 0.4), text(4, top, "No box at all"), boxed(5, top, ".t", 20.0)];
+    let fine = vec![boxed(1, top, "Fits its box", 1.2, 3), boxed(2, top, "Only just wider", 0.95, 3), boxed(3, top, "ONEWORD", 0.4, 3), text(4, top, "No box at all"), boxed(5, top, ".t", 20.0, 3)];
     assert_eq!(said("fine", fine), [""; 0]);
-    let mut wrong = vec![boxed(1, Layer::Mechanical(1), "SHUTTER SYNC", 0.6), boxed(2, top, "Two\r\nlines", 2.0), boxed(3, top, ".t", 1.5)];
+    let mut wrong = vec![boxed(1, Layer::Mechanical(1), "SHUTTER SYNC", 0.6, 1), outline(2, top, "Two\r\nlines", 2.0), boxed(3, top, ".t", 1.5, 1)];
     let w = said("wrong", wrong.clone());
     assert_eq!(w.len(), 1);
-    assert!(w[0].starts_with("B.PcbDoc: 3 texts that Altium sets on several lines are drawn here on one") && w[0].contains("board: \"A long board name\" on Top Silkscreen, \"Two lines\" on Top Silkscreen, \"SHUTTER SYNC\" on Mechanical 1. Check them"), "{}", w[0]);
-    wrong.extend((4..9).map(|k| boxed(k, Layer::BottomOverlay, &format!("Again {}", k / 2), 0.5)));
+    assert!(w[0].starts_with("B.PcbDoc: 3 texts in a box have a justification or an outline font not measured against Altium") && w[0].contains("differ from Altium: \"A long board name\" on Top Silkscreen, \"Two lines\" on Top Silkscreen, \"SHUTTER SYNC\" on Mechanical 1. Check them"), "{}", w[0]);
+    wrong.extend((4..9).map(|k| boxed(k, Layer::BottomOverlay, &format!("Again {}", k / 2), 0.5, 1)));
     let w = said("many", wrong);
-    assert!(w[0].contains("8 texts") && w[0].contains("\"Again 2\" on Bottom Silkscreen (2 times)") && w[0].contains("on Top Silkscreen and 1 more. Check"), "{}", w[0]);
+    assert!(w[0].contains("8 texts") && w[0].contains("\"Again 2\" on Bottom Silkscreen (2 times)") && w[0].contains("on Top Silkscreen and 1 more. Check them before making Gerbers"), "{}", w[0]);
+}
+
+/// A box with an unmeasured justification says once what may differ from Altium.
+#[test]
+fn wrapped_text_says_what_may_differ_from_altium() {
+    let mut it = text(1, Layer::TopOverlay, "Two\r\nlines");
+    let Kind::Text(t) = &mut it.kind else { unreachable!() };
+    t.font = coppercraft_model::pcb::TextFont::StrokeAltium;
+    t.text_box = Some(TextBox { width: 20_000_000, height: 5_000_000, justify: 1 });
+    let (files, _) = render_new(&project(vec![], vec![it])).unwrap();
+    let dir = tempfile::Builder::new().prefix("wrapped-says").tempdir().unwrap();
+    std::fs::write(dir.path().join("B.PcbDoc"), &files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
+    std::fs::write(dir.path().join("P.PrjPcb"), "[Design]\r\nVersion=1.0\r\n\r\n[Document1]\r\nDocumentPath=B.PcbDoc\r\n\r\n[Parameter1]\r\nName=t\r\nValue=A long board name\r\n").unwrap();
+    let warnings = import(&dir.path().join("P.PrjPcb")).unwrap().warnings;
+    let w: Vec<_> = warnings.into_iter().filter(|w| w.contains(" in a box ")).collect();
+    assert_eq!(w.len(), 1);
+    assert!(w[0].contains("1 text in a box has a justification or an outline font not measured against Altium") && w[0].contains("so the lines or where they sit may differ from Altium") && w[0].contains("\"Two lines\" on Top Silkscreen. Check it before making Gerbers"), "{}", w[0]);
+}
+
+/// On public boards boxed texts draw as their box wraps them, and come back with the same boxes.
+#[test]
+fn corpus_boxed_texts_wrap_and_keep_their_boxes() {
+    let files = coppercraft_altium::corpus_files(&["PcbDoc"]);
+    if files.is_empty() {
+        coppercraft_skips::skip("corpus_boxed_texts_wrap_and_keep_their_boxes", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    let boxes = |b: &Board| {
+        let mut out: BTreeMap<_, usize> = BTreeMap::new();
+        let parts = b.components.iter().flat_map(|c| c.footprint.items.iter().map(|i| (c.designator.as_str(), i)));
+        for (of, it) in parts.chain(b.items.iter().map(|i| ("", &**i))) {
+            if let Kind::Text(t) = &it.kind && let Some(bx) = t.text_box {
+                *out.entry((of.to_string(), format!("{:?}", t.layer), t.text.clone(), bx.width, bx.height, bx.justify)).or_default() += 1;
+            }
+        }
+        out
+    };
+    let mut wrapped = 0;
+    for (n, src) in files.into_iter().enumerate() {
+        let p = import(&src).unwrap().project;
+        let board = &p.boards[0];
+        let parts = board.components.iter().flat_map(|c| c.footprint.items.iter());
+        for it in parts.chain(board.items.iter().map(|i| &**i)) {
+            let Kind::Text(t) = &it.kind else { continue };
+            let Some(b) = t.text_box else { continue };
+            let lines = coppercraft_shapes::font::text_lines(t);
+            if lines.len() <= 1 {
+                assert_eq!(lines[0].0, t.text, "board {n}: a one-line box changed its text");
+                continue;
+            }
+            wrapped += 1;
+            let measure = |s: &str| match &t.font {
+                coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => coppercraft_shapes::ttf::advance_sized(s, family, *bold, *italic, t.wide()),
+                font => coppercraft_model::stroke_font::width_spaced(s, t.wide(), font.altium_spacing()),
+            };
+            for (line, _) in &lines {
+                assert!(measure(line) <= b.width * 11 / 10 || !line.contains(' '), "board {n}: a line of {:?} is wider than its box", t.text);
+            }
+            let joined = lines.iter().map(|l| l.0.as_str()).collect::<Vec<_>>().join(" ");
+            assert_eq!(joined, t.text.split_whitespace().collect::<Vec<_>>().join(" "), "board {n}: wrapping changed the words of {:?}", t.text);
+        }
+        let (_, back) = there_and_back(&format!("corpus-boxed{n}"), &p);
+        assert!(boxes(board) == boxes(&back.boards[0]), "board {n}: texts or boxes changed after an export");
+    }
+    println!("  wrapped boxed texts on corpus boards: {wrapped}");
+}
+
+/// A TrueType text made here is written where Altium keeps it, and comes back on its baseline.
+#[test]
+fn a_true_type_text_made_here_comes_back_where_it_was() {
+    let at = pt(1_000_000, 0);
+    let font = TextFont::TrueType { family: "Liberation Sans".into(), bold: false, italic: false };
+    let text = Text { layer: Layer::TopOverlay, at, text: "NOTE".into(), height: 1_500_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font, text_box: None, on_baseline: false };
+    let p = project(vec![], vec![Item { id: Id(1), origin: None, net: None, kind: Kind::Text(text.clone()) }]);
+    let (doc, back) = there_and_back("ttf-baseline", &p);
+    let want = coppercraft_shapes::font::ink_baseline(&text);
+    let rec = &doc.texts()[0];
+    let got = pt(i64::from(rec.x()) * 254 / 100, i64::from(rec.y()) * 254 / 100);
+    assert!((got.x - want.x).abs() <= 3 && (got.y - want.y).abs() <= 3, "written at {got:?}, not {want:?}");
+    let came = back.boards[0].items.iter().find_map(|i| match &i.kind { Kind::Text(t) => Some(t.clone()), _ => None }).expect("the text came back");
+    assert!(came.on_baseline, "{came:?}");
+    let points = |t: &Text| -> Vec<Point> { coppercraft_shapes::font::board_outline(t).into_iter().flat_map(|p| p.outline).collect() };
+    let (a, b) = (points(&text), points(&came));
+    assert_eq!(a.len(), b.len());
+    assert!(a.iter().zip(&b).all(|(p, q)| (p.x - q.x).abs() <= 3 && (p.y - q.y).abs() <= 3), "the outlines moved");
 }
 
 /// Boards from the corpus have the same texts in a new file.

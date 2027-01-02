@@ -140,6 +140,19 @@ fn nets_kept_apart_on_the_board_are_warned_about_with_both_net_names() {
 }
 
 #[test]
+fn boards_that_call_one_net_by_two_names_are_not_warned_about() {
+    let mut p = split_project();
+    p.boards.push(board(&[("R1", Some("A")), ("R2", Some("A"))], &["A"]).into());
+    let mut second = board(&[("R1", Some("B")), ("R2", Some("B"))], &["B"]);
+    second.name = "B2".into();
+    second.file = "B2.PcbDoc".into();
+    p.boards.push(second.into());
+    let imp = imported(&p);
+    assert!(said(&imp.warnings).is_empty(), "{:?}", imp.warnings);
+    assert!(imp.info.is_empty(), "{:?}", imp.info);
+}
+
+#[test]
 fn nets_with_no_board_are_noted_in_one_info_line() {
     let p = split_project();
     let imp = imported(&p);

@@ -121,7 +121,7 @@ fn a_drill_table_with_many_sizes_groups_quickly() {
 #[test]
 fn boxed_footprint_text_fills_special_strings_among_words() {
     let c = bottom_part(vec![]);
-    let text = |text_box| Text { layer: Layer::TopOverlay, at: Point::ZERO, text: "REV .Designator".into(), height: 1_000_000, width: None, stroke: 100_000, angle: 0.0, mirror: false, font: Default::default(), text_box };
+    let text = |text_box| Text { layer: Layer::TopOverlay, at: Point::ZERO, text: "REV .Designator".into(), height: 1_000_000, width: None, stroke: 100_000, angle: 0.0, mirror: false, font: Default::default(), text_box, on_baseline: false };
     let place = Place::of(&c);
     assert_eq!(place.words(&text(Some(TextBox { width: 10_000_000, height: 2_000_000, justify: 1 }))).text, "REV U1");
     assert_eq!(place.words(&text(None)).text, "REV .Designator");
@@ -256,7 +256,7 @@ fn scopes_see_text_words_as_the_object_name() {
     let nets = Nets::of(&b);
     let copper = Copper(FOUR.to_vec());
     let says = |q: &str| {
-        let t = Text { layer: Layer::TopOverlay, at: Point::ZERO, text: "REV A".into(), height: 1_000_000, width: None, stroke: 100_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+        let t = Text { layer: Layer::TopOverlay, at: Point::ZERO, text: "REV A".into(), height: 1_000_000, width: None, stroke: 100_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None, on_baseline: false };
         let it = item(1, Kind::Text(t));
         coppercraft_model::rules::Query::parse(q).unwrap().matches(&Info::item(&b, &nets, &copper, &it, None))
     };
@@ -345,7 +345,7 @@ fn the_list_has_drawn_objects_by_role_and_gives_only_the_layers_asked_for() {
     let square = Polygon::new(vec![pt(0, 0), pt(9, 0), pt(9, 9), pt(0, 9)]);
     let region = |layer, kind| Kind::Region { layer, polygon: square.clone(), kind };
     let track = |layer| Kind::Track { layer, a: pt(0, 0), b: pt(5, 0), width: 100 };
-    let text = |layer| Kind::Text(Text { layer, at: pt(0, 0), text: "A".into(), height: 1_000_000, width: None, stroke: 100_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None });
+    let text = |layer| Kind::Text(Text { layer, at: pt(0, 0), text: "A".into(), height: 1_000_000, width: None, stroke: 100_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None, on_baseline: false });
     let kinds = vec![
         track(FOUR[1]), track(Layer::KeepOut), track(Layer::TopOverlay), region(FOUR[0], RegionKind::Cutout), region(FOUR[0], RegionKind::KeepOut),
         region(FOUR[0], RegionKind::BoardCutout), region(Layer::KeepOut, RegionKind::Copper), text(FOUR[3]), text(Layer::KeepOut), region(Layer::MultiLayer, RegionKind::Copper),
@@ -387,5 +387,52 @@ fn the_models_font_widths_are_those_of_the_bundled_fonts() {
                 assert_eq!(r.max.x - r.min.x, i64::from(wide), "{family} bold {bold} italic {italic} {c:?}");
             }
         }
+    }
+}
+
+/// A leading space is no ink: a text on its baseline starts at its first letter.
+#[test]
+fn text_on_its_baseline_ignores_a_leading_space() {
+    let at = pt(1_000_000, 0);
+    let font = TextFont::TrueType { family: "Liberation Sans".into(), bold: false, italic: false };
+    let text = Text { layer: Layer::TopOverlay, at, text: " A".into(), height: 1_000_000, width: None, stroke: 100_000, angle: 0.0, mirror: false, font, text_box: None, on_baseline: true };
+    let r: coppercraft_geom::Rect = font::board_outline(&text).into_iter().flat_map(|p| p.outline).collect();
+    assert_eq!(r.min.x, at.x, "{r:?}");
+}
+
+/// Turned half round, a text on its baseline covers the same box turned about its `at`, though its
+/// letters are turned to read.
+#[test]
+fn text_on_its_baseline_turned_half_round_covers_the_same_box() {
+    let at = pt(1_000_000, 2_000_000);
+    let font = TextFont::TrueType { family: "Liberation Sans".into(), bold: false, italic: false };
+    let of = |angle| -> coppercraft_geom::Rect {
+        let text = Text { layer: Layer::TopOverlay, at, text: "Tg".into(), height: 1_000_000, width: None, stroke: 100_000, angle, mirror: false, font: font.clone(), text_box: None, on_baseline: true };
+        font::board_outline(&text).into_iter().flat_map(|p| p.outline).collect()
+    };
+    let (plain, turned) = (of(0.0), of(180.0));
+    let near = |a: Point, b: Point| (a.x - b.x).abs() <= 2 && (a.y - b.y).abs() <= 2;
+    assert!(near(turned.min, at + (at - plain.max)) && near(turned.max, at + (at - plain.min)), "{plain:?} {turned:?}");
+}
+
+/// Measured on the Gerbers published with the LimeSDR-USB board (myriadrf, revision 1.4s): where the
+/// ink of an unboxed Arial text lies from the point Altium keeps for it, in mils.
+#[test]
+fn text_on_its_baseline_lands_where_the_published_gerbers_have_it() {
+    let mil = |v: f64| (v * 25_400.0) as i64;
+    for (words, bold, italic, height, angle, mirror, want) in [
+        ("x4", true, true, 70.87, 0.0, false, [0.0, 0.0, 72.2, 45.4]),
+        ("x4", true, true, 70.87, 0.0, true, [-72.2, 0.0, 0.0, 45.4]),
+        ("v1.4s", true, false, 98.43, 90.0, false, [-63.4, 0.0, 1.2, 213.5]),
+        ("LimeSDR-USB", true, false, 102.36, 90.0, false, [-66.8, 0.0, 1.2, 625.8]),
+    ] {
+        let at = pt(mil(1000.0), mil(2000.0));
+        let font = TextFont::TrueType { family: "Liberation Sans".into(), bold, italic };
+        let text = Text { layer: Layer::TopOverlay, at, text: words.into(), height: mil(height), width: None, stroke: mil(5.0), angle, mirror, font, text_box: None, on_baseline: true };
+        let points: Vec<Point> = font::board_outline(&text).into_iter().flat_map(|p| p.outline).collect();
+        let of = |f: fn(Point) -> i64| points.iter().map(move |p| f(*p - at) as f64 / 25_400.0);
+        let (x, y) = (of(|p| p.x), of(|p| p.y));
+        let got = [x.clone().fold(f64::MAX, f64::min), y.clone().fold(f64::MAX, f64::min), x.fold(f64::MIN, f64::max), y.fold(f64::MIN, f64::max)];
+        assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() < 0.05 * height), "{words} mirror {mirror}: {got:.1?} not {want:?}");
     }
 }

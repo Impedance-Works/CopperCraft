@@ -176,6 +176,7 @@ fn logo_footprint(name: &str, description: &str, logo_height: Coord, text_height
             mirror: false,
             font: Default::default(),
             text_box: None,
+            on_baseline: false,
         }));
     }
     let mut fp = Footprint { name: name.into(), description: description.into(), items: it.0, bodies: vec![] };

@@ -88,7 +88,7 @@ fn aliases(project: &Project) -> Aliases<'_> {
 fn range(name: &str) -> Option<Vec<String>> {
     let (prefix, rest) = name.strip_suffix(']')?.rsplit_once('[')?;
     let (a, b) = rest.split_once("..")?;
-    let (a, b): (u64, u64) = (a.parse().ok()?, b.parse().ok()?);
+    let (a, b): (i64, i64) = (a.parse().ok()?, b.parse().ok()?);
     (!prefix.is_empty() && a.abs_diff(b) < MAX_BUS).then(|| (a.min(b)..=a.max(b)).map(|i| format!("{prefix}{i}")).collect())
 }
 
@@ -112,6 +112,9 @@ fn braces(name: &str) -> Option<(&str, Vec<&str>)> {
         if depth < 0 {
             return None;
         }
+    }
+    if depth != 0 {
+        return None;
     }
     out.push(&inner[from..]);
     out.retain(|m| !m.is_empty());

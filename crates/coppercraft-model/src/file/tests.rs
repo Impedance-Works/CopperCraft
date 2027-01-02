@@ -583,6 +583,26 @@ fn a_harness_width_of_its_own_needs_the_newest_sheet_number() {
 }
 
 #[test]
+fn an_arrow_line_needs_the_newest_sheet_number() {
+    let base = &*sample().sheets[0];
+    let mut s = base.clone();
+    let id = Id(base.items.iter().map(|i| i.id.0).max().unwrap_or(0) + 1);
+    s.items.push(sch::Item { id, origin: None, style: Default::default(), kind: sch::Kind::Shape(sch::Shape::ArrowLine { points: vec![pt(0, 0), pt(100, 0)], width: 254_000, start_arrow: true, end_arrow: false, head_size: 0 }) }.into());
+    let text = sheet_text(&s).unwrap();
+    assert_eq!(tag(&text), SHEET_FORMAT);
+    assert_eq!(sheet_text(&parse_sheet(&text, "s").unwrap()).unwrap(), text);
+    // One inside a part's symbol too.
+    let mut s = base.clone();
+    let arrow = sch::Shape::ArrowLine { points: vec![pt(0, 0), pt(100, 0)], width: 254_000, start_arrow: true, end_arrow: false, head_size: 1 };
+    let part = sch::Component {
+        designator: "R1".into(), part: 1, part_count: 1, placement: Default::default(), symbol: sch::Symbol { shapes: vec![arrow], ..Default::default() }, lib_ref: "RES".into(),
+        description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default(),
+    };
+    s.items.push(sch::Item { id, origin: None, style: Default::default(), kind: sch::Kind::Component(part) }.into());
+    assert_eq!(tag(&sheet_text(&s).unwrap()), SHEET_FORMAT);
+}
+
+#[test]
 fn a_via_closed_inside_a_footprint_needs_the_newest_board_number() {
     let board = |protection| {
         let mut c = component(2, "U1", 0);
@@ -696,7 +716,7 @@ fn seen_and_own_files_cover_the_logo_and_pictures() {
 #[test]
 fn text_fonts_round_trip_and_stroke_text_writes_no_font() {
     let mut p = sample();
-    let text = |font: pcb::TextFont| pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "T".into(), height: 1_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font, text_box: None });
+    let text = |font: pcb::TextFont| pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "T".into(), height: 1_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font, text_box: None, on_baseline: false });
     let tt = pcb::TextFont::TrueType { family: "JetBrains Mono".into(), bold: false, italic: true };
     for font in [pcb::TextFont::Stroke, tt.clone()] {
         let id = p.new_id();
@@ -718,7 +738,7 @@ fn a_text_width_round_trips_and_raises_the_board_number_only_when_set() {
         let mut b = pcb::Board::default();
         b.items = vec![pcb::Item {
             id: Id(1), origin: None, net: None,
-            kind: pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "W".into(), height: 1_000_000, width, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None }),
+            kind: pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "W".into(), height: 1_000_000, width, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None, on_baseline: false }),
         }.into()];
         b
     };
@@ -1006,6 +1026,37 @@ fn component_classes_follow_renamed_and_deleted_parts() {
     assert_eq!(after.component_classes[0].components, ["C2", "R2", "X9"]);
     assert_eq!(after.component_classes[1].components, ["R1"]);
     assert_eq!(after.component_classes_of("r1"), ["B"]);
+}
+
+#[test]
+fn a_class_member_follows_a_shared_designator_renamed_while_its_copy_is_deleted() {
+    let before = pcb::Board {
+        components: vec![part(1, "R1"), part(2, "R1")],
+        component_classes: vec![pcb::ComponentClass { name: "A".into(), components: vec!["R1".into()] }],
+        ..Default::default()
+    };
+    for kept in [1u64, 2] {
+        let mut after = before.clone();
+        after.components = vec![part(kept, "R2")];
+        after.follow_components(&before);
+        assert_eq!(after.component_classes[0].components, ["R2"], "part {kept} kept");
+    }
+}
+
+#[test]
+fn a_large_class_keeps_its_order_and_one_of_each_name_when_parts_change() {
+    let names: Vec<String> = (0..2_000).map(|i| format!("R{i}")).collect();
+    let before = pcb::Board {
+        components: names.iter().enumerate().map(|(i, n)| part(i as u64 + 1, n)).collect(),
+        component_classes: vec![pcb::ComponentClass { name: "A".into(), components: names.iter().cloned().chain(names.first().cloned()).collect() }],
+        ..Default::default()
+    };
+    let mut after = before.clone();
+    after.components[1] = part(2, "R1X");
+    after.follow_components(&before);
+    let mut want = names;
+    want[1] = "R1X".into();
+    assert_eq!(after.component_classes[0].components, want);
 }
 
 /// Pad and polygon classes are a line each, and only when a board has some.
@@ -1529,6 +1580,19 @@ fn a_pattern_that_lost_copper_in_a_merge_opens_as_tracks() {
     let less: String = text.lines().filter(|l| !l.starts_with(r#"{"item":{"id":2,"#)).map(|l| format!("{l}\n")).collect();
     let b = read_board(&less).unwrap();
     assert_eq!((b.items.len(), b.tunings.len()), (2, 0));
+}
+
+#[test]
+fn a_pattern_with_no_members_or_lanes_opens_as_tracks() {
+    use crate::tuning::*;
+    let mut b = tuned_board();
+    b.tunings[0].lanes[0].members.clear();
+    b.tunings[0].lanes[0].base = vec![Straight { a: pt(0, 0), b: pt(0, 0), width: 200_000 }];
+    let back = read_board(&write_board(&b).unwrap()).unwrap();
+    assert_eq!((back.items.len(), back.tunings.len()), (3, 0));
+    b.tunings[0].lanes.clear();
+    let back = read_board(&write_board(&b).unwrap()).unwrap();
+    assert_eq!((back.items.len(), back.tunings.len()), (3, 0));
 }
 
 /// Entries of 0.2 named no owner. One goes to the only keepout with its id; with two, neither has it.
