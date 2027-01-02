@@ -68,7 +68,7 @@ pub(super) fn compare(s: &Session, p: &Project, b: &pcb::Board, parts: &Project,
             if let Some(why) = index.is_another(c).then(|| from_nowhere(p, c)).flatten() {
                 wrong.push(json!(format!("{} on the board was made from a schematic part that is {why}, so it is compared with the {d} there is, which is another part", c.designator)));
             }
-            wrong.extend(off.iter().map(|x| json!(format!("{}.{} is on {} on the board but {} in the schematic", c.designator, x.name, x.board.map_or("no net", |n| &board_names[n]), x.sheet.map_or("no net", |n| sheet_names[n])))));
+            wrong.extend(off.iter().map(|x| json!(format!("{} is on {} on the board but {} in the schematic", coppercraft_drc::names::pad_name(&c.designator, x.name), x.board.map_or("no net", |n| &board_names[n]), x.sheet.map_or("no net", |n| sheet_names[n])))));
         }
         // A field the board lacks is fine: the BOM takes the schematic's.
         for (name, old, new) in want.map(|w| coppercraft_outjob::behind(&c.params, &w.part)).unwrap_or_default() {

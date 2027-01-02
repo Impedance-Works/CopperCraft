@@ -19,22 +19,17 @@ fn can_be(rightful: &Rightful, net: &Net, name: &str) -> bool {
     same(&net.name, name) || rightful.get(&net.name).is_some_and(|all| all.iter().any(|n| same(n, name))) || of_a_pin(&net.name) && of_a_pin(name)
 }
 
-/// The nets that `boards` call by another of their names. A net of the sheets and one of a board
-/// are the same when neither shares more pins with any other.
-pub fn find(design: &channels::Design, boards: &[Shared<Board>]) -> Vec<NetName> {
-    if boards.iter().all(|b| b.nets.is_empty()) || design.project.sheets.is_empty() {
-        return vec![];
-    }
-    let (netlist, rightful) = crate::compile(design, true);
+/// How many pads of each board share a net of `nets` with our pins, by (our net, board net), by
+/// designator and pad number.
+pub(crate) fn shared_pads(design: &channels::Design, nets: &[Net], boards: &[Shared<Board>]) -> Vec<BTreeMap<(usize, usize), usize>> {
     let index = variants::Index::new(design);
     let mut pins: HashMap<&str, BTreeMap<&str, usize>> = HashMap::new(); // the net of each pin
-    for (k, net) in netlist.nets.iter().enumerate() {
+    for (k, net) in nets.iter().enumerate() {
         for p in &net.pins {
             pins.entry(&p.designator).or_default().insert(&p.pin, k);
         }
     }
-    let mut found: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-    for b in boards {
+    boards.iter().map(|b| {
         let mut shared: BTreeMap<(usize, usize), usize> = BTreeMap::new();
         for c in &b.components {
             let Some(own) = pins.get(index.name_of(&c.part).unwrap_or(&c.designator)) else { continue };
@@ -45,15 +40,25 @@ pub fn find(design: &channels::Design, boards: &[Shared<Board>]) -> Vec<NetName>
                 }
             }
         }
+        shared
+    }).collect()
+}
+
+/// The nets that `boards` call by another of their names, from our compiled `netlist`. A net of
+/// the sheets and one of a board are the same when neither shares more pins with any other.
+fn names_of(netlist: &Netlist, rightful: &Rightful, design: &channels::Design, boards: &[Shared<Board>]) -> Vec<NetName> {
+    let shared = shared_pads(design, &netlist.nets, boards);
+    let mut found: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (b, shared) in boards.iter().zip(&shared) {
         let (mut most_ours, mut most_theirs) = (HashMap::new(), HashMap::new());
-        for (&(ours, theirs), &n) in &shared {
+        for (&(ours, theirs), &n) in shared {
             let (a, b) = (most_ours.entry(ours).or_insert(0), most_theirs.entry(theirs).or_insert(0));
             (*a, *b) = (n.max(*a), n.max(*b));
         }
         let mut one: BTreeMap<usize, &str> = BTreeMap::new();
-        for (&(ours, theirs), n) in &shared {
+        for (&(ours, theirs), n) in shared {
             let (net, Some(name)) = (&netlist.nets[ours], b.nets.get(theirs).map(|n| n.name.as_str())) else { continue };
-            if most_ours[&ours] == *n && most_theirs[&theirs] == *n && can_be(&rightful, net, name) && one.get(&ours).is_none_or(|_| net.name == name) {
+            if most_ours[&ours] == *n && most_theirs[&theirs] == *n && can_be(rightful, net, name) && one.get(&ours).is_none_or(|_| net.name == name) {
                 one.insert(ours, name);
             }
         }
@@ -63,6 +68,40 @@ pub fn find(design: &channels::Design, boards: &[Shared<Board>]) -> Vec<NetName>
     }
     // Two boards that disagree say nothing.
     found.into_iter().filter(|(ours, names)| names.len() == 1 && !names.contains(ours)).flat_map(|(ours, names)| names.into_iter().map(move |name| NetName { sheets: ours.into(), board: name.into() })).collect()
+}
+
+/// The nets that `boards` call by another of their names. A net of the sheets and one of a board
+/// are the same when neither shares more pins with any other.
+pub fn find(design: &channels::Design, boards: &[Shared<Board>]) -> Vec<NetName> {
+    if boards.iter().all(|b| b.nets.is_empty()) || design.project.sheets.is_empty() {
+        return vec![];
+    }
+    let (netlist, rightful) = crate::compile(design, true);
+    names_of(&netlist, &rightful, design, boards)
+}
+
+/// What an import takes from the sheets and boards: the board's names for the nets it calls
+/// otherwise, warnings about nets Altium kept apart, and a note about nets the board cannot tell.
+#[derive(Default)]
+pub struct Report {
+    pub names: Vec<NetName>,
+    pub warnings: Vec<String>,
+    pub info: Vec<String>,
+}
+
+/// What an import needs from the sheets and boards, compiling the netlist once.
+pub fn report(design: &channels::Design, boards: &[Shared<Board>]) -> Report {
+    if design.project.sheets.is_empty() {
+        return Report::default();
+    }
+    let named = boards.iter().any(|b| !b.nets.is_empty());
+    if !named && !crate::port_scope::might(&design.project) {
+        return Report::default();
+    }
+    let (netlist, rightful) = crate::compile(design, true);
+    let names = if named { names_of(&netlist, &rightful, design, boards) } else { vec![] };
+    let netlist = called(netlist, &rightful, &names);
+    Report { names, warnings: netlist.port_scope_warnings(), info: netlist.port_scope_info().into_iter().collect() }
 }
 
 /// `netlist` with the names an imported board has for its nets, where they still can have them and
@@ -95,6 +134,8 @@ impl Netlist {
         self.nets.iter_mut().for_each(|n| call(&mut n.name));
         self.nets.sort_by(|a, b| a.name.cmp(&b.name));
         self.items.values_mut().chain(self.directives.values_mut()).for_each(call);
+        self.port_scope.iter_mut().for_each(|(name, ..)| call(name));
+        self.port_scope_unknown.iter_mut().for_each(|(name, _)| call(name));
         self.bus_directives.values_mut().flatten().chain(self.entries.values_mut().filter_map(|e| e.1.as_mut())).for_each(call);
         self.about.values_mut().for_each(|a| call(&mut a.1));
         self.params = self.params.into_iter().map(|(mut name, params)| {

@@ -106,6 +106,7 @@ pub(crate) fn compile(design: &channels::Design, every: bool) -> (Netlist, board
 
     for (si, sheet) in project.sheets.iter().enumerate() {
         let own_names = names.len();
+        let imported = sheet.is_imported();
         // Every connectable thing on this sheet: (node, kind of contact).
         let mut wires: Vec<(usize, &[Point])> = vec![];
         let mut label_nodes: HashMap<usize, coppercraft_model::Id> = HashMap::new();
@@ -140,12 +141,14 @@ pub(crate) fn compile(design: &channels::Design, every: bool) -> (Netlist, board
                         }
                         let n = uf.add();
                         let at = c.placement.apply(pin.hot());
-                        // A hidden pin with no net to join is not connected to anything.
-                        if pin.hidden && pin.power_net().is_none() {
+                        let named = pin.power_net_on(imported);
+                        // A hidden pin with no net to join (a name of only digits on a sheet made
+                        // here, say) is not connected to anything.
+                        if pin.hidden && named.is_none() {
                             pins.push((n, PinRef { designator: c.designator.clone(), pin: pin.number.clone() }));
                             continue;
                         }
-                        if let Some(net) = pin.power_net() {
+                        if let Some(net) = named {
                             // Hidden power pins join their Connect To net, or the net named
                             // after them, as in Altium.
                             let key = if scope == NetScope::StrictHierarchical { (Strength::Power, format!("/{}", fold(net))) } else { (Strength::Power, fold(net)) };
@@ -526,6 +529,8 @@ pub(crate) fn compile(design: &channels::Design, every: bool) -> (Netlist, board
     out.sort_by(|a, b| a.name.cmp(&b.name));
     joints::split_pins(&out, &mut warnings, &mut about);
     about.extend(noted.into_iter().filter_map(|(w, issue, n)| Some((w, (issue, root_name.get(&uf.find(n))?.clone())))));
+    let found = port_scope::find(&mut uf, &port_scope::Scope { from_altium: by_place, project, names: &names, items: &item_nodes, port_nodes: &port_nodes, entries: &entries, entry_ports: &ports, root_name: &root_name });
+    let (port_scope, port_scope_unknown, port_scope_has_board) = port_scope::resolve(found, &out, design);
     let entries = entry_nodes.into_iter().map(|(key, n)| {
         let root = uf.find(n);
         (key, (root, root_name.get(&root).cloned()))
@@ -573,6 +578,6 @@ pub(crate) fn compile(design: &channels::Design, every: bool) -> (Netlist, board
         }
     }
     let rightful = rightful.into_iter().filter_map(|(root, names)| Some((root_name.get(&root)?.clone(), names.into_iter().flat_map(|(name, si)| [Some(channels::net_name(&name, suffix_of(si))), design.instances[si].altium_net_name(&name), Some(name)]).flatten().collect()))).collect();
-    let netlist = Netlist { nets: out, warnings, about, items, loose_labels, port_groups, entries, params, directives, bus_directives, drawn: design.instances.iter().map(|i| i.sheet).collect(), first_channel: joints::first_channels(design), drawn_names: design.drawn_names(), places, unsure, altium_differs };
+    let netlist = Netlist { nets: out, warnings, about, items, loose_labels, port_groups, entries, params, directives, bus_directives, drawn: design.instances.iter().map(|i| i.sheet).collect(), first_channel: joints::first_channels(design), drawn_names: design.drawn_names(), places, unsure, altium_differs, port_scope, port_scope_unknown, port_scope_has_board };
     (netlist, rightful)
 }

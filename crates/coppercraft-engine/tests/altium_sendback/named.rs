@@ -225,6 +225,92 @@ fn another_copy_of_the_design_takes_what_the_first_sent() {
     _ = std::fs::remove_dir_all(dir);
 }
 
+/// Two projects of one import each make an object of one kind, under one id, and the first sends
+/// its own. In the second it is new from Altium, beside the second's own, and both go back.
+#[test]
+fn what_one_project_adds_comes_in_beside_what_another_added() {
+    for what in ["track", "arc", "via", "pour", "part", "wire"] {
+        let (mut one, dir) = begun(&format!("both-add-{what}"));
+        let mut two = opened(&dir);
+        let on_sheet = |s: &Session, is: fn(&sch::Kind) -> bool| s.project.sheets[0].items.iter().filter(|i| is(&i.kind)).map(|i| i.id.0).collect::<Vec<_>>();
+        let on_board = |s: &Session, is: fn(&pcb::Kind) -> bool| s.project.boards[0].items.iter().filter(|i| is(&i.kind)).map(|i| i.id.0).collect::<Vec<_>>();
+        let has = |s: &Session| match what {
+            "track" => on_board(s, |k| matches!(k, pcb::Kind::Track { .. })),
+            "arc" => on_board(s, |k| matches!(k, pcb::Kind::Arc { .. })),
+            "via" => on_board(s, |k| matches!(k, pcb::Kind::Via(_))),
+            "pour" => on_board(s, |k| matches!(k, pcb::Kind::Pour(_))),
+            "part" => on_sheet(s, |k| matches!(k, sch::Kind::Component(_))),
+            _ => on_sheet(s, |k| matches!(k, sch::Kind::Wire { .. })),
+        };
+        let add = |s: &mut Session, name: &str, x: i64| {
+            let was = has(s);
+            match what {
+                "track" => _ = run(s, "pcb.place.line", json!({"board": 0, "layer": 0, "points": [[mil(x), mil(1200)], [mil(x + 100), mil(1200)]], "width": "10mil"})),
+                "arc" => _ = run(s, "pcb.place.arc.arc_any_angle", json!({"board": 0, "layer": 0, "centre": [mil(x), mil(1200)], "start": [mil(x + 50), mil(1200)], "end": [mil(x), mil(1250)], "width": "10mil"})),
+                "via" => _ = run(s, "pcb.place.via", json!({"board": 0, "at": [mil(x), mil(1200)], "diameter": "24mil", "hole": "12mil"})),
+                "pour" => _ = run(s, "pcb.pour.add", json!({"board": 0, "layer": "top", "points": [[mil(x), mil(1100)], [mil(x + 200), mil(1100)], [mil(x + 200), mil(1300)], [mil(x), mil(1300)]]})),
+                "part" => {
+                    res(s, 0, name, 5 * x, 6000);
+                    run(s, UPDATE, json!({}));
+                }
+                _ => _ = run(s, "sch.place.wire", json!({"sheet": 0, "points": [[mil(5 * x), "7000mil"], [mil(5 * x + 300), "7000mil"]]})),
+            }
+            has(s).into_iter().filter(|i| !was.contains(i)).collect::<Vec<_>>()
+        };
+        let had = has(&one).len();
+        let made = [add(&mut one, "R8", 500), add(&mut two, "R9", 1000)];
+        assert_eq!((made[0].len(), &made[0]), (1, &made[1]), "{what}: one id for two objects is what this test is about");
+        send(&mut one, &dir);
+        if what == "part" {
+            // Both wait on the board in one place, so it cannot be told that they are two: that is said.
+            let was = two.project.clone();
+            let e = two.run(RELOAD, json!({"keep": true})).unwrap_err().to_string();
+            assert!(e.contains("R9 added to the board") && two.project == was, "{e}");
+            run(&mut two, "pcb.component.place", json!({"board": 0, "designator": "R9", "at": ["30mm", "30mm"]}));
+        }
+        let r = run(&mut two, RELOAD, json!({"keep": true}));
+        assert_eq!(has(&two).len(), had + 2, "{what}: {r:#}");
+        assert!(has(&two).contains(&made[1][0]), "{what}: {r:#}");
+        send(&mut two, &dir);
+        run(&mut one, RELOAD, json!({"keep": true}));
+        assert_eq!((has(&one).len(), has(&opened(&dir)).len()), (had + 2, had + 2), "{what}: on both sides");
+        _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// What was sent and then undone, or deleted on purpose, stays gone here and is named, also though
+/// the undo gives the number of its id free again. What a close without a save took is not
+/// something deleted: it comes in from Altium's files.
+#[test]
+fn what_was_undone_after_it_was_sent_stays_gone_and_what_was_not_saved_comes_in() {
+    for how in ["undo", "delete", "close"] {
+        let (mut s, dir) = begun(&format!("gone-{how}"));
+        let file = dir.join("one/S.ccprj");
+        std::fs::create_dir_all(dir.join("one")).unwrap();
+        run(&mut s, "project.save", json!({"path": file}));
+        let tracks = |s: &Session| s.project.boards[0].items.iter().filter(|i| matches!(i.kind, pcb::Kind::Track { .. })).count();
+        let had = tracks(&s);
+        run(&mut s, "pcb.place.line", json!({"board": 0, "layer": 0, "points": [["500mil", "1200mil"], ["600mil", "1200mil"]], "width": "10mil"}));
+        let id = s.project.boards[0].items.last().unwrap().id;
+        send(&mut s, &dir);
+        match how {
+            "undo" => _ = run(&mut s, "edit.undo", json!({})),
+            "delete" => _ = run(&mut s, "edit.delete", json!({"items": [{"in": "board", "board": 0, "id": id}]})),
+            _ => {
+                s = coppercraft_engine::session();
+                s.altium_originals = Some(dir.join("kept"));
+                run(&mut s, "project.open", json!({"path": file}));
+            }
+        }
+        assert_eq!(tracks(&s), had, "{how}");
+        let here = run(&mut s, "project.altium_changes", json!({}))["here"].to_string();
+        assert_eq!(here.contains("removed"), how != "close", "{how}: {here}");
+        run(&mut s, RELOAD, json!({"keep": true}));
+        assert_eq!(tracks(&s), had + usize::from(how == "close"), "{how}");
+        _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// A refused export writes no file.
 #[test]
 fn a_refused_export_changes_no_file() {
@@ -769,4 +855,47 @@ fn what_the_next_export_removes_is_said_of_that_alone() {
         if said { goes.push(kind) } else { stays.push(kind) }
     }
     assert_eq!(stays, ["compile_mask", "dimension", "harness_connector", "pour", "signal_harness"], "and these go: {goes:?}");
+}
+
+/// An object that an export cannot delete for what its record is: the list before a load does not
+/// say that it goes, and the export says that it is still there.
+#[test]
+fn what_cannot_be_deleted_in_the_file_is_not_said_to_go() {
+    let (mut s, dir) = drawn("removed-stuck");
+    run(&mut s, "sch.place.harness_connector", json!({"sheet": 0, "at": ["1000mil", "7000mil"], "type": "SPI", "entries": ["MOSI", "SCK"]}));
+    for x in [1200, 1400] {
+        run(&mut s, "pcb.place.region", json!({"board": 0, "kind": "copper", "layer": "top", "points": [[mil(x), "1100mil"], [mil(x + 100), "1100mil"], [mil(x + 100), "1200mil"]]}));
+    }
+    run(&mut s, "pcb.pour.add", json!({"board": 0, "layer": "bottom", "net": "CLK", "points": [[0, 0], ["25mm", 0], ["25mm", "15mm"]]}));
+    run(&mut s, "pcb.tools.polygon_pours.shelve_all_polygons", json!({}));
+    imported(&mut s, &dir);
+    in_altium(&dir, harness_by_number);
+    // The second record of the first region starts elsewhere.
+    let board = dir.join("altium/Board.PcbDoc");
+    let mut doc = coppercraft_altium::pcb::PcbDoc::read(&board).unwrap();
+    assert_eq!((doc.regions().len(), doc.shape_regions().len()), (2, 2));
+    assert!(doc.shape_regions_mut()[0].set_vertex(true, 0, 5e6, 5e6));
+    doc.write(&board).unwrap();
+    let region = |s: &Session, k: u32| s.project.boards[0].items.iter().find(|i| i.origin.as_ref().is_some_and(|o| o.stream == "Regions6" && o.index == k)).unwrap().id;
+    for (n, (what, goes)) in [("wire", false), ("region 0", false), ("region 1", true), ("shelved pour", false)].into_iter().enumerate() {
+        let mut s = opened(&dir);
+        match what {
+            "wire" => {
+                let id = find(&s, |k| matches!(k, sch::Kind::Wire { .. }));
+                s.project.sheets[0].items.retain(|i| i.id != id);
+            }
+            "shelved pour" => assert_eq!(s.project.boards[0].shelved.drain(..).count(), 1),
+            _ => {
+                let id = region(&s, what.ends_with('1').into());
+                s.project.boards[0].items.retain(|i| i.id != id);
+            }
+        }
+        in_altium(&dir, |d| revalue(d, "R1", &format!("{}M", n + 20)));
+        let r = run(&mut s, "project.altium_changes", json!({}))["here"].to_string();
+        assert!(r.contains("removed") || r.contains("shelved pours of board Board changed"), "{what}: {r}");
+        assert_eq!(r.contains("the next export removes it"), goes, "{what}: {r}");
+        run(&mut s, RELOAD, json!({"keep": true}));
+        let (_, warnings) = sent_back(&mut s, &dir);
+        assert_eq!(warnings.contains("still in the") || warnings.contains("were not written back (deletions"), !goes, "{what}: {warnings}");
+    }
 }

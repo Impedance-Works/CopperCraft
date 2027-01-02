@@ -12,6 +12,10 @@ impl Shell {
         if self.tune_move(now) || self.poly_move(now) {
             return;
         }
+        if self.st.entry_drag.is_some() {
+            self.entry_drag_preview(now);
+            return;
+        }
         let Some(start) = self.drag else { return };
         let d = self.drag_delta(start, now);
         let plain = !self.ssnap.keep;
@@ -80,7 +84,7 @@ impl Shell {
             if let Some(r) = hover.and_then(|q| view::hovered_label(&self.sheet_cache, sh, q, tol)) {
                 view::text_mark(p, xf, r, faint);
             } else if entry_hover.is_none()
-                && let Some(h) = hover.and_then(|q| view::pick_sheet(sh, q, tol)).filter(|h| !ids.contains(h))
+                && let Some(h) = hover.and_then(|q| view::pick_sheet_cached(sh, q, tol, &self.sheet_cache)).filter(|h| !ids.contains(h))
             {
                 view::sheet_glow(p, xf, &self.sheet_cache, sh, &[h], faint, 2.0);
             }
@@ -88,6 +92,7 @@ impl Shell {
                 view::sheet_entry(p, xf, symbol, entry, true);
             }
             if self.tool == Tool::Select
+                && self.st.entry_drag.is_none()
                 && let Some((_, _, _, symbol, entry)) = self.selected_sheet_entry()
             {
                 view::sheet_entry(p, xf, symbol, entry, true);
@@ -205,7 +210,8 @@ impl Shell {
             }
             Tool::Label { text } => {
                 cross(navy);
-                view::net_label(p, xf, &coppercraft_model::sch::Label { at, text: text.clone(), angle: self.sch_label_angle(), size: 0, justify: self.opts.label_justify, font: self.opts.label_font.clone() });
+                let (angle, justify) = self.sch_label_place(at);
+                view::net_label(p, xf, &coppercraft_model::sch::Label { at, text: text.clone(), angle, size: 0, justify, font: self.opts.label_font.clone() });
                 view::label_mark(p, xf, at);
             }
             Tool::Paste { clip } => {
@@ -225,8 +231,9 @@ impl Shell {
                 p.line_segment([c + egui::vec2(-r, r), c + egui::vec2(r, -r)], stroke);
             }
             Tool::Via => {
-                let d = len(&self.opts.via_diameter).unwrap_or(600_000);
-                let h = len(&self.opts.via_hole).unwrap_or(300_000);
+                let board = self.board_index().unwrap_or(0);
+                let net = self.via_hover_net();
+                let (d, h) = self.via_size(board, net.as_deref());
                 p.circle_filled(c, xf.len(d / 2).max(2.0), view::palette().metal());
                 p.circle_filled(c, xf.len(h / 2).max(1.0), view::palette().hole());
             }
@@ -282,7 +289,8 @@ impl Shell {
                 let focus = std::mem::take(&mut self.opts.focus);
                 let mut increment = self.opts.increment_label;
                 let mut turn = self.ssnap.turn;
-                let mut justify = self.opts.label_justify;
+                let was_justify = self.opts.label_justify;
+                let mut justify = was_justify.unwrap_or_default();
                 let mut font = self.opts.label_font.clone();
                 let rotate_key = self.keys.shortcut("edit.rotate", Context::Schematic);
                 let rotate_tip = rotate_key.as_deref().map_or("Turn the label".to_string(), |key| format!("Turn the label ({key})"));
@@ -337,22 +345,41 @@ impl Shell {
                 self.tool = Tool::Label { text };
                 self.opts.increment_label = increment;
                 self.ssnap.turn = turn;
-                self.opts.label_justify = justify;
+                if justify != was_justify.unwrap_or_default() {
+                    self.opts.label_justify = Some(justify);
+                }
                 self.opts.label_font = font;
             }
             Tool::Via => {
                 let mm = self.units_mm;
-                let mut diameter = self.opts.via_diameter.clone();
-                let mut hole = self.opts.via_hole.clone();
+                if let Some(b) = self.board_index() {
+                    self.via_sync_board(b);
+                }
+                let board = self.board_index().unwrap_or(0);
+                let net = self.via_hover_net();
+                let (rd, rh) = self.via_size(board, net.as_deref());
+                let shown = |text: &str, rule: Coord| if text.trim().is_empty() { super::super::panels::len_text(rule, mm) } else { text.to_string() };
+                let mut diameter = shown(&self.opts.via_diameter, rd);
+                let mut hole = shown(&self.opts.via_hole, rh);
+                let focus = std::mem::take(&mut self.opts.focus);
+                let paused = self.opts.paused;
+                let (mut changed_d, mut changed_h) = (false, false);
                 tool_rows::panel(ui, title, "Click to place a via; Esc ends.", |ui| {
                     rows::section(ui, |ui| {
                         rows::say(ui, "Net", "The net of the copper the via lands on", "From what is under it", Tokens::get().text);
-                        tool_rows::length(ui, "Diameter", "The diameter of the via's copper", &mut diameter, "", mm);
-                        tool_rows::length(ui, "Hole", "The diameter of the drilled hole", &mut hole, "", mm);
+                        changed_d = tool_rows::length_focus(ui, "Diameter", "The diameter of the via's copper", &mut diameter, "Rule preferred", mm, focus && paused);
+                        changed_h = tool_rows::length_focus(ui, "Hole", "The diameter of the drilled hole", &mut hole, "Rule preferred", mm, false);
                     });
                 });
-                self.opts.via_diameter = diameter;
-                self.opts.via_hole = hole;
+                if changed_d {
+                    self.opts.via_diameter = diameter;
+                }
+                if changed_h {
+                    self.opts.via_hole = hole;
+                }
+                if changed_d || changed_h {
+                    self.via_fields_changed();
+                }
             }
             Tool::Wire { .. } => {
                 let mut width = self.opts.wire_width.clone();

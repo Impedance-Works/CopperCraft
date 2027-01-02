@@ -262,6 +262,68 @@ fn objects_that_may_have_moved_offer_both_answers_and_each_loads_that_way() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A sheet that may be Altium's offers to keep mine or take Altium's.
+#[test]
+fn a_sheet_that_may_be_altiums_offers_both_answers() {
+    let root = std::env::temp_dir().join(format!("cc-altium-sheet-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let run = |s: &mut coppercraft_engine::Session, id: &str, v: Value| -> Value { s.run(id, v).unwrap() };
+    let mut made = coppercraft_engine::session();
+    run(&mut made, "project.new", json!({"name": "L"}));
+    run(&mut made, "sch.sheet.add", json!({"name": "Top"}));
+    run(&mut made, "sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"}));
+    run(&mut made, "sch.place.text", json!({"sheet": 0, "at": ["1000mil", "3000mil"], "text": "sheet in A"}));
+    run(&mut made, "pcb.board.add", json!({"name": "Board"}));
+    run(&mut made, "pcb.outline.rect", json!({"a": [0, 0], "b": ["60mm", "40mm"]}));
+    run(&mut made, "pcb.update_from_schematic", json!({"board": 0}));
+    run(&mut made, "pcb.component.place", json!({"board": 0, "designator": "R1", "at": ["10mm", "10mm"]}));
+    run(&mut made, "export.altium", json!({"dir": root.join("made")}));
+    let prj = root.join("altium/L.PrjPcb");
+    std::fs::create_dir_all(root.join("altium/A")).unwrap();
+    for f in ["Top.SchDoc", "Board.PcbDoc"] {
+        std::fs::copy(root.join("made").join(f), root.join("altium/A").join(f)).unwrap();
+    }
+    std::fs::write(&prj, "[Design]\r\nVersion=1.0\r\nHierarchyMode=2\r\n\r\n[Document1]\r\nDocumentPath=A\\Top.SchDoc\r\n\r\n[Document2]\r\nDocumentPath=A\\Board.PcbDoc\r\n").unwrap();
+
+    let mut s = coppercraft_engine::session();
+    s.altium_originals = Some(root.join("store"));
+    run(&mut s, "project.import_altium", json!({"path": prj}));
+    run(&mut s, "sch.sheet.add", json!({"name": "Top"}));
+    run(&mut s, "sch.place.part", json!({"sheet": 1, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R77"}));
+    for n in 0..12 {
+        run(&mut s, "sch.place.text", json!({"sheet": 1, "at": [format!("{}mil", 200 * n), "200mil"], "text": format!("frame {n}")}));
+    }
+    run(&mut s, "sch.place.text", json!({"sheet": 1, "at": ["1000mil", "5000mil"], "text": "mine"}));
+    run(&mut s, "export.altium", json!({"dir": root.join("out")}));
+
+    let mut a = coppercraft_engine::session();
+    run(&mut a, "project.new", json!({"name": "L"}));
+    run(&mut a, "sch.sheet.add", json!({"name": "Top_2"}));
+    for n in 0..12 {
+        run(&mut a, "sch.place.text", json!({"sheet": 0, "at": [format!("{}mil", 200 * n), "200mil"], "text": format!("frame {n}")}));
+    }
+    run(&mut a, "sch.place.text", json!({"sheet": 0, "at": ["1000mil", "5000mil"], "text": "theirs"}));
+    run(&mut a, "export.altium", json!({"dir": root.join("foreign")}));
+    std::fs::copy(root.join("foreign/Top_2.SchDoc"), root.join("altium/Top_2.SchDoc")).unwrap();
+    let text = std::fs::read_to_string(&prj).unwrap();
+    std::fs::write(&prj, text + "\r\n[Document3]\r\nDocumentPath=Top_2.SchDoc\r\n").unwrap();
+
+    let v = run(&mut s, "project.altium_changes", json!({}));
+    assert_eq!(v["can_keep"], true, "{v:#}");
+    let ctx = fake::context();
+    let mut sh = Shell::new(&ctx, None);
+    sh.session = s;
+    sh.altium.link = sh.session.project.altium.clone();
+    sh.altium.ask = Some(v);
+    let frame = |s: &mut Shell| fake::pass(&ctx, vec![], |ui| s.altium_window(ui.ctx())).0;
+    frame(&mut sh);
+    let text = frame(&mut sh);
+    for wanted in ["Load And Keep My Changes", "Load Altium's, Drop Mine"] {
+        assert!(text.iter().any(|t| t.0 == wanted), "no `{wanted}` in {text:?}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// The question explains each answer, and can be closed without the note about saving over Altium.
 #[test]
 fn the_question_explains_both_answers_without_the_old_foot() {

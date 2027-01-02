@@ -259,7 +259,7 @@ fn update_pcb_lists_the_pins_that_a_swap_left_without_their_net() {
     }
     let check = run(&mut s, "design.check", json!({}));
     let differs = check["checks"].as_array().unwrap().iter().find(|c| c["name"] == "board_matches_schematic").unwrap();
-    for said in ["R1.1 is on IN on the board but no net in the schematic", "R1.2 is on OUT on the board but no net in the schematic"] {
+    for said in ["Pad R1-1 is on IN on the board but no net in the schematic", "Pad R1-2 is on OUT on the board but no net in the schematic"] {
         assert!(differs["details"].as_array().unwrap().contains(&json!(said)), "{said}: {differs}");
     }
 }

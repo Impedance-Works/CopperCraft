@@ -29,6 +29,8 @@ pub struct Live {
     /// The width and via (diameter, hole) chosen before it started; None follows the rules.
     width0: Option<Coord>,
     via0: Option<(Coord, Coord)>,
+    /// The net of the copper the click picked to start on.
+    net0: Option<pcb::NetId>,
     /// Choose Width or Choose Via Size is open (size_pick.rs).
     pub(super) pick: Option<super::size_pick::SizePick>,
     /// It started with the corner flipped (Space before the first click).
@@ -65,7 +67,7 @@ impl Live {
     }
 
     /// Carry on from the last click with a new size ("width:0.3mm", "via_size:0.6mm/0.3mm").
-    pub(super) fn set_size(&mut self, stop: &str) -> Result<(), String> {
+    pub(super) fn set_size(&mut self, stop: &str) -> Result<Option<String>, String> {
         coppercraft_engine::commands::pcb_route::size_stop(&mut self.r, stop)?;
         // Of several choices of one size at the same click only the last counts.
         let kind = stop.split_once(':').map_or("", |(k, _)| k).to_string();
@@ -74,30 +76,39 @@ impl Live {
             self.stops.remove(i);
         }
         self.stops.push(json!(stop));
-        self.prop = match self.cursor {
-            Some(at) => self.r.move_to(at),
-            None => self.r.proposal(),
-        };
-        Ok(())
+        Ok(match self.cursor {
+            Some(at) => {
+                let (prop, by) = self.r.preview_to(at);
+                self.prop = prop;
+                by
+            }
+            None => {
+                self.prop = self.r.proposal();
+                None
+            }
+        })
     }
 }
 
 /// How the status line about a layer that cannot be routed on ends.
 const NOT_COPPER: &str = " is not copper";
 
+/// What the status line says before the thing that is in the way.
+const BLOCKED: &str = "blocked by ";
+
 impl Shell {
-    fn route_options(&self, width: Option<Coord>, via: Option<(Coord, Coord)>) -> Options {
-        Options { via, mode: MODES[self.opts.route_mode as usize].0, corner: CORNER_IDS[self.opts.corner as usize % CORNER_IDS.len()].0, width, arc_radius: self.opts.arc_radius, ..Default::default() }
+    fn route_options(&self, width: Option<Coord>, via: Option<(Coord, Coord)>, net: Option<pcb::NetId>) -> Options {
+        Options { via, net, mode: MODES[self.opts.route_mode as usize].0, corner: CORNER_IDS[self.opts.corner as usize % CORNER_IDS.len()].0, width, arc_radius: self.opts.arc_radius, straight_on: true, ..Default::default() }
     }
 
-    fn live_begin(&mut self, board: usize, from: Point, layer: u8, width0: Option<Coord>, via0: Option<(Coord, Coord)>) -> Option<Live> {
+    fn live_begin(&mut self, board: usize, from: Point, layer: u8, width0: Option<Coord>, via0: Option<(Coord, Coord)>, net0: Option<pcb::NetId>) -> Option<Live> {
         let b = self.session.project.boards.get(board)?;
-        match InteractiveRoute::start(b, Start::Point(from), Some(pcb::Layer::Copper(layer)), self.route_options(width0, via0)) {
+        match InteractiveRoute::start(b, Start::Point(from), Some(pcb::Layer::Copper(layer)), self.route_options(width0, via0, net0)) {
             Ok(mut r) => {
                 if self.opts.route_flip {
                     r.flip_corner();
                 }
-                Some(Live { prop: r.proposal(), r, board, from, layer, width0, via0, pick: None, flip0: self.opts.route_flip, stops: vec![], cursor: None })
+                Some(Live { prop: r.proposal(), r, board, from, layer, width0, via0, net0, pick: None, flip0: self.opts.route_flip, stops: vec![], cursor: None })
             }
             Err(e) => {
                 self.messages.push(e);
@@ -111,13 +122,22 @@ impl Shell {
         matches!(self.tool, Tool::Route { .. } | Tool::Pair).then(|| MODES[self.opts.route_mode as usize].2)
     }
 
+    /// Show what is in the way on the status bar, or clear that line when the way is open again.
+    pub(super) fn note_blocker(&mut self, by: Option<String>) {
+        match by {
+            Some(by) => self.notice_progress(format!("{BLOCKED}{by}")),
+            None if self.notice.starts_with(BLOCKED) => self.clear_notice(),
+            None => {}
+        }
+    }
+
     /// Takes "Pick Top Layer to route: ..." off the status bar once another layer is current or the
     /// routing tool is put down.
     pub(super) fn drop_old_layer_notice(&mut self) {
         let Some(said) = self.notice.strip_suffix(NOT_COPPER) else { return };
         let current = self.layers.get(self.active_layer).is_some_and(|l| said.ends_with(&format!(": {}", l.name)));
         if !current || !matches!(self.tool, Tool::Route { .. } | Tool::Pair) {
-            self.notice.clear();
+            self.clear_notice();
         }
     }
 
@@ -134,8 +154,9 @@ impl Shell {
             _ => {
                 let top = self.layers.iter().find(|l| l.id == pcb::Layer::Copper(0)).map_or("Top Layer", |l| l.name);
                 // In the status bar too: the Log is not open as a rule.
-                self.notice = format!("Pick {top} to route: {}{NOT_COPPER}", now.name);
+                let line = format!("Pick {top} to route: {}{NOT_COPPER}", now.name);
                 self.messages.push(format!("{} is not a copper layer: pick {top} or another copper layer to route on, or use Place > Line for a plain line", now.name));
+                self.notice_progress(line);
                 return None;
             }
         }
@@ -156,6 +177,7 @@ impl Shell {
     /// or track end under it (Some(None) for copper on no net).
     pub(super) fn live_click(&mut self, at: Point, copper: Option<Option<String>>) {
         let Some(board) = self.board_index() else { return };
+        self.via_sync_board(board);
         // A click beside the open size list only closes it.
         if self.live.as_mut().is_some_and(|l| l.pick.take().is_some()) {
             return;
@@ -163,8 +185,9 @@ impl Shell {
         let Some(l) = &mut self.live else {
             let Some(layer) = self.route_start_layer(board) else { return };
             let width = len(&self.opts.width).filter(|_| self.opts.width_set);
-            self.notice.clear();
-            self.live = self.live_begin(board, at, layer, width, self.opts.route_via);
+            self.clear_notice();
+            let net = copper.as_ref().and_then(|c| c.as_deref()).and_then(|n| self.session.project.boards.get(board)?.net(n));
+            self.live = self.live_begin(board, at, layer, width, self.opts.route_via, net);
             if let Some(l) = &self.live {
                 // The width follows the Width rule (or the last width typed in).
                 if !self.opts.width_set {
@@ -174,10 +197,11 @@ impl Shell {
             }
             return;
         };
-        let prop = l.r.move_to(at);
+        let (prop, by) = l.r.preview_to(at);
         let on = l.r.layer();
         // Copper under the click on other layers only is passed by: the track is not joined to it.
         let under = copper.is_some() && !self.copper_reaches(at, on);
+        self.note_blocker(by.clone());
         let Some(l) = &mut self.live else { return };
         let b = &self.session.project.boards[board];
         // Ending on copper of another net would short them: refuse, and say how.
@@ -185,7 +209,15 @@ impl Shell {
             self.messages.push(format!("that copper is on {there} and this track is on {here}: end on {here} copper or in empty space (right click)"));
             return;
         }
+        // Nothing fits even here: a click keeps nothing, so say what is in the way.
+        if !prop.reached && prop.end == l.r.anchor() {
+            let by = by.map_or_else(|| "no room for the track here".to_string(), |by| format!("{BLOCKED}{by}, so no track fits here"));
+            self.messages.push(format!("{by}: try a narrower width (Shift+W), another layer, or start somewhere else"));
+            return;
+        }
         l.r.fix();
+        // Space was for that piece: the next one carries straight on.
+        self.opts.route_flip = l.r.flipped();
         l.stops.push(json!([prop.end.x, prop.end.y]));
         l.prop = l.r.proposal();
         if copper.is_some() && prop.reached {
@@ -199,17 +231,24 @@ impl Shell {
 
     /// Follow the cursor (call every frame before drawing).
     pub(super) fn live_move(&mut self, at: Point) {
+        let mut moved = None;
         if let Some(l) = &mut self.live && l.pick.is_none() && l.cursor != Some(at) {
             l.cursor = Some(at);
-            l.prop = l.r.move_to(at);
+            let (prop, by) = l.r.preview_to(at);
+            l.prop = prop;
+            moved = Some(by);
+        }
+        if let Some(by) = moved {
+            self.note_blocker(by);
         }
     }
 
     /// Commit what was kept as one engine command and wait for the next start.
     pub(super) fn live_finish(&mut self) {
         self.plane_note = None;
+        self.note_blocker(None);
         if let Some(l) = self.live.take() && l.stops.iter().any(|s| s != "flip" && !is_size(s)) {
-            let mut p = json!({"board": l.board, "from": [l.from.x, l.from.y], "layer": l.layer, "to_points": l.stops, "mode": MODES[self.opts.route_mode as usize].1, "corner": CORNER_IDS[self.opts.corner as usize % CORNER_IDS.len()].1, "partial": true, "remove_loops": super::prefs::get().remove_loops});
+            let mut p = json!({"board": l.board, "from": [l.from.x, l.from.y], "layer": l.layer, "to_points": l.stops, "mode": MODES[self.opts.route_mode as usize].1, "corner": CORNER_IDS[self.opts.corner as usize % CORNER_IDS.len()].1, "partial": true, "remove_loops": super::prefs::get().remove_loops, "straight_on": true});
             if l.flip0 {
                 p["to_points"].as_array_mut().expect("stops").insert(0, json!("flip"));
             }
@@ -275,7 +314,7 @@ impl Shell {
     /// Start the route again on copper layer `n`, from the same place.
     pub(super) fn live_restart(&mut self, n: u8) {
         let Some(old) = self.live.take() else { return };
-        self.live = self.live_begin(old.board, old.from, n, old.width0, old.via0);
+        self.live = self.live_begin(old.board, old.from, n, old.width0, old.via0, old.net0);
         if self.live.is_some() {
             self.tool = Tool::Route { points: vec![old.from], net: None, layer: n };
             self.active_layer = self.layers.iter().position(|l| l.id == pcb::Layer::Copper(n)).unwrap_or(self.active_layer);
@@ -294,7 +333,7 @@ impl Shell {
     /// Rebuild the route from its start with `stops` (Backspace, or a new mode or corner style).
     fn live_replay(&mut self, stops: Vec<Value>) {
         let Some(old) = self.live.take() else { return };
-        let Some(mut l) = self.live_begin(old.board, old.from, old.layer, old.width0, old.via0) else { return };
+        let Some(mut l) = self.live_begin(old.board, old.from, old.layer, old.width0, old.via0, old.net0) else { return };
         if l.flip0 != old.flip0 {
             l.r.flip_corner();
             l.flip0 = old.flip0;
@@ -319,10 +358,13 @@ impl Shell {
             l.stops.push(s);
         }
         // Redraw the head to where the cursor was, in the new style.
+        let mut by = None;
         l.prop = match old.cursor {
             Some(at) => {
                 l.cursor = Some(at);
-                l.r.move_to(at)
+                let (prop, b) = l.r.preview_to(at);
+                by = b;
+                prop
             }
             None => l.r.proposal(),
         };
@@ -331,6 +373,7 @@ impl Shell {
         }
         self.opts.route_flip = l.r.flipped();
         self.live = Some(l);
+        self.note_blocker(by);
     }
 
     /// Backspace while routing: take back the last click (or via). A size chosen since stays.
@@ -340,6 +383,7 @@ impl Shell {
         let Some(last) = stops.iter().rposition(|s| !is_size(s)) else {
             self.live = None;
             self.tool = Tool::Route { points: vec![], net: None, layer: 0 };
+            self.note_blocker(None);
             return;
         };
         stops.remove(last);
@@ -351,6 +395,7 @@ impl Shell {
     pub(super) fn route_flip(&mut self) {
         self.opts.route_flip = !self.opts.route_flip;
         self.pair_flip();
+        let mut moved = None;
         if let Some(l) = &mut self.live {
             l.r.flip_corner();
             // Two presses between clicks cancel out.
@@ -360,8 +405,14 @@ impl Shell {
                 l.stops.push(json!("flip"));
             }
             if let Some(at) = l.cursor {
-                l.prop = l.r.move_to(at);
+                let (prop, by) = l.r.preview_to(at);
+                l.prop = prop;
+                moved = Some(by);
             }
+            self.opts.route_flip = l.r.flipped();
+        }
+        if let Some(by) = moved {
+            self.note_blocker(by);
         }
         self.messages.push(format!("Corner: {}", self.route_posture()));
     }
@@ -382,7 +433,9 @@ impl Shell {
     pub(super) fn route_posture(&self) -> String {
         let (corner, _) = CORNER_IDS[self.opts.corner as usize % CORNER_IDS.len()];
         let name = super::boardtools::CORNERS[self.opts.corner as usize % CORNER_IDS.len()];
-        let lead = match (corner, self.opts.route_flip) {
+        // Which of the two the head takes: Space, and carrying straight on, both decide it.
+        let swapped = self.live.as_ref().map_or(self.opts.route_flip, |l| l.r.bend_swapped(l.prop.end));
+        let lead = match (corner, swapped) {
             (Corner::Any, _) => return name.into(),
             (Corner::D90 | Corner::Arc90, false) => "across first",
             (Corner::D90 | Corner::Arc90, true) => "up/down first",
@@ -390,7 +443,7 @@ impl Shell {
             (_, true) => "straight first",
         };
         let arc = match (corner.arcs(), self.opts.arc_radius) {
-            (true, Some(r)) => format!(", radius {}mm", (r as f64 / 1e3).round() / 1e3),
+            (true, Some(r)) => format!(", radius {}", super::panels::len_text(r, self.units_mm)),
             _ => String::new(),
         };
         format!("{name}, {lead}{arc}")
@@ -442,9 +495,10 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{DocKind, Shell, tools::Tool};
-    use coppercraft_model::geom::{Point, pt};
+    use super::super::{DocKind, Shell, tools::{Click, Tool}};
+    use coppercraft_model::geom::{BoardPlacement, Point, pt};
     use coppercraft_model::pcb;
+    use serde_json::json;
 
     fn p(x: f64, y: f64) -> Point {
         pt((x * 1e6) as i64, (y * 1e6) as i64)
@@ -460,6 +514,125 @@ mod tests {
 
     fn items(s: &Shell) -> Vec<pcb::Kind> {
         s.session.project.boards[0].items.iter().map(|i| i.kind.clone()).collect()
+    }
+
+    fn run(s: &mut Shell, id: &str, v: serde_json::Value) {
+        s.session.run(id, v).unwrap_or_else(|e| panic!("{id}: {e}"));
+    }
+
+    fn pad(s: &mut Shell, x: f64, y: f64, net: &str) {
+        run(s, "pcb.place.pad", json!({"board": 0, "at": [format!("{x}mm"), format!("{y}mm")], "size": ["0.4mm", "0.4mm"], "shape": "round", "net": net}));
+    }
+
+    fn gnd(s: &mut Shell, a: [f64; 2], b: [f64; 2]) {
+        let at = |q: [f64; 2]| [format!("{}mm", q[0]), format!("{}mm", q[1])];
+        run(s, "pcb.place.line", json!({"board": 0, "layer": 0, "points": [at(a), at(b)], "width": "0.25mm", "net": "GND"}));
+    }
+
+    fn u3_pad4(s: &mut Shell, at: Point) {
+        let gnd = s.session.project.boards[0].net("GND").expect("GND net");
+        let (id, item) = (s.session.project.new_id(), s.session.project.new_id());
+        let pad = pcb::Pad { name: "4".into(), at: Point::ZERO, angle: 0.0, layer: pcb::Layer::Copper(0), shape: pcb::PadShape::Round, size: pt(400_000, 400_000), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(gnd) };
+        let footprint = pcb::Footprint { name: "TEST".into(), description: String::new(), items: vec![pcb::Item { id: item, origin: None, net: Some(gnd), kind: pcb::Kind::Pad(pad) }], bodies: vec![] };
+        s.session.project.boards[0].components.push(pcb::Component { part: Default::default(), id, origin: None, designator: "U3".into(), placement: BoardPlacement { at, rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false }.into());
+    }
+
+    /// A pad at (10, 10) with its target at (11.7, 10): U3.4 and a wall between them, so the way
+    /// found goes round the wall.
+    fn boxed() -> Shell {
+        let mut s = shell();
+        pad(&mut s, 10.0, 10.0, "A");
+        pad(&mut s, 11.7, 10.0, "A");
+        gnd(&mut s, [11.15, 2.0], [11.15, 18.0]);
+        u3_pad4(&mut s, p(10.6, 10.0));
+        s
+    }
+
+    /// A 10 mm route with a wall across the middle, so the way round is twice as long.
+    fn detour() -> Shell {
+        let mut s = shell();
+        pad(&mut s, 10.0, 10.0, "A");
+        pad(&mut s, 20.0, 10.0, "A");
+        gnd(&mut s, [15.0, 2.5], [15.0, 17.5]);
+        s
+    }
+
+    #[test]
+    fn a_way_much_longer_than_the_straight_distance_counts_as_no_way_and_names_the_blocker() {
+        let mut s = boxed();
+        s.live_click(p(10.0, 10.0), None);
+        s.live_move(p(11.7, 10.0));
+        let l = s.live.as_ref().expect("routing");
+        assert!(!l.prop.reached, "the way round is no way: {:?}", l.prop.tracks);
+        assert_eq!(s.notice, "blocked by Pad U3-4 (GND)");
+        let way: f64 = l.prop.tracks.iter().map(|t| t.a.distance(t.b)).sum();
+        assert!(way < 3_000_000.0, "the long way round is not drawn: {way}");
+    }
+
+    /// A click that stops short lays exactly the track that was shown.
+    #[test]
+    fn a_click_that_stops_short_lays_the_track_that_was_shown() {
+        let mut s = boxed();
+        s.live_click(p(10.0, 10.0), None);
+        let to = p(11.7, 10.4);
+        s.live_move(to);
+        let shown: Vec<_> = s.live.as_ref().expect("routing").prop.tracks.iter().filter(|t| t.a != t.b).map(|t| (t.a, t.b)).collect();
+        assert!(!shown.is_empty() && !s.live.as_ref().unwrap().prop.reached, "{shown:?}");
+        s.live_click(to, None);
+        s.live_finish();
+        let gnd = s.session.project.boards[0].net("GND");
+        let laid: Vec<_> = s.session.project.boards[0].items.iter().filter(|i| i.net != gnd).filter_map(|i| if let pcb::Kind::Track { a, b, .. } = &i.kind { Some((*a, *b)) } else { None }).collect();
+        assert_eq!(laid, shown);
+    }
+
+    #[test]
+    fn a_real_detour_of_twice_the_distance_is_still_offered() {
+        let mut s = detour();
+        s.live_click(p(10.0, 10.0), None);
+        s.live_move(p(20.0, 10.0));
+        let l = s.live.as_ref().expect("routing");
+        assert!(l.prop.reached, "the way round is still offered: {:?}, {:?}", l.prop.tracks, s.notice);
+        assert_eq!(s.notice, "");
+        let way: f64 = l.prop.tracks.iter().map(|t| t.a.distance(t.b)).sum();
+        assert!(way > 15_000_000.0, "it went round the wall: {way}");
+    }
+
+    #[test]
+    fn clicking_by_hand_round_the_obstacle_still_routes() {
+        let mut s = boxed();
+        s.live_click(p(10.0, 10.0), None);
+        for (at, copper) in [(p(10.0, 19.0), None), (p(11.7, 19.0), None), (p(11.7, 10.0), Some(Some("A".into())))] {
+            s.live_move(at);
+            s.live_click(at, copper);
+        }
+        assert!(s.live.is_none(), "the target pad finished the route: {:?}", s.messages.last());
+        assert!(items(&s).iter().any(|k| matches!(k, pcb::Kind::Track { .. })), "a track was laid");
+    }
+
+    #[test]
+    fn a_route_started_on_a_via_takes_its_net_not_a_nearer_neighbours() {
+        let mut s = shell();
+        let a = p(20.0, 20.0);
+        let b = a + pt(400_000, 0);
+        s.session.run("pcb.place.via", json!({"board": 0, "at": [a.x, a.y], "diameter": "0.6mm", "hole": "0.3mm", "net": "A"})).unwrap();
+        s.session.run("pcb.place.via", json!({"board": 0, "at": [b.x, b.y], "diameter": "0.1mm", "hole": "0.05mm", "net": "B"})).unwrap();
+        // The pointer is on A's pad, nearer B's middle, which is within the snapping distance.
+        let raw = a + pt(250_000, 0);
+        s.tool_click(raw, Click::Left, 1_000);
+        let r = s.live.as_ref().expect("a route started").route();
+        assert_eq!(r.anchor(), a, "it starts at A's middle");
+        assert_eq!(r.net().and_then(|n| s.session.project.boards[0].net_name(n)), Some("A"));
+    }
+
+    #[test]
+    fn a_route_started_on_a_via_takes_its_net_over_a_pad_touching_it() {
+        let mut s = shell();
+        let a = p(20.0, 20.0);
+        s.session.run("pcb.place.via", json!({"board": 0, "at": [a.x, a.y], "diameter": "0.6mm", "hole": "0.3mm", "net": "A"})).unwrap();
+        s.session.run("pcb.place.pad", json!({"board": 0, "at": [a.x + 200_000, a.y], "size": ["1mm", "1mm"], "net": "B"})).unwrap();
+        s.tool_click(a, Click::Left, 1_000);
+        let r = s.live.as_ref().expect("a route started").route();
+        assert_eq!(r.net().and_then(|n| s.session.project.boards[0].net_name(n)), Some("A"));
     }
 
     #[test]
@@ -597,5 +770,37 @@ mod tests {
                 assert_eq!(s.live.as_ref().map(|l| l.r.layer()), Some(Layer::Copper(to)), "made here {made_here}: {:?}", s.messages.last());
             }
         }
+    }
+
+    #[test]
+    fn changing_the_width_updates_what_blocks_the_route() {
+        let mut s = shell();
+        pad(&mut s, 10.0, 10.0, "A");
+        pad(&mut s, 20.0, 10.0, "A");
+        gnd(&mut s, [15.0, 10.75], [15.0, 70.0]);
+        gnd(&mut s, [15.0, -50.0], [15.0, 9.25]);
+        s.live_click(p(10.0, 10.0), None);
+        s.live_move(p(20.0, 10.0));
+        assert!(s.live.as_ref().is_some_and(|l| l.prop.reached) && s.notice.is_empty(), "{:?} {}", s.messages.last(), s.notice);
+        s.opts.width = "2mm".into();
+        s.route_width_typed();
+        assert!(s.notice.starts_with("blocked by "), "the wider track no longer fits through the gap: {:?}", s.notice);
+    }
+
+    #[test]
+    fn a_route_left_out_beside_copper_says_why() {
+        let mut s = shell();
+        let start = p(10.0, 10.0);
+        s.session.run("pcb.place.pad", json!({"board": 0, "at": [start.x, start.y], "size": ["0.01mm", "0.01mm"], "name": "S", "net": "A", "layer": 0})).unwrap();
+        let y = start.y + 50_000 + 125_000;
+        s.session.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[9_500_000, y], [10_500_000, y]], "width": "0.25mm"})).unwrap();
+        let end = p(12.0, 10.0);
+        s.live_click(start, None);
+        s.live_move(end);
+        s.live_click(end, None);
+        s.live_finish();
+        let routed = s.session.project.boards[0].items.iter().any(|i| i.net.is_some() && matches!(i.kind, pcb::Kind::Track { .. }));
+        let said = s.messages.last().map(|m| m.to_string()).unwrap_or_default();
+        assert!(!routed && said.starts_with("blocked by ") && said.contains("no track fits here"), "{said}");
     }
 }

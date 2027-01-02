@@ -127,6 +127,20 @@ fn the_leads_of_a_part_with_only_a_height_are_still_checked_under_the_board() {
 }
 
 #[test]
+fn a_body_overhang_finding_is_waived_like_any_other() {
+    let mut s = board();
+    s.run("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["30mm", "30mm"]})).unwrap();
+    let c = body(part(&mut s, "U1", 30.0, &[], false), 0.0);
+    s.project.boards[0].components = vec![c.into()];
+    let drc = s.run("pcb.drc", json!({"board": 0, "limit": 0})).unwrap();
+    let hit = drc["violations"].as_array().unwrap().iter().find(|v| v["kind"] == "component_off_board" && v["message"].as_str().is_some_and(|m| m.contains("3D body of U1"))).expect("a body overhang").clone();
+    s.run("pcb.drc.waive", json!({"board": 0, "violation": hit, "reason": "Edge module"})).unwrap();
+    let after = s.run("pcb.drc", json!({"board": 0, "limit": 0})).unwrap();
+    assert!(after["violations"].as_array().unwrap().iter().all(|v| v["kind"] != "component_off_board"), "{after:#}");
+    assert!(after["waived"].as_array().unwrap().iter().any(|v| v["kind"] == "component_off_board" && v["reason"] == "Edge module"), "{after:#}");
+}
+
+#[test]
 fn parts_that_cannot_be_judged_by_their_bodies_get_one_warning() {
     let run = |by_body| {
         let mut s = board();

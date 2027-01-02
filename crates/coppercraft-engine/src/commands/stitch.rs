@@ -225,7 +225,7 @@ cmd!(PCB_TEARDROPS, "pcb.teardrops", "Teardrops", "Add or remove teardrops: copp
         };
         // Teardrops in scope go first: removing them, or making them afresh.
         let before = b.items.len();
-        let old: Vec<Id> = coppercraft_route::teardrops_in_scope(b, &objects, nets.as_deref(), only.as_ref());
+        let old: Vec<Id> = coppercraft_route::teardrops_in_scope(b, &objects, nets.as_deref(), only.as_ref(), !add);
         b.items.retain(|i| !old.contains(&i.id));
         let removed = before - b.items.len();
         if !add {

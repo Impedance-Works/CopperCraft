@@ -62,6 +62,17 @@ pub struct Netlist {
     /// In a project made here, the ports and sheet entries whose bus Altium joins to other nets, in words.
     #[serde(skip)]
     pub altium_differs: BTreeSet<String>,
+    /// Imported Altium nets with a power port and a port (or the sheet entry made from it) on one
+    /// sheet and that power port on another sheet too, that the board puts on two or more nets:
+    /// the net, its sheets and the board nets, for [`Netlist::port_scope_warnings`].
+    #[serde(skip)]
+    pub port_scope: Vec<(String, Vec<String>, Vec<String>)>,
+    /// Such nets no board pad can tell about: the net and its sheets, for [`Netlist::port_scope_info`].
+    #[serde(skip)]
+    pub port_scope_unknown: Vec<(String, Vec<String>)>,
+    /// Whether there was a board to compare with.
+    #[serde(skip)]
+    pub port_scope_has_board: bool,
     /// The drawn sheet of each compiled one: a sheet used by several channels is compiled once for
     /// each. The first channel keeps the drawn sheet's index, so `items` finds it directly.
     #[serde(skip)]
@@ -110,6 +121,38 @@ impl Netlist {
     }
     pub fn get(&self, name: &str) -> Option<&Net> {
         self.nets.iter().find(|n| n.name == name)
+    }
+    /// Warnings for imported Altium nets with a power port and a port (or the sheet entry made from
+    /// it) on one sheet that the board puts on two or more nets: Altium kept such a net apart while
+    /// CopperCraft joins every power port of its name. One for each net, or one summary when there
+    /// are more than five.
+    pub fn port_scope_warnings(&self) -> Vec<String> {
+        let on = |sheets: &[String]| if sheets.len() == 1 { format!("sheet {}", sheets[0]) } else { format!("sheets {}", sheets.join(", ")) };
+        let fix = "rename the power port on that sheet, or remove the port";
+        if self.port_scope.len() > 5 {
+            let (net, sheets, boards) = &self.port_scope[0];
+            let names = boards.join(" and ");
+            return vec![format!("{} nets have both a power port and a port on one sheet and are on more than one board net, where Altium kept them apart (the first: net {net} on {} is on board nets {names}): {fix}", self.port_scope.len(), on(sheets))];
+        }
+        self.port_scope.iter().map(|(net, sheets, boards)| format!("net {net} on {} is on board nets {}: Altium kept it apart, so {fix}", on(sheets), boards.join(" and "))).collect()
+    }
+    /// One note about imported Altium nets with a power port and a port (or the sheet entry made
+    /// from it) on one sheet that no board pad can tell whether Altium kept apart, however many
+    /// there are.
+    pub fn port_scope_info(&self) -> Option<String> {
+        let (net, sheets) = self.port_scope_unknown.first()?;
+        let on = if sheets.len() == 1 { format!("sheet {}", sheets[0]) } else { format!("sheets {}", sheets.join(", ")) };
+        let n = self.port_scope_unknown.len();
+        let (it, pins) = if n == 1 { ("it", "its") } else { ("them", "their") };
+        let why = if self.port_scope_has_board {
+            format!("the board has no netted pad that matches {pins} pins, so it cannot tell whether Altium kept {it} apart")
+        } else {
+            format!("the import has no board, so it cannot tell whether Altium kept {it} apart")
+        };
+        Some(match n {
+            1 => format!("net {net} on {on} has both a power port and a port, and {why}"),
+            _ => format!("{n} nets have both a power port and a port (the first: net {net} on {on}), and {why}"),
+        })
     }
 }
 

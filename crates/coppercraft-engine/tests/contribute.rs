@@ -129,7 +129,7 @@ fn private_part(models: &Path) -> Part {
     let origin = Some(Origin { file: SECRET.into(), stream: SECRET.into(), index: 7 });
     let param = |name: &str, value: &str| Param { name: name.into(), value: value.into() };
     let pin = |number: &str, name: &str, x: f64| sch::Pin {
-        number: number.into(), name: name.into(), at: pt(mm(x), 0), length: mm(2.0), angle: 0.0, electrical: sch::PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None,
+        number: number.into(), name: name.into(), at: pt(mm(x), 0), length: mm(2.0), angle: 0.0, electrical: sch::PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None,
     };
     let pad = |id: u64, name: &str, x: f64| pcb::Item {
         id: Id(id), origin: origin.clone(), net: Some(pcb::NetId(3)),
@@ -144,6 +144,7 @@ fn private_part(models: &Path) -> Part {
         datasheet: "https://example.com/zz100.pdf".into(), datasheet_rev: "B".into(),
         verified: Some(Verification { by: "Sam".into(), date: "2026-12-01".into(), against: "https://example.com/zz100.pdf rev B".into(), notes: SECRET.into() }),
         checked_against: SECRET.into(), model3d: model.to_string_lossy().into_owned(), source: format!("imported from {SECRET}"), units: vec![], footprint_source: Some(json!({"kind": SECRET})),
+        key: Default::default(),
     }
 }
 

@@ -54,7 +54,7 @@ pub const KINDS: &[Check] = &[
     check("Nets", "netlist", "Other net naming problems", "Other net naming problems", Some(Warning), 0, false),
     check("Nets", "wire_through_pin", "Wire across a part", "A wire running across both ends of a part", Some(Warning), 0, true),
     check("Nets", "corner_on_wire", "Wire corner on another wire", "A wire corner on the side of another wire, which do not join", Some(Warning), 0, true),
-    check("Nets", "wire_over_pin", "Wire over a pin", "A wire running over a pin without ending on it", Some(Warning), 0, true),
+    check("Nets", "wire_over_pin", "Wire over a pin", "A wire running over a pin without ending on it, and no junction or power port on the pin", Some(Warning), 0, true),
     check("Nets", "unconnected_wire", "Unconnected wires", "A wire end on nothing", Some(Warning), 8, true),
     check("Nets", "floating_net_label", "Floating net labels", "A net label on nothing", Some(Warning), 57, true),
     check("Nets", "floating_power_object", "Floating power objects", "A power port on nothing", Some(Warning), 58, true),

@@ -4,7 +4,8 @@ or two builds in turn. The steps around it are in docs/performance.md.
     python3 scripts/bench/perf.py drag --old <before> --new <after> [--out report.md]
     python3 scripts/bench/perf.py drag --new <build> --profile
 
-Actions: drag, click and pan (frames in the app), open (start to the board drawn), steps (any
+Actions: drag, click, pan, zoom (the wheel, from the whole board to a pad and back in 120 frames), hover,
+route and pair (the pointer moving, with nothing, a track or a pair in hand), all frames in the app; open (start to the board drawn), steps (any
 COPPERCRAFT_CLICKS steps, timed one by one), via, repour, drc and script (command line).
 A build is what release_check.py takes: a coppercraft binary, a .app or a release zip. Build it with
 CARGO_PROFILE_RELEASE_STRIP=false, or a profile has no function names.
@@ -20,7 +21,10 @@ from pathlib import Path
 
 import bench, release_check as rc, sch_bench
 
-GUI = ("drag", "click", "pan", "open", "steps")
+# The actions timed by the frame, and the pointer moving: over the board, routing a track and routing a pair.
+MOVES = {"hover": "", "route": "pcb.route.interactive", "pair": "pcb.route.differential_pair"}
+FRAMES = ("drag", "click", "pan", "zoom", *MOVES)
+GUI = (*FRAMES, "open", "steps")
 ACTIONS = (*GUI, "via", "repour", "drc", "script")
 # The smallest change of a median worth calling one, as a share of it. Anything else is time: 5%.
 FLOORS = {"instructions": 0.02, "memory": 0.03}
@@ -189,8 +193,15 @@ class Action:
             more["DOC"] = self.a.doc
         if self.a.at:
             more["FPS_AT"] = self.a.at
-        if self.a.steps and self.a.action != "steps":
-            more["CLICKS"] = self.a.steps
+        if self.a.window:
+            more["WINDOW"] = self.a.window
+        clicks = [self.a.steps] if self.a.steps and self.a.action != "steps" else []
+        if self.a.zoom:
+            clicks.append(f"view:{self.a.at},{self.a.zoom}")
+        if MOVES.get(self.a.action):
+            clicks += [f"cmd:{MOVES[self.a.action]}", self.a.at]
+        if clicks:
+            more["CLICKS"] = ";".join(clicks)
         return more
 
     def doc(self):
@@ -198,7 +209,7 @@ class Action:
         return self.a.doc if self.a.doc is not None else len(sch_bench.sheets(self.prj))
 
     def mode(self):
-        return {"click": "select", "open": "pan"}.get(self.a.action, self.a.action)
+        return {"click": "select", "open": "pan", **dict.fromkeys(MOVES, "move")}.get(self.a.action, self.a.action)
 
     def commands(self, build):
         if self.a.action == "script":
@@ -224,7 +235,7 @@ class Action:
     def measure(self, build):
         """One round: ({metric: value}, {stage: mean ms}, mean frame ms)."""
         a, out, stages, mean = self.a, {}, {}, 0.0
-        if a.action in ("drag", "click", "pan"):
+        if a.action in FRAMES:
             base = rc.fps(build, self.prj, self.mode(), 2, **self.env())
             full = rc.fps(build, self.prj, self.mode(), a.frames, **self.env())
             per = a.frames - 2
@@ -269,7 +280,7 @@ class Action:
         """Sample the build doing the action, for `took` seconds: the text of the sample report."""
         a, report = self.a, self.work / "sample.txt"
         env, seconds, wait = self.env(), a.seconds, 0.0
-        if a.action in ("drag", "click", "pan"):
+        if a.action in FRAMES:
             opened = rc.fps(build, self.prj, self.mode(), 2, **env)["opened"] / 1e3
             frames = max(a.frames, int((seconds + 5) * 1000 / max(took, 1)))
             cmd, env, wait = [build.app, str(self.prj)], {**env, "FPS": frames, "FPS_MODE": self.mode()}, opened + 1.0
@@ -302,7 +313,7 @@ class Action:
             shot("still.png")
             if (out / "held.png").read_bytes() == (out / "still.png").read_bytes():
                 sys.exit(f"The picture's drag at {x},{y} moved nothing: give --at x,y on something")
-        elif a.action in ("click", "pan"):
+        elif a.action in FRAMES:
             rc.fps(build, self.prj, self.mode(), a.frames, SHOT=out / "end.png", **self.env())
         elif a.action == "open":
             shot("opened.png")
@@ -351,8 +362,10 @@ def main():
     ap.add_argument("--old", help="the build to compare it with")
     ap.add_argument("--board", default="dense", help="dense (LimeSDR-PCIe, the default), large (AFC v3.1) or a folder in the benchmark cache")
     ap.add_argument("--rounds", type=int, default=5, help="runs of each build (default 5; 3 is the fewest that can show a difference)")
-    ap.add_argument("--frames", type=int, default=30, help="frames of drag, click and pan")
-    ap.add_argument("--at", help="x,y in mils: what drag drags and where via goes")
+    ap.add_argument("--frames", type=int, default=30, help="frames to time (give zoom 121: 60 in and 60 out)")
+    ap.add_argument("--at", help="x,y in mils: what drag drags, what zoom ends at, where route and via start")
+    ap.add_argument("--zoom", type=float, help="look at --at this close first, in pixels per mil: 1 shows a few parts")
+    ap.add_argument("--window", default="1600x1000", help="the size of the window in points; the pixels are twice that on a Retina screen")
     ap.add_argument("--doc", type=int, help="the tab to time, 0 the first sheet (default: the board)")
     ap.add_argument("--steps", help="COPPERCRAFT_CLICKS steps: what `steps` times, or what sets up drag, click or pan")
     ap.add_argument("--script", help="the command script `script` times")
@@ -370,6 +383,8 @@ def main():
         ap.error("script needs --script")
     if a.action == "drag" and a.doc is not None and not a.at:
         ap.error("drag on a sheet needs --at x,y on a part")
+    if (a.action in ("route", "pair") or a.zoom) and not a.at:
+        ap.error("route, pair and --zoom need --at x,y: for a route, a pad to start from")
     if a.frames < 3:
         ap.error("--frames: give 3 or more, 2 of them are the run that is taken off")
     began, load = time.monotonic(), os.getloadavg()[0]
@@ -405,7 +420,7 @@ def main():
                     if ("instructions" in m or "CPU" in m or m in ("frame median ms", "action ms", "open ms")) and m in runs["old"][0]]
             real = [s for s in told if not s.endswith(("noise", "too few runs"))]
             text += ["", "**" + ("Difference: " + "; ".join(real) if real else "No difference beyond the noise.") + "**"]
-        if a.action in ("drag", "click", "pan"):
+        if a.action in FRAMES:
             text += ["", stage_table(stages, means)]
         if a.profile:
             say("profiling the new build")

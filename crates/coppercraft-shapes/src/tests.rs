@@ -292,3 +292,24 @@ fn the_list_has_drawn_objects_by_role_and_gives_only_the_layers_asked_for() {
     }
     assert!(pieces(&b, |_| false).is_empty());
 }
+
+/// The table of advance widths in the model is what the bundled font files say.
+#[test]
+fn the_models_font_widths_are_those_of_the_bundled_fonts() {
+    use coppercraft_model::sch::{LabelPlace, label_rect_font};
+    for family in crate::ttf::FAMILIES {
+        for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
+            let file = crate::ttf::face(family, bold, italic);
+            let face = ttf_parser::Face::parse(file.data, 0).expect("bundled font");
+            let cell = i64::from(face.ascender()) - i64::from(face.descender());
+            let font = TextFont::TrueType { family: family.into(), bold, italic };
+            for c in ' '..='~' {
+                let Some(wide) = face.glyph_index(c).and_then(|g| face.glyph_hor_advance(g)) else { continue };
+                // At the height of the cell, a width is in the font's own units.
+                let place = LabelPlace { text: c.into(), at: Point::ZERO, anchor: (0.0, 0.0), size: cell, angle: 0.0, flipped: true };
+                let r = label_rect_font(&font, &place);
+                assert_eq!(r.max.x - r.min.x, i64::from(wide), "{family} bold {bold} italic {italic} {c:?}");
+            }
+        }
+    }
+}

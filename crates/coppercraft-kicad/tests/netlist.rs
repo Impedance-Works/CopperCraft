@@ -1668,3 +1668,35 @@ fn review_unnumbered_parts_nets_stay_apart() {
     }
     assert!(wrong.is_empty(), "{wrong}");
 }
+
+fn hidden_digit_project(imported: u32) -> Project {
+    let mut d = Draw::new(1, "A");
+    d.hidden("R1", 100.0, 100.0, "5", sch::PinType::Power)
+        .hidden("R2", 100.0, 80.0, "5", sch::PinType::Power)
+        .hidden("R3", 100.0, 60.0, "GND", sch::PinType::Power)
+        .hidden("R4", 100.0, 40.0, "GND", sch::PinType::Power);
+    let mut p = project(vec![d]);
+    p.sheets[0].imported = imported;
+    p
+}
+
+#[test]
+fn digit_named_hidden_pins_do_not_join_in_a_new_kicad_project() {
+    let dir = temp_dir("hidden-digits-kicad");
+    let files = coppercraft_kicad::write_project(&hidden_digit_project(0), &dir, "demo").unwrap();
+    let back = coppercraft_kicad::project::import_project(&files.project).unwrap().project;
+    let net = coppercraft_connect::netlist(&back);
+    assert_ne!(net.net_of("R1", "1"), net.net_of("R2", "1"));
+    assert_eq!(net.net_of("R3", "1"), Some("GND"));
+    assert_eq!(net.net_of("R3", "1"), net.net_of("R4", "1"));
+}
+
+#[test]
+fn an_imported_sheets_digit_named_hidden_pin_exports_as_before() {
+    let dir = temp_dir("imported-digits-kicad");
+    let files = coppercraft_kicad::write_project(&hidden_digit_project(1), &dir, "demo").unwrap();
+    let back = coppercraft_kicad::project::import_project(&files.project).unwrap().project;
+    let net = coppercraft_connect::netlist(&back);
+    assert_eq!(net.net_of("R1", "1"), Some("5"));
+    assert_eq!(net.net_of("R1", "1"), net.net_of("R2", "1"));
+}

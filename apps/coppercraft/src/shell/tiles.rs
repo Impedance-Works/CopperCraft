@@ -222,6 +222,8 @@ impl Shell {
                 let Some(sheet) = project.sheets.get(si) else { return };
                 sheet_ground(&p, rect, doc, project);
                 pane.sheet.update(Self::sheet_cache_key(self.session.edits, si, sheet, None), project, si, committed, self.rep.marks.built());
+                let nets = self.cross.netlist.as_ref().filter(|(edits, _)| *edits == self.session.edits).map(|(_, nets)| nets);
+                pane.sheet.update_diff_pairs(self.session.edits, project, si, nets);
                 view::load_pictures(p.ctx(), &project.images);
                 view::sheet_cached(&p, &xf, &pane.sheet, sheet);
                 let ids: Vec<u64> = marked.iter().filter_map(|s| if let Sel::Sheet { id, .. } = *s { Some(id) } else { None }).collect();
@@ -255,8 +257,8 @@ impl Shell {
                 if rebuilt || first {
                     sync_layers(layers, layer, view::board_layers(board, &cache.used_layers()), board.stack.copper_count());
                 }
-                if let Some(o) = board.options.as_ref().filter(|_| first) {
-                    super::hide_layers(layers, &o.hidden_layers);
+                if first {
+                    super::hide_layers(layers, &self.layer_views.hidden(board));
                 }
                 super::recolor_layers(p.ctx(), layers, board.stack.copper_count());
                 let looks = panels::layer_looks(layers, *layer, show);

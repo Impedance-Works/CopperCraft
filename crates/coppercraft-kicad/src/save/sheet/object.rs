@@ -1,6 +1,6 @@
 //! What was done to the plain things of a sheet, written into their KiCad objects.
 
-use super::nodes::{Page, effects, plain, port};
+use super::nodes::{Page, effects, net_class, plain, port};
 use super::part::{field, hide, value};
 use super::{nanometres, same_look};
 use crate::labels::escaped;
@@ -134,20 +134,32 @@ pub(super) fn image<'a>(e: &mut Edits<'a>, n: Ref<'a>, was: &Item, now: &Item, p
     }
 }
 
-/// The class that a directive gives.
-fn class(i: &Item) -> Option<&str> {
-    let Kind::ParameterSet(p) = &i.kind else { return None };
-    p.params.iter().find(|q| q.name == "ClassName").map(|q| q.value.as_str())
+/// The classes that a directive gives.
+fn classes(i: &Item) -> Vec<&str> {
+    let Kind::ParameterSet(p) = &i.kind else { return vec![] };
+    p.params.iter().filter(|q| q.name == "ClassName" && !q.value.is_empty()).map(|q| q.value.as_str()).collect()
 }
 
-/// The net class on a label.
-pub(super) fn label_class<'a>(e: &mut Edits<'a>, n: Ref<'a>, pieces: &[Piece]) {
-    for (was, now) in pieces.iter().filter(|p| class(p.0).is_some()) {
-        let Some(p) = n.find_all("property").find(|p| p.word(0) == "Netclass" && !p.word(1).is_empty()) else { continue };
-        match now.and_then(class) {
-            None => e.remove(p),
-            new if new != class(was) => value(e, p, new.unwrap_or("")),
-            _ => {}
+/// The net classes on a label or directive, each a property of its own.
+pub(super) fn label_class<'a>(e: &mut Edits<'a>, n: Ref<'a>, pieces: &[Piece], pg: Page) {
+    for (was, now) in pieces {
+        let (old, new) = (classes(was), now.map(classes).unwrap_or_default());
+        if old.is_empty() || old == new {
+            continue;
+        }
+        let on: Vec<Ref> = n.find_all("property").filter(|p| p.word(0) == "Netclass" && !p.word(1).is_empty()).collect();
+        // KiCad lists them in order: those at the start and the end that are the same stay as they are.
+        let start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+        let end = if new.len() > old.len() { 0 } else { old[start..].iter().rev().zip(new[start..].iter().rev()).take_while(|(a, b)| a == b).count() };
+        let mut new = new[start..new.len() - end].iter();
+        for &p in on.iter().take(old.len() - end).skip(start) {
+            match new.next() {
+                Some(class) => value(e, p, class),
+                None => e.remove(p),
+            }
+        }
+        if let Some(Kind::ParameterSet(set)) = now.map(|i| &i.kind) {
+            new.for_each(|class| e.append(n, &net_class(class, set.at, pg)));
         }
     }
 }
@@ -161,9 +173,9 @@ pub(super) fn directive<'a>(e: &mut Edits<'a>, n: Ref<'a>, was: &Item, now: &Ite
             let to = nanometres(pg.p(b.at));
             place(e, at, to, crate::util::norm_angle(crate::util::quarter(b.angle) - 90.0));
         }
-        if let Some(p) = field(n, "Netclass") { shift(e, p, step(pg, a.at, b.at)) }
+        for p in n.find_all("property").filter(|p| p.word(0) == "Netclass") { shift(e, p, step(pg, a.at, b.at)) }
     }
-    label_class(e, n, &[(was, Some(now))]);
+    label_class(e, n, &[(was, Some(now))], pg);
 }
 
 /// Which end of a port KiCad's label is at. `touches` says whether something is at a point.
