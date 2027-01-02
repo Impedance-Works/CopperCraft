@@ -85,7 +85,7 @@ impl Ctx<'_> {
                 if oj.layer != oi.layer || oj.geo.bbox.min.x > oi.geo.bbox.max.x + TOUCH as Coord {
                     break;
                 }
-                if oi.owner == oj.owner || !(oi.is_pad || oj.is_pad) || !oi.geo.bbox.inflate(1).intersects(&oj.geo.bbox) {
+                if oi.net != oj.net || oi.owner == oj.owner || !(oi.is_pad || oj.is_pad) || !oi.geo.bbox.inflate(1).intersects(&oj.geo.bbox) {
                     continue;
                 }
                 if distance(&oi.geo, &oj.geo).0 <= TOUCH {
@@ -236,6 +236,23 @@ mod tests {
         assert!(v[0].message.contains("is on net A") && !v[0].message.contains(", net A"), "{}", v[0].message);
         b.items.push(track(2, Layer::Copper(0), pt(mm(5.0), mm(5.0)), pt(mm(9.0), mm(5.0))).into());
         assert!(kinds(&b).is_empty());
+    }
+
+    #[test]
+    fn copper_of_another_net_does_not_connect_a_pad() {
+        let mut b = board(Rule::new(RuleKind::UnConnectedPin, "UnConnectedPin", 1));
+        b.nets.push(Net { name: "B".into() });
+        let pad = Pad { name: "1".into(), at: pt(mm(5.0), mm(5.0)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(0)) };
+        b.items.push(Item { id: Id(1), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Pad(pad) }.into());
+        let mut other = track(2, Layer::Copper(0), pt(mm(5.0), mm(5.0)), pt(mm(9.0), mm(5.0)));
+        other.net = Some(NetId(1));
+        b.items.push(other.into());
+        let v = check(&b);
+        assert!(v.iter().any(|v| v.kind == Kind::Short), "{v:?}");
+        assert!(v.iter().any(|v| v.kind == Kind::UnconnectedPin && v.items == [ItemRef::Item(Id(1))]), "{v:?}");
+        b.items.push(track(3, Layer::Copper(0), pt(mm(5.0), mm(5.0)), pt(mm(5.0), mm(9.0))).into());
+        let v = check(&b);
+        assert!(v.iter().all(|v| v.kind != Kind::UnconnectedPin), "{v:?}");
     }
 
     #[test]
