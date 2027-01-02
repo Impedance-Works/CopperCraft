@@ -88,7 +88,7 @@ fn same_content<T: PartialEq>(a: &[T], mut b: Vec<T>) -> bool {
 
 /// Whether two footprints draw the same silk, courtyard, copper and text of their own, ignoring ids.
 pub(super) fn same_graphics(a: &pcb::Footprint, b: &pcb::Footprint, c: &pcb::Component) -> bool {
-    same_shapes(&graphics(a, c), graphics(b, c))
+    same_content(&graphics(a, c, &[]), graphics(b, c, &[]))
 }
 
 /// Does the board part have other pads than the library part?
