@@ -105,7 +105,8 @@ fn xy(p: Point) -> Value {
     json!([p.x, p.y])
 }
 
-fn shape_json(id: &str, shape: &Markup) -> Value {
+/// A shape as `review.markup` takes it, with its id.
+pub fn shape_json(id: &str, shape: &Markup) -> Value {
     let mut v = match shape {
         Markup::Pen { points } => json!({"type": "pen", "points": points.iter().map(|p| xy(*p)).collect::<Vec<_>>()}),
         Markup::Arrow { a, b } => json!({"type": "arrow", "a": xy(*a), "b": xy(*b)}),

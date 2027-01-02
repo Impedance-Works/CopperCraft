@@ -1,6 +1,7 @@
 //! The popup beside a pin: writing a comment, its thread, and the buttons of its status.
 
-use super::{Open, Shell, colour, title};
+use super::draw::tool_row;
+use super::{Open, Shell, colour, shape_json, title};
 use coppercraft_model::review::Status;
 use coppercraft_ui::popup::{button, button_when, frame, keep_focus, main_button, take_enter};
 use egui::{Key, Modifiers, RichText, Ui, pos2, vec2};
@@ -115,6 +116,12 @@ impl Shell {
             }
             _ => return,
         };
+        if self.review.pencil.is_some() {
+            if let Some((_, canvas)) = beside {
+                self.review_bar(ctx, canvas);
+            }
+            return;
+        }
         let at = match beside {
             Some((pin, canvas)) => {
                 let right = pin.right() + 10.0;
@@ -147,16 +154,19 @@ impl Shell {
     }
 
     fn review_writing(&mut self, ui: &mut Ui) {
-        let Some(Open::New { place, params, .. }) = &self.review.open else { return };
-        let (place, params) = (place.clone(), params.clone());
+        let Some(Open::New { place, params, shapes, .. }) = &self.review.open else { return };
+        let (place, mut params) = (place.clone(), params.clone());
+        params["markup"] = shapes.iter().map(|s| shape_json("", s)).collect();
         let t = Tokens::get();
         let mut close = head(ui, "New Comment", &place);
         let saved = self.session.path.is_some();
         let mut add = ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
-        band(ui, |ui| {
+        let picked = band(ui, |ui| {
             let r = ui.add(egui::TextEdit::multiline(&mut self.review.draft).hint_text("What should change?").desired_rows(4).desired_width(f32::INFINITY));
             keep_focus(ui, &r);
             close |= r.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape));
+            ui.add_space(4.0);
+            tool_row(ui)
         });
         rule(ui);
         let ready = saved && !self.review.draft.trim().is_empty();
@@ -174,8 +184,9 @@ impl Shell {
                 });
             });
         });
-        if add && ready {
-            let mut params = params;
+        if let Some(kind) = picked {
+            self.review_pencil(kind);
+        } else if add && ready {
             params["text"] = json!(self.review.draft.trim());
             if self.review_run("review.add", params) {
                 self.review.close();
@@ -196,7 +207,7 @@ impl Shell {
             _ if declining => Press::Run("review.decline", json!({"reason": words})),
             _ => Press::Run("review.reply", json!({"text": words})),
         });
-        band(ui, |ui| {
+        let picked = band(ui, |ui| {
             egui::ScrollArea::vertical().max_height(260.0).stick_to_bottom(true).auto_shrink([false, true]).show(ui, |ui| {
                 message(ui, &c.by, &c.at, &c.text);
                 for step in &c.thread {
@@ -237,6 +248,11 @@ impl Shell {
                     _ => Press::Run("review.reply", json!({"text": words})),
                 });
             }
+            (c.status == Status::Open && !declining).then(|| {
+                ui.add_space(4.0);
+                tool_row(ui)
+            })
+            .flatten()
         });
         rule(ui);
         let said = !words.is_empty();
@@ -296,6 +312,9 @@ impl Shell {
             }
             Some(Press::Decline(on)) => self.review.open = Some(Open::Thread { id: id.into(), declining: on }),
             None => {}
+        }
+        if let Some(kind) = picked {
+            self.review_pencil(kind);
         }
         if close {
             self.review.close();

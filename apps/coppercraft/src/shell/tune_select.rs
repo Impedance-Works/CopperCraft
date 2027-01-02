@@ -69,8 +69,10 @@ impl Shell {
                 }
             }
         });
-        if comment.is_some() {
-            return self.review_new();
+        match comment {
+            Some("comment_draw") => return self.review_new_drawing(),
+            Some(_) => return self.review_new(),
+            None => {}
         }
         match chosen {
             Some(Some(action)) => self.tune_pattern_action(action, board, id),

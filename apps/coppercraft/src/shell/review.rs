@@ -1,17 +1,19 @@
 //! Review comments in the app: reading the project's file when it changes on disk, what a
 //! right-click attaches a comment to, and what is open. The pins and drawings on the canvas are
-//! in `review/canvas.rs`, the popup in `review/popup.rs` and the panel in `review/panel.rs`.
+//! in `review/canvas.rs`, the drawing tools in `review/draw.rs`, the popup in `review/popup.rs` and
+//! the panel in `review/panel.rs`.
 //! Every change is a `review.*` command.
 
 mod canvas;
+mod draw;
 mod panel;
 mod popup;
 
 use super::{Shell, prefs};
-use coppercraft_engine::commands::review::{Nets, Shown, called, shown};
+use coppercraft_engine::commands::review::{Nets, Shown, called, shape_json, shown};
 use coppercraft_engine::{Sel, Session};
 use coppercraft_model::geom::{Coord, Point};
-use coppercraft_model::review::{self, Comment, Status};
+use coppercraft_model::review::{self, Comment, Markup, Status};
 use coppercraft_model::{pcb, sch};
 use egui::Color32;
 use serde_json::{Value, json};
@@ -72,7 +74,7 @@ fn about(s: &Shown, called: Option<(String, String)>) -> String {
 /// What the popup shows.
 enum Open {
     /// A comment being written: its `review.add` parameters, less the text, and where it is.
-    New { params: Value, place: String, board: bool, doc: usize, at: Point },
+    New { params: Value, place: String, board: bool, doc: usize, at: Point, shapes: Vec<Markup> },
     /// A comment, by id.
     Thread { id: String, declining: bool },
 }
@@ -92,6 +94,7 @@ pub struct State {
     items: Rc<Vec<Item>>,
     made: Option<Made>,
     open: Option<Open>,
+    pencil: Option<draw::Pencil>,
     /// The text being typed in the popup.
     draft: String,
     /// Counts popups opened, so each starts beside its own pin.
@@ -114,6 +117,7 @@ impl Default for State {
             items: Default::default(),
             made: None,
             open: None,
+            pencil: None,
             draft: String::new(),
             popups: 0,
             beside: None,
@@ -130,13 +134,30 @@ impl State {
         self.click = Some(RightClick { target, at, tol });
     }
 
-    /// Close the popup. True when one was open.
-    pub(super) fn close(&mut self) -> bool {
-        self.open.take().is_some()
+    /// Close the popup and put the pencil down.
+    fn close(&mut self) {
+        (self.open, self.pencil) = (None, None);
+    }
+
+    /// Done with drawing: a popup comes back, without the text left half typed.
+    fn put_down(&mut self) {
+        self.pencil = None;
+    }
+
+    /// Esc: drop the shape or text in hand, then the pencil, then the popup. True when there
+    /// was one.
+    pub(super) fn escape(&mut self) -> bool {
+        match &mut self.pencil {
+            Some(p) if p.text.is_some() || !p.stroke.is_empty() => (p.text, p.stroke) = (None, vec![]),
+            Some(_) => self.put_down(),
+            None => return self.open.take().is_some(),
+        }
+        true
     }
 
     fn show(&mut self, open: Open) {
         self.open = Some(open);
+        self.pencil = None;
         self.draft.clear();
         self.popups += 1;
     }
@@ -202,7 +223,7 @@ impl Shell {
             Some(part.unwrap_or_else(|| "object".into()))
         });
         let place = format!("{} on {}", on.unwrap_or_else(|| "spot".into()), name.unwrap_or_default());
-        self.review.show(Open::New { params, place, board, doc, at: click.at });
+        self.review.show(Open::New { params, place, board, doc, at: click.at, shapes: vec![] });
     }
 
     /// Run a `review.*` command and read the file again. True when it worked; when it did not,

@@ -631,6 +631,8 @@ impl Shell {
             self.ld.menu = None;
             if c == "add_comment" {
                 self.review_new();
+            } else if c == "comment_draw" {
+                self.review_new_drawing();
             } else if c == "pcb.edit_footprint" {
                 self.lib_edit_component(from);
             } else {
@@ -640,11 +642,13 @@ impl Shell {
     }
 }
 
-/// Add Comment, the first row of every board right-click menu.
+/// The comment rows, first in every board right-click menu.
 pub(super) fn comment_row(ui: &mut egui::Ui, chosen: &mut Option<&'static str>) {
-    if ui.button("Add Comment").clicked() {
-        *chosen = Some("add_comment");
-        ui.close();
+    for (label, command) in [("Add Comment", "add_comment"), ("Comment and Draw", "comment_draw")] {
+        if ui.button(label).clicked() {
+            *chosen = Some(command);
+            ui.close();
+        }
     }
 }
 
