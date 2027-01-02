@@ -75,11 +75,7 @@ fn adjust_params(params: &mut Vec<Param>, u: &OldUnit, new_id: &str, d: &str, wa
                 warnings.push(w);
             }
         }
-        if now.is_empty() {
-            params.retain(|p| !p.name.eq_ignore_ascii_case(&name));
-        } else {
-            set_param(params, &name, now);
-        }
+        set_param(params, &name, now);
     }
     let old_auto = has_auto(old, old_id, value);
     let new_auto = auto_of(new_id, value);

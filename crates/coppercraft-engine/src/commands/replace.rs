@@ -275,8 +275,8 @@ pub(super) fn targets(s: &Session, designators: &[String], sheet: Option<usize>,
         out.push(t);
     }
     for &id in ids {
-        let sheet = sheet.ok_or_else(|| Error::Refused("give the `sheet` the `ids` are on".into()))?;
-        let c = components(s).find(|c| c.0 == sheet && c.1 == id).map(|c| c.2).ok_or_else(|| Error::Refused(format!("no component with id {id} on sheet {sheet}")))?;
+        let sheet = sheet.ok_or_else(|| Error::Refused("give the `sheet` the `ids` are on (inspect.list lists each sheet's objects with their ids)".into()))?;
+        let c = components(s).find(|c| c.0 == sheet && c.1 == id).map(|c| c.2).ok_or_else(|| Error::Refused(format!("no component with id {id} on sheet {sheet}; inspect.list lists a sheet's objects with their ids")))?;
         out.push(match c.designator.ends_with('?') {
             false => target(s, &c.designator).expect("the component just found"),
             true if c.part_count < 2 => Target { designator: c.designator.clone(), units: vec![(sheet, id, c.part)] },

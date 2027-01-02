@@ -276,6 +276,13 @@ fn an_unnumbered_part_is_set_by_its_id_alone() {
 }
 
 #[test]
+fn an_unknown_id_says_how_to_find_the_right_one() {
+    let mut s = sheet();
+    let e = s.run("sch.component.set_mpn", json!({"sheet": 0, "ids": [999], "mpn": "ONE"})).unwrap_err().to_string();
+    assert!(e.contains("no component with id 999 on sheet 0") && e.contains("inspect.list"), "{e}");
+}
+
+#[test]
 fn fill_mpns_keeps_the_ratings_the_part_states() {
     let mut s = sheet();
     place_resistor(&mut s, "R1", "10k");

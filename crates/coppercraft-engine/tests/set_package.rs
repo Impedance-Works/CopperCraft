@@ -182,6 +182,19 @@ fn a_part_on_a_board_takes_its_new_footprint_at_update_pcb_and_undo_restores_all
 }
 
 #[test]
+fn an_order_field_taken_out_is_cleared_on_the_board_too() {
+    let mut s = coppercraft_engine::session();
+    run(&mut s, "sch.sheet.add", json!({"name": "Main"}));
+    run(&mut s, "sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "2000mil"], "designator": "R1", "value": "10k"}));
+    run(&mut s, "sch.component.set_param", json!({"designator": "R1", "name": "MPN", "value": "TYPED-BY-ME"}));
+    run(&mut s, "pcb.board.add", json!({"name": "B"}));
+    run(&mut s, "pcb.update_from_schematic", json!({}));
+    run(&mut s, "sch.component.set_package", json!({"designators": ["R1"], "package": "0805"}));
+    run(&mut s, "pcb.update_from_schematic", json!({}));
+    assert!(param(&s.project.boards[0].components[0].params, "MPN").unwrap_or("").is_empty(), "the board kept the old part number");
+}
+
+#[test]
 fn asking_for_the_same_package_says_nothing_would_change() {
     let mut s = coppercraft_engine::session();
     run(&mut s, "sch.sheet.add", json!({"name": "Main"}));
