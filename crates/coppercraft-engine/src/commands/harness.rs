@@ -1,7 +1,7 @@
 //! Signal harnesses: a harness type (SPI = SCK, MOSI, MISO, CS), harness connectors that fan a
 //! harness out into named entries, and the thick signal harness drawn between connectors.
 
-mod standard;
+pub mod standard;
 
 use super::{Len, P, push_sch, sheet_mut};
 use crate::{Command, Error, params, no_params};
@@ -186,6 +186,107 @@ cmd!(SCH_SIGNAL_HARNESS, "sch.place.signal_harness", "Signal Harness", "Draw a s
         push_sch(s, a.sheet, sch::Kind::SignalHarness { points: a.points.into_iter().map(P::pt).collect(), name: a.name, width: None })
     });
 
+/// Change the harness type of connector `id` on `sheet`: turn it into `asked`'s usual name, add
+/// a built-in type the project does not have yet (or define a new own type from the connector's
+/// entries), and give the connector the new type's signals as entries, keeping entries whose names
+/// the type has. Grows the connector when the new entries need more room.
+pub(crate) fn set_connector_type(project: &mut coppercraft_model::Project, sheet: usize, id: u64, asked: &str) -> Result<(), Error> {
+    let asked = asked.trim();
+    if asked.is_empty() {
+        return Err(Error::Refused("give the harness `type` a name, such as \"SPI\"".into()));
+    }
+    let known = project.harness_types.iter().find(|t| t.name == asked).or_else(|| project.harness_types.iter().find(|t| t.name.eq_ignore_ascii_case(asked))).map(|t| (t.name.clone(), t.signals.clone()));
+    let (type_name, signals) = if let Some(known) = known {
+        known
+    } else if let Some(b) = standard::find(asked) {
+        let signals = b.signals();
+        project.harness_types.push(sch::HarnessType { name: b.name.to_string(), signals: signals.clone() });
+        (b.name.to_string(), signals)
+    } else {
+        let entries: Vec<String> = project.sheets.get(sheet).and_then(|sh| sh.items.iter().find(|i| i.id == Id(id))).and_then(|i| match &i.kind {
+            sch::Kind::HarnessConnector(c) => Some(c.entries.iter().map(|e| e.name.clone()).collect()),
+            _ => None,
+        }).ok_or_else(|| Error::Refused(format!("no item {id} on sheet {sheet}")))?;
+        project.harness_types.push(sch::HarnessType { name: asked.to_string(), signals: entries.clone() });
+        (asked.to_string(), entries)
+    };
+    let sh = project.sheets.get_mut(sheet).ok_or_else(|| Error::Refused(format!("no sheet {sheet}")))?;
+    let item = sh.items.iter_mut().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id} on sheet {sheet}")))?;
+    let sch::Kind::HarnessConnector(c) = &mut item.kind else { return Err(Error::Refused(format!("item {id} is not a harness connector"))) };
+    if same(&c.type_name, &type_name) {
+        // The same type again: the entries a person left out stay out.
+        c.type_name = type_name;
+        return Ok(());
+    }
+    let old_exit = coppercraft_connect::harness::exit_point(c);
+    let old = std::mem::take(&mut c.entries);
+    let mut entries: Vec<Option<sch::HarnessEntry>> = vec![None; signals.len()];
+    let mut missing = vec![];
+    for (i, sig) in signals.iter().enumerate() {
+        match old.iter().find(|e| same(&e.name, sig)) {
+            Some(e) => entries[i] = Some(e.clone()),
+            None => missing.push(i),
+        }
+    }
+    let off = |slot: i64| mil(PITCH * slot as f64);
+    let mut used: Vec<i64> = entries.iter().flatten().map(|e| e.offset).collect();
+    let mut slot = 1;
+    for i in missing {
+        while used.contains(&off(slot)) {
+            slot += 1;
+        }
+        let offset = off(slot);
+        used.push(offset);
+        entries[i] = Some(sch::HarnessEntry { name: signals[i].clone(), offset });
+        slot += 1;
+    }
+    c.entries = entries.into_iter().flatten().collect();
+    c.type_name = type_name;
+    let max = c.entries.iter().map(|e| e.offset).max().unwrap_or(0);
+    let along_y = matches!(c.side, sch::Side::Left | sch::Side::Right);
+    let limit = if along_y { c.size.y } else { c.size.x };
+    if max > limit - mil(100.0) {
+        if along_y { c.size.y = max + off(1) } else { c.size.x = max + off(1) }
+    }
+    let new_exit = coppercraft_connect::harness::exit_point(c);
+    if new_exit != old_exit {
+        // Growing moves the exit; a harness that ended on it follows.
+        for i in &mut sh.items {
+            if let sch::Kind::SignalHarness { points, .. } = &mut i.kind {
+                follow_exit(points, old_exit, new_exit, along_y);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Take the end of a harness line from `from` to `to`, a connector's moved exit. A line that left
+/// straight (`level` when the exit looks sideways) gets a step half way along, so no piece slants.
+fn follow_exit(points: &mut Vec<coppercraft_model::geom::Point>, from: coppercraft_model::geom::Point, to: coppercraft_model::geom::Point, level: bool) {
+    if points.len() < 2 {
+        return;
+    }
+    for first in [true, false] {
+        if !first {
+            points.reverse();
+        }
+        if points[0] == from {
+            points[0] = to;
+            let next = points[1];
+            if level && next.y == from.y && next.x != from.x {
+                let x = from.x + (next.x - from.x) / 2;
+                points.splice(1..1, [pt(x, to.y), pt(x, from.y)]);
+            } else if !level && next.x == from.x && next.y != from.y {
+                let y = from.y + (next.y - from.y) / 2;
+                points.splice(1..1, [pt(to.x, y), pt(from.x, y)]);
+            }
+        }
+        if !first {
+            points.reverse();
+        }
+    }
+}
+
 /// What to say when an entry `added` is not a signal of its connector's harness type: the
 /// signals of the type not on the connector, so the person can pick one.
 pub(crate) fn entry_note(project: &coppercraft_model::Project, c: &sch::HarnessConnector, added: &str) -> Option<String> {
@@ -204,6 +305,7 @@ pub(crate) fn entry_note(project: &coppercraft_model::Project, c: &sch::HarnessC
 
 #[cfg(test)]
 mod tests {
+    use coppercraft_model::sch;
     use serde_json::json;
 
     fn kinds(v: &serde_json::Value) -> Vec<String> {
@@ -241,5 +343,31 @@ mod tests {
         assert!(kinds(&s.run("sch.erc", json!({})).unwrap()).contains(&"harness_dangling".to_string()));
         let e = s.run("sch.place.harness_connector", json!({"sheet": 0, "at": [0, 0], "type": "NOPE"})).unwrap_err().to_string();
         assert!(e.contains("sch.harness.type"), "{e}");
+    }
+
+    #[test]
+    fn an_entry_cannot_take_another_entrys_name_in_other_capitals() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        s.run("sch.harness.type", json!({"name": "SPI"})).unwrap();
+        let id = s.run("sch.place.harness_connector", json!({"sheet": 0, "at": ["1000mil", "2000mil"], "type": "SPI"})).unwrap()["id"].as_u64().unwrap();
+        let e = s.run("sch.set_property", json!({"sheet": 0, "id": id, "name": "rename_entry", "value": ["MOSI", "sck"]})).unwrap_err().to_string();
+        assert!(e.contains("already has an entry SCK"), "{e}");
+        // An entry can still change its own capitals.
+        s.run("sch.set_property", json!({"sheet": 0, "id": id, "name": "rename_entry", "value": ["SCK", "sck"]})).unwrap();
+        s.run("sch.set_property", json!({"sheet": 0, "id": id, "name": "rename_entry", "value": ["sck", "SCK"]})).unwrap();
+        // Two entries trade names and stay where they are.
+        let names = |s: &crate::Session| s.project.sheets[0].items.iter().find_map(|i| match &i.kind {
+            sch::Kind::HarnessConnector(c) => Some(c.entries.iter().map(|e| (e.name.clone(), e.offset)).collect::<Vec<_>>()),
+            _ => None,
+        }).unwrap();
+        let before = names(&s);
+        let (one, other) = (before[0].0.clone(), before[1].0.clone());
+        s.run("sch.set_property", json!({"sheet": 0, "id": id, "name": "swap_entries", "value": [one, other]})).unwrap();
+        let after = names(&s);
+        assert_eq!((&after[0].0, &after[1].0), (&before[1].0, &before[0].0));
+        assert!(after.iter().zip(&before).all(|(a, b)| a.1 == b.1) && after[2..] == before[2..]);
+        assert!(s.run("sch.set_property", json!({"sheet": 0, "id": id, "name": "swap_entries", "value": ["SCK", "NOPE"]})).is_err());
+        assert_eq!(names(&s), after);
     }
 }
