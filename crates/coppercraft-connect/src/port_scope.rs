@@ -96,9 +96,9 @@ pub(super) fn find(uf: &mut Uf, s: &Scope) -> Vec<(String, Vec<String>)> {
     found.into_iter().map(|(name, sheets)| (name, sheets.into_iter().collect())).collect()
 }
 
-/// What the board says of each net [`find`] found: those whose pads are on two or more board nets,
-/// with their sheets and the board nets; those no board pad can tell about, with their sheets; and
-/// whether there was a board.
+/// What the board says of each net [`find`] found: those whose pads on one board are on two or
+/// more board nets, with their sheets and the board nets; those no board pad can tell about,
+/// with their sheets; and whether there was a board.
 pub(super) fn resolve(found: Vec<(String, Vec<String>)>, nets: &[Net], design: &channels::Design) -> (Vec<(String, Vec<String>, Vec<String>)>, Vec<(String, Vec<String>)>, bool) {
     let boards = &design.project.boards;
     if found.is_empty() {
@@ -112,17 +112,24 @@ pub(super) fn resolve(found: Vec<(String, Vec<String>)>, nets: &[Net], design: &
             continue;
         };
         let mut theirs = BTreeSet::new();
+        let (mut any, mut split) = (false, false);
         for (b, map) in boards.iter().zip(&shared) {
+            let mut here = BTreeSet::new();
             for &(ours, board_net) in map.keys() {
                 if ours == k && let Some(n) = b.nets.get(board_net) {
-                    theirs.insert(n.name.clone());
+                    here.insert(n.name.clone());
                 }
             }
+            any |= !here.is_empty();
+            if here.len() > 1 {
+                split = true;
+                theirs.extend(here);
+            }
         }
-        match theirs.len() {
-            0 => unknown.push((name, sheets)),
-            1 => {}
-            _ => apart.push((name, sheets, theirs.into_iter().collect())),
+        if !any {
+            unknown.push((name, sheets));
+        } else if split {
+            apart.push((name, sheets, theirs.into_iter().collect()));
         }
     }
     (apart, unknown, !boards.is_empty())
