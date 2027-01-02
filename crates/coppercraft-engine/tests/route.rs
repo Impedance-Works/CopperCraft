@@ -612,7 +612,9 @@ fn a_routed_via_keeps_clear_of_holes_of_its_own_net() {
         let mut s = session();
         s.run("pcb.route.interactive", json!({"from": "R1.1", "to_points": [on_pad, "via", ["25mm", "15mm"]]})).unwrap();
         assert!(via_spots(&s).is_empty() && hole_errors(&s).is_empty());
-        assert_clean(&s);
+        // The route stops in the open, so its end is all DRC has to say.
+        let said: Vec<String> = coppercraft_drc::check(&s.project.boards[0]).iter().map(|v| v.message.clone()).collect();
+        assert!(said.len() == 1 && said[0].contains("ends at (25.000, 15.000) mm"), "{said:#?}");
     }
 }
 
