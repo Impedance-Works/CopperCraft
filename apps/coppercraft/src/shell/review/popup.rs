@@ -3,12 +3,12 @@
 use super::draw::tool_row;
 use super::{Open, Shell, colour, shape_json, title};
 use coppercraft_model::review::Status;
-use coppercraft_ui::popup::{button, button_when, frame, keep_focus, main_button, take_enter};
+use coppercraft_ui::popup::{button, button_when, card, keep_focus, main_button, take_enter};
 use egui::{Key, Modifiers, RichText, Ui, pos2, vec2};
 use serde_json::{Value, json};
 use solidcraft_theme::Tokens;
 
-const WIDTH: f32 = 320.0;
+const WIDTH: f32 = 340.0;
 const EDGE: i8 = 12;
 
 /// A small round mark in a status colour.
@@ -106,7 +106,7 @@ enum Press {
 impl Shell {
     pub(in crate::shell) fn review_popup(&mut self, ctx: &egui::Context) {
         let Some(open) = &self.review.open else { return };
-        // Beside its pin; a comment whose sheet or board is gone has none, so in the middle.
+        // Beside its pin and drawing; a comment whose sheet or board is gone has none, so in the middle.
         let beside = match (self.review.beside, open) {
             (Some(b), _) => Some(b),
             (None, Open::Thread { id, .. }) if self.review.item(id).is_some_and(|i| i.shown.spot.doc.is_none()) => None,
@@ -131,13 +131,7 @@ impl Shell {
             None => ctx.content_rect().center() - vec2(WIDTH / 2.0, 150.0),
         };
         let id = egui::Id::unique(("review popup", self.review.popups));
-        egui::Window::new("Comment")
-            .id(id)
-            .title_bar(false)
-            .resizable(false)
-            .fade_in(false)
-            .order(egui::Order::Foreground)
-            .frame(frame())
+        card("Comment", id)
             .default_pos(at)
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
@@ -174,7 +168,7 @@ impl Shell {
             ui.horizontal(|ui| {
                 let hint = match (saved, cfg!(target_os = "macos")) {
                     (false, _) => "Save the project first",
-                    (true, true) => "\u{2318}\u{21a9} to add",
+                    (true, true) => "Cmd+Enter to add",
                     (true, false) => "Ctrl+Enter to add",
                 };
                 ui.label(RichText::new(hint).size(12.0).color(if saved { t.text_dim } else { t.error }));
@@ -190,6 +184,8 @@ impl Shell {
             params["text"] = json!(self.review.draft.trim());
             if self.review_run("review.add", params) {
                 self.review.close();
+                // The list of comments comes forward, where the new one can be found again.
+                self.dock_offer("view.panel.comments");
             }
         } else if close {
             self.review.close();

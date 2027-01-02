@@ -7,7 +7,7 @@ use crate::shell::tools::Tool;
 use crate::view;
 use coppercraft_model::geom::Point;
 use coppercraft_model::review::Markup;
-use coppercraft_ui::popup::{frame, keep_focus, main_button};
+use coppercraft_ui::popup::{card, frame, keep_focus, main_button};
 use egui::{Key, PointerButton, Pos2, RichText, Sense, Ui, vec2};
 use serde_json::json;
 use solidcraft_theme::Tokens;
@@ -201,11 +201,7 @@ impl Shell {
         let Some(number) = number else { return self.review.put_down() };
         let kind = pencil.kind;
         let (mut picked, mut undo, mut done) = (None, false, false);
-        egui::Window::new("Drawing")
-            .title_bar(false)
-            .resizable(false)
-            .fade_in(false)
-            .order(egui::Order::Foreground)
+        card("Drawing", egui::Id::unique("comment drawing"))
             .frame(frame().inner_margin(egui::Margin::symmetric(10, 6)))
             .pivot(egui::Align2::CENTER_TOP)
             .fixed_pos(canvas.center_top() + vec2(0.0, 46.0))

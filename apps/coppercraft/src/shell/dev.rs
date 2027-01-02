@@ -24,7 +24,7 @@
 //! `ui:x,y` clicks the window at screen point x,y (logical points from the top left, so a
 //! button in a dialog) with real pointer events, `dbl:x,y` double-clicks there, `rui:x,y` right-clicks
 //! there (a context menu), `type:text` types into the focused field and
-//! `press:Enter` presses a key the same way; the steps after one wait until it has landed.
+//! `press:Enter` presses a key the same way, and `uidrag:x,y>x,y` drags there with the left button; the steps after one wait until it has landed.
 //! `open:<path>` opens a project as Home's Recent list does, and `edit:<part>` a library part as
 //! the Projects panel does. A project or board that opens in the
 //! background is waited for; `COPPERCRAFT_SHOT_OPENING=1` pictures its "Opening" notice
@@ -105,6 +105,8 @@ enum Raw {
     Click(egui::Pos2, bool),
     /// A right click at a point (opens context menus).
     RightClick(egui::Pos2),
+    /// A drag with the left button from one point to another.
+    Drag(egui::Pos2, egui::Pos2),
     Text(String),
     Key(egui::Key, egui::Modifiers),
 }
@@ -138,9 +140,12 @@ fn key(k: &str) -> Option<(egui::Key, egui::Modifiers)> {
 /// The raw input a `ui:`, `dbl:`, `rui:`, `type:` or `press:` step plays, None for any other step
 /// and for one of these that cannot be read.
 fn raw_step(c: &str) -> Option<Raw> {
-    if let Some((how, q)) = c.split_once(':').filter(|(h, _)| ["ui", "dbl", "rui"].contains(h)) {
-        let (x, y) = q.split_once(',')?;
-        let p = egui::pos2(num(x)? as f32, num(y)? as f32);
+    let window = |q: &str| q.split_once(',').and_then(|(x, y)| Some(egui::pos2(num(x)? as f32, num(y)? as f32)));
+    if let Some(q) = c.strip_prefix("uidrag:") {
+        let (a, b) = q.split_once('>')?;
+        Some(Raw::Drag(window(a)?, window(b)?))
+    } else if let Some((how, q)) = c.split_once(':').filter(|(h, _)| ["ui", "dbl", "rui"].contains(h)) {
+        let p = window(q)?;
         Some(if how == "rui" { Raw::RightClick(p) } else { Raw::Click(p, how == "dbl") })
     } else if let Some(t) = c.strip_prefix("type:") {
         Some(Raw::Text(t.to_string()))
@@ -163,6 +168,7 @@ fn lint(c: &str) -> Result<(), String> {
     };
     match how {
         "ui" | "dbl" | "rui" if q.split_once(',').and_then(|(x, y)| Some((num(x)?, num(y)?))).is_none() => bad("give the window point in logical pixels, as ui:120,40"),
+        "uidrag" if raw_step(c).is_none() => bad("give two window points in logical pixels, as uidrag:120,40>300,200"),
         "press" if key(q).is_none() => bad("name a key with optional ctrl, shift, alt or cmd, as press:Enter or press:Ctrl+S"),
         "shift" | "ctrl" if !matches!(q.trim(), "on" | "off") => bad(&format!("use {how}:on or {how}:off")),
         // `hold:<panel>:<target>` is docking's held drag (shell/docking.rs).
@@ -685,11 +691,11 @@ impl Shell {
     pub(super) fn dev_raw_input(&mut self, raw: &mut egui::RawInput) {
         self.fps_raw(raw);
         let Some((step, n)) = self.dev.raw.as_mut() else { return };
-        let click = matches!(step, Raw::Click(..) | Raw::RightClick(..));
+        let click = matches!(step, Raw::Click(..) | Raw::RightClick(..) | Raw::Drag(..));
         if click && *n == 0 && self.dev.clicked.is_some_and(|t| t.elapsed().as_secs_f32() < 0.5) {
             return;
         }
-        if click && *n == 2 {
+        if click && *n == if matches!(step, Raw::Drag(..)) { 4 } else { 2 } {
             self.dev.clicked = Some(std::time::Instant::now());
         }
         // A headless shot window never has focus, and the panel host ignores input without it
@@ -707,6 +713,10 @@ impl Shell {
                     ev.push(egui::Event::PointerButton { pos: *p, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
                 }
             }
+            // Press, halfway, there, release: egui then sees a drag.
+            (Raw::Drag(a, _), 0) => ev.push(egui::Event::PointerMoved(*a)),
+            (Raw::Drag(a, b), 2 | 3) => ev.push(egui::Event::PointerMoved(if *n == 2 { a.lerp(*b, 0.5) } else { *b })),
+            (Raw::Drag(a, b), 1 | 4) => ev.push(egui::Event::PointerButton { pos: if *n == 1 { *a } else { *b }, button: egui::PointerButton::Primary, pressed: *n == 1, modifiers: egui::Modifiers::NONE }),
             (Raw::Text(t), 0) => ev.push(egui::Event::Text(t.clone())),
             (Raw::Key(key, modifiers), 0) => {
                 for pressed in [true, false] {
@@ -715,7 +725,11 @@ impl Shell {
             }
             _ => {}
         }
-        let last = if click { 3 } else { 1 };
+        let last = match step {
+            Raw::Drag(..) => 5,
+            _ if click => 3,
+            _ => 1,
+        };
         *n += 1;
         if *n > last {
             self.dev.raw = None;
@@ -794,7 +808,7 @@ mod tests {
         assert_eq!([super::lint("hold:properties:left"), super::lint("hold:1,2>3,4"), super::lint("view:0,0,1e-30")], [Ok(()), Ok(()), Ok(())], "docking's held drag and a tiny zoom are steps");
         run(&mut s, "ctrl:off;;shift:off");
         assert!(!s.dev.ctrl && !s.dev.shift && s.dev.refused.is_none(), "an empty step is skipped");
-        for (step, fix) in [("ctrl:1", "use ctrl:on or ctrl:off"), ("doc:9", "doc:0 to"), ("drag:1,2>3", "two points"), ("@1,x", "a point"), ("view:1,2", "zoom"), ("view:1,2,0", "zoom above 0"), ("view:1,2,1e-50", "zoom above 0"), ("hold:1,2", "two points"), ("view:NaN,2,1", "zoom"), ("@inf,2", "a point"), ("1e300,5", "finite"), ("ui:NaN,4", "logical pixels"), ("press:Enetr", "name a key"), ("press:Hyper+S", "name a key"), ("clikc:1,2", "list of steps")] {
+        for (step, fix) in [("ctrl:1", "use ctrl:on or ctrl:off"), ("doc:9", "doc:0 to"), ("drag:1,2>3", "two points"), ("@1,x", "a point"), ("view:1,2", "zoom"), ("view:1,2,0", "zoom above 0"), ("view:1,2,1e-50", "zoom above 0"), ("hold:1,2", "two points"), ("view:NaN,2,1", "zoom"), ("@inf,2", "a point"), ("1e300,5", "finite"), ("ui:NaN,4", "logical pixels"), ("uidrag:1,2", "two window points"), ("press:Enetr", "name a key"), ("press:Hyper+S", "name a key"), ("clikc:1,2", "list of steps")] {
             s.dev.refused = None;
             run(&mut s, &format!("{step};ctrl:on"));
             let why = s.dev.refused.clone().unwrap_or_default();

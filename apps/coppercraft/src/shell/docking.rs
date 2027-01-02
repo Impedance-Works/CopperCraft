@@ -25,7 +25,7 @@ use std::collections::VecDeque;
 const WORKSPACE: &str = "coppercraft.main";
 /// The panels open in the default layout: (panel, section it opens in). Projects at the top left;
 /// Components, Properties and Messages tabbed on the right.
-const DEFAULT_OPEN: [(&str, &str); 5] = [("projects", "left"), ("components", "right"), ("properties", "right"), ("messages", "right"), ("comments", "right")];
+const DEFAULT_OPEN: [(&str, &str); 4] = [("projects", "left"), ("components", "right"), ("properties", "right"), ("messages", "right")];
 
 /// A change to the layout asked for by a menu command or a dev hook, applied at the end of the frame.
 pub(super) enum Request {

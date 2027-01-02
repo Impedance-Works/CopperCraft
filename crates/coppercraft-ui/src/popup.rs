@@ -288,6 +288,12 @@ pub fn frame() -> egui::Frame {
     egui::Frame::NONE.fill(t.dialog_bg).stroke(egui::Stroke::new(1.0, t.dialog_border)).corner_radius(10).shadow(egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: egui::Color32::from_black_alpha(80) })
 }
 
+/// A card with no title bar that sits beside what it is about, on the canvas, where a [`Popup`]
+/// would cover it. The caller places it and draws its own heading.
+pub fn card(name: &'static str, id: egui::Id) -> egui::Window<'static> {
+    egui::Window::new(name).id(id).title_bar(false).resizable(false).fade_in(false).order(egui::Order::Foreground).frame(frame())
+}
+
 fn front_key() -> egui::Id {
     egui::Id::unique("popup in front")
 }
