@@ -242,7 +242,12 @@ pub fn draw_board(v: &mut View, b: &pcb::Board, layers: Option<&[pcb::Layer]>) {
         match k {
             pcb::Kind::Pad(p) if shown(p.layer) => {
                 if let Some(h) = &p.hole {
-                    v.disc(p.at, h.diameter / 2, 1.0, 0x1A1A1A, 255);
+                    let (a, b) = coppercraft_shapes::hole_ends(p.at, p.angle, h);
+                    if a == b {
+                        v.disc(p.at, h.diameter / 2, 1.0, 0x1A1A1A, 255);
+                    } else {
+                        v.polyline(&[a, b], v.len(h.diameter).max(1.0), 0x1A1A1A, 255, false);
+                    }
                 }
             }
             pcb::Kind::Via(via) if shown(pcb::Layer::MultiLayer) => v.disc(via.at, via.hole / 2, 1.0, 0x1A1A1A, 255),
@@ -404,5 +409,51 @@ mod tests {
         let mut wide = pour(vec![square(2_000_000, 2_000_000)]);
         wide.outline = square(50_000_000, 50_000_000).outline;
         assert_eq!(board_extent(&board(pcb::Kind::Pour(wide))).max, pt(4_000_000, 4_000_000));
+    }
+
+    #[derive(Default)]
+    struct Marks(Vec<(Vec<Xy>, f32, u32)>);
+
+    impl Canvas for Marks {
+        fn stroke(&mut self, paths: &[&[Xy]], _: bool, width: f32, rgb: u32, _: u8) {
+            for p in paths {
+                self.0.push((p.to_vec(), width, rgb));
+            }
+        }
+        fn fill(&mut self, _: &[&[Xy]], _: u32, _: u8) {}
+        fn disc(&mut self, _: Xy, _: f32, _: u32, _: u8) {}
+        fn ring(&mut self, _: Xy, _: f32, _: f32, _: u32) {}
+        fn hairline(&self) -> f32 {
+            1.0
+        }
+    }
+
+    #[test]
+    fn a_slotted_hole_is_drawn_along_its_slot() {
+        let mm = 1_000_000;
+        let extent = Rect::new(pt(-2 * mm, -2 * mm), pt(2 * mm, 2 * mm));
+        // One canvas unit to the nanometre, centred on zero.
+        let area = (-2.0 * mm as f32, -2.0 * mm as f32, 4.0 * mm as f32, 4.0 * mm as f32);
+        let close = |p: Xy, q: Point| (p.0 - q.x as f32).abs() < 0.01 && (p.1 - q.y as f32).abs() < 0.01;
+        // A 1 mm wide hole slotted 3 mm long has its centre line 1 mm either side of the pad.
+        for (angle, a, b) in [(0.0, pt(-mm, 0), pt(mm, 0)), (90.0, pt(0, -mm), pt(0, mm))] {
+            let pad = pcb::Pad {
+                name: "1".into(), at: pt(0, 0), angle, layer: pcb::Layer::MultiLayer, shape: pcb::PadShape::Round,
+                size: pt(4 * mm, 4 * mm), bottom: None, mid: None, expansion: Default::default(),
+                hole: Some(pcb::Hole { diameter: mm, slot: Some(3 * mm), plated: false }), net: None,
+            };
+            let board = pcb::Board {
+                items: vec![pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind: pcb::Kind::Pad(pad) }.into()],
+                ..Default::default()
+            };
+            let mut out = Marks::default();
+            let mut v = View::fit(&mut out, extent, area, false, false);
+            draw_board(&mut v, &board, None);
+            drop(v);
+            let stroke = out.0.iter().find(|s| s.2 == 0x1A1A1A).expect("a slot is drawn from end to end, not as a round hole");
+            assert_eq!(stroke.0.len(), 2);
+            assert!((close(stroke.0[0], a) && close(stroke.0[1], b)) || (close(stroke.0[0], b) && close(stroke.0[1], a)), "{angle}: {:?}", stroke.0);
+            assert!((stroke.1 - mm as f32).abs() < 0.01, "the slot is as wide as the hole: {}", stroke.1);
+        }
     }
 }

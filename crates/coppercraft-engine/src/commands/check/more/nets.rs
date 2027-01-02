@@ -93,6 +93,8 @@ fn warnings(c: &Ctx, out: &mut Vec<ErcViolation>) {
                                 }
                             },
                         }
+                        // The objects on the sheet where the names meet come first: a marker at the violation's place finds its sheet.
+                        found.sort_by_key(|(_, r)| r.sheet != place.sheet);
                     }
                     found
                 }
