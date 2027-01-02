@@ -3,8 +3,21 @@
 
 use super::Shell;
 use super::tune_tool::{Edit, PatternAction};
+use coppercraft_engine::Sel;
 use coppercraft_model::Id;
-use coppercraft_model::tuning::TuningSettings;
+use coppercraft_model::geom::{Coord, Point};
+use coppercraft_model::tuning::{TuningSettings, TuningSize, TuningStyle};
+use coppercraft_route::pattern::run_ends;
+
+/// A refused change: the pattern, how it stays, and why.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Refused {
+    pub board: usize,
+    pub id: u64,
+    pub stays: TuningSettings,
+    pub why: String,
+    pub revision: (u64, u64),
+}
 
 /// The settings on show for the selected pattern, and what they were when it was selected.
 #[derive(Debug)]
@@ -13,7 +26,64 @@ pub(super) struct Picked {
     edit: Edit,
 }
 
+/// The shapes a pattern has had, one for each style, so a style chosen again looks as it did.
+#[derive(Debug, Default)]
+pub(super) struct Styles {
+    /// Its run and target when it last changed style here: after another change of either, the
+    /// shapes kept are of no use.
+    left: Option<Place>,
+    had: Vec<Shape>,
+}
+
+type Place = ((Point, Point), Option<Coord>);
+/// A style, its size, amplitude and space, and the run it was on.
+type Shape = (TuningStyle, TuningSize, Coord, Coord, (Point, Point));
+
 impl Shell {
+    fn tune_place(&self, board: usize, id: u64) -> Option<(Place, TuningSettings)> {
+        let t = self.session.project.boards.get(board)?.tuning(Id(id))?;
+        Some(((run_ends(t)?, t.settings.target), t.settings.clone()))
+    }
+
+    /// Another style for the pattern of `e`: the shape it had in that style, or sizes worked out
+    /// for it. A typed amplitude or space belongs to the style it was typed for.
+    pub(super) fn tune_restyle(&mut self, e: &mut Edit, style: TuningStyle) {
+        e.settings.style = style;
+        e.run = None;
+        let Some((place, now)) = self.tune_place(e.board, e.id) else { return };
+        let kept = self.tune.styles.entry((e.board, e.id)).or_default();
+        if kept.left != Some(place) {
+            kept.had.clear();
+        }
+        kept.left = Some(place);
+        kept.had.retain(|h| h.0 != now.style);
+        kept.had.push((now.style, now.size, now.amplitude, now.space, place.0));
+        let s = &mut e.settings;
+        if style == now.style {
+            (s.size, s.amplitude, s.space) = (now.size, now.amplitude, now.space);
+        } else if let Some(h) = kept.had.iter().find(|h| h.0 == style) {
+            (s.size, s.amplitude, s.space, e.run) = (h.1, h.2, h.3, Some(h.4));
+        } else {
+            s.size = TuningSize::Auto;
+        }
+    }
+
+    /// After a change of pattern `id` made here: where it now is goes with the shapes kept.
+    pub(super) fn tune_styled(&mut self, board: usize, id: u64) {
+        let place = self.tune_place(board, id).map(|p| p.0);
+        if let Some(kept) = self.tune.styles.get_mut(&(board, id)) {
+            kept.left = place;
+        }
+    }
+
+    /// Picks the whole of pattern `id`: a change to it draws new copper.
+    pub(super) fn tune_reselect(&mut self, board: usize, id: u64) {
+        let Some(b) = self.session.project.boards.get(board) else { return };
+        let of = |i: Id| b.tuning_of(i).is_some_and(|t| t.id == Id(id));
+        let items: Vec<Sel> = b.items.iter().filter(|i| of(i.id)).map(|i| Sel::Board { board, id: i.id.0 }).collect();
+        self.engine("edit.select", serde_json::json!({"items": items}));
+    }
+
     /// The tuning pattern a track or arc of the board belongs to.
     pub(super) fn tune_pattern_of(&self, board: usize, item: u64) -> Option<u64> {
         let b = self.session.project.boards.get(board)?;
@@ -79,7 +149,7 @@ mod tests {
     use super::super::tune_grips::tests::shell;
     use super::super::tune_suggest::tests::{click_properties, properties_frame};
     use coppercraft_model::Id;
-    use coppercraft_model::tuning::{TuningCorners, TuningSize};
+    use coppercraft_model::tuning::{TuningCorners, TuningSize, TuningStyle};
 
     #[test]
     fn a_selected_pattern_shows_its_settings_and_each_change_is_one_undo() {
@@ -110,6 +180,67 @@ mod tests {
         assert_eq!(s.session.undo.len(), 1);
         properties_frame(&ctx, &mut s, vec![]);
         assert_eq!(s.session.undo.len(), 1, "once");
+    }
+
+    #[test]
+    fn a_style_chosen_again_looks_as_it_did_and_a_typed_size_stays_with_its_style() {
+        let ctx = egui::Context::default();
+        let (mut s, id) = shell("26mm", None);
+        s.session.run("pcb.tuning.set", serde_json::json!({"board": 0, "id": id, "amplitude": "0.6mm", "space": "0.3mm"})).unwrap();
+        let member = s.session.project.boards[0].tuning(Id(id)).unwrap().lanes[0].members[1];
+        s.session.run("edit.select", serde_json::json!({"items": [coppercraft_engine::Sel::Board { board: 0, id: member.0 }]})).unwrap();
+        let settings = |s: &super::Shell| s.session.project.boards[0].tuning(Id(id)).unwrap().settings.clone();
+        let first = (settings(&s), s.session.project.boards[0].items.len());
+        click_properties(&ctx, &mut s, "Trombone");
+        properties_frame(&ctx, &mut s, vec![]);
+        assert_eq!(settings(&s).style, TuningStyle::Trombone, "{:?}", s.messages.last());
+        assert_eq!(settings(&s).size, TuningSize::Auto, "the typed size was the other style's");
+        click_properties(&ctx, &mut s, &format!("{:?}", first.0.style));
+        properties_frame(&ctx, &mut s, vec![]);
+        assert_eq!((settings(&s), s.session.project.boards[0].items.len()), first, "{:?}", s.messages.last());
+    }
+
+    #[test]
+    fn a_refused_style_says_why_and_a_new_style_stays_wholly_selected() {
+        let ctx = egui::Context::default();
+        let (mut s, id) = shell("26mm", None);
+        let settings = |s: &super::Shell| s.session.project.boards[0].tuning(Id(id)).unwrap().settings.clone();
+        let whole = |s: &super::Shell| {
+            let b = &s.session.project.boards[0];
+            let all = b.items.iter().filter(|i| b.tuning_of(i.id).is_some_and(|t| t.id == Id(id))).count();
+            let picked = s.session.selection.iter().filter(|x| matches!(x, coppercraft_engine::Sel::Board { id: i, .. } if b.tuning_of(Id(*i)).is_some())).count();
+            (picked, all)
+        };
+        click_properties(&ctx, &mut s, "Sawtooth");
+        properties_frame(&ctx, &mut s, vec![]);
+        assert_eq!(settings(&s).style, TuningStyle::Sawtooth, "{:?}", s.messages.last());
+        assert_eq!(whole(&s).0, whole(&s).1, "every new bump is highlighted");
+        for y in ["1.5mm", "-1.5mm"] {
+            s.session.run("pcb.place.line", serde_json::json!({"board": 0, "layer": 0, "points": [["0.5mm", y], ["19.5mm", y]], "width": "0.2mm", "net": "B"})).unwrap();
+        }
+        click_properties(&ctx, &mut s, "Trombone");
+        let seen = properties_frame(&ctx, &mut s, vec![]);
+        assert_eq!(settings(&s).style, TuningStyle::Sawtooth);
+        assert!(seen.iter().any(|t| t.0.starts_with("No room for a trombone that reaches ") && t.0.ends_with(" mm short. Nothing was changed.")), "the panel says why nothing changed: {seen:?}");
+    }
+
+    #[test]
+    fn a_refused_change_is_not_shown_after_the_board_changes() {
+        let ctx = egui::Context::default();
+        let (mut s, id) = shell("26mm", None);
+        let member = s.session.project.boards[0].tuning(Id(id)).unwrap().lanes[0].members[1];
+        for y in ["1.5mm", "-1.5mm"] {
+            s.session.run("pcb.place.line", serde_json::json!({"board": 0, "layer": 0, "points": [["0.5mm", y], ["19.5mm", y]], "width": "0.2mm", "net": "B"})).unwrap();
+        }
+        s.session.run("edit.select", serde_json::json!({"items": [coppercraft_engine::Sel::Board { board: 0, id: member.0 }]})).unwrap();
+        click_properties(&ctx, &mut s, "Trombone");
+        let seen = properties_frame(&ctx, &mut s, vec![]);
+        assert!(seen.iter().any(|t| t.0.contains("No room for a trombone")), "the panel says why nothing changed: {seen:?}");
+        s.session.undo();
+        s.session.undo();
+        s.session.run("edit.select", serde_json::json!({"items": [coppercraft_engine::Sel::Board { board: 0, id: member.0 }]})).unwrap();
+        let seen = properties_frame(&ctx, &mut s, vec![]);
+        assert!(!seen.iter().any(|t| t.0.contains("No room for a trombone")), "the old refusal is gone: {seen:?}");
     }
 
     #[test]

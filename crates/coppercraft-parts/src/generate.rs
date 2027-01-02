@@ -334,7 +334,7 @@ pub(crate) fn pin1_marker(it: &mut Items, body: (f64, f64, f64, f64)) {
 }
 
 /// SOT-23-3, -5 or -6 (0.95 mm pitch). Pin 1 top left, counting down the left side then up the right.
-/// The pads are the ones onsemi (3 pins) and TI (5 and 6) print for the package, see [`sot23_source`].
+/// The pads are the ones onsemi (3 pins) and TI (5 and 6) print for the package.
 /// `ipc::generate("sot23")` works pads out from a datasheet's lead sizes instead.
 pub fn sot23(pins: usize) -> Footprint {
     Footprint { name: format!("SOT-23-{pins}"), ..sot23_drawing(pins).footprint }
@@ -342,11 +342,6 @@ pub fn sot23(pins: usize) -> Footprint {
 
 fn sot23_drawing(pins: usize) -> crate::packages::Drawn {
     if pins == 3 { crate::packages::sot23_drawn() } else { crate::packages::sot23_5_6(pins) }
-}
-
-/// The drawing the pads of footprint `name` come from, when it is one of [`sot23`].
-pub(crate) fn sot23_source(name: &str) -> Option<&'static str> {
-    [3, 5, 6].into_iter().find(|n| name.strip_prefix("SOT-23-") == Some(n.to_string().as_str())).map(|n| sot23_drawing(n).source)
 }
 
 /// Two rows of pads, pin 1 top left, counting down the left and up the right.
@@ -368,17 +363,19 @@ pub(crate) fn dual_row(name: &str, description: &str, n: usize, pitch: f64, x: f
     it.finish(name, description)
 }
 
-/// SOIC with 1.27 mm pitch and a 3.9 mm wide body, 8 to 16 pins.
+/// SOIC with 1.27 mm pitch and a 3.9 mm wide body, 8 to 16 pins, on the pads Microchip prints.
 pub fn soic(pins: usize, pitch: f64) -> Footprint {
     assert!((pitch - 1.27).abs() < 1e-9, "soic is 1.27 mm pitch");
     let h = pins as f64 / 2.0 * pitch - 0.2;
-    dual_row(&format!("SOIC-{pins}_3.9mm_P1.27mm"), &format!("SOIC, {pins} pins, 1.27 mm pitch, 3.9 mm body"), pins, pitch, 2.475, (1.95, 0.6), (3.9, h))
+    dual_row(&format!("SOIC-{pins}_3.9mm_P1.27mm"), &format!("SOIC, {pins} pins, 1.27 mm pitch, 3.9 mm body"), pins, pitch, 2.7, (if pins == 8 { 1.55 } else { 1.5 }, 0.6), (3.9, h))
 }
 
-/// TSSOP with 0.65 mm pitch and a 4.4 mm wide body.
+/// TSSOP with 0.65 mm pitch and a 4.4 mm wide body. Up to 20 pins the pads are the ones Microchip
+/// prints; no drawing has been read for the longer ones.
 pub fn tssop(pins: usize) -> Footprint {
     let h = pins as f64 / 2.0 * 0.65;
-    dual_row(&format!("TSSOP-{pins}_4.4mm_P0.65mm"), &format!("TSSOP, {pins} pins, 0.65 mm pitch, 4.4 mm body"), pins, 0.65, 2.8625, (1.475, 0.4), (4.4, h))
+    let (x, pad) = if pins <= 20 { (2.95, (1.45, 0.45)) } else { (2.8625, (1.475, 0.4)) };
+    dual_row(&format!("TSSOP-{pins}_4.4mm_P0.65mm"), &format!("TSSOP, {pins} pins, 0.65 mm pitch, 4.4 mm body"), pins, 0.65, x, pad, (4.4, h))
 }
 
 /// A generic IC symbol numbered like a two-row package: 1..n/2 down the left, the rest up the right.
