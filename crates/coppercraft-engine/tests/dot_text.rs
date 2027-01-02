@@ -82,6 +82,17 @@ fn the_values_are_made_and_the_names_are_kept() {
 }
 
 #[test]
+fn the_title_blocks_revision_parameter_fills_the_dot_name() {
+    let mut s = coppercraft_engine::session();
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["60mm", "30mm"]})).unwrap();
+    s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+    s.run("sch.sheet.template.apply", json!({"rev": "R7"})).unwrap();
+    s.run("pcb.place.text", json!({"board": 0, "at": ["2mm", "2mm"], "text": ".rev"})).unwrap();
+    assert_eq!(words(&panel::shown(&s.project, 0).unwrap()), ["R7"]);
+}
+
+#[test]
 fn a_name_with_no_value_is_made_as_typed_and_said_once() {
     let tmp = tempfile::tempdir().unwrap();
     let cases = [

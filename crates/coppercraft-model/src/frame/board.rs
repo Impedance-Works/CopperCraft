@@ -145,7 +145,8 @@ impl Fields {
 
     /// Free board text with each `.Name` of a project parameter filled in, as Altium does.
     pub fn fill_dots(&self, text: &str, boxed: bool) -> String {
-        crate::part_text::fill(text, boxed, |n| self.0.iter().find(|(k, _)| k.strip_prefix('.').is_some_and(|k| k.eq_ignore_ascii_case(n))).map(|(_, v)| v.as_str()))
+        let hit = |k: &str, n: &str| k.eq_ignore_ascii_case(n) || super::key(k) == super::key(n);
+        crate::part_text::fill(text, boxed, |n| self.0.iter().find(|(k, _)| k.strip_prefix('.').is_some_and(|k| hit(k, n))).map(|(_, v)| v.as_str()))
     }
 
     /// Every name board text can show, as it is written: [`BOARD_VALUES`], then the project's
@@ -218,6 +219,16 @@ mod tests {
         assert_eq!(f.fill_board("{board}/{Batch}/{Lot}"), "B//{Lot}");
         assert!(f.check_board(&p, "{Batch}").is_ok());
         assert!(f.check_board(&p, "{Lot}").unwrap_err().contains("{Thickness} {Batch}"));
+    }
+
+    #[test]
+    fn a_dot_name_finds_a_parameter_by_its_short_name() {
+        let mut p = Project::new("P");
+        p.boards.push(Board { name: "B".into(), ..Default::default() }.into());
+        p.params.push(crate::Param { name: "Revision".into(), value: "B".into() });
+        let f = Fields::of_board(&p, 0);
+        assert_eq!(f.fill_dots("REV .rev", true), "REV B");
+        assert_eq!(f.fill_dots(".rev", false), "B");
     }
 
     /// What is picked and outlined is what is drawn: one text filled in by itself is the text of
