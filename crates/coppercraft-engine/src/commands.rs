@@ -221,7 +221,7 @@ pub use panelize::{fiducial_lengths, panel_lengths, panel_name};
 mod pdf;
 mod sch_route;
 mod rules;
-mod harness;
+pub mod harness;
 mod sheets;
 pub use sheets::file_name as sheet_file_name;
 mod top_sheet;

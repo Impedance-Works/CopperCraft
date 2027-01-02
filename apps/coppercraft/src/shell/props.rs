@@ -39,6 +39,8 @@ pub enum Ed {
     Check,
     /// A fixed list: (label, value as a JSON literal).
     Pick(&'static [(&'static str, &'static str)]),
+    /// An editable drop-down of the field's `choices`; typing another name is allowed.
+    Combo,
     /// Either/or: (value as a JSON literal, label, hover text).
     Seg(&'static [(&'static str, &'static str, &'static str)]),
     /// A net of the board, or none.
@@ -104,6 +106,7 @@ pub struct Field {
     pub prop: String,
     pub ed: Ed,
     pub now: String,
+    pub choices: Vec<String>,
 }
 
 /// One change made in the panel. An eye or an opener has no value.
@@ -174,6 +177,11 @@ pub fn field_row(ui: &mut Ui, id: &str, f: &Field, tip: &str) -> Option<Value> {
     let typed = |ui: &mut Ui| text(ui, &format!("{id}.{}", f.prop), ui.available_width(), &f.now, unit);
     match f.ed {
         Ed::Check => rows::toggle(ui, label, tip, (f.now != MIXED).then_some(f.now == "true")).map(|on| json!(on)),
+        Ed::Combo => rows::row(ui, label, tip, |ui| {
+            let (value, hint) = if f.now == MIXED { ("", "Mixed") } else { (f.now.as_str(), "") };
+            let choices: Vec<&str> = f.choices.iter().map(String::as_str).collect();
+            rows::combo(ui, format!("{id}.{}", f.prop), ui.available_width(), Shown { value, hint, unit: "" }, &choices).map(|t| json!(t))
+        }),
         Ed::Pick(choices) => rows::row(ui, label, tip, |ui| pick(ui, choices, &f.now)),
         Ed::Seg(choices) => rows::row(ui, label, tip, |ui| rows::segmented(ui, ui.available_width(), f.now.as_str(), choices)).and_then(|v| serde_json::from_str(v).ok()),
         Ed::Color(default) => rows::row(ui, label, tip, |ui| {
@@ -332,7 +340,7 @@ impl Look<'_> {
         let mut set = |ed, value: Value| out.push(Set { prop: f.prop.clone(), ed, value });
         let boxed = |ui: &mut Ui, less: f32, now: &str, unit| text(ui, &format!("{}.{}", self.id, f.prop), ui.available_width() - less, now, unit);
         match f.ed {
-            Ed::Check | Ed::Pick(_) | Ed::Seg(_) | Ed::Color(_) => {
+            Ed::Check | Ed::Combo | Ed::Pick(_) | Ed::Seg(_) | Ed::Color(_) => {
                 if let Some(v) = field_row(ui, self.id, &Field { label: label.into(), ..f.clone() }, tip) {
                     set(f.ed, v);
                 }
