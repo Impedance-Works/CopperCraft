@@ -186,7 +186,7 @@ fn a_drag_does_not_open_connections_at_the_old_gaps_of_a_pour() {
 #[test]
 fn separate_strokes_of_one_copper_text_join_only_where_they_touch() {
     let mut b = board();
-    let text = Text { layer: Layer::Copper(0), at: pt(mm(2.0), mm(2.0)), text: "RST".into(), height: mm(4.0), width: None, stroke: mm(0.2), angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+    let text = Text { layer: Layer::Copper(0), at: pt(mm(2.0), mm(2.0)), text: "RST".into(), height: mm(4.0), width: None, stroke: mm(0.2), angle: 0.0, mirror: false, font: Default::default(), text_box: None, on_baseline: false };
     let segs = coppercraft_shapes::font::board_text(&text);
     let mid = |s: &(Point, Point)| pt((s.0.x + s.1.x) / 2, (s.1.y + s.0.y) / 2);
     let a = mid(segs.iter().min_by_key(|s| mid(s).x).unwrap());
