@@ -47,6 +47,7 @@ mod drag_pair_bumps;
 mod drag_pair_rules;
 mod drag_round_corners;
 mod drawing;
+mod drawing_style;
 mod drc_report;
 mod edit_builtin_footprint;
 mod effects;
