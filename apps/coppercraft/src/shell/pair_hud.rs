@@ -41,8 +41,29 @@ pub(super) fn refusal(p: &egui::Painter, bottom: f32, why: &str) {
     p.galley(r.min + vec2(12.0, 6.0), g, OFF);
 }
 
-/// `lines` as a two-column box beside `c`, inside the drawing `clip`.
-fn readout(p: &egui::Painter, clip: Rect, c: egui::Pos2, lines: &[Line]) {
+/// Where a box of `size` goes beside `c`, inside `clip`: below and to the right when that is
+/// clear. It never covers `vias` while there is a place that does not, and leaves `faint` (the
+/// free place offered) clear too when there is room.
+fn box_beside(clip: Rect, c: egui::Pos2, size: egui::Vec2, vias: &[Rect], faint: &[Rect]) -> Rect {
+    let keep = vias.iter().chain(faint).fold(Rect::from_min_max(c, c), |all, r| all.union(*r));
+    let right = [c.x + 24.0, keep.right() + 12.0];
+    let left = [c.x - 24.0 - size.x, keep.left() - 12.0 - size.x];
+    let below = [c.y + 20.0, keep.bottom() + 12.0];
+    let above = [c.y - 20.0 - size.y, keep.top() - 12.0 - size.y];
+    let fits = |x: f32| x >= clip.left() + 4.0 && x + size.x <= clip.right();
+    let high = |y: f32| y >= clip.top() + 4.0 && y + size.y <= clip.bottom() - 44.0;
+    let x = if fits(right[0]) { right[0] } else { left[0] };
+    let y = if high(below[0]) { below[0] } else { above[0] };
+    let usual = Rect::from_min_size(pos2(x.max(clip.left() + 4.0), y.max(clip.top() + 4.0)), size);
+    // Beside the pointer first, then out past everything to be left clear.
+    let places: Vec<Rect> = [0, 1].into_iter().flat_map(|i| [(right[i], below[i]), (right[i], above[i]), (left[i], below[i]), (left[i], above[i])]).filter(|&(x, y)| fits(x) && high(y)).map(|(x, y)| Rect::from_min_size(pos2(x, y), size)).collect();
+    let clear = |r: &Rect, off: &[Rect]| !off.iter().any(|o| o.intersects(*r));
+    std::iter::once(usual).chain(places.iter().copied()).find(|r| clear(r, vias) && clear(r, faint)).or_else(|| std::iter::once(usual).chain(places.iter().copied()).find(|r| clear(r, vias))).unwrap_or(usual)
+}
+
+/// `lines` as a two-column box beside `c`, inside the drawing `clip`, off the `vias` on the
+/// pointer and the `faint` place.
+fn readout(p: &egui::Painter, clip: Rect, c: egui::Pos2, lines: &[Line], vias: &[Rect], faint: &[Rect]) {
     let font = FontId::proportional(13.0);
     let dim = Color32::from_gray(170);
     let made: Vec<_> = lines.iter().map(|(name, value, col)| (p.layout_no_wrap((*name).into(), font.clone(), dim), p.layout_no_wrap(value.clone(), font.clone(), *col), *col)).collect();
@@ -50,9 +71,7 @@ fn readout(p: &egui::Painter, clip: Rect, c: egui::Pos2, lines: &[Line]) {
     let right = made.iter().map(|m| m.1.size().x).fold(0.0, f32::max);
     let high = 20.0;
     let size = vec2(left + right + 40.0, high * lines.len() as f32 + 12.0);
-    let x = if c.x + 24.0 + size.x <= clip.right() { c.x + 24.0 } else { c.x - 24.0 - size.x };
-    let y = if c.y + 20.0 + size.y <= clip.bottom() - 44.0 { c.y + 20.0 } else { c.y - 20.0 - size.y };
-    let r = Rect::from_min_size(pos2(x.max(clip.left() + 4.0), y.max(clip.top() + 4.0)), size);
+    let r = box_beside(clip, c, size, vias, faint);
     panel(p, r);
     for (i, (name, value, col)) in made.into_iter().enumerate() {
         let top = r.top() + 6.0 + i as f32 * high + (high - name.size().y) / 2.0;
@@ -203,7 +222,12 @@ impl Shell {
                 draw_stuck(p, xf.p(l.prop.end));
             }
             if !self.opts.paused {
-                readout(p, super::docking::bar_area(p.clip_rect()), c, &self.pair_lines());
+                let round = |spots: [Point; 2]| spots.map(|at| Rect::from_center_size(xf.p(at), egui::Vec2::splat(xf.len(l.pair().via().0))).expand(4.0));
+                // Both vias, and the pill a key has just put up.
+                let mut vias: Vec<_> = l.pair().riding().map_or(vec![], |(_, spots, _)| round(spots).to_vec());
+                vias.extend(self.keys.pill.map(|r| r.expand(4.0)));
+                let faint = l.faint_vias().map(round);
+                readout(p, super::docking::bar_area(p.clip_rect()), c, &self.pair_lines(), &vias, faint.as_ref().map_or(&[], |f| f));
             }
         }
         for (a, b) in [(vec2(-9.0, 0.0), vec2(9.0, 0.0)), (vec2(0.0, -9.0), vec2(0.0, 9.0))] {
@@ -305,5 +329,28 @@ impl Shell {
             self.opts.pair.ground = on;
             self.pair_set(if on { "ground_vias:on" } else { "ground_vias:off" });
         }
+    }
+}
+
+#[cfg(test)]
+mod box_tests {
+    use super::*;
+
+    #[test]
+    fn the_numbers_box_keeps_off_the_riding_vias() {
+        let clip = Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0));
+        let size = vec2(200.0, 150.0);
+        let c = pos2(400.0, 300.0);
+        let usual = box_beside(clip, c, size, &[], &[]);
+        assert_eq!(usual.min, pos2(424.0, 320.0));
+        // A via below and to the right, and a faint place above and to the right.
+        let via = [Rect::from_center_size(pos2(440.0, 340.0), vec2(40.0, 40.0))];
+        let faint = [Rect::from_center_size(pos2(440.0, 250.0), vec2(40.0, 40.0))];
+        let r = box_beside(clip, c, size, &via, &faint);
+        assert!(!r.intersects(via[0]) && !r.intersects(faint[0]) && clip.contains_rect(r), "{r:?}");
+        // No room to keep off both: the via still wins.
+        let wide = [Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 300.0))];
+        let r = box_beside(clip, c, size, &via, &wide);
+        assert!(!r.intersects(via[0]), "{r:?}");
     }
 }

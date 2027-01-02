@@ -566,9 +566,10 @@ fn a_click_before_the_vias_are_routed_places_them_when_they_are() {
 fn a_refused_place_offers_the_nearest_free_one_and_a_click_on_it_takes_it() {
     let mut s = started();
     click(&mut s, 14.0, 24.0);
-    // On the pads the pair came from.
+    // On the pads the pair came from, with the turn held: four presses of Space keep it as it was.
     s.pair_move(p(5.0, 20.25));
     assert!(s.pair_key("view.switch_layer.next_layer"));
+    (0..4).for_each(|_| s.dispatch("edit.rotate"));
     let faint = |s: &Shell| live(s).faint_vias();
     for _ in 0..10_000 {
         s.pair_rest();

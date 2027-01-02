@@ -161,6 +161,13 @@ impl Steering {
     pub fn ride_space(&mut self, wider: bool) {
         self.r.ride_space(wider);
     }
+    pub fn ride_skew(&self) -> Option<i64> {
+        self.r.ride_skew()
+    }
+    pub fn ride_use_turn(&mut self, hand: u8) {
+        self.r.ride_use_turn(hand);
+    }
+
     pub fn ride_turn(&mut self) {
         self.r.ride_turn();
     }

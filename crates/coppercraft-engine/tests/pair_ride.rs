@@ -50,6 +50,13 @@ fn spots(t: &Steering) -> Option<[Point; 2]> {
     t.pair().riding().filter(|r| r.2.is_none()).map(|r| r.1)
 }
 
+/// Space four times: the turn the vias were picked up with, held, so no other is tried.
+fn held(t: &mut Steering) {
+    for _ in 0..4 {
+        t.ride_turn();
+    }
+}
+
 /// The vias of a sweep of 41 places 0.05 mm apart, in the order `places` are visited: None where
 /// there is no room.
 fn sweep(s: &coppercraft_engine::Session, place: [(f64, f64); 3], (dx, dy): (i64, i64), places: impl Iterator<Item = i64>) -> Vec<(i64, Point, Option<[Point; 2]>)> {
@@ -58,6 +65,7 @@ fn sweep(s: &coppercraft_engine::Session, place: [(f64, f64); 3], (dx, dy): (i64
     let mut t = started(s, place);
     t.show(at(0));
     t.ride(BOTTOM).unwrap();
+    held(&mut t);
     t.ride_to(at(0));
     let mut out: Vec<_> = places
         .map(|i| {
@@ -170,6 +178,7 @@ fn what_is_shown_red_breaks_a_rule_and_the_next_place_past_it_does_not() {
             let (cx, cy) = place[2];
             t.show(p(cx, cy));
             t.ride(BOTTOM).unwrap();
+            held(&mut t);
             for w in swept.windows(2) {
                 if w[0].2.is_some() == w[1].2.is_some() {
                     continue;
@@ -236,4 +245,84 @@ fn vias_with_room_and_no_way_to_them_name_nothing_as_too_close() {
     assert!(!t.ride_place());
     let blocked = t.pair().riding().unwrap().2.unwrap();
     assert!(blocked.why.starts_with("no way to bring both tracks to vias here") && blocked.at.is_none(), "{blocked:?}");
+}
+
+/// Copper above and below the pointer leaves no room across the way of travel at any spacing: the
+/// rest turns the vias by itself and keeps that turn; a turn set with Space is left as set.
+#[test]
+fn at_rest_the_vias_turn_to_where_they_go_and_space_holds_its_turn() {
+    let mut s = board();
+    let place = PLACES[0].1;
+    let at = p(96.0, 5.4);
+    for dy in [-0.45, 0.45] {
+        s.run("pcb.place.via", json!({"board": 0, "at": ["96mm", format!("{}mm", 5.4 + dy)], "diameter": "0.3mm", "hole": "0.15mm", "net": "GND"})).unwrap();
+    }
+    let mut t = started(&s, place);
+    t.show(at);
+    t.ride(BOTTOM).unwrap();
+    // While the pointer moves: not refused, and not yet known.
+    t.ride_look(at);
+    assert!(!t.pair().ride_ready() && t.pair().riding().unwrap().2.is_none(), "{:?}", t.pair().riding());
+    t.ride_to(at);
+    let shown = spots(&t).unwrap();
+    assert!((shown[0].x - shown[1].x).abs() > 100_000, "still across the way of travel: {shown:?}");
+    // Only one via behind the other gets there, which leaves the pair skewed: said, not hidden.
+    assert!(t.ride_skew().is_some_and(|d| d > mm(0.1)), "{:?}", t.ride_skew());
+    // The turn found stays while the pointer moves, and gives way at rest to one within the rule.
+    let lie = |s: [Point; 2]| ((s[0].x - s[1].x).signum(), (s[0].y - s[1].y).signum());
+    t.ride_look(p(94.0, 5.4));
+    assert_eq!(lie(spots(&t).unwrap()), lie(shown));
+    t.ride_to(p(94.0, 5.4));
+    assert_eq!(lie(spots(&t).unwrap()).0, 0);
+    assert!(t.ride_skew().is_none());
+    t.ride_to(at);
+    assert_eq!(spots(&t).unwrap(), shown);
+    // Round to across again by hand: refused, and the words say why no other was tried.
+    let mut round = t.copy();
+    let mut across = None;
+    for _ in 0..4 {
+        round.ride_turn();
+        round.ride_route();
+        if let Some(b) = round.riding().unwrap().2 {
+            across = Some(b.why.clone());
+        }
+    }
+    assert!(across.as_ref().is_some_and(|w| w.ends_with(" at the turn set with Space")), "{across:?}");
+    assert!(t.ride_place());
+    let had = s.run("pcb.drc", json!({"board": 0, "limit": 0})).unwrap();
+    let from = json!([mm(place[0].0), mm(place[0].1)]);
+    let stops = t.stops().to_vec();
+    s.run("pcb.route.diff_pair", json!({"from": from, "to_points": stops, "partial": true})).unwrap();
+    // No clearance or short: only the skew of vias one behind the other, left for tuning.
+    let has = s.run("pcb.drc", json!({"board": 0, "limit": 0})).unwrap();
+    let old = had["violations"].as_array().unwrap();
+    let new: Vec<_> = has["violations"].as_array().unwrap().iter().filter(|v| !old.contains(v)).filter(|v| v["kind"] != "unrouted" && v["kind"] != "matched_length").collect();
+    assert!(new.is_empty(), "{new:#?}");
+}
+
+/// The turn in use is clear but leaves one track longer than the pair's rule allows: a turn within
+/// the rule is taken instead. Set with Space, it stays, and the difference is the user's to see.
+#[test]
+fn a_turn_within_the_length_rule_comes_before_the_turn_in_use() {
+    let s = board();
+    let at = p(96.0, 5.4);
+    let mut t = started(&s, PLACES[0].1);
+    t.show(at);
+    t.ride(BOTTOM).unwrap();
+    // One via behind the other on the way of travel.
+    t.ride_use_turn(2);
+    let mut held = t.copy();
+    t.ride_to(at);
+    let across = spots(&t).unwrap();
+    assert!((across[0].x - across[1].x).abs() < 1_000, "{across:?}");
+    let n = t.pair().proposal().numbers;
+    assert!(n.tolerance.is_some_and(|most| n.difference <= most), "{n:?}");
+    assert!(t.ride_skew().is_none());
+    // Space four times: the same turn, now held.
+    for _ in 0..4 {
+        held.ride_turn();
+    }
+    held.ride_route();
+    let n = held.proposal().numbers;
+    assert!(n.tolerance.is_some_and(|most| n.difference > most), "{n:?}");
 }

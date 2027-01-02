@@ -47,8 +47,10 @@ pub(crate) struct Ride {
     next: usize,
     /// What was clicked when the ride began, and how many clicks that was.
     base: (State, usize),
-    /// Quarter right angles turned by hand.
+    /// Quarter right angles the vias are turned: kept as the pointer moves.
     hand: u8,
+    /// The turn was set with Space: no other is tried.
+    turned: bool,
     /// The way of travel when they were picked up, along the grid, in degrees.
     way: Option<f64>,
     at: Option<Point>,
@@ -58,6 +60,8 @@ pub(crate) struct Ride {
     blocked: Option<Blocked>,
     /// Both tracks have been led to the vias: until then there is only room for them.
     routed: bool,
+    /// The difference in length that a turn chosen here leaves, where that breaks the pair's rule.
+    skew: Option<Coord>,
 }
 
 impl InteractivePair {
@@ -67,7 +71,7 @@ impl InteractivePair {
         let next = self.r.ix.world.layer_pos(to).ok_or_else(|| format!("{} is not a copper layer of this board", to.word()))?;
         crate::signal(&self.r.board, to)?;
         let at = self.riding.as_ref().and_then(|r| r.at).or(self.cursor);
-        let (hand, way, space) = self.riding.as_ref().map_or((0, None, None), |r| (r.hand, r.way, r.space));
+        let (hand, turned, way, space) = self.riding.as_ref().map_or((0, false, None, None), |r| (r.hand, r.turned, r.way, r.space));
         self.ride_off();
         if self.st.done {
             return Err("the pair is finished: start again to route more".into());
@@ -77,7 +81,7 @@ impl InteractivePair {
         }
         let base = (self.st.clone(), self.undo.len());
         let spots = [self.st.end; 2];
-        self.riding = Some(Ride { next, base, hand, way, at: None, space, spots, blocked: None, routed: false });
+        self.riding = Some(Ride { next, base, hand, turned, way, at: None, space, spots, blocked: None, routed: false, skew: None });
         if let Some(at) = at {
             self.ride_to(at);
         }
@@ -98,7 +102,7 @@ impl InteractivePair {
     /// Turn the riding vias 45 degrees further.
     pub fn ride_turn(&mut self) {
         let Some(r) = &mut self.riding else { return };
-        r.hand = (r.hand + 1) % 4;
+        (r.hand, r.turned) = ((r.hand + 1) % 4, true);
         if let Some(at) = r.at {
             self.ride_to(at);
         }
@@ -161,6 +165,13 @@ impl InteractivePair {
         self.placed()
     }
 
+    /// Turn the riding vias as a free place was found, which leaves the turn to be chosen.
+    pub fn ride_use_turn(&mut self, hand: u8) {
+        if let Some(r) = self.riding.as_mut().filter(|r| !r.turned) {
+            r.hand = hand % 4;
+        }
+    }
+
     /// Lead both tracks to the riding vias, which can take far longer than a move: the app does it
     /// on a copy of the pair when the pointer rests.
     pub fn ride_route(&mut self) {
@@ -174,9 +185,9 @@ impl InteractivePair {
     /// The place closest to the pointer, within [`NEAREST`] of it, where the riding vias can go:
     /// their tracks are led to them there, so a click on it places them. None when none is found,
     /// or `stop` is set. It takes long: for a copy of the pair on a thread of its own.
-    pub fn ride_nearest(mut self, stop: &AtomicBool) -> Option<(Point, [Point; 2])> {
+    pub fn ride_nearest(mut self, stop: &AtomicBool) -> Option<(Point, [Point; 2], u8)> {
         let mut ride = self.riding.take()?;
-        let at = ride.at?;
+        let (at, hand) = (ride.at?, ride.hand);
         // Places too far from where the tracks of one just tried could not get to.
         let (mut tries, mut dead): (usize, Vec<Point>) = (0, vec![]);
         for off in rings() {
@@ -188,6 +199,8 @@ impl InteractivePair {
                 continue;
             }
             self.unride(&ride);
+            // Every place is tried from the turn in use, as a click on it will be.
+            ride.hand = hand;
             self.look(&mut ride, near);
             if ride.blocked.is_some() {
                 continue;
@@ -195,7 +208,7 @@ impl InteractivePair {
             tries += 1;
             self.reach(&mut ride, near);
             if ride.routed {
-                return Some((near, ride.spots));
+                return Some((near, ride.spots, ride.hand));
             }
             dead.push(near);
         }
@@ -246,28 +259,36 @@ impl InteractivePair {
         (y.atan2(x).to_degrees() / 45.0).round() * 45.0
     }
 
-    /// The places of the two vias with their middle at `at`, by how far apart they stand: the
-    /// closest first, positive via first.
-    fn pairs_of_spots(&mut self, ride: &mut Ride, at: Point) -> impl Iterator<Item = [Point; 2]> + use<> {
+    /// The places of the two vias with their middle at `at`, positive via first: turn by turn, each
+    /// through its spacings, the closest first. The turn in use comes first; then, unless Space set
+    /// it, the others, the nearest first.
+    fn pairs_of_spots(&mut self, ride: &mut Ride, at: Point) -> Vec<(u8, [Point; 2])> {
         let way = *ride.way.get_or_insert_with(|| self.way_to(at));
-        let (sin, cos) = (way + 90.0 + f64::from(ride.hand) * 45.0).to_radians().sin_cos();
         let spacings = match ride.space {
             Some(d) => vec![d.max(self.via_spacing())],
             None => self.rungs(ride.next),
         };
-        spacings.into_iter().map(move |d| [1.0, -1.0].map(|side| along(at, (cos, sin), side * d as f64 / 2.0)))
+        let now = ride.hand;
+        let turns = [0, 1, 3, 2].iter().take(if ride.turned { 1 } else { 4 }).map(|&t| (now + t) % 4);
+        let spot = |hand: u8, d: Coord| {
+            let (sin, cos) = (way + 90.0 + f64::from(hand) * 45.0).to_radians().sin_cos();
+            (hand, [1.0, -1.0].map(|side| along(at, (cos, sin), side * d as f64 / 2.0)))
+        };
+        turns.flat_map(|hand| spacings.iter().map(move |&d| spot(hand, d))).collect()
     }
 
-    /// The vias at the closest spacing that has room for them, or what is in the way.
+    /// The vias at the closest spacing that has room for them, or what is in the way. Only the turn
+    /// in use is shown as the pointer moves: where another has room, the answer waits for the rest.
     fn look(&mut self, ride: &mut Ride, at: Point) {
         let now = self.run_ends(&self.st.run).unwrap_or(self.st.run.ends);
-        ride.routed = false;
-        let spots: Vec<_> = self.pairs_of_spots(ride, at).collect();
-        if let Some(ways) = spots.iter().find_map(|&s| self.orders(s, now).ok()) {
-            (ride.spots, ride.blocked) = (ways[0].0, None);
+        (ride.routed, ride.skew) = (false, None);
+        let spots = self.pairs_of_spots(ride, at);
+        let shown = nearest_first(spots[0].1, now);
+        if let Some((hand, ways)) = spots.iter().find_map(|&(h, s)| Some((h, self.orders(s, now).ok()?))) {
+            (ride.spots, ride.blocked) = (if hand == ride.hand { ways[0].0 } else { shown }, None);
             return;
         }
-        ride.spots = nearest_first(spots[0], now);
+        ride.spots = shown;
         let (mut why, at) = match self.in_way(ride.spots) {
             Some((name, at)) => (format!("too close to {name}"), Some(at)),
             None => (self.orders(ride.spots, now).err().unwrap_or_else(|| "no room for two vias here".into()), None),
@@ -276,24 +297,65 @@ impl InteractivePair {
         ride.blocked = Some(Blocked { why, at });
     }
 
-    /// Both tracks to the closest vias they can get to.
+    /// Both tracks to vias, of the first turn that keeps the pair within its length rule; where
+    /// none does, of the nearest turn they can get to. With no rule, the nearest turn, and of two
+    /// as near the one that leaves less difference in length.
     fn reach(&mut self, ride: &mut Ride, at: Point) {
         let now = self.run_ends(&self.st.run).unwrap_or(self.st.run.ends);
-        for spots in self.pairs_of_spots(ride, at) {
-            let Ok(ways) = self.orders(spots, now) else { continue };
-            if self.drop_at(ways[0].0, ride.next).is_ok() {
-                (ride.spots, ride.routed) = (ways[0].0, true);
-                return;
+        let (hand, spots) = (ride.hand, self.pairs_of_spots(ride, at));
+        // One for each turn that gets there: how it stands, and the length it leaves.
+        let mut got = vec![];
+        for (n, turn) in spots.chunk_by(|a, b| a.0 == b.0).enumerate() {
+            for &(turn, spots) in turn {
+                let Ok(ways) = self.orders(spots, now) else { continue };
+                if self.drop_at(ways[0].0, ride.next).is_ok() {
+                    let numbers = self.placed().numbers;
+                    let over = numbers.tolerance.is_some_and(|t| numbers.difference > t);
+                    got.push((turn, ways[0].0, self.st.clone(), self.undo.split_off(ride.base.1), numbers.difference, over, numbers.tolerance.is_some()));
+                    self.unride(ride);
+                    break;
+                }
             }
+            // The two 45 degree turns are as near as each other: with no rule, both are tried.
+            let enough = got.last().is_some_and(|g| if g.6 { !g.5 } else { n != 1 });
+            if enough || (n == 2 && got.iter().any(|g| !g.6)) {
+                break;
+            }
+        }
+        let best = got.iter().position(|g| g.6 && !g.5).unwrap_or_else(|| {
+            // 45 degrees either way from the turn in use.
+            let near = |turn: u8| (turn + 4 - hand) % 4 % 2 == 1;
+            match got.first() {
+                Some(g) if !g.6 && near(g.0) => (0..got.len()).filter(|&i| near(got[i].0)).min_by_key(|&i| got[i].4).unwrap_or(0),
+                _ => 0,
+            }
+        });
+        if best < got.len() {
+            let (turn, spots, state, undo, difference, over, _) = got.swap_remove(best);
+            self.undo.extend(undo);
+            self.stand(state);
+            self.settle();
+            (ride.hand, ride.spots, ride.routed) = (turn, spots, true);
+            ride.skew = (over && turn != hand).then_some(difference);
+            return;
         }
         let why = format!("no way to bring both tracks to vias here{}", self.spacing_note(ride));
         ride.blocked = Some(Blocked { why, at: None });
     }
 
+    /// The difference in length of the pair, start to vias, where the riding vias were turned by
+    /// themselves to a place that breaks the length rule.
+    pub fn ride_skew(&self) -> Option<Coord> {
+        self.riding.as_ref().and_then(|r| r.skew)
+    }
+
     /// What kept the vias from standing otherwise, to add to why they do not go.
     fn spacing_note(&self, ride: &Ride) -> String {
-        if ride.space.is_some() {
-            return " at the via spacing set by hand".into();
+        match (ride.space.is_some(), ride.turned) {
+            (true, true) => return " at the via spacing and turn set by hand".into(),
+            (true, false) => return " at the via spacing set by hand".into(),
+            (false, true) => return " at the turn set with Space".into(),
+            _ => {}
         }
         let top = self.rungs(ride.next).pop().unwrap_or_default();
         match self.split_limit(ride.next) {

@@ -410,6 +410,11 @@ impl Shell {
         }
     }
 
+    /// Vias are on the pointer, where Space turns them.
+    pub(super) fn vias_riding(&self) -> bool {
+        self.tool == Tool::Pair && self.live_pair.as_ref().is_some_and(|l| l.riding())
+    }
+
     /// Space: the bend at the other end of the leg.
     pub(super) fn pair_flip(&mut self) {
         if let Some(l) = &mut self.live_pair {

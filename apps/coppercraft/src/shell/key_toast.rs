@@ -64,6 +64,7 @@ impl Shell {
         // While routing or wiring, Space flips the corner and Shift+Space picks its style: say so, with the
         // posture they leave, not "Rotate Selection".
         let (title, summary) = match command {
+            "edit.rotate" if self.vias_riding() => ("Turn Vias".to_string(), None),
             "edit.rotate" if routing => ("Flip Corner".to_string(), Some(self.route_posture())),
             "edit.cycle_corner_mode" if routing => ("Corner Mode".to_string(), Some(self.route_posture())),
             "edit.cycle_corner_mode" if holding => ("Corner Mode".to_string(), self.hold_name().map(str::to_string)),
@@ -92,6 +93,7 @@ impl Shell {
 
     /// The pill, over the bottom centre of the canvas `rect`.
     pub(super) fn key_toast(&mut self, ctx: &egui::Context, rect: Rect) {
+        self.keys.pill = None;
         if !super::prefs::get().key_feedback {
             return;
         }
@@ -131,6 +133,7 @@ impl Shell {
             _ => rect.bottom() - 20.0,
         };
         let pill = Rect::from_center_size(pos2(rect.center().x, floor - h / 2.0), vec2(w.min(rect.width() - 24.0), h));
+        self.keys.pill = Some(pill);
         let (fill, edge) = if error { (Color32::from_rgba_unmultiplied(120, 24, 28, 200), Color32::from_rgba_unmultiplied(230, 90, 90, 160)) } else { (Color32::from_rgba_unmultiplied(18, 20, 24, 190), Color32::from_rgba_unmultiplied(255, 255, 255, 40)) };
         painter.rect(pill, h / 2.0, fade(fill), Stroke::new(1.0, fade(edge)), StrokeKind::Inside);
         let mut x = pill.left() + 16.0;

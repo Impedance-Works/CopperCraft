@@ -24,7 +24,7 @@ pub(super) struct Rest {
     /// A click waiting for the tracks.
     click: bool,
     /// The free place nearest a refused one, shown faintly: its middle and its vias.
-    faint: Option<(Point, [Point; 2])>,
+    faint: Option<(Point, [Point; 2], u8)>,
     search: Option<Search>,
 }
 
@@ -32,7 +32,7 @@ pub(super) struct Rest {
 struct Search {
     stamp: u64,
     stop: Arc<AtomicBool>,
-    answer: Receiver<Option<(Point, [Point; 2])>>,
+    answer: Receiver<Option<(Point, [Point; 2], u8)>>,
 }
 
 impl Drop for Search {
@@ -70,7 +70,10 @@ impl LivePair {
         }
         // A click on the faint vias is a click on their place.
         let (diameter, _) = self.r.pair().via();
-        let on = self.rest.faint.filter(|(mid, spots)| spots.iter().chain([mid]).any(|s| s.distance(at) <= diameter as f64 / 2.0));
+        let on = self.rest.faint.filter(|(mid, spots, _)| spots.iter().chain([mid]).any(|s| s.distance(at) <= diameter as f64 / 2.0));
+        if let Some((_, _, turn)) = on {
+            self.r.ride_use_turn(turn);
+        }
         let at = on.map_or(at, |f| f.0);
         if self.cursor != Some(at) {
             self.cursor = Some(at);
@@ -112,6 +115,12 @@ impl LivePair {
             self.r.take(copy);
             let routed = self.r.pair().riding().is_some_and(|r| r.2.is_none());
             self.prop = if routed { self.r.pair().proposal() } else { self.r.pair().placed() };
+            // A click made before this was known does not lay a turn that breaks the length rule:
+            // it is shown first, with its difference, and the next click lays it.
+            if self.rest.click && self.r.ride_skew().is_some() {
+                self.rest.click = false;
+                return Some(Some("the vias only go turned, which leaves the pair's lengths further apart than its rule allows (see Difference): click again to place them".into()));
+            }
             return self.rest.click.then(|| self.place());
         }
         let still = self.rest.moved.map_or(REST, |m| m.elapsed());

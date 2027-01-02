@@ -36,6 +36,8 @@ pub struct Keys {
     pub labels: Vec<(Context, String, String)>,
     /// Shortcut feedback: what the last shortcut or chord ran (see `key_toast`).
     pub toast: Option<super::key_toast::KeyToast>,
+    /// Where that was last drawn, for what has to keep off it.
+    pub pill: Option<egui::Rect>,
 }
 
 struct PcbTabSelection {
@@ -60,7 +62,7 @@ impl Keys {
     }
 
     pub fn new(base: Keymap) -> Self {
-        Self { map: base.clone(), symbol: with_symbol_chords(&base), in_symbol: false, base, chord: ChordState::default(), pending: None, typed: Vec::new(), clip: None, to_system: None, pending_save: None, typing_in: None, pcb_tab_selection: None, labels: Vec::new(), toast: None }
+        Self { map: base.clone(), symbol: with_symbol_chords(&base), in_symbol: false, base, chord: ChordState::default(), pending: None, typed: Vec::new(), clip: None, to_system: None, pending_save: None, typing_in: None, pcb_tab_selection: None, labels: Vec::new(), toast: None, pill: None }
     }
 
     /// Feed one stroke given as text (dev hook and tests); returns a resolved command.
