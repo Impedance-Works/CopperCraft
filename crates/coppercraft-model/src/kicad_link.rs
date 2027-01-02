@@ -2,7 +2,7 @@
 //! of [`crate::altium_link::fingerprint`], the function the KiCad save compares with.
 
 use crate::Id;
-use crate::altium_link::{Differs, full, hash, local, name, read, real, shared};
+use crate::altium_link::{Differs, full, hash, local, read, real, shared};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -68,12 +68,11 @@ impl KicadLink {
         out
     }
 
-    /// As the `.ccprj` in `dir` holds it: only the file's name when it is outside that folder.
+    /// As the `.ccprj` in `dir` holds it: its path relative to that folder, when inside, and every
+    /// file's fingerprint as it was read.
     pub fn shared_from(&self, dir: &Path) -> KicadLink {
         let (path, elsewhere) = shared(&self.path, self.elsewhere, dir);
-        // A file outside the KiCad project's folder is named by its full path, which is not for others.
-        let files = self.files.iter().map(|(f, h)| (if full(f) { name(Path::new(f)) } else { f.clone() }, h.clone())).collect();
-        KicadLink { path, elsewhere, files, ..self.clone() }
+        KicadLink { path, elsewhere, ..self.clone() }
     }
 
     /// As an autosave in `dir` holds it, which stays on this computer.
@@ -147,6 +146,32 @@ mod tests {
         let link = KicadLink::now(&inside, BTreeMap::new());
         let shared = link.shared_from(&dir);
         assert_eq!((shared.path, shared.elsewhere), (PathBuf::from("kicad/Demo.kicad_pro"), false));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn outside_files_keep_the_paths_their_fingerprints_resolve_at() {
+        let dir = scratch("outside-files");
+        let (kicad, shared) = (dir.join("kicad"), dir.join("shared"));
+        for d in [&kicad, &shared.join("a"), &shared.join("b")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let pro = kicad.join("Demo.kicad_pro");
+        std::fs::write(&pro, "project\n").unwrap();
+        let outside = [shared.join("a/sheet.kicad_sch"), shared.join("b/sheet.kicad_sch")];
+        for (i, f) in outside.iter().enumerate() {
+            std::fs::write(f, format!("sheet {i}\n")).unwrap();
+        }
+        let mut files = BTreeMap::new();
+        for f in std::iter::once(&pro).chain(&outside) {
+            files.insert(f.to_string_lossy().into_owned(), fingerprint(&std::fs::read(f).unwrap()));
+        }
+        let mut p = Project::new("Demo");
+        p.kicad = Some(KicadLink::now(&pro, files.clone()));
+        let header = crate::file::save(&p, &kicad).unwrap();
+        let link = crate::file::open(&header).unwrap().kicad.unwrap();
+        assert_eq!(link.files, files, "every fingerprint kept its resolving path");
+        assert!(link.differs(&pro).is_empty(), "{:?}", link.differs(&pro));
         std::fs::remove_dir_all(&dir).ok();
     }
 
