@@ -41,7 +41,12 @@ pub(super) fn of_sheet(s: &sch::Sheet) -> &'static str {
         sch::Kind::Component(c) => c.shown.iter().flatten().any(|t| t.font.is_some()) || c.symbol.pins.iter().any(|p| p.number_font.is_some() || p.name_font.is_some()),
         _ => false,
     });
-    let arrow = s.items.iter().any(|i| matches!(&i.kind, sch::Kind::Shape(sch::Shape::ArrowLine { .. })));
+    let is_arrow = |s: &sch::Shape| matches!(s, sch::Shape::ArrowLine { .. });
+    let arrow = s.items.iter().any(|i| match &i.kind {
+        sch::Kind::Shape(s) => is_arrow(s),
+        sch::Kind::Component(c) => c.symbol.shapes.iter().any(is_arrow),
+        _ => false,
+    });
     if fonted || arrow {
         return SHEET_FORMAT;
     }
