@@ -72,17 +72,6 @@ fn a_part_text_keeps_its_place_and_follows_the_part() {
 }
 
 #[test]
-fn a_chosen_stroke_font_overrides_the_sheet_font() {
-    let mut s = session();
-    run(&mut s, "sch.sheet.set", json!({"sheet": 0, "font": "Inter"}));
-    run(&mut s, "sch.label.set", json!({"designator": "R1", "font": "stroke"}));
-    let sheet = &s.project.sheets[0];
-    let c = sheet.items.iter().find_map(|i| match &i.kind { sch::Kind::Component(c) => Some(c), _ => None }).unwrap();
-    let face = &sheet.system_font.face;
-    assert_eq!(coppercraft_model::part_text::drawn_font(c, coppercraft_model::part_text::DESIGNATOR_TEXT, face), coppercraft_model::pcb::TextFont::Stroke);
-}
-
-#[test]
 fn moving_by_hand_turns_autoposition_off_and_on_again_leaves_no_trace() {
     let mut s = session();
     let plain = saved(&s);

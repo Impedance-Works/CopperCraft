@@ -262,7 +262,7 @@ fn part_texts_and_pins_use_the_sheet_system_font_unless_chosen() {
     let pin = Pin { number: "1".into(), name: "A".into(), at: Point::ZERO, length: 10 * STEP, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 5 * STEP, name_size: 6 * STEP, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None };
     let mut c = component(Symbol { pins: vec![pin], ..Default::default() }, 0.0);
     let bold = TextFont::TrueType { family: "Arial".into(), bold: true, italic: false };
-    coppercraft_model::part_text::set(&mut c, coppercraft_model::part_text::DESIGNATOR_TEXT, &coppercraft_model::part_text::PartText { font: Some(bold), ..Default::default() });
+    coppercraft_model::part_text::set(&mut c, coppercraft_model::part_text::DESIGNATOR_TEXT, &coppercraft_model::part_text::PartText { font: bold, ..Default::default() });
     let (doc, _) = written("part-fonts", Sheet { system_font: Font { size: 10 * STEP, face: arial }, ..sheet(vec![plain(Kind::Component(c))]) });
     let value = of(&doc, T::Parameter).into_iter().find(|r| r.get_str("NAME").as_deref() == Some("Value")).unwrap();
     assert_eq!(font(&doc, value, "FONTID")[..2].join(" "), "Arial 10");

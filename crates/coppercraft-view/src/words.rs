@@ -249,7 +249,7 @@ mod tests {
             footprints: vec![], unique_id: String::new(), shown: Some(shown.into()), attrs: Default::default(),
         };
         if let Some(font) = font {
-            part_text::set(&mut c, DESIGNATOR_TEXT, &part_text::PartText { font: Some(font), ..Default::default() });
+            part_text::set(&mut c, DESIGNATOR_TEXT, &part_text::PartText { font, ..Default::default() });
         }
         c
     }

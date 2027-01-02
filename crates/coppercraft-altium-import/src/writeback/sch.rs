@@ -376,7 +376,7 @@ fn unwritten(a: Option<&Component>, b: &Component) -> Vec<&'static str> {
     }
     let text = |c: &Component, key: &str| {
         let t = coppercraft_model::part_text::get(c, key);
-        coppercraft_model::part_text::PartText { font: None, ..t }
+        coppercraft_model::part_text::PartText { font: Default::default(), ..t }
     };
     let changed = |key: &str| match a {
         Some(a) => text(a, key) != text(b, key),
@@ -471,9 +471,9 @@ fn part_fonts(doc: &mut SchDoc, i: usize, a: &Component, b: &Component, left: &m
             let r = &doc.objects()[k];
             if designator { r.kind() == Some(T::Designator) } else { r.kind() == Some(T::Parameter) && r.get_str("NAME").is_some_and(|n| n.eq_ignore_ascii_case(name)) }
         });
-        match (child, now) {
-            (Some(k), Some(f)) if !f.is_default() => left.extend(fonts::set_key(doc, k, "FONTID", &f, None).err()),
-            (Some(k), _) => doc.objects_mut()[k].remove("FONTID"),
+        match (child, now.is_default()) {
+            (Some(k), false) => left.extend(fonts::set_key(doc, k, "FONTID", &now, None).err()),
+            (Some(k), true) => doc.objects_mut()[k].remove("FONTID"),
             (None, _) => left.push("fonts of part texts the part does not store"),
         }
     }

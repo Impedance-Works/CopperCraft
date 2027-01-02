@@ -28,9 +28,8 @@ pub struct PartText {
     /// Text height in nanometres; 0 is the default.
     #[serde(default, skip_serializing_if = "is_default_size")]
     pub size: i64,
-    /// The font chosen for this text; `None` uses the shown parameter's font or the sheet's.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub font: Option<TextFont>,
+    #[serde(default, skip_serializing_if = "TextFont::is_default")]
+    pub font: TextFont,
     /// The text keeps its place: it cannot be moved or turned by hand, and tidying leaves it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub locked: bool,
@@ -51,7 +50,8 @@ pub fn get(c: &Component, name: &str) -> PartText {
 /// The font a part's designator or comment is drawn in: the one chosen for it, else the sheet's
 /// system font.
 pub fn drawn_font(c: &Component, name: &str, system: &TextFont) -> TextFont {
-    if let Some(chosen) = get(c, name).font {
+    let chosen = get(c, name).font;
+    if !chosen.is_default() {
         return chosen;
     }
     let shown = if name == DESIGNATOR_TEXT { "Designator" } else if name == COMMENT_TEXT { "Comment" } else { name };
