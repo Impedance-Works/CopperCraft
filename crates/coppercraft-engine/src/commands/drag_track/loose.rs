@@ -7,7 +7,7 @@ use coppercraft_route::{Room, extent};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashSet};
 
-use super::{Check, Line, STILL, half, in_the_way, pair, scaled};
+use super::{Check, Line, STILL, half, in_the_way, pair, scaled, via_lead};
 use crate::{Result, Session};
 
 type Copper = Vec<(Line, i64)>;
@@ -121,10 +121,10 @@ fn twin(b: &pcb::Board, pairs: &pair::Pairs, id: Id) -> Option<(Id, String)> {
     (close && nearest(&w, net)?.0 == id).then_some((j, name))
 }
 
-/// Drag the via `picks` of `board`, and the other via of its pair when not among them, by `d` with
-/// `go`, which moves one via and what is on it; both stop where either runs out of room. None when
-/// `picks` are no via of a pair.
-pub(in crate::commands) fn drag_vias(s: &mut Session, board: usize, pairs: &pair::Pairs, picks: &[Id], d: Point, check: Check, go: impl Fn(&mut Session, Id, Point) -> Result<Value>) -> Result<Option<Value>> {
+/// Drag the via `picks` of `board`, and the other via of its pair when not among them, by `d`, the
+/// tracks of both leaving them at 45 degrees; both stop where either runs out of room. None when
+/// `picks` are no via of a pair, or there is no clean shape for the tracks there.
+pub(in crate::commands) fn drag_vias(s: &mut Session, board: usize, pairs: &pair::Pairs, picks: &[Id], d: Point, check: Check) -> Result<Option<Value>> {
     let Some(b) = s.project.boards.get(board) else { return Ok(None) };
     let Some((other, name)) = picks.first().and_then(|&id| twin(b, pairs, id)) else { return Ok(None) };
     if !picks[1..].iter().all(|&p| p == other) {
@@ -140,14 +140,26 @@ pub(in crate::commands) fn drag_vias(s: &mut Session, board: usize, pairs: &pair
     let near: Vec<Rect> = b.items.iter().map(|i| &**i).filter(mine).filter_map(|i| extent(&i.kind)).collect();
     let hull = ours.into_iter().filter(|r| near.iter().any(|n| n.intersects(r))).reduce(Rect::union);
     let Some(room) = hull.and_then(|h| Room::through(b, &[((h.min, h.max), 0), ((h.min + d, h.max + d), 0)])) else { return Ok(None) };
+    let unclean = std::cell::Cell::new(false);
     let mut out = tried(s, board, room.board().clone(), d, |s, d| {
-        let mut out = go(s, both[0], d)?;
-        let also = go(s, both[1], d)?;
-        for key in ["moved", "tracks_followed", "tracks_added"] {
-            out[key] = json!(out[key].as_u64().unwrap_or(0) + also[key].as_u64().unwrap_or(0));
+        let (mut followed, mut added) = (0, 0);
+        if unclean.get() {
+            return Ok(Err(String::new()));
         }
+        for id in both {
+            let Some((f, a)) = via_lead::move_via(s, board, id, d) else {
+                unclean.set(true);
+                return Ok(Err("the tracks would have no clean way to the vias any farther".into()));
+            };
+            (followed, added) = (followed + f, added + a);
+        }
+        let out = json!({"moved": 2, "tracks_followed": followed, "tracks_added": added});
         Ok(clash(&room, &s.project.boards[board].items, both, (nets, gap), check).map_or(Ok(out), Err))
     })?;
+    // No room for the partner stops both; no clean shape leaves it where it is.
+    if unclean.get() {
+        return Ok(None);
+    }
     out["pair"] = json!(name);
     Ok(Some(out))
 }

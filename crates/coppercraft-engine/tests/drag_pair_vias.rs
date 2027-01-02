@@ -130,3 +130,52 @@ fn a_via_in_the_way_stops_both_and_ignoring_obstacles_goes_through() {
     s.run("pcb.drag", json!({"items": items, "dx": 0, "dy": mm(-2.0), "mode": "ignore"})).unwrap();
     assert_eq!(vias.map(|v| at(&s, v)), was.map(|p| p + pt(0, mm(-2.0))));
 }
+
+/// From its via each track of net `k` goes on to where it is going (left on the top layer, right on
+/// the bottom one) without ever heading back, and turns no more than 45 degrees at a time.
+fn clean(s: &Session, k: usize, via: u64, what: &str) {
+    for (layer, way) in [(Layer::Copper(0), -1), (Layer::Copper(1), 1)] {
+        let mut left = tracks(s, k, layer);
+        // The straight run stays where it was, so the pair keeps its gap.
+        let end = pt(mm(if way < 0 { -5.0 } else { 5.0 }), mm([0.175, -0.175][k]));
+        assert!(left.iter().any(|&(a, b)| a == end || b == end), "{what}: {} left its run on {layer:?}: {left:?}", NETS[k]);
+        let (mut from, mut went): (Point, Option<Point>) = (at(s, via), None);
+        while let Some(i) = left.iter().position(|&(a, b)| a == from || b == from) {
+            let (a, b) = left.swap_remove(i);
+            let to = if a == from { b } else { a };
+            let v = to - from;
+            assert!(v.x.signum() != -way || v.x.abs() <= 10, "{what}: {} heads back on {layer:?}: {from:?} to {to:?}", NETS[k]);
+            if let Some(u) = went {
+                let cos = u.dot(v) as f64 / (u.length() * v.length());
+                assert!(cos > 0.7, "{what}: {} turns too sharply on {layer:?} at {from:?}", NETS[k]);
+            }
+            (from, went) = (to, Some(v));
+        }
+        assert!(left.is_empty() && from.x == mm(if way < 0 { -5.0 } else { 5.0 }), "{what}: {} is broken on {layer:?}", NETS[k]);
+    }
+}
+
+#[test]
+fn a_via_drag_in_any_direction_leaves_clean_tracks() {
+    let mut together = 0;
+    for step in 0..24 {
+        let turn = f64::from(step) * std::f64::consts::TAU / 24.0;
+        for far in [0.1, 0.4, 1.0, 2.5] {
+            for k in 0..2 {
+                let (mut s, vias) = board();
+                let other = at(&s, vias[1 - k]);
+                let r = drag(&mut s, vias[k], (far * turn.cos(), far * turn.sin()), None);
+                // With no clean shape for both, the dragged via moves alone, as it always has.
+                if at(&s, vias[1 - k]) == other {
+                    continue;
+                }
+                together += 1;
+                let what = format!("{} by {far} mm at {} degrees ({r})", NETS[k], step * 15);
+                sound(&s, vias);
+                clean(&s, 0, vias[0], &what);
+                clean(&s, 1, vias[1], &what);
+            }
+        }
+    }
+    assert!(together >= 150, "the pair moved together only {together} times of 192");
+}

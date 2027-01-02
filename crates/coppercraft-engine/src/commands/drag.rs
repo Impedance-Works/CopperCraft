@@ -425,8 +425,7 @@ fn drag_board(s: &mut Session, items: &[Sel], d: Point, pair: bool, check: super
         && let picks = items.iter().filter_map(|i| if let Sel::Board { board: b, id } = i { (b == board).then_some(Id(*id)) } else { None }).collect::<Vec<_>>()
         && picks.len() == items.len()
     {
-        let one = |s: &mut Session, id: Id, d| drag_all(s, &[Sel::Board { board: *board, id: id.0 }], d);
-        out = super::drag_track::drag_vias(s, *board, &pairs, &picks, d, check, one)?;
+        out = super::drag_track::drag_vias(s, *board, &pairs, &picks, d, check)?;
     }
     if out.is_none()
         && !pairs.is_empty()
