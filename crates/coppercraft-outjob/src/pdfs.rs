@@ -971,6 +971,9 @@ pub(crate) fn notes(b: &Board) -> Vec<String> {
     if !mins.is_empty() {
         out.push(format!("Minimums in the design rules: {}.", mins.join(", ")));
     }
+    for u in crate::fabnotes::impedance_uses(b) {
+        out.push(format!("Controlled impedance {}.", u.summary()));
+    }
     let copies = b.components.first().and_then(|c| coppercraft_model::panel::base_designator(&c.designator)).map_or(0, |d| {
         b.components.iter().filter(|c| coppercraft_model::panel::base_designator(&c.designator) == Some(d)).count()
     });
