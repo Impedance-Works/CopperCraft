@@ -31,6 +31,10 @@ pub(super) struct Clip {
     /// since one board's numbers mean other nets on another board.
     #[serde(default)]
     pub nets: Vec<String>,
+    /// The id of the sheet or board it was copied from, so a paste without one goes back there
+    /// even after another document is added or removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<Id>,
     /// The bottom copper layer's index on the board the objects came from, which says which side
     /// its `Copper` layers were on: another board may have more or fewer of them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -69,7 +73,7 @@ fn bind_nets(i: &mut pcb::Item, names: &[String], b: &mut pcb::Board) -> bool {
 }
 
 pub(super) fn collect(s: &Session, items: &[Sel]) -> Result<Clip> {
-    let mut clip = Clip { kind: String::new(), at: Point::ZERO, sheet_items: vec![], board_items: vec![], components: vec![], keepout_kinds: vec![], nets: vec![], last_copper: None };
+    let mut clip = Clip { kind: String::new(), at: Point::ZERO, sheet_items: vec![], board_items: vec![], components: vec![], keepout_kinds: vec![], nets: vec![], source: None, last_copper: None };
     let mut bounds = Rect::EMPTY;
     for &sel in items {
         let kind = match sel {
@@ -78,6 +82,10 @@ pub(super) fn collect(s: &Session, items: &[Sel]) -> Result<Clip> {
         };
         if clip.kind.is_empty() {
             clip.kind = kind.into();
+            clip.source = match sel {
+                Sel::Sheet { sheet, .. } => s.project.sheets.get(sheet).map(|x| x.id),
+                Sel::Board { board, .. } | Sel::Part { board, .. } => s.project.boards.get(board).map(|x| x.id),
+            };
         } else if clip.kind != kind {
             return Err(Error::Refused("the selection mixes schematic and board objects; copy them one editor at a time".into()));
         }
@@ -259,6 +267,13 @@ pub(super) fn insert(s: &mut Session, mut clip: Clip, delta: Point, target: usiz
     Ok((out, (!named).then_some("the clipboard does not name its nets, so copper is pasted on no net: copy it again, or set the nets")))
 }
 
+/// Where a pasted clipboard goes: the sheet or board given, else the one it was copied from when
+/// that is here, else the first.
+pub(super) fn place_on(s: &Session, clip: &Clip, sheet: Option<usize>, board: Option<usize>) -> usize {
+    let chosen = if clip.kind == "board" { board } else { sheet };
+    chosen.or_else(|| clip.source.and_then(|id| if clip.kind == "board" { s.project.boards.iter().position(|b| b.id == id) } else { s.project.sheets.iter().position(|x| x.id == id) })).unwrap_or(0)
+}
+
 /// A paste command's reply, with `insert`'s warning when there is one.
 pub(super) fn pasted(mut reply: Value, warning: Option<&str>) -> Value {
     if let Some(w) = warning {
@@ -292,7 +307,7 @@ cmd!(EDIT_PASTE, "edit.paste", "Paste", "Paste a clipboard from edit.copy so its
         // `edit.copy`'s whole reply is accepted as well as its `clipboard` field.
         let raw = a.clipboard.get("clipboard").cloned().unwrap_or(a.clipboard);
         let clip: Clip = params("edit.paste", raw)?;
-        let target = if clip.kind == "board" { a.board } else { a.sheet }.unwrap_or(0);
+        let target = place_on(s, &clip, a.sheet, a.board);
         let delta = shift(a.at.pt(), clip.at)?;
         let before = s.project.clone();
         let (new, warning) = insert(s, clip, delta, target)?;
@@ -505,7 +520,7 @@ cmd!(EDIT_SPACING, "edit.spacing", "Set Spacing", "Change the gaps between `item
         Ok(json!({"moved": n, "step": step * sign}))
     });
 
-cmd!(EDIT_MIRROR, "edit.mirror", "Mirror", "Flip `items` (or the selection) about `about`, or in place, about the middle of the selection. `axis` \"x\" swaps left and right, \"y\" swaps top and bottom. Schematic parts also flip their symbol, and sheet symbols and harness connectors take their entries to the matching edges. A placed board part cannot be mirrored (the command changes nothing): flip it to the other side with pcb.flip or rotate it.", edits: true,
+cmd!(EDIT_MIRROR, "edit.mirror", "Mirror", "Flip `items` (or the selection) about `about`, or in place, about the middle of the selection. `axis` \"x\" swaps left and right, \"y\" swaps top and bottom. Schematic parts also flip their symbol and take their texts, kept readable, to their mirror image, and sheet symbols and harness connectors take their entries to the matching edges. A placed board part cannot be mirrored (the command changes nothing): flip it to the other side with pcb.flip or rotate it.", edits: true,
     example: json!({"axis": "x"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -681,6 +696,44 @@ mod tests {
         assert!(s.run("edit.paste", json!({"clipboard": {"kind": "nope", "at": [0, 0]}, "at": [0, 0]})).is_err());
         s.undo();
         assert_eq!(s.project.sheets[0].items.len(), before);
+    }
+
+    #[test]
+    fn paste_goes_back_to_the_sheet_or_board_it_copied_from() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "B"})).unwrap();
+        let id = s.run("sch.place.net_label", json!({"sheet": 1, "at": ["1000mil", "1000mil"], "text": "A"})).unwrap()["id"].as_u64().unwrap();
+        let clip = s.run("edit.copy", json!({"items": [{"in": "sheet", "sheet": 1, "id": id}]})).unwrap()["clipboard"].clone();
+        s.run("edit.paste", json!({"clipboard": clip, "at": ["2000mil", "2000mil"]})).unwrap();
+        assert_eq!((s.project.sheets[0].items.len(), s.project.sheets[1].items.len()), (0, 2));
+        assert_eq!(s.selection, vec![Sel::Sheet { sheet: 1, id: s.project.sheets[1].items[1].id.0 }]);
+        s.run("edit.paste", json!({"clipboard": clip, "at": ["3000mil", "3000mil"], "sheet": 0})).unwrap();
+        assert_eq!((s.project.sheets[0].items.len(), s.project.sheets[1].items.len()), (1, 2), "an explicit sheet still wins");
+
+        s.run("pcb.board.add", json!({"name": "One"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "Two"})).unwrap();
+        let via = s.run("pcb.place.via", json!({"board": 1, "at": ["10mm", "10mm"], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap()["id"].as_u64().unwrap();
+        let clip = s.run("edit.copy", json!({"items": [{"in": "board", "board": 1, "id": via}]})).unwrap()["clipboard"].clone();
+        s.run("edit.paste", json!({"clipboard": clip, "at": ["20mm", "20mm"]})).unwrap();
+        assert_eq!((s.project.boards[0].items.len(), s.project.boards[1].items.len()), (0, 2));
+        s.run("edit.paste_array", json!({"clipboard": clip, "at": ["30mm", "30mm"], "count": 1})).unwrap();
+        s.run("edit.paste_special", json!({"clipboard": clip, "at": ["40mm", "40mm"]})).unwrap();
+        assert_eq!((s.project.boards[0].items.len(), s.project.boards[1].items.len()), (0, 4), "Paste Array and Paste Special use the same sheet or board");
+    }
+
+    #[test]
+    fn paste_goes_back_to_its_sheet_after_another_is_removed() {
+        let mut s = crate::session();
+        for name in ["A", "B", "C"] {
+            s.run("sch.sheet.add", json!({"name": name})).unwrap();
+        }
+        let id = s.run("sch.place.net_label", json!({"sheet": 1, "at": ["1000mil", "1000mil"], "text": "B"})).unwrap()["id"].as_u64().unwrap();
+        let clip = s.run("edit.copy", json!({"items": [{"in": "sheet", "sheet": 1, "id": id}]})).unwrap()["clipboard"].clone();
+        s.run("sch.sheet.remove", json!({"sheet": 0})).unwrap();
+        s.run("edit.paste", json!({"clipboard": clip, "at": ["2000mil", "2000mil"]})).unwrap();
+        assert_eq!(s.project.sheets.iter().map(|x| x.items.len()).collect::<Vec<_>>(), [2, 0], "B got the copy, C did not");
+        assert_eq!(s.selection, vec![Sel::Sheet { sheet: 0, id: s.project.sheets[0].items[1].id.0 }]);
     }
 
     #[test]
@@ -911,6 +964,43 @@ mod tests {
             assert!(e.contains("R1 is a placed part and cannot be mirrored"), "{e}");
             assert_eq!(s.project.boards[0].items[0].kind, before.items[0].kind, "{axis}: the track stayed");
             assert_eq!(s.project.boards[0].components[0].placement, before.components[0].placement);
+        }
+    }
+
+    #[test]
+    fn mirroring_a_part_flips_its_text_boxes_with_it() {
+        let make = || {
+            let mut s = crate::session();
+            s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+            let id = s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1", "value": "10k"})).unwrap()["id"].as_u64().unwrap();
+            s.run("sch.component.set_param", json!({"designator": "R1", "name": "Tolerance", "value": "1%", "visible": true})).unwrap();
+            s.run("sch.label.set", json!({"designator": "R1", "which": "comment", "at": ["1200mil", "1100mil"]})).unwrap();
+            (s, id)
+        };
+        let boxes = |s: &Session| -> Vec<Rect> {
+            let sheet = &s.project.sheets[0];
+            let c = sheet.items.iter().find_map(|i| if let sch::Kind::Component(c) = &i.kind { Some(c) } else { None }).unwrap();
+            let (d, k) = sch::component_labels_in(sheet, c);
+            let mut all = vec![d];
+            all.extend(k);
+            all.extend(coppercraft_model::params::component_params(c).into_iter().map(|x| x.1));
+            all.into_iter().filter(|l| !l.text.is_empty()).map(|l| sch::label_rect(&l)).collect()
+        };
+        const X0: i64 = 25_400_000;
+        for (turn, axis) in [(0.0, "x"), (0.0, "y"), (90.0, "x"), (90.0, "y")] {
+            let (mut s, id) = make();
+            let item = json!([{"in": "sheet", "sheet": 0, "id": id}]);
+            if turn != 0.0 {
+                s.run("edit.rotate", json!({"items": item, "angle": turn, "about": ["1000mil", "1000mil"]})).unwrap();
+            }
+            let before = boxes(&s);
+            s.run("edit.mirror", json!({"items": item, "axis": axis, "about": ["1000mil", "1000mil"]})).unwrap();
+            let after = boxes(&s);
+            assert_eq!(after.len(), before.len(), "{axis} at {turn}");
+            for (a, b) in before.iter().zip(&after) {
+                let want = if axis == "x" { Rect::new(pt(2 * X0 - a.max.x, a.min.y), pt(2 * X0 - a.min.x, a.max.y)) } else { Rect::new(pt(a.min.x, 2 * X0 - a.max.y), pt(a.max.x, 2 * X0 - a.min.y)) };
+                assert_eq!(*b, want, "{axis} at {turn}: text box {a:?} became {b:?}");
+            }
         }
     }
 

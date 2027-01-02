@@ -181,8 +181,13 @@ impl Frame {
         let (s, c) = self.pl.rotation.to_radians().sin_cos();
         Vec3::new(vx * c - vy * s, vx * s + vy * c, if self.bottom { -v.z } else { v.z })
     }
-    /// Whether mapping flips handedness (bottom side): triangles turn over.
+    /// Whether mapping flips handedness: the bottom side mirrors in the plane and in z, which
+    /// together is a rotation, so triangles keep their winding.
     pub fn flips(&self) -> bool {
+        self.pl.mirror != self.bottom
+    }
+    /// Whether the part is on the bottom side.
+    pub fn is_bottom(&self) -> bool {
         self.bottom
     }
 }

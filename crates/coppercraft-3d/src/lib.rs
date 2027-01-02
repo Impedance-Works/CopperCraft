@@ -323,7 +323,7 @@ fn part_entries(b: &pcb::Board, t: f64, models: &dyn Models, cache: &mut BodyCac
                 }
             }
             let stand = if unread > 0 { Stand::Missing } else { Stand::No };
-            let info = |source, height| BodyInfo { designator: c.designator.clone(), source, height, bottom: frame.flips(), unread };
+            let info = |source, height| BodyInfo { designator: c.designator.clone(), source, height, bottom: frame.is_bottom(), unread };
             if pending {
                 return ((**c).clone(), t, info(Source::Loading, 0.0), vec![], Stand::Loading);
             }
