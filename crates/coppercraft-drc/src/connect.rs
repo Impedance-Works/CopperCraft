@@ -280,11 +280,18 @@ impl Ctx<'_> {
                     continue;
                 }
                 // Such a rule is KiCad's: it leaves a pad the pour does not reach to the check for
-                // unrouted nets, and counts the net's tracks and vias on the pad as spokes.
+                // unrouted nets, and counts the net's tracks and vias on the pad as spokes, once
+                // each (an arc is many chords under one owner).
                 let routed = |q: &&Obj| q.layer == pos && q.net == o.net && q.owner != o.owner && matches!(self.infos[q.info].kind, ObjectKind::Track | ObjectKind::Arc | ObjectKind::Via)
                     && q.geo.bbox.intersects(&o.geo.bbox) && distance(&q.geo, &o.geo).0 <= 0.0;
-                if least.is_some() && (good == 0 || good + self.objs.iter().filter(routed).count() >= asked) {
-                    continue;
+                if least.is_some() {
+                    if good == 0 {
+                        continue;
+                    }
+                    let routed: HashSet<usize> = self.objs.iter().filter(routed).map(|q| q.owner).collect();
+                    if good + routed.len() >= asked {
+                        continue;
+                    }
                 }
                 let total = good + if least.is_none() { self.connecting_entries(o, pos, conductor_width, start + air_gap) } else { 0 };
                 if total >= asked || plane && 2 * total >= asked {
@@ -458,6 +465,28 @@ mod tests {
         assert!(connects(&b).is_empty(), "{:?}", connects(&b));
         b.rules[0].remove("MINIMUMENTRIES");
         assert!(connects(&b)[0].message.contains("with 0 thermal"), "{:?}", connects(&b));
+    }
+
+    /// An arc touching the pad is one entry, not one for each of its chords.
+    #[test]
+    fn a_rule_with_min_entries_counts_an_arc_once_not_its_chords() {
+        let mut b = board();
+        let mut r = Rule::new(RuleKind::PolygonConnect, "Kept", 1);
+        r.set("RELIEFENTRIES", "4");
+        r.set("RELIEFCONDUCTORWIDTH", "0.254mm");
+        r.set("AIRGAPWIDTH", "0.254mm");
+        r.set("MINIMUMENTRIES", "4");
+        b.rules.push(r);
+        let track = |id, net, a: (f64, f64), z: (f64, f64)| Item { id: Id(id), origin: None, net: Some(NetId(net)), kind: pcb::Kind::Track { layer: Layer::Copper(0), a: pt(mm(a.0), mm(a.1)), b: pt(mm(z.0), mm(z.1)), width: mm(0.25) } };
+        b.items.push(track(3, 1, (7.0, 10.8), (13.0, 10.8)).into());
+        b.items.push(track(4, 1, (7.0, 9.2), (13.0, 9.2)).into());
+        b.items.push(track(5, 1, (9.2, 9.2), (9.2, 10.8)).into());
+        let arc = coppercraft_geom::Arc { centre: pt(mm(10.0), mm(10.0)), radius: mm(0.6), start: 0.0, sweep: 360.0 };
+        b.items.push(Item { id: Id(6), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Arc { layer: Layer::Copper(0), arc, width: mm(0.25) } }.into());
+        coppercraft_pour::repour_all(&mut b).unwrap();
+        let v = connects(&b);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].message.contains("with 1 thermal"), "{v:?}");
     }
 
     fn wire(id: u64, net: u32, a: (f64, f64), z: (f64, f64), width: f64) -> Item {
