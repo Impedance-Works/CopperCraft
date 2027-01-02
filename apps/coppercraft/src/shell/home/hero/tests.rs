@@ -43,12 +43,15 @@ fn click(ctx: &egui::Context, shell: &mut Shell, time: f64, pos: Pos2) -> Option
     frame(ctx, shell, time + 0.04, vec![press(false)]).0
 }
 
-/// Draw until every picture asked for is here.
+/// Draw until every picture asked for is here, and no thread still asks for a frame.
 fn settle(ctx: &egui::Context, shell: &mut Shell, time: f64) {
     let start = Instant::now();
     loop {
         frame(ctx, shell, time, vec![]);
         if !shell.home.loading() {
+            if let Some(reading) = shell.home.hero.stages.thread.take() {
+                reading.join().unwrap();
+            }
             return;
         }
         assert!(start.elapsed().as_secs() < 90, "Home never settles");

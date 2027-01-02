@@ -155,7 +155,10 @@ impl Shell {
                         let (shown, moving) = glide::view(&mut self.glide, board, time, &self.pn);
                         let key = board_key(glide::mark(self.flats.mark(self.session.edits), &moving), bi, board, self.drag_view.as_ref().map(|v| v.0), &self.pn.show);
                         let timed = stages::time("view");
-                        let ready = self.board_open.ready(&mut self.board_cache, self.pn.show.rats.then_some(&mut self.rats), ui.ctx(), key, board, &shown);
+                        // The layers it will hide, so that the ratsnest is worked out for those.
+                        let current = (self.layer_views.board == Some(board.id.0)).then_some(&self.layers[..]);
+                        let off = super::pickable::undrawn_at_open(&self.layer_views, current, board, self.layers.get(self.active_layer), &self.pn.show);
+                        let ready = self.board_open.ready(&mut self.board_cache, self.pn.show.rats.then_some((&mut self.rats, &off[..])), ui.ctx(), key, board, &shown);
                         drop(timed);
                         if ready.is_none() {
                             return board_open::notice(ui, rect, &board.name);
@@ -186,6 +189,7 @@ impl Shell {
                         }
                         if self.pn.show.rats {
                             let _t = stages::time("ratsnest");
+                            self.rats.hide(&super::pickable::undrawn(&self.layers, self.active_layer, &self.pn.show));
                             viewcmds::draw_rats(&p, &xf, board, checks::rats(&mut self.rats, board, self.drag_view.as_ref().and(self.session.project.boards.get(bi)).map(|b| &**b)));
                         }
                         if let Some((_, marks)) = self.drc.as_ref().filter(|d| d.0 == bi) {

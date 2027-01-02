@@ -197,7 +197,7 @@ pub fn all() -> Vec<Part> {
     v.push(device("1N4148W", "", "D", "Switching diode 100 V 150 mA, SOD-123: 1 cathode, 2 anode", diode_symbol(false), pk::sod123()));
     let mut ss34 = device("SS34", "Vishay", "D", "Schottky diode 40 V 3 A, SMC (DO-214AB): 1 cathode, 2 anode", diode_symbol(true), pk::smc());
     ss34.datasheet_rev = "Vishay 88751, revision 23-Apr-2020 (SS32 to SS36, SMC only)".into();
-    ss34.checked_against = "Package and polarity follow Vishay 88751 (SMC DO-214AB, band = cathode). Pads are the library SMC land (2.5 x 3.3 mm at +/-3.4 mm), which sits inside the datasheet mounting pad layout limits (pad width at least 3.20, gap at most 4.69 mm). SMA parts (SK34A, SS34A) are different MPNs.".into();
+    ss34.checked_against = "Package and polarity follow Vishay 88751 (SMC DO-214AB, band = cathode). Pads are the library SMC land (2.25 x 3.79 mm at +/-3.25 mm, onsemi 98AON97675F issue B), which sits inside the datasheet mounting pad layout limits (pad width at least 3.20, length at least 1.52, gap at most 4.69 mm). SMA parts (SK34A, SS34A) are different MPNs.".into();
     v.push(ss34);
     v.push(device("B5819W", "", "D", "Schottky diode 40 V 1 A, SOD-123: 1 cathode, 2 anode", diode_symbol(true), pk::sod123()));
     v.push(device(
@@ -213,7 +213,7 @@ pub fn all() -> Vec<Part> {
         "WCH (Jiangsu Qinheng)",
         "U",
         "USB to serial UART bridge, SOIC-16",
-        table("5 UD+ b L\n6 UD- b L\n7 XI c L\n8 XO c L\n15 R232 i L\n2 TXD o R\n3 RXD i R\n9 ~CTS i R\n10 ~DSR i R\n11 ~RI i R\n12 ~DCD i R\n13 ~DTR o R\n14 ~RTS o R\n16 VCC p T\n4 V3 p T\n1 GND p B"),
+        table("5 UD+ b L\n6 UD- b L\n7 NC c L\n8 ~OUT o L\n15 R232 i L\n2 TXD o R\n3 RXD i R\n9 ~CTS i R\n10 ~DSR i R\n11 ~RI i R\n12 ~DCD i R\n13 ~DTR o R\n14 ~RTS o R\n16 VCC p T\n4 V3 p T\n1 GND p B"),
         super::generate::soic(16, 1.27),
     ));
     v.push(device(

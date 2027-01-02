@@ -215,7 +215,8 @@ impl Shell {
     pub(super) fn board_under(&self, raw: Point, tol: Coord, f: u16) -> Vec<view::Under> {
         let Some((index, b)) = self.board_index().and_then(|i| Some((i, self.session.project.boards.get(i)?))).filter(|_| !self.plan_on()) else { return vec![] };
         let cache = self.pick_cache(index, b);
-        view::under(b, raw, tol, &view::Look { cache: &cache, active: self.layers.get(self.active_layer).map(|l| l.id), shown: &|l| self.can_pick(l), single: self.pn.show.single, on: &|k| lets(f, k) })
+        let looks = super::panels::layer_looks(&self.layers, self.active_layer, &self.pn.show);
+        view::under(b, raw, tol, &view::Look { cache: &cache, active: self.layers.get(self.active_layer).map(|l| l.id), shown: &|l| self.can_pick(l), single: self.pn.show.single, looks: &looks, drawn: &|k| self.pn.show.kinds[view::object_kind(k)], on: &|k| lets(f, k) })
     }
 
     /// What picking keeps about board `index`, up to date.
@@ -284,7 +285,7 @@ mod tests {
         let vias = 1 << 6;
         let mut cache = view::BoardPickCache::default();
         cache.update(0, 0, &b);
-        let pick = |f: u16| view::under(&b, pt(1_000_000, 2_000_000), 10_000, &view::Look { cache: &cache, active: None, shown: &|_| true, single: false, on: &|k| lets(f, k) }).first().map(|u| u.id);
+        let pick = |f: u16| view::under(&b, pt(1_000_000, 2_000_000), 10_000, &view::Look { cache: &cache, active: None, shown: &|_| true, single: false, looks: &[], drawn: &|_| true, on: &|k| lets(f, k) }).first().map(|u| u.id);
         assert_eq!(pick(ALL), Some(1));
         assert_eq!(pick(ALL & !vias), None);
     }

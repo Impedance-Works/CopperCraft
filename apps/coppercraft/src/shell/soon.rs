@@ -104,6 +104,7 @@ pub const BUILT: &[&str] = &[
     "sch.place.manual_junction",
     "sch.place.signal_harness",
     "sch.place.harness_connector",
+    "sch.place.signal_harness.predefined_harness_connector",
     "sch.place.harness_entry",
     "sch.place.directives.no_erc",
     "sch.place.directives.specific_no_erc",
