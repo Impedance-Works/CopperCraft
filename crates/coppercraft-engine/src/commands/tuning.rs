@@ -375,7 +375,10 @@ fn restyle(s: &mut Session, board: usize, t: &Tuning, settings: TuningSettings, 
             // How far this style gets when it takes what fits. The command fails either way, so
             // nothing of this drawing is kept.
             to.clip = false;
+            let picked = s.selection.clone();
             let fits = draw(s, board, t.id, &Redraw { settings: to, run, side, reach: false, hold: false, length: None });
+            // The trial took from the selection what it does not draw, and the rollback leaves that.
+            s.selection = picked;
             let long = longest(board_ref(s, board)?, t);
             if fits.is_err() || long + near >= was {
                 return Err(e);

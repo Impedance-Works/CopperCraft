@@ -1,7 +1,7 @@
 //! Another style for a placed pattern: sizes that suit it, the same side and net length.
 
 use super::tuning_patterns::{board, faults, joined, line, pad, session};
-use coppercraft_engine::Session;
+use coppercraft_engine::{Sel, Session};
 use coppercraft_model::Id;
 use coppercraft_model::pcb::Kind;
 use serde_json::json;
@@ -58,7 +58,11 @@ fn a_style_with_no_room_keeps_the_old_bumps_and_says_how_much_is_missing() {
     let y = if up { 1.2 } else { -1.2 };
     line(&mut s, "B", (0.5, y), (59.5, y));
     let copper = board(&s).items.clone();
+    let b = board(&s);
+    s.selection = b.tuning(Id(id)).unwrap().lanes[0].members.iter().map(|m| Sel::Board { board: 0, id: m.0 }).collect();
+    let picked = s.selection.clone();
     let e = s.run("pcb.tuning.set", json!({"id": id, "style": "trombone"})).unwrap_err().to_string();
+    assert_eq!(s.selection, picked, "the pattern stays picked");
     assert!(e.contains("No room for a trombone that reaches 64 mm. The longest that fits is ") && e.ends_with(" mm short. Nothing was changed."), "{e}");
     assert_eq!(board(&s).items, copper);
 }
