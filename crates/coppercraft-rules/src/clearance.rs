@@ -1,5 +1,5 @@
-//! The gap the Clearance rules ask between two objects, on different nets or on one. DRC, the
-//! router and pours all take it from here, so copper one of them places is copper the others accept.
+//! The gap the Clearance rules ask between two objects of different nets. DRC, the router and
+//! pours all take it from here, so copper one of them places is copper the others accept.
 
 use crate::kind::RuleKind;
 use crate::query::{ObjectInfo, ObjectKind};
@@ -78,13 +78,13 @@ fn type_name(o: &dyn ObjectInfo) -> &'static str {
     }
 }
 
-/// The enabled Clearance rules, best priority first.
+/// The enabled Clearance rules that can hold between different nets, best priority first.
 #[derive(Debug, Clone)]
 pub struct Clearances<'a>(Vec<&'a Rule>);
 
 impl<'a> Clearances<'a> {
     pub fn of(rules: &'a [Rule]) -> Clearances<'a> {
-        Clearances(of_kind(rules, &RuleKind::Clearance))
+        Clearances(of_kind(rules, &RuleKind::Clearance).into_iter().filter(|r| r.between() != Between::SameNet).collect())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -111,21 +111,11 @@ impl<'a> Clearances<'a> {
         (first.between() == Between::Nets && s1.is_all() && s2.is_all() && first.gaps().types.iter().all(|t| (t.0 == "hole" || t.1 == "hole") && t.2 == 0)).then_some(first.gaps().gap)?
     }
 
-    fn find(&self, a: &dyn ObjectInfo, b: &dyn ObjectInfo, ok: impl Fn(&Rule) -> bool) -> Option<(&'a Rule, i64)> {
-        let rule = self.0.iter().copied().find(|r| ok(r) && holds(r, a, b) && r.applies(a, Some(b)))?;
-        Some((rule, gap(rule, a, b)?))
-    }
-
     /// The rule Altium applies between `a` and `b`, the best priority one whose scopes match
     /// either way round, with the gap it asks for objects of their types.
     pub fn between(&self, a: &dyn ObjectInfo, b: &dyn ObjectInfo) -> Option<(&'a Rule, i64)> {
-        self.find(a, b, |_| true)
-    }
-
-    /// [`between`](Self::between) for two objects on one net, which only rules for one net or
-    /// any net hold between.
-    pub fn between_same_net(&self, a: &dyn ObjectInfo, b: &dyn ObjectInfo) -> Option<(&'a Rule, i64)> {
-        self.find(a, b, |r| r.between() == Between::SameNet || (r.between() == Between::Nets && any_net(r)))
+        let rule = self.0.iter().copied().find(|r| holds(r, a, b) && r.applies(a, Some(b)))?;
+        Some((rule, gap(rule, a, b)?))
     }
 
     /// The gap to leave between `a` and `b`: that of [`Clearances::between`], or more when a rule
@@ -155,18 +145,9 @@ impl<'a> Clearances<'a> {
     }
 }
 
-fn any_net(rule: &Rule) -> bool {
-    rule.get("NETSCOPE").is_some_and(|s| s.trim().eq_ignore_ascii_case("AnyNet"))
-}
-
-/// Whether the rule holds between the nets of `a` and `b`.
+/// Whether the rule is between the nets of `a` and `b`, which are not the same one.
 fn holds(rule: &Rule, a: &dyn ObjectInfo, b: &dyn ObjectInfo) -> bool {
-    let same = a.net().is_some() && a.net() == b.net();
-    match rule.between() {
-        Between::SameNet => same,
-        Between::Pair => !same && a.diff_pair().is_some() && a.diff_pair() == b.diff_pair(),
-        Between::Nets => true,
-    }
+    rule.between() != Between::Pair || a.diff_pair().is_some() && a.diff_pair() == b.diff_pair()
 }
 
 /// The gap `rule` asks between `a` and `b`. Two pads of one part need none when the rule says to
@@ -221,12 +202,9 @@ mod tests {
         let (p, n, other) = (Obj(ObjectKind::Track, "D_P", Some("D")), Obj(ObjectKind::Track, "D_N", Some("D")), Obj(ObjectKind::Track, "X", None));
         assert_eq!(all.between(&p, &n).map(|r| r.1), Some(101_600));
         assert_eq!(all.between(&p, &other).map(|r| r.1), Some(152_400));
-        assert_eq!(all.between(&other, &other).map(|r| r.1), Some(228_600));
-        assert_eq!(all.between_same_net(&other, &other).map(|r| r.1), Some(228_600));
-        assert_eq!(all.between_same_net(&p, &n), None);
-        assert_eq!((all.uniform(), all.reach()), (None, 228_600));
+        assert_eq!(all.between(&other, &other).map(|r| r.1), Some(152_400));
+        assert_eq!((all.uniform(), all.reach()), (None, 152_400));
         assert_eq!(Clearances::of(&rules[2..]).uniform(), Some(152_400));
-        assert_eq!(Clearances::of(&rules[2..]).between_same_net(&other, &other), None);
     }
 
     #[test]

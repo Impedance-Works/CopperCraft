@@ -49,28 +49,6 @@ fn same_net_touching_is_fine() {
 }
 
 #[test]
-fn a_clearance_rule_for_one_net_checks_same_net_copper() {
-    for scope in ["SameNet", "SameNetOnly", "AnyNet"] {
-        let mut r = Rule::new(RuleKind::Clearance, scope, 1);
-        r.set("NETSCOPE", scope);
-        r.set("GAP", "0.5mm");
-        let mut b = board();
-        b.rules = vec![r];
-        b.items = vec![track(1, n(0), (0.0, 0.0), (5.0, 0.0), 0.2), track(2, n(0), (0.0, 0.3), (5.0, 0.3), 0.2)].into_iter().map(Into::into).collect();
-        let v: Vec<_> = check(&b).into_iter().filter(|v| v.kind == Kind::Clearance).collect();
-        assert_eq!(v.len(), 1, "{scope}: {:?}", check(&b));
-        assert!(v[0].message.starts_with(&format!("Clearance ({scope}) 0.5mm: ")), "{}", v[0].message);
-    }
-    let mut r = Rule::new(RuleKind::Clearance, "SameNet", 1);
-    r.set("NETSCOPE", "SameNet");
-    r.set("GAP", "0.5mm");
-    let mut b = board();
-    b.rules = vec![r];
-    b.items = vec![track(1, n(0), (0.0, 0.0), (5.0, 0.0), 0.2), track(2, n(1), (0.0, 0.3), (5.0, 0.3), 0.2)].into_iter().map(Into::into).collect();
-    assert!(check(&b).iter().all(|v| v.kind != Kind::Clearance), "{:?}", check(&b));
-}
-
-#[test]
 fn narrow_track() {
     let mut b = board();
     b.items = vec![track(1, n(0), (0.0, 0.0), (5.0, 0.0), 0.1)].into_iter().map(Into::into).collect();
