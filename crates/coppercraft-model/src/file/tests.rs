@@ -1479,6 +1479,20 @@ fn a_tuning_pattern_is_one_line_and_saves_the_same_twice() {
 }
 
 #[test]
+fn a_reopened_lone_board_does_not_reuse_ids_of_its_other_objects() {
+    let mut b = pcb::Board { id: Id(1), name: "B".into(), ..Default::default() };
+    b.stripped.push(pcb::Stripped { id: Id(20), pad: None, layers: vec![pcb::Layer::Copper(1)] });
+    b.keepout_kinds.push(pcb::KeepOutKinds { id: Id(30), kinds: vec![pcb::KeptOut::Via], owner: pcb::KeepOutOwner::Board });
+    b.own_settings.push(pcb::OwnSettings { id: Id(40) });
+    b.options = Some(pcb::BoardOptions { splits: vec![pcb::SplitLine { id: Id(50), a: pt(0, 0), b: pt(1, 1) }], ..Default::default() });
+    let mut p = Project::new("P");
+    p.boards.push(b.into());
+    let dir = scratch("lone-ids");
+    let file = save(&p, &dir.join("b.ccpcb")).unwrap();
+    assert_eq!(open(&file).unwrap().next_id, 51);
+}
+
+#[test]
 fn a_pattern_that_lost_copper_in_a_merge_opens_as_tracks() {
     let text = write_board(&tuned_board()).unwrap();
     let less: String = text.lines().filter(|l| !l.starts_with(r#"{"item":{"id":2,"#)).map(|l| format!("{l}\n")).collect();
