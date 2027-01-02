@@ -177,6 +177,8 @@ pub(super) struct W {
     pub(super) ends: Ends,
     /// A library, whose pins have no ids.
     pub(super) library: bool,
+    /// Whether the sheet came from Altium or KiCad, whose rule for hidden pins it keeps.
+    pub(super) imported: bool,
 }
 
 impl W {
@@ -456,7 +458,7 @@ fn io_type(io: PortIo) -> i64 {
 }
 
 pub(super) fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, renamed: &BTreeMap<String, String>, links: &mut Links, report: &mut Report) -> coppercraft_altium::Result<Vec<u8>> {
-    let mut w = W { recs: vec![], fonts: vec![], ids: std::mem::take(&mut links.ids), skipped: BTreeMap::new(), links: std::mem::take(links), pictures: vec![], named: BTreeMap::new(), ends: Ends::new(sheet), library: false };
+    let mut w = W { recs: vec![], fonts: vec![], ids: std::mem::take(&mut links.ids), skipped: BTreeMap::new(), links: std::mem::take(links), pictures: vec![], named: BTreeMap::new(), ends: Ends::new(sheet), library: false, imported: sheet.is_imported() };
     w.ids.extend(links::native_ids(sheet));
     // Font 1 is the system font, which pins and everything without a font of its own use.
     w.font_in(sheet.system_font.height(), &sheet.system_font.face, false);

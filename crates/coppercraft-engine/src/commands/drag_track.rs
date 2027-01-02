@@ -411,7 +411,7 @@ enum Stop {
 
 /// What tells of `it` being in the way (None: the board edge).
 fn in_the_way(b: &pcb::Board, it: Option<&coppercraft_route::ItemRef>) -> String {
-    let what = it.map_or_else(|| "the board edge or a keepout".into(), |r| super::pcb_route::name_of(b, r));
+    let what = it.map_or_else(|| "the board edge or a keepout".into(), |r| super::pcb_route::message_name_of(b, r));
     format!("{what} is in the way, and any farther would be too close to it: move it first, or drag the other way")
 }
 

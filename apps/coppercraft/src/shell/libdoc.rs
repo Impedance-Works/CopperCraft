@@ -11,7 +11,7 @@
 use super::dialog::{Part, Popup, Size, button, main_button};
 use super::footprint_tools::save::Then;
 use super::{DocKind, Fit, Shell, prop_rows as rows, tools::Tool};
-use coppercraft_engine::commands::{footprint, libupdate::{part_to_edit, saved_users}, part_fp};
+use coppercraft_engine::commands::{footprint, libupdate::{part_to_edit, placed_symbols, saved_users}, part_fp};
 use coppercraft_model::geom::{Coord, Point, pt};
 use egui::{RichText, Ui, vec2};
 use solidcraft_theme::Tokens;
@@ -25,21 +25,35 @@ struct Prompt {
     footprint: String,
     /// The board parts to update (board, designator).
     placed: Vec<(usize, String)>,
+    /// The schematic components placed from a saved part.
+    symbols: Vec<String>,
     /// Parts with a footprint of that name that come from another library part, so stay as they are.
     others: Vec<String>,
 }
 
 impl Prompt {
-    /// What was saved, as in "the saved footprint of X".
+    /// What was saved, as in "the saved part X".
     fn saved(&self) -> String {
-        self.part.as_ref().map_or_else(|| format!("footprint {}", self.footprint), |p| format!("footprint of {p}"))
+        self.part.as_ref().map_or_else(|| format!("footprint {}", self.footprint), |p| format!("part {p}"))
+    }
+
+    /// The components a save offers to update, once each.
+    fn names(&self) -> Vec<&str> {
+        let mut v: Vec<&str> = self.placed.iter().map(|p| p.1.as_str()).chain(self.symbols.iter().map(String::as_str)).collect();
+        v.sort();
+        v.dedup();
+        v
     }
 
     /// Whether that is all of them.
     fn scope(&self) -> String {
+        let base = match &self.part {
+            Some(p) if !self.symbols.is_empty() => format!("every placed copy of {p}"),
+            _ => format!("every part on the board with footprint {}", self.footprint),
+        };
         match self.others.is_empty() {
-            true => format!("every part on the board with footprint {}", self.footprint),
-            false => format!("{} come from another library part and stay as they are", self.others.join(", ")),
+            true => base,
+            false => format!("{base}; {} come from another library part and stay as they are", self.others.join(", ")),
         }
     }
 }
@@ -74,6 +88,10 @@ pub(super) struct State {
     focus: bool,
     /// What to do after the save that waits for the shared-footprint question.
     pending: Option<Pending>,
+    /// A footprint tab is in front, so the current layer is the footprint's.
+    on_footprint: bool,
+    /// The current layer of the side not in front: the boards', or the footprints'.
+    other_layer: Option<coppercraft_model::pcb::Layer>,
 }
 
 fn mm(c: Coord) -> String {
@@ -92,11 +110,12 @@ impl Shell {
         self.rebuild_docs();
         let Some(i) = self.session.editing.iter().position(|p| p.id.eq_ignore_ascii_case(id)) else { return };
         let Some(d) = self.docs.iter().position(|d| d.page.part() == Some(i) && d.kind == kind) else { return };
-        if self.notice.starts_with(EDIT_FOOTPRINT) {
-            self.notice.clear();
-        }
+        self.action_succeeded_for(EDIT_FOOTPRINT);
         self.active = d;
         self.home.active = false;
+        if kind == DocKind::Pcb {
+            self.fp_default_layer();
+        }
         self.tool = Tool::Select;
         self.pn.pe = Default::default();
         self.docs[d].fit = Some(Fit::Objects);
@@ -116,7 +135,9 @@ impl Shell {
             v.and_then(|v| v["part"].as_str().map(str::to_string))
         };
         if let Some(open) = open {
-            self.closed_part_tabs.retain(|(hidden, k)| *hidden != open || *k != kind);
+            if let Some(key) = self.session.editing.iter().find(|p| p.id == open).map(|p| p.key()) {
+                self.closed_part_tabs.retain(|(hidden, k)| *hidden != key || *k != kind);
+            }
             self.lib_show(&open, kind);
         }
     }
@@ -144,24 +165,79 @@ impl Shell {
         }
     }
 
-    /// Edit Footprint on a board component (the canvas menu's, else the one selected).
-    fn lib_edit_component(&mut self) {
-        let picked = match self.ld.menu.take() {
-            Some(BoardMenu::Component(board, d)) => Some((board, d)),
-            _ => None,
-        }.or_else(|| {
-            self.session.selection.iter().find_map(|s| match *s {
-                coppercraft_engine::Sel::Board { board, id } => self.session.project.boards.get(board)?.components.iter().find(|c| c.id.0 == id).map(|c| (board, c.designator.clone())),
-                _ => None,
-            })
-        });
-        let Some((board, d)) = picked else {
-            self.notice = format!("{EDIT_FOOTPRINT}: select a component on the board first (or right-click it)");
-            self.messages.push(self.notice.clone());
+    /// The board parts selected, by (board, designator): a pad or text of a part counts as its part.
+    fn selected_parts(&self) -> Vec<(usize, String)> {
+        let mut seen: Vec<(usize, u64)> = vec![];
+        let mut out = vec![];
+        for s in &self.session.selection {
+            let (board, id) = match *s {
+                coppercraft_engine::Sel::Board { board, id } | coppercraft_engine::Sel::Part { board, id, .. } => (board, id),
+                _ => continue,
+            };
+            if seen.contains(&(board, id)) {
+                continue;
+            }
+            if let Some(c) = self.session.project.boards.get(board).and_then(|b| b.components.iter().find(|c| c.id.0 == id)) {
+                seen.push((board, id));
+                out.push((board, c.designator.clone()));
+            }
+        }
+        out
+    }
+
+    /// Boards and footprints each keep their own current layer: swap them when the tab in front
+    /// goes from one to the other. A first footprint starts on the top silkscreen, where its outline is drawn.
+    pub(super) fn fp_own_layer(&mut self) {
+        let here = self.in_part_tab() && self.kind() == DocKind::Pcb;
+        if here == self.ld.on_footprint {
+            return;
+        }
+        self.ld.on_footprint = here;
+        let now = self.layers.get(self.active_layer).map(|l| l.id);
+        let back = std::mem::replace(&mut self.ld.other_layer, now).or(here.then_some(coppercraft_model::pcb::Layer::TopOverlay));
+        if let Some(i) = back.and_then(|id| self.layers.iter().position(|l| l.id == id)) {
+            self.active_layer = i;
+        }
+    }
+
+    /// Edit Footprint on a board component: the one a right-click menu came from, or the whole
+    /// selection when that one is in it, or there was no right-click.
+    fn lib_edit_component(&mut self, from_menu: Option<(usize, String)>) {
+        let mut selected = self.selected_parts();
+        if let Some(from) = from_menu.filter(|from| !selected.contains(from)) {
+            selected = vec![from];
+        }
+        let parts: Vec<(usize, String, String)> = selected.iter().filter_map(|(board, d)| {
+            let c = self.session.project.boards.get(*board)?.components.iter().find(|c| c.designator == *d)?;
+            Some((*board, d.clone(), c.footprint.name.clone()))
+        }).collect();
+        let same_footprint = parts.len() > 1 && parts.iter().all(|p| p.2.eq_ignore_ascii_case(&parts[0].2));
+        let Some((board, d)) = selected.first().cloned() else {
+            let line = format!("{EDIT_FOOTPRINT}: select a component on the board first (or right-click it)");
+            self.notice_action(line.clone());
+            self.messages.push(line);
             return;
         };
+        if selected.len() > 1 && !same_footprint {
+            let list = parts.iter().map(|(_, d, f)| format!("{d} ({f})")).collect::<Vec<_>>().join(", ");
+            self.transfer_failed(EDIT_FOOTPRINT, &format!("{list} use different footprints: select one part, or parts that share a footprint"));
+            return;
+        }
         match part_to_edit(&self.session, board, &d) {
             Ok(id) => self.lib_edit_footprint(&id),
+            Err(_) if same_footprint => {
+                let name = parts.first().map(|p| p.2.clone()).unwrap_or_default();
+                match self.engine("footprint.open", json!({"footprint": name})) {
+                    Some(v) => {
+                        let id = v["part"].as_str().unwrap_or_default().to_string();
+                        if let Some(note) = v["note"].as_str() {
+                            self.messages.push(note.to_string());
+                        }
+                        self.lib_show(&id, DocKind::Pcb);
+                    }
+                    None => self.notice_error(EDIT_FOOTPRINT, format!("{EDIT_FOOTPRINT} failed: see Messages")),
+                }
+            }
             Err(e) => self.transfer_failed(EDIT_FOOTPRINT, &e.to_string()),
         }
     }
@@ -212,19 +288,24 @@ impl Shell {
         let part = (!footprint::is_footprint(id)).then(|| id.to_string());
         // Each component then takes it from its own part, so parts from another library keep theirs.
         let placed = if part.is_some() { saved_users(&self.session, id) } else { part_fp::placed(&self.session, &fp) };
+        let symbols = if part.is_some() { placed_symbols(&self.session, id) } else { vec![] };
         let others = part_fp::placed(&self.session, &fp).into_iter().filter(|p| !placed.contains(p)).map(|p| p.1).collect();
-        let prompt = (!placed.is_empty()).then_some(Prompt { part, footprint: fp, placed, others });
+        let prompt = (!placed.is_empty() || !symbols.is_empty()).then_some(Prompt { part, footprint: fp, placed, symbols, others });
         if let Some(p) = &prompt {
-            self.messages.push(format!("Update From Library gives {} the saved {} ({})", p.placed.iter().map(|p| p.1.as_str()).collect::<Vec<_>>().join(", "), p.saved(), p.scope()));
+            self.messages.push(format!("Update From Library gives {} the saved {} ({})", p.names().join(", "), p.saved(), p.scope()));
         }
         self.ld.prompt = prompt;
     }
 
     /// Update From Library for the parts the last save offered: the change order that gives them
-    /// the saved part's footprint.
+    /// the saved part's symbol and footprint.
     fn lib_update_placed(&mut self) {
         let Some(p) = self.ld.prompt.take() else { return };
-        self.open_eco_library(super::update_symbols::Job::Footprints { part: p.part, placed: p.placed });
+        let job = match p.part {
+            Some(part) => super::update_symbols::Job::Saved { part, symbols: p.symbols, placed: p.placed },
+            None => super::update_symbols::Job::Footprints { part: None, placed: p.placed },
+        };
+        self.open_eco_library(job);
     }
 
     /// The library editor's commands, run before the part editor's own (pe_command). True when handled.
@@ -249,7 +330,7 @@ impl Shell {
                 return true;
             }
             "pcb.edit_footprint" => {
-                self.lib_edit_component();
+                self.lib_edit_component(None);
                 return true;
             }
             "part.update_placed" => {
@@ -396,8 +477,9 @@ impl Shell {
         let mut choice = None;
         let shown = Popup { id: "update_from_library", title: "Update From Library", subtitle: "", size: Size::Small }.show(ui.ctx(), |ui, part| match part {
             Part::Body => {
-                ui.label(format!("Give {} component{} the saved {}?", p.placed.len(), if p.placed.len() == 1 { "" } else { "s" }, p.saved()));
-                ui.strong(p.placed.iter().map(|p| p.1.as_str()).collect::<Vec<_>>().join(", "));
+                let names = p.names();
+                ui.label(format!("Give {} component{} the saved {}?", names.len(), if names.len() == 1 { "" } else { "s" }, p.saved()));
+                ui.strong(names.join(", "));
                 ui.label(match p.others.is_empty() {
                     true => format!("This is {}. Their pads keep their nets.", p.scope()),
                     false => format!("{}. The updated pads keep their nets.", p.scope()),
@@ -542,13 +624,16 @@ impl Shell {
             }
         }
         if let Some(c) = chosen {
+            let from = match &self.ld.menu {
+                Some(BoardMenu::Component(board, d)) => Some((*board, d.clone())),
+                _ => None,
+            };
+            self.ld.menu = None;
             if c == "add_comment" {
-                self.ld.menu = None;
                 self.review_new();
             } else if c == "pcb.edit_footprint" {
-                self.lib_command(c);
+                self.lib_edit_component(from);
             } else {
-                self.ld.menu = None;
                 self.dispatch(c);
             }
         }
@@ -670,26 +755,35 @@ mod tests {
         use coppercraft_model::pcb::{Kind, Layer, RegionKind};
         let mut s = shell();
         s.dispatch("app.new.library.pcb_library");
-        // P,S places text on the overlay; P,F a fill from two corners.
+        assert_eq!(s.layers[s.active_layer].id, Layer::TopOverlay, "a footprint opens on its silkscreen");
+        // P,S places text on the active layer; P,F a fill from two corners.
         s.dispatch("pcb.place.string");
         s.pe_click(pt(0, 2_000_000), true, 10_000);
         s.dispatch("pcb.place.fill");
         s.pe_click(pt(0, 0), true, 10_000);
         s.pe_click(pt(1_000_000, 500_000), true, 10_000);
-        // P,R, Place > Solid Region and Place > Keepout > Region take corners until a right click.
+        // P,R and Place > Solid Region take corners until a right click.
         let chord = ["P", "R"].iter().filter_map(|k| s.press_text(k)).last().expect("P,R runs a command");
-        for (cmd, x) in [(chord.as_str(), 9_000_000), ("pcb.place.solid_region", 3_000_000), ("pcb.place.keepout.region", 6_000_000)] {
+        for (cmd, x) in [(chord.as_str(), 9_000_000), ("pcb.place.solid_region", 3_000_000)] {
             s.dispatch(cmd);
             for q in [pt(x, 0), pt(x + 1_000_000, 0), pt(x, 1_000_000)] {
                 s.pe_click(q, true, 10_000);
             }
             s.pe_click(pt(0, 0), false, 10_000);
         }
+        // A keepout goes on the Keep-Out layer or a copper layer: choose its tab first.
+        s.active_layer = s.layers.iter().position(|l| l.id == Layer::KeepOut).unwrap();
+        let keep = "pcb.place.keepout.region";
+        s.dispatch(keep);
+        for q in [pt(6_000_000, 0), pt(7_000_000, 0), pt(6_000_000, 1_000_000)] {
+            s.pe_click(q, true, 10_000);
+        }
+        s.pe_click(pt(0, 0), false, 10_000);
         let (p, _) = s.pe_active().unwrap();
         let has = |f: &dyn Fn(&Kind) -> bool| p.footprint.items.iter().any(|i| f(&i.kind));
         assert!(has(&|k| matches!(k, Kind::Text(t) if t.layer == Layer::TopOverlay && t.text == "Text")));
-        assert!(has(&|k| matches!(k, Kind::Fill { layer: Layer::Copper(0), .. })));
-        assert!(has(&|k| matches!(k, Kind::Region { kind: RegionKind::Copper, layer: Layer::Copper(0), .. })));
+        assert!(has(&|k| matches!(k, Kind::Fill { layer: Layer::TopOverlay, .. })));
+        assert!(has(&|k| matches!(k, Kind::Region { kind: RegionKind::Copper, layer: Layer::TopOverlay, .. })));
         assert!(has(&|k| matches!(k, Kind::Region { kind: RegionKind::KeepOut, layer: Layer::KeepOut, .. })));
         assert_eq!(p.footprint.items.iter().filter(|i| matches!(i.kind, Kind::Region { kind: RegionKind::Copper, .. })).count(), 2, "P,R draws a region too");
         // The new keepout is selected, so Delete removes it.
@@ -781,7 +875,7 @@ mod tests {
         assert_eq!(s.notice, "");
         s.transfer_failed("Gerber Files", "no outline");
         s.lib_edit_footprint("CAP-0603");
-        assert_eq!(s.notice, "Gerber Files failed: see Messages");
+        assert_eq!(s.notice, "Gerber Files failed: no outline");
     }
 
     #[test]
@@ -839,6 +933,186 @@ mod tests {
             frame(s, events);
         }
         frame(s, vec![]);
+    }
+
+    #[test]
+    fn edit_footprint_uses_the_selection_and_handles_several_parts_and_children() {
+        use coppercraft_model::pcb;
+        let mut s = shell();
+        for (d, p, x) in [("R1", "RES-0603", "0mil"), ("R2", "RES-0603", "1000mil"), ("C1", "CAP-0603", "2000mil")] {
+            s.session.run("sch.place.part", json!({"sheet": 0, "part": p, "at": [x, 0], "designator": d})).unwrap();
+        }
+        s.session.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+        s.rebuild_docs();
+        let select = |s: &mut Shell, ds: &[&str]| {
+            let items: Vec<serde_json::Value> = ds.iter().map(|d| {
+                let id = s.session.project.boards[0].components.iter().find(|c| c.designator == *d).unwrap().id.0;
+                json!({"in": "board", "board": 0, "id": id})
+            }).collect();
+            s.session.run("edit.select", json!({"items": items})).unwrap();
+        };
+        let open = |s: &mut Shell| -> Result<String, String> {
+            s.session.editing.clear();
+            s.messages.items.clear();
+            s.notice.clear();
+            s.active = s.docs.iter().position(|d| d.board().is_some()).unwrap();
+            s.dispatch("pcb.edit_footprint");
+            if let Some(p) = s.session.editing.first() {
+                assert_eq!(s.notice, "");
+                return Ok(p.id.clone());
+            }
+            assert_eq!(s.notice, "Edit Footprint failed: see Messages");
+            Err(s.messages.last().cloned().unwrap())
+        };
+        // The selection wins over an old right-click menu.
+        select(&mut s, &["C1"]);
+        s.ld.menu = Some(BoardMenu::Component(0, "R1".into()));
+        assert_eq!(open(&mut s).unwrap(), "CAP-0603-EDIT");
+        // A child of a part selects its part, even with a menu on another part.
+        let c = s.session.project.boards[0].components.iter().find(|c| c.designator == "C1").unwrap();
+        let cid = c.id.0;
+        let item = c.footprint.items.iter().find(|i| matches!(i.kind, pcb::Kind::Pad(_))).unwrap().id.0;
+        s.session.run("edit.select", json!({"items": [{"in": "part", "board": 0, "id": cid, "item": item}]})).unwrap();
+        s.ld.menu = Some(BoardMenu::Component(0, "R1".into()));
+        assert_eq!(open(&mut s).unwrap(), "CAP-0603-EDIT");
+        // Several parts that share a footprint open that footprint once.
+        select(&mut s, &["R1", "R2"]);
+        assert_eq!(open(&mut s).unwrap(), "RES-0603-EDIT");
+        // Different footprints are refused, naming the parts and their footprints.
+        select(&mut s, &["R1", "C1"]);
+        let e = open(&mut s).unwrap_err();
+        assert!(["R1 (R_0603", "C1 (C_0603", "different footprints"].iter().all(|w| e.contains(w)), "{e}");
+        // With no selection, a right-click menu opens the part it was over.
+        s.session.selection.clear();
+        assert_eq!(open_right_click(&mut s, "R2"), "RES-0603-EDIT");
+        // A right-click acts on the part under it, whatever else is selected.
+        select(&mut s, &["C1"]);
+        assert_eq!(open_right_click(&mut s, "R1"), "RES-0603-EDIT");
+        // On one of several selected parts it acts on them all.
+        select(&mut s, &["R1", "R2"]);
+        assert_eq!(open_right_click(&mut s, "R2"), "RES-0603-EDIT");
+    }
+
+    #[test]
+    fn the_board_gets_its_own_layer_back_after_a_footprint() {
+        use coppercraft_model::pcb::Layer;
+        let mut s = shell();
+        let on = |s: &Shell| s.layers[s.active_layer].id;
+        let pick = |s: &mut Shell, l| s.active_layer = s.layers.iter().position(|x| x.id == l).unwrap();
+        pick(&mut s, Layer::Copper(1));
+        s.dispatch("app.new.library.pcb_library");
+        let footprint = s.active;
+        assert_eq!(on(&s), Layer::TopOverlay);
+        pick(&mut s, Layer::Mechanical(1));
+        s.active = s.docs.iter().position(|d| d.board().is_some()).unwrap();
+        s.fp_own_layer();
+        assert_eq!(on(&s), Layer::Copper(1), "the board's layer, not the footprint's");
+        s.active = footprint;
+        s.fp_own_layer();
+        assert_eq!(on(&s), Layer::Mechanical(1), "the footprint's layer is kept too");
+    }
+
+    #[test]
+    fn switching_back_to_a_footprint_tab_keeps_its_own_layer() {
+        use coppercraft_model::pcb::Layer;
+        let mut r = Rig::new(DocKind::Pcb);
+        r.s.active_layer = r.s.layers.iter().position(|l| l.id == Layer::Copper(1)).unwrap();
+        r.s.dispatch("app.new.library.pcb_library");
+        let footprint = r.s.active;
+        assert_eq!(r.s.layers[r.s.active_layer].id, Layer::TopOverlay);
+        r.s.active_layer = r.s.layers.iter().position(|l| l.id == Layer::Mechanical(1)).unwrap();
+        let board = r.s.docs.iter().position(|d| d.board().is_some()).unwrap();
+        r.s.show_doc(board);
+        r.frame(vec![]);
+        assert_eq!(r.s.layers[r.s.active_layer].id, Layer::Copper(1), "the board keeps its own layer");
+        r.s.show_doc(footprint);
+        r.frame(vec![]);
+        assert_eq!(r.s.layers[r.s.active_layer].id, Layer::Mechanical(1), "the footprint keeps its own layer");
+    }
+
+    fn open_right_click(s: &mut Shell, d: &str) -> String {
+        s.session.editing.clear();
+        s.messages.items.clear();
+        s.notice.clear();
+        s.active = s.docs.iter().position(|doc| doc.board().is_some()).unwrap();
+        s.lib_edit_component(Some((0, d.into())));
+        if let Some(p) = s.session.editing.first() {
+            assert_eq!(s.notice, "");
+            p.id.clone()
+        } else {
+            panic!("no part opened: {:?} {:?}", s.notice, s.messages.last());
+        }
+    }
+
+    #[test]
+    fn every_footprint_drawing_tool_draws_on_the_active_layer() {
+        use coppercraft_model::pcb::{Kind, Layer};
+        let layers = [Layer::Mechanical(1), Layer::TopOverlay, Layer::BottomOverlay, Layer::TopPaste, Layer::BottomSolder, Layer::Copper(0), Layer::Copper(1)];
+        let tools = [("pcb.place.line", 2, true), ("pcb.place.rectangle", 3, true), ("pcb.place.arc", 3, false), ("pcb.place.arc.full_circle", 3, false), ("pcb.place.fill", 2, false), ("pcb.place.solid_region", 3, true), ("pcb.place.string", 1, false)];
+        for l in layers {
+            for (tool, clicks, finish) in tools {
+                let mut s = shell();
+                s.dispatch("app.new.library.pcb_library");
+                s.active_layer = s.layers.iter().position(|x| x.id == l).unwrap();
+                s.dispatch(tool);
+                let pts = [pt(0, 0), pt(2_000_000, 1_000_000), pt(0, 2_000_000)];
+                if tool == "pcb.place.fill" {
+                    s.pe_click(pts[0], true, 10_000);
+                    s.pe_click(pt(2_000_000, 2_000_000), true, 10_000);
+                } else {
+                    for q in pts.iter().take(clicks) {
+                        s.pe_click(*q, true, 10_000);
+                    }
+                }
+                if finish {
+                    s.pe_click(pt(0, 0), false, 10_000);
+                }
+                let p = s.pe_active().unwrap().0;
+                assert!(!p.footprint.items.is_empty(), "{tool} on {l:?} drew nothing: {:?}", s.messages.last());
+                for i in &p.footprint.items {
+                    let on = match &i.kind {
+                        Kind::Track { layer, .. } | Kind::Arc { layer, .. } | Kind::Fill { layer, .. } | Kind::Region { layer, .. } => *layer,
+                        Kind::Text(t) => t.layer,
+                        k => panic!("{tool}: {k:?}"),
+                    };
+                    assert_eq!(on, l, "{tool}");
+                }
+                assert_eq!(s.layers[s.active_layer].id, l, "{tool}: the current layer stays");
+                s.dispatch("edit.undo");
+                assert!(s.pe_active().unwrap().0.footprint.items.is_empty(), "{tool} on {l:?}: one undo");
+            }
+        }
+    }
+
+    #[test]
+    fn a_footprint_tool_refuses_a_layer_that_cannot_hold_it() {
+        use coppercraft_model::pcb::Layer;
+        let mut s = shell();
+        s.dispatch("app.new.library.pcb_library");
+        assert_eq!(s.layers[s.active_layer].id, Layer::TopOverlay);
+        s.dispatch("pcb.place.keepout.region");
+        for q in [pt(0, 0), pt(2_000_000, 0), pt(0, 2_000_000)] {
+            s.pe_click(q, true, 10_000);
+        }
+        s.pe_click(pt(0, 0), false, 10_000);
+        assert!(s.pe_active().unwrap().0.footprint.items.is_empty());
+        let w = s.messages.last().unwrap();
+        assert!(["keepout goes on", "Top Silkscreen", "copper", "Keep-Out"].iter().all(|x| w.contains(x)), "{w}");
+        // A line does not go on Multi-Layer.
+        s.active_layer = s.layers.iter().position(|x| x.id == Layer::MultiLayer).unwrap();
+        s.dispatch("pcb.place.line");
+        s.pe_click(pt(0, 0), true, 10_000);
+        s.pe_click(pt(2_000_000, 0), true, 10_000);
+        assert!(s.pe_active().unwrap().0.footprint.items.is_empty());
+        let w = s.messages.last().unwrap();
+        assert!(["Multi-Layer", "one layer", "pick a layer tab"].iter().all(|x| w.contains(x)), "{w}");
+        // Text does not go on the Keep-Out layer.
+        s.active_layer = s.layers.iter().position(|x| x.id == Layer::KeepOut).unwrap();
+        s.dispatch("pcb.place.string");
+        s.pe_click(pt(0, 0), true, 10_000);
+        assert!(s.pe_active().unwrap().0.footprint.items.is_empty());
+        let w = s.messages.last().unwrap();
+        assert!(["text goes on", "Keep-Out", "pick"].iter().all(|x| w.contains(x)), "{w}");
     }
 
     #[test]

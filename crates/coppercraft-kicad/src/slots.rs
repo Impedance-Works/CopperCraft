@@ -1,8 +1,9 @@
 //! A polygonal cutout crossing a straight board edge twice is an open slot.
 //! In a new KiCad file its inside path belongs to the perimeter, not a second loop.
 use coppercraft_model::geom::{Point, Rect, ring_area, segment_distance};
-use coppercraft_model::pcb::Edge;
+use coppercraft_model::pcb::{Board, Edge, Item, Kind, RegionKind};
 use coppercraft_model::planning;
+use coppercraft_shapes::Place;
 
 /// Only splice a closed polygon with two proper crossings on one straight piece.
 /// Leave ambiguous cuts, touching vertices and arcs alone.
@@ -67,6 +68,29 @@ pub(crate) fn splice(edges: &mut Vec<Edge>, shape: &[Point], cut: &[Edge]) -> bo
     }
     edges.splice(i..=i, points.windows(2).map(|p| Edge::Line { a: p[0], b: p[1] }));
     true
+}
+
+/// Splice the cutout regions of `b`, its own and its parts', that are open slots, and take each
+/// one spliced out of `b`: KiCad refuses a closed loop that crosses the perimeter.
+pub(crate) fn splice_regions(edges: &mut Vec<Edge>, shape: &[Point], b: &mut Board) {
+    let mut open = |it: &Item, place: Place| {
+        let Kind::Region { polygon, kind: RegionKind::BoardCutout, .. } = &it.kind else { return false };
+        let mut ring = place.ring(&polygon.outline);
+        ring.dedup();
+        if ring.len() > 1 && ring.first() == ring.last() {
+            ring.pop();
+        }
+        let cut: Vec<_> = (0..ring.len()).map(|i| Edge::Line { a: ring[i], b: ring[(i + 1) % ring.len()] }).collect();
+        splice(edges, shape, &cut)
+    };
+    b.items.retain(|it| !open(it, Place::FREE));
+    for c in &mut b.components {
+        let place = Place::of(c);
+        let gone: Vec<usize> = c.footprint.items.iter().enumerate().filter(|(_, it)| open(it, place)).map(|(i, _)| i).collect();
+        for i in gone.into_iter().rev() {
+            c.footprint.items.remove(i);
+        }
+    }
 }
 
 #[cfg(test)]
