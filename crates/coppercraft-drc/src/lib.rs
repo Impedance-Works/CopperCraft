@@ -336,12 +336,15 @@ pub enum Kind {
     /// Two split-plane pours of different nets on one internal plane layer partly overlap, so only
     /// one net's copper is made where they cross.
     SplitPlaneOverlap,
+    /// A pad joined to a pour only by thermal spokes whose widths together are under the net's
+    /// Width rule (and no other path meets it). A warning.
+    ThinSpoke,
 }
 
 impl Kind {
     /// "error", or "warning" for findings that do not stop a board being made.
     pub fn severity(self) -> &'static str {
-        if matches!(self, Kind::ComponentOffBoard | Kind::AcuteAngle | Kind::UncheckedScope | Kind::UncheckedPart | Kind::NoNet) { "warning" } else { "error" }
+        if matches!(self, Kind::ComponentOffBoard | Kind::AcuteAngle | Kind::UncheckedScope | Kind::UncheckedPart | Kind::NoNet | Kind::ThinSpoke) { "warning" } else { "error" }
     }
 }
 
@@ -643,18 +646,29 @@ impl<'a> Ctx<'a> {
         self.put(t.layer, xf, net, &geos, owner, key);
     }
 
+    /// The smallest and largest width the Width rule `r` allows on copper layer position `pos`:
+    /// an impedance profile's width there, else the rule's own limits for the layer.
+    fn width_limits(&self, r: &Rule, pos: usize) -> (Option<Coord>, Option<Coord>) {
+        if let Some(width) = world::profile_width(r, &self.board.stack, &self.board.impedance, self.copper.0[pos]) {
+            return (Some(width - SLACK as Coord), Some(width + SLACK as Coord));
+        }
+        let RuleValues::Width(w) = r.values() else { return (None, None) };
+        let w = routing::width_there(&w, self.rule_layers[pos].as_ref());
+        (w.min.map(|l| l.0), w.max.map(|l| l.0))
+    }
+
     fn width(&mut self, owner: usize, (layer, mirror): (Layer, bool), width: Coord, key: &ItemRef, at: Point) {
         let Some(r) = applicable(self.rules, &RuleKind::Width, &self.infos[owner], None) else { return };
         let Some(&position) = self.copper.targets(layer, mirror).first() else { return };
         let Some(rule) = self.rules.iter().position(|x| std::ptr::eq(x, r)) else { return };
-        let (min, max) = *self.widths.entry((rule, position)).or_insert_with(|| {
-            if let Some(width) = world::profile_width(r, &self.board.stack, &self.board.impedance, self.copper.0[position]) {
-                return (Some(width - SLACK as Coord), Some(width + SLACK as Coord));
+        let (min, max) = match self.widths.get(&(rule, position)).copied() {
+            Some(limits) => limits,
+            None => {
+                let limits = self.width_limits(r, position);
+                self.widths.insert((rule, position), limits);
+                limits
             }
-            let RuleValues::Width(w) = r.values() else { return (None, None) };
-            let w = routing::width_there(&w, self.rule_layers[position].as_ref());
-            (w.min.map(|l| l.0), w.max.map(|l| l.0))
-        });
+        };
         let range = match (min, max) {
             (Some(a), Some(b)) => format!("{}..{}", mm_str(a), mm_str(b)),
             (Some(a), None) => format!("min {}", mm_str(a)),
