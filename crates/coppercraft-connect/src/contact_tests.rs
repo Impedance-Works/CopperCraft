@@ -186,6 +186,20 @@ fn a_pin_label_or_wire_end_a_little_off_a_wire_joins_it() {
 }
 
 #[test]
+fn pins_meeting_each_other_do_not_join_a_wire_a_little_away() {
+    let mut d = Draw::new();
+    d.pin("R1", at(0, 0));
+    d.pin("R2", at(0, 0));
+    d.wire(&[at(0, 1), at(1000, 1)]);
+    d.pin("R3", at(1000, 1));
+    d.label("W", at(500, 1));
+    let n = d.compile();
+    assert!(joined(&n));
+    assert_eq!(n.net_of("R3", "1"), Some("W"));
+    assert_ne!(n.net_of("R1", "1"), Some("W"));
+}
+
+#[test]
 fn something_a_little_off_two_wires_joins_only_the_nearest() {
     let mut d = Draw::new();
     d.wire(&[at(0, 0), at(1000, 0)]);
