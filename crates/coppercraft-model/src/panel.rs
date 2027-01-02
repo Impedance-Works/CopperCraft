@@ -423,11 +423,16 @@ pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
                 let old = std::mem::replace(&mut c.id, id());
                 ids.insert(old, c.id);
                 let was = std::mem::take(&mut c.designator);
-                c.designator = format!("{was}_{n}");
-                out.copied.parts.insert(c.designator.clone(), was);
+                let new = format!("{was}_{n}");
+                out.copied.parts.insert(new.clone(), was.clone());
+                c.designator = new.clone();
                 c.placement.at = xf.apply(c.placement.at);
                 c.placement.rotation = (c.placement.rotation + xf.rotation).rem_euclid(360.0);
                 for it in &mut c.footprint.items {
+                    // Its designator text follows the new designator.
+                    if let Kind::Text(t) = &mut it.kind && t.text == was {
+                        t.text = new.clone();
+                    }
                     // A via with removed pads inside a part: its record follows it to the copy.
                     if child.stripped.iter().any(|s| s.id == it.id && s.pad.is_none()) {
                         let new = id();
@@ -572,5 +577,29 @@ mod tests {
         assert!(f.items.iter().all(|i| f.stripped_layers(i.id, None) == [Layer::Copper(1)]));
         assert!(f.components.iter().all(|c| f.stripped_layers(c.id, Some("1")) == [Layer::Copper(2)]));
         assert_eq!(f.stripped[0], own);
+    }
+
+    #[test]
+    fn copies_rename_the_parts_designator_text() {
+        let mut c = child();
+        let text = |s: &str| crate::pcb::Item {
+            id: Id(6),
+            origin: None,
+            net: None,
+            kind: Kind::Text(crate::pcb::Text { layer: crate::pcb::Layer::TopOverlay, at: Point::ZERO, text: s.into(), height: 1_000_000, width: None, stroke: 100_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None }),
+        };
+        c.components[0].footprint.items.push(text("R1"));
+        c.components[0].footprint.items.push(text("R1X"));
+        let mut p = Project::new("P");
+        p.boards.push(c.into());
+        let arr = EmbeddedBoard { id: Id(10), child: "child".into(), at: Point::ZERO, rows: 1, cols: 2, spacing: pt(mm(12.0), 0), rotation: 0.0, mirror: false };
+        p.boards.push(Board { id: Id(9), name: "Panel".into(), file: "Panel.ccpcb".into(), arrays: vec![arr], ..Default::default() }.into());
+        p.next_id = 11;
+        let f = flatten(&p, 1).unwrap();
+        for c in &f.components {
+            let texts: Vec<&str> = c.footprint.items.iter().filter_map(|i| match &i.kind { Kind::Text(t) => Some(t.text.as_str()), _ => None }).collect();
+            assert_eq!(texts, [c.designator.as_str(), "R1X"], "{}", c.designator);
+        }
+        assert_eq!(f.components.iter().map(|c| c.designator.as_str()).collect::<Vec<_>>(), ["R1_1", "R1_2"]);
     }
 }
