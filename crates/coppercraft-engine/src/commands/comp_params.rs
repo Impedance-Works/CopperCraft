@@ -17,7 +17,7 @@ pub fn all() -> Vec<&'static Command> {
 }
 
 /// The sheet and item index of the part named by `sheet` and `id`, or by `designator`.
-fn find(s: &Session, sheet: Option<usize>, id: Option<u64>, designator: Option<&str>) -> Result<(usize, usize)> {
+pub(super) fn find(s: &Session, sheet: Option<usize>, id: Option<u64>, designator: Option<&str>) -> Result<(usize, usize)> {
     for (si, sh) in s.project.sheets.iter().enumerate() {
         if sheet.is_some_and(|x| x != si) {
             continue;

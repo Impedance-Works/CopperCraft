@@ -59,7 +59,7 @@ pub enum Verdict {
 /// Commands that change nothing. A command that is neither here nor an edit asks first.
 const READS: &[&str] = &[
     "design.check", "design.netlist", "edit.change", "edit.copy", "edit.copy_as_text", "edit.deselect.*", "edit.find_similar", "edit.find_text", "edit.history", "edit.select",
-    "edit.select.*", "footprint.list", "inspect.list", "inspect.pins", "library.footprints", "library.import_pins", "library.search", "library.where_used", "part.footprint.users", "part.get", "part.item.copy", "pcb.board.regions",
+    "edit.select.*", "footprint.list", "inspect.list", "inspect.pins", "library.footprints", "library.generics", "library.import_pins", "library.mpns", "library.search", "library.where_used", "part.footprint.users", "part.get", "part.item.copy", "pcb.board.regions",
     "pcb.component_links", "pcb.drc", "pcb.impedance", "pcb.impedance.suggest", "pcb.jump.component", "pcb.pour.list", "pcb.select.*", "pcb.select_connected", "pcb.stackup.presets", "pcb.stackup.preview", "pcb.table.list",
     "pcb.tools.net_length_report", "pcb.tools.select_net_by_layer", "pcb.tuning.list", "pcb.tuning.suggest", "project.altium_changes", "project.change_orders", "project.navigator", "project.summary", "project.variant.list", "reports.bill_of_materials", "reports.board_information",
     "reports.component_cross_reference", "reports.measure_distance", "reports.measure_selected_objects", "reports.net_connectivity", "reports.net_status_list", "reports.pick_place", "reports.report_duplicate_net_names",
