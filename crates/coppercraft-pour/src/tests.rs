@@ -340,7 +340,7 @@ fn a_pour_clears_the_stroke_text_a_new_altium_file_writes() {
     let mut b = plain();
     let id = add_pour(&mut b, Layer::Copper(0), Some(NetId(0)), pt(0, 0), pt(mm(10.0), mm(10.0)));
     pour_mut(&mut b, id).remove_islands = false;
-    let text = Text { layer: Layer::Copper(0), at: pt(mm(1.0), mm(4.0)), text: "1111".into(), height: mm(1.0), width: None, stroke: mm(0.15), angle: 0.0, mirror: false, font: TextFont::Stroke, text_box: None };
+    let text = Text { layer: Layer::Copper(0), at: pt(mm(1.0), mm(4.0)), text: "1111".into(), height: mm(1.0), width: None, stroke: mm(0.15), angle: 0.0, mirror: false, font: TextFont::Stroke, text_box: None, on_baseline: false };
     let tid = next_id(&b);
     b.items.push(Item { id: tid, origin: None, net: None, kind: Kind::Text(text.clone()) }.into());
     repour_all(&mut b).unwrap();

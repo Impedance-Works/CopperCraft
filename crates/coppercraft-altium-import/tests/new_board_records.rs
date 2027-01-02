@@ -80,7 +80,7 @@ fn a_text_has_the_fixed_values_altium_writes() {
 fn board_text_fonts_are_written_under_altium_names() {
     use coppercraft_model::pcb::TextFont;
     let tt = |family: &str, bold| TextFont::TrueType { family: family.into(), bold, italic: false };
-    let text = |font| Kind::Text(Text { layer: Layer::TopOverlay, at: Point::ZERO, text: "A".into(), height: MIL * 40, width: None, stroke: MIL * 6, angle: 0.0, mirror: false, font, text_box: None });
+    let text = |font| Kind::Text(Text { layer: Layer::TopOverlay, at: Point::ZERO, text: "A".into(), height: MIL * 40, width: None, stroke: MIL * 6, angle: 0.0, mirror: false, font, text_box: None, on_baseline: false });
     let mut b = board();
     b.items.extend([tt("Liberation Sans", true), tt("JetBrains Mono", false), TextFont::Stroke].into_iter().zip(1..).map(|(font, id)| item(id, text(font)).into()));
     let (doc, _) = written(b, vec![]);
