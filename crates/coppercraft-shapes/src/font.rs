@@ -33,7 +33,7 @@ pub fn board_text(t: &coppercraft_model::pcb::Text) -> Vec<(Point, Point)> {
 }
 
 /// Whether a text would read upside down from the side it faces, and is turned half round.
-fn upside_down(t: &coppercraft_model::pcb::Text) -> bool {
+pub fn upside_down(t: &coppercraft_model::pcb::Text) -> bool {
     let dir = pt(if t.mirror { -1_000_000 } else { 1_000_000 }, 0).rotated(t.angle);
     let x = if t.mirror { -dir.x } else { dir.x };
     let a = (dir.y as f64).atan2(x as f64).to_degrees().rem_euclid(360.0).round();

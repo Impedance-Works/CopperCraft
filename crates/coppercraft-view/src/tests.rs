@@ -1316,6 +1316,18 @@ fn the_text_hit_box_is_the_gerber_extent() {
     assert!((1_300_000..=1_800_000).contains(&r.max.x), "{r:?}");
 }
 
+#[test]
+fn a_baseline_texts_selection_box_follows_its_ink_when_turned() {
+    let font = pcb::TextFont::TrueType { family: "Liberation Sans".into(), bold: false, italic: false };
+    for angle in [0.0, 90.0, 180.0, 270.0] {
+        for mirror in [false, true] {
+            let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(5_000_000, 2_000_000), text: "g".into(), height: 1_000_000, width: None, stroke: 100_000, angle, mirror, font: font.clone(), text_box: None, on_baseline: true };
+            let ring: coppercraft_model::geom::Rect = text_ring(&t).into_iter().collect();
+            assert_eq!(ring, text_box(&t), "{angle} {mirror}");
+        }
+    }
+}
+
 /// A title block drawn on the sheet shows its values, as the exports do (#888).
 #[test]
 fn sheet_text_shows_the_parameter_it_names() {
