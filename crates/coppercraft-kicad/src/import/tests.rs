@@ -436,6 +436,18 @@ fn custom_pad_unfilled_shapes_keep_their_strokes() {
 }
 
 #[test]
+fn custom_pad_shapes_with_no_fill_and_no_width_stay_solid() {
+    let text = r#"(footprint "OLD"
+      (pad "1" smd custom (at 0 0) (size 0.3 0.3) (layers "F.Cu" "F.Mask") (options (anchor circle))
+        (primitives
+          (gr_circle (center 0 0) (end 0.5 0) (width 0))
+          (gr_rect (start 1 -0.5) (end 2 0.5) (width 0)))))"#;
+    let f = parse_footprint(text).unwrap().footprint;
+    let solid = f.items.iter().filter(|i| matches!(&i.kind, Kind::Region { layer: Layer::Copper(0), .. })).count();
+    assert_eq!(solid, 2, "{:?}", f.items);
+}
+
+#[test]
 fn a_hole_without_a_mask_layer_gets_no_mask_opening() {
     let text = r#"(footprint "THERMAL"
       (pad "1" thru_hole circle (at 0 0) (size 0.5 0.5) (drill 0.2) (layers "*.Cu"))
