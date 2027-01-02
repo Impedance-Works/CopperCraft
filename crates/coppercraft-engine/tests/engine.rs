@@ -29,6 +29,7 @@ mod board_matches;
 mod board_planning;
 mod body_clearance;
 mod bom_rows;
+mod ch340c_pins;
 mod channels;
 mod check_stale_pours;
 mod choose_footprint;

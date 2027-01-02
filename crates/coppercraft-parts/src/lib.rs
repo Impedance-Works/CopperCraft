@@ -1060,6 +1060,8 @@ mod tests {
         assert_eq!((pin("ATMEGA328P-AU", "29"), pin("ATMEGA328P-AU", "18"), pin("ATMEGA328P-AU", "7")), ("PC6-RESET".into(), "AVCC".into(), "PB6-XTAL1".into()));
         assert_eq!((pin("STM32F103C8T6", "44"), pin("STM32F103C8T6", "7"), pin("STM32F103C8T6", "34")), ("BOOT0".into(), "NRST".into(), "PA13".into()));
         assert_eq!((pin("CH340C", "2"), pin("CH340C", "3"), pin("CH340C", "16")), ("TXD".into(), "RXD".into(), "VCC".into()));
+        // WCH's CH340 datasheet V3D, section 4: the C has its clock inside, so no crystal pins.
+        assert_eq!((pin("CH340C", "7"), pin("CH340C", "8")), ("NC".into(), "~OUT".into()));
         assert_eq!((pin("W25Q16JVSNIQ", "1"), pin("W25Q16JVSNIQ", "8")), ("~CS".into(), "VCC".into()));
         assert_eq!((pin("USBLC6-2SC6", "2"), pin("USBLC6-2SC6", "5")), ("GND".into(), "VBUS".into()));
         // LCSC numbers come only from a real lookup: none on the hand-picked parts, and the generated ones only from the looked-up table.
