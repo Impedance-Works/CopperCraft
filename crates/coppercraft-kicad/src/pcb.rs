@@ -303,6 +303,36 @@ fn removed_pads(lm: &LayerMap, removed: &[Layer]) -> Vec<Node> {
     vec![node("remove_unused_layers").atom("yes"), node("keep_end_layers").atom("yes"), kept]
 }
 
+/// The shapes of a dimension on the board, turned back into the part's own frame for its
+/// footprint graphics. Its text reads and sits as the board shows it before it is turned back.
+fn placed_dimension(it: &Item, d: &coppercraft_model::dimension::Dimension, place: &Placement) -> Vec<Item> {
+    let mut placed = d.clone();
+    placed.transform(place);
+    placed.shapes().into_iter().map(|kind| {
+        let kind = match kind {
+            Kind::Track { layer, a, b, width } => Kind::Track { layer, a: place.unapply(a), b: place.unapply(b), width },
+            Kind::Arc { layer, arc, width } => Kind::Arc {
+                layer,
+                arc: Arc {
+                    centre: place.unapply(arc.centre),
+                    radius: arc.radius,
+                    start: if place.mirror { (180.0 + place.rotation - arc.start).rem_euclid(360.0) } else { (arc.start - place.rotation).rem_euclid(360.0) },
+                    sweep: if place.mirror { -arc.sweep } else { arc.sweep },
+                },
+                width,
+            },
+            Kind::Text(mut t) => {
+                let mirror = t.mirror ^ place.mirror;
+                let angle = if place.mirror { (place.rotation - t.angle).rem_euclid(360.0) } else { (t.angle - place.rotation).rem_euclid(360.0) };
+                (t.at, t.angle, t.mirror) = (place.unapply(t.at), angle, mirror);
+                Kind::Text(t)
+            }
+            kind => kind,
+        };
+        Item { id: it.id, origin: it.origin.clone(), net: it.net, kind }
+    }).collect()
+}
+
 /// Footprint graphics and pads, in `frame`; `removed` gives the layers a pad has no shape on.
 /// `part` is the placed part's id, or 0 for a library's footprint.
 pub fn footprint_items(
@@ -316,7 +346,11 @@ pub fn footprint_items(
 ) -> (Vec<Node>, bool) {
     let mut out = vec![];
     let mut has_hole = false;
-    let items = drawn(lm, items);
+    let expanded: Vec<Item> = items.iter().flat_map(|it| match &it.kind {
+        Kind::Dimension(d) => placed_dimension(it, d, &frame.place),
+        _ => vec![it.clone()],
+    }).collect();
+    let items = drawn(lm, &expanded);
     let repeated = if lm.tidy() { tidy::courtyard_duplicates(&items) } else { Default::default() };
     let open = if lm.tidy() { tidy::open_courtyard(&items) } else { Default::default() };
     let courtyard = if lm.tidy() { tidy::courtyard_joins(&items, &open) } else { Default::default() };

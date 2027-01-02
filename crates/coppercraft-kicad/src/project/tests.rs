@@ -302,6 +302,78 @@ fn dimensions_in_a_part_are_drawn() {
     assert_eq!((drawn.offset, drawn.points[0], drawn.points[1]), (-mm(1.0), pt(mm(29.0), mm(-10.0)), pt(mm(33.0), mm(-10.0))));
 }
 
+/// The texts of a footprint stay where the board shows them when its KiCad files are written:
+/// its own texts and the text its dimension draws, on a part turned a quarter, turned at random
+/// and on the other side.
+#[test]
+fn footprint_texts_keep_their_place_when_the_board_is_written() {
+    let part = |n: u32, side: &str, (x, y): (f64, f64), turn: f64, len: f64| {
+        let (cu, mask, silk) = if side == "B" { ("B.Cu", "B.Mask", "B.SilkS") } else { ("F.Cu", "F.Mask", "F.SilkS") };
+        let u = |k: u32| format!("00000000-0000-4000-9000-{:012}", n * 10 + k);
+        format!(r#"(footprint "t:P" (layer "{cu}") (uuid "{}") (at {x} {y} {turn})
+         (property "Reference" "U{n}" (at 0 -3 0) (layer "{silk}") (hide yes) (uuid "{}") (effects (font (size 1 1) (thickness 0.15))))
+         (fp_text user "T{n}" (at 1 2 30) (layer "{silk}") (uuid "{}") (effects (font (size 1 1) (thickness 0.15)) (justify left)))
+         (fp_text user "S{n}" (at -2 1 180) (layer "{silk}") (uuid "{}") (effects (font (size 1 1) (thickness 0.15)) (justify right top)))
+         (dimension (type aligned) (layer "{silk}") (uuid "{}") (pts (xy {} {}) (xy {} {})) (height 1)
+          (format (prefix "") (suffix "") (units 3) (units_format 1) (precision 4))
+          (style (thickness 0.1) (arrow_length 1.27) (text_position_mode 0) (arrow_direction outward) (extension_height 0.5) (extension_offset 0.5) (keep_text_aligned yes))
+          (gr_text "D" (at {} {} 0) (layer "{silk}") (uuid "{}") (effects (font (size 1 1) (thickness 0.15)))))
+         (attr smd) (pad "1" smd rect (at 0 0) (size 1 1) (layers "{cu}" "{mask}") (uuid "{}")))"#,
+            u(0), u(1), u(2), u(3), u(4), x + 2.0, y, x + 2.0 + len, y, x + 2.0 + len / 2.0, y - 1.0, u(5), u(6))
+    };
+    let body = [part(1, "F", (6.0, 5.0), 90.0, 4.0), part(2, "F", (17.0, 5.0), 37.0, 5.0), part(3, "B", (6.0, 13.0), 0.0, 6.0)].concat();
+    let r = one(&body);
+    let places = |r: &Imported| {
+        let b = &r.project.boards[0];
+        let flip = b.flip();
+        let mut out = std::collections::BTreeMap::new();
+        {
+            let mut add = |t: &coppercraft_model::pcb::Text| {
+                let (mut min, mut max) = (pt(i64::MAX, i64::MAX), pt(i64::MIN, i64::MIN));
+                for (a, z) in coppercraft_shapes::font::board_text(t) {
+                    for p in [a, z] {
+                        min = pt(min.x.min(p.x), min.y.min(p.y));
+                        max = pt(max.x.max(p.x), max.y.max(p.y));
+                    }
+                }
+                if min.x <= max.x {
+                    out.insert(t.text.clone(), pt((min.x + max.x) / 2, (min.y + max.y) / 2));
+                }
+            };
+            for c in &b.components {
+                let place = coppercraft_shapes::Place::of(c);
+                for it in &c.footprint.items {
+                    match &it.kind {
+                        Kind::Text(t) => {
+                            let placed = place.text(t);
+                            add(&placed);
+                        }
+                        Kind::Dimension(d) => {
+                            for kind in d.placed(&c.placement.xf(), flip).shapes() {
+                                if let Kind::Text(t) = kind {
+                                    add(&t);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        out
+    };
+    let before = places(&r);
+    let d = dir();
+    let files = crate::write_project(&r.project, d.path(), "out").unwrap();
+    let back = import_project(&files.project).unwrap();
+    let after = places(&back);
+    assert_eq!(before.keys().collect::<Vec<_>>(), after.keys().collect::<Vec<_>>(), "texts: {before:?} vs {after:?}");
+    for (text, p) in &before {
+        let q = after[text];
+        assert!(p.distance(q) <= 150_000.0, "{text} was at {p:?} and is written at {q:?}");
+    }
+}
+
 #[test]
 fn holes_drilled_again_stop_the_files_for_a_fab() {
     let again = |how: &str| format!("(via (at 5 5) (size 0.8) (drill 0.4) {how} (layers \"F.Cu\" \"B.Cu\") (uuid \"00000000-0000-4000-8000-000000000001\"))
