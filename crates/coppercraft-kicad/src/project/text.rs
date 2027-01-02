@@ -118,7 +118,7 @@ fn drawn_letters(n: &Node, text: &str, layer: Layer, s: &Style) -> Option<Vec<Po
 
 /// [`coppercraft_shapes::font::twice_middle`] of a line set as `s` says.
 fn middle(text: &str, s: &Style) -> Point {
-    let t = Text { layer: Layer::TopOverlay, at: Point::ZERO, text: text.into(), height: s.height, width: (s.width != s.height).then_some(s.width), stroke: s.stroke, angle: 0.0, mirror: s.mirror, font: s.font.clone(), text_box: None };
+    let t = Text { layer: Layer::TopOverlay, at: Point::ZERO, text: text.into(), height: s.height, width: (s.width != s.height).then_some(s.width), stroke: s.stroke, angle: 0.0, mirror: s.mirror, font: s.font.clone(), text_box: None, on_baseline: false };
     coppercraft_shapes::font::twice_middle(&t)
 }
 
