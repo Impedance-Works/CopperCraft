@@ -583,6 +583,17 @@ fn a_harness_width_of_its_own_needs_the_newest_sheet_number() {
 }
 
 #[test]
+fn an_arrow_line_needs_the_newest_sheet_number() {
+    let base = &*sample().sheets[0];
+    let mut s = base.clone();
+    let id = Id(base.items.iter().map(|i| i.id.0).max().unwrap_or(0) + 1);
+    s.items.push(sch::Item { id, origin: None, style: Default::default(), kind: sch::Kind::Shape(sch::Shape::ArrowLine { points: vec![pt(0, 0), pt(100, 0)], width: 254_000, start_arrow: true, end_arrow: false }) }.into());
+    let text = sheet_text(&s).unwrap();
+    assert_eq!(tag(&text), SHEET_FORMAT);
+    assert_eq!(sheet_text(&parse_sheet(&text, "s").unwrap()).unwrap(), text);
+}
+
+#[test]
 fn a_via_closed_inside_a_footprint_needs_the_newest_board_number() {
     let board = |protection| {
         let mut c = component(2, "U1", 0);

@@ -250,6 +250,34 @@ fn every_net_name_on_a_sheet_draws_its_overbar() {
     }
 }
 
+/// A part's pin names and designator on screen draw their overbars, not backslashes.
+#[test]
+fn a_part_name_on_screen_draws_its_overbars_without_markup() {
+    let _held = NET_COLOURS.lock();
+    let mil = 25_400;
+    let xf = Xf { screen: Pos2::new(400.0, 400.0), centre: Pos2::new(400.0, 400.0), zoom: 1.0 };
+    let drawn = |name: &str| {
+        let pin = sch::Pin {
+            number: "1".into(), name: name.into(), at: pt(-50 * mil, 0), length: 100 * mil, angle: 180.0,
+            electrical: sch::PinType::Passive, hidden: false, hide_number: false, hide_name: false,
+            part: 0, number_size: 0, name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None,
+        };
+        let symbol = sch::Symbol { pins: vec![pin], shapes: vec![sch::Shape::Rect { a: pt(-50 * mil, -50 * mil), b: pt(50 * mil, 50 * mil), width: 254_000, filled: false }], ..Default::default() };
+        let c = sch::Component { designator: name.into(), part: 1, part_count: 1, placement: Default::default(), symbol, lib_ref: String::new(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: Some(vec![]), attrs: Default::default() };
+        let sheet = sheet_of(vec![sch::Item { id: Id(1), origin: None, style: Default::default(), kind: sch::Kind::Component(c) }]);
+        let project = coppercraft_model::Project { sheets: vec![sheet.clone().into()], ..Default::default() };
+        let mut cache = SheetCache::default();
+        cache.update(0, &project, 0, None, None);
+        let shapes = scene(|p| sheet_cached(&p, &xf, &cache, &sheet));
+        let words: Vec<String> = shapes.iter().filter_map(|s| if let Shape::Text(t) = s { Some(t.galley.text().to_string()) } else { None }).collect();
+        (words, shapes.len())
+    };
+    let (barred, plain) = (drawn("R\\E\\S\\E\\T\\"), drawn("RESET"));
+    assert_eq!(barred.0, plain.0);
+    assert!(barred.0.iter().all(|w| !w.contains('\\')), "{:?}", barred.0);
+    assert!(barred.1 > plain.1, "the overbars are drawn");
+}
+
 /// Names on pins 100 mil apart: what is drawn for one (tails, bar and all) stays off its own pin
 /// line and the next one, with clear space on both sides.
 #[test]
@@ -1599,6 +1627,32 @@ mod joints {
         assert!(inked(&draw(vec![at], false), at), "one point leaves a round dot");
         assert!(inked(&draw(vec![at, at], false), at), "two points at one place still draw there");
         assert!(inked(&draw(vec![at], true), at), "a ring of one point leaves a dot too");
+    }
+
+    #[test]
+    fn an_arrow_ended_line_draws_its_head_on_screen() {
+        let arrow = |start_arrow, end_arrow| sch::Kind::Shape(sch::Shape::ArrowLine { points: vec![mil(0, 0), mil(120, 0)], width: 10 * MIL, start_arrow, end_arrow });
+        let heads = |kind| drawn(vec![kind], false).iter().filter(|s| matches!(s, Shape::Mesh(_))).count();
+        assert_eq!(heads(arrow(false, false)), 0);
+        assert_eq!(heads(arrow(true, false)), 1);
+        assert_eq!(heads(arrow(true, true)), 2);
+        let symbol = sch::Symbol { shapes: vec![sch::Shape::ArrowLine { points: vec![mil(0, 0), mil(120, 0)], width: 10 * MIL, start_arrow: false, end_arrow: true }], ..Default::default() };
+        let in_part = scene(|p| symbol_ghost(p, &xf(), &symbol, &Default::default(), false)).iter().filter(|s| matches!(s, Shape::Mesh(_))).count();
+        assert_eq!(in_part, 1, "the symbol's arrow line draws its head too");
+    }
+
+    #[test]
+    fn a_no_erc_cross_on_screen_is_as_thin_as_a_wire() {
+        let width = xf().len(look::LINE_W).max(1.0);
+        for violation in [None, Some("pin_conflict".into())] {
+            let cross = drawn(vec![sch::Kind::NoErc { at: Point::ZERO, violation }], false);
+            let widths: Vec<f32> = cross.iter().filter_map(|s| match s {
+                Shape::LineSegment { stroke, .. } if stroke.color == Color32::RED => Some(stroke.width),
+                Shape::Rect(r) if r.stroke.color == Color32::RED => Some(r.stroke.width),
+                _ => None,
+            }).collect();
+            assert!(!widths.is_empty() && widths.iter().all(|w| (w - width).abs() < 0.01), "{widths:?} vs {width}");
+        }
     }
 }
 
