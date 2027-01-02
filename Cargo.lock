@@ -1133,6 +1133,7 @@ dependencies = [
  "coppercraft-drc",
  "coppercraft-model",
  "coppercraft-pour",
+ "coppercraft-shapes",
  "serde",
  "serde_json",
  "sha2 0.10.9",

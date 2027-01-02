@@ -297,7 +297,7 @@ cmd!(PART_GRAPHIC_ADD, "part.graphic.add", "Place Footprint Graphic", "Draw on a
                 }
                 let stroke = a.width.map_or((height / 7).max(mm(0.1)), |w| w.0);
                 let below = matches!(layer, pcb::Layer::BottomOverlay | pcb::Layer::BottomPaste | pcb::Layer::BottomSolder | pcb::Layer::Copper(1));
-                vec![pcb::Kind::Text(pcb::Text { layer, at, text, height, width: None, stroke, angle: a.angle.rem_euclid(360.0), mirror: below, font: Default::default(), text_box: None })]
+                vec![pcb::Kind::Text(pcb::Text { layer, at, text, height, width: None, stroke, angle: a.angle.rem_euclid(360.0), mirror: below, font: Default::default(), text_box: None, on_baseline: false })]
             }
             "fill" => {
                 let (x, y) = ends(a.a, a.b, &a.shape)?;

@@ -483,7 +483,7 @@ mod tests {
         let outline = vec![mm(0.0, 0.0), mm(40.0, 0.0), mm(40.0, 20.0), mm(0.0, 20.0)];
         let fill = vec![coppercraft_model::geom::Polygon { outline: outline.clone(), holes: vec![] }];
         let pour = pcb::Kind::Pour(pcb::Pour { name: "GND".into(), layer: pcb::Layer::Copper(0), outline, net: None, order: 0, remove_islands: false, settings: Default::default(), fill: fill.into(), poured: 0 });
-        let text = pcb::Text { layer: pcb::Layer::TopOverlay, at: mm(5.0, 5.0), text: "I I".into(), height: 4_000_000, width: None, stroke: 200_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+        let text = pcb::Text { layer: pcb::Layer::TopOverlay, at: mm(5.0, 5.0), text: "I I".into(), height: 4_000_000, width: None, stroke: 200_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None, on_baseline: false };
         let ink = coppercraft_gerber::font::board_text(&text);
         let on = ink[0].0;
         let all: coppercraft_model::geom::Rect = ink.iter().flat_map(|(a, b)| [*a, *b]).collect();

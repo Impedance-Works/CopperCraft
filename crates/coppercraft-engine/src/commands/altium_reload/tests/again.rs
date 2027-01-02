@@ -321,6 +321,30 @@ fn an_older_import_gets_its_dimensions() {
     }
 }
 
+/// A board imported before unboxed TrueType text was read on its baseline gets that, and it is no
+/// change made here.
+#[test]
+fn an_older_import_puts_its_true_type_text_on_the_baseline() {
+    let b = Bench::new("text-baseline");
+    let mut s = b.open();
+    s.run("pcb.place.text", json!({"board": 0, "at": ["10mm", "20mm"], "text": "NOTE", "layer": "top_silk", "height": "1.5mm", "font": "Liberation Sans"})).unwrap();
+    b.to_altium(&mut s, true);
+    let mut s = b.open();
+    fn text(s: &mut Session) -> &mut coppercraft_model::pcb::Text {
+        s.project.boards[0].items.iter_mut().find_map(|i| if let Kind::Text(t) = &mut i.kind { Some(t) } else { None }).unwrap()
+    }
+    let t = text(&mut s);
+    assert!(t.on_baseline);
+    t.on_baseline = false;
+    s.project.boards[0].imported = coppercraft_altium_import::BASELINE_REV - 1;
+    b.in_altium(|s| place(s, "R2", "25mm", "10mm"));
+    let r = changes(&mut s);
+    assert_eq!((&r["can_keep"], &r["here"]), (&json!(true), &json!([])), "{r:#}");
+    s.run("project.reload_altium", json!({"keep": true})).unwrap();
+    assert!(text(&mut s).on_baseline);
+    assert_eq!(changes(&mut s)["state"], "same");
+}
+
 /// A board imported before teardrops were told from plain copper gets that, and it is no change made
 /// here.
 #[test]

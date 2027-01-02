@@ -132,7 +132,7 @@ impl<'a> BoardItems<'a> {
             }
             Kind::Text(t) => {
                 let l = lm.text_name(t.layer, false);
-                let (at, angle, effects) = text_effects(t.at, t.height, t.wide(), t.stroke, t.angle, t.mirror);
+                let (at, angle, effects) = text_effects(coppercraft_shapes::font::cell_corner(t), t.height, t.wide(), t.stroke, t.angle, t.mirror);
                 let (x, y) = frame_pt(at);
                 out.push(
                     node("gr_text")

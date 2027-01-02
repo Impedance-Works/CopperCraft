@@ -445,7 +445,7 @@ mod tests {
                 name: name.into(), at: pt(mm(x), mm(3.0)), angle: 20.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom, mid: None,
                 expansion: Default::default(), hole: Some(Hole { diameter: mm(0.5), slot: None, plated: true }), net: None,
             });
-            let text = Text { layer: Layer::TopOverlay, at: pt(mm(1.0), mm(-2.0)), text: "AB".into(), height: mm(1.0), width: None, stroke: mm(0.1), angle: 25.0, mirror: false, font: Default::default(), text_box: None };
+            let text = Text { layer: Layer::TopOverlay, at: pt(mm(1.0), mm(-2.0)), text: "AB".into(), height: mm(1.0), width: None, stroke: mm(0.1), angle: 25.0, mirror: false, font: Default::default(), text_box: None, on_baseline: false };
             for (id, kind) in new.into_iter().zip([pad("T", 0.0, Some((PadShape::Rect, pt(mm(2.0), mm(1.5))))), pad("U", 4.0, None), Kind::Text(text)]) {
                 c.footprint.items.push(pcb::Item { id, origin: None, net: None, kind });
             }
