@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod cclib;
 pub mod connectors;
+mod former;
 pub mod generate;
 pub mod marks;
 pub mod ipc;
@@ -852,19 +853,24 @@ mod tests {
         expect("RES-0805", &[("1", -0.9125, 0.0, 1.025, 1.4), ("2", 0.9125, 0.0, 1.025, 1.4)]);
         expect("RES-1206", &[("1", -1.4625, 0.0, 1.125, 1.75), ("2", 1.4625, 0.0, 1.125, 1.75)]);
         expect("LED-1206", &[("1", -1.4, 0.0, 1.25, 1.75), ("2", 1.4, 0.0, 1.25, 1.75)]);
-        // SOT-23-5 (SOT23-5, LDO-SOT23-5): TI DBV0005A, E 2.60 to 3.00, L 0.30 to 0.60, b 0.30 to 0.50,
-        // e 0.95, at IPC-7351B density level B. Same numbers as `sot23_5_ti_dbv0005a` in ipc.rs.
-        let five = [("1", -1.155, 0.95, 1.41, 0.59), ("2", -1.155, 0.0, 1.41, 0.59), ("3", -1.155, -0.95, 1.41, 0.59), ("4", 1.155, -0.95, 1.41, 0.59), ("5", 1.155, 0.95, 1.41, 0.59)];
-        expect("SOT23-5", &five);
-        expect("LDO-SOT23-5", &five);
-        // SOT-23-3: span 2.10 to 2.64, b 0.30 to 0.50 and e 0.95 as TI DBZ0003A (4214838/F, in
-        // https://www.ti.com/lit/ds/symlink/tlv431.pdf). Lead length 0.40 to 0.60 is the generator's TO-236
-        // value and is NOT confirmed: TI's drawing excepts TO-236's minimum foot length and gives 0.20.
-        // SOT-23-6: TI DBV0006A (4214840/G, in https://www.ti.com/lit/ds/symlink/tlv9061.pdf); its b starts
-        // at 0.25, which is 0.01 mm narrower than the 0.30 used here. Both numbers are IPC-7351B level B
-        // worked from those ranges; the parts stay unverified.
-        expect("SOT23-NPN", &[("1", -0.9275, 0.95, 1.495, 0.59), ("2", -0.9275, -0.95, 1.495, 0.59), ("3", 0.9275, 0.0, 1.495, 0.59)]);
-        expect("SOT23-6", &[("1", -1.155, 0.95, 1.41, 0.59), ("2", -1.155, 0.0, 1.41, 0.59), ("3", -1.155, -0.95, 1.41, 0.59), ("4", 1.155, -0.95, 1.41, 0.59), ("5", 1.155, 0.0, 1.41, 0.59), ("6", 1.155, 0.95, 1.41, 0.59)]);
+        // The numbers each document prints: length along the lead, width, and rows from centre to centre.
+        // SOT-23: onsemi 98ASB42226B issue AV, recommended mounting footprint: 0.95 x 0.56, rows 1.95 apart.
+        let three = |x: f64, l: f64, w: f64| [("1", -x, 0.95, l, w), ("2", -x, -0.95, l, w), ("3", x, 0.0, l, w)];
+        for id in ["SOT23-NPN", "SOT23-NMOS", "LDO-SOT23-3", "BSS138", "MMBT3904", "MMBT3906"] {
+            expect(id, &three(0.975, 0.95, 0.56));
+        }
+        // SOT-23-5 and -6: TI DBV0005A (4214839/K) and DBV0006A (4214840/G): 1.1 x 0.6, rows 2.6 apart.
+        let five = |x: f64, l: f64, w: f64| [("1", -x, 0.95, l, w), ("2", -x, 0.0, l, w), ("3", -x, -0.95, l, w), ("4", x, -0.95, l, w), ("5", x, 0.95, l, w)];
+        let six = |x: f64, l: f64, w: f64| [("1", -x, 0.95, l, w), ("2", -x, 0.0, l, w), ("3", -x, -0.95, l, w), ("4", x, -0.95, l, w), ("5", x, 0.0, l, w), ("6", x, 0.95, l, w)];
+        expect("SOT23-5", &five(1.3, 1.1, 0.6));
+        expect("LDO-SOT23-5", &five(1.3, 1.1, 0.6));
+        expect("SOT23-6", &six(1.3, 1.1, 0.6));
+        // Parts whose own manufacturer prints other pads have those (datasheet.rs names the documents).
+        expect("AO3400A", &three(1.2, 0.8, 0.8));
+        expect("AO3401A", &three(1.2, 0.8, 0.8));
+        expect("MCP1700T-3302E/TT", &three(1.15, 1.05, 0.65));
+        expect("AP2112K-3.3TRG1", &five(1.2, 0.8, 0.55));
+        expect("USBLC6-2SC6", &six(1.15, 1.2, 0.6));
         let soic = pads("SOIC-8");
         assert_eq!((soic[0].1, soic[0].2, soic[0].3, soic[0].4), (-2.475, 1.905, 1.95, 0.6));
         assert_eq!((soic[7].1, soic[7].2), (2.475, 1.905));
@@ -1116,17 +1122,16 @@ mod tests {
         assert_eq!(serde_json::from_value::<Part>(v).unwrap().trust(), Trust::Unverified);
     }
 
-    /// The SOT-23 pads have not been compared with KiCad or a named datasheet, so these claim no check.
+    /// Every SOT-23 names the manufacturer's document its pads are from: its own, or the package's.
     #[test]
-    fn sot23_built_ins_are_unverified() {
+    fn sot23_built_ins_name_the_document_of_their_pads() {
         let lib = Library::default();
-        for id in ["SOT23-NPN", "SOT23-NMOS", "SOT23-5", "SOT23-6", "LDO-SOT23-3", "LDO-SOT23-5", "AP2112K-3.3TRG1", "MCP1700T-3302E/TT", "AO3400A", "AO3401A", "BSS138", "MMBT3904", "MMBT3906", "USBLC6-2SC6"] {
+        for (id, doc) in [("SOT23-NPN", "98ASB42226B"), ("SOT23-NMOS", "98ASB42226B"), ("LDO-SOT23-3", "98ASB42226B"), ("BSS138", "98ASB42226B"), ("MMBT3904", "98ASB42226B"), ("MMBT3906", "98ASB42226B"), ("SOT23-5", "DBV0005A"), ("LDO-SOT23-5", "DBV0005A"), ("SOT23-6", "DBV0006A"), ("AO3400A", "PO-00001"), ("AO3401A", "PO-00001"), ("MCP1700T-3302E/TT", "C04-2104A"), ("AP2112K-3.3TRG1", "DS39724"), ("USBLC6-2SC6", "DS4260")] {
             let p = lib.get(id).unwrap();
-            assert_eq!((p.trust(), p.checked_against.as_str()), (Trust::Unverified, ""), "{id}");
-            assert!(p.footprint_source.is_some(), "{id} does not say how its footprint was made");
+            assert!(p.checked_against.contains(doc) && !p.checked_against.contains("KiCad"), "{id}: {}", p.checked_against);
+            assert!(p.footprint_source.is_some(), "{id} does not say where its footprint is from");
+            assert!(p.model3d.contains("SOT-23"), "{id}: {}", p.model3d);
         }
-        let note = lib.get("BSS138").unwrap().footprint_source.as_ref().unwrap()["note"].to_string();
-        assert!(note.contains("unconfirmed"), "{note}");
     }
 
     #[test]

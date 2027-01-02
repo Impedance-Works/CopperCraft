@@ -59,12 +59,13 @@ impl Unsure {
 pub(super) fn source<'a>(s: &'a Session, sheet: Option<&sch::Component>, name: &str) -> std::result::Result<Option<&'a Part>, Unsure> {
     if let Some(c) = sheet {
         // A board not yet updated to the sheet's choice still holds another footprint.
-        if c.footprints.first().is_some_and(|f| f.eq_ignore_ascii_case(name))
-            && let Some(id) = super::choosefp::chosen_id(c)
+        if let Some(id) = super::choosefp::chosen_id(c)
+            && let Some(f) = c.footprints.first()
+            && (f.eq_ignore_ascii_case(name) || s.footprint_source(id).is_some_and(|p| p.has_footprint(name) && p.has_footprint(f)))
         {
             return s.footprint_source(id).filter(|p| !p.symbol_only()).map(Some).ok_or_else(|| Unsure::Gone(id.to_string()));
         }
-        if let Some(own) = s.library.get(&c.lib_ref).filter(|p| p.footprint.name.eq_ignore_ascii_case(name)) {
+        if let Some(own) = s.library.get(&c.lib_ref).filter(|p| p.has_footprint(name)) {
             return Ok(Some(own));
         }
     }

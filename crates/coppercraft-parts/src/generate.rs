@@ -334,13 +334,19 @@ pub(crate) fn pin1_marker(it: &mut Items, body: (f64, f64, f64, f64)) {
 }
 
 /// SOT-23-3, -5 or -6 (0.95 mm pitch). Pin 1 top left, counting down the left side then up the right.
-/// The pads come from the IPC-7351 generator (`ipc::generate("sot23")`), so this and the
-/// `part.footprint.generate` route give the same land pattern for the same package; only the
-/// name stays the short `SOT-23-N`.
+/// The pads are the ones onsemi (3 pins) and TI (5 and 6) print for the package, see [`sot23_source`].
+/// `ipc::generate("sot23")` works pads out from a datasheet's lead sizes instead.
 pub fn sot23(pins: usize) -> Footprint {
-    let (mut fp, _) = crate::ipc::generate("sot23", &serde_json::json!({ "pins": pins })).unwrap_or_else(|e| panic!("sot23 pins must be 3, 5 or 6: {e}"));
-    fp.name = format!("SOT-23-{pins}");
-    fp
+    Footprint { name: format!("SOT-23-{pins}"), ..sot23_drawing(pins).footprint }
+}
+
+fn sot23_drawing(pins: usize) -> crate::packages::Drawn {
+    if pins == 3 { crate::packages::sot23_drawn() } else { crate::packages::sot23_5_6(pins) }
+}
+
+/// The drawing the pads of footprint `name` come from, when it is one of [`sot23`].
+pub(crate) fn sot23_source(name: &str) -> Option<&'static str> {
+    [3, 5, 6].into_iter().find(|n| name.strip_prefix("SOT-23-") == Some(n.to_string().as_str())).map(|n| sot23_drawing(n).source)
 }
 
 /// Two rows of pads, pin 1 top left, counting down the left and up the right.
