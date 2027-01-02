@@ -562,16 +562,22 @@ fn give_dimensions(ours: &mut Project, base: &Project, older: &[Id]) {
     }
 }
 
-/// [`give_islands`] for the teardrops, which were read as plain copper.
+/// [`give_islands`] for the teardrops, which were read as plain copper. In a part only those that are
+/// still the record they came from: a footprint put in its place since can have the same ids.
 fn give_teardrops(ours: &mut Project, base: &Project, older: &[Id]) {
     let of = |i: &pcb::Item, is: pcb::RegionKind| matches!(&i.kind, pcb::Kind::Region { kind, .. } if *kind == is);
+    let mark = |i: &mut pcb::Item| if let pcb::Kind::Region { kind, .. } = &mut i.kind { *kind = pcb::RegionKind::Teardrop };
     for b in ours.boards.iter_mut().filter(|b| older.contains(&b.id)) {
         let Some(from) = base.boards.iter().find(|x| x.id == b.id) else { continue };
         let read: HashSet<Id> = from.items.iter().filter(|i| of(i, pcb::RegionKind::Teardrop)).map(|i| i.id).collect();
-        for i in b.items.iter_mut().filter(|i| read.contains(&i.id) && of(i, pcb::RegionKind::Copper)) {
-            if let pcb::Kind::Region { kind, .. } = &mut i.kind {
-                *kind = pcb::RegionKind::Teardrop;
+        b.items.iter_mut().filter(|i| read.contains(&i.id) && of(i, pcb::RegionKind::Copper)).for_each(|i| mark(i));
+        for src in &from.components {
+            let drops: Vec<_> = src.footprint.items.iter().filter(|i| i.origin.is_some() && of(i, pcb::RegionKind::Teardrop)).collect();
+            if drops.is_empty() {
+                continue;
             }
+            let Some(c) = b.components.iter_mut().find(|c| c.id == src.id) else { continue };
+            c.footprint.items.iter_mut().filter(|i| of(i, pcb::RegionKind::Copper) && drops.iter().any(|d| d.id == i.id && d.origin == i.origin)).for_each(mark);
         }
     }
 }
