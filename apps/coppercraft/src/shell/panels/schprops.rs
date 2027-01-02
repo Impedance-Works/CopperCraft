@@ -8,6 +8,7 @@ use crate::view::rgb;
 use coppercraft_engine::commands::NO_ERC_RULES;
 use coppercraft_model::pcb::TextFont;
 use coppercraft_model::sch;
+use coppercraft_model::Project;
 use coppercraft_render::sch_palette as palette;
 use egui::Ui;
 use serde_json::{Value, json};
@@ -120,11 +121,61 @@ pub(in crate::shell) fn waived() -> Vec<(String, Value)> {
     std::iter::once(("", EVERY_VIOLATION)).chain(NO_ERC_RULES.iter().copied()).map(|(id, name)| (name.into(), json!(id))).collect()
 }
 
+/// Harness types the app offers: the project's own first, then the built-in ones it lacks.
+pub(in crate::shell) fn harness_types(project: &Project) -> Vec<(String, Vec<String>)> {
+    types_with(Some(project))
+}
+
+fn types_with(project: Option<&Project>) -> Vec<(String, Vec<String>)> {
+    let mut out: Vec<(String, Vec<String>)> = project.map(|p| p.harness_types.iter().map(|t| (t.name.clone(), t.signals.clone())).collect()).unwrap_or_default();
+    for b in coppercraft_engine::commands::harness::standard::TYPES {
+        if !out.iter().any(|(n, _)| n.eq_ignore_ascii_case(b.name)) {
+            out.push((b.name.to_string(), b.signals()));
+        }
+    }
+    out
+}
+
+/// The type row and the entry rows of a harness connector. `one` when it is the only one selected.
+fn harness_fields(project: Option<&Project>, x: &sch::HarnessConnector, one: bool) -> Vec<Field> {
+    let g = "General";
+    let type_choices = types_with(project).into_iter().map(|(n, _)| n).collect();
+    let mut out = vec![Field { section: g, label: "Harness Type".into(), prop: "type".into(), ed: Ed::Combo, now: x.type_name.clone(), choices: type_choices }];
+    if one {
+        let signals = types_with(project).into_iter().find(|(n, _)| n.eq_ignore_ascii_case(&x.type_name)).map_or_else(Vec::new, |(_, s)| s);
+        let same = coppercraft_connect::spelling::same;
+        for (i, e) in x.entries.iter().enumerate() {
+            let mut choices: Vec<String> = signals.iter().filter(|s| !x.entries.iter().any(|o| same(&o.name, s))).cloned().collect();
+            if !choices.iter().any(|c| same(c, &e.name)) {
+                choices.push(e.name.clone());
+            }
+            out.push(Field { section: g, label: format!("Entry {}", i + 1), prop: format!("entry:{i}"), ed: Ed::Combo, now: e.name.clone(), choices });
+        }
+    }
+    out
+}
+
+/// [`fields`] with the project's harness types and signals to offer.
+pub(in crate::shell) fn fields_in(project: &Project, item: &sch::Item, mm: bool, one: bool) -> Vec<Field> {
+    let mut rows = fields(item, mm, one);
+    if let sch::Kind::HarnessConnector(x) = &item.kind {
+        let at = rows.iter().position(|r| r.prop == "type").unwrap_or(0);
+        rows.retain(|r| r.prop != "type" && !r.prop.starts_with("entry:"));
+        let mut harness = harness_fields(Some(project), x, one).into_iter();
+        if let Some(t) = harness.next() {
+            rows.insert(at, t);
+        }
+        let after = rows.iter().position(|r| r.prop == "Entries").map_or(rows.len(), |i| i + 1);
+        rows.splice(after..after, harness);
+    }
+    rows
+}
+
 /// The rows for one item, in Altium's order. `one` when it is the only one selected.
 pub(in crate::shell) fn fields(item: &sch::Item, mm: bool, one: bool) -> Vec<Field> {
     let len = |v: i64| len_text(v, mm);
     let mut out = vec![];
-    let mut f = |section: &'static str, label: &str, prop: &str, ed: Ed, now: String| out.push(Field { section, label: label.into(), prop: prop.into(), ed, now });
+    let mut f = |section: &'static str, label: &str, prop: &str, ed: Ed, now: String| out.push(Field { section, label: label.into(), prop: prop.into(), ed, now, choices: vec![] });
     let g = "General";
     let at = coppercraft_engine::commands::sch_anchor(item);
     let located = !matches!(item.kind, sch::Kind::Wire { .. } | sch::Kind::Bus { .. } | sch::Kind::Blanket(_));
@@ -192,11 +243,15 @@ pub(in crate::shell) fn fields(item: &sch::Item, mm: bool, one: bool) -> Vec<Fie
             f(g, "Sheet Entries", "", Ed::Info, x.entries.len().to_string());
         }
         sch::Kind::HarnessConnector(x) => {
-            f(g, "Harness Type", "type", Ed::Text, x.type_name.clone());
+            let mut rows = harness_fields(None, x, one).into_iter();
+            if let Some(t) = rows.next() {
+                out.push(t);
+            }
             f(g, "Side", "side", Ed::Pick(SIDES), lit(json!(x.side)));
             f(g, "Width", "width", Ed::Len, len(x.size.x));
             f(g, "Height", "height", Ed::Len, len(x.size.y));
             f(g, "Entries", "", Ed::Info, x.entries.len().to_string());
+            out.extend(rows);
         }
         sch::Kind::Text(t) => {
             f(g, "Text", "text", Ed::Text, t.text.clone());
@@ -285,7 +340,7 @@ pub(in crate::shell) fn fields(item: &sch::Item, mm: bool, one: bool) -> Vec<Fie
         f("Location", "Locked", "locked", Ed::Check, c.attrs.locked.to_string());
     }
     if let Some(font) = font_of(&item.kind) {
-        let row = Field { section: g, label: "Font".into(), prop: "font".into(), ed: Ed::Font("Default"), now: json!(font).to_string() };
+        let row = Field { section: g, label: "Font".into(), prop: "font".into(), ed: Ed::Font("Default"), now: json!(font).to_string(), choices: vec![] };
         out.insert(out.iter().take_while(|f| f.section == g).count(), row);
     }
     out
@@ -400,5 +455,98 @@ mod tests {
         };
         let rows = fields(&item, false, true);
         assert_eq!(rows.iter().find(|r| r.prop == "ClassName").unwrap().label, "Net Class");
+    }
+
+    fn properties_frame(ctx: &egui::Context, s: &mut crate::shell::Shell, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
+        crate::shell::popout::fake::pass(ctx, events, |ui| {
+            s.properties(ui);
+        }).0
+    }
+
+    fn properties_shown(ctx: &egui::Context, s: &mut crate::shell::Shell) -> Vec<(String, egui::Rect)> {
+        let mut out = vec![];
+        for _ in 0..3 {
+            out = properties_frame(ctx, s, vec![]);
+        }
+        out
+    }
+
+    fn click_properties(ctx: &egui::Context, s: &mut crate::shell::Shell, at: egui::Pos2) {
+        for events in crate::shell::popout::fake::click(at) {
+            let _ = properties_frame(ctx, s, events);
+        }
+    }
+
+    fn press_properties(ctx: &egui::Context, s: &mut crate::shell::Shell, key: egui::Key, modifiers: egui::Modifiers) {
+        let _ = properties_frame(ctx, s, vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]);
+        let _ = properties_frame(ctx, s, vec![]);
+    }
+
+    #[test]
+    fn picking_hdmi_gives_the_hdmi_entries_and_one_undo_takes_it_back() {
+        let ctx = crate::shell::popout::fake::context();
+        let mut s = crate::shell::Shell::new(&ctx, None);
+        s.active = s.docs.iter().position(|doc| doc.sheet().is_some()).unwrap();
+        let id = s.session.run("sch.place.harness_connector", json!({"sheet": 0, "at": ["1000mil", "2000mil"], "type": "SPI"})).unwrap()["id"].as_u64().unwrap();
+        s.session.run("edit.select", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}]})).unwrap();
+        let before = s.session.project.clone();
+        let undo_before = s.session.undo.len();
+        let words = properties_shown(&ctx, &mut s);
+        let at = words.iter().find(|t| t.0 == "SPI").unwrap_or_else(|| panic!("no SPI in {:?}", words.iter().map(|t| &t.0).collect::<Vec<_>>())).1.center();
+        click_properties(&ctx, &mut s, at);
+        let words = properties_shown(&ctx, &mut s);
+        let at = words.iter().find(|t| t.0 == "HDMI").unwrap_or_else(|| panic!("no HDMI in {:?}", words.iter().map(|t| &t.0).collect::<Vec<_>>())).1.center();
+        click_properties(&ctx, &mut s, at);
+        let item = s.session.project.sheets[0].items.iter().find(|i| i.id.0 == id).unwrap();
+        let sch::Kind::HarnessConnector(c) = &item.kind else { panic!("not a harness connector") };
+        assert_eq!(c.type_name, "HDMI");
+        let hdmi: Vec<String> = coppercraft_engine::commands::harness::standard::find("HDMI").unwrap().signals();
+        assert_eq!(c.entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>(), hdmi);
+        assert!(s.session.project.harness_types.iter().any(|t| t.name == "HDMI"), "picking HDMI adds the type");
+        assert_eq!(s.session.undo.len(), undo_before + 1, "one undo step");
+        s.session.run("edit.undo", json!({})).unwrap();
+        assert_eq!(s.session.project, before, "one undo takes it back");
+    }
+
+    #[test]
+    fn a_harness_entry_drop_down_offers_only_signals_the_connector_does_not_use() {
+        let mut s = coppercraft_engine::session();
+        s.run("sch.sheet.add", json!({"name": "S"})).unwrap();
+        s.run("sch.harness.type", json!({"name": "SPI"})).unwrap();
+        let id = s.run("sch.place.harness_connector", json!({"sheet": 0, "at": ["1000mil", "2000mil"], "type": "SPI", "entries": ["SCK", "MOSI"]})).unwrap()["id"].as_u64().unwrap();
+        let item = s.project.sheets[0].items.iter().find(|i| i.id.0 == id).unwrap();
+        let rows = fields_in(&s.project, item, false, true);
+        let entry = |i: usize| rows.iter().find(|r| r.prop == format!("entry:{i}")).unwrap();
+        assert_eq!((entry(0).ed, entry(0).now.as_str()), (Ed::Combo, "SCK"));
+        assert_eq!(entry(0).choices, ["MISO", "~{CS}", "SCK"]);
+        assert_eq!(entry(1).choices, ["MISO", "~{CS}", "MOSI"]);
+        let types = rows.iter().find(|r| r.prop == "type").unwrap();
+        assert_eq!(types.ed, Ed::Combo);
+        assert_eq!(types.choices.first().map(String::as_str), Some("SPI"), "the project's type comes first");
+        assert!(types.choices.iter().any(|c| c == "HDMI"), "built-in types follow");
+    }
+
+    #[test]
+    fn a_harness_entry_name_outside_the_type_is_kept_and_shown_and_can_be_typed() {
+        let ctx = crate::shell::popout::fake::context();
+        let mut s = crate::shell::Shell::new(&ctx, None);
+        s.active = s.docs.iter().position(|doc| doc.sheet().is_some()).unwrap();
+        s.session.run("sch.harness.type", json!({"name": "SPI"})).unwrap();
+        let id = s.session.run("sch.place.harness_connector", json!({"sheet": 0, "at": ["1000mil", "2000mil"], "type": "SPI", "entries": ["SCK", "IRQ"]})).unwrap()["id"].as_u64().unwrap();
+        let item = s.session.project.sheets[0].items.iter().find(|i| i.id.0 == id).unwrap();
+        let rows = fields_in(&s.session.project, item, false, true);
+        let row = rows.iter().find(|r| r.prop == "entry:1").unwrap();
+        assert_eq!(row.now, "IRQ", "a name outside the type stays shown as it is");
+        assert!(row.choices.iter().any(|c| c == "IRQ"), "the current name is one of its choices");
+        s.session.run("edit.select", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}]})).unwrap();
+        let words = properties_shown(&ctx, &mut s);
+        let at = words.iter().find(|t| t.0 == "IRQ").unwrap_or_else(|| panic!("no IRQ in {:?}", words.iter().map(|t| &t.0).collect::<Vec<_>>())).1.center();
+        click_properties(&ctx, &mut s, at);
+        press_properties(&ctx, &mut s, egui::Key::A, egui::Modifiers::COMMAND);
+        let _ = properties_frame(&ctx, &mut s, vec![egui::Event::Text("CUSTOM".into())]);
+        press_properties(&ctx, &mut s, egui::Key::Enter, egui::Modifiers::NONE);
+        let item = s.session.project.sheets[0].items.iter().find(|i| i.id.0 == id).unwrap();
+        let sch::Kind::HarnessConnector(c) = &item.kind else { panic!("not a harness connector") };
+        assert_eq!(c.entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["SCK", "CUSTOM"], "typing another name renames the entry");
     }
 }

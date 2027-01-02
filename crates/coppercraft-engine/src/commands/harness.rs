@@ -1,7 +1,7 @@
 //! Signal harnesses: a harness type (SPI = SCK, MOSI, MISO, CS), harness connectors that fan a
 //! harness out into named entries, and the thick signal harness drawn between connectors.
 
-mod standard;
+pub mod standard;
 
 use super::{Len, P, push_sch, sheet_mut};
 use crate::{Command, Error, params, no_params};
@@ -185,6 +185,75 @@ cmd!(SCH_SIGNAL_HARNESS, "sch.place.signal_harness", "Signal Harness", "Draw a s
         }
         push_sch(s, a.sheet, sch::Kind::SignalHarness { points: a.points.into_iter().map(P::pt).collect(), name: a.name, width: None })
     });
+
+/// Change the harness type of connector `id` on `sheet`: turn it into `asked`'s usual name, add
+/// a built-in type the project does not have yet (or define a new own type from the connector's
+/// entries), and give the connector the new type's signals as entries, keeping entries whose names
+/// the type has. Grows the connector when the new entries need more room.
+pub(crate) fn set_connector_type(project: &mut coppercraft_model::Project, sheet: usize, id: u64, asked: &str) -> Result<(), Error> {
+    let asked = asked.trim();
+    if asked.is_empty() {
+        return Err(Error::Refused("give the harness `type` a name, such as \"SPI\"".into()));
+    }
+    let known = project.harness_types.iter().find(|t| t.name == asked).or_else(|| project.harness_types.iter().find(|t| t.name.eq_ignore_ascii_case(asked))).map(|t| (t.name.clone(), t.signals.clone()));
+    let (type_name, signals) = if let Some(known) = known {
+        known
+    } else if let Some(b) = standard::find(asked) {
+        let signals = b.signals();
+        project.harness_types.push(sch::HarnessType { name: b.name.to_string(), signals: signals.clone() });
+        (b.name.to_string(), signals)
+    } else {
+        let entries: Vec<String> = project.sheets.get(sheet).and_then(|sh| sh.items.iter().find(|i| i.id == Id(id))).and_then(|i| match &i.kind {
+            sch::Kind::HarnessConnector(c) => Some(c.entries.iter().map(|e| e.name.clone()).collect()),
+            _ => None,
+        }).ok_or_else(|| Error::Refused(format!("no item {id} on sheet {sheet}")))?;
+        project.harness_types.push(sch::HarnessType { name: asked.to_string(), signals: entries.clone() });
+        (asked.to_string(), entries)
+    };
+    let sh = project.sheets.get_mut(sheet).ok_or_else(|| Error::Refused(format!("no sheet {sheet}")))?;
+    let item = sh.items.iter_mut().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id} on sheet {sheet}")))?;
+    let sch::Kind::HarnessConnector(c) = &mut item.kind else { return Err(Error::Refused(format!("item {id} is not a harness connector"))) };
+    let old_exit = coppercraft_connect::harness::exit_point(c);
+    let old = std::mem::take(&mut c.entries);
+    let mut entries: Vec<Option<sch::HarnessEntry>> = vec![None; signals.len()];
+    let mut missing = vec![];
+    for (i, sig) in signals.iter().enumerate() {
+        match old.iter().find(|e| same(&e.name, sig)) {
+            Some(e) => entries[i] = Some(e.clone()),
+            None => missing.push(i),
+        }
+    }
+    let off = |slot: i64| mil(PITCH * slot as f64);
+    let mut used: Vec<i64> = entries.iter().flatten().map(|e| e.offset).collect();
+    let mut slot = 1;
+    for i in missing {
+        while used.contains(&off(slot)) {
+            slot += 1;
+        }
+        let offset = off(slot);
+        used.push(offset);
+        entries[i] = Some(sch::HarnessEntry { name: signals[i].clone(), offset });
+        slot += 1;
+    }
+    c.entries = entries.into_iter().flatten().collect();
+    c.type_name = type_name;
+    let max = c.entries.iter().map(|e| e.offset).max().unwrap_or(0);
+    let along_y = matches!(c.side, sch::Side::Left | sch::Side::Right);
+    let limit = if along_y { c.size.y } else { c.size.x };
+    if max > limit - mil(100.0) {
+        if along_y { c.size.y = max + off(1) } else { c.size.x = max + off(1) }
+    }
+    let new_exit = coppercraft_connect::harness::exit_point(c);
+    if new_exit != old_exit {
+        // Growing moves the exit; a harness that ended on it follows.
+        for i in &mut sh.items {
+            if let sch::Kind::SignalHarness { points, .. } = &mut i.kind {
+                points.iter_mut().filter(|p| p.distance(old_exit) < 1.0).for_each(|p| *p = new_exit);
+            }
+        }
+    }
+    Ok(())
+}
 
 /// What to say when an entry `added` is not a signal of its connector's harness type: the
 /// signals of the type not on the connector, so the person can pick one.
