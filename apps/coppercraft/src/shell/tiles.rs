@@ -250,7 +250,9 @@ impl Shell {
                 };
                 let (shown, show) = (self.pn.board_view(board), &self.pn.show);
                 let key = board_key(self.flats.mark(self.session.edits), bi, board, None, show);
-                let Some(rebuilt) = open.ready(cache, show.rats.then_some(&mut *rats), p.ctx(), key, board, &shown) else {
+                let current = (!layers.is_empty()).then_some(&layers[..]);
+                let off = super::pickable::undrawn_at_open(&self.layer_views, current, board, layers.get(*layer), show);
+                let Some(rebuilt) = open.ready(cache, show.rats.then_some((&mut *rats, &off[..])), p.ctx(), key, board, &shown) else {
                     return board_open::notice(ui, rect, &board.name);
                 };
                 let first = layers.is_empty();
@@ -265,6 +267,7 @@ impl Shell {
                 view::board_cached(&p, &xf, cache, &shown, &looks, layers[*layer].id, self.pn.lit(bi, self.net_hl.filter(|h| h.0 == bi).map(|h| h.1)));
                 super::blocked_pours::draw(&p, &xf, &self.blocked.of(&project.boards[bi], p.ctx()), layers);
                 if show.rats {
+                    rats.hide(&super::pickable::undrawn(layers, *layer, show));
                     viewcmds::draw_rats(&p, &xf, board, checks::rats(rats, board, None));
                 }
                 if let Some((_, marks)) = self.drc.as_ref().filter(|d| d.0 == bi) {
@@ -336,6 +339,9 @@ impl Shell {
             self.tiles.panes.retain(|k, _| docs.iter().any(|d| d.key == *k));
         } else {
             self.tiles.panes.clear();
+        }
+        if !docs.iter().any(|d| d.kind == DocKind::Pcb) {
+            self.board_cache.leave_graphics_card();
         }
     }
 

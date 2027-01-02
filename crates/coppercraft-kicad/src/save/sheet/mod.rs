@@ -128,6 +128,9 @@ struct Sheets<'a> {
     uses: [Vec<Use>; 2],
     /// The designators that are not fitted, then and now.
     off: [HashSet<String>; 2],
+    /// The project's named variants, by designator.
+    variants: Vec<(String, coppercraft_model::Variant)>,
+    was_variants: Vec<(String, coppercraft_model::Variant)>,
     library: Library<'a>,
     /// The highest number of a power symbol, and of a page.
     power: u32,
@@ -165,9 +168,10 @@ impl<'a> Sheets<'a> {
         let tops: HashSet<usize> = old.iter().filter(|u| u.path.matches('/').count() == 1).map(|u| u.sheet).collect();
         let new = names::uses(now, &|i| keys.get(&i.id).cloned(), &|k| twins[k].filter(|i| tops.contains(i)).map(|i| roots[i].clone()));
         let off = [names::off(&was.project), names::off(now)];
+        let (was_variants, variants) = (crate::vars::named(&was.project, None), crate::vars::named(now, None));
         let library = Library::new(was, now, root, name, board);
         let texts = || was.sheets.iter().map(|s| &*s.text);
-        Sheets { was, now, name, twins, files, pairs, keys, uses: [old, new], off, library, power: names::highest(texts(), "\"#PWR"), page: names::highest(texts(), "(page \""), helpers: HashSet::new(), log }
+        Sheets { was, now, name, twins, files, pairs, keys, uses: [old, new], off, variants, was_variants, library, power: names::highest(texts(), "\"#PWR"), page: names::highest(texts(), "(page \""), helpers: HashSet::new(), log }
     }
 
     /// The sheets of the design that are in `file`.

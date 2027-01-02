@@ -41,6 +41,19 @@ impl Pairs {
     pub(in crate::commands) fn is_empty(&self) -> bool {
         self.all.is_empty()
     }
+
+    /// The name of the pair `net` is one half of, and the other half.
+    pub(super) fn twin_of(&self, net: pcb::NetId) -> Option<(String, pcb::NetId)> {
+        let pair = self.all.iter().find(|p| p.pos == net || p.neg == net)?;
+        Some((pair.name.clone(), if pair.pos == net { pair.neg } else { pair.pos }))
+    }
+
+    /// The gap the rules ask for in the pair of `net`, on the top layer.
+    pub(super) fn gap(&self, b: &pcb::Board, net: pcb::NetId) -> i64 {
+        let Some(pair) = self.all.iter().find(|p| p.pos == net || p.neg == net) else { return 0 };
+        let top = pcb::Layer::Copper(0);
+        *self.gaps.borrow_mut().entry((pair.pos, top)).or_insert_with(|| coppercraft_route::pair_rules(b, pair, Some(top)).gap)
+    }
 }
 
 /// The pair that the track or arc `i` is one half of: its name, the nets with that of `i` first, and the

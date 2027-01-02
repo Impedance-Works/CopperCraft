@@ -14,7 +14,7 @@ use coppercraft_geom::{Coord, Point, mm, pt};
 use coppercraft_model::Id;
 use coppercraft_model::pcb::{self, Board, Layer, NetId};
 use coppercraft_model::rules::values::RuleValues;
-use coppercraft_model::rules::{ObjectInfo, ObjectKind, RuleKind, applicable};
+use coppercraft_model::rules::{ObjectInfo, ObjectKind, Rule, RuleKind, applicable};
 use serde::Serialize;
 
 /// A differential pair, found from its net names (DRC finds them the same way).
@@ -98,13 +98,22 @@ fn round10(c: Coord) -> Coord {
 /// The other net of the pair `net` is in, and the least gap its DiffPairsRouting rule allows
 /// between the two on copper layer `l`.
 pub(crate) fn least_gap(w: &World, board: &Board, net: NetId, l: usize) -> Option<(NetId, Coord)> {
+    gap_rule(w, board, net, l).map(|(_, mate, gap)| (mate, gap))
+}
+
+/// As [`least_gap`], where DRC reports a smaller one.
+pub(crate) fn checked_gap(w: &World, board: &Board, net: NetId, l: usize) -> Option<(NetId, Coord)> {
+    gap_rule(w, board, net, l).filter(|(rule, ..)| !coppercraft_drc::silent(rule)).map(|(_, mate, gap)| (mate, gap))
+}
+
+fn gap_rule<'a>(w: &'a World, board: &Board, net: NetId, l: usize) -> Option<(&'a Rule, NetId, Coord)> {
     let pair = coppercraft_model::pairs::scoped_pairs(board).into_iter().find(|p| p.pos == net || p.neg == net)?;
     let info = w.info(board, ObjectKind::Track, Some(net), Some(l), None);
     let rule = applicable(&w.rules, &RuleKind::DiffPairsRouting, &InPair { info: &info, pair: &pair.name }, None)?;
     let RuleValues::DiffPairsRouting(d) = rule.values() else { return None };
     let solved = coppercraft_model::impedance::asked(rule, &board.stack, &board.impedance).into_iter().find(|s| w.layers.get(l) == Some(&s.layer));
     let gap = solved.and_then(|s| s.gap).or(d.gaps.min_gap.map(|x| x.0))?;
-    Some((if pair.pos == net { pair.neg } else { pair.pos }, gap))
+    Some((rule, if pair.pos == net { pair.neg } else { pair.pos }, gap))
 }
 
 /// The width, gap and length tolerance for a pair on a layer (default the top layer).

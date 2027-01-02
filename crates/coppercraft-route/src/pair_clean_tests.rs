@@ -283,6 +283,9 @@ fn starts_and_finishes_are_clean_wherever_the_pads_and_the_pointer_are() {
             if !c.reached && c.end.distance(at) > m.distance(at) {
                 bad.push(format!("case {case} {mode:?}: away from {at:?} to {:?}", c.end));
             }
+            if !c.reached && c.pos.tracks.is_empty() && c.blocked.is_empty() {
+                bad.push(format!("case {case} {mode:?}: refused to {at:?} without a word"));
+            }
             r.aim(at);
             r.fix();
             bad.extend(look(&r, &r.placed(), "clicked at"));
@@ -302,4 +305,21 @@ fn starts_and_finishes_are_clean_wherever_the_pads_and_the_pointer_are() {
     }
     assert!(bad.is_empty(), "{} of {seen}: {:#?}", bad.len(), &bad[..bad.len().min(12)]);
     assert!(there > 0 && landed > 0, "{there} {landed}");
+}
+
+/// In ignore mode the pair goes over the copper of its own net too, and names what it crossed: a
+/// guard ring of the other net around the first pad must not make it refuse to leave the pad.
+#[test]
+fn ignore_goes_over_the_pairs_own_other_net_copper() {
+    let mut b = bare();
+    round(&mut b, 0, p(15.0, 10.4), 0.4);
+    round(&mut b, 1, p(15.0, 9.6), 0.4);
+    for (a, e) in [((14.645, 10.045), (15.355, 10.045)), ((15.355, 10.045), (15.355, 10.755)), ((15.355, 10.755), (14.645, 10.755)), ((14.645, 10.755), (14.645, 10.045))] {
+        add(&mut b, 1, Kind::Track { layer: Layer::Copper(0), a: p(a.0, a.1), b: p(e.0, e.1), width: mm(0.1) });
+    }
+    let opts = SteerOptions { mode: Mode::Ignore, width: Some(mm(0.15)), gap: Some(mm(0.12)), ..Default::default() };
+    let mut r = InteractivePair::start(&b, &PairStart::At(p(15.0, 10.4)), Some(Layer::Copper(0)), opts).unwrap();
+    let c = r.move_to(p(20.0, 10.0));
+    assert!(c.reached, "refused with {} blocked, at {:?}", c.blocked.len(), c.end);
+    assert!(!c.blocked.is_empty(), "ignore names what it crosses");
 }

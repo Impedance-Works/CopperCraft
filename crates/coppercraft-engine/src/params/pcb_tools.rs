@@ -354,6 +354,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("space_step", Kind::Length, false, "What one key press changes the space by."),
             p("from", Kind::Point, false, "Point on the replaced track where the pattern starts."),
             p("to", Kind::Point, false, "Point on the replaced track where the pattern ends."),
+            p("slide", Kind::Length, false, "Move the whole run this far along its track, keeping length, side and shape."),
             p("keep_run", Kind::Yes, false, "Keep the ends and the side of the bumps, and take what fits; for a change of height."),
         ] }),
         "pcb.tuning.match_target" => Some(const { &[
