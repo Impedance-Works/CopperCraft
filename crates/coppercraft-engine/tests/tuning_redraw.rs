@@ -3,7 +3,7 @@
 
 use super::tuning_patterns::{MM, board, faults, joined, line, pad, session};
 use coppercraft_engine::Session;
-use coppercraft_model::geom::{Arc, pt};
+use coppercraft_model::geom::{Arc, Point, pt};
 use coppercraft_model::pcb;
 use coppercraft_model::tuning::{Lane, Straight, Tuning, TuningCorners, TuningSettings};
 use coppercraft_model::{Id, Origin};
@@ -89,6 +89,86 @@ fn dragging_the_height_keeps_an_imported_patterns_large_corners() {
     assert!(faults(&s).is_empty(), "{:?}", faults(&s));
     assert!(s.undo().is_some());
     assert_eq!(*board(&s), was, "one undo brings the imported pattern back");
+}
+
+fn arc_at(s: &mut Session, centre: Point, radius: i64, start: f64, sweep: f64) -> Id {
+    let id = s.project.new_id();
+    let arc = Arc { centre, radius, start, sweep };
+    s.project.boards[0].items.push(pcb::Item { id, origin: None, net: Some(pcb::NetId(0)), kind: pcb::Kind::Arc { layer: pcb::Layer::Copper(0), arc, width: 200_000 } }.into());
+    Id(id)
+}
+
+/// An imported rounded pattern round a bend: a 0.2 mm bump arc and a 2 mm bend arc.
+fn bump_and_bend() -> (Session, u64) {
+    let mut s = session();
+    pad(&mut s, "a", "A", 0.0, 0.0);
+    pad(&mut s, "b", "A", 10.0, 10.0);
+    let first = Id(line(&mut s, "A", (0.0, 0.0), (5.0, 0.0)));
+    let bump = arc_at(&mut s, pt(52 * MM / 10, 0), 200_000, 180.0, -180.0);
+    let lead = Id(line(&mut s, "A", (5.4, 0.0), (8.0, 0.0)));
+    let bend = arc_at(&mut s, pt(8 * MM, 2 * MM), 2 * MM, -90.0, 90.0);
+    let last = Id(line(&mut s, "A", (10.0, 2.0), (10.0, 10.0)));
+    let base = vec![Straight { a: pt(0, 0), b: pt(10 * MM, 0), width: 200_000 }, Straight { a: pt(10 * MM, 0), b: pt(10 * MM, 10 * MM), width: 200_000 }];
+    let id = import(&mut s, vec![Lane { base, members: vec![first, bump, lead, bend, last] }], 0, 2 * MM);
+    let t = &mut s.project.boards[0].tunings[0];
+    t.settings = TuningSettings { amplitude: 200_000, corners: TuningCorners::Rounded, target: None, single_side: true, ..t.settings.clone() };
+    (s, id)
+}
+
+#[test]
+fn dragging_the_height_keeps_the_bump_arc_not_the_bend_arc() {
+    let (mut s, id) = bump_and_bend();
+    let was = board(&s).clone();
+    let r = s.run("pcb.tuning.set", json!({"id": id, "amplitude": "1.2mm", "keep_run": true})).unwrap();
+    assert_eq!(r["pattern"]["amplitude"].as_i64(), Some(1_200_000), "{r}");
+    let now = radii(&s, id);
+    assert!(!now.is_empty());
+    assert!(now.iter().all(|r| (*r - 200_000).abs() <= 2), "the bump keeps its tight radius: {now:?}");
+    joined(board(&s), id);
+    assert!(faults(&s).is_empty(), "{:?}", faults(&s));
+    assert!(s.undo().is_some());
+    assert_eq!(*board(&s), was, "one undo brings the imported pattern back");
+}
+
+/// An imported pattern on a 4 mm track with one round bump 0.4 mm in radius.
+fn short_round() -> (Session, u64) {
+    let mut s = session();
+    pad(&mut s, "a", "A", 0.0, 0.0);
+    pad(&mut s, "b", "A", 4.0, 0.0);
+    let first = Id(line(&mut s, "A", (0.0, 0.0), (1.6, 0.0)));
+    let bump = arc_at(&mut s, pt(2 * MM, 0), 400_000, 180.0, -180.0);
+    let last = Id(line(&mut s, "A", (2.4, 0.0), (4.0, 0.0)));
+    let lane = Lane { base: vec![Straight { a: pt(0, 0), b: pt(4 * MM, 0), width: 200_000 }], members: vec![first, bump, last] };
+    let id = import(&mut s, vec![lane], 54 * MM / 10, 2 * MM);
+    let t = &mut s.project.boards[0].tunings[0];
+    t.settings = TuningSettings { amplitude: 400_000, corners: TuningCorners::Rounded, single_side: true, ..t.settings.clone() };
+    (s, id)
+}
+
+#[test]
+fn a_tight_gap_takes_smaller_rounded_corners_to_reach_the_target() {
+    let (mut s, id) = short_round();
+    let (len, short) = set(&mut s, id, json!({"amplitude": "1mm", "keep_run": true}));
+    assert!(near(len, 54 * MM / 10) && short < 1000, "{len}, {short} short");
+    let now = radii(&s, id);
+    assert!(!now.is_empty(), "rounded corners, not 45 degree lines");
+    assert!(now.iter().all(|r| (150_000..400_000).contains(r)), "a smaller rounded corner: {now:?}");
+    assert!(faults(&s).is_empty(), "{:?}", faults(&s));
+}
+
+#[test]
+fn a_new_target_or_run_does_not_keep_imported_corners() {
+    for ask in [json!({"target": "22mm"}), json!({"from": ["5mm", 0], "to": ["15mm", 0]})] {
+        let (mut s, id) = round_bump();
+        let (len, _) = set(&mut s, id, ask.clone());
+        if ask.get("target").is_some() {
+            assert!(near(len, 22 * MM), "{ask}: {len}");
+        }
+        let now = radii(&s, id);
+        assert!(!now.is_empty(), "{ask}: rounded corners");
+        assert!(now.iter().all(|r| *r <= 550_000), "{ask}: corners drawn anew, not kept: {now:?}");
+        assert!(faults(&s).is_empty(), "{ask}: {:?}", faults(&s));
+    }
 }
 
 #[test]

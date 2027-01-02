@@ -346,15 +346,17 @@ fn draw_again(board: &mut Board, t: &Tuning, (want, meets): (&Redraw, bool), fre
         Some(aim) => (aim - longest) as f64,
         None => f64::MAX,
     };
-    // An imported pattern keeps its corner radius or as much of it as fits, and may be tighter than ours.
+    // An imported pattern may have tighter corners than ours, and keeps their radius or as much
+    // of it as fits when only its height changes.
     let old = if t.origin.is_some() { radius(board, t) } else { None };
-    let keep = old.filter(|_| (set.style, set.corners, set.miter) == (t.settings.style, t.settings.corners, t.settings.miter));
+    let keep = old.filter(|_| want.hold && (set.style, set.corners, set.miter) == (t.settings.style, t.settings.corners, t.settings.miter));
+    let fit = if set.corners == TuningCorners::MiteredArcs && set.miter > 0.0 { set.miter / TuningCorners::MOST } else { 1.0 };
     let ask = Ask { ways: ways(set), both: !set.single_side && set.style != TuningStyle::Trombone && (!want.hold || t.settings.single_side || plans.iter().any(|p| p.alternates)), grow: want.run.is_none() && set.clip, uneven: false, all: false };
     let sized = sizes.iter().map(|&(amplitude, space)| {
         let opts = TuneOptions { amplitude: Some(amplitude), spacing: Some(space), style: set.style.into(), ..Default::default() };
         let patterns = plans.iter().map(|p| Pattern::new(&opts, p.pattern.w, p.pattern.d)).map(|new| Pattern {
             least: old.map_or(new.least, |r| new.least.min(r)),
-            keep: keep.map(|r| r + new.d / 2.0),
+            keep: keep.map(|r| (r + new.d / 2.0) / fit),
             ..new
         }).collect();
         (space, patterns)
