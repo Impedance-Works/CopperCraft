@@ -445,7 +445,7 @@ fn each_editor_gives_its_own_rules_and_they_follow_the_window() {
         assert_eq!(next(s), (json!(topic), "Hello".into(), line));
     };
     design(&mut s, DocKind::Schematic);
-    check(&mut s, "schematic", "Schematic: ", "signal flow left to right");
+    check(&mut s, "schematic", "Schematic: ", "Every sheet flows left to right");
     design(&mut s, DocKind::Pcb);
     check(&mut s, "board", "PCB: ", "`pcb.drc`");
     s.lib_show("U-NEW", DocKind::Schematic);

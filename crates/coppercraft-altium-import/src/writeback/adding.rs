@@ -20,7 +20,7 @@ pub(super) fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv
                 }
             }
             Kind::Region { layer, polygon, kind } if copper::add_region(doc, cv, None, *layer, polygon, *kind, cv.net(it.net)) => {
-                known.keep_out(doc, it);
+                known.keep_out(doc, None, it);
                 *report.added.entry("Regions6".into()).or_default() += 1;
             }
             Kind::Region { .. } => {
@@ -86,7 +86,7 @@ pub(super) fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv
             if let Kind::Region { layer, polygon, kind } = &it.kind
                 && copper::add_region(doc, cv, Some(owner), *layer, polygon, *kind, cv.net(it.net))
             {
-                known.keep_out(doc, it);
+                known.keep_out(doc, Some(c.id), it);
                 *report.added.entry("Regions6".into()).or_default() += 1;
                 continue;
             }
@@ -152,7 +152,7 @@ pub(super) fn kind_name(k: &Kind) -> &'static str {
 fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, removed: Option<&BTreeSet<Layer>>, file: &str, fresh: &mut Fresh) -> Result<bool, String> {
     use ap::build;
     let keepout = fresh.known.keepouts.contains(&it.id);
-    let kinds = fresh.known.kinds(it.id);
+    let kinds = fresh.known.kinds(owner.map(|o| o.c.id), it.id);
     let pl = owner.map(|o| o.c.placement.xf());
     if let Some(e) = on_plane(&it.kind).filter(|_| !fresh.known.negative) {
         return Err(e);
