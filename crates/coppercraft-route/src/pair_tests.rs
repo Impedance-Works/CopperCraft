@@ -676,7 +676,7 @@ fn an_arc_that_hits_keeps_its_own_corner_sharp() {
     let mut run = Run { layer: 0, width, gap, round: Some(radius), ends: [a, a], centre: vec![a, b, c, d], left: true, ..Default::default() };
     let skip = |_: &Ob| false;
     let walls: &[Wall] = &[];
-    let lane = Lane { ix: &pair.r.ix, layer: 0, width, gap, infos: [&pair.r.infos[0], &pair.neg_infos[0]], nets: [pair.pair.pos, pair.pair.neg], skip: &skip, walls, sag: 1000 };
+    let lane = Lane { ix: &pair.r.ix, layer: 0, width, gap, infos: [&pair.r.infos[0], &pair.neg_infos[0]], nets: [pair.pair.pos, pair.pair.neg], skip: &skip, walls, sag: 1000, least: 0, laid: &pair.laid };
     pair.fit(&mut run, &lane);
     assert_eq!(run.sharp, vec![c]);
 }
