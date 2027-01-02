@@ -152,8 +152,8 @@ fn walk_around_hulls_hug_long_arcs() {
         let mut b = board();
         arc(&mut b, p(15.0, 10.0), radius, 0.0, 360.0);
         let ix = crate::index::Index::new(&b);
-        assert!(!ix.stretches.is_empty());
-        for q in ix.stretches.iter().flatten() {
+        assert!(!ix.close.is_empty());
+        for q in ix.close.iter().flatten() {
             let off = q.distance(p(15.0, 10.0)) - mm(radius) as f64;
             assert!(off.abs() < 1000.0, "radius {radius}: point {q:?} is {off} nm off the arc");
         }
@@ -195,4 +195,20 @@ fn follows_a_narrow_channel_of_large_radius() {
         assert!(r.move_to(p(15.0 + radius, 5.0)).reached, "radius {radius} slack {slack}");
         assert_clear(&commit(&b, r).0);
     }
+}
+
+/// Where the plain octagons leave a way, the copper is what they alone give: close hulls are only
+/// for when they leave none.
+#[test]
+fn keeps_to_plain_octagons_where_they_leave_a_way() {
+    let mut b = board();
+    arc(&mut b, p(15.0, 10.0), 4.0, 0.0, 360.0);
+    let mut r = route(&b, Mode::Walkaround);
+    assert!(r.move_to(p(25.0, 10.0)).reached);
+    let (out, _) = commit(&b, r);
+    let laid: Vec<(i64, i64)> = out.items.iter().filter_map(|i| match i.kind {
+        Kind::Track { b, .. } => Some((b.x, b.y)),
+        _ => None,
+    }).collect();
+    assert_eq!(laid, [(9_399_903, 14_399_903), (16_822_606, 14_399_903), (21_222_509, 10_000_000), (25_000_000, 10_000_000)]);
 }
