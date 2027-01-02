@@ -200,7 +200,7 @@ mod tests {
         use coppercraft_model::pcb::{Layer, Text, TextBox, TextFont};
         let height = 1_000_000;
         let word = "SHUTTER SYNC MODULE";
-        let t = Text { layer: Layer::TopOverlay, at: pt(2_000_000, 3_000_000), text: word.into(), height, width: None, stroke: 150_000, angle: 0.0, mirror: false, font: TextFont::StrokeAltium, text_box: None };
+        let t = Text { layer: Layer::TopOverlay, at: pt(2_000_000, 3_000_000), text: word.into(), height, width: None, stroke: 150_000, angle: 0.0, mirror: false, font: TextFont::StrokeAltium, text_box: None, on_baseline: false };
         let plain = board_text(&t);
         let r_plain: Rect = plain.iter().flat_map(|(a, b)| [*a, *b]).collect();
         let wide = coppercraft_model::stroke_font::width_spaced(word, height, true) * 11 / 10;
@@ -250,6 +250,7 @@ mod tests {
             mirror: false,
             font: TextFont::StrokeAltium,
             text_box: Some(TextBox { width: box_width, height: 100_000_000, justify: 3 }),
+            on_baseline: false,
         };
         let fits = text_lines(&boxed(140_000_000));
         assert_eq!(fits, vec![(words.to_string(), pt(150_000, 150_000))]);
@@ -279,6 +280,7 @@ mod tests {
                 mirror: false,
                 font,
                 text_box: Some(TextBox { width: box_width, height: 5_000_000, justify: 3 }),
+                on_baseline: false,
             };
             let narrow = Text { width: None, ..t.clone() };
             assert_eq!(text_lines(&narrow).len(), 1, "as typed, the words fit the box");
@@ -345,6 +347,7 @@ mod tests {
             mirror: false,
             font: TextFont::StrokeAltium,
             text_box: Some(TextBox { width, height: tall, justify }),
+            on_baseline: false,
         };
         let texts = text_lines;
         let near = |got: Point, want: f64, h: Coord, what: &str| assert!((got.y as f64 / h as f64 - want).abs() < 0.01, "{what}: {:?} not {want} heights", got);
@@ -418,7 +421,7 @@ mod tests {
         assert!((l[0].1.x as f64 / gnd.height as f64 - 0.25).abs() < 0.01, "{l:?}");
         near(l[0].1, 0.25, gnd.height, "GND");
 
-        let bottom = Text { layer: Layer::BottomOverlay, at: pt(10_000_000, 5_000_000), text: "3".into(), height: 900_001, width: None, stroke: 200_000, angle: 0.0, mirror: true, font: TextFont::StrokeAltium, text_box: Some(TextBox { width: 999_805, height: 1_299_708, justify: 2 }) };
+        let bottom = Text { layer: Layer::BottomOverlay, at: pt(10_000_000, 5_000_000), text: "3".into(), height: 900_001, width: None, stroke: 200_000, angle: 0.0, mirror: true, font: TextFont::StrokeAltium, text_box: Some(TextBox { width: 999_805, height: 1_299_708, justify: 2 }), on_baseline: false };
         let l = texts(&bottom);
         assert_eq!(l[0].1.x, -200_000, "a mirrored line starts a stroke right of the box's left edge");
         near(l[0].1, 0.22, bottom.height, "mirrored");

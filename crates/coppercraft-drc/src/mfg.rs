@@ -458,6 +458,7 @@ mod tests {
             mirror: false,
             font: TextFont::StrokeAltium,
             text_box,
+            on_baseline: false,
         };
         let plain = Rect::new(pt(0, 0), pt(normal, height));
         let b = |t: &Text| super::text_box(t, Place::FREE).unwrap().into_iter().collect::<Rect>();

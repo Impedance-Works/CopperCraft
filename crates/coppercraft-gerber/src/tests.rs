@@ -886,7 +886,7 @@ fn an_older_import_with_text_or_part_graphics_on_an_internal_plane_says_so() {
     let sl = |layer, kind, name: &str| StackLayer { layer: Some(layer), name: name.into(), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
     let mut b = board();
     b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal, "Top"), sl(Layer::Plane(0), StackKind::Plane, "GND"), sl(Layer::Copper(2), StackKind::Signal, "Bottom")] };
-    let text = |layer| Text { layer, at: pt(mm(4.0), mm(5.0)), text: "REV A".into(), height: mm(1.0), width: None, stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+    let text = |layer| Text { layer, at: pt(mm(4.0), mm(5.0)), text: "REV A".into(), height: mm(1.0), width: None, stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default(), text_box: None, on_baseline: false };
     let on_plane = |b: &Board| import_warnings(b).iter().any(|w| w.contains("internal plane") && w.contains("import it again"));
     b.imported = PLANE_VOID_REV - 1;
     assert!(!on_plane(&b), "no plane graphics yet");
@@ -910,7 +910,7 @@ fn a_panel_names_a_board_with_old_plane_art() {
     use coppercraft_model::panel::flatten;
     let mut child = board();
     child.imported = PLANE_VOID_REV - 1;
-    let text = Text { layer: Layer::Plane(0), at: pt(mm(4.0), mm(5.0)), text: "REV A".into(), height: mm(1.0), width: None, stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+    let text = Text { layer: Layer::Plane(0), at: pt(mm(4.0), mm(5.0)), text: "REV A".into(), height: mm(1.0), width: None, stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default(), text_box: None, on_baseline: false };
     child.items.push(item(Kind::Text(text)).into());
     let mut p = coppercraft_model::Project::new("P");
     p.boards.push(Board { stack: child.stack.clone(), ..child }.into());
