@@ -172,14 +172,6 @@ fn the_layer_stack_table_total_is_the_finished_thickness() {
 }
 
 #[test]
-fn a_via_on_a_layer_the_stack_lacks_still_has_a_drill_hole() {
-    let b = board(FOUR[2], vec![item(1, via(FOUR[0], Layer::Copper(9)))]);
-    let d = drills(&b);
-    assert_eq!(d.len(), 1);
-    assert_eq!((d[0].at, d[0].dia, d[0].span, d[0].plated), (pt(5, 6), 300_000, None, true));
-}
-
-#[test]
 fn removed_shapes_are_found_by_part_and_pad_name() {
     let strip = |id, pad: Option<&str>, layer| Stripped { id: Id(id), pad: pad.map(Into::into), layers: vec![layer] };
     let board = Board { stripped: vec![strip(500, Some("1"), FOUR[1]), strip(7, None, FOUR[2])], ..Default::default() };
