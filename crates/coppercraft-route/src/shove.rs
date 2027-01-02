@@ -115,8 +115,15 @@ impl InteractiveRoute {
         self.head_from(&f, &found, Pushed::default())
     }
 
-    /// Push each victim clear of `walls`; on failure returns an item that would not move.
+    /// Push each victim clear of `walls`; on failure returns an item that would not move. A pushed
+    /// pair keeps its own gap.
     pub(crate) fn shove(&self, walls: &mut Vec<Wall>, victims: &[usize], done: &mut Pushed, stuck: &HashSet<usize>, depth: usize) -> Result<(), usize> {
+        let from = done.list.len();
+        self.shove_on(walls, victims, done, stuck, depth)?;
+        self.squeezed(done, from).map_or(Ok(()), Err)
+    }
+
+    fn shove_on(&self, walls: &mut Vec<Wall>, victims: &[usize], done: &mut Pushed, stuck: &HashSet<usize>, depth: usize) -> Result<(), usize> {
         for &it in victims {
             if done.items.contains(&it) {
                 continue;
@@ -133,7 +140,7 @@ impl InteractiveRoute {
                 if depth == 0 {
                     return Err(next[0]);
                 }
-                self.shove(walls, &next, done, stuck, depth - 1)?;
+                self.shove_on(walls, &next, done, stuck, depth - 1)?;
             }
         }
         Ok(())
@@ -273,10 +280,22 @@ impl InteractiveRoute {
         let info = self.info_of(it).ok_or(it)?;
         let net = self.board.items[it].net;
         let mine: HashSet<usize> = items.iter().copied().collect();
+        let mate = self.mate(net, lp).map(|m| self.had(m, &pts, width));
         let path = {
             let skip = |o: &Ob| o.src.is_some_and(|s| mine.contains(&s) || done.items.contains(&s) || self.moved.items.contains(&s) || (o.movable == Some(Mov::Track) && !stuck.contains(&s)));
-            let f = self.field(lp, width, &info, net, &skip, walls);
-            repair(&f, &pts, false, self.slack(width)).ok_or(it)?
+            let along = |pts: &[Point], walls: &[Wall]| repair(&self.field(lp, width, &info, net, &skip, walls), pts, false, self.slack(width));
+            let clear = |walls: &[Wall]| along(&pts, walls);
+            match &mate {
+                Some(mate) => {
+                    let clearance = walls.iter().find(|w| w.net == Some(mate.net)).map_or(0, |w| self.ix.world.clearance(&info, &w.info));
+                    let ends = self.ends_kept(mate, &pts, width, &info, done);
+                    let beside = self.split_beside(mate, &pts, width, done);
+                    let kept = |w: &[Wall]| along(beside.as_deref().unwrap_or(&pts), &[w, &ends].concat()).map(search::dedup);
+                    let kept = if ends.is_empty() && beside.is_none() { None } else { mate.apart(walls, [width, clearance], kept) };
+                    kept.or_else(|| mate.apart(walls, [width, clearance], clear))
+                }
+                None => clear(walls),
+            }.ok_or(it)?
         };
         let gone = mine.iter().chain(&done.items).chain(&self.moved.items).copied().collect();
         if self.parts_company(lp, width, net, [&pts, &path], &gone, done) {
@@ -284,7 +303,10 @@ impl InteractiveRoute {
         }
         let mut seen = mine.clone();
         seen.extend(done.items.iter().copied());
-        let hit = self.movables_hit(lp, width, &info, net, &path, &seen, walls);
+        let mut hit = self.movables_hit(lp, width, &info, net, &path, &seen, walls);
+        if let Some(mate) = &mate {
+            hit.extend(self.mates_hit(mate, &path, width, done).into_iter().filter(|i| !hit.contains(i)).collect::<Vec<_>>());
+        }
         for w in path.windows(2) {
             walls.push(Wall { layer: Some(lp), shape: Shape::capsule(w[0], w[1], width), info: info.clone(), net });
         }

@@ -3,6 +3,7 @@
 
 use crate::index::{Field, Index, Ob, Wall};
 use crate::pair_ends::mid;
+use crate::pair_gap::{Line, holds, of_path};
 use crate::pair_shape::{SQUARE, along, clean, half_pitch, step, unit};
 use crate::shove::length;
 use crate::{Corner, search};
@@ -27,6 +28,10 @@ pub(crate) struct Lane<'a> {
     pub walls: &'a [Wall],
     /// How far the straight pieces an arc is checked as may fall inside it.
     pub sag: Coord,
+    /// The least gap between the two where they run side by side, as DRC wants it; 0 for none.
+    pub least: Coord,
+    /// The tracks each net has on this layer already.
+    pub laid: &'a [Vec<Line>; 2],
 }
 
 impl<'a> Lane<'a> {
@@ -43,6 +48,12 @@ impl<'a> Lane<'a> {
     pub fn wide_wall(&self, side: usize, path: &[Point], more: Coord) -> impl Iterator<Item = Wall> + '_ {
         let list: Vec<_> = path.windows(2).map(|w| Shape::capsule(w[0], w[1], self.width + 2 * more)).collect();
         list.into_iter().map(move |shape| Wall { layer: Some(self.layer), shape, info: self.infos[side].clone(), net: Some(self.nets[side]) })
+    }
+
+    /// The two tracks keep the pair's own gap, from each other and from what is there already.
+    pub fn apart(&self, tracks: &[Vec<Line>; 2]) -> bool {
+        let [a, b] = tracks;
+        holds(a, b, self.least) && holds(a, &self.laid[1], self.least) && holds(b, &self.laid[0], self.least)
     }
 
     /// True when both paths keep clear of everything and of each other. The first `done` segments
@@ -166,8 +177,9 @@ fn track(f: &Field, a: Point, [b, on]: [Point; 2], dir: Dir, walk: bool, small: 
 }
 
 /// Both tracks to their sides of `g`: the positive first, and if the other then has no way, the
-/// other first. `near`: that one first instead. Err as in [`track`].
-fn both(lane: &Lane, ends: [Point; 2], to: [[Point; 2]; 2], dir: Dir, walk: bool, small: Coord, near: usize) -> Result<[Vec<Point>; 2], bool> {
+/// other first. `near`: that one first instead. `more`: that much further from each other than the
+/// clearance asks. Err as in [`track`].
+fn both(lane: &Lane, ends: [Point; 2], to: [[Point; 2]; 2], dir: Dir, walk: bool, small: Coord, (near, more): (usize, Coord)) -> Result<[Vec<Point>; 2], bool> {
     for first in [near, 1 - near] {
         let second = 1 - first;
         let a = match track(&lane.track(first, lane.walls), ends[first], to[first], dir, walk, small) {
@@ -176,13 +188,21 @@ fn both(lane: &Lane, ends: [Point; 2], to: [[Point; 2]; 2], dir: Dir, walk: bool
             bent => return bent.map(|_| Default::default()),
         };
         let mut walls = lane.walls.to_vec();
-        walls.extend(lane.wall(first, &a));
+        walls.extend(lane.wide_wall(first, &a, more));
         match track(&lane.track(second, &walls), ends[second], to[second], dir, walk, small) {
             Err(false) => {}
             b => return b.map(|b| if first == 0 { [a, b] } else { [b, a] }),
         }
     }
     Err(false)
+}
+
+/// What the tries in one direction have come to.
+#[derive(Default)]
+struct Tries {
+    walks: usize,
+    /// The small step in the last way looked at, also one where the two are too near.
+    step: Option<Point>,
 }
 
 /// One direction out of two ends, with the positive on one side of it.
@@ -214,9 +234,12 @@ impl Side<'_> {
         let mut from = vec![0; shifts.len()];
         // A way with a small step in it, used if a little further on there is none without.
         let mut spare: Option<(usize, Lead)> = None;
-        let (mut k, mut next, mut walks) = (0, 0, 0);
+        // A track goes a long way round to keep its gap: the shortest of both together, from there to
+        // a little further on.
+        let mut round: Option<(usize, Lead)> = None;
+        let (mut k, mut next, mut tries) = (0, 0, Tries::default());
         let mut late = false;
-        while k < 24 && spare.as_ref().is_none_or(|s| k < s.0 + 4) {
+        while k < 24 && spare.as_ref().or(round.as_ref()).is_none_or(|s| k < s.0 + 4) {
             let i = next;
             next += 1;
             if i >= shifts.len() {
@@ -233,7 +256,21 @@ impl Side<'_> {
                 break;
             }
             // To spare a small step simple ways do: walking costs much.
-            let (lead, step) = match self.at(t, shifts[i], spare.is_none(), &mut walks) {
+            let most = match (&spare, &round) {
+                (Some(_), _) => 0,
+                (_, Some(_)) => 12,
+                _ if self.in_line => 8,
+                _ => 3,
+            };
+            let way = self.at(t, shifts[i], most, &mut tries);
+            // With the pair that much to the side this track runs straight, and the other takes
+            // the step on its pad.
+            let aside = tries.step.map(|d| shifts[i] - (d.y as f64 * self.dir.0.0 - d.x as f64 * self.dir.0.1));
+            if let Some(aside) = aside.filter(|a| more && shifts.len() < 6 && shifts.iter().all(|s| (s - a).abs() > 100.0)) {
+                shifts.push(aside);
+                from.push(k);
+            }
+            let (lead, far) = match way {
                 Ok(l) => l,
                 Err(bent) => {
                     // A walk costs much, and a little further on it comes back the same way:
@@ -244,27 +281,29 @@ impl Side<'_> {
                     continue;
                 }
             };
-            let Some(d) = step else {
-                spare = None;
+            if far || round.is_some() {
+                let long = |l: &Lead| l.paths.iter().map(|p| length(p)).sum::<f64>() - 2.0 * self.m.distance(l.g);
+                let first = round.as_ref().map_or(k, |r| r.0);
+                if round.as_ref().is_none_or(|r| tries.step.is_none() && long(&lead) < long(&r.1)) {
+                    round = Some((first, lead));
+                }
+                continue;
+            }
+            if tries.step.is_none() {
                 out.push(lead);
-                break;
-            };
-            // With the pair that much to the side this track runs straight, and the other takes
-            // the step on its pad.
-            let aside = shifts[i] - (d.y as f64 * self.dir.0.0 - d.x as f64 * self.dir.0.1);
-            if more && shifts.len() < 6 && shifts.iter().all(|s| (s - aside).abs() > 100.0) {
-                shifts.push(aside);
-                from.push(k);
+                return late;
             }
             spare.get_or_insert((k, lead));
         }
-        out.extend(spare.map(|s| s.1));
+        out.extend(spare.map(|s| s.1).or(round.map(|r| r.1)));
         late
     }
 
-    /// The pair coming together `t` along and `shift` to the side, and the small step in it.
-    /// Err as in [`track`].
-    fn at(&self, t: f64, shift: f64, walk: bool, walks: &mut usize) -> Result<(Lead, Option<Point>), bool> {
+    /// The pair coming together `t` along and `shift` to the side, and whether a track goes a long
+    /// way round to keep its gap from the other. Only the first `most` walks are made. Err as in
+    /// [`track`].
+    fn at(&self, t: f64, shift: f64, most: usize, tries: &mut Tries) -> Result<(Lead, bool), bool> {
+        tries.step = None;
         let (lane, ends, side, in_line) = (self.lane, self.ends, self.side, self.in_line);
         let u = self.dir.0;
         let n = (-u.1, u.0);
@@ -275,6 +314,10 @@ impl Side<'_> {
         }
         let to = [along(g, n, side), along(g, n, -side)];
         let on = [along(e, n, side), along(e, n, -side)];
+        let whole = |paths: &[Vec<Point>; 2], i: usize| [paths[i].as_slice(), &[on[i]]].concat();
+        let apart = |paths: &[Vec<Point>; 2]| lane.apart(&[0, 1].map(|i| of_path(&whole(paths, i), lane.width)));
+        let stepped = |paths: &[Vec<Point>; 2]| (0..2).find_map(|i| step(&whole(paths, i), self.small));
+        let mut far = false;
         let paths = if self.aligned && t == 0.0 && shift == 0.0 {
             [vec![ends[0]], vec![ends[1]]]
         } else {
@@ -282,17 +325,27 @@ impl Side<'_> {
             if in_line && !(0..2).all(|i| lane.track(i, lane.walls).clear(to[i], to[i])) {
                 return Err(false);
             }
-            *walks += 1;
-            let walk = (self.hard || in_line) && walk && *walks <= if in_line { 8 } else { 3 };
-            both(lane, ends, [[to[0], on[0]], [to[1], on[1]]], self.dir, walk, self.small, self.near)?
+            tries.walks += 1;
+            let walk = (self.hard || in_line) && tries.walks <= most;
+            let find = |more: Coord| both(lane, ends, [[to[0], on[0]], [to[1], on[1]]], self.dir, walk, self.small, (self.near, more));
+            let paths = find(0)?;
+            if apart(&paths) {
+                paths
+            } else {
+                tries.step = stepped(&paths);
+                // Side by side they have to keep further apart than elsewhere.
+                let more = lane.least - lane.ix.world.clearance(lane.infos[0], lane.infos[1]);
+                let wide = find(more)?;
+                far = (0..2).any(|i| length(&wide[i]) > length(&paths[i]) + 2.0 * more as f64);
+                wide
+            }
         };
-        let whole = |i: usize| [paths[i].as_slice(), &[on[i]]].concat();
-        if !lane.clear([&whole(0), &whole(1)], [0, 0]) {
+        if !apart(&paths) || !lane.clear([&whole(&paths, 0), &whole(&paths, 1)], [0, 0]) {
             return Err(false);
         }
         let len = length(&paths[0]).max(length(&paths[1]));
-        let step = (0..2).find_map(|i| step(&whole(i), self.small));
-        Ok((Lead { g, e, left: self.left, paths, len, in_line }, step))
+        tries.step = stepped(&paths);
+        Ok((Lead { g, e, left: self.left, paths, len, in_line }, far))
     }
 }
 
