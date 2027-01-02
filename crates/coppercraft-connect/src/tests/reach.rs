@@ -195,6 +195,32 @@ fn automatic_scope_with_symbols_but_no_entries_joins_ports() {
 }
 
 #[test]
+fn automatic_scope_with_off_sheet_connectors_keeps_labels_global() {
+    let sheet = |name: &str, part: &str, io| {
+        let mut s = named(name);
+        place(&mut s, "RES-0603", part, (1000.0, 1000.0), 0.0);
+        wire(&mut s, &[(800.0, 1000.0), (600.0, 1000.0)]);
+        label(&mut s, "L", (600.0, 1000.0));
+        port(&mut s, "OFF", (600.0, 2000.0));
+        if let Kind::Port(p) = &mut s.items.last_mut().unwrap().kind {
+            p.io = io;
+        }
+        s
+    };
+    let joins = |io| {
+        let mut top = named("Top");
+        symbol(&mut top, "A", (3000.0, 3000.0), &[]);
+        symbol(&mut top, "B", (6000.0, 3000.0), &[]);
+        let mut p = Project::new("t");
+        p.sheets = vec![top.into(), sheet("A", "R1", io).into(), sheet("B", "R2", io).into()];
+        let n = netlist(&p);
+        n.net_of("R1", "1") == n.net_of("R2", "1")
+    };
+    assert!(!joins(sch::PortIo::Bidirectional), "plain ports make Automatic Flat");
+    assert!(joins(sch::PortIo::OffSheet), "off-sheet connectors make Automatic Global");
+}
+
+#[test]
 fn strict_hierarchical_keeps_hidden_pins_global() {
     let mut project = Project::new("Hidden supply");
     project.params.push(coppercraft_model::Param {
