@@ -238,3 +238,54 @@ fn a_stale_inter_pair_target_is_refused_without_changing_copper() {
     assert!(e.contains("already at the 22.000mm target") && e.contains("skew tuning"), "{e}");
     assert_eq!(s.project, original, "a refused stale target changes nothing");
 }
+
+
+/// A pair A at 20 mm, another pair B at 23.5 mm and a single LONG net at 24 mm under one rule.
+fn target_fixture(tolerance: &str) -> (Session, u64) {
+    let mut s = new_board();
+    let (track, _) = pair(&mut s, "A", "A_P", "A_N", mm(20.0), mm(20.0), mm(5.0));
+    pair(&mut s, "B", "B_P", "B_N", mm(23.5), mm(23.5), mm(14.0));
+    straight(&mut s, "LONG", mm(24.0), mm(23.0));
+    group_rule(&mut s, &["A_P", "A_N", "B_P", "B_N", "LONG"], tolerance);
+    (s, track)
+}
+
+fn pair_targets(s: &mut Session, track: u64, extra: Value, want: i64) {
+    let before_board = s.project.boards[0].clone();
+    let before_drc = drc(s);
+    let before_gap = pair_gap(&before_board, "A_P", "A_N");
+    let mut params = json!({"board": 0, "item": track, "pair": "A"});
+    for (k, v) in extra.as_object().unwrap() {
+        params[k] = v.clone();
+    }
+    let r = s.run("pcb.route.tune_length", params.clone()).unwrap_or_else(|e| panic!("{params}: {e}"));
+    let tuned = r["tuned"].as_array().unwrap();
+    assert_eq!(tuned.len(), 2, "both pair nets tune together: {r}");
+    let b = &s.project.boards[0];
+    for name in ["A_P", "A_N"] {
+        let len = net_length(b, name);
+        assert!((len - want).abs() <= 1_000, "{name} is {len} nm for target {want} nm: {r}");
+    }
+    let after_gap = pair_gap(b, "A_P", "A_N");
+    assert!((after_gap - before_gap).abs() <= 2_000.0, "pair gap kept: {after_gap} vs {before_gap}");
+    let fresh = new_violations(&before_drc, &drc(s));
+    assert!(fresh.is_empty(), "no new DRC after {params}: {fresh:?}");
+    let listed = s.run("pcb.tuning.list", json!({"board": 0})).unwrap();
+    let pattern = listed["patterns"].as_array().unwrap().first().expect("a pattern").clone();
+    assert_eq!((pattern["target"].as_i64(), pattern["target_from"].as_str()), (Some(want), extra.get("target_from").and_then(Value::as_str)), "{pattern}");
+}
+
+#[test]
+fn a_pair_tuned_from_rules_manual_and_another_net_reaches_each_target() {
+    let rule_target = mm(24.0);
+    let (mut s, track) = target_fixture("2.5mm");
+    pair_targets(&mut s, track, json!({"target_from": "rules"}), rule_target);
+
+    let manual_target = mm(25.5);
+    let (mut s, track) = target_fixture("2.5mm");
+    pair_targets(&mut s, track, json!({"target_from": "manual", "target": manual_target}), manual_target);
+
+    let net_target = mm(23.5);
+    let (mut s, track) = target_fixture("2.5mm");
+    pair_targets(&mut s, track, json!({"target_from": "net", "match_to": "B_P"}), net_target);
+}
