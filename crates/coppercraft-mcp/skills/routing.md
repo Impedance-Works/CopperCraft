@@ -104,7 +104,7 @@ port to the same length), both nets go up to that group's longest net (or `{"net
 `amplitude` (bump height, default 4x the width, or 10x for a trombone) and `spacing` (gap between bumps, default 3x the width) are
 optional. It only adds length, keeps every bump inside clearance (and away from branches, pads, vias and the net's other copper) and refuses when there is not enough straight
 track to fit the length; then run design.check again to see `matched: true`. A `net` with no target is brought
-up to the longest net under its MatchedLengths rule (a net class works too), else to its pair partner; `target_from: "rules"` with a `target` leaves a net already on it alone. When a MatchedLengths rule could not be checked (its scope cannot be evaluated, or a delay rule lacks a Dk), `unchecked_lengths` in the result of the tuning commands names it with the reason and what to do next; a scope CopperCraft cannot evaluate does not say which nets it holds, so the note says the rule could not be checked rather than guessing whether the net in hand is in it. To place
+up to the longest net under its MatchedLengths rule (a net class works too), else to its pair partner; `target_from` chooses where the target comes from: `"manual"` needs a `target` length (it wins even when a rule covers the net), `"net"` needs `match_to` (that net's routed length; with a pair, a net of another pair), and `"rules"` takes the longest net of the MatchedLengths rule covering it; a `target` given with `"rules"` leaves a net already on it alone, and with no rule covering the net it refuses rather than falling back. A pair tuned to a target, whether manual, another net or the rules, grows both its nets together and keeps their gap. When a MatchedLengths rule could not be checked (its scope cannot be evaluated, or a delay rule lacks a Dk), `unchecked_lengths` in the result of the tuning commands names it with the reason and what to do next; a scope CopperCraft cannot evaluate does not say which nets it holds, so the note says the rule could not be checked rather than guessing whether the net in hand is in it. To place
 the bumps yourself, give a track: `{"item": 42, "from": [x, y], "to": [x, y], "side": "left"}` puts them on track
 42 only, starting at `from` and growing towards `to` (both default to the track's ends); then the result's
 `short` says how much is still missing, so tune the next track (it refuses only when no bump fits there).
@@ -166,13 +166,18 @@ changes nothing. Cancelling a running suggestion report, apply or Fix All stops 
 To change a pattern already placed, use `pcb.tuning.set` (the app's tuning tool does this when you click a
 placed pattern: keys 1/2 change its miter and 3/4 its space, comma and full stop its amplitude, Space its
 corners and S toggles Single Side on a Sawtooth; click or Enter keeps the change as one undo step, Esc cancels it).
+In the app Properties, both while placing and for a placed pattern, `Target from` chooses Manual (type a
+length), From net (pick a net whose routed length is the target; in pair tuning a net of another pair) or
+From rules (shown from the covering MatchedLengths rule); a new pattern defaults to From rules when a rule
+covers the net, else to its pair partner for a single net, and typing a length switches to Manual. Skew
+tuning keeps the partner as its target.
 `pcb.route.tune_length` creates patterns; `pcb.tuning.set {"id": 40, "amplitude": "0.8mm", "space": "0.3mm", "corners": "45"}`
 edits one in place by its `id` or any track it owns. It keeps the pattern's run, bends and target unless you
 change them; without `from`/`to` it redraws the same run, and with them it moves or resizes it along its
 straight track, round the bends it already goes round; what they leave out becomes plain track. It also takes `style` (`"accordion"`, `"trombone"` or
 `"sawtooth"`), `corners` (`"rounded"`, `"mitered_arcs"`, `"45"` or `"mitered_lines"` for 45 degree lines, `"square"`), `miter` (0 to
 50 percent of the distance between legs, the cut of mitered corners), `target`, `match_to` or
-`target_from: "rules"`, `tolerance`, `single_side` (true puts bumps on one side only; false alternates their
+`target_from` (`"manual"`, `"net"` or `"rules"`), `tolerance`, `single_side` (true puts bumps on one side only; false alternates their
 sides for `"accordion"` and `"sawtooth"` when there is room, while `"trombone"` stays one wide U), `side`
 (`"left"` or `"right"`), `clip`, `from`/`to`, `amplitude_step` and `space_step`.
 `match_to` takes the other net's length once: give it again

@@ -1083,3 +1083,17 @@ fn undoing_a_title_that_was_not_there_leaves_no_empty_title() {
     save_twice(&mut s, &from, "undo title");
     assert_eq!(std::fs::read(&sheet).unwrap(), before, "the undo left a title block behind");
 }
+
+#[test]
+fn clearing_a_title_keeps_a_field_added_with_it() {
+    let (_dir, from, store) = bench();
+    let sheet = from.with_extension("kicad_sch");
+    rewrite(&sheet, "\t(paper \"A4\")\n", "\t(paper \"A4\")\n\t(title_block\n\t\t(title \"Old\")\n\t)\n");
+    let (mut s, _) = import(&from, &store);
+    s.run("sch.sheet.set", json!({"sheet": 0, "title": "", "drawn_by": "AB"})).unwrap();
+    let r = save_kicad(&mut s).unwrap();
+    assert_eq!(r["written"], json!(["small.kicad_sch"]), "{r}");
+    let now = std::fs::read_to_string(&sheet).unwrap();
+    assert!(now.contains("(comment 2 \"AB\")"), "the new title block field was dropped: {now}");
+    assert!(!now.contains("(title \"Old\")") && !now.contains("(title \"\")"), "the cleared title stayed: {now}");
+}

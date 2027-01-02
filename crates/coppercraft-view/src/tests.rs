@@ -628,6 +628,19 @@ fn only_bare_pins_under_a_net_label_get_the_line() {
 }
 
 #[test]
+fn a_wire_close_to_a_pin_is_joined_to_it_so_the_label_is_not_bare() {
+    let mil = 25_400;
+    let at = pt(0, 0);
+    let far = at + pt(100 * mil, 0);
+    // A wire ending 1 mil from the pin, as Altium designs have (up to 1.575 mil off): the
+    // sheet's contact rule joins it to the pin, so the pin is wired and gets no line.
+    let sheet = sheet_of(vec![net_pin(1, at, "R1"), net_pin(2, far, "R2"), wire(3, at + pt(mil, 0), far), label(4, at, "NET")]);
+    let n = nets_of(&sheet);
+    assert!(n.nets.iter().any(|net| net.pins.iter().any(|p| p.designator == "R1") && net.pins.iter().any(|p| p.designator == "R2")), "the wire joins both pins: {:?}", n.nets);
+    assert!(coppercraft_model::contact::bare_pin_lines(&sheet).is_empty(), "R1 is wired, so its label is not on a bare pin");
+}
+
+#[test]
 fn a_no_erc_cross_sits_under_the_net_name_at_its_pin() {
     let at = pt(0, 0);
     let xf = Xf { screen: Pos2::new(500.0, 500.0), centre: Pos2::ZERO, zoom: 1.0 };

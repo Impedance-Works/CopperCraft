@@ -45,9 +45,14 @@ fn split_column(c: &str) -> (&str, &str) {
     c.split_once('=').map_or((c.trim(), c.trim()), |(h, f)| (h.trim(), f.trim()))
 }
 
+/// Altium writes `*` for a parameter nobody filled in; the BOM leaves it empty.
+fn shown(v: &str) -> &str {
+    if v.trim() == "*" { "" } else { v }
+}
+
 fn cell(l: &[&Line], column: &str) -> String {
     let first = l[0];
-    let p = |name: &str| param(&first.params, name).unwrap_or("").to_string();
+    let p = |name: &str| param(&first.params, name).map(shown).unwrap_or("").to_string();
     // Where the parts of a line differ, all their values, in designator order.
     let each = |of: &dyn Fn(&Line) -> String| {
         let mut all: Vec<String> = vec![];
@@ -67,7 +72,7 @@ fn cell(l: &[&Line], column: &str) -> String {
         "mpn" | "mfg part #" | "manufacturer part number" | "part number" => p("MPN"),
         // How many to buy: none of a part left off.
         "quantity" | "qty" => l.iter().filter(|x| x.fitted).count().to_string(),
-        "description" => if first.description.is_empty() { p("Description") } else { first.description.clone() },
+        "description" => if shown(&first.description).is_empty() { p("Description") } else { first.description.clone() },
         "manufacturer" => p("Manufacturer"),
         // The supplier and its part number; an LCSC number stands in when none is named.
         "supplier" | "supplier 1" => if p("Supplier").is_empty() && !(p("LCSC").is_empty() && p("LCSC Part #").is_empty()) { "LCSC".to_string() } else { p("Supplier") },
@@ -78,13 +83,13 @@ fn cell(l: &[&Line], column: &str) -> String {
         // The LCSC distributor part number, read from an `LCSC` (or `LCSC Part #`) parameter.
         "lcsc part #" | "lcsc part" | "lcsc" => if p("LCSC").is_empty() { p("LCSC Part #") } else { p("LCSC") },
         // A column of your own.
-        _ => each(&|x| param(&x.params, column).unwrap_or("").to_string()),
+        _ => each(&|x| param(&x.params, column).map(shown).unwrap_or("").to_string()),
     }
 }
 
 /// A part's Value or its Comment, whichever `column` is; the other stands in for one that is empty.
 fn value_or_comment<'a>(params: &'a [Param], column: &str) -> &'a str {
-    let own = |n| param(params, n).filter(|v| !v.trim().is_empty());
+    let own = |n| param(params, n).filter(|v| !v.trim().is_empty() && v.trim() != "*");
     let (first, other) = if column.eq_ignore_ascii_case("comment") { ("Comment", "Value") } else { ("Value", "Comment") };
     own(first).or_else(|| own(other)).unwrap_or("")
 }
@@ -270,7 +275,7 @@ fn bill_from_lines(mut all: Vec<&Line>, s: &BomSettings, warnings: &mut Vec<Stri
             if cell(g, "Value").trim().is_empty() {
                 no_value.push(cell(g, "Designator"));
             }
-            let mpn = |l: &Line| param(&l.params, "MPN").unwrap_or("").to_string();
+            let mpn = |l: &Line| param(&l.params, "MPN").map(shown).unwrap_or("").to_string();
             let mpns: BTreeSet<String> = g.iter().map(|l| mpn(l)).filter(|m| !m.is_empty()).collect();
             let none: Vec<String> = g.iter().filter(|l| mpn(l).is_empty()).map(|l| l.designator.clone()).collect();
             if !none.is_empty() {

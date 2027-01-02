@@ -455,9 +455,9 @@ fn blocker(b: &pcb::Board, s: &[Slide], plans: &[Plan], room: &mut Option<copper
             *room = coppercraft_route::Room::new(b, s.layer, &[&was[..], &now].concat());
         }
         let (room, like) = (room.as_ref()?, b.items[s.i].id);
-        let narrowed = |half| {
+        let narrowed = |(net, gap)| {
             let (was, now) = copper(false);
-            room.narrowed(like, (&was, &now), &gone, half, (0.0, rounding))
+            room.narrowed(like, (&was, &now), &gone, (net, gap), (pair::most(gap), rounding))
         };
         let half = half(own, b.items[s.i].net).and_then(narrowed).map(Some);
         half.or_else(|| room.blocker(like, &was, &now, &gone, (check == Check::Fixed).then_some(&nets[..]))).map(Stop::Item)

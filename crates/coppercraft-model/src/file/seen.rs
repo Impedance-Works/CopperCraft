@@ -115,7 +115,8 @@ impl Seen {
 
     /// Leave out `files`: they are not this session's to write.
     pub fn without(mut self, files: &[PathBuf]) -> Seen {
-        self.files.retain(|(f, _)| !files.contains(f));
+        let files: Vec<PathBuf> = files.iter().map(|f| super::place(f)).collect();
+        self.files.retain(|(f, _)| !files.contains(&super::place(f)));
         self
     }
 
@@ -151,7 +152,10 @@ impl Seen {
     /// The files of the project at `path` that hold something else now, or that it never saw, as
     /// far as it can tell: what was saved since.
     pub fn newer(&self, path: &Path) -> Vec<PathBuf> {
-        let same = |f: &PathBuf, h: u64| self.files.iter().any(|(g, was)| g == f && *was == h);
+        let same = |f: &PathBuf, h: u64| {
+            let f = super::place(f);
+            self.files.iter().any(|(g, was)| super::place(g) == f && *was == h)
+        };
         own_files(path).into_iter().filter(|f| hash(f).is_some_and(|h| !same(f, h))).collect()
     }
 

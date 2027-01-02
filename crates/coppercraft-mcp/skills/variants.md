@@ -5,7 +5,7 @@ Read the parts list with `reports.bill_of_materials {"board": 0, "group": true}`
 (on a panel, for every copy). Every output reads the same rows: values and order numbers come from the schematic, also when the
 board is behind it, and `problems` names each part that does not agree (`kind`, `severity`, `title`, `parts`, `details`, `fix`): a value the board
 does not have yet, a part only on the schematic or only on the board, a part number of another value (`value_part_number`), an alternate
-with another footprint (`alternate_footprint`), no part number (`no_part_number`), no supplier's (`no_supplier_number`), a line of several (`several_part_numbers`). When `errors` is not 0, `outjob.run`, `reports.export_csv`, `reports.export_xlsx` and `export.pdf.bom`
+with another footprint (`alternate_footprint`), no part number (`no_part_number`), no supplier's (`no_supplier_number`), a line of several (`several_part_numbers`). A part the BOM leaves off is no error for either when deleted from the schematic or given an alternate with another footprint, and a parameter value of `*` counts as empty, as Altium writes it. When `errors` is not 0, `outjob.run`, `reports.export_csv`, `reports.export_xlsx` and `export.pdf.bom`
 write nothing and say what to fix; `"export_anyway": true` writes the files with those errors in them, so pass it only when a person has agreed. An output for a variant that
 is not in the project always stops.
 Variants (builds with some parts left off): `project.variant.add {"name": "Lite", "active": true}`, then

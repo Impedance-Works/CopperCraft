@@ -77,6 +77,21 @@ fn keepout_region(doc: &PcbDoc, cv: &Conv, stream: &str, i: usize, rev: u32) -> 
     keepout::is_region(rev, keepout::flagged(doc, stream, i), cv.cx.layer(layer))
 }
 
+/// Whether record `i` of `stream` is a part's graphic on an internal plane: from `rev` it is a
+/// cutout here, and its record must still move with the part.
+fn plane_void(doc: &PcbDoc, cv: &Conv, stream: &str, i: usize, rev: u32) -> bool {
+    if rev < crate::pcb::PLANE_VOID_REV {
+        return false;
+    }
+    let layer = match stream {
+        "Tracks6" => doc.tracks()[i].layer(),
+        "Arcs6" => doc.arcs()[i].layer(),
+        "Fills6" => doc.fills()[i].layer(),
+        _ => return false,
+    };
+    matches!(cv.cx.layer(layer), Layer::Plane(_))
+}
+
 /// How many keepouts on copper layers the file has, which a board from before
 /// [`keepout::KEEPOUT_REV`] has as copper.
 pub(super) fn copper_keepouts(doc: &PcbDoc, cv: &Conv) -> usize {
@@ -167,7 +182,7 @@ pub(super) fn carry(doc: &mut PcbDoc, cv: &Conv, ci: u16, m: Move, rev: u32, see
     }
     for (s, n) in [("Tracks6", doc.tracks().len()), ("Arcs6", doc.arcs().len()), ("Fills6", doc.fills().len())] {
         for i in 0..n {
-            if owner_of(doc, s, i) == Some(ci) && keepout_region(doc, cv, s, i, rev) {
+            if owner_of(doc, s, i) == Some(ci) && (keepout_region(doc, cv, s, i, rev) || plane_void(doc, cv, s, i, rev)) {
                 move_keepout(doc, cv, s, i, &m);
                 count(report, s);
             }
