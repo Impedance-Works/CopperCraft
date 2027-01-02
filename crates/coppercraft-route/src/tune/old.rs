@@ -9,7 +9,7 @@ use coppercraft_drc::net_length;
 use coppercraft_geom::{Coord, Point};
 use coppercraft_model::Id;
 use coppercraft_model::pcb::{Board, Kind};
-use coppercraft_model::tuning::{Lane, Straight, Tuning, TuningSettings, TuningSize};
+use coppercraft_model::tuning::{Lane, Straight, Tuning, TuningSettings, TuningSize, TuningStyle};
 
 /// How near the target is near enough.
 pub(super) fn near_enough(set: &TuningSettings) -> Coord {
@@ -22,7 +22,9 @@ pub(super) fn near_enough(set: &TuningSettings) -> Coord {
 pub(super) fn stay(board: &mut Board, t: &Tuning, want: &Redraw) -> Option<Redrawn> {
     let (new, old) = (&want.settings, &t.settings);
     let alike = |s: &TuningSettings| (s.style, s.corners, s.miter, s.single_side, s.space, s.size);
-    if want.run.is_some() || want.side.is_some() || !new.clip && old.clip || new.size == TuningSize::Auto || alike(new) != alike(old) || new.amplitude < old.amplitude {
+    // A trombone's width is its number of runs, so another amplitude is another shape.
+    let wider = new.style == TuningStyle::Trombone && new.amplitude != old.amplitude;
+    if wider || want.run.is_some() || want.side.is_some() || !new.clip && old.clip || new.size == TuningSize::Auto || alike(new) != alike(old) || new.amplitude < old.amplitude {
         return None;
     }
     let nets: Vec<_> = t.lanes.iter().filter_map(|l| board.lane_on(l)?.0).map(|n| (n, net_length(board, n), net_length(board, n))).collect();

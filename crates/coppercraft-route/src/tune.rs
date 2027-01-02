@@ -4,6 +4,7 @@
 mod bend;
 mod clear;
 mod fit;
+mod fold;
 pub mod group_limits;
 pub mod intra;
 mod lay;
@@ -14,6 +15,7 @@ mod slide;
 mod runs;
 mod search;
 mod shape;
+mod trombone;
 
 pub use bend::{RunTuned, tune_run};
 pub use fit::{tune_fitted, tune_fitted_with};
@@ -65,13 +67,15 @@ impl Default for PatternOptions {
 }
 
 impl PatternOptions {
-    /// The options `TuneOptions` alone asked for before these were given separately.
+    /// The options `TuneOptions` alone asked for before these were given separately. A
+    /// trombone is centred on its track.
     pub fn from_options(opts: &TuneOptions) -> PatternOptions {
-        PatternOptions { single_side: true, corners: opts.corners.into(), miter: TuningCorners::MOST }
+        PatternOptions { single_side: opts.style != Style::Trombone, corners: opts.corners.into(), miter: TuningCorners::MOST }
     }
 
-    fn both(&self, style: Style) -> bool {
-        !self.single_side && style != Style::Trombone
+    /// Bumps to both sides: in turn, or a trombone centred on its track.
+    fn both(&self) -> bool {
+        !self.single_side
     }
 
     fn ways(&self) -> Vec<Bend> {
@@ -94,7 +98,8 @@ pub enum Style {
     /// Bumps side by side.
     #[default]
     Accordion,
-    /// One wide U, as long as the run from the click to the cursor, as high as it needs to be.
+    /// The track folded back and forth along its own line: long runs a space apart, joined by
+    /// U-turns at the two ends, as many as the target needs.
     Trombone,
     /// Triangular teeth.
     Sawtooth,
@@ -120,7 +125,7 @@ impl Style {
         if self == Style::Trombone { 10.0 * w } else { 4.0 * w }
     }
 
-    /// How much track `k` bumps take; a trombone takes all of `span`.
+    /// How much track `k` bumps take; a trombone's runs take all of `span`.
     fn run(self, k: usize, u: f64, span: f64) -> f64 {
         match self {
             Style::Accordion => (2 * k - 1) as f64 * u,
@@ -134,7 +139,7 @@ impl Style {
         match self {
             Style::Accordion => ((span + u) / (2.0 * u)).floor() as usize,
             Style::Sawtooth => (span / (2.0 * u)).floor() as usize,
-            Style::Trombone => usize::from(span >= u),
+            Style::Trombone => usize::from(span >= 2.5 * u),
         }
     }
 }
@@ -161,6 +166,12 @@ pub struct Tuned {
     pub bumps: usize,
     /// Tracks replaced by meandered paths (same layer, width and net).
     pub replace: Vec<(Id, Path)>,
+    /// The space between the runs of a trombone, where it was worked out.
+    #[serde(skip)]
+    pub space: Option<Coord>,
+    /// Why a trombone put by hand stops short of the target.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why_short: Option<String>,
 }
 
 impl Tuned {
@@ -315,7 +326,7 @@ fn stretch(board: &Board, ix: &Index, s: &Seg, net: NetId, partner: Option<(&Seg
 /// Bumps on track `s`, and with a `partner` (the other net of a pair, beside it) on both, the
 /// pair's gap kept: the bumps are drawn on the pair's centreline and each track follows it at half
 /// the pitch. Returns the bump count and each track's new path.
-fn along(board: &Board, ix: &Index, (s, net): (&Seg, NetId), partner: Option<(&Seg, NetId)>, need: f64, (opts, form): (&TuneOptions, &PatternOptions), al: Along) -> Result<(usize, Paths), String> {
+fn along(board: &Board, ix: &Index, (s, net): (&Seg, NetId), partner: Option<(&Seg, NetId)>, need: f64, (opts, form): (&TuneOptions, &PatternOptions), al: Along) -> Result<(usize, Paths, Note), String> {
     let mm = |v: f64| format!("{:.3}mm", v / 1e6);
     let style = opts.style;
     let w = s.width as f64;
@@ -331,11 +342,16 @@ fn along(board: &Board, ix: &Index, (s, net): (&Seg, NetId), partner: Option<(&S
         None => (0.0, 0.0, l),
     };
     let d = e.abs();
-    let pattern = Pattern { both: form.both(style), ..Pattern::new(opts, w, d) };
+    let pattern = Pattern { both: form.both(), ..Pattern::new(opts, w, d) };
     let (amp, u) = (pattern.amp, pattern.u);
-    let margin = u.max(if style == Style::Trombone { u } else { amp }) + w + d / 2.0;
+    let margin = u.max(amp) + w + d / 2.0;
     let ((lo, hi), taken) = stretch(board, ix, s, net, partner, (lo, hi), local(al.from).0);
     let why = taken.first().map_or(String::new(), |j| format!(" (on track {}, {})", al.track.0, j.what));
+    if style == Style::Trombone {
+        let hand = trombone::Hand { s, net, partner, frame: &frame, e, free: (lo, hi) };
+        let p = trombone::by_hand(board, ix, hand, need, (opts, form), al).map_err(|e| format!("{e}{why}"))?;
+        return Ok((p.runs, p.paths, Some((p.space, p.short))));
+    }
     let short = || match partner {
         // This track alone would do: what is short is the other half beside it.
         Some((q, qn)) if l - 2.0 * margin >= u => format!("{} runs straight beside track {} for only {} (track {}), too short for bumps {} apart (pick a track where both run straight, or lower the gap){why}", board.net_name(qn).unwrap_or("the other half"), al.track.0, mm(q.a.distance(q.b)), q.id.0, mm(u)),
@@ -449,8 +465,11 @@ fn along(board: &Board, ix: &Index, (s, net): (&Seg, NetId), partner: Option<(&S
         let where_ = if sides.len() == 1 { "on that side (try the other side" } else { "on either side (move the neighbours" };
         return Err(format!("no room beside track {} for a bump up to {} high {where_}, or lower the amplitude){why}", al.track.0, mm(amp)));
     };
-    Ok((best.k, best.paths))
+    Ok((best.k, best.paths, None))
 }
+
+/// For a trombone put by hand, the space between its runs and why it stops short.
+type Note = Option<(Coord, Option<String>)>;
 
 /// Tracks, each with its new path.
 type Paths = Vec<(Id, Path)>;
@@ -493,7 +512,7 @@ fn attempt(board: &Board, ix: &Index, (net, before): (NetId, Coord), opts: &Tune
     let name = board.net_name(net).unwrap_or("?").to_string();
     let mm = |c: Coord| format!("{:.3}mm", c as f64 / 1e6);
     pattern::not_owned(board, opts)?;
-    let mut out = Tuned { net, before, after: before, target: opts.target, bumps: 0, replace: vec![] };
+    let mut out = Tuned { net, before, after: before, target: opts.target, bumps: 0, replace: vec![], space: None, why_short: None };
     if before == 0 {
         return Err(format!("{name} has no tracks to tune (route it first)").into());
     }
@@ -507,7 +526,10 @@ fn attempt(board: &Board, ix: &Index, (net, before): (NetId, Coord), opts: &Tune
     let segs = segs(board, ix, net);
     if let Some(al) = opts.along {
         let s = segs.iter().find(|s| s.id == al.track).ok_or_else(|| format!("item {} is not a straight track of {name} (click a track of the net)", al.track.0))?;
-        let (k, paths) = along(board, ix, (s, net), None, need, (opts, form), al).map_err(|why| crowded(board, ix, net, std::slice::from_ref(s)).unwrap_or(why))?;
+        let (k, paths, note) = along(board, ix, (s, net), None, need, (opts, form), al).map_err(|why| crowded(board, ix, net, std::slice::from_ref(s)).unwrap_or(why))?;
+        if let Some((space, short)) = note {
+            (out.space, out.why_short) = (Some(space), short);
+        }
         for (_, p) in paths {
             gained_into(&mut out, s, p, k);
         }
@@ -531,13 +553,26 @@ fn attempt(board: &Board, ix: &Index, (net, before): (NetId, Coord), opts: &Tune
     let own = ways.iter().filter(|b| b.corners == asked).map(|b| (*b, false));
     let mut most = 0.0;
     let mut room = false;
+    let (mut small, mut used) = (None, None);
     for (bend, single) in own.chain(ways.iter().map(|b| (*b, true))) {
-        match spread(board, ix, net, &parts, opts, form, bend, need, single) {
+        let found = if opts.style == Style::Trombone {
+            trombone::whole_net(board, ix, net, &parts, (opts, form), bend, need).map(|(found, space)| {
+                used = Some(space);
+                found
+            }).map_err(|(have, why)| {
+                small = why;
+                have
+            })
+        } else {
+            spread(board, ix, net, &parts, opts, form, bend, need, single)
+        };
+        match found {
             Ok(done) => {
                 for (i, path, k) in done {
                     gained_into(&mut out, &parts[i], path, k);
                 }
                 stitch(&mut out, &segs);
+                out.space = used;
                 return Ok(out);
             }
             Err(have) => {
@@ -548,11 +583,15 @@ fn attempt(board: &Board, ix: &Index, (net, before): (NetId, Coord), opts: &Tune
     }
     // Where every stretch that could take a bump is too close to the pair partner, that is why.
     let takes = |s: &&Seg| {
-        let p = Pattern { both: form.both(opts.style), ..Pattern::new(opts, s.width as f64, 0.0) };
-        s.a.distance(s.b) - 2.0 * (p.u.max(p.amp) + s.width as f64) >= p.u
+        let p = Pattern { both: form.both(), ..Pattern::new(opts, s.width as f64, 0.0) };
+        let amp = if opts.style == Style::Trombone { p.u } else { p.amp };
+        s.a.distance(s.b) - 2.0 * (p.u.max(amp) + s.width as f64) >= p.u
     };
     if let Some(why) = crowded(board, ix, net, parts.iter().filter(takes)) {
         return Err(Short { why, have: Some(most) });
+    }
+    if let Some(why) = small {
+        return Err(Short { why: format!("{name}: {why}"), have: Some(0.0) });
     }
     if room {
         return Err(Short { why: format!("the meanders on {name} would break a clearance rule (give a smaller amplitude)"), have: Some(0.0) });
@@ -628,7 +667,7 @@ fn spread(board: &Board, ix: &Index, net: NetId, parts: &[Seg], opts: &TuneOptio
             break;
         }
         let w = s.width as f64;
-        let pattern = Pattern { both: form.both(opts.style), ..Pattern::new(opts, w, 0.0) };
+        let pattern = Pattern { both: form.both(), ..Pattern::new(opts, w, 0.0) };
         let (amp, u) = (pattern.amp, pattern.u);
         let usable = s.a.distance(s.b) - 2.0 * (u.max(amp) + w);
         if usable < u {
@@ -672,7 +711,7 @@ fn spread(board: &Board, ix: &Index, net: NetId, parts: &[Seg], opts: &TuneOptio
             slots[last].k = 1;
         }
     }
-    if many && !single && slots[last].k == 1 && opts.style != Style::Trombone {
+    if many && !single && slots[last].k == 1 {
         return Err(have);
     }
     let mut build = |part: f64| {
@@ -794,10 +833,13 @@ fn pair_on(board: &Board, ix: &Index, [(pos, pos_length), (neg, neg_length)]: [(
             mm(opts.target)
         ));
     }
-    let (k, paths) = along(board, ix, (s, net), Some((q, other)), need, (opts, form), al)?;
+    let (k, paths, note) = along(board, ix, (s, net), Some((q, other)), need, (opts, form), al)?;
     let mut out = vec![];
     for ((n, seg, before), (_, p)) in [(net, s, lb), (other, q, ob)].into_iter().zip(paths) {
-        let mut t = Tuned { net: n, before, after: before, target: opts.target, bumps: 0, replace: vec![] };
+        let mut t = Tuned { net: n, before, after: before, target: opts.target, bumps: 0, replace: vec![], space: None, why_short: None };
+        if let Some((space, short)) = &note {
+            (t.space, t.why_short) = (Some(*space), short.clone());
+        }
         gained_into(&mut t, seg, p, k);
         out.push(t);
     }
@@ -836,9 +878,18 @@ mod tests {
     fn every_style_lands_on_the_target_along_a_track() {
         let b = board();
         for style in Style::ALL {
-            let opts = TuneOptions { target: mm(21.0), style, along: Some(Along { track: Id(1), from: pt(mm(3.0), 0), to: pt(mm(17.0), 0), side: Some(-1) }), ..Default::default() };
+            // A trombone has at least three runs, so it cannot add as little as the others.
+            let more = if style == Style::Trombone { 4.0 } else { 1.0 };
+            let mut b = b.clone();
+            if style == Style::Trombone {
+                b.items.pop();
+                let small = TuneOptions { target: mm(21.0), style, along: Some(Along { track: Id(1), from: pt(mm(3.0), 0), to: pt(mm(17.0), 0), side: Some(-1) }), ..Default::default() };
+                let e = tune_length(&b, NetId(0), &small).unwrap_err();
+                assert!(e.contains("a trombone here adds at least") && e.contains("only 1.000mm is needed"), "{e}");
+            }
+            let opts = TuneOptions { target: mm(20.0 + more), style, along: Some(Along { track: Id(1), from: pt(mm(3.0), 0), to: pt(mm(17.0), 0), side: Some(-1) }), ..Default::default() };
             let t = tune_length(&b, NetId(0), &opts).unwrap_or_else(|e| panic!("{style:?}: {e}"));
-            assert!((t.after - mm(21.0)).abs() < 1000, "{style:?}: {}", t.after);
+            assert!((t.after - mm(20.0 + more)).abs() < 1000, "{style:?}: {}", t.after);
             assert_eq!(Style::parse(style.name()), Some(style));
         }
     }
@@ -902,7 +953,8 @@ mod tests {
             track(&mut b, 1, 0, a, e);
             for style in Style::ALL {
                 for corners in Corners::ALL {
-                    for more in [0.05, 0.4, 1.0, 3.0] {
+                    let amounts: &[f64] = if style == Style::Trombone { &[4.0, 5.0, 12.0, 30.0] } else { &[0.05, 0.4, 1.0, 3.0] };
+                    for &more in amounts {
                         for along in [None, Some(Along { track: Id(1), from: a, to: e, side: Some(-1) })] {
                             let opts = TuneOptions { target: net_length(&b, NetId(0)) + mm(more), style, corners, along, ..Default::default() };
                             let what = format!("{style:?} {corners:?} {more} {along:?}");
@@ -936,7 +988,8 @@ mod tests {
         let b = board();
         for style in Style::ALL {
             for corners in Corners::ALL {
-                for more in [0.1, 0.6, 2.0] {
+                let amounts: &[f64] = if style == Style::Trombone { &[4.0, 8.0, 20.0] } else { &[0.1, 0.6, 2.0] };
+                for &more in amounts {
                     for side in [1, -1] {
                         let opts = TuneOptions { target: mm(20.0 + more), style, corners, along: Some(Along { track: Id(1), from: pt(mm(3.0), 0), to: pt(mm(20.0), 0), side: Some(side) }), ..Default::default() };
                         let what = format!("{style:?} {corners:?} {more} {side}");

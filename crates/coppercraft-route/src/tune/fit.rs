@@ -15,12 +15,21 @@ use std::collections::BTreeSet;
 const SIZES: [(&[f64], &[f64]); 3] =
     [(&[3.0, 2.0], &[1.0, 1.5, 2.0, 3.0, 0.75, 0.5]), (&[3.0, 2.0], &[4.0, 6.0, 10.0]), (&[1.0], &[1.0, 2.0, 4.0, 10.0, 0.5])];
 
+/// The amplitude of a trombone that takes as many runs as its target needs.
+pub(super) const UNBOUNDED: Coord = 1 << 50;
+
 /// The amplitudes and spaces to try for bumps on a track `width` wide, best first. The legs are
 /// never closer than `gap`.
 pub(super) fn sizes(style: Style, width: Coord, gap: Coord) -> Vec<(Coord, Coord)> {
     let w = width as f64;
     let of = |space: f64, amp: f64| ((amp * style.default_amplitude(w)).round() as Coord, ((space * w).round() as Coord).max(gap));
     let mut out: Vec<(Coord, Coord)> = vec![];
+    // A trombone's runs are as many as it takes; only their space is a choice.
+    if style == Style::Trombone {
+        out.extend([3.0, 2.0, 1.0].map(|s| (UNBOUNDED, ((s * w).round() as Coord).max(gap))));
+        out.dedup();
+        return out;
+    }
     for (spaces, amps) in SIZES {
         for size in spaces.iter().flat_map(|s| amps.iter().map(|a| of(*s, *a))) {
             if !out.contains(&size) {

@@ -4,7 +4,7 @@ use super::pattern::{SAME, straighten};
 use super::shape::Frame;
 use coppercraft_geom::{Coord, Point, pt};
 use coppercraft_model::pcb::{Board, Kind};
-use coppercraft_model::tuning::{Lane, Tuning};
+use coppercraft_model::tuning::{Lane, Tuning, TuningStyle};
 
 fn lane_ends(l: &Lane) -> Option<(Point, Point)> {
     Some((l.base.first()?.a, l.base.last()?.b))
@@ -113,7 +113,9 @@ pub fn side_of(b: &Board, t: &Tuning) -> Option<i8> {
     let lane = t.lanes.first()?;
     let (from, to) = (lane.base.first()?.a, lane.base.first()?.b);
     let f = Frame::new(from, to);
-    let first = b.lane_items(lane).filter_map(|i| if let Kind::Track { a, b, .. } = i.kind { Some([a, b]) } else { None }).flatten().map(|p| f.local(p).1).find(|y| y.abs() > SAME)?;
+    let mut off = b.lane_items(lane).filter_map(|i| if let Kind::Track { a, b, .. } = i.kind { Some([a, b]) } else { None }).flatten().map(|p| f.local(p)).filter(|p| p.1.abs() > SAME);
+    // A trombone starts on the side its first step goes to, whichever way it is listed.
+    let first = if t.settings.style == TuningStyle::Trombone { off.min_by(|a, b| a.0.total_cmp(&b.0))? } else { off.next()? }.1;
     // A pair is drawn from the middle of its two tracks.
     Some(if first > 0.0 { 1 } else { -1 })
 }

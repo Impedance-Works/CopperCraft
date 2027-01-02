@@ -174,7 +174,7 @@ impl<'a> Row<'a> {
             return Err(None);
         }
         let x0 = self.from(inset, b.run);
-        if self.p.style != Style::Trombone && let Some((x, side)) = self.blocked(k, b.h, x0) {
+        if let Some((x, side)) = self.blocked(k, b.h, x0) {
             return Err(Some(Block { x, side, cap: self.cap(b.h, x, side) }));
         }
         let paths = self.plan.paths(&self.p, b, x0, self.way.side).ok_or(None)?;
@@ -251,24 +251,7 @@ impl Plan<'_> {
         };
         let over = |best: &Option<Drawn>| best.as_ref().map_or(floor, |d| floor.max(d.gain + 1.0));
         let mut best = row.search(all, floor);
-        if (way.grow && row.p.style != Style::Trombone) || best.as_ref().is_some_and(|d| d.full) {
-            return best;
-        }
-        // A trombone fills the span, so centring it alone leaves both legs at the
-        // joints. Leave straight leads when a pad or the next bend blocks a leg.
-        if row.p.style == Style::Trombone {
-            let room = (zone.1 - zone.0 - row.p.u) / 2.0 - row.p.inset(way.bend, row.p.amp);
-            for lead in [row.p.u, 2.0 * row.p.u, room] {
-                if lead <= 0.0 || lead > room {
-                    continue;
-                }
-                let inner = (zone.0 + lead, zone.1 - lead);
-                let got = Row::new(self, way, need, inner, true).search(all, over(&best));
-                best = better(best, got);
-                if best.as_ref().is_some_and(|d| d.full) {
-                    break;
-                }
-            }
+        if way.grow || best.as_ref().is_some_and(|d| d.full) {
             return best;
         }
         let floor = over(&best);
@@ -291,6 +274,10 @@ impl Plan<'_> {
 
     /// More than bumps of the full height next to each other could add.
     pub(super) fn bound(&self, ask: &Ask) -> f64 {
+        // A trombone's runs are as many as it takes.
+        if self.pattern.style == Style::Trombone {
+            return f64::MAX;
+        }
         let zone = if ask.grow && self.grows { self.free } else { self.run };
         let most = |both: bool, bend: Bend| {
             let p = Pattern { both, ..self.pattern };
@@ -314,7 +301,7 @@ impl Plan<'_> {
     }
 
     /// The path of each lane when all of them are clear.
-    fn paths(&self, p: &Pattern, b: Bumps, x0: f64, side: f64) -> Option<Vec<Path>> {
+    pub(super) fn paths(&self, p: &Pattern, b: Bumps, x0: f64, side: f64) -> Option<Vec<Path>> {
         self.tracks.iter().map(|t| {
             let path = p.path(b, &Place { frame: &t.frame, x0, side, middle: self.middle, off: t.off, ends: (t.s.a, t.s.b) })?;
             (clear_as(self.flat, self.ix, (&t.s, t.net, t.partner), &path, &t.was) && (self.planned.is_empty() || apart(self.flat, self.ix, &t.s, t.net, &path, &self.planned))).then_some(path)
@@ -336,7 +323,7 @@ impl Plan<'_> {
         let low = self.low.min(p.amp / 2.0);
         let caps: Vec<f64> = (0..k).map(|i| {
             let side = if way.both && i % 2 == 1 { -way.side } else { way.side };
-            let fits = |h: f64| if p.style == Style::Trombone { self.paths(&p, Bumps::even(way.bend, 1, h, p.run(1, span)), x0, side).is_some() } else { self.one(&p, way.bend, h, x0 + i as f64 * step, side) };
+            let fits = |h: f64| self.one(&p, way.bend, h, x0 + i as f64 * step, side);
             if fits(p.amp) {
                 return p.amp;
             }
@@ -351,7 +338,7 @@ impl Plan<'_> {
             lo.floor()
         }).collect();
         let run = p.run(k, span);
-        let at = |h: f64| Bumps { bend: way.bend, k, h, run, caps: &caps };
+        let at = |h: f64| Bumps { bend: way.bend, k, h, run, caps: &caps, route: &[] };
         let b = at(solve(need, p.amp, |h| p.gain(at(h))));
         let gain = p.gain(b);
         if k == 0 || gain < 1.0 {

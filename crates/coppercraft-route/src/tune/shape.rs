@@ -116,7 +116,7 @@ impl Piece {
         }
     }
 
-    fn reversed(self) -> Piece {
+    pub(super) fn reversed(self) -> Piece {
         match self {
             Piece::Line(a, b) => Piece::Line(b, a),
             Piece::Arc(a) => Piece::Arc(Arc { start: tidy(a.end_angle()), sweep: -a.sweep, ..a }),
@@ -133,7 +133,7 @@ fn tidy(deg: f64) -> f64 {
     ((deg * 1e6).round() / 1e6).rem_euclid(360.0)
 }
 
-type P = (f64, f64);
+pub(super) type P = (f64, f64);
 
 fn unit(a: P, b: P) -> P {
     let l = (b.0 - a.0).hypot(b.1 - a.1).max(1e-9);
@@ -192,12 +192,15 @@ pub(super) struct Bumps<'a> {
     /// The most each bump can stand out where there is not room for all of them alike; one of 0
     /// is left out.
     pub caps: &'a [f64],
+    /// The line a trombone folds along where it bends: its corners, each with how far along it
+    /// is, measured from where the bumps start. Empty where it is straight.
+    pub route: &'a [(f64, P)],
 }
 
 impl Bumps<'_> {
     /// Bumps of one height.
     pub fn even(bend: Bend, k: usize, h: f64, run: f64) -> Bumps<'static> {
-        Bumps { bend, k, h, run, caps: &[] }
+        Bumps { bend, k, h, run, caps: &[], route: &[] }
     }
 
     fn height(&self, i: usize) -> f64 {
@@ -279,7 +282,7 @@ impl Pattern {
                 (0..=b.k).filter(|&i| height(i) != height(i + 1)).flat_map(|i| leg(i as f64 * u, height(i), height(i + 1))).collect()
             }
             Style::Accordion => (0..b.k).flat_map(|i| bump(2.0 * i as f64 * u, (2 * i + 1) as f64 * u, b.height(i))).collect(),
-            Style::Trombone => bump(0.0, b.run, b.height(0)),
+            Style::Trombone => self.fold_outline(b.k, b.h, b.run),
             Style::Sawtooth => {
                 let alternate = self.both;
                 std::iter::once((0.0, 0.0)).chain((0..b.k).filter(|&i| b.height(i) > 0.0).flat_map(move |i| {
@@ -288,6 +291,37 @@ impl Pattern {
                 })).collect()
             }
         }
+    }
+
+    /// How far the first run of a trombone of `m` pairs of runs and one more stands out: half
+    /// its width when it is centred on the track, else all of it.
+    pub fn top(&self, m: usize) -> f64 {
+        (if self.both { m } else { 2 * m }) as f64 * self.u
+    }
+
+    /// A trombone of `2m + 1` runs `run` long.
+    pub fn folded(&self, bend: Bend, m: usize, run: f64) -> Bumps<'static> {
+        Bumps::even(bend, 2 * m + 1, self.top(m), run)
+    }
+
+    /// The folded run from (0, 0) to (run, 0) with sharp corners: out to `top`, then `n` runs a
+    /// pitch apart, turning a pitch in from the two ends so the steps out and back have room.
+    fn fold_outline(&self, n: usize, top: f64, run: f64) -> Vec<P> {
+        let u = self.u;
+        let mut c = vec![(0.0, 0.0), (0.0, top)];
+        for i in 0..n {
+            let y = top - i as f64 * u;
+            if i + 1 == n {
+                // The last run is on the track's own line when all is on one side.
+                if y.abs() >= 1.0 {
+                    c.extend([(run, y), (run, 0.0)]);
+                }
+            } else {
+                let x = if i % 2 == 0 { run - u } else { u };
+                c.extend([(x, y), (x, y - u)]);
+            }
+        }
+        c
     }
 
     /// The bumps with their corners cut, `off` to the left of their middle, with a pitch of
@@ -300,6 +334,9 @@ impl Pattern {
         c.extend(self.outline(b, size).into_iter().map(|(x, y)| (x, side * y)));
         c.push((b.run + self.u, 0.0));
         c.dedup_by(|a, b| (a.0 - b.0).hypot(a.1 - b.1) < 1.0);
+        if !b.route.is_empty() {
+            c = follow(&c, b.route, self.u / 2.0)?;
+        }
         if b.bend.corners == Corners::Rounded { round(&c, size, off) } else { sharp(&cut(&c, size, self.style != Style::Sawtooth), off) }
     }
 
@@ -376,7 +413,8 @@ impl Pattern {
                 (*a, *b) = (before.unwrap_or(*a), after.unwrap_or(*b));
             }
         }
-        let back = frame.local(at.ends.0).0 > frame.local(at.ends.1).0;
+        // Round a bend the ends are given in the order the route runs.
+        let back = b.route.is_empty() && frame.local(at.ends.0).0 > frame.local(at.ends.1).0;
         if back {
             out.reverse();
             out.iter_mut().for_each(|p| *p = p.reversed());
@@ -390,6 +428,61 @@ impl Pattern {
         out.retain(|p| p.start() != p.end());
         Some(out)
     }
+}
+
+/// `c`, given as how far along the route and how far left of it, laid along the bent `route`:
+/// its runs stay parallel to the route round each bend. None where a step across would be within
+/// `reach` of where the runs turn with a bend.
+fn follow(c: &[P], route: &[(f64, P)], reach: f64) -> Option<Vec<P>> {
+    let last = route.len().checked_sub(2)?;
+    let dir: Vec<P> = route.windows(2).map(|w| unit(w[0].1, w[1].1)).collect();
+    let left = |k: usize| (-dir[k].1, dir[k].0);
+    // How far each bend takes a run a unit to its left back along the route.
+    let lean: Vec<f64> = dir.windows(2).map(|w| (w[0].0 * w[1].1 - w[0].1 * w[1].0).atan2(w[0].0 * w[1].0 + w[0].1 * w[1].1)).map(|t| (t / 2.0).tan()).collect();
+    let seg = |s: f64| (1..=last).take_while(|&k| route[k].0 <= s).last().unwrap_or(0);
+    let point = |(s, n): P| {
+        let k = seg(s);
+        step(step(route[k].1, dir[k], s - route[k].0), left(k), n)
+    };
+    let corner = |j: usize, n: f64| {
+        let (a, b) = (left(j - 1), left(j));
+        let d = 1.0 + a.0 * b.0 + a.1 * b.1;
+        step(route[j].1, ((a.0 + b.0) / d, (a.1 + b.1) / d), n)
+    };
+    let mut out = vec![point(*c.first()?)];
+    for w in c.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let mut add = |p: P, k: usize, way: f64| {
+            let q = out[out.len() - 1];
+            let ahead = (p.0 - q.0) * dir[k].0 + (p.1 - q.1) * dir[k].1;
+            out.push(p);
+            way == 0.0 || ahead * way > 0.0
+        };
+        if (a.1 - b.1).abs() < 1.0 {
+            let way = (b.0 - a.0).signum();
+            let mut between: Vec<usize> = (1..=last).filter(|&j| route[j].0 > a.0.min(b.0) && route[j].0 < a.0.max(b.0)).collect();
+            if way < 0.0 {
+                between.reverse();
+            }
+            for j in between {
+                if !add(corner(j, a.1), if way > 0.0 { j - 1 } else { j }, way) {
+                    return None;
+                }
+            }
+            if !add(point(b), seg(b.0), way) {
+                return None;
+            }
+        } else {
+            let n = a.1.abs().max(b.1.abs());
+            if (1..=last).any(|j| (a.0 - route[j].0).abs() < n * lean[j - 1].abs() + reach) {
+                return None;
+            }
+            add(point(b), seg(b.0), 0.0);
+        }
+    }
+    // Where a run goes straight through a corner's place there is nothing to turn.
+    out.dedup_by(|a, b| (a.0 - b.0).hypot(a.1 - b.1) < 5.0);
+    Some(out)
 }
 
 /// `c` with a tangent arc of radius `r` in each corner, `off` to its left: both tracks of a pair
@@ -528,7 +621,7 @@ mod tests {
                         let h = 1_000_000.0;
                         let run = p.run(k, 0.0);
                         let caps = vec![h; k];
-                        let (fast, full) = (p.gain(Bumps::even(bend, k, h, run)), p.gain(Bumps { bend, k, h, run, caps: &caps }));
+                        let (fast, full) = (p.gain(Bumps::even(bend, k, h, run)), p.gain(Bumps { bend, k, h, run, caps: &caps, route: &[] }));
                         assert!((fast - full).abs() < 1.0, "{style:?} {d} {both} {:?} {k}: {fast} and {full}", bend.corners);
                     }
                 }

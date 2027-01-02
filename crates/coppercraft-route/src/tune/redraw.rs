@@ -8,7 +8,7 @@ use super::old::{beside, near_enough, old_copper, radius, stay};
 use super::pattern::{NEAR, SAME, Straightened, lane_length, no_pattern, straighten};
 use super::search::{Ask, Drawn};
 use super::shape::{Bend, Frame, Pattern};
-use super::{Seg, TuneOptions, segs, stretch};
+use super::{Seg, Style, TuneOptions, segs, stretch};
 use crate::index::Index;
 use crate::pair::least_gap;
 use coppercraft_drc::net_length;
@@ -102,6 +102,9 @@ pub(super) struct Plan<'a> {
 /// Bumps on every piece of the run that together add `need`, each piece as much as it has room
 /// for in proportion; none when no piece has room for one.
 fn spread(plans: &mut [Plan], ask: &Ask, need: f64) -> Option<Vec<Option<Drawn>>> {
+    if plans.first().is_some_and(|p| p.pattern.style == Style::Trombone) {
+        return super::trombone::again(plans, ask, need);
+    }
     if let [one] = plans {
         return Some(vec![Some(one.choose(ask, need)?)]);
     }
@@ -194,7 +197,8 @@ fn best_size(plans: &mut [Plan], sized: &[(Coord, Vec<Pattern>)], mut ask: Ask, 
 
 /// The sizes to try for a pattern: its own, or for Auto those that may bring it to its target.
 fn sizes_of(set: &TuningSettings, width: Coord, gap: Coord) -> Vec<(Coord, Coord)> {
-    if set.size == TuningSize::Auto && set.clip && set.target.is_some() { sizes(set.style.into(), width, gap) } else { vec![(set.amplitude, set.space)] }
+    // A trombone takes its runs from the run it is given, so without a target too.
+    if set.size == TuningSize::Auto && (set.style == TuningStyle::Trombone || set.clip && set.target.is_some()) { sizes(set.style.into(), width, gap) } else { vec![(set.amplitude, set.space)] }
 }
 
 fn mm(v: f64) -> String {
@@ -262,7 +266,9 @@ fn plans<'a>(board: &Board, (flat, ix): (&'a Board, &'a Index), t: &Tuning, host
         }
         // The old bumps: which side they start on, and from where to where.
         let bumps: Vec<(f64, f64)> = tracks[0].was.lines.iter().flat_map(|l| [l.0, l.1]).map(|p| frame.local(p)).filter(|p| p.1.abs() > SAME).collect();
-        let now = bumps.first().map_or(1.0, |p| p.1.signum());
+        // A trombone starts on the side its first step goes to, whichever way it is listed.
+        let lead = if t.settings.style == TuningStyle::Trombone { bumps.iter().min_by(|a, b| a.0.total_cmp(&b.0)) } else { bumps.first() };
+        let now = lead.map_or(1.0, |p| p.1.signum());
         let old = bumps.iter().map(|p| (p.0, p.0)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
         let w = tracks[0].s.width as f64;
         let grows = single || n == 0 && free.0 < run.0 - w || n + 1 == count && free.1 > run.1 + w;
@@ -307,9 +313,33 @@ fn meeting(board: &mut Board, t: &Tuning, want: &Redraw, fresh: &mut dyn FnMut()
     })
 }
 
+/// Whether the size given for a trombone holds three runs, no closer than the clearance rule.
+fn trombone_fits(board: &Board, t: &Tuning, set: &TuningSettings) -> Result<(), String> {
+    let Some((net, layer)) = t.lanes.first().and_then(|l| board.lane_on(l)) else { return Ok(()) };
+    let ix = Index::new(board);
+    let (Some(net), Some(layer), Some(s)) = (net, ix.world.layer_pos(layer), t.lanes[0].base.first()) else { return Ok(()) };
+    let least = gap(board, &ix, net, layer);
+    if set.space + (SAME as Coord) < least {
+        return Err(format!("the runs of a trombone would be {} apart, under the clearance rule's {}: raise `space`", mm(set.space as f64), mm(least as f64)));
+    }
+    let apart = t.lanes.get(1).and_then(|l| l.base.first()).map_or(0, |m| {
+        let (dx, dy) = ((s.b.x - s.a.x) as f64, (s.b.y - s.a.y) as f64);
+        (((m.a.x - s.a.x) as f64 * dy - (m.a.y - s.a.y) as f64 * dx).abs() / dx.hypot(dy).max(1.0)).round() as Coord
+    });
+    let u = set.space + s.width + apart;
+    let narrowest = if set.single_side { 2 * u } else { u };
+    if set.amplitude + apart / 2 < narrowest {
+        return Err(format!("a trombone has at least three runs {} apart, so it stands out at least {}: raise `amplitude` to that or lower `space`", mm(set.space as f64), mm((narrowest - apart / 2) as f64)));
+    }
+    Ok(())
+}
+
 /// Take the bumps of pattern `t` off and draw new ones.
 fn draw_again(board: &mut Board, t: &Tuning, (want, meets): (&Redraw, bool), fresh: &mut dyn FnMut() -> Id) -> Result<Redrawn, String> {
     let (id, set) = (t.id, &want.settings);
+    if set.size == TuningSize::Manual && set.style == TuningStyle::Trombone && (set.amplitude, set.space) != (0, 0) {
+        trombone_fits(board, t, set)?;
+    }
     if set.size == TuningSize::Manual && (set.amplitude <= 0 || set.space <= 0) || !(0.0..=TuningCorners::MOST).contains(&set.miter) {
         return Err("a tuning pattern needs an amplitude and a space above 0, and a miter from 0 to 50 percent".into());
     }
@@ -354,7 +384,7 @@ fn draw_again(board: &mut Board, t: &Tuning, (want, meets): (&Redraw, bool), fre
     };
     // An imported pattern can have tighter corners than ours.
     let tight = if t.origin.is_some() { radius(board, t) } else { f64::MAX };
-    let ask = Ask { ways: ways(set), both: !set.single_side && set.style != TuningStyle::Trombone && (!want.hold || t.settings.single_side || plans.iter().any(|p| p.alternates)), grow: want.run.is_none() && set.clip, uneven: false, all: false };
+    let ask = Ask { ways: ways(set), both: !set.single_side && (set.style == TuningStyle::Trombone || !want.hold || t.settings.single_side || plans.iter().any(|p| p.alternates)), grow: want.run.is_none() && set.clip, uneven: false, all: false };
     let sized = sizes.iter().map(|&(amplitude, space)| {
         let opts = TuneOptions { amplitude: Some(amplitude), spacing: Some(space), style: set.style.into(), ..Default::default() };
         let patterns = plans.iter().map(|p| Pattern::new(&opts, p.pattern.w, p.pattern.d)).map(|new| Pattern { least: new.least.min(tight), ..new }).collect();

@@ -85,7 +85,7 @@ pub fn keep(board: &mut Board, lanes: &[Applied], opts: &TuneOptions, form: &Pat
                 style: opts.style.into(),
                 corners: form.corners,
                 amplitude: opts.amplitude.unwrap_or(opts.style.default_amplitude(width as f64).round() as Coord),
-                space: opts.spacing.unwrap_or(3 * width),
+                space: t.space.or(opts.spacing).unwrap_or(3 * width),
                 miter: form.miter,
                 single_side: form.single_side,
                 target: Some(opts.target),
@@ -93,7 +93,7 @@ pub fn keep(board: &mut Board, lanes: &[Applied], opts: &TuneOptions, form: &Pat
                 ..Default::default()
             };
             // Within a pattern the straight pieces between bumps are as long as the legs are apart.
-            let most = if lanes.len() > 1 || opts.along.is_some() { f64::MAX } else { 1.5 * (settings.space + width) as f64 };
+            let most = if lanes.len() > 1 || opts.along.is_some() || opts.style == Style::Trombone { f64::MAX } else { 1.5 * (settings.space + width) as f64 };
             for (i, j) in groups(path, most) {
                 if size == TuningSize::Auto {
                     settings.amplitude = height(&path[i..=j]);
