@@ -255,10 +255,7 @@ fn changed(b: &pcb::Board, t: &Tuning, a: &SetArgs) -> Result<TuningSettings> {
     if !(0.0..=TuningCorners::MOST).contains(&n.miter) {
         return Err(Error::Refused(format!("miter {} is not from 0 to 50 percent (0 is square, 50 the most)", n.miter)));
     }
-    // A new trombone is centred on its track; leaving that style goes back to one side.
-    let folds = |s| s == TuningStyle::Trombone;
-    let turned = (folds(n.style) != folds(t.settings.style)).then(|| !folds(n.style));
-    n.single_side = a.single_side.or(turned).unwrap_or(n.single_side);
+    n.single_side = a.single_side.unwrap_or(n.single_side);
     n.clip = a.clip.unwrap_or(n.clip);
     let nets = || t.lanes.iter().filter_map(|l| b.lane_on(l)?.0);
     let from = a.target_from.as_deref().map(|w| word::<TargetFrom>("target_from", w, "\"manual\", \"net\" or \"rules\"")).transpose()?;

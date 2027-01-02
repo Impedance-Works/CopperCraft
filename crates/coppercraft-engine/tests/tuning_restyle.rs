@@ -129,7 +129,7 @@ fn a_new_height_keeps_the_corner_radius_of_an_accordion() {
     pad(&mut s, "a", "A", 0.0, 0.0);
     pad(&mut s, "b", "A", 60.0, 0.0);
     let track = line(&mut s, "A", (0.0, 0.0), (60.0, 0.0));
-    let r = s.run("pcb.route.tune_length", json!({"net": "A", "target": "80mm", "item": track, "from": ["5mm", 0], "to": ["30mm", 0], "amplitude": "1mm", "spacing": "0.6mm", "corners": "mitered_arcs", "miter": 50})).unwrap();
+    let r = s.run("pcb.route.tune_length", json!({"net": "A", "target": "150mm", "item": track, "from": ["5mm", 0], "to": ["30mm", 0], "amplitude": "1mm", "spacing": "0.6mm", "corners": "mitered_arcs", "miter": 50})).unwrap();
     let id = r["tuned"][0]["patterns"][0].as_u64().unwrap();
     let radii = |s: &Session| {
         let mut all: Vec<i64> = board(s).items.iter().filter_map(|i| if let Kind::Arc { arc, .. } = i.kind { Some(arc.radius) } else { None }).collect();
