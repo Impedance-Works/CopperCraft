@@ -32,8 +32,8 @@ const STANDARD: &[(&str, &[&str])] = &[
     ("JTAG", &["TCK", "TMS", "TDI", "TDO", "~{TRST}"]),
     ("CAN", &["CANH", "CANL"]),
     ("RS-485", &["A", "B"]),
-    ("USB 2.0", &["D_P", "D_N"]),
-    ("USB-C 2.0", &["VBUS", "D_P", "D_N", "CC1", "CC2"]),
+    ("USB 2", &["D_P", "D_N"]),
+    ("USB-C", &["VBUS", "D_P", "D_N", "CC1", "CC2"]),
     ("USB 3", &["D_P", "D_N", "SSTX_P", "SSTX_N", "SSRX_P", "SSRX_N"]),
     ("HDMI", &["D0_P", "D0_N", "D1_P", "D1_N", "D2_P", "D2_N", "CLK_P", "CLK_N", "SCL", "SDA", "CEC", "HPD"]),
     ("DisplayPort", &["ML0_P", "ML0_N", "ML1_P", "ML1_N", "ML2_P", "ML2_N", "ML3_P", "ML3_N", "AUX_P", "AUX_N", "HPD"]),
@@ -79,13 +79,13 @@ fn harness_types_lists_built_in_and_own_types_and_what_the_project_uses() {
 fn harness_type_without_signals_takes_a_built_in_by_name_in_any_case() {
     let mut s = sheet();
     run(&mut s, "sch.harness.type", json!({"name": "spi"}));
-    let t = s.project.harness_types.iter().find(|t| t.name.eq_ignore_ascii_case("spi")).expect("defined");
+    let t = s.project.harness_types.iter().find(|t| t.name == "SPI").expect("defined under its usual name");
     assert_eq!(t.signals, ["SCK", "MOSI", "MISO", "~{CS}"]);
     // With signals it is the command it was.
-    run(&mut s, "sch.harness.type", json!({"name": "spi", "signals": ["A", "B"]}));
-    assert_eq!(s.project.harness_types.iter().find(|t| t.name.eq_ignore_ascii_case("spi")).unwrap().signals, ["A", "B"]);
+    run(&mut s, "sch.harness.type", json!({"name": "SPI", "signals": ["A", "B"]}));
+    assert_eq!(s.project.harness_types.iter().find(|t| t.name == "SPI").unwrap().signals, ["A", "B"]);
     let before = s.project.clone();
-    let e = run(&mut s, "sch.harness.type", json!({"name": "HDM"})).unwrap_err().to_string();
+    let e = s.run("sch.harness.type", json!({"name": "HDM"})).unwrap_err().to_string();
     assert!(e.contains("HDMI") && e.contains("sch.harness.type") && e.contains("sch.harness.types"), "{e}");
     assert_eq!(s.project, before, "a refused name changes nothing");
 }
@@ -107,10 +107,27 @@ fn placing_a_built_in_connector_adds_its_type_and_undo_takes_both_away() {
     let r = run(&mut fresh, "sch.place.harness_connector", json!({"sheet": 0, "at": ["1000mil", "2000mil"], "type": "HDMI", "entries": ["D0_P", "D0_N"]}));
     assert_eq!(r["entries"], json!(2));
     assert_eq!(fresh.project.harness_types.iter().find(|t| t.name == "HDMI").unwrap().signals.len(), 12, "built-in signals are added");
-    let mut dotted = sheet();
-    run(&mut dotted, "sch.place.harness_connector", json!({"sheet": 0, "at": ["1000mil", "2000mil"], "type": "USB 2.0"}));
-    let erc = run(&mut dotted, "sch.erc", json!({}));
-    assert!(!erc.to_string().contains("harness_type_syntax"), "{erc}");
+}
+
+#[test]
+fn a_type_name_in_other_capitals_is_the_same_type_and_own_names_make_an_own_type() {
+    let mut s = sheet();
+    for (y, name) in [("2000mil", "hdmi"), ("6000mil", "Hdmi")] {
+        run(&mut s, "sch.place.harness_connector", json!({"sheet": 0, "at": ["1000mil", y], "type": name}));
+    }
+    assert_eq!(s.project.harness_types.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["HDMI"]);
+    assert_eq!(run(&mut s, "sch.harness.types", json!({}))["used"], json!(["HDMI"]));
+    // CS without a bar is not the built-in's ~{CS}: these entries are the type, as before.
+    run(&mut s, "sch.place.harness_connector", json!({"sheet": 0, "at": ["5000mil", "2000mil"], "type": "SPI", "entries": ["SCK", "CS"]}));
+    assert_eq!(s.project.harness_types.iter().find(|t| t.name == "SPI").unwrap().signals, ["SCK", "CS"]);
+    let listed = run(&mut s, "sch.harness.types", json!({}));
+    let spi: Vec<&Value> = listed["types"].as_array().unwrap().iter().filter(|t| t["name"] == "SPI").collect();
+    assert_eq!((spi.len(), &spi[0]["built_in"]), (1, &json!(false)), "{listed}");
+}
+
+#[test]
+fn no_built_in_type_name_breaks_the_rules_for_type_names() {
+    assert!(STANDARD.iter().all(|(n, _)| !n.contains(['[', ']', '{', '}', '.', ':'])));
 }
 
 #[test]

@@ -7,6 +7,14 @@ pub struct BuiltIn {
     pub signals: &'static [&'static str],
 }
 
+impl BuiltIn {
+    /// The signals, as a project's harness type holds them.
+    pub fn signals(&self) -> Vec<String> {
+        self.signals.iter().map(|s| (*s).to_string()).collect()
+    }
+}
+
+/// None has one of `[]{}.:` in its name: a harness type cannot (`harness_type_syntax`).
 pub const TYPES: &[BuiltIn] = &[
     BuiltIn { name: "I2C", signals: &["SCL", "SDA"] },
     BuiltIn { name: "SPI", signals: &["SCK", "MOSI", "MISO", "~{CS}"] },
@@ -18,8 +26,8 @@ pub const TYPES: &[BuiltIn] = &[
     BuiltIn { name: "JTAG", signals: &["TCK", "TMS", "TDI", "TDO", "~{TRST}"] },
     BuiltIn { name: "CAN", signals: &["CANH", "CANL"] },
     BuiltIn { name: "RS-485", signals: &["A", "B"] },
-    BuiltIn { name: "USB 2.0", signals: &["D_P", "D_N"] },
-    BuiltIn { name: "USB-C 2.0", signals: &["VBUS", "D_P", "D_N", "CC1", "CC2"] },
+    BuiltIn { name: "USB 2", signals: &["D_P", "D_N"] },
+    BuiltIn { name: "USB-C", signals: &["VBUS", "D_P", "D_N", "CC1", "CC2"] },
     BuiltIn { name: "USB 3", signals: &["D_P", "D_N", "SSTX_P", "SSTX_N", "SSRX_P", "SSRX_N"] },
     BuiltIn { name: "HDMI", signals: &["D0_P", "D0_N", "D1_P", "D1_N", "D2_P", "D2_N", "CLK_P", "CLK_N", "SCL", "SDA", "CEC", "HPD"] },
     BuiltIn { name: "DisplayPort", signals: &["ML0_P", "ML0_N", "ML1_P", "ML1_N", "ML2_P", "ML2_N", "ML3_P", "ML3_N", "AUX_P", "AUX_N", "HPD"] },

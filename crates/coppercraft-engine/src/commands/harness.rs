@@ -30,22 +30,22 @@ cmd!(SCH_HARNESS_TYPE, "sch.harness.type", "Harness Type", "Define a harness typ
         if a.name.trim().is_empty() {
             return Err(Error::Refused("a harness type needs a name and at least one named signal".into()));
         }
-        let signals = match a.signals {
+        let (name, signals) = match a.signals {
             Some(signals) => {
                 if signals.is_empty() || signals.iter().any(|x| x.trim().is_empty()) {
                     return Err(Error::Refused("a harness type needs a name and at least one named signal".into()));
                 }
-                signals
+                (a.name, signals)
             }
             None => match standard::find(&a.name) {
-                Some(t) => t.signals.iter().map(|s| (*s).to_string()).collect(),
+                Some(t) => (t.name.to_string(), t.signals()),
                 None => {
                     let names = standard::closest(&a.name).iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ");
                     return Err(Error::Refused(format!("no built-in harness type `{}`: the closest are {names}; give `signals` to define your own, as sch.harness.type {{\"name\": \"{}\", \"signals\": [...]}}, or list the built-in ones with sch.harness.types", a.name, a.name)));
                 }
             },
         };
-        let t = sch::HarnessType { name: a.name, signals };
+        let t = sch::HarnessType { name, signals };
         match s.project.harness_types.iter_mut().find(|x| x.name == t.name) {
             Some(x) => *x = t,
             None => s.project.harness_types.push(t),
@@ -64,13 +64,14 @@ cmd!(SCH_HARNESS_TYPES, "sch.harness.types", "Harness Types", "List the built-in
         used.sort();
         used.dedup();
         let mut types = Vec::new();
-        for t in standard::TYPES {
-            let used_here = used.iter().any(|u| u.eq_ignore_ascii_case(t.name));
-            types.push(json!({"name": t.name, "signals": t.signals, "built_in": true, "used": used_here}));
+        let own = &s.project.harness_types;
+        // A project type of a built-in's name stands in for it, so each name is listed once.
+        for t in standard::TYPES.iter().filter(|t| !own.iter().any(|o| o.name.eq_ignore_ascii_case(t.name))) {
+            types.push(json!({"name": t.name, "signals": t.signals, "built_in": true, "used": used.iter().any(|u| u.eq_ignore_ascii_case(t.name))}));
         }
-        for t in &s.project.harness_types {
-            let used_here = used.iter().any(|u| u == &t.name);
-            types.push(json!({"name": t.name, "signals": t.signals, "built_in": false, "used": used_here}));
+        for t in own {
+            let built_in = standard::find(&t.name).is_some_and(|b| b.signals() == t.signals);
+            types.push(json!({"name": t.name, "signals": t.signals, "built_in": built_in, "used": used.contains(&t.name)}));
         }
         Ok(json!({"types": types, "used": used}))
     });
@@ -86,8 +87,13 @@ cmd!(SCH_HARNESS_CONNECTOR, "sch.place.harness_connector", "Harness Connector", 
         if let Some(p) = given_size && (p.x <= 0 || p.y <= 0) {
             return Err(Error::Refused("the connector's `size` must be more than 0 both ways".into()));
         }
-        let existing = s.project.harness_types.iter().find(|t| t.name == a.type_name).map(|t| t.signals.clone());
-        let built = standard::find(&a.type_name).map(|t| t.signals.iter().map(|s| (*s).to_string()).collect::<Vec<_>>());
+        let own = &s.project.harness_types;
+        let known = own.iter().find(|t| t.name == a.type_name).or_else(|| own.iter().find(|t| t.name.eq_ignore_ascii_case(&a.type_name)));
+        // Names that are not all the built-in type's make a type of the person's own.
+        let built = standard::find(&a.type_name).filter(|t| a.entries.iter().flatten().all(|e| t.signals.iter().any(|x| same(x, e))));
+        let type_name = known.map(|t| t.name.clone()).or_else(|| built.map(|t| t.name.to_string())).unwrap_or_else(|| a.type_name.clone());
+        let existing = known.map(|t| t.signals.clone());
+        let built = built.map(standard::BuiltIn::signals);
         let (names, define) = match a.entries {
             Some(e) if !e.is_empty() => {
                 let define = if existing.is_none() { Some(built.unwrap_or_else(|| e.clone())) } else { None };
@@ -107,14 +113,14 @@ cmd!(SCH_HARNESS_CONNECTOR, "sch.place.harness_connector", "Harness Connector", 
             if names[..i].iter().any(|x| x.eq_ignore_ascii_case(n)) { return Err(Error::Refused(format!("the connector has two entries named {n}"))); }
         }
         if let Some(signals) = define {
-            s.project.harness_types.push(sch::HarnessType { name: a.type_name.clone(), signals });
+            s.project.harness_types.push(sch::HarnessType { name: type_name.clone(), signals });
         }
         let horizontal = matches!(a.side, sch::Side::Left | sch::Side::Right);
         let n = names.len() as f64;
         let size = given_size.unwrap_or_else(|| if horizontal { pt(mil(1000.0), mil(PITCH * (n + 1.0)).max(mil(400.0))) } else { pt(mil(PITCH * (n + 1.0)).max(mil(1000.0)), mil(600.0)) });
         let entries = names.into_iter().enumerate().map(|(i, name)| sch::HarnessEntry { name, offset: mil(PITCH * (i as f64 + 1.0)) }).collect::<Vec<_>>();
         let count = entries.len();
-        let c = sch::HarnessConnector { at: a.at.pt(), size, type_name: a.type_name, side: a.side, entries, exit: None };
+        let c = sch::HarnessConnector { at: a.at.pt(), size, type_name, side: a.side, entries, exit: None };
         let (exit, pts) = (coppercraft_connect::harness::exit_point(&c), c.entries.iter().map(|e| json!({"name": e.name, "at": coppercraft_connect::harness::entry_point(&c, e)})).collect::<Vec<_>>());
         let r = push_sch(s, a.sheet, sch::Kind::HarnessConnector(c))?;
         Ok(json!({"id": r["id"], "entries": count, "exit": exit, "entry_points": pts}))
@@ -179,11 +185,6 @@ cmd!(SCH_SIGNAL_HARNESS, "sch.place.signal_harness", "Signal Harness", "Draw a s
         }
         push_sch(s, a.sheet, sch::Kind::SignalHarness { points: a.points.into_iter().map(P::pt).collect(), name: a.name, width: None })
     });
-
-/// Whether `name` is one of the built-in harness types, in any capital letters.
-pub(crate) fn is_built_in(name: &str) -> bool {
-    standard::find(name).is_some()
-}
 
 /// What to say when an entry `added` is not a signal of its connector's harness type: the
 /// signals of the type not on the connector, so the person can pick one.
