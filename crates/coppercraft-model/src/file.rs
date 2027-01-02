@@ -12,8 +12,10 @@
 //! ```
 //!
 //! Documents may live anywhere the project's relative paths point. A new sheet or board is
-//! written next to the `.ccprj`, named from its sheet or board name; a document the previous
-//! `.ccprj` already listed keeps its path on every later save, even after a rename. Part libraries
+//! written next to the `.ccprj`, named from its sheet or board name; a board the previous
+//! `.ccprj` already listed keeps its path on every later save, even after a rename, and so does a
+//! sheet until it is renamed: then its new file is written and listed before the old one is
+//! removed, unless another project shares the old file or it changed on disk. Part libraries
 //! (`.cclib`, one file each; the project's own is listed in the `.ccprj`), export sets (`.ccoutjob`)
 //! and rules (`.ccrules`) are their own files, owned by their crates; saving a project never touches them.
 //!
@@ -508,38 +510,104 @@ fn previous(header: &str) -> Previous {
     out
 }
 
+/// The name in a sheet file's header, if it can be read.
+fn sheet_file_name(path: &Path) -> Option<String> {
+    use std::io::BufRead;
+    #[derive(Deserialize)]
+    struct Head { name: String }
+    let mut line = String::new();
+    std::io::BufReader::new(std::fs::File::open(path).ok()?).read_line(&mut line).ok()?;
+    serde_json::from_str::<Head>(line.trim()).ok().map(|h| h.name)
+}
+
+/// Whether sheet `sheet` got another name since its file `old` was last read or saved.
+fn sheet_renamed(project: &Project, dir: Option<&Path>, old: &str, sheet: &sch::Sheet) -> bool {
+    let Some(dir) = dir else { return false };
+    if let Some(was) = project.left.was_named(dir, sheet.id) {
+        return was != sheet.name.as_str();
+    }
+    let stem = old.rsplit(['/', '\\']).next().unwrap_or(old);
+    let stem = stem.rsplit_once('.').map_or(stem, |x| x.0);
+    if stem == sheet.name || stem == sanitise(&sheet.name, "Sheet") {
+        return false;
+    }
+    sheet_file_name(&dir.join(old)).is_some_and(|was| was != sheet.name.as_str())
+}
+
+struct Taken<'a> {
+    taken: BTreeSet<String>,
+    listed: BTreeSet<String>,
+    dir: Option<&'a Path>,
+}
+
+impl Taken<'_> {
+    /// A free path for a new or renamed document in `folder`.
+    fn free(&mut self, folder: &str, base: &str, ext: &str, id: Id, allow: &dyn Fn(&str) -> bool) -> String {
+        let mut path = format!("{folder}{base}.{ext}");
+        let mut n = 1;
+        while (!allow(&path) && !self.listed.contains(&path.to_lowercase()) && self.dir.is_some_and(|d| d.join(&path).exists())) || !self.taken.insert(path.to_lowercase()) {
+            path = if n == 1 { format!("{folder}{base}-{}.{ext}", id.0) } else { format!("{folder}{base}-{}-{n}.{ext}", id.0) };
+            n += 1;
+        }
+        path
+    }
+}
+
+struct SheetMove {
+    id: Id,
+    old: String,
+}
+
+struct DocPaths {
+    sheets: Vec<String>,
+    boards: Vec<String>,
+    moves: Vec<SheetMove>,
+}
+
 /// The path, relative to the `.ccprj`, that each sheet and board is saved at: the one the
 /// previous `.ccprj` gave it, or a new one from its name that no file in `dir` has but the
-/// `listed` ones: any other is not its to replace.
-fn doc_paths(project: &Project, prev: &Previous, listed: &[String], dir: Option<&Path>) -> (Vec<String>, Vec<String>) {
+/// `listed` ones: any other is not its to replace. A sheet renamed since its file was last read
+/// or saved takes its new name for its file, in the same folder; `moves` names the files that
+/// leaves behind to remove.
+fn doc_paths(project: &Project, prev: &Previous, listed: &[String], dir: Option<&Path>) -> DocPaths {
+    let renamed: Vec<bool> = project.sheets.iter().map(|s| prev.sheets.get(&s.id).is_some_and(|old| sheet_renamed(project, dir, old, s))).collect();
     // Kept paths first, so a new document never takes a name an existing one keeps.
-    let mut taken: BTreeSet<String> = project
+    let taken: BTreeSet<String> = project
         .sheets
         .iter()
-        .filter_map(|s| prev.sheets.get(&s.id))
+        .zip(&renamed)
+        .filter(|(_, moved)| !**moved)
+        .filter_map(|(s, _)| prev.sheets.get(&s.id))
         .chain(project.boards.iter().filter_map(|b| prev.boards.get(&b.id)))
         // Another document's, also where only upper and lower case differ: that is one file on some disks.
         .chain(prev.kept.iter().map(|e| &e.rel))
         .map(|p| p.to_lowercase())
         .collect();
-    let listed: BTreeSet<String> = listed.iter().map(|p| p.to_lowercase()).collect();
-    let theirs = |p: &str| !listed.contains(&p.to_lowercase()) && dir.is_some_and(|d| d.join(p).exists());
-    let mut name_for = |kept: Option<&String>, name: &str, id: Id, ext: &str, fallback: &str| -> String {
-        if let Some(p) = kept {
-            return p.clone();
+    let mut paths = Taken { taken, listed: listed.iter().map(|p| p.to_lowercase()).collect(), dir };
+    let (mut sheets, mut moves) = (Vec::with_capacity(project.sheets.len()), vec![]);
+    for (sheet, moved) in project.sheets.iter().zip(renamed) {
+        let old = prev.sheets.get(&sheet.id);
+        if !moved {
+            let path = match old {
+                Some(p) => p.clone(),
+                None => paths.free("", &sanitise(&sheet.name, "Sheet"), SHEET_EXT, sheet.id, &|_| false),
+            };
+            sheets.push(path);
+            continue;
         }
-        let base = sanitise(name, fallback);
-        let mut path = format!("{base}.{ext}");
-        let mut n = 1;
-        while theirs(&path) || !taken.insert(path.to_lowercase()) {
-            path = if n == 1 { format!("{base}-{}.{ext}", id.0) } else { format!("{base}-{}-{n}.{ext}", id.0) };
-            n += 1;
-        }
-        path
-    };
-    let sheets = project.sheets.iter().map(|d| name_for(prev.sheets.get(&d.id), &d.name, d.id, SHEET_EXT, "Sheet")).collect();
-    let boards = project.boards.iter().map(|d| name_for(prev.boards.get(&d.id), &d.name, d.id, BOARD_EXT, "Board")).collect();
-    (sheets, boards)
+        let from = old.expect("renamed sheets were listed before");
+        let cut = from.rfind(['/', '\\']).map_or(0, |i| i + 1);
+        let (folder, file) = from.split_at(cut);
+        let ext = file.rsplit_once('.').map_or(SHEET_EXT, |x| x.1);
+        let path = paths.free(folder, &sanitise(&sheet.name, "Sheet"), ext, sheet.id, &|p| p.eq_ignore_ascii_case(from.as_str()));
+        moves.push(SheetMove { id: sheet.id, old: from.clone() });
+        sheets.push(path);
+    }
+    let boards = project.boards.iter().map(|d| match prev.boards.get(&d.id) {
+        Some(p) => p.clone(),
+        None => paths.free("", &sanitise(&d.name, "Board"), BOARD_EXT, d.id, &|_| false),
+    }).collect();
+    DocPaths { sheets, boards, moves }
 }
 
 /// The file names a project has, or would have if saved now.
@@ -566,11 +634,11 @@ pub fn doc_names(project: &Project, saved: Option<&Path>) -> DocNames {
         Some(Target::Project(header)) => {
             let mut prev = listed_in(project, &header);
             prev.recall(project, &dir_of(&header));
-            let (sheets, boards) = doc_paths(project, &prev, &[], Some(&dir_of(&header)));
+            let DocPaths { sheets, boards, .. } = doc_paths(project, &prev, &[], Some(&dir_of(&header)));
             DocNames { project: file_name(&header), sheets, boards }
         }
         None => {
-            let (sheets, boards) = doc_paths(project, &Previous::default(), &[], None);
+            let DocPaths { sheets, boards, .. } = doc_paths(project, &Previous::default(), &[], None);
             DocNames { project: format!("{}.{PROJECT_EXT}", sanitise(&project.name, "Project")), sheets, boards }
         }
     }
@@ -582,6 +650,9 @@ struct Rendered {
     files: BTreeMap<String, Vec<u8>>,
     /// Files the project names but was opened without: never written, nor removed if they are back.
     missing: BTreeSet<String>,
+    /// Each document's id and path, and the sheet files left behind by renames.
+    docs: Vec<(Id, String)>,
+    moves: Vec<SheetMove>,
 }
 
 /// `local`: the files stay on this computer, so they may name its folders.
@@ -603,12 +674,13 @@ fn render(project: &Project, prev: &Previous, listed: &[String], dir: &Path, loc
     for n in &project.net_names {
         head.line("net_name", n)?;
     }
-    let (mut files, mut missing) = (BTreeMap::new(), BTreeSet::new());
-    let (sheet_paths, board_paths) = doc_paths(project, prev, listed, Some(dir));
+    let (mut files, mut missing, mut docs) = (BTreeMap::new(), BTreeSet::new(), vec![]);
+    let DocPaths { sheets: sheet_paths, boards: board_paths, moves } = doc_paths(project, prev, listed, Some(dir));
     let keeps = prev.keeps(dir);
     let mut listed = vec![];
     for (sheet, path) in project.sheets.iter().zip(sheet_paths) {
         listed.push(DocRef { id: sheet.id, path: path.clone() });
+        docs.push((sheet.id, path.clone()));
         files.insert(path, sheet_text(sheet)?.into_bytes());
     }
     for r in prev.in_place(listed, true) {
@@ -617,6 +689,7 @@ fn render(project: &Project, prev: &Previous, listed: &[String], dir: &Path, loc
     let mut listed = vec![];
     for (board, path) in project.boards.iter().zip(board_paths) {
         listed.push(DocRef { id: board.id, path: path.clone() });
+        docs.push((board.id, path.clone()));
         files.insert(path, board_text(board)?.into_bytes());
     }
     for r in prev.in_place(listed, false) {
@@ -657,7 +730,7 @@ fn render(project: &Project, prev: &Previous, listed: &[String], dir: &Path, loc
     }
     missing.extend(keeps.images);
     missing.extend(lost.into_keys());
-    Ok(Rendered { header: head.0, files, missing })
+    Ok(Rendered { header: head.0, files, missing, docs, moves })
 }
 
 // ---- reading
@@ -1166,12 +1239,18 @@ fn write_project(project: &Project, path: &Path, over: &Over, library: Library) 
     // An old name can still be a file just written, on a disk that ignores case or how
     // Unicode spells a letter: compare the files themselves, not their names.
     let written: BTreeSet<PathBuf> = rendered.files.keys().filter_map(|k| dir.join(relative(k).ok()?).canonicalize().ok()).collect();
-    let (left, more) = match over {
+    let (mut left, more) = match over {
         Over::Own(trash) => removed::settle(project, &header, &prev, &written, *trash),
         _ => Default::default(),
     };
     warnings.extend(more);
     if own {
+        for (id, rel) in &rendered.docs {
+            left.note(&dir, *id, rel);
+        }
+        for sheet in &project.sheets {
+            left.named(&dir, sheet.id, &sheet.name);
+        }
         let pictures: Vec<&String> = gone.iter().copied().filter(|p| p.starts_with("images/")).collect();
         let shown = removed::still_shown(&dir, &prev, &pictures);
         gone.retain(|p| !shown.contains(*p));
@@ -1182,8 +1261,28 @@ fn write_project(project: &Project, path: &Path, over: &Over, library: Library) 
             warnings.push(format!("the project no longer uses {}, which could not be deleted: {e}. Delete it yourself", path.display()));
         }
     }
+    retire(project, &header, &dir, &rendered.moves, &written, &mut warnings);
     warnings.extend(stale.iter().map(|f| format!("{} is what a file was before this save and could not be deleted. Delete it yourself", f.display())));
     Ok(Saved { file: header, left, warnings })
+}
+
+/// Remove the old file of a renamed sheet, once the new one is written and listed: leave it when
+/// another project shares it, it changed since it was read, or it is outside the project's folder.
+fn retire(project: &Project, header: &Path, dir: &Path, moves: &[SheetMove], written: &BTreeSet<PathBuf>, warnings: &mut Vec<String>) {
+    for m in moves {
+        let (id, from) = (m.id, &m.old);
+        let Ok(rel) = relative(from) else { continue };
+        if !in_folder(from) {
+            continue;
+        }
+        let old = dir.join(rel);
+        if old.canonicalize().is_ok_and(|p| written.contains(&p)) || other_project(header, &old).is_some() || project.left.changed_since(dir, id, from) == Some(true) {
+            continue;
+        }
+        if let Err(e) = std::fs::remove_file(&old) && e.kind() != std::io::ErrorKind::NotFound {
+            warnings.push(format!("{} is no longer used, after its sheet was renamed, and could not be deleted: {e}. Delete it yourself", old.display()));
+        }
+    }
 }
 
 fn save_lone(project: &Project, path: &Path, library: Option<Change>) -> Result<PathBuf, Error> {
@@ -1257,6 +1356,8 @@ pub fn open(path: &Path) -> Result<Project, Error> {
     if !missing.is_empty() {
         p.left.know(&file, &missing);
     }
+    let names: Vec<(Id, String)> = p.sheets.iter().map(|s| (s.id, s.name.clone())).collect();
+    p.left.remember(&file, &names);
     p.templates = crate::frame::load_dir(&dir_of(&file)).0.into();
     Ok(p)
 }
