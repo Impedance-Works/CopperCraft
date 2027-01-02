@@ -1425,3 +1425,17 @@ fn a_mirrored_parts_item_has_its_pad_sides_swapped() {
     assert_eq!((p.shape, p.size), (pcb::PadShape::Round, pt(4 * mm, 4 * mm)));
     assert_eq!(p.layer, pcb::Layer::Copper(1), "the pad is on the board's bottom copper");
 }
+
+#[test]
+fn a_net_label_is_drawn_over_its_wire_so_its_underscore_shows() {
+    let xf = Xf { screen: Pos2::new(500.0, 500.0), centre: Pos2::ZERO, zoom: 1.0 };
+    // The label comes first in the sheet, and is still painted after the wire it stands on.
+    let sheet = sheet_of(vec![label(1, pt(0, 0), "A_B"), wire(2, pt(0, 0), pt(25_400_000, 0))]);
+    let project = coppercraft_model::Project { sheets: vec![sheet.clone().into()], ..Default::default() };
+    let mut cache = SheetCache::default();
+    cache.update(0, &project, 0, None, None);
+    let shapes = scene(|p| sheet_cached(p, &xf, &cache, &sheet));
+    let name = shapes.iter().position(|s| matches!(s, Shape::Text(t) if t.galley.text() == "A_B")).expect("the name");
+    let wire = shapes.iter().position(|s| matches!(s, Shape::LineSegment { .. } | Shape::Path(_))).expect("the wire");
+    assert!(name > wire, "the wire is painted over the name");
+}

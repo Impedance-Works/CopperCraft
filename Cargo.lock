@@ -1255,6 +1255,7 @@ dependencies = [
  "image",
  "rstar",
  "serde_json",
+ "tiny-skia",
 ]
 
 [[package]]

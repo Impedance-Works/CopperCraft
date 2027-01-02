@@ -14,6 +14,7 @@ mod layers;
 mod board_draw;
 mod reuse;
 mod find;
+mod glyphs;
 
 pub use palette::{ColorSet, DRAWN_BLUE, USER_COLORS, UserColors, on_board, palette};
 #[cfg(any(test, feature = "test-helpers"))]

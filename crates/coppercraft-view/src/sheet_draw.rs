@@ -140,7 +140,7 @@ pub fn text_in(p: &egui::Painter, xf: &Xf, font: &coppercraft_model::pcb::TextFo
     // egui's y alignment runs top down; ours is the fraction of the capitals above the baseline.
     let an: (f64, f64) = (frac(anchor.x()), 1.0 - frac(anchor.y()));
     type Key = (String, String, bool, bool, Coord, u64, u64, u64);
-    type TextMesh = (Tess, coppercraft_model::geom::Rect);
+    type TextMesh = (Tess, Vec<glyphs::Placed>, coppercraft_model::geom::Rect);
     thread_local! {
         static TTF: std::cell::RefCell<std::collections::HashMap<Key, std::rc::Rc<TextMesh>>> = Default::default();
     }
@@ -155,18 +155,29 @@ pub fn text_in(p: &egui::Painter, xf: &Xf, font: &coppercraft_model::pcb::TextFo
         c.entry(key).or_insert_with(|| {
             let mut tess = Tess::default();
             let face = coppercraft_gerber::ttf::face(family, *bold, *italic);
-            coppercraft_gerber::ttf::placed_letters(s, family, *bold, *italic, size, angle, an, |c, to| tess.add_moved(&letter(&face, c, family, *bold, *italic), to));
+            let mut letters = vec![];
+            let cell = coppercraft_gerber::ttf::LETTER_CELL;
+            coppercraft_gerber::ttf::placed_letters(s, family, *bold, *italic, size, angle, an, |c, to| {
+                tess.add_moved(&letter(&face, c, family, *bold, *italic), to);
+                let at = to(pt(0, 0));
+                letters.push(glyphs::Placed { c, at, along: to(pt(cell, 0)) - at, up: to(pt(0, cell)) - at });
+            });
             let bounds = tess.pts.iter().copied().collect();
-            std::rc::Rc::new((tess, bounds))
+            std::rc::Rc::new((tess, letters, bounds))
         }).clone()
     });
-    let (tess, bounds) = cached.as_ref();
+    let (tess, letters, bounds) = cached.as_ref();
     if tess.tris.is_empty() {
         return;
     }
     let screen_bounds = egui::Rect::from_two_pos(xf.p(at + bounds.min), xf.p(at + bounds.max));
     if p.clip_rect().intersects(screen_bounds) {
-        p.add(tess.mesh_at(xf, color, at));
+        let face = coppercraft_gerber::ttf::face(family, *bold, *italic);
+        let style = glyphs::Style { face: &face, family, bold: *bold, italic: *italic };
+        if !glyphs::paint(p, xf, &style, at, letters, color) {
+            p.add(tess.mesh_at(xf, color, at));
+            glyphs::edges(p, xf, &style, at, letters, color);
+        }
     }
 }
 
@@ -296,6 +307,9 @@ pub(super) fn sheet_items(
     let view: coppercraft_model::geom::Rect = [xf.world(clip.left_top()), xf.world(clip.right_bottom())].into_iter().collect();
     let colors = if highlight_ids.is_none() { cache.colors.as_ref() } else { None };
     no_erc_items(p, xf, cache, sheet, &view, highlight_ids);
+    // Net labels go over the wires: a label stands on its wire, and the wire would hide an
+    // underscore at the foot of its letters.
+    let mut labels = vec![];
     for idx in harness_look::draw_order(&sheet.items) {
         let item = &sheet.items[idx];
         if !sheet_item_visible(cache, item, idx, &view, highlight_ids) || matches!(item.kind, sch::Kind::NoErc { .. }) {
@@ -319,7 +333,7 @@ pub(super) fn sheet_items(
                 p.circle_filled(xf.p(*at), xf.len(look::JUNCTION_R).max(2.5), colour.unwrap_or_else(|| rgb(WIRE)));
             }
             sch::Kind::NoErc { at, violation } => no_erc(p, xf.p(*at), xf.len(NO_ERC_R), violation.is_some(), 1.5),
-            sch::Kind::NetLabel(l) => net_label_in(p, xf, l, rgb(item.style.color.unwrap_or(NET_LABEL)), cache.bare_pin_lines.get(&item.id).copied()),
+            sch::Kind::NetLabel(l) => labels.push((item, l)),
             sch::Kind::PowerPort(pp) => power_port_in(p, xf, pp, rgb(item.style.color.unwrap_or(POWER))),
             sch::Kind::Port(port) => self::port(p, xf, port, &item.style),
             sch::Kind::SheetSymbol(s) => {
@@ -373,6 +387,9 @@ pub(super) fn sheet_items(
                 p.rect(r, 0.0, Color32::from_rgba_unmultiplied(0xB0, 0xB0, 0xB0, 60), Stroke::new(1.0 + glow_px(), rgb(0x808080)), egui::StrokeKind::Middle);
             }
         }
+    }
+    for (item, l) in labels {
+        net_label_in(p, xf, l, rgb(item.style.color.unwrap_or(NET_LABEL)), cache.bare_pin_lines.get(&item.id).copied());
     }
     for item in &sheet.items {
         if let sch::Kind::HarnessConnector(c) = &item.kind && highlight_ids.is_none_or(|ids| ids.contains(&item.id.0)) {
