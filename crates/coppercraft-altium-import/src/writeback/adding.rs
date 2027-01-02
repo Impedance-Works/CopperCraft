@@ -12,10 +12,11 @@ pub(super) fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv
     let removed = removed_pads(board);
     let rules = connect::Rules::of(board);
     let mut fresh = Fresh::new(doc, known);
+    let locked = board.locked_ids();
     for it in board.items.iter().filter(|it| it.origin.is_none()) {
         match &it.kind {
             Kind::Pour(p) => {
-                if !add_pour(doc, cv, p, it.net, Some(known.stale.contains(&it.id)), file, report) {
+                if !pour_locked(doc, locked.contains(&it.id), |doc| add_pour(doc, cv, p, it.net, Some(known.stale.contains(&it.id)), file, report)) {
                     report.left.insert(it.id);
                 }
             }
@@ -32,6 +33,7 @@ pub(super) fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv
                 report.left.insert(it.id);
             }
             _ => {
+                fresh.locked = locked.contains(&it.id);
                 match add_item(doc, cv, it, None, removed.get(&it.id), file, &mut fresh) {
                     Err(e) => {
                         report.warnings.push(format!("{file}: a new {} was not written: {e}", kind_name(&it.kind)));
@@ -56,7 +58,7 @@ pub(super) fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv
         }
     }
     for it in board.shelved.iter().filter(|it| it.origin.is_none()) {
-        if let Kind::Pour(p) = &it.kind && !add_pour(doc, cv, p, it.net, None, file, report) {
+        if let Kind::Pour(p) = &it.kind && !pour_locked(doc, locked.contains(&it.id), |doc| add_pour(doc, cv, p, it.net, None, file, report)) {
             report.left.insert(it.id);
         }
     }
@@ -95,6 +97,7 @@ pub(super) fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv
                 report.left.insert(it.id);
                 continue;
             }
+            fresh.locked = locked.contains(&it.id);
             match add_item(doc, cv, it, Some(owner), removed.get(&it.id), file, &mut fresh) {
                 Ok(flagged) => {
                     rules.fill(doc, it, Some(owner));
@@ -237,6 +240,7 @@ fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, remove
             let t = &mut doc.vias_mut()[n];
             build::simple_via(t);
             t.set_removed_entry(!mid_ids(cv, &removed).is_empty());
+            t.set_locked(fresh.locked);
             flagged = put_pad_flags(doc, cv, stream, n, &removed);
         }
         Kind::Pad(p) => {
@@ -248,9 +252,21 @@ fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, remove
             }
             flagged = put_pad_flags(doc, cv, stream, n, &removed);
         }
-        Kind::Track { layer, .. } => keepout::set(&mut doc.tracks_mut()[n], keepout || *layer == Layer::KeepOut, keepout::TRACK, kinds),
-        Kind::Arc { layer, .. } => keepout::set(&mut doc.arcs_mut()[n], keepout || *layer == Layer::KeepOut, keepout::ARC, kinds),
-        Kind::Fill { layer, .. } => keepout::set(&mut doc.fills_mut()[n], keepout || *layer == Layer::KeepOut, keepout::FILL, kinds),
+        Kind::Track { layer, .. } => {
+            let t = &mut doc.tracks_mut()[n];
+            keepout::set(t, keepout || *layer == Layer::KeepOut, keepout::TRACK, kinds);
+            t.set_locked(fresh.locked);
+        }
+        Kind::Arc { layer, .. } => {
+            let t = &mut doc.arcs_mut()[n];
+            keepout::set(t, keepout || *layer == Layer::KeepOut, keepout::ARC, kinds);
+            t.set_locked(fresh.locked);
+        }
+        Kind::Fill { layer, .. } => {
+            let t = &mut doc.fills_mut()[n];
+            keepout::set(t, keepout || *layer == Layer::KeepOut, keepout::FILL, kinds);
+            t.set_locked(fresh.locked);
+        }
         _ => {}
     }
     fresh.give_unique_id(doc, stream, n, file);
@@ -296,4 +312,14 @@ fn component_record(fresh: &mut Fresh, c: &coppercraft_model::pcb::Component, fi
         kv.push((k, n.to_string()));
     }
     PropRecord::from_pairs(&kv)
+}
+
+/// Run `add`, and lock the pour record it adds, if `locked` and it added one.
+fn pour_locked(doc: &mut PcbDoc, locked: bool, add: impl FnOnce(&mut PcbDoc) -> bool) -> bool {
+    let before = doc.polygons().len();
+    let added = add(doc);
+    if locked && let Some(pr) = doc.polygons_mut().get_mut(before) {
+        pr.set("LOCKED", "TRUE");
+    }
+    added
 }

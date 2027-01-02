@@ -73,9 +73,12 @@ pub(super) fn name_of(b: &pcb::Board, r: &ItemRef) -> String {
             Some(i) => {
                 let kind = match &i.kind {
                     k if keepout(k) => "keepout",
-                    pcb::Kind::Track { .. } | pcb::Kind::Arc { .. } => "track",
+                    pcb::Kind::Track { .. } => "track",
+                    pcb::Kind::Arc { .. } => "arc",
                     pcb::Kind::Via(_) => "via",
                     pcb::Kind::Pad(_) => "pad",
+                    pcb::Kind::Fill { .. } => "fill",
+                    pcb::Kind::Pour(_) => "pour",
                     pcb::Kind::Region { kind: pcb::RegionKind::BoardCutout, .. } => "board cutout",
                     _ => "copper",
                 };
@@ -180,7 +183,7 @@ fn check_pad(b: &pcb::Board, r: &InteractiveRoute, from: &str, to: &str) -> Resu
     Ok(q)
 }
 
-cmd!(PCB_ROUTE, "pcb.route", "Route", "Route a track between two pads (\"R1.2\") that are on the same net, through any `through` points. The track goes around other copper at the clearance rules (`mode`: walkaround, or shove to push other nets' tracks and vias aside), with 45 degree corners. Width defaults to the Width rule's preferred width. A `through` entry may also be \"via\" (drop a via and carry on one layer down) or \"via:bottom\"; when the `to` pad is on another layer than the route, a via is put next to it by itself. The new route replaces the old way between the same places: its tracks, and vias only it used, go or are cut back to where the new route leaves them, and are listed in `replaced`. Branches, connections by way of another pad, rings, meshes, stubs and vias in a pour or plane of the net stay. A net that would lose a connection, or could because a pour of it is out of date or a pour of another net over it can take its copper at the next repour, keeps all its routing and is named in `kept_nets`; so does one whose old way holds a pour off that could then take copper from a pour of a third net. `remove_loops` false keeps both ways.", edits: true,
+cmd!(PCB_ROUTE, "pcb.route", "Route", "Route a track between two pads (\"R1.2\") that are on the same net, through any `through` points. The track goes around other copper at the clearance rules (`mode`: walkaround, or shove to push other nets' tracks and vias aside), with 45 degree corners. Width defaults to the Width rule's preferred width. A `through` entry may also be \"via\" (drop a via and carry on one layer down) or \"via:bottom\"; when the `to` pad is on another layer than the route, a via is put next to it by itself. The new route replaces the old way between the same places: its unlocked tracks, and vias only it used, go or are cut back to where the new route leaves them, and are listed in `replaced`; locked copper stays. Branches, connections by way of another pad, rings, meshes, stubs and vias in a pour or plane of the net stay. A net that would lose a connection, or could because a pour of it is out of date or a pour of another net over it can take its copper at the next repour, keeps all its routing and is named in `kept_nets`; so does one whose old way holds a pour off that could then take copper from a pour of a third net. `remove_loops` false keeps both ways.", edits: true,
     example: json!({"board": 0, "from": "R1.2", "to": "D1.2", "width": "0.25mm", "layer": 0, "mode": "walkaround"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -277,7 +280,7 @@ cmd!(PCB_ROUTE, "pcb.route", "Route", "Route a track between two pads (\"R1.2\")
         finish(s, a.board, r, a.remove_loops.unwrap_or(true))
     });
 
-cmd!(PCB_ROUTE_INTERACTIVE, "pcb.route.interactive", "Interactive Routing", "Route the way a person does with the mouse: start at a pad (\"R1.2\") or a point, then go to each of `to_points` in turn (points, pads, or \"via\" to drop a via and carry on on the next signal layer down (never an internal plane), \"via:top\" for a given layer). `mode` is walkaround (go around other copper), shove (push other nets' tracks and vias aside), hug_push (around things, pushing only where there is no way around), stop (stop short of the first obstacle) or ignore. `corner` is \"45\", \"arc45\" (45 degrees with arcs), \"90\", \"arc90\" or \"any\"; `arc_radius` sizes the arcs (default four track widths). A \"flip\" stop swaps the two legs of each later corner, so the bend sits at the other end (Space while routing). With `straight_on` true, as the app routes by hand, each leg after the first carries straight on from the one before where it can, and a flip is for the next corner only. A \"width:0.3mm\" stop sets the track width from there on and \"via_size:0.6mm/0.3mm\" the diameter and hole of later vias (Shift+W and Shift+V while routing); what came before keeps its size. With `partial` the route is kept up to where it got stuck instead of refused. As with `pcb.route`, the new route replaces the old way between the same places (Altium: Automatically Remove Loops) and lists it in `replaced`; `remove_loops` false keeps both.", edits: true,
+cmd!(PCB_ROUTE_INTERACTIVE, "pcb.route.interactive", "Interactive Routing", "Route the way a person does with the mouse: start at a pad (\"R1.2\") or a point, then go to each of `to_points` in turn (points, pads, or \"via\" to drop a via and carry on on the next signal layer down (never an internal plane), \"via:top\" for a given layer). `mode` is walkaround (go around other copper), shove (push other nets' tracks and vias aside), hug_push (around things, pushing only where there is no way around), stop (stop short of the first obstacle) or ignore. `corner` is \"45\", \"arc45\" (45 degrees with arcs), \"90\", \"arc90\" or \"any\"; `arc_radius` sizes the arcs (default four track widths). A \"flip\" stop swaps the two legs of each later corner, so the bend sits at the other end (Space while routing). With `straight_on` true, as the app routes by hand, each leg after the first carries straight on from the one before where it can, and a flip is for the next corner only. A \"width:0.3mm\" stop sets the track width from there on and \"via_size:0.6mm/0.3mm\" the diameter and hole of later vias (Shift+W and Shift+V while routing); what came before keeps its size. With `partial` the route is kept up to where it got stuck instead of refused. As with `pcb.route`, the new route replaces the old unlocked way between the same places (Altium: Automatically Remove Loops) and lists it in `replaced`; locked copper stays; `remove_loops` false keeps both.", edits: true,
     example: json!({"board": 0, "from": "R1.2", "to_points": [["12mm", "8mm"], "via", "D1.2"], "mode": "shove", "corner": "45"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -547,6 +550,12 @@ fn pair_skew(b: &pcb::Board, pr: &coppercraft_route::Pair) -> Value {
     out
 }
 
+/// `why` tuning was refused, naming a locked track of `nets` that it left as it is.
+fn held_note(b: &pcb::Board, nets: &[pcb::NetId], why: String) -> String {
+    let held = b.items.iter().find(|i| matches!(i.kind, pcb::Kind::Track { .. }) && i.net.is_some_and(|n| nets.contains(&n)) && b.is_locked(i.id));
+    held.map_or_else(|| why.clone(), |i| format!("{why}. {}", super::locked_item_error(b, i.id)))
+}
+
 cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Lengthen a routed net with meanders (bumps to one side of its straight tracks) until it reaches a length, keeping the clearance rules. Bumps stay away from anything that joins a track part-way along (a branch, pad or via) and from the net's other copper; when that leaves too little room the error names the joint. Give a `pair` (\"D\") to bring its shorter net up to the longer one (both up to the longest of a MatchedLengths group over several pairs when there is one), or a `net` with a `target` length or a net to `match_to` (a net of a pair matches its partner by default). `target_from` chooses where the target comes from: \"manual\" needs a `target` length, \"net\" needs `match_to` (that net's routed length; for a pair, a net of another pair), and \"rules\" takes the longest net of the MatchedLengths rule covering it (a `target` given with it is read as a rule target, so a net already on it within rounding is left alone). Without `target_from`, a `target` is a typed length and is always reached, and `match_to` is another net's length; a pair tunes both its nets together, keeping their gap. `amplitude` is how far a bump stands out (default four track widths, ten for a trombone), `spacing` the space between its legs (default three track widths); give neither and their size is worked out to reach the target, starting from those defaults, while giving one keeps the other's default. Without a target, a net under a MatchedLengths rule is brought up to the longest net of that rule. Give one `item` (a track id) to put the bumps on that track only, from the point `from` towards `to` on it (both default to its ends) and to one `side` (\"left\" or \"right\" of its direction), as the app's tuning tool does; then the result may stop short of the target when the bumps do not fit. With `item` on a track of the run, give `from` and `to` on different tracks of one unbranched run (for example either side of a 45 degree bend) to make one editable pattern across the run instead: this works with one `net` (not with `pair`, which tunes only that track and its partner beside it), the tracks must be of the net on one layer and width and meet only at clean joints, with no pad, via or branch there, `side` is then left or right of the run's direction from `from` to `to`, and refusals change nothing. The bumps are length tuning patterns, whose ids are in `patterns`: change one with pcb.tuning.set, take it off with pcb.tuning.delete. An `item` with a `pair` tunes both nets of the pair together on that track and the partner's track beside it only, keeping the gap (Interactive Diff Pair Length Tuning); an `item` with `match_to` its partner evens the pair (skew tuning). `style` is \"accordion\" (bumps side by side), \"trombone\" (one wide U, as high as needed) or \"sawtooth\" (teeth). `corners` is \"rounded\" (the default: arcs, smaller ones where there is little room, then 45 degree lines), \"45\" or \"mitered_lines\" (45 degree lines), \"mitered_arcs\" or \"square\"; `miter` is the size of cut corners in percent of the distance between legs (0 is square, 50 the most, default 50). Accordion and sawtooth bumps alternate sides when `single_side` is false and there is room (default true: one side only; a trombone is one wide U). A MatchedLengths rule that could not be checked (a scope CopperCraft cannot evaluate, or a delay rule without a Dk) is named in `unchecked_lengths` with its reason and fix; without a target the refusal does too.", edits: true,
     example: json!({"board": 0, "pair": "D", "amplitude": "0.5mm", "spacing": "0.3mm", "style": "accordion", "corners": "rounded"}),
     run: |s, v| {
@@ -593,6 +602,9 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
             let (pcb::Kind::Track { a: ta, b: tb, .. }, Some(n)) = (&it.kind, it.net) else {
                 return Err(Error::Refused(format!("item {i} is not a track on a net (tuning puts bumps in a straight track)")));
             };
+            if b.is_locked(Id(i)) {
+                return Err(super::locked_item_error(b, Id(i)));
+            }
             item_net = Some(n);
             along = Some(coppercraft_route::Along { track: Id(i), from: a.from.map_or(*ta, P::pt), to: a.to.map_or(*tb, P::pt), side });
         }
@@ -645,7 +657,7 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
                 let out = json!({"tuned": [], "pair": pair_skew(&s.project.boards[a.board], &pr)});
                 return Ok(with_unchecked(out, &s.project.boards[a.board], &[pr.pos, pr.neg]));
             }
-            let t = coppercraft_route::tune_pair_with(b, pr.pos, pr.neg, &opts(target), &form).map_err(Error::Refused)?;
+            let t = coppercraft_route::tune_pair_with(b, pr.pos, pr.neg, &opts(target), &form).map_err(|e| Error::Refused(held_note(b, &[pr.pos, pr.neg], e)))?;
             let done = apply_tuned(s, a.board, &t, &opts(target), &form, (from, size))?;
             let out = json!({"tuned": done, "pair": pair_skew(&s.project.boards[a.board], &pr)});
             return Ok(with_unchecked(out, &s.project.boards[a.board], &[pr.pos, pr.neg]));
@@ -743,7 +755,7 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
                 }
             }
             let b = &s.project.boards[a.board];
-            let (t, used) = if size == TuningSize::Auto { coppercraft_route::tune_fitted_with(b, net, &opts(target), &form) } else { coppercraft_route::tune_length_with(b, net, &opts(target), &form).map(|t| (t, opts(target))) }.map_err(Error::Refused)?;
+            let (t, used) = if size == TuningSize::Auto { coppercraft_route::tune_fitted_with(b, net, &opts(target), &form) } else { coppercraft_route::tune_length_with(b, net, &opts(target), &form).map(|t| (t, opts(target))) }.map_err(|e| Error::Refused(held_note(b, &[net], e)))?;
             done.extend(apply_tuned(s, a.board, &[t], &used, &form, (from, size))?);
         }
         let b = &s.project.boards[a.board];

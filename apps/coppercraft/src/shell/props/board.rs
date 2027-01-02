@@ -402,6 +402,9 @@ impl Shell {
                 Sel::Board { id, .. } => {
                     if let Some(i) = places.item(id) {
                         kind_rows(&i.kind, net_of(i), one, true, last, &mut buf);
+                        if matches!(i.kind, Kind::Track { .. } | Kind::Arc { .. } | Kind::Via(_) | Kind::Fill { .. } | Kind::Pour(_)) {
+                            buf.add("Location", "Locked", "locked", Ed::Check, V::On(b.is_locked(i.id)));
+                        }
                         what(&i.kind)
                     } else if let Some(c) = places.part(id) {
                         component_rows(c, one, &mut buf);

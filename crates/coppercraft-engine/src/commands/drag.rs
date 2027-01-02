@@ -65,12 +65,24 @@ struct SchDragArgs {
     inline: bool,
 }
 
-/// A component whose Properties Locked box is ticked stays where it is until it is unticked.
+/// A component or board object whose Properties Locked box is ticked stays where it is until it is unticked.
 pub(super) fn refuse_locked(s: &Session, items: &[Sel]) -> Result<()> {
-    match items.iter().find_map(|sel| locked_part(s, *sel)) {
-        Some(name) => Err(locked_error(&name)),
-        None => Ok(()),
+    let mut held: std::collections::HashMap<usize, std::collections::HashSet<Id>> = Default::default();
+    for &sel in items {
+        if let Some(name) = locked_part(s, sel) {
+            return Err(locked_error(&name));
+        }
+        let Sel::Board { board, id } = sel else { continue };
+        let Some(b) = s.project.boards.get(board).map(|x| &**x) else { continue };
+        if let Some(c) = b.components.iter().find(|c| c.id.0 == id) {
+            if c.locked {
+                return Err(Error::Refused(format!("{0} is locked; unlock it first with pcb.unlock {{\"designators\": [\"{0}\"]}}", c.designator)));
+            }
+        } else if held.entry(board).or_insert_with(|| b.locked_ids()).contains(&Id(id)) {
+            return Err(super::locked_item_error(b, Id(id)));
+        }
     }
+    Ok(())
 }
 
 pub(super) fn locked_error(designator: &str) -> Error {
@@ -274,7 +286,7 @@ pub(super) fn left_off(b: &pcb::Board, wiring: &[usize], lands: &[&Port], but: &
     lost.chain(on).max_by(|p, q| far.distance(*p).total_cmp(&far.distance(*q)))
 }
 
-cmd!(PCB_DRAG, "pcb.drag", "Drag", "Move `items` (or the selection) by dx, dy keeping connections: track ends of the same net and layer on moved pads, vias and tracks follow, as do arcs and a via in a moved pad, and ends of picked tracks on copper that stays get a piece to where they went, whatever order the items were picked in; a track left with both ends at one point goes, unless it was a dot before the drag. One track alone slides square to itself: its neighbours stretch and shrink along their own lines, one that is used up makes way for a straight piece to the pad at 45 degrees to the dragged track, and whatever is joined to it stays joined. A rounded corner at its end (an arc between it and one other track, smooth at both) moves along that track and keeps its radius, or gets a smaller one before it stops the drag; `round_corners` says so. The track beside it that is the other half of its differential pair moves with it, the gap and widths kept, unless `pair` is false; length matching bumps (where one half goes round while the other runs straight on) move along whole; a via of a pair takes the other one along, the same distance apart, the tracks on both following, unless `pair` is false, and both stop where either runs out of room; dragging a crest of a coupled U-shaped bump moves both crests' heights together with their feet fixed, and `length_delta` gives each dragged net's length change in nm. Such a drag ends for both halves at the first via, pad or branch on either, and stops short where a corner reaches a bump. Unless `mode` is \"ignore\", a drag of one track or of parts of a pair also stops short where it would come too close to other copper or narrow the gap of the pair; `note` says why. A drag that moves nothing says why in `note` too. With `mode` \"shove\" (Push Obstacles) other nets' tracks and vias in the way are pushed aside ahead of the drag, keeping the clearance rules and, when the partner of a dragged pair half is pushed, the pair's gap rule or the gap they had before, whichever is less; the drag is refused, naming it, when a pad, a part or the board edge is in the way, or when dragged tracks and vias of different nets would end up too close to each other and there is no way round. Dragging a part also moves its designator, when that was clear before and now lies on another part or on pads, to a clear spot beside the part, keeping its size and reading direction, unless it was placed by hand; one already crowded, or with no clear spot, stays where it is.", edits: true,
+cmd!(PCB_DRAG, "pcb.drag", "Drag", "Move `items` (or the selection) by dx, dy keeping connections: track ends of the same net and layer on moved pads, vias and tracks follow, as do arcs and a via in a moved pad, and ends of picked tracks on copper that stays get a piece to where they went, whatever order the items were picked in; a track left with both ends at one point goes, unless it was a dot before the drag. One track alone slides square to itself: its neighbours stretch and shrink along their own lines, one that is used up makes way for a straight piece to the pad at 45 degrees to the dragged track, and whatever is joined to it stays joined. A rounded corner at its end (an arc between it and one other track, smooth at both) moves along that track and keeps its radius, or gets a smaller one before it stops the drag; `round_corners` says so. The track beside it that is the other half of its differential pair moves with it, the gap and widths kept, unless `pair` is false; length matching bumps (where one half goes round while the other runs straight on) move along whole; a via of a pair takes the other one along, the same distance apart, the tracks on both following, unless `pair` is false, and both stop where either runs out of room; dragging a crest of a coupled U-shaped bump moves both crests' heights together with their feet fixed, and `length_delta` gives each dragged net's length change in nm. Such a drag ends for both halves at the first via, pad or branch on either, and stops short where a corner reaches a bump. Unless `mode` is \"ignore\", a drag of one track or of parts of a pair also stops short where it would come too close to other copper or narrow the gap of the pair; `note` says why. A drag that moves nothing says why in `note` too. With `mode` \"shove\" (Push Obstacles) other nets' tracks and vias in the way are pushed aside ahead of the drag, keeping the clearance rules and, when the partner of a dragged pair half is pushed, the pair's gap rule or the gap they had before, whichever is less; the drag is refused, naming it, when a pad, a part or the board edge is in the way, or when dragged tracks and vias of different nets would end up too close to each other and there is no way round. Dragging a part also moves its designator, when that was clear before and now lies on another part or on pads, to a clear spot beside the part, keeping its size and reading direction, unless it was placed by hand; one already crowded, or with no clear spot, stays where it is. A locked board object in `items` refuses to move, naming it, and locked copper in the way is not pushed.", edits: true,
     example: json!({"dx": "0.5mm", "dy": 0}),
     run: |s, v| {
         let a: DragArgs = params("pcb.drag", v)?;
@@ -285,6 +297,14 @@ cmd!(PCB_DRAG, "pcb.drag", "Drag", "Move `items` (or the selection) by dx, dy ke
             return Ok(out);
         }
         let boards: std::collections::BTreeSet<usize> = items.iter().filter_map(|i| if let Sel::Board { board, .. } = i { Some(*board) } else { None }).collect();
+        refuse_locked(s, &items)?;
+        let mut locked_before: Vec<(usize, Id, pcb::Kind)> = vec![];
+        for &board in &boards {
+            if let Some(b) = s.project.boards.get(board) {
+                let locked = b.locked_ids();
+                locked_before.extend(b.items.iter().filter(|i| locked.contains(&i.id)).map(|i| (board, i.id, i.kind.clone())));
+            }
+        }
         let before: Vec<_> = if a.mode == Some(coppercraft_route::Mode::Shove) { boards.iter().filter_map(|&b| Some((b, s.project.boards.get(b)?.clone()))).collect() } else { vec![] };
         let had: Vec<_> = boards.iter().filter_map(|&bi| Some((bi, dots(s.project.boards.get(bi)?)))).collect();
         use super::drag_track::Check;
@@ -307,6 +327,14 @@ cmd!(PCB_DRAG, "pcb.drag", "Drag", "Move `items` (or the selection) by dx, dy ke
             moved.retain(|id| !crowded.contains(id));
         }
         let mut out = drag_board(s, &items, d, a.pair, check)?;
+        let mut now: std::collections::HashMap<(usize, Id), &pcb::Kind> = Default::default();
+        for &board in &boards {
+            now.extend(s.project.boards.get(board).into_iter().flat_map(|b| &b.items).map(|i| ((board, i.id), &i.kind)));
+        }
+        if let Some(&(board, id, _)) = locked_before.iter().find(|(board, id, kind)| now.get(&(*board, *id)) != Some(&kind)) {
+            let b = s.project.boards.get(board).ok_or_else(|| Error::Refused(format!("no board {board}")))?;
+            return Err(super::locked_item_error(b, id));
+        }
         let mut pushed = 0;
         for (b, was) in &before {
             // Tracks that stretch with a part may cross: a part is often put down before it is routed.

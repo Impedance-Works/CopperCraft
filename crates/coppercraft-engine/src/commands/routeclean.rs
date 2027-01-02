@@ -587,7 +587,9 @@ fn loops(b: &pcb::Board, world: &World, pads: &Pads, net: pcb::NetId) -> Vec<u64
     let mids = part_way(world, net, &mut g);
     let joins = joins_of(&g, &mids);
     let on = routes::on_routes(&g, &joins, net, &routes::quick);
-    let gone = loops_in(&g, &joins, &|e| on[e], &|e| on[e], &|_| false, &|| Touching::new(b, world, net, &g));
+    let locked: HashSet<u64> = b.locked.iter().map(|l| l.id.0).collect();
+    let keep = |e: usize| locked.contains(&g.edges[e].0);
+    let gone = loops_in(&g, &joins, &|e| on[e], &|e| on[e], &|_| false, &keep, &|| Touching::new(b, world, net, &g));
     g.edges.iter().zip(&gone).filter(|(_, x)| **x).map(|(e, _)| e.0).collect()
 }
 
@@ -611,6 +613,8 @@ struct Left<'a> {
     /// nets have no loop.
     copper: Option<(Touching, Blocks)>,
     touching: &'a dyn Fn() -> Touching,
+    /// Edges that may not be taken out.
+    keep: &'a dyn Fn(usize) -> bool,
     /// Pieces with both ends in one pad or via, which lead nowhere: they are not in `degree`.
     jogs: BTreeSet<usize>,
     /// The older tracks at each place with a jog.
@@ -635,6 +639,9 @@ impl Left<'_> {
 
     /// Take track `e` out, unless something it touches then no longer reaches `to`, a node it leads to.
     fn take(&mut self, e: usize, to: Option<usize>) -> bool {
+        if (self.keep)(e) {
+            return false;
+        }
         let nodes = self.g.nodes.len();
         let (touching, copper) = self.copper.get_or_insert_with(|| {
             let t = (self.touching)();
@@ -678,7 +685,7 @@ impl Left<'_> {
 /// Which edges of `g` go so that it has no loop, of those that `may`; the stubs that leaves hanging
 /// go too, of those that may be a `stub`, and the pieces inside a pad or via that led only to what
 /// went, of the `old` tracks.
-fn loops_in(g: &Graph, joins: &[Vec<usize>], may: &dyn Fn(usize) -> bool, stub: &dyn Fn(usize) -> bool, old: &dyn Fn(usize) -> bool, touching: &dyn Fn() -> Touching) -> Vec<bool> {
+fn loops_in(g: &Graph, joins: &[Vec<usize>], may: &dyn Fn(usize) -> bool, stub: &dyn Fn(usize) -> bool, old: &dyn Fn(usize) -> bool, keep: &dyn Fn(usize) -> bool, touching: &dyn Fn() -> Touching) -> Vec<bool> {
     let nodes = g.nodes.len();
     let mut before = vec![0; nodes];
     let jogs: BTreeSet<usize> = (0..joins.len()).filter(|&e| joins[e].len() == 1 && old(e)).collect();
@@ -688,7 +695,7 @@ fn loops_in(g: &Graph, joins: &[Vec<usize>], may: &dyn Fn(usize) -> bool, stub: 
     }
     joins.iter().enumerate().filter(|(e, _)| !jogs.contains(e)).flat_map(|(_, j)| j).for_each(|&n| before[n] += 1);
     let ways = Blocks::new(nodes + joins.len(), links(joins, nodes));
-    let mut left = Left { g, joins, gone: vec![false; joins.len()], degree: before.clone(), ways, copper: None, touching, jogs, at };
+    let mut left = Left { g, joins, gone: vec![false; joins.len()], degree: before.clone(), ways, copper: None, touching, keep, jogs, at };
     let mut order: Vec<usize> = (0..g.edges.len()).filter(|e| may(*e)).collect();
     order.sort_by_key(|&e| g.edges[e].0);
     // Oldest first: a track goes when everything it leads to stays joined without it.
@@ -815,8 +822,9 @@ fn gloss(s: &mut Session, name: &str, v: Value, scope: u8) -> Result<Value> {
     let world = World::new(b);
     let pads = Pads::of(&world);
     let ok = |id: u64| only.as_ref().is_none_or(|o| o.contains(&id));
+    let locked: HashSet<u64> = b.locked.iter().map(|l| l.id.0).collect();
     let own: HashSet<u64> = b.own_settings.iter().map(|o| o.id.0).chain(b.tunings.iter().flat_map(|t| t.members()).map(|m| m.0)).collect();
-    let how = Joining { may: &|ids, _, _| ids.into_iter().all(|id| ok(id) && !own.contains(&id)), fresh: &|_| false, off: 500.0, empty: &ok };
+    let how = Joining { may: &|ids, _, _| ids.into_iter().all(|id| ok(id) && !own.contains(&id) && !locked.contains(&id)), fresh: &|_| false, off: 500.0, empty: &|id| ok(id) && !locked.contains(&id) };
     let (mut merged, mut removed) = (0, vec![]);
     for net in nets {
         loop {
@@ -832,19 +840,19 @@ fn gloss(s: &mut Session, name: &str, v: Value, scope: u8) -> Result<Value> {
     Ok(json!({"merged": merged, "removed": removed}))
 }
 
-cmd!(GLOSS_SELECTED, "pcb.route.glossing.gloss_selected", "Smooth Selected Tracks", "Tidy the selected tracks (or `items`): tracks that continue or overlap each other in a straight line on one layer and width, with nothing else joined where they meet, become one track, and zero-length tracks go. Nothing moves, so clearances do not change. Routing, dragging and deleting do this by themselves to the tracks they change. Returns how many were `merged` and the `removed` ids.", edits: true,
+cmd!(GLOSS_SELECTED, "pcb.route.glossing.gloss_selected", "Smooth Selected Tracks", "Tidy the selected tracks (or `items`): tracks that continue or overlap each other in a straight line on one layer and width, with nothing else joined where they meet, become one track, and zero-length tracks go. Nothing moves, so clearances do not change. Routing, dragging and deleting do this by themselves to the tracks they change. Locked tracks stay as they are. Returns how many were `merged` and the `removed` ids.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| gloss(s, "pcb.route.glossing.gloss_selected", v, 0));
 
-cmd!(GLOSS_NET, "pcb.route.glossing.gloss_net", "Smooth Net", "Smooth every track of `net` as Smooth Selected Tracks does: straight runs split into pieces become one track, and zero-length tracks go.", edits: true,
+cmd!(GLOSS_NET, "pcb.route.glossing.gloss_net", "Smooth Net", "Smooth every track of `net` as Smooth Selected Tracks does: straight runs split into pieces become one track, and zero-length tracks go. Locked tracks stay as they are.", edits: true,
     example: json!({"board": 0, "net": "GND"}),
     run: |s, v| gloss(s, "pcb.route.glossing.gloss_net", v, 1));
 
-cmd!(GLOSS_ALL, "pcb.route.glossing.gloss_all", "Smooth All Tracks", "Smooth every net on the board as Smooth Selected Tracks does: straight runs split into pieces become one track, and zero-length tracks go.", edits: true,
+cmd!(GLOSS_ALL, "pcb.route.glossing.gloss_all", "Smooth All Tracks", "Smooth every net on the board as Smooth Selected Tracks does: straight runs split into pieces become one track, and zero-length tracks go. Locked tracks stay as they are.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| gloss(s, "pcb.route.glossing.gloss_all", v, 2));
 
-cmd!(RETRACE, "pcb.route.retrace_selected", "Retrace Selected", "Give the selected tracks and arcs (or `items`) the width the rules ask for now, for example after changing a net class's width or a differential pair rule. `width` is \"min\", \"preferred\" (default), \"max\" or \"current\", or a length such as \"0.3mm\"; nets in a differential pair follow the DiffPairsRouting rule. A track or arc whose chosen width would make a new clearance violation gets the largest width that fits, listed in `narrowed`; vias are left alone. An exact length is used even outside the Width rule's minimum and maximum, which `pcb.drc` then reports. Pours are not repoured: run `pcb.pour.repour_all` after. Returns how many `changed` and how many tracks and arcs were looked at (`tracks`).", edits: true,
+cmd!(RETRACE, "pcb.route.retrace_selected", "Retrace Selected", "Give the selected unlocked tracks and arcs (or `items`) the width the rules ask for now, for example after changing a net class's width or a differential pair rule. `width` is \"min\", \"preferred\" (default), \"max\" or \"current\", or a length such as \"0.3mm\"; nets in a differential pair follow the DiffPairsRouting rule. A track or arc whose chosen width would make a new clearance violation gets the largest width that fits, listed in `narrowed`; vias and locked copper are left alone. An exact length is used even outside the Width rule's minimum and maximum, which `pcb.drc` then reports. Pours are not repoured: run `pcb.pour.repour_all` after. Returns how many `changed` and how many tracks and arcs were looked at (`tracks`).", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
         let a: Retrace = params("pcb.route.retrace_selected", v)?;
@@ -853,12 +861,16 @@ cmd!(RETRACE, "pcb.route.retrace_selected", "Retrace Selected", "Give the select
         let b = board_mut(s, a.board)?;
         let mut widths = Widths { w: World::rules_only(b), pairs: coppercraft_model::pairs::scoped_pairs(b), limits: HashMap::new() };
         let mut plan: Vec<(usize, u64, Coord)> = vec![];
+        let locked = b.locked_ids();
         let mut seen = 0;
         for (at, i) in b.items.iter().enumerate().filter(|(_, i)| ids.contains(&i.id.0)) {
             if !matches!(i.kind, pcb::Kind::Track { .. } | pcb::Kind::Arc { .. }) {
                 continue;
             }
             seen += 1;
+            if locked.contains(&i.id) {
+                continue;
+            }
             if let Some(target) = retrace_width(b, &mut widths, i, pick) {
                 plan.push((at, i.id.0, target));
             }
@@ -886,7 +898,7 @@ cmd!(RETRACE, "pcb.route.retrace_selected", "Retrace Selected", "Give the select
         }
         Ok(json!({"changed": changed, "tracks": seen, "narrowed": narrowed}))
     });
-cmd!(REMOVE_LOOPS, "pcb.route.remove_loops", "Remove Loops", "Where a net's routing makes a loop (two routes between the same points, usually after rerouting a connection), keep the newest route and delete the older tracks that close the loop, with what is left hanging of them (vias stay). Only a second way between two pads of the net goes: a guard ring, mesh or stub that hangs off the net at one place, an island, and a second way to a via or pour alone stay as they are. A ring or mesh joined at two or more places between pads is such a loop and may lose tracks, so run it per `net` to leave such a net out. A track that a branch, pad or via joins part-way, and that is still needed to reach it, is kept whole, even where part of it now hangs; so is one that alone reaches a pour, a filled area or another track it touches. Every net, or only `net`. Returns the `removed` ids. A net where a pad, a via or other copper that stays would be cut off keeps all its tracks and is named in `kept_nets`; so does a net that would be left leaning on an out-of-date pour or one that could fill differently once the tracks are gone. A net with fewer than two pads (a mesh, a guard ring, stitching) is left as it is, and `message` says how many were. It never repours: `stale_pours` lists the pours it leaves out of date.", edits: true,
+cmd!(REMOVE_LOOPS, "pcb.route.remove_loops", "Remove Loops", "Where a net's routing makes a loop (two routes between the same points, usually after rerouting a connection), keep the newest route and delete the older tracks that close the loop, with what is left hanging of them (vias stay). Only a second way between two pads of the net goes: a guard ring, mesh or stub that hangs off the net at one place, an island, and a second way to a via or pour alone stay as they are. A ring or mesh joined at two or more places between pads is such a loop and may lose tracks, so run it per `net` to leave such a net out. A track that a branch, pad or via joins part-way, and that is still needed to reach it, is kept whole, even where part of it now hangs; so is one that alone reaches a pour, a filled area or another track it touches. Locked tracks and arcs are not removed. Every net, or only `net`. Returns the `removed` ids. A net where a pad, a via or other copper that stays would be cut off keeps all its tracks and is named in `kept_nets`; so does a net that would be left leaning on an out-of-date pour or one that could fill differently once the tracks are gone. A net with fewer than two pads (a mesh, a guard ring, stitching) is left as it is, and `message` says how many were. It never repours: `stale_pours` lists the pours it leaves out of date.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
         let a: A = params("pcb.route.remove_loops", v)?;
@@ -1357,6 +1369,35 @@ mod tests {
     fn clearance_faults(s: &mut Session) -> Vec<serde_json::Value> {
         let r = s.run("pcb.drc", json!({})).unwrap();
         r["violations"].as_array().unwrap().iter().filter(|v| matches!(v["kind"].as_str(), Some("clearance" | "short" | "edge_clearance" | "keep_out"))).cloned().collect()
+    }
+
+    #[test]
+    fn locked_copper_is_not_smoothed_retraced_or_looped_away() {
+        let mut s = board();
+        let ids = line(&mut s, json!([["5mm", "5mm"], ["10mm", "5mm"], ["15mm", "5mm"]]), "A");
+        s.run("pcb.lock", json!({"items": [json!({"in": "board", "board": 0, "id": ids[0]})]})).unwrap();
+        let r = s.run("pcb.route.glossing.gloss_all", json!({})).unwrap();
+        assert!(s.project.boards[0].items.iter().any(|i| i.id.0 == ids[0]), "{r}");
+        assert!(!r["removed"].as_array().unwrap().contains(&json!(ids[0])), "{r}");
+
+        let mut s = board();
+        let ids = line(&mut s, json!([["5mm", "5mm"], ["20mm", "5mm"]]), "A");
+        s.run("pcb.lock", json!({"items": [json!({"in": "board", "board": 0, "id": ids[0]})]})).unwrap();
+        let r = s.run("pcb.route.retrace_selected", json!({"items": ids})).unwrap();
+        assert_eq!(r["changed"], 0, "{r}");
+        let width = s.project.boards[0].items.iter().find_map(|i| if let pcb::Kind::Track { width, .. } = i.kind { Some(width) } else { None });
+        assert_eq!(width, Some(250_000), "{r}");
+
+        let mut s = board();
+        for (at, name) in [("5mm", "TP1"), ("25mm", "TP2")] {
+            s.run("pcb.place.pad", json!({"at": [at, "5mm"], "hole": "0.8mm", "name": name, "net": "N", "size": ["1.6mm", "1.6mm"]})).unwrap();
+        }
+        let old = line(&mut s, json!([["5mm", "5mm"], ["5mm", "15mm"], ["25mm", "15mm"], ["25mm", "5mm"]]), "N");
+        line(&mut s, json!([["5mm", "5mm"], ["25mm", "5mm"]]), "N");
+        s.run("pcb.lock", json!({"items": [json!({"in": "board", "board": 0, "id": old[0]})]})).unwrap();
+        let r = s.run("pcb.route.remove_loops", json!({})).unwrap();
+        assert!(s.project.boards[0].items.iter().any(|i| i.id.0 == old[0]), "{r}");
+        assert!(!r["removed"].as_array().unwrap().contains(&json!(old[0])), "{r}");
     }
 
     #[test]

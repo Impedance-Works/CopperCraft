@@ -733,6 +733,17 @@ fn text_fonts_round_trip_and_stroke_text_writes_no_font() {
 }
 
 #[test]
+fn the_lock_of_copper_in_a_footprint_is_saved() {
+    let track = pcb::Item { id: Id(3), origin: None, net: None, kind: pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(0, 0), b: pt(1_000_000, 0), width: 200_000 } };
+    let mut c = component(2, "U1", 0);
+    c.footprint.items.push(track);
+    let mut b = pcb::Board { id: Id(1), name: "B".into(), file: "B.ccpcb".into(), components: vec![c.into()], ..Default::default() };
+    b.set_locked(Id(3), true);
+    let back = parse_board(&board_text(&b).unwrap(), "b").unwrap();
+    assert!(back.is_locked(Id(3)), "{:?}", back.locked);
+}
+
+#[test]
 fn a_text_width_round_trips_and_raises_the_board_number_only_when_set() {
     let board = |width| {
         let mut b = pcb::Board::default();
@@ -1558,6 +1569,25 @@ fn a_tuning_pattern_is_one_line_and_saves_the_same_twice() {
     // A board without patterns has nothing new in its file.
     let plain = write_board(&pcb::Board { tunings: vec![], ..b }).unwrap();
     assert_eq!((tag(&text).as_str(), tag(&plain).as_str(), plain.contains("tuning")), ("ccpcb 5", "ccpcb 1", false));
+}
+
+#[test]
+fn locked_board_objects_are_a_line_each_and_only_then() {
+    let mut b = pcb::Board { items: vec![test_via(Default::default()).into()], ..Default::default() };
+    let plain = board_text(&b).unwrap();
+    assert!(!plain.contains("locked") && plain.starts_with(r#"{"format":"ccpcb 1","#), "{plain}");
+    // A lock whose object is gone is not written, and does not raise the number.
+    b.locked.push(pcb::Locked { id: Id(77) });
+    assert_eq!(board_text(&b).unwrap(), plain);
+    b.locked = vec![pcb::Locked { id: b.items[0].id }];
+    let text = board_text(&b).unwrap();
+    assert!(text.lines().any(|l| l == format!(r#"{{"locked":{{"id":{}}}}}"#, b.items[0].id.0)), "{text}");
+    assert_eq!(tag(&text), "ccpcb 6");
+    let back = parse_board(&text, "b").unwrap();
+    assert_eq!(back.locked, b.locked);
+    assert_eq!(board_text(&back).unwrap(), text);
+    // An old file with no locked lines reads as unlocked and saves the same.
+    assert!(parse_board(&plain, "b").unwrap().locked.is_empty());
 }
 
 #[test]

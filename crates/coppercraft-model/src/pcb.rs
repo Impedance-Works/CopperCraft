@@ -8,6 +8,9 @@ use coppercraft_rules::query::{names_net, rename_nets};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+mod locks;
+pub use locks::Locked;
+
 /// A board layer. Copper layers are numbered from the top: `Copper(0)` is the top layer and
 /// `Copper(n - 1)` the bottom, so stacks of any depth need no renumbering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -1035,7 +1038,7 @@ impl Board {
                 true $(&& self.$f == o.$f)*
             }};
         }
-        same!(id name file stack stackup layer_pairs mechanical_names outline cutouts nets classes component_classes pairs pair_classes pad_classes polygon_classes schematic_constraints options rules fab arrays copied unions tunings silk_over_mask stripped keepout_kinds own_settings shelved tables impedance imported not_held)
+        same!(id name file stack stackup layer_pairs mechanical_names outline cutouts nets classes component_classes pairs pair_classes pad_classes polygon_classes schematic_constraints options rules fab arrays copied unions tunings silk_over_mask stripped keepout_kinds own_settings locked shelved tables impedance imported not_held)
     }
 
     /// The board with none of its parts and copper, not even for a moment: a copy of a big one takes long.
@@ -1046,7 +1049,7 @@ impl Board {
             classes: self.classes.clone(), component_classes: self.component_classes.clone(), pairs: self.pairs.clone(), pair_classes: self.pair_classes.clone(),
             pad_classes: self.pad_classes.clone(), polygon_classes: self.polygon_classes.clone(), schematic_constraints: self.schematic_constraints.clone(),
             options: self.options.clone(), rules: self.rules.clone(), fab: self.fab.clone(), arrays: self.arrays.clone(), copied: self.copied.clone(),
-            unions: self.unions.clone(), tunings: self.tunings.clone(), silk_over_mask: self.silk_over_mask, stripped: self.stripped.clone(), keepout_kinds: self.keepout_kinds.clone(), own_settings: self.own_settings.clone(), tables: self.tables.clone(),
+            unions: self.unions.clone(), tunings: self.tunings.clone(), silk_over_mask: self.silk_over_mask, stripped: self.stripped.clone(), keepout_kinds: self.keepout_kinds.clone(), own_settings: self.own_settings.clone(), locked: self.locked.clone(), tables: self.tables.clone(),
             impedance: self.impedance.clone(), imported: self.imported, not_held: self.not_held.clone(),
         }
     }
@@ -1122,6 +1125,9 @@ pub struct Board {
     /// Tracks whose Altium file has settings for them alone. One not named here has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub own_settings: Vec<OwnSettings>,
+    /// Board objects that are locked. One not named here is unlocked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locked: Vec<Locked>,
     /// Polygon pours put aside by Tools > Polygon Pours > Shelve: not drawn, plotted or checked
     /// until restored. They keep their outline, net and settings but no fill.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1453,7 +1459,7 @@ impl Board {
 
     /// How many vias and pads that are still on the board have pad shapes removed.
     pub fn stripped_count(&self) -> usize {
-        let here: std::collections::HashSet<Id> = self.items.iter().map(|i| i.id).chain(self.components.iter().flat_map(|c| std::iter::once(c.id).chain(c.footprint.items.iter().map(|i| i.id)))).collect();
+        let here: HashSet<Id> = self.items.iter().map(|i| i.id).chain(self.components.iter().flat_map(|c| std::iter::once(c.id).chain(c.footprint.items.iter().map(|i| i.id)))).collect();
         self.stripped.iter().filter(|s| !s.layers.is_empty() && here.contains(&s.id)).count()
     }
 

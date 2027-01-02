@@ -75,8 +75,9 @@ pub(super) fn of_sheet(s: &sch::Sheet) -> &'static str {
 ///
 /// `ccpcb 5`: length tuning patterns.
 ///
-/// `ccpcb 6`: a dimension in centimetres, board text with a width of its own, and silkscreen not
-/// cut at solder mask openings, as a KiCad board's plot settings can say.
+/// `ccpcb 6`: a dimension in centimetres, board text with a width of its own, locked tracks,
+/// arcs, vias, fills and pours, or silkscreen not cut at solder mask openings, as a KiCad board's
+/// plot settings can say.
 pub(super) fn of_board(b: &pcb::Board) -> &'static str {
     let new = |i: &pcb::Item| match &i.kind {
         pcb::Kind::Dimension(d) => d.unit == DimUnit::Cm,
@@ -85,7 +86,7 @@ pub(super) fn of_board(b: &pcb::Board) -> &'static str {
     };
     // An older version would drop whose keepout an entry is, and give it to every one with its id.
     let of_a_part = b.keepout_kinds.iter().any(|k| matches!(k.owner, pcb::KeepOutOwner::Component(_)));
-    if b.silk_over_mask || of_a_part || b.items.iter().chain(&b.shelved).any(|i| new(i)) || b.components.iter().any(|c| c.footprint.items.iter().any(new)) {
+    if b.silk_over_mask || of_a_part || !b.live_locks().is_empty() || b.items.iter().chain(&b.shelved).any(|i| new(i)) || b.components.iter().any(|c| c.footprint.items.iter().any(new)) {
         return BOARD_FORMAT;
     }
     if !b.tunings.is_empty() {

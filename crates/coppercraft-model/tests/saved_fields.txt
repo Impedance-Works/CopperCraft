@@ -40,6 +40,8 @@ BoardLine::Item
 BoardLine::Item.0:pcb::Item
 BoardLine::KeepoutKinds
 BoardLine::KeepoutKinds.0:pcb::KeepOutKinds
+BoardLine::Locked
+BoardLine::Locked.0:pcb::Locked
 BoardLine::Net
 BoardLine::Net.0:pcb::Net
 BoardLine::Options
@@ -306,6 +308,7 @@ LineWidth::Large
 LineWidth::Medium
 LineWidth::Small
 LineWidth::Smallest
+Locked.id:Id
 LogoRef.path:String
 ModelPlacement.angle:f64
 ModelPlacement.dz:Coord

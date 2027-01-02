@@ -678,6 +678,73 @@ mod tests {
     }
 
     #[test]
+    fn locked_copper_objects_are_set_selected_and_refuse_moves() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        let track = s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[0, 0], ["5mm", 0]], "width": "0.25mm"})).unwrap()["ids"][0].as_u64().unwrap();
+        let via = s.run("pcb.place.via", json!({"board": 0, "at": ["6mm", 0], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap()["id"].as_u64().unwrap();
+        let arc = s.run("pcb.place.arc", json!({"board": 0, "layer": 0, "centre": ["10mm", "5mm"], "radius": "1mm", "start": 0, "end": 90, "width": "0.25mm"})).unwrap()["id"].as_u64().unwrap();
+        let fill = s.run("pcb.place.fill", json!({"board": 0, "layer": 0, "a": ["12mm", 0], "b": ["14mm", "2mm"]})).unwrap()["id"].as_u64().unwrap();
+        let pour = s.run("pcb.pour.add", json!({"board": 0, "layer": 0, "points": [["16mm", 0], ["20mm", 0], ["20mm", "4mm"], ["16mm", "4mm"]]})).unwrap()["id"].as_u64().unwrap();
+        let ids = [track, via, arc, fill, pour];
+        let items: Vec<Value> = ids.iter().map(|id| json!({"in": "board", "board": 0, "id": id})).collect();
+        let r = s.run("pcb.lock", json!({"items": items.clone()})).unwrap();
+        assert_eq!(r["items"].as_array().unwrap().len(), 5, "{r}");
+        for id in ids {
+            assert!(s.project.boards[0].is_locked(Id(id)), "{id} is not locked");
+        }
+        let sel = s.run("edit.select.all_locked", json!({"board": 0, "replace": true})).unwrap();
+        assert_eq!(sel["matched"], 5, "{sel}");
+        let before = s.project.boards[0].items.iter().find(|i| i.id == Id(track)).unwrap().kind.clone();
+        let e = s.run("edit.move", json!({"items": [items[0].clone()], "dx": "1mm", "dy": 0})).unwrap_err().to_string();
+        assert!(e.contains("is locked") && e.contains("pcb.unlock") && e.contains(&format!("track {track}")), "{e}");
+        assert_eq!(s.project.boards[0].items.iter().find(|i| i.id == Id(track)).unwrap().kind, before);
+        let e = s.run("pcb.drag", json!({"items": [items[1].clone()], "dx": "1mm", "dy": 0})).unwrap_err().to_string();
+        assert!(e.contains("is locked") && e.contains(&format!("via {via}")), "{e}");
+        let e = s.run("pcb.items.set", json!({"items": [items[2].clone()], "centre": ["11mm", "5mm"]})).unwrap_err().to_string();
+        assert!(e.contains("is locked") && e.contains("arc"), "{e}");
+        let e = s.run("pcb.pour.set", json!({"id": pour, "points": [["16mm", 0], ["21mm", 0], ["21mm", "4mm"], ["16mm", "4mm"]]})).unwrap_err().to_string();
+        assert!(e.contains("is locked") && e.contains("pour"), "{e}");
+        s.run("edit.select", json!({"items": [items[0].clone()]})).unwrap();
+        s.run("pcb.unlock", json!({})).unwrap();
+        assert!(!s.project.boards[0].is_locked(Id(track)));
+        s.run("edit.move", json!({"items": [items[0].clone()], "dx": "1mm", "dy": 0})).unwrap();
+    }
+
+    #[test]
+    fn locked_tracks_are_not_cut_and_copies_and_deletes_leave_no_lock_behind() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        let line = |s: &mut crate::Session, y: &str| s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[0, y], ["5mm", y]], "width": "0.25mm"})).unwrap()["ids"][0].as_u64().unwrap();
+        let (held, free) = (line(&mut s, "0mm"), line(&mut s, "2mm"));
+        let item = |id: u64| json!({"in": "board", "board": 0, "id": id});
+        s.run("pcb.lock", json!({"items": [item(held)]})).unwrap();
+
+        // Slicing leaves the locked track whole, and refuses when there is nothing else to cut.
+        let e = s.run("edit.slice_tracks", json!({"board": 0, "a": ["2mm", "-1mm"], "b": ["2mm", "1mm"]})).unwrap_err().to_string();
+        assert!(e.contains("is locked") && e.contains("pcb.unlock"), "{e}");
+        let r = s.run("edit.slice_tracks", json!({"board": 0, "a": ["3mm", "-1mm"], "b": ["3mm", "3mm"]})).unwrap();
+        assert_eq!((r["cut"].as_u64(), r["left_locked"].as_u64()), (Some(1), Some(1)), "{r}");
+        assert!(r["pairs"][0][0] == free, "{r}");
+
+        // A copy is a new object, and unlocked.
+        let n = s.project.boards[0].items.len();
+        s.run("edit.duplicate", json!({"items": [item(held)]})).unwrap();
+        let b = &s.project.boards[0];
+        assert_eq!((b.items.len(), b.locked_ids().len()), (n + 1, 1));
+        assert!(b.is_locked(Id(held)));
+
+        // Width may change while locked, and one call may unlock and move.
+        s.run("pcb.items.set", json!({"items": [item(held)], "width": "0.3mm"})).unwrap();
+        s.run("pcb.items.set", json!({"items": [item(held)], "locked": false, "start": [0, "-1mm"]})).unwrap();
+        assert!(!s.project.boards[0].is_locked(Id(held)));
+
+        s.run("pcb.lock", json!({"items": [item(held)]})).unwrap();
+        s.run("edit.delete", json!({"items": [item(held)]})).unwrap();
+        assert!(s.project.boards[0].live_locks().is_empty());
+    }
+
+    #[test]
     fn copy_paste_and_duplicate_make_fresh_objects() {
         let (mut s, ids) = sheet();
         s.run("edit.select", json!({"items": [ids[0]]})).unwrap();
@@ -1139,6 +1206,11 @@ mod tests {
     }
 }
 
+/// Whether a board object can be locked.
+pub(crate) fn lockable(k: &pcb::Kind) -> bool {
+    matches!(k, pcb::Kind::Track { .. } | pcb::Kind::Arc { .. } | pcb::Kind::Via(_) | pcb::Kind::Fill { .. } | pcb::Kind::Pour(_))
+}
+
 /// Board components named by `designators`, or the selected ones.
 fn parts(s: &Session, board: usize, names: &Option<Vec<String>>) -> Result<Vec<Sel>> {
     let b = s.project.boards.get(board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {board}")))?;
@@ -1157,26 +1229,50 @@ fn parts(s: &Session, board: usize, names: &Option<Vec<String>>) -> Result<Vec<S
 
 fn set_lock(s: &mut Session, v: Value, lock: bool, id: &str) -> Result<Value> {
     #[derive(Deserialize)]
-    struct A { #[serde(default)] board: usize, designators: Option<Vec<String>> }
+    struct A { #[serde(default)] board: usize, designators: Option<Vec<String>>, items: Option<Vec<Sel>> }
     let a: A = params(id, v)?;
-    let sels = parts(s, a.board, &a.designators)?;
+    let mut sels = vec![];
+    if let Some(names) = &a.designators {
+        let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        sels.extend(names.iter().map(|d| b.components.iter().find(|c| &c.designator == d).map(|c| Sel::Board { board: a.board, id: c.id.0 }).ok_or_else(|| Error::Refused(format!("no component {d} on board {} (inspect.list shows the designators)", a.board)))).collect::<Result<Vec<_>>>()?);
+    }
+    if let Some(items) = &a.items {
+        sels.extend(items.iter().copied());
+    }
+    if a.designators.is_none() && a.items.is_none() {
+        sels.extend(s.selection.iter().copied().filter(|x| matches!(x, Sel::Board { board, .. } if *board == a.board)));
+    }
+    if sels.is_empty() {
+        return Err(Error::Refused("no components or board objects selected; select some or pass `designators` or `items`".into()));
+    }
     let b = board_mut(s, a.board)?;
-    let mut done = vec![];
+    let (mut done, mut done_items) = (vec![], vec![]);
+    let at: std::collections::HashMap<u64, usize> = b.items.iter().enumerate().map(|(i, it)| (it.id.0, i)).collect();
     for sel in sels {
-        let Sel::Board { id, .. } = sel else { continue };
-        if let Some(c) = b.components.iter_mut().find(|c| c.id.0 == id) {
+        let Sel::Board { id: oid, .. } = sel else { continue };
+        if let Some(c) = b.components.iter_mut().find(|c| c.id.0 == oid) {
             c.locked = lock;
             done.push(c.designator.clone());
+            continue;
         }
+        let Some(item) = at.get(&oid).map(|&i| &b.items[i]) else {
+            return Err(Error::Refused(format!("no object {oid} on board {}", a.board)));
+        };
+        if !lockable(&item.kind) {
+            let name = super::pcb_route::name_of(b, &coppercraft_route::ItemRef::Item(item.id));
+            return Err(Error::Refused(format!("{name} cannot be locked: only tracks, arcs, vias, fills and pours can")));
+        }
+        done_items.push(oid);
     }
-    Ok(json!({"locked": lock, "parts": done}))
+    b.set_locked_all(&done_items.iter().map(|&i| Id(i)).collect::<Vec<_>>(), lock);
+    Ok(json!({"locked": lock, "parts": done, "items": done_items}))
 }
 
-cmd!(PCB_LOCK, "pcb.lock", "Lock Components", "Lock board parts (`designators`, or the selection) so moves, drags, aligns and rotations refuse them until `pcb.unlock`. Use it on connectors and mounting holes that must not shift.", edits: true,
+cmd!(PCB_LOCK, "pcb.lock", "Lock Objects", "Lock board parts (`designators`) or board objects (`items`, or the selection): tracks, arcs, vias, fills and pours stay put until `pcb.unlock`; moves, drags, aligns and rotations refuse them, and routing leaves them alone. Use it on connectors, mounting holes and copper that must not shift.", edits: true,
     example: json!({"designators": ["J1"]}),
     run: |s, v| set_lock(s, v, true, "pcb.lock"));
 
-cmd!(PCB_UNLOCK, "pcb.unlock", "Unlock Components", "Unlock board parts (`designators`, or the selection) so they can be moved again.", edits: true,
+cmd!(PCB_UNLOCK, "pcb.unlock", "Unlock Objects", "Unlock board parts (`designators`) or board objects (`items`, or the selection) so they can be moved and changed again.", edits: true,
     example: json!({"designators": ["J1"]}),
     run: |s, v| set_lock(s, v, false, "pcb.unlock"));
 

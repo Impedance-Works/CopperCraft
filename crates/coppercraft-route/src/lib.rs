@@ -352,6 +352,8 @@ pub struct InteractiveRoute {
     /// Free tracks by (layer, end point), and free vias by position, for finding lines.
     ends: HashMap<(Layer, Point), Vec<usize>>,
     vias_at: HashMap<Point, Vec<usize>>,
+    /// The locked board objects, which pushing leaves alone.
+    locked: HashSet<Id>,
     /// Which way pushed copper goes (a drag's direction), when it is known.
     push_dir: Option<Point>,
     /// Pair rooms a push keeps, for the nets whose partner is being dragged.
@@ -467,7 +469,7 @@ impl InteractiveRoute {
             })
         };
         let lead = free_end(&board, ix.world.layers[layer], at).filter(|_| !from_pad && !vias_at.contains_key(&at) && !on_pad());
-        Ok(InteractiveRoute { board, ix, opts, net, width, via, layer, infos, via_info, anchor: at, fixed: vec![], vias: vec![], pair_holes: vec![], moved: Pushed::default(), head, flip: false, lead, points: HashSet::new(), ends, vias_at, push_dir: None, pair_gaps: vec![], mates: Default::default() })
+        Ok(InteractiveRoute { locked: board.locked_ids(), board, ix, opts, net, width, via, layer, infos, via_info, anchor: at, fixed: vec![], vias: vec![], pair_holes: vec![], moved: Pushed::default(), head, flip: false, lead, points: HashSet::new(), ends, vias_at, push_dir: None, pair_gaps: vec![], mates: Default::default() })
     }
 
     /// The board as it was made ready, for another start.

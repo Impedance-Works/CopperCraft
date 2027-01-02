@@ -362,6 +362,16 @@ pub(super) fn voids<'a>(b: &'a Board, file: &str) -> BTreeMap<(&'a str, u32), Ve
     out
 }
 
+/// Warn of the voids in internal planes that were moved or deleted here: the file keeps them.
+pub(super) fn warn_voids(board: &Board, reference: &Board, file: &str, report: &mut Report) {
+    let now = voids(board, file);
+    for ((stream, i), was) in voids(reference, file) {
+        if now.get(&(stream, i)) != Some(&was) {
+            report.warnings.push(format!("{file}: {stream} record {i} is a void in an internal plane, and moving or deleting it is not written back: the file keeps it as it was (change it in Altium)"));
+        }
+    }
+}
+
 /// `kind` without what [`write_pour`] never writes, a pour's fill and hash. An untouched pour must
 /// not get there: opening its record for writing encodes the file anew.
 pub(super) fn as_written(kind: &Kind) -> std::borrow::Cow<'_, Kind> {

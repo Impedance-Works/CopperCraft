@@ -63,6 +63,7 @@ mod tunings;
 mod fields;
 mod carry;
 mod pour_records;
+mod locks;
 mod adding;
 mod removing;
 
@@ -73,8 +74,9 @@ pub use new::{Models, export_library, export_new, export_new_unless, export_new_
 use fields::{bars, corner, fields, fmt_float, fmt_mil, other_fields_differ, param, put, put_component, put_component_props, same_on_every_layer, set_bool, set_net, set_text_string, shape_code, special_text, true_type};
 use carry::{carry, copper_keepouts, move_keepout, turn, v7_name};
 use carry::footprint_layer;
-use pour_records::{VERTEX_KEYS, add_pour, as_written, blind_in_bottom_part, corners, file_orders, forget_mids, own_bottom, pours_to_repour, vertex_no, voids, write_inner, write_orders, write_pour, write_shelf};
+use pour_records::{VERTEX_KEYS, add_pour, as_written, blind_in_bottom_part, corners, file_orders, forget_mids, own_bottom, pours_to_repour, vertex_no, warn_voids, write_inner, write_orders, write_pour, write_shelf};
 use adding::add_new;
+use locks::write_locks;
 use removing::{close_up, delete, mid_ids, put_pad_flags, remove_at, removed_pads, warn_full_pads, write_pad_flags};
 pub(crate) use removing::object_id;
 pub(crate) use sch::owned_elsewhere;
@@ -887,6 +889,7 @@ fn write_board(board: &Board, known: &copper::Known, as_read: AsRead, original: 
         warn(report, format!("{n} edited {stream} objects are not written back yet ({why})"));
     }
     // Before the deletions, while the records are where the import found them.
+    write_locks(board, &reference, (&cur, &old), doc, report);
     let (unflagged, unsure) = write_pad_flags(board, &reference, doc, &cv, &cur, &old, report);
     // Deletions. A deleted part goes with all it owns, and one with another footprint loses the old
     // one's objects. Designator and comment texts of the other parts stay, and so do pours.
@@ -938,12 +941,7 @@ fn write_board(board: &Board, known: &copper::Known, as_read: AsRead, original: 
     if !pours.is_empty() {
         warn(report, format!("the copper of polygon {} in the file is still what Altium poured, and it no longer suits the board: repour in Altium (Tools > Polygon Pours > Repour All) before making outputs", pours.join(", ")));
     }
-    let now = voids(board, file);
-    for ((stream, i), was) in voids(&reference, file) {
-        if now.get(&(stream, i)) != Some(&was) {
-            warn(report, format!("{stream} record {i} is a void in an internal plane, and moving or deleting it is not written back: the file keeps it as it was (change it in Altium)"));
-        }
-    }
+    warn_voids(board, &reference, file, report);
     let mut unflagged = unflagged;
     // Where each part is in the file now: `None` for a new one.
     let place = |c: &coppercraft_model::pcb::Component| parts::index(c, file).map(|i| (i as usize - lost.range(..i as u16).count(), swapped.contains(&(i as u16))));
@@ -1084,6 +1082,8 @@ struct Fresh<'a> {
     /// The next free number in the wide string table.
     wide: u32,
     known: &'a copper::Known,
+    /// Whether the primitive being added is locked.
+    locked: bool,
 }
 
 impl<'a> Fresh<'a> {
@@ -1092,7 +1092,7 @@ impl<'a> Fresh<'a> {
         if let Some(ap::Data::Props(r)) = doc.streams.get("UniqueIDPrimitiveInformation") {
             ids.extend(r.items.iter().filter_map(|p| p.get("UNIQUEID")));
         }
-        Self { ids, entries: BTreeMap::new(), wide: doc.wide_strings().iter().map(|w| w.index() + 1).max().unwrap_or(0), known }
+        Self { ids, entries: BTreeMap::new(), wide: doc.wide_strings().iter().map(|w| w.index() + 1).max().unwrap_or(0), known, locked: false }
     }
 
     /// An unused unique id made from `seed`.

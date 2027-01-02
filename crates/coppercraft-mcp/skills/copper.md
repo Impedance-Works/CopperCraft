@@ -20,7 +20,7 @@ An Altium import also numbers a pour that is at least 60 % inside a larger one o
 `pcb.pour.set {"board": 0, "id": 50, "name": "GND plane"}` renames one pour. `pcb.pour.reorder {"board": 0, "ids": [51, 50]}` (every pour not shelved once, first poured first) changes who wins where pours only partly overlap (`notes` says where the order does nothing), and
 `pcb.pour.smallest_first {"board": 0}` puts the small pours of each layer before the big ones round them. A pour with `blocked_by` can never
 fill, because the pours of other nets listed there cover all of it: `pcb.pour.unblock {"board": 0, "id": 50}` moves it above them.
-None of these repours anything, and nor does `pcb.pour.add` beyond the new pour: `stale_pours` in the answer lists the pours to repour. The
+A locked pour refuses a new `points` outline until it is unlocked (`pcb.unlock` or `locked: false` in `pcb.items.set`). None of these repours anything, and nor does `pcb.pour.add` beyond the new pour: `stale_pours` in the answer lists the pours to repour. The
 exception is an internal plane: when a pour on it is added, moved, reshaped or deleted, the pours it reaches there are refilled at once. So
 finish with `pcb.pour.repour {"board": 0}` before you check or export. `pcb.pour.repour {"board": 0, "ids": [..]}` repours just those.
 

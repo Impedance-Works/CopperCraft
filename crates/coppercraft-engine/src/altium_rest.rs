@@ -49,6 +49,7 @@ fn words(field: &str) -> String {
         "impedance" => "impedance profiles",
         "keepout_kinds" => "what keepouts keep out",
         "layer_pairs" => "mechanical layer pairs",
+        "locked" => "locked objects",
         "mechanical_names" => "mechanical layer names",
         "not_held" => "what the import could not hold",
         "options" => "board options",
@@ -148,6 +149,7 @@ impl Rest {
             b.tables.sort_by_key(|x| x.id);
             b.keepout_kinds.sort_by_key(|x| (x.id, x.owner));
             b.own_settings.sort_by_key(|x| x.id);
+            b.locked.sort_by_key(|x| x.id);
             b.stripped.sort_by(|x, y| (x.id, &x.pad).cmp(&(y.id, &y.pad)));
             b
         };
@@ -262,6 +264,7 @@ mod tests {
             stripped: vec![pcb::Stripped { id: Id(20), pad: None, layers: vec![Layer::Copper(1)] }],
             keepout_kinds: vec![pcb::KeepOutKinds { id: Id(20), kinds: vec![pcb::KeptOut::Via], owner: pcb::KeepOutOwner::Board }],
             own_settings: vec![pcb::OwnSettings { id: Id(20) }],
+            locked: vec![pcb::Locked { id: Id(20) }],
             shelved: vec![pad(22).into()],
             tables: vec![pcb::FabTable { id: Id(32), kind: pcb::TableKind::Drill, layer: Layer::Mechanical(1), at: pt(0, 0), height: 1 }],
             impedance: vec![ImpedanceProfile::default()],

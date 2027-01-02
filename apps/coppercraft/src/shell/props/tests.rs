@@ -398,6 +398,19 @@ fn a_part_on_the_board_chooses_its_own_footprint() {
 }
 
 #[test]
+fn a_board_object_locks_from_properties() {
+    let mut s = board();
+    pick(&mut s, &[TRACK[0]]);
+    let shown = words(&mut s);
+    assert!(has(&shown, "Locked"), "the Locked row is missing");
+    assert_eq!(s.prop("locked").as_deref(), Some("false"));
+    s.set_prop("locked", json!(true));
+    assert!(s.session.project.boards[0].is_locked(Id(TRACK[0])));
+    s.set_prop("locked", json!(false));
+    assert!(!s.session.project.boards[0].is_locked(Id(TRACK[0])));
+}
+
+#[test]
 fn kinds_on_a_sheet_share_what_they_have() {
     let mut s = shell(DocKind::Schematic);
     let sheet = s.sheet_index().unwrap();

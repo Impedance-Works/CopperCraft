@@ -22,6 +22,10 @@ pub(super) trait Writer {
     fn kept(&self, _now: bool, _it: &Item) -> Option<Vec<KeptOut>> {
         None
     }
+    /// Whether the item is locked on the board.
+    fn locked(&self, _now: bool, _it: &Item) -> bool {
+        false
+    }
     /// A point as the file has it.
     fn point(&self, p: Point) -> (f64, f64);
     /// How far a move of `d` is in the file, in nanometres. The corners of zones are the board's own.
@@ -31,6 +35,7 @@ pub(super) trait Writer {
         alike(&was.kind, &now.kind)
             && self.links(false, was) == self.links(true, now)
             && keepout_state(self, false, was) == keepout_state(self, true, now)
+            && self.locked(false, was) == self.locked(true, now)
     }
 
     fn node(&self, now: bool, it: &Item) -> Option<Node> {
@@ -225,7 +230,7 @@ pub(super) fn object<'a>(e: &mut Edits<'a>, w: &dyn Writer, old: Ref<'a>, pieces
     if pieces.iter().all(|(_, now)| now.is_none()) {
         return remove(e, old, log);
     }
-    let linked = |(was, now): &Piece| now.is_some_and(|n| w.links(false, was) == w.links(true, n) && same_keepout(w, was, n));
+    let linked = |(was, now): &Piece| now.is_some_and(|n| w.links(false, was) == w.links(true, n) && same_keepout(w, was, n) && w.locked(false, was) == w.locked(true, n));
     if let Some(d) = moved(pieces).filter(|_| pieces.iter().all(linked)) {
         let (dx, dy) = w.delta(d, old.head() == "zone");
         // The shape of a pad is in the pad's own frame, and goes along with it.
@@ -287,6 +292,34 @@ fn family(head: &str) -> &str {
     }
 }
 
+/// `n` with its locked flag as KiCad writes it.
+fn lock_node(n: Node, want: bool) -> Node {
+    if want { with(n, node("locked").atom("yes")) } else { without(n, &["locked"]) }
+}
+
+/// Set the locked flag of `old` as KiCad writes it.
+fn set_lock<'a>(e: &mut Edits<'a>, old: Ref<'a>, want: bool) {
+    let there: Vec<Ref> = old.find_all("locked").collect();
+    if want {
+        if there.len() == 1 && there[0].word(0) == "yes" {
+            return;
+        }
+        let n = node("locked").atom("yes");
+        if let Some(at) = there.first() {
+            e.replace(*at, &n);
+            for at in there.iter().skip(1) {
+                e.remove(*at);
+            }
+        } else {
+            e.append(old, &n);
+        }
+    } else {
+        for at in there {
+            e.remove(at);
+        }
+    }
+}
+
 /// `n`, a track, written like the shape `head`.
 fn like(n: Node, head: &str) -> Node {
     let Node::List(mut v) = n else { return n };
@@ -318,7 +351,7 @@ fn instead(w: &dyn Writer, new: Node, old: Ref, was: &Item, now: &Item) -> Node 
         }
         None => new,
     };
-    if old.flag("locked") { with(new, node("locked").atom("yes")) } else { new }
+    lock_node(new, w.locked(true, now))
 }
 
 /// An object that is one piece here.
@@ -356,6 +389,7 @@ fn one<'a>(e: &mut Edits<'a>, w: &dyn Writer, old: Ref<'a>, was: &Item, now: &It
         }
         _ => drawn(e, old, like(a, old.head()), like(b, old.head())),
     }
+    set_lock(e, old, w.locked(true, now));
 }
 
 /// The sizes of a via on layers of their own, which stay when its size is another one.
@@ -519,6 +553,9 @@ fn every_layer<'a>(e: &mut Edits<'a>, w: &dyn Writer, old: Ref<'a>, pieces: &[Pi
         new = with(new, Node::List(f));
     }
     merge(e, old, &was, &new);
+    if let Some((_, Some(now))) = pieces.first().copied() {
+        set_lock(e, old, w.locked(true, now));
+    }
     let fills = |n: &Node| n.find_all("filled_polygon").cloned().collect::<Vec<_>>();
     for (a, b) in nodes.iter().filter(|(a, b)| fills(a) != fills(b)) {
         let layer = a.find("layer").and_then(|l| l.arg(0)).unwrap_or("");

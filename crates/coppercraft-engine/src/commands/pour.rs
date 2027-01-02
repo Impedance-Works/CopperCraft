@@ -381,7 +381,7 @@ cmd!(PCB_POUR_REPOUR, "pcb.pour.repour", "Repour", "Recompute the fill of pour `
         Ok(out)
     });
 
-cmd!(PCB_POUR_SET, "pcb.pour.set", "Pour Properties", "Change pour `id`, or several with `ids` (all but `points`): its `name`, `net`, `layer`, outline `points`, `order` (lower pours first), `remove_islands` or `settings` (saved with the pour), and refill it. In the app the fill waits for a repour, and `stale_pours` names the pour. A new `order` never refills anything: `stale_pours` lists the pours it put out of date, for pcb.pour.repour. When it refills, `shrunk` lists every pour left with less than half the copper it had, empty or not, with its `before_mm2` and `after_mm2`.", edits: true,
+cmd!(PCB_POUR_SET, "pcb.pour.set", "Pour Properties", "Change pour `id`, or several with `ids` (all but `points`): its `name`, `net`, `layer`, outline `points`, `order` (lower pours first), `remove_islands` or `settings` (saved with the pour), and refill it. In the app the fill waits for a repour, and `stale_pours` names the pour. A locked pour refuses a new `points` outline. A new `order` never refills anything: `stale_pours` lists the pours it put out of date, for pcb.pour.repour. When it refills, `shrunk` lists every pour left with less than half the copper it had, empty or not, with its `before_mm2` and `after_mm2`.", edits: true,
     example: json!({"board": 0, "id": 50, "net": "GND", "remove_islands": false}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -395,9 +395,18 @@ cmd!(PCB_POUR_SET, "pcb.pour.set", "Pour Properties", "Change pour `id`, or seve
             _ => return Err(Error::Refused("give `id` for one pour, or `ids` for several (which cannot share `points`)".into())),
         };
         let layer = a.layer.as_ref().map(|l| copper_layer(b, l)).transpose()?;
+        let changing_outline = a.points.is_some();
         let outline = a.points.map(outline).transpose()?;
         for id in &ids {
             pour_mut(b, *id)?;
+        }
+        if changing_outline {
+            for id in &ids {
+                if b.is_locked(Id(*id)) {
+                    let name = b.items.iter().find(|i| i.id == Id(*id)).and_then(|i| if let pcb::Kind::Pour(p) = &i.kind { Some(p.name.as_str()) } else { None }).unwrap_or("");
+                    return Err(Error::Refused(format!("pour {} ({name}) is locked; unlock it first with pcb.unlock (untick Locked in its Properties)", id)));
+                }
+            }
         }
         let was = if refill { Some(b.clone()) } else { None };
         if let Some(n) = a.order {

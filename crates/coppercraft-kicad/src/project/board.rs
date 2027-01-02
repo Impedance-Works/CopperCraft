@@ -52,7 +52,7 @@ pub(super) struct Cx<'a> {
     pub closure: routing::Closure,
     pub edge_clearance: Coord,
     /// Locked objects other than parts.
-    pub locked: usize,
+    pub locked: Vec<Id>,
     pub items: Vec<Item>,
     pub pours: Pours,
     pub keepouts: Vec<KeepOutKinds>,
@@ -229,6 +229,9 @@ impl Cx<'_> {
                     None if names(n).contains(&"Edge.Cuts") => out.edges.extend(edges(n, &|p| frame.local(p))),
                     None => {
                         let made = self.shape(n, &frame, uuid, "");
+                        if child_text(n, "locked") == Some("yes") {
+                            self.locked.extend(made.iter().map(|i| i.id));
+                        }
                         self.items.extend(made);
                     }
                 },
@@ -301,7 +304,7 @@ pub(super) fn import(root: &Node, src: &Source, out: &mut Imported) -> Result<()
         flip: Flip::new(copper.len(), &layers::PAIRS), copper, shown,
         nets: Nets::new(root), notes: Notes::default(), own: Own::default(), vars: variables(root, src.name, src.file, src.settings), part_vars: HashMap::new(), used: BTreeSet::new(),
         margins: Margins { ratio: setup("pad_to_paste_clearance_ratio"), ..margins(root, Margins { mask: mm(setup("pad_to_mask_clearance")), paste: mm(setup("pad_to_paste_clearance")), ratio: 0.0 }) },
-        tented: routing::tented(root), closure: routing::closure(root), edge_clearance: mm(default_edge), locked: 0,
+        tented: routing::tented(root), closure: routing::closure(root), edge_clearance: mm(default_edge), locked: vec![],
         items: vec![], pours: Pours::default(), keepouts: vec![], keepout_rules: crate::dru::keepout_rules(src.rules), unused: vec![], origins: Origins::new(src.file),
     };
     let mut read = cx.read(root);
@@ -356,7 +359,8 @@ pub(super) fn import(root: &Node, src: &Source, out: &mut Imported) -> Result<()
         id, name: src.name.into(), file: format!("{}.ccpcb", src.name), stack, layer_pairs: layers::PAIRS.to_vec(),
         outline: shape.outline, cutouts: shape.cutouts, nets: std::mem::take(&mut cx.nets.list), classes, pad_classes, rules,
         components: read.parts.into_iter().map(Into::into).collect(), items: items.into_iter().map(Into::into).collect(),
-        fab: stack::fab(root), stripped, keepout_kinds: std::mem::take(&mut cx.keepouts), silk_over_mask: !routing::cuts_silk(root), ..Default::default()
+        fab: stack::fab(root), stripped, keepout_kinds: std::mem::take(&mut cx.keepouts), silk_over_mask: !routing::cuts_silk(root),
+        locked: std::mem::take(&mut cx.locked).into_iter().map(|id| coppercraft_model::pcb::Locked { id }).collect(), ..Default::default()
     };
     board.unions = cx.unions(root, &made(&board));
     board.tunings = cx.tunings(root, &board);
@@ -369,12 +373,9 @@ pub(super) fn import(root: &Node, src: &Source, out: &mut Imported) -> Result<()
         cx.notes.note("a zone that joins nothing on its net keeps all its copper, as in KiCad, so Remove dead copper is off for it", &who);
     }
     let sentences = cx.notes.sentences(src.file);
-    let (locked, used) = (cx.locked, std::mem::take(&mut cx.used));
+    let used = std::mem::take(&mut cx.used);
     board.not_held = sentences.iter().filter(|(_, fab)| *fab).map(|(s, _)| s.clone()).collect();
     out.warnings.extend(sentences.into_iter().map(|(s, _)| s));
-    if locked > 0 {
-        out.warnings.push(format!("{}: {locked} locked tracks, vias and zones can be moved here: only parts are locked", src.file));
-    }
     if !used.is_empty() {
         let list: Vec<String> = used.iter().map(|(m, name)| format!("{name} is Mechanical {m}")).collect();
         out.info.push(format!("KiCad's drawing layers: {}", list.join(", ")));

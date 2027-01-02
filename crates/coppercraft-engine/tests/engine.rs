@@ -56,6 +56,7 @@ mod drawing_style;
 mod drc_report;
 mod edit_builtin_footprint;
 mod effects;
+mod lock_copper;
 mod stale_note;
 mod stale_selection;
 mod unknown_options;

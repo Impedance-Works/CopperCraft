@@ -524,8 +524,11 @@ pub(crate) fn damaged(file: &str, d: &PcbDoc) -> Option<crate::Error> {
 /// 15: see [`OWN_REV`]; 16: see [`crate::TUNING_REV`]; 17: see [`DIMENSION_REV`];
 /// 18: see [`KEEPOUT_ARC_REV`]; 19 to 21 and 24 are changes not merged here yet; 22: see [`PART_PARAMS_REV`];
 /// 23: see [`SHAPE_POUR_REV`]; 25: see [`CHANNEL_REV`]; 26: see [`TEARDROP_REV`];
-/// 27 and 28 are not used; 29: see [`PLANE_VOID_REV`]; 30: see [`BASELINE_REV`].
-pub(crate) const BOARD_REV: u32 = BASELINE_REV;
+/// 27 and 28 are not used; 29: see [`PLANE_VOID_REV`]; 30: see [`BASELINE_REV`]; 31: see
+/// [`LOCK_REV`].
+pub(crate) const BOARD_REV: u32 = LOCK_REV;
+/// The [`BOARD_REV`] from which the lock of a track, an arc, a via, a fill and a pour is read.
+pub const LOCK_REV: u32 = BASELINE_REV + 1;
 /// The [`BOARD_REV`] from which text and the copper of parts drawn on an internal plane are voids.
 pub use coppercraft_model::pcb::PLANE_VOID_REV;
 /// The [`BOARD_REV`] from which TrueType text without a box has its place on the baseline, where
@@ -1188,7 +1191,29 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
     if rev >= PART_PARAMS_REV {
         read_primitive_parameters(d, &mut b);
     }
+    if rev >= LOCK_REV {
+        read_locks(d, &mut b);
+    }
     (b, made)
+}
+
+/// Lock the tracks, arcs, vias, fills and pours whose records the file holds locked.
+fn read_locks(d: &PcbDoc, b: &mut Board) {
+    let locked = |i: &Item| {
+        let Some(o) = &i.origin else { return false };
+        let n = o.index as usize;
+        match o.stream.as_str() {
+            "Tracks6" => d.tracks().get(n).is_some_and(|t| t.is_locked()),
+            "Arcs6" => d.arcs().get(n).is_some_and(|a| a.is_locked()),
+            "Vias6" => d.vias().get(n).is_some_and(|v| v.is_locked()),
+            "Fills6" => d.fills().get(n).is_some_and(|f| f.is_locked()),
+            "Polygons6" => d.polygons().get(n).is_some_and(|p| p.get_bool("LOCKED") == Some(true)),
+            _ => false,
+        }
+    };
+    let placed = b.components.iter().flat_map(|c| &c.footprint.items);
+    let ids: Vec<Id> = b.items.iter().chain(&b.shelved).map(|i| &**i).chain(placed).filter(|i| locked(i)).map(|i| i.id).collect();
+    b.set_locked_all(&ids, true);
 }
 
 /// The part a list of PrimitiveParameters names: by its number when it exists, else by its unique

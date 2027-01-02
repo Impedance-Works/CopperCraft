@@ -150,7 +150,7 @@ fn connection(b: &pcb::Board, start: Id) -> Vec<Id> {
     done
 }
 
-cmd!(UNROUTE, "pcb.route.unroute", "Unroute", "Remove routing (tracks, arcs and vias): on `net`, joined to `component`'s pads, the one connection through track or via `item`, or with none of these, all of it. Teardrops go with their tracks; pads, pours and fills stay.", edits: true,
+cmd!(UNROUTE, "pcb.route.unroute", "Unroute", "Remove routing (tracks, arcs and vias): on `net`, joined to `component`'s pads, the one connection through track or via `item`, or with none of these, all of it. Teardrops go with their tracks; pads, pours, fills and locked copper stay; `left_locked` says how many locked tracks, arcs or vias were left.", edits: true,
     example: json!({"board": 0, "net": "GND"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -183,12 +183,19 @@ cmd!(UNROUTE, "pcb.route.unroute", "Unroute", "Remove routing (tracks, arcs and 
         } else {
             b.items.iter().filter(|i| routing(&i.kind)).map(|i| i.id).collect()
         };
-        let mut gone = gone;
-        gone.extend(coppercraft_route::teardrops_gone(b, &gone.iter().copied().collect()));
+        let locked = b.locked_ids();
+        let (left_locked, mut gone): (Vec<Id>, Vec<Id>) = gone.into_iter().partition(|id| locked.contains(id));
+        let drops = coppercraft_route::teardrops_gone(b, &gone.iter().copied().collect());
+        gone.extend(drops.into_iter().filter(|id| !locked.contains(id)));
         let b = board_mut(s, a.board)?;
         b.items.retain(|i| !gone.contains(&i.id));
         s.selection.retain(|x| !matches!(x, Sel::Board { board, id } if *board == a.board && gone.contains(&Id(*id))));
-        Ok(json!({"removed": gone.len(), "ids": gone.iter().map(|i| i.0).collect::<Vec<_>>()}))
+        let mut out = json!({"removed": gone.len(), "ids": gone.iter().map(|i| i.0).collect::<Vec<_>>(), "left_locked": left_locked.len()});
+        if !left_locked.is_empty() {
+            out["left_locked_ids"] = json!(left_locked.iter().map(|i| i.0).collect::<Vec<_>>());
+            out["message"] = json!(format!("left {} locked routing object(s) in place", left_locked.len()));
+        }
+        Ok(out)
     });
 
 #[derive(Deserialize, Clone, Copy, Default)]
@@ -486,6 +493,18 @@ mod tests {
         assert_eq!(s.run("pcb.route.unroute", json!({"board": 0})).unwrap()["removed"], 1);
         assert_eq!(s.project.boards[0].items.len(), 2, "the pads stay");
         assert!(s.run("pcb.place.pad", json!({"board": 0, "at": [0, 0], "size": ["1mm", "1mm"], "hole": "1.2mm"})).unwrap_err().to_string().contains("smaller than the pad"));
+    }
+
+    #[test]
+    fn unroute_leaves_locked_copper_and_says_how_many() {
+        let mut s = board();
+        let ids: Vec<u64> = s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["5mm", "5mm"], ["10mm", "5mm"], ["15mm", "5mm"]], "width": "0.25mm", "net": "A"})).unwrap()["ids"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap()).collect();
+        s.run("pcb.lock", json!({"items": [json!({"in": "board", "board": 0, "id": ids[0]})]})).unwrap();
+        let r = s.run("pcb.route.unroute", json!({"board": 0, "net": "A"})).unwrap();
+        assert_eq!((r["removed"].as_u64(), r["left_locked"].as_u64()), (Some(1), Some(1)), "{r}");
+        assert!(r["message"].as_str().is_some_and(|m| m.contains("1 locked")), "{r}");
+        let left: Vec<u64> = s.project.boards[0].items.iter().map(|i| i.id.0).collect();
+        assert!(left.contains(&ids[0]) && !left.contains(&ids[1]), "{left:?}");
     }
 
     #[test]

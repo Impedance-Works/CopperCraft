@@ -281,6 +281,7 @@ enum BoardLine {
     Stripped(pcb::Stripped),
     KeepoutKinds(pcb::KeepOutKinds),
     OwnSettings(pcb::OwnSettings),
+    Locked(pcb::Locked),
     Shelved(pcb::Item),
     Table(pcb::FabTable),
     Impedance(crate::impedance::ImpedanceProfile),
@@ -332,6 +333,11 @@ fn merged_sheet_text(sheet: &sch::Sheet, was: &Was) -> Result<String, Error> {
         doc.line("item", &item)?;
     }
     Ok(format::for_fonts(doc.0, format::of_sheet(sheet).max("ccsch 3")))
+}
+
+/// The locks, one line each.
+fn lock_lines(doc: &mut Doc, board: &pcb::Board) -> Result<(), Error> {
+    board.live_locks().iter().try_for_each(|l| doc.line("locked", l))
 }
 
 fn board_text(board: &pcb::Board) -> Result<String, Error> {
@@ -416,6 +422,7 @@ fn board_text(board: &pcb::Board) -> Result<String, Error> {
     for o in own {
         doc.line("own_settings", o)?;
     }
+    lock_lines(&mut doc, board)?;
     let mut shelved: Vec<&pcb::Item> = board.shelved.iter().map(|x| &**x).collect();
     shelved.sort_by_key(|i| i.id);
     for i in shelved {
@@ -779,6 +786,7 @@ fn parse_board_noting(text: &str, path: &str) -> Result<(pcb::Board, Vec<Id>), E
             BoardLine::Stripped(v) => b.stripped.push(v),
             BoardLine::KeepoutKinds(v) => b.keepout_kinds.push(v),
             BoardLine::OwnSettings(v) => b.own_settings.push(v),
+            BoardLine::Locked(v) => b.locked.push(v),
             BoardLine::Shelved(v) => b.shelved.push(v.into()),
             BoardLine::Table(v) => b.tables.push(v),
             BoardLine::Impedance(v) => b.impedance.push(v),

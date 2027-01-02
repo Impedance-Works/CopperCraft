@@ -314,6 +314,12 @@ fn same_shape(to: &TuningSettings, was: &TuningSettings) -> bool {
     plain(to) == plain(was) && (to.size == was.size || to.size == TuningSize::Manual)
 }
 
+/// Refuse to redraw or remove the patterns `ids` while any of their copper is locked.
+fn unlocked(b: &pcb::Board, ids: &[Id]) -> Result<()> {
+    let held = b.tunings.iter().filter(|t| ids.contains(&t.id)).flat_map(Tuning::members).find(|m| b.is_locked(*m));
+    held.map_or(Ok(()), |m| Err(super::locked_item_error(b, m)))
+}
+
 /// Move the run of pattern `t` `by` along its track, with its length, side and shape.
 fn slide(s: &mut Session, board: usize, t: &Tuning, by: f64) -> Result<Value> {
     let before = board_ref(s, board)?.clone();
@@ -482,6 +488,7 @@ cmd!(TUNING_SET, "pcb.tuning.set", "Tuning Pattern Properties", "Change a length
         let a: SetArgs = params("pcb.tuning.set", v)?;
         let t = one(s, a.board, a.id)?;
         let id = t.id;
+        unlocked(board_ref(s, a.board)?, &[id])?;
         if let Some(by) = &a.slide {
             if a.from.is_some() || a.to.is_some() {
                 return Err(Error::Refused("`slide` moves the whole run: leave out `from` and `to`".into()));
@@ -528,6 +535,7 @@ cmd!(TUNING_MATCH, "pcb.tuning.match_target", "Match Target", "Fit a length tuni
         let a: Pick = params("pcb.tuning.match_target", v)?;
         let t = one(s, a.board, a.id)?;
         let b = board_ref(s, a.board)?;
+        unlocked(b, &[t.id])?;
         let nets = pattern_nets(b, &t);
         let mut settings = t.settings.clone();
         if settings.target_from == TargetFrom::Rules {
@@ -559,6 +567,7 @@ cmd!(TUNING_DELETE, "pcb.tuning.delete", "Delete Pattern", "Delete length tuning
         let a: Pick = params("pcb.tuning.delete", v)?;
         let ids = a.patterns(s)?;
         let refill = (s.refill_pours, s.lists_stale_pours());
+        unlocked(board_ref(s, a.board)?, &ids)?;
         let b = board_mut(s, a.board)?;
         let mut out = straighten(b, &ids, refill)?;
         out["deleted"] = json!(ids.iter().map(|i| i.0).collect::<Vec<_>>());

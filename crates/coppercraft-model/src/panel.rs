@@ -463,6 +463,7 @@ pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
                 Some(KeepOutKinds { id, owner, kinds: k.kinds.clone() })
             }));
             out.stripped.extend(child.stripped.iter().filter_map(|s| Some(Stripped { id: *ids.get(&s.id)?, ..s.clone() })));
+            out.locked.extend(child.locked.iter().filter_map(|l| Some(crate::pcb::Locked { id: *ids.get(&l.id)? })));
         }
     }
     if shows_values(&out) {

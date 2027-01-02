@@ -127,6 +127,7 @@ fn board() -> Board {
         stripped: vec![],
         keepout_kinds: vec![],
         own_settings: vec![],
+        locked: vec![],
         fab: None,
         arrays: vec![],
         shelved: vec![],

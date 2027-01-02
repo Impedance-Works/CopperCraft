@@ -431,6 +431,20 @@ mod tests {
     }
 
     #[test]
+    fn a_drag_of_a_picked_locked_track_leaves_it() {
+        let mut s = shell(DocKind::Pcb);
+        let track = pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: mm(0.0, 10.0), b: mm(20.0, 10.0), width: 250_000 };
+        s.session.project.boards[0].items.push(item(901, track.clone()).into());
+        s.session.project.boards[0].set_locked(coppercraft_model::Id(901), true);
+        for selected in [false, true] {
+            s.session.selection = if selected { vec![Sel::Board { board: 0, id: 901 }] } else { vec![] };
+            s.drag_begin(mm(10.0, 10.0), 100_000);
+            s.drag_end(mm(12.0, 13.0));
+            assert_eq!(s.session.project.boards[0].items.iter().find(|i| i.id.0 == 901).map(|i| i.kind.clone()), Some(track.clone()), "selected {selected}");
+        }
+    }
+
+    #[test]
     fn a_part_drags_by_its_body_and_not_by_its_courtyard() {
         use pcb::{Layer, Pad, PadShape};
         let pad = |x: f64| pcb::Kind::Pad(Pad { name: "1".into(), at: mm(x, 0.0), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: mm(1.0, 1.0), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None });

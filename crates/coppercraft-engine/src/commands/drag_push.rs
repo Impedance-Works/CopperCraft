@@ -102,7 +102,7 @@ fn push(s: &mut Session, board: usize, keep: &[coppercraft_route::Dragged], bent
     }
     let moved = moved.map_err(|r| {
         let what = r.map_or_else(|| "the board edge or a keepout".to_string(), |r| super::pcb_route::message_name_of(b, &r));
-        Error::Refused(format!("{what} is in the way and cannot be pushed (pads, parts and the board edge never move): drag less far, or turn Push Obstacles off with Shift+R"))
+        Error::Refused(format!("{what} is in the way and cannot be pushed (pads, parts, locked copper and the board edge never move): drag less far, or turn Push Obstacles off with Shift+R"))
     })?;
     let n = moved.len();
     let ch = coppercraft_route::Proposal { net: None, tracks: vec![], arcs: vec![], vias: vec![], moved, blocked: vec![], reached: true, end: Point::ZERO, layer: pcb::Layer::Copper(0) };

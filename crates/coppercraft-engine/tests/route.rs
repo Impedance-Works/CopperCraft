@@ -622,6 +622,57 @@ fn stitching_keeps_hole_to_hole_clearance() {
     assert_eq!(hole_errors(&s), Vec::<String>::new());
 }
 
+fn locked_items(s: &mut Session, ids: &[u64]) {
+    let items: Vec<Value> = ids.iter().map(|id| json!({"in": "board", "board": 0, "id": id})).collect();
+    s.run("pcb.lock", json!({"items": items})).unwrap();
+}
+
+#[test]
+fn a_new_route_and_re_route_leave_locked_copper() {
+    let mut s = session();
+    let old = track(&mut s, 0, &[p(5.0, 10.0), p(5.0, 15.0), p(25.0, 15.0), p(25.0, 10.0)]);
+    locked_items(&mut s, &old);
+    let r = s.run("pcb.route", json!({"from": "R1.1", "to": "R2.1"})).unwrap();
+    assert_eq!(r["replaced"], json!([]), "{r}");
+    assert!(!r["ids"].as_array().unwrap().is_empty(), "{r}");
+    assert!(old.iter().all(|id| s.project.boards[0].items.iter().any(|i| i.id.0 == *id)), "the locked route was replaced: {r}");
+
+    let mut s = session();
+    let old = track(&mut s, 0, &[p(5.0, 10.0), p(5.0, 15.0), p(25.0, 15.0), p(25.0, 10.0)]);
+    locked_items(&mut s, &old);
+    let r = s.run("pcb.route.re_route", json!({"item": old[0]})).unwrap();
+    assert_eq!(r["removed"], json!([]), "{r}");
+    assert_eq!(r["left_locked"], json!(old.len()), "{r}");
+    assert!(old.iter().all(|id| s.project.boards[0].items.iter().any(|i| i.id.0 == *id)), "{r}");
+}
+
+#[test]
+fn shove_leaves_locked_copper_where_it_is() {
+    let mut s = session();
+    let line = b_line(&mut s);
+    locked_items(&mut s, &line);
+    let was: Vec<(Point, Point)> = s.project.boards[0].items.iter().filter(|i| i.net == Some(NetId(1))).filter_map(|i| if let Kind::Track { a, b, .. } = i.kind { Some((a, b)) } else { None }).collect();
+    let r = s.run("pcb.route.interactive", json!({"from": "R1.1", "to_points": ["R2.1"], "mode": "shove"})).unwrap();
+    let now: Vec<(Point, Point)> = s.project.boards[0].items.iter().filter(|i| i.net == Some(NetId(1))).filter_map(|i| if let Kind::Track { a, b, .. } = i.kind { Some((a, b)) } else { None }).collect();
+    assert_eq!(now, was, "locked copper was pushed: {r}");
+    assert!(r["moved"].as_array().is_none_or(|m| m.is_empty()), "{r}");
+
+    let mut s = session();
+    let line = b_line(&mut s);
+    locked_items(&mut s, &line);
+    let a = track(&mut s, 0, &[p(12.0, 8.0), p(18.0, 8.0)]);
+    let was: Vec<(Point, Point)> = s.project.boards[0].items.iter().filter(|i| i.net == Some(NetId(1))).filter_map(|i| if let Kind::Track { a, b, .. } = i.kind { Some((a, b)) } else { None }).collect();
+    match s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": a[0]}], "dx": 0, "dy": "2mm", "mode": "shove"})) {
+        Ok(r) => assert_eq!(r["pushed"], json!(0), "{r}"),
+        Err(e) => {
+            let e = e.to_string();
+            assert!(e.contains("locked") || e.contains("cannot be pushed"), "{e}");
+        }
+    }
+    let now: Vec<(Point, Point)> = s.project.boards[0].items.iter().filter(|i| i.net == Some(NetId(1))).filter_map(|i| if let Kind::Track { a, b, .. } = i.kind { Some((a, b)) } else { None }).collect();
+    assert_eq!(now, was, "locked copper moved in a drag");
+}
+
 /// A script recorded before routing by mouse carried straight on gives the copper it always did:
 /// "flip" keeps the straight leg first for every later point.
 #[test]

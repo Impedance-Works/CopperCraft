@@ -2,7 +2,7 @@
 //! primitives, and unions (objects that select as one).
 
 use super::nettools::{layer_label, layer_of, layer_words};
-use super::{Len, board_mut};
+use super::{Len, board_mut, board_ref};
 use crate::{Command, Error, Result, Sel, Session, params};
 use coppercraft_model::flip::Flip;
 use coppercraft_model::geom::{Arc, Placement};
@@ -61,6 +61,10 @@ fn relayer(s: &mut Session, name: &str, v: Value, from: fn(pcb::Layer) -> bool, 
         Some(n) if signal(to) => Some(b.net(n).ok_or_else(|| Error::Refused(format!("no net {n} on the board (net names are case sensitive)")))?),
         _ => None,
     };
+    let held = b.items.iter().find(|i| ids.contains(&i.id.0) && b.is_locked(i.id) && line_layer(&mut i.kind.clone()).is_some_and(|l| from(*l)));
+    if let Some(i) = held {
+        return Err(super::locked_item_error(b, i.id));
+    }
     let mut done = vec![];
     for i in b.items.iter_mut().filter(|i| ids.contains(&i.id.0)) {
         if let Some(l) = line_layer(&mut i.kind).filter(|l| from(**l)) {
@@ -98,6 +102,10 @@ cmd!(ARCS_TO_TRACKS, "pcb.tools.convert.convert_selected_arcs_to_tracks", "Conve
         }).collect()).unwrap_or_default();
         if arcs.is_empty() {
             return Err(Error::Refused("select one or more arcs first (or give their ids in `items`)".into()));
+        }
+        let b = board_ref(s, a.board)?;
+        if let Some(x) = arcs.iter().find(|x| b.is_locked(x.0)) {
+            return Err(super::locked_item_error(b, x.0));
         }
         let mut out = vec![];
         for (id, net, layer, arc, width) in arcs {

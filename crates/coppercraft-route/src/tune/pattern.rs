@@ -222,7 +222,7 @@ fn in_line(board: &mut Board, ix: &Index, at: usize, end: usize, gone: &HashSet<
     }
     // What says more of a track holds on to it.
     let id = board.items[j].id;
-    if board.tuning_of(id).is_some() || board.own_settings.iter().any(|o| o.id == id) || board.unions.iter().any(|u| u.members.contains(&id)) {
+    if board.is_locked(id) || board.tuning_of(id).is_some() || board.own_settings.iter().any(|o| o.id == id) || board.unions.iter().any(|u| u.members.contains(&id)) {
         return None;
     }
     let Kind::Track { a: p, b: q, width: w, .. } = board.items[j].kind else { return None };

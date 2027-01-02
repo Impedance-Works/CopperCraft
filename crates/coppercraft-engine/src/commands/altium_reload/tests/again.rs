@@ -524,3 +524,23 @@ fn a_value_on_a_hierarchical_sheet_loads_after_export() {
     let r = s.run("project.reload_altium", json!({"keep": true})).unwrap();
     assert_eq!(value_of(&s, "R1").as_deref(), Some("33k"), "{r:#}");
 }
+
+/// A board imported before the locks of its copper were read has them after it is loaded again,
+/// and that they were missing is no change made here.
+#[test]
+fn the_locks_of_an_older_import_are_no_change() {
+    let b = Bench::new("locks");
+    let mut s = b.open();
+    let id = s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["10mm", "35mm"], ["20mm", "35mm"]], "width": "0.2mm", "net": "A"})).unwrap()["ids"][0].as_u64().unwrap();
+    s.run("pcb.lock", json!({"items": [{"in": "board", "board": 0, "id": id}]})).unwrap();
+    b.to_altium(&mut s, true);
+    let mut s = b.open();
+    assert_eq!(s.project.boards[0].locked.len(), 1);
+    s.project.boards[0].locked.clear();
+    s.project.boards[0].imported = coppercraft_altium_import::TEARDROP_REV;
+    b.in_altium(|s| place(s, "R2", "25mm", "10mm"));
+    let r = changes(&mut s);
+    assert_eq!((&r["can_keep"], &r["here"]), (&json!(true), &json!([])), "{r:#}");
+    s.run("project.reload_altium", json!({"keep": true})).unwrap();
+    assert_eq!((at(&s, "R2"), s.project.boards[0].locked.len()), ((25, 10), 1));
+}

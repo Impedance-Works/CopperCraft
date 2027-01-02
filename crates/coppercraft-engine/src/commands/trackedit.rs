@@ -70,6 +70,9 @@ cmd!(BREAK_TRACK, "edit.move.break_track", "Break Track", "Break straight track 
         if t <= 0.0 || t >= 1.0 || at == p || at == q {
             return Err(Error::Refused("that point is at the end of the track: break it somewhere along its length".into()));
         }
+        if b.is_locked(Id(a.item)) {
+            return Err(super::locked_item_error(b, Id(a.item)));
+        }
         let corner = a.to.map_or(at, |t| t.pt());
         if corner == p || corner == q {
             return Err(Error::Refused("the new corner would sit on the track's end and leave a piece with no length: give `to` further along the track".into()));
@@ -115,6 +118,9 @@ cmd!(DRAG_TRACK_END, "edit.move.drag_track_end", "Drag Track End", "Move the tra
         let Some((_, at, layer)) = end else {
             return Err(Error::Refused(format!("no track end within {:.3} mm of ({:.3}, {:.3}) mm: click on the end of a track", tol / 1e6, q.x as f64 / 1e6, q.y as f64 / 1e6)));
         };
+        if let Some(locked) = b.items.iter().find(|i| b.is_locked(i.id) && matches!(&i.kind, pcb::Kind::Track { layer: l, a, b, .. } if *l == layer && (*a == at || *b == at))) {
+            return Err(super::locked_item_error(b, locked.id));
+        }
         let mut moved = vec![];
         for i in &mut b.items {
             if let pcb::Kind::Track { layer: l, a: p, b: e, .. } = &mut i.kind
@@ -139,7 +145,7 @@ cmd!(DRAG_TRACK_END, "edit.move.drag_track_end", "Drag Track End", "Move the tra
         Ok(json!({"moved": moved, "from": [at.x, at.y], "to": [to.x, to.y]}))
     });
 
-cmd!(SLICE_TRACKS, "edit.slice_tracks", "Slice Tracks", "Cut every straight track that the line from `a` to `b` crosses, on every layer or only `layer`, into two tracks that meet at the crossing. With `gap` the cut leaves that much space between the two halves, and a half no longer than half the gap is removed (Edit > Slice Tracks).", edits: true,
+cmd!(SLICE_TRACKS, "edit.slice_tracks", "Slice Tracks", "Cut every straight track that the line from `a` to `b` crosses, on every layer or only `layer`, into two tracks that meet at the crossing. Locked tracks are left whole (`left_locked`). With `gap` the cut leaves that much space between the two halves, and a half no longer than half the gap is removed (Edit > Slice Tracks).", edits: true,
     example: json!({"board": 0, "a": ["5mm", "0mm"], "b": ["5mm", "20mm"]}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -154,7 +160,8 @@ cmd!(SLICE_TRACKS, "edit.slice_tracks", "Slice Tracks", "Cut every straight trac
         }
         let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let only = a.layer.as_ref().map(|l| super::board::layer(b, l)).transpose()?;
-        let cuts: Vec<(Id, Point, Point, Point)> = b
+        let locked = b.locked_ids();
+        let mut cuts: Vec<(Id, Point, Point, Point)> = b
             .items
             .iter()
             .filter_map(|i| match &i.kind {
@@ -165,6 +172,13 @@ cmd!(SLICE_TRACKS, "edit.slice_tracks", "Slice Tracks", "Cut every straight trac
         if cuts.is_empty() {
             return Err(Error::Refused("the line crosses no track: draw it across the tracks to cut".into()));
         }
+        let held = cuts.iter().find(|c| locked.contains(&c.0)).map(|c| c.0);
+        let crossed = cuts.len();
+        cuts.retain(|c| !locked.contains(&c.0));
+        if let (true, Some(id)) = (cuts.is_empty(), held) {
+            return Err(super::locked_item_error(b, id));
+        }
+        let left_locked = crossed - cuts.len();
         if gap > 0 && cuts.iter().any(|(_, at, p, q)| gap as f64 >= dist(*at, *p).max(dist(*at, *q)) * 2.0) {
             return Err(Error::Refused(format!("gap {:.3} mm is too long for the track it would cut: use a smaller gap, or leave it out", gap as f64 / 1e6)));
         }
@@ -193,7 +207,7 @@ cmd!(SLICE_TRACKS, "edit.slice_tracks", "Slice Tracks", "Cut every straight trac
         let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let alive = |id: u64| b.items.iter().any(|i| i.id.0 == id);
         let pairs: Vec<Vec<u64>> = made.iter().map(|&(old, new)| [old, new].into_iter().filter(|&id| alive(id)).collect()).collect();
-        Ok(json!({"cut": made.len(), "pairs": pairs}))
+        Ok(json!({"cut": made.len(), "pairs": pairs, "left_locked": left_locked}))
     });
 
 #[cfg(test)]

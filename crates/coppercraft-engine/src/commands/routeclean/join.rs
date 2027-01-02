@@ -147,7 +147,7 @@ fn joined(old: &pcb::Board, b: &pcb::Board) -> Option<Joined> {
     }
     let vacated = |net: NetId, layer: pcb::Layer, p: Point| [None, Some(layer)].iter().any(|l| spots.get(&(net, *l)).is_some_and(|s| s.over(p).next().is_some()));
     // What a union or a tuning pattern holds together keeps its pieces, and a track what its Altium file says of it.
-    let held: HashSet<u64> = b.unions.iter().flat_map(|u| &u.members).copied().chain(b.own_settings.iter().map(|o| o.id)).chain(b.tunings.iter().flat_map(|t| t.members())).map(|i| i.0).collect();
+    let held: HashSet<u64> = b.unions.iter().flat_map(|u| &u.members).copied().chain(b.own_settings.iter().map(|o| o.id)).chain(b.tunings.iter().flat_map(|t| t.members())).chain(b.locked.iter().map(|l| l.id)).map(|i| i.0).collect();
     let tracks: Vec<_> = b.items.iter().filter(|i| i.net.is_some_and(|n| nets.contains(&n)) && !held.contains(&i.id.0)).filter_map(|i| match i.kind {
         Kind::Track { layer: layer @ pcb::Layer::Copper(_), a, b, width } => Some((i.id.0, (i.net?, layer, width), [a, b])),
         _ => None,

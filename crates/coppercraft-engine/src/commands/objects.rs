@@ -13,7 +13,7 @@ pub fn all() -> Vec<&'static Command> {
     vec![&PCB_ITEMS_SET, &EDIT_FIND_SIMILAR, &REPORTS_BOM, &REPORTS_PICK_PLACE]
 }
 
-cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board objects (`items`, or the selection), as the Properties panel does. Tracks: `start`, `end`, `width`, `layer`. Arcs: `centre`, `radius`, `start_angle`, `end_angle` (degrees counter-clockwise), `width`, `layer`. Vias: `at`, `diameter`, `hole`, `from` and `to` (copper layers). Free pads: `at`, `angle`, `name`, `size` [x, y], `shape` (round, rect, octagon, roundrect), `layer` (pads without a hole), `hole` and `plated` (pads with one); `size` and `shape` set the top of a pad whose bottom is different, and `warnings` says so. Any copper kind: `net` (a name, or null for no net; text and dimensions have none). Vias and free pads also take `mask` (covered, open_top, open_bottom or open) and `mask_expansion` (a length, or null for the board rules). Vias also take `protection`, how the fab closes them up: an IPC-4761 type such as VII (filled and capped), or null for none. Only the fields you give change; each one must apply to at least one item. Component pads come from the footprint: use pcb.component.set to change it.", edits: true,
+cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board objects (`items`, or the selection), as the Properties panel does. Tracks: `start`, `end`, `width`, `layer`. Arcs: `centre`, `radius`, `start_angle`, `end_angle` (degrees counter-clockwise), `width`, `layer`. Vias: `at`, `diameter`, `hole`, `from` and `to` (copper layers). Free pads: `at`, `angle`, `name`, `size` [x, y], `shape` (round, rect, octagon, roundrect), `layer` (pads without a hole), `hole` and `plated` (pads with one); `size` and `shape` set the top of a pad whose bottom is different, and `warnings` says so. Any copper kind: `net` (a name, or null for no net; text and dimensions have none). Vias and free pads also take `mask` (covered, open_top, open_bottom or open) and `mask_expansion` (a length, or null for the board rules). Vias also take `protection`, how the fab closes them up: an IPC-4761 type such as VII (filled and capped), or null for none. Tracks, arcs, vias, fills and pours also take `locked` (true or false). Only the fields you give change; each one must apply to at least one item. Component pads come from the footprint: use pcb.component.set to change it.", edits: true,
     example: json!({"items": [{"in": "board", "board": 0, "id": 40}], "width": "0.4mm", "layer": "bottom"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -24,7 +24,7 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
             at: Option<P>, from: Option<LayerArg>, to: Option<LayerArg>, angle: Option<f64>, name: Option<String>, shape: Option<super::board_edit::Shape>, plated: Option<bool>,
             mask: Option<String>, #[serde(default, deserialize_with = "some")] mask_expansion: Option<Option<Len>>,
             #[serde(default, deserialize_with = "some")] protection: Option<Option<String>>,
-            #[serde(default, deserialize_with = "some")] net: Option<Option<String>>,
+            #[serde(default, deserialize_with = "some")] net: Option<Option<String>>, locked: Option<bool>,
         }
         let a: A = params("pcb.items.set", v)?;
         let mask = a.mask.as_deref().map(mask_open).transpose()?;
@@ -41,6 +41,7 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
             (a.at.is_some(), "at", "vias and pads"), (a.from.is_some(), "from", "vias"), (a.to.is_some(), "to", "vias"), (a.angle.is_some(), "angle", "pads"),
             (a.name.is_some(), "name", "pads"), (a.shape.is_some(), "shape", "pads"), (a.plated.is_some(), "plated", "pads with a hole"), (a.net.is_some(), "net", "any copper"),
             (a.mask.is_some(), "mask", "vias and pads"), (a.mask_expansion.is_some(), "mask_expansion", "vias and pads"), (a.protection.is_some(), "protection", "vias"),
+            (a.locked.is_some(), "locked", "tracks, arcs, vias, fills and pours"),
         ].into_iter().filter(|g| g.0).map(|(_, k, w)| (k, w, false)).collect();
         if given.is_empty() {
             return Err(Error::Refused("give at least one property to change, such as width, layer, net, at, start or size".into()));
@@ -61,6 +62,8 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
         }
         // Where each item is, so a large selection does not search the board once an item.
         let mut at: std::collections::HashMap<usize, std::collections::HashMap<Id, usize>> = Default::default();
+        let mut held: std::collections::HashMap<usize, std::collections::HashSet<Id>> = Default::default();
+        let mut lock: std::collections::HashMap<usize, Vec<Id>> = Default::default();
         for sel in items {
             if let Sel::Part { board, id, item } = sel {
                 let (c, i) = super::part_item(s, board, id, item)?;
@@ -68,6 +71,10 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
             }
             let Sel::Board { board, id } = sel else { return Err(Error::Refused("pcb.items.set works on board items; for schematic items use sch.set_property".into())) };
             let b = board_mut(s, board)?;
+            let moving = a.start.is_some() || a.end.is_some() || a.centre.is_some() || a.radius.is_some() || a.start_angle.is_some() || a.end_angle.is_some() || a.at.is_some();
+            if moving && a.locked != Some(false) && held.entry(board).or_insert_with(|| b.locked_ids()).contains(&Id(id)) {
+                return Err(super::locked_item_error(b, Id(id)));
+            }
             let last = b.stack.copper_count().max(2) as u8 - 1;
             let l = a.layer.as_ref().map(|l| layer(b, l)).transpose()?;
             let (from, to) = (a.from.as_ref().map(|l| layer(b, l)).transpose()?, a.to.as_ref().map(|l| layer(b, l)).transpose()?);
@@ -77,8 +84,11 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
                 let what = if b.components.iter().any(|c| c.id == Id(id)) { "is a component (use pcb.component.set)" } else { "is not on the board" };
                 return Err(Error::Refused(format!("item {id} {what}")));
             };
+            let item_id = item.id;
+            let mut is_lockable = false;
             match &mut item.kind {
                 pcb::Kind::Track { layer: il, width: w, a: p, b: q } => {
+                    is_lockable = true;
                     if let Some(x) = &a.width { (*w, _) = (x.0, hit("width")); }
                     if let Some(x) = l { (*il, _) = (x, hit("layer")); }
                     if let Some(x) = a.start { (*p, _) = (x.pt(), hit("start")); }
@@ -88,6 +98,7 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
                     }
                 }
                 pcb::Kind::Arc { layer: il, width: w, arc } => {
+                    is_lockable = true;
                     if let Some(x) = &a.width { (*w, _) = (x.0, hit("width")); }
                     if let Some(x) = l { (*il, _) = (x, hit("layer")); }
                     if let Some(x) = a.centre { (arc.centre, _) = (x.pt(), hit("centre")); }
@@ -101,6 +112,7 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
                     }
                 }
                 pcb::Kind::Via(v) => {
+                    is_lockable = true;
                     let (d, h) = (a.diameter.as_ref().map_or(v.diameter, |x| x.0), a.hole.as_ref().map_or(v.hole, |x| x.0));
                     if h >= d {
                         return Err(Error::Refused(format!("via {id}: the hole ({:.3} mm) must be smaller than the diameter ({:.3} mm)", h as f64 / 1e6, d as f64 / 1e6)));
@@ -190,10 +202,12 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
                     }
                 }
                 pcb::Kind::Pour(p) => {
+                    is_lockable = true;
                     if let Some(n) = net {
                         p.net = n;
                     }
                 }
+                pcb::Kind::Fill { .. } => is_lockable = true,
                 pcb::Kind::Text(_) if net.is_some() => {
                     return Err(Error::Refused(format!("item {id} is text, which has no net: remove it from the items, or set a property other than net")));
                 }
@@ -206,7 +220,17 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
                 item.net = n;
                 hit("net");
             }
+            if a.locked.is_some() {
+                if !is_lockable {
+                    return Err(Error::Refused(format!("item {id} is not a track, arc, via, fill or pour, so it cannot be locked")));
+                }
+                lock.entry(board).or_default().push(item_id);
+                hit("locked");
+            }
             changed += 1;
+        }
+        for (board, ids) in lock {
+            board_mut(s, board)?.set_locked_all(&ids, a.locked == Some(true));
         }
         if let Some((k, what, _)) = given.iter().find(|g| !g.2) {
             return Err(Error::Refused(format!("none of the items takes `{k}` (it is for {what}): select those first")));
