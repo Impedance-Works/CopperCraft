@@ -9,7 +9,7 @@ use crate::outline::fill_ring;
 use crate::pcb::{Board, Item, Kind, Layer, RegionKind};
 use coppercraft_geom::{Point, Polygon, distance_to_segment, pt};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// How far an opening's edge may be off: curves are drawn as short lines, and points are rounded.
 const OFF: f64 = 3_000.0;
@@ -47,69 +47,28 @@ pub fn grown_by(copper: &Kind, opening: &Kind) -> Option<f64> {
     grown_between(&c, &o)
 }
 
-/// The openings of a board, shaped once, looked up by the copper they belong to.
-pub struct Openings<'a> {
-    by_copper: HashMap<Id, Vec<&'a Item>>,
-}
-
-impl<'a> Openings<'a> {
-    /// Shape every region and fill of `board` once and pair each opening with the single copper it
-    /// fits. One read from Altium goes with copper read from Altium, and one made here with copper
-    /// made here. One that fits two pieces of copper goes with neither: its shape does not say which
-    /// it is for.
-    pub fn new(board: &'a Board) -> Openings<'a> {
-        let last = board.stack.copper_count().max(2) as u8 - 1;
-        let copper_side = |l: Layer| match l {
-            Layer::Copper(0) => Some(0u8),
-            Layer::Copper(n) if n == last => Some(1u8),
-            _ => None,
-        };
-        let mut coppers: Vec<(&'a Item, u8, bool, Cow<'a, Polygon>)> = vec![];
-        for item in board.items.iter().map(|i| &**i) {
-            if let Some((layer, shape)) = shape(&item.kind) && let Some(side) = copper_side(layer) {
-                coppers.push((item, side, item.origin.is_some(), shape));
+/// The openings on `board` over the regions and fills in `copper`. One read from Altium goes with
+/// copper read from Altium, and one made here with copper made here. One that fits two pieces of
+/// copper goes with neither: its shape does not say which it is for.
+pub fn openings_of<'a>(board: &'a Board, copper: &[&Item]) -> Vec<&'a Item> {
+    let wanted: HashSet<Id> = copper.iter().filter(|c| shape(&c.kind).is_some()).map(|c| c.id).collect();
+    if wanted.is_empty() {
+        return vec![];
+    }
+    let last = board.stack.copper_count().max(2) as u8 - 1;
+    let all: Vec<(&Item, Layer, Cow<Polygon>)> = board.items.iter().filter_map(|i| shape(&i.kind).map(|(l, p)| (&**i, l, p))).collect();
+    let mut over: HashMap<Id, Vec<&'a Item>> = HashMap::new();
+    for (side, masks) in [(Layer::Copper(0), [Layer::TopSolder, Layer::TopPaste]), (Layer::Copper(last), [Layer::BottomSolder, Layer::BottomPaste])] {
+        for (opening, _, o) in masks.iter().flat_map(|m| all.iter().filter(move |i| i.1 == *m && matches!(i.0.kind, Kind::Region { .. }))) {
+            let mut fits = |c: &&(&Item, Layer, Cow<Polygon>)| c.1 == side && c.0.origin.is_some() == opening.origin.is_some() && grown_between(&c.2, o).is_some();
+            // The copper asked for first: most openings are for some other piece.
+            let Some(own) = all.iter().filter(|c| wanted.contains(&c.0.id)).find(&mut fits) else { continue };
+            if !all.iter().filter(|c| c.0.id != own.0.id).any(|c| fits(&c)) {
+                over.entry(own.0.id).or_default().push(opening);
             }
         }
-        let mut by_copper: HashMap<Id, Vec<&'a Item>> = HashMap::new();
-        for (side, layers) in [(0u8, [Layer::TopSolder, Layer::TopPaste]), (1u8, [Layer::BottomSolder, Layer::BottomPaste])] {
-            for layer in layers {
-                for opening in board.items.iter().map(|i| &**i) {
-                    let Kind::Region { layer: l, .. } = &opening.kind else { continue };
-                    if *l != layer {
-                        continue;
-                    }
-                    let Some((_, oshape)) = shape(&opening.kind) else { continue };
-                    let origin = opening.origin.is_some();
-                    let (mut fit, mut shared) = (None, false);
-                    for (c, cside, corigin, cshape) in &coppers {
-                        if *cside != side || *corigin != origin || grown_between(cshape, &oshape).is_none() {
-                            continue;
-                        }
-                        if fit.is_some() {
-                            shared = true;
-                            break;
-                        }
-                        fit = Some(*c);
-                    }
-                    if !shared && let Some(c) = fit {
-                        by_copper.entry(c.id).or_default().push(opening);
-                    }
-                }
-            }
-        }
-        Openings { by_copper }
     }
-
-    /// The openings over `copper`, in the order of the mask and paste layers and the board's items.
-    pub fn of(&self, copper: &Item) -> &[&'a Item] {
-        self.by_copper.get(&copper.id).map_or(&[], |v| v.as_slice())
-    }
-}
-
-/// The openings on `board` over any of the region or fill `copper`.
-pub fn openings_of<'a>(board: &'a Board, copper: &[&'a Item]) -> Vec<&'a Item> {
-    let index = Openings::new(board);
-    copper.iter().flat_map(|c| index.of(c).iter().copied()).collect()
+    copper.iter().filter_map(|c| over.remove(&c.id)).flatten().collect()
 }
 
 #[cfg(test)]
