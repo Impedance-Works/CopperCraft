@@ -500,13 +500,13 @@ pub fn item_box(item: &crate::sch::Item) -> Rect {
         }
         Kind::Wire { points, .. } | Kind::Bus { points, .. } | Kind::SignalHarness { points, .. } => points.iter().copied().collect(),
         Kind::HarnessConnector(c) => Rect::new(c.at, c.at + pt(c.size.x, -c.size.y)),
-        Kind::NetLabel(l) => Rect::new(l.at, l.at + pt(1_524_000 * l.text.len().max(1) as Coord, 2_540_000)),
+        Kind::NetLabel(l) => l.rect(),
         Kind::PowerPort(p) => Rect::new(p.at, Point::polar(p.at, 5_080_000, p.angle)).inflate(1_270_000),
         Kind::Junction { at: q } | Kind::NoErc { at: q, .. } => at(*q, 1_270_000),
         Kind::BusEntry { a, b } => Rect::new(*a, *b),
-        Kind::Port(p) => Rect::new(p.at - pt(0, p.height / 2), p.at + pt(p.width, p.height / 2)),
+        Kind::Port(p) => crate::sch::port_box(p),
         Kind::SheetSymbol(s) => Rect::new(s.at, s.at + pt(s.size.x, -s.size.y)),
-        Kind::Text(t) => at(t.at, 1_270_000),
+        Kind::Text(t) => crate::sch::label_rect_font(&t.font, &t.place()),
         Kind::Shape(_) => Rect::EMPTY,
         Kind::TextFrame(f) => Rect::new(f.a, f.b),
         Kind::ParameterSet(p) => at(p.at, 2_540_000),
@@ -913,6 +913,20 @@ mod tests {
         let want = crate::sch::label_rect(&text.place());
         let r = item_box(&make(vec![Shape::Text(text)]));
         assert!(r.contains(want.min) && r.contains(want.max), "{r:?} misses {want:?}");
+    }
+
+    #[test]
+    fn item_box_uses_a_ports_shape_and_text_size_and_angle() {
+        use crate::sch::{Item, Kind, Label, Port, Text};
+        let make = |kind: Kind| Item { id: Id(1), origin: None, style: Default::default(), kind };
+        let port = Port { at: pt(mm(290.0), mm(10.0)), name: "P".into(), width: mm(20.0), height: mm(2.0), vertical: true, ..Default::default() };
+        let b = item_box(&make(Kind::Port(port.clone())));
+        assert_eq!(b, crate::sch::port_box(&port));
+        assert!(b.max.x <= mm(291.0), "{b:?}");
+        let label = Label { at: pt(mm(10.0), mm(10.0)), text: "SIG".into(), angle: 90.0, size: mm(2.0), font: Default::default(), justify: Default::default() };
+        assert_eq!(item_box(&make(Kind::NetLabel(label.clone()))), label.rect());
+        let text = Text { at: pt(mm(10.0), mm(10.0)), text: "WIDE TEXT".into(), size: mm(3.0), angle: 90.0, justify: Default::default(), font: Default::default() };
+        assert_eq!(item_box(&make(Kind::Text(text.clone()))), crate::sch::label_rect_font(&text.font, &text.place()));
     }
 
     #[test]
