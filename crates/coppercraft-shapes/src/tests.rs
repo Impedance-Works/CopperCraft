@@ -207,6 +207,20 @@ fn scopes_know_pad_and_polygon_classes_and_through_vias() {
     assert!(says(&b, &pour, None, "InPolygonClass('ToEdge') and InPolygonClass('All Polygons') and not InPolygonClass('Other')"));
 }
 
+#[test]
+fn scopes_see_text_words_as_the_object_name() {
+    let b = Board::default();
+    let nets = Nets::of(&b);
+    let copper = Copper(FOUR.to_vec());
+    let says = |q: &str| {
+        let t = Text { layer: Layer::TopOverlay, at: Point::ZERO, text: "REV A".into(), height: 1_000_000, width: None, stroke: 100_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+        let it = item(1, Kind::Text(t));
+        coppercraft_model::rules::Query::parse(q).unwrap().matches(&Info::item(&b, &nets, &copper, &it, None))
+    };
+    assert!(says("Name = 'REV A'") && says("Name Like '*REV*'"));
+    assert!(!says("Name = 'REV B'"));
+}
+
 /// Each piece `each_piece` gives on the layers `want` picks, as its object, layer, role, width (of
 /// a line, or a pad's in x) and whether it is bare.
 fn pieces(b: &Board, want: impl Fn(usize) -> bool) -> Vec<(Option<usize>, usize, usize, Role, i64, bool)> {

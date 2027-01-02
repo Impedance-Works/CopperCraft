@@ -147,6 +147,7 @@ impl Info {
                 (info.name, info.hole) = (Some(p.name.clone()), p.hole.as_ref().map(|h| h.diameter));
                 info.pad_classes.extend(comp.map_or_else(Vec::new, |c| board.pad_classes_of(&c.designator, &p.name)));
             }
+            Kind::Text(t) => info.name = Some(t.text.clone()),
             Kind::Pour(p) => {
                 (info.name, info.polygon) = (Some(p.name.clone()), Some(p.name.clone()));
                 info.polygon_classes.extend(board.polygon_classes_of(&p.name));
