@@ -288,10 +288,12 @@ impl Filler<'_> {
             let leading = c.leading * cap / c.size.max(1);
             let rgb = if first { c.rgb } else { c.rest.unwrap_or(c.rgb) };
             extra = extra.max(leading * (lines.len() as Coord - 1).max(0));
+            let mut wide = 0;
             for (i, line) in lines.into_iter().enumerate() {
-                end = x + inter::width(&line, c.bold, cap);
+                wide = wide.max(inter::width(&line, c.bold, cap));
                 out.prims.push(Prim::Text { text: line, at: pt(x, -c.y - leading * i as Coord), height: cap, anchor: (0.0, 0.0), bold: c.bold, rgb, fit: room, font: Font::Inter });
             }
+            end = x + wide;
         }
         out.height += extra;
         (!fields || filled).then_some(out)
@@ -503,6 +505,28 @@ mod tests {
         assert!(cut && cap < 4_000_000 && lines.len() == 2 && lines[1].ends_with("..."), "{lines:?}");
         let (lines, _, cut) = set(&"W".repeat(12), &c, room);
         assert!(!cut && lines.iter().all(|l| inter::width(l, false, 4_000_000) <= room), "a long word breaks: {lines:?}");
+    }
+
+    #[test]
+    fn an_after_cell_starts_after_the_widest_line_of_a_wrapped_cell() {
+        let c = Column { width: 20_000_000, pad: Point::ZERO, fill: 0, rule: 0, zones: 0 };
+        let f = Fields::default();
+        let fill = Filler { c: &c, rule_width: 0, f: &f };
+        let first = Cell { text: "AAAA AA".into(), y: 0, size: 4_000_000, lines: 2, leading: 5_000_000, ..Default::default() };
+        let after = Cell { text: "X".into(), y: -10_000_000, size: 4_000_000, after: true, ..Default::default() };
+        let row = Row { cells: vec![first, after], height: 8_000_000, ..Default::default() };
+        let block = fill.block(&row, &row.cells, row.height, None, true).unwrap();
+        let (mut first_end, mut second_x) = (0, None);
+        for p in &block.prims {
+            if let Prim::Text { text, at, height, bold, .. } = p {
+                if text == "X" {
+                    second_x = Some(at.x);
+                } else {
+                    first_end = first_end.max(at.x + inter::width(text, *bold, *height));
+                }
+            }
+        }
+        assert_eq!(second_x, Some(first_end), "the after cell starts after the widest line");
     }
 
     #[test]
