@@ -75,6 +75,25 @@ fn place(dir: &Path, footprint: &Path, bottom: bool, angle: f64) -> (Session, Va
     (s, r)
 }
 
+/// Two copies of the same part, U1 and U2, on the board.
+fn two_parts(dir: &Path, footprint: &Path) -> Session {
+    std::fs::write(dir.join("Fix.kicad_sym"), "(kicad_symbol_lib (symbol \"R\" (property \"Reference\" \"U\") (property \"Value\" \"R\") (symbol \"R_1_1\" (pin passive line (at 0 3.81 270) (length 1.27) (name \"~\") (number \"1\")) (pin passive line (at 0 -3.81 90) (length 1.27) (name \"~\") (number \"2\")))))").unwrap();
+    let mut s = coppercraft_engine::session();
+    s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["60mm", "60mm"]})).unwrap();
+    s.run("project.save", json!({"path": dir.join("t.ccprj")})).unwrap();
+    s.run("part.create", json!({"symbol": format!("{}:R", dir.join("Fix.kicad_sym").display()), "footprint": footprint, "id": "TWO"})).unwrap();
+    for (i, d) in ["U1", "U2"].iter().enumerate() {
+        s.run("sch.place.part", json!({"sheet": 0, "part": "TWO", "at": [format!("{}mm", 10 * (i + 1)), "10mm"], "designator": d})).unwrap();
+    }
+    s.run("pcb.update_from_schematic", json!({})).unwrap();
+    for (i, d) in ["U1", "U2"].iter().enumerate() {
+        s.run("pcb.component.place", json!({"board": 0, "designator": d, "at": [format!("{}mm", 10 * (i + 1)), "30mm"]})).unwrap();
+    }
+    s
+}
+
 /// U1's body corners, mm from its position and the board face it is on.
 fn corners(s: &Session, bottom: bool) -> Vec<Vec3> {
     let b: Board3d = coppercraft_3d::build(&s.project.boards[0], &StepModels::new(&s.project));
@@ -360,5 +379,50 @@ fn a_mirrored_model_is_written_as_triangles_and_said() {
     let r = s.run("export.step", json!({"path": dir.join("m.step")})).unwrap();
     assert_eq!(r["models"], json!({"original": 0, "triangles": 1}), "{r}");
     assert!(warned(&r, &["U1", "triangles", "mirror"]), "{r}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Two parts sharing a model file read it once, not once for each part.
+#[test]
+fn parts_that_share_a_model_read_its_file_once() {
+    struct Removing<'a> {
+        inner: StepModels<'a>,
+        calls: std::cell::Cell<usize>,
+        remove_at: usize,
+        file: PathBuf,
+    }
+    impl coppercraft_3d::Models for Removing<'_> {
+        fn mesh(&self, r: &coppercraft_3d::ModelRef) -> Option<std::sync::Arc<coppercraft_3d::Mesh>> {
+            let n = self.calls.get() + 1;
+            self.calls.set(n);
+            let m = self.inner.mesh(r);
+            if n == self.remove_at {
+                let _ = std::fs::remove_file(&self.file);
+            }
+            m
+        }
+    }
+    let dir = folder("shared");
+    let text = model(&quoted(&dir.join("box.step")), &KICAD[0]);
+    std::fs::write(dir.join("TWO.kicad_mod"), format!("(footprint \"TWO\" (pad \"1\" smd rect (at -0.8 0) (size 0.9 0.9) (layers \"F.Cu\")) (pad \"2\" smd rect (at 0.8 0) (size 0.9 0.9) (layers \"F.Cu\")) {text})")).unwrap();
+    let s = two_parts(&dir, &dir.join("TWO.kicad_mod"));
+    let mut p = s.project;
+    let mut board = p.boards[0].clone().into_inner();
+    for c in &mut board.components {
+        let mut comp = c.clone().into_inner();
+        for b in &mut comp.footprint.bodies {
+            if b.model.is_some() {
+                b.model = None;
+                b.file = dir.join("box.step").to_string_lossy().into_owned();
+            }
+        }
+        *c = comp.into();
+    }
+    p.boards[0] = board.into();
+    let models = Removing { inner: StepModels::new(&p), calls: 0.into(), remove_at: 4, file: dir.join("box.step") };
+    let mut out = vec![];
+    let mut warnings = vec![];
+    let written = coppercraft_outjob::step::write_to(&p, 0, None, "x", &mut warnings, &models, &mut out).unwrap();
+    assert_eq!((written.original, written.triangles), (2, 0), "{warnings:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }

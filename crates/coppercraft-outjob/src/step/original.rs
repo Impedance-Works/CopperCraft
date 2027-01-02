@@ -59,6 +59,7 @@ impl<'p> Originals<'p> {
     /// The parts of `board` whose every model can be copied as it is.
     pub fn find(project: &'p Project, board: &pcb::Board, infos: &[BodyInfo], thickness: f64, models: &dyn Models) -> Self {
         let mut out = Originals::default();
+        let mut known: HashMap<coppercraft_3d::ModelRef, Result<usize, &'static str>> = HashMap::new();
         for (part, (c, info)) in board.components.iter().zip(infos).enumerate() {
             if !matches!(info.source, Source::Model(_)) {
                 continue;
@@ -78,17 +79,25 @@ impl<'p> Originals<'p> {
                 if p.xf.flips() {
                     return Err("the part mirrors the model");
                 }
-                let bytes = coppercraft_models::step_bytes(project, r).ok_or("its STEP file is not at hand")?;
-                let mut hash = DefaultHasher::new();
-                bytes.hash(&mut hash);
-                let model = match out.read.get(&hash.finish()) {
+                let model = match known.get(r) {
                     Some(m) => *m,
                     None => {
-                        let m = Original::read(bytes).map(|m| {
-                            out.models.push(m);
-                            out.models.len() - 1
-                        });
-                        out.read.insert(hash.finish(), m);
+                        let bytes = coppercraft_models::step_bytes(project, r).ok_or("its STEP file is not at hand")?;
+                        let mut hash = DefaultHasher::new();
+                        bytes.hash(&mut hash);
+                        let hash = hash.finish();
+                        let m = match out.read.get(&hash) {
+                            Some(m) => *m,
+                            None => {
+                                let m = Original::read(bytes).map(|m| {
+                                    out.models.push(m);
+                                    out.models.len() - 1
+                                });
+                                out.read.insert(hash, m);
+                                m
+                            }
+                        };
+                        known.insert(r.clone(), m);
                         m
                     }
                 }?;
