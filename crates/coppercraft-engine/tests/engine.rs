@@ -43,6 +43,7 @@ mod diff_pair_crossed;
 mod discard_changes;
 mod dot_text;
 mod drag_needed;
+mod drag_rare_faults;
 mod drag_pair_bumps;
 mod drag_pair_rules;
 mod drag_round_corners;

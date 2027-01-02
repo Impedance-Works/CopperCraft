@@ -241,6 +241,8 @@ pub struct InteractivePair {
     pub(crate) work: Cell<usize>,
     /// How often more is allowed to finish what was begun when the limit is reached, and how much.
     pub(crate) grace: Cell<(u8, usize)>,
+    /// How much the ways out of pads may still look at before that counts as part of the move.
+    pub(crate) aside: Cell<usize>,
     /// What is left of [`crate::pair_steer::PRESS`] for this layer change.
     pub(crate) press: usize,
     /// The flag that tells finding its own way to stop.
@@ -336,7 +338,7 @@ impl InteractivePair {
         let own_items = board.items.iter().enumerate().filter(|(_, it)| mine(it)).map(|(i, _)| i).collect();
         let before = [pair.pos, pair.neg].map(|net| only_net(board, net));
         let mid = mid(ends);
-        let mut p = InteractivePair { r, pair, opts, neg_infos, asks: vec![OnceCell::new(); n], via_infos, via, own, carried: None, lead: None, own_items, before, st: State { end: mid, ..Default::default() }, undo: vec![], head: Head::default(), cursor: None, cache: RefCell::default(), placed: RefCell::default(), work: Cell::default(), grace: Cell::default(), press: 0, stop: None };
+        let mut p = InteractivePair { r, pair, opts, neg_infos, asks: vec![OnceCell::new(); n], via_infos, via, own, carried: None, lead: None, own_items, before, st: State { end: mid, ..Default::default() }, undo: vec![], head: Head::default(), cursor: None, cache: RefCell::default(), placed: RefCell::default(), work: Cell::default(), grace: Cell::default(), aside: Cell::default(), press: 0, stop: None };
         p.carried = laid(board, &p.pair, ends).map(|(w, g)| (layer, w, g));
         p.lead = lead(board, &p.own, p.r.ix.world.layers[layer], ends);
         p.open(layer, ends);
@@ -367,6 +369,7 @@ impl InteractivePair {
         self.r.opts.corner = self.opts.corner;
         // What was placed or pushed since is in the way of new leads.
         self.cache.borrow_mut().clear();
+        self.aside.set(crate::pair_steer::ASIDE);
         self.placed.borrow_mut().clear();
         self.head = self.rest();
     }
