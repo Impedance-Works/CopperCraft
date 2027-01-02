@@ -480,7 +480,7 @@ pub fn shown(project: &Project, bi: usize) -> Result<std::borrow::Cow<'_, Board>
 /// copied to their copies.
 pub fn flatten_project(project: &Project, bi: usize) -> Result<Project, String> {
     let mut p = project.clone();
-    if project.boards.get(bi).is_none_or(|b| b.arrays.is_empty() && !shows_values(b)) {
+    if project.boards.get(bi).is_some_and(|b| b.arrays.is_empty() && !shows_values(b)) {
         return Ok(p);
     }
     let flat = flatten(project, bi)?;
@@ -629,5 +629,13 @@ mod tests {
         panel.tables.push(crate::pcb::FabTable { id: Id(53), kind: crate::pcb::TableKind::Drill, layer: crate::pcb::Layer::Copper(0), at: Point::ZERO, height: 1_000_000 });
         p.boards[1] = panel.into();
         assert!(cleared(&p, 53), "a shelved item, union, tuning or table id is reused");
+    }
+
+    #[test]
+    fn flatten_project_refuses_a_board_that_is_not_there() {
+        let mut p = Project::new("P");
+        p.boards.push(child().into());
+        let e = flatten_project(&p, 1).unwrap_err();
+        assert!(e.contains("no board 1"), "{e}");
     }
 }
