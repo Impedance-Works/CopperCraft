@@ -828,7 +828,11 @@ pub fn fab_drawing(project: &Project, board_index: usize, date: &str) -> Result<
         tables.extend(b.items.iter().flat_map(|i| if let pcb::Kind::Dimension(d) = &i.kind { d.shapes() } else { vec![] }));
         let mech: Vec<&pcb::Kind> = b.items.iter().map(|i| &i.kind).chain(&tables).filter(|k| matches!(k, pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } if *layer == DRAWING_LAYER) || matches!(k, pcb::Kind::Text(t) if t.layer == DRAWING_LAYER)).collect();
         let fit = mech.iter().fold(bbox, |r, k| match k {
-            pcb::Kind::Text(t) => r.union(Rect::new(t.at, t.at).inflate(t.wide() * t.text.chars().count() as i64)),
+            pcb::Kind::Text(t) => {
+                let box_: Rect = coppercraft_gerber::font::board_text(t).into_iter().flat_map(|(a, b)| [a, b]).collect();
+                let box_ = if box_.is_empty() { Rect::new(t.at, t.at) } else { box_.inflate(t.stroke / 2) };
+                r.union(box_)
+            }
             k => r.union(kind_bbox(k)),
         });
         let mut v = View::fit(&mut p, fit, area, false, false);
@@ -854,7 +858,7 @@ pub fn fab_drawing(project: &Project, board_index: usize, date: &str) -> Result<
             match k {
                 pcb::Kind::Track { a, b, width, .. } => v.segments(&[(*a, *b)], v.len(*width).max(0.4), INK),
                 pcb::Kind::Arc { arc, width, .. } => v.polyline(&arc.flatten(coppercraft_geom::mm(0.01)), v.len(*width).max(0.4), INK, 255, false),
-                pcb::Kind::Text(t) => v.text_sized(&t.text, coppercraft_gerber::font::cell_corner(t), t.height, t.wide(), t.angle, t.mirror, (0.0, 0.0), v.len(t.stroke).max(0.4), INK),
+                pcb::Kind::Text(t) => v.text_sized(&t.text, coppercraft_gerber::font::ink_baseline(t), t.height, t.wide(), t.angle, t.mirror, (0.0, 0.0), v.len(t.stroke).max(0.4), INK),
                 _ => {}
             }
         }
@@ -1052,6 +1056,32 @@ mod tests {
         if let Ok(out) = std::env::var("COPPERCRAFT_FAB_PDF") {
             std::fs::write(out, &marked).unwrap();
         }
+    }
+
+    /// A TrueType note stands on its baseline where a stroke note at the same place does.
+    #[test]
+    fn the_fab_drawing_puts_a_true_type_note_on_its_baseline() {
+        use coppercraft_geom::{mm, pt};
+        use coppercraft_model::pcb::{Item, Kind, Text, TextFont};
+        let (mut p, _) = outlined("N", "2026-12-20");
+        let l = DRAWING_LAYER;
+        let at = pt(mm(15.0), mm(10.0));
+        let make = |font, on_baseline| Item { id: coppercraft_model::Id(0), origin: None, net: None, kind: Kind::Text(Text { layer: l, at, text: "NOTE".into(), height: mm(1.5), width: None, stroke: mm(0.15), angle: 0.0, mirror: false, font, text_box: None, on_baseline }) };
+        p.boards[0].items.push(make(TextFont::Stroke, false).into());
+        let note_at = |pdf: &[u8]| {
+            let text = pdf::text(pdf);
+            let line = text.lines().find(|l| l.contains("(NOTE) Tj")).expect("the note is drawn");
+            let before = line.split(" Tm").next().expect("a text matrix");
+            let mut numbers = before.rsplit(' ');
+            (numbers.next().unwrap().to_string(), numbers.next().unwrap().to_string())
+        };
+        let stroke = note_at(&fab_drawing(&p, 0, "2026-12-20").unwrap());
+        if let Kind::Text(t) = &mut p.boards[0].items.last_mut().unwrap().kind {
+            t.font = TextFont::TrueType { family: "Liberation Sans".into(), bold: false, italic: false };
+            t.on_baseline = true;
+        }
+        let baseline = note_at(&fab_drawing(&p, 0, "2026-12-20").unwrap());
+        assert_eq!(baseline, stroke, "the TrueType note moved off the stroke note's baseline");
     }
 
     /// A dimension object on Mechanical 1 is drawn on the fab drawing as its lines and value.
