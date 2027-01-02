@@ -134,7 +134,7 @@ pub fn unconfirmed_footprints(s: &Session, v: &Variant) -> BTreeMap<String, Stri
 /// The parts whose alternate has a footprint the board does not have, unless it was confirmed.
 fn other_footprints(s: &Session, project: &Project, board: Option<&Board>, rows: &Rows) -> Vec<(String, String)> {
     let Some(var) = rows.variant.as_ref() else { return vec![] };
-    let swapped: Vec<_> = rows.lines.iter().filter(|l| l.fitted).filter_map(|l| {
+    let swapped: Vec<_> = rows.lines.iter().filter(|l| l.fitted && l.in_bom).filter_map(|l| {
         let id = unconfirmed(var, &l.designator)?;
         Some((l, s.library.get(id)?))
     }).collect();

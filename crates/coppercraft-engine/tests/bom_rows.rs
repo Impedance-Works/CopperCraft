@@ -547,3 +547,17 @@ fn a_mechanical_part_on_the_board_is_listed_once() {
     assert_eq!(t["rows"].as_array().unwrap().iter().filter(|r| r[0] == "R2").count(), 1, "{t}");
     assert_eq!(cells(&t, "R2"), ["1"], "{t}");
 }
+
+#[test]
+fn a_part_kept_out_of_the_bom_is_not_an_alternate_footprint_error() {
+    let mut s = design();
+    let id = s.project.sheets[0].items.iter().find_map(|i| match &i.kind {
+        sch::Kind::Component(c) if c.designator == "R1" => Some(i.id.0),
+        _ => None,
+    }).unwrap();
+    s.run("sch.set_property", json!({"sheet": 0, "id": id, "name": "type", "value": "Standard (No BOM)"})).unwrap();
+    s.run("project.variant.add", json!({"name": "Lite"})).unwrap();
+    s.run("project.variant.alternate", json!({"variant": "Lite", "designator": "R1", "part": "RES-0805"})).unwrap();
+    let t = bom(&mut s, &["Designator"], json!({"variant": "Lite"}));
+    assert!(!t["problems"].to_string().contains("alternate_footprint") && t["errors"] == 0, "R1 is not in this BOM: {t}");
+}
