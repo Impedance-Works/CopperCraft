@@ -212,9 +212,12 @@ impl Index {
     }
 }
 
+/// Which stretch each arc obstacle is of, then each stretch's octagon corners and its close hull.
+type Stretches = (HashMap<usize, usize>, Vec<Vec<Point>>, Vec<Vec<Point>>);
+
 /// An arc is many short chords. Corners taken from each would swamp the path search, so every run of
 /// chords that turns up to 22.5 degrees gets one octagon to walk round.
-fn stretches(obs: &[Ob], layers: usize) -> (HashMap<usize, usize>, Vec<Vec<Point>>, Vec<Vec<Point>>) {
+fn stretches(obs: &[Ob], layers: usize) -> Stretches {
     const MAX_STEP: f64 = 20.0;
     // Half the octagon's 45 degrees: longer stretches lose narrow curved channels.
     const MAX_TURN: f64 = 23.0;
