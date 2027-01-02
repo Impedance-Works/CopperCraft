@@ -99,7 +99,7 @@ cmd!(PCB_COMPONENT_LINKS, "pcb.component_links", "Component Links", "List how ea
         Ok(json!({"board": a.board, "linked": n("linked"), "board_only": n("board only"), "schematic_only": n("schematic only"), "links": links}))
     });
 
-cmd!(PCB_COMPONENT_LINK_SET, "pcb.component_link.set", "Link Component", "Tie board part `component` (a designator) to schematic part `schematic` (a designator) by giving them the same unique id, so Update PCB keeps them together even when their designators differ. Leave `schematic` out to remove the link. A schematic part without a unique id is given one.", edits: true,
+cmd!(PCB_COMPONENT_LINK_SET, "pcb.component_link.set", "Link Component", "Tie board part `component` (a designator) to schematic part `schematic` (a designator) by giving them the same unique id, so Update PCB keeps them together even when their designators differ. Several board parts can be linked to one schematic part, as the connectors a module on the sheet plugs into: each keeps its own designator, parameters, position and rotation in the BOM and pick and place, while the schematic part's DNP stays with its own line. Leave `schematic` out to remove the link. A schematic part without a unique id is given one.", edits: true,
     example: json!({"board": 0, "component": "R1", "schematic": "R1"}),
     run: |s, v| {
         #[derive(Deserialize)]

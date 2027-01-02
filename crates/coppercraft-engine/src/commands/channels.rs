@@ -140,8 +140,18 @@ pub(super) fn follow(b: &mut pcb::Board, wanted: &[Want], keys: &BTreeMap<String
     };
     claim(&|c, w| c.unique_id == w.link);
     let is_part = |c: &pcb::Component, w: &Want| !c.part.is_empty() && keys.get(&w.part.designator) == Some(&c.part);
+    // A board part that shares its schematic part with another (a connector for a module that is
+    // one part on the sheet) is left where and as it is; only the part of its very name is claimed.
+    let mut part_counts: HashMap<&str, usize> = HashMap::new();
+    for c in b.components.iter().filter(|c| !c.part.is_empty()) {
+        *part_counts.entry(c.part.as_str()).or_default() += 1;
+    }
+    let panel_parts: HashSet<&str> = b.components.iter().filter(|c| !c.part.is_empty() && coppercraft_model::panel::base_designator(&c.designator).is_some()).map(|c| c.part.as_str()).collect();
+    let extra_linked: HashSet<Id> = b.components.iter()
+        .filter(|c| !c.part.is_empty() && part_counts.get(c.part.as_str()).copied().unwrap_or(0) > 1 && !panel_parts.contains(c.part.as_str()))
+        .map(|c| c.id).collect();
     claim(&|c, w| is_part(c, w) && c.designator == w.part.designator);
-    claim(&is_part);
+    claim(&|c, w| is_part(c, w) && !extra_linked.contains(&c.id));
     claim(&|c, w| c.designator == w.part.designator);
     claim(&|c, w| linked_item(&c.unique_id).is_some() && symbols_of(&c.unique_id) == symbols_of(&w.link));
     claim(&|c, w| w.channel && c.designator == w.drawn && linked_item(&c.unique_id).is_none());

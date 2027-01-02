@@ -448,6 +448,70 @@ fn a_no_bom_part_is_left_out_of_the_bom_and_stays_in_pick_and_place() {
     }
 }
 
+/// One schematic part can stand for several board parts, as a compute module that plugs into two
+/// connectors: each connector keeps its own designator, MPN, place and rotation, while the module
+/// itself is marked not fitted and stays out of pick and place.
+#[test]
+fn a_schematic_part_can_stand_for_several_board_parts() {
+    use coppercraft_geom::{BoardPlacement, Placement, mm, pt};
+    use coppercraft_model::{Id, Param, Project, pcb, sch};
+    let part = |id, designator: &str, x: f64, y: f64, rotation: f64, mpn: &str| pcb::Component {
+        id: Id(id), origin: None, designator: designator.into(),
+        placement: BoardPlacement::from_xf(Placement { at: pt(mm(x), mm(y)), rotation, mirror: false }),
+        footprint: pcb::Footprint { name: format!("FP-{designator}"), ..Default::default() },
+        params: vec![Param { name: "Value".into(), value: format!("{designator} part") }, Param { name: "MPN".into(), value: mpn.into() }],
+        unique_id: "module-uid".into(), locked: false, part: "2".into(),
+    };
+    let project = |with_module: bool| {
+        let mut p = Project::new("Module");
+        let part_sch = sch::Component {
+            designator: "U1".into(), part: 1, part_count: 1,
+            placement: Placement { at: pt(0, 0), rotation: 0.0, mirror: false },
+            symbol: sch::Symbol::default(), lib_ref: "CM5".into(), description: "Compute Module".into(),
+            params: vec![
+                Param { name: "Value".into(), value: "CM5".into() },
+                Param { name: "MPN".into(), value: "MODULE-MPN".into() },
+                Param { name: "DNP".into(), value: "yes".into() },
+            ],
+            footprints: vec!["FP-U1".into()], unique_id: "module-uid".into(), shown: None, attrs: Default::default(),
+        };
+        let mut sheet = sch::Sheet::new(Id(1), "Main", "Main.ccsch".into());
+        sheet.items.push(sch::Item { id: Id(2), origin: None, style: Default::default(), kind: sch::Kind::Component(part_sch) }.into());
+        p.sheets.push(sheet.into());
+        let mut components: Vec<coppercraft_model::Shared<pcb::Component>> = vec![part(10, "J1", 5.0, 0.0, 90.0, "CONN-1").into(), part(11, "J2", 15.0, 10.0, 180.0, "CONN-2").into()];
+        if with_module {
+            let mut module = part(12, "U1", 25.0, 0.0, 0.0, "MODULE-MPN");
+            module.params[0].value = "CM5".into();
+            components.insert(0, module.into());
+        }
+        p.boards.push(pcb::Board { components, ..Default::default() }.into());
+        p
+    };
+    let columns = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    for with_module in [false, true] {
+        let p = project(with_module);
+        let board = &*p.boards[0];
+        let built = crate::Rows::build(&p, Some(board), None).unwrap();
+        assert!(built.findings.is_empty(), "{:?}", built.findings);
+        let bom = BomSettings { columns: columns(&["Designator", "MPN", "Fitted"]), group: false, include_not_fitted: true, ..Default::default() };
+        let (_, rows) = crate::bom_table(&p, board, None, &bom, &mut vec![]).unwrap();
+        assert_eq!(rows, vec![
+            vec!["J1".to_string(), "CONN-1".into(), "Yes".into()],
+            vec!["J2".to_string(), "CONN-2".into(), "Yes".into()],
+            vec!["U1".to_string(), "MODULE-MPN".into(), "No".into()],
+        ], "with module on board: {with_module}");
+        let fitted = BomSettings { include_not_fitted: false, ..bom };
+        let (_, rows) = crate::bom_table(&p, board, None, &fitted, &mut vec![]).unwrap();
+        assert_eq!(rows.len(), 2, "the not-fitted module is left out: {rows:?}");
+        let pnp = PnpSettings { columns: columns(&["Designator", "MPN", "X", "Y", "Rotation"]), ..Default::default() };
+        let (_, rows) = crate::pnp_table(&p, board, None, &pnp, &mut vec![]).unwrap();
+        assert_eq!(rows, vec![
+            vec!["J1".to_string(), "CONN-1".into(), "5.0000".into(), "0.0000".into(), "90.00".into()],
+            vec!["J2".to_string(), "CONN-2".into(), "15.0000".into(), "10.0000".into(), "180.00".into()],
+        ], "with module on board: {with_module}");
+    }
+}
+
 const SAMPLE: &str = "[OutputJobFile]\nVersion=1.0\nName=Board Release\n\n\
 [OutputGroup1]\nName=Fabrication Outputs\nDescription=\nTargetOutputMedium=Folder Structure\n\
 OutputType1=Gerber\nOutputName1=Gerber Files\nOutputDocumentPath1=Board.PcbDoc\nOutputEnabled1=1\n\
