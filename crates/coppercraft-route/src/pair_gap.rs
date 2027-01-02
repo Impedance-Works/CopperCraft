@@ -200,7 +200,7 @@ impl InteractiveRoute {
 
     /// The free tracks of the other net round `path` on the board, of those that `want` takes.
     fn tracks_near(&self, mate: &Mate, path: &[Line], want: impl Fn(usize) -> bool) -> Vec<(usize, Line)> {
-        let Some(r) = path.iter().map(|l| Rect::new(l.a, l.b).inflate(l.width.div_ceil(2))).reduce(Rect::union) else { return vec![] };
+        let Some(r) = path.iter().map(|l| Rect::new(l.a, l.b).inflate((l.width + 1) / 2)).reduce(Rect::union) else { return vec![] };
         let far = mate.least * 2;
         let free = |o: &Ob| o.src.filter(|&s| o.net == Some(mate.net) && want(s));
         let mut out: Vec<usize> = self.ix.near(mate.layer, r.inflate(far)).filter_map(|i| free(&self.ix.obs[i])).collect();
