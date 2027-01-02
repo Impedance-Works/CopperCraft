@@ -208,6 +208,18 @@ fn a_net_of_a_bus_has_the_name_the_bus_gives_it() {
 }
 
 #[test]
+fn a_bus_range_can_count_below_zero() {
+    let (mut top, mut low) = (Page::new("top"), Page::new("low"));
+    let end = top.bus(&[Local("D[-1..1]")]);
+    top.below("Low", "low", "D[-1..1]", end);
+    top.net(&["R1"], &[Local("D-1")]);
+    low.bus(&[Below("D[-1..1]")]);
+    low.net(&["R2"], &[Local("D-1")]);
+    let n = nets([top, low]);
+    assert_eq!((n.net_of("R1", "1"), n.net_of("R2", "1")), (Some("/D-1"), Some("/D-1")));
+}
+
+#[test]
 fn names_that_count_everywhere_join_sheets_and_labels_do_not() {
     let (mut top, mut low) = (Page::new("top"), Page::new("low"));
     let end = top.net(&[], &[]);
