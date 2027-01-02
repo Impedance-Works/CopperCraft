@@ -757,12 +757,14 @@ impl<'a> Ctx<'a> {
             None => 0,
         };
         let mut narrow: Option<(Coord, Layer)> = None;
+        let mut side: Option<Coord> = None;
         // A drill goes through every layer, whether or not the pad has copper there.
         for on in self.copper.pad(pad, xf).filter(|on| on.here || pad.hole.is_some()) {
             // Without a pad, as on a plane, a hole is only its barrel, connecting to the plane or not.
             let bare = !self.copper.has_pad(pad, &on, removed);
             let width = on.size.x.min(on.size.y);
             if !bare && width > 0 {
+                side = Some(side.map_or(width, |s| s.min(width)));
                 let ring = band(on.size);
                 if narrow.is_none_or(|n| ring < n.0) {
                     narrow = Some((ring, self.copper.0[on.at]));
@@ -784,7 +786,7 @@ impl<'a> Ctx<'a> {
             let ring = h.plated.then(|| narrow.map_or((top, None), |(w, l)| (w, (w != top).then_some(l))));
             self.hole(owner, h.diameter, ring, key, at);
         }
-        self.pad_narrow.insert(owner, narrow.map_or(across, |(w, _)| w));
+        self.pad_narrow.insert(owner, side.unwrap_or_else(|| pad.size.x.min(pad.size.y)));
     }
 
     /// The nets that each piece of net tie copper on no net joins: those of the tie's pads that it
