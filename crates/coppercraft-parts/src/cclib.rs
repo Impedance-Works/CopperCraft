@@ -218,6 +218,7 @@ pub fn parse_all(text: &str) -> Result<Contents, Error> {
         return Err(Error::Format { found: f.to_string() });
     }
     let (mut syms, mut fps): (BTreeMap<String, Symbol>, BTreeMap<String, Footprint>) = Default::default();
+    let (mut sym_at, mut fp_at): (BTreeMap<String, usize>, BTreeMap<String, usize>) = Default::default();
     let mut raw = vec![];
     for (n, l) in lines {
         let v: Value = serde_json::from_str(l)?;
@@ -226,10 +227,16 @@ pub fn parse_all(text: &str) -> Result<Contents, Error> {
         match kind.as_str() {
             "symbol" => {
                 let id = body["id"].as_str().ok_or_else(|| bad(n + 1, "a symbol with no id"))?.to_string();
+                if let Some(was) = sym_at.insert(id.clone(), n + 1) {
+                    return Err(bad(n + 1, format!("a second symbol `{id}`, which line {was} also has")));
+                }
                 syms.insert(id, serde_json::from_value(body["symbol"].clone())?);
             }
             "footprint" => {
                 let id = body["id"].as_str().ok_or_else(|| bad(n + 1, "a footprint with no id"))?.to_string();
+                if let Some(was) = fp_at.insert(id.clone(), n + 1) {
+                    return Err(bad(n + 1, format!("a second footprint `{id}`, which line {was} also has")));
+                }
                 fps.insert(id, serde_json::from_value(body["footprint"].clone())?);
             }
             "part" if !body.is_object() => return Err(bad(n + 1, "a part that is not an object with an id, a symbol and a footprint: get a new copy of the library, or remove the line")),
@@ -469,6 +476,20 @@ mod tests {
         let kept: String = after.split_inclusive('\n').filter(|l| !added.iter().any(|a| a == l.trim_end())).collect();
         assert!(kept == before && added.iter().all(|a| !a.contains('\r')));
         assert_eq!(after, add_to_text(&to_text(some), rest).unwrap().0.replace('\n', "\r\n"));
+    }
+
+    #[test]
+    fn a_second_line_with_the_same_symbol_or_footprint_id_is_refused() {
+        let text = to_text(&lib());
+        let head = text.lines().next().unwrap();
+        for (kind, field) in [("symbol", "pins"), ("footprint", "items")] {
+            let line = text.lines().find(|l| l.starts_with(&format!("{{\"{kind}\":"))).unwrap();
+            let mut other: Value = serde_json::from_str(line).unwrap();
+            other[kind][kind][field] = Value::Array(vec![]);
+            let twice = format!("{head}\n{line}\n{other}\n");
+            let said = parse(&twice).unwrap_err().to_string();
+            assert!(said.contains("line 3") && said.contains(kind), "{kind}: {said}");
+        }
     }
 
     #[test]

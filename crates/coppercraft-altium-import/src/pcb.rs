@@ -1527,11 +1527,15 @@ fn pour_settings(pr: &PropRecord) -> PourSettings {
     PourSettings { min_width, ..Default::default() }
 }
 
-/// The area below which a polygon leaves out a piece of copper, in nm². The file has it in squares of
-/// its own unit, a ten-thousandth of a mil.
+/// The area below which a polygon leaves out a piece of copper, in nm². Newer files have it in
+/// `AREATHRESHOLD`, in squares of a ten-thousandth of a mil; older ones in `ISLANDAREATHRESHOLD`,
+/// in squares of a thousandth.
 fn smallest_island(pr: &PropRecord) -> Option<i64> {
-    let area = pr.get("AREATHRESHOLD").filter(|_| pr.get_bool("REMOVEISLANDSBYAREA") == Some(true))?;
-    area.trim().parse::<f64>().ok().filter(|a| *a > 0.0 && *a < 1e17).map(|a| (a * 2.54 * 2.54).round() as i64)
+    if pr.get_bool("REMOVEISLANDSBYAREA") != Some(true) {
+        return None;
+    }
+    let read = |key: &str, nm: f64| pr.get(key)?.trim().parse::<f64>().ok().filter(|a| *a > 0.0 && *a < 1e17).map(|a| (a * nm * nm).round() as i64);
+    read("AREATHRESHOLD", 2.54).or_else(|| read("ISLANDAREATHRESHOLD", 25.4))
 }
 
 /// What a polygon is set to do that a repour here does differently, so its stored copper is
@@ -1794,8 +1798,12 @@ mod font_tests {
     fn a_polygons_smallest_island_is_read_where_it_is_on() {
         let least = |pairs: &[(&str, &str)]| super::smallest_island(&super::PropRecord::from_pairs(pairs));
         let area = ("AREATHRESHOLD", "250000000000.000000");
-        assert_eq!(least(&[("REMOVEISLANDSBYAREA", "TRUE"), area]), Some((2500.0 * 25_400.0 * 25_400.0) as i64));
+        let old = ("ISLANDAREATHRESHOLD", "2500000000");
+        let want = Some((2500.0 * 25_400.0 * 25_400.0) as i64);
+        assert_eq!(least(&[("REMOVEISLANDSBYAREA", "TRUE"), area]), want);
+        assert_eq!(least(&[("REMOVEISLANDSBYAREA", "TRUE"), old]), want);
         assert_eq!(least(&[("REMOVEISLANDSBYAREA", "FALSE"), area]), None);
+        assert_eq!(least(&[("REMOVEISLANDSBYAREA", "FALSE"), old]), None);
         assert_eq!((least(&[area]), least(&[("REMOVEISLANDSBYAREA", "TRUE"), ("AREATHRESHOLD", "x")])), (None, None));
     }
 

@@ -403,6 +403,25 @@ fn edge_cuts_and_drill() {
 }
 
 #[test]
+fn pads_with_no_width_or_height_draw_no_copper_mask_or_paste() {
+    let mut b = Board { name: "z".into(), ..Default::default() };
+    b.items = vec![
+        pad("0", pt(mm(1.0), mm(1.0)), Layer::Copper(0), PadShape::Rect, pt(0, 0), None),
+        pad("1", pt(mm(2.0), mm(2.0)), Layer::Copper(0), PadShape::RoundRect(25), pt(0, mm(1.0)), None),
+        pad("2", pt(mm(3.0), mm(3.0)), Layer::MultiLayer, PadShape::Round, pt(mm(1.0), 0), None),
+    ].into_iter().map(Into::into).collect();
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    for n in ["z-F_Cu.gbr", "z-B_Cu.gbr", "z-F_Mask.gbr", "z-B_Mask.gbr", "z-F_Paste.gbr", "z-B_Paste.gbr"] {
+        assert!(parse(&f[n]).ev.is_empty(), "{n}: {}", f[n]);
+    }
+    // A non-plated slot that is the whole pad still opens the mask over the slot.
+    let hole = Some(Hole { diameter: mm(1.0), slot: Some(mm(3.0)), plated: false });
+    b.items = vec![pad("SL", pt(mm(4.0), mm(4.0)), Layer::MultiLayer, PadShape::Round, pt(0, 0), hole)].into_iter().map(Into::into).collect();
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    assert!(f["z-F_Mask.gbr"].contains("O,3.100000X1.100000") && parse(&f["z-F_Cu.gbr"]).ev.is_empty(), "{}", f["z-F_Mask.gbr"]);
+}
+
+#[test]
 fn a_non_plated_slot_with_no_ring_has_no_copper() {
     let mut b = board();
     b.components.clear();

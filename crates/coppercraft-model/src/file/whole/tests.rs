@@ -255,6 +255,25 @@ fn a_folder_with_the_name_of_a_file_is_refused_and_stays() {
     assert!(all(&dir.0) == old);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_symlink_to_a_folder_can_be_replaced_and_removed() {
+    let dir = Dir(scratch("symlink-dir"));
+    let target = dir.0.join("target");
+    std::fs::create_dir(&target).unwrap();
+    std::fs::write(target.join("keep.txt"), "keep").unwrap();
+    let link = dir.0.join("logo.png");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    super::write_all(&[super::Change::write(link.clone(), b"new")]).unwrap();
+    assert_eq!(std::fs::read(&link).unwrap(), b"new");
+    assert_eq!(std::fs::read(target.join("keep.txt")).unwrap(), b"keep");
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    super::write_all(&[super::Change { path: link.clone(), bytes: None, was: None }]).unwrap();
+    assert!(link.symlink_metadata().is_err(), "the link is gone");
+    assert_eq!(std::fs::read(target.join("keep.txt")).unwrap(), b"keep");
+}
+
 /// A project opens without its logo and pictures; saves, also to an autosave, keep naming them,
 /// and they are back once their files are.
 #[test]

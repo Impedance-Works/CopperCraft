@@ -256,7 +256,7 @@ fn linear(a: Point, b: Point, u: Dir, offset: Coord, arrow_len: Coord, tw: Coord
     for (from, to) in [(a, p1), (b, p2)] {
         let d = dot(to - from, n);
         if d.abs() > gap {
-            lines.push((at(from, n, gap * d.signum()), at(to, n, over * side)));
+            lines.push((at(from, n, gap * d.signum()), at(to, n, over * d.signum())));
         }
     }
     lines.push((p1, p2));
@@ -781,6 +781,14 @@ mod tests {
         assert!(z.shapes().is_empty());
         z.angle = 90.0;
         assert!(z.problem().is_none());
+    }
+
+    #[test]
+    fn extension_lines_extend_past_the_dimension_line_away_from_their_point() {
+        let d = Dimension::new(DimKind::Linear, Layer::Mechanical(1), vec![pt(0, 0), pt(mm(25.0), mm(5.0))]);
+        let t = tracks(&d.shapes());
+        let (a, b) = t.iter().copied().find(|(a, b)| a.x == mm(25.0) && b.x == mm(25.0)).unwrap();
+        assert_eq!((a.y.min(b.y), a.y.max(b.y)), (mm(2.0), mm(4.5)));
     }
 
     #[test]

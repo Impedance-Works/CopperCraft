@@ -208,6 +208,25 @@ fn a_net_of_a_bus_has_the_name_the_bus_gives_it() {
 }
 
 #[test]
+fn a_bus_range_can_count_below_zero() {
+    let (mut top, mut low) = (Page::new("top"), Page::new("low"));
+    let end = top.bus(&[Local("D[-1..1]")]);
+    top.below("Low", "low", "D[-1..1]", end);
+    top.net(&["R1"], &[Local("D-1")]);
+    low.bus(&[Below("D[-1..1]")]);
+    low.net(&["R2"], &[Local("D-1")]);
+    let n = nets([top, low]);
+    assert_eq!((n.net_of("R1", "1"), n.net_of("R2", "1")), (Some("/D-1"), Some("/D-1")));
+}
+
+#[test]
+fn a_bus_group_with_unbalanced_braces_is_a_plain_net_name() {
+    let mut top = Page::new("top");
+    top.net(&["R1", "R2"], &[Local("USB{{DP DM}")]);
+    assert_eq!(nets([top]).net_of("R1", "1"), Some("/USB{{DP DM}"));
+}
+
+#[test]
 fn names_that_count_everywhere_join_sheets_and_labels_do_not() {
     let (mut top, mut low) = (Page::new("top"), Page::new("low"));
     let end = top.net(&[], &[]);
@@ -257,6 +276,8 @@ fn a_net_without_a_name_is_called_by_a_pin() {
     assert_eq!(after(part("U1", vec![pin("1", "1", here)])), "Net-(U1-Pad1)");
     assert_eq!(after(part("U1", vec![pin("1", "IO", here), pin("2", "IO", there)])), "Net-(U1-IO-Pad1)");
     assert_eq!(after(Component { part: 2, part_count: 3, ..part("U1", vec![pin("1", "OUT", here)]) }), "Net-(U1B-OUT)");
+    // As KiCad names them on the seven-unit connector of its Jetson baseboard demo.
+    assert_eq!(after(Component { part: 2, part_count: 3, ..part("U1", vec![pin("1", "1", here)]) }), "Net-(U1-Pad1)");
     // A pin set to another of its functions keeps the library's name in the net's.
     assert_eq!(after(part("U1", vec![Pin { own_name: Some("PA0".into()), ..pin("1", "TX", here) }])), "Net-(U1-PA0)");
     let mut top = Page::new("top");

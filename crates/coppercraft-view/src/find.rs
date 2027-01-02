@@ -57,7 +57,7 @@ fn sheet_item_box_with_value(item: &sch::Item, value: Option<&str>) -> coppercra
         sch::Kind::Junction { at: q } => at(*q, JUNCTION_R),
         sch::Kind::NoErc { at: q, .. } => at(*q, NO_ERC_R),
         sch::Kind::BusEntry { a, b } => coppercraft_model::geom::Rect::new(*a, *b),
-        sch::Kind::Port(p) => coppercraft_model::geom::Rect::new(p.at - coppercraft_model::geom::pt(0, p.height / 2), p.at + coppercraft_model::geom::pt(p.width, p.height / 2)),
+        sch::Kind::Port(p) => sch::port_box(p),
         sch::Kind::SheetSymbol(s) => coppercraft_model::geom::Rect::new(s.at, s.at + coppercraft_model::geom::pt(s.size.x, -s.size.y)),
         sch::Kind::Text(t) => label_box(&t.font, &t.place()),
         sch::Kind::Shape(s) => s.bbox(),
