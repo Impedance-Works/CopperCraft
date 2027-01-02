@@ -6,7 +6,7 @@ use super::pattern::NEAR;
 use super::redraw::{Redraw, Redrawn};
 use super::shape::Frame;
 use coppercraft_drc::net_length;
-use coppercraft_geom::{Coord, Point};
+use coppercraft_geom::{Arc, Coord, Point};
 use coppercraft_model::Id;
 use coppercraft_model::pcb::{Board, Kind};
 use coppercraft_model::tuning::{Lane, Straight, Tuning, TuningSettings, TuningSize};
@@ -91,20 +91,33 @@ pub(super) fn beside(t: &Tuning) -> Vec<Vec<usize>> {
     }
 }
 
-/// The radius of the arcs in pattern `t`: its largest for one track, or its smallest for a pair,
-/// which is the inner track's. None when it has no arcs.
+/// Whether `p` lies on straight `s`.
+fn on(s: &Straight, p: Point) -> bool {
+    let f = Frame::new(s.a, s.b);
+    let (x, y) = f.local(p);
+    let l = s.a.distance(s.b);
+    (x.clamp(0.0, l) - x).hypot(y) <= 1_000.0
+}
+
+/// Whether arc `arc` rounds a corner between two straight pieces of `base`.
+fn bend_arc(arc: &Arc, base: &[Straight]) -> bool {
+    let touching = |p: Point| -> Vec<usize> { base.iter().enumerate().filter(|(_, s)| on(s, p)).map(|(i, _)| i).collect() };
+    let (a, b) = (touching(arc.start_point()), touching(arc.end_point()));
+    !a.is_empty() && !b.is_empty() && !a.iter().any(|i| b.contains(i))
+}
+
+/// The radius of the bump arcs in pattern `t`: its smallest (the inner track's for a pair). Arcs
+/// rounding a bend of the run are not bump corners. None when it has no bump arcs.
 pub(super) fn radius(board: &Board, t: &Tuning) -> Option<f64> {
     let mut out: Option<f64> = None;
-    let pair = t.lanes.len() > 1;
     for lane in &t.lanes {
         for i in board.lane_items(lane) {
             let Kind::Arc { arc, .. } = i.kind else { continue };
+            if bend_arc(&arc, &lane.base) {
+                continue;
+            }
             let r = arc.radius as f64;
-            out = Some(match out {
-                Some(x) if pair => x.min(r),
-                Some(x) => x.max(r),
-                None => r,
-            });
+            out = Some(out.map_or(r, |x| x.min(r)));
         }
     }
     out
