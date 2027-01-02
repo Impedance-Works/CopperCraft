@@ -1,6 +1,7 @@
 //! Parallel Segment checks the cumulative close run length between different nets.
 
 use super::*;
+use coppercraft_model::pairs::scoped_pairs;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy)]
@@ -79,10 +80,9 @@ impl Ctx<'_> {
             return;
         }
         let constraints: Vec<_> = rules.iter().map(|rule| Constraint::read(rule)).collect();
-        let pairs: HashSet<_> = self.board.pairs.iter().filter_map(|pair| {
-            let a = self.board.net(&pair.positive)?.0;
-            let b = self.board.net(&pair.negative)?.0;
-            Some((a.min(b), a.max(b)))
+        let pairs: HashSet<_> = scoped_pairs(self.board).into_iter().map(|pair| {
+            let (a, b) = (pair.pos.0, pair.neg.0);
+            (a.min(b), a.max(b))
         }).collect();
         let tracks: Vec<_> = self.objs.iter()
             .filter(|obj| self.infos[obj.info].kind == ObjectKind::Track).collect();
@@ -193,6 +193,16 @@ mod tests {
 
     pub(super) fn found(b: &Board) -> Vec<String> {
         check(b).into_iter().filter(|v| v.kind == Kind::ParallelSegment).map(|v| v.message).collect()
+    }
+
+    #[test]
+    fn named_differential_pairs_are_not_flagged_as_parallel() {
+        let mut b = board(track(2, 1, (5.0, 10.5), (30.0, 10.5)));
+        b.nets = vec![Net { name: "USB_P".into() }, Net { name: "USB_N".into() }];
+        assert!(found(&b).is_empty());
+        // A defined pair takes over: nets only named like one are ordinary tracks again.
+        b.pairs.push(pcb::DiffPair { name: "Other".into(), positive: "CLK".into(), negative: "RESET".into() });
+        assert_eq!(found(&b).len(), 1);
     }
 
     #[test]
