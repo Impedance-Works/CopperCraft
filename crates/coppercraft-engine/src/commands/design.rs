@@ -429,7 +429,7 @@ fn update_board(s: &mut Session, board: usize, grid: Coord, gate: &mut super::ec
     let mut pads_were = super::netedit::pad_nets(b);
     // The parts left on the board although the schematic lost them wait in `held`. A board part
     // that stands for a schematic part with others (a connector for a module) stays too.
-    let stands_in = |c: &pcb::Component| !c.part.is_empty() && coppercraft_model::panel::base_designator(&c.designator).is_none() && wanted.iter().any(|w| keys.get(&w.part.designator) == Some(&c.part));
+    let stands_in = |c: &pcb::Component| !c.part.is_empty() && coppercraft_model::panel::base_designator(&c.designator).is_none() && wanted.iter().any(|w| keys.get(&w.designator) == Some(&c.part));
     let (mut removed, mut held) = (vec![], vec![]);
     b.components.retain(|c| {
         let keep = !gone.contains(&c.id) && (only_on_board(c) || wanted.iter().any(|w| w.designator == c.designator) || stands_in(c));
