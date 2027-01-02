@@ -200,6 +200,17 @@ mod tests {
         assert_eq!((settings(&s), s.session.project.boards[0].items.len()), first, "{:?}", s.messages.last());
     }
 
+    /// Copper close beside the run on both sides but for a short window, where a trombone of
+    /// short runs fits and no longer one does.
+    fn box_in(s: &mut super::Shell) {
+        for up in [1.0, -1.0] {
+            for (from, to, y) in [(0.5, 9.0, 0.9), (9.0, 11.0, 1.25), (11.0, 19.5, 0.9)] {
+                let at = |x: f64| [format!("{x}mm"), format!("{}mm", y * up)];
+                s.session.run("pcb.place.line", serde_json::json!({"board": 0, "layer": 0, "points": [at(from), at(to)], "width": "0.2mm", "net": "B"})).unwrap();
+            }
+        }
+    }
+
     #[test]
     fn a_refused_style_says_why_and_a_new_style_stays_wholly_selected() {
         let ctx = egui::Context::default();
@@ -215,9 +226,7 @@ mod tests {
         properties_frame(&ctx, &mut s, vec![]);
         assert_eq!(settings(&s).style, TuningStyle::Sawtooth, "{:?}", s.messages.last());
         assert_eq!(whole(&s).0, whole(&s).1, "every new bump is highlighted");
-        for y in ["0.7mm", "-0.7mm"] {
-            s.session.run("pcb.place.line", serde_json::json!({"board": 0, "layer": 0, "points": [["0.5mm", y], ["19.5mm", y]], "width": "0.2mm", "net": "B"})).unwrap();
-        }
+        box_in(&mut s);
         click_properties(&ctx, &mut s, "Trombone");
         let seen = properties_frame(&ctx, &mut s, vec![]);
         assert_eq!(settings(&s).style, TuningStyle::Sawtooth);
@@ -229,15 +238,14 @@ mod tests {
         let ctx = egui::Context::default();
         let (mut s, id) = shell("26mm", None);
         let member = s.session.project.boards[0].tuning(Id(id)).unwrap().lanes[0].members[1];
-        for y in ["0.7mm", "-0.7mm"] {
-            s.session.run("pcb.place.line", serde_json::json!({"board": 0, "layer": 0, "points": [["0.5mm", y], ["19.5mm", y]], "width": "0.2mm", "net": "B"})).unwrap();
-        }
+        box_in(&mut s);
         s.session.run("edit.select", serde_json::json!({"items": [coppercraft_engine::Sel::Board { board: 0, id: member.0 }]})).unwrap();
         click_properties(&ctx, &mut s, "Trombone");
         let seen = properties_frame(&ctx, &mut s, vec![]);
         assert!(seen.iter().any(|t| t.0.contains("No room for a trombone")), "the panel says why nothing changed: {seen:?}");
-        s.session.undo();
-        s.session.undo();
+        for _ in 0..6 {
+            s.session.undo();
+        }
         s.session.run("edit.select", serde_json::json!({"items": [coppercraft_engine::Sel::Board { board: 0, id: member.0 }]})).unwrap();
         let seen = properties_frame(&ctx, &mut s, vec![]);
         assert!(!seen.iter().any(|t| t.0.contains("No room for a trombone")), "the old refusal is gone: {seen:?}");

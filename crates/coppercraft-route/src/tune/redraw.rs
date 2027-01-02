@@ -384,10 +384,13 @@ fn draw_again(board: &mut Board, t: &Tuning, (want, meets): (&Redraw, bool), fre
     };
     // An imported pattern can have tighter corners than ours.
     let tight = if t.origin.is_some() { radius(board, t) } else { f64::MAX };
-    // The corners stay as set: smaller ones would reach further, which is not what was asked.
+    // The corners stay as set: smaller ones would reach further, which is not what was asked,
+    // unless the ends of the run are being moved.
     let mut set_corners = ways(set);
-    set_corners.truncate(1);
-    let ask = Ask { ways: set_corners, both: !set.single_side && (set.style == TuningStyle::Trombone || !want.hold || t.settings.single_side || plans.iter().any(|p| p.alternates)), grow: want.run.is_none() && set.clip, uneven: false, all: false };
+    if want.hold || want.run.is_none() {
+        set_corners.truncate(1);
+    }
+    let ask = Ask { ways: set_corners, both: !set.single_side && (!want.hold || t.settings.single_side || plans.iter().any(|p| p.alternates)), grow: want.run.is_none() && set.clip, uneven: false, all: false };
     let sized = sizes.iter().map(|&(amplitude, space)| {
         let opts = TuneOptions { amplitude: Some(amplitude), spacing: Some(space), style: set.style.into(), ..Default::default() };
         let patterns = plans.iter().map(|p| Pattern::new(&opts, p.pattern.w, p.pattern.d)).map(|new| Pattern { least: new.least.min(tight), ..new }).collect();

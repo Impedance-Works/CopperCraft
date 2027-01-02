@@ -273,7 +273,9 @@ fn shape_of(s: &Shell, id: u64) -> ((Point, Point), (bool, bool)) {
 fn height_drag_keeps_the_run(mut s: Shell, id: u64, style: &str, side: &str) {
     s.session.run("pcb.tuning.set", json!({"board": 0, "id": id, "style": style, "side": side, "keep_run": true})).unwrap_or_else(|e| panic!("{style} {side}: {e}"));
     select(&mut s, id);
-    for factor in [0.6, 1.5] {
+    // A trombone has a least height, so it is raised before it is lowered.
+    let factors = if style == "trombone" { [2.0, 0.6] } else { [0.6, 1.5] };
+    for factor in factors {
         let (was, amplitude) = (shape_of(&s, id), base(&s, id).amplitude);
         let b = base(&s, id);
         let want = ((amplitude as f64 * factor / b.step as f64).round() as Coord) * b.step;
