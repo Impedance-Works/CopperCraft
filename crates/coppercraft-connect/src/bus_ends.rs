@@ -59,6 +59,8 @@ pub(crate) struct Note {
     /// The port or entry.
     pub node: usize,
     pub message: String,
+    /// The ends' members this note says are shorted: `(node, place in its range)`.
+    pub shorted: Vec<(usize, usize)>,
 }
 
 #[derive(Default)]
@@ -173,7 +175,7 @@ pub(crate) fn on_sheet<'a>(sheet: &Sheet, place: bool, opens: &HashMap<usize, &s
                 let mut labels = vec![];
                 joins.iter().filter(|b| b.0.ends.iter().any(|e| e.node == end.node)).for_each(|b| b.0.labels.iter().for_each(|l| add_once(&mut labels, l)));
                 let of = if labels.len() > 1 { format!("the bus names {}", labels.join(" and ")) } else { "two buses".into() };
-                out.notes.push(Note { at: end.at, node: end.node, message: format!("{} is on {of}, and nets join {BY_PLACE}, so {one} and {net} {SHORTED}", end.says) });
+                out.notes.push(Note { at: end.at, node: end.node, message: format!("{} is on {of}, and nets join {BY_PLACE}, so {one} and {net} {SHORTED}", end.says), shorted: vec![(end.node, *i)] });
             }
         }
     }
@@ -265,7 +267,7 @@ impl Bus<'_> {
                 format!("Put the net label {name}[{low}..{high}]{tail} on the bus, and {} joins {name}{low}{tail}, and so on in order", expand(end.name)[0])
             };
             let message = format!("{} {LEFT_APART} {} on its bus: the bus has no net label, and to join them in order would short {name}{a}{tail} to {name}{b}{tail}. {fix}", end.says, ranges.join(" and "));
-            notes.push(Note { at: end.at, node: end.node, message });
+            notes.push(Note { at: end.at, node: end.node, message, shorted: vec![] });
             said.insert(end.node);
         }
     }
@@ -299,12 +301,15 @@ impl Bus<'_> {
                     To::Member(n, j) => (*n == other.node).then_some(*j),
                     label => js.iter().find(|j| j.0 == o && j.2 == *label).map(|j| j.1),
                 };
-                let short = js.iter().filter(|j| j.0 == k).find_map(|j| Some((&theirs[meets(&j.2)?], &members[j.1])).filter(|(a, b)| !same(a, b)));
-                if let Some((a, b)) = short {
+                let short = js.iter().filter(|j| j.0 == k).find_map(|j| {
+                    let other_i = meets(&j.2)?;
+                    Some((&theirs[other_i], &members[j.1], other_i, j.1)).filter(|(a, b, ..)| !same(a, b))
+                });
+                if let Some((a, b, other_i, i)) = short {
                     let spare = self.spare(js, |_| true);
                     let rest = if spare.is_empty() { String::new() } else { format!(", and {}", nothing(&spare.iter().collect::<Vec<_>>(), "bus")) };
                     let bus = if self.labels.is_empty() { "with no net label".into() } else { self.with(end) };
-                    notes.push(Note { at: end.at, node: end.node, message: format!("{} and {} are on one bus {bus}, and nets join {BY_PLACE}, so {a} and {b} {SHORTED}{rest}", other.says, end.says) });
+                    notes.push(Note { at: end.at, node: end.node, message: format!("{} and {} are on one bus {bus}, and nets join {BY_PLACE}, so {a} and {b} {SHORTED}{rest}", other.says, end.says), shorted: vec![(other.node, other_i), (end.node, i)] });
                     said.extend([end.node, other.node]);
                 }
             }
@@ -316,11 +321,11 @@ impl Bus<'_> {
         // Wires on a bus that nothing names, of which no port or entry has the net.
         let stray = self.wires.iter().find(|w| self.labels.is_empty() && !js.iter().any(|j| matches!(&j.2, To::Label(l) if same(l, w))));
         if let (Some(wire), Some(end)) = (stray, self.ends.first()) {
-            notes.push(Note { at: end.at, node: end.node, message: format!("the bus on {} has no net label, so {wire} on it does not join {}", end.says, end.name) });
+            notes.push(Note { at: end.at, node: end.node, message: format!("the bus on {} has no net label, so {wire} on it does not join {}", end.says, end.name), shorted: vec![] });
         }
         for (k, end) in self.ends.iter().enumerate().filter(|e| !said.contains(&e.1.node)) {
             let members = expand(end.name);
-            let mut say = |what: String| notes.push(Note { at: end.at, node: end.node, message: format!("{} {what}", end.says) });
+            let mut say = |what: String| notes.push(Note { at: end.at, node: end.node, message: format!("{} {what}", end.says), shorted: vec![] });
             let moved = js.iter().filter(|j| j.0 == k).find_map(|(_, i, to)| {
                 let (net, of) = match to {
                     To::Label(net) => (net.clone(), "the bus".into()),
