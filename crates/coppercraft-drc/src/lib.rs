@@ -820,10 +820,12 @@ impl<'a> Ctx<'a> {
     fn pair_fault(&self, clearances: &Clearances<'_>, tie_nets: &HashMap<usize, HashSet<NetId>>, opened: &HashSet<(usize, usize)>, margin: Coord, i: usize, j: usize) -> Option<(f64, Violation)> {
         let tie_joins = |copper: usize, net: Option<NetId>| net.is_some_and(|n| tie_nets.get(&copper).is_some_and(|nets| nets.contains(&n)));
         let (oi, oj) = (&self.objs[i], &self.objs[j]);
-        // Copper of one net, on no net, or of one item never clashes.
-        if oi.net == oj.net || oi.owner == oj.owner {
+        // Copper on no net, or of one item, never clashes. Copper of one net clashes only where a
+        // rule asks for a gap on one net.
+        if oi.net.is_none() && oj.net.is_none() || oi.owner == oj.owner {
             return None;
         }
+        let same_net = oi.net.is_some() && oi.net == oj.net;
         // A net tie joins its nets on purpose.
         if self.ties.get(&oi.owner).is_some_and(|t| self.ties.get(&oj.owner) == Some(t)) || tie_joins(i, oj.net) || tie_joins(j, oi.net) {
             return None;
@@ -832,7 +834,7 @@ impl<'a> Ctx<'a> {
         let (d, at) = distance_within(&oi.geo, &oj.geo, margin as f64 + 1.0)?;
         let both = oi.net.is_some() && oj.net.is_some();
         let (ia, ib) = (&self.infos[oi.info], &self.infos[oj.info]);
-        let (kind, message) = if both && d <= TOUCH {
+        let (kind, message) = if !same_net && both && d <= TOUCH {
             let r = applicable(self.rules, &RuleKind::ShortCircuit, ia, Some(ib))?;
             if matches!(r.values(), RuleValues::ShortCircuit(sc) if sc.allowed == Some(true)) {
                 return None;
@@ -841,10 +843,10 @@ impl<'a> Ctx<'a> {
         } else {
             // No clearance rule asks for more than `margin`. Copper may come up to a bare hole
             // of its own net, and an area run over it, where the drill does not open the net.
-            if d + SLACK >= margin as f64 || ia.net.is_some() && ia.net == ib.net && !opened.contains(&(i.min(j), i.max(j))) {
+            if d + SLACK >= margin as f64 || oi.net != oj.net && ia.net.is_some() && ia.net == ib.net && !opened.contains(&(i.min(j), i.max(j))) {
                 return None;
             }
-            let (r, gap) = clearances.between(ia, ib)?;
+            let (r, gap) = if same_net { clearances.between_same_net(ia, ib)? } else { clearances.between(ia, ib)? };
             if d + SLACK >= gap as f64 {
                 return None;
             }
