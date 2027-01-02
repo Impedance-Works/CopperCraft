@@ -411,6 +411,19 @@ struct Chain {
     total: f64,
 }
 
+impl Chain {
+    fn new(nodes: Vec<ChainNode>, steps: Vec<Step>) -> Chain {
+        let mut cum = Vec::with_capacity(steps.len() + 1);
+        let mut total = 0.0;
+        cum.push(0.0);
+        for s in &steps {
+            total += s.len;
+            cum.push(total);
+        }
+        Chain { nodes, steps, cum, total }
+    }
+}
+
 fn orient_step(edge: &Edge, forward: bool) -> Step {
     match &edge.geom {
         EdgeGeom::Line(a, b) => {
@@ -475,6 +488,13 @@ fn walk(graph: &Graph, start: usize, layers: &[Layer], name: &str) -> Result<Cha
             at_mm(graph.nodes.get(stray).map_or(Point::ZERO, |n| n.at))
         ));
     }
+    let (steps, nodes) = join_vias(steps, nodes, layers);
+    Ok(Chain::new(nodes, steps))
+}
+
+/// The steps with each run through one stack of via spans as a single step of its full height, and
+/// the nodes between the steps that are left.
+fn join_vias(steps: Vec<Step>, nodes: Vec<ChainNode>, layers: &[Layer]) -> (Vec<Step>, Vec<ChainNode>) {
     let mut nodes = nodes.into_iter();
     let mut merged_nodes: Vec<ChainNode> = nodes.next().into_iter().collect();
     let mut merged_steps: Vec<Step> = Vec::with_capacity(steps.len());
@@ -500,15 +520,7 @@ fn walk(graph: &Graph, start: usize, layers: &[Layer], name: &str) -> Result<Cha
         merged_steps.push(step);
         merged_nodes.push(target);
     }
-    let (steps, nodes) = (merged_steps, merged_nodes);
-    let mut cum = Vec::with_capacity(steps.len() + 1);
-    let mut total = 0.0;
-    cum.push(0.0);
-    for s in &steps {
-        total += s.len;
-        cum.push(total);
-    }
-    Ok(Chain { nodes, steps, cum, total })
+    (merged_steps, merged_nodes)
 }
 
 fn nearest_on_chain(chain: &Chain, p: Point, preferred: Option<usize>) -> Option<(f64, f64)> {
@@ -787,14 +799,7 @@ fn canonical_pair(mut a: Chain, mut b: Chain) -> (Chain, Chain) {
 fn reverse_chain(c: Chain) -> Chain {
     let steps: Vec<Step> = c.steps.into_iter().rev().map(reverse_step).collect();
     let nodes = c.nodes.into_iter().rev().collect::<Vec<_>>();
-    let mut cum = Vec::with_capacity(steps.len() + 1);
-    let mut total = 0.0;
-    cum.push(0.0);
-    for s in &steps {
-        total += s.len;
-        cum.push(total);
-    }
-    Chain { nodes, steps, cum, total }
+    Chain::new(nodes, steps)
 }
 
 fn reverse_step(s: Step) -> Step {
