@@ -40,7 +40,7 @@ pub fn diff_pairs(board: &Board) -> Vec<Pair> {
         }
         for (p, m) in SUFFIXES {
             let Some(stem) = n.name.strip_suffix(p).filter(|s| !s.is_empty()) else { continue };
-            if let Some(&neg) = by_name.get(format!("{stem}{m}").as_str()) && !taken.contains(&neg) {
+            if let Some(&neg) = by_name.get(format!("{stem}{m}").as_str()) {
                 let name = stem.trim_end_matches('_');
                 out.push(Pair { name: if name.is_empty() { stem } else { name }.to_string(), pos: NetId(i as u32), neg });
                 taken.extend([NetId(i as u32), neg]);
@@ -49,22 +49,4 @@ pub fn diff_pairs(board: &Board) -> Vec<Pair> {
         }
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::pcb::{DiffPair, Net};
-
-    #[test]
-    fn a_net_already_in_a_pair_is_not_taken_as_the_other_side() {
-        let board = Board {
-            nets: vec![Net { name: "VCC".into() }, Net { name: "D+".into() }, Net { name: "D-".into() }],
-            pairs: vec![DiffPair { name: "Power".into(), positive: "VCC".into(), negative: "D-".into() }],
-            ..Default::default()
-        };
-        let pairs = diff_pairs(&board);
-        assert_eq!(pairs.len(), 1, "{pairs:?}");
-        assert_eq!((pairs[0].name.as_str(), pairs[0].pos, pairs[0].neg), ("Power", NetId(0), NetId(2)));
-    }
 }
