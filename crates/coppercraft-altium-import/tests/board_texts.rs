@@ -195,7 +195,7 @@ fn corpus_boxed_texts_wrap_and_keep_their_boxes() {
         return;
     }
     let boxes = |b: &Board| {
-        let mut out = BTreeMap::new();
+        let mut out: BTreeMap<_, usize> = BTreeMap::new();
         let parts = b.components.iter().flat_map(|c| c.footprint.items.iter().map(|i| (c.designator.as_str(), i)));
         for (of, it) in parts.chain(b.items.iter().map(|i| ("", &**i))) {
             if let Kind::Text(t) = &it.kind && let Some(bx) = t.text_box {
